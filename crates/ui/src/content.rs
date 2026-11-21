@@ -1,0 +1,298 @@
+//! The content area: shows a tab's page (a display list from a renderer),
+//! scrolled, with an overlay scrollbar and a link status bubble.
+//!
+//! Scrolling is composited here: the page's display list is in document
+//! coordinates and is drawn translated by the scroll offset, so scrolling
+//! never waits for the renderer.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use rustomium_gfx::{Affine, Color, DisplayList, Point, Rect, Shape, Size, Vec2};
+use rustomium_text::FontWeight;
+
+use crate::event::CursorKind;
+use crate::impl_as_any;
+use crate::widget::{PaintCx, Widget};
+use crate::widgets::baseline_in;
+
+/// A rendered page to show in the content area.
+#[derive(Clone, Debug)]
+pub struct PageView {
+    /// The page's display list in document coordinates (CSS px).
+    pub list: Arc<DisplayList>,
+    /// Scrollable size of the document.
+    pub document_size: Size,
+    /// Colour behind the page.
+    pub background: Color,
+    /// Areas (document coordinates) where wheel input scrolls a nested
+    /// frame of the page instead of the page.
+    pub scroll_regions: Vec<Rect>,
+}
+
+/// Duration of an animated scroll (wheel notches, keys), in seconds.
+const SCROLL_ANIMATION: f64 = 0.12;
+/// Width of the scrollbar thumb when idle / hovered.
+const THUMB_IDLE: f32 = 6.0;
+const THUMB_HOVER: f32 = 10.0;
+/// Gap between the thumb and the window edge.
+const THUMB_MARGIN: f32 = 2.0;
+/// Shortest thumb.
+const THUMB_MIN: f32 = 32.0;
+
+/// Per-tab content state.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PageState {
+    pub(crate) page: Option<PageView>,
+    from: Vec2,
+    target: Vec2,
+    start: f64,
+    duration: f64,
+    pub(crate) status: Option<String>,
+    pub(crate) link: bool,
+    /// The cursor requested by the page (CSS `cursor`).
+    pub(crate) cursor: CursorKind,
+    /// The page's focused element uses the arrow keys and Space (a form
+    /// control): they do not scroll the page.
+    pub(crate) takes_keys: bool,
+}
+
+impl PageState {
+    /// The scroll offset at `time`.
+    pub(crate) fn scroll(&self, time: f64) -> Vec2 {
+        if self.duration <= 0.0 || time >= self.start + self.duration {
+            return self.target;
+        }
+        let t = ((time - self.start) / self.duration).clamp(0.0, 1.0) as f32;
+        // Ease-out cubic.
+        let e = 1.0 - (1.0 - t).powi(3);
+        Vec2::new(
+            self.from.x + (self.target.x - self.from.x) * e,
+            self.from.y + (self.target.y - self.from.y) * e,
+        )
+    }
+
+    pub(crate) fn animating(&self, time: f64) -> bool {
+        self.duration > 0.0 && time < self.start + self.duration
+    }
+
+    /// The scroll target (where an animation ends).
+    pub(crate) fn target(&self) -> Vec2 {
+        self.target
+    }
+
+    fn max_scroll(&self, viewport: Size) -> Vec2 {
+        match &self.page {
+            Some(p) => Vec2::new(
+                (p.document_size.width - viewport.width).max(0.0),
+                (p.document_size.height - viewport.height).max(0.0),
+            ),
+            None => Vec2::new(0.0, 0.0),
+        }
+    }
+
+    /// Scrolls to `to` (clamped), animated over `duration` seconds.
+    pub(crate) fn scroll_to(&mut self, to: Vec2, viewport: Size, time: f64, animate: bool) {
+        let max = self.max_scroll(viewport);
+        let to = Vec2::new(to.x.clamp(0.0, max.x), to.y.clamp(0.0, max.y));
+        self.from = self.scroll(time);
+        self.target = to;
+        self.start = time;
+        self.duration = if animate { SCROLL_ANIMATION } else { 0.0 };
+    }
+
+    /// Re-clamps the offset after the page or viewport changed.
+    pub(crate) fn clamp(&mut self, viewport: Size, time: f64) {
+        let t = self.target;
+        let max = self.max_scroll(viewport);
+        if t.x > max.x || t.y > max.y {
+            self.scroll_to(t, viewport, time, false);
+        }
+    }
+
+    /// Scrollbar thumb rectangle (relative to the content rect) and the
+    /// track height, if the page is scrollable vertically.
+    pub(crate) fn thumb(&self, rect: Rect, time: f64, wide: bool) -> Option<Rect> {
+        let page = self.page.as_ref()?;
+        let view = rect.height();
+        let doc = page.document_size.height;
+        if doc <= view + 0.5 || view <= 0.0 {
+            return None;
+        }
+        let track = view - 2.0 * THUMB_MARGIN;
+        let len = (track * view / doc).clamp(THUMB_MIN.min(track), track);
+        let max = doc - view;
+        let y = self.scroll(time).y.clamp(0.0, max);
+        let top = rect.y0 + THUMB_MARGIN + (track - len) * (y / max);
+        let w = if wide { THUMB_HOVER } else { THUMB_IDLE };
+        let x1 = rect.x1 - THUMB_MARGIN;
+        Some(Rect::new(x1 - w, top, x1, top + len))
+    }
+
+    /// Converts a thumb drag distance to a scroll distance.
+    pub(crate) fn drag_ratio(&self, rect: Rect) -> f32 {
+        let Some(page) = &self.page else { return 0.0 };
+        let view = rect.height();
+        let doc = page.document_size.height;
+        let track = view - 2.0 * THUMB_MARGIN;
+        let len = (track * view / doc).clamp(THUMB_MIN.min(track), track);
+        if track - len <= 0.0 {
+            0.0
+        } else {
+            (doc - view) / (track - len)
+        }
+    }
+}
+
+/// The content-area widget. Holds the content state of every tab.
+#[derive(Debug, Default)]
+pub(crate) struct ContentView {
+    pub(crate) states: HashMap<u64, PageState>,
+    pub(crate) active: u64,
+    /// The pointer is over the scrollbar area.
+    pub(crate) thumb_hover: bool,
+    /// A thumb drag is in progress.
+    pub(crate) dragging: bool,
+}
+
+impl ContentView {
+    pub(crate) fn state(&self) -> Option<&PageState> {
+        self.states.get(&self.active)
+    }
+
+    pub(crate) fn state_mut(&mut self) -> &mut PageState {
+        self.states.entry(self.active).or_default()
+    }
+}
+
+impl Widget for ContentView {
+    fn paint(&mut self, cx: &mut PaintCx<'_>) {
+        let rect = cx.rect;
+        cx.list.fill_rect(rect, cx.theme.palette.content);
+        let Some(state) = self.states.get(&self.active) else {
+            return;
+        };
+        if let Some(page) = &state.page {
+            let scroll = state.scroll(cx.time);
+            cx.list.fill_rect(rect, page.background);
+            cx.list.push_clip(Shape::Rect(rect));
+            cx.list.push_transform(Affine::translate(
+                (rect.x0 - scroll.x).round(),
+                (rect.y0 - scroll.y).round(),
+            ));
+            cx.list.push_list(page.list.clone());
+            cx.list.pop();
+            cx.list.pop();
+            let wide = self.thumb_hover || self.dragging;
+            if let Some(thumb) = state.thumb(rect, cx.time, wide) {
+                // Visible on light and dark pages alike.
+                let luminance = f32::from(page.background.r) * 0.299
+                    + f32::from(page.background.g) * 0.587
+                    + f32::from(page.background.b) * 0.114;
+                let base = if luminance > 128.0 {
+                    Color::rgba(0, 0, 0, 255)
+                } else {
+                    Color::rgba(255, 255, 255, 255)
+                };
+                let alpha = if wide { 0.5 } else { 0.32 };
+                cx.list
+                    .fill_rounded_rect(thumb, thumb.width() / 2.0, base.with_alpha(alpha));
+            }
+        }
+        if let Some(status) = &state.status {
+            let style = cx.theme.text_style(12.0, FontWeight::NORMAL);
+            let max = (rect.width() * 0.6).max(80.0);
+            let shaped = cx.fonts.shape_truncated(status, &style, max);
+            let h = 22.0;
+            let w = shaped.width.ceil() + 16.0;
+            let r = Rect::new(rect.x0, rect.y1 - h, rect.x0 + w, rect.y1);
+            let p = &cx.theme.palette;
+            cx.list.fill(
+                Shape::RoundedRect(
+                    r,
+                    rustomium_gfx::CornerRadii {
+                        top_left: 0.0,
+                        top_right: 6.0,
+                        bottom_right: 0.0,
+                        bottom_left: 0.0,
+                    },
+                ),
+                p.toolbar,
+            );
+            let baseline = baseline_in(r, &shaped);
+            cx.list
+                .text(&shaped, Point::new(r.x0 + 8.0, baseline), p.text_secondary);
+        }
+    }
+
+    fn interactive(&self) -> bool {
+        true
+    }
+
+    fn cursor(&self) -> CursorKind {
+        if self.thumb_hover || self.dragging {
+            CursorKind::Default
+        } else if let Some(c) = self
+            .state()
+            .map(|s| s.cursor)
+            .filter(|&c| c != CursorKind::Default)
+        {
+            c
+        } else if self.state().is_some_and(|s| s.link) {
+            CursorKind::Pointer
+        } else {
+            CursorKind::Default
+        }
+    }
+
+    impl_as_any!();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(doc_height: f32) -> PageState {
+        PageState {
+            page: Some(PageView {
+                list: Arc::new(DisplayList::new()),
+                document_size: Size::new(800.0, doc_height),
+                background: Color::WHITE,
+                scroll_regions: Vec::new(),
+            }),
+            ..PageState::default()
+        }
+    }
+
+    #[test]
+    fn scrolling_is_clamped_and_animated() {
+        let view = Size::new(800.0, 600.0);
+        let mut s = state(2000.0);
+        s.scroll_to(Vec2::new(0.0, 5000.0), view, 0.0, false);
+        assert_eq!(s.scroll(0.0).y, 1400.0);
+        s.scroll_to(Vec2::new(0.0, -10.0), view, 1.0, true);
+        assert!(s.animating(1.05));
+        let mid = s.scroll(1.05).y;
+        assert!(mid > 0.0 && mid < 1400.0, "{mid}");
+        assert_eq!(s.scroll(2.0).y, 0.0);
+        // Short documents do not scroll.
+        let mut short = state(300.0);
+        short.scroll_to(Vec2::new(0.0, 100.0), view, 0.0, false);
+        assert_eq!(short.scroll(0.0).y, 0.0);
+    }
+
+    #[test]
+    fn thumb_geometry() {
+        let rect = Rect::new(0.0, 100.0, 800.0, 700.0);
+        let mut s = state(2400.0);
+        let t = s.thumb(rect, 0.0, false).expect("scrollable");
+        assert!((t.height() - 596.0 / 4.0).abs() < 0.5);
+        assert!((t.y0 - 102.0).abs() < 0.01);
+        s.scroll_to(Vec2::new(0.0, 1800.0), Size::new(800.0, 600.0), 0.0, false);
+        let t = s.thumb(rect, 0.0, true).expect("scrollable");
+        assert!((t.y1 - 698.0).abs() < 0.5);
+        assert_eq!(t.width(), THUMB_HOVER);
+        assert!(state(500.0).thumb(rect, 0.0, false).is_none());
+        assert!(s.drag_ratio(rect) > 1.0);
+    }
+}

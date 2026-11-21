@@ -1,0 +1,305 @@
+//! The request policy of `fetch()` and `XMLHttpRequest` (Fetch Standard).
+//!
+//! The renderer only shapes the request; the **network service enforces
+//! CORS** (see `rustomium_net::cors`), so a compromised renderer cannot read
+//! cross-origin data the server did not allow:
+//!
+//! - The request carries the document's origin, the request mode (`cors`,
+//!   `no-cors`, `same-origin`) and the credentials mode; forbidden headers
+//!   are dropped here and rejected again by the service's validation.
+//! - **Cross-origin `cors`** requests get a preflight from the service when
+//!   they are not simple (non-safelisted method or headers), with a
+//!   preflight cache; every response and redirect hop is CORS-checked and
+//!   the headers are filtered to the safelisted and exposed ones.
+//! - **`no-cors`** cross-origin responses come back opaque (status 0, no
+//!   headers, no body); **`same-origin`** rejects cross-origin URLs.
+//! - Mixed content (`http:` from an `https:` document) is blocked here, and
+//!   `file:` URLs only load from `file:` documents.
+
+use rustomium_net::{
+    CredentialsMode, Destination, FetchRequest, RequestMode, Response, ResponseType,
+};
+use rustomium_script::{NetRequest, NetResponse};
+use rustomium_url::Url;
+
+/// A request that passed the policy.
+#[derive(Debug, Clone)]
+pub(crate) struct Prepared {
+    pub(crate) request: FetchRequest,
+    /// `file:` / `data:` responses are always basic.
+    local: bool,
+}
+
+const FORBIDDEN_HEADERS: &[&str] = &[
+    "accept-charset",
+    "accept-encoding",
+    "access-control-request-headers",
+    "access-control-request-method",
+    "connection",
+    "content-length",
+    "cookie",
+    "cookie2",
+    "date",
+    "dnt",
+    "expect",
+    "host",
+    "keep-alive",
+    "origin",
+    "referer",
+    "set-cookie",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+    "via",
+];
+
+fn forbidden(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    FORBIDDEN_HEADERS.contains(&n.as_str()) || n.starts_with("proxy-") || n.starts_with("sec-")
+}
+
+fn referrer(document: &Url, target: &Url) -> Option<String> {
+    if !matches!(document.scheme(), "http" | "https") {
+        return None;
+    }
+    let doc_origin = document.origin();
+    if target.origin() == doc_origin {
+        let mut r = document.without_fragment();
+        r.set_username("");
+        r.set_password("");
+        Some(r.href())
+    } else if document.scheme() == "https" && target.scheme() == "http" {
+        None
+    } else {
+        Some(format!("{}/", doc_origin.ascii_serialization()))
+    }
+}
+
+/// Applies the policy to a script's request.
+pub(crate) fn prepare(document: &Url, req: &NetRequest) -> Result<Prepared, String> {
+    let url = Url::parse(&req.url).map_err(|_| format!("invalid URL {}", req.url))?;
+    let method = req.method.clone();
+    if ["CONNECT", "TRACE", "TRACK"]
+        .iter()
+        .any(|m| m.eq_ignore_ascii_case(&method))
+    {
+        return Err(format!("the {method} method is forbidden"));
+    }
+    let headers: Vec<(String, String)> = req
+        .headers
+        .iter()
+        .filter(|(k, _)| !forbidden(k))
+        .cloned()
+        .collect();
+    let mut request = FetchRequest::get(url.href())
+        .with_method(method.clone())
+        .with_destination(Destination::Other);
+    for (k, v) in &headers {
+        request = request.with_header(k, v);
+    }
+    if let Some(body) = &req.body
+        && method != "GET"
+        && method != "HEAD"
+    {
+        request = request.with_body(body.clone());
+    }
+    request.referrer = referrer(document, &url);
+    match url.scheme() {
+        "data" => {
+            return Ok(Prepared {
+                request: request.with_credentials(CredentialsMode::Omit),
+                local: true,
+            });
+        }
+        "file" => {
+            if document.scheme() != "file" {
+                return Err("file: URLs can only be fetched from file: documents".into());
+            }
+            // The network service only loads file: URLs for document
+            // destinations (the browser-side policy for local pages).
+            let mut request = request.with_destination(Destination::Document);
+            request.method = "GET".into();
+            request.body = None;
+            request.mode = RequestMode::Navigate;
+            return Ok(Prepared {
+                request,
+                local: true,
+            });
+        }
+        "http" | "https" => {}
+        s if rustomium_net::is_custom_scheme(s) => {
+            // Embedder schemes: only from documents of the same scheme;
+            // the embedder's handler answers (always a basic response).
+            if document.scheme() != s {
+                return Err(format!("{s}: URLs can only be fetched from {s}: documents"));
+            }
+            return Ok(Prepared {
+                request: request.with_credentials(CredentialsMode::Omit),
+                local: true,
+            });
+        }
+        other => return Err(format!("the {other}: scheme is not supported by fetch()")),
+    }
+    if document.scheme() == "https" && url.scheme() == "http" {
+        return Err(format!(
+            "Mixed Content: the page was loaded over HTTPS, but requested an insecure resource '{}'",
+            url.href()
+        ));
+    }
+    let mode = match req.mode.as_str() {
+        "same-origin" => RequestMode::SameOrigin,
+        "no-cors" => RequestMode::NoCors,
+        _ => RequestMode::Cors,
+    };
+    if mode == RequestMode::NoCors && !matches!(method.as_str(), "GET" | "HEAD" | "POST") {
+        return Err(format!("'{method}' is unsupported in no-cors mode"));
+    }
+    let credentials = match req.credentials.as_str() {
+        "omit" => CredentialsMode::Omit,
+        "include" => CredentialsMode::Include,
+        _ => CredentialsMode::SameOrigin,
+    };
+    request.mode = mode;
+    request.credentials = credentials;
+    request.origin = Some(document.origin().ascii_serialization());
+    Ok(Prepared {
+        request,
+        local: false,
+    })
+}
+
+fn headers_of(r: &Response) -> Vec<(String, String)> {
+    r.headers
+        .iter()
+        .map(|(k, v)| {
+            (
+                k.to_ascii_lowercase(),
+                String::from_utf8_lossy(v).into_owned(),
+            )
+        })
+        .filter(|(k, _)| k != "set-cookie" && k != "set-cookie2")
+        .collect()
+}
+
+/// Turns a network response (already filtered by the service's CORS layer)
+/// into what the script may see.
+pub(crate) fn finish(p: &Prepared, r: Response) -> Result<NetResponse, String> {
+    let kind = match r.response_type {
+        _ if p.local => "basic",
+        ResponseType::Basic => "basic",
+        ResponseType::Cors => "cors",
+        ResponseType::Opaque => "opaque",
+        ResponseType::OpaqueRedirect => "opaqueredirect",
+    };
+    if matches!(kind, "opaque" | "opaqueredirect") {
+        // The service already withheld everything; never expose more.
+        return Ok(NetResponse {
+            status: 0,
+            kind: kind.into(),
+            ..NetResponse::default()
+        });
+    }
+    Ok(NetResponse {
+        status: r.status,
+        status_text: r.status_text.clone(),
+        redirected: r.url_list.len() > 1,
+        headers: headers_of(&r),
+        url: r.url,
+        kind: kind.into(),
+        body: r.body,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn req(url: &str, method: &str, headers: &[(&str, &str)], mode: &str) -> NetRequest {
+        NetRequest {
+            method: method.into(),
+            url: url.into(),
+            headers: headers
+                .iter()
+                .map(|(k, v)| ((*k).into(), (*v).into()))
+                .collect(),
+            body: None,
+            mode: mode.into(),
+            credentials: "same-origin".into(),
+        }
+    }
+
+    fn response(url: &str, ty: ResponseType, headers: &[(&str, &str)]) -> Response {
+        let mut h = rustomium_net::Headers::new();
+        for (k, v) in headers {
+            h.append(k, v.as_bytes());
+        }
+        Response {
+            status: 200,
+            status_text: "OK".into(),
+            url: url.into(),
+            url_list: vec![url.into()],
+            headers: h,
+            http_version: "HTTP/1.1".into(),
+            response_type: ty,
+            body: b"hi".to_vec(),
+        }
+    }
+
+    #[test]
+    fn requests_carry_mode_origin_and_credentials() {
+        let doc = Url::parse("https://a.example/page").expect("url");
+        let p = prepare(
+            &doc,
+            &req(
+                "https://b.example/x",
+                "PUT",
+                &[("X-Custom", "1"), ("Cookie", "x")],
+                "cors",
+            ),
+        )
+        .expect("left to the network service");
+        assert_eq!(p.request.mode, RequestMode::Cors);
+        assert_eq!(p.request.origin.as_deref(), Some("https://a.example"));
+        assert_eq!(p.request.credentials, CredentialsMode::SameOrigin);
+        assert!(p.request.headers.contains("x-custom"));
+        assert!(!p.request.headers.contains("cookie"));
+        let p = prepare(&doc, &req("https://b.example/x", "GET", &[], "no-cors")).expect("ok");
+        assert_eq!(p.request.mode, RequestMode::NoCors);
+        assert!(prepare(&doc, &req("https://b.example/x", "PUT", &[], "no-cors")).is_err());
+        let p = prepare(&doc, &req("https://b.example/x", "GET", &[], "same-origin")).expect("ok");
+        assert_eq!(p.request.mode, RequestMode::SameOrigin);
+
+        // Mixed content and file: from the web are blocked.
+        assert!(prepare(&doc, &req("http://a.example/x", "GET", &[], "cors")).is_err());
+        assert!(prepare(&doc, &req("file:///etc/passwd", "GET", &[], "cors")).is_err());
+    }
+
+    #[test]
+    fn responses_follow_the_service_tainting() {
+        let doc = Url::parse("https://a.example/page").expect("url");
+        let p = prepare(&doc, &req("https://a.example/x", "GET", &[], "cors")).expect("ok");
+        let r = finish(
+            &p,
+            response(
+                "https://a.example/x",
+                ResponseType::Basic,
+                &[("set-cookie", "a=b"), ("x-a", "1")],
+            ),
+        )
+        .expect("ok");
+        assert_eq!(r.kind, "basic");
+        assert_eq!(r.headers, vec![("x-a".to_owned(), "1".to_owned())]);
+        let r = finish(&p, response("https://b.example/x", ResponseType::Cors, &[])).expect("ok");
+        assert_eq!((r.kind.as_str(), r.body.as_slice()), ("cors", &b"hi"[..]));
+        let r = finish(
+            &p,
+            response("https://b.example/x", ResponseType::Opaque, &[("x", "1")]),
+        )
+        .expect("ok");
+        assert_eq!(
+            (r.status, r.body.len(), r.headers.len(), r.kind.as_str()),
+            (0, 0, 0, "opaque")
+        );
+    }
+}

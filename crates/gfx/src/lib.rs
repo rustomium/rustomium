@@ -1,0 +1,72 @@
+//! GPU device, surface management and 2D rasterization.
+//!
+//! - [`DisplayList`] is the scene description emitted by the paint crate and
+//!   the browser UI: fills/strokes of rects, rounded rects and paths, borders,
+//!   linear/radial/sweep gradients (optionally repeating), box shadows,
+//!   glyph runs, images (scaled or tiled), clips, alpha masks, transforms
+//!   and opacity groups. It uses plain-data types ([`geom`]) that
+//!   do not leak the rasterizer's API.
+//! - [`GpuRenderer`] rasterizes with Vello (compute shaders on `wgpu`) and
+//!   presents to window surfaces; [`TextureRenderer`] renders into textures
+//!   of a device the embedder owns. Both need the `gpu` feature (default).
+//! - [`CpuRenderer`] rasterizes with Vello CPU for headless screenshots,
+//!   tests and CI machines without a GPU.
+//!
+//! [`transfer`] moves display lists between processes (fonts and images
+//! by content hash, each crossing once per connection).
+//!
+//! Both renderers go through one shared encoder, so a display list produces
+//! the same picture on either path.
+//!
+//! No `unsafe` is needed: surfaces are created from safe raw-window-handle
+//! owners (e.g. `Arc<winit::window::Window>`).
+
+#![forbid(unsafe_code)]
+
+mod cpu;
+mod display_list;
+mod encode;
+pub mod geom;
+#[cfg(feature = "gpu")]
+mod gpu;
+mod image;
+mod path;
+pub mod transfer;
+
+pub use cpu::CpuRenderer;
+pub use display_list::{
+    Border, BoxShadow, Brush, DisplayItem, DisplayList, FillRule, Glyph, GlyphRun, Gradient,
+    GradientKind, GradientStop, ImageSmoothing, LineCap, LineJoin, Shape, StrokeStyle,
+};
+pub use geom::{Affine, Color, CornerRadii, Insets, Point, Rect, Size, Vec2};
+#[cfg(feature = "gpu")]
+pub use gpu::{GpuRenderer, TextureRenderer, WindowSurface};
+pub use image::{Image, ImageDiff, RgbaImage};
+pub use path::{Path, PathEl};
+/// The `wgpu` version this crate renders with (hosts that pass their own
+/// devices and textures to [`TextureRenderer`] must use the same one).
+#[cfg(feature = "gpu")]
+pub use wgpu;
+
+/// Errors reported by this crate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GfxError {
+    /// GPU initialization or rendering failed.
+    Gpu(String),
+    /// PNG encoding or decoding failed.
+    Png(String),
+    /// File I/O failed.
+    Io(String),
+}
+
+impl std::fmt::Display for GfxError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            GfxError::Gpu(e) => write!(f, "GPU error: {e}"),
+            GfxError::Png(e) => write!(f, "PNG error: {e}"),
+            GfxError::Io(e) => write!(f, "I/O error: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for GfxError {}

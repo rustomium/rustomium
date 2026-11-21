@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>layout</title>
+<style>
+html, body { margin: 0; padding: 0; }
+#outer { position: relative; margin: 20px 0 0 30px; padding: 10px; border: 5px solid black; width: 200px; height: 100px; }
+#inner { width: 50px; height: 20px; margin-left: 7px; background: red; }
+#hidden { display: none; }
+#tall { height: 2000px; }
+</style>
+</head>
+<body>
+<div id="outer"><div id="inner"></div></div>
+<div id="hidden">x</div>
+<div id="tall"></div>
+<script>
+  var r = document.getElementById('outer').getBoundingClientRect();
+  var inner = document.getElementById('inner');
+  var ir = inner.getBoundingClientRect();
+  var cs = getComputedStyle(inner);
+  var hit = document.elementFromPoint(ir.left + 2, ir.top + 2);
+  var out = [
+    'outer=' + [r.left, r.top, r.width, r.height].join(':'),
+    'inner=' + [ir.left, ir.top, ir.width, ir.height].join(':'),
+    'offset=' + [inner.offsetLeft, inner.offsetTop, inner.offsetWidth, inner.offsetHeight, inner.offsetParent.id].join(':'),
+    'client=' + [document.getElementById('outer').clientWidth, document.getElementById('outer').clientTop].join(':'),
+    'cs=' + [cs.width, cs.backgroundColor, cs.display, cs.marginLeft].join(':'),
+    'hidden=' + [document.getElementById('hidden').getBoundingClientRect().width, document.getElementById('hidden').offsetParent].join(':'),
+    'hit=' + (hit && hit.id),
+    'win=' + [innerWidth, innerHeight, devicePixelRatio].join(':'),
+    'mq=' + [matchMedia('(min-width: 500px)').matches, matchMedia('(max-width: 500px)').matches].join(':'),
+    'scrollH=' + (document.documentElement.scrollHeight > 2000),
+  ];
+  // A DOM change makes layout stale; the next query relays out.
+  inner.style.width = '80px';
+  out.push('after=' + inner.getBoundingClientRect().width + ':' + inner.offsetWidth);
+  document.title = out.join(' ');
+</script>
+</body>
+</html>

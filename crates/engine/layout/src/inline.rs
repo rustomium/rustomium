@@ -1,0 +1,1966 @@
+//! Inline formatting context: white-space processing, shaping, line
+//! breaking, line box construction, vertical alignment, text alignment and
+//! bidi reordering.
+//!
+//! - CSS 2 §9.4.2 (inline formatting contexts): <https://www.w3.org/TR/CSS2/visuren.html#inline-formatting>
+//! - CSS 2 §10.8 (line height, `vertical-align`): <https://www.w3.org/TR/CSS2/visudet.html#line-height>
+//! - CSS Text 3 §4 (white space processing): <https://drafts.csswg.org/css-text-3/#white-space-processing>
+//! - CSS Text 3 §5 (line breaking), §7 (`text-align`), §8 (spacing): <https://drafts.csswg.org/css-text-3/>
+//! - UAX #14 line breaking and UAX #9 bidi via `rustomium-text`.
+//!
+//! # Approach
+//!
+//! The inline content of a block container is flattened into one paragraph
+//! string (after white-space collapsing and `text-transform`) plus a list of
+//! items (text runs, inline box start/end, atomic inlines as U+FFFC, forced
+//! breaks as `\n`, floats and abspos placeholders). Each text item is shaped
+//! once (split by bidi level), giving per-byte advances; line breaking then
+//! walks the UAX #14 opportunities greedily with prefix sums, so breaking is
+//! linear in the paragraph length. Lines slice the shaped glyphs (no
+//! reshaping), so measured and painted widths agree.
+//!
+//! Bidi is basic: levels are resolved for the whole paragraph, text is
+//! shaped per level run, and each line reorders its items per nesting level
+//! (rule L2 on item levels).
+
+use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use rustomium_style::computed::{
+    ComputedValues, Direction, TextAlign, TextTransform, TextWrapMode, VerticalAlign,
+    WhiteSpaceCollapse,
+};
+use rustomium_text::bidi::{BaseDirection, BidiLevels, visual_order};
+use rustomium_text::{Font, ShapedText, segment};
+
+use crate::block::{self, Bfc, Cb, Flow, PendingAbs, offset_pending, relative_offset};
+use crate::box_tree::{BoxId, BoxKind};
+use crate::context::{IntrinsicSizes, LayoutContext};
+use crate::fragment::{
+    BoxFragment, BoxFragmentKind, Fragment, LineFragment, PositionedGlyph, TextFragment,
+    TextOffsets, TextRun,
+};
+use crate::geom::{Edges, Point, Rect};
+use crate::intrinsic::{intrinsic_sizes, margin_horizontal};
+use crate::sizing;
+
+/// A collapsible space (removed at line start/end).
+const COLLAPSIBLE: u8 = 1;
+/// A preserved space that hangs at the end of a line (`pre-wrap`).
+const HANG: u8 = 2;
+/// No soft wrap opportunity after this byte.
+const NOWRAP: u8 = 4;
+/// A forced line break character.
+const NEWLINE: u8 = 8;
+/// `overflow-wrap`-style emergency breaks are allowed in this text.
+const BREAK_ANYWHERE: u8 = 16;
+
+const EPS: f32 = 0.01;
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Glyph {
+    run: u16,
+    id: u32,
+    /// Absolute byte offset of the glyph's cluster in the paragraph.
+    cluster: u32,
+    adv: f32,
+    dx: f32,
+    dy: f32,
+}
+
+/// A shaped run of one text item with one bidi level.
+#[derive(Debug)]
+pub(crate) struct Piece {
+    range: Range<usize>,
+    level: u8,
+    fonts: Vec<(Font, f32)>,
+    /// Glyphs in visual order.
+    glyphs: Vec<Glyph>,
+}
+
+#[derive(Debug)]
+pub(crate) struct TextItem {
+    box_id: BoxId,
+    style: Arc<ComputedValues>,
+    pieces: Vec<Piece>,
+}
+
+#[derive(Debug)]
+pub(crate) enum ItemKind {
+    Text(TextItem),
+    Start(BoxId),
+    End(BoxId),
+    Atomic(BoxId),
+    Float(BoxId),
+    Abspos(BoxId),
+    Newline,
+    Marker(BoxId),
+}
+
+#[derive(Debug)]
+pub(crate) struct Item {
+    kind: ItemKind,
+    range: Range<usize>,
+}
+
+/// Width-independent inline content of one block container.
+#[derive(Debug)]
+pub(crate) struct Prepared {
+    text: String,
+    /// Source data offsets per byte of `text` (see `Collector::src`).
+    src: Vec<u32>,
+    items: Vec<Item>,
+    /// Text advance per byte (non-zero at cluster starts), `len + 1` entries.
+    base_adv: Vec<f32>,
+    /// Prefix sums of `base_adv`.
+    pre_text: Vec<f64>,
+    flags: Vec<u8>,
+    /// Allowed break opportunities `(offset, mandatory)`, ending with `text.len()`.
+    breaks: Vec<(usize, bool)>,
+    /// Bidi level per byte when the paragraph needs bidi.
+    levels: Option<Vec<u8>>,
+    base_level: u8,
+    has_content: bool,
+}
+
+fn is_rtl_char(c: char) -> bool {
+    matches!(c as u32,
+        0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF
+        | 0x200F | 0x202B | 0x202E | 0x2067)
+}
+
+fn transform_text(s: &str, t: TextTransform, prev: Option<char>) -> String {
+    match t {
+        TextTransform::None => s.to_owned(),
+        TextTransform::Uppercase => s.to_uppercase(),
+        TextTransform::Lowercase => s.to_lowercase(),
+        TextTransform::Capitalize => {
+            let mut out = String::with_capacity(s.len());
+            let mut prev_word =
+                prev.is_some_and(|p| p.is_alphanumeric() || p == '\'' || p == '\u{2019}');
+            for c in s.chars() {
+                if c.is_alphabetic() && !prev_word {
+                    out.extend(c.to_uppercase());
+                } else {
+                    out.push(c);
+                }
+                prev_word = c.is_alphanumeric() || c == '\'' || c == '\u{2019}';
+            }
+            out
+        }
+    }
+}
+
+struct Collector {
+    text: String,
+    flags: Vec<u8>,
+    /// Per byte of `text`: the byte offset in the source text box's data
+    /// (for mapping fragments back to DOM offsets).
+    src: Vec<u32>,
+    /// The source offset recorded by the next `append`.
+    cur_src: u32,
+    items: Vec<Item>,
+    prev_collapsible: bool,
+    column: usize,
+}
+
+impl Collector {
+    fn append(&mut self, c: char, flags: u8) {
+        let start = self.text.len();
+        self.text.push(c);
+        for _ in start..self.text.len() {
+            self.flags.push(flags);
+            self.src.push(self.cur_src);
+        }
+    }
+
+    fn zero(&mut self, kind: ItemKind) {
+        let o = self.text.len();
+        self.items.push(Item { kind, range: o..o });
+    }
+
+    fn newline(&mut self) {
+        let o = self.text.len();
+        self.append('\n', NEWLINE);
+        self.items.push(Item {
+            kind: ItemKind::Newline,
+            range: o..o + 1,
+        });
+        self.column = 0;
+    }
+
+    fn push_text(&mut self, box_id: BoxId, style: &Arc<ComputedValues>, raw: &str) {
+        let prev = self.text.chars().next_back();
+        let transformed = transform_text(raw, style.text_transform, prev);
+        // Source offsets per transformed char (1:1 unless the transform
+        // changed the number of chars).
+        let raw_offsets: Vec<u32> = if transformed.len() == raw.len() || {
+            transformed.chars().count() == raw.chars().count()
+        } {
+            raw.char_indices().map(|(i, _)| i as u32).collect()
+        } else {
+            Vec::new()
+        };
+        let mode = style.white_space_collapse;
+        let wrap = style.text_wrap_mode == TextWrapMode::Wrap;
+        let base = (if wrap { 0 } else { NOWRAP }) | overflow_wrap_flag(style);
+        let mut seg_start = self.text.len();
+        let close = |c: &mut Collector, seg_start: usize| {
+            if c.text.len() > seg_start {
+                c.items.push(Item {
+                    kind: ItemKind::Text(TextItem {
+                        box_id,
+                        style: style.clone(),
+                        pieces: Vec::new(),
+                    }),
+                    range: seg_start..c.text.len(),
+                });
+            }
+        };
+        for (ci, c) in transformed.chars().enumerate() {
+            self.cur_src = raw_offsets.get(ci).copied().unwrap_or(0);
+            match mode {
+                WhiteSpaceCollapse::Collapse | WhiteSpaceCollapse::PreserveBreaks => {
+                    if c == '\n' && mode == WhiteSpaceCollapse::PreserveBreaks {
+                        close(self, seg_start);
+                        self.newline();
+                        seg_start = self.text.len();
+                        self.prev_collapsible = true;
+                        continue;
+                    }
+                    if matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}') {
+                        if !self.prev_collapsible {
+                            self.append(' ', base | COLLAPSIBLE);
+                            self.prev_collapsible = true;
+                        }
+                    } else {
+                        self.append(c, base);
+                        self.prev_collapsible = false;
+                    }
+                }
+                WhiteSpaceCollapse::Preserve
+                | WhiteSpaceCollapse::BreakSpaces
+                | WhiteSpaceCollapse::PreserveSpaces => {
+                    let breaks = mode != WhiteSpaceCollapse::PreserveSpaces;
+                    let hang = if wrap && mode != WhiteSpaceCollapse::BreakSpaces {
+                        HANG
+                    } else {
+                        0
+                    };
+                    match c {
+                        '\n' if breaks => {
+                            close(self, seg_start);
+                            self.newline();
+                            seg_start = self.text.len();
+                        }
+                        '\r' => {}
+                        '\t' => {
+                            let n = 8 - self.column % 8;
+                            for _ in 0..n {
+                                self.append(' ', base | hang);
+                            }
+                            self.column += n;
+                        }
+                        ' ' | '\n' => {
+                            self.append(' ', base | hang);
+                            self.column += 1;
+                        }
+                        c => {
+                            self.append(c, base);
+                            self.column += 1;
+                        }
+                    }
+                    self.prev_collapsible = false;
+                }
+            }
+        }
+        close(self, seg_start);
+    }
+}
+
+/// `overflow-wrap: anywhere | break-word` allows emergency breaks.
+fn overflow_wrap_flag(style: &ComputedValues) -> u8 {
+    use rustomium_style::computed::OverflowWrap;
+    match style.overflow_wrap {
+        OverflowWrap::Normal => 0,
+        OverflowWrap::Anywhere | OverflowWrap::BreakWord => BREAK_ANYWHERE,
+    }
+}
+
+fn collect(ctx: &LayoutContext<'_>, id: BoxId, c: &mut Collector, depth: usize) {
+    let tree = ctx.tree;
+    for &child in &tree.get(id).children {
+        let b = tree.get(child);
+        match &b.kind {
+            BoxKind::Text(t) => c.push_text(child, &b.style, t),
+            BoxKind::LineBreak => {
+                c.newline();
+                c.prev_collapsible = true;
+            }
+            BoxKind::Inline => {
+                if b.pseudo == Some(crate::box_tree::PseudoElement::Marker)
+                    && b.style.list_style_position
+                        == rustomium_style::computed::ListStylePosition::Outside
+                {
+                    c.zero(ItemKind::Marker(child));
+                } else {
+                    c.zero(ItemKind::Start(child));
+                    if depth < crate::box_tree::MAX_DEPTH * 2 {
+                        collect(ctx, child, c, depth + 1);
+                    }
+                    c.zero(ItemKind::End(child));
+                }
+            }
+            _ => {
+                if b.is_absolutely_positioned() {
+                    c.zero(ItemKind::Abspos(child));
+                } else if b.is_float() {
+                    c.zero(ItemKind::Float(child));
+                } else {
+                    let o = c.text.len();
+                    c.append('\u{FFFC}', 0);
+                    c.items.push(Item {
+                        kind: ItemKind::Atomic(child),
+                        range: o..c.text.len(),
+                    });
+                    c.prev_collapsible = false;
+                }
+            }
+        }
+    }
+}
+
+/// Builds (or fetches) the prepared inline content of block container `id`.
+pub(crate) fn prepared(ctx: &mut LayoutContext<'_>, id: BoxId) -> Rc<Prepared> {
+    if let Some(p) = ctx.prepared_cache.get(&id) {
+        return p.clone();
+    }
+    let p = Rc::new(prepare(ctx, id));
+    ctx.prepared_cache.insert(id, p.clone());
+    p
+}
+
+fn prepare(ctx: &mut LayoutContext<'_>, id: BoxId) -> Prepared {
+    let container = ctx.tree.get(id).style.clone();
+    let mut c = Collector {
+        text: String::new(),
+        flags: Vec::new(),
+        items: Vec::new(),
+        src: Vec::new(),
+        cur_src: 0,
+        prev_collapsible: true,
+        column: 0,
+    };
+    collect(ctx, id, &mut c, 0);
+    let Collector {
+        text,
+        flags,
+        mut items,
+        src,
+        ..
+    } = c;
+
+    let base_rtl = container.direction == Direction::Rtl;
+    let needs_bidi = base_rtl || text.chars().any(is_rtl_char);
+    let (levels, base_level) = if needs_bidi {
+        let bl = BidiLevels::new(
+            &text,
+            if base_rtl {
+                BaseDirection::Rtl
+            } else {
+                BaseDirection::Ltr
+            },
+        );
+        let base = bl.base_level;
+        (Some(bl.levels), base)
+    } else {
+        (None, 0)
+    };
+
+    let mut base_adv = vec![0.0f32; text.len() + 1];
+    for item in &mut items {
+        let ItemKind::Text(t) = &mut item.kind else {
+            continue;
+        };
+        let info = ctx.font_info(&t.style);
+        let mut start = item.range.start;
+        while start < item.range.end {
+            let level = levels.as_ref().map_or(0, |l| l[start]);
+            let mut end = start;
+            for (i, ch) in text[start..item.range.end].char_indices() {
+                let o = start + i;
+                if levels.as_ref().map_or(0, |l| l[o]) != level {
+                    break;
+                }
+                end = o + ch.len_utf8();
+            }
+            if end == start {
+                end = start + text[start..].chars().next().map_or(1, char::len_utf8);
+            }
+            let dir = if level % 2 == 1 {
+                BaseDirection::Rtl
+            } else {
+                BaseDirection::Ltr
+            };
+            let shaped = ctx
+                .fonts
+                .shape_with_direction(&text[start..end], &info.style, dir);
+            let mut piece = piece_from_shaped(&shaped, start, end, level);
+            apply_spacing(&mut piece, &text, &t.style);
+            for g in &piece.glyphs {
+                base_adv[g.cluster as usize] += g.adv;
+            }
+            t.pieces.push(piece);
+            start = end;
+        }
+    }
+    let mut pre_text = Vec::with_capacity(base_adv.len() + 1);
+    let mut acc = 0.0f64;
+    pre_text.push(0.0);
+    for a in &base_adv {
+        acc += f64::from(*a);
+        pre_text.push(acc);
+    }
+
+    let mut breaks: Vec<(usize, bool)> = segment::line_breaks(&text)
+        .into_iter()
+        .filter(|b| b.mandatory || b.offset == 0 || flags[b.offset - 1] & NOWRAP == 0)
+        .map(|b| (b.offset, b.mandatory))
+        .collect();
+    if breaks.last().is_none_or(|b| b.0 != text.len()) {
+        breaks.push((text.len(), true));
+    }
+
+    let tree = ctx.tree;
+    let has_content = flags.iter().any(|f| f & COLLAPSIBLE == 0)
+        || items.iter().any(|i| match i.kind {
+            ItemKind::Atomic(_) | ItemKind::Marker(_) | ItemKind::Newline => true,
+            ItemKind::Start(b) => has_horizontal_mbp(&tree.get(b).style),
+            _ => false,
+        });
+
+    Prepared {
+        text,
+        src,
+        items,
+        base_adv,
+        pre_text,
+        flags,
+        breaks,
+        levels,
+        base_level,
+        has_content,
+    }
+}
+
+fn has_horizontal_mbp(style: &ComputedValues) -> bool {
+    let m = |v| match v {
+        rustomium_style::computed::LengthPercentageAuto::LengthPercentage(l) => {
+            l.px != 0.0 || l.fraction != 0.0
+        }
+        _ => false,
+    };
+    let p = |l: rustomium_style::computed::LengthPercentage| l.px != 0.0 || l.fraction != 0.0;
+    style.border.left.width > 0.0
+        || style.border.right.width > 0.0
+        || p(style.padding.left)
+        || p(style.padding.right)
+        || m(style.margin.left)
+        || m(style.margin.right)
+}
+
+fn piece_from_shaped(shaped: &ShapedText, start: usize, end: usize, level: u8) -> Piece {
+    let mut fonts: Vec<(Font, f32)> = Vec::new();
+    let mut glyphs = Vec::new();
+    for run in &shaped.runs {
+        let idx = match fonts
+            .iter()
+            .position(|(f, s)| *f == run.font && *s == run.size)
+        {
+            Some(i) => i,
+            None => {
+                fonts.push((run.font.clone(), run.size));
+                fonts.len() - 1
+            }
+        };
+        for g in &run.glyphs {
+            let cluster = (start + g.cluster as usize).min(end.saturating_sub(1));
+            glyphs.push(Glyph {
+                run: u16::try_from(idx).unwrap_or(u16::MAX),
+                id: g.id,
+                cluster: u32::try_from(cluster).unwrap_or(u32::MAX),
+                adv: g.x_advance,
+                dx: g.x_offset,
+                dy: g.y_offset,
+            });
+        }
+    }
+    Piece {
+        range: start..end,
+        level,
+        fonts,
+        glyphs,
+    }
+}
+
+/// `letter-spacing` after every cluster, `word-spacing` after word separators
+/// (CSS Text 3 §8).
+fn apply_spacing(piece: &mut Piece, text: &str, style: &ComputedValues) {
+    let ls = if style.letter_spacing.is_finite() {
+        style.letter_spacing
+    } else {
+        0.0
+    };
+    let ws = if style.word_spacing.is_finite() {
+        style.word_spacing
+    } else {
+        0.0
+    };
+    if ls == 0.0 && ws == 0.0 {
+        return;
+    }
+    let n = piece.glyphs.len();
+    for i in 0..n {
+        let cluster = piece.glyphs[i].cluster;
+        let last_of_cluster = i + 1 == n || piece.glyphs[i + 1].cluster != cluster;
+        if !last_of_cluster {
+            continue;
+        }
+        let mut extra = ls;
+        if matches!(
+            text[cluster as usize..].chars().next(),
+            Some(' ' | '\u{a0}')
+        ) {
+            extra += ws;
+        }
+        piece.glyphs[i].adv += extra;
+    }
+}
+
+/// Horizontal margin+border+padding of an inline box: `(left, right)`.
+fn inline_edges(style: &ComputedValues, cb_width: f32) -> (Edges, Edges, Edges) {
+    let m = sizing::margins_auto_zero(style, cb_width);
+    let b = sizing::border(style);
+    let p = sizing::padding(style, cb_width);
+    (m, b, p)
+}
+
+fn prev_char_start(text: &str, o: usize) -> usize {
+    text[..o].char_indices().next_back().map_or(0, |(i, _)| i)
+}
+
+/// Content-box min/max-content sizes of an inline formatting context.
+pub(crate) fn intrinsic_inline_sizes(ctx: &mut LayoutContext<'_>, id: BoxId) -> IntrinsicSizes {
+    let prep = prepared(ctx, id);
+    let n = prep.text.len();
+    let mut adv_min = prep.base_adv.clone();
+    let mut adv_max = prep.base_adv.clone();
+    let mut starts: Vec<(BoxId, usize)> = Vec::new();
+    let mut float_min: f32 = 0.0;
+    let mut float_max: f32 = 0.0;
+    for item in &prep.items {
+        match item.kind {
+            ItemKind::Atomic(b) => {
+                let s = intrinsic_sizes(ctx, b);
+                let mh = margin_horizontal(&ctx.tree.get(b).style);
+                adv_min[item.range.start] += s.min + mh;
+                adv_max[item.range.start] += s.max + mh;
+            }
+            ItemKind::Float(b) => {
+                let s = intrinsic_sizes(ctx, b);
+                let mh = margin_horizontal(&ctx.tree.get(b).style);
+                float_min = float_min.max(s.min + mh);
+                float_max += s.max + mh;
+            }
+            ItemKind::Start(b) => {
+                starts.push((b, item.range.start));
+                let bx = ctx.tree.get(b);
+                if bx.first_part {
+                    let (m, bo, p) = inline_edges(&bx.style, 0.0);
+                    let e = m.left + bo.left + p.left;
+                    adv_min[item.range.start] += e;
+                    adv_max[item.range.start] += e;
+                }
+            }
+            ItemKind::End(b) => {
+                let start = starts.pop().map_or(item.range.start, |s| s.1);
+                let bx = ctx.tree.get(b);
+                if bx.last_part {
+                    let (m, bo, p) = inline_edges(&bx.style, 0.0);
+                    let e = m.right + bo.right + p.right;
+                    let at = if item.range.start > start {
+                        prev_char_start(&prep.text, item.range.start)
+                    } else {
+                        item.range.start
+                    };
+                    adv_min[at] += e;
+                    adv_max[at] += e;
+                }
+            }
+            _ => {}
+        }
+    }
+    let prefix = |adv: &[f32]| {
+        let mut v = Vec::with_capacity(adv.len() + 1);
+        let mut acc = 0.0f64;
+        v.push(0.0);
+        for a in adv {
+            acc += f64::from(*a);
+            v.push(acc);
+        }
+        v
+    };
+    let pmin = prefix(&adv_min);
+    let pmax = prefix(&adv_max);
+    let measure = |pre: &[f64], s: usize, e: usize| -> f32 {
+        let (a, b) = trimmed(&prep.flags, s, e);
+        let b_idx = if e == n && b == n { n + 1 } else { b };
+        (pre[b_idx.max(a)] - pre[a]) as f32
+    };
+    let style = ctx.tree.get(id).style.clone();
+    let indent = sizing::lp(style.text_indent, 0.0);
+    let mut min: f32 = 0.0;
+    let mut max: f32 = 0.0;
+    let mut prev = 0;
+    let mut line_start = 0;
+    let mut first = true;
+    for &(b, mandatory) in &prep.breaks {
+        let w = measure(&pmin, prev, b);
+        min = min.max(w + if first && prev == 0 { indent } else { 0.0 });
+        prev = b;
+        if mandatory {
+            let w = measure(&pmax, line_start, b) + if first { indent } else { 0.0 };
+            max = max.max(w);
+            line_start = b;
+            first = false;
+        }
+    }
+    IntrinsicSizes {
+        min: min.max(float_min).max(0.0),
+        max: (max + float_max).max(min).max(0.0),
+    }
+}
+
+/// The trimmed content range of `[s, e)`: leading collapsible spaces and
+/// trailing collapsible/hanging spaces and forced breaks removed.
+fn trimmed(flags: &[u8], s: usize, e: usize) -> (usize, usize) {
+    let mut a = s;
+    while a < e && flags[a] & COLLAPSIBLE != 0 {
+        a += 1;
+    }
+    let mut b = e;
+    while b > a && flags[b - 1] & (COLLAPSIBLE | HANG | NEWLINE) != 0 {
+        b -= 1;
+    }
+    (a, b)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Deferred {
+    Top,
+    Bottom,
+}
+
+#[derive(Debug)]
+enum NodeKind {
+    Root,
+    Inline {
+        box_id: BoxId,
+        has_left: bool,
+        has_right: bool,
+    },
+    Text {
+        item: usize,
+        piece: usize,
+        range: Range<usize>,
+    },
+    Atomic {
+        item: usize,
+    },
+    Marker {
+        box_id: BoxId,
+    },
+    Anchor {
+        box_id: BoxId,
+    },
+}
+
+#[derive(Debug)]
+struct Node {
+    kind: NodeKind,
+    children: Vec<Node>,
+    /// Left edge of the margin box (line coordinates).
+    x: f32,
+    /// Margin-box width.
+    width: f32,
+    /// Baseline relative to the root baseline (positive is down).
+    baseline: f32,
+    /// Extent above / below own baseline (layout bounds).
+    above: f32,
+    below: f32,
+    level: u8,
+    deferred: Option<Deferred>,
+}
+
+impl Node {
+    fn new(kind: NodeKind) -> Self {
+        Node {
+            kind,
+            children: Vec::new(),
+            x: 0.0,
+            width: 0.0,
+            baseline: 0.0,
+            above: 0.0,
+            below: 0.0,
+            level: 0,
+            deferred: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Parent {
+    baseline: f32,
+    ascent: f32,
+    descent: f32,
+    x_height: f32,
+    size: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Ext {
+    top: f32,
+    bottom: f32,
+}
+
+impl Ext {
+    fn add(&mut self, top: f32, bottom: f32) {
+        self.top = self.top.min(top);
+        self.bottom = self.bottom.max(bottom);
+    }
+}
+
+struct InlineLayout<'p> {
+    prep: &'p Prepared,
+    container: Arc<ComputedValues>,
+    content_x: f32,
+    cb: Cb,
+    /// Prefix sums of advances including inline edges and atomic widths.
+    pre: Vec<f64>,
+    atomics: Vec<Option<BoxFragment>>,
+    floats: Vec<Option<BoxFragment>>,
+    item_cursor: usize,
+    open: Vec<BoxId>,
+    out: Vec<Fragment>,
+    pending: Vec<PendingAbs>,
+    last_baseline: Option<f32>,
+    /// Start/end edges of the current line (line coordinates).
+    line_left: f32,
+    line_right: f32,
+}
+
+impl InlineLayout<'_> {
+    fn n(&self) -> usize {
+        self.prep.text.len()
+    }
+
+    /// Width of `[s, e)` for line breaking (trimmed, with edges and atomics).
+    fn measure(&self, s: usize, e: usize) -> f32 {
+        let (a, b) = trimmed(&self.prep.flags, s, e);
+        let n = self.n();
+        let b_idx = if e == n && b == n { n + 1 } else { b };
+        (self.pre[b_idx.max(a)] - self.pre[a]) as f32
+    }
+
+    fn text_width(&self, range: &Range<usize>) -> f32 {
+        (self.prep.pre_text[range.end] - self.prep.pre_text[range.start]) as f32
+    }
+}
+
+/// Lays out the inline content of block container `id` into line boxes.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn layout_inline_content(
+    ctx: &mut LayoutContext<'_>,
+    id: BoxId,
+    bfc: &mut Bfc,
+    flow: &mut Flow,
+    content_x: f32,
+    cb: Cb,
+    out: &mut Vec<Fragment>,
+    pending: &mut Vec<PendingAbs>,
+    baseline: &mut Option<f32>,
+) {
+    let prep = prepared(ctx, id);
+    let container = ctx.tree.get(id).style.clone();
+    let n = prep.text.len();
+
+    // Per-layout advances: text + inline edges + atomic margin boxes.
+    let mut adv = prep.base_adv.clone();
+    let mut atomics: Vec<Option<BoxFragment>> = Vec::with_capacity(prep.items.len());
+    let mut floats: Vec<Option<BoxFragment>> = Vec::with_capacity(prep.items.len());
+    let mut starts: Vec<usize> = Vec::new();
+    let mut atomic_pending: Vec<(usize, Vec<PendingAbs>)> = Vec::new();
+    for (i, item) in prep.items.iter().enumerate() {
+        let mut atomic = None;
+        let mut float = None;
+        match item.kind {
+            ItemKind::Atomic(b) => {
+                let (mut frag, pend) = block::layout_atomic(ctx, b, cb);
+                let st = &ctx.tree.get(b).style;
+                // (Form-control widgets keep their text baseline even though
+                // the UA stylesheet clips their overflow.)
+                let widget = matches!(
+                    ctx.tree.get(b).kind,
+                    crate::box_tree::BoxKind::Replaced(crate::box_tree::Replaced {
+                        kind: crate::box_tree::ReplacedKind::Widget,
+                        ..
+                    })
+                );
+                if !widget
+                    && (st.overflow_x != rustomium_style::computed::Overflow::Visible
+                        || st.overflow_y != rustomium_style::computed::Overflow::Visible)
+                {
+                    frag.baseline = None;
+                }
+                adv[item.range.start] += (frag.rect.width + frag.margin.horizontal()).max(0.0);
+                if !pend.is_empty() {
+                    atomic_pending.push((i, pend));
+                }
+                atomic = Some(frag);
+            }
+            ItemKind::Float(b) => {
+                let (frag, pend) = block::layout_atomic(ctx, b, cb);
+                if !pend.is_empty() {
+                    atomic_pending.push((i, pend));
+                }
+                float = Some(frag);
+            }
+            ItemKind::Start(b) => {
+                starts.push(item.range.start);
+                let bx = ctx.tree.get(b);
+                if bx.first_part {
+                    let (m, bo, p) = inline_edges(&bx.style, cb.width);
+                    let rtl = bx.style.direction == Direction::Rtl;
+                    adv[item.range.start] += if rtl {
+                        m.right + bo.right + p.right
+                    } else {
+                        m.left + bo.left + p.left
+                    };
+                }
+            }
+            ItemKind::End(b) => {
+                let start = starts.pop().unwrap_or(item.range.start);
+                let bx = ctx.tree.get(b);
+                if bx.last_part {
+                    let (m, bo, p) = inline_edges(&bx.style, cb.width);
+                    let rtl = bx.style.direction == Direction::Rtl;
+                    let e = if rtl {
+                        m.left + bo.left + p.left
+                    } else {
+                        m.right + bo.right + p.right
+                    };
+                    let at = if item.range.start > start {
+                        prev_char_start(&prep.text, item.range.start)
+                    } else {
+                        item.range.start
+                    };
+                    adv[at] += e;
+                }
+            }
+            _ => {}
+        }
+        atomics.push(atomic);
+        floats.push(float);
+    }
+    let mut pre = Vec::with_capacity(n + 2);
+    let mut acc = 0.0f64;
+    pre.push(0.0);
+    for a in &adv {
+        acc += f64::from(*a);
+        pre.push(acc);
+    }
+
+    let mut st = InlineLayout {
+        prep: &prep,
+        container: container.clone(),
+        content_x,
+        cb,
+        pre,
+        atomics,
+        floats,
+        item_cursor: 0,
+        open: Vec::new(),
+        out: Vec::new(),
+        pending: Vec::new(),
+        last_baseline: None,
+        line_left: 0.0,
+        line_right: 0.0,
+    };
+    // Pending abspos inside atomics/floats are attached when the box is placed.
+    let mut atomic_pending_map: Vec<Option<Vec<PendingAbs>>> =
+        (0..prep.items.len()).map(|_| None).collect();
+    for (i, p) in atomic_pending {
+        atomic_pending_map[i] = Some(p);
+    }
+
+    let root_lh = ctx.line_height(&container);
+    let rtl = container.direction == Direction::Rtl;
+    let indent = sizing::lp(container.text_indent, cb.width);
+
+    let mut y = if prep.has_content {
+        flow.resolve()
+    } else {
+        flow.hypothetical_y()
+    };
+
+    let float_items: Vec<usize> = prep
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(_, it)| matches!(it.kind, ItemKind::Float(_)))
+        .map(|(i, _)| i)
+        .collect();
+    let mut next_float = 0usize;
+    let mut deferred_floats: Vec<usize> = Vec::new();
+
+    let breaks = &prep.breaks;
+    let mut bi = 0usize;
+    let mut line_start = 0usize;
+    let mut first_line = true;
+    let left_edge = content_x;
+    let right_edge = content_x + cb.width;
+    // Each iteration emits one line (or moves below a float); bounded.
+    let max_iterations = breaks.len() * 4 + prep.items.len() * 2 + 16;
+    let mut iterations = 0usize;
+    loop {
+        iterations += 1;
+        if iterations > max_iterations {
+            break;
+        }
+        let (mut l, mut r) = bfc.floats.available(y, y + root_lh, left_edge, right_edge);
+        let line_indent = if first_line { indent } else { 0.0 };
+        let mut avail = (r - l - line_indent).max(0.0);
+        let mut last_fit: Option<usize> = None;
+        let mut end: Option<(usize, bool)> = None;
+        let mut moved_down = false;
+        while bi < breaks.len() {
+            let (b, mandatory) = breaks[bi];
+            // Floats anchored before this opportunity.
+            while next_float < float_items.len() {
+                let fi = float_items[next_float];
+                let fo = prep.items[fi].range.start;
+                if !(fo < b || fo == line_start) {
+                    break;
+                }
+                next_float += 1;
+                let Some(frag) = st.floats[fi].as_ref() else {
+                    continue;
+                };
+                let fw = frag.rect.width + frag.margin.horizontal();
+                let so_far = st.measure(line_start, fo);
+                if so_far <= EPS || so_far + fw <= avail + EPS {
+                    let mut pend = atomic_pending_map[fi].take().unwrap_or_default();
+                    place_float(ctx, &mut st, fi, bfc, y, &mut pend);
+                    st.pending.append(&mut pend);
+                    (l, r) = bfc.floats.available(y, y + root_lh, left_edge, right_edge);
+                    avail = (r - l - line_indent).max(0.0);
+                } else {
+                    deferred_floats.push(fi);
+                }
+            }
+            let w = st.measure(line_start, b);
+            if w <= avail + EPS {
+                last_fit = Some(bi);
+                bi += 1;
+                if mandatory {
+                    end = Some((b, true));
+                    break;
+                }
+                continue;
+            }
+            if let Some(f) = last_fit {
+                end = Some((breaks[f].0, false));
+                break;
+            }
+            // The first segment does not fit.
+            let full = (right_edge - left_edge - line_indent).max(0.0);
+            if avail + EPS < full
+                && let Some(nb) = bfc.floats.next_bottom_after(y)
+            {
+                y = nb;
+                moved_down = true;
+                break;
+            }
+            let anywhere = prep
+                .flags
+                .get(line_start)
+                .is_some_and(|f| f & BREAK_ANYWHERE != 0);
+            if anywhere {
+                let seg = &prep.text[line_start..b];
+                let mut cut = line_start;
+                for g in segment::grapheme_boundaries(seg) {
+                    let cand = line_start + g;
+                    if cand == line_start {
+                        continue;
+                    }
+                    if st.measure(line_start, cand) > avail + EPS {
+                        break;
+                    }
+                    cut = cand;
+                }
+                if cut == line_start {
+                    cut = line_start + segment::next_grapheme_boundary(seg, 0);
+                }
+                if cut < b {
+                    end = Some((cut, false));
+                    break;
+                }
+            }
+            end = Some((b, mandatory));
+            bi += 1;
+            break;
+        }
+        if moved_down {
+            continue;
+        }
+        let (e, forced) = match end {
+            Some(x) => x,
+            None => (n, true),
+        };
+        let is_last = e >= n && bi >= breaks.len();
+        let line_left = if rtl { l } else { l + line_indent };
+        let line_right = if rtl { r - line_indent } else { r };
+        let h = emit_line(
+            ctx,
+            &mut st,
+            &mut atomic_pending_map,
+            line_start,
+            e,
+            forced && e < n,
+            is_last,
+            y,
+            line_left,
+            line_right,
+        );
+        y += h;
+        first_line = false;
+        for fi in deferred_floats.drain(..) {
+            let mut pend = atomic_pending_map[fi].take().unwrap_or_default();
+            place_float(ctx, &mut st, fi, bfc, y, &mut pend);
+            st.pending.append(&mut pend);
+        }
+        line_start = e;
+        if is_last || (e >= n && bi >= breaks.len()) {
+            break;
+        }
+    }
+    // Floats never reached (e.g. at the very end).
+    while next_float < float_items.len() {
+        let fi = float_items[next_float];
+        next_float += 1;
+        let mut pend = atomic_pending_map[fi].take().unwrap_or_default();
+        place_float(ctx, &mut st, fi, bfc, y, &mut pend);
+        st.pending.append(&mut pend);
+    }
+    if prep.has_content {
+        flow.cursor_y = y;
+    }
+    if let Some(b) = st.last_baseline {
+        *baseline = Some(b);
+    }
+    out.append(&mut st.out);
+    pending.append(&mut st.pending);
+}
+
+fn place_float(
+    ctx: &mut LayoutContext<'_>,
+    st: &mut InlineLayout<'_>,
+    fi: usize,
+    bfc: &mut Bfc,
+    min_y: f32,
+    pend: &mut [PendingAbs],
+) {
+    let Some(mut frag) = st.floats[fi].take() else {
+        return;
+    };
+    let ItemKind::Float(b) = st.prep.items[fi].kind else {
+        return;
+    };
+    let style = ctx.tree.get(b).style.clone();
+    let m = frag.margin;
+    let rect = bfc.floats.place(
+        style.float,
+        (frag.rect.width + m.horizontal()).max(0.0),
+        (frag.rect.height + m.vertical()).max(0.0),
+        min_y,
+        st.content_x,
+        st.content_x + st.cb.width,
+    );
+    let (dx, dy) = relative_offset(&style, st.cb);
+    let x = rect.x + m.left + dx;
+    let y = rect.y + m.top + dy;
+    frag.translate(x, y);
+    offset_pending(pend, x, y);
+    st.out.push(Fragment::Box(frag));
+}
+
+/// Builds one line box for `[s, e)` at `y`; returns its height.
+#[allow(clippy::too_many_arguments)]
+fn emit_line(
+    ctx: &mut LayoutContext<'_>,
+    st: &mut InlineLayout<'_>,
+    atomic_pending: &mut [Option<Vec<PendingAbs>>],
+    s: usize,
+    e: usize,
+    forced_break: bool,
+    is_last: bool,
+    y: f32,
+    line_left: f32,
+    line_right: f32,
+) -> f32 {
+    let prep = st.prep;
+    let tree = ctx.tree;
+    let (cs, ce) = trimmed(&prep.flags, s, e);
+    let mut stack: Vec<Node> = vec![Node::new(NodeKind::Root)];
+    for &b in &st.open {
+        let mut node = Node::new(NodeKind::Inline {
+            box_id: b,
+            has_left: false,
+            has_right: false,
+        });
+        node.level = prep.base_level;
+        stack.push(node);
+    }
+    st.open.clear();
+    let mut has_content = false;
+    while st.item_cursor < prep.items.len() {
+        let item = &prep.items[st.item_cursor];
+        let o = item.range.start;
+        match &item.kind {
+            ItemKind::Text(t) => {
+                if o >= e && !is_last {
+                    break;
+                }
+                let a = o.max(cs);
+                let b = item.range.end.min(ce);
+                if a < b {
+                    for (pi, piece) in t.pieces.iter().enumerate() {
+                        let pa = a.max(piece.range.start);
+                        let pb = b.min(piece.range.end);
+                        if pa < pb {
+                            let mut node = Node::new(NodeKind::Text {
+                                item: st.item_cursor,
+                                piece: pi,
+                                range: pa..pb,
+                            });
+                            node.level = piece.level;
+                            if let Some(parent) = stack.last_mut() {
+                                parent.children.push(node);
+                            }
+                            has_content = true;
+                        }
+                    }
+                }
+                if item.range.end > e && !is_last {
+                    break;
+                }
+            }
+            ItemKind::Start(b) => {
+                if !(o < e || is_last) {
+                    break;
+                }
+                let bx = tree.get(*b);
+                let rtl = bx.style.direction == Direction::Rtl;
+                let first = bx.first_part;
+                let mut node = Node::new(NodeKind::Inline {
+                    box_id: *b,
+                    has_left: if rtl { false } else { first },
+                    has_right: if rtl { first } else { false },
+                });
+                node.level = prep
+                    .levels
+                    .as_ref()
+                    .map_or(0, |l| l.get(o).copied().unwrap_or(prep.base_level));
+                if has_horizontal_mbp(&bx.style) {
+                    has_content = true;
+                }
+                stack.push(node);
+            }
+            ItemKind::End(b) => {
+                if !(o <= e || is_last) {
+                    break;
+                }
+                if stack.len() > 1 {
+                    let mut node = stack.pop().unwrap_or_else(|| Node::new(NodeKind::Root));
+                    let bx = tree.get(*b);
+                    let rtl = bx.style.direction == Direction::Rtl;
+                    if let NodeKind::Inline {
+                        has_left,
+                        has_right,
+                        ..
+                    } = &mut node.kind
+                        && bx.last_part
+                    {
+                        if rtl {
+                            *has_left = true;
+                        } else {
+                            *has_right = true;
+                        }
+                    }
+                    if let Some(parent) = stack.last_mut() {
+                        parent.children.push(node);
+                    }
+                }
+            }
+            ItemKind::Atomic(_) => {
+                if !(o < e || is_last) {
+                    break;
+                }
+                let mut node = Node::new(NodeKind::Atomic {
+                    item: st.item_cursor,
+                });
+                node.level = prep.levels.as_ref().map_or(0, |l| l[o]);
+                if let Some(parent) = stack.last_mut() {
+                    parent.children.push(node);
+                }
+                has_content = true;
+            }
+            ItemKind::Newline => {
+                if !(o < e || is_last) {
+                    break;
+                }
+                has_content = true;
+            }
+            ItemKind::Float(_) => {
+                if !(o < e || is_last) {
+                    break;
+                }
+            }
+            ItemKind::Abspos(b) => {
+                if !(o < e || is_last) {
+                    break;
+                }
+                let mut node = Node::new(NodeKind::Anchor { box_id: *b });
+                node.level = prep.base_level;
+                if let Some(parent) = stack.last_mut() {
+                    parent.children.push(node);
+                }
+            }
+            ItemKind::Marker(b) => {
+                if !(o < e || is_last) {
+                    break;
+                }
+                let mut node = Node::new(NodeKind::Marker { box_id: *b });
+                node.level = prep.base_level;
+                if let Some(parent) = stack.first_mut() {
+                    parent.children.insert(0, node);
+                }
+                has_content = true;
+            }
+        }
+        st.item_cursor += 1;
+    }
+    // Close inline boxes continuing on the next line.
+    let mut reopen = Vec::new();
+    while stack.len() > 1 {
+        let node = stack.pop().unwrap_or_else(|| Node::new(NodeKind::Root));
+        if let NodeKind::Inline { box_id, .. } = node.kind {
+            reopen.push(box_id);
+        }
+        if let Some(parent) = stack.last_mut() {
+            parent.children.push(node);
+        }
+    }
+    reopen.reverse();
+    st.open = reopen;
+    let mut root = stack.pop().unwrap_or_else(|| Node::new(NodeKind::Root));
+    root.level = prep.base_level;
+
+    // ----- horizontal -----
+    let avail = (line_right - line_left).max(0.0);
+    let natural = measure_node(ctx, st, &mut root, 0.0);
+    let rtl = st.container.direction == Direction::Rtl;
+    let free = avail - natural;
+    let spaces = count_spaces(st, &root);
+    let justify = st.container.text_align == TextAlign::Justify
+        && !is_last
+        && !forced_break
+        && free > EPS
+        && spaces > 0;
+    let extra = if justify { free / spaces as f32 } else { 0.0 };
+    let total = if justify {
+        measure_node(ctx, st, &mut root, extra)
+    } else {
+        natural
+    };
+    let align = match st.container.text_align {
+        TextAlign::Start | TextAlign::Justify => {
+            if rtl {
+                TextAlign::Right
+            } else {
+                TextAlign::Left
+            }
+        }
+        TextAlign::End => {
+            if rtl {
+                TextAlign::Left
+            } else {
+                TextAlign::Right
+            }
+        }
+        a => a,
+    };
+    let free = avail - total;
+    let offset = match align {
+        TextAlign::Right if free > 0.0 || rtl => free,
+        TextAlign::Center if free > 0.0 => free / 2.0,
+        _ => 0.0,
+    };
+    if prep.levels.is_some() {
+        reorder(&mut root);
+    }
+    st.line_left = line_left - st.content_x;
+    st.line_right = line_right - st.content_x;
+    let start_x = line_left + offset - st.content_x;
+    place_node(ctx, st, &mut root, start_x);
+
+    // ----- vertical -----
+    if !has_content {
+        // Zero-height line box (CSS 2 §9.4.2); still record abspos anchors.
+        let mut anchors = Vec::new();
+        collect_anchors(&root, &mut anchors);
+        for (b, x) in anchors {
+            st.pending.push(PendingAbs {
+                box_id: b,
+                static_pos: Point::new(st.content_x + x, y),
+                fixed: tree.get(b).style.position == rustomium_style::computed::Position::Fixed,
+                static_align: None,
+            });
+        }
+        return 0.0;
+    }
+    let container = st.container.clone();
+    let info = ctx.font_info(&container);
+    let lh = ctx.line_height(&container);
+    let (a, d) = (info.metrics.ascent, info.metrics.descent);
+    let hl = (lh - (a + d)) / 2.0;
+    let mut ext = Ext {
+        top: -(a + hl),
+        bottom: d + hl,
+    };
+    let parent = Parent {
+        baseline: 0.0,
+        ascent: a,
+        descent: d,
+        x_height: info.metrics.x_height,
+        size: container.font.size,
+    };
+    let mut deferred: Vec<(Vec<usize>, Deferred)> = Vec::new();
+    let mut path = Vec::new();
+    for (i, child) in root.children.iter_mut().enumerate() {
+        path.push(i);
+        align_node(
+            ctx,
+            st,
+            child,
+            &parent,
+            &mut ext,
+            &mut path,
+            &mut deferred,
+            false,
+        );
+        path.pop();
+    }
+    for (p, kind) in &deferred {
+        let node = node_at(&mut root, p);
+        let mut local = Ext {
+            top: f32::INFINITY,
+            bottom: f32::NEG_INFINITY,
+        };
+        subtree_extent(node, &mut local);
+        if !local.top.is_finite() {
+            continue;
+        }
+        let h = local.bottom - local.top;
+        if ext.bottom - ext.top < h {
+            match kind {
+                Deferred::Top => ext.bottom = ext.top + h,
+                Deferred::Bottom => ext.top = ext.bottom - h,
+            }
+        }
+        let delta = match kind {
+            Deferred::Top => ext.top - local.top,
+            Deferred::Bottom => ext.bottom - local.bottom,
+        };
+        shift_subtree(node, delta);
+    }
+    let line_h = (ext.bottom - ext.top).max(0.0);
+    let baseline_y = -ext.top;
+
+    // ----- fragments -----
+    let mut children = Vec::new();
+    let line_origin = Point::ZERO;
+    for child in &root.children {
+        build_fragments(
+            ctx,
+            st,
+            atomic_pending,
+            child,
+            baseline_y,
+            line_origin,
+            y,
+            &mut children,
+        );
+    }
+    let line = LineFragment {
+        rect: Rect::new(st.content_x, y, st.cb.width, line_h),
+        baseline: baseline_y,
+        children,
+    };
+    st.last_baseline = Some(y + baseline_y);
+    st.out.push(Fragment::Line(line));
+    line_h
+}
+
+fn node_at<'n>(root: &'n mut Node, path: &[usize]) -> &'n mut Node {
+    let mut node = root;
+    for &i in path {
+        if i >= node.children.len() {
+            break;
+        }
+        node = &mut node.children[i];
+    }
+    node
+}
+
+fn collect_anchors(node: &Node, out: &mut Vec<(BoxId, f32)>) {
+    if let NodeKind::Anchor { box_id } = node.kind {
+        out.push((box_id, node.x));
+    }
+    for c in &node.children {
+        collect_anchors(c, out);
+    }
+}
+
+fn count_spaces(st: &InlineLayout<'_>, node: &Node) -> usize {
+    let mut n = 0;
+    if let NodeKind::Text { range, .. } = &node.kind {
+        n += st.prep.text[range.clone()]
+            .bytes()
+            .filter(|&b| b == b' ')
+            .count();
+    }
+    for c in &node.children {
+        n += count_spaces(st, c);
+    }
+    n
+}
+
+fn measure_node(
+    ctx: &mut LayoutContext<'_>,
+    st: &InlineLayout<'_>,
+    node: &mut Node,
+    extra: f32,
+) -> f32 {
+    let w = match &node.kind {
+        NodeKind::Root => {
+            let mut w = 0.0;
+            for c in &mut node.children {
+                w += measure_node(ctx, st, c, extra);
+            }
+            w
+        }
+        NodeKind::Inline {
+            box_id,
+            has_left,
+            has_right,
+        } => {
+            let style = ctx.tree.get(*box_id).style.clone();
+            let (m, b, p) = inline_edges(&style, st.cb.width);
+            let mut w = 0.0;
+            if *has_left {
+                w += m.left + b.left + p.left;
+            }
+            if *has_right {
+                w += m.right + b.right + p.right;
+            }
+            for c in &mut node.children {
+                w += measure_node(ctx, st, c, extra);
+            }
+            w
+        }
+        NodeKind::Text { range, .. } => {
+            let spaces = if extra > 0.0 {
+                st.prep.text[range.clone()]
+                    .bytes()
+                    .filter(|&b| b == b' ')
+                    .count()
+            } else {
+                0
+            };
+            st.text_width(range) + extra * spaces as f32
+        }
+        NodeKind::Atomic { item } => st.atomics[*item]
+            .as_ref()
+            .map_or(0.0, |f| (f.rect.width + f.margin.horizontal()).max(0.0)),
+        NodeKind::Marker { .. } | NodeKind::Anchor { .. } => 0.0,
+    };
+    node.width = w;
+    w
+}
+
+/// Reorders children by bidi level (rule L2), per nesting level.
+fn reorder(node: &mut Node) {
+    for c in &mut node.children {
+        reorder(c);
+    }
+    if let NodeKind::Inline { .. } = node.kind
+        && let Some(min) = node.children.iter().map(|c| c.level).min()
+    {
+        node.level = min;
+    }
+    if node.children.len() > 1 && node.children.iter().any(|c| c.level > 0) {
+        let levels: Vec<u8> = node.children.iter().map(|c| c.level).collect();
+        let order = visual_order(&levels);
+        let mut taken: Vec<Option<Node>> = node.children.drain(..).map(Some).collect();
+        for i in order {
+            if let Some(n) = taken[i].take() {
+                node.children.push(n);
+            }
+        }
+    }
+}
+
+fn place_node(ctx: &mut LayoutContext<'_>, st: &InlineLayout<'_>, node: &mut Node, x: f32) {
+    node.x = x;
+    let mut cx = x;
+    if let NodeKind::Inline {
+        box_id, has_left, ..
+    } = &node.kind
+        && *has_left
+    {
+        let style = ctx.tree.get(*box_id).style.clone();
+        let (m, b, p) = inline_edges(&style, st.cb.width);
+        cx += m.left + b.left + p.left;
+    }
+    for c in &mut node.children {
+        place_node(ctx, st, c, cx);
+        cx += c.width;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn align_node(
+    ctx: &mut LayoutContext<'_>,
+    st: &InlineLayout<'_>,
+    node: &mut Node,
+    parent: &Parent,
+    ext: &mut Ext,
+    path: &mut Vec<usize>,
+    deferred: &mut Vec<(Vec<usize>, Deferred)>,
+    in_deferred: bool,
+) {
+    let (style, above, below, own_lh, metrics) = match &node.kind {
+        NodeKind::Inline { box_id, .. } => {
+            let style = ctx.tree.get(*box_id).style.clone();
+            let info = ctx.font_info(&style);
+            let lh = ctx.line_height(&style);
+            let (a, d) = (info.metrics.ascent, info.metrics.descent);
+            let hl = (lh - (a + d)) / 2.0;
+            (Some(style), a + hl, d + hl, lh, Some(info))
+        }
+        NodeKind::Atomic { item } => {
+            let Some(f) = st.atomics[*item].as_ref() else {
+                return;
+            };
+            let ItemKind::Atomic(b) = st.prep.items[*item].kind else {
+                return;
+            };
+            let style = ctx.tree.get(b).style.clone();
+            let mh = f.rect.height + f.margin.vertical();
+            let above = match f.baseline {
+                Some(bl) => f.margin.top + bl,
+                None => mh,
+            };
+            let lh = ctx.line_height(&style);
+            (Some(style), above, mh - above, lh, None)
+        }
+        NodeKind::Text { .. }
+        | NodeKind::Marker { .. }
+        | NodeKind::Anchor { .. }
+        | NodeKind::Root => {
+            node.baseline = parent.baseline;
+            return;
+        }
+    };
+    let Some(style) = style else {
+        return;
+    };
+    node.above = above;
+    node.below = below;
+    let va = style.vertical_align;
+    let shift = match va {
+        VerticalAlign::Baseline => 0.0,
+        VerticalAlign::Sub => parent.size / 5.0,
+        VerticalAlign::Super => -parent.size / 3.0,
+        VerticalAlign::TextTop => -parent.ascent + above,
+        VerticalAlign::TextBottom => parent.descent - below,
+        VerticalAlign::Middle => -parent.x_height / 2.0 - (below - above) / 2.0,
+        VerticalAlign::LengthPercentage(l) => -sizing::lp(l, own_lh),
+        VerticalAlign::Top | VerticalAlign::Bottom => 0.0,
+    };
+    let is_deferred = !in_deferred && matches!(va, VerticalAlign::Top | VerticalAlign::Bottom);
+    if is_deferred {
+        node.deferred = Some(if va == VerticalAlign::Top {
+            Deferred::Top
+        } else {
+            Deferred::Bottom
+        });
+        node.baseline = 0.0;
+        deferred.push((path.clone(), node.deferred.unwrap_or(Deferred::Top)));
+    } else {
+        node.baseline = parent.baseline + shift;
+        if !in_deferred {
+            ext.add(node.baseline - above, node.baseline + below);
+        }
+    }
+    if let Some(info) = metrics {
+        let me = Parent {
+            baseline: node.baseline,
+            ascent: info.metrics.ascent,
+            descent: info.metrics.descent,
+            x_height: info.metrics.x_height,
+            size: style.font.size,
+        };
+        for (i, c) in node.children.iter_mut().enumerate() {
+            path.push(i);
+            align_node(
+                ctx,
+                st,
+                c,
+                &me,
+                ext,
+                path,
+                deferred,
+                in_deferred || is_deferred,
+            );
+            path.pop();
+        }
+    }
+}
+
+fn subtree_extent(node: &Node, ext: &mut Ext) {
+    if matches!(node.kind, NodeKind::Inline { .. } | NodeKind::Atomic { .. }) {
+        ext.add(node.baseline - node.above, node.baseline + node.below);
+    }
+    for c in &node.children {
+        subtree_extent(c, ext);
+    }
+}
+
+fn shift_subtree(node: &mut Node, delta: f32) {
+    node.baseline += delta;
+    for c in &mut node.children {
+        shift_subtree(c, delta);
+    }
+}
+
+fn slice_glyphs(
+    st: &InlineLayout<'_>,
+    piece: &Piece,
+    range: &Range<usize>,
+    extra: f32,
+    stops: &mut Vec<(u32, f32)>,
+) -> (Vec<TextRun>, f32) {
+    let text = &st.prep.text;
+    let mut runs: Vec<TextRun> = Vec::new();
+    let mut cur: Option<u16> = None;
+    let mut x = 0.0f32;
+    let n = piece.glyphs.len();
+    let mut last_cluster: Option<u32> = None;
+    for (i, g) in piece.glyphs.iter().enumerate() {
+        let c = g.cluster as usize;
+        if c < range.start || c >= range.end {
+            continue;
+        }
+        if last_cluster != Some(g.cluster) {
+            last_cluster = Some(g.cluster);
+            stops.push(((c - range.start) as u32, x));
+        }
+        if cur != Some(g.run) {
+            let (font, size) = piece
+                .fonts
+                .get(usize::from(g.run))
+                .cloned()
+                .unwrap_or_else(|| piece.fonts[0].clone());
+            runs.push(TextRun {
+                font,
+                size,
+                glyphs: Vec::new(),
+            });
+            cur = Some(g.run);
+        }
+        if let Some(run) = runs.last_mut() {
+            run.glyphs.push(PositionedGlyph {
+                id: g.id,
+                x: x + g.dx,
+                y: g.dy,
+            });
+        }
+        x += g.adv;
+        let last_of_cluster = i + 1 == n || piece.glyphs[i + 1].cluster != g.cluster;
+        if extra > 0.0 && last_of_cluster && text.as_bytes().get(c) == Some(&b' ') {
+            x += extra;
+        }
+    }
+    (runs, x)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_fragments(
+    ctx: &mut LayoutContext<'_>,
+    st: &mut InlineLayout<'_>,
+    atomic_pending: &mut [Option<Vec<PendingAbs>>],
+    node: &Node,
+    baseline_y: f32,
+    origin: Point,
+    line_y: f32,
+    out: &mut Vec<Fragment>,
+) {
+    let tree = ctx.tree;
+    match &node.kind {
+        NodeKind::Root => {}
+        NodeKind::Inline {
+            box_id,
+            has_left,
+            has_right,
+        } => {
+            let b = tree.get(*box_id);
+            let style = b.style.clone();
+            let info = ctx.font_info(&style);
+            let (m, bo, p) = inline_edges(&style, st.cb.width);
+            let (a, d) = (info.metrics.ascent, info.metrics.descent);
+            let ml = if *has_left { m.left } else { 0.0 };
+            let mr = if *has_right { m.right } else { 0.0 };
+            let left = node.x + ml;
+            let width = (node.width - ml - mr).max(0.0);
+            let base = baseline_y + node.baseline;
+            let top = base - a - p.top - bo.top;
+            let height = a + d + p.vertical() + bo.vertical();
+            let (dx, dy) = relative_offset(&style, st.cb);
+            let rect = Rect::new(left + dx - origin.x, top + dy - origin.y, width, height);
+            let border = Edges::new(
+                bo.top,
+                if *has_right { bo.right } else { 0.0 },
+                bo.bottom,
+                if *has_left { bo.left } else { 0.0 },
+            );
+            let padding = Edges::new(
+                p.top,
+                if *has_right { p.right } else { 0.0 },
+                p.bottom,
+                if *has_left { p.left } else { 0.0 },
+            );
+            // Children are positioned relative to the unshifted origin, so
+            // they move together with a relatively positioned inline box.
+            let mut children = Vec::new();
+            for c in &node.children {
+                build_fragments(
+                    ctx,
+                    st,
+                    atomic_pending,
+                    c,
+                    baseline_y,
+                    Point::new(left, top),
+                    line_y,
+                    &mut children,
+                );
+            }
+            out.push(Fragment::Box(BoxFragment {
+                node: b.node,
+                pseudo: b.pseudo,
+                style,
+                kind: BoxFragmentKind::Inline,
+                rect,
+                border,
+                padding,
+                margin: Edges::new(m.top, mr, m.bottom, ml),
+                children,
+                baseline: Some(base - top),
+                is_float: false,
+                is_abspos: false,
+                is_atomic_inline: false,
+                background_propagated: false,
+                is_flex_item: false,
+                is_grid_item: false,
+                transform: None,
+                borders_collapsed: false,
+                collapsed_borders: None,
+            }));
+        }
+        NodeKind::Text { item, piece, range } => {
+            let ItemKind::Text(t) = &st.prep.items[*item].kind else {
+                return;
+            };
+            let piece = &t.pieces[*piece];
+            let tb = tree.get(t.box_id);
+            let info = ctx.font_info(&t.style);
+            let spaces_extra = if node.width > st.text_width(range) + EPS {
+                let spaces = st.prep.text[range.clone()]
+                    .bytes()
+                    .filter(|&b| b == b' ')
+                    .count();
+                if spaces > 0 {
+                    (node.width - st.text_width(range)) / spaces as f32
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+            let mut stops = Vec::new();
+            let (runs, _w) = slice_glyphs(st, piece, range, spaces_extra, &mut stops);
+            let offsets = text_offsets(&st.prep.src, range, stops, node.width);
+            let (a, d) = (info.metrics.ascent, info.metrics.descent);
+            let base = baseline_y + node.baseline;
+            out.push(Fragment::Text(TextFragment {
+                node: tb.node,
+                pseudo: tb.pseudo,
+                style: t.style.clone(),
+                rect: Rect::new(node.x - origin.x, base - a - origin.y, node.width, a + d),
+                baseline: a,
+                text: st.prep.text[range.clone()].to_owned(),
+                runs,
+                decorations: tb.decorations.clone(),
+                metrics: info.metrics,
+                offsets,
+            }));
+        }
+        NodeKind::Atomic { item } => {
+            let Some(mut frag) = st.atomics[*item].take() else {
+                return;
+            };
+            let ItemKind::Atomic(b) = st.prep.items[*item].kind else {
+                return;
+            };
+            let style = tree.get(b).style.clone();
+            let base = baseline_y + node.baseline;
+            let (dx, dy) = relative_offset(&style, st.cb);
+            let x = node.x + frag.margin.left + dx;
+            let y = base - node.above + frag.margin.top + dy;
+            frag.translate(x - origin.x, y - origin.y);
+            if let Some(mut pend) = atomic_pending[*item].take() {
+                // Relative to the atomic's border box -> BFC coordinates.
+                offset_pending(&mut pend, st.content_x + x, line_y + y);
+                st.pending.append(&mut pend);
+            }
+            out.push(Fragment::Box(frag));
+        }
+        NodeKind::Marker { box_id } => {
+            let b = tree.get(*box_id);
+            let Some(&text_id) = b.children.first() else {
+                return;
+            };
+            let tb = tree.get(text_id);
+            let BoxKind::Text(text) = &tb.kind else {
+                return;
+            };
+            let style = b.style.clone();
+            let info = ctx.font_info(&style);
+            let shaped = ctx.fonts.shape(text, &info.style);
+            let runs: Vec<TextRun> = shaped
+                .runs
+                .iter()
+                .filter(|r| !r.glyphs.is_empty())
+                .map(|r| TextRun {
+                    font: r.font.clone(),
+                    size: r.size,
+                    glyphs: r
+                        .positioned_glyphs()
+                        .map(|(id, x, y)| PositionedGlyph { id, x, y })
+                        .collect(),
+                })
+                .collect();
+            let w = shaped.width;
+            let rtl = st.container.direction == Direction::Rtl;
+            let (a, d) = (info.metrics.ascent, info.metrics.descent);
+            // Outside markers sit just outside the line's start edge,
+            // independent of `text-align`.
+            let x = if rtl { st.line_right } else { st.line_left - w };
+            let base = baseline_y;
+            out.push(Fragment::Text(TextFragment {
+                node: b.node,
+                pseudo: b.pseudo,
+                style: style.clone(),
+                rect: Rect::new(x - origin.x, base - a - origin.y, w, a + d),
+                baseline: a,
+                text: text.to_string(),
+                runs,
+                decorations: Arc::from([]),
+                metrics: info.metrics,
+                offsets: TextOffsets::default(),
+            }));
+        }
+        NodeKind::Anchor { box_id } => {
+            st.pending.push(PendingAbs {
+                box_id: *box_id,
+                static_pos: Point::new(st.content_x + node.x, line_y),
+                fixed: tree.get(*box_id).style.position
+                    == rustomium_style::computed::Position::Fixed,
+                static_align: None,
+            });
+        }
+    }
+}
+
+/// The DOM offset map and caret stops of a text fragment covering
+/// `range` of the paragraph text.
+fn text_offsets(
+    src: &[u32],
+    range: &Range<usize>,
+    mut stops: Vec<(u32, f32)>,
+    width: f32,
+) -> TextOffsets {
+    let mut map: Vec<(u32, u32)> = Vec::new();
+    for i in range.clone() {
+        let Some(&s) = src.get(i) else { break };
+        let rel = (i - range.start) as u32;
+        let expected = map.last().map(|&(t, d)| d + (rel - t));
+        if expected != Some(s) {
+            map.push((rel, s));
+        }
+    }
+    stops.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    stops.dedup_by_key(|s| s.0);
+    stops.push(((range.end - range.start) as u32, width));
+    TextOffsets { map, stops }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trimming() {
+        let flags = [COLLAPSIBLE, 0, 0, COLLAPSIBLE];
+        assert_eq!(trimmed(&flags, 0, 4), (1, 3));
+        assert_eq!(trimmed(&flags, 3, 4), (4, 4));
+    }
+
+    #[test]
+    fn capitalize() {
+        assert_eq!(
+            transform_text("hello world", TextTransform::Capitalize, None),
+            "Hello World"
+        );
+        assert_eq!(
+            transform_text("lo", TextTransform::Capitalize, Some('l')),
+            "lo"
+        );
+        assert_eq!(
+            transform_text("straße", TextTransform::Uppercase, None),
+            "STRASSE"
+        );
+    }
+}

@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; font: 20px sans-serif; }
+  #outside { position: absolute; left: 0; top: 0; width: 100px; height: 40px; }
+  dialog { width: 200px; height: 100px; }
+  dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
+</style>
+<button id="outside">Outside</button>
+<dialog id="dlg">Dialog</dialog>
+<script>
+  const dlg = document.getElementById('dlg');
+  const log = [];
+  const set = (s) => { log.push(s); document.title = 'log:' + log.join(','); };
+  dlg.addEventListener('close', () => set('close'));
+  dlg.addEventListener('cancel', () => set('cancel'));
+  dlg.addEventListener('click', () => set('dialog-click'));
+  document.getElementById('outside').addEventListener('click', () => set('outside-click'));
+  dlg.showModal();
+  set('open:' + dlg.matches(':modal'));
+</script>

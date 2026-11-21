@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>forms</title>
+<style>
+  body { margin: 0; font: 14px sans-serif; }
+  #t { position: absolute; left: 10px; top: 10px; width: 200px; }
+  #c { position: absolute; left: 10px; top: 50px; }
+  #s { position: absolute; left: 10px; top: 80px; width: 150px; }
+  #r { position: absolute; left: 10px; top: 200px; width: 129px; }
+  #ta { position: absolute; left: 260px; top: 10px; }
+</style>
+</head>
+<body>
+<form id="f" action="target.html" method="get">
+  <input id="t" name="q" autofocus>
+  <input id="c" type="checkbox" name="c">
+  <select id="s" name="s"><option>Alpha</option><option>Beta</option><option>Gamma</option></select>
+  <input id="r" type="range" name="r" min="0" max="100" value="50">
+  <textarea id="ta" name="ta" rows="3" cols="20"></textarea>
+  <input type="hidden" name="h" value="x y">
+</form>
+<script>
+  const log = [];
+  const $ = (id) => document.getElementById(id);
+  $('t').addEventListener('beforeinput', (e) => log.push('bi:' + e.inputType));
+  $('t').addEventListener('input', (e) => {
+    document.title = 'value:' + $('t').value + ' ' + (e instanceof InputEvent) + ' ' + log.join(',');
+  });
+  $('c').addEventListener('change', () => {
+    document.title = 'checked:' + $('c').checked + ' ' + $('c').matches(':checked');
+  });
+  $('s').addEventListener('change', () => {
+    document.title = 'select:' + $('s').value + ':' + $('s').selectedIndex;
+  });
+  $('f').addEventListener('submit', (e) => {
+    document.title = 'submit:' + new URLSearchParams(Array.from(new FormData($('f')))).toString();
+  });
+</script>
+</body>
+</html>

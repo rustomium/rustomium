@@ -1,0 +1,358 @@
+//! ECMAScript language values ([§6.1](https://tc39.es/ecma262/#sec-ecmascript-language-types)).
+//!
+//! Representation: a Rust enum (16 bytes). NaN-boxing (spec §5 of the
+//! architecture document) is planned; the enum keeps the first interpreter
+//! simple and safe. Heap objects are referenced by [`ObjRef`] handles into
+//! the GC heap; strings, symbols and BigInts are immutable and
+//! reference-counted (they cannot form cycles).
+
+use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+
+pub use oxide_js_bytecode::JsStr;
+use oxide_js_gc::Handle;
+
+use crate::bigint::BigInt;
+
+/// A reference to a heap object.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ObjRef(pub(crate) Handle);
+
+impl ObjRef {
+    /// Packs the handle into 64 bits (for embedders that store object
+    /// references outside the heap, e.g. a DOM node's reflector slot).
+    /// The object must be kept alive by other means (tracing).
+    pub fn to_bits(self) -> u64 {
+        (u64::from(self.0.generation()) << 32) | u64::from(self.0.index())
+    }
+
+    /// Unpacks a handle produced by [`ObjRef::to_bits`]. The result may be
+    /// stale; check it with [`Vm::is_live_object`](crate::Vm::is_live_object).
+    pub fn from_bits(bits: u64) -> ObjRef {
+        ObjRef(Handle::from_parts(bits as u32, (bits >> 32) as u32))
+    }
+}
+
+impl fmt::Debug for ObjRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Obj{:?}", self.0)
+    }
+}
+
+/// A reference to an environment record.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct EnvRef(pub(crate) Handle);
+
+impl fmt::Debug for EnvRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Env{:?}", self.0)
+    }
+}
+
+/// Symbol payload.
+#[derive(Debug)]
+pub struct SymbolData {
+    /// `[[Description]]`.
+    pub description: Option<JsStr>,
+    /// Unique id (identity, hashing).
+    pub id: u64,
+    /// A Private Name (never exposed to scripts as a value).
+    pub private: bool,
+    /// Registered with `Symbol.for`.
+    pub registered: bool,
+}
+
+/// A Symbol value (or Private Name).
+#[derive(Clone)]
+pub struct Symbol(pub Rc<SymbolData>);
+
+thread_local! {
+    static NEXT_SYMBOL: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+}
+
+impl Symbol {
+    /// Creates a new unique symbol.
+    pub fn new(description: Option<JsStr>) -> Symbol {
+        Symbol::make(description, false, false)
+    }
+
+    /// Creates a new Private Name.
+    pub fn new_private(description: JsStr) -> Symbol {
+        Symbol::make(Some(description), true, false)
+    }
+
+    pub(crate) fn make(description: Option<JsStr>, private: bool, registered: bool) -> Symbol {
+        let id = NEXT_SYMBOL.with(|c| {
+            let v = c.get();
+            c.set(v + 1);
+            v
+        });
+        Symbol(Rc::new(SymbolData {
+            description,
+            id,
+            private,
+            registered,
+        }))
+    }
+
+    /// The description.
+    pub fn description(&self) -> Option<&JsStr> {
+        self.0.description.as_ref()
+    }
+
+    /// `SymbolDescriptiveString`.
+    pub fn descriptive_string(&self) -> JsStr {
+        let mut v: Vec<u16> = "Symbol(".encode_utf16().collect();
+        if let Some(d) = &self.0.description {
+            v.extend_from_slice(d.units());
+        }
+        v.push(u16::from(b')'));
+        JsStr::from_vec(v)
+    }
+}
+
+impl PartialEq for Symbol {
+    fn eq(&self, other: &Symbol) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Symbol {}
+
+impl Hash for Symbol {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.id.hash(state);
+    }
+}
+
+impl fmt::Debug for Symbol {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.descriptive_string())
+    }
+}
+
+/// An ECMAScript value.
+#[derive(Clone, Default)]
+pub enum Value {
+    /// `undefined`.
+    #[default]
+    Undefined,
+    /// `null`.
+    Null,
+    /// A Boolean.
+    Bool(bool),
+    /// A Number.
+    Number(f64),
+    /// A String.
+    String(JsStr),
+    /// A Symbol.
+    Symbol(Symbol),
+    /// A BigInt.
+    BigInt(Rc<BigInt>),
+    /// An Object.
+    Object(ObjRef),
+    /// Internal "empty" marker (TDZ, array holes). Never visible to scripts.
+    Empty,
+}
+
+impl fmt::Debug for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Value::Undefined => f.write_str("undefined"),
+            Value::Null => f.write_str("null"),
+            Value::Bool(b) => write!(f, "{b}"),
+            Value::Number(n) => write!(f, "{n}"),
+            Value::String(s) => write!(f, "{s:?}"),
+            Value::Symbol(s) => write!(f, "{s:?}"),
+            Value::BigInt(b) => write!(f, "{}n", b.to_string_radix(10)),
+            Value::Object(o) => write!(f, "{o:?}"),
+            Value::Empty => f.write_str("<empty>"),
+        }
+    }
+}
+
+impl Value {
+    /// Whether this is `undefined`.
+    pub fn is_undefined(&self) -> bool {
+        matches!(self, Value::Undefined)
+    }
+
+    /// Whether this is `null` or `undefined`.
+    pub fn is_nullish(&self) -> bool {
+        matches!(self, Value::Undefined | Value::Null)
+    }
+
+    /// The object handle, if this is an object.
+    pub fn as_object(&self) -> Option<ObjRef> {
+        match self {
+            Value::Object(o) => Some(*o),
+            _ => None,
+        }
+    }
+
+    /// Whether this is an object.
+    pub fn is_object(&self) -> bool {
+        matches!(self, Value::Object(_))
+    }
+
+    /// The string, if this is a string.
+    pub fn as_str(&self) -> Option<&JsStr> {
+        match self {
+            Value::String(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// Creates a string value from Rust text.
+    pub fn str(s: &str) -> Value {
+        Value::String(JsStr::from(s))
+    }
+
+    /// ToBoolean ([§7.1.2](https://tc39.es/ecma262/#sec-toboolean)).
+    pub fn to_boolean(&self) -> bool {
+        match self {
+            Value::Undefined | Value::Null | Value::Empty => false,
+            Value::Bool(b) => *b,
+            Value::Number(n) => !(*n == 0.0 || n.is_nan()),
+            Value::String(s) => !s.is_empty(),
+            Value::Symbol(_) | Value::Object(_) => true,
+            Value::BigInt(b) => !b.is_zero(),
+        }
+    }
+
+    /// `typeof` without the IsHTMLDDA special case.
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Value::Undefined | Value::Empty => "undefined",
+            Value::Null => "object",
+            Value::Bool(_) => "boolean",
+            Value::Number(_) => "number",
+            Value::String(_) => "string",
+            Value::Symbol(_) => "symbol",
+            Value::BigInt(_) => "bigint",
+            Value::Object(_) => "object",
+        }
+    }
+}
+
+/// A property key ([§6.1.7](https://tc39.es/ecma262/#sec-object-type)):
+/// array indices are kept as integers.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub enum PropertyKey {
+    /// An array index (`0 ..= 2^32 - 2`).
+    Index(u32),
+    /// Any other string.
+    String(JsStr),
+    /// A symbol (or private name).
+    Symbol(Symbol),
+}
+
+impl fmt::Debug for PropertyKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PropertyKey::Index(i) => write!(f, "{i}"),
+            PropertyKey::String(s) => write!(f, "{s:?}"),
+            PropertyKey::Symbol(s) => write!(f, "{s:?}"),
+        }
+    }
+}
+
+impl PropertyKey {
+    /// Canonicalizes a string key.
+    pub fn from_str_value(s: JsStr) -> PropertyKey {
+        match s.as_array_index() {
+            Some(i) => PropertyKey::Index(i),
+            None => PropertyKey::String(s),
+        }
+    }
+
+    /// A key from Rust text.
+    pub fn from_static(s: &str) -> PropertyKey {
+        PropertyKey::from_str_value(JsStr::from(s))
+    }
+
+    /// A key from an integer (index if in range, else its string).
+    pub fn from_u64(i: u64) -> PropertyKey {
+        if i < u64::from(u32::MAX) {
+            PropertyKey::Index(i as u32)
+        } else {
+            PropertyKey::String(JsStr::from(i.to_string()))
+        }
+    }
+
+    /// The key as a JS value (string or symbol).
+    pub fn to_value(&self) -> Value {
+        match self {
+            PropertyKey::Index(i) => Value::String(JsStr::from(i.to_string())),
+            PropertyKey::String(s) => Value::String(s.clone()),
+            PropertyKey::Symbol(s) => Value::Symbol(s.clone()),
+        }
+    }
+
+    /// The key as a string (symbols use their descriptive string).
+    pub fn to_js_string(&self) -> JsStr {
+        match self {
+            PropertyKey::Index(i) => JsStr::from(i.to_string()),
+            PropertyKey::String(s) => s.clone(),
+            PropertyKey::Symbol(s) => s.descriptive_string(),
+        }
+    }
+
+    /// Whether this is a symbol key.
+    pub fn is_symbol(&self) -> bool {
+        matches!(self, PropertyKey::Symbol(_))
+    }
+
+    /// Whether the key is a string equal to `s`.
+    pub fn is_str(&self, s: &str) -> bool {
+        match self {
+            PropertyKey::String(k) => k.eq_str(s),
+            PropertyKey::Index(i) => i.to_string() == s,
+            PropertyKey::Symbol(_) => false,
+        }
+    }
+
+    /// The canonical numeric index of the key, if any (`CanonicalNumericIndexString`).
+    pub fn canonical_numeric_index(&self) -> Option<f64> {
+        match self {
+            PropertyKey::Index(i) => Some(f64::from(*i)),
+            PropertyKey::Symbol(_) => None,
+            PropertyKey::String(s) => {
+                if s.eq_str("-0") {
+                    return Some(-0.0);
+                }
+                let n = crate::conv::string_to_number(s);
+                if crate::conv::number_to_jsstr(n) == *s {
+                    Some(n)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+}
+
+impl From<&str> for PropertyKey {
+    fn from(s: &str) -> Self {
+        PropertyKey::from_static(s)
+    }
+}
+
+impl From<u32> for PropertyKey {
+    fn from(i: u32) -> Self {
+        PropertyKey::from_u64(u64::from(i))
+    }
+}
+
+impl From<Symbol> for PropertyKey {
+    fn from(s: Symbol) -> Self {
+        PropertyKey::Symbol(s)
+    }
+}
+
+impl From<JsStr> for PropertyKey {
+    fn from(s: JsStr) -> Self {
+        PropertyKey::from_str_value(s)
+    }
+}

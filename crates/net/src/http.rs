@@ -1,0 +1,191 @@
+//! The HTTP client stack: hyper 1.x (HTTP/1.1 and HTTP/2, negotiated with
+//! ALPN) over rustls (TLS 1.2/1.3, ring provider), with connection pooling
+//! from hyper-util. NET-001 (HTTP/3 comes later) and NET-002.
+
+use std::error::Error as _;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use http_body_util::Full;
+use hyper_rustls::HttpsConnector;
+use hyper_util::client::legacy::Client;
+use hyper_util::client::legacy::connect::HttpConnector;
+use hyper_util::rt::TokioExecutor;
+use rustls::pki_types::CertificateDer;
+
+use crate::config::NetConfig;
+use crate::error::NetError;
+
+/// The pooled HTTP(S) client.
+pub(crate) type HttpClient = Client<HttpsConnector<HttpConnector>, Full<Bytes>>;
+
+fn tls_error(e: impl std::fmt::Display) -> NetError {
+    NetError::Tls(e.to_string())
+}
+
+/// Builds the rustls client configuration: the ring provider, safe default
+/// protocol versions (TLS 1.2 and 1.3), and either the OS verifier or only
+/// the configured extra roots.
+pub(crate) fn tls_config(config: &NetConfig) -> Result<rustls::ClientConfig, NetError> {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let builder = rustls::ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .map_err(tls_error)?;
+    let extra: Vec<CertificateDer<'static>> = config
+        .extra_root_certificates
+        .iter()
+        .map(|der| CertificateDer::from(der.clone()))
+        .collect();
+    let tls = if config.use_platform_verifier {
+        let verifier = if extra.is_empty() {
+            rustls_platform_verifier::Verifier::new(provider)
+        } else {
+            rustls_platform_verifier::Verifier::new_with_extra_roots(extra, provider)
+        }
+        .map_err(tls_error)?;
+        builder
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(verifier))
+            .with_no_client_auth()
+    } else {
+        let mut roots = rustls::RootCertStore::empty();
+        for cert in extra {
+            roots.add(cert).map_err(tls_error)?;
+        }
+        builder.with_root_certificates(roots).with_no_client_auth()
+    };
+    Ok(tls)
+}
+
+/// Builds the pooled client. Must be called within a Tokio runtime context.
+pub(crate) fn build_client(config: &NetConfig) -> Result<HttpClient, NetError> {
+    let tls = tls_config(config)?;
+    let mut http = HttpConnector::new();
+    // The HTTPS connector wraps this one, so it must accept https: URIs.
+    http.enforce_http(false);
+    http.set_connect_timeout(Some(Duration::from_millis(config.connect_timeout_ms)));
+    http.set_nodelay(true);
+    let https = hyper_rustls::HttpsConnectorBuilder::new()
+        .with_tls_config(tls)
+        .https_or_http()
+        .enable_http1()
+        .enable_http2()
+        .wrap_connector(http);
+    Ok(Client::builder(TokioExecutor::new())
+        .pool_idle_timeout(Duration::from_secs(90))
+        .pool_max_idle_per_host(6)
+        .build(https))
+}
+
+/// Whether `e` or anything it wraps is a rustls error. I/O errors are
+/// unwrapped explicitly: hyper-rustls wraps the TLS error in two layers of
+/// `io::Error`, and `io::Error::source` skips the wrapped error itself.
+fn is_tls_error(e: &(dyn std::error::Error + 'static)) -> bool {
+    if e.is::<rustls::Error>() {
+        return true;
+    }
+    if let Some(io) = e.downcast_ref::<std::io::Error>()
+        && let Some(inner) = io.get_ref()
+        && is_tls_error(inner)
+    {
+        return true;
+    }
+    e.source().is_some_and(is_tls_error)
+}
+
+/// Maps a hyper-util client error to a [`NetError`].
+pub(crate) fn classify(e: &hyper_util::client::legacy::Error) -> NetError {
+    let mut chain = e.to_string();
+    let mut source = e.source();
+    while let Some(s) = source {
+        chain.push_str(": ");
+        chain.push_str(&s.to_string());
+        source = s.source();
+    }
+    if is_tls_error(e) {
+        NetError::Tls(chain)
+    } else if e.is_connect() {
+        NetError::Connect(chain)
+    } else {
+        NetError::Http(chain)
+    }
+}
+
+/// Characters sent as-is in the request target; everything else is
+/// percent-encoded so that `http::Uri` accepts any WHATWG-serialized URL.
+fn is_uri_safe(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+        || matches!(
+            b,
+            b'-' | b'.'
+                | b'_'
+                | b'~'
+                | b'!'
+                | b'$'
+                | b'&'
+                | b'\''
+                | b'('
+                | b')'
+                | b'*'
+                | b'+'
+                | b','
+                | b';'
+                | b'='
+                | b':'
+                | b'@'
+                | b'/'
+                | b'?'
+                | b'%'
+        )
+}
+
+/// The request URI for `url`: no credentials, no fragment.
+pub(crate) fn request_uri(url: &rustomium_url::Url) -> Result<http::Uri, NetError> {
+    let mut target = url.pathname();
+    if let Some(q) = url.query() {
+        target.push('?');
+        target.push_str(q);
+    }
+    let mut escaped = String::with_capacity(target.len());
+    for &b in target.as_bytes() {
+        if is_uri_safe(b) {
+            escaped.push(b as char);
+        } else {
+            escaped.push_str(&format!("%{b:02X}"));
+        }
+    }
+    let uri = format!("{}://{}{}", url.scheme(), url.host_with_port(), escaped);
+    uri.parse()
+        .map_err(|e: http::uri::InvalidUri| NetError::InvalidUrl(format!("{url}: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_uris() {
+        let u =
+            rustomium_url::Url::parse("https://user:pw@[::1]:8443/a|b{c}?q=\"x\"#frag").unwrap();
+        assert_eq!(
+            request_uri(&u).unwrap().to_string(),
+            "https://[::1]:8443/a%7Cb%7Bc%7D?q=%22x%22"
+        );
+    }
+
+    #[test]
+    fn tls_config_without_platform_verifier() {
+        let config = NetConfig {
+            use_platform_verifier: false,
+            ..NetConfig::default()
+        };
+        assert!(tls_config(&config).is_ok());
+        let bad = NetConfig {
+            use_platform_verifier: false,
+            extra_root_certificates: vec![b"not a certificate".to_vec()],
+            ..NetConfig::default()
+        };
+        assert!(matches!(tls_config(&bad), Err(NetError::Tls(_))));
+    }
+}

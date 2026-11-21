@@ -1,0 +1,18 @@
+[package]
+name = "oxide-js-bytecode"
+description = "Scope analysis and register-based bytecode compiler (part of the oxide-js JavaScript engine)."
+version = "0.1.0-alpha.1"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+readme = "README.md"
+documentation = "https://docs.rs/oxide-js-bytecode"
+keywords = ["javascript", "ecmascript", "bytecode", "compiler"]
+categories = ["compilers"]
+
+[lints]
+workspace = true
+
+[dependencies]
+oxide-js-parser.workspace = true

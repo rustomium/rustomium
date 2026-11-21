@@ -1,0 +1,1622 @@
+//! The browser shell ("chrome"): tab strip, toolbar with omnibox, content area.
+//!
+//! The layout follows the familiar Chrome arrangement (tabs in the title bar,
+//! toolbar below) but the look, colours and icons are our own.
+
+use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use rustomium_gfx::{Color, DisplayList, Insets, Path, Point, Rect, Size, Vec2};
+use rustomium_text::{FontContext, FontWeight};
+
+use crate::content::{ContentView, PageView};
+use crate::event::{CursorKind, InputEvent, Key, KeyEvent, Modifiers, NamedKey, PointerButton};
+use crate::icons::Icon;
+use crate::impl_as_any;
+use crate::theme::Theme;
+use crate::tree::Ui;
+use crate::widget::{
+    ActionKind, Align, EventCx, Justify, Length, PaintCx, Style, Widget, WidgetEvent, WidgetId,
+};
+use crate::widgets::{Button, ButtonShape, IconView, Label, Panel, TextField};
+
+/// Edge or corner of the window used for interactive resizing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResizeEdge {
+    /// Top edge.
+    North,
+    /// Bottom edge.
+    South,
+    /// Right edge.
+    East,
+    /// Left edge.
+    West,
+    /// Top-right corner.
+    NorthEast,
+    /// Top-left corner.
+    NorthWest,
+    /// Bottom-right corner.
+    SouthEast,
+    /// Bottom-left corner.
+    SouthWest,
+}
+
+/// What part of the window a point belongs to (for custom decorations).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowRegion {
+    /// Regular client area (widgets, content).
+    Client,
+    /// Draggable title-bar area.
+    Caption,
+    /// Resize border.
+    Resize(ResizeEdge),
+}
+
+/// Requests from the shell to the application.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ShellCommand {
+    /// Minimize the window.
+    Minimize,
+    /// Maximize or restore the window.
+    ToggleMaximize,
+    /// Close the window.
+    Close,
+    /// Start an interactive window move (pointer is down in the caption).
+    DragWindow,
+    /// Start an interactive resize from the given edge.
+    DragResize(ResizeEdge),
+    /// Navigate the active tab.
+    Navigate(String),
+    /// Reload the active tab.
+    Reload,
+    /// Go back in the active tab.
+    Back,
+    /// Go forward in the active tab.
+    Forward,
+    /// Open the app menu.
+    OpenMenu,
+    /// Find in page (find bar): highlight `query` in tab `tab`'s page and
+    /// move to the next (`forward`) or previous match; `next == false`
+    /// starts a new search (the query changed or the bar reopened).
+    Find {
+        /// The tab.
+        tab: u64,
+        /// The text to find (non-empty).
+        query: String,
+        /// Direction.
+        forward: bool,
+        /// Move from the current match.
+        next: bool,
+    },
+    /// The find bar closed (or its query became empty): remove the
+    /// highlights in tab `tab`.
+    StopFind {
+        /// The tab.
+        tab: u64,
+    },
+    /// Stop loading the active tab.
+    Stop,
+    /// The pointer moved over the page (document coordinates), or left it.
+    ContentPointer(Option<Point>),
+    /// A click on the page (document coordinates).
+    ContentClick {
+        /// Position in document coordinates.
+        pos: Point,
+        /// Button.
+        button: PointerButton,
+        /// Modifiers held.
+        mods: Modifiers,
+    },
+    /// A mouse button went down or up over the page (document
+    /// coordinates); a release follows a press that started in the page.
+    ContentPress {
+        /// Position in document coordinates.
+        pos: Point,
+        /// Button.
+        button: PointerButton,
+        /// Modifiers held.
+        mods: Modifiers,
+        /// Pressed (`true`) or released.
+        down: bool,
+    },
+    /// A key went down or up while the page had the keyboard focus (no
+    /// browser widget focused and not a browser shortcut).
+    ContentKey {
+        /// The key.
+        key: KeyEvent,
+        /// Pressed (`true`) or released.
+        down: bool,
+    },
+    /// Text committed by an input method while the page had the keyboard
+    /// focus.
+    ContentText(String),
+    /// Wheel scrolling over the page (the shell scrolls it; this informs
+    /// the page).
+    ContentWheel {
+        /// Position in document coordinates.
+        pos: Point,
+        /// Scroll delta in px.
+        delta: Vec2,
+        /// Modifiers held.
+        mods: Modifiers,
+    },
+}
+
+static NEXT_TAB_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_tab_id() -> u64 {
+    NEXT_TAB_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Model of one tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabInfo {
+    /// Unique id of the tab (stable while it exists).
+    pub id: u64,
+    /// The page is loading (shows a spinner).
+    pub loading: bool,
+    /// Title shown in the tab.
+    pub title: String,
+    /// Committed URL.
+    pub url: String,
+    /// Text currently in the omnibox for this tab (may be an unsubmitted edit).
+    pub omnibox: String,
+}
+
+impl TabInfo {
+    /// A new, empty tab.
+    pub fn new_tab() -> Self {
+        Self::with_url("New Tab", "")
+    }
+
+    /// A tab showing `url` with `title`.
+    pub fn with_url(title: &str, url: &str) -> Self {
+        Self {
+            id: next_tab_id(),
+            loading: false,
+            title: title.into(),
+            url: url.into(),
+            omnibox: url.into(),
+        }
+    }
+}
+
+/// Options for [`BrowserShell::new`].
+#[derive(Debug)]
+pub struct ShellOptions {
+    /// Theme.
+    pub theme: Theme,
+    /// Draw our own title bar with window controls (UI-001).
+    pub custom_frame: bool,
+    /// Font context (system fonts for windows, bundled-only for screenshots).
+    pub fonts: FontContext,
+}
+
+/// The tab strip background (frame), which dims when the window is inactive.
+#[derive(Debug)]
+struct Frame;
+
+impl Widget for Frame {
+    fn paint(&mut self, cx: &mut PaintCx<'_>) {
+        let p = &cx.theme.palette;
+        let color = if cx.state.window_active {
+            p.frame
+        } else {
+            p.frame_inactive
+        };
+        cx.list.fill_rect(cx.rect, color);
+    }
+
+    impl_as_any!();
+}
+
+/// The loading indicator shown instead of a tab's favicon.
+#[derive(Debug)]
+struct Spinner;
+
+impl Widget for Spinner {
+    fn paint(&mut self, cx: &mut PaintCx<'_>) {
+        use std::f32::consts::PI;
+        let r = cx.rect;
+        let c = r.center();
+        let radius = r.width().min(r.height()) / 2.0 - 1.5;
+        let start =
+            (cx.time * 2.0 * std::f64::consts::PI).rem_euclid(2.0 * std::f64::consts::PI) as f32;
+        let mut path = Path::new();
+        let sweep = PI * 1.4;
+        let steps = 16;
+        for i in 0..=steps {
+            let a = start + sweep * i as f32 / steps as f32;
+            let p = Point::new(c.x + radius * a.cos(), c.y + radius * a.sin());
+            if i == 0 {
+                path.move_to(p.x, p.y);
+            } else {
+                path.line_to(p.x, p.y);
+            }
+        }
+        cx.list.stroke(
+            rustomium_gfx::Shape::Path(path),
+            cx.theme.palette.accent,
+            rustomium_gfx::StrokeStyle::round(2.0),
+        );
+    }
+
+    impl_as_any!();
+}
+
+/// One tab in the strip: background shape, favicon, title and close button.
+#[derive(Debug)]
+pub struct TabWidget {
+    active: bool,
+    separator: bool,
+}
+
+/// The outline of an active tab: rounded top corners and concave bottom flares.
+pub fn tab_shape(r: Rect, radius: f32) -> Path {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let mut p = Path::new();
+    p.move_to(r.x0 - radius, r.y1);
+    p.arc(
+        Point::new(r.x0 - radius, r.y1 - radius),
+        radius,
+        FRAC_PI_2,
+        -FRAC_PI_2,
+    );
+    p.arc(
+        Point::new(r.x0 + radius, r.y0 + radius),
+        radius,
+        PI,
+        FRAC_PI_2,
+    );
+    p.arc(
+        Point::new(r.x1 - radius, r.y0 + radius),
+        radius,
+        -FRAC_PI_2,
+        FRAC_PI_2,
+    );
+    p.arc(
+        Point::new(r.x1 + radius, r.y1 - radius),
+        radius,
+        PI,
+        -FRAC_PI_2,
+    );
+    p.close();
+    p
+}
+
+impl Widget for TabWidget {
+    fn paint(&mut self, cx: &mut PaintCx<'_>) {
+        let p = &cx.theme.palette;
+        let r = cx.rect;
+        if self.active {
+            cx.list.fill(
+                rustomium_gfx::Shape::Path(tab_shape(r, cx.theme.metrics.tab_radius)),
+                p.toolbar,
+            );
+        } else if cx.state.hovered {
+            let hover = Rect::new(r.x0 + 2.0, r.y0 + 1.0, r.x1 - 2.0, r.y1 - 5.0);
+            cx.list.fill_rounded_rect(hover, 9.0, p.tab_hover);
+        }
+        if self.separator && !cx.state.hovered {
+            let x = r.x1.round() - 0.5;
+            cx.list.fill_rect(
+                Rect::new(x, r.y0 + 9.0, x + 1.0, r.y1 - 13.0),
+                p.tab_separator.with_alpha(0.6),
+            );
+        }
+    }
+
+    fn event(&mut self, cx: &mut EventCx<'_>, event: &WidgetEvent) -> bool {
+        // Tabs activate on press, like in most browsers.
+        if let WidgetEvent::PointerDown {
+            button: PointerButton::Primary,
+            ..
+        } = event
+        {
+            cx.emit(ActionKind::Click);
+            return true;
+        }
+        false
+    }
+
+    fn interactive(&self) -> bool {
+        true
+    }
+
+    impl_as_any!();
+}
+
+struct TabNodes {
+    tab: WidgetId,
+    close: WidgetId,
+}
+
+/// The browser window UI.
+pub struct BrowserShell {
+    ui: Ui,
+    custom_frame: bool,
+    maximized: bool,
+    tabs: Vec<TabInfo>,
+    active: usize,
+    tab_nodes: Vec<TabNodes>,
+    tabs_area: WidgetId,
+    new_tab: WidgetId,
+    strip: WidgetId,
+    minimize: WidgetId,
+    maximize: WidgetId,
+    close: WidgetId,
+    back: WidgetId,
+    forward: WidgetId,
+    reload: WidgetId,
+    omnibox: WidgetId,
+    menu: WidgetId,
+    content: WidgetId,
+    commands: Vec<ShellCommand>,
+    last_caption_click: Option<(f64, Point)>,
+    /// Navigation state of the active tab.
+    can_go_back: bool,
+    can_go_forward: bool,
+    /// A press on the page that may become a click.
+    content_press: Option<(Point, PointerButton)>,
+    /// The pointer was over the page at the last move.
+    pointer_in_content: bool,
+    /// Scrollbar drag: pointer y and scroll y at its start.
+    thumb_drag: Option<(f32, f32)>,
+    /// The find bar.
+    find: FindBar,
+}
+
+/// Widgets and state of the find bar (UI-046).
+struct FindBar {
+    row: WidgetId,
+    field: WidgetId,
+    count: WidgetId,
+    prev: WidgetId,
+    next: WidgetId,
+    close: WidgetId,
+    /// The tab the bar searches (`Some` while open).
+    tab: Option<u64>,
+    query: String,
+}
+
+impl fmt::Debug for BrowserShell {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BrowserShell")
+            .field("tabs", &self.tabs)
+            .field("active", &self.active)
+            .field("custom_frame", &self.custom_frame)
+            .finish_non_exhaustive()
+    }
+}
+
+const RESIZE_BORDER: f32 = 6.0;
+
+impl BrowserShell {
+    /// Builds the shell with two initial tabs.
+    pub fn new(options: ShellOptions) -> Self {
+        let mut ui = Ui::new(options.theme, options.fonts);
+        let m = ui.theme().metrics;
+        let root = ui.root();
+
+        // Tab strip.
+        let strip = ui.add(
+            root,
+            Frame,
+            Style::row()
+                .height(Length::Fixed(m.tab_strip_height))
+                .align(Align::Start),
+        );
+        let tabs_area = ui.add(
+            strip,
+            Panel::new(),
+            Style::row()
+                .padding(Insets::new(
+                    m.tab_strip_height - m.tab_height,
+                    0.0,
+                    0.0,
+                    8.0 + m.tab_radius,
+                ))
+                .align(Align::End),
+        );
+        let controls = ui.add(
+            strip,
+            Panel::new(),
+            Style::row()
+                .width(Length::Fixed(m.window_control_width * 3.0))
+                .align(Align::Start),
+        );
+        let control =
+            |close: bool| Button::new(Icon::Minimize).shape(ButtonShape::WindowControl { close });
+        let control_style = Style::fixed(m.window_control_width, m.tab_strip_height - 6.0);
+        let minimize = ui.add(controls, control(false), control_style);
+        let maximize = ui.add(
+            controls,
+            Button {
+                icon: Icon::Maximize,
+                ..control(false)
+            },
+            control_style,
+        );
+        let close = ui.add(
+            controls,
+            Button {
+                icon: Icon::WindowClose,
+                ..control(true)
+            },
+            control_style,
+        );
+        if !options.custom_frame
+            && let Some(s) = ui.style_mut(controls)
+        {
+            s.visible = false;
+        }
+
+        // Toolbar.
+        let toolbar = ui.add(
+            root,
+            Panel::filled(|t| t.palette.toolbar),
+            Style::row()
+                .height(Length::Fixed(m.toolbar_height))
+                .padding(Insets::symmetric(0.0, 8.0))
+                .gap(2.0),
+        );
+        let button = Style::fixed(m.button_size, m.button_size);
+        let mut back_button = Button::new(Icon::Back);
+        back_button.enabled = false;
+        let back = ui.add(toolbar, back_button, button);
+        let mut forward_button = Button::new(Icon::Forward);
+        forward_button.enabled = false;
+        let forward = ui.add(toolbar, forward_button, button);
+        let reload = ui.add(toolbar, Button::new(Icon::Reload), button);
+        let omnibox = ui.add(
+            toolbar,
+            TextField::new()
+                .placeholder("Search or enter address")
+                .leading_icon(Icon::Tune)
+                .trailing_icon(Icon::Star),
+            Style::default()
+                .width(Length::Flex(1.0))
+                .height(Length::Fixed(m.field_height))
+                .margin(Insets::symmetric(0.0, 6.0)),
+        );
+        ui.add(toolbar, Button::new(Icon::Profile).icon_size(22.0), button);
+        let menu = ui.add(toolbar, Button::new(Icon::Menu), button);
+
+        // Divider and content.
+        ui.add(
+            root,
+            Panel::filled(|t| t.palette.divider),
+            Style::default()
+                .width(Length::Flex(1.0))
+                .height(Length::Fixed(1.0)),
+        );
+        // Find bar (hidden until Ctrl+F): a panel at the right edge,
+        // under the toolbar.
+        let find_row = ui.add(
+            root,
+            Panel::filled(|t| t.palette.toolbar),
+            Style::row()
+                .height(Length::Fixed(m.button_size + 12.0))
+                .padding(Insets::new(0.0, 16.0, 0.0, 16.0))
+                .justify(Justify::End),
+        );
+        let find_panel = ui.add(
+            find_row,
+            Panel::new(),
+            Style::row()
+                .width(Length::Fixed(380.0))
+                .height(Length::Flex(1.0))
+                .gap(2.0),
+        );
+        let find_field = ui.add(
+            find_panel,
+            TextField::new()
+                .placeholder("Find in page")
+                .leading_icon(Icon::Search),
+            Style::default()
+                .width(Length::Flex(1.0))
+                .height(Length::Fixed(m.field_height - 4.0))
+                .margin(Insets::new(0.0, 6.0, 0.0, 0.0)),
+        );
+        let find_count = ui.add(
+            find_panel,
+            Label::new("")
+                .size(m.tab_font_size)
+                .color(|t: &Theme| t.palette.text_secondary),
+            Style::default()
+                .width(Length::Fixed(64.0))
+                .height(Length::Flex(1.0)),
+        );
+        let small = Style::fixed(m.button_size, m.button_size);
+        let find_prev = ui.add(find_panel, Button::new(Icon::ChevronUp), small);
+        let find_next = ui.add(find_panel, Button::new(Icon::ChevronDown), small);
+        let find_close = ui.add(find_panel, Button::new(Icon::Close).icon_size(18.0), small);
+        if let Some(st) = ui.style_mut(find_row) {
+            st.visible = false;
+        }
+        let content = ui.add(root, ContentView::default(), Style::column());
+
+        let mut shell = Self {
+            ui,
+            custom_frame: options.custom_frame,
+            maximized: false,
+            tabs: vec![
+                TabInfo::with_url("Welcome to rustOmium", "rustomium://welcome"),
+                TabInfo::new_tab(),
+            ],
+            active: 0,
+            tab_nodes: Vec::new(),
+            tabs_area,
+            new_tab: tabs_area,
+            strip,
+            minimize,
+            maximize,
+            close,
+            back,
+            forward,
+            reload,
+            omnibox,
+            menu,
+            content,
+            commands: Vec::new(),
+            last_caption_click: None,
+            can_go_back: false,
+            can_go_forward: false,
+            content_press: None,
+            pointer_in_content: false,
+            thumb_drag: None,
+            find: FindBar {
+                row: find_row,
+                field: find_field,
+                count: find_count,
+                prev: find_prev,
+                next: find_next,
+                close: find_close,
+                tab: None,
+                query: String::new(),
+            },
+        };
+        shell.rebuild_tabs();
+        shell.sync_omnibox();
+        shell
+    }
+
+    /// The underlying widget tree.
+    pub fn ui(&mut self) -> &mut Ui {
+        &mut self.ui
+    }
+
+    /// The tabs.
+    pub fn tabs(&self) -> &[TabInfo] {
+        &self.tabs
+    }
+
+    /// Index of the active tab.
+    pub fn active_tab(&self) -> usize {
+        self.active
+    }
+
+    /// The omnibox widget id.
+    pub fn omnibox(&self) -> WidgetId {
+        self.omnibox
+    }
+
+    /// The new-tab button widget id.
+    pub fn new_tab_button(&self) -> WidgetId {
+        self.new_tab
+    }
+
+    /// Widget id of tab `index` (the tab body) and of its close button.
+    pub fn tab_widgets(&self, index: usize) -> Option<(WidgetId, WidgetId)> {
+        self.tab_nodes.get(index).map(|n| (n.tab, n.close))
+    }
+
+    /// Whether we draw our own title bar.
+    pub fn custom_frame(&self) -> bool {
+        self.custom_frame
+    }
+
+    /// Sets the viewport size in logical pixels.
+    pub fn set_size(&mut self, size: Size) {
+        self.ui.set_size(size);
+    }
+
+    /// Tells the shell whether the window is maximized (affects the
+    /// maximize/restore icon and resize borders).
+    pub fn set_maximized(&mut self, maximized: bool) {
+        if self.maximized == maximized {
+            return;
+        }
+        self.maximized = maximized;
+        let icon = if maximized {
+            Icon::Restore
+        } else {
+            Icon::Maximize
+        };
+        if let Some(b) = self.ui.widget_mut::<Button>(self.maximize) {
+            b.icon = icon;
+        }
+    }
+
+    /// Replaces the theme.
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.ui.set_theme(theme);
+    }
+
+    /// Sets the time in seconds (caret blink, double clicks).
+    pub fn set_time(&mut self, time: f64) {
+        self.ui.set_time(time);
+    }
+
+    /// Whether a repaint is needed.
+    pub fn needs_redraw(&self) -> bool {
+        self.ui.needs_redraw()
+    }
+
+    /// When the next animation frame is due (seconds), if any.
+    pub fn next_frame(&self) -> Option<f64> {
+        let now = self.ui.time();
+        let mut next = self.ui.next_frame();
+        let mut want = |t: f64| next = Some(next.map_or(t, |n: f64| n.min(t)));
+        if self.tabs.iter().any(|t| t.loading) {
+            want(now + 1.0 / 30.0);
+        }
+        if self
+            .ui
+            .widget::<ContentView>(self.content)
+            .and_then(ContentView::state)
+            .is_some_and(|s| s.animating(now))
+        {
+            want(now + 1.0 / 120.0);
+        }
+        next
+    }
+
+    /// Colour to clear the window with.
+    pub fn background(&self) -> Color {
+        self.ui.theme().palette.frame
+    }
+
+    /// Paints the shell.
+    pub fn paint(&mut self) -> DisplayList {
+        self.ui.paint()
+    }
+
+    /// Takes pending commands for the application.
+    pub fn take_commands(&mut self) -> Vec<ShellCommand> {
+        std::mem::take(&mut self.commands)
+    }
+
+    /// The window region at `pos` (logical px).
+    pub fn window_region(&mut self, pos: Point) -> WindowRegion {
+        if !self.custom_frame {
+            return WindowRegion::Client;
+        }
+        let size = self.ui.size();
+        if !self.maximized {
+            let left = pos.x < RESIZE_BORDER;
+            let right = pos.x >= size.width - RESIZE_BORDER;
+            let top = pos.y < RESIZE_BORDER - 2.0;
+            let bottom = pos.y >= size.height - RESIZE_BORDER;
+            let edge = match (top, bottom, left, right) {
+                (true, _, true, _) => Some(ResizeEdge::NorthWest),
+                (true, _, _, true) => Some(ResizeEdge::NorthEast),
+                (_, true, true, _) => Some(ResizeEdge::SouthWest),
+                (_, true, _, true) => Some(ResizeEdge::SouthEast),
+                (true, ..) => Some(ResizeEdge::North),
+                (_, true, ..) => Some(ResizeEdge::South),
+                (_, _, true, _) => Some(ResizeEdge::West),
+                (_, _, _, true) => Some(ResizeEdge::East),
+                _ => None,
+            };
+            if let Some(edge) = edge {
+                return WindowRegion::Resize(edge);
+            }
+        }
+        let strip = self.ui.rect(self.strip);
+        if strip.contains(pos) && self.ui.hit_test(pos).is_none() {
+            return WindowRegion::Caption;
+        }
+        WindowRegion::Client
+    }
+
+    /// The cursor to show at the last pointer position.
+    pub fn cursor(&mut self) -> CursorKind {
+        if let Some(pos) = self.ui.pointer()
+            && let WindowRegion::Resize(edge) = self.window_region(pos)
+        {
+            return match edge {
+                ResizeEdge::North | ResizeEdge::South => CursorKind::ResizeNs,
+                ResizeEdge::East | ResizeEdge::West => CursorKind::ResizeEw,
+                ResizeEdge::NorthWest | ResizeEdge::SouthEast => CursorKind::ResizeNwse,
+                ResizeEdge::NorthEast | ResizeEdge::SouthWest => CursorKind::ResizeNesw,
+            };
+        }
+        self.ui.cursor()
+    }
+
+    /// Handles an input event.
+    pub fn handle_input(&mut self, event: &InputEvent) {
+        match event {
+            InputEvent::PointerDown {
+                pos,
+                button: PointerButton::Primary,
+            } => match self.window_region(*pos) {
+                WindowRegion::Resize(edge) => {
+                    self.commands.push(ShellCommand::DragResize(edge));
+                    return;
+                }
+                WindowRegion::Caption => {
+                    let now = self.ui.time();
+                    let double = self.last_caption_click.is_some_and(|(t, p)| {
+                        now - t < 0.5 && (p.x - pos.x).abs() < 4.0 && (p.y - pos.y).abs() < 4.0
+                    });
+                    if double {
+                        self.last_caption_click = None;
+                        self.commands.push(ShellCommand::ToggleMaximize);
+                    } else {
+                        self.last_caption_click = Some((now, *pos));
+                        self.commands.push(ShellCommand::DragWindow);
+                    }
+                    self.ui.blur();
+                    return;
+                }
+                WindowRegion::Client => {}
+            },
+            InputEvent::Key(key) if self.find_key(key) => {
+                self.ui.request_redraw();
+                return;
+            }
+            InputEvent::Key(key) if self.shortcut(key) => {
+                self.ui.request_redraw();
+                return;
+            }
+            InputEvent::Key(key) if self.ui.focused().is_none() => {
+                self.commands.push(ShellCommand::ContentKey {
+                    key: key.clone(),
+                    down: true,
+                });
+                if self.content_key(key) {
+                    self.ui.request_redraw();
+                    return;
+                }
+            }
+            InputEvent::Text(text) if self.ui.focused().is_none() => {
+                self.commands.push(ShellCommand::ContentText(text.clone()));
+                return;
+            }
+            InputEvent::KeyUp(key) => {
+                if self.ui.focused().is_none() {
+                    self.commands.push(ShellCommand::ContentKey {
+                        key: key.clone(),
+                        down: false,
+                    });
+                }
+                return;
+            }
+            InputEvent::Wheel {
+                pos,
+                delta,
+                precise,
+            } => {
+                if self.content_rect().contains(*pos) {
+                    let doc = self.document_point(*pos);
+                    let mods = self.ui.modifiers();
+                    self.commands.push(ShellCommand::ContentWheel {
+                        pos: doc,
+                        delta: *delta,
+                        mods,
+                    });
+                    // Over a scrollable frame the renderer scrolls the frame.
+                    let over_frame = self
+                        .content_view()
+                        .state_mut()
+                        .page
+                        .as_ref()
+                        .is_some_and(|p| p.scroll_regions.iter().any(|r| r.contains(doc)));
+                    if over_frame {
+                        return;
+                    }
+                    let target = self.page_target();
+                    self.scroll_active_to(
+                        Vec2::new(target.x + delta.x, target.y + delta.y),
+                        !precise,
+                    );
+                }
+                return;
+            }
+            _ => {}
+        }
+        if self.content_pointer(event) {
+            return;
+        }
+        self.ui.handle(event);
+        self.process_actions();
+        if let InputEvent::PointerDown { pos, button } = event
+            && self.content_rect().contains(*pos)
+            && self.ui.hovered() == Some(self.content)
+        {
+            self.content_press = Some((*pos, *button));
+            let doc = self.document_point(*pos);
+            let mods = self.ui.modifiers();
+            self.commands.push(ShellCommand::ContentPress {
+                pos: doc,
+                button: *button,
+                mods,
+                down: true,
+            });
+        }
+    }
+
+    /// The content area rectangle (logical px).
+    pub fn content_rect(&mut self) -> Rect {
+        self.ui.rect(self.content)
+    }
+
+    fn content_view(&mut self) -> &mut ContentView {
+        self.ui
+            .widget_mut::<ContentView>(self.content)
+            .expect("content view")
+    }
+
+    /// Where the active page's scroll animation ends.
+    fn page_target(&mut self) -> Vec2 {
+        self.content_view().state_mut().target()
+    }
+
+    fn scroll_active_to(&mut self, to: Vec2, animate: bool) {
+        let size = self.content_rect().size();
+        let time = self.ui.time();
+        self.content_view()
+            .state_mut()
+            .scroll_to(to, size, time, animate);
+        self.ui.request_redraw();
+    }
+
+    /// Converts a window position to document coordinates of the active page.
+    fn document_point(&mut self, pos: Point) -> Point {
+        let rect = self.content_rect();
+        let time = self.ui.time();
+        let scroll = self.content_view().state_mut().scroll(time);
+        Point::new(pos.x - rect.x0 + scroll.x, pos.y - rect.y0 + scroll.y)
+    }
+
+    /// Scrolling keys while no widget has focus.
+    fn content_key(&mut self, key: &KeyEvent) -> bool {
+        if key.mods.ctrl || key.mods.alt || key.mods.meta {
+            return false;
+        }
+        if self.content_view().state_mut().takes_keys {
+            return false;
+        }
+        let view = self.content_rect().size();
+        let page = (view.height * 0.875).max(40.0);
+        let t = self.page_target();
+        let to = match key.key {
+            Key::Named(NamedKey::ArrowDown) => Vec2::new(t.x, t.y + 40.0),
+            Key::Named(NamedKey::ArrowUp) => Vec2::new(t.x, t.y - 40.0),
+            Key::Named(NamedKey::ArrowRight) => Vec2::new(t.x + 40.0, t.y),
+            Key::Named(NamedKey::ArrowLeft) => Vec2::new(t.x - 40.0, t.y),
+            Key::Named(NamedKey::PageDown) => Vec2::new(t.x, t.y + page),
+            Key::Named(NamedKey::PageUp) => Vec2::new(t.x, t.y - page),
+            Key::Named(NamedKey::Space) if key.mods.shift => Vec2::new(t.x, t.y - page),
+            Key::Named(NamedKey::Space) => Vec2::new(t.x, t.y + page),
+            Key::Named(NamedKey::Home) => Vec2::new(t.x, 0.0),
+            Key::Named(NamedKey::End) => Vec2::new(t.x, f32::MAX),
+            _ => return false,
+        };
+        self.scroll_active_to(to, true);
+        true
+    }
+
+    /// Pointer handling for the page: scrollbar, hover and clicks. Returns
+    /// `true` if the event was consumed.
+    fn content_pointer(&mut self, event: &InputEvent) -> bool {
+        let rect = self.content_rect();
+        let time = self.ui.time();
+        match event {
+            InputEvent::PointerMove(pos) => {
+                if let Some((y0, scroll0)) = self.thumb_drag {
+                    let ratio = self
+                        .content_view()
+                        .state()
+                        .map_or(0.0, |s| s.drag_ratio(rect));
+                    let x = self.page_target().x;
+                    self.scroll_active_to(Vec2::new(x, scroll0 + (pos.y - y0) * ratio), false);
+                    return true;
+                }
+                let inside = rect.contains(*pos);
+                let over_bar = inside
+                    && pos.x >= rect.x1 - 14.0
+                    && self
+                        .content_view()
+                        .state()
+                        .and_then(|s| s.thumb(rect, time, true))
+                        .is_some();
+                if self.content_view().thumb_hover != over_bar {
+                    self.content_view().thumb_hover = over_bar;
+                    self.ui.request_redraw();
+                }
+                if inside {
+                    let doc = self.document_point(*pos);
+                    self.commands.push(ShellCommand::ContentPointer(Some(doc)));
+                    self.pointer_in_content = true;
+                } else if self.pointer_in_content {
+                    self.pointer_in_content = false;
+                    self.commands.push(ShellCommand::ContentPointer(None));
+                }
+                false
+            }
+            InputEvent::PointerLeave => {
+                if self.pointer_in_content {
+                    self.pointer_in_content = false;
+                    self.commands.push(ShellCommand::ContentPointer(None));
+                }
+                false
+            }
+            InputEvent::PointerDown {
+                pos,
+                button: PointerButton::Primary,
+            } if rect.contains(*pos) && pos.x >= rect.x1 - 14.0 => {
+                let Some(thumb) = self
+                    .content_view()
+                    .state()
+                    .and_then(|s| s.thumb(rect, time, true))
+                else {
+                    return false;
+                };
+                self.ui.blur();
+                let target = self.page_target();
+                if pos.y >= thumb.y0 && pos.y <= thumb.y1 {
+                    self.thumb_drag = Some((pos.y, target.y));
+                    self.content_view().dragging = true;
+                } else {
+                    let page = rect.height() * 0.875;
+                    let dy = if pos.y < thumb.y0 { -page } else { page };
+                    self.scroll_active_to(Vec2::new(target.x, target.y + dy), true);
+                }
+                true
+            }
+            InputEvent::PointerUp { pos, button } => {
+                if self.thumb_drag.take().is_some() {
+                    self.content_view().dragging = false;
+                    self.ui.request_redraw();
+                    return true;
+                }
+                if let Some((start, b)) = self.content_press.take()
+                    && b == *button
+                {
+                    let doc = self.document_point(*pos);
+                    let mods = self.ui.modifiers();
+                    self.commands.push(ShellCommand::ContentPress {
+                        pos: doc,
+                        button: *button,
+                        mods,
+                        down: false,
+                    });
+                    if rect.contains(*pos)
+                        && (start.x - pos.x).abs() <= 5.0
+                        && (start.y - pos.y).abs() <= 5.0
+                    {
+                        self.commands.push(ShellCommand::ContentClick {
+                            pos: doc,
+                            button: *button,
+                            mods,
+                        });
+                    }
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// Replaces all tabs (e.g. with the tabs restored at startup).
+    pub fn set_tabs(&mut self, tabs: Vec<TabInfo>, active: usize) {
+        if tabs.is_empty() {
+            return;
+        }
+        self.active = active.min(tabs.len() - 1);
+        self.tabs = tabs;
+        self.rebuild_tabs();
+        self.sync_omnibox();
+        self.update_toolbar();
+    }
+
+    /// Inserts a tab at `index` (clamped); activates it if `activate`.
+    /// Returns the tab's id.
+    pub fn insert_tab(&mut self, index: usize, info: TabInfo, activate: bool) -> u64 {
+        let index = index.min(self.tabs.len());
+        let id = info.id;
+        self.tabs.insert(index, info);
+        if activate {
+            self.active = index;
+        } else if self.active >= index {
+            self.active += 1;
+        }
+        self.rebuild_tabs();
+        self.sync_omnibox();
+        if activate {
+            self.ui.blur();
+        }
+        self.update_toolbar();
+        id
+    }
+
+    /// Index of the tab with `id`.
+    pub fn tab_index(&self, id: u64) -> Option<usize> {
+        self.tabs.iter().position(|t| t.id == id)
+    }
+
+    /// Sets a tab's title.
+    pub fn set_tab_title(&mut self, id: u64, title: &str) {
+        if let Some(i) = self.tab_index(id)
+            && self.tabs[i].title != title
+        {
+            self.tabs[i].title = title.to_owned();
+            self.rebuild_tabs();
+        }
+    }
+
+    /// Sets a tab's URL (and its omnibox text unless the user is editing it).
+    pub fn set_tab_url(&mut self, id: u64, url: &str) {
+        let Some(i) = self.tab_index(id) else { return };
+        let editing = i == self.active && self.ui.focused() == Some(self.omnibox);
+        let tab = &mut self.tabs[i];
+        tab.url = url.to_owned();
+        if !editing {
+            tab.omnibox = url.to_owned();
+            if i == self.active {
+                self.sync_omnibox();
+            }
+        }
+    }
+
+    /// Sets whether a tab is loading.
+    pub fn set_tab_loading(&mut self, id: u64, loading: bool) {
+        if let Some(i) = self.tab_index(id)
+            && self.tabs[i].loading != loading
+        {
+            self.tabs[i].loading = loading;
+            self.rebuild_tabs();
+            self.update_toolbar();
+        }
+    }
+
+    /// Sets the active tab's back/forward availability.
+    pub fn set_navigation_state(&mut self, can_go_back: bool, can_go_forward: bool) {
+        if (self.can_go_back, self.can_go_forward) != (can_go_back, can_go_forward) {
+            self.can_go_back = can_go_back;
+            self.can_go_forward = can_go_forward;
+            self.update_toolbar();
+        }
+    }
+
+    fn update_toolbar(&mut self) {
+        let loading = self.tabs.get(self.active).is_some_and(|t| t.loading);
+        let (back, forward) = (self.can_go_back, self.can_go_forward);
+        if let Some(b) = self.ui.widget_mut::<Button>(self.back) {
+            b.enabled = back;
+        }
+        if let Some(b) = self.ui.widget_mut::<Button>(self.forward) {
+            b.enabled = forward;
+        }
+        if let Some(b) = self.ui.widget_mut::<Button>(self.reload) {
+            b.icon = if loading { Icon::Close } else { Icon::Reload };
+        }
+        self.ui.request_redraw();
+    }
+
+    /// Sets the page shown for tab `id` (keeps its scroll offset, clamped).
+    pub fn set_page(&mut self, id: u64, page: Option<PageView>) {
+        let size = self.content_rect().size();
+        let time = self.ui.time();
+        let state = self.content_view().states.entry(id).or_default();
+        state.page = page;
+        state.clamp(size, time);
+        self.ui.request_redraw();
+    }
+
+    /// Scrolls tab `id`'s page to `offset` (document coordinates).
+    pub fn scroll_page_to(&mut self, id: u64, offset: Vec2, animate: bool) {
+        let size = self.content_rect().size();
+        let time = self.ui.time();
+        let state = self.content_view().states.entry(id).or_default();
+        state.scroll_to(offset, size, time, animate);
+        self.ui.request_redraw();
+    }
+
+    /// Current scroll offset of tab `id`'s page.
+    pub fn page_scroll(&mut self, id: u64) -> Vec2 {
+        let time = self.ui.time();
+        self.content_view()
+            .states
+            .get(&id)
+            .map_or(Vec2::ZERO, |s| s.scroll(time))
+    }
+
+    /// Sets the cursor requested by the page of tab `id` (CSS `cursor`).
+    pub fn set_page_cursor(&mut self, id: u64, cursor: CursorKind) {
+        let state = self.content_view().states.entry(id).or_default();
+        state.cursor = cursor;
+    }
+
+    /// Whether the focused element of tab `id`'s page uses the arrow keys
+    /// and Space itself (a form control), so they do not scroll the page.
+    pub fn set_page_takes_keys(&mut self, id: u64, takes_keys: bool) {
+        let state = self.content_view().states.entry(id).or_default();
+        state.takes_keys = takes_keys;
+    }
+
+    /// Shows `link` in the status bubble of tab `id` and the hand cursor
+    /// over the page while it is set.
+    pub fn set_link_status(&mut self, id: u64, link: Option<String>) {
+        let state = self.content_view().states.entry(id).or_default();
+        if state.status != link {
+            state.link = link.is_some();
+            state.status = link;
+            self.ui.request_redraw();
+        }
+    }
+
+    fn shortcut(&mut self, key: &KeyEvent) -> bool {
+        let mods = key.mods;
+        if mods.command() && key.is_char('f') && !mods.shift && !mods.alt {
+            self.open_find();
+            return true;
+        }
+        if let Key::Named(NamedKey::F3) = key.key {
+            if self.find.tab.is_some() {
+                self.find_step(!mods.shift);
+            } else {
+                self.open_find();
+            }
+            return true;
+        }
+        if mods.command() {
+            if key.is_char('t') && !mods.shift {
+                self.add_tab();
+                return true;
+            }
+            if key.is_char('w') {
+                self.close_tab(self.active);
+                return true;
+            }
+            if key.is_char('l') {
+                self.focus_omnibox();
+                return true;
+            }
+            if key.is_char('r') {
+                self.commands.push(ShellCommand::Reload);
+                return true;
+            }
+            if let Key::Named(NamedKey::Tab) = key.key {
+                let n = self.tabs.len();
+                let next = if mods.shift {
+                    (self.active + n - 1) % n
+                } else {
+                    (self.active + 1) % n
+                };
+                self.activate_tab(next);
+                return true;
+            }
+            if let Key::Character(s) = &key.key
+                && let Some(d) = s.chars().next().and_then(|c| c.to_digit(10))
+                && (1..=9).contains(&d)
+            {
+                let index = if d == 9 {
+                    self.tabs.len() - 1
+                } else {
+                    d as usize - 1
+                };
+                if index < self.tabs.len() {
+                    self.activate_tab(index);
+                }
+                return true;
+            }
+        }
+        match key.key {
+            Key::Named(NamedKey::F6) => {
+                self.focus_omnibox();
+                true
+            }
+            Key::Named(NamedKey::F5) => {
+                self.commands.push(ShellCommand::Reload);
+                true
+            }
+            Key::Named(NamedKey::ArrowLeft) if mods.alt && !mods.ctrl => {
+                self.commands.push(ShellCommand::Back);
+                true
+            }
+            Key::Named(NamedKey::ArrowRight) if mods.alt && !mods.ctrl => {
+                self.commands.push(ShellCommand::Forward);
+                true
+            }
+            _ if mods.alt && !mods.ctrl && key.is_char('d') => {
+                self.focus_omnibox();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn process_actions(&mut self) {
+        for action in self.ui.take_actions() {
+            let source = action.source;
+            match action.kind {
+                ActionKind::Click => {
+                    if source == self.new_tab {
+                        self.add_tab();
+                    } else if source == self.minimize {
+                        self.commands.push(ShellCommand::Minimize);
+                    } else if source == self.maximize {
+                        self.commands.push(ShellCommand::ToggleMaximize);
+                    } else if source == self.close {
+                        self.commands.push(ShellCommand::Close);
+                    } else if source == self.back {
+                        self.commands.push(ShellCommand::Back);
+                    } else if source == self.forward {
+                        self.commands.push(ShellCommand::Forward);
+                    } else if source == self.reload {
+                        if self.tabs.get(self.active).is_some_and(|t| t.loading) {
+                            self.commands.push(ShellCommand::Stop);
+                        } else {
+                            self.commands.push(ShellCommand::Reload);
+                        }
+                    } else if source == self.find.prev {
+                        self.find_step(false);
+                    } else if source == self.find.next {
+                        self.find_step(true);
+                    } else if source == self.find.close {
+                        self.close_find();
+                    } else if source == self.menu {
+                        self.commands.push(ShellCommand::OpenMenu);
+                    } else if let Some(i) = self.tab_nodes.iter().position(|n| n.close == source) {
+                        self.close_tab(i);
+                    } else if let Some(i) = self.tab_nodes.iter().position(|n| n.tab == source) {
+                        self.activate_tab(i);
+                    }
+                }
+                ActionKind::MiddleClick => {
+                    if let Some(i) = self
+                        .tab_nodes
+                        .iter()
+                        .position(|n| n.tab == source || n.close == source)
+                    {
+                        self.close_tab(i);
+                    }
+                }
+                ActionKind::TextChanged(text) if source == self.find.field => {
+                    self.find_query_changed(text);
+                }
+                ActionKind::TextChanged(text) if source == self.omnibox => {
+                    if let Some(tab) = self.tabs.get_mut(self.active) {
+                        tab.omnibox = text;
+                    }
+                }
+                ActionKind::Submit(text) if source == self.omnibox => {
+                    let url = text.trim().to_owned();
+                    if !url.is_empty() {
+                        if let Some(tab) = self.tabs.get_mut(self.active) {
+                            tab.url = url.clone();
+                            tab.omnibox = url.clone();
+                            tab.title = url.clone();
+                        }
+                        self.rebuild_tabs();
+                        self.commands.push(ShellCommand::Navigate(url));
+                        self.ui.blur();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether the find bar is open.
+    pub fn find_open(&self) -> bool {
+        self.find.tab.is_some()
+    }
+
+    /// The find bar's widgets: (text field, match count label).
+    pub fn find_widgets(&self) -> (WidgetId, WidgetId) {
+        (self.find.field, self.find.count)
+    }
+
+    /// Opens the find bar for the active tab (or refocuses it), selecting
+    /// its text; an existing query is searched again when the bar opens.
+    pub fn open_find(&mut self) {
+        let Some(tab) = self.tabs.get(self.active).map(|t| t.id) else {
+            return;
+        };
+        let reopened = self.find.tab != Some(tab);
+        self.find.tab = Some(tab);
+        if let Some(st) = self.ui.style_mut(self.find.row) {
+            st.visible = true;
+        }
+        self.ui.focus(self.find.field);
+        if let Some(field) = self.ui.widget_mut::<TextField>(self.find.field) {
+            field.select_all();
+        }
+        if reopened && !self.find.query.is_empty() {
+            self.commands.push(ShellCommand::Find {
+                tab,
+                query: self.find.query.clone(),
+                forward: true,
+                next: false,
+            });
+        }
+        self.ui.invalidate();
+    }
+
+    /// Closes the find bar (the page's highlights are removed).
+    pub fn close_find(&mut self) {
+        let Some(tab) = self.find.tab.take() else {
+            return;
+        };
+        if self.ui.focused() == Some(self.find.field) {
+            self.ui.blur();
+        }
+        if let Some(st) = self.ui.style_mut(self.find.row) {
+            st.visible = false;
+        }
+        self.set_find_count(String::new());
+        self.commands.push(ShellCommand::StopFind { tab });
+        self.ui.invalidate();
+    }
+
+    /// Shows the find results of tab `id`: match `active` (1-based, 0 for
+    /// none) of `matches`.
+    pub fn set_find_result(&mut self, id: u64, matches: u32, active: u32) {
+        if self.find.tab != Some(id) || self.find.query.is_empty() {
+            return;
+        }
+        self.set_find_count(format!("{active}/{matches}"));
+    }
+
+    fn set_find_count(&mut self, text: String) {
+        if let Some(l) = self.ui.widget_mut::<Label>(self.find.count)
+            && l.text() != text
+        {
+            l.set_text(text);
+            self.ui.invalidate();
+        }
+    }
+
+    fn find_query_changed(&mut self, text: String) {
+        let Some(tab) = self.find.tab else { return };
+        if text == self.find.query {
+            return;
+        }
+        self.find.query.clone_from(&text);
+        if text.is_empty() {
+            self.set_find_count(String::new());
+            self.commands.push(ShellCommand::StopFind { tab });
+        } else {
+            self.commands.push(ShellCommand::Find {
+                tab,
+                query: text,
+                forward: true,
+                next: false,
+            });
+        }
+    }
+
+    fn find_step(&mut self, forward: bool) {
+        let Some(tab) = self.find.tab else { return };
+        if self.find.query.is_empty() {
+            return;
+        }
+        self.commands.push(ShellCommand::Find {
+            tab,
+            query: self.find.query.clone(),
+            forward,
+            next: true,
+        });
+    }
+
+    /// Keys for the focused find field: Enter / Shift+Enter step through
+    /// the matches, Escape closes the bar.
+    fn find_key(&mut self, key: &KeyEvent) -> bool {
+        if self.find.tab.is_none() || self.ui.focused() != Some(self.find.field) {
+            return false;
+        }
+        match key.key {
+            Key::Named(NamedKey::Enter) => {
+                self.find_step(!key.mods.shift);
+                true
+            }
+            Key::Named(NamedKey::Escape) => {
+                self.close_find();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Focuses the omnibox and selects its text.
+    pub fn focus_omnibox(&mut self) {
+        self.ui.focus(self.omnibox);
+        if let Some(field) = self.ui.widget_mut::<TextField>(self.omnibox) {
+            field.select_all();
+        }
+    }
+
+    /// Opens a new tab after the others, activates it and focuses the omnibox.
+    pub fn add_tab(&mut self) {
+        self.close_find();
+        self.tabs.push(TabInfo::new_tab());
+        self.active = self.tabs.len() - 1;
+        self.rebuild_tabs();
+        self.sync_omnibox();
+        self.focus_omnibox();
+    }
+
+    /// Closes tab `index`; closing the last tab asks to close the window.
+    pub fn close_tab(&mut self, index: usize) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        if self.tabs.len() == 1 {
+            self.commands.push(ShellCommand::Close);
+            return;
+        }
+        if index == self.active {
+            self.close_find();
+        }
+        self.tabs.remove(index);
+        if self.active > index || self.active >= self.tabs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        self.rebuild_tabs();
+        self.sync_omnibox();
+    }
+
+    /// Activates tab `index`.
+    pub fn activate_tab(&mut self, index: usize) {
+        if index >= self.tabs.len() || index == self.active {
+            return;
+        }
+        self.close_find();
+        self.active = index;
+        self.rebuild_tabs();
+        self.sync_omnibox();
+        self.ui.blur();
+    }
+
+    fn sync_omnibox(&mut self) {
+        let text = self.tabs[self.active].omnibox.clone();
+        if let Some(field) = self.ui.widget_mut::<TextField>(self.omnibox) {
+            field.set_text(text);
+        }
+    }
+
+    fn rebuild_tabs(&mut self) {
+        let m = self.ui.theme().metrics;
+        self.ui.clear_children(self.tabs_area);
+        self.tab_nodes.clear();
+        let count = self.tabs.len();
+        for (i, info) in self.tabs.clone().into_iter().enumerate() {
+            let active = i == self.active;
+            let separator = !active && i + 1 != self.active && i + 1 < count;
+            let tab = self.ui.add(
+                self.tabs_area,
+                TabWidget { active, separator },
+                Style::row()
+                    .height(Length::Fixed(m.tab_height))
+                    .main_range(m.tab_min_width, m.tab_max_width)
+                    .padding(Insets::new(0.0, 8.0, 4.0, 14.0))
+                    .gap(8.0),
+            );
+            if info.loading {
+                self.ui.add(tab, Spinner, Style::fixed(16.0, 16.0));
+            } else {
+                self.ui
+                    .add(tab, IconView::new(Icon::Globe), Style::fixed(16.0, 16.0));
+            }
+            let label = Label::new(info.title)
+                .size(m.tab_font_size)
+                .weight(if active {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .color(if active {
+                    |t: &Theme| t.palette.text
+                } else {
+                    |t: &Theme| t.palette.text_secondary
+                });
+            self.ui.add(
+                tab,
+                label,
+                Style::default()
+                    .width(Length::Flex(1.0))
+                    .height(Length::Flex(1.0)),
+            );
+            let close = self.ui.add(
+                tab,
+                Button::new(Icon::Close).icon_size(16.0),
+                Style::fixed(20.0, 20.0),
+            );
+            self.tab_nodes.push(TabNodes { tab, close });
+        }
+        self.new_tab = self.ui.add(
+            self.tabs_area,
+            Button::new(Icon::Plus).icon_size(18.0),
+            Style::fixed(28.0, 28.0)
+                .margin(Insets::new(0.0, 0.0, 0.0, m.tab_radius))
+                .align_self(Align::Center),
+        );
+        // Remaining space is the draggable caption area.
+        self.ui.add(
+            self.tabs_area,
+            Panel::new(),
+            Style::default()
+                .width(Length::Flex(0.0001))
+                .main_range(40.0, f32::INFINITY),
+        );
+        let active_id = self.tabs.get(self.active).map_or(0, |t| t.id);
+        let ids: Vec<u64> = self.tabs.iter().map(|t| t.id).collect();
+        let content = self.content_view();
+        content.active = active_id;
+        content.states.retain(|id, _| ids.contains(id));
+        self.ui.refresh_hover();
+        self.ui.invalidate();
+    }
+}
+
+/// Parameters for [`render_screenshot`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScreenshotOptions {
+    /// Width in logical pixels.
+    pub width: u32,
+    /// Height in logical pixels.
+    pub height: u32,
+    /// Device scale factor.
+    pub scale: f32,
+    /// Theme.
+    pub theme: Theme,
+    /// Draw the custom title bar with window controls.
+    pub custom_frame: bool,
+}
+
+impl Default for ScreenshotOptions {
+    fn default() -> Self {
+        Self {
+            width: 1280,
+            height: 800,
+            scale: 1.0,
+            theme: Theme::light(),
+            custom_frame: true,
+        }
+    }
+}
+
+/// Renders a freshly built shell headlessly with the CPU renderer, using only
+/// the bundled font so the result is identical on every OS.
+pub fn render_screenshot(options: &ScreenshotOptions) -> rustomium_gfx::RgbaImage {
+    let mut shell = BrowserShell::new(ShellOptions {
+        theme: options.theme.clone(),
+        custom_frame: options.custom_frame,
+        fonts: FontContext::bundled_only(),
+    });
+    render_shell(&mut shell, options)
+}
+
+/// Renders an existing shell headlessly (after setting its size).
+pub fn render_shell(
+    shell: &mut BrowserShell,
+    options: &ScreenshotOptions,
+) -> rustomium_gfx::RgbaImage {
+    shell.set_size(Size::new(options.width as f32, options.height as f32));
+    let list = shell.paint();
+    let scale = options.scale.max(0.1);
+    let width = (options.width as f32 * scale).round() as u32;
+    let height = (options.height as f32 * scale).round() as u32;
+    rustomium_gfx::CpuRenderer::deterministic().render(
+        &list,
+        width,
+        height,
+        scale,
+        shell.background(),
+    )
+}

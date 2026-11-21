@@ -1,0 +1,809 @@
+//! The HTML event loop, script execution during parsing and the
+//! `Window`/`Document` runtime (requirements API-001, ENG-003).
+//!
+//! A [`Page`] owns one JS runtime (`oxide-js`) with the DOM bindings
+//! (`rustomium-bindings`) installed, one document and its HTML parser. It
+//! implements:
+//!
+//! - **Script execution during parsing**: the parser pauses after each
+//!   `</script>`; classic inline scripts run immediately (with the parser's
+//!   insertion point set, so `document.write()` inserts markup right after
+//!   the script, nested scripts included); external scripts are fetched
+//!   through the host ([`Host::fetch`]) and are parser-blocking, `defer`
+//!   (run in order after parsing, before `DOMContentLoaded`) or `async`
+//!   (run as a task once fetched). Scripts inserted by DOM APIs run when
+//!   they become connected; scripts created by `innerHTML` never run.
+//! - **The end of parsing**: `readyState` changes, `DOMContentLoaded` and
+//!   `load`.
+//! - **The event loop**: a task queue, timers (`setTimeout`/`setInterval`
+//!   with nesting clamping) driven by a host clock, microtask checkpoints
+//!   after every script and task (promise jobs, `queueMicrotask`, mutation
+//!   observers) and `requestAnimationFrame` callbacks run by
+//!   [`Page::run_animation_frame`].
+//! - **Budgets**: every entry point is bounded by the step budget
+//!   ([`Page::set_step_limit`]); an exhausted budget halts the page
+//!   ([`Page::is_halted`]) instead of hanging. Embedders that keep pages
+//!   alive use a per-task time budget instead ([`Page::set_time_budget`]):
+//!   a task that runs too long is stopped and reported to the console, and
+//!   the page keeps running.
+//! - **Embedder services**: layout queries, scrolling, navigation and
+//!   `fetch()`/XHR go through a [`ViewHost`] ([`PageOptions::view`]);
+//!   responses come back with [`Page::net_response`]. Input events are
+//!   dispatched with [`Page::dispatch_input`].
+//!
+//! # Use from the renderer
+//!
+//! ```no_run
+//! use rustomium_script::{Page, PageOptions};
+//! let mut page = Page::new(PageOptions {
+//!     url: "https://example.com/".into(),
+//!     ..PageOptions::default()
+//! });
+//! page.feed("<!doctype html><p id=x>hi<script>x.textContent += '!'</script>");
+//! page.finish(); // end of input: runs deferred scripts, DOMContentLoaded, load
+//! loop {
+//!     page.set_time(/* host clock in ms */ 0.0);
+//!     page.run_until_idle(); // tasks, due timers, microtasks
+//!     if page.dom_version_changed() { /* restyle, relayout, repaint */ }
+//!     page.run_animation_frame(/* frame time */ 16.0);
+//!     # break;
+//! }
+//! let html = page.with_dom(|dom, doc| rustomium_dom::serialize_children(dom, doc));
+//! ```
+//!
+//! The DOM is read with [`Page::with_dom`] (never across a call back into
+//! the page). External resources are requested through [`Host::fetch`]; a
+//! host that loads asynchronously returns [`FetchResponse::Pending`] and
+//! later calls [`Page::fetch_complete`].
+
+#![forbid(unsafe_code)]
+
+mod forms;
+mod loader;
+
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use oxide_js::Runtime;
+use oxide_js::vm::{Halt, JsResult, PropertyKey, Throw, Value, Vm};
+use rustomium_bindings::Env;
+pub use rustomium_bindings::fonts::FontDescriptors;
+pub use rustomium_bindings::{
+    ElementMetrics, HostCall, NavigationRequest, NetRequest, NetResponse, RectF, ViewHost,
+    ViewportInfo,
+};
+use rustomium_dom::{Dom, NodeId};
+
+pub use loader::FetchId;
+use loader::Shared;
+
+/// The result of a fetch request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FetchResponse {
+    /// The body is available now.
+    Ready(String),
+    /// The body will be delivered later with [`Page::fetch_complete`].
+    Pending(FetchId),
+    /// The fetch failed (network error, 404, …).
+    Failed,
+}
+
+/// The CORS settings of a script fetch (the `crossorigin` attribute;
+/// module scripts are always fetched in CORS mode).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CorsSetting {
+    /// A classic script without `crossorigin`: `no-cors`.
+    #[default]
+    NoCors,
+    /// `crossorigin` / `crossorigin=anonymous`, and module scripts: CORS
+    /// mode with credentials for same-origin requests only.
+    Anonymous,
+    /// `crossorigin=use-credentials`: CORS mode with credentials.
+    UseCredentials,
+}
+
+impl CorsSetting {
+    /// The setting of a `crossorigin` attribute value.
+    pub fn from_attribute(value: Option<&str>) -> CorsSetting {
+        match value {
+            None => CorsSetting::NoCors,
+            Some(v) if v.trim().eq_ignore_ascii_case("use-credentials") => {
+                CorsSetting::UseCredentials
+            }
+            Some(_) => CorsSetting::Anonymous,
+        }
+    }
+}
+
+/// Services provided by the embedder.
+pub trait Host: std::fmt::Debug {
+    /// Fetches `url` (an absolute URL) for a script element.
+    fn fetch(&mut self, url: &str, id: FetchId) -> FetchResponse;
+    /// Fetches a script with its CORS setting (the default ignores it).
+    fn fetch_script(&mut self, url: &str, id: FetchId, cors: CorsSetting) -> FetchResponse {
+        let _ = cors;
+        self.fetch(url, id)
+    }
+    /// Fetches the document of an `iframe`: a [`FetchResponse::Ready`] body
+    /// is used right away; a [`FetchResponse::Pending`] one is delivered
+    /// later with [`Page::fetch_complete`] (with the same id); a failure
+    /// leaves the frame at `about:blank`.
+    fn fetch_frame(&mut self, url: &str, id: FetchId) -> FetchResponse {
+        self.fetch(url, id)
+    }
+    /// Fetches a module script synchronously (imports that were not
+    /// prefetched, dynamic `import()`); `None` if it failed.
+    fn fetch_sync(&mut self, _url: &str) -> Option<String> {
+        None
+    }
+}
+
+/// A host that cannot fetch anything.
+#[derive(Debug, Default)]
+pub struct NoFetch;
+
+impl Host for NoFetch {
+    fn fetch(&mut self, _url: &str, _id: FetchId) -> FetchResponse {
+        FetchResponse::Failed
+    }
+}
+
+/// Options for a new [`Page`].
+#[derive(Debug)]
+pub struct PageOptions {
+    /// The document URL.
+    pub url: String,
+    /// Whether scripts run (also the parser's scripting flag).
+    pub scripting: bool,
+    /// The embedder's services.
+    pub host: Box<dyn Host>,
+    /// Echo `console.*` output to stderr.
+    pub console_to_stderr: bool,
+    /// Layout, navigation and network services for scripts.
+    pub view: Option<Rc<dyn ViewHost>>,
+}
+
+impl Default for PageOptions {
+    fn default() -> Self {
+        Self {
+            url: "about:blank".into(),
+            scripting: true,
+            host: Box::new(NoFetch),
+            console_to_stderr: false,
+            view: None,
+        }
+    }
+}
+
+/// A value in an input event's init dictionary ([`Page::dispatch_input`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum InitValue {
+    /// A number.
+    Number(f64),
+    /// A boolean.
+    Bool(bool),
+    /// A string.
+    Str(String),
+    /// A node (or `null`).
+    Node(Option<NodeId>),
+}
+
+/// Stops tasks that run longer than the budget by setting the VM's
+/// interrupt flag from a helper thread.
+#[derive(Debug)]
+struct Watchdog {
+    budget: Duration,
+    epoch: Instant,
+    /// Deadline in ms since `epoch` (0 = no task running).
+    deadline: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Watchdog {
+    fn start(budget: Duration, interrupt: Arc<AtomicBool>) -> Option<Watchdog> {
+        let epoch = Instant::now();
+        let deadline = Arc::new(AtomicU64::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (d, st) = (deadline.clone(), stop.clone());
+        std::thread::Builder::new()
+            .name("rustomium-script-watchdog".into())
+            .spawn(move || {
+                while !st.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(25));
+                    let due = d.load(Ordering::Relaxed);
+                    if due != 0 && epoch.elapsed().as_millis() as u64 > due {
+                        interrupt.store(true, Ordering::Relaxed);
+                    }
+                }
+            })
+            .ok()?;
+        Some(Watchdog {
+            budget,
+            epoch,
+            deadline,
+            stop,
+        })
+    }
+
+    fn arm(&self) {
+        let due = (self.epoch.elapsed() + self.budget).as_millis().max(1) as u64;
+        self.deadline.store(due, Ordering::Relaxed);
+    }
+
+    fn disarm(&self) {
+        self.deadline.store(0, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Tasks stopped by the time budget before the page's scripts are halted
+/// for good.
+const MAX_ABORTED_TASKS: u32 = 8;
+
+/// A document with its window, JS runtime, parser and event loop.
+#[derive(Debug)]
+pub struct Page {
+    rt: Runtime,
+    env: Rc<Env>,
+    shared: Rc<Shared>,
+    last_version: u64,
+    tasks_since_gc: u32,
+    watchdog: Option<Watchdog>,
+    task_steps: Option<u64>,
+    aborted_tasks: u32,
+}
+
+impl Page {
+    /// Creates a page with an empty document, ready to [`Page::feed`].
+    pub fn new(options: PageOptions) -> Page {
+        let mut rt = Runtime::new_bare();
+        let mut dom = Dom::new();
+        let document = dom.create_document();
+        if let Some(d) = dom.document_data_mut(document) {
+            d.url = Some(options.url.as_str().into());
+            d.scripting_enabled = options.scripting;
+        }
+        let env = rustomium_bindings::install(rt.vm_mut(), dom, &options.url);
+        rustomium_bindings::set_document(rt.vm_mut(), &env, document);
+        env.state.borrow_mut().console_to_stderr = options.console_to_stderr;
+        rustomium_bindings::view::set_view_host(&env, options.view.clone());
+        let shared = Shared::new(env.clone(), document, options);
+        let weak = Rc::downgrade(&shared);
+        rt.vm_mut().module_loader = Some(Box::new(
+            move |referrer: &str, specifier: &str| match weak.upgrade() {
+                Some(s) => s.load_module(referrer, specifier),
+                None => Err("the page is gone".into()),
+            },
+        ));
+        let hooks: Rc<dyn rustomium_bindings::ScriptHooks> =
+            Rc::new(loader::PageHooks::new(&shared));
+        *env.hooks.borrow_mut() = Some(hooks);
+        Page {
+            rt,
+            env,
+            shared,
+            last_version: 0,
+            tasks_since_gc: 0,
+            watchdog: None,
+            task_steps: None,
+            aborted_tasks: 0,
+        }
+    }
+
+    /// The binding state (DOM arena, timers, console).
+    pub fn env(&self) -> &Rc<Env> {
+        &self.env
+    }
+
+    /// The document.
+    pub fn document(&self) -> NodeId {
+        self.shared.document
+    }
+
+    /// The JS runtime.
+    pub fn runtime(&mut self) -> &mut Runtime {
+        &mut self.rt
+    }
+
+    /// Runs `f` with the DOM and the document.
+    pub fn with_dom<R>(&self, f: impl FnOnce(&Dom, NodeId) -> R) -> R {
+        let dom = self.env.dom.borrow();
+        f(&dom, self.shared.document)
+    }
+
+    /// Whether the DOM changed since the last call (for re-rendering).
+    pub fn dom_version_changed(&mut self) -> bool {
+        let v = self.env.dom.borrow().version();
+        let changed = v != self.last_version;
+        self.last_version = v;
+        changed
+    }
+
+    /// Limits the interpreter steps of all further script execution
+    /// (`None` = unlimited).
+    pub fn set_step_limit(&mut self, steps: Option<u64>) {
+        self.rt.set_step_limit(steps);
+    }
+
+    /// Whether execution was halted (step budget, heap limit, interrupt).
+    pub fn is_halted(&self) -> bool {
+        self.shared.halted()
+    }
+
+    /// Bounds every task (each entry point: parsing a chunk, a timer, an
+    /// event, …) to `budget` of wall-clock time. A task over budget is
+    /// stopped and reported to the console; the page keeps running (after
+    /// repeated overruns its scripts are halted). `None` disables it.
+    pub fn set_time_budget(&mut self, budget: Option<Duration>) {
+        self.watchdog = budget.and_then(|b| Watchdog::start(b, self.rt.interrupt_handle()));
+    }
+
+    /// Bounds every task to `steps` interpreter steps, with the same
+    /// recovery as [`Page::set_time_budget`] (`None` = unlimited).
+    pub fn set_task_step_limit(&mut self, steps: Option<u64>) {
+        self.task_steps = steps;
+    }
+
+    /// Limits the JS heap to `cells` live cells; exceeding it halts the
+    /// page's scripts.
+    pub fn set_heap_limit(&mut self, cells: Option<usize>) {
+        self.rt.set_heap_limit(cells);
+    }
+
+    fn recoverable(&self) -> bool {
+        self.watchdog.is_some() || self.task_steps.is_some()
+    }
+
+    fn guard(&mut self, f: impl FnOnce(&mut Vm, &Rc<Shared>) -> JsResult<()>) {
+        if self.shared.halted() {
+            return;
+        }
+        if let Some(steps) = self.task_steps {
+            self.rt.set_step_limit(Some(steps));
+        }
+        if let Some(w) = &self.watchdog {
+            w.arm();
+        }
+        let vm = self.rt.vm_mut();
+        vm.reset_stack_base();
+        let r = f(vm, &self.shared);
+        if let Some(w) = &self.watchdog {
+            w.disarm();
+        }
+        let Err(Throw::Halt(halt)) = r else {
+            return;
+        };
+        self.rt.interrupt_handle().store(false, Ordering::Relaxed);
+        match halt {
+            Halt::StepLimit | Halt::Interrupted if self.recoverable() => {
+                self.aborted_tasks += 1;
+                let text = if self.aborted_tasks >= MAX_ABORTED_TASKS {
+                    self.shared.set_halted();
+                    "A script ran too long and was stopped; scripts on this page are now disabled."
+                } else {
+                    "A script ran too long and was stopped."
+                };
+                self.console_error(text);
+            }
+            Halt::HeapLimit => {
+                self.shared.set_halted();
+                self.console_error("The page ran out of script memory; scripts are now disabled.");
+            }
+            _ => self.shared.set_halted(),
+        }
+    }
+
+    fn console_error(&mut self, text: &str) {
+        let vm = self.rt.vm_mut();
+        rustomium_bindings::dom::window::console_message(vm, "error", text);
+    }
+
+    /// Pushes a chunk of the document's markup and parses (running scripts)
+    /// as far as possible.
+    pub fn feed(&mut self, chunk: &str) {
+        self.guard(|vm, s| loader::feed(vm, s, chunk));
+    }
+
+    /// Signals the end of the markup; parsing completes once pending
+    /// parser-blocking scripts have been delivered.
+    pub fn finish(&mut self) {
+        self.guard(loader::finish);
+    }
+
+    /// Parses a whole document and runs the event loop until idle (virtual
+    /// time: timers fire immediately in order, up to `max_virtual_ms`).
+    pub fn load(&mut self, html: &str, max_virtual_ms: f64) {
+        self.feed(html);
+        self.finish();
+        self.run_virtual(max_virtual_ms);
+    }
+
+    /// Loads an XML document (`application/xhtml+xml`, `image/svg+xml`,
+    /// `application/xml`), runs its scripts in document order and the event
+    /// loop until idle (virtual time up to `max_virtual_ms`).
+    pub fn load_xml(&mut self, source: &str, content_type: &str, max_virtual_ms: f64) {
+        self.guard(|vm, s| loader::load_xml(vm, s, source, content_type));
+        self.run_virtual(max_virtual_ms);
+    }
+
+    /// Delivers the body of a pending fetch.
+    pub fn fetch_complete(&mut self, id: FetchId, body: Option<String>) {
+        self.guard(|vm, s| loader::fetch_complete(vm, s, id, body));
+    }
+
+    /// Delivers a frame document requested with [`Host::fetch_frame`]:
+    /// its final URL (after redirects, which decides its origin) and
+    /// markup, or `None` if it failed.
+    pub fn frame_complete(&mut self, id: FetchId, result: Option<(String, String)>) {
+        self.guard(|vm, s| loader::frame_complete(vm, s, id, result));
+    }
+
+    /// Sets the host clock (ms; monotonic).
+    pub fn set_time(&mut self, now: f64) {
+        let mut st = self.env.state.borrow_mut();
+        if now > st.now {
+            // Keep the high-resolution clock monotonic.
+            let total = st.now + st.now_offset;
+            st.now = now;
+            st.now_offset = (total - now).max(0.0);
+        }
+    }
+
+    /// The current clock value.
+    pub fn time(&self) -> f64 {
+        self.env.state.borrow().now
+    }
+
+    /// When the next timer is due, if any.
+    pub fn next_timer_due(&self) -> Option<f64> {
+        self.env
+            .state
+            .borrow()
+            .timers
+            .iter()
+            .map(|t| t.due)
+            .min_by(f64::total_cmp)
+    }
+
+    /// Whether `requestAnimationFrame` callbacks are waiting for the next
+    /// frame.
+    pub fn has_animation_frame_callbacks(&self) -> bool {
+        !self.env.state.borrow().animation_frame_callbacks.is_empty()
+    }
+
+    /// Whether tasks are queued (not counting timers).
+    pub fn has_tasks(&self) -> bool {
+        self.shared.has_tasks()
+    }
+
+    /// Runs queued tasks and due timers (with a microtask checkpoint after
+    /// each) until there is nothing runnable at the current time.
+    pub fn run_until_idle(&mut self) {
+        loop {
+            if self.shared.halted() {
+                return;
+            }
+            let mut ran = false;
+            self.guard(|vm, s| {
+                ran = loader::run_one_task(vm, s)?;
+                Ok(())
+            });
+            if !ran {
+                break;
+            }
+            self.tasks_since_gc += 1;
+            if self.tasks_since_gc >= 64 {
+                self.collect_garbage();
+            }
+        }
+    }
+
+    /// Runs the event loop with virtual time: whenever idle, the clock
+    /// jumps to the next timer, until nothing is pending or the clock
+    /// passes `max_ms`.
+    pub fn run_virtual(&mut self, max_ms: f64) {
+        loop {
+            self.run_until_idle();
+            if self.shared.halted() {
+                return;
+            }
+            match self.next_timer_due() {
+                Some(t) if t <= max_ms => self.set_time(t),
+                _ => return,
+            }
+        }
+    }
+
+    /// Runs the `requestAnimationFrame` callbacks registered so far.
+    pub fn run_animation_frame(&mut self, now: f64) {
+        self.set_time(now);
+        self.guard(|vm, s| loader::run_animation_frame(vm, s, now));
+    }
+
+    /// Evaluates a classic script in the page's global scope (like an inline
+    /// script after parsing), followed by a microtask checkpoint. Returns the
+    /// thrown value's description on error.
+    pub fn eval(&mut self, source: &str) -> Result<(), String> {
+        let mut out = Ok(());
+        self.guard(|vm, s| {
+            out = loader::eval_global(vm, s, source, "eval")?;
+            Ok(())
+        });
+        out
+    }
+
+    /// Calls a JS function value with arguments (e.g. from the embedder).
+    pub fn call(&mut self, f: &Value, args: &[Value]) -> Option<Value> {
+        let mut out = None;
+        self.guard(|vm, s| {
+            match vm.call(f, Value::Undefined, args) {
+                Ok(v) => out = Some(v),
+                Err(t) => rustomium_bindings::dom::events::report_exception(vm, t)?,
+            }
+            loader::microtask_checkpoint(vm, s)
+        });
+        out
+    }
+
+    /// Delivers the response (or network error) of a `fetch()` / XHR
+    /// request started through [`ViewHost::net_request`]; it is handled as
+    /// a task.
+    pub fn net_response(&mut self, id: u64, result: Result<NetResponse, String>) {
+        self.shared.queue_net_response(id, result);
+    }
+
+    /// While set, the window `load` event waits (the embedder's images and
+    /// stylesheets are still loading).
+    pub fn set_load_delayed(&mut self, delayed: bool) {
+        self.shared.set_load_delayed(delayed);
+    }
+
+    /// Whether the window `load` event has fired.
+    pub fn load_fired(&self) -> bool {
+        self.shared.load_fired()
+    }
+
+    /// The document URL (changes with `history.pushState`).
+    pub fn url(&self) -> String {
+        self.env.url.borrow().clone()
+    }
+
+    /// Dispatches a trusted input event (`MouseEvent`, `PointerEvent`,
+    /// `WheelEvent`, `KeyboardEvent` or `Event`, chosen by `type_`) at
+    /// `target` with the given init dictionary members, followed by a
+    /// microtask checkpoint. Returns `false` if the event was canceled
+    /// (`preventDefault()`).
+    pub fn dispatch_input(
+        &mut self,
+        target: NodeId,
+        type_: &str,
+        init: &[(&str, InitValue)],
+    ) -> bool {
+        let mut result = true;
+        self.guard(|vm, s| {
+            if !s.env.dom.borrow().contains(target) {
+                return Ok(());
+            }
+            let o = vm.new_object();
+            vm.root(&Value::Object(o));
+            for (k, v) in init {
+                let v = match v {
+                    InitValue::Number(n) => Value::Number(*n),
+                    InitValue::Bool(b) => Value::Bool(*b),
+                    InitValue::Str(t) => Value::str(t),
+                    InitValue::Node(Some(n)) if s.env.dom.borrow().contains(*n) => {
+                        rustomium_bindings::wrap(vm, *n)
+                    }
+                    InitValue::Node(_) => Value::Null,
+                };
+                vm.define_value(o, PropertyKey::from(*k), v, oxide_js::vm::shape::attrs::WEC);
+            }
+            let t = rustomium_bindings::wrap(vm, target);
+            let r = rustomium_bindings::view::call_hook(
+                vm,
+                "dispatchInput",
+                &[Value::str(type_), t, Value::Object(o)],
+            )?;
+            if let Some(v) = r {
+                result = v.to_boolean();
+            }
+            loader::microtask_checkpoint(vm, s)
+        });
+        result
+    }
+
+    /// Calls a hook of the script preludes (`editInput`,
+    /// `clipboardAction`, `lightDismiss`, `escape`, …) with the given
+    /// arguments, followed by a microtask checkpoint. Returns the hook's
+    /// result as a boolean (`None` if it is missing or threw).
+    pub fn call_hook(&mut self, name: &str, args: &[InitValue]) -> Option<bool> {
+        let mut result = None;
+        let name = name.to_owned();
+        self.guard(|vm, s| {
+            let mut values = Vec::new();
+            for a in args {
+                let v = match a {
+                    InitValue::Number(n) => Value::Number(*n),
+                    InitValue::Bool(b) => Value::Bool(*b),
+                    InitValue::Str(t) => Value::str(t),
+                    InitValue::Node(Some(n)) if s.env.dom.borrow().contains(*n) => {
+                        rustomium_bindings::wrap(vm, *n)
+                    }
+                    InitValue::Node(_) => Value::Null,
+                };
+                vm.root(&v);
+                values.push(v);
+            }
+            let r = rustomium_bindings::view::call_hook(vm, &name, &values)?;
+            result = r.map(|v| v.to_boolean());
+            loader::microtask_checkpoint(vm, s)
+        });
+        result
+    }
+
+    /// Installs the host bridge (`rustomium_bindings::host_bridge`) under
+    /// the global `global` (e.g. `"rustomium"`) in the main window realm.
+    /// Call it before feeding markup, so page scripts see it from the
+    /// start. Calls go to [`ViewHost::host_call`]; answers come back
+    /// through [`Page::call_hook`] (`hostReply`, `hostMessage`, `hostEval`).
+    pub fn install_host_bridge(&mut self, global: &str) {
+        let global = global.to_owned();
+        self.guard(|vm, _| {
+            rustomium_bindings::host_bridge::install_host_bridge(vm, &global);
+            Ok(())
+        });
+    }
+
+    /// Delivers the answer to a `navigator.clipboard.readText()` request.
+    pub fn deliver_clipboard_text(&mut self, id: u64, text: Option<&str>) {
+        let text = text.map(str::to_owned);
+        self.guard(|vm, s| {
+            rustomium_bindings::editing::deliver_clipboard_text(vm, id, text.as_deref());
+            loader::microtask_checkpoint(vm, s)
+        });
+    }
+
+    /// Navigates the nested browsing context of the frame element `frame`
+    /// to `url` (relative to the frame's document), e.g. for a link inside
+    /// the frame or one whose `target` names it.
+    pub fn navigate_frame(&mut self, frame: NodeId, url: &str) {
+        let url = url.to_owned();
+        self.guard(|vm, s| {
+            rustomium_bindings::frames::navigate_frame_to(vm, frame, &url);
+            loader::microtask_checkpoint(vm, s)
+        });
+    }
+
+    /// The browser navigated to a fragment of this document: updates
+    /// `location` and queues `hashchange`.
+    pub fn navigate_fragment(&mut self, url: &str) {
+        let url = url.to_owned();
+        self.guard(|vm, _| {
+            rustomium_bindings::dom::window::navigate_fragment(vm, &url);
+            Ok(())
+        });
+    }
+
+    /// Moves the focus for a click on `target` (its nearest focusable
+    /// inclusive ancestor, or nothing), firing focus events.
+    pub fn focus_at(&mut self, target: Option<NodeId>) {
+        self.guard(|vm, s| {
+            let t = match target {
+                Some(n) if s.env.dom.borrow().contains(n) => rustomium_bindings::wrap(vm, n),
+                _ => Value::Null,
+            };
+            rustomium_bindings::view::call_hook(vm, "focusAt", &[t])?;
+            loader::microtask_checkpoint(vm, s)
+        });
+    }
+
+    /// The focused element, if any.
+    pub fn focused(&mut self) -> Option<NodeId> {
+        let vm = self.rt.vm_mut();
+        rustomium_bindings::view::focused(vm)
+    }
+
+    /// The document was scrolled: fires `scroll`.
+    pub fn notify_scrolled(&mut self) {
+        self.guard(|vm, s| {
+            rustomium_bindings::view::call_hook(vm, "scrolled", &[])?;
+            loader::microtask_checkpoint(vm, s)
+        });
+    }
+
+    /// Reports the state of the document's `@font-face` faces to
+    /// `document.fonts`: `(family, status)` with status `unloaded`,
+    /// `loading`, `loaded` or `error`, and whether any is loading.
+    pub fn notify_fonts(&mut self, faces: &[(String, &str)], loading: bool) {
+        self.guard(|vm, s| {
+            let list: Vec<Value> = faces
+                .iter()
+                .map(|(family, status)| {
+                    Value::Object(vm.new_array(vec![Value::str(family), Value::str(status)]))
+                })
+                .collect();
+            let list = Value::Object(vm.new_array(list));
+            vm.root(&list);
+            rustomium_bindings::view::call_hook(vm, "fontsUpdated", &[list, Value::Bool(loading)])?;
+            loader::microtask_checkpoint(vm, s)
+        });
+    }
+
+    /// The viewport changed: fires `resize` and `matchMedia` change events.
+    pub fn notify_viewport_changed(&mut self) {
+        self.invalidate_layout();
+        self.guard(|vm, s| {
+            rustomium_bindings::view::call_hook(vm, "viewportChanged", &[])?;
+            loader::microtask_checkpoint(vm, s)
+        });
+    }
+
+    /// Layout inputs other than the DOM changed (stylesheets, images,
+    /// viewport): cached computed styles are refreshed.
+    pub fn invalidate_layout(&mut self) {
+        self.env.state.borrow_mut().layout_generation += 1;
+    }
+
+    /// Takes the console output so far.
+    pub fn take_console(&mut self) -> Vec<rustomium_bindings::ConsoleMessage> {
+        std::mem::take(&mut self.env.state.borrow_mut().console)
+    }
+
+    /// Runs a garbage collection that may also reclaim DOM nodes.
+    pub fn collect_garbage(&mut self) {
+        self.tasks_since_gc = 0;
+        rustomium_bindings::collect_garbage(self.rt.vm_mut(), &self.env);
+    }
+
+    /// The document's `readyState`.
+    pub fn ready_state(&self) -> &'static str {
+        self.shared.ready_state()
+    }
+
+    /// Queues a task that dispatches a trusted event named `type_` at
+    /// `node` (bubbling, cancelable), e.g. for input events.
+    pub fn dispatch_event(&mut self, node: NodeId, type_: &str) -> bool {
+        let mut result = true;
+        let ty = type_.to_owned();
+        self.guard(|vm, s| {
+            let w = rustomium_bindings::rt::wrap_node(vm, node);
+            result = rustomium_bindings::dom::events::fire_event(vm, w, &ty, true, true)?;
+            loader::microtask_checkpoint(vm, s)
+        });
+        result
+    }
+
+    /// Runs `f` with the VM (advanced embedders, test harnesses).
+    pub fn with_vm<R>(&mut self, f: impl FnOnce(&mut Vm) -> R) -> R {
+        let vm = self.rt.vm_mut();
+        vm.reset_stack_base();
+        f(vm)
+    }
+
+    /// The loader's view of fetch requests not yet delivered.
+    pub fn pending_fetches(&self) -> usize {
+        self.shared.pending_fetches()
+    }
+}
+
+pub mod testing {
+    //! Conformance hooks for `cargo xtask html5lib`.
+
+    use crate::{Page, PageOptions};
+
+    /// Parses `input` as a document with scripts executed (html5lib
+    /// `scripted_*.dat` tests) and dumps the tree in the html5lib format.
+    pub fn tree_construction_scripted(input: &str) -> String {
+        let mut page = Page::new(PageOptions::default());
+        page.set_step_limit(Some(50_000_000));
+        page.load(input, 10_000.0);
+        page.with_dom(rustomium_dom::testing::dump)
+    }
+}

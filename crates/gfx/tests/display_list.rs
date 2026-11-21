@@ -1,0 +1,284 @@
+//! Display-list tests rendered with the CPU backend (no GPU needed).
+
+use rustomium_gfx::{
+    Affine, Border, BoxShadow, Brush, Color, CornerRadii, CpuRenderer, DisplayItem, DisplayList,
+    GradientStop, Image, Insets, Path, Point, Rect, RgbaImage, Shape, StrokeStyle, Vec2,
+};
+use rustomium_text::{FontContext, TextStyle};
+
+const RED: Color = Color::rgb(255, 0, 0);
+const GREEN: Color = Color::rgb(0, 255, 0);
+const BLUE: Color = Color::rgb(0, 0, 255);
+
+fn render(list: &DisplayList, w: u32, h: u32) -> RgbaImage {
+    CpuRenderer::deterministic().render(list, w, h, 1.0, Color::WHITE)
+}
+
+fn close(a: [u8; 4], b: [u8; 4], tol: u8) -> bool {
+    a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= tol)
+}
+
+#[track_caller]
+fn assert_px(img: &RgbaImage, x: u32, y: u32, expected: Color) {
+    let px = img.pixel(x, y);
+    let want = [expected.r, expected.g, expected.b, expected.a];
+    assert!(
+        close(px, want, 3),
+        "pixel ({x},{y}) = {px:?}, expected {want:?}"
+    );
+}
+
+#[test]
+fn fills_rect_and_clears_background() {
+    let mut dl = DisplayList::new();
+    dl.fill_rect(Rect::new(5.0, 5.0, 15.0, 15.0), RED);
+    let img = render(&dl, 20, 20);
+    assert_eq!((img.width, img.height), (20, 20));
+    assert_px(&img, 10, 10, RED);
+    assert_px(&img, 2, 2, Color::WHITE);
+    assert_px(&img, 16, 16, Color::WHITE);
+}
+
+#[test]
+fn applies_device_scale() {
+    let mut dl = DisplayList::new();
+    dl.fill_rect(Rect::new(5.0, 5.0, 15.0, 15.0), RED);
+    let img = CpuRenderer::deterministic().render(&dl, 40, 40, 2.0, Color::WHITE);
+    assert_px(&img, 11, 11, RED);
+    assert_px(&img, 28, 28, RED);
+    assert_px(&img, 32, 32, Color::WHITE);
+}
+
+#[test]
+fn rounded_corners_are_cut() {
+    let mut dl = DisplayList::new();
+    dl.fill_rounded_rect(Rect::new(0.0, 0.0, 20.0, 20.0), 8.0, BLUE);
+    let img = render(&dl, 20, 20);
+    assert_px(&img, 0, 0, Color::WHITE);
+    assert_px(&img, 19, 19, Color::WHITE);
+    assert_px(&img, 10, 10, BLUE);
+    assert_px(&img, 10, 0, BLUE);
+}
+
+#[test]
+fn linear_and_radial_gradients() {
+    let mut dl = DisplayList::new();
+    dl.fill_rect(
+        Rect::new(0.0, 0.0, 100.0, 10.0),
+        Brush::LinearGradient {
+            start: Point::new(0.0, 0.0),
+            end: Point::new(100.0, 0.0),
+            stops: vec![
+                GradientStop::new(0.0, Color::BLACK),
+                GradientStop::new(1.0, Color::WHITE),
+            ],
+        },
+    );
+    dl.fill_rect(
+        Rect::new(0.0, 10.0, 100.0, 110.0),
+        Brush::RadialGradient {
+            center: Point::new(50.0, 60.0),
+            radius: 50.0,
+            stops: vec![GradientStop::new(0.0, RED), GradientStop::new(1.0, BLUE)],
+        },
+    );
+    let img = render(&dl, 100, 110);
+    assert!(img.pixel(2, 5)[0] < 20);
+    assert!(img.pixel(97, 5)[0] > 235);
+    let mid = img.pixel(50, 5)[0];
+    assert!((100..156).contains(&mid), "mid {mid}");
+    let center = img.pixel(50, 60);
+    assert!(center[0] > 230 && center[2] < 25, "{center:?}");
+    let edge = img.pixel(50, 109);
+    assert!(edge[2] > 200 && edge[0] < 60, "{edge:?}");
+}
+
+#[test]
+fn clip_restricts_drawing() {
+    let mut dl = DisplayList::new();
+    dl.push_clip(Shape::Rect(Rect::new(0.0, 0.0, 10.0, 20.0)));
+    dl.fill_rect(Rect::new(0.0, 0.0, 20.0, 20.0), RED);
+    dl.pop();
+    dl.fill_rect(Rect::new(15.0, 15.0, 20.0, 20.0), GREEN);
+    let img = render(&dl, 20, 20);
+    assert_px(&img, 5, 5, RED);
+    assert_px(&img, 15, 5, Color::WHITE);
+    assert_px(&img, 17, 17, GREEN);
+}
+
+#[test]
+fn opacity_group() {
+    let mut dl = DisplayList::new();
+    dl.push_opacity(0.5);
+    dl.fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), Color::BLACK);
+    dl.fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), Color::BLACK);
+    dl.pop();
+    let img = render(&dl, 10, 10);
+    // Group opacity: two overlapping black rects still yield 50% grey.
+    let px = img.pixel(5, 5);
+    assert!((120..136).contains(&px[0]), "{px:?}");
+}
+
+#[test]
+fn transforms_nest_and_restore() {
+    let mut dl = DisplayList::new();
+    dl.push_transform(Affine::translate(10.0, 0.0));
+    dl.push_transform(Affine::scale(2.0));
+    dl.fill_rect(Rect::new(0.0, 0.0, 2.0, 2.0), RED);
+    dl.pop();
+    dl.pop();
+    dl.fill_rect(Rect::new(0.0, 10.0, 2.0, 12.0), BLUE);
+    assert_eq!(dl.depth(), 0);
+    let img = render(&dl, 20, 20);
+    assert_px(&img, 12, 2, RED);
+    assert_px(&img, 2, 2, Color::WHITE);
+    assert_px(&img, 1, 11, BLUE);
+}
+
+#[test]
+fn borders_with_per_side_colors() {
+    let mut dl = DisplayList::new();
+    dl.border(Border {
+        rect: Rect::new(0.0, 0.0, 40.0, 40.0),
+        radii: CornerRadii::ZERO,
+        widths: Insets::uniform(4.0),
+        colors: [RED, GREEN, BLUE, Color::BLACK],
+    });
+    let img = render(&dl, 40, 40);
+    assert_px(&img, 20, 1, RED);
+    assert_px(&img, 38, 20, GREEN);
+    assert_px(&img, 20, 38, BLUE);
+    assert_px(&img, 1, 20, Color::BLACK);
+    assert_px(&img, 20, 20, Color::WHITE);
+}
+
+#[test]
+fn uniform_rounded_border() {
+    let mut dl = DisplayList::new();
+    dl.uniform_border(
+        Rect::new(2.0, 2.0, 38.0, 38.0),
+        CornerRadii::uniform(10.0),
+        2.0,
+        BLUE,
+    );
+    let img = render(&dl, 40, 40);
+    assert_px(&img, 20, 3, BLUE);
+    assert_px(&img, 20, 20, Color::WHITE);
+    assert_px(&img, 3, 3, Color::WHITE);
+}
+
+#[test]
+fn drop_shadow_is_outside_the_box_only() {
+    let mut dl = DisplayList::new();
+    dl.box_shadow(BoxShadow {
+        rect: Rect::new(20.0, 20.0, 60.0, 60.0),
+        radii: CornerRadii::uniform(4.0),
+        offset: Vec2::new(0.0, 4.0),
+        blur: 8.0,
+        spread: 0.0,
+        color: Color::rgba(0, 0, 0, 128),
+        inset: false,
+    });
+    let img = render(&dl, 80, 80);
+    let below = img.pixel(40, 63)[0];
+    let far = img.pixel(40, 78)[0];
+    let inside = img.pixel(40, 40)[0];
+    assert!(below < 230, "shadow below box: {below}");
+    assert!(far > 250, "no shadow far away: {far}");
+    assert_eq!(inside, 255, "box interior is not painted by its shadow");
+}
+
+#[test]
+fn inset_shadow_darkens_inner_edges() {
+    let mut dl = DisplayList::new();
+    dl.box_shadow(BoxShadow {
+        rect: Rect::new(10.0, 10.0, 70.0, 70.0),
+        radii: CornerRadii::ZERO,
+        offset: Vec2::ZERO,
+        blur: 6.0,
+        spread: 2.0,
+        color: Color::BLACK,
+        inset: true,
+    });
+    let img = render(&dl, 80, 80);
+    let edge = img.pixel(10, 40)[0];
+    assert!(edge < 170, "inner edge {edge}");
+    assert!(img.pixel(40, 40)[0] > 250);
+    assert!(img.pixel(5, 40)[0] > 250);
+}
+
+#[test]
+fn strokes_outline_only() {
+    let mut dl = DisplayList::new();
+    dl.stroke(
+        Shape::Rect(Rect::new(4.0, 4.0, 36.0, 36.0)),
+        RED,
+        StrokeStyle::new(2.0),
+    );
+    let mut path = Path::new();
+    path.move_to(0.0, 20.0).line_to(40.0, 20.0);
+    dl.stroke(Shape::Path(path), BLUE, StrokeStyle::round(2.0));
+    let img = render(&dl, 40, 40);
+    assert_px(&img, 20, 4, RED);
+    assert_px(&img, 10, 10, Color::WHITE);
+    assert_px(&img, 10, 20, BLUE);
+}
+
+#[test]
+fn draws_images_scaled() {
+    let mut pixels = RgbaImage::new(2, 2);
+    let colors = [RED, GREEN, BLUE, Color::BLACK];
+    for (i, c) in colors.iter().enumerate() {
+        pixels.data[i * 4..i * 4 + 4].copy_from_slice(&[c.r, c.g, c.b, c.a]);
+    }
+    let image = Image::from_rgba(pixels);
+    let mut dl = DisplayList::new();
+    dl.image(image, Rect::new(0.0, 0.0, 20.0, 20.0));
+    let img = render(&dl, 20, 20);
+    let tl = img.pixel(2, 2);
+    let br = img.pixel(17, 17);
+    assert!(tl[0] > 200 && tl[1] < 60, "{tl:?}");
+    assert!(br[0] < 60 && br[1] < 60 && br[2] < 60, "{br:?}");
+}
+
+#[test]
+fn renders_glyph_runs() {
+    let mut fonts = FontContext::bundled_only();
+    let shaped = fonts.shape("Hi", &TextStyle::ui(20.0));
+    let mut dl = DisplayList::new();
+    dl.text(&shaped, Point::new(4.0, 22.0), Color::BLACK);
+    assert!(matches!(dl.items()[0], DisplayItem::Glyphs(_)));
+    let img = render(&dl, 40, 30);
+    let dark = img
+        .data
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| p[0] < 100)
+        .count();
+    assert!(dark > 40, "glyphs produced {dark} dark pixels");
+    // Nothing is drawn above the cap height.
+    assert!((0..40).all(|x| img.pixel(x, 1)[0] == 255));
+}
+
+#[test]
+fn png_round_trip_and_compare() {
+    let mut dl = DisplayList::new();
+    dl.fill_rect(Rect::new(0.0, 0.0, 8.0, 4.0), Color::rgba(10, 200, 30, 255));
+    let img = render(&dl, 8, 8);
+    let png = img.to_png().expect("encode");
+    let back = RgbaImage::from_png(&png).expect("decode");
+    assert_eq!(img, back);
+    let diff = img.compare(&back, 0).expect("same size");
+    assert_eq!(diff.differing_pixels, 0);
+    let other = render(&DisplayList::new(), 8, 8);
+    let diff = img.compare(&other, 2).expect("same size");
+    assert_eq!(diff.differing_pixels, 32);
+    assert!(img.compare(&RgbaImage::new(4, 4), 0).is_none());
+}
+
+#[test]
+#[should_panic(expected = "unbalanced")]
+fn unbalanced_pop_panics() {
+    DisplayList::new().pop();
+}

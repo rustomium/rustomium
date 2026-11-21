@@ -1,0 +1,495 @@
+//! Itemization (bidi, script, font fallback) and shaping with HarfRust.
+
+use std::ops::Range;
+
+use harfrust::{Buffer, BufferFlags, Direction, Feature, Language, ShapeOptions, ShaperFont, Tag};
+
+use crate::bidi::{BaseDirection, BidiLevels, visual_order};
+use crate::context::FontContext;
+use crate::font::{Font, FontMetrics, TextStyle};
+use crate::segment;
+
+/// One shaped glyph. Positions are in pixels; `y_offset` grows downwards.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShapedGlyph {
+    /// Glyph id in the run's font.
+    pub id: u32,
+    /// Byte offset (in the shaped text) of the first character of this glyph's cluster.
+    pub cluster: u32,
+    /// Horizontal advance.
+    pub x_advance: f32,
+    /// Horizontal offset from the pen position.
+    pub x_offset: f32,
+    /// Vertical offset from the baseline (positive is down).
+    pub y_offset: f32,
+}
+
+/// A run of glyphs sharing one font, script and direction.
+///
+/// Glyphs are stored in visual (left-to-right) order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShapedRun {
+    /// Font used for this run.
+    pub font: Font,
+    /// Font size in pixels.
+    pub size: f32,
+    /// Byte range of the source text covered by this run.
+    pub range: Range<usize>,
+    /// Bidi embedding level (odd is right-to-left).
+    pub level: u8,
+    /// ISO 15924 script tag.
+    pub script: [u8; 4],
+    /// Pen position of the run start within the line (visual, from the left edge).
+    pub x: f32,
+    /// Total advance of the run.
+    pub advance: f32,
+    /// The glyphs, in visual order.
+    pub glyphs: Vec<ShapedGlyph>,
+}
+
+impl ShapedRun {
+    /// Whether this run is right-to-left.
+    pub fn is_rtl(&self) -> bool {
+        self.level % 2 == 1
+    }
+
+    /// Glyph positions relative to the line origin (baseline at y = 0).
+    pub fn positioned_glyphs(&self) -> impl Iterator<Item = (u32, f32, f32)> + '_ {
+        let mut pen = self.x;
+        self.glyphs.iter().map(move |g| {
+            let pos = (g.id, pen + g.x_offset, g.y_offset);
+            pen += g.x_advance;
+            pos
+        })
+    }
+}
+
+/// Horizontal extent of one cluster, used for caret placement and hit testing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClusterExtent {
+    /// Start byte offset.
+    pub start: usize,
+    /// End byte offset (exclusive).
+    pub end: usize,
+    /// Left edge.
+    pub x0: f32,
+    /// Right edge.
+    pub x1: f32,
+    /// Whether the cluster is right-to-left.
+    pub rtl: bool,
+}
+
+/// A single shaped line of text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShapedText {
+    /// Runs in visual order.
+    pub runs: Vec<ShapedRun>,
+    /// Total advance width.
+    pub width: f32,
+    /// Max ascent of the fonts used (or of the primary font).
+    pub ascent: f32,
+    /// Max descent of the fonts used (positive).
+    pub descent: f32,
+    /// Max line gap.
+    pub line_gap: f32,
+    /// Length of the shaped text in bytes.
+    pub text_len: usize,
+    /// Clusters in visual order.
+    pub clusters: Vec<ClusterExtent>,
+    /// Whether the paragraph direction is right-to-left.
+    pub rtl: bool,
+}
+
+impl ShapedText {
+    /// `ascent + descent + line_gap`.
+    pub fn line_height(&self) -> f32 {
+        self.ascent + self.descent + self.line_gap
+    }
+
+    /// X position of the caret placed before the character at byte `offset`.
+    pub fn caret_x(&self, offset: usize) -> f32 {
+        if self.clusters.is_empty() {
+            return if self.rtl { self.width } else { 0.0 };
+        }
+        for c in &self.clusters {
+            if offset == c.start {
+                return if c.rtl { c.x1 } else { c.x0 };
+            }
+            if offset > c.start && offset < c.end {
+                // Inside a ligature: interpolate linearly.
+                let t = (offset - c.start) as f32 / (c.end - c.start) as f32;
+                return if c.rtl {
+                    c.x1 - t * (c.x1 - c.x0)
+                } else {
+                    c.x0 + t * (c.x1 - c.x0)
+                };
+            }
+        }
+        // At (or past) the end: trailing edge of the logically last cluster.
+        let last = self
+            .clusters
+            .iter()
+            .max_by_key(|c| c.end)
+            .expect("non-empty");
+        if last.rtl { last.x0 } else { last.x1 }
+    }
+
+    /// Byte offset of the caret position closest to `x`.
+    pub fn hit_test(&self, x: f32) -> usize {
+        if self.clusters.is_empty() {
+            return 0;
+        }
+        let first = self.clusters.first().expect("non-empty");
+        let last = self.clusters.last().expect("non-empty");
+        if x <= first.x0 {
+            return if first.rtl { first.end } else { first.start };
+        }
+        if x >= last.x1 {
+            return if last.rtl { last.start } else { last.end };
+        }
+        for c in &self.clusters {
+            if x >= c.x0 && x < c.x1 {
+                let leading_half = (x - c.x0) < (c.x1 - c.x0) / 2.0;
+                return match (c.rtl, leading_half) {
+                    (false, true) | (true, false) => c.start,
+                    _ => c.end,
+                };
+            }
+        }
+        self.text_len
+    }
+
+    /// Horizontal spans `(x0, x1)` covering the byte range `range`, merged where adjacent.
+    pub fn selection_spans(&self, range: Range<usize>) -> Vec<(f32, f32)> {
+        let mut spans: Vec<(f32, f32)> = Vec::new();
+        if range.is_empty() {
+            return spans;
+        }
+        for c in &self.clusters {
+            if c.end <= range.start || c.start >= range.end {
+                continue;
+            }
+            match spans.last_mut() {
+                Some(last) if (last.1 - c.x0).abs() < 0.01 => last.1 = c.x1,
+                _ => spans.push((c.x0, c.x1)),
+            }
+        }
+        spans
+    }
+}
+
+fn script_of(c: char) -> [u8; 4] {
+    harfrust::unicode::script(c as u32).tag().to_be_bytes()
+}
+
+fn is_weak_script(s: [u8; 4]) -> bool {
+    matches!(&s, b"Zyyy" | b"Zinh" | b"Zzzz")
+}
+
+fn keeps_previous_font(c: char) -> bool {
+    c.is_control()
+        || c.is_whitespace()
+        || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2060}'..='\u{2064}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}')
+}
+
+struct Item {
+    range: Range<usize>,
+    font: usize,
+    script: [u8; 4],
+    level: u8,
+}
+
+impl FontContext {
+    /// Shapes a single line of text (newlines are shaped as ordinary characters).
+    pub fn shape(&mut self, text: &str, style: &TextStyle) -> ShapedText {
+        self.shape_with_direction(text, style, BaseDirection::Auto)
+    }
+
+    /// Shapes a single line with an explicit paragraph direction.
+    pub fn shape_with_direction(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        base: BaseDirection,
+    ) -> ShapedText {
+        let stack = self.resolve(style);
+        let primary = stack[0].metrics(style.size);
+        let bidi = BidiLevels::new(text, base);
+        if text.is_empty() {
+            return empty_text(primary, bidi.is_rtl());
+        }
+
+        // Resolve scripts: weak characters take the script of the preceding
+        // strong character (or the following one at the start of the text).
+        let chars: Vec<(usize, char)> = text.char_indices().collect();
+        let mut scripts: Vec<[u8; 4]> = chars.iter().map(|&(_, c)| script_of(c)).collect();
+        let mut last_strong: Option<[u8; 4]> = None;
+        for s in &mut scripts {
+            if is_weak_script(*s) {
+                if let Some(prev) = last_strong {
+                    *s = prev;
+                }
+            } else {
+                last_strong = Some(*s);
+            }
+        }
+        let first_strong = scripts.iter().copied().find(|s| !is_weak_script(*s));
+        for s in &mut scripts {
+            if is_weak_script(*s) {
+                *s = first_strong.unwrap_or(*b"Latn");
+            }
+        }
+
+        // Font selection per character, with fallback.
+        let mut fonts: Vec<Font> = stack.clone();
+        let mut font_of: Vec<usize> = Vec::with_capacity(chars.len());
+        let mut current: Option<usize> = None;
+        for (i, &(_, c)) in chars.iter().enumerate() {
+            // Spaces, controls, joiners and combining marks stay in the current font
+            // so that clusters and runs are not split needlessly.
+            let is_mark = harfrust::unicode::script(c as u32).tag() == Tag::new(b"Zinh");
+            if let Some(cur) = current
+                && (keeps_previous_font(c) || is_mark)
+            {
+                font_of.push(cur);
+                continue;
+            }
+            let idx = if let Some(idx) = stack.iter().position(|f| f.covers(c)) {
+                idx
+            } else {
+                let fallback = self.fallback_fonts(scripts[i], style.language.as_deref(), style);
+                match fallback.iter().find(|f| f.covers(c)) {
+                    Some(f) => match fonts.iter().position(|g| g == f) {
+                        Some(idx) => idx,
+                        None => {
+                            fonts.push(f.clone());
+                            fonts.len() - 1
+                        }
+                    },
+                    None => current.unwrap_or(0),
+                }
+            };
+            current = Some(idx);
+            font_of.push(idx);
+        }
+
+        // Itemize: break on font, script or bidi level change.
+        let mut items: Vec<Item> = Vec::new();
+        for (i, &(offset, c)) in chars.iter().enumerate() {
+            let end = offset + c.len_utf8();
+            let level = bidi.levels[offset];
+            match items.last_mut() {
+                Some(item)
+                    if item.font == font_of[i]
+                        && item.script == scripts[i]
+                        && item.level == level =>
+                {
+                    item.range.end = end;
+                }
+                _ => items.push(Item {
+                    range: offset..end,
+                    font: font_of[i],
+                    script: scripts[i],
+                    level,
+                }),
+            }
+        }
+
+        let features: Vec<Feature> = style
+            .features
+            .iter()
+            .map(|f| Feature::new(Tag::new(&f.tag), f.value, ..))
+            .collect();
+        let language = style.language.as_deref().and_then(Language::new);
+
+        let mut runs: Vec<ShapedRun> = items
+            .iter()
+            .map(|item| {
+                shape_item(
+                    text,
+                    item,
+                    &fonts[item.font],
+                    style.size,
+                    &features,
+                    language.clone(),
+                )
+            })
+            .collect();
+
+        // Visual order of runs and pen positions.
+        let levels: Vec<u8> = runs.iter().map(|r| r.level).collect();
+        let order = visual_order(&levels);
+        let mut ordered: Vec<ShapedRun> = Vec::with_capacity(runs.len());
+        let mut taken: Vec<Option<ShapedRun>> = runs.drain(..).map(Some).collect();
+        for idx in order {
+            if let Some(run) = taken[idx].take() {
+                ordered.push(run);
+            }
+        }
+        let mut x = 0.0;
+        let (mut ascent, mut descent, mut line_gap) =
+            (primary.ascent, primary.descent, primary.line_gap);
+        let mut clusters = Vec::new();
+        for run in &mut ordered {
+            run.x = x;
+            let m = run.font.metrics(run.size);
+            ascent = ascent.max(m.ascent);
+            descent = descent.max(m.descent);
+            line_gap = line_gap.max(m.line_gap);
+            collect_clusters(run, &mut clusters);
+            x += run.advance;
+        }
+        ShapedText {
+            runs: ordered,
+            width: x,
+            ascent,
+            descent,
+            line_gap,
+            text_len: text.len(),
+            clusters,
+            rtl: bidi.is_rtl(),
+        }
+    }
+
+    /// Shapes `text`, truncating it with an ellipsis (`…`) if it is wider than `max_width`.
+    pub fn shape_truncated(&mut self, text: &str, style: &TextStyle, max_width: f32) -> ShapedText {
+        let full = self.shape(text, style);
+        if full.width <= max_width {
+            return full;
+        }
+        let ellipsis = self.shape("\u{2026}", style);
+        let budget = max_width - ellipsis.width;
+        let mut best = 0;
+        for boundary in segment::grapheme_boundaries(text) {
+            if boundary == 0 {
+                continue;
+            }
+            let prefix_width: f32 = full
+                .clusters
+                .iter()
+                .filter(|c| c.end <= boundary)
+                .map(|c| c.x1 - c.x0)
+                .sum();
+            if prefix_width <= budget {
+                best = boundary;
+            } else {
+                break;
+            }
+        }
+        let mut truncated = text[..best].trim_end().to_owned();
+        truncated.push('\u{2026}');
+        self.shape(&truncated, style)
+    }
+
+    /// Metrics of the primary font of `style`.
+    pub fn metrics(&mut self, style: &TextStyle) -> FontMetrics {
+        self.resolve(style)[0].metrics(style.size)
+    }
+}
+
+fn empty_text(m: FontMetrics, rtl: bool) -> ShapedText {
+    ShapedText {
+        runs: Vec::new(),
+        width: 0.0,
+        ascent: m.ascent,
+        descent: m.descent,
+        line_gap: m.line_gap,
+        text_len: 0,
+        clusters: Vec::new(),
+        rtl,
+    }
+}
+
+fn shape_item(
+    text: &str,
+    item: &Item,
+    font: &Font,
+    size: f32,
+    features: &[Feature],
+    language: Option<Language>,
+) -> ShapedRun {
+    let mut buffer = Buffer::new();
+    for (i, c) in text[item.range.clone()].char_indices() {
+        buffer.push(c as u32, (item.range.start + i) as u32);
+    }
+    buffer.set_pre_context(&text[..item.range.start]);
+    buffer.set_post_context(&text[item.range.end..]);
+    let rtl = item.level % 2 == 1;
+    buffer.set_direction(if rtl {
+        Direction::RightToLeft
+    } else {
+        Direction::LeftToRight
+    });
+    buffer.set_script(harfrust::Script::from_iso15924_tag(Tag::new(&item.script)));
+    buffer.set_language(language);
+    let mut flags = BufferFlags::empty();
+    if item.range.start == 0 {
+        flags |= BufferFlags::BEGINNING_OF_TEXT;
+    }
+    if item.range.end == text.len() {
+        flags |= BufferFlags::END_OF_TEXT;
+    }
+    buffer.set_flags(flags);
+
+    let shaper = ShaperFont::new(font.shaper());
+    let scale = size / f32::from(font.units_per_em().max(1));
+    let mut glyphs = Vec::new();
+    let mut advance = 0.0;
+    if harfrust::shape(&shaper, &mut buffer, ShapeOptions::new().features(features)).is_ok() {
+        for (info, pos) in buffer.glyph_infos().iter().zip(buffer.glyph_positions()) {
+            let g = ShapedGlyph {
+                id: info.glyph_id,
+                cluster: info.cluster,
+                x_advance: pos.x_advance as f32 * scale,
+                x_offset: pos.x_offset as f32 * scale,
+                y_offset: -(pos.y_offset as f32) * scale,
+            };
+            advance += g.x_advance;
+            glyphs.push(g);
+        }
+    }
+    ShapedRun {
+        font: font.clone(),
+        size,
+        range: item.range.clone(),
+        level: item.level,
+        script: item.script,
+        x: 0.0,
+        advance,
+        glyphs,
+    }
+}
+
+/// Appends the clusters of `run` (positioned at `run.x`) in visual order.
+fn collect_clusters(run: &ShapedRun, out: &mut Vec<ClusterExtent>) {
+    let rtl = run.is_rtl();
+    // Distinct cluster starts in logical order, to find each cluster's end.
+    let mut starts: Vec<usize> = run.glyphs.iter().map(|g| g.cluster as usize).collect();
+    starts.sort_unstable();
+    starts.dedup();
+    let end_of = |start: usize| -> usize {
+        match starts.binary_search(&start) {
+            Ok(i) => starts.get(i + 1).copied().unwrap_or(run.range.end),
+            Err(_) => run.range.end,
+        }
+    };
+    let mut pen = run.x;
+    let first_new = out.len();
+    for g in &run.glyphs {
+        let start = g.cluster as usize;
+        let in_run = out.len() > first_new;
+        match out.last_mut() {
+            Some(last) if in_run && last.start == start => {
+                last.x1 = pen + g.x_advance;
+            }
+            _ => out.push(ClusterExtent {
+                start,
+                end: end_of(start),
+                x0: pen,
+                x1: pen + g.x_advance,
+                rtl,
+            }),
+        }
+        pen += g.x_advance;
+    }
+}

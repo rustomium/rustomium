@@ -1,0 +1,1035 @@
+//! The windowed browser: `winit` event loop, GPU surface, input translation,
+//! and the glue between the shell (tabs, omnibox, content area) and the
+//! tabs' renderers.
+
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use rustomium_gfx::{GpuRenderer, Point, Size, Vec2, WindowSurface};
+use rustomium_net::{NetClient, NetConfig};
+use rustomium_renderer::protocol::EditCommand;
+use rustomium_renderer::{
+    ClickModifiers, Disposition, MouseButton as ContentButton, PageCursor, RendererOptions,
+    Viewport, Waker,
+};
+use rustomium_text::FontContext;
+use rustomium_ui::{
+    BrowserShell, CursorKind, InputEvent, Key, KeyEvent, Modifiers, NamedKey, PageView,
+    PointerButton, ResizeEdge, ShellCommand, ShellOptions, TabInfo, Theme, ThemeMode,
+};
+use winit::application::ApplicationHandler;
+use winit::dpi::{LogicalSize, PhysicalPosition};
+use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::keyboard::{self, ModifiersState};
+use winit::window::{CursorIcon, ResizeDirection, Window, WindowId};
+
+use crate::clipboard::SystemClipboard;
+use crate::fixup;
+use crate::tab::{NavAction, Tab, TabUpdate};
+
+/// Pixels scrolled per wheel "line".
+const WHEEL_LINE: f32 = 48.0;
+/// The new tab page.
+const NEW_TAB_URL: &str = "rustomium://newtab/";
+
+/// Options for [`run`].
+#[derive(Debug)]
+pub(crate) struct WindowOptions {
+    /// Process start time (for the startup measurement).
+    pub(crate) start: Instant,
+    /// Initial theme.
+    pub(crate) theme: Theme,
+    /// Draw tabs in the title bar with our own window controls.
+    pub(crate) custom_frame: bool,
+    /// Close automatically after this many milliseconds.
+    pub(crate) exit_after_ms: Option<u64>,
+    /// URL (already fixed up) to open in the first tab.
+    pub(crate) url: Option<String>,
+    /// Search provider template (`%s` is the query).
+    pub(crate) search_template: String,
+    /// Options for every renderer (JavaScript, logging).
+    pub(crate) renderer: RendererOptions,
+}
+
+/// Wakes the event loop when a renderer sent something.
+#[derive(Debug)]
+struct WakeUp;
+
+struct WindowState {
+    window: Arc<Window>,
+    surface: WindowSurface,
+    shell: BrowserShell,
+    cursor: PhysicalPosition<f64>,
+    cursor_icon: CursorKind,
+    frames: u64,
+    tabs: Vec<Tab>,
+    title: String,
+    /// The window has the keyboard focus (clipboard reads need it).
+    focused: bool,
+    /// The system clipboard (opened lazily).
+    clipboard: SystemClipboard,
+}
+
+struct App {
+    options: WindowOptions,
+    gpu: GpuRenderer,
+    state: Option<WindowState>,
+    opened_at: Option<Instant>,
+    error: Option<String>,
+    net: Option<NetClient>,
+    waker: Waker,
+    wake_pending: Arc<AtomicBool>,
+    first_page_frame: bool,
+}
+
+/// Opens the browser window and runs the event loop until it is closed.
+pub(crate) fn run(options: WindowOptions) -> ExitCode {
+    let event_loop = match EventLoop::<WakeUp>::with_user_event().build() {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("rustomium: cannot open a window: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    event_loop.set_control_flow(ControlFlow::Wait);
+    let proxy: Mutex<EventLoopProxy<WakeUp>> = Mutex::new(event_loop.create_proxy());
+    let wake_pending = Arc::new(AtomicBool::new(false));
+    let pending = wake_pending.clone();
+    let waker: Waker = Arc::new(move || {
+        // Coalesce: one wake-up until the UI thread has drained the renderers.
+        if !pending.swap(true, Ordering::AcqRel) {
+            let _ = proxy
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .send_event(WakeUp);
+        }
+    });
+    let mut app = App {
+        options,
+        gpu: GpuRenderer::new(),
+        state: None,
+        opened_at: None,
+        error: None,
+        net: None,
+        waker,
+        wake_pending,
+        first_page_frame: false,
+    };
+    if let Err(e) = event_loop.run_app(&mut app) {
+        eprintln!("rustomium: event loop error: {e}");
+        return ExitCode::FAILURE;
+    }
+    if let Some(state) = app.state.take() {
+        for tab in state.tabs {
+            tab.close();
+        }
+    }
+    match app.error {
+        Some(e) => {
+            eprintln!("rustomium: {e}");
+            ExitCode::FAILURE
+        }
+        None => ExitCode::SUCCESS,
+    }
+}
+
+impl App {
+    fn create_window(&mut self, event_loop: &ActiveEventLoop) -> Result<WindowState, String> {
+        let attributes = Window::default_attributes()
+            .with_title("rustOmium")
+            .with_inner_size(LogicalSize::new(1280.0, 800.0))
+            .with_min_inner_size(LogicalSize::new(480.0, 320.0))
+            .with_decorations(!self.options.custom_frame)
+            .with_visible(false);
+        let window = Arc::new(
+            event_loop
+                .create_window(attributes)
+                .map_err(|e| format!("cannot create window: {e}"))?,
+        );
+        window.set_ime_allowed(true);
+        trace(&self.options, "window created");
+        let size = window.inner_size();
+        let surface = self
+            .gpu
+            .create_surface(window.clone(), size.width, size.height)
+            .map_err(|e| format!("cannot initialize GPU rendering: {e}"))?;
+        trace(&self.options, "GPU surface and renderer ready");
+        let mut shell = BrowserShell::new(ShellOptions {
+            theme: self.options.theme.clone(),
+            custom_frame: self.options.custom_frame,
+            fonts: FontContext::with_system_fonts(),
+        });
+        let scale = window.scale_factor();
+        shell.set_size(Size::new(
+            (f64::from(size.width) / scale) as f32,
+            (f64::from(size.height) / scale) as f32,
+        ));
+        let first = match &self.options.url {
+            Some(url) => TabInfo::with_url(url, url),
+            None => TabInfo::new_tab(),
+        };
+        shell.set_tabs(vec![first], 0);
+        if self.options.url.is_none() {
+            shell.focus_omnibox();
+        }
+        trace(&self.options, "shell built");
+        eprintln!(
+            "rustomium: window {}x{} @{scale}x on {}",
+            size.width,
+            size.height,
+            self.gpu.adapter_info(&surface)
+        );
+        Ok(WindowState {
+            window,
+            surface,
+            shell,
+            cursor: PhysicalPosition::new(-1.0, -1.0),
+            cursor_icon: CursorKind::Default,
+            frames: 0,
+            tabs: Vec::new(),
+            title: String::new(),
+            focused: true,
+            clipboard: SystemClipboard::default(),
+        })
+    }
+
+    fn net(&mut self) -> Option<NetClient> {
+        if self.net.is_none() {
+            match crate::process::launch_network(NetConfig::default()) {
+                Ok(n) => self.net = Some(n),
+                Err(e) => eprintln!("rustomium: cannot start the network service: {e}"),
+            }
+        }
+        self.net.clone()
+    }
+
+    fn redraw(&mut self) {
+        let Some(state) = self.state.as_mut() else {
+            return;
+        };
+        state
+            .shell
+            .set_time(self.options.start.elapsed().as_secs_f64());
+        let scale = state.window.scale_factor() as f32;
+        let list = state.shell.paint();
+        let background = state.shell.background();
+        // Report the composited scroll offset so scripts see it.
+        if let Some(id) = state
+            .shell
+            .tabs()
+            .get(state.shell.active_tab())
+            .map(|t| t.id)
+        {
+            let scroll = state.shell.page_scroll(id);
+            if let Some(tab) = state.tabs.iter_mut().find(|t| t.id == id) {
+                tab.scrolled(scroll.x, scroll.y);
+            }
+        }
+        if let Err(e) = self
+            .gpu
+            .render(&mut state.surface, &list, scale, background)
+        {
+            eprintln!("rustomium: render error: {e}");
+        }
+        state.frames += 1;
+        if state.frames == 1 {
+            state.window.set_visible(true);
+            eprintln!(
+                "rustomium: first frame presented {} ms after start",
+                self.options.start.elapsed().as_millis()
+            );
+        }
+    }
+
+    /// The viewport for renderers: the content area.
+    fn viewport(&mut self) -> Viewport {
+        let dark = self.options.theme.mode == ThemeMode::Dark;
+        let Some(state) = self.state.as_mut() else {
+            return Viewport::default();
+        };
+        let rect = state.shell.content_rect();
+        Viewport {
+            width: rect.width().max(1.0),
+            height: rect.height().max(1.0),
+            scale: state.window.scale_factor() as f32,
+            dark,
+        }
+        .sanitized()
+    }
+
+    /// Creates tabs for new shell tabs, closes removed ones, and updates
+    /// viewports and the toolbar.
+    fn sync_tabs(&mut self) {
+        let renderer_options = self.options.renderer;
+        let viewport = self.viewport();
+        let net = self.net();
+        let waker = Some(self.waker.clone());
+        let initial_url = self.options.url.take();
+        let Some(state) = self.state.as_mut() else {
+            return;
+        };
+        let Some(net) = net else { return };
+        let ids: Vec<u64> = state.shell.tabs().iter().map(|t| t.id).collect();
+        // Close tabs that the shell removed.
+        let (keep, gone): (Vec<Tab>, Vec<Tab>) = std::mem::take(&mut state.tabs)
+            .into_iter()
+            .partition(|t| ids.contains(&t.id));
+        state.tabs = keep;
+        for t in gone {
+            t.close();
+        }
+        // Start renderers for new tabs.
+        for id in ids {
+            if state.tabs.iter().any(|t| t.id == id) {
+                continue;
+            }
+            let mut tab = Tab::new(id, net.clone(), waker.clone(), renderer_options, viewport);
+            let url = state
+                .shell
+                .tabs()
+                .iter()
+                .find(|t| t.id == id)
+                .map(|t| t.url.clone())
+                .filter(|u| !u.is_empty() && u != "rustomium://welcome");
+            let url = initial_url
+                .clone()
+                .filter(|_| state.tabs.is_empty())
+                .or(url)
+                .unwrap_or_else(|| NEW_TAB_URL.to_owned());
+            tab.navigate(&url, NavAction::Push, 0.0);
+            state.tabs.push(tab);
+        }
+        for tab in &mut state.tabs {
+            tab.resize(viewport);
+        }
+        Self::update_chrome(state);
+    }
+
+    fn update_chrome(state: &mut WindowState) {
+        let active = state.shell.active_tab();
+        let Some(id) = state.shell.tabs().get(active).map(|t| t.id) else {
+            return;
+        };
+        let (back, forward, title) = match state.tabs.iter().find(|t| t.id == id) {
+            Some(t) => (
+                t.history.can_go_back(),
+                t.history.can_go_forward(),
+                if t.title.is_empty() {
+                    t.url.clone()
+                } else {
+                    t.title.clone()
+                },
+            ),
+            None => (false, false, String::new()),
+        };
+        state.shell.set_navigation_state(back, forward);
+        let title = if title.is_empty() || title == NEW_TAB_URL {
+            "rustOmium".to_owned()
+        } else {
+            format!("{title} - rustOmium")
+        };
+        if title != state.title {
+            state.window.set_title(&title);
+            state.title = title;
+        }
+    }
+
+    /// Drains every tab's renderer messages into the shell.
+    fn poll_renderers(&mut self) {
+        self.wake_pending.store(false, Ordering::Release);
+        let renderer_options = self.options.renderer;
+        let viewport = self.viewport();
+        let net = self.net();
+        let waker = Some(self.waker.clone());
+        let start = self.options.start;
+        let Some(state) = self.state.as_mut() else {
+            return;
+        };
+        let mut opens = Vec::new();
+        let mut page_navs: Vec<(u64, Option<String>, bool, i32)> = Vec::new();
+        let mut first_frame = false;
+        let mut clipboard_reads: Vec<(u64, u64)> = Vec::new();
+        for tab in &mut state.tabs {
+            let id = tab.id;
+            for update in tab.poll() {
+                match update {
+                    TabUpdate::Url(url) => {
+                        let shown = if url == NEW_TAB_URL {
+                            String::new()
+                        } else {
+                            url
+                        };
+                        state.shell.set_tab_url(id, &shown);
+                    }
+                    TabUpdate::Title(title) => {
+                        let title = if title == NEW_TAB_URL {
+                            "New Tab".to_owned()
+                        } else {
+                            title
+                        };
+                        state.shell.set_tab_title(id, &title);
+                    }
+                    TabUpdate::Loading(loading) => state.shell.set_tab_loading(id, loading),
+                    TabUpdate::Frame(frame) => {
+                        first_frame = true;
+                        state.shell.set_page(
+                            id,
+                            Some(PageView {
+                                list: frame.list.clone(),
+                                document_size: Size::new(
+                                    frame.document_width,
+                                    frame.document_height,
+                                ),
+                                background: frame.background,
+                                scroll_regions: frame.scroll_regions.clone(),
+                            }),
+                        );
+                    }
+                    TabUpdate::ScrollTo(x, y) => {
+                        state.shell.scroll_page_to(id, Vec2::new(x, y), false);
+                    }
+                    TabUpdate::Hover(link) => state.shell.set_link_status(id, link),
+                    TabUpdate::Cursor(c) => {
+                        state.shell.set_page_cursor(id, page_cursor(c));
+                        let cursor = state.shell.cursor();
+                        if cursor != state.cursor_icon {
+                            state.cursor_icon = cursor;
+                            state.window.set_cursor(cursor_icon(cursor));
+                        }
+                    }
+                    TabUpdate::TakesKeys(b) => state.shell.set_page_takes_keys(id, b),
+                    TabUpdate::Open(url, disposition) => opens.push((id, url, disposition)),
+                    TabUpdate::Navigate(url, replace) => {
+                        page_navs.push((id, Some(url), replace, 0))
+                    }
+                    TabUpdate::Reload => page_navs.push((id, None, false, 0)),
+                    TabUpdate::HistoryGo(delta) => page_navs.push((id, None, false, delta)),
+                    TabUpdate::Crashed => {
+                        state.shell.set_page(id, None);
+                        state.shell.set_tab_title(id, "Aw, Snap!");
+                    }
+                    TabUpdate::FindResult(matches, active) => {
+                        state.shell.set_find_result(id, matches, active);
+                    }
+                    TabUpdate::SetClipboard(text, html) => {
+                        state.clipboard.write(&text, html.as_deref());
+                    }
+                    TabUpdate::ReadClipboard(request) => clipboard_reads.push((id, request)),
+                }
+            }
+        }
+        // `navigator.clipboard.readText()`: only the focused window's active
+        // tab may read.
+        let active_id = state
+            .shell
+            .tabs()
+            .get(state.shell.active_tab())
+            .map(|t| t.id);
+        for (id, request) in clipboard_reads {
+            let text = if state.focused && Some(id) == active_id {
+                state.clipboard.read_text()
+            } else {
+                None
+            };
+            if let Some(tab) = state.tabs.iter_mut().find(|t| t.id == id) {
+                tab.clipboard_text(request, text);
+            }
+        }
+        if first_frame && !self.first_page_frame {
+            self.first_page_frame = true;
+            if std::env::var_os("RUSTOMIUM_TRACE_STARTUP").is_some() {
+                eprintln!(
+                    "rustomium: [{:>5} ms] first page frame",
+                    start.elapsed().as_millis()
+                );
+            }
+        }
+        for (from, url, replace, delta) in page_navs {
+            let scroll = state.shell.page_scroll(from).y;
+            let Some(tab) = state.tabs.iter_mut().find(|t| t.id == from) else {
+                continue;
+            };
+            match url {
+                Some(url) => {
+                    let action = if replace {
+                        NavAction::Replace
+                    } else {
+                        NavAction::Push
+                    };
+                    tab.navigate(&url, action, scroll);
+                }
+                None if delta != 0 => tab.go(delta, scroll),
+                None => tab.reload(scroll),
+            }
+        }
+        for (from, url, disposition) in opens {
+            let scroll = state.shell.page_scroll(from).y;
+            match disposition {
+                Disposition::CurrentTab => {
+                    if let Some(tab) = state.tabs.iter_mut().find(|t| t.id == from) {
+                        tab.navigate(&url, NavAction::Push, scroll);
+                    }
+                }
+                Disposition::NewBackgroundTab | Disposition::NewForegroundTab => {
+                    let Some(net) = net.clone() else { continue };
+                    let index = state.shell.tab_index(from).map_or(usize::MAX, |i| i + 1);
+                    let info = TabInfo::with_url(&url, &url);
+                    let activate = disposition == Disposition::NewForegroundTab;
+                    let id = state.shell.insert_tab(index, info, activate);
+                    let mut tab = Tab::new(id, net, waker.clone(), renderer_options, viewport);
+                    tab.navigate(&url, NavAction::Push, 0.0);
+                    state.tabs.push(tab);
+                }
+            }
+        }
+        Self::update_chrome(state);
+        if state.shell.needs_redraw() {
+            state.window.request_redraw();
+        }
+    }
+
+    fn execute(&mut self, event_loop: &ActiveEventLoop, command: ShellCommand) {
+        let search = self.options.search_template.clone();
+        let Some(state) = self.state.as_mut() else {
+            return;
+        };
+        let window = &state.window;
+        let active = state.shell.active_tab();
+        let active_id = state.shell.tabs().get(active).map(|t| t.id);
+        let scroll = active_id.map_or(0.0, |id| state.shell.page_scroll(id).y);
+        let tab = active_id.and_then(|id| state.tabs.iter_mut().find(|t| t.id == id));
+        match command {
+            ShellCommand::Minimize => window.set_minimized(true),
+            ShellCommand::ToggleMaximize => window.set_maximized(!window.is_maximized()),
+            ShellCommand::Close => event_loop.exit(),
+            ShellCommand::DragWindow => {
+                let _ = window.drag_window();
+            }
+            ShellCommand::DragResize(edge) => {
+                let _ = window.drag_resize_window(match edge {
+                    ResizeEdge::North => ResizeDirection::North,
+                    ResizeEdge::South => ResizeDirection::South,
+                    ResizeEdge::East => ResizeDirection::East,
+                    ResizeEdge::West => ResizeDirection::West,
+                    ResizeEdge::NorthEast => ResizeDirection::NorthEast,
+                    ResizeEdge::NorthWest => ResizeDirection::NorthWest,
+                    ResizeEdge::SouthEast => ResizeDirection::SouthEast,
+                    ResizeEdge::SouthWest => ResizeDirection::SouthWest,
+                });
+            }
+            ShellCommand::Navigate(text) => {
+                let cwd = std::env::current_dir().ok();
+                if let (Some(url), Some(tab)) = (fixup::fixup(&text, &search, cwd.as_deref()), tab)
+                {
+                    let id = tab.id;
+                    tab.navigate(&url, NavAction::Push, scroll);
+                    state.shell.set_tab_url(id, &url);
+                }
+            }
+            ShellCommand::Reload => {
+                if let Some(t) = tab {
+                    t.reload(scroll);
+                }
+            }
+            ShellCommand::Stop => {
+                if let Some(t) = tab {
+                    t.stop();
+                }
+            }
+            ShellCommand::Back => {
+                if let Some(t) = tab {
+                    t.back(scroll);
+                }
+            }
+            ShellCommand::Forward => {
+                if let Some(t) = tab {
+                    t.forward(scroll);
+                }
+            }
+            ShellCommand::ContentPointer(pos) => {
+                if let Some(t) = tab {
+                    t.pointer(pos.map(|p| (p.x, p.y)));
+                }
+            }
+            ShellCommand::ContentClick { pos, button, mods } => {
+                let Some(button) = content_button(button) else {
+                    return;
+                };
+                if let Some(t) = tab {
+                    t.click(pos.x, pos.y, button, content_modifiers(mods));
+                }
+            }
+            ShellCommand::ContentPress {
+                pos,
+                button,
+                mods,
+                down,
+            } => {
+                let Some(button) = content_button(button) else {
+                    return;
+                };
+                if let Some(t) = tab {
+                    t.mouse_button(down, pos.x, pos.y, button, content_modifiers(mods));
+                }
+            }
+            ShellCommand::ContentKey { key, down } => {
+                if let Some(t) = tab {
+                    let (dom_key, code) = dom_key(&key);
+                    t.key(
+                        down,
+                        dom_key,
+                        code,
+                        key.text.clone(),
+                        content_modifiers(key.mods),
+                        key.repeat,
+                    );
+                    // Paste: the page gets the system clipboard after the
+                    // key event (the renderer has no clipboard access).
+                    if down && is_paste_shortcut(&key) {
+                        let text = state.clipboard.read_text();
+                        let html = state.clipboard.read_html();
+                        if text.is_some() || html.is_some() {
+                            t.edit(EditCommand::Paste {
+                                text: text.unwrap_or_default(),
+                                html,
+                            });
+                        }
+                    }
+                }
+            }
+            ShellCommand::Find {
+                tab: id,
+                query,
+                forward,
+                next,
+            } => {
+                if let Some(t) = state.tabs.iter_mut().find(|t| t.id == id) {
+                    t.find(query, forward, next);
+                }
+            }
+            ShellCommand::StopFind { tab: id } => {
+                if let Some(t) = state.tabs.iter_mut().find(|t| t.id == id) {
+                    t.stop_find();
+                }
+            }
+            ShellCommand::ContentText(text) => {
+                // An input method commit: delivered as a key press of the
+                // `Process` key carrying the text.
+                if let Some(t) = tab {
+                    t.key(
+                        true,
+                        "Process".into(),
+                        String::new(),
+                        Some(text),
+                        ClickModifiers::default(),
+                        false,
+                    );
+                }
+            }
+            ShellCommand::ContentWheel { pos, delta, mods } => {
+                if let Some(t) = tab {
+                    t.wheel(pos.x, pos.y, delta.x, delta.y, content_modifiers(mods));
+                }
+            }
+            ShellCommand::OpenMenu => {}
+        }
+    }
+
+    fn input(&mut self, event_loop: &ActiveEventLoop, event: InputEvent) {
+        let Some(state) = self.state.as_mut() else {
+            return;
+        };
+        state
+            .shell
+            .set_time(self.options.start.elapsed().as_secs_f64());
+        state.shell.handle_input(&event);
+        let commands = state.shell.take_commands();
+        // Tabs may have been opened, closed or activated.
+        self.sync_tabs();
+        for command in commands {
+            self.execute(event_loop, command);
+        }
+        if let Some(state) = self.state.as_mut() {
+            Self::update_chrome(state);
+            let cursor = state.shell.cursor();
+            if cursor != state.cursor_icon {
+                state.cursor_icon = cursor;
+                state.window.set_cursor(cursor_icon(cursor));
+            }
+            if state.shell.needs_redraw() {
+                state.window.request_redraw();
+            }
+        }
+    }
+
+    fn logical(&self, pos: PhysicalPosition<f64>) -> Point {
+        let scale = self.state.as_ref().map_or(1.0, |s| s.window.scale_factor());
+        Point::new((pos.x / scale) as f32, (pos.y / scale) as f32)
+    }
+}
+
+/// Prints a startup phase timestamp when `RUSTOMIUM_TRACE_STARTUP` is set.
+fn trace(options: &WindowOptions, what: &str) {
+    if std::env::var_os("RUSTOMIUM_TRACE_STARTUP").is_some() {
+        eprintln!(
+            "rustomium: [{:>5} ms] {what}",
+            options.start.elapsed().as_millis()
+        );
+    }
+}
+
+fn cursor_icon(kind: CursorKind) -> CursorIcon {
+    match kind {
+        CursorKind::Default => CursorIcon::Default,
+        CursorKind::Pointer => CursorIcon::Pointer,
+        CursorKind::Text => CursorIcon::Text,
+        CursorKind::ResizeEw => CursorIcon::EwResize,
+        CursorKind::ResizeNs => CursorIcon::NsResize,
+        CursorKind::ResizeNwse => CursorIcon::NwseResize,
+        CursorKind::ResizeNesw => CursorIcon::NeswResize,
+        CursorKind::Crosshair => CursorIcon::Crosshair,
+        CursorKind::Move => CursorIcon::Move,
+        CursorKind::NotAllowed => CursorIcon::NotAllowed,
+        CursorKind::Wait => CursorIcon::Wait,
+        CursorKind::Progress => CursorIcon::Progress,
+        CursorKind::Help => CursorIcon::Help,
+        CursorKind::Grab => CursorIcon::Grab,
+        CursorKind::Grabbing => CursorIcon::Grabbing,
+        CursorKind::ZoomIn => CursorIcon::ZoomIn,
+        CursorKind::ZoomOut => CursorIcon::ZoomOut,
+        CursorKind::Cell => CursorIcon::Cell,
+        CursorKind::Copy => CursorIcon::Copy,
+        CursorKind::Alias => CursorIcon::Alias,
+        CursorKind::ContextMenu => CursorIcon::ContextMenu,
+        CursorKind::VerticalText => CursorIcon::VerticalText,
+    }
+}
+
+/// The shell cursor for a page `cursor` (`none` shows the arrow).
+fn page_cursor(c: PageCursor) -> CursorKind {
+    match c {
+        PageCursor::Default | PageCursor::None => CursorKind::Default,
+        PageCursor::Pointer => CursorKind::Pointer,
+        PageCursor::Text => CursorKind::Text,
+        PageCursor::VerticalText => CursorKind::VerticalText,
+        PageCursor::ContextMenu => CursorKind::ContextMenu,
+        PageCursor::Help => CursorKind::Help,
+        PageCursor::Progress => CursorKind::Progress,
+        PageCursor::Wait => CursorKind::Wait,
+        PageCursor::Cell => CursorKind::Cell,
+        PageCursor::Crosshair => CursorKind::Crosshair,
+        PageCursor::Alias => CursorKind::Alias,
+        PageCursor::Copy => CursorKind::Copy,
+        PageCursor::Move => CursorKind::Move,
+        PageCursor::NotAllowed => CursorKind::NotAllowed,
+        PageCursor::Grab => CursorKind::Grab,
+        PageCursor::Grabbing => CursorKind::Grabbing,
+        PageCursor::ResizeEw => CursorKind::ResizeEw,
+        PageCursor::ResizeNs => CursorKind::ResizeNs,
+        PageCursor::ResizeNesw => CursorKind::ResizeNesw,
+        PageCursor::ResizeNwse => CursorKind::ResizeNwse,
+        PageCursor::ZoomIn => CursorKind::ZoomIn,
+        PageCursor::ZoomOut => CursorKind::ZoomOut,
+    }
+}
+
+fn modifiers(m: ModifiersState) -> Modifiers {
+    Modifiers {
+        shift: m.shift_key(),
+        ctrl: m.control_key(),
+        alt: m.alt_key(),
+        meta: m.super_key(),
+    }
+}
+
+fn content_button(button: PointerButton) -> Option<ContentButton> {
+    match button {
+        PointerButton::Primary => Some(ContentButton::Primary),
+        PointerButton::Middle => Some(ContentButton::Middle),
+        PointerButton::Secondary => Some(ContentButton::Secondary),
+        _ => None,
+    }
+}
+
+fn content_modifiers(mods: Modifiers) -> ClickModifiers {
+    ClickModifiers {
+        command: mods.command(),
+        shift: mods.shift,
+        ctrl: mods.ctrl,
+        alt: mods.alt,
+        meta: mods.meta,
+    }
+}
+
+/// Ctrl+V (Cmd+V on macOS).
+fn is_paste_shortcut(key: &KeyEvent) -> bool {
+    key.mods.command() && !key.mods.alt && key.is_char('v')
+}
+
+/// The DOM `key` and `code` values of a key event (US layout for `code`).
+fn dom_key(key: &KeyEvent) -> (String, String) {
+    match &key.key {
+        Key::Named(n) => {
+            let k = match n {
+                NamedKey::ArrowLeft => "ArrowLeft",
+                NamedKey::ArrowRight => "ArrowRight",
+                NamedKey::ArrowUp => "ArrowUp",
+                NamedKey::ArrowDown => "ArrowDown",
+                NamedKey::Home => "Home",
+                NamedKey::End => "End",
+                NamedKey::Backspace => "Backspace",
+                NamedKey::Delete => "Delete",
+                NamedKey::Enter => "Enter",
+                NamedKey::Escape => "Escape",
+                NamedKey::Tab => "Tab",
+                NamedKey::Space => " ",
+                NamedKey::PageUp => "PageUp",
+                NamedKey::PageDown => "PageDown",
+                NamedKey::F3 => "F3",
+                NamedKey::F5 => "F5",
+                NamedKey::F6 => "F6",
+                NamedKey::Other => "Unidentified",
+            };
+            let code = if k == " " { "Space" } else { k };
+            (k.to_owned(), code.to_owned())
+        }
+        Key::Character(s) => {
+            let mut chars = s.chars();
+            let code = match (chars.next(), chars.next()) {
+                (Some(c), None) if c.is_ascii_alphabetic() => {
+                    format!("Key{}", c.to_ascii_uppercase())
+                }
+                (Some(c), None) if c.is_ascii_digit() => format!("Digit{c}"),
+                _ => String::new(),
+            };
+            (s.chars().take(16).collect(), code)
+        }
+    }
+}
+
+fn translate_key(event: &winit::event::KeyEvent, mods: Modifiers) -> Option<KeyEvent> {
+    use keyboard::NamedKey as W;
+    let key = match &event.logical_key {
+        keyboard::Key::Named(named) => Key::Named(match named {
+            W::ArrowLeft => NamedKey::ArrowLeft,
+            W::ArrowRight => NamedKey::ArrowRight,
+            W::ArrowUp => NamedKey::ArrowUp,
+            W::ArrowDown => NamedKey::ArrowDown,
+            W::Home => NamedKey::Home,
+            W::End => NamedKey::End,
+            W::PageUp => NamedKey::PageUp,
+            W::PageDown => NamedKey::PageDown,
+            W::Backspace => NamedKey::Backspace,
+            W::Delete => NamedKey::Delete,
+            W::Enter => NamedKey::Enter,
+            W::Escape => NamedKey::Escape,
+            W::Tab => NamedKey::Tab,
+            W::Space => NamedKey::Space,
+            W::F3 => NamedKey::F3,
+            W::F5 => NamedKey::F5,
+            W::F6 => NamedKey::F6,
+            _ => NamedKey::Other,
+        }),
+        keyboard::Key::Character(s) => Key::Character(s.to_string()),
+        _ => return None,
+    };
+    let text = if mods.ctrl || mods.meta {
+        None
+    } else {
+        event
+            .text
+            .as_ref()
+            .map(|t| t.to_string())
+            .filter(|t| !t.chars().any(char::is_control))
+    };
+    Some(KeyEvent {
+        key,
+        mods,
+        text,
+        repeat: event.repeat,
+    })
+}
+
+impl ApplicationHandler<WakeUp> for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.state.is_some() {
+            return;
+        }
+        match self.create_window(event_loop) {
+            Ok(state) => {
+                state.window.request_redraw();
+                self.state = Some(state);
+                self.opened_at = Some(Instant::now());
+                // Present the first frame right away so the window appears,
+                // then start the first tab's renderer.
+                self.redraw();
+                self.sync_tabs();
+                trace(&self.options, "first tab navigating");
+            }
+            Err(e) => {
+                self.error = Some(e);
+                event_loop.exit();
+            }
+        }
+    }
+
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: WakeUp) {
+        self.poll_renderers();
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(size) => {
+                if let Some(state) = self.state.as_mut() {
+                    self.gpu
+                        .resize_surface(&mut state.surface, size.width, size.height);
+                    let scale = state.window.scale_factor();
+                    state.shell.set_size(Size::new(
+                        (f64::from(size.width) / scale) as f32,
+                        (f64::from(size.height) / scale) as f32,
+                    ));
+                    state.shell.set_maximized(state.window.is_maximized());
+                    state.window.request_redraw();
+                }
+                self.sync_tabs();
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                // A `Resized` event with the new physical size follows; update
+                // the logical size now so layout uses the new factor.
+                if let Some(state) = self.state.as_mut() {
+                    let size = state.window.inner_size();
+                    state.shell.set_size(Size::new(
+                        (f64::from(size.width) / scale_factor) as f32,
+                        (f64::from(size.height) / scale_factor) as f32,
+                    ));
+                    state.window.request_redraw();
+                }
+            }
+            WindowEvent::RedrawRequested => self.redraw(),
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some(state) = self.state.as_mut() {
+                    state.cursor = position;
+                }
+                let pos = self.logical(position);
+                self.input(event_loop, InputEvent::PointerMove(pos));
+            }
+            WindowEvent::CursorLeft { .. } => self.input(event_loop, InputEvent::PointerLeave),
+            WindowEvent::MouseInput { state, button, .. } => {
+                let Some(ws) = self.state.as_ref() else {
+                    return;
+                };
+                let pos = self.logical(ws.cursor);
+                let button = match button {
+                    MouseButton::Left => PointerButton::Primary,
+                    MouseButton::Right => PointerButton::Secondary,
+                    MouseButton::Middle => PointerButton::Middle,
+                    _ => PointerButton::Other,
+                };
+                let event = match state {
+                    ElementState::Pressed => InputEvent::PointerDown { pos, button },
+                    ElementState::Released => InputEvent::PointerUp { pos, button },
+                };
+                self.input(event_loop, event);
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let Some(ws) = self.state.as_ref() else {
+                    return;
+                };
+                let pos = self.logical(ws.cursor);
+                let scale = ws.window.scale_factor() as f32;
+                let (delta, precise) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => {
+                        (Vec2::new(-x * WHEEL_LINE, -y * WHEEL_LINE), false)
+                    }
+                    MouseScrollDelta::PixelDelta(p) => (
+                        Vec2::new(-(p.x as f32) / scale, -(p.y as f32) / scale),
+                        true,
+                    ),
+                };
+                self.input(
+                    event_loop,
+                    InputEvent::Wheel {
+                        pos,
+                        delta,
+                        precise,
+                    },
+                );
+            }
+            WindowEvent::ModifiersChanged(m) => {
+                self.input(event_loop, InputEvent::Modifiers(modifiers(m.state())));
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                let mods = self
+                    .state
+                    .as_mut()
+                    .map(|s| s.shell.ui().modifiers())
+                    .unwrap_or_default();
+                if let Some(key) = translate_key(&event, mods) {
+                    let input = if event.state == ElementState::Pressed {
+                        InputEvent::Key(key)
+                    } else {
+                        InputEvent::KeyUp(key)
+                    };
+                    self.input(event_loop, input);
+                }
+            }
+            WindowEvent::Ime(Ime::Commit(text)) => self.input(event_loop, InputEvent::Text(text)),
+            WindowEvent::Focused(focused) => {
+                if let Some(state) = self.state.as_mut() {
+                    state.focused = focused;
+                }
+                self.input(event_loop, InputEvent::WindowFocus(focused));
+            }
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // Renderers may have sent messages while we were busy.
+        if self.wake_pending.load(Ordering::Acquire) {
+            self.poll_renderers();
+        }
+        let Some(state) = self.state.as_mut() else {
+            return;
+        };
+        state
+            .shell
+            .set_time(self.options.start.elapsed().as_secs_f64());
+        if let (Some(ms), Some(opened)) = (self.options.exit_after_ms, self.opened_at) {
+            let deadline = opened + Duration::from_millis(ms);
+            if Instant::now() >= deadline {
+                self.options.exit_after_ms = None;
+                eprintln!(
+                    "rustomium: --exit-after elapsed, {} frames rendered",
+                    state.frames
+                );
+                event_loop.exit();
+                return;
+            }
+            event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+        }
+        if state.shell.needs_redraw() {
+            state.window.request_redraw();
+        }
+        if let Some(t) = state.shell.next_frame() {
+            let now = self.options.start.elapsed().as_secs_f64();
+            let wake = Instant::now() + Duration::from_secs_f64((t - now).max(0.0));
+            let wake = match event_loop.control_flow() {
+                ControlFlow::WaitUntil(d) if d < wake => d,
+                _ => wake,
+            };
+            event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
+            // Animations ask for "the next frame" relative to now; draw when
+            // one is due within about a frame.
+            if t <= now + 1.0 / 60.0 {
+                state.window.request_redraw();
+            }
+        } else if self.options.exit_after_ms.is_none() {
+            event_loop.set_control_flow(ControlFlow::Wait);
+        }
+    }
+}

@@ -1,0 +1,697 @@
+//! The network service's IPC protocol.
+//!
+//! The service runs as its own process kind ([`ProcessKind::Network`],
+//! today on a thread via `ThreadLauncher`). Clients send [`ToNetwork`] and
+//! receive [`FromNetwork`]; every fetch is identified by a client-chosen
+//! [`RequestId`]. A fetch produces exactly one terminal event ([`FromNetwork::Done`]
+//! or [`FromNetwork::Failed`]), preceded on success by one
+//! [`FromNetwork::Head`] and any number of [`FromNetwork::Body`] chunks.
+//!
+//! Messages to the service may come from less-privileged processes
+//! (renderers), so [`ToNetwork`] implements [`Validate`] (SEC-004) and the
+//! service checks every message before acting on it.
+//!
+//! [`ProcessKind::Network`]: rustomium_ipc::ProcessKind::Network
+
+use rustomium_ipc::{Validate, ValidationError};
+use serde::{Deserialize, Serialize};
+
+use crate::config::NetConfig;
+use crate::error::NetError;
+use crate::headers::{Headers, is_valid_header_name, is_valid_header_value};
+use crate::site_lock::SiteLock;
+
+/// Longest URL accepted (the same 2 MiB limit Chromium uses).
+pub const MAX_URL_LENGTH: usize = 2 * 1024 * 1024;
+/// Largest request body accepted over IPC.
+pub const MAX_REQUEST_BODY: usize = 32 * 1024 * 1024;
+/// Largest response body chunk sent in one [`FromNetwork::Body`].
+pub const MAX_CHUNK: usize = 256 * 1024;
+const MAX_HEADERS: usize = 256;
+const MAX_HEADER_BYTES: usize = 256 * 1024;
+const MAX_TIMEOUT_MS: u64 = 10 * 60 * 1000;
+
+/// Identifies a renderer connection to the network service (chosen by the
+/// browser, see [`ToNetwork::Connect`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ConnectionId(pub u64);
+
+/// Identifies one fetch on one client connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct RequestId(pub u64);
+
+/// <https://fetch.spec.whatwg.org/#concept-request-redirect-mode>
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum RedirectMode {
+    /// Follow redirects (up to 20).
+    #[default]
+    Follow,
+    /// A redirect is a network error.
+    Error,
+    /// Return the redirect response itself.
+    Manual,
+}
+
+/// <https://fetch.spec.whatwg.org/#concept-request-credentials-mode>
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CredentialsMode {
+    /// Never send or store cookies.
+    Omit,
+    /// Only for requests to the request's origin.
+    SameOrigin,
+    /// Always send and store cookies.
+    #[default]
+    Include,
+}
+
+/// <https://fetch.spec.whatwg.org/#concept-request-mode>
+///
+/// The network service enforces the mode (see [`crate::cors`]): a renderer
+/// cannot read a cross-origin response unless the server allows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum RequestMode {
+    /// A navigation (the browser decides; only for documents).
+    Navigate,
+    /// Cross-origin URLs (also after redirects) are a network error.
+    SameOrigin,
+    /// Cross-origin responses are opaque: with destination "other"
+    /// (`fetch(…, {mode: 'no-cors'})`) the service removes their status,
+    /// headers and body; subresources (images, scripts, styles, fonts) keep
+    /// their body for the renderer, minus HTML/JSON/XML bodies for images
+    /// (opaque-response blocking, simplified). Only CORS-safelisted methods
+    /// and headers are allowed.
+    #[default]
+    NoCors,
+    /// Cross-origin requests use the CORS protocol: preflights, the
+    /// `Origin` header and the CORS check of every response (including
+    /// redirects). Failures are network errors.
+    Cors,
+}
+
+/// How a response may be exposed to the requester
+/// (<https://fetch.spec.whatwg.org/#concept-response-type>).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ResponseType {
+    /// Same-origin (or browser-initiated): everything but `Set-Cookie`.
+    #[default]
+    Basic,
+    /// Cross-origin, passed the CORS check; headers are already filtered to
+    /// the safelisted and exposed ones.
+    Cors,
+    /// Cross-origin `no-cors` response.
+    Opaque,
+    /// A redirect returned for redirect mode "manual".
+    OpaqueRedirect,
+}
+
+/// <https://fetch.spec.whatwg.org/#concept-request-destination> (subset).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Destination {
+    /// A top-level or frame navigation. Only navigations may load `file:` URLs.
+    Document,
+    /// A style sheet.
+    Style,
+    /// A classic or module script.
+    Script,
+    /// An image.
+    Image,
+    /// A font.
+    Font,
+    /// `fetch()`/XHR and anything else (the empty destination).
+    #[default]
+    Other,
+}
+
+/// A request. <https://fetch.spec.whatwg.org/#concept-request>
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FetchRequest {
+    /// Absolute URL.
+    pub url: String,
+    /// Method (e.g. `GET`), case-sensitive as given except for the standard methods.
+    pub method: String,
+    /// Author or browser request headers. Forbidden request-headers are rejected.
+    pub headers: Headers,
+    /// Request body (not allowed for `GET`/`HEAD`).
+    pub body: Option<Vec<u8>>,
+    /// Destination.
+    pub destination: Destination,
+    /// Redirect mode.
+    pub redirect: RedirectMode,
+    /// Credentials mode.
+    pub credentials: CredentialsMode,
+    /// Request mode (CORS is enforced by the service).
+    #[serde(default)]
+    pub mode: RequestMode,
+    /// The request's origin (ASCII serialization), or `None` for
+    /// browser-initiated navigations.
+    pub origin: Option<String>,
+    /// The `Referer` to send, if any (already reduced by the referrer policy).
+    pub referrer: Option<String>,
+    /// Time allowed until the response head arrives, overriding the service default.
+    pub timeout_ms: Option<u64>,
+}
+
+impl FetchRequest {
+    /// A `GET` request with defaults (destination "other", follow redirects, include credentials).
+    pub fn get(url: impl Into<String>) -> FetchRequest {
+        FetchRequest {
+            url: url.into(),
+            method: "GET".into(),
+            headers: Headers::new(),
+            body: None,
+            destination: Destination::Other,
+            redirect: RedirectMode::Follow,
+            credentials: CredentialsMode::Include,
+            mode: RequestMode::NoCors,
+            origin: None,
+            referrer: None,
+            timeout_ms: None,
+        }
+    }
+
+    /// A navigation request for `url`.
+    pub fn navigate(url: impl Into<String>) -> FetchRequest {
+        FetchRequest {
+            destination: Destination::Document,
+            mode: RequestMode::Navigate,
+            ..FetchRequest::get(url)
+        }
+    }
+
+    /// Sets the method.
+    pub fn with_method(mut self, method: impl Into<String>) -> FetchRequest {
+        self.method = method.into();
+        self
+    }
+
+    /// Appends a header.
+    pub fn with_header(mut self, name: &str, value: &str) -> FetchRequest {
+        self.headers.append(name, value.as_bytes());
+        self
+    }
+
+    /// Sets the body.
+    pub fn with_body(mut self, body: impl Into<Vec<u8>>) -> FetchRequest {
+        self.body = Some(body.into());
+        self
+    }
+
+    /// Sets the destination.
+    pub fn with_destination(mut self, destination: Destination) -> FetchRequest {
+        self.destination = destination;
+        self
+    }
+
+    /// Sets the redirect mode.
+    pub fn with_redirect(mut self, redirect: RedirectMode) -> FetchRequest {
+        self.redirect = redirect;
+        self
+    }
+
+    /// Sets the request mode.
+    pub fn with_mode(mut self, mode: RequestMode) -> FetchRequest {
+        self.mode = mode;
+        self
+    }
+
+    /// Sets the request's origin.
+    pub fn with_origin(mut self, origin: impl Into<String>) -> FetchRequest {
+        self.origin = Some(origin.into());
+        self
+    }
+
+    /// Sets the credentials mode.
+    pub fn with_credentials(mut self, credentials: CredentialsMode) -> FetchRequest {
+        self.credentials = credentials;
+        self
+    }
+
+    /// Sets the head timeout.
+    pub fn with_timeout_ms(mut self, ms: u64) -> FetchRequest {
+        self.timeout_ms = Some(ms);
+        self
+    }
+}
+
+/// A response's metadata. <https://fetch.spec.whatwg.org/#concept-response>
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResponseHead {
+    /// Every URL fetched, the last being the final URL (after redirects).
+    pub url_list: Vec<String>,
+    /// HTTP status (200 for `data:`, `file:` and `about:blank`).
+    pub status: u16,
+    /// Reason phrase (HTTP/1.x) or the canonical one.
+    pub status_text: String,
+    /// Response headers.
+    pub headers: Headers,
+    /// `HTTP/1.1`, `HTTP/2`, or empty for non-HTTP schemes.
+    pub http_version: String,
+    /// How the response may be exposed (set by the CORS layer).
+    #[serde(default)]
+    pub response_type: ResponseType,
+}
+
+impl ResponseHead {
+    /// The final URL.
+    pub fn url(&self) -> &str {
+        self.url_list.last().map_or("", String::as_str)
+    }
+
+    /// Whether a redirect was followed.
+    pub fn redirected(&self) -> bool {
+        self.url_list.len() > 1
+    }
+}
+
+/// Messages to the network service.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToNetwork {
+    /// Configuration. Only accepted as the very first message on a
+    /// connection (sent by the browser right after launching the service);
+    /// later ones are rejected, so a renderer cannot change TLS roots.
+    Configure(Box<NetConfig>),
+    /// Starts a fetch. `id` must not be in use.
+    Fetch {
+        /// Request id.
+        id: RequestId,
+        /// The request.
+        request: Box<FetchRequest>,
+    },
+    /// Cancels a fetch; the service answers with [`NetError::Cancelled`] if it was running.
+    Cancel {
+        /// Request id.
+        id: RequestId,
+    },
+    /// Opens a connection for a renderer, bound to `lock` (see
+    /// [`crate::site_lock`]). The service adopts the transferred link end
+    /// and serves it on its own thread. Only honoured on the browser's
+    /// control connection (the one the service was started with); on any
+    /// other connection it is a violation.
+    Connect {
+        /// Id reported back in [`FromNetwork::ConnectionClosed`].
+        connection: ConnectionId,
+        /// The renderer's site lock.
+        lock: SiteLock,
+        /// The service's end of the new link.
+        link: rustomium_ipc::os::TransferToken,
+    },
+    /// Stops the service (on the control connection) or closes this
+    /// connection (on a renderer connection).
+    Shutdown,
+    /// The answer to [`FromNetwork::SchemeRequest`] (`None`: the scheme
+    /// handler failed or has no resource; the fetch fails). Only honoured
+    /// on the control connection; on a renderer connection it is a
+    /// violation.
+    SchemeResponse {
+        /// The id of the request.
+        id: SchemeRequestId,
+        /// The response.
+        response: Option<Box<SchemeResponse>>,
+    },
+}
+
+/// Identifies a [`FromNetwork::SchemeRequest`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SchemeRequestId(pub u64);
+
+/// A request for a URL with an embedder-defined scheme (see
+/// [`NetConfig::scheme_handlers`](crate::NetConfig::scheme_handlers)).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SchemeRequest {
+    /// The absolute URL (its scheme is the custom scheme).
+    pub url: String,
+    /// The method.
+    pub method: String,
+    /// Request headers.
+    pub headers: Headers,
+    /// The request body, if any.
+    pub body: Option<Vec<u8>>,
+    /// What the response will be used for.
+    pub destination: Destination,
+}
+
+/// The response of an embedder's scheme handler.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SchemeResponse {
+    /// HTTP-style status (200 for success).
+    pub status: u16,
+    /// Response headers (at least `content-type`).
+    pub headers: Headers,
+    /// The body (at most [`MAX_SCHEME_BODY`] bytes).
+    pub body: Vec<u8>,
+}
+
+/// Largest body a scheme handler may return (it travels in one message).
+pub const MAX_SCHEME_BODY: usize = 48 * 1024 * 1024;
+
+/// Whether `scheme` (lower case) may be served by an embedder's scheme
+/// handler: a syntactically valid scheme that the platform does not define
+/// itself.
+pub fn is_custom_scheme(scheme: &str) -> bool {
+    const RESERVED: &[&str] = &[
+        "http",
+        "https",
+        "data",
+        "file",
+        "about",
+        "blob",
+        "javascript",
+        "ws",
+        "wss",
+        "ftp",
+        "filesystem",
+        "view-source",
+        "rustomium",
+    ];
+    let mut chars = scheme.chars();
+    scheme.len() <= 32
+        && chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "+-.".contains(c))
+        && !RESERVED.contains(&scheme)
+}
+
+/// Messages from the network service.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FromNetwork {
+    /// The response head (after redirects).
+    Head {
+        /// Request id.
+        id: RequestId,
+        /// Status, headers and URL list.
+        head: Box<ResponseHead>,
+    },
+    /// A chunk of the decoded body (at most [`MAX_CHUNK`] bytes).
+    Body {
+        /// Request id.
+        id: RequestId,
+        /// Body bytes.
+        chunk: Vec<u8>,
+    },
+    /// The body is complete.
+    Done {
+        /// Request id.
+        id: RequestId,
+    },
+    /// The fetch failed (a network error); no more events follow.
+    Failed {
+        /// Request id.
+        id: RequestId,
+        /// Why.
+        error: NetError,
+    },
+    /// A renderer connection ended (sent on the control connection). With
+    /// a violation the renderer broke its site lock: the browser must
+    /// terminate it.
+    ConnectionClosed {
+        /// The connection.
+        connection: ConnectionId,
+        /// Why the service closed it, if it did.
+        violation: Option<String>,
+    },
+    /// A fetch needs a URL with a custom scheme (sent on the control
+    /// connection when [`NetConfig::scheme_handlers`](crate::NetConfig::scheme_handlers)
+    /// is on): the client answers with [`ToNetwork::SchemeResponse`].
+    SchemeRequest {
+        /// Id echoed in the answer.
+        id: SchemeRequestId,
+        /// The request.
+        request: Box<SchemeRequest>,
+    },
+}
+
+impl FromNetwork {
+    /// The request this event belongs to (`None` for connection events).
+    pub fn id(&self) -> Option<RequestId> {
+        match self {
+            FromNetwork::Head { id, .. }
+            | FromNetwork::Body { id, .. }
+            | FromNetwork::Done { id }
+            | FromNetwork::Failed { id, .. } => Some(*id),
+            FromNetwork::ConnectionClosed { .. } | FromNetwork::SchemeRequest { .. } => None,
+        }
+    }
+}
+
+/// <https://fetch.spec.whatwg.org/#forbidden-request-header>
+pub fn is_forbidden_request_header(name: &str, value: &[u8]) -> bool {
+    let name = name.to_ascii_lowercase();
+    const FORBIDDEN: &[&str] = &[
+        "accept-charset",
+        "accept-encoding",
+        "access-control-request-headers",
+        "access-control-request-method",
+        "connection",
+        "content-length",
+        "cookie",
+        "cookie2",
+        "date",
+        "dnt",
+        "expect",
+        "host",
+        "keep-alive",
+        "origin",
+        "referer",
+        "set-cookie",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+        "via",
+    ];
+    if FORBIDDEN.contains(&name.as_str()) || name.starts_with("proxy-") || name.starts_with("sec-")
+    {
+        return true;
+    }
+    if matches!(
+        name.as_str(),
+        "x-http-method" | "x-http-method-override" | "x-method-override"
+    ) {
+        let value = String::from_utf8_lossy(value);
+        return value
+            .split(',')
+            .any(|m| is_forbidden_method(m.trim_matches([' ', '\t'])));
+    }
+    false
+}
+
+/// <https://fetch.spec.whatwg.org/#forbidden-method>
+pub fn is_forbidden_method(method: &str) -> bool {
+    ["CONNECT", "TRACE", "TRACK"]
+        .iter()
+        .any(|m| m.eq_ignore_ascii_case(method))
+}
+
+fn check(ok: bool, reason: &str) -> Result<(), ValidationError> {
+    if ok {
+        Ok(())
+    } else {
+        Err(ValidationError::new(reason))
+    }
+}
+
+fn validate_url(url: &str, what: &str) -> Result<rustomium_url::Url, ValidationError> {
+    check(url.len() <= MAX_URL_LENGTH, "URL too long")?;
+    rustomium_url::Url::parse(url).map_err(|_| ValidationError::new(format!("invalid {what}")))
+}
+
+impl Validate for FetchRequest {
+    fn validate(&self) -> Result<(), ValidationError> {
+        let url = validate_url(&self.url, "URL")?;
+        match url.scheme() {
+            "http" | "https" | "data" | "about" => {}
+            // Renderers have no file system access (SEC-003): only navigations,
+            // which the browser process decides, may load file: URLs.
+            "file" => check(
+                self.destination == Destination::Document,
+                "file: URLs are only allowed for navigations",
+            )?,
+            // Embedder-defined schemes (the service fails them unless
+            // scheme handlers are on).
+            s if is_custom_scheme(s) => {}
+            _ => return Err(ValidationError::new("unsupported scheme")),
+        }
+        check(
+            !self.method.is_empty()
+                && self.method.len() <= 32
+                && is_valid_header_name(&self.method)
+                && !is_forbidden_method(&self.method),
+            "invalid or forbidden method",
+        )?;
+        check(self.headers.len() <= MAX_HEADERS, "too many headers")?;
+        check(
+            self.headers.byte_size() <= MAX_HEADER_BYTES,
+            "headers too large",
+        )?;
+        for (name, value) in self.headers.iter() {
+            check(is_valid_header_name(name), "invalid header name")?;
+            check(is_valid_header_value(value), "invalid header value")?;
+            check(
+                !is_forbidden_request_header(name, value),
+                "forbidden request header",
+            )?;
+        }
+        if let Some(body) = &self.body {
+            check(body.len() <= MAX_REQUEST_BODY, "request body too large")?;
+            check(
+                !self.method.eq_ignore_ascii_case("GET")
+                    && !self.method.eq_ignore_ascii_case("HEAD"),
+                "GET/HEAD requests cannot have a body",
+            )?;
+        }
+        check(
+            self.mode != RequestMode::Navigate || self.destination == Destination::Document,
+            "only documents can be navigated to",
+        )?;
+        if matches!(self.mode, RequestMode::Cors | RequestMode::SameOrigin) {
+            check(
+                self.origin.is_some(),
+                "CORS and same-origin requests need an origin",
+            )?;
+        }
+        if self.mode == RequestMode::NoCors && self.origin.is_some() && url.scheme() != "data" {
+            check(
+                crate::cors::is_cors_safelisted_method(&self.method),
+                "no-cors requests can only use GET, HEAD or POST",
+            )?;
+        }
+        if let Some(origin) = &self.origin {
+            check(origin.len() <= 4096, "origin too long")?;
+            check(
+                origin == "null" || validate_url(origin, "origin").is_ok(),
+                "invalid origin",
+            )?;
+        }
+        if let Some(referrer) = &self.referrer {
+            let r = validate_url(referrer, "referrer")?;
+            check(matches!(r.scheme(), "http" | "https"), "invalid referrer")?;
+        }
+        if let Some(t) = self.timeout_ms {
+            check(t > 0 && t <= MAX_TIMEOUT_MS, "invalid timeout")?;
+        }
+        Ok(())
+    }
+}
+
+impl Validate for ToNetwork {
+    fn validate(&self) -> Result<(), ValidationError> {
+        match self {
+            ToNetwork::Configure(config) => config.validate(),
+            ToNetwork::Fetch { request, .. } => request.validate(),
+            ToNetwork::Connect { lock, .. } => lock.validate(),
+            ToNetwork::Cancel { .. } | ToNetwork::Shutdown => Ok(()),
+            ToNetwork::SchemeResponse { response, .. } => match response {
+                None => Ok(()),
+                Some(r) => {
+                    check(
+                        (100..=999).contains(&r.status),
+                        "bad scheme response status",
+                    )?;
+                    check(r.headers.len() <= MAX_HEADERS, "too many headers")?;
+                    check(r.body.len() <= MAX_SCHEME_BODY, "scheme response too large")
+                }
+            },
+        }
+    }
+}
+
+/// The network service is sandboxed too, so the browser validates its replies.
+impl Validate for FromNetwork {
+    fn validate(&self) -> Result<(), ValidationError> {
+        match self {
+            FromNetwork::Head { head, .. } => {
+                check(
+                    !head.url_list.is_empty() && head.url_list.len() <= 21,
+                    "bad URL list",
+                )?;
+                check(
+                    head.url_list.iter().all(|u| u.len() <= MAX_URL_LENGTH),
+                    "URL too long",
+                )?;
+                check(
+                    (100..=999).contains(&head.status) || head.status == 0,
+                    "bad status",
+                )?;
+                check(head.headers.len() <= 4096, "too many headers")?;
+                Ok(())
+            }
+            FromNetwork::Body { chunk, .. } => check(chunk.len() <= MAX_CHUNK, "chunk too large"),
+            FromNetwork::ConnectionClosed { violation, .. } => check(
+                violation.as_ref().is_none_or(|v| v.len() <= 4096),
+                "violation report too long",
+            ),
+            FromNetwork::Done { .. } | FromNetwork::Failed { .. } => Ok(()),
+            FromNetwork::SchemeRequest { request, .. } => {
+                let url = validate_url(&request.url, "URL")?;
+                check(is_custom_scheme(url.scheme()), "not a custom scheme")?;
+                check(request.headers.len() <= MAX_HEADERS, "too many headers")
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valid(r: FetchRequest) -> bool {
+        ToNetwork::Fetch {
+            id: RequestId(1),
+            request: Box::new(r),
+        }
+        .validate()
+        .is_ok()
+    }
+
+    #[test]
+    fn validation() {
+        assert!(valid(FetchRequest::get("https://example.com/")));
+        assert!(valid(FetchRequest::get("data:,x")));
+        assert!(!valid(FetchRequest::get("not a url")));
+        assert!(!valid(FetchRequest::get("ftp://example.com/")));
+        assert!(!valid(FetchRequest::get("file:///etc/passwd")));
+        assert!(valid(FetchRequest::navigate("file:///C:/x.html")));
+        assert!(!valid(FetchRequest::get("https://a/").with_method("TRACE")));
+        assert!(!valid(
+            FetchRequest::get("https://a/").with_method("BAD METHOD")
+        ));
+        assert!(!valid(
+            FetchRequest::get("https://a/").with_header("Cookie", "a=b")
+        ));
+        assert!(!valid(
+            FetchRequest::get("https://a/").with_header("Sec-Fetch-Mode", "x")
+        ));
+        assert!(!valid(
+            FetchRequest::get("https://a/").with_header("X-HTTP-Method-Override", "TRACE")
+        ));
+        assert!(valid(
+            FetchRequest::get("https://a/").with_header("X-Custom", "ok")
+        ));
+        assert!(!valid(
+            FetchRequest::get("https://a/").with_body(b"x".to_vec())
+        ));
+        assert!(valid(
+            FetchRequest::get("https://a/")
+                .with_method("POST")
+                .with_body(b"x".to_vec())
+        ));
+        assert!(!valid(FetchRequest::get("https://a/").with_timeout_ms(0)));
+        let mut r = FetchRequest::get("https://a/");
+        r.headers.append("x", b"a\r\nInjected: 1".to_vec());
+        assert!(!valid(r));
+        let long = format!("https://a/{}", "x".repeat(MAX_URL_LENGTH));
+        assert!(!valid(FetchRequest::get(long)));
+    }
+
+    #[test]
+    fn messages_round_trip_through_the_wire_format() {
+        let msg = ToNetwork::Fetch {
+            id: RequestId(7),
+            request: Box::new(FetchRequest::get("https://a/").with_header("X", "1")),
+        };
+        let bytes = rustomium_ipc::wire::encode(&msg).unwrap();
+        assert_eq!(
+            rustomium_ipc::wire::decode::<ToNetwork>(&bytes).unwrap(),
+            msg
+        );
+    }
+}

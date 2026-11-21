@@ -1,0 +1,54 @@
+[package]
+name = "rustomium-net"
+description = "Network service: HTTP/1.1, HTTP/2, TLS, fetch, data: and file: URLs, cookies."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+rustomium-base.workspace = true
+rustomium-ipc.workspace = true
+rustomium-url.workspace = true
+brotli-decompressor = { workspace = true, optional = true }
+bytes = { workspace = true, optional = true }
+flate2 = { workspace = true, optional = true }
+http = { workspace = true, optional = true }
+http-body-util = { workspace = true, optional = true }
+hyper = { workspace = true, optional = true }
+hyper-rustls = { workspace = true, optional = true }
+hyper-util = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+rustls-platform-verifier = { workspace = true, optional = true }
+ruzstd = { workspace = true, optional = true }
+serde.workspace = true
+tokio.workspace = true
+
+[features]
+default = ["http"]
+# HTTP(S) with hyper + rustls and content decoding. Without it the service
+# only loads `about:blank`, `data:`, `file:` and embedder-handled schemes.
+http = [
+    "dep:brotli-decompressor",
+    "dep:bytes",
+    "dep:flate2",
+    "dep:http",
+    "dep:http-body-util",
+    "dep:hyper",
+    "dep:hyper-rustls",
+    "dep:hyper-util",
+    "dep:rustls",
+    "dep:rustls-platform-verifier",
+    "dep:ruzstd",
+]
+
+[dev-dependencies]
+hyper = { workspace = true, features = ["server"] }
+hyper-util = { workspace = true, features = ["server", "server-auto"] }
+rcgen.workspace = true
+tokio-rustls.workspace = true

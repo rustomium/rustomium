@@ -1,0 +1,1560 @@
+//! The document loader: the HTML parser driven with script execution,
+//! `document.write()`, script fetching and ordering, the end of parsing,
+//! and event loop tasks.
+
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::rc::{Rc, Weak};
+
+use oxide_js::vm::eval::ScriptError;
+use oxide_js::vm::{ErrorType, JsResult, Throw, Value, Vm};
+use rustomium_bindings::Env;
+use rustomium_bindings::dom::events;
+use rustomium_dom::{Dom, DomHolder, GenericDomSink, NodeId};
+use rustomium_html_parser::tokenizer::RunOutcome;
+use rustomium_html_parser::{HtmlParser, TreeBuilderOptions};
+
+use crate::{FetchResponse, Host, PageOptions};
+
+/// Identifies a fetch request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FetchId(pub u64);
+
+/// The DOM of an [`Env`], for the parser's sink.
+#[derive(Debug, Clone)]
+pub(crate) struct EnvDom(Rc<Env>);
+
+impl DomHolder for EnvDom {
+    fn with_dom<R>(&self, f: impl FnOnce(&Dom) -> R) -> R {
+        f(&self.0.dom.borrow())
+    }
+    fn with_dom_mut<R>(&mut self, f: impl FnOnce(&mut Dom) -> R) -> R {
+        f(&mut self.0.dom.borrow_mut())
+    }
+}
+
+type Parser = HtmlParser<GenericDomSink<EnvDom>>;
+
+#[derive(Debug)]
+struct PendingScript {
+    element: NodeId,
+    url: String,
+    source: Option<String>,
+    failed: bool,
+    fetch: Option<FetchId>,
+    /// A module script (runs once its static imports are prefetched).
+    module: bool,
+}
+
+impl PendingScript {
+    fn fetched(&self) -> bool {
+        self.source.is_some() || self.failed
+    }
+}
+
+#[derive(Debug)]
+enum Task {
+    /// Run a fetched async / dynamically inserted external script.
+    Script(PendingScript),
+    /// Fire the window `load` event (end of the document's loading).
+    Load,
+    /// Fire `load` at an `iframe` whose document loaded.
+    FrameLoad(NodeId),
+    /// Deliver a `fetch()` / XHR response.
+    Net(u64, Result<rustomium_bindings::NetResponse, String>),
+}
+
+#[derive(Debug)]
+struct LoaderState {
+    ready_state: &'static str,
+    script_nesting: u32,
+    current_script: Vec<NodeId>,
+    blocking: Option<PendingScript>,
+    deferred: VecDeque<PendingScript>,
+    waiting_async: Vec<PendingScript>,
+    tasks: VecDeque<Task>,
+    input_ended: bool,
+    parsing_done: bool,
+    dcl_fired: bool,
+    next_fetch: u64,
+    /// The `load` event waits while this is set (subresources loading).
+    load_delayed: bool,
+    /// Module prefetches in flight: fetch id → module URL.
+    module_fetches: Vec<(FetchId, String)>,
+    /// Frame documents in flight: fetch id → (frame element, URL).
+    frame_fetches: Vec<(FetchId, NodeId, String)>,
+}
+
+/// State shared between the [`crate::Page`] and the script hooks.
+#[derive(Debug)]
+pub(crate) struct Shared {
+    pub(crate) env: Rc<Env>,
+    pub(crate) document: NodeId,
+    parser: RefCell<Option<Parser>>,
+    state: RefCell<LoaderState>,
+    host: RefCell<Box<dyn Host>>,
+    url: String,
+    scripting: bool,
+    halted: Cell<bool>,
+    /// Module sources by URL (prefetched or loaded).
+    modules: RefCell<std::collections::HashMap<String, Option<String>>>,
+    /// The import map's `imports` (specifier or prefix, URL).
+    import_map: RefCell<Vec<(String, String)>>,
+}
+
+impl Shared {
+    pub(crate) fn new(env: Rc<Env>, document: NodeId, options: PageOptions) -> Rc<Shared> {
+        let sink =
+            GenericDomSink::new(EnvDom(env.clone()), document).with_declarative_shadow_roots(true);
+        let opts = TreeBuilderOptions {
+            scripting: options.scripting,
+            iframe_srcdoc: false,
+            pause_on_scripts: options.scripting,
+        };
+        env.state.borrow_mut().parsing += 1;
+        Rc::new(Shared {
+            env,
+            document,
+            parser: RefCell::new(Some(HtmlParser::for_document(sink, opts))),
+            state: RefCell::new(LoaderState {
+                ready_state: "loading",
+                script_nesting: 0,
+                current_script: Vec::new(),
+                blocking: None,
+                deferred: VecDeque::new(),
+                waiting_async: Vec::new(),
+                tasks: VecDeque::new(),
+                input_ended: false,
+                parsing_done: false,
+                dcl_fired: false,
+                next_fetch: 0,
+                load_delayed: false,
+                module_fetches: Vec::new(),
+                frame_fetches: Vec::new(),
+            }),
+            host: RefCell::new(options.host),
+            url: options.url,
+            scripting: options.scripting,
+            halted: Cell::new(false),
+            modules: RefCell::new(std::collections::HashMap::new()),
+            import_map: RefCell::new(Vec::new()),
+        })
+    }
+
+    pub(crate) fn halted(&self) -> bool {
+        self.halted.get()
+    }
+
+    pub(crate) fn set_halted(&self) {
+        self.halted.set(true);
+    }
+
+    /// Whether a runnable task is queued (a `load` task waiting for
+    /// subresources does not count).
+    pub(crate) fn has_tasks(&self) -> bool {
+        let st = self.state.borrow();
+        let waiting = !st.waiting_async.is_empty() || st.load_delayed;
+        st.tasks
+            .iter()
+            .any(|t| !(waiting && matches!(t, Task::Load)))
+            || !self.env.state.borrow().net_failures.is_empty()
+    }
+
+    pub(crate) fn ready_state(&self) -> &'static str {
+        self.state.borrow().ready_state
+    }
+
+    pub(crate) fn set_load_delayed(&self, delayed: bool) {
+        self.state.borrow_mut().load_delayed = delayed;
+    }
+
+    pub(crate) fn queue_net_response(
+        &self,
+        id: u64,
+        result: Result<rustomium_bindings::NetResponse, String>,
+    ) {
+        self.state
+            .borrow_mut()
+            .tasks
+            .push_back(Task::Net(id, result));
+    }
+
+    /// Whether the `load` event has fired.
+    pub(crate) fn load_fired(&self) -> bool {
+        self.state.borrow().ready_state == "complete"
+    }
+
+    pub(crate) fn pending_fetches(&self) -> usize {
+        let st = self.state.borrow();
+        usize::from(
+            st.blocking
+                .as_ref()
+                .is_some_and(|p| p.source.is_none() && !p.failed),
+        ) + st
+            .deferred
+            .iter()
+            .filter(|p| p.source.is_none() && !p.failed)
+            .count()
+            + st.waiting_async.len()
+    }
+
+    fn resolve(&self, src: &str) -> String {
+        match rustomium_url::Url::parse(&self.url) {
+            Ok(base) => base
+                .join(src)
+                .map(|u| u.href())
+                .unwrap_or_else(|_| src.to_owned()),
+            Err(_) => src.to_owned(),
+        }
+    }
+
+    fn start_fetch(&self, url: &str) -> (Option<String>, bool, Option<FetchId>) {
+        self.start_fetch_with(url, crate::CorsSetting::NoCors)
+    }
+
+    fn start_fetch_with(
+        &self,
+        url: &str,
+        cors: crate::CorsSetting,
+    ) -> (Option<String>, bool, Option<FetchId>) {
+        let id = {
+            let mut st = self.state.borrow_mut();
+            st.next_fetch += 1;
+            FetchId(st.next_fetch)
+        };
+        match self.host.borrow_mut().fetch_script(url, id, cors) {
+            FetchResponse::Ready(s) => (Some(s), false, None),
+            FetchResponse::Failed => (None, true, None),
+            FetchResponse::Pending(id) => (None, false, Some(id)),
+        }
+    }
+}
+
+/// Resolves a module specifier: the import map (exact entries, then the
+/// longest matching `prefix/` entry), else relative to the referrer.
+fn resolve_module_with(
+    map: &[(String, String)],
+    referrer: &str,
+    specifier: &str,
+) -> Result<String, String> {
+    let spec = specifier.trim();
+    if let Some((_, url)) = map.iter().find(|(k, _)| k == spec) {
+        return Ok(url.clone());
+    }
+    if let Some((k, url)) = map
+        .iter()
+        .filter(|(k, _)| k.ends_with('/') && spec.starts_with(k.as_str()))
+        .max_by_key(|(k, _)| k.len())
+    {
+        return rustomium_url::Url::parse(url)
+            .and_then(|u| u.join(&spec[k.len()..]))
+            .map(|u| u.href())
+            .map_err(|_| format!("cannot resolve '{spec}' with the import map"));
+    }
+    let relative = spec.starts_with("./") || spec.starts_with("../") || spec.starts_with('/');
+    if let Ok(u) = rustomium_url::Url::parse(spec)
+        && !relative
+    {
+        return Ok(u.href());
+    }
+    if !relative {
+        return Err(format!(
+            "bare module specifier '{spec}' is not in the import map"
+        ));
+    }
+    rustomium_url::Url::parse(referrer)
+        .and_then(|b| b.join(spec))
+        .map(|u| u.href())
+        .map_err(|_| format!("cannot resolve '{spec}' against '{referrer}'"))
+}
+
+/// Static import specifiers of a module (a lexical scan: `import … from
+/// "x"`, `import "x"`, `export … from "x"`, `import("x")`). False
+/// positives only cause extra prefetches.
+pub(crate) fn scan_imports(source: &str) -> Vec<String> {
+    let b = source.as_bytes();
+    let mut out = Vec::new();
+    let quoted = |mut i: usize| -> Option<String> {
+        while i < b.len() && (b[i] as char).is_ascii_whitespace() {
+            i += 1;
+        }
+        let q = *b.get(i)?;
+        if q != b'"' && q != b'\'' {
+            return None;
+        }
+        let start = i + 1;
+        let end = start
+            + b[start..]
+                .iter()
+                .take(2048)
+                .position(|&c| c == q || c == b'\n')?;
+        (b[end] == q).then(|| source[start..end].to_owned())
+    };
+    for (kw, len) in [("from", 4), ("import", 6)] {
+        let mut from = 0;
+        while let Some(p) = source[from..].find(kw) {
+            let at = from + p;
+            from = at + len;
+            if at > 0
+                && (b[at - 1].is_ascii_alphanumeric()
+                    || b[at - 1] == b'_'
+                    || b[at - 1] == b'$'
+                    || b[at - 1] == b'.')
+            {
+                continue;
+            }
+            let mut i = at + len;
+            if kw == "import" {
+                while i < b.len() && (b[i] as char).is_ascii_whitespace() {
+                    i += 1;
+                }
+                if b.get(i) == Some(&b'(') {
+                    i += 1;
+                }
+            }
+            if let Some(s) = quoted(i)
+                && !s.is_empty()
+                && out.len() < 256
+                && !out.contains(&s)
+            {
+                out.push(s);
+            }
+        }
+    }
+    out
+}
+
+impl Shared {
+    /// The module loader for the VM: prefetched sources, else a blocking
+    /// fetch through the host.
+    fn resolve_module(&self, referrer: &str, specifier: &str) -> Result<String, String> {
+        resolve_module_with(&self.import_map.borrow(), referrer, specifier)
+    }
+
+    pub(crate) fn load_module(
+        &self,
+        referrer: &str,
+        specifier: &str,
+    ) -> Result<(String, String), String> {
+        let url = self.resolve_module(referrer, specifier)?;
+        if let Some(entry) = self.modules.borrow().get(&url) {
+            return match entry {
+                Some(src) => Ok((url.clone(), src.clone())),
+                None => Err(format!("failed to fetch {url}")),
+            };
+        }
+        let fetched = self.host.borrow_mut().fetch_sync(&url);
+        self.modules
+            .borrow_mut()
+            .insert(url.clone(), fetched.clone());
+        match fetched {
+            Some(src) => Ok((url, src)),
+            None => Err(format!("failed to fetch {url}")),
+        }
+    }
+
+    /// Starts prefetching the static imports of `source` (module at `url`).
+    fn prefetch_imports(&self, url: &str, source: &str) {
+        for spec in scan_imports(source) {
+            let Ok(dep) = self.resolve_module(url, &spec) else {
+                continue;
+            };
+            let known = self.modules.borrow().contains_key(&dep)
+                || self
+                    .state
+                    .borrow()
+                    .module_fetches
+                    .iter()
+                    .any(|(_, u)| *u == dep);
+            if known {
+                continue;
+            }
+            let (src, failed, fetch) = self.start_fetch_with(&dep, crate::CorsSetting::Anonymous);
+            match (src, fetch) {
+                (Some(src), _) => {
+                    self.modules
+                        .borrow_mut()
+                        .insert(dep.clone(), Some(src.clone()));
+                    self.prefetch_imports(&dep, &src);
+                }
+                (None, Some(id)) => self.state.borrow_mut().module_fetches.push((id, dep)),
+                (None, None) => {
+                    let _ = failed;
+                    self.modules.borrow_mut().insert(dep, None);
+                }
+            }
+        }
+    }
+
+    fn modules_idle(&self) -> bool {
+        self.state.borrow().module_fetches.is_empty()
+    }
+}
+
+/// The [`rustomium_bindings::ScriptHooks`] of a page.
+#[derive(Debug)]
+pub(crate) struct PageHooks {
+    shared: Weak<Shared>,
+}
+
+impl PageHooks {
+    pub(crate) fn new(shared: &Rc<Shared>) -> Self {
+        Self {
+            shared: Rc::downgrade(shared),
+        }
+    }
+}
+
+impl rustomium_bindings::ScriptHooks for PageHooks {
+    fn document_write(&self, vm: &mut Vm, document: NodeId, text: &str) -> JsResult<()> {
+        let Some(s) = self.shared.upgrade() else {
+            return Ok(());
+        };
+        if document != s.document {
+            return Ok(());
+        }
+        let (insertion_point, blocked, ended) = {
+            let st = s.state.borrow();
+            (
+                st.script_nesting > 0,
+                st.blocking.is_some(),
+                st.parsing_done,
+            )
+        };
+        let has_parser = s.parser.borrow().is_some();
+        if !has_parser || (!insertion_point && ended) {
+            // No insertion point: an implicit document.open().
+            open_document(vm, &s);
+        } else if !insertion_point {
+            // A parser is active but no script is running (e.g. a timer
+            // while the network is slow): ignore, as browsers do for
+            // documents still loading with a blocked parser.
+            let mut p = s.parser.borrow_mut();
+            if let Some(p) = p.as_mut() {
+                p.push(text);
+            }
+            return Ok(());
+        }
+        {
+            let mut p = s.parser.borrow_mut();
+            let Some(parser) = p.as_mut() else {
+                return Ok(());
+            };
+            if blocked {
+                // A pending parsing-blocking script: just insert.
+                parser.push(text);
+                return Ok(());
+            }
+        }
+        let first = {
+            let mut p = s.parser.borrow_mut();
+            match p.as_mut() {
+                Some(parser) => parser.write(text),
+                None => return Ok(()),
+            }
+        };
+        run_parser_from(vm, &s, first)
+    }
+
+    fn document_open(&self, vm: &mut Vm, document: NodeId) -> JsResult<()> {
+        let Some(s) = self.shared.upgrade() else {
+            return Ok(());
+        };
+        if document != s.document || s.state.borrow().script_nesting > 0 {
+            return Ok(());
+        }
+        open_document(vm, &s);
+        Ok(())
+    }
+
+    fn document_close(&self, vm: &mut Vm, document: NodeId) -> JsResult<()> {
+        let Some(s) = self.shared.upgrade() else {
+            return Ok(());
+        };
+        if document != s.document || s.state.borrow().script_nesting > 0 {
+            return Ok(());
+        }
+        let outcome = {
+            let mut p = s.parser.borrow_mut();
+            match p.as_mut() {
+                Some(parser) => parser.end(),
+                None => return Ok(()),
+            }
+        };
+        run_parser_from(vm, &s, outcome)
+    }
+
+    fn script_connected(&self, vm: &mut Vm, script: NodeId) -> JsResult<()> {
+        let Some(s) = self.shared.upgrade() else {
+            return Ok(());
+        };
+        prepare_script(vm, &s, script, false)
+    }
+
+    fn ready_state(&self, document: NodeId) -> &'static str {
+        match self.shared.upgrade() {
+            Some(s) if s.document == document => s.ready_state(),
+            _ => "complete",
+        }
+    }
+
+    fn current_script(&self) -> Option<NodeId> {
+        self.shared
+            .upgrade()
+            .and_then(|s| s.state.borrow().current_script.last().copied())
+    }
+
+    fn load_frame(&self, _vm: &mut Vm, frame: NodeId, url: &str) -> rustomium_bindings::FrameLoad {
+        use rustomium_bindings::FrameLoad;
+        let Some(s) = self.shared.upgrade() else {
+            return FrameLoad::Failed;
+        };
+        let url = s.resolve(url.trim());
+        let id = {
+            let mut st = s.state.borrow_mut();
+            st.next_fetch += 1;
+            FetchId(st.next_fetch)
+        };
+        let response = s.host.borrow_mut().fetch_frame(&url, id);
+        match response {
+            FetchResponse::Ready(src) => FrameLoad::Document(parse_frame_document(&s, &url, &src)),
+            FetchResponse::Pending(id) => {
+                s.state
+                    .borrow_mut()
+                    .frame_fetches
+                    .push((id, frame, url.clone()));
+                FrameLoad::Pending
+            }
+            FetchResponse::Failed => FrameLoad::Failed,
+        }
+    }
+
+    fn frame_document_ready(&self, vm: &mut Vm, frame: NodeId, scripting: bool) {
+        if let Some(s) = self.shared.upgrade() {
+            let _ = run_frame_document(vm, &s, frame, scripting);
+        }
+    }
+
+    fn frame_loaded(&self, _vm: &mut Vm, frame: NodeId) {
+        if let Some(s) = self.shared.upgrade() {
+            s.state.borrow_mut().tasks.push_back(Task::FrameLoad(frame));
+        }
+    }
+}
+
+/// Parses a frame's document (HTML, or XML by file extension).
+fn parse_frame_document(s: &Rc<Shared>, url: &str, source: &str) -> NodeId {
+    {
+        let path = url.split(['?', '#']).next().unwrap_or(url);
+        let ct = if path.ends_with(".xml") {
+            Some("application/xml")
+        } else if path.ends_with(".xhtml") || path.ends_with(".xht") {
+            Some("application/xhtml+xml")
+        } else if path.ends_with(".svg") {
+            Some("image/svg+xml")
+        } else {
+            None
+        };
+        let mut dom = s.env.dom.borrow_mut();
+        let doc = match ct {
+            Some(ct) => rustomium_dom::parse_xml_document(&mut dom, source, ct).0,
+            None => rustomium_dom::parse_document(
+                &mut dom,
+                source,
+                rustomium_dom::ParseOptions::default(),
+            ),
+        };
+        if let Some(d) = dom.document_data_mut(doc) {
+            d.url = Some(url.into());
+            d.xml_document_interface = false;
+        }
+        doc
+    }
+}
+
+/// Runs a frame document's scripts in the frame's realm (in tree order;
+/// external classic scripts are fetched synchronously), fires
+/// `DOMContentLoaded` and the window's `load`, then queues the frame
+/// element's `load` event.
+fn run_frame_document(vm: &mut Vm, s: &Rc<Shared>, frame: NodeId, scripting: bool) -> JsResult<()> {
+    let Some(w) = rustomium_bindings::frames::window_for_frame(&s.env, frame) else {
+        return Ok(());
+    };
+    let Some(doc) = w.document.get() else {
+        return Ok(());
+    };
+    let saved = vm.realm;
+    vm.realm = w.realm;
+    let r = (|| -> JsResult<()> {
+        rustomium_bindings::dom::custom_elements::upgrade_parsed(vm, doc);
+        if scripting && s.scripting {
+            let scripts: Vec<NodeId> = {
+                let dom = s.env.dom.borrow();
+                dom.descendants(doc)
+                    .filter(|&n| dom.is_html_element(n, "script"))
+                    .collect()
+            };
+            let base = s
+                .env
+                .dom
+                .borrow()
+                .document_data(doc)
+                .and_then(|d| d.url.as_deref().map(str::to_owned))
+                .filter(|u| !u.starts_with("about:"))
+                .unwrap_or_else(|| s.url.clone());
+            let doc_url = s
+                .env
+                .dom
+                .borrow()
+                .document_data(doc)
+                .and_then(|d| d.url.as_deref().map(str::to_owned))
+                .unwrap_or_else(|| "about:blank".into());
+            for el in scripts {
+                run_frame_script(vm, s, el, &base, &doc_url, w.realm)?;
+            }
+        }
+        let d = rustomium_bindings::rt::wrap_node(vm, doc);
+        events::fire_event(vm, d, "DOMContentLoaded", true, false)?;
+        microtask_checkpoint(vm, s)?;
+        events::fire_event(vm, w.global, "load", false, false)?;
+        microtask_checkpoint(vm, s)
+    })();
+    vm.realm = saved;
+    // A newer document supersedes a pending `load` of an earlier one.
+    let mut st = s.state.borrow_mut();
+    st.tasks
+        .retain(|t| !matches!(t, Task::FrameLoad(f) if *f == frame));
+    st.tasks.push_back(Task::FrameLoad(frame));
+    drop(st);
+    r
+}
+
+fn run_frame_script(
+    vm: &mut Vm,
+    s: &Rc<Shared>,
+    el: NodeId,
+    base: &str,
+    doc_url: &str,
+    realm: oxide_js::vm::RealmId,
+) -> JsResult<()> {
+    let (src, text, kind) = {
+        let dom = s.env.dom.borrow();
+        if !dom.contains(el) || !dom.is_connected(el) {
+            return Ok(());
+        }
+        (
+            dom.get_attribute(el, "src").map(str::to_owned),
+            script_text(&dom, el),
+            script_kind(&dom, el),
+        )
+    };
+    let Some(module) = kind else {
+        return Ok(());
+    };
+    if !s.env.state.borrow_mut().started_scripts.insert(el) {
+        return Ok(());
+    }
+    let resolve = |src: &str| {
+        rustomium_url::Url::parse(base)
+            .ok()
+            .and_then(|b| b.join(src.trim()).ok())
+            .map(|u| u.href())
+    };
+    let (source, url) = match &src {
+        Some(src) => {
+            let Some(url) = resolve(src) else {
+                return fire_element_event(vm, el, "error");
+            };
+            match s.host.borrow_mut().fetch_sync(&url) {
+                Some(body) => (body, url),
+                None => return fire_element_event(vm, el, "error"),
+            }
+        }
+        None => (text, doc_url.to_owned()),
+    };
+    rustomium_bindings::frames::register_script_realm(&s.env, &url, realm);
+    if module {
+        execute_module(vm, s, el, &source, &url)?;
+    } else {
+        execute_script(vm, s, el, &source, &url, false)?;
+    }
+    if src.is_some() {
+        fire_element_event(vm, el, "load")?;
+    }
+    Ok(())
+}
+
+/// `document.open()`: replaces the document's children and starts a new
+/// script-created parser.
+fn open_document(vm: &mut Vm, s: &Rc<Shared>) {
+    let doc = s.document;
+    let children: Vec<NodeId> = s.env.dom.borrow().children(doc).collect();
+    for c in children {
+        rustomium_bindings::dom::mutation::remove(vm, c);
+    }
+    let had_parser = s.parser.borrow().is_some();
+    let sink = GenericDomSink::new(EnvDom(s.env.clone()), doc).with_declarative_shadow_roots(true);
+    let opts = TreeBuilderOptions {
+        scripting: s.scripting,
+        iframe_srcdoc: false,
+        pause_on_scripts: s.scripting,
+    };
+    *s.parser.borrow_mut() = Some(HtmlParser::for_document(sink, opts));
+    if !had_parser {
+        s.env.state.borrow_mut().parsing += 1;
+    }
+    let mut st = s.state.borrow_mut();
+    st.parsing_done = false;
+    st.input_ended = false;
+}
+
+/// Registers an import map (`<script type="importmap">`): its `imports`
+/// entries, with addresses resolved against the document URL. `scopes` are
+/// ignored.
+fn register_import_map(vm: &mut Vm, s: &Rc<Shared>, text: &str) -> JsResult<()> {
+    use oxide_js::vm::PropertyKey;
+    let global = Value::Object(vm.current_realm().global);
+    let json = vm.get_v(&global, &PropertyKey::from_static("JSON"))?;
+    let parse = vm.get_v(&json, &PropertyKey::from_static("parse"))?;
+    let map = match vm.call(&parse, json, &[Value::str(text)]) {
+        Ok(v) => v,
+        Err(Throw::Halt(h)) => return Err(Throw::Halt(h)),
+        Err(t) => return events::report_exception(vm, t),
+    };
+    let imports = vm.get_v(&map, &PropertyKey::from_static("imports"))?;
+    let Value::Object(o) = imports else {
+        return Ok(());
+    };
+    let mut entries = Vec::new();
+    for k in vm.own_property_keys(o)? {
+        let v = vm.get(o, &k, &imports)?;
+        let Value::String(addr) = v else { continue };
+        let key = k.to_js_string().to_rust_string();
+        let addr = s.resolve(addr.to_rust_string().trim());
+        entries.push((key, addr));
+    }
+    s.import_map.borrow_mut().extend(entries);
+    Ok(())
+}
+
+/// `Some(false)` for classic scripts, `Some(true)` for module scripts,
+/// `None` for data blocks.
+fn script_kind(dom: &Dom, el: NodeId) -> Option<bool> {
+    if dom
+        .get_attribute(el, "type")
+        .is_some_and(|t| t.trim().eq_ignore_ascii_case("module"))
+    {
+        return Some(true);
+    }
+    is_classic_script(dom, el).then_some(false)
+}
+
+fn is_classic_script(dom: &Dom, el: NodeId) -> bool {
+    let ty = dom.get_attribute(el, "type");
+    let lang = dom.get_attribute(el, "language");
+    let ok_type = |t: &str| {
+        let t = t.trim().to_ascii_lowercase();
+        matches!(
+            t.as_str(),
+            "" | "text/javascript"
+                | "application/javascript"
+                | "application/ecmascript"
+                | "application/x-ecmascript"
+                | "application/x-javascript"
+                | "text/ecmascript"
+                | "text/javascript1.0"
+                | "text/javascript1.1"
+                | "text/javascript1.2"
+                | "text/javascript1.3"
+                | "text/javascript1.4"
+                | "text/javascript1.5"
+                | "text/jscript"
+                | "text/livescript"
+                | "text/x-ecmascript"
+                | "text/x-javascript"
+        )
+    };
+    match (ty, lang) {
+        (Some(t), _) if !t.is_empty() => ok_type(t),
+        (_, Some(l)) if !l.is_empty() => ok_type(&format!("text/{l}")),
+        _ => true,
+    }
+}
+
+fn script_text(dom: &Dom, el: NodeId) -> String {
+    dom.children(el)
+        .filter_map(|c| match dom.data(c) {
+            rustomium_dom::NodeData::Text(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// "Prepare the script element".
+fn prepare_script(vm: &mut Vm, s: &Rc<Shared>, el: NodeId, parser_inserted: bool) -> JsResult<()> {
+    if !s.scripting {
+        return Ok(());
+    }
+    let import_map = {
+        let dom = s.env.dom.borrow();
+        dom.contains(el)
+            && dom.is_connected(el)
+            && dom.node_document(el) == s.document
+            && dom
+                .get_attribute(el, "type")
+                .is_some_and(|t| t.trim().eq_ignore_ascii_case("importmap"))
+    };
+    if import_map {
+        let text = {
+            let mut st = s.env.state.borrow_mut();
+            if !st.started_scripts.insert(el) {
+                return Ok(());
+            }
+            drop(st);
+            script_text(&s.env.dom.borrow(), el)
+        };
+        return register_import_map(vm, s, &text);
+    }
+    let (eligible, src, text, is_async, is_defer, module, cors) = {
+        let dom = s.env.dom.borrow();
+        if !dom.contains(el) || !dom.is_connected(el) {
+            return Ok(());
+        }
+        // Scripting is disabled in documents without a browsing context
+        // (`new Document()`, `createHTMLDocument()`, clones).
+        let doc = dom.node_document(el);
+        if doc != s.document
+            && rustomium_bindings::frames::window_for_document(&s.env, doc).is_none()
+        {
+            return Ok(());
+        }
+        let src = dom.get_attribute(el, "src").map(str::to_owned);
+        let text = script_text(&dom, el);
+        let has_content = src.is_some() || !text.is_empty();
+        let kind = script_kind(&dom, el);
+        (
+            kind.is_some() && has_content,
+            src,
+            text,
+            dom.get_attribute(el, "async").is_some(),
+            dom.get_attribute(el, "defer").is_some(),
+            kind == Some(true),
+            crate::CorsSetting::from_attribute(dom.get_attribute(el, "crossorigin")),
+        )
+    };
+    {
+        let mut st = s.env.state.borrow_mut();
+        if st.started_scripts.contains(&el) {
+            return Ok(());
+        }
+        if !eligible {
+            return Ok(());
+        }
+        st.started_scripts.insert(el);
+    }
+    if module {
+        // Module scripts are deferred (or async); inline ones keep their
+        // text, external ones are fetched. Their static imports are
+        // prefetched before they run.
+        let url = match &src {
+            Some(src) => s.resolve(src.trim()),
+            None => s.url.clone(),
+        };
+        let (source, failed, fetch) = match &src {
+            Some(_) => s.start_fetch_with(
+                &url,
+                match cors {
+                    crate::CorsSetting::UseCredentials => crate::CorsSetting::UseCredentials,
+                    _ => crate::CorsSetting::Anonymous,
+                },
+            ),
+            None => (Some(text), false, None),
+        };
+        if let Some(src) = &source {
+            s.prefetch_imports(&url, src);
+        }
+        let pending = PendingScript {
+            element: el,
+            url,
+            source,
+            failed,
+            fetch,
+            module: true,
+        };
+        let mut st = s.state.borrow_mut();
+        if parser_inserted && !is_async {
+            st.deferred.push_back(pending);
+        } else {
+            st.waiting_async.push(pending);
+        }
+        drop(st);
+        promote_ready_modules(s);
+        return Ok(());
+    }
+    let Some(src) = src else {
+        return execute_script(vm, s, el, &text, &s.url.clone(), parser_inserted);
+    };
+    if src.trim().is_empty() {
+        fire_element_event(vm, el, "error")?;
+        return Ok(());
+    }
+    let url = s.resolve(src.trim());
+    let (source, failed, fetch) = s.start_fetch_with(&url, cors);
+    let pending = PendingScript {
+        element: el,
+        url,
+        source,
+        failed,
+        fetch,
+        module: false,
+    };
+    if parser_inserted && is_defer && !is_async {
+        s.state.borrow_mut().deferred.push_back(pending);
+        return Ok(());
+    }
+    if parser_inserted && !is_async {
+        if pending.source.is_some() || pending.failed {
+            return run_pending(vm, s, pending, true);
+        }
+        s.state.borrow_mut().blocking = Some(pending);
+        return Ok(());
+    }
+    let mut st = s.state.borrow_mut();
+    if pending.source.is_some() || pending.failed {
+        st.tasks.push_back(Task::Script(pending));
+    } else {
+        st.waiting_async.push(pending);
+    }
+    Ok(())
+}
+
+fn fire_element_event(vm: &mut Vm, el: NodeId, ty: &str) -> JsResult<()> {
+    let w = rustomium_bindings::rt::wrap_node(vm, el);
+    events::fire_event(vm, w, ty, false, false).map(drop)
+}
+
+/// Moves async / dynamically inserted module scripts whose source and
+/// imports are available to the task queue.
+fn promote_ready_modules(s: &Rc<Shared>) {
+    if !s.modules_idle() {
+        return;
+    }
+    let mut st = s.state.borrow_mut();
+    let mut i = 0;
+    while i < st.waiting_async.len() {
+        if st.waiting_async[i].module && st.waiting_async[i].fetched() {
+            let p = st.waiting_async.remove(i);
+            st.tasks.push_back(Task::Script(p));
+        } else {
+            i += 1;
+        }
+    }
+}
+
+/// Runs a module script: links and evaluates its graph (imports come from
+/// the prefetch cache or a blocking fetch); errors are reported.
+fn execute_module(
+    vm: &mut Vm,
+    s: &Rc<Shared>,
+    el: NodeId,
+    source: &str,
+    url: &str,
+) -> JsResult<()> {
+    let w = rustomium_bindings::rt::wrap_node(vm, el);
+    vm.root(&Value::Object(w));
+    vm.script_path = url.to_owned();
+    // An inline module gets a unique path so that it is not mistaken for
+    // another inline module of the same document.
+    let path = if s.modules.borrow().contains_key(url) || url == s.url {
+        format!("{url}#inline-module-{}", el.to_bits())
+    } else {
+        url.to_owned()
+    };
+    let realm = vm.realm;
+    let _ = realm;
+    match vm.run_module(path, source) {
+        Ok(promise) => {
+            microtask_checkpoint(vm, s)?;
+            if let Value::Object(p) = promise
+                && let oxide_js::vm::object::ObjectKind::Promise(d) = &vm.obj(p).kind
+                && let oxide_js::vm::object::PromiseState::Rejected(e) = d.state.clone()
+            {
+                events::report_exception(vm, Throw::Value(e))?;
+            }
+            Ok(())
+        }
+        Err(Throw::Halt(h)) => Err(Throw::Halt(h)),
+        Err(t) => events::report_exception(vm, t),
+    }
+}
+
+fn run_pending(
+    vm: &mut Vm,
+    s: &Rc<Shared>,
+    p: PendingScript,
+    insertion_point: bool,
+) -> JsResult<()> {
+    if p.module {
+        return match p.source {
+            Some(src) => {
+                execute_module(vm, s, p.element, &src, &p.url)?;
+                if p.fetch.is_some() {
+                    fire_element_event(vm, p.element, "load")?;
+                }
+                Ok(())
+            }
+            None => fire_element_event(vm, p.element, "error"),
+        };
+    }
+    match p.source {
+        Some(src) => {
+            execute_script(vm, s, p.element, &src, &p.url, insertion_point)?;
+            fire_element_event(vm, p.element, "load")
+        }
+        None => fire_element_event(vm, p.element, "error"),
+    }
+}
+
+/// Executes a classic script for `el`.
+fn execute_script(
+    vm: &mut Vm,
+    s: &Rc<Shared>,
+    el: NodeId,
+    source: &str,
+    url: &str,
+    insertion_point: bool,
+) -> JsResult<()> {
+    {
+        let mut st = s.state.borrow_mut();
+        st.script_nesting += 1;
+        st.current_script.push(el);
+    }
+    let held = if insertion_point {
+        s.parser.borrow_mut().as_mut().map(|p| p.hold())
+    } else {
+        None
+    };
+    // Keep the element alive while its script runs.
+    let w = rustomium_bindings::rt::wrap_node(vm, el);
+    vm.root(&Value::Object(w));
+    // The script runs in the realm of its document's window.
+    let saved_realm = vm.realm;
+    let doc = s.env.dom.borrow().node_document(el);
+    if let Some(win) = rustomium_bindings::frames::window_for_document(&s.env, doc) {
+        vm.realm = win.realm;
+    }
+    let r = run_classic(vm, source, url);
+    vm.realm = saved_realm;
+    if let Some(h) = held
+        && let Some(p) = s.parser.borrow_mut().as_mut()
+    {
+        p.release(h);
+    }
+    let nesting = {
+        let mut st = s.state.borrow_mut();
+        st.script_nesting -= 1;
+        st.current_script.pop();
+        st.script_nesting
+    };
+    r?;
+    if nesting == 0 {
+        microtask_checkpoint(vm, s)?;
+    }
+    Ok(())
+}
+
+/// Evaluates a classic script, reporting exceptions (halts propagate).
+fn run_classic(vm: &mut Vm, source: &str, url: &str) -> JsResult<()> {
+    vm.script_path = url.to_owned();
+    let realm = vm.realm;
+    match vm.eval_script_in(source, realm) {
+        Ok(_) => Ok(()),
+        Err(ScriptError::Syntax(msg)) => {
+            let e = vm.make_error(ErrorType::Syntax, &msg);
+            events::report_exception(vm, Throw::Value(e))
+        }
+        Err(ScriptError::Throw(t)) => events::report_exception(vm, t),
+    }
+}
+
+/// Runs a microtask checkpoint (promise jobs, `queueMicrotask`, mutation
+/// observers).
+pub(crate) fn microtask_checkpoint(vm: &mut Vm, _s: &Rc<Shared>) -> JsResult<()> {
+    loop {
+        match vm.run_jobs() {
+            Ok(()) => return Ok(()),
+            Err(Throw::Halt(h)) => return Err(Throw::Halt(h)),
+            Err(t) => events::report_exception(vm, t)?,
+        }
+    }
+}
+
+/// Runs the parser from an initial outcome until it needs input, is
+/// blocked or finishes, executing parser-inserted scripts.
+fn run_parser_from(vm: &mut Vm, s: &Rc<Shared>, mut outcome: RunOutcome) -> JsResult<()> {
+    loop {
+        match outcome {
+            RunOutcome::Paused => {
+                rustomium_bindings::frames::connect_frames_in(vm, s.document);
+                rustomium_bindings::dom::custom_elements::upgrade_parsed(vm, s.document);
+                let script = s
+                    .parser
+                    .borrow_mut()
+                    .as_mut()
+                    .and_then(|p| p.builder_mut().take_pending_script());
+                if let Some(el) = script {
+                    prepare_script(vm, s, el, true)?;
+                }
+                if s.state.borrow().blocking.is_some() {
+                    return Ok(());
+                }
+            }
+            RunOutcome::NeedInput => {
+                rustomium_bindings::dom::custom_elements::upgrade_parsed(vm, s.document);
+                return Ok(());
+            }
+            RunOutcome::Finished => {
+                rustomium_bindings::dom::custom_elements::upgrade_parsed(vm, s.document);
+                let nested = s.state.borrow().script_nesting > 0;
+                if !nested {
+                    return end_of_parsing(vm, s);
+                }
+                return Ok(());
+            }
+        }
+        outcome = {
+            let mut p = s.parser.borrow_mut();
+            match p.as_mut() {
+                Some(parser) => parser.resume(),
+                None => return Ok(()),
+            }
+        };
+    }
+}
+
+fn pump(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<()> {
+    if s.state.borrow().blocking.is_some() {
+        return Ok(());
+    }
+    let outcome = {
+        let mut p = s.parser.borrow_mut();
+        match p.as_mut() {
+            Some(parser) => parser.resume(),
+            None => return Ok(()),
+        }
+    };
+    run_parser_from(vm, s, outcome)
+}
+
+pub(crate) fn feed(vm: &mut Vm, s: &Rc<Shared>, chunk: &str) -> JsResult<()> {
+    let blocked = s.state.borrow().blocking.is_some();
+    let outcome = {
+        let mut p = s.parser.borrow_mut();
+        let Some(parser) = p.as_mut() else {
+            return Ok(());
+        };
+        if blocked {
+            // Buffer only; parsing resumes when the blocking script arrives.
+            parser.push(chunk);
+            return Ok(());
+        }
+        parser.feed(chunk)
+    };
+    run_parser_from(vm, s, outcome)
+}
+
+pub(crate) fn finish(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<()> {
+    s.state.borrow_mut().input_ended = true;
+    if s.state.borrow().blocking.is_some() {
+        return Ok(());
+    }
+    let outcome = {
+        let mut p = s.parser.borrow_mut();
+        match p.as_mut() {
+            Some(parser) => parser.end(),
+            None => return Ok(()),
+        }
+    };
+    run_parser_from(vm, s, outcome)
+}
+
+/// "The end": deferred scripts, `DOMContentLoaded`, then `load`.
+fn end_of_parsing(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<()> {
+    rustomium_bindings::frames::connect_frames_in(vm, s.document);
+    {
+        let mut st = s.state.borrow_mut();
+        if !st.parsing_done {
+            st.parsing_done = true;
+            st.ready_state = "interactive";
+            drop(st);
+            if s.parser.borrow_mut().take().is_some() {
+                s.env.state.borrow_mut().parsing -= 1;
+            }
+            fire_document_event(vm, s, "readystatechange", false)?;
+        }
+    }
+    continue_the_end(vm, s)
+}
+
+fn fire_document_event(vm: &mut Vm, s: &Rc<Shared>, ty: &str, bubbles: bool) -> JsResult<()> {
+    let w = rustomium_bindings::rt::wrap_node(vm, s.document);
+    events::fire_event(vm, w, ty, bubbles, false)?;
+    microtask_checkpoint(vm, s)
+}
+
+fn continue_the_end(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<()> {
+    loop {
+        let next = {
+            let mut st = s.state.borrow_mut();
+            let idle = st.module_fetches.is_empty();
+            match st.deferred.front() {
+                Some(p) if p.fetched() && (!p.module || idle) => st.deferred.pop_front(),
+                Some(_) => return Ok(()), // wait for the fetch
+                None => None,
+            }
+        };
+        match next {
+            Some(p) => run_pending(vm, s, p, false)?,
+            None => break,
+        }
+    }
+    let fire_dcl = {
+        let mut st = s.state.borrow_mut();
+        let f = !st.dcl_fired;
+        st.dcl_fired = true;
+        f
+    };
+    if fire_dcl {
+        fire_document_event(vm, s, "DOMContentLoaded", true)?;
+        s.state.borrow_mut().tasks.push_back(Task::Load);
+    }
+    Ok(())
+}
+
+/// A frame document arrived (or failed).
+pub(crate) fn frame_complete(
+    vm: &mut Vm,
+    s: &Rc<Shared>,
+    id: FetchId,
+    result: Option<(String, String)>,
+) -> JsResult<()> {
+    let frame = {
+        let mut st = s.state.borrow_mut();
+        let i = st.frame_fetches.iter().position(|(f, _, _)| *f == id);
+        i.map(|i| st.frame_fetches.remove(i))
+    };
+    let Some((_, frame, _)) = frame else {
+        return Ok(());
+    };
+    match result {
+        Some((url, src)) => {
+            let doc = parse_frame_document(s, &url, &src);
+            rustomium_bindings::frames::navigate_frame(vm, frame, doc, &url);
+        }
+        None => s.state.borrow_mut().tasks.push_back(Task::FrameLoad(frame)),
+    }
+    Ok(())
+}
+
+pub(crate) fn fetch_complete(
+    vm: &mut Vm,
+    s: &Rc<Shared>,
+    id: FetchId,
+    body: Option<String>,
+) -> JsResult<()> {
+    // A frame document.
+    let frame = {
+        let mut st = s.state.borrow_mut();
+        let i = st.frame_fetches.iter().position(|(f, _, _)| *f == id);
+        i.map(|i| st.frame_fetches.remove(i))
+    };
+    if let Some((_, frame, url)) = frame {
+        match body {
+            Some(src) => {
+                let doc = parse_frame_document(s, &url, &src);
+                rustomium_bindings::frames::navigate_frame(vm, frame, doc, &url);
+            }
+            None => s.state.borrow_mut().tasks.push_back(Task::FrameLoad(frame)),
+        }
+        return Ok(());
+    }
+    // A module prefetch.
+    let prefetch = {
+        let mut st = s.state.borrow_mut();
+        let i = st.module_fetches.iter().position(|(f, _)| *f == id);
+        i.map(|i| st.module_fetches.remove(i).1)
+    };
+    if let Some(url) = prefetch {
+        s.modules.borrow_mut().insert(url.clone(), body.clone());
+        if let Some(src) = &body {
+            s.prefetch_imports(&url, src);
+        }
+        promote_ready_modules(s);
+        if s.state.borrow().parsing_done {
+            continue_the_end(vm, s)?;
+        }
+        return Ok(());
+    }
+    let mut module_source: Option<(String, String)> = None;
+    let fill = |p: &mut PendingScript| {
+        if p.fetch == Some(id) {
+            p.failed = body.is_none();
+            p.source.clone_from(&body);
+            true
+        } else {
+            false
+        }
+    };
+    let blocking_ready = {
+        let mut st = s.state.borrow_mut();
+        let b = st.blocking.as_mut().is_some_and(fill);
+        for p in st.deferred.iter_mut() {
+            fill(p);
+        }
+        if let Some(i) = st.waiting_async.iter_mut().position(fill) {
+            if st.waiting_async[i].module {
+                if let Some(src) = &st.waiting_async[i].source {
+                    module_source = Some((st.waiting_async[i].url.clone(), src.clone()));
+                }
+            } else {
+                let p = st.waiting_async.remove(i);
+                st.tasks.push_back(Task::Script(p));
+            }
+        }
+        if let Some(p) = st.deferred.iter().find(|p| p.module && p.fetch == Some(id))
+            && let Some(src) = &p.source
+        {
+            module_source = Some((p.url.clone(), src.clone()));
+        }
+        b
+    };
+    if let Some((url, src)) = module_source {
+        s.prefetch_imports(&url, &src);
+        promote_ready_modules(s);
+    }
+    if blocking_ready {
+        let p = s.state.borrow_mut().blocking.take();
+        if let Some(p) = p {
+            run_pending(vm, s, p, true)?;
+        }
+        pump(vm, s)?;
+        let (ended, done) = {
+            let st = s.state.borrow();
+            (st.input_ended, st.parsing_done)
+        };
+        if ended && !done && s.state.borrow().blocking.is_none() {
+            finish(vm, s)?;
+        }
+    } else if s.state.borrow().parsing_done {
+        continue_the_end(vm, s)?;
+    }
+    Ok(())
+}
+
+/// Runs one task: a queued task, else the earliest due timer. Returns
+/// whether anything ran.
+pub(crate) fn run_one_task(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<bool> {
+    let task = {
+        let mut st = s.state.borrow_mut();
+        // `load` waits for async scripts (and the embedder's subresources);
+        // other tasks and timers keep running meanwhile.
+        let waiting = !st.waiting_async.is_empty() || st.load_delayed;
+        let pos = st
+            .tasks
+            .iter()
+            .position(|t| !(waiting && matches!(t, Task::Load)));
+        pos.and_then(|i| st.tasks.remove(i))
+    };
+    if let Some(task) = task {
+        match task {
+            Task::Script(p) => run_pending(vm, s, p, false)?,
+            Task::FrameLoad(frame) => {
+                if s.env.dom.borrow().contains(frame) {
+                    let w = rustomium_bindings::rt::wrap_node(vm, frame);
+                    events::fire_event(vm, w, "load", false, false)?;
+                }
+            }
+            Task::Net(id, result) => {
+                rustomium_bindings::view::deliver_net_response(vm, id, result)?;
+            }
+            Task::Load => {
+                s.state.borrow_mut().ready_state = "complete";
+                fire_document_event(vm, s, "readystatechange", false)?;
+                if let Some(g) = s.env.global.get() {
+                    events::fire_event(vm, g, "load", false, false)?;
+                }
+            }
+        }
+        microtask_checkpoint(vm, s)?;
+        return Ok(true);
+    }
+    if rustomium_bindings::view::deliver_net_failures(vm)? {
+        microtask_checkpoint(vm, s)?;
+        return Ok(true);
+    }
+    // Timers.
+    let timer = {
+        let mut st = s.env.state.borrow_mut();
+        let now = st.now;
+        let best = st
+            .timers
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.due <= now)
+            .min_by(|a, b| a.1.due.total_cmp(&b.1.due).then(a.1.seq.cmp(&b.1.seq)))
+            .map(|(i, _)| i);
+        match best {
+            Some(i) => {
+                let t = st.timers[i].clone();
+                if let Some(interval) = t.repeat {
+                    st.timer_seq += 1;
+                    let seq = st.timer_seq;
+                    st.timers[i].due = now + interval.max(1.0);
+                    st.timers[i].seq = seq;
+                } else {
+                    st.timers.remove(i);
+                }
+                st.timer_nesting = t.nesting;
+                Some(t)
+            }
+            None => None,
+        }
+    };
+    let Some(t) = timer else {
+        return Ok(false);
+    };
+    vm.root(&t.callback);
+    for a in &t.args {
+        vm.root(a);
+    }
+    let r = match &t.callback {
+        Value::String(src) => run_classic(vm, &src.to_rust_string(), &s.url),
+        f => match vm.call(f, Value::Undefined, &t.args) {
+            Ok(_) => Ok(()),
+            Err(e) => events::report_exception(vm, e),
+        },
+    };
+    s.env.state.borrow_mut().timer_nesting = 0;
+    r?;
+    microtask_checkpoint(vm, s)?;
+    Ok(true)
+}
+
+pub(crate) fn run_animation_frame(vm: &mut Vm, s: &Rc<Shared>, now: f64) -> JsResult<()> {
+    let callbacks = std::mem::take(&mut s.env.state.borrow_mut().animation_frame_callbacks);
+    for (_, cb) in &callbacks {
+        vm.root(cb);
+    }
+    for (_, cb) in callbacks {
+        if let Err(e) = vm.call(&cb, Value::Undefined, &[Value::Number(now)]) {
+            events::report_exception(vm, e)?;
+        }
+    }
+    microtask_checkpoint(vm, s)
+}
+
+pub(crate) fn eval_global(
+    vm: &mut Vm,
+    s: &Rc<Shared>,
+    source: &str,
+    name: &str,
+) -> JsResult<Result<(), String>> {
+    vm.script_path = name.to_owned();
+    let realm = vm.realm;
+    let r = match vm.eval_script_in(source, realm) {
+        Ok(_) => Ok(()),
+        Err(ScriptError::Syntax(m)) => Err(format!("SyntaxError: {m}")),
+        Err(ScriptError::Throw(Throw::Halt(h))) => return Err(Throw::Halt(h)),
+        Err(ScriptError::Throw(Throw::Value(v))) => Err(events::describe(vm, &v)),
+    };
+    microtask_checkpoint(vm, s)?;
+    Ok(r)
+}
+
+/// Loads an XML document (XHTML, SVG, …): parses it completely, then runs
+/// its scripts in tree order and finishes loading.
+pub(crate) fn load_xml(
+    vm: &mut Vm,
+    s: &Rc<Shared>,
+    source: &str,
+    content_type: &str,
+) -> JsResult<()> {
+    let doc = s.document;
+    {
+        let mut dom = s.env.dom.borrow_mut();
+        let (tmp, _) = rustomium_dom::parse_xml_document(&mut dom, source, content_type);
+        let children: Vec<NodeId> = dom.children(tmp).collect();
+        for c in children {
+            dom.remove(c);
+            dom.adopt(c, doc);
+            let _ = dom.append_child(doc, c);
+        }
+        if let Some(d) = dom.document_data_mut(doc) {
+            d.xml = true;
+            d.content_type = Some(content_type.into());
+            d.xml_document_interface = true;
+        }
+    }
+    if s.parser.borrow_mut().take().is_some() {
+        s.env.state.borrow_mut().parsing -= 1;
+    }
+    let scripts: Vec<NodeId> = {
+        let dom = s.env.dom.borrow();
+        dom.descendants(doc)
+            .filter(|&n| {
+                dom.element(n).is_some_and(|e| {
+                    &*e.local_name == "script"
+                        && matches!(
+                            e.namespace,
+                            Some(rustomium_dom::Namespace::Html | rustomium_dom::Namespace::Svg)
+                        )
+                })
+            })
+            .collect()
+    };
+    for el in scripts {
+        prepare_script_xml(vm, s, el)?;
+    }
+    s.state.borrow_mut().input_ended = true;
+    end_of_parsing(vm, s)
+}
+
+fn prepare_script_xml(vm: &mut Vm, s: &Rc<Shared>, el: NodeId) -> JsResult<()> {
+    let (src, text) = {
+        let dom = s.env.dom.borrow();
+        if !dom.contains(el) || !dom.is_connected(el) {
+            return Ok(());
+        }
+        let src = dom
+            .get_attribute(el, "src")
+            .or_else(|| {
+                dom.element(el)
+                    .and_then(|e| e.attribute_ns(Some(&rustomium_dom::Namespace::XLink), "href"))
+            })
+            .map(str::to_owned);
+        (src, script_text(&dom, el))
+    };
+    if !s.env.state.borrow_mut().started_scripts.insert(el) {
+        return Ok(());
+    }
+    match src {
+        Some(src) => {
+            let url = s.resolve(src.trim());
+            let (source, failed, fetch) = s.start_fetch(&url);
+            run_pending(
+                vm,
+                s,
+                PendingScript {
+                    element: el,
+                    url,
+                    source,
+                    failed: failed || fetch.is_some(),
+                    fetch,
+                    module: false,
+                },
+                false,
+            )
+        }
+        None => execute_script(vm, s, el, &text, &s.url.clone(), false),
+    }
+}

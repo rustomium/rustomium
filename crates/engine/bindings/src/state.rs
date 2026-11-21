@@ -1,0 +1,273 @@
+//! Per-runtime binding state ([`Env`]), shared by every native function
+//! through [`oxide_js::vm::Vm::embedder`].
+
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use oxide_js::vm::{JsResult, Value, Vm};
+use rustomium_dom::{Dom, NodeId};
+
+/// Hooks implemented by the script runtime (`rustomium-script`): the parts
+/// of DOM APIs that need the HTML parser or the event loop.
+pub trait ScriptHooks: std::fmt::Debug {
+    /// `document.write(text)` / `writeln` on `document`.
+    fn document_write(&self, vm: &mut Vm, document: NodeId, text: &str) -> JsResult<()>;
+    /// `document.open()`.
+    fn document_open(&self, _vm: &mut Vm, _document: NodeId) -> JsResult<()> {
+        Ok(())
+    }
+    /// `document.close()`.
+    fn document_close(&self, _vm: &mut Vm, _document: NodeId) -> JsResult<()> {
+        Ok(())
+    }
+    /// A `script` element became connected (for dynamically inserted
+    /// scripts).
+    fn script_connected(&self, _vm: &mut Vm, _script: NodeId) -> JsResult<()> {
+        Ok(())
+    }
+    /// The document's `readyState`.
+    fn ready_state(&self, _document: NodeId) -> &'static str {
+        "complete"
+    }
+    /// The currently executing script element, if any
+    /// (`document.currentScript`).
+    fn current_script(&self) -> Option<NodeId> {
+        None
+    }
+    /// Starts loading the document of an `iframe` (or `frame`) at `url`
+    /// (absolute). The result is a document right away, a load that
+    /// completes later with [`crate::frames::navigate_frame`], or a failure
+    /// (the frame keeps `about:blank`).
+    fn load_frame(&self, _vm: &mut Vm, _frame: NodeId, _url: &str) -> FrameLoad {
+        FrameLoad::Failed
+    }
+    /// A frame's new document is in place: run its scripts (in the frame's
+    /// realm, when `scripting`), fire `DOMContentLoaded` and the window's
+    /// `load`, then queue the frame element's `load` event.
+    fn frame_document_ready(&self, _vm: &mut Vm, _frame: NodeId, _scripting: bool) {}
+    /// Queue the frame element's `load` event as a task.
+    fn frame_loaded(&self, _vm: &mut Vm, _frame: NodeId) {}
+    /// Runs `callback(args)` as a task (`postMessage`).
+    fn queue_task(&self, _vm: &mut Vm, _callback: Value, _args: Vec<Value>) {}
+}
+
+/// The result of [`ScriptHooks::load_frame`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameLoad {
+    /// The document was loaded synchronously.
+    Document(NodeId),
+    /// The load continues asynchronously.
+    Pending,
+    /// The load failed.
+    Failed,
+}
+
+/// `sandbox` attribute flags of a nested browsing context.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Sandbox {
+    /// The `sandbox` attribute is present.
+    pub active: bool,
+    /// `allow-scripts`.
+    pub scripts: bool,
+    /// `allow-same-origin` (otherwise the document gets an opaque origin).
+    pub same_origin: bool,
+}
+
+impl Sandbox {
+    /// Parses a `sandbox` attribute value (`None`: no attribute).
+    pub fn parse(value: Option<&str>) -> Sandbox {
+        let Some(v) = value else {
+            return Sandbox::default();
+        };
+        let has = |t: &str| {
+            v.split_ascii_whitespace()
+                .any(|x| x.eq_ignore_ascii_case(t))
+        };
+        Sandbox {
+            active: true,
+            scripts: has("allow-scripts"),
+            same_origin: has("allow-same-origin"),
+        }
+    }
+
+    /// Whether scripts may run.
+    pub fn allows_scripts(self) -> bool {
+        !self.active || self.scripts
+    }
+}
+
+/// A window: a realm with its global object and document.
+#[derive(Debug, Clone)]
+pub struct WindowInfo {
+    /// The window's realm.
+    pub realm: oxide_js::vm::RealmId,
+    /// The global (`Window`) object.
+    pub global: oxide_js::vm::ObjRef,
+    /// The window's document.
+    pub document: Cell<Option<NodeId>>,
+    /// The `iframe` element of a nested browsing context.
+    pub frame: Option<NodeId>,
+    /// The parent window's global object.
+    pub parent: Option<oxide_js::vm::ObjRef>,
+    /// The origin of the window's document (ASCII serialization; opaque
+    /// origins are `null#<n>`, unique per window).
+    pub origin: RefCell<String>,
+    /// `sandbox` flags in effect for the current document.
+    pub sandbox: Cell<Sandbox>,
+}
+
+/// A console message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsoleMessage {
+    /// `log`, `info`, `warn`, `error`, `debug`, …
+    pub level: &'static str,
+    /// The formatted text.
+    pub text: String,
+}
+
+/// A pending timer (`setTimeout` / `setInterval`).
+#[derive(Debug, Clone)]
+pub struct Timer {
+    /// The handle returned to scripts.
+    pub id: u32,
+    /// When it is due (host clock, ms).
+    pub due: f64,
+    /// Insertion sequence (orders timers due at the same time).
+    pub seq: u64,
+    /// The callback (a function, or a string to evaluate).
+    pub callback: Value,
+    /// Extra arguments.
+    pub args: Vec<Value>,
+    /// Repeat interval for `setInterval`.
+    pub repeat: Option<f64>,
+    /// Nesting level (for clamping).
+    pub nesting: u32,
+}
+
+/// State of the event loop that native functions touch.
+#[derive(Debug, Default)]
+pub struct LoopState {
+    /// Current host time in ms (set by the event loop).
+    pub now: f64,
+    /// Sub-millisecond progress since `now` was last set, so that the
+    /// high-resolution clock advances while a script runs on a virtual
+    /// clock.
+    pub now_offset: f64,
+    /// Pending timers.
+    pub timers: Vec<Timer>,
+    /// Next timer id.
+    pub next_timer_id: u32,
+    /// Timer sequence counter.
+    pub timer_seq: u64,
+    /// Nesting level of the currently running timer.
+    pub timer_nesting: u32,
+    /// `requestAnimationFrame` callbacks.
+    pub animation_frame_callbacks: Vec<(u32, Value)>,
+    /// Next animation frame handle.
+    pub next_frame_id: u32,
+    /// Console output.
+    pub console: Vec<ConsoleMessage>,
+    /// Echo console output to stderr.
+    pub console_to_stderr: bool,
+    /// Mutation observers with pending records (scheduled for the next
+    /// microtask checkpoint).
+    pub pending_mutation_observers: Vec<Value>,
+    /// A mutation observer microtask is queued.
+    pub mutation_microtask_queued: bool,
+    /// All live mutation observers (`MutationObserver` objects).
+    pub mutation_observers: Vec<Value>,
+    /// Number of active HTML parsers (nodes are not reclaimed meanwhile).
+    pub parsing: u32,
+    /// Nodes kept alive by the embedder.
+    pub pinned: Vec<NodeId>,
+    /// Exceptions reported while no `error` listener handled them.
+    pub reported_errors: Vec<String>,
+    /// Script elements whose "already started" flag is set.
+    pub started_scripts: HashSet<NodeId>,
+    /// Last network request id (`fetch()` / XHR).
+    pub next_net_id: u64,
+    /// Callbacks of pending network requests.
+    pub net_callbacks: Vec<(u64, Value)>,
+    /// Requests that failed before reaching the embedder (delivered as a
+    /// task).
+    pub net_failures: Vec<(u64, String)>,
+    /// The focused element (`document.activeElement`).
+    pub focused: Option<NodeId>,
+    /// Bumped by the embedder when layout inputs other than the DOM change
+    /// (viewport, stylesheets), so cached computed styles are refreshed.
+    pub layout_generation: u64,
+    /// Functions of the script prelude called by the embedder (input
+    /// dispatch, viewport changes).
+    pub prelude_hooks: Vec<(String, Value)>,
+    /// Unimplemented members already reported to the console.
+    pub unimplemented: HashSet<&'static str>,
+    /// Functions registered per realm by the frames prelude
+    /// (`crossOriginWindow`, `receiveMessage`).
+    pub realm_hooks: Vec<(oxide_js::vm::RealmId, String, Value)>,
+    /// Nesting depth of editing commands (re-entrancy guard).
+    pub editing_depth: u32,
+    /// Documents with a `selectionchange` event queued.
+    pub selection_change_queued: Vec<NodeId>,
+    /// Script URLs of nested browsing contexts and their realm (to find the
+    /// incumbent window of `postMessage` from the stack).
+    pub script_realms: Vec<(String, oxide_js::vm::RealmId)>,
+}
+
+/// The `getElementById` cache: (DOM version, root, id → first element).
+pub(crate) type IdCache = Option<(u64, NodeId, HashMap<String, NodeId>)>;
+
+/// The binding state of one JS runtime: the DOM arena, the windows and
+/// event-loop data.
+#[derive(Debug)]
+pub struct Env {
+    /// The DOM arena. Never hold a borrow across a call into JS.
+    pub dom: RefCell<Dom>,
+    /// The (main) Window's associated document.
+    pub document: Cell<Option<NodeId>>,
+    /// Event loop state.
+    pub state: RefCell<LoopState>,
+    /// Hooks into the script runtime.
+    pub hooks: RefCell<Option<Rc<dyn ScriptHooks>>>,
+    /// Whether the next collection may reclaim DOM nodes (only at
+    /// quiescent points, when no native code holds node ids).
+    pub(crate) quiescent: Cell<bool>,
+    /// Nodes marked during the current collection.
+    pub(crate) gc_marks: RefCell<HashSet<NodeId>>,
+    /// The document URL used for `location` and `document.URL`.
+    pub url: RefCell<String>,
+    /// The (main) global object.
+    pub global: Cell<Option<oxide_js::vm::ObjRef>>,
+    /// All windows (the main window first, then nested browsing contexts).
+    pub windows: RefCell<Vec<WindowInfo>>,
+    /// `getElementById` cache.
+    pub(crate) id_cache: RefCell<IdCache>,
+    /// The embedder's layout, navigation and network services.
+    pub view: RefCell<Option<Rc<dyn crate::view::ViewHost>>>,
+    /// Custom element registries, reactions and slot change signals.
+    pub(crate) custom: RefCell<crate::dom::custom_elements::CeState>,
+    /// The editing undo / redo stacks.
+    pub(crate) undo: RefCell<crate::editing::UndoState>,
+}
+
+impl Env {
+    /// The hooks, if installed (cloned so no borrow is held while calling).
+    pub fn hooks(&self) -> Option<Rc<dyn ScriptHooks>> {
+        self.hooks.borrow().clone()
+    }
+
+    /// The main Window's document.
+    pub fn document(&self) -> Option<NodeId> {
+        self.document.get()
+    }
+}
+
+/// The binding state of `vm`.
+///
+/// # Panics
+/// If `vm` was not set up by [`crate::install`] (only binding natives call
+/// this, and they exist only in such runtimes).
+pub fn env(vm: &Vm) -> Rc<Env> {
+    vm.embedder::<Env>()
+        .expect("the DOM bindings are installed in this runtime")
+}

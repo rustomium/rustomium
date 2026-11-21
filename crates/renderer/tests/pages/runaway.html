@@ -1,0 +1,10 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>runaway</title></head>
+<body>
+<p>before</p>
+<script>while (true) {}</script>
+<p id="after">after</p>
+<script>document.title = 'survived ' + document.getElementById('after').textContent;</script>
+</body>
+</html>

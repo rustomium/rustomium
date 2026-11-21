@@ -1,0 +1,19 @@
+[package]
+name = "rustomium-dom"
+description = "WHATWG DOM: node tree, mutation algorithms, HTML parsing and serialization."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+rustomium-base.workspace = true
+rustomium-html-parser.workspace = true
+# Decision D-05 makes DOM nodes GC objects in the oxide-js heap. That
+# collector is still being built, so there is deliberately no dependency on
+# `oxide-js-gc` yet; see `src/gc.rs` for the integration seam.

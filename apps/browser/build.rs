@@ -1,0 +1,164 @@
+//! Embeds the app icon and version information into `rustomium.exe` when
+//! targeting Windows with the MSVC toolchain.
+//!
+//! Uses the Windows SDK resource compiler (`rc.exe`) directly: from `RC`
+//! (env), `PATH`, or the newest `Windows Kits\10\bin\<version>\<arch>`. If no
+//! resource compiler is found, or the target is not Windows/MSVC, the build
+//! continues without resources (a warning, not an error), so Linux/macOS and
+//! cross builds are unaffected.
+
+use std::env;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn main() {
+    let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("set by cargo"));
+    let icon = manifest.join("../../resources/icons/rustomium.ico");
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed={}", icon.display());
+    println!("cargo:rerun-if-env-changed=RC");
+
+    let os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    if os != "windows" {
+        return;
+    }
+    if target_env != "msvc" {
+        println!(
+            "cargo:warning=rustomium.exe built without icon/version resources (only the MSVC target is supported)"
+        );
+        return;
+    }
+    let Some(rc) = find_rc() else {
+        println!(
+            "cargo:warning=rustomium.exe built without icon/version resources: rc.exe not found (install the Windows SDK or set RC)"
+        );
+        return;
+    };
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("set by cargo"));
+    let rc_file = out.join("rustomium.rc");
+    let res_file = out.join("rustomium.res");
+    let script = resource_script(&icon, &env::var("CARGO_PKG_VERSION").unwrap_or_default());
+    if let Err(e) = std::fs::write(&rc_file, script) {
+        println!("cargo:warning=cannot write {}: {e}", rc_file.display());
+        return;
+    }
+    let status = Command::new(&rc)
+        .arg("/nologo")
+        .arg("/fo")
+        .arg(&res_file)
+        .arg(&rc_file)
+        .status();
+    match status {
+        // link.exe takes compiled resources (.res) as ordinary inputs.
+        Ok(s) if s.success() => println!("cargo:rustc-link-arg-bins={}", res_file.display()),
+        Ok(s) => println!(
+            "cargo:warning=rustomium.exe built without resources: {} exited with {s}",
+            rc.display()
+        ),
+        Err(e) => println!(
+            "cargo:warning=rustomium.exe built without resources: cannot run {}: {e}",
+            rc.display()
+        ),
+    }
+}
+
+/// The resource script: icon 1 (the one Explorer shows) and VERSIONINFO.
+/// Numeric constants instead of `<winver.h>`, so no SDK include path is needed.
+fn resource_script(icon: &Path, version: &str) -> String {
+    let mut parts = version
+        .split(['.', '-', '+'])
+        .map(|p| p.parse::<u16>().unwrap_or(0));
+    let (major, minor, patch) = (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    );
+    let icon = icon.display().to_string().replace('\\', "\\\\");
+    format!(
+        r#"1 ICON "{icon}"
+
+1 VERSIONINFO
+FILEVERSION {major},{minor},{patch},0
+PRODUCTVERSION {major},{minor},{patch},0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "The rustOmium contributors"
+            VALUE "FileDescription", "rustOmium web browser"
+            VALUE "FileVersion", "{version}"
+            VALUE "InternalName", "rustomium"
+            VALUE "LegalCopyright", "Copyright (c) The rustOmium contributors"
+            VALUE "Comments", "Licensed under MIT OR Apache-2.0"
+            VALUE "OriginalFilename", "rustomium.exe"
+            VALUE "ProductName", "rustOmium"
+            VALUE "ProductVersion", "{version}"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
+"#
+    )
+}
+
+fn find_rc() -> Option<PathBuf> {
+    if let Some(rc) = env::var_os("RC").map(PathBuf::from)
+        && rc.is_file()
+    {
+        return Some(rc);
+    }
+    if let Some(path) = env::var_os("PATH") {
+        for dir in env::split_paths(&path) {
+            let rc = dir.join("rc.exe");
+            if rc.is_file() {
+                return Some(rc);
+            }
+        }
+    }
+    // The build script runs on the host: pick the SDK tools for the host arch.
+    let arch = match env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86" => "x86",
+        _ => "x64",
+    };
+    let roots = [
+        env::var_os("WindowsSdkDir").map(PathBuf::from),
+        env::var_os("ProgramFiles(x86)").map(|p| PathBuf::from(p).join("Windows Kits\\10")),
+        env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join("Windows Kits\\10")),
+    ];
+    for root in roots.into_iter().flatten() {
+        let Ok(entries) = std::fs::read_dir(root.join("bin")) else {
+            continue;
+        };
+        // Versioned directories (10.0.x.y), newest first.
+        let mut versions: Vec<(Vec<u32>, PathBuf)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().into_string().ok()?;
+                let key: Vec<u32> = name
+                    .split('.')
+                    .map(|p| p.parse().ok())
+                    .collect::<Option<_>>()?;
+                Some((key, e.path()))
+            })
+            .collect();
+        versions.sort();
+        for (_, dir) in versions.into_iter().rev() {
+            let rc = dir.join(arch).join("rc.exe");
+            if rc.is_file() {
+                return Some(rc);
+            }
+        }
+    }
+    None
+}

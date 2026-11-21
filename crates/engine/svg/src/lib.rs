@@ -1,0 +1,210 @@
+//! SVG rendering: inline `<svg>` in HTML documents and standalone SVG
+//! images, rendered to **vector** [`rustomium_gfx::DisplayList`]s (crisp
+//! at any device scale).
+//!
+//! The model is built from a DOM subtree plus computed styles (the same
+//! [`StyleLookup`] layout uses), so author CSS applies to SVG content
+//! (`.octicon { fill: currentColor }`). SVG presentation attributes reach
+//! the cascade as presentational hints (`rustomium_style::svg`).
+//!
+//! - [`render_inline`] renders an inline `<svg>` root into a box of a given
+//!   size (the replaced element's content box).
+//! - [`SvgImage`] parses SVG bytes (`<img src=*.svg>`, CSS `url(*.svg)`),
+//!   resolves its styles (including `<style>` sheets) and renders it at any
+//!   concrete size, as vectors or rasterized.
+//! - [`natural_dimensions`] gives the natural width, height and ratio of an
+//!   `<svg>` root (CSS Images 3 §4.1, SVG 2 §8.2).
+//!
+//! Supported: `svg` (nested, `viewBox`, `preserveAspectRatio`, `width` /
+//! `height` incl. percentages and `auto`), `g`, `a`, `switch`
+//! (`systemLanguage`, `requiredExtensions`), `defs`, `symbol`, `use`
+//! (`href` / `xlink:href`, same-document references, recursion and size
+//! limits), `path` (full grammar incl. arcs), `rect` (`rx` / `ry`),
+//! `circle`, `ellipse`, `line`, `polyline`, `polygon`, `image` (through an
+//! [`ImageLoader`]), basic `text` / `tspan` (shaped with `rustomium-text`;
+//! `x`/`y`/`dx`/`dy` lists, `text-anchor`, basic `dominant-baseline`;
+//! filled only), `linearGradient` / `radialGradient` (units,
+//! `spreadMethod`, `gradientTransform`, `href` inheritance), `pattern`
+//! (vector tiles), `clipPath`, `mask` (luminance and alpha), `marker`,
+//! `opacity` / `fill-opacity` / `stroke-opacity`, the `transform`
+//! attribute and CSS transforms, `display`, `visibility`, `currentColor`,
+//! `fill-rule` / `clip-rule`, strokes (width, caps, joins, miter limit, dashes
+//! with offset, `vector-effect: non-scaling-stroke`) and `paint-order`.
+//!
+//! Not supported: filters (`<filter>` content renders unfiltered), focal
+//! points of radial gradients (`fx`/`fy`), text strokes, `textPath`, `textLength`, `foreignObject`,
+//! animation.
+//!
+//! Robustness: hostile documents cannot make rendering unbounded: every
+//! rendered element (including `<use>` instances) costs from a budget of
+//! [`MAX_ELEMENTS`], references nest at most [`MAX_USE_DEPTH`] deep, cycles
+//! are detected, and coordinates are clamped and checked for NaN.
+
+#![forbid(unsafe_code)]
+
+mod image;
+mod paint;
+mod parse;
+mod path;
+mod render;
+mod text;
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use rustomium_dom::{Dom, ElementData, Namespace, NodeId};
+use rustomium_gfx::{DisplayList, Image};
+use rustomium_style::computed::StyleLookup;
+use rustomium_text::FontContext;
+
+pub use image::{SvgImage, sniff};
+pub use path::parse_path;
+
+/// Most elements rendered for one root (all `<use>` instances included).
+pub const MAX_ELEMENTS: usize = 100_000;
+/// Deepest nesting of `<use>`, paint server, clip path, mask, marker and
+/// pattern references.
+pub const MAX_USE_DEPTH: usize = 24;
+
+/// Supplies raster images for `<image>` elements.
+pub trait ImageLoader {
+    /// The decoded image for an `href` as written (a `data:` URL, or a URL
+    /// the embedder fetched), if available.
+    fn image(&self, href: &str) -> Option<Image>;
+}
+
+/// Options for rendering.
+#[derive(Clone, Copy, Default)]
+pub struct RenderOptions<'a> {
+    /// Fonts for `<text>` (without them text is not drawn).
+    pub fonts: Option<&'a RefCell<FontContext>>,
+    /// Images for `<image>`.
+    pub images: Option<&'a dyn ImageLoader>,
+    /// The document URL: `url(doc#id)` references to it are followed like
+    /// `url(#id)` (other documents are not loaded).
+    pub document_url: Option<&'a str>,
+    /// Device pixels per user unit used when content must be rasterized
+    /// (luminance masks with dark content); 0 means 2.
+    pub raster_scale: f32,
+}
+
+impl std::fmt::Debug for RenderOptions<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RenderOptions")
+            .field("fonts", &self.fonts.is_some())
+            .field("images", &self.images.is_some())
+            .field("document_url", &self.document_url)
+            .field("raster_scale", &self.raster_scale)
+            .finish()
+    }
+}
+
+/// Element ids of a document (first element in tree order wins), for
+/// resolving `href="#id"` and `url(#id)`. Build once per document state
+/// and reuse it for every `<svg>` root.
+#[derive(Debug, Default, Clone)]
+pub struct IdMap {
+    ids: HashMap<Box<str>, NodeId>,
+}
+
+impl IdMap {
+    /// Indexes the `id` attributes of the elements under `root` (inclusive).
+    pub fn build(dom: &Dom, root: NodeId) -> IdMap {
+        let mut ids = HashMap::new();
+        for n in dom.descendants(root) {
+            if let Some(id) = dom.element(n).and_then(|e| e.attribute_ns(None, "id"))
+                && !id.is_empty()
+            {
+                ids.entry(id.into()).or_insert(n);
+            }
+        }
+        IdMap { ids }
+    }
+
+    /// The element with id `id`.
+    pub fn get(&self, id: &str) -> Option<NodeId> {
+        self.ids.get(id).copied()
+    }
+
+    /// Whether the map is empty.
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+}
+
+/// Natural dimensions: width, height and aspect ratio, each if known.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct NaturalSize {
+    /// Natural width in CSS px.
+    pub width: Option<f32>,
+    /// Natural height in CSS px.
+    pub height: Option<f32>,
+    /// Natural aspect ratio (width / height).
+    pub ratio: Option<f32>,
+}
+
+/// The natural dimensions of an `<svg>` root element: its `width` and
+/// `height` attributes when they are absolute lengths (not percentages or
+/// `auto`), and the aspect ratio from both, else from the `viewBox`
+/// (SVG 2 §8.2; CSS Images 3 §4.1).
+pub fn natural_dimensions(e: &ElementData) -> NaturalSize {
+    let absolute = |name: &str| {
+        let v = e.attribute_ns(None, name)?;
+        let l = parse::length(v)?;
+        (l.unit == parse::Unit::Px && l.value >= 0.0).then_some(l.value)
+    };
+    let width = absolute("width");
+    let height = absolute("height");
+    let vb = e.attribute_ns(None, "viewBox").and_then(parse::view_box);
+    let ratio = match (width, height, vb) {
+        (Some(w), Some(h), _) if w > 0.0 && h > 0.0 => Some(w / h),
+        (Some(_), Some(_), _) => None,
+        (_, _, Some(vb)) => Some(vb.width() / vb.height()),
+        _ => None,
+    };
+    NaturalSize {
+        width,
+        height,
+        ratio,
+    }
+}
+
+/// Renders the inline `<svg>` element `root` (an SVG-namespace `svg`
+/// element) into a `width` × `height` box with its origin at (0, 0), in
+/// CSS px. `styles` are the document's computed styles and `ids` its id
+/// map. Returns an empty list if `root` is not an `<svg>` element.
+pub fn render_inline(
+    dom: &Dom,
+    root: NodeId,
+    styles: &dyn StyleLookup,
+    ids: &IdMap,
+    width: f32,
+    height: f32,
+    options: &RenderOptions<'_>,
+) -> DisplayList {
+    let is_svg = dom
+        .element(root)
+        .is_some_and(|e| e.namespace == Some(Namespace::Svg) && &*e.local_name == "svg");
+    if !is_svg {
+        return DisplayList::new();
+    }
+    render::Renderer::new(dom, styles, ids, options).render_root(root, width, height)
+}
+
+/// The bounding boxes (in the root's coordinate space, i.e. relative to the
+/// box the root is rendered into) of the rendered shape elements of an
+/// inline `<svg>`, topmost last; for hit testing individual shapes.
+pub fn shape_boxes(
+    dom: &Dom,
+    root: NodeId,
+    styles: &dyn StyleLookup,
+    ids: &IdMap,
+    width: f32,
+    height: f32,
+) -> Vec<(NodeId, rustomium_gfx::Rect)> {
+    let options = RenderOptions::default();
+    let mut r = render::Renderer::new(dom, styles, ids, &options);
+    r.collect_boxes = true;
+    let _ = r.render_root(root, width, height);
+    r.boxes
+}

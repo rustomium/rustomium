@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>SVG</title>
+<style>
+  body { margin: 10px; font: 14px sans-serif; color: #24292f; }
+  .octicon { display: inline-block; fill: currentColor; vertical-align: text-bottom; overflow: visible; }
+  .muted { color: #57606a; }
+  .accent { color: #0969da; }
+  .row { margin: 8px 0; height: 40px; }
+  .bg { width: 120px; height: 40px; background: url(pattern.svg) 0 0 / 20px 20px; display: inline-block; }
+  .masked { width: 32px; height: 32px; background: #cf222e; display: inline-block;
+            mask: url(icon.svg) center / contain no-repeat; }
+  svg.badge text { font: bold 11px sans-serif; fill: white; }
+</style>
+</head>
+<body>
+<svg style="display:none">
+  <symbol id="star" viewBox="0 0 16 16"><path d="M8 .25l2.4 4.9 5.35.78-3.87 3.77.91 5.33L8 12.52l-4.79 2.51.91-5.33L.25 5.93l5.35-.78z"/></symbol>
+</svg>
+<div class="row muted">
+  <svg class="octicon" width="16" height="16" viewBox="0 0 16 16"><path d="M2 2.5A2.5 2.5 0 0 1 4.5 0h8.75a.75.75 0 0 1 .75.75v12.5a.75.75 0 0 1-.75.75h-2.5a.75.75 0 0 1 0-1.5h1.75v-2h-8a1 1 0 0 0-.714 1.7.75.75 0 1 1-1.072 1.05A2.495 2.495 0 0 1 2 11.5Zm10.5-1h-8a1 1 0 0 0-1 1v6.708A2.486 2.486 0 0 1 4.5 9h8ZM5 12.25a.25.25 0 0 1 .25-.25h3.5a.25.25 0 0 1 .25.25v3.25a.25.25 0 0 1-.4.2l-1.45-1.087a.249.249 0 0 0-.3 0L5.4 15.7a.25.25 0 0 1-.4-.2Z"/></svg>
+  rust-lang / rust
+  <span class="accent"><svg class="octicon" width="16" height="16"><use href="#star"/></svg> Star</span>
+  <svg class="octicon" width="32" height="32" viewBox="0 0 16 16" style="color: #bf8700"><use href="#star"/></svg>
+</div>
+<div class="row">
+  <img src="icon.svg" alt="">
+  <img src="icon.svg" width="40" alt="">
+  <img src="icon.svg" style="width: 80px; height: 40px" alt="">
+  <span class="masked"></span>
+  <span class="bg"></span>
+</div>
+<div class="row">
+  <svg width="300" height="40">
+    <defs><linearGradient id="g"><stop offset="0" stop-color="#2da44e"/><stop offset="1" stop-color="#0969da"/></linearGradient></defs>
+    <rect width="300" height="40" rx="6" fill="url(#g)"/>
+    <circle cx="20" cy="20" r="10" fill="none" stroke="white" stroke-width="3" stroke-dasharray="6 3"/>
+  </svg>
+  <svg class="badge" width="90" height="20"><rect width="90" height="20" rx="3" fill="#555"/><text x="45" y="14" text-anchor="middle">passing</text></svg>
+</div>
+</body>
+</html>

@@ -1,0 +1,467 @@
+//! `@font-face` loading (requirement ENG-066).
+//!
+//! After a layout, [`WebFonts::wanted`] compares the document's
+//! `@font-face` rules (from the stylist, with each rule's URL resolved
+//! against the stylesheet it came from) with the text that was laid out:
+//! a face is loaded only when its family is used by some text and, with a
+//! `unicode-range`, when that text has a code point in the range. Sources
+//! are tried in order: `local()` (an installed font), then `url()` sources
+//! whose `format()` hint is supported, fetched as `font` destinations in
+//! CORS mode (cross-origin fonts need `Access-Control-Allow-Origin`; the
+//! network service enforces it) and decoded (WOFF, WOFF2, OpenType) off the
+//! renderer thread. A loaded face is registered in the document's
+//! [`FontContext`] and the document is restyled and relaid out.
+//!
+//! `font-display`: `auto` and `block` faces hold the first paint for up to
+//! [`FONT_BLOCK_TIMEOUT`] (the block period; then the fallback is shown and
+//! the face swaps in when it arrives). `swap`, `fallback` and `optional`
+//! faces never delay painting.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use rustomium_layout::{Fragment, FragmentTree};
+use rustomium_style::computed::FontFamily;
+use rustomium_style::stylesheet::{FontFaceRule, FontFaceSource};
+use rustomium_text::{FontContext, FontFormat, WebFontFace};
+use rustomium_url::Url;
+
+/// How long `font-display: auto | block` faces may hold the first paint.
+pub(crate) const FONT_BLOCK_TIMEOUT: Duration = Duration::from_millis(3000);
+/// Most `@font-face` rules considered per document.
+const MAX_FACES: usize = 256;
+/// Distinct characters remembered per family (for `unicode-range`).
+const MAX_CHARS_PER_FAMILY: usize = 8192;
+
+/// `font-display`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FontDisplay {
+    Auto,
+    Block,
+    Swap,
+    Fallback,
+    Optional,
+}
+
+impl FontDisplay {
+    fn blocks(self) -> bool {
+        matches!(self, FontDisplay::Auto | FontDisplay::Block)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Status {
+    Idle,
+    /// Fetching source `index` with resource key `key`.
+    Loading {
+        key: u64,
+    },
+    Loaded,
+    Failed,
+}
+
+#[derive(Debug)]
+struct Face {
+    rule: FontFaceRule,
+    base: Option<Url>,
+    descriptors: WebFontFace,
+    display: FontDisplay,
+    next_source: usize,
+    status: Status,
+}
+
+/// A font fetch to start.
+#[derive(Debug)]
+pub(crate) struct FontRequest {
+    /// The face (pass back to [`WebFonts::loaded`]).
+    pub(crate) face: usize,
+    /// Absolute URL.
+    pub(crate) url: Url,
+}
+
+/// The web font state of one document.
+#[derive(Debug, Default)]
+pub(crate) struct WebFonts {
+    faces: Vec<Face>,
+    /// Known rules (deduplicated).
+    index: HashMap<String, usize>,
+    /// Font resource key → face.
+    keys: HashMap<u64, usize>,
+}
+
+/// Families (lowercase) used by the laid-out text, with their characters.
+pub(crate) fn used_text(tree: &FragmentTree) -> HashMap<String, HashSet<char>> {
+    let mut out: HashMap<String, HashSet<char>> = HashMap::new();
+    let mut stack: Vec<&Fragment> = tree.root.children.iter().collect();
+    while let Some(f) = stack.pop() {
+        match f {
+            Fragment::Text(t) => {
+                for fam in t.style.font.family.iter() {
+                    if let FontFamily::Named(name) = fam {
+                        let set = out.entry(name.to_lowercase()).or_default();
+                        for c in t.text.chars() {
+                            if set.len() >= MAX_CHARS_PER_FAMILY {
+                                break;
+                            }
+                            set.insert(c);
+                        }
+                    }
+                }
+            }
+            other => stack.extend(other.children()),
+        }
+    }
+    out
+}
+
+fn descriptor(rule: &FontFaceRule, name: &str) -> Option<String> {
+    rule.descriptors
+        .iter()
+        .rev()
+        .find(|(n, _)| &**n == name)
+        .map(|(_, v)| {
+            rustomium_css_parser::serialize_component_values(v)
+                .trim()
+                .to_ascii_lowercase()
+        })
+}
+
+fn weight_value(s: &str) -> Option<f32> {
+    match s {
+        "normal" => Some(400.0),
+        "bold" => Some(700.0),
+        _ => s.parse::<f32>().ok().filter(|w| (1.0..=1000.0).contains(w)),
+    }
+}
+
+/// Parses the matching descriptors of a rule.
+pub(crate) fn face_descriptors(rule: &FontFaceRule) -> (WebFontFace, FontDisplay) {
+    let mut face = WebFontFace::new(rule.family.as_deref().unwrap_or_default());
+    face.unicode_range = rule.unicode_range.clone();
+    if let Some(w) = descriptor(rule, "font-weight") {
+        let parts: Vec<f32> = w.split_whitespace().filter_map(weight_value).collect();
+        face.weight = match parts.as_slice() {
+            [a] => Some((*a, *a)),
+            [a, b] => Some((a.min(*b), a.max(*b))),
+            _ => None,
+        };
+    }
+    if let Some(s) = descriptor(rule, "font-style") {
+        face.italic = match s.split_whitespace().next() {
+            Some("italic" | "oblique") => Some(true),
+            Some("normal") => Some(false),
+            _ => None,
+        };
+    }
+    if let Some(s) = descriptor(rule, "font-stretch") {
+        let first = s.split_whitespace().next().unwrap_or("");
+        face.stretch = match first {
+            "ultra-condensed" => Some(50.0),
+            "extra-condensed" => Some(62.5),
+            "condensed" => Some(75.0),
+            "semi-condensed" => Some(87.5),
+            "normal" => Some(100.0),
+            "semi-expanded" => Some(112.5),
+            "expanded" => Some(125.0),
+            "extra-expanded" => Some(150.0),
+            "ultra-expanded" => Some(200.0),
+            p => p.strip_suffix('%').and_then(|n| n.parse().ok()),
+        };
+    }
+    let display = match descriptor(rule, "font-display").as_deref() {
+        Some("block") => FontDisplay::Block,
+        Some("swap") => FontDisplay::Swap,
+        Some("fallback") => FontDisplay::Fallback,
+        Some("optional") => FontDisplay::Optional,
+        _ => FontDisplay::Auto,
+    };
+    (face, display)
+}
+
+/// The face of a script-created `FontFace` (its descriptors are CSS text,
+/// parsed like an `@font-face` rule).
+pub(crate) fn script_face(family: &str, d: &rustomium_script::FontDescriptors) -> WebFontFace {
+    let clean = |v: &str| v.replace([';', '{', '}'], " ");
+    let css = format!(
+        "@font-face {{ font-weight: {}; font-style: {}; font-stretch: {}; unicode-range: {} }}",
+        clean(&d.weight),
+        clean(&d.style),
+        clean(&d.stretch),
+        clean(&d.unicode_range)
+    );
+    let sheet = rustomium_style::stylesheet::Stylesheet::parse(
+        &css,
+        rustomium_style::stylesheet::Origin::Author,
+        None,
+    );
+    let mut face = sheet
+        .font_faces
+        .first()
+        .map(|r| face_descriptors(r).0)
+        .unwrap_or_else(|| WebFontFace::new(family));
+    face.family = family.to_owned();
+    face
+}
+
+fn rule_key(rule: &FontFaceRule, base: Option<&Url>) -> String {
+    format!(
+        "{:?}|{:?}|{:?}",
+        rule.family,
+        rule.sources,
+        base.map(Url::href)
+    ) + &format!("{:?}", rule.descriptors.len())
+        + &format!("{:?}", rule.unicode_range)
+}
+
+impl WebFonts {
+    /// Records the document's rules (with the base URL of the sheet each
+    /// came from) and returns the fetches for the faces the laid-out text
+    /// needs. `local()` sources are registered right away.
+    pub(crate) fn wanted(
+        &mut self,
+        rules: Vec<(FontFaceRule, Option<Url>)>,
+        used: &HashMap<String, HashSet<char>>,
+        fonts: &mut FontContext,
+    ) -> (Vec<FontRequest>, bool) {
+        for (rule, base) in rules {
+            if self.faces.len() >= MAX_FACES {
+                break;
+            }
+            if rule.family.as_deref().is_none_or(|f| f.trim().is_empty()) || rule.sources.is_empty()
+            {
+                continue;
+            }
+            let key = rule_key(&rule, base.as_ref());
+            if self.index.contains_key(&key) {
+                continue;
+            }
+            let (descriptors, display) = face_descriptors(&rule);
+            self.index.insert(key, self.faces.len());
+            self.faces.push(Face {
+                rule,
+                base,
+                descriptors,
+                display,
+                next_source: 0,
+                status: Status::Idle,
+            });
+        }
+        let mut requests = Vec::new();
+        let mut registered = false;
+        for i in 0..self.faces.len() {
+            let face = &self.faces[i];
+            if face.status != Status::Idle {
+                continue;
+            }
+            let family = face.descriptors.family.trim().to_lowercase();
+            let needed = used.get(&family).is_some_and(|chars| {
+                face.descriptors.unicode_range.is_empty()
+                    || chars.iter().any(|&c| face.descriptors.covers(c))
+            });
+            if !needed {
+                continue;
+            }
+            match self.next_source(i, fonts) {
+                Some(Ok(r)) => requests.push(r),
+                Some(Err(())) => registered = true,
+                None => {}
+            }
+        }
+        (requests, registered)
+    }
+
+    /// Advances face `i` to its next usable source: `Some(Ok(request))` to
+    /// fetch, `Some(Err(()))` if a `local()` font was registered, `None` if
+    /// no source is left.
+    fn next_source(
+        &mut self,
+        i: usize,
+        fonts: &mut FontContext,
+    ) -> Option<Result<FontRequest, ()>> {
+        let face = &mut self.faces[i];
+        while let Some(source) = face.rule.sources.get(face.next_source).cloned() {
+            face.next_source += 1;
+            match source {
+                FontFaceSource::Local(name) => {
+                    if fonts.register_local_font(&name, &face.descriptors) {
+                        face.status = Status::Loaded;
+                        return Some(Err(()));
+                    }
+                }
+                FontFaceSource::Url { url, format } => {
+                    if format
+                        .as_deref()
+                        .is_some_and(|f| !FontFormat::supported_hint(f))
+                    {
+                        continue;
+                    }
+                    let resolved = match &face.base {
+                        Some(b) => b.join(url.trim()),
+                        None => Url::parse(url.trim()),
+                    };
+                    let Ok(resolved) = resolved else { continue };
+                    face.status = Status::Loading { key: u64::MAX };
+                    return Some(Ok(FontRequest {
+                        face: i,
+                        url: resolved,
+                    }));
+                }
+            }
+        }
+        face.status = Status::Failed;
+        None
+    }
+
+    /// Associates a started fetch with its face.
+    pub(crate) fn started(&mut self, face: usize, key: u64) {
+        if let Some(f) = self.faces.get_mut(face) {
+            f.status = Status::Loading { key };
+            self.keys.insert(key, face);
+        }
+    }
+
+    /// Whether `key` is a font fetch.
+    pub(crate) fn owns(&self, key: u64) -> bool {
+        self.keys.contains_key(&key)
+    }
+
+    /// A font fetch finished: registers the face (`Ok(data)`) or moves on
+    /// to the next source. Returns whether a face was registered and the
+    /// next fetch, if any.
+    pub(crate) fn loaded(
+        &mut self,
+        key: u64,
+        data: Result<Arc<Vec<u8>>, String>,
+        fonts: &mut FontContext,
+    ) -> (bool, Option<FontRequest>) {
+        let Some(i) = self.keys.remove(&key) else {
+            return (false, None);
+        };
+        if let Ok(bytes) = &data {
+            let face = &mut self.faces[i];
+            match fonts.register_web_font(bytes, &face.descriptors) {
+                Ok(()) => {
+                    face.status = Status::Loaded;
+                    return (true, None);
+                }
+                Err(e) => {
+                    if std::env::var_os("RUSTOMIUM_TRACE_RENDERER").is_some() {
+                        eprintln!(
+                            "rustomium-renderer: web font '{}' rejected: {e}",
+                            face.descriptors.family
+                        );
+                    }
+                }
+            }
+        }
+        match self.next_source(i, fonts) {
+            Some(Ok(r)) => (false, Some(r)),
+            Some(Err(())) => (true, None),
+            None => (false, None),
+        }
+    }
+
+    /// Whether a face that blocks rendering (`font-display: auto | block`)
+    /// is still loading.
+    pub(crate) fn blocking(&self) -> bool {
+        self.faces
+            .iter()
+            .any(|f| f.display.blocks() && matches!(f.status, Status::Loading { .. }))
+    }
+
+    /// Whether any face is loading.
+    pub(crate) fn loading(&self) -> bool {
+        self.faces
+            .iter()
+            .any(|f| matches!(f.status, Status::Loading { .. }))
+    }
+
+    /// `(family, status)` of every face, for `document.fonts`.
+    pub(crate) fn statuses(&self) -> Vec<(String, &'static str)> {
+        self.faces
+            .iter()
+            .map(|f| {
+                (
+                    f.descriptors.family.clone(),
+                    match f.status {
+                        Status::Idle => "unloaded",
+                        Status::Loading { .. } => "loading",
+                        Status::Loaded => "loaded",
+                        Status::Failed => "error",
+                    },
+                )
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustomium_style::stylesheet::{Origin, Stylesheet};
+
+    fn rules(css: &str) -> Vec<(FontFaceRule, Option<Url>)> {
+        let base = Url::parse("https://example.com/css/site.css").expect("url");
+        Stylesheet::parse(css, Origin::Author, Some(&base.href()))
+            .font_faces
+            .into_iter()
+            .map(|r| (r, Some(base.clone())))
+            .collect()
+    }
+
+    #[test]
+    fn descriptors_are_parsed() {
+        let r = rules(
+            "@font-face { font-family: X; src: url(a.woff2); font-weight: 300 700; \
+             font-style: italic; font-stretch: condensed; font-display: swap }",
+        );
+        let (face, display) = face_descriptors(&r[0].0);
+        assert_eq!(face.family, "X");
+        assert_eq!(face.weight, Some((300.0, 700.0)));
+        assert_eq!(face.italic, Some(true));
+        assert_eq!(face.stretch, Some(75.0));
+        assert_eq!(display, FontDisplay::Swap);
+        let r = rules("@font-face { font-family: Y; src: url(a.woff2); font-weight: bold }");
+        let (face, display) = face_descriptors(&r[0].0);
+        assert_eq!(face.weight, Some((700.0, 700.0)));
+        assert_eq!(display, FontDisplay::Auto);
+    }
+
+    #[test]
+    fn only_used_faces_are_fetched_in_source_order() {
+        let mut fonts = FontContext::bundled_only();
+        let mut wf = WebFonts::default();
+        let css = "@font-face { font-family: Used; src: local(Nope), url(x.eot) format('embedded-opentype'), url(../f/u.woff2) format('woff2'), url(u.woff) }\
+                   @font-face { font-family: Unused; src: url(n.woff2) }\
+                   @font-face { font-family: Used; src: url(cyr.woff2); unicode-range: U+0400-04FF }";
+        let mut used = HashMap::new();
+        used.insert(
+            "used".to_owned(),
+            "hello".chars().collect::<HashSet<char>>(),
+        );
+        let (reqs, registered) = wf.wanted(rules(css), &used, &mut fonts);
+        assert!(!registered);
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].url.href(), "https://example.com/f/u.woff2");
+        wf.started(reqs[0].face, 7);
+        assert!(wf.owns(7) && wf.blocking());
+        // The same rules again start nothing new.
+        let (again, _) = wf.wanted(rules(css), &used, &mut fonts);
+        assert!(again.is_empty());
+        // A failed (or undecodable) source falls through to the next one.
+        let (ok, next) = wf.loaded(7, Ok(Arc::new(b"garbage".to_vec())), &mut fonts);
+        assert!(!ok);
+        let next = next.expect("next source");
+        assert_eq!(next.url.href(), "https://example.com/css/u.woff");
+        wf.started(next.face, 8);
+        let (ok, next) = wf.loaded(8, Err("404".into()), &mut fonts);
+        assert!(!ok && next.is_none());
+        assert!(!wf.loading());
+        assert!(
+            wf.statuses()
+                .iter()
+                .any(|(f, s)| f == "Used" && *s == "error")
+        );
+    }
+}

@@ -1,0 +1,367 @@
+//! Fetching the document and its subresources off the renderer's main
+//! thread.
+//!
+//! Fetches run as tasks on a small Tokio runtime owned by the renderer.
+//! Every load belongs to a *generation*; bumping the generation (new
+//! navigation, stop) cancels the tasks of older generations, which drops
+//! their network requests. Image decoding runs on the blocking pool so the
+//! renderer thread only receives ready-to-paint bitmaps.
+
+use std::sync::Arc;
+use std::sync::mpsc;
+
+use encoding_rs::Encoding;
+use rustomium_gfx::Image;
+use rustomium_net::{FetchEvent, FetchRequest, NetClient, NetError, ResponseHead};
+use tokio::sync::{Semaphore, watch};
+
+use crate::encoding;
+use crate::image_decode;
+use crate::protocol::ToRenderer;
+
+/// Subresource fetches running at once.
+const MAX_CONCURRENT_SUBRESOURCES: usize = 8;
+
+/// A step of the main document fetch.
+#[derive(Debug)]
+pub(crate) enum DocEvent {
+    Head(Box<ResponseHead>),
+    Body(Vec<u8>),
+    Done,
+    Failed(NetError),
+}
+
+/// What a subresource is fetched for.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ResourceKind {
+    /// A stylesheet; decoded with the referring document's encoding as fallback.
+    Stylesheet(&'static Encoding),
+    /// An image, decoded to a bitmap.
+    Image,
+    /// A web font, decoded to OpenType (WOFF/WOFF2 are unpacked).
+    Font,
+}
+
+/// A finished subresource.
+#[derive(Debug)]
+pub(crate) enum Payload {
+    Stylesheet {
+        text: String,
+        url: String,
+    },
+    /// A decoded image, with the natural aspect ratio of an SVG image that
+    /// has no natural size.
+    Image(Image, Option<f32>),
+    /// A decoded web font (OpenType data).
+    Font(std::sync::Arc<Vec<u8>>),
+    Failed(String),
+}
+
+/// Everything the renderer's main loop reacts to.
+#[derive(Debug)]
+pub(crate) enum Event {
+    Browser(ToRenderer),
+    BrowserGone,
+    Doc {
+        generation: u64,
+        event: DocEvent,
+    },
+    Resource {
+        generation: u64,
+        key: u64,
+        payload: Payload,
+    },
+    /// A classic script arrived (`None`: failed).
+    Script {
+        generation: u64,
+        id: rustomium_script::FetchId,
+        body: Option<String>,
+    },
+    /// A frame document arrived (`None`: failed or not displayable).
+    Frame {
+        generation: u64,
+        id: rustomium_script::FetchId,
+        /// The final URL (after redirects) and the decoded markup.
+        result: Option<(String, String)>,
+    },
+    /// A `fetch()` / XHR response.
+    Net {
+        generation: u64,
+        id: u64,
+        result: Result<rustomium_script::NetResponse, String>,
+    },
+}
+
+pub(crate) struct Loader {
+    runtime: tokio::runtime::Runtime,
+    net: NetClient,
+    events: mpsc::Sender<Event>,
+    generation: watch::Sender<u64>,
+    permits: Arc<Semaphore>,
+}
+
+impl std::fmt::Debug for Loader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Loader").finish_non_exhaustive()
+    }
+}
+
+/// Resolves when the current generation is no longer `generation`.
+async fn cancelled(mut rx: watch::Receiver<u64>, generation: u64) {
+    while *rx.borrow_and_update() == generation {
+        if rx.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+impl Loader {
+    pub(crate) fn new(net: NetClient, events: mpsc::Sender<Event>) -> std::io::Result<Loader> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .max_blocking_threads(4)
+            .thread_name("rustomium-renderer-io")
+            .enable_time()
+            .build()?;
+        Ok(Loader {
+            runtime,
+            net,
+            events,
+            generation: watch::Sender::new(0),
+            permits: Arc::new(Semaphore::new(MAX_CONCURRENT_SUBRESOURCES)),
+        })
+    }
+
+    /// Starts a new generation, cancelling everything older.
+    pub(crate) fn set_generation(&self, generation: u64) {
+        self.generation.send_replace(generation);
+    }
+
+    /// Streams the main document.
+    pub(crate) fn fetch_document(&self, generation: u64, request: FetchRequest) {
+        let net = self.net.clone();
+        let events = self.events.clone();
+        let cancel = self.generation.subscribe();
+        self.runtime.spawn(async move {
+            let mut handle = net.start(request);
+            let stop = cancelled(cancel, generation);
+            tokio::pin!(stop);
+            loop {
+                let event = tokio::select! {
+                    e = handle.next_event() => e,
+                    () = &mut stop => return,
+                };
+                let Some(event) = event else { return };
+                let (event, last) = match event {
+                    FetchEvent::Head(h) => (DocEvent::Head(Box::new(h)), false),
+                    FetchEvent::Body(b) => (DocEvent::Body(b), false),
+                    FetchEvent::Done => (DocEvent::Done, true),
+                    FetchEvent::Failed(e) => (DocEvent::Failed(e), true),
+                };
+                if events.send(Event::Doc { generation, event }).is_err() || last {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// Fetches a classic script; the body is decoded with the BOM, the
+    /// `charset` parameter or the document's encoding.
+    pub(crate) fn fetch_script(
+        &self,
+        generation: u64,
+        id: rustomium_script::FetchId,
+        request: FetchRequest,
+        fallback: &'static Encoding,
+    ) {
+        let net = self.net.clone();
+        let events = self.events.clone();
+        let cancel = self.generation.subscribe();
+        self.runtime.spawn(async move {
+            let work = async {
+                let response = net.fetch_async(request).await.ok()?;
+                if !response.ok() {
+                    return None;
+                }
+                let charset = response
+                    .mime_type()
+                    .and_then(|m| m.parameter("charset").map(str::to_owned));
+                Some(encoding::decode_script(
+                    &response.body,
+                    charset.as_deref(),
+                    fallback,
+                ))
+            };
+            let body = tokio::select! {
+                b = work => b,
+                () = cancelled(cancel, generation) => return,
+            };
+            let _ = events.send(Event::Script {
+                generation,
+                id,
+                body,
+            });
+        });
+    }
+
+    /// Fetches a frame document (`<iframe src>`): HTML or XML only, decoded
+    /// with the HTML encoding sniffing rules. `X-Frame-Options: DENY` (and
+    /// `SAMEORIGIN` from another origin than `top_origin`) blocks it.
+    pub(crate) fn fetch_frame(
+        &self,
+        generation: u64,
+        id: rustomium_script::FetchId,
+        request: FetchRequest,
+        top_origin: String,
+    ) {
+        let net = self.net.clone();
+        let events = self.events.clone();
+        let cancel = self.generation.subscribe();
+        self.runtime.spawn(async move {
+            let work = async {
+                let response = net.fetch_async(request).await.ok()?;
+                if !response.ok() {
+                    return None;
+                }
+                if let Some(xfo) = response.headers.get("x-frame-options") {
+                    let v = xfo.trim().to_ascii_lowercase();
+                    let same = rustomium_url::Url::parse(&response.url)
+                        .is_ok_and(|u| u.origin().ascii_serialization() == top_origin);
+                    if v == "deny" || (v == "sameorigin" && !same) {
+                        return None;
+                    }
+                }
+                let mime = response.mime_type();
+                let essence = mime.as_ref().map(|m| m.essence()).unwrap_or_default();
+                let displayable = essence.is_empty()
+                    || matches!(
+                        essence.as_str(),
+                        "text/html"
+                            | "application/xhtml+xml"
+                            | "text/xml"
+                            | "application/xml"
+                            | "image/svg+xml"
+                    );
+                if !displayable {
+                    return None;
+                }
+                let charset = mime
+                    .as_ref()
+                    .and_then(|m| m.parameter("charset").map(str::to_owned));
+                let sniffed = encoding::sniff_html(
+                    &response.body[..response.body.len().min(encoding::PRESCAN_BYTES)],
+                    charset.as_deref(),
+                );
+                let (text, _, _) = sniffed.encoding.decode(&response.body);
+                Some((response.url, text.into_owned()))
+            };
+            let result = tokio::select! {
+                r = work => r,
+                () = cancelled(cancel, generation) => return,
+            };
+            let _ = events.send(Event::Frame {
+                generation,
+                id,
+                result,
+            });
+        });
+    }
+
+    /// Runs a `fetch()` / XHR request that passed the policy.
+    pub(crate) fn fetch_api(&self, generation: u64, id: u64, prepared: crate::netapi::Prepared) {
+        let net = self.net.clone();
+        let events = self.events.clone();
+        let cancel = self.generation.subscribe();
+        self.runtime.spawn(async move {
+            let work = async {
+                match net.fetch_async(prepared.request.clone()).await {
+                    Ok(r) => crate::netapi::finish(&prepared, r),
+                    Err(e) => Err(e.to_string()),
+                }
+            };
+            let result = tokio::select! {
+                r = work => r,
+                () = cancelled(cancel, generation) => return,
+            };
+            let _ = events.send(Event::Net {
+                generation,
+                id,
+                result,
+            });
+        });
+    }
+
+    /// Fetches (and for images, decodes) a subresource.
+    pub(crate) fn fetch_resource(
+        &self,
+        generation: u64,
+        key: u64,
+        request: FetchRequest,
+        kind: ResourceKind,
+    ) {
+        let net = self.net.clone();
+        let events = self.events.clone();
+        let cancel = self.generation.subscribe();
+        let permits = self.permits.clone();
+        self.runtime.spawn(async move {
+            let work = async {
+                let _permit = permits.acquire().await;
+                let response = match net.fetch_async(request).await {
+                    Ok(r) => r,
+                    Err(e) => return Payload::Failed(e.to_string()),
+                };
+                if !response.ok() {
+                    return Payload::Failed(format!("HTTP {}", response.status));
+                }
+                match kind {
+                    ResourceKind::Stylesheet(environment) => {
+                        let charset = response
+                            .mime_type()
+                            .and_then(|m| m.parameter("charset").map(str::to_owned));
+                        let text = encoding::decode_stylesheet(
+                            &response.body,
+                            charset.as_deref(),
+                            Some(environment),
+                        );
+                        Payload::Stylesheet {
+                            text,
+                            url: response.url,
+                        }
+                    }
+                    ResourceKind::Font => {
+                        let body = response.body;
+                        let decoded = tokio::task::spawn_blocking(move || {
+                            rustomium_text::decode_web_font(&body)
+                        })
+                        .await;
+                        match decoded {
+                            Ok(Ok(sfnt)) => Payload::Font(std::sync::Arc::new(sfnt)),
+                            Ok(Err(e)) => Payload::Failed(e.to_string()),
+                            Err(_) => Payload::Failed("font decoder crashed".into()),
+                        }
+                    }
+                    ResourceKind::Image => {
+                        let body = response.body;
+                        let decoded =
+                            tokio::task::spawn_blocking(move || image_decode::decode_image(&body))
+                                .await;
+                        match decoded {
+                            Ok(Ok((img, ratio))) => Payload::Image(img, ratio),
+                            Ok(Err(e)) => Payload::Failed(e.to_string()),
+                            Err(_) => Payload::Failed("image decoder crashed".into()),
+                        }
+                    }
+                }
+            };
+            let payload = tokio::select! {
+                p = work => p,
+                () = cancelled(cancel, generation) => return,
+            };
+            let _ = events.send(Event::Resource {
+                generation,
+                key,
+                payload,
+            });
+        });
+    }
+}

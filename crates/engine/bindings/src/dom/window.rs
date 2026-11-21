@@ -1,0 +1,920 @@
+//! `Window` (the global object), `Location` (read-only basics),
+//! `Navigator`, `Performance`, `console` and timers.
+//!
+//! <https://html.spec.whatwg.org/multipage/nav-history-apis.html#the-window-object>
+
+use rustomium_dom::NodeId;
+
+use crate::Imp;
+use crate::generated::{
+    LOCATION_CLASS, LOCATION_SPEC, LocationMethods, NAVIGATOR_CLASS, NAVIGATOR_SPEC,
+    NavigatorMethods, PERFORMANCE_CLASS, PERFORMANCE_SPEC, PerformanceMethods, WindowMethods,
+    consoleMethods, dicts, unions,
+};
+use crate::rt::{self, HostData, JsResult, ObjRef, ObjectKind, PropertyKey, Value, Vm};
+use crate::state::{ConsoleMessage, Timer, env};
+
+/// The Window's document (the document new nodes are created in by
+/// constructors such as `new Text()`).
+pub fn current_document(vm: &mut Vm) -> JsResult<NodeId> {
+    match crate::frames::current_window(vm).and_then(|w| w.document.get()) {
+        Some(d) => Ok(d),
+        None => Err(rt::dom_exception(
+            vm,
+            "InvalidStateError",
+            "There is no document.",
+        )),
+    }
+}
+
+/// Sets `window.event`, returning the previous value.
+pub fn swap_current_event(vm: &mut Vm, v: Value) -> Value {
+    let g = vm.current_realm().global;
+    match vm.host_data_mut(g) {
+        Some(h) => {
+            while h.slots.len() < 2 {
+                h.slots.push(Value::Undefined);
+            }
+            std::mem::replace(&mut h.slots[1], v)
+        }
+        None => Value::Undefined,
+    }
+}
+
+/// Records a console message.
+pub fn console_message(vm: &Vm, level: &'static str, text: &str) {
+    let env = env(vm);
+    let mut st = env.state.borrow_mut();
+    if st.console_to_stderr {
+        eprintln!("[console.{level}] {text}");
+    }
+    st.console.push(ConsoleMessage {
+        level,
+        text: text.to_owned(),
+    });
+}
+
+/// Adds a timer; returns its id.
+pub fn add_timer(
+    vm: &mut Vm,
+    callback: Value,
+    args: Vec<Value>,
+    timeout: f64,
+    repeat: bool,
+) -> u32 {
+    let env = env(vm);
+    let mut st = env.state.borrow_mut();
+    st.next_timer_id += 1;
+    let id = st.next_timer_id;
+    st.timer_seq += 1;
+    let nesting = st.timer_nesting + 1;
+    let mut t = if timeout.is_finite() {
+        timeout.max(0.0)
+    } else {
+        0.0
+    };
+    if nesting > 5 && t < 4.0 {
+        t = 4.0;
+    }
+    let due = st.now + t;
+    let seq = st.timer_seq;
+    st.timers.push(Timer {
+        id,
+        due,
+        seq,
+        callback,
+        args,
+        repeat: repeat.then_some(t),
+        nesting,
+    });
+    id
+}
+
+fn clear_timer(vm: &Vm, id: i32) {
+    env(vm)
+        .state
+        .borrow_mut()
+        .timers
+        .retain(|t| t.id as i32 != id);
+}
+
+/// Navigates to a fragment of the current document: updates the URL and
+/// queues a `hashchange` event. Other navigations are ignored.
+pub fn navigate_fragment(vm: &mut Vm, new_url: &str) {
+    let env = env(vm);
+    let old = env.url.borrow().clone();
+    let strip = |u: &str| u.split('#').next().unwrap_or(u).to_owned();
+    if strip(&old) != strip(new_url) || old == new_url {
+        return;
+    }
+    *env.url.borrow_mut() = new_url.to_owned();
+    let f = vm.new_native_with_slots(
+        "hashchange",
+        0,
+        |vm, c| {
+            let slots = vm.native_slots(c.callee).to_vec();
+            let Some(g) = crate::state::env(vm).global.get() else {
+                return Ok(Value::Undefined);
+            };
+            let proto = rt::interface_proto(vm, &crate::generated::HASH_CHANGE_EVENT_SPEC);
+            let e = crate::dom::events::new_event_object(
+                vm,
+                &crate::generated::HASH_CHANGE_EVENT_CLASS,
+                proto,
+                "hashchange",
+                true,
+                false,
+            );
+            crate::dom::events::set_field(
+                vm,
+                e,
+                "oldURL",
+                slots.first().cloned().unwrap_or_default(),
+            );
+            crate::dom::events::set_field(
+                vm,
+                e,
+                "newURL",
+                slots.get(1).cloned().unwrap_or_default(),
+            );
+            crate::dom::events::dispatch(vm, g, e)?;
+            Ok(Value::Undefined)
+        },
+        false,
+        vec![Value::str(&old), Value::str(new_url)],
+    );
+    add_timer(vm, Value::Object(f), Vec::new(), 0.0, false);
+}
+
+/// Parts of a URL for `location`.
+#[derive(Debug, Default)]
+pub struct UrlParts {
+    /// `protocol` (with `:`)
+    pub protocol: String,
+    /// `host` (with port)
+    pub host: String,
+    /// `hostname`
+    pub hostname: String,
+    /// `port`
+    pub port: String,
+    /// `pathname`
+    pub pathname: String,
+    /// `search` (with `?`)
+    pub search: String,
+    /// `hash` (with `#`)
+    pub hash: String,
+}
+
+/// Splits an absolute URL (simple parser sufficient for `location`).
+pub fn url_parts(url: &str) -> UrlParts {
+    let mut p = UrlParts::default();
+    let (rest, hash) = match url.find('#') {
+        Some(i) => (&url[..i], &url[i..]),
+        None => (url, ""),
+    };
+    p.hash = if hash.len() > 1 {
+        hash.to_owned()
+    } else {
+        String::new()
+    };
+    let (rest, search) = match rest.find('?') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, ""),
+    };
+    p.search = if search.len() > 1 {
+        search.to_owned()
+    } else {
+        String::new()
+    };
+    let Some(colon) = rest.find(':') else {
+        p.pathname = rest.to_owned();
+        return p;
+    };
+    p.protocol = rest[..=colon].to_owned();
+    let after = &rest[colon + 1..];
+    if let Some(auth) = after.strip_prefix("//") {
+        let (host, path) = match auth.find('/') {
+            Some(i) => (&auth[..i], &auth[i..]),
+            None => (auth, "/"),
+        };
+        let host = host.rsplit('@').next().unwrap_or(host);
+        p.host = host.to_owned();
+        match host.rfind(':') {
+            Some(i) if !host.ends_with(']') => {
+                p.hostname = host[..i].to_owned();
+                p.port = host[i + 1..].to_owned();
+            }
+            _ => p.hostname = host.to_owned(),
+        }
+        p.pathname = path.to_owned();
+    } else {
+        p.pathname = after.to_owned();
+    }
+    p
+}
+
+/// The `Location` object of the window (`[SameObject]`).
+pub fn location_object(vm: &mut Vm) -> JsResult<ObjRef> {
+    let g = vm.current_realm().global;
+    location_object_of(vm, g)
+}
+
+/// The `Location` object of the window whose global is `g`.
+pub fn location_object_of(vm: &mut Vm, g: ObjRef) -> JsResult<ObjRef> {
+    if let Some(Value::Object(l)) = vm.host_data(g).and_then(|h| h.slots.get(2).cloned()) {
+        return Ok(l);
+    }
+    let proto = rt::interface_proto(vm, &LOCATION_SPEC);
+    let l = vm.new_object_with(
+        Some(proto),
+        ObjectKind::Host(Box::new(HostData::new(&LOCATION_CLASS))),
+    );
+    rt::install::define_unforgeables(vm, l, &LOCATION_SPEC);
+    if let Some(h) = vm.host_data_mut(g) {
+        while h.slots.len() < 3 {
+            h.slots.push(Value::Undefined);
+        }
+        h.slots[2] = Value::Object(l);
+    }
+    Ok(l)
+}
+
+fn global_slot_object(
+    vm: &mut Vm,
+    slot: usize,
+    spec: &'static rt::InterfaceSpec,
+    class: &'static rt::HostClass,
+    event_target: bool,
+) -> ObjRef {
+    let g = vm.current_realm().global;
+    if let Some(Value::Object(o)) = vm.host_data(g).and_then(|h| h.slots.get(slot).cloned()) {
+        return o;
+    }
+    let proto = rt::interface_proto(vm, spec);
+    let mut hd = HostData::new(class);
+    if event_target {
+        hd.payload = Some(Box::new(crate::dom::events::EventTargetData::default()));
+    }
+    let o = vm.new_object_with(Some(proto), ObjectKind::Host(Box::new(hd)));
+    if let Some(h) = vm.host_data_mut(g) {
+        while h.slots.len() <= slot {
+            h.slots.push(Value::Undefined);
+        }
+        h.slots[slot] = Value::Object(o);
+    }
+    o
+}
+
+fn url(vm: &Vm) -> String {
+    env(vm).url.borrow().clone()
+}
+
+fn format_args(vm: &mut Vm, data: &[Value]) -> String {
+    let mut parts = Vec::new();
+    for v in data {
+        parts.push(match v {
+            Value::String(s) => s.to_rust_string(),
+            Value::Object(_) => crate::dom::events::describe(vm, v),
+            other => vm
+                .to_string(other)
+                .map(|s| s.to_rust_string())
+                .unwrap_or_default(),
+        });
+    }
+    parts.join(" ")
+}
+
+impl WindowMethods for Imp {
+    fn get_selection(vm: &mut Vm, this: ObjRef) -> JsResult<Option<ObjRef>> {
+        let doc = vm
+            .host_data(this)
+            .and_then(|h| h.external)
+            .map(NodeId::from_bits);
+        match doc {
+            Some(d) if crate::dom::node::with_dom(vm, |dom| dom.contains(d)) => {
+                crate::dom::selection::get_selection(vm, d)
+            }
+            _ => Ok(None),
+        }
+    }
+    fn custom_elements(vm: &mut Vm, this: ObjRef) -> JsResult<ObjRef> {
+        Ok(crate::dom::custom_elements::registry_for_global(vm, this))
+    }
+    fn window(vm: &mut Vm, this: ObjRef) -> JsResult<ObjRef> {
+        let _ = vm;
+        Ok(this)
+    }
+    fn self_(_vm: &mut Vm, this: ObjRef) -> JsResult<ObjRef> {
+        Ok(this)
+    }
+    fn document(vm: &mut Vm, this: ObjRef) -> JsResult<NodeId> {
+        match crate::frames::window_for_global(&env(vm), this).and_then(|w| w.document.get()) {
+            Some(d) => Ok(d),
+            None => current_document(vm),
+        }
+    }
+    fn name(vm: &mut Vm, this: ObjRef) -> JsResult<String> {
+        // A nested browsing context is named by its frame's `name`.
+        let env = env(vm);
+        Ok(crate::frames::window_for_global(&env, this)
+            .and_then(|w| w.frame)
+            .and_then(|f| env.dom.borrow().get_attribute(f, "name").map(str::to_owned))
+            .unwrap_or_default())
+    }
+    fn set_name(_vm: &mut Vm, _this: ObjRef, _value: String) -> JsResult<()> {
+        Ok(())
+    }
+    fn location(vm: &mut Vm, this: ObjRef) -> JsResult<ObjRef> {
+        location_object_of(vm, this)
+    }
+    fn status(_vm: &mut Vm, _this: ObjRef) -> JsResult<String> {
+        Ok(String::new())
+    }
+    fn set_status(_vm: &mut Vm, _this: ObjRef, _value: String) -> JsResult<()> {
+        Ok(())
+    }
+    fn closed(_vm: &mut Vm, _this: ObjRef) -> JsResult<bool> {
+        Ok(false)
+    }
+    fn frames(_vm: &mut Vm, this: ObjRef) -> JsResult<ObjRef> {
+        Ok(this)
+    }
+    fn length(vm: &mut Vm, this: ObjRef) -> JsResult<u32> {
+        let env = env(vm);
+        let n = env
+            .windows
+            .borrow()
+            .iter()
+            .filter(|w| w.parent == Some(this))
+            .count();
+        Ok(n as u32)
+    }
+    fn top(vm: &mut Vm, this: ObjRef) -> JsResult<Option<ObjRef>> {
+        let env = env(vm);
+        let mut cur = this;
+        for _ in 0..=crate::frames::MAX_FRAME_DEPTH + 1 {
+            match crate::frames::window_for_global(&env, cur).and_then(|w| w.parent) {
+                Some(p) => cur = p,
+                None => break,
+            }
+        }
+        Ok(Some(crate::frames::window_value(vm, cur)))
+    }
+    fn opener(_vm: &mut Vm, _this: ObjRef) -> JsResult<Value> {
+        Ok(Value::Null)
+    }
+    fn set_opener(_vm: &mut Vm, _this: ObjRef, _value: Value) -> JsResult<()> {
+        Ok(())
+    }
+    fn parent(vm: &mut Vm, this: ObjRef) -> JsResult<Option<ObjRef>> {
+        let env = env(vm);
+        let p = crate::frames::window_for_global(&env, this)
+            .and_then(|w| w.parent)
+            .unwrap_or(this);
+        Ok(Some(crate::frames::window_value(vm, p)))
+    }
+    fn frame_element(vm: &mut Vm, this: ObjRef) -> JsResult<Option<NodeId>> {
+        // Null when the embedding document is cross-origin.
+        let env = env(vm);
+        let w = crate::frames::window_for_global(&env, this);
+        Ok(
+            w.filter(|w| w.parent.is_none_or(|p| crate::frames::can_access(vm, p)))
+                .and_then(|w| w.frame),
+        )
+    }
+    fn navigator(vm: &mut Vm, _this: ObjRef) -> JsResult<ObjRef> {
+        Ok(global_slot_object(
+            vm,
+            3,
+            &NAVIGATOR_SPEC,
+            &NAVIGATOR_CLASS,
+            false,
+        ))
+    }
+    fn client_information(vm: &mut Vm, this: ObjRef) -> JsResult<ObjRef> {
+        <Imp as WindowMethods>::navigator(vm, this)
+    }
+    fn origin_agent_cluster(_vm: &mut Vm, _this: ObjRef) -> JsResult<bool> {
+        Ok(false)
+    }
+    fn event(vm: &mut Vm, this: ObjRef) -> JsResult<unions::EventOrUndefined> {
+        Ok(
+            match vm.host_data(this).and_then(|h| h.slots.get(1).cloned()) {
+                Some(Value::Object(e)) => unions::EventOrUndefined::Event(e),
+                _ => unions::EventOrUndefined::Undefined(()),
+            },
+        )
+    }
+    fn origin(vm: &mut Vm, this: ObjRef) -> JsResult<String> {
+        let o = crate::frames::window_origin(&env(vm), this);
+        Ok(crate::frames::display_origin(&o).to_owned())
+    }
+    fn is_secure_context(vm: &mut Vm, this: ObjRef) -> JsResult<bool> {
+        let realm = crate::frames::window_for_global(&env(vm), this).map_or(vm.realm, |w| w.realm);
+        Ok(crate::crypto::is_secure_context(vm, realm))
+    }
+    fn cross_origin_isolated(_vm: &mut Vm, _this: ObjRef) -> JsResult<bool> {
+        Ok(false)
+    }
+    fn performance(vm: &mut Vm, _this: ObjRef) -> JsResult<ObjRef> {
+        Ok(global_slot_object(
+            vm,
+            4,
+            &PERFORMANCE_SPEC,
+            &PERFORMANCE_CLASS,
+            true,
+        ))
+    }
+    fn close(_vm: &mut Vm, _this: ObjRef) -> JsResult<()> {
+        Ok(())
+    }
+    fn stop(_vm: &mut Vm, _this: ObjRef) -> JsResult<()> {
+        Ok(())
+    }
+    fn focus(_vm: &mut Vm, _this: ObjRef) -> JsResult<()> {
+        Ok(())
+    }
+    fn blur(_vm: &mut Vm, _this: ObjRef) -> JsResult<()> {
+        Ok(())
+    }
+    fn open(
+        vm: &mut Vm,
+        _this: ObjRef,
+        u: String,
+        _t: String,
+        _f: String,
+    ) -> JsResult<Option<ObjRef>> {
+        // A new tab cannot be scripted from here: the opener gets `null`
+        // (as with `noopener`).
+        crate::view::open_window(vm, &u);
+        Ok(None)
+    }
+    fn alert(_vm: &mut Vm, _this: ObjRef) -> JsResult<()> {
+        Ok(())
+    }
+    fn alert_1(vm: &mut Vm, _this: ObjRef, message: String) -> JsResult<()> {
+        console_message(vm, "alert", &message);
+        Ok(())
+    }
+    fn confirm(_vm: &mut Vm, _this: ObjRef, _message: String) -> JsResult<bool> {
+        Ok(false)
+    }
+    fn prompt(_vm: &mut Vm, _this: ObjRef, _m: String, _d: String) -> JsResult<Option<String>> {
+        Ok(None)
+    }
+    fn print(_vm: &mut Vm, _this: ObjRef) -> JsResult<()> {
+        Ok(())
+    }
+    fn capture_events(_vm: &mut Vm, _this: ObjRef) -> JsResult<()> {
+        Ok(())
+    }
+    fn release_events(_vm: &mut Vm, _this: ObjRef) -> JsResult<()> {
+        Ok(())
+    }
+    fn report_error(vm: &mut Vm, _this: ObjRef, e: Value) -> JsResult<()> {
+        crate::dom::events::report_exception(vm, rt::Throw::Value(e))
+    }
+    fn btoa(vm: &mut Vm, _this: ObjRef, data: String) -> JsResult<String> {
+        let mut bytes = Vec::with_capacity(data.len());
+        for c in data.chars() {
+            if c as u32 > 0xFF {
+                return Err(rt::dom_exception(
+                    vm,
+                    "InvalidCharacterError",
+                    "The string contains characters outside of the Latin1 range.",
+                ));
+            }
+            bytes.push(c as u8);
+        }
+        const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let b = [
+                chunk[0],
+                *chunk.get(1).unwrap_or(&0),
+                *chunk.get(2).unwrap_or(&0),
+            ];
+            let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+            for i in 0..4 {
+                if i <= chunk.len() {
+                    out.push(T[((n >> (18 - 6 * i)) & 63) as usize] as char);
+                } else {
+                    out.push('=');
+                }
+            }
+        }
+        Ok(out)
+    }
+    fn atob(vm: &mut Vm, _this: ObjRef, data: String) -> JsResult<String> {
+        let mut s: Vec<u8> = data
+            .bytes()
+            .filter(|b| !matches!(b, b'\t' | b'\n' | b'\x0C' | b'\r' | b' '))
+            .collect();
+        if s.len().is_multiple_of(4) && s.ends_with(b"==") {
+            s.truncate(s.len() - 2);
+        } else if s.len().is_multiple_of(4) && s.ends_with(b"=") {
+            s.truncate(s.len() - 1);
+        }
+        let bad = s.len() % 4 == 1
+            || s.iter()
+                .any(|b| !(b.is_ascii_alphanumeric() || *b == b'+' || *b == b'/'));
+        if bad {
+            return Err(rt::dom_exception(
+                vm,
+                "InvalidCharacterError",
+                "The string to be decoded is not correctly encoded.",
+            ));
+        }
+        let val = |b: u8| -> u32 {
+            match b {
+                b'A'..=b'Z' => u32::from(b - b'A'),
+                b'a'..=b'z' => u32::from(b - b'a') + 26,
+                b'0'..=b'9' => u32::from(b - b'0') + 52,
+                b'+' => 62,
+                _ => 63,
+            }
+        };
+        let mut out = String::new();
+        for chunk in s.chunks(4) {
+            let mut n = 0u32;
+            for (i, &b) in chunk.iter().enumerate() {
+                n |= val(b) << (18 - 6 * i);
+            }
+            let count = chunk.len() - 1;
+            for i in 0..count {
+                out.push(char::from(((n >> (16 - 8 * i)) & 0xFF) as u8));
+            }
+        }
+        Ok(out)
+    }
+    fn set_timeout(
+        vm: &mut Vm,
+        _this: ObjRef,
+        handler: unions::DomStringOrFunction,
+        timeout: i32,
+        arguments: Vec<Value>,
+    ) -> JsResult<i32> {
+        let cb = match handler {
+            unions::DomStringOrFunction::Function(f) => f,
+            unions::DomStringOrFunction::DomString(s) => Value::str(&s),
+        };
+        Ok(add_timer(vm, cb, arguments, f64::from(timeout), false) as i32)
+    }
+    fn clear_timeout(vm: &mut Vm, _this: ObjRef, id: i32) -> JsResult<()> {
+        clear_timer(vm, id);
+        Ok(())
+    }
+    fn set_interval(
+        vm: &mut Vm,
+        _this: ObjRef,
+        handler: unions::DomStringOrFunction,
+        timeout: i32,
+        arguments: Vec<Value>,
+    ) -> JsResult<i32> {
+        let cb = match handler {
+            unions::DomStringOrFunction::Function(f) => f,
+            unions::DomStringOrFunction::DomString(s) => Value::str(&s),
+        };
+        Ok(add_timer(vm, cb, arguments, f64::from(timeout), true) as i32)
+    }
+    fn clear_interval(vm: &mut Vm, _this: ObjRef, id: i32) -> JsResult<()> {
+        clear_timer(vm, id);
+        Ok(())
+    }
+    fn queue_microtask(vm: &mut Vm, _this: ObjRef, callback: Value) -> JsResult<()> {
+        let f = vm.new_native_with_slots(
+            "microtask",
+            0,
+            |vm, c| {
+                let cb = vm
+                    .native_slots(c.callee)
+                    .first()
+                    .cloned()
+                    .unwrap_or_default();
+                if let Err(t) = vm.call(&cb, Value::Undefined, &[]) {
+                    crate::dom::events::report_exception(vm, t)?;
+                }
+                Ok(Value::Undefined)
+            },
+            false,
+            vec![callback],
+        );
+        vm.enqueue_job(oxide_js::vm::vm::Job::Callback {
+            f: Value::Object(f),
+            args: Vec::new(),
+        });
+        Ok(())
+    }
+    fn structured_clone(
+        vm: &mut Vm,
+        _this: ObjRef,
+        value: Value,
+        _options: dicts::StructuredSerializeOptions,
+    ) -> JsResult<Value> {
+        match &value {
+            Value::Object(_) => Err(rt::dom_exception(
+                vm,
+                "DataCloneError",
+                "structuredClone of objects is not implemented.",
+            )),
+            _ => Ok(value),
+        }
+    }
+    fn request_animation_frame(vm: &mut Vm, _this: ObjRef, callback: Value) -> JsResult<u32> {
+        let env = env(vm);
+        let mut st = env.state.borrow_mut();
+        st.next_frame_id += 1;
+        let id = st.next_frame_id;
+        st.animation_frame_callbacks.push((id, callback));
+        Ok(id)
+    }
+    fn cancel_animation_frame(vm: &mut Vm, _this: ObjRef, handle: u32) -> JsResult<()> {
+        env(vm)
+            .state
+            .borrow_mut()
+            .animation_frame_callbacks
+            .retain(|(id, _)| *id != handle);
+        Ok(())
+    }
+}
+
+impl LocationMethods for Imp {
+    fn href(vm: &mut Vm, this: ObjRef) -> JsResult<String> {
+        Ok(loc_url(vm, this))
+    }
+    fn set_href(vm: &mut Vm, this: ObjRef, value: String) -> JsResult<()> {
+        if let Some(frame) = frame_of_location(vm, this) {
+            crate::frames::navigate_frame_to(vm, frame, &value);
+            return Ok(());
+        }
+        crate::view::navigate(vm, &value, false);
+        Ok(())
+    }
+    fn assign(vm: &mut Vm, this: ObjRef, url: String) -> JsResult<()> {
+        if let Some(frame) = frame_of_location(vm, this) {
+            crate::frames::navigate_frame_to(vm, frame, &url);
+            return Ok(());
+        }
+        crate::view::navigate(vm, &url, false);
+        Ok(())
+    }
+    fn replace(vm: &mut Vm, this: ObjRef, url: String) -> JsResult<()> {
+        if let Some(frame) = frame_of_location(vm, this) {
+            crate::frames::navigate_frame_to(vm, frame, &url);
+            return Ok(());
+        }
+        crate::view::navigate(vm, &url, true);
+        Ok(())
+    }
+    fn set_protocol(vm: &mut Vm, this: ObjRef, value: String) -> JsResult<()> {
+        main_location(vm, this)?;
+        set_location_part(vm, |u| u.set_protocol(&value));
+        Ok(())
+    }
+    fn set_host(vm: &mut Vm, this: ObjRef, value: String) -> JsResult<()> {
+        main_location(vm, this)?;
+        set_location_part(vm, |u| u.set_host(&value));
+        Ok(())
+    }
+    fn set_hostname(vm: &mut Vm, this: ObjRef, value: String) -> JsResult<()> {
+        main_location(vm, this)?;
+        set_location_part(vm, |u| u.set_hostname(&value));
+        Ok(())
+    }
+    fn set_port(vm: &mut Vm, this: ObjRef, value: String) -> JsResult<()> {
+        main_location(vm, this)?;
+        set_location_part(vm, |u| u.set_port(&value));
+        Ok(())
+    }
+    fn set_pathname(vm: &mut Vm, this: ObjRef, value: String) -> JsResult<()> {
+        main_location(vm, this)?;
+        set_location_part(vm, |u| u.set_pathname(&value));
+        Ok(())
+    }
+    fn set_search(vm: &mut Vm, this: ObjRef, value: String) -> JsResult<()> {
+        main_location(vm, this)?;
+        set_location_part(vm, |u| u.set_search(&value));
+        Ok(())
+    }
+    fn origin(vm: &mut Vm, this: ObjRef) -> JsResult<String> {
+        let g = window_of_location(vm, this).unwrap_or_else(|| vm.current_realm().global);
+        <Imp as WindowMethods>::origin(vm, g)
+    }
+    fn protocol(vm: &mut Vm, this: ObjRef) -> JsResult<String> {
+        Ok(url_parts(&loc_url(vm, this)).protocol)
+    }
+    fn host(vm: &mut Vm, this: ObjRef) -> JsResult<String> {
+        Ok(url_parts(&loc_url(vm, this)).host)
+    }
+    fn hostname(vm: &mut Vm, this: ObjRef) -> JsResult<String> {
+        Ok(url_parts(&loc_url(vm, this)).hostname)
+    }
+    fn port(vm: &mut Vm, this: ObjRef) -> JsResult<String> {
+        Ok(url_parts(&loc_url(vm, this)).port)
+    }
+    fn pathname(vm: &mut Vm, this: ObjRef) -> JsResult<String> {
+        Ok(url_parts(&loc_url(vm, this)).pathname)
+    }
+    fn search(vm: &mut Vm, this: ObjRef) -> JsResult<String> {
+        Ok(url_parts(&loc_url(vm, this)).search)
+    }
+    fn hash(vm: &mut Vm, this: ObjRef) -> JsResult<String> {
+        Ok(url_parts(&loc_url(vm, this)).hash)
+    }
+    fn set_hash(vm: &mut Vm, this: ObjRef, value: String) -> JsResult<()> {
+        let current = loc_url(vm, this);
+        let base = current.split('#').next().unwrap_or(&current).to_owned();
+        let frag = value.strip_prefix('#').unwrap_or(&value);
+        navigate_fragment(vm, &format!("{base}#{frag}"));
+        Ok(())
+    }
+    fn reload(vm: &mut Vm, this: ObjRef) -> JsResult<()> {
+        main_location(vm, this)?;
+        if let Some(h) = env(vm).view.borrow().clone() {
+            h.navigate(crate::view::NavigationRequest::Reload);
+        }
+        Ok(())
+    }
+}
+
+/// The window whose `Location` object is `loc`.
+fn window_of_location(vm: &Vm, loc: ObjRef) -> Option<ObjRef> {
+    let env = env(vm);
+    let globals: Vec<ObjRef> = env.windows.borrow().iter().map(|w| w.global).collect();
+    globals.into_iter().find(|&g| {
+        matches!(vm.host_data(g).and_then(|h| h.slots.get(2)), Some(Value::Object(l)) if *l == loc)
+    })
+}
+
+/// The frame element of the nested browsing context whose `Location` is
+/// `loc` (`None` for the top-level window).
+fn frame_of_location(vm: &Vm, loc: ObjRef) -> Option<NodeId> {
+    let g = window_of_location(vm, loc)?;
+    crate::frames::window_for_global(&env(vm), g)?.frame
+}
+
+/// The URL shown by the `Location` object `loc`: its window's document URL.
+fn loc_url(vm: &Vm, loc: ObjRef) -> String {
+    let env = env(vm);
+    let doc_url = window_of_location(vm, loc)
+        .and_then(|g| crate::frames::window_for_global(&env, g))
+        .filter(|w| w.frame.is_some())
+        .and_then(|w| w.document.get())
+        .map(|d| {
+            env.dom
+                .borrow()
+                .document_data(d)
+                .and_then(|d| d.url.as_deref().map(str::to_owned))
+                .unwrap_or_else(|| "about:blank".into())
+        });
+    doc_url.unwrap_or_else(|| url(vm))
+}
+
+/// Navigation only applies to the main window: nested browsing contexts
+/// have no navigable of their own yet.
+fn main_location(vm: &mut Vm, this: ObjRef) -> JsResult<()> {
+    let main = env(vm).global.get();
+    let is_main = match main {
+        Some(g) => location_object_of(vm, g)? == this,
+        None => false,
+    };
+    if is_main {
+        Ok(())
+    } else {
+        Err(rt::dom_exception(
+            vm,
+            "NotSupportedError",
+            "Navigating nested browsing contexts is not supported.",
+        ))
+    }
+}
+
+/// Applies a URL setter to the document URL and navigates there.
+fn set_location_part(vm: &mut Vm, f: impl FnOnce(&mut rustomium_url::Url)) {
+    let current = url(vm);
+    let Ok(mut u) = rustomium_url::Url::parse(&current) else {
+        return;
+    };
+    f(&mut u);
+    let href = u.href();
+    if href != current {
+        crate::view::navigate(vm, &href, false);
+    }
+}
+
+impl NavigatorMethods for Imp {
+    fn user_agent(_vm: &mut Vm, _this: ObjRef) -> JsResult<String> {
+        Ok("Mozilla/5.0 (rustOmium)".into())
+    }
+    fn app_code_name(_vm: &mut Vm, _this: ObjRef) -> JsResult<String> {
+        Ok("Mozilla".into())
+    }
+    fn app_name(_vm: &mut Vm, _this: ObjRef) -> JsResult<String> {
+        Ok("Netscape".into())
+    }
+    fn app_version(_vm: &mut Vm, _this: ObjRef) -> JsResult<String> {
+        Ok("5.0 (rustOmium)".into())
+    }
+    fn platform(_vm: &mut Vm, _this: ObjRef) -> JsResult<String> {
+        Ok(String::new())
+    }
+    fn product(_vm: &mut Vm, _this: ObjRef) -> JsResult<String> {
+        Ok("Gecko".into())
+    }
+    fn product_sub(_vm: &mut Vm, _this: ObjRef) -> JsResult<String> {
+        Ok("20030107".into())
+    }
+    fn vendor(_vm: &mut Vm, _this: ObjRef) -> JsResult<String> {
+        Ok(String::new())
+    }
+    fn vendor_sub(_vm: &mut Vm, _this: ObjRef) -> JsResult<String> {
+        Ok(String::new())
+    }
+    fn language(_vm: &mut Vm, _this: ObjRef) -> JsResult<String> {
+        Ok("en-US".into())
+    }
+    fn languages(_vm: &mut Vm, _this: ObjRef) -> JsResult<Vec<String>> {
+        Ok(vec!["en-US".into()])
+    }
+    fn on_line(_vm: &mut Vm, _this: ObjRef) -> JsResult<bool> {
+        Ok(true)
+    }
+    fn cookie_enabled(_vm: &mut Vm, _this: ObjRef) -> JsResult<bool> {
+        Ok(false)
+    }
+    fn hardware_concurrency(_vm: &mut Vm, _this: ObjRef) -> JsResult<u64> {
+        Ok(1)
+    }
+}
+
+impl PerformanceMethods for Imp {
+    fn time_origin(_vm: &mut Vm, _this: ObjRef) -> JsResult<f64> {
+        Ok(0.0)
+    }
+    fn now(vm: &mut Vm, _this: ObjRef) -> JsResult<f64> {
+        Ok(crate::dom::events::now(vm))
+    }
+    fn to_json(vm: &mut Vm, this: ObjRef) -> JsResult<ObjRef> {
+        let o = vm.new_object();
+        let t = <Imp as PerformanceMethods>::time_origin(vm, this)?;
+        vm.define_value(
+            o,
+            PropertyKey::from_static("timeOrigin"),
+            Value::Number(t),
+            rt::attrs::WEC,
+        );
+        Ok(o)
+    }
+}
+
+macro_rules! console_level {
+    ($($name:ident => $level:literal),*) => {$(
+        fn $name(vm: &mut Vm, data: Vec<Value>) -> JsResult<()> {
+            let s = format_args(vm, &data);
+            console_message(vm, $level, &s);
+            Ok(())
+        }
+    )*};
+}
+
+impl consoleMethods for Imp {
+    console_level!(log => "log", info => "info", warn => "warn", error => "error", debug => "debug", trace => "trace", dirxml => "log", group => "log", group_collapsed => "log");
+    fn assert(vm: &mut Vm, condition: bool, data: Vec<Value>) -> JsResult<()> {
+        if !condition {
+            let s = format_args(vm, &data);
+            console_message(vm, "error", &format!("Assertion failed: {s}"));
+        }
+        Ok(())
+    }
+    fn clear(_vm: &mut Vm) -> JsResult<()> {
+        Ok(())
+    }
+    fn table(vm: &mut Vm, tabular_data: Value, _properties: Option<Vec<String>>) -> JsResult<()> {
+        let s = format_args(vm, &[tabular_data]);
+        console_message(vm, "log", &s);
+        Ok(())
+    }
+    fn dir(vm: &mut Vm, item: Value, _options: Option<Option<ObjRef>>) -> JsResult<()> {
+        let s = format_args(vm, &[item]);
+        console_message(vm, "log", &s);
+        Ok(())
+    }
+    fn count(_vm: &mut Vm, _label: String) -> JsResult<()> {
+        Ok(())
+    }
+    fn count_reset(_vm: &mut Vm, _label: String) -> JsResult<()> {
+        Ok(())
+    }
+    fn group_end(_vm: &mut Vm) -> JsResult<()> {
+        Ok(())
+    }
+    fn time(_vm: &mut Vm, _label: String) -> JsResult<()> {
+        Ok(())
+    }
+    fn time_log(_vm: &mut Vm, _label: String, _data: Vec<Value>) -> JsResult<()> {
+        Ok(())
+    }
+    fn time_end(_vm: &mut Vm, _label: String) -> JsResult<()> {
+        Ok(())
+    }
+}

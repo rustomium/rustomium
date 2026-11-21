@@ -1,0 +1,28 @@
+[package]
+name = "rustomium-bindings"
+description = "Generated JavaScript <-> DOM binding glue."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+rustomium-dom.workspace = true
+rustomium-forms.workspace = true
+rustomium-style.workspace = true
+rustomium-url.workspace = true
+oxide-js.workspace = true
+aes.workspace = true
+ring.workspace = true
+
+[dev-dependencies]
+# Tests run pages with the full standard library, like the browser.
+oxide-js = { workspace = true, features = ["intl", "temporal"] }
+
+[build-dependencies]
+rustomium-webidl-codegen.workspace = true

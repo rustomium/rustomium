@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- rustOmium app icon: a copper globe with a tilted orbit ring.
+       Copyright The rustOmium contributors, MIT OR Apache-2.0.
+       Small sizes (<= 32 px) use rustomium-small.svg.
+       Regenerate the PNG/ICO files with `cargo xtask icons`. -->
+  <defs>
+    <linearGradient id="planet" x1="0.2" y1="0.08" x2="0.8" y2="0.95">
+      <stop offset="0" stop-color="#E8885A"/>
+      <stop offset="0.55" stop-color="#C4572A"/>
+      <stop offset="1" stop-color="#8E3B18"/>
+    </linearGradient>
+  </defs>
+  <!-- back half of the orbit (behind the globe) -->
+  <g transform="translate(128 128) rotate(-28)">
+    <path d="M -118 0 A 118 40 0 0 1 118 0" fill="none" stroke="#2B2628" stroke-width="16" stroke-linecap="round"/>
+  </g>
+  <circle cx="128" cy="128" r="82" fill="url(#planet)"/>
+  <!-- globe meridians -->
+  <g fill="none" stroke="#F3B08A" stroke-width="5" opacity="0.55">
+    <ellipse cx="128" cy="128" rx="36" ry="82"/>
+    <path d="M 128 46 L 128 210"/>
+    <path d="M 54 92 Q 128 76 202 92"/>
+    <path d="M 54 164 Q 128 180 202 164"/>
+  </g>
+  <!-- highlight -->
+  <path d="M 80 100 A 58 58 0 0 1 126 62" fill="none" stroke="#FBDCC6" stroke-width="10" stroke-linecap="round" opacity="0.75"/>
+  <!-- front half of the orbit -->
+  <g transform="translate(128 128) rotate(-28)">
+    <path d="M -118 0 A 118 40 0 0 0 118 0" fill="none" stroke="#2B2628" stroke-width="16" stroke-linecap="round"/>
+  </g>
+</svg>

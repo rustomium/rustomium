@@ -1,0 +1,20 @@
+[package]
+name = "oxide-js-vm"
+description = "Interpreter, object model, shapes and inline caches (part of the oxide-js JavaScript engine)."
+version = "0.1.0-alpha.1"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+readme = "README.md"
+documentation = "https://docs.rs/oxide-js-vm"
+keywords = ["javascript", "ecmascript", "interpreter", "vm"]
+categories = ["compilers"]
+
+[lints]
+workspace = true
+
+[dependencies]
+oxide-js-gc.workspace = true
+oxide-js-bytecode.workspace = true
+oxide-js-parser.workspace = true

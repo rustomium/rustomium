@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>nav</title></head>
+<body style="height: 3000px">
+<script>
+  // Popups need a user gesture.
+  var w = window.open('second.html');
+  history.pushState({ step: 1 }, '', '?step=1');
+  document.title = 'popup:' + w + ' url:' + location.search;
+  window.scrollTo(0, 500);
+  setTimeout(function () { location.href = 'second.html#from-script'; }, 20);
+</script>
+</body>
+</html>

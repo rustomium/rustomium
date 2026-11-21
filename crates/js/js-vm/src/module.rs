@@ -1,0 +1,915 @@
+//! Module records, linking and evaluation
+//! ([§16.2.1](https://tc39.es/ecma262/#sec-module-semantics)), namespace
+//! objects ([§10.4.6](https://tc39.es/ecma262/#sec-module-namespace-exotic-objects)),
+//! dynamic `import()` and `import.meta`.
+//!
+//! Modules are loaded synchronously through [`Vm::module_loader`]. Graph
+//! evaluation runs modules in post-order; a module with top-level `await`
+//! is run as an async coroutine and the remaining modules continue when
+//! its promise settles.
+
+use std::rc::Rc;
+
+use oxide_js_bytecode::code::CodeBlock;
+use oxide_js_bytecode::{ModuleExport, ModuleInfo};
+use oxide_js_gc::Tracer;
+
+use crate::heap::{EnvKind, trace_value};
+use crate::interp::{Frame, Outcome};
+use crate::object::{CallCtx, JsObject, NamespaceData, ObjectKind, RealmId};
+use crate::props::PropertyDescriptor;
+use crate::shape::attrs;
+use crate::value::{EnvRef, JsStr, ObjRef, PropertyKey, Value};
+use crate::vm::{ErrorType, JsResult, Throw, Vm};
+
+/// A script record (for `[[ScriptOrModule]]`).
+#[derive(Debug, Clone)]
+pub struct ScriptRecord {
+    /// Realm.
+    pub realm: RealmId,
+    /// Script URL or file name (for stack traces).
+    pub path: std::rc::Rc<str>,
+}
+
+/// Encodes a script index in a `script_or_module` value.
+pub fn script_ref(id: u32) -> u32 {
+    id | 0x8000_0000
+}
+
+/// Host module loader: `(referrer path, specifier)` → `(resolved path, source)`.
+pub type ModuleLoader = Box<dyn FnMut(&str, &str) -> Result<(String, String), String>>;
+
+/// Module status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModuleStatus {
+    /// Loaded, not linked.
+    Unlinked,
+    /// Being linked.
+    Linking,
+    /// Linked.
+    Linked,
+    /// Being evaluated.
+    Evaluating,
+    /// Evaluated (possibly with an error).
+    Evaluated,
+}
+
+/// A source text module record.
+#[derive(Debug)]
+pub struct ModuleRecord {
+    /// Resolved path (cache key and import base).
+    pub path: String,
+    /// Realm.
+    pub realm: RealmId,
+    /// Status.
+    pub status: ModuleStatus,
+    /// Body code.
+    pub code: Option<Rc<CodeBlock>>,
+    /// Static information.
+    pub info: ModuleInfo,
+    /// Module environment.
+    pub env: Option<EnvRef>,
+    /// Module index of each request.
+    pub requested: Vec<u32>,
+    /// Namespace object.
+    pub namespace: Option<ObjRef>,
+    /// Evaluation error.
+    pub error: Option<Value>,
+    /// `import.meta`.
+    pub meta: Option<ObjRef>,
+    /// Pending evaluation promise (async modules).
+    pub promise: Option<Value>,
+    /// Synthetic default export (JSON modules).
+    pub synthetic: Option<Value>,
+}
+
+impl ModuleRecord {
+    pub(crate) fn trace(&self, t: &mut Tracer) {
+        if let Some(e) = self.env {
+            t.mark(e.0);
+        }
+        if let Some(n) = self.namespace {
+            t.mark(n.0);
+        }
+        if let Some(m) = self.meta {
+            t.mark(m.0);
+        }
+        if let Some(e) = &self.error {
+            trace_value(e, t);
+        }
+        if let Some(p) = &self.promise {
+            trace_value(p, t);
+        }
+        if let Some(s) = &self.synthetic {
+            trace_value(s, t);
+        }
+    }
+}
+
+/// Where an export resolves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Resolved {
+    Binding(u32, u32),
+    Namespace(u32),
+}
+
+#[derive(Debug)]
+enum Resolution {
+    Found(Resolved),
+    NotFound,
+    Ambiguous,
+}
+
+impl Vm {
+    fn referrer_path(&self, sm: Option<u32>) -> String {
+        match sm {
+            Some(i) if i & 0x8000_0000 == 0 => self
+                .modules
+                .get(i as usize)
+                .map(|m| m.path.clone())
+                .unwrap_or_default(),
+            _ => self.script_path.clone(),
+        }
+    }
+
+    /// Loads (or finds) the module at `specifier` relative to `referrer` and
+    /// all of its dependencies.
+    fn load_module(&mut self, referrer: &str, specifier: &str, json: bool) -> JsResult<u32> {
+        let Some(loader) = self.module_loader.as_mut() else {
+            return Err(self.type_error("no module loader"));
+        };
+        let (path, source) = match loader(referrer, specifier) {
+            Ok(r) => r,
+            Err(e) => {
+                return Err(self.type_error(&format!("Cannot load module '{specifier}': {e}")));
+            }
+        };
+        if let Some(i) = self.modules.iter().position(|m| m.path == path) {
+            // A module whose dependencies failed to load cannot be used.
+            let rec = &self.modules[i];
+            if rec.status == ModuleStatus::Evaluated
+                && rec.error.is_some()
+                && rec.requested.len() < rec.info.requests.len()
+            {
+                return Err(self.type_error(&format!(
+                    "Cannot load module '{specifier}': a dependency failed to load"
+                )));
+            }
+            return Ok(i as u32);
+        }
+        if json {
+            let v = self.parse_json_module(&source)?;
+            let idx = self.modules.len() as u32;
+            let info = ModuleInfo {
+                requests: Vec::new(),
+                imports: Vec::new(),
+                exports: vec![ModuleExport::Local {
+                    name: JsStr::from("default"),
+                    slot: 0,
+                }],
+                functions: Vec::new(),
+                env: Rc::new(oxide_js_bytecode::code::ScopeInfo {
+                    names: vec![JsStr::from("*default*")],
+                    kinds: vec![oxide_js_bytecode::code::BindKind::Var],
+                    is_var_scope: true,
+                    is_function_scope: false,
+                }),
+                has_tla: false,
+            };
+            self.modules.push(ModuleRecord {
+                path,
+                realm: self.realm,
+                status: ModuleStatus::Unlinked,
+                code: None,
+                info,
+                env: None,
+                requested: Vec::new(),
+                namespace: None,
+                error: None,
+                meta: None,
+                promise: None,
+                synthetic: Some(v),
+            });
+            return Ok(idx);
+        }
+        self.add_module(path, &source)
+    }
+
+    fn parse_json_module(&mut self, source: &str) -> JsResult<Value> {
+        let json = self
+            .intrinsic("JSON")
+            .map(Value::Object)
+            .unwrap_or_default();
+        let parse = self.get_v(&json, &PropertyKey::from_static("parse"))?;
+        self.call(&parse, json, &[Value::str(source)])
+    }
+
+    /// Parses and registers a module and loads its dependencies.
+    pub fn add_module(&mut self, path: String, source: &str) -> JsResult<u32> {
+        let program = match oxide_js_parser::parse_module(source) {
+            Ok(p) => p,
+            Err(e) => return Err(self.throw_error(ErrorType::Syntax, &e.describe(source))),
+        };
+        let (code, info) = match oxide_js_bytecode::compile_module(&program, Rc::from(source)) {
+            Ok(r) => r,
+            Err(e) => return Err(self.throw_error(ErrorType::Syntax, &e.message)),
+        };
+        let idx = self.modules.len() as u32;
+        let requests = info.requests.clone();
+        self.modules.push(ModuleRecord {
+            path: path.clone(),
+            realm: self.realm,
+            status: ModuleStatus::Unlinked,
+            code: Some(code),
+            info,
+            env: None,
+            requested: Vec::new(),
+            namespace: None,
+            error: None,
+            meta: None,
+            promise: None,
+            synthetic: None,
+        });
+        let mut requested = Vec::new();
+        for r in &requests {
+            let json = r
+                .attributes
+                .iter()
+                .any(|(k, v)| k.eq_str("type") && v.eq_str("json"));
+            for (k, v) in &r.attributes {
+                if k.eq_str("type") && !v.eq_str("json") {
+                    return Err(self.type_error("unsupported import attribute"));
+                }
+            }
+            let m = match self.load_module(&path, &r.specifier.to_rust_string(), json) {
+                Ok(m) => m,
+                Err(t) => {
+                    // Keep the record (indices of later modules must not
+                    // shift) but mark it as failed.
+                    let rec = &mut self.modules[idx as usize];
+                    rec.status = ModuleStatus::Evaluated;
+                    rec.error = Some(match &t {
+                        Throw::Value(v) => v.clone(),
+                        Throw::Halt(_) => Value::Undefined,
+                    });
+                    return Err(t);
+                }
+            };
+            requested.push(m);
+        }
+        self.modules[idx as usize].requested = requested;
+        Ok(idx)
+    }
+
+    fn resolve_export(&self, m: u32, name: &JsStr, set: &mut Vec<(u32, JsStr)>) -> Resolution {
+        if set.iter().any(|(sm, sn)| *sm == m && sn == name) {
+            return Resolution::NotFound;
+        }
+        set.push((m, name.clone()));
+        let rec = &self.modules[m as usize];
+        for e in &rec.info.exports {
+            if let ModuleExport::Local { name: n, slot } = e
+                && n == name
+            {
+                return Resolution::Found(Resolved::Binding(m, *slot));
+            }
+        }
+        for e in &rec.info.exports {
+            if let ModuleExport::Indirect {
+                name: n,
+                request,
+                import_name,
+            } = e
+                && n == name
+            {
+                let Some(&target) = rec.requested.get(*request as usize) else {
+                    return Resolution::NotFound;
+                };
+                return match import_name {
+                    None => Resolution::Found(Resolved::Namespace(target)),
+                    Some(imp) => self.resolve_export(target, imp, set),
+                };
+            }
+        }
+        if name.eq_str("default") {
+            return Resolution::NotFound;
+        }
+        let mut star: Option<Resolved> = None;
+        for e in &rec.info.exports {
+            if let ModuleExport::Star { request } = e {
+                let Some(&target) = rec.requested.get(*request as usize) else {
+                    continue;
+                };
+                match self.resolve_export(target, name, set) {
+                    Resolution::Ambiguous => return Resolution::Ambiguous,
+                    Resolution::NotFound => {}
+                    Resolution::Found(r) => match &star {
+                        None => star = Some(r),
+                        Some(s) if *s != r => return Resolution::Ambiguous,
+                        Some(_) => {}
+                    },
+                }
+            }
+        }
+        match star {
+            Some(r) => Resolution::Found(r),
+            None => Resolution::NotFound,
+        }
+    }
+
+    fn exported_names(&self, m: u32, visited: &mut Vec<u32>) -> Vec<JsStr> {
+        if visited.contains(&m) {
+            return Vec::new();
+        }
+        visited.push(m);
+        let rec = &self.modules[m as usize];
+        let mut names = Vec::new();
+        for e in &rec.info.exports {
+            match e {
+                ModuleExport::Local { name, .. } | ModuleExport::Indirect { name, .. } => {
+                    names.push(name.clone());
+                }
+                ModuleExport::Star { .. } => {}
+            }
+        }
+        for e in &rec.info.exports {
+            if let ModuleExport::Star { request } = e {
+                let Some(&target) = rec.requested.get(*request as usize) else {
+                    continue;
+                };
+                for n in self.exported_names(target, visited) {
+                    if !n.eq_str("default") && !names.contains(&n) {
+                        names.push(n);
+                    }
+                }
+            }
+        }
+        names
+    }
+
+    /// Link(): InitializeEnvironment for the module graph rooted at `m`.
+    pub fn link_module(&mut self, m: u32) -> JsResult<()> {
+        let mut order = Vec::new();
+        self.post_order(m, &mut Vec::new(), &mut order);
+        for &i in &order {
+            if self.modules[i as usize].status != ModuleStatus::Unlinked {
+                continue;
+            }
+            self.modules[i as usize].status = ModuleStatus::Linking;
+            let realm = self.modules[i as usize].realm;
+            let global_env = self.realms[realm as usize].global_env;
+            let scope = self.modules[i as usize].info.env.clone();
+            let env = self.new_decl_env(Some(global_env), scope);
+            self.modules[i as usize].env = Some(env);
+            if let Some(v) = self.modules[i as usize].synthetic.clone() {
+                self.env_slot_set(env, 0, v);
+            }
+        }
+        for &i in &order {
+            if self.modules[i as usize].status != ModuleStatus::Linking {
+                continue;
+            }
+            // Indirect exports must resolve.
+            let exports = self.modules[i as usize].info.exports.clone();
+            for e in &exports {
+                if let ModuleExport::Indirect { name, .. } = e
+                    && !matches!(
+                        self.resolve_export(i, name, &mut Vec::new()),
+                        Resolution::Found(_)
+                    )
+                {
+                    self.reset_linking(&order);
+                    return Err(self.throw_error(
+                        ErrorType::Syntax,
+                        &format!("The requested module does not provide an export named '{name}'"),
+                    ));
+                }
+            }
+            let imports = self.modules[i as usize].info.imports.clone();
+            let env = self.modules[i as usize].env.expect("env created");
+            let mut links: Vec<Option<(EnvRef, u32)>> =
+                vec![None; self.modules[i as usize].info.env.names.len()];
+            for imp in &imports {
+                let Some(&target) = self.modules[i as usize].requested.get(imp.request as usize)
+                else {
+                    self.reset_linking(&order);
+                    return Err(
+                        self.throw_error(ErrorType::Syntax, "A module dependency failed to load")
+                    );
+                };
+                match &imp.import_name {
+                    None => {
+                        let ns = self.module_namespace(target);
+                        self.env_slot_set(env, imp.slot, Value::Object(ns));
+                    }
+                    Some(name) => {
+                        match self.resolve_export(target, name, &mut Vec::new()) {
+                            Resolution::Found(Resolved::Binding(tm, slot)) => {
+                                let tenv = self.modules[tm as usize].env.expect("linked env");
+                                if let Some(l) = links.get_mut(imp.slot as usize) {
+                                    *l = Some((tenv, slot));
+                                }
+                            }
+                            Resolution::Found(Resolved::Namespace(tm)) => {
+                                let ns = self.module_namespace(tm);
+                                self.env_slot_set(env, imp.slot, Value::Object(ns));
+                            }
+                            _ => {
+                                self.reset_linking(&order);
+                                return Err(self.throw_error(
+                                ErrorType::Syntax,
+                                &format!("The requested module does not provide an export named '{name}'"),
+                            ));
+                            }
+                        }
+                    }
+                }
+            }
+            if let EnvKind::Decl(d) = &mut self.env_mut(env).kind {
+                d.imports = links;
+            }
+            // Hoisted functions.
+            let funcs = self.modules[i as usize].info.functions.clone();
+            let saved = self.realm;
+            self.realm = self.modules[i as usize].realm;
+            for (slot, code) in funcs {
+                let f = self.create_closure(code, env, Some(i));
+                self.env_slot_set(env, slot, Value::Object(f));
+            }
+            self.realm = saved;
+        }
+        for &i in &order {
+            if self.modules[i as usize].status == ModuleStatus::Linking {
+                self.modules[i as usize].status = ModuleStatus::Linked;
+            }
+        }
+        Ok(())
+    }
+
+    fn reset_linking(&mut self, order: &[u32]) {
+        for &i in order {
+            if self.modules[i as usize].status == ModuleStatus::Linking {
+                self.modules[i as usize].status = ModuleStatus::Unlinked;
+                self.modules[i as usize].env = None;
+            }
+        }
+    }
+
+    fn post_order(&self, m: u32, visiting: &mut Vec<u32>, out: &mut Vec<u32>) {
+        if visiting.contains(&m) || out.contains(&m) {
+            return;
+        }
+        visiting.push(m);
+        for &r in &self.modules[m as usize].requested {
+            self.post_order(r, visiting, out);
+        }
+        out.push(m);
+    }
+
+    /// GetModuleNamespace.
+    pub fn module_namespace(&mut self, m: u32) -> ObjRef {
+        if let Some(ns) = self.modules[m as usize].namespace {
+            return ns;
+        }
+        let names = self.exported_names(m, &mut Vec::new());
+        let mut exports: Vec<JsStr> = names
+            .into_iter()
+            .filter(|n| {
+                matches!(
+                    self.resolve_export(m, n, &mut Vec::new()),
+                    Resolution::Found(_)
+                )
+            })
+            .collect();
+        exports.sort_by(|a, b| a.units().cmp(b.units()));
+        exports.dedup();
+        let o = self.alloc(JsObject::new(
+            None,
+            ObjectKind::Namespace(Box::new(NamespaceData { module: m, exports })),
+        ));
+        let tag = PropertyKey::Symbol(self.symbols.to_string_tag.clone());
+        self.define_value(o, tag, Value::str("Module"), 0);
+        self.obj_mut(o).extensible = false;
+        self.modules[m as usize].namespace = Some(o);
+        o
+    }
+
+    fn namespace_lookup(&mut self, o: ObjRef, key: &PropertyKey) -> JsResult<Option<Value>> {
+        let (m, has) = match &self.obj(o).kind {
+            ObjectKind::Namespace(ns) => {
+                let k = key.to_js_string();
+                (ns.module, !key.is_symbol() && ns.exports.contains(&k))
+            }
+            _ => return Ok(None),
+        };
+        if !has {
+            return Ok(None);
+        }
+        let name = key.to_js_string();
+        match self.resolve_export(m, &name, &mut Vec::new()) {
+            Resolution::Found(Resolved::Binding(tm, slot)) => {
+                let Some(env) = self.modules[tm as usize].env else {
+                    return Err(self.throw_error(ErrorType::Reference, "module not linked"));
+                };
+                let v = self.env_slot_get(env, slot);
+                if matches!(v, Value::Empty) {
+                    return Err(self.throw_error(
+                        ErrorType::Reference,
+                        &format!("Cannot access '{name}' before initialization"),
+                    ));
+                }
+                Ok(Some(v))
+            }
+            Resolution::Found(Resolved::Namespace(tm)) => {
+                Ok(Some(Value::Object(self.module_namespace(tm))))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    pub(crate) fn namespace_get_own_property(
+        &mut self,
+        o: ObjRef,
+        key: &PropertyKey,
+    ) -> JsResult<Option<PropertyDescriptor>> {
+        if key.is_symbol() {
+            return Ok(self.ordinary_get_own(o, key));
+        }
+        Ok(self
+            .namespace_lookup(o, key)?
+            .map(|v| PropertyDescriptor::data(v, attrs::WRITABLE | attrs::ENUMERABLE)))
+    }
+
+    pub(crate) fn namespace_define_own_property(
+        &mut self,
+        o: ObjRef,
+        key: PropertyKey,
+        desc: PropertyDescriptor,
+    ) -> JsResult<bool> {
+        if key.is_symbol() {
+            return Ok(self.ordinary_define_own_property(o, key, desc));
+        }
+        let Some(cur) = self.namespace_get_own_property(o, &key)? else {
+            return Ok(false);
+        };
+        if desc.configurable == Some(true)
+            || desc.enumerable == Some(false)
+            || desc.is_accessor()
+            || desc.writable == Some(false)
+        {
+            return Ok(false);
+        }
+        if let Some(v) = desc.value {
+            return Ok(crate::conv::same_value(
+                &v,
+                cur.value.as_ref().unwrap_or(&Value::Undefined),
+            ));
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn namespace_get(&mut self, o: ObjRef, key: &PropertyKey) -> JsResult<Value> {
+        Ok(self.namespace_lookup(o, key)?.unwrap_or(Value::Undefined))
+    }
+
+    /// Evaluates the module graph rooted at `m`. Returns a promise that
+    /// settles when evaluation finishes.
+    pub fn evaluate_module(&mut self, m: u32) -> JsResult<Value> {
+        let mut order = Vec::new();
+        self.post_order(m, &mut Vec::new(), &mut order);
+        let cap = self.new_intrinsic_capability();
+        let promise = cap.0.clone();
+        let list: Vec<Value> = order.iter().map(|&i| Value::Number(f64::from(i))).collect();
+        let list = self.new_array(list);
+        self.root(&promise);
+        self.continue_module_evaluation(list, 0, cap)?;
+        Ok(promise)
+    }
+
+    fn continue_module_evaluation(
+        &mut self,
+        list: ObjRef,
+        mut pos: usize,
+        cap: (Value, Value, Value),
+    ) -> JsResult<()> {
+        let order: Vec<u32> = self
+            .array_values(&Value::Object(list))
+            .iter()
+            .map(|v| match v {
+                Value::Number(n) => *n as u32,
+                _ => 0,
+            })
+            .collect();
+        while pos < order.len() {
+            let i = order[pos];
+            pos += 1;
+            let rec = &self.modules[i as usize];
+            if let Some(e) = rec.error.clone() {
+                self.call(&cap.2, Value::Undefined, &[e])?;
+                return Ok(());
+            }
+            match rec.status {
+                ModuleStatus::Evaluated => continue,
+                ModuleStatus::Evaluating => {
+                    // An async module still running: wait for it.
+                    if let Some(p) = rec.promise.clone() {
+                        return self.wait_module_promise(p, list, pos, cap);
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            let Some(code) = rec.code.clone() else {
+                self.modules[i as usize].status = ModuleStatus::Evaluated;
+                continue;
+            };
+            let env = rec.env.expect("linked module");
+            let realm = rec.realm;
+            self.modules[i as usize].status = ModuleStatus::Evaluating;
+            let n = code.num_regs as usize;
+            let has_tla = code.is_async;
+            let frame = Frame {
+                code,
+                pc: 0,
+                acc: Value::Undefined,
+                regs: vec![Value::Undefined; n],
+                env,
+                env_depth: 0,
+                args: Vec::new(),
+                this: Value::Undefined,
+                new_target: Value::Undefined,
+                func: None,
+                realm,
+                construct: false,
+                resume_return: false,
+                script_or_module: Some(i),
+            };
+            if has_tla {
+                let p = self.start_async_frame(frame, Some(i))?;
+                self.modules[i as usize].promise = Some(p.clone());
+                // Mark evaluated/errored when it settles.
+                let done = self.new_native_closure(
+                    module_async_done,
+                    vec![Value::Number(f64::from(i))],
+                    1,
+                );
+                let fail = self.new_native_closure(
+                    module_async_fail,
+                    vec![Value::Number(f64::from(i))],
+                    1,
+                );
+                if let Value::Object(po) = p.clone() {
+                    self.perform_promise_then(po, Value::Object(done), Value::Object(fail), None);
+                }
+                return self.wait_module_promise(p, list, pos, cap);
+            }
+            match self.run(frame, None) {
+                Ok(Outcome::Return(_)) | Ok(_) => {
+                    self.modules[i as usize].status = ModuleStatus::Evaluated;
+                }
+                Err(Throw::Value(e)) => {
+                    self.modules[i as usize].status = ModuleStatus::Evaluated;
+                    self.modules[i as usize].error = Some(e.clone());
+                    self.call(&cap.2, Value::Undefined, &[e])?;
+                    return Ok(());
+                }
+                Err(h) => return Err(h),
+            }
+        }
+        self.call(&cap.1, Value::Undefined, &[Value::Undefined])?;
+        Ok(())
+    }
+
+    fn wait_module_promise(
+        &mut self,
+        p: Value,
+        list: ObjRef,
+        pos: usize,
+        cap: (Value, Value, Value),
+    ) -> JsResult<()> {
+        let slots = vec![
+            Value::Object(list),
+            Value::Number(pos as f64),
+            cap.0,
+            cap.1,
+            cap.2,
+        ];
+        let cont = self.new_native_closure(module_continue, slots.clone(), 1);
+        let fail = self.new_native_closure(module_fail, slots, 1);
+        if let Value::Object(po) = p {
+            self.perform_promise_then(po, Value::Object(cont), Value::Object(fail), None);
+        }
+        Ok(())
+    }
+
+    /// Loads, links and evaluates a module from source. Returns the
+    /// evaluation promise.
+    pub fn run_module(&mut self, path: String, source: &str) -> JsResult<Value> {
+        let m = self.add_module(path, source)?;
+        self.link_module(m)?;
+        self.evaluate_module(m)
+    }
+
+    /// `import(specifier, options)`.
+    pub(crate) fn dynamic_import(
+        &mut self,
+        sm: Option<u32>,
+        spec: Value,
+        options: Value,
+    ) -> JsResult<Value> {
+        let cap = self.new_intrinsic_capability();
+        let promise = cap.0.clone();
+        let reject = |vm: &mut Vm, e: Value, cap: &(Value, Value, Value)| -> JsResult<Value> {
+            vm.call(&cap.2, Value::Undefined, &[e])?;
+            Ok(cap.0.clone())
+        };
+        let s = match self.to_string(&spec) {
+            Ok(s) => s,
+            Err(Throw::Value(e)) => return reject(self, e, &cap),
+            Err(h) => return Err(h),
+        };
+        let mut json = false;
+        if !options.is_undefined() {
+            let Value::Object(oo) = options else {
+                let e = self.make_error(
+                    ErrorType::Type,
+                    "The second argument of import() must be an object",
+                );
+                return reject(self, e, &cap);
+            };
+            let with = match self.get(oo, &PropertyKey::from_static("with"), &options) {
+                Ok(w) => w,
+                Err(Throw::Value(e)) => return reject(self, e, &cap),
+                Err(h) => return Err(h),
+            };
+            if !with.is_undefined() {
+                let Value::Object(wo) = with else {
+                    let e = self.make_error(ErrorType::Type, "The 'with' option must be an object");
+                    return reject(self, e, &cap);
+                };
+                let keys = match self.own_property_keys(wo) {
+                    Ok(k) => k,
+                    Err(Throw::Value(e)) => return reject(self, e, &cap),
+                    Err(h) => return Err(h),
+                };
+                for k in keys {
+                    if k.is_symbol() {
+                        continue;
+                    }
+                    let enumerable = match self.get_own_property(wo, &k) {
+                        Ok(d) => d.is_some_and(|d| d.enumerable == Some(true)),
+                        Err(Throw::Value(e)) => return reject(self, e, &cap),
+                        Err(h) => return Err(h),
+                    };
+                    if !enumerable {
+                        continue;
+                    }
+                    let v = match self.get(wo, &k, &with) {
+                        Ok(v) => v,
+                        Err(Throw::Value(e)) => return reject(self, e, &cap),
+                        Err(h) => return Err(h),
+                    };
+                    let Value::String(vs) = v else {
+                        let e = self
+                            .make_error(ErrorType::Type, "Import attribute values must be strings");
+                        return reject(self, e, &cap);
+                    };
+                    if k.is_str("type") {
+                        if vs.eq_str("json") {
+                            json = true;
+                        } else {
+                            let e =
+                                self.make_error(ErrorType::Type, "Unsupported import attribute");
+                            return reject(self, e, &cap);
+                        }
+                    }
+                }
+            }
+        }
+        let referrer = self.referrer_path(sm);
+        let f = self.new_native_closure(
+            dynamic_import_job,
+            vec![
+                Value::String(JsStr::from(referrer)),
+                Value::String(s),
+                Value::Bool(json),
+                cap.0,
+                cap.1,
+                cap.2,
+            ],
+            0,
+        );
+        self.enqueue_job(crate::vm::Job::Callback {
+            f: Value::Object(f),
+            args: Vec::new(),
+        });
+        Ok(promise)
+    }
+
+    /// `import.meta` of the current module.
+    pub(crate) fn import_meta(&mut self, sm: Option<u32>) -> Value {
+        let Some(m) = sm.filter(|i| i & 0x8000_0000 == 0) else {
+            return Value::Undefined;
+        };
+        if let Some(o) = self.modules.get(m as usize).and_then(|r| r.meta) {
+            return Value::Object(o);
+        }
+        let o = self.alloc(JsObject::new(None, ObjectKind::Ordinary));
+        // HostGetImportMetaProperties: modules loaded by URL (browser
+        // embedders) get `import.meta.url`; an embedder may tag inline
+        // modules with an `#inline-module-…` fragment, which is removed.
+        let url = self.modules.get(m as usize).and_then(|r| {
+            let p = r.path.as_str();
+            (p.contains("://") || p.starts_with("data:") || p.starts_with("blob:"))
+                .then(|| p.split("#inline-module-").next().unwrap_or(p).to_owned())
+        });
+        if let Some(url) = url {
+            self.define_value(o, "url", Value::str(&url), crate::shape::attrs::WEC);
+        }
+        if let Some(r) = self.modules.get_mut(m as usize) {
+            r.meta = Some(o);
+        }
+        Value::Object(o)
+    }
+}
+
+fn module_async_done(vm: &mut Vm, ctx: &CallCtx<'_>) -> JsResult<Value> {
+    if let Some(Value::Number(i)) = vm.native_slots(ctx.callee).first() {
+        let i = *i as usize;
+        if let Some(m) = vm.modules.get_mut(i) {
+            m.status = ModuleStatus::Evaluated;
+        }
+    }
+    Ok(Value::Undefined)
+}
+
+fn module_async_fail(vm: &mut Vm, ctx: &CallCtx<'_>) -> JsResult<Value> {
+    if let Some(Value::Number(i)) = vm.native_slots(ctx.callee).first() {
+        let i = *i as usize;
+        if let Some(m) = vm.modules.get_mut(i) {
+            m.status = ModuleStatus::Evaluated;
+            m.error = Some(ctx.arg(0));
+        }
+    }
+    Ok(Value::Undefined)
+}
+
+fn module_continue(vm: &mut Vm, ctx: &CallCtx<'_>) -> JsResult<Value> {
+    let s = vm.native_slots(ctx.callee).to_vec();
+    if let (Value::Object(list), Value::Number(pos)) = (&s[0], &s[1]) {
+        vm.continue_module_evaluation(
+            *list,
+            *pos as usize,
+            (s[2].clone(), s[3].clone(), s[4].clone()),
+        )?;
+    }
+    Ok(Value::Undefined)
+}
+
+fn module_fail(vm: &mut Vm, ctx: &CallCtx<'_>) -> JsResult<Value> {
+    let s = vm.native_slots(ctx.callee).to_vec();
+    vm.call(&s[4], Value::Undefined, &[ctx.arg(0)])?;
+    Ok(Value::Undefined)
+}
+
+fn dynamic_import_job(vm: &mut Vm, ctx: &CallCtx<'_>) -> JsResult<Value> {
+    let s = vm.native_slots(ctx.callee).to_vec();
+    let referrer = s[0].as_str().map(JsStr::to_rust_string).unwrap_or_default();
+    let spec = s[1].as_str().map(JsStr::to_rust_string).unwrap_or_default();
+    let json = matches!(s[2], Value::Bool(true));
+    let cap = (s[3].clone(), s[4].clone(), s[5].clone());
+    let r = (|| -> JsResult<(Value, ObjRef)> {
+        let m = vm.load_module(&referrer, &spec, json)?;
+        vm.link_module(m)?;
+        let p = vm.evaluate_module(m)?;
+        let ns = vm.module_namespace(m);
+        Ok((p, ns))
+    })();
+    match r {
+        Ok((p, ns)) => {
+            let ok =
+                vm.new_native_closure(import_resolve_ns, vec![Value::Object(ns), cap.1.clone()], 1);
+            let fail = vm.new_native_closure(import_reject, vec![cap.2.clone()], 1);
+            if let Value::Object(po) = p {
+                vm.perform_promise_then(po, Value::Object(ok), Value::Object(fail), None);
+            }
+        }
+        Err(Throw::Value(e)) => {
+            vm.call(&cap.2, Value::Undefined, &[e])?;
+        }
+        Err(h) => return Err(h),
+    }
+    Ok(Value::Undefined)
+}
+
+fn import_resolve_ns(vm: &mut Vm, ctx: &CallCtx<'_>) -> JsResult<Value> {
+    let s = vm.native_slots(ctx.callee).to_vec();
+    vm.call(&s[1], Value::Undefined, &[s[0].clone()])?;
+    Ok(Value::Undefined)
+}
+
+fn import_reject(vm: &mut Vm, ctx: &CallCtx<'_>) -> JsResult<Value> {
+    let s = vm.native_slots(ctx.callee).to_vec();
+    vm.call(&s[0], Value::Undefined, &[ctx.arg(0)])?;
+    Ok(Value::Undefined)
+}

@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200">
+  <g fill="none" stroke="#246" stroke-width="12">
+    <path d="M20 30 h60" stroke-linecap="butt"/>
+    <path d="M20 60 h60" stroke-linecap="round"/>
+    <path d="M20 90 h60" stroke-linecap="square"/>
+    <path d="M110 50 l25 -30 l25 30" stroke-linejoin="miter"/>
+    <path d="M110 100 l25 -30 l25 30" stroke-linejoin="round"/>
+    <path d="M110 150 l25 -30 l25 30" stroke-linejoin="bevel"/>
+  </g>
+  <g fill="none" stroke="black" stroke-width="3">
+    <path d="M190 20 h120" stroke-dasharray="10 5"/>
+    <path d="M190 40 h120" stroke-dasharray="10 5" stroke-dashoffset="5"/>
+    <path d="M190 60 h120" stroke-dasharray="15,5,5,5"/>
+    <path d="M190 80 h120" stroke-dasharray="4" stroke-linecap="round"/>
+    <circle cx="250" cy="140" r="40" stroke-dasharray="20 10" stroke="tomato" stroke-width="6"/>
+  </g>
+  <rect x="20" y="120" width="60" height="60" fill="khaki" stroke="olive" stroke-width="8" stroke-opacity="0.5" fill-opacity="0.7"/>
+  <g transform="scale(3 1)">
+    <path d="M40 190 h20" stroke="blue" stroke-width="4" vector-effect="non-scaling-stroke"/>
+  </g>
+  <path d="M100 170 h60" stroke="green" stroke-width="10" fill="none" style="paint-order: stroke"/>
+</svg>

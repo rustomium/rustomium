@@ -1,0 +1,54 @@
+# Fuzz targets (SEC-005). Separate workspace: needs nightly + cargo-fuzz.
+#   cargo install cargo-fuzz
+#   cargo +nightly fuzz run html_tree fuzz/corpus/html_tree fuzz/seeds/html_tree
+[package]
+name = "rustomium-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+serde = { version = "1.0.229", features = ["derive"] }
+oxide-js = { path = "../crates/js/oxide-js" }
+rustomium-dom = { path = "../crates/engine/dom" }
+rustomium-html-parser = { path = "../crates/engine/html-parser" }
+rustomium-ipc = { path = "../crates/ipc" }
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "html_tokenize"
+path = "fuzz_targets/html_tokenize.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "html_tree"
+path = "fuzz_targets/html_tree.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "js_eval"
+path = "fuzz_targets/js_eval.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ipc_decode"
+path = "fuzz_targets/ipc_decode.rs"
+test = false
+doc = false
+bench = false

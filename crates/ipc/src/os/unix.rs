@@ -1,0 +1,434 @@
+//! Unix implementation: `socketpair` links, `memfd`/`shm_open` shared
+//! memory, descriptor passing with `SCM_RIGHTS` over a per-child "courier"
+//! socket, and `fork`/`exec` through `std::process::Command`.
+//!
+//! The child receives its link on descriptor 3 and its courier on
+//! descriptor 4 (standard input and output stay untouched). Every `unsafe`
+//! block carries a `// SAFETY:` comment.
+
+use std::collections::HashMap;
+use std::io::{self, IoSlice, IoSliceMut, Read};
+use std::mem::MaybeUninit;
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use rustix::net::{
+    RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
+    SendAncillaryMessage, SendFlags, recvmsg, sendmsg,
+};
+
+use super::CHANNEL_ENV;
+
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+const RECV_FLAGS: RecvFlags = RecvFlags::CMSG_CLOEXEC;
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd")))]
+const RECV_FLAGS: RecvFlags = RecvFlags::empty();
+
+/// Descriptor numbers of the link and the courier in a child.
+const CHILD_LINK_FD: RawFd = 3;
+const CHILD_COURIER_FD: RawFd = 4;
+
+/// One end of a link: a connected stream socket.
+#[derive(Debug)]
+pub(crate) struct RawLink {
+    sock: OwnedFd,
+}
+
+pub(crate) fn raw_link_pair() -> io::Result<(RawLink, RawLink)> {
+    let (a, b) = UnixStream::pair()?;
+    Ok((RawLink { sock: a.into() }, RawLink { sock: b.into() }))
+}
+
+impl RawLink {
+    pub(crate) fn split(self) -> io::Result<(UnixStream, UnixStream)> {
+        let read = UnixStream::from(self.sock);
+        let write = read.try_clone()?;
+        Ok((read, write))
+    }
+}
+
+/// Passes descriptors to (or receives them from) the other process, each
+/// tagged with a sequence number so receivers can claim them in any order.
+#[derive(Debug)]
+pub(crate) struct Courier {
+    sock: Mutex<OwnedFd>,
+    next: AtomicU64,
+    received: Mutex<HashMap<u64, OwnedFd>>,
+}
+
+impl Courier {
+    fn new(sock: OwnedFd) -> Courier {
+        Courier {
+            sock: Mutex::new(sock),
+            next: AtomicU64::new(1),
+            received: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn send(&self, fd: impl AsFd) -> io::Result<u64> {
+        let seq = self.next.fetch_add(1, Ordering::Relaxed);
+        let fds = [fd.as_fd()];
+        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+        let mut control = SendAncillaryBuffer::new(&mut space);
+        if !control.push(SendAncillaryMessage::ScmRights(&fds)) {
+            return Err(io::Error::other("ancillary buffer too small"));
+        }
+        let bytes = seq.to_le_bytes();
+        let sock = self.sock.lock().unwrap_or_else(PoisonError::into_inner);
+        let sent = sendmsg(
+            &*sock,
+            &[IoSlice::new(&bytes)],
+            &mut control,
+            SendFlags::empty(),
+        )?;
+        if sent != bytes.len() {
+            // The descriptor went with the first byte; finish the tag.
+            let mut rest = &bytes[sent..];
+            while !rest.is_empty() {
+                let n = rustix::io::write(&*sock, rest)?;
+                rest = &rest[n..];
+            }
+        }
+        Ok(seq)
+    }
+
+    fn receive(&self, seq: u64) -> io::Result<OwnedFd> {
+        let sock = self.sock.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if let Some(fd) = self
+                .received
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&seq)
+            {
+                return Ok(fd);
+            }
+            let mut tag = [0u8; 8];
+            let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(4))];
+            let mut control = RecvAncillaryBuffer::new(&mut space);
+            let got = recvmsg(
+                &*sock,
+                &mut [IoSliceMut::new(&mut tag)],
+                &mut control,
+                RECV_FLAGS,
+            )?;
+            if got.bytes == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "courier closed",
+                ));
+            }
+            let mut fds: Vec<OwnedFd> = Vec::new();
+            for msg in control.drain() {
+                if let RecvAncillaryMessage::ScmRights(received) = msg {
+                    fds.extend(received);
+                }
+            }
+            for fd in &fds {
+                // Where MSG_CMSG_CLOEXEC does not exist, set it now (no
+                // process is spawned from a child concurrently).
+                rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::CLOEXEC)?;
+            }
+            if got.bytes < tag.len() {
+                let mut stream = UnixStream::from(sock.try_clone()?);
+                stream.read_exact(&mut tag[got.bytes..])?;
+            }
+            let tagged = u64::from_le_bytes(tag);
+            let mut fds = fds.into_iter();
+            let (Some(fd), None) = (fds.next(), fds.next()) else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "courier message without exactly one descriptor",
+                ));
+            };
+            self.received
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(tagged, fd);
+        }
+    }
+}
+
+/// The target of transfers: a child's courier.
+#[derive(Debug)]
+pub(crate) struct Target {
+    courier: Arc<Courier>,
+}
+
+pub(crate) fn transfer_link(target: &Target, link: RawLink) -> io::Result<(u64, u64)> {
+    let seq = target.courier.send(&link.sock)?;
+    Ok((seq, 0))
+}
+
+pub(crate) fn transfer_mapping(target: &Target, mapping: &Mapping) -> io::Result<u64> {
+    target.courier.send(&mapping.fd)
+}
+
+static CHILD_COURIER: std::sync::OnceLock<Courier> = std::sync::OnceLock::new();
+
+fn child_courier() -> io::Result<&'static Courier> {
+    CHILD_COURIER
+        .get()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not a child process"))
+}
+
+pub(crate) fn claim_link(a: u64, _b: u64) -> io::Result<RawLink> {
+    Ok(RawLink {
+        sock: child_courier()?.receive(a)?,
+    })
+}
+
+/// A mapped shared memory object.
+#[derive(Debug)]
+pub(crate) struct Mapping {
+    fd: OwnedFd,
+    ptr: *mut u8,
+    len: usize,
+}
+
+// SAFETY: the mapping is plain memory owned by this struct and only accessed
+// through raw-pointer copies (never references).
+unsafe impl Send for Mapping {}
+// SAFETY: see `Send`.
+unsafe impl Sync for Mapping {}
+
+fn anonymous_shm() -> io::Result<OwnedFd> {
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+    {
+        Ok(rustix::fs::memfd_create(
+            "rustomium-shm",
+            rustix::fs::MemfdFlags::CLOEXEC,
+        )?)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd")))]
+    {
+        use rustix::fs::Mode;
+        use rustix::shm::OFlags;
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        // macOS limits shm names to 31 bytes.
+        let name = format!(
+            "/rom{:x}.{:x}.{:x}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
+            nanos
+        );
+        let fd = rustix::shm::open(
+            name.as_str(),
+            OFlags::CREATE | OFlags::EXCL | OFlags::RDWR,
+            Mode::RUSR | Mode::WUSR,
+        )?;
+        rustix::shm::unlink(name.as_str())?;
+        Ok(fd)
+    }
+}
+
+impl Mapping {
+    pub(crate) fn create(len: usize) -> io::Result<Mapping> {
+        if len == 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty mapping"));
+        }
+        let fd = anonymous_shm()?;
+        rustix::fs::ftruncate(&fd, len as u64)?;
+        Self::map(fd, len)
+    }
+
+    fn map(fd: OwnedFd, len: usize) -> io::Result<Mapping> {
+        let size = rustix::fs::fstat(&fd)?.st_size;
+        if u64::try_from(size).unwrap_or(0) < len as u64 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "shared memory object smaller than expected",
+            ));
+        }
+        // SAFETY: a fresh shared mapping of `len` bytes of a shared memory
+        // object at least that large, at an address chosen by the kernel;
+        // it does not alias any Rust object.
+        let ptr = unsafe {
+            rustix::mm::mmap(
+                std::ptr::null_mut(),
+                len,
+                rustix::mm::ProtFlags::READ | rustix::mm::ProtFlags::WRITE,
+                rustix::mm::MapFlags::SHARED,
+                &fd,
+                0,
+            )?
+        };
+        Ok(Mapping {
+            fd,
+            ptr: ptr.cast(),
+            len,
+        })
+    }
+
+    pub(crate) fn claim(seq: u64, len: u64) -> io::Result<Mapping> {
+        let len = usize::try_from(len)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "mapping too large"))?;
+        Self::map(child_courier()?.receive(seq)?, len)
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    pub(crate) fn ptr(&self) -> *mut u8 {
+        self.ptr
+    }
+
+    pub(crate) fn duplicate_local(&self) -> io::Result<Mapping> {
+        Self::map(self.fd.try_clone()?, self.len)
+    }
+}
+
+impl Drop for Mapping {
+    fn drop(&mut self) {
+        // SAFETY: `ptr`/`len` describe a mapping created by `mmap` above,
+        // unmapped exactly once; no references into it exist.
+        let _ = unsafe { rustix::mm::munmap(self.ptr.cast(), self.len) };
+    }
+}
+
+/// Takes the inherited descriptor `fd`.
+///
+/// # Safety
+/// `fd` must be open and owned by nothing else in this process.
+unsafe fn take_inherited(fd: RawFd) -> io::Result<OwnedFd> {
+    // SAFETY: guaranteed by the caller.
+    let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+    // Do not leak it into processes we might start.
+    rustix::io::fcntl_setfd(&owned, rustix::io::FdFlags::CLOEXEC)?;
+    Ok(owned)
+}
+
+/// The bootstrap link of a child process ([`CHANNEL_ENV`] is `u:3,4`).
+pub(crate) fn child_link() -> io::Result<RawLink> {
+    let value = std::env::var(CHANNEL_ENV)
+        .map_err(|_| io::Error::new(io::ErrorKind::NotFound, "no IPC channel"))?;
+    if value != format!("u:{CHILD_LINK_FD},{CHILD_COURIER_FD}") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "malformed IPC channel",
+        ));
+    }
+    if CHILD_COURIER.get().is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "IPC channel already claimed",
+        ));
+    }
+    // SAFETY: the parent placed the link and the courier on these
+    // descriptors before exec (see `spawn`), and the check above ensures
+    // they are taken once.
+    let (link, courier) = unsafe {
+        (
+            take_inherited(CHILD_LINK_FD)?,
+            take_inherited(CHILD_COURIER_FD)?,
+        )
+    };
+    let _ = CHILD_COURIER.set(Courier::new(courier));
+    Ok(RawLink { sock: link })
+}
+
+/// Platform options for [`super::Command`] (none on Unix: the sandbox is
+/// entered by the child itself).
+#[derive(Debug, Default)]
+pub(crate) struct PlatformOptions {}
+
+/// A running child process.
+#[derive(Debug)]
+pub(crate) struct Child {
+    child: Mutex<std::process::Child>,
+    id: u32,
+}
+
+pub(crate) fn spawn(
+    program: &Path,
+    args: &[String],
+    env: &[(String, String)],
+    link: RawLink,
+    _options: PlatformOptions,
+) -> io::Result<(Child, Target)> {
+    let (courier, courier_child) = UnixStream::pair()?;
+    let link_fd = link.sock.as_raw_fd();
+    let courier_fd = courier_child.as_raw_fd();
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args)
+        .envs(env.iter().map(|(k, v)| (k, v)))
+        .env(CHANNEL_ENV, format!("u:{CHILD_LINK_FD},{CHILD_COURIER_FD}"))
+        .stdin(Stdio::null());
+    // SAFETY: the closure runs in the forked child before exec and only
+    // calls async-signal-safe functions (fcntl, dup2) on descriptors that
+    // are open in the child (the parent keeps `link` and `courier_child`
+    // alive until `spawn` returns). Duplicating to high numbers first
+    // avoids clobbering one source with the other's target.
+    unsafe {
+        cmd.pre_exec(move || {
+            let a = libc::fcntl(link_fd, libc::F_DUPFD, 10);
+            let b = libc::fcntl(courier_fd, libc::F_DUPFD, 10);
+            if a < 0
+                || b < 0
+                || libc::dup2(a, CHILD_LINK_FD) < 0
+                || libc::dup2(b, CHILD_COURIER_FD) < 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            libc::close(a);
+            libc::close(b);
+            Ok(())
+        });
+    }
+    let child = cmd.spawn()?;
+    drop(link);
+    drop(courier_child);
+    let id = child.id();
+    Ok((
+        Child {
+            child: Mutex::new(child),
+            id,
+        },
+        Target {
+            courier: Arc::new(Courier::new(courier.into())),
+        },
+    ))
+}
+
+impl Child {
+    pub(crate) fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// Waits for the exit status (`None` on timeout).
+    pub(crate) fn wait(&self, timeout: Option<Duration>) -> Option<std::process::ExitStatus> {
+        let mut child = self.child.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(timeout) = timeout else {
+            return child.wait().ok();
+        };
+        let deadline = Instant::now() + timeout;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return Some(status),
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Ok(None) => return None,
+                Err(_) => return child.wait().ok(),
+            }
+        }
+    }
+
+    pub(crate) fn kill(&self) {
+        let _ = self
+            .child
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .kill();
+    }
+}

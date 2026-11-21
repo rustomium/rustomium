@@ -1,0 +1,869 @@
+//! Function objects, calls and construction, classes and private names
+//! ([§10.2](https://tc39.es/ecma262/#sec-ecmascript-function-objects),
+//! [§15.7](https://tc39.es/ecma262/#sec-class-definitions)).
+
+use std::rc::Rc;
+
+use oxide_js_bytecode::code::{CodeBlock, CodeKind, MethodKind};
+
+use crate::interp::{Frame, Outcome, runs_inline};
+use crate::object::{FunctionData, JsObject, ObjectKind, PrivateElement, RealmId};
+use crate::props::PropertyDescriptor;
+use crate::realm::Intrinsics;
+use crate::shape::attrs;
+use crate::value::{EnvRef, JsStr, ObjRef, PropertyKey, Symbol, Value};
+use crate::vm::{JsResult, Vm};
+
+impl Vm {
+    /// PrepareForOrdinaryCall + OrdinaryCallBindThis.
+    pub(crate) fn prepare_frame(
+        &mut self,
+        func: ObjRef,
+        this: Value,
+        args: Vec<Value>,
+        new_target: Value,
+        construct: bool,
+    ) -> JsResult<Frame> {
+        let ObjectKind::Function(fd) = &self.obj(func).kind else {
+            return Err(self.type_error("not a bytecode function"));
+        };
+        let code = fd.code.clone();
+        let env = fd.env;
+        let realm = fd.realm;
+        let sm = fd.script_or_module;
+        let this = if code.kind == CodeKind::Arrow || code.strict || construct {
+            this
+        } else {
+            match this {
+                Value::Undefined | Value::Null | Value::Empty => {
+                    Value::Object(self.realms[realm as usize].global_this)
+                }
+                Value::Object(o) => Value::Object(o),
+                v => {
+                    let saved = self.realm;
+                    self.realm = realm;
+                    let o = self.to_object(&v);
+                    self.realm = saved;
+                    Value::Object(o?)
+                }
+            }
+        };
+        let n = code.num_regs as usize;
+        Ok(Frame {
+            code,
+            pc: 0,
+            acc: Value::Undefined,
+            regs: vec![Value::Undefined; n],
+            env,
+            env_depth: 0,
+            args,
+            this,
+            new_target,
+            func: Some(func),
+            realm,
+            construct,
+            resume_return: false,
+            script_or_module: sm,
+        })
+    }
+
+    /// Call(F, V, argumentsList).
+    pub fn call(&mut self, f: &Value, this: Value, args: &[Value]) -> JsResult<Value> {
+        let Value::Object(o) = f else {
+            return Err(self.type_error("not a function"));
+        };
+        let o = *o;
+        enum K {
+            Bytecode(Rc<CodeBlock>),
+            Native(crate::object::NativeFn, RealmId),
+            Bound(ObjRef, Value, Vec<Value>),
+            Proxy,
+            None,
+        }
+        let k = match &self.obj(o).kind {
+            ObjectKind::Function(fd) => K::Bytecode(fd.code.clone()),
+            ObjectKind::Native(n) => K::Native(n.f, n.realm),
+            ObjectKind::Bound(b) => K::Bound(b.target, b.this.clone(), b.args.clone()),
+            ObjectKind::Proxy(p) if p.callable => K::Proxy,
+            _ => K::None,
+        };
+        match k {
+            K::Bytecode(code) => {
+                if matches!(
+                    code.kind,
+                    CodeKind::ClassConstructor | CodeKind::DerivedConstructor
+                ) {
+                    return Err(
+                        self.type_error("Class constructor cannot be invoked without 'new'")
+                    );
+                }
+                if code.is_generator {
+                    return self.start_generator(o, this, args);
+                }
+                if code.is_async {
+                    return self.start_async_function(o, this, args);
+                }
+                debug_assert!(runs_inline(&code));
+                let frame = self.prepare_frame(o, this, args.to_vec(), Value::Undefined, false)?;
+                match self.run(frame, None)? {
+                    Outcome::Return(v) => Ok(v),
+                    _ => Err(self.type_error("unexpected suspension")),
+                }
+            }
+            K::Native(f, realm) => self.call_native(o, f, realm, this, args, None),
+            K::Bound(target, bthis, mut bargs) => {
+                self.check_stack()?;
+                bargs.extend_from_slice(args);
+                self.call(&Value::Object(target), bthis, &bargs)
+            }
+            K::Proxy => self.proxy_call(o, this, args),
+            K::None => Err(self.type_error("not a function")),
+        }
+    }
+
+    /// Construct(F, argumentsList, newTarget).
+    pub fn construct(
+        &mut self,
+        f: &Value,
+        args: &[Value],
+        new_target: Option<ObjRef>,
+    ) -> JsResult<Value> {
+        let Value::Object(o) = f else {
+            return Err(self.type_error("not a constructor"));
+        };
+        let o = *o;
+        let nt = new_target.unwrap_or(o);
+        enum K {
+            Bytecode(Rc<CodeBlock>),
+            Native(crate::object::NativeFn, RealmId, bool),
+            Bound(ObjRef, Vec<Value>),
+            Proxy,
+            None,
+        }
+        let k = match &self.obj(o).kind {
+            ObjectKind::Function(fd) => K::Bytecode(fd.code.clone()),
+            ObjectKind::Native(n) => K::Native(n.f, n.realm, n.is_constructor),
+            ObjectKind::Bound(b) => K::Bound(b.target, b.args.clone()),
+            ObjectKind::Proxy(p) if p.constructor => K::Proxy,
+            _ => K::None,
+        };
+        match k {
+            K::Bytecode(code) => {
+                if !code.is_constructor {
+                    return Err(self.type_error("not a constructor"));
+                }
+                let this = if code.kind == CodeKind::DerivedConstructor {
+                    Value::Empty
+                } else {
+                    Value::Object(
+                        self.ordinary_create_from_constructor(nt, |i| i.object_prototype)?,
+                    )
+                };
+                let frame = self.prepare_frame(o, this, args.to_vec(), Value::Object(nt), true)?;
+                match self.run(frame, None)? {
+                    Outcome::Return(v) => Ok(v),
+                    _ => Err(self.type_error("unexpected suspension")),
+                }
+            }
+            K::Native(f, realm, true) => {
+                self.call_native(o, f, realm, Value::Undefined, args, Some(nt))
+            }
+            K::Bound(target, mut bargs) => {
+                self.check_stack()?;
+                bargs.extend_from_slice(args);
+                let nt = if nt == o { target } else { nt };
+                self.construct(&Value::Object(target), &bargs, Some(nt))
+            }
+            K::Proxy => self.proxy_construct(o, args, nt),
+            _ => Err(self.type_error("not a constructor")),
+        }
+    }
+
+    /// GetFunctionRealm.
+    pub fn get_function_realm(&mut self, f: ObjRef) -> JsResult<RealmId> {
+        let mut cur = f;
+        loop {
+            match &self.obj(cur).kind {
+                ObjectKind::Function(fd) => return Ok(fd.realm),
+                ObjectKind::Native(n) => return Ok(n.realm),
+                ObjectKind::Bound(b) => cur = b.target,
+                ObjectKind::Proxy(p) => match p.target {
+                    Some(t) => cur = t,
+                    None => {
+                        return Err(self.type_error("Cannot perform operation on a revoked proxy"));
+                    }
+                },
+                _ => return Ok(self.realm),
+            }
+        }
+    }
+
+    /// GetPrototypeFromConstructor.
+    pub fn get_prototype_from_constructor(
+        &mut self,
+        ctor: ObjRef,
+        default: fn(&Intrinsics) -> ObjRef,
+    ) -> JsResult<ObjRef> {
+        let p = self.get(
+            ctor,
+            &PropertyKey::from_static("prototype"),
+            &Value::Object(ctor),
+        )?;
+        if let Value::Object(p) = p {
+            return Ok(p);
+        }
+        let realm = self.get_function_realm(ctor)?;
+        Ok(default(&self.realms[realm as usize].intrinsics))
+    }
+
+    /// GetPrototypeFromConstructor for a named extra intrinsic.
+    pub fn get_prototype_from_constructor_named(
+        &mut self,
+        ctor: ObjRef,
+        name: &str,
+    ) -> JsResult<ObjRef> {
+        let p = self.get(
+            ctor,
+            &PropertyKey::from_static("prototype"),
+            &Value::Object(ctor),
+        )?;
+        if let Value::Object(p) = p {
+            return Ok(p);
+        }
+        let realm = self.get_function_realm(ctor)?;
+        let i = &self.realms[realm as usize].intrinsics;
+        Ok(i.extra.get(name).copied().unwrap_or(i.object_prototype))
+    }
+
+    /// OrdinaryCreateFromConstructor (ordinary object).
+    pub fn ordinary_create_from_constructor(
+        &mut self,
+        ctor: ObjRef,
+        default: fn(&Intrinsics) -> ObjRef,
+    ) -> JsResult<ObjRef> {
+        let proto = self.get_prototype_from_constructor(ctor, default)?;
+        Ok(self.alloc(JsObject::new(Some(proto), ObjectKind::Ordinary)))
+    }
+
+    /// Creates a function object for a code block (InstantiateFunctionObject /
+    /// closure creation).
+    pub(crate) fn create_closure(
+        &mut self,
+        code: Rc<CodeBlock>,
+        env: EnvRef,
+        sm: Option<u32>,
+    ) -> ObjRef {
+        let i = self.intrinsics();
+        let proto = match (code.is_async, code.is_generator) {
+            (false, false) => i.function_prototype,
+            (false, true) => i.generator_function_prototype,
+            (true, false) => i.async_function_prototype,
+            (true, true) => i.async_generator_function_prototype,
+        };
+        let gen_proto = if code.is_generator {
+            Some(if code.is_async {
+                i.async_generator_prototype
+            } else {
+                i.generator_prototype
+            })
+        } else {
+            None
+        };
+        let length = code.length;
+        let name = code.name.clone();
+        let is_ctor = code.is_constructor
+            && !matches!(
+                code.kind,
+                CodeKind::ClassConstructor | CodeKind::DerivedConstructor
+            );
+        let f = self.alloc(JsObject::new(
+            Some(proto),
+            ObjectKind::Function(Box::new(FunctionData {
+                code,
+                env,
+                realm: self.realm,
+                home: None,
+                fields: None,
+                private_methods: Vec::new(),
+                script_or_module: sm,
+            })),
+        ));
+        self.define_value(
+            f,
+            "length",
+            Value::Number(f64::from(length)),
+            attrs::CONFIGURABLE,
+        );
+        self.define_value(f, "name", Value::String(name), attrs::CONFIGURABLE);
+        if let Some(gp) = gen_proto {
+            let p = self.alloc(JsObject::new(Some(gp), ObjectKind::Ordinary));
+            self.define_value(f, "prototype", Value::Object(p), attrs::WRITABLE);
+        } else if is_ctor {
+            let p = self.new_object();
+            self.define_value(p, "constructor", Value::Object(f), attrs::WC);
+            self.define_value(f, "prototype", Value::Object(p), attrs::WRITABLE);
+        }
+        f
+    }
+
+    /// SetFunctionName ([§10.2.9](https://tc39.es/ecma262/#sec-setfunctionname)).
+    pub fn set_function_name(&mut self, f: ObjRef, key: &PropertyKey, prefix: Option<&str>) {
+        let mut name = match key {
+            PropertyKey::Symbol(s) => {
+                if s.0.private {
+                    s.description().cloned().unwrap_or_else(JsStr::empty)
+                } else {
+                    match s.description() {
+                        Some(d) => {
+                            let mut v: Vec<u16> = "[".encode_utf16().collect();
+                            v.extend_from_slice(d.units());
+                            v.push(u16::from(b']'));
+                            JsStr::from_vec(v)
+                        }
+                        None => JsStr::empty(),
+                    }
+                }
+            }
+            k => k.to_js_string(),
+        };
+        if let Some(p) = prefix {
+            name = JsStr::from(format!("{p} ")).concat(&name);
+        }
+        self.define_value(f, "name", Value::String(name), attrs::CONFIGURABLE);
+    }
+
+    /// Sets `[[HomeObject]]`.
+    pub(crate) fn set_home_object(&mut self, f: ObjRef, home: ObjRef) {
+        if let ObjectKind::Function(fd) = &mut self.obj_mut(f).kind {
+            fd.home = Some(home);
+        }
+    }
+
+    /// DefineMethodProperty / accessor definition for object literals and classes.
+    pub(crate) fn define_method_property(
+        &mut self,
+        o: ObjRef,
+        key: PropertyKey,
+        f: ObjRef,
+        kind: MethodKind,
+        enumerable: bool,
+    ) -> JsResult<()> {
+        self.set_home_object(f, o);
+        let prefix = match kind {
+            MethodKind::Method => None,
+            MethodKind::Getter => Some("get"),
+            MethodKind::Setter => Some("set"),
+        };
+        self.set_function_name(f, &key, prefix);
+        let desc = match kind {
+            MethodKind::Method => PropertyDescriptor {
+                value: Some(Value::Object(f)),
+                writable: Some(true),
+                enumerable: Some(enumerable),
+                configurable: Some(true),
+                ..Default::default()
+            },
+            MethodKind::Getter => PropertyDescriptor {
+                get: Some(Value::Object(f)),
+                enumerable: Some(enumerable),
+                configurable: Some(true),
+                ..Default::default()
+            },
+            MethodKind::Setter => PropertyDescriptor {
+                set: Some(Value::Object(f)),
+                enumerable: Some(enumerable),
+                configurable: Some(true),
+                ..Default::default()
+            },
+        };
+        self.define_property_or_throw(o, key, desc)
+    }
+
+    /// DefinePropertyOrThrow.
+    pub fn define_property_or_throw(
+        &mut self,
+        o: ObjRef,
+        key: PropertyKey,
+        desc: PropertyDescriptor,
+    ) -> JsResult<()> {
+        let k = key.to_js_string();
+        if !self.define_own_property(o, key, desc)? {
+            return Err(self.type_error(&format!("Cannot redefine property: {k}")));
+        }
+        Ok(())
+    }
+
+    /// CreateDataProperty.
+    pub fn create_data_property(
+        &mut self,
+        o: ObjRef,
+        key: PropertyKey,
+        v: Value,
+    ) -> JsResult<bool> {
+        self.define_own_property(o, key, PropertyDescriptor::data(v, attrs::WEC))
+    }
+
+    /// CreateDataPropertyOrThrow.
+    pub fn create_data_property_or_throw(
+        &mut self,
+        o: ObjRef,
+        key: PropertyKey,
+        v: Value,
+    ) -> JsResult<()> {
+        let k = key.to_js_string();
+        if !self.create_data_property(o, key, v)? {
+            return Err(self.type_error(&format!("Cannot define property {k}")));
+        }
+        Ok(())
+    }
+
+    /// Appends to an array literal under construction.
+    pub(crate) fn array_push_raw(&mut self, a: ObjRef, v: Value) {
+        let len = match self.obj(a).kind {
+            ObjectKind::Array { length, .. } => length,
+            _ => return,
+        };
+        self.define_value(a, PropertyKey::Index(len), v, attrs::WEC);
+        if let ObjectKind::Array { length, .. } = &mut self.obj_mut(a).kind {
+            *length = len + 1;
+        }
+    }
+
+    /// Appends all values of an iterable to an array literal.
+    pub(crate) fn array_spread(&mut self, a: ObjRef, src: &Value) -> JsResult<()> {
+        // Fast path for plain dense arrays with the default iterator would
+        // be observable if Array.prototype[@@iterator] was replaced; use the
+        // protocol.
+        let (it, next) = self.get_iterator(src)?;
+        loop {
+            match self.iterator_step_value(&it, &next)? {
+                Some(v) => self.array_push_raw(a, v),
+                None => return Ok(()),
+            }
+        }
+    }
+
+    /// CopyDataProperties ([§7.3.25](https://tc39.es/ecma262/#sec-copydataproperties)).
+    pub fn copy_data_properties(
+        &mut self,
+        target: ObjRef,
+        src: &Value,
+        excluded: &[PropertyKey],
+    ) -> JsResult<()> {
+        if src.is_nullish() {
+            return Ok(());
+        }
+        let from = self.to_object(src)?;
+        let keys = self.own_property_keys(from)?;
+        for k in keys {
+            if excluded.contains(&k) {
+                continue;
+            }
+            if let Some(d) = self.get_own_property(from, &k)?
+                && d.enumerable == Some(true)
+            {
+                let v = self.get(from, &k, &Value::Object(from))?;
+                self.create_data_property_or_throw(target, k, v)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `[[HomeObject]].[[GetPrototypeOf]]()` for a super reference.
+    pub(crate) fn super_base(&mut self, home_fn: &Value) -> JsResult<Option<ObjRef>> {
+        let home = match home_fn {
+            Value::Object(f) => match &self.obj(*f).kind {
+                ObjectKind::Function(fd) => fd.home,
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(home) = home else {
+            return Err(self.throw_error(
+                crate::vm::ErrorType::Syntax,
+                "'super' keyword unexpected here",
+            ));
+        };
+        self.get_prototype_of(home)
+    }
+
+    // ------------------------------------------------------------- classes
+
+    /// ClassDefinitionEvaluation steps creating the constructor and prototype.
+    pub(crate) fn create_class(
+        &mut self,
+        fi: usize,
+        code: Rc<CodeBlock>,
+        heritage: Option<Value>,
+        name: Value,
+    ) -> JsResult<(ObjRef, ObjRef)> {
+        let i = self.intrinsics().clone();
+        let (proto_parent, ctor_parent) = match heritage {
+            None => (Some(i.object_prototype), i.function_prototype),
+            Some(Value::Null) => (None, i.function_prototype),
+            Some(h) => {
+                if !self.is_constructor(&h) {
+                    return Err(self.type_error("Class extends value is not a constructor or null"));
+                }
+                let Value::Object(ho) = h else { unreachable!() };
+                if let ObjectKind::Function(fd) = &self.obj(ho).kind
+                    && fd.code.is_generator
+                {
+                    return Err(self.type_error("Class extends value is not a constructor or null"));
+                }
+                let pp = self.get(
+                    ho,
+                    &PropertyKey::from_static("prototype"),
+                    &Value::Object(ho),
+                )?;
+                let pp = match pp {
+                    Value::Object(p) => Some(p),
+                    Value::Null => None,
+                    _ => {
+                        return Err(self.type_error(
+                            "Class extends value does not have valid prototype property",
+                        ));
+                    }
+                };
+                (pp, ho)
+            }
+        };
+        let proto = self.alloc(JsObject::new(proto_parent, ObjectKind::Ordinary));
+        let env = self.frames[fi].env;
+        let sm = self.frames[fi].script_or_module;
+        let length = code.length;
+        let f = self.alloc(JsObject::new(
+            Some(ctor_parent),
+            ObjectKind::Function(Box::new(FunctionData {
+                code,
+                env,
+                realm: self.realm,
+                home: Some(proto),
+                fields: None,
+                private_methods: Vec::new(),
+                script_or_module: sm,
+            })),
+        ));
+        self.define_value(
+            f,
+            "length",
+            Value::Number(f64::from(length)),
+            attrs::CONFIGURABLE,
+        );
+        let key = match &name {
+            Value::Symbol(s) => PropertyKey::Symbol(s.clone()),
+            Value::String(s) => PropertyKey::String(s.clone()),
+            other => {
+                let s = self.to_string(other)?;
+                PropertyKey::String(s)
+            }
+        };
+        self.set_function_name(f, &key, None);
+        self.define_value(f, "prototype", Value::Object(proto), 0);
+        self.define_value(proto, "constructor", Value::Object(f), attrs::WC);
+        Ok((f, proto))
+    }
+
+    pub(crate) fn define_private_method(
+        &mut self,
+        class: &Value,
+        name: &Value,
+        method: &Value,
+        kind: u8,
+        is_static: bool,
+    ) -> JsResult<()> {
+        let (Value::Object(c), Value::Symbol(n), Value::Object(m)) = (class, name, method) else {
+            return Err(self.type_error("bad private method"));
+        };
+        let (c, m) = (*c, *m);
+        let home = if is_static {
+            c
+        } else {
+            self.obj(c)
+                .props
+                .get_data(&self.shapes, &PropertyKey::from_static("prototype"))
+                .and_then(|p| p.as_object())
+                .unwrap_or(c)
+        };
+        self.set_home_object(m, home);
+        let prefix = match kind {
+            1 => Some("get"),
+            2 => Some("set"),
+            _ => None,
+        };
+        self.set_function_name(m, &PropertyKey::Symbol(n.clone()), prefix);
+        let element = match kind {
+            1 => PrivateElement::Accessor(Some(m), None),
+            2 => PrivateElement::Accessor(None, Some(m)),
+            _ => PrivateElement::Method(m),
+        };
+        if is_static {
+            add_private_method(&mut self.obj_mut(c).privates, n.clone(), element);
+        } else if let ObjectKind::Function(fd) = &mut self.obj_mut(c).kind {
+            add_private_method(&mut fd.private_methods, n.clone(), element);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn define_field(&mut self, o: &Value, key: &Value, v: Value) -> JsResult<()> {
+        let Value::Object(o) = o else {
+            return Err(self.type_error("fields on a non-object"));
+        };
+        let o = *o;
+        if let Value::Symbol(s) = key
+            && s.0.private
+        {
+            if self.obj(o).privates.iter().any(|(k, _)| k == s) {
+                return Err(
+                    self.type_error("Cannot initialize private field twice on the same object")
+                );
+            }
+            if matches!(self.obj(o).kind, ObjectKind::Proxy(_)) || !self.is_extensible_raw(o) {
+                // Private fields can be added to non-extensible objects per
+                // the current spec only if not a proxy... keep permissive.
+            }
+            self.obj_mut(o)
+                .privates
+                .push((s.clone(), PrivateElement::Field(v)));
+            return Ok(());
+        }
+        let k = self.to_property_key(key)?;
+        self.create_data_property_or_throw(o, k, v)
+    }
+
+    fn is_extensible_raw(&self, o: ObjRef) -> bool {
+        self.obj(o).extensible
+    }
+
+    /// InitializeInstanceElements(O, constructor).
+    pub(crate) fn initialize_instance_elements(&mut self, o: ObjRef, ctor: ObjRef) -> JsResult<()> {
+        let (methods, fields) = match &self.obj(ctor).kind {
+            ObjectKind::Function(fd) => (fd.private_methods.clone(), fd.fields),
+            _ => return Ok(()),
+        };
+        for (name, el) in methods {
+            if self.obj(o).privates.iter().any(|(k, _)| *k == name) {
+                return Err(
+                    self.type_error("Cannot initialize private methods twice on the same object")
+                );
+            }
+            self.obj_mut(o).privates.push((name, el));
+        }
+        if let Some(f) = fields {
+            self.call(&Value::Object(f), Value::Object(o), &[])?;
+        }
+        Ok(())
+    }
+
+    fn private_find(
+        &mut self,
+        o: &Value,
+        name: &Value,
+    ) -> JsResult<(ObjRef, Symbol, Option<PrivateElement>)> {
+        let Value::Object(obj) = o else {
+            return Err(self.type_error("Cannot read private member from a non-object"));
+        };
+        let Value::Symbol(s) = name else {
+            return Err(self.type_error("bad private name"));
+        };
+        let el = self
+            .obj(*obj)
+            .privates
+            .iter()
+            .find(|(k, _)| k == s)
+            .map(|(_, e)| e.clone());
+        Ok((*obj, s.clone(), el))
+    }
+
+    /// PrivateGet.
+    pub(crate) fn private_get(&mut self, o: &Value, name: &Value) -> JsResult<Value> {
+        let (_, s, el) = self.private_find(o, name)?;
+        match el {
+            None => Err(self.type_error(&format!(
+                "Cannot read private member {} from an object whose class did not declare it",
+                s.description()
+                    .map(|d| d.to_rust_string())
+                    .unwrap_or_default()
+            ))),
+            Some(PrivateElement::Field(v)) => Ok(v),
+            Some(PrivateElement::Method(m)) => Ok(Value::Object(m)),
+            Some(PrivateElement::Accessor(g, _)) => match g {
+                Some(g) => self.call(&Value::Object(g), o.clone(), &[]),
+                None => Err(self.type_error("'#x' was defined without a getter")),
+            },
+        }
+    }
+
+    /// PrivateSet.
+    pub(crate) fn private_set(&mut self, o: &Value, name: &Value, v: Value) -> JsResult<()> {
+        let (obj, s, el) = self.private_find(o, name)?;
+        match el {
+            None => Err(self.type_error(&format!(
+                "Cannot write private member {} to an object whose class did not declare it",
+                s.description()
+                    .map(|d| d.to_rust_string())
+                    .unwrap_or_default()
+            ))),
+            Some(PrivateElement::Field(_)) => {
+                if let Some((_, e)) = self.obj_mut(obj).privates.iter_mut().find(|(k, _)| *k == s) {
+                    *e = PrivateElement::Field(v);
+                }
+                Ok(())
+            }
+            Some(PrivateElement::Method(_)) => {
+                Err(self.type_error("Private method is not writable"))
+            }
+            Some(PrivateElement::Accessor(_, st)) => match st {
+                Some(st) => {
+                    self.call(&Value::Object(st), o.clone(), &[v])?;
+                    Ok(())
+                }
+                None => Err(self.type_error("'#x' was defined without a setter")),
+            },
+        }
+    }
+
+    /// Creates an arguments object for frame `fi`.
+    pub(crate) fn create_arguments_object(&mut self, fi: usize, map: Option<Rc<[u32]>>) -> ObjRef {
+        let args = self.frames[fi].args.clone();
+        let proto = self.intrinsics().object_prototype;
+        let kind = match &map {
+            Some(m) => {
+                let mut slots: Vec<u32> = m.iter().copied().collect();
+                slots.truncate(args.len());
+                ObjectKind::Arguments(Some(Box::new(crate::object::ArgumentsData {
+                    env: self.frames[fi].env,
+                    map: slots,
+                })))
+            }
+            None => ObjectKind::Arguments(None),
+        };
+        let o = self.alloc(JsObject::new(Some(proto), kind));
+        for (i, a) in args.iter().enumerate() {
+            self.define_value(o, PropertyKey::Index(i as u32), a.clone(), attrs::WEC);
+        }
+        self.define_value(o, "length", Value::Number(args.len() as f64), attrs::WC);
+        let it = PropertyKey::Symbol(self.symbols.iterator.clone());
+        let values = self.intrinsics().array_proto_values;
+        self.define_value(o, it, Value::Object(values), attrs::WC);
+        if map.is_some() {
+            let f = self.frames[fi].func.map_or(Value::Undefined, Value::Object);
+            self.define_value(o, "callee", f, attrs::WC);
+        } else {
+            let t = self.intrinsics().throw_type_error;
+            self.define_accessor(o, "callee", Some(t), Some(t), 0);
+        }
+        o
+    }
+
+    /// GetTemplateObject ([§13.2.8.4](https://tc39.es/ecma262/#sec-gettemplateobject)).
+    pub(crate) fn get_template_object(&mut self, fi: usize, c: u32) -> ObjRef {
+        let (site, raw, cooked) = match &self.frames[fi].code.consts[c as usize] {
+            oxide_js_bytecode::Constant::Template { site, raw, cooked } => {
+                (*site, raw.clone(), cooked.clone())
+            }
+            _ => (0, Vec::new(), Vec::new()),
+        };
+        let realm = self.frames[fi].realm as usize;
+        if let Some(&o) = self.realms[realm].templates.get(&site) {
+            return o;
+        }
+        let raw_arr = self.new_array(raw.into_iter().map(Value::String).collect());
+        let cooked_arr = self.new_array(
+            cooked
+                .into_iter()
+                .map(|c| c.map_or(Value::Undefined, Value::String))
+                .collect(),
+        );
+        self.freeze_array(raw_arr);
+        self.define_value(cooked_arr, "raw", Value::Object(raw_arr), 0);
+        self.freeze_array(cooked_arr);
+        self.realms[realm].templates.insert(site, cooked_arr);
+        cooked_arr
+    }
+
+    fn freeze_array(&mut self, a: ObjRef) {
+        let keys = self.ordinary_own_keys(a);
+        self.obj_mut(a).props.make_sparse();
+        for k in keys {
+            if k.is_str("length") {
+                continue;
+            }
+            if let Some(d) = self.ordinary_get_own(a, &k) {
+                let v = d.value.unwrap_or_default();
+                let en = if d.enumerable == Some(true) {
+                    attrs::ENUMERABLE
+                } else {
+                    0
+                };
+                self.define_value(a, k, v, en);
+            }
+        }
+        if let ObjectKind::Array {
+            length_writable, ..
+        } = &mut self.obj_mut(a).kind
+        {
+            *length_writable = false;
+        }
+        self.obj_mut(a).extensible = false;
+    }
+}
+
+impl Vm {
+    /// InstanceofOperator ([§13.10.2](https://tc39.es/ecma262/#sec-instanceofoperator)).
+    pub fn instance_of(&mut self, v: &Value, target: &Value) -> JsResult<bool> {
+        if !target.is_object() {
+            return Err(self.type_error("Right-hand side of 'instanceof' is not an object"));
+        }
+        let key = PropertyKey::Symbol(self.symbols.has_instance.clone());
+        let h = self.get_method(target, &key)?;
+        if !h.is_undefined() {
+            let r = self.call(&h, target.clone(), std::slice::from_ref(v))?;
+            return Ok(self.truthy(&r));
+        }
+        if !self.is_callable(target) {
+            return Err(self.type_error("Right-hand side of 'instanceof' is not callable"));
+        }
+        self.ordinary_has_instance(target, v)
+    }
+
+    /// OrdinaryHasInstance.
+    pub fn ordinary_has_instance(&mut self, c: &Value, o: &Value) -> JsResult<bool> {
+        if !self.is_callable(c) {
+            return Ok(false);
+        }
+        let Value::Object(co) = c else {
+            return Ok(false);
+        };
+        if let ObjectKind::Bound(b) = &self.obj(*co).kind {
+            let t = Value::Object(b.target);
+            return self.instance_of(o, &t);
+        }
+        let Value::Object(mut obj) = o.clone() else {
+            return Ok(false);
+        };
+        let p = self.get(*co, &PropertyKey::from_static("prototype"), c)?;
+        let Value::Object(p) = p else {
+            return Err(self.type_error("Function has non-object prototype in instanceof check"));
+        };
+        loop {
+            match self.get_prototype_of(obj)? {
+                None => return Ok(false),
+                Some(pp) if pp == p => return Ok(true),
+                Some(pp) => obj = pp,
+            }
+            self.tick(1)?;
+        }
+    }
+}
+
+fn add_private_method(list: &mut Vec<(Symbol, PrivateElement)>, name: Symbol, el: PrivateElement) {
+    if let Some((_, existing)) = list.iter_mut().find(|(k, _)| *k == name)
+        && let (PrivateElement::Accessor(g, s), PrivateElement::Accessor(ng, ns)) =
+            (existing.clone(), &el)
+    {
+        *existing = PrivateElement::Accessor(ng.or(g), ns.or(s));
+        return;
+    }
+    list.push((name, el));
+}

@@ -1,0 +1,248 @@
+//! Heap cells (objects and environments) and their tracing.
+
+use std::rc::Rc;
+
+use oxide_js_bytecode::code::ScopeInfo;
+use oxide_js_gc::{Trace, Tracer};
+
+use crate::interp::Frame;
+use crate::object::{JsObject, ObjectKind, PrivateElement};
+use crate::value::{EnvRef, JsStr, ObjRef, Value};
+
+/// A binding added at runtime by sloppy direct eval.
+#[derive(Debug, Clone)]
+pub struct DynBinding {
+    /// Name.
+    pub name: JsStr,
+    /// Value.
+    pub value: Value,
+}
+
+/// A declarative environment record.
+#[derive(Debug)]
+pub struct DeclEnv {
+    /// Layout.
+    pub scope: Rc<ScopeInfo>,
+    /// Slot values.
+    pub slots: Vec<Value>,
+    /// Bindings added by sloppy direct eval (deletable).
+    pub dynamic: Vec<DynBinding>,
+    /// Module environments: import links per slot.
+    pub imports: Vec<Option<(EnvRef, u32)>>,
+}
+
+/// Environment record kinds ([§9.1](https://tc39.es/ecma262/#sec-environment-records)).
+#[derive(Debug)]
+pub enum EnvKind {
+    /// Declarative (function, block, module, eval…).
+    Decl(DeclEnv),
+    /// Object environment (`with`).
+    Object(ObjRef),
+    /// The realm's global environment.
+    Global(u32),
+}
+
+/// An environment record.
+#[derive(Debug)]
+pub struct Env {
+    /// `[[OuterEnv]]`.
+    pub parent: Option<EnvRef>,
+    /// Kind.
+    pub kind: EnvKind,
+}
+
+/// A heap cell.
+#[derive(Debug)]
+pub enum Cell {
+    /// An object.
+    Object(JsObject),
+    /// An environment.
+    Env(Env),
+}
+
+pub(crate) fn trace_value(v: &Value, t: &mut Tracer) {
+    if let Value::Object(o) = v {
+        t.mark(o.0);
+    }
+}
+
+fn trace_obj(o: &Option<ObjRef>, t: &mut Tracer) {
+    if let Some(o) = o {
+        t.mark(o.0);
+    }
+}
+
+pub(crate) fn trace_frame(f: &Frame, t: &mut Tracer) {
+    trace_value(&f.acc, t);
+    for v in &f.regs {
+        trace_value(v, t);
+    }
+    for v in &f.args {
+        trace_value(v, t);
+    }
+    trace_value(&f.this, t);
+    trace_value(&f.new_target, t);
+    trace_obj(&f.func, t);
+    t.mark(f.env.0);
+}
+
+impl Trace for Cell {
+    fn trace(&self, t: &mut Tracer) {
+        match self {
+            Cell::Env(e) => {
+                if let Some(p) = e.parent {
+                    t.mark(p.0);
+                }
+                match &e.kind {
+                    EnvKind::Decl(d) => {
+                        for v in &d.slots {
+                            trace_value(v, t);
+                        }
+                        for b in &d.dynamic {
+                            trace_value(&b.value, t);
+                        }
+                        for (env, _) in d.imports.iter().flatten() {
+                            t.mark(env.0);
+                        }
+                    }
+                    EnvKind::Object(o) => t.mark(o.0),
+                    EnvKind::Global(_) => {}
+                }
+            }
+            Cell::Object(o) => {
+                trace_obj(&o.proto, t);
+                o.props.for_each_value(|v| trace_value(v, t));
+                for (_, p) in &o.privates {
+                    trace_private(p, t);
+                }
+                match &o.kind {
+                    ObjectKind::Ordinary
+                    | ObjectKind::Array { .. }
+                    | ObjectKind::Error(_)
+                    | ObjectKind::Boolean(_)
+                    | ObjectKind::Number(_)
+                    | ObjectKind::String(_)
+                    | ObjectKind::Symbol(_)
+                    | ObjectKind::BigInt(_)
+                    | ObjectKind::Date(_)
+                    | ObjectKind::RegExp(_) => {}
+                    ObjectKind::Function(f) => {
+                        t.mark(f.env.0);
+                        trace_obj(&f.home, t);
+                        trace_obj(&f.fields, t);
+                        for (_, p) in &f.private_methods {
+                            trace_private(p, t);
+                        }
+                    }
+                    ObjectKind::Native(n) => {
+                        for v in &n.slots {
+                            trace_value(v, t);
+                        }
+                    }
+                    ObjectKind::Bound(b) => {
+                        t.mark(b.target.0);
+                        trace_value(&b.this, t);
+                        for v in &b.args {
+                            trace_value(v, t);
+                        }
+                    }
+                    ObjectKind::Arguments(a) => {
+                        if let Some(a) = a {
+                            t.mark(a.env.0);
+                        }
+                    }
+                    ObjectKind::Map(m)
+                    | ObjectKind::Set(m)
+                    | ObjectKind::WeakMap(m)
+                    | ObjectKind::WeakSet(m) => {
+                        for (k, v) in m.entries.iter().flatten() {
+                            trace_value(k, t);
+                            trace_value(v, t);
+                        }
+                    }
+                    ObjectKind::WeakRef(v) => trace_value(v, t),
+                    ObjectKind::FinalizationRegistry(cb, cells) => {
+                        trace_value(cb, t);
+                        for (a, b, c) in cells {
+                            trace_value(a, t);
+                            trace_value(b, t);
+                            trace_value(c, t);
+                        }
+                    }
+                    ObjectKind::Promise(p) => {
+                        match &p.state {
+                            crate::object::PromiseState::Fulfilled(v)
+                            | crate::object::PromiseState::Rejected(v) => trace_value(v, t),
+                            crate::object::PromiseState::Pending => {}
+                        }
+                        for r in &p.reactions {
+                            if let Some((a, b, c)) = &r.capability {
+                                trace_value(a, t);
+                                trace_value(b, t);
+                                trace_value(c, t);
+                            }
+                            if let Some(h) = &r.handler {
+                                trace_value(h, t);
+                            }
+                        }
+                    }
+                    ObjectKind::Proxy(p) => {
+                        trace_obj(&p.target, t);
+                        trace_obj(&p.handler, t);
+                    }
+                    ObjectKind::ArrayBuffer(b) => trace_value(&b.detach_key, t),
+                    ObjectKind::TypedArray(ta) => t.mark(ta.buffer.0),
+                    ObjectKind::DataView(dv) => t.mark(dv.buffer.0),
+                    ObjectKind::Coroutine(c) => {
+                        if let Some(f) = &c.frame {
+                            trace_frame(f, t);
+                        }
+                        if let Some((a, b, c)) = &c.capability {
+                            trace_value(a, t);
+                            trace_value(b, t);
+                            trace_value(c, t);
+                        }
+                        for r in &c.queue {
+                            trace_value(&r.value, t);
+                            trace_value(&r.capability.0, t);
+                            trace_value(&r.capability.1, t);
+                            trace_value(&r.capability.2, t);
+                        }
+                    }
+                    ObjectKind::ForIn(f) => {
+                        trace_obj(&f.object, t);
+                    }
+                    ObjectKind::Namespace(_) => {}
+                    ObjectKind::Slots(_, vs) => {
+                        for v in vs {
+                            trace_value(v, t);
+                        }
+                    }
+                    ObjectKind::Host(h) => {
+                        for v in &h.slots {
+                            trace_value(v, t);
+                        }
+                        if let Some(p) = &h.payload {
+                            p.trace(&mut |v| trace_value(v, t));
+                            p.externals(&mut |e| t.external(e));
+                        }
+                        if let Some(e) = h.external {
+                            t.external(e);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn trace_private(p: &PrivateElement, t: &mut Tracer) {
+    match p {
+        PrivateElement::Field(v) => trace_value(v, t),
+        PrivateElement::Method(m) => t.mark(m.0),
+        PrivateElement::Accessor(g, s) => {
+            trace_obj(g, t);
+            trace_obj(s, t);
+        }
+    }
+}

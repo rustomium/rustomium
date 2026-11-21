@@ -1,0 +1,321 @@
+//! The renderer side of the script runtime's embedder interfaces: the
+//! script fetch host ([`ScriptHost`]) and the layout / navigation /
+//! network services ([`RendererView`]).
+//!
+//! Both are called synchronously from inside script execution, so they
+//! never call back into the page: requests that need the renderer's loop
+//! (fetches, navigations, scrolls) are queued in the [`Outbox`] and
+//! processed after the script returns. Layout queries run on the shared
+//! [`Engine`] right away (forcing a synchronous style + layout when stale).
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use rustomium_dom::{Dom, NodeId};
+use rustomium_net::NetClient;
+use rustomium_script::{
+    ElementMetrics, FetchId, FetchResponse, Host, NavigationRequest, NetRequest, NetResponse,
+    ViewHost, ViewportInfo,
+};
+use rustomium_url::Url;
+
+use crate::engine::Engine;
+
+/// How long a user gesture allows `window.open`.
+const ACTIVATION_DURATION: Duration = Duration::from_secs(5);
+
+/// Requests from scripts, handled by the renderer after script execution.
+#[derive(Debug, Default)]
+pub(crate) struct Outbox {
+    /// Script fetches (`<script src>`, module imports) with their CORS
+    /// setting.
+    pub(crate) scripts: Vec<(FetchId, String, rustomium_script::CorsSetting)>,
+    /// `fetch()` / XHR requests.
+    pub(crate) net: Vec<(u64, NetRequest)>,
+    /// Navigations, history traversals, popups and URL changes.
+    pub(crate) navigations: Vec<NavigationRequest>,
+    /// A scroll position set by the page (already applied to the engine).
+    pub(crate) scroll: Option<(f32, f32)>,
+    /// When the last user gesture (trusted click / key press) happened.
+    pub(crate) activation: Option<Instant>,
+    /// Validation messages to show (`reportValidity()`, blocked
+    /// submissions).
+    pub(crate) validity: Vec<(NodeId, String)>,
+    /// A script registered a font (`FontFace`): restyle and relayout.
+    pub(crate) fonts_changed: bool,
+    /// Frame documents to load (`<iframe src>`).
+    pub(crate) frames: Vec<(FetchId, String)>,
+    /// Text (and HTML) to put on the system clipboard.
+    pub(crate) clipboard_write: Option<(String, Option<String>)>,
+    /// `navigator.clipboard.readText()` requests.
+    pub(crate) clipboard_reads: Vec<u64>,
+    /// Calls through the host bridge (embedders).
+    pub(crate) host_calls: Vec<rustomium_script::HostCall>,
+    /// Console messages to forward to the embedder (`level`, text).
+    pub(crate) console: Vec<(String, String)>,
+}
+
+pub(crate) type SharedOutbox = Rc<RefCell<Outbox>>;
+
+/// Whether a document at `document` may load the script at `url`.
+fn script_allowed(document: &Url, url: &Url) -> bool {
+    match url.scheme() {
+        "http" | "https" => !(document.scheme() == "https" && url.scheme() == "http"),
+        "data" => true,
+        "file" => document.scheme() == "file",
+        // Embedder schemes (`app://`): only from documents of that scheme.
+        s if rustomium_net::is_custom_scheme(s) => document.scheme() == s,
+        _ => false,
+    }
+}
+
+/// Fetches classic and module scripts through the renderer's loader.
+#[derive(Debug)]
+pub(crate) struct ScriptHost {
+    pub(crate) outbox: SharedOutbox,
+    pub(crate) document: Url,
+    pub(crate) net: NetClient,
+}
+
+impl Host for ScriptHost {
+    fn fetch(&mut self, url: &str, id: FetchId) -> FetchResponse {
+        self.fetch_script(url, id, rustomium_script::CorsSetting::NoCors)
+    }
+
+    fn fetch_script(
+        &mut self,
+        url: &str,
+        id: FetchId,
+        cors: rustomium_script::CorsSetting,
+    ) -> FetchResponse {
+        match Url::parse(url) {
+            Ok(u) if script_allowed(&self.document, &u) => {
+                self.outbox.borrow_mut().scripts.push((id, u.href(), cors));
+                FetchResponse::Pending(id)
+            }
+            _ => FetchResponse::Failed,
+        }
+    }
+
+    fn fetch_sync(&mut self, url: &str) -> Option<String> {
+        let u = Url::parse(url).ok()?;
+        if !script_allowed(&self.document, &u) {
+            return None;
+        }
+        let request = match u.scheme() {
+            "file" => crate::renderer::local_subresource_request(&self.document, &u)?,
+            _ => {
+                let mut r = rustomium_net::FetchRequest::get(u.href())
+                    .with_destination(rustomium_net::Destination::Script);
+                if matches!(self.document.scheme(), "http" | "https") {
+                    // Module scripts (the synchronous path) use CORS.
+                    r.origin = Some(self.document.origin().ascii_serialization());
+                    r.mode = rustomium_net::RequestMode::Cors;
+                    r.credentials = rustomium_net::CredentialsMode::SameOrigin;
+                }
+                r
+            }
+        };
+        let response = self.net.fetch(request).ok()?;
+        // Module scripts are always UTF-8.
+        response.ok().then(|| response.text())
+    }
+
+    fn fetch_frame(&mut self, url: &str, id: FetchId) -> FetchResponse {
+        // Loaded asynchronously by the renderer's loader (see
+        // `Loader::fetch_frame`); frames share this renderer for now.
+        match Url::parse(url) {
+            Ok(u) if script_allowed(&self.document, &u) => {
+                self.outbox.borrow_mut().frames.push((id, u.href()));
+                FetchResponse::Pending(id)
+            }
+            _ => FetchResponse::Failed,
+        }
+    }
+}
+
+/// Layout queries, scrolling, navigation and networking for scripts.
+#[derive(Debug)]
+pub(crate) struct RendererView {
+    pub(crate) engine: Rc<RefCell<Engine>>,
+    pub(crate) outbox: SharedOutbox,
+    pub(crate) net: NetClient,
+    pub(crate) document: Url,
+}
+
+impl ViewHost for RendererView {
+    fn host_call(&self, call: rustomium_script::HostCall) -> bool {
+        // The renderer forwards; the embedder decides (by the document's
+        // origin) and answers later.
+        self.outbox.borrow_mut().host_calls.push(call);
+        true
+    }
+
+    fn viewport(&self) -> ViewportInfo {
+        let v = self.engine.borrow().viewport;
+        ViewportInfo {
+            width: f64::from(v.width),
+            height: f64::from(v.height),
+            device_pixel_ratio: f64::from(v.scale),
+            dark: v.dark,
+        }
+    }
+
+    fn scroll_offset(&self) -> (f64, f64) {
+        let (x, y) = self.engine.borrow().scroll;
+        (f64::from(x), f64::from(y))
+    }
+
+    fn scroll_to(&self, dom: &Dom, document: NodeId, x: f64, y: f64) {
+        let mut engine = self.engine.borrow_mut();
+        let pos = engine.clamp_scroll(dom, document, x as f32, y as f32);
+        if pos != engine.scroll {
+            engine.scroll = pos;
+            self.outbox.borrow_mut().scroll = Some(pos);
+        }
+    }
+
+    fn document_size(&self, dom: &Dom, document: NodeId) -> (f64, f64) {
+        let s = self.engine.borrow_mut().document_size(dom, document);
+        (f64::from(s.width), f64::from(s.height))
+    }
+
+    fn element_metrics(&self, dom: &Dom, document: NodeId, node: NodeId) -> Option<ElementMetrics> {
+        self.engine.borrow_mut().metrics(dom, document, node)
+    }
+
+    fn hit_test(&self, dom: &Dom, document: NodeId, x: f64, y: f64) -> Option<NodeId> {
+        self.engine
+            .borrow_mut()
+            .hit_test(dom, document, x as f32, y as f32)
+    }
+
+    fn computed_style(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+        pseudo: Option<&str>,
+    ) -> Vec<(String, String)> {
+        self.engine
+            .borrow_mut()
+            .computed_style(dom, document, node, pseudo)
+    }
+
+    fn navigate(&self, request: NavigationRequest) {
+        self.outbox.borrow_mut().navigations.push(request);
+    }
+
+    fn net_request(&self, id: u64, request: NetRequest) -> bool {
+        self.outbox.borrow_mut().net.push((id, request));
+        true
+    }
+
+    fn net_request_sync(&self, request: NetRequest) -> Result<NetResponse, String> {
+        let prepared = crate::netapi::prepare(&self.document, &request)?;
+        let response = self
+            .net
+            .fetch(prepared.request.clone())
+            .map_err(|e| e.to_string())?;
+        crate::netapi::finish(&prepared, response)
+    }
+
+    fn consume_user_activation(&self) -> bool {
+        let mut outbox = self.outbox.borrow_mut();
+        let active = outbox
+            .activation
+            .is_some_and(|t| t.elapsed() < ACTIVATION_DURATION);
+        outbox.activation = None;
+        active
+    }
+
+    fn has_user_activation(&self) -> bool {
+        self.outbox
+            .borrow()
+            .activation
+            .is_some_and(|t| t.elapsed() < ACTIVATION_DURATION)
+    }
+
+    fn caret_position(&self, dom: &Dom, document: NodeId, x: f64, y: f64) -> Option<(NodeId, u32)> {
+        let mut engine = self.engine.borrow_mut();
+        let hit = engine.hit_test(dom, document, x as f32, y as f32);
+        let tree = engine.ensure_layout(dom, document);
+        let p = crate::selection::caret_position(tree, dom, hit, x as f32, y as f32)?;
+        Some((p.node, p.offset))
+    }
+
+    fn range_rects(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        range: &rustomium_dom::RangeBounds,
+    ) -> Vec<rustomium_script::RectF> {
+        let mut engine = self.engine.borrow_mut();
+        let tree = engine.ensure_layout(dom, document);
+        crate::selection::range_rects(tree, dom, range)
+            .into_iter()
+            .map(|r| rustomium_script::RectF {
+                x: f64::from(r.x),
+                y: f64::from(r.y),
+                width: f64::from(r.width),
+                height: f64::from(r.height),
+            })
+            .collect()
+    }
+
+    fn selection_text(&self, dom: &Dom, document: NodeId) -> Option<String> {
+        let b = crate::selection::current_selection(dom, document)?;
+        let mut engine = self.engine.borrow_mut();
+        let tree = engine.ensure_layout(dom, document);
+        Some(crate::selection::rendered_text(tree, dom, &b))
+    }
+
+    fn write_clipboard(&self, text: &str, html: Option<&str>) -> bool {
+        if text.len() > crate::protocol::MAX_CLIPBOARD_LEN {
+            return false;
+        }
+        self.outbox.borrow_mut().clipboard_write = Some((text.to_owned(), html.map(str::to_owned)));
+        true
+    }
+
+    fn read_clipboard(&self, id: u64) -> bool {
+        self.outbox.borrow_mut().clipboard_reads.push(id);
+        true
+    }
+
+    fn report_validity(&self, element: NodeId, message: &str) {
+        self.outbox
+            .borrow_mut()
+            .validity
+            .push((element, message.to_owned()));
+    }
+
+    fn frame_size(&self, dom: &Dom, document: NodeId, frame: NodeId) -> Option<(f64, f64)> {
+        let r = self
+            .engine
+            .borrow_mut()
+            .frame_content_box(dom, document, frame)?;
+        Some((f64::from(r.width), f64::from(r.height)))
+    }
+
+    fn register_font(
+        &self,
+        family: &str,
+        data: &[u8],
+        descriptors: &rustomium_script::FontDescriptors,
+    ) -> Result<(), String> {
+        let face = crate::webfonts::script_face(family, descriptors);
+        let engine = self.engine.borrow();
+        engine
+            .fonts
+            .borrow_mut()
+            .register_web_font(data, &face)
+            .map_err(|e| e.to_string())?;
+        drop(engine);
+        let mut engine = self.engine.borrow_mut();
+        engine.invalidate_style();
+        self.outbox.borrow_mut().fonts_changed = true;
+        Ok(())
+    }
+}

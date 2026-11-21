@@ -1,0 +1,664 @@
+use crate::testing::{dump, tree_construction};
+use crate::{
+    DocumentMode, Dom, DomException, Namespace, NodeData, NodeType, ParseOptions, parse_document,
+    parse_fragment, serialize_children, serialize_node,
+};
+
+fn doc(input: &str) -> String {
+    tree_construction(input, None, false)
+}
+
+fn frag(context: &str, input: &str) -> String {
+    tree_construction(input, Some(context), false)
+}
+
+fn lines(expected: &[&str]) -> String {
+    expected
+        .iter()
+        .map(|l| format!("| {l}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+// ----------------------------------------------------------------------
+// Tree construction
+// ----------------------------------------------------------------------
+
+#[test]
+fn adoption_agency_misnested_b_and_p() {
+    assert_eq!(
+        doc("<b>1<p>2</b>3</p>"),
+        lines(&[
+            "<html>",
+            "  <head>",
+            "  <body>",
+            "    <b>",
+            "      \"1\"",
+            "    <p>",
+            "      <b>",
+            "        \"2\"",
+            "      \"3\"",
+        ])
+    );
+}
+
+#[test]
+fn adoption_agency_nested_anchors() {
+    assert_eq!(
+        doc("<a><p>X<a>Y</a>Z</p></a>"),
+        lines(&[
+            "<html>",
+            "  <head>",
+            "  <body>",
+            "    <a>",
+            "    <p>",
+            "      <a>",
+            "        \"X\"",
+            "      <a>",
+            "        \"Y\"",
+            "      \"Z\"",
+        ])
+    );
+}
+
+#[test]
+fn noahs_ark_keeps_three_identical_formatting_elements() {
+    assert_eq!(
+        doc("<p><b><b><b><b>x</p><p>y"),
+        lines(&[
+            "<html>",
+            "  <head>",
+            "  <body>",
+            "    <p>",
+            "      <b>",
+            "        <b>",
+            "          <b>",
+            "            <b>",
+            "              \"x\"",
+            "    <p>",
+            "      <b>",
+            "        <b>",
+            "          <b>",
+            "            \"y\"",
+        ])
+    );
+}
+
+#[test]
+fn foster_parenting_merges_text_before_the_table() {
+    assert_eq!(
+        doc("A<table>B<tr>C</tr>D</table>"),
+        lines(&[
+            "<html>",
+            "  <head>",
+            "  <body>",
+            "    \"ABCD\"",
+            "    <table>",
+            "      <tbody>",
+            "        <tr>",
+        ])
+    );
+    assert_eq!(
+        doc("<table><tr><div>x</div></tr></table>"),
+        lines(&[
+            "<html>",
+            "  <head>",
+            "  <body>",
+            "    <div>",
+            "      \"x\"",
+            "    <table>",
+            "      <tbody>",
+            "        <tr>",
+        ])
+    );
+}
+
+#[test]
+fn template_contents_live_in_a_separate_fragment() {
+    assert_eq!(
+        doc("<template><td>x</td></template>"),
+        lines(&[
+            "<html>",
+            "  <head>",
+            "    <template>",
+            "      content",
+            "        <td>",
+            "          \"x\"",
+            "  <body>",
+        ])
+    );
+    let (dom, document) = Dom::parse_html("<template><p>x</p></template>", ParseOptions::default());
+    let template = dom
+        .descendants(document)
+        .find(|&n| dom.is_html_element(n, "template"))
+        .expect("template");
+    assert!(!dom.has_children(template));
+    let contents = dom.template_contents(template).expect("contents");
+    assert_eq!(dom.node_type(contents), NodeType::DocumentFragment);
+    assert!(
+        matches!(dom.data(contents), NodeData::DocumentFragment { host: Some(h) } if *h == template)
+    );
+    assert_ne!(dom.node_document(contents), document);
+    let p = dom.first_child(contents).expect("p");
+    assert_eq!(dom.node_document(p), dom.node_document(contents));
+    assert_eq!(serialize_children(&dom, template), "<p>x</p>");
+}
+
+#[test]
+fn fragment_parsing_uses_the_context_element() {
+    assert_eq!(frag("tr", "<td>x"), lines(&["<td>", "  \"x\""]));
+    assert_eq!(
+        frag("select", "<option>a<input>b"),
+        lines(&["<option>", "  \"ab\""])
+    );
+    assert_eq!(frag("textarea", "<b>x</b>"), lines(&["\"<b>x</b>\""]));
+    assert_eq!(frag("template", "<td>x"), lines(&["<td>", "  \"x\""]));
+    assert_eq!(
+        frag("svg svg", "<path/><div>"),
+        lines(&["<svg path>", "<div>"])
+    );
+    assert_eq!(frag("body", "</html><!--c-->"), lines(&["<!-- c -->"]));
+}
+
+#[test]
+fn fragment_result_belongs_to_the_context_document() {
+    let mut dom = Dom::new();
+    let document = dom.create_document();
+    let div = dom.create_html_element(document, "div");
+    let before = dom.len();
+    let fragment = parse_fragment(&mut dom, div, "<p>a</p><template><b></b></template>");
+    assert_eq!(dom.node_document(fragment), document);
+    let p = dom.first_child(fragment).expect("p");
+    assert_eq!(dom.node_document(p), document);
+    assert_eq!(
+        serialize_children(&dom, fragment),
+        "<p>a</p><template><b></b></template>"
+    );
+    // fragment, p, "a", template, its contents and b; the temporary
+    // document and root are freed; plus the template contents owner doc.
+    assert_eq!(dom.len(), before + 7);
+}
+
+#[test]
+fn quirks_mode_is_determined_from_the_doctype() {
+    let mode = |input: &str| {
+        let (dom, d) = Dom::parse_html(input, ParseOptions::default());
+        dom.document_mode(d)
+    };
+    assert_eq!(mode("<!DOCTYPE html>"), DocumentMode::NoQuirks);
+    assert_eq!(mode("<p>no doctype"), DocumentMode::Quirks);
+    assert_eq!(
+        mode("<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Transitional//EN\">"),
+        DocumentMode::LimitedQuirks
+    );
+    assert_eq!(
+        mode("<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 3.2 Final//EN\">"),
+        DocumentMode::Quirks
+    );
+    // In quirks mode <table> does not close an open <p>.
+    assert_eq!(
+        doc("<p><table>"),
+        lines(&["<html>", "  <head>", "  <body>", "    <p>", "      <table>"])
+    );
+    assert_eq!(
+        doc("<!DOCTYPE html><p><table>"),
+        lines(&[
+            "<!DOCTYPE html>",
+            "<html>",
+            "  <head>",
+            "  <body>",
+            "    <p>",
+            "    <table>"
+        ])
+    );
+}
+
+#[test]
+fn scripting_flag_controls_noscript() {
+    assert_eq!(
+        tree_construction("<noscript><p>x</p></noscript>", None, true),
+        lines(&[
+            "<html>",
+            "  <head>",
+            "    <noscript>",
+            "      \"<p>x</p>\"",
+            "  <body>"
+        ])
+    );
+    assert_eq!(
+        tree_construction("<noscript><p>x</p></noscript>", None, false),
+        lines(&[
+            "<html>",
+            "  <head>",
+            "    <noscript>",
+            "  <body>",
+            "    <p>",
+            "      \"x\""
+        ])
+    );
+}
+
+#[test]
+fn foreign_content_name_and_attribute_adjustments() {
+    assert_eq!(
+        doc(
+            "<svg viewbox=1 xlink:href=a><foreignobject><p>x</p></foreignobject></svg><math definitionurl=u></math>"
+        ),
+        lines(&[
+            "<html>",
+            "  <head>",
+            "  <body>",
+            "    <svg svg>",
+            "      viewBox=\"1\"",
+            "      xlink href=\"a\"",
+            "      <svg foreignObject>",
+            "        <p>",
+            "          \"x\"",
+            "    <math math>",
+            "      definitionURL=\"u\"",
+        ])
+    );
+}
+
+#[test]
+fn processing_instructions_and_comments_before_html() {
+    assert_eq!(
+        doc("<?x y><!--c--><p>"),
+        lines(&[
+            "<?x y?>",
+            "<!-- c -->",
+            "<html>",
+            "  <head>",
+            "  <body>",
+            "    <p>"
+        ])
+    );
+}
+
+#[test]
+fn deep_nesting_does_not_overflow_the_stack() {
+    let input = "<div>".repeat(50_000);
+    let (dom, document) = Dom::parse_html(&input, ParseOptions::default());
+    let html = serialize_children(&dom, document);
+    assert!(html.starts_with("<html><head></head><body><div><div>"));
+    assert_eq!(dump(&dom, document).lines().count(), 50_003);
+    drop(dom);
+    let svg = format!("<svg>{}", "<g>".repeat(20_000));
+    assert!(doc(&svg).ends_with("<svg g>"));
+}
+
+#[test]
+fn never_panics_on_odd_input() {
+    for input in [
+        "",
+        "\0",
+        "<",
+        "</",
+        "<!",
+        "<?",
+        "<table><td><table></td>",
+        "<frameset></frameset><noframes>",
+        "<template><frameset>",
+        "<math><annotation-xml encoding=text/html><svg><desc><td>",
+        "<select><select><option><optgroup><hr>",
+        "</br></p><body><html>",
+        "<a><table><a>",
+        "<b><table><td></b><i></table>x",
+    ] {
+        let _ = doc(input);
+        for context in [
+            "td", "table", "select", "svg svg", "math mi", "template", "html", "frameset",
+        ] {
+            let _ = frag(context, input);
+        }
+    }
+}
+
+// ----------------------------------------------------------------------
+// DOM core
+// ----------------------------------------------------------------------
+
+#[test]
+fn mutation_algorithms() {
+    let mut dom = Dom::new();
+    let d = dom.create_document();
+    let html = dom.create_html_element(d, "html");
+    dom.append_child(d, html).unwrap();
+    let a = dom.create_html_element(d, "a");
+    let b = dom.create_html_element(d, "b");
+    let c = dom.create_html_element(d, "c");
+    dom.append_child(html, a).unwrap();
+    dom.append_child(html, c).unwrap();
+    dom.insert_before(html, b, Some(c)).unwrap();
+    assert_eq!(dom.children(html).collect::<Vec<_>>(), vec![a, b, c]);
+    assert_eq!(dom.children(html).rev().collect::<Vec<_>>(), vec![c, b, a]);
+    assert_eq!(dom.index(c), 2);
+
+    // Inserting a node before itself is a no-op move.
+    dom.insert_before(html, b, Some(b)).unwrap();
+    assert_eq!(dom.children(html).collect::<Vec<_>>(), vec![a, b, c]);
+
+    let x = dom.create_text(d, "x");
+    assert_eq!(dom.replace_child(html, x, b), Ok(b));
+    assert_eq!(dom.parent(b), None);
+    assert_eq!(dom.children(html).collect::<Vec<_>>(), vec![a, x, c]);
+    assert_eq!(dom.remove_child(html, a), Ok(a));
+    assert_eq!(dom.remove_child(html, a), Err(DomException::NotFoundError));
+
+    // A fragment's children move, the fragment is left empty.
+    let f = dom.create_document_fragment(d);
+    let f1 = dom.create_comment(d, "1");
+    let f2 = dom.create_comment(d, "2");
+    dom.append_child(f, f1).unwrap();
+    dom.append_child(f, f2).unwrap();
+    dom.insert_before(html, f, Some(c)).unwrap();
+    assert!(!dom.has_children(f));
+    assert_eq!(dom.children(html).collect::<Vec<_>>(), vec![x, f1, f2, c]);
+}
+
+#[test]
+fn pre_insert_validity() {
+    let mut dom = Dom::new();
+    let d = dom.create_document();
+    let html = dom.create_html_element(d, "html");
+    dom.append_child(d, html).unwrap();
+    let body = dom.create_html_element(d, "body");
+    dom.append_child(html, body).unwrap();
+    let text = dom.create_text(d, "t");
+    let other = dom.create_html_element(d, "div");
+    let doctype = dom.create_document_type(d, "html", "", "");
+    let d2 = dom.create_document();
+
+    use DomException::{HierarchyRequestError, NotFoundError};
+    assert_eq!(dom.append_child(d, text), Err(HierarchyRequestError));
+    assert_eq!(dom.append_child(d, other), Err(HierarchyRequestError));
+    assert_eq!(dom.append_child(body, html), Err(HierarchyRequestError));
+    assert_eq!(dom.append_child(body, body), Err(HierarchyRequestError));
+    assert_eq!(dom.append_child(body, d2), Err(HierarchyRequestError));
+    assert_eq!(dom.append_child(body, doctype), Err(HierarchyRequestError));
+    assert_eq!(dom.append_child(text, other), Err(HierarchyRequestError));
+    assert_eq!(
+        dom.insert_before(html, other, Some(text)),
+        Err(NotFoundError)
+    );
+    // A doctype may not follow the document element...
+    assert_eq!(dom.append_child(d, doctype), Err(HierarchyRequestError));
+    // ...but may precede it.
+    assert_eq!(dom.insert_before(d, doctype, Some(html)), Ok(doctype));
+    assert_eq!(dom.doctype(d), Some(doctype));
+    assert_eq!(dom.document_element(d), Some(html));
+    // An element may not be inserted before the doctype.
+    dom.remove(html);
+    assert_eq!(
+        dom.insert_before(d, html, Some(doctype)),
+        Err(HierarchyRequestError)
+    );
+    assert_eq!(dom.append_child(d, html), Ok(html));
+}
+
+#[test]
+fn template_contents_are_host_including_ancestors() {
+    let (mut dom, document) =
+        Dom::parse_html("<template><div></div></template>", ParseOptions::default());
+    let template = dom
+        .descendants(document)
+        .find(|&n| dom.is_html_element(n, "template"))
+        .unwrap();
+    let contents = dom.template_contents(template).unwrap();
+    let div = dom.first_child(contents).unwrap();
+    assert!(dom.is_host_including_inclusive_ancestor(template, div));
+    assert_eq!(
+        dom.append_child(div, template),
+        Err(DomException::HierarchyRequestError)
+    );
+}
+
+#[test]
+fn adopt_moves_nodes_between_documents() {
+    let mut dom = Dom::new();
+    let d1 = dom.create_document();
+    let d2 = dom.create_document();
+    let div = dom.create_html_element(d1, "div");
+    let template = dom.create_html_element(d1, "template");
+    let inner = dom.create_text(d1, "x");
+    dom.append_child(div, template).unwrap();
+    let contents = dom.template_contents(template).unwrap();
+    dom.append_child(contents, inner).unwrap();
+    let body = dom.create_html_element(d2, "body");
+    dom.append_child(body, div).unwrap();
+    assert_eq!(dom.node_document(div), d2);
+    assert_eq!(dom.node_document(template), d2);
+    let owner2 = dom.template_contents_owner_document(d2);
+    assert_eq!(dom.node_document(contents), owner2);
+    assert_eq!(dom.node_document(inner), owner2);
+}
+
+#[test]
+fn traversal_iterators() {
+    let (dom, document) = Dom::parse_html("<p>a<b>c</b></p><i>", ParseOptions::default());
+    let names: Vec<String> = dom
+        .descendants(document)
+        .map(|n| match dom.data(n) {
+            NodeData::Element(e) => e.local_name.to_string(),
+            NodeData::Text(t) => format!("#{t}"),
+            NodeData::Document(_) => "#document".to_owned(),
+            other => format!("{:?}", other.node_type()),
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "#document",
+            "html",
+            "head",
+            "body",
+            "p",
+            "#a",
+            "b",
+            "#c",
+            "i"
+        ]
+    );
+    let c = dom
+        .descendants(document)
+        .find(|&n| dom.character_data(n) == Some("c"))
+        .unwrap();
+    let ancestors: Vec<_> = dom.ancestors(c).collect();
+    assert_eq!(ancestors.len(), 5);
+    assert_eq!(dom.root(c), document);
+    let body = dom
+        .parent(dom.parent(dom.parent(c).unwrap()).unwrap())
+        .unwrap();
+    assert_eq!(dom.text_content(body).as_deref(), Some("ac"));
+    assert_eq!(dom.element_children(body).count(), 2);
+}
+
+#[test]
+fn attributes() {
+    let mut dom = Dom::new();
+    let d = dom.create_document();
+    let e = dom.create_html_element(d, "div");
+    assert!(dom.set_attribute(e, "ID", "a"));
+    assert_eq!(dom.get_attribute(e, "id"), Some("a"));
+    dom.set_attribute(e, "id", "b");
+    assert_eq!(dom.element(e).unwrap().attributes.len(), 1);
+    dom.set_attribute_ns(e, Some(Namespace::XLink), Some("xlink"), "href", "#x");
+    assert_eq!(dom.get_attribute(e, "xlink:href"), Some("#x"));
+    assert_eq!(
+        dom.element(e)
+            .unwrap()
+            .attribute_ns(Some(&Namespace::XLink), "href"),
+        Some("#x")
+    );
+    assert_eq!(dom.remove_attribute(e, "id").as_deref(), Some("b"));
+    assert!(!dom.has_attribute(e, "id"));
+}
+
+#[test]
+fn serializer() {
+    let (dom, document) = Dom::parse_html(
+        "<!DOCTYPE html><p title='a\"&amp;<>\u{a0}'>x &amp; y &lt; z\u{a0}<br><img src=i></p>\
+         <script>a<b && c</script><!--c--><svg><a xlink:href=u xml:lang=en></a></svg>\
+         <template><b>t</b></template><textarea>&lt;</textarea>",
+        ParseOptions::default(),
+    );
+    assert_eq!(
+        serialize_children(&dom, document),
+        "<!DOCTYPE html><html><head></head><body>\
+         <p title=\"a&quot;&amp;&lt;&gt;&nbsp;\">x &amp; y &lt; z&nbsp;<br><img src=\"i\"></p>\
+         <script>a<b && c</script><!--c--><svg><a xlink:href=\"u\" xml:lang=\"en\"></a></svg>\
+         <template><b>t</b></template><textarea>&lt;</textarea></body></html>"
+    );
+    let p = dom
+        .descendants(document)
+        .find(|&n| dom.is_html_element(n, "p"))
+        .unwrap();
+    assert!(serialize_node(&dom, p).starts_with("<p title="));
+    let br = dom
+        .descendants(document)
+        .find(|&n| dom.is_html_element(n, "br"))
+        .unwrap();
+    assert_eq!(serialize_children(&dom, br), "");
+
+    let mut dom = Dom::new();
+    let d = dom.create_document();
+    let pi = dom.create_processing_instruction(d, "xml-stylesheet", "href=a");
+    let f = dom.create_document_fragment(d);
+    dom.append_child(f, pi).unwrap();
+    assert_eq!(serialize_children(&dom, f), "<?xml-stylesheet href=a?>");
+}
+
+#[test]
+fn clone_node_copies_subtrees_and_template_contents() {
+    let (mut dom, document) = Dom::parse_html(
+        "<div id=a>x<template><i>t</i></template></div>",
+        ParseOptions::default(),
+    );
+    let div = dom
+        .descendants(document)
+        .find(|&n| dom.is_html_element(n, "div"))
+        .unwrap();
+    let shallow = dom.clone_node(div, false);
+    assert!(!dom.has_children(shallow));
+    assert_eq!(dom.get_attribute(shallow, "id"), Some("a"));
+    let deep = dom.clone_node(div, true);
+    assert_eq!(serialize_node(&dom, deep), serialize_node(&dom, div));
+    assert_eq!(dom.parent(deep), None);
+}
+
+#[test]
+fn garbage_collection_frees_unreachable_nodes() {
+    let mut dom = Dom::new();
+    let document = parse_document(&mut dom, "<p>a</p><div>b</div>", ParseOptions::default());
+    let total = dom.len();
+    let div = dom
+        .descendants(document)
+        .find(|&n| dom.is_html_element(n, "div"))
+        .unwrap();
+    let b = dom.first_child(div).unwrap();
+    dom.remove(div);
+    // Nothing is freed while the detached subtree is still a root.
+    assert_eq!(dom.collect_garbage([document, div]), 0);
+    assert_eq!(dom.collect_garbage([document]), 2);
+    assert!(!dom.contains(div) && !dom.contains(b));
+    assert_eq!(dom.len(), total - 2);
+    // A reflector keeps a node alive.
+    let span = dom.create_html_element(document, "span");
+    dom.set_reflector(span, Some(crate::Reflector(7)));
+    assert_eq!(dom.collect_garbage([document]), 0);
+    let mut edges = Vec::new();
+    dom.trace_node(span, &mut |n| edges.push(n));
+    assert_eq!(edges, vec![document]);
+}
+
+mod ranges {
+    use crate::range::{BoundaryPoint, RangeBounds};
+    use crate::{Dom, ParseOptions, parse_document};
+    use std::cmp::Ordering;
+
+    fn doc(html: &str) -> (Dom, crate::NodeId) {
+        let mut dom = Dom::new();
+        let d = parse_document(&mut dom, html, ParseOptions::default());
+        (dom, d)
+    }
+
+    fn by_id(dom: &Dom, root: crate::NodeId, id: &str) -> crate::NodeId {
+        dom.descendants(root)
+            .find(|&n| dom.get_attribute(n, "id") == Some(id))
+            .expect("element")
+    }
+
+    #[test]
+    fn boundary_point_order_and_live_updates() {
+        let (mut dom, d) = doc("<p id=p>ab<b id=b>cd</b>ef</p>");
+        let p = by_id(&dom, d, "p");
+        let b = by_id(&dom, d, "b");
+        let t1 = dom.first_child(p).expect("text");
+        let t2 = dom.first_child(b).expect("text");
+        assert_eq!(
+            dom.compare_points(BoundaryPoint::new(t1, 1), BoundaryPoint::new(t2, 0)),
+            Ordering::Less
+        );
+        assert_eq!(
+            dom.compare_points(BoundaryPoint::new(p, 2), BoundaryPoint::new(t2, 1)),
+            Ordering::Greater
+        );
+        let r = dom.create_live_range(RangeBounds {
+            start: BoundaryPoint::new(t1, 1),
+            end: BoundaryPoint::new(p, 3),
+        });
+        // Inserting before the end's child index shifts it.
+        let x = dom.create_html_element(d, "i");
+        dom.insert(x, p, Some(b));
+        assert_eq!(r.get().end, BoundaryPoint::new(p, 4));
+        // Removing a node containing the start moves it to the parent.
+        dom.remove(b);
+        assert_eq!(r.get().end, BoundaryPoint::new(p, 3));
+        // Replacing data adjusts offsets after the change.
+        dom.replace_data(t1, 0, 0, "XYZ");
+        assert_eq!(r.get().start, BoundaryPoint::new(t1, 4));
+        dom.replace_data(t1, 2, 3, "");
+        assert_eq!(r.get().start, BoundaryPoint::new(t1, 2));
+        // A removed subtree pulls the start out with it.
+        dom.remove(t1);
+        assert_eq!(r.get().start, BoundaryPoint::new(p, 0));
+    }
+
+    #[test]
+    fn serialize_range_and_selection() {
+        let (mut dom, d) = doc("<p id=p>ab<b id=b>c&amp;d</b>ef</p>");
+        let p = by_id(&dom, d, "p");
+        let b = by_id(&dom, d, "b");
+        let t1 = dom.first_child(p).expect("text");
+        let t3 = dom.last_child(p).expect("text");
+        let bounds = RangeBounds {
+            start: BoundaryPoint::new(t1, 1),
+            end: BoundaryPoint::new(t3, 1),
+        };
+        assert_eq!(dom.serialize_range(&bounds), "b<b id=\"b\">c&amp;d</b>e");
+        dom.set_selection(d, Some(bounds), crate::SelectionDirection::Backwards);
+        let s = dom.selection(d).expect("selection");
+        assert_eq!(s.anchor(), Some(BoundaryPoint::new(t3, 1)));
+        assert_eq!(s.focus(), Some(BoundaryPoint::new(t1, 1)));
+        assert_eq!(dom.node_length(b), 1);
+    }
+
+    #[test]
+    fn top_layer_and_inertness() {
+        let (mut dom, d) = doc(
+            "<div id=x inert><span id=s>a</span></div><dialog id=g open>b</dialog><p id=o>c</p>",
+        );
+        let s = by_id(&dom, d, "s");
+        let g = by_id(&dom, d, "g");
+        let o = by_id(&dom, d, "o");
+        assert!(dom.is_inert(s));
+        assert!(!dom.is_inert(o));
+        dom.top_layer_add(g);
+        dom.set_modal(g, true);
+        assert!(dom.is_modal(g) && dom.in_top_layer(g));
+        assert!(dom.is_inert(o) && !dom.is_inert(g));
+        // Removing `open` closes the modal state.
+        dom.remove_attribute(g, "open");
+        assert!(!dom.is_modal(g) && !dom.is_inert(o));
+    }
+}

@@ -1,0 +1,27 @@
+[package]
+name = "rustomium-sandbox"
+description = "OS sandboxes: Windows restricted tokens/AppContainer, Linux seccomp/namespaces, macOS Seatbelt."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+rustomium-base.workspace = true
+rustomium-ipc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock.workspace = true
+libc.workspace = true
+seccompiler.workspace = true
+
+[dev-dependencies]
+serde.workspace = true

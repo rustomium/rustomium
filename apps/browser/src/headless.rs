@@ -1,0 +1,188 @@
+//! `rustomium --screenshot out.png [options] <url>`: loads a page headlessly
+//! and renders it with the CPU rasterizer.
+
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use rustomium_gfx::{CpuRenderer, DisplayList, Size};
+use rustomium_net::{NetConfig, SiteLock};
+use rustomium_renderer::{NavigationId, RendererOptions, Viewport, load_blocking};
+use rustomium_text::FontContext;
+use rustomium_ui::{
+    BrowserShell, PageView, ScreenshotOptions, ShellOptions, TabInfo, Theme, render_shell,
+};
+
+/// Options for [`screenshot_url`].
+#[derive(Debug)]
+pub(crate) struct UrlScreenshot {
+    pub(crate) url: String,
+    pub(crate) output: String,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) scale: f32,
+    pub(crate) dark: bool,
+    pub(crate) content_only: bool,
+    pub(crate) full_page: bool,
+    pub(crate) custom_frame: bool,
+    pub(crate) timeout: Duration,
+    pub(crate) renderer: RendererOptions,
+}
+
+/// Tallest full-page screenshot, in CSS px.
+const MAX_FULL_PAGE_HEIGHT: f32 = 16_000.0;
+
+pub(crate) fn screenshot_url(o: &UrlScreenshot) -> ExitCode {
+    let start = Instant::now();
+    let net = match crate::process::launch_network(NetConfig::default()) {
+        Ok(n) => n,
+        Err(e) => {
+            eprintln!("rustomium: cannot start the network service: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let lock = SiteLock::for_url_str(&o.url);
+    let renderer = match crate::process::spawn_renderer(&net, lock, o.renderer, None) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("rustomium: cannot start a renderer: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let theme = if o.dark {
+        Theme::dark()
+    } else {
+        Theme::light()
+    };
+    let mut shell = (!o.content_only).then(|| {
+        let mut shell = BrowserShell::new(ShellOptions {
+            theme: theme.clone(),
+            custom_frame: o.custom_frame,
+            fonts: FontContext::bundled_only(),
+        });
+        shell.set_size(Size::new(o.width as f32, o.height as f32));
+        shell.set_tabs(vec![TabInfo::with_url(&o.url, &o.url)], 0);
+        shell
+    });
+    let viewport = match shell.as_mut() {
+        Some(s) => {
+            let r = s.content_rect();
+            Viewport {
+                width: r.width(),
+                height: r.height(),
+                scale: o.scale,
+                dark: o.dark,
+            }
+        }
+        None => Viewport {
+            width: o.width as f32,
+            height: o.height as f32,
+            scale: o.scale,
+            dark: o.dark,
+        },
+    }
+    .sanitized();
+    let outcome = load_blocking(&renderer, NavigationId(1), &o.url, viewport, o.timeout);
+    eprintln!(
+        "rustomium: {} {:?} — first frame {}, load {}{}",
+        if outcome.url.is_empty() {
+            &o.url
+        } else {
+            &outcome.url
+        },
+        outcome.title,
+        outcome
+            .first_frame
+            .map_or("-".into(), |d| format!("{} ms", d.as_millis())),
+        outcome
+            .load_time
+            .map_or("-".into(), |d| format!("{} ms", d.as_millis())),
+        if outcome.complete {
+            ""
+        } else {
+            " (timed out, rendering what arrived)"
+        }
+    );
+    if renderer.is_out_of_process() {
+        eprintln!(
+            "rustomium: renderer process {} — frame transfer: {}",
+            renderer.pid().unwrap_or(0),
+            renderer.frame_stats()
+        );
+    }
+    let _ = renderer.shutdown();
+    let Some(frame) = outcome.frame else {
+        eprintln!("rustomium: no frame was rendered for {}", o.url);
+        return ExitCode::FAILURE;
+    };
+    let image = match shell.as_mut() {
+        None => {
+            let height = if o.full_page {
+                frame
+                    .document_height
+                    .clamp(viewport.height, MAX_FULL_PAGE_HEIGHT)
+            } else {
+                viewport.height
+            };
+            let mut list = DisplayList::new();
+            list.push_list(Arc::clone(&frame.list));
+            let w = (viewport.width * o.scale).round() as u32;
+            let h = (height * o.scale).round() as u32;
+            CpuRenderer::new().render(&list, w, h, o.scale, frame.background)
+        }
+        Some(shell) => {
+            let id = shell.tabs()[0].id;
+            let title = if outcome.title.is_empty() {
+                outcome.url.clone()
+            } else {
+                outcome.title.clone()
+            };
+            shell.set_tab_title(id, &title);
+            shell.set_tab_url(id, &outcome.url);
+            shell.set_page(
+                id,
+                Some(PageView {
+                    list: frame.list.clone(),
+                    document_size: Size::new(frame.document_width, frame.document_height),
+                    background: frame.background,
+                    scroll_regions: frame.scroll_regions.clone(),
+                }),
+            );
+            render_shell(
+                shell,
+                &ScreenshotOptions {
+                    width: o.width,
+                    height: o.height,
+                    scale: o.scale,
+                    theme,
+                    custom_frame: o.custom_frame,
+                },
+            )
+        }
+    };
+    match image.save_png(&o.output) {
+        Ok(()) => {
+            println!(
+                "rustomium: wrote {}x{} screenshot of {} to {} in {} ms",
+                image.width,
+                image.height,
+                if outcome.url.is_empty() {
+                    &o.url
+                } else {
+                    &outcome.url
+                },
+                o.output,
+                start.elapsed().as_millis()
+            );
+            if outcome.complete {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(2)
+            }
+        }
+        Err(e) => {
+            eprintln!("rustomium: cannot write {}: {e}", o.output);
+            ExitCode::FAILURE
+        }
+    }
+}

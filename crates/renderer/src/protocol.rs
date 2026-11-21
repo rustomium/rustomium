@@ -1,0 +1,787 @@
+//! Messages between the browser and a renderer.
+//!
+//! Everything here crosses the process boundary through `rustomium-ipc`,
+//! so it is plain serializable data. Display lists reference shared font
+//! and image blobs: in-process renderers put them into a
+//! [`crate::FrameSlot`] directly, renderer processes send them encoded
+//! ([`FromRenderer::Frame`], through shared memory, see [`crate::remote`]);
+//! either way [`FromRenderer::FrameReady`] announces them.
+//!
+//! Coordinates are CSS px. Document coordinates have their origin at the
+//! top-left corner of the document (scroll offset not applied).
+
+use rustomium_ipc::{Validate, ValidationError};
+use serde::{Deserialize, Serialize};
+
+/// Identifies one navigation request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct NavigationId(pub u64);
+
+/// Size and scale of the renderer's viewport.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Viewport {
+    /// Width in CSS px.
+    pub width: f32,
+    /// Height in CSS px.
+    pub height: f32,
+    /// Device pixels per CSS px (selects `srcset` candidates).
+    pub scale: f32,
+    /// Whether the user prefers a dark colour scheme.
+    pub dark: bool,
+}
+
+impl Default for Viewport {
+    fn default() -> Self {
+        Viewport {
+            width: 800.0,
+            height: 600.0,
+            scale: 1.0,
+            dark: false,
+        }
+    }
+}
+
+impl Viewport {
+    /// The viewport with sizes clamped to sane, finite values.
+    pub fn sanitized(self) -> Viewport {
+        let clamp = |v: f32, lo: f32, hi: f32, default: f32| {
+            if v.is_finite() {
+                v.clamp(lo, hi)
+            } else {
+                default
+            }
+        };
+        Viewport {
+            width: clamp(self.width, 1.0, 16_384.0, 800.0),
+            height: clamp(self.height, 1.0, 16_384.0, 600.0),
+            scale: clamp(self.scale, 0.25, 8.0, 1.0),
+            dark: self.dark,
+        }
+    }
+}
+
+/// Options fixed for the lifetime of a renderer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RendererOptions {
+    /// Use system fonts (otherwise only the bundled font, for deterministic tests).
+    pub system_fonts: bool,
+    /// Run page scripts (`false`: parse with the scripting flag off, so
+    /// `<noscript>` content shows).
+    pub javascript: bool,
+    /// Print `console.*` output and script errors to stderr.
+    pub logging: bool,
+}
+
+impl Default for RendererOptions {
+    fn default() -> Self {
+        RendererOptions {
+            system_fonts: true,
+            javascript: true,
+            logging: false,
+        }
+    }
+}
+
+/// Settings of an embedding application (`rustomium-webview`), sent once
+/// with [`ToRenderer::Embedder`] right after [`ToRenderer::Init`]. The
+/// browser never sends it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmbedderSettings {
+    /// Report `console.*` output and script errors with
+    /// [`FromRenderer::Console`].
+    pub forward_console: bool,
+    /// Install the host bridge (`rustomium_bindings::host_bridge`) under
+    /// this global name in every scripted document; needed for
+    /// [`ToRenderer::EvaluateJs`], [`ToRenderer::HostReply`] and
+    /// [`ToRenderer::PostMessage`].
+    pub host_bridge: Option<String>,
+}
+
+/// A mouse button, for clicks on content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MouseButton {
+    /// Left / primary.
+    Primary,
+    /// Middle / wheel.
+    Middle,
+    /// Right / secondary (context menu).
+    Secondary,
+}
+
+impl MouseButton {
+    /// The DOM `MouseEvent.button` value.
+    pub fn dom_button(self) -> i16 {
+        match self {
+            MouseButton::Primary => 0,
+            MouseButton::Middle => 1,
+            MouseButton::Secondary => 2,
+        }
+    }
+
+    /// The DOM `MouseEvent.buttons` bit.
+    pub fn dom_buttons_bit(self) -> u16 {
+        match self {
+            MouseButton::Primary => 1,
+            MouseButton::Secondary => 2,
+            MouseButton::Middle => 4,
+        }
+    }
+}
+
+/// Modifier keys held during an input event.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClickModifiers {
+    /// The platform command key: Control (Command on macOS). Selects new
+    /// tab dispositions for links.
+    pub command: bool,
+    /// Shift.
+    pub shift: bool,
+    /// Control (`ctrlKey`).
+    #[serde(default)]
+    pub ctrl: bool,
+    /// Alt / Option (`altKey`).
+    #[serde(default)]
+    pub alt: bool,
+    /// Windows / Command / Super (`metaKey`).
+    #[serde(default)]
+    pub meta: bool,
+}
+
+/// Where a link should open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Disposition {
+    /// Replace the current page.
+    CurrentTab,
+    /// A new tab in the background.
+    NewBackgroundTab,
+    /// A new tab that is activated.
+    NewForegroundTab,
+}
+
+/// An editing command from the browser UI (shortcut or context menu).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EditCommand {
+    /// Copy the selection (`copy` event, then the clipboard).
+    Copy,
+    /// Cut the selection.
+    Cut,
+    /// Paste clipboard contents read by the browser (`paste` event, then
+    /// insertion into editable content).
+    Paste {
+        /// `text/plain`.
+        text: String,
+        /// `text/html`, if the clipboard has it.
+        html: Option<String>,
+    },
+    /// Select all.
+    SelectAll,
+}
+
+/// Messages from the browser to a renderer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ToRenderer {
+    /// First message: claims the side-channel resources registered under
+    /// `token` (see [`crate::spawn_renderer`]).
+    Init {
+        /// Handoff token (in-process renderers).
+        token: u64,
+        /// Options.
+        options: RendererOptions,
+        /// The network connection and frame buffer of a renderer process
+        /// (see [`crate::remote`]).
+        remote: Option<crate::remote::RemoteResources>,
+    },
+    /// The browser has copied the frame out of the shared frame buffer
+    /// (renderer processes, see [`crate::remote`]).
+    FrameAck {
+        /// The frame number.
+        frame: u64,
+    },
+    /// Load `url` (absolute) as a new document.
+    Navigate {
+        /// Id echoed in replies.
+        id: NavigationId,
+        /// The URL.
+        url: String,
+    },
+    /// Load `url` with a POST request (a form submission the renderer asked
+    /// for with [`FromRenderer::NavigatePost`]).
+    NavigatePost {
+        /// Id echoed in replies.
+        id: NavigationId,
+        /// The URL (HTTP(S)).
+        url: String,
+        /// The request body.
+        body: Vec<u8>,
+        /// The body's `Content-Type`.
+        content_type: String,
+    },
+    /// Stop loading the current document.
+    Stop,
+    /// The viewport changed.
+    Resize(Viewport),
+    /// The browser scrolled the document to this offset.
+    Scroll {
+        /// Horizontal offset.
+        x: f32,
+        /// Vertical offset.
+        y: f32,
+    },
+    /// The pointer moved to this document position (`None`: left the content).
+    PointerMove(Option<(f32, f32)>),
+    /// A click at a document position.
+    Click {
+        /// X.
+        x: f32,
+        /// Y.
+        y: f32,
+        /// Button.
+        button: MouseButton,
+        /// Modifiers.
+        modifiers: ClickModifiers,
+    },
+    /// A mouse button was pressed or released over the content (document
+    /// position).
+    MouseButton {
+        /// Pressed (`true`) or released.
+        down: bool,
+        /// X.
+        x: f32,
+        /// Y.
+        y: f32,
+        /// Button.
+        button: MouseButton,
+        /// Modifiers.
+        modifiers: ClickModifiers,
+    },
+    /// A key was pressed or released while the content had focus.
+    Key {
+        /// Pressed (`true`) or released.
+        down: bool,
+        /// The DOM `key` value (`"a"`, `"Enter"`, `"ArrowDown"`, ...).
+        key: String,
+        /// The DOM `code` value (`"KeyA"`, `"Enter"`, ...).
+        code: String,
+        /// Text produced by the key press, if any.
+        text: Option<String>,
+        /// Modifiers.
+        modifiers: ClickModifiers,
+        /// Auto-repeat.
+        repeat: bool,
+    },
+    /// A wheel / touchpad scroll over the content. The browser scrolls the
+    /// document itself; this only informs the page (`wheel` listeners are
+    /// passive).
+    Wheel {
+        /// X (document position).
+        x: f32,
+        /// Y (document position).
+        y: f32,
+        /// Horizontal delta in px.
+        dx: f32,
+        /// Vertical delta in px.
+        dy: f32,
+        /// Modifiers.
+        modifiers: ClickModifiers,
+    },
+    /// An editing command (copy, cut, paste, select all).
+    Edit(EditCommand),
+    /// The answer to [`FromRenderer::ReadClipboard`] (`None`: denied).
+    ClipboardText {
+        /// The request id.
+        id: u64,
+        /// The clipboard text.
+        text: Option<String>,
+    },
+    /// Find in page: highlight the matches of `query` and move to the
+    /// next (`forward`) or previous match (`next == false` starts a new
+    /// search at the first match).
+    Find {
+        /// The text to find (case-insensitive).
+        query: String,
+        /// Direction.
+        forward: bool,
+        /// Move from the current match (`false`: a new / changed query).
+        next: bool,
+    },
+    /// The find bar closed: remove the highlights.
+    StopFind,
+    /// Exit.
+    Shutdown,
+    /// Embedder settings (see [`EmbedderSettings`]).
+    Embedder(EmbedderSettings),
+    /// Load `html` as a new document whose URL (base URL and origin) is
+    /// `url` (embedders: `WebView::load_html`).
+    LoadHtml {
+        /// Id echoed in replies.
+        id: NavigationId,
+        /// The document's URL.
+        url: String,
+        /// The markup.
+        html: String,
+    },
+    /// Evaluate a classic script in the current document's global scope;
+    /// the result comes back with [`FromRenderer::EvalResult`].
+    EvaluateJs {
+        /// Id echoed in the result.
+        id: u64,
+        /// The script.
+        script: String,
+    },
+    /// The embedder's answer to [`FromRenderer::HostInvoke`]: a JSON value
+    /// or an error message (the page's promise rejects).
+    HostReply {
+        /// The document that asked (ignored if it is gone).
+        document: u64,
+        /// The request id.
+        id: u64,
+        /// The result.
+        result: Result<String, String>,
+    },
+    /// A JSON message for the page's host bridge (`message` event).
+    PostMessage {
+        /// The message, as JSON.
+        data: String,
+    },
+}
+
+/// Loading progress of the current document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LoadState {
+    /// Fetching or parsing.
+    Loading,
+    /// Parsed; subresources may still be loading.
+    Interactive,
+    /// Everything loaded (or failed, or was stopped).
+    Complete,
+}
+
+/// Messages from a renderer to the browser.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum FromRenderer {
+    /// A navigation committed: this is now the document's URL (after redirects).
+    /// Failed navigations commit too and show an error page.
+    Committed {
+        /// The navigation.
+        id: NavigationId,
+        /// The final URL.
+        url: String,
+        /// Whether an internal error page is shown.
+        error: bool,
+    },
+    /// The document title changed.
+    Title(String),
+    /// The load state changed.
+    LoadState {
+        /// The navigation.
+        id: NavigationId,
+        /// The state.
+        state: LoadState,
+    },
+    /// A new frame is in the frame slot.
+    FrameReady {
+        /// Increasing frame number.
+        frame: u64,
+    },
+    /// The data of a frame (renderer processes, see [`crate::remote`]).
+    /// Consumed by the browser-side handle, which puts the decoded frame
+    /// into the frame slot; never seen by the tab.
+    Frame(crate::remote::FrameData),
+    /// Scroll the document to this offset (fragment navigation).
+    ScrollTo {
+        /// X.
+        x: f32,
+        /// Y.
+        y: f32,
+    },
+    /// The link under the pointer changed (`None`: no link).
+    Hover(Option<String>),
+    /// The cursor to show over the page changed (CSS `cursor`).
+    Cursor(PageCursor),
+    /// Whether the focused element uses the arrow keys and Space itself (a
+    /// form control): the browser then does not scroll on those keys.
+    TakesKeys(bool),
+    /// The user activated a link: navigate to `url`.
+    OpenUrl {
+        /// Absolute URL.
+        url: String,
+        /// Where.
+        disposition: Disposition,
+    },
+    /// The page navigated itself (`location.href = ...`, `location.assign`,
+    /// `location.replace`).
+    Navigate {
+        /// Absolute URL.
+        url: String,
+        /// Replace the current history entry (`location.replace`).
+        replace: bool,
+    },
+    /// A form was submitted with the POST method: navigate to `url` with
+    /// this body (the browser answers with [`ToRenderer::NavigatePost`]).
+    NavigatePost {
+        /// Absolute HTTP(S) URL.
+        url: String,
+        /// The request body.
+        body: Vec<u8>,
+        /// The body's `Content-Type`.
+        content_type: String,
+    },
+    /// `location.reload()`.
+    Reload,
+    /// `history.go(delta)` / `back()` / `forward()`.
+    HistoryGo(i32),
+    /// The document's URL changed without a navigation
+    /// (`history.pushState` / `replaceState`, fragment changes by script).
+    UrlChanged {
+        /// The new URL (same origin as the document).
+        url: String,
+        /// No new history entry (`replaceState`).
+        replace: bool,
+    },
+    /// Put text (and HTML) on the system clipboard (a copy / cut, or
+    /// `navigator.clipboard.writeText` with user activation).
+    SetClipboard {
+        /// `text/plain`.
+        text: String,
+        /// `text/html`.
+        html: Option<String>,
+    },
+    /// `navigator.clipboard.readText()`: the browser answers with
+    /// [`ToRenderer::ClipboardText`] (only for the focused page).
+    ReadClipboard {
+        /// Request id echoed in the answer.
+        id: u64,
+    },
+    /// Find-in-page results: number of matches and the 1-based index of
+    /// the current one (0: none).
+    FindResult {
+        /// Matches.
+        matches: u32,
+        /// The current match.
+        active: u32,
+    },
+    /// The page called a host function through the host bridge
+    /// (`invoke(name, args)`); answered with [`ToRenderer::HostReply`].
+    HostInvoke {
+        /// The document (echo it in the reply).
+        document: u64,
+        /// The request id.
+        id: u64,
+        /// The handler name.
+        name: String,
+        /// The arguments, as JSON.
+        args: String,
+        /// The URL of the calling document (the embedder decides by its
+        /// origin).
+        url: String,
+    },
+    /// The page sent a message through the host bridge (`postMessage`).
+    HostMessage {
+        /// The message, as JSON.
+        data: String,
+        /// The URL of the sending document.
+        url: String,
+    },
+    /// The result of [`ToRenderer::EvaluateJs`]: the value as JSON, or an
+    /// error description.
+    EvalResult {
+        /// The id of the request.
+        id: u64,
+        /// The result.
+        result: Result<String, String>,
+    },
+    /// `console.*` output or a script error (with
+    /// [`EmbedderSettings::forward_console`]).
+    Console {
+        /// `log`, `info`, `warn`, `error`, `debug`.
+        level: String,
+        /// The text.
+        message: String,
+    },
+}
+
+/// The mouse cursor requested by the page (CSS UI 4 `cursor`, mapped to
+/// the shapes the browser can show).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[allow(missing_docs)]
+pub enum PageCursor {
+    #[default]
+    Default,
+    /// `cursor: none` (the browser may show the default cursor instead).
+    None,
+    Pointer,
+    Text,
+    VerticalText,
+    ContextMenu,
+    Help,
+    Progress,
+    Wait,
+    Cell,
+    Crosshair,
+    Alias,
+    Copy,
+    Move,
+    NotAllowed,
+    Grab,
+    Grabbing,
+    ResizeEw,
+    ResizeNs,
+    ResizeNesw,
+    ResizeNwse,
+    ZoomIn,
+    ZoomOut,
+}
+
+/// Longest URL accepted from a renderer.
+pub const MAX_URL_LEN: usize = 2 * 1024 * 1024;
+/// Largest form submission body accepted from a renderer.
+pub const MAX_POST_BODY: usize = 16 * 1024 * 1024;
+
+fn check_post(url: &str, body: &[u8], content_type: &str) -> Result<(), ValidationError> {
+    check_url(url)?;
+    let scheme = url.split(':').next().unwrap_or("");
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return Err(ValidationError::new("POST navigation to a non-HTTP URL"));
+    }
+    if body.len() > MAX_POST_BODY {
+        return Err(ValidationError::new("form body too large"));
+    }
+    if content_type.len() > 256 || content_type.contains(['\r', '\n']) {
+        return Err(ValidationError::new("bad content type"));
+    }
+    Ok(())
+}
+/// Longest title accepted from a renderer.
+pub const MAX_TITLE_LEN: usize = 4096;
+/// Largest clipboard text / HTML accepted in either direction.
+pub const MAX_CLIPBOARD_LEN: usize = 16 * 1024 * 1024;
+/// Longest find-in-page query.
+pub const MAX_FIND_LEN: usize = 1024;
+/// Largest JSON payload or script crossing the host bridge.
+pub const MAX_BRIDGE_PAYLOAD: usize = 16 * 1024 * 1024;
+/// Largest document given to [`ToRenderer::LoadHtml`].
+pub const MAX_HTML_LEN: usize = 32 * 1024 * 1024;
+
+fn check_bridge(len: usize) -> Result<(), ValidationError> {
+    if len > MAX_BRIDGE_PAYLOAD {
+        return Err(ValidationError::new("host bridge payload too large"));
+    }
+    Ok(())
+}
+
+fn check_url(url: &str) -> Result<(), ValidationError> {
+    if url.len() > MAX_URL_LEN {
+        return Err(ValidationError::new("URL too long"));
+    }
+    if rustomium_url::Url::parse(url).is_err() {
+        return Err(ValidationError::new("invalid URL"));
+    }
+    Ok(())
+}
+
+impl Validate for FromRenderer {
+    fn validate(&self) -> Result<(), ValidationError> {
+        match self {
+            FromRenderer::Committed { url, .. } => check_url(url),
+            FromRenderer::Title(t) if t.len() > MAX_TITLE_LEN => {
+                Err(ValidationError::new("title too long"))
+            }
+            FromRenderer::ScrollTo { x, y } if !x.is_finite() || !y.is_finite() => {
+                Err(ValidationError::new("non-finite scroll offset"))
+            }
+            FromRenderer::Hover(Some(url)) => check_url(url),
+            FromRenderer::OpenUrl { url, .. }
+            | FromRenderer::Navigate { url, .. }
+            | FromRenderer::UrlChanged { url, .. } => {
+                check_url(url)?;
+                let scheme = url.split(':').next().unwrap_or("");
+                if scheme.eq_ignore_ascii_case("javascript") {
+                    return Err(ValidationError::new("javascript: URL"));
+                }
+                Ok(())
+            }
+            FromRenderer::HistoryGo(d) if d.unsigned_abs() > 1000 => {
+                Err(ValidationError::new("history delta out of range"))
+            }
+            FromRenderer::NavigatePost {
+                url,
+                body,
+                content_type,
+            } => check_post(url, body, content_type),
+            FromRenderer::SetClipboard { text, html }
+                if text.len() > MAX_CLIPBOARD_LEN
+                    || html.as_ref().is_some_and(|h| h.len() > MAX_CLIPBOARD_LEN) =>
+            {
+                Err(ValidationError::new("clipboard data too large"))
+            }
+            FromRenderer::HostInvoke {
+                name, args, url, ..
+            } => {
+                check_url(url)?;
+                if name.len() > 256 {
+                    return Err(ValidationError::new("handler name too long"));
+                }
+                check_bridge(args.len())
+            }
+            FromRenderer::HostMessage { data, url } => {
+                check_url(url)?;
+                check_bridge(data.len())
+            }
+            FromRenderer::EvalResult { result, .. } => {
+                check_bridge(result.as_ref().map_or_else(String::len, String::len))
+            }
+            FromRenderer::Console { level, message } => {
+                if level.len() > 16 || message.len() > MAX_BRIDGE_PAYLOAD {
+                    return Err(ValidationError::new("console message too large"));
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+impl Validate for ToRenderer {
+    fn validate(&self) -> Result<(), ValidationError> {
+        match self {
+            ToRenderer::Navigate { url, .. } => check_url(url),
+            ToRenderer::NavigatePost {
+                url,
+                body,
+                content_type,
+                ..
+            } => check_post(url, body, content_type),
+            ToRenderer::Scroll { x, y }
+            | ToRenderer::Click { x, y, .. }
+            | ToRenderer::MouseButton { x, y, .. }
+                if !x.is_finite() || !y.is_finite() =>
+            {
+                Err(ValidationError::new("non-finite coordinate"))
+            }
+            ToRenderer::Wheel { x, y, dx, dy, .. }
+                if !x.is_finite() || !y.is_finite() || !dx.is_finite() || !dy.is_finite() =>
+            {
+                Err(ValidationError::new("non-finite coordinate"))
+            }
+            ToRenderer::Key {
+                key, code, text, ..
+            } if key.len() > 64
+                || code.len() > 64
+                || text.as_ref().is_some_and(|t| t.len() > 256) =>
+            {
+                Err(ValidationError::new("key event too long"))
+            }
+            ToRenderer::Edit(EditCommand::Paste { text, html })
+                if text.len() > MAX_CLIPBOARD_LEN
+                    || html.as_ref().is_some_and(|h| h.len() > MAX_CLIPBOARD_LEN) =>
+            {
+                Err(ValidationError::new("clipboard data too large"))
+            }
+            ToRenderer::ClipboardText { text: Some(t), .. } if t.len() > MAX_CLIPBOARD_LEN => {
+                Err(ValidationError::new("clipboard data too large"))
+            }
+            ToRenderer::Find { query, .. } if query.len() > MAX_FIND_LEN => {
+                Err(ValidationError::new("find query too long"))
+            }
+            ToRenderer::LoadHtml { url, html, .. } => {
+                check_url(url)?;
+                if html.len() > MAX_HTML_LEN {
+                    return Err(ValidationError::new("document too large"));
+                }
+                Ok(())
+            }
+            ToRenderer::EvaluateJs { script, .. } => check_bridge(script.len()),
+            ToRenderer::HostReply { result, .. } => {
+                check_bridge(result.as_ref().map_or_else(String::len, String::len))
+            }
+            ToRenderer::PostMessage { data } => check_bridge(data.len()),
+            ToRenderer::Embedder(EmbedderSettings {
+                host_bridge: Some(name),
+                ..
+            }) if name.len() > 64 => Err(ValidationError::new("bridge name too long")),
+            _ => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_round_trip_through_the_wire_format() {
+        let msgs = vec![
+            ToRenderer::Navigate {
+                id: NavigationId(3),
+                url: "https://example.com/".into(),
+            },
+            ToRenderer::Resize(Viewport::default()),
+            ToRenderer::Click {
+                x: 1.0,
+                y: 2.0,
+                button: MouseButton::Middle,
+                modifiers: ClickModifiers::default(),
+            },
+            ToRenderer::Edit(EditCommand::Paste {
+                text: "a
+b"
+                .into(),
+                html: Some("<b>a</b>".into()),
+            }),
+            ToRenderer::Find {
+                query: "needle".into(),
+                forward: false,
+                next: true,
+            },
+            ToRenderer::ClipboardText { id: 7, text: None },
+        ];
+        for m in msgs {
+            let bytes = rustomium_ipc::wire::encode(&m).expect("encode");
+            let back: ToRenderer = rustomium_ipc::wire::decode(&bytes).expect("decode");
+            assert_eq!(back, m);
+        }
+    }
+
+    #[test]
+    fn validation() {
+        assert!(FromRenderer::Title("x".repeat(5000)).validate().is_err());
+        assert!(
+            FromRenderer::OpenUrl {
+                url: "javascript:alert(1)".into(),
+                disposition: Disposition::CurrentTab
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            FromRenderer::Hover(Some("not a url".into()))
+                .validate()
+                .is_err()
+        );
+        assert!(
+            FromRenderer::ScrollTo {
+                x: f32::NAN,
+                y: 0.0
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            FromRenderer::Committed {
+                id: NavigationId(1),
+                url: "https://example.com/".into(),
+                error: false
+            }
+            .validate()
+            .is_ok()
+        );
+        let v = Viewport {
+            width: f32::INFINITY,
+            height: -5.0,
+            scale: 100.0,
+            dark: false,
+        }
+        .sanitized();
+        assert_eq!((v.width, v.height, v.scale), (800.0, 1.0, 8.0));
+    }
+}

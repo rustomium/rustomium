@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>iframe</title>
+<style>
+html, body { margin: 0; font: 16px sans-serif; }
+iframe { position: absolute; left: 40px; top: 40px; width: 300px; height: 150px; border: 4px solid #333; }
+#scroller { left: 400px; height: 100px; }
+#log { position: absolute; left: 40px; top: 220px; }
+</style>
+</head>
+<body>
+<iframe id="kid" srcdoc="<!doctype html>
+  <style>html, body { margin: 0; background: #cfe; font: 16px sans-serif; }
+    #b { position: absolute; left: 20px; top: 20px; width: 160px; height: 50px; background: #36c; color: white; }
+    #b.clicked { background: #e80; }</style>
+  <div id=b>child button</div>
+  <script>
+    const b = document.getElementById('b');
+    b.addEventListener('click', (e) => {
+      b.className = 'clicked';
+      b.textContent = 'clicked ' + e.clientX + ',' + e.clientY;
+      parent.postMessage('clicked at ' + e.clientX + ',' + e.clientY + ' ' + e.isTrusted, '*');
+    });
+    addEventListener('message', (e) => {
+      document.body.insertAdjacentHTML('beforeend', '<p style=&quot;margin-top:90px&quot;>' + e.data + '</p>');
+    });
+    parent.postMessage('ready ' + innerWidth + 'x' + innerHeight, '*');
+  </script>"></iframe>
+<iframe id="scroller" srcdoc="<!doctype html><style>body { margin: 0; } div { height: 50px; } div:nth-child(odd) { background: #fc6; }</style><div>1</div><div>2</div><div>3</div><div>4</div><div>5</div><div>6</div>"></iframe>
+<div id="log"></div>
+<script>
+  const log = [];
+  addEventListener('message', (e) => {
+    log.push(e.data);
+    document.getElementById('log').textContent = log.join(' | ');
+    document.title = log.join(' | ');
+    if (e.data.startsWith('clicked')) e.source.postMessage('parent saw the click', '*');
+  });
+</script>
+</body>
+</html>

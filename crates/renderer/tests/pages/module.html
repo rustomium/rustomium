@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>module</title></head>
+<body>
+<p id="out">waiting</p>
+<script type="module">
+  import { greet } from './module-lib.js';
+  const lazy = await import('./module-lazy.js');
+  document.title = greet('modules') + ' + ' + lazy.default;
+  document.getElementById('out').textContent = document.title;
+</script>
+</body>
+</html>

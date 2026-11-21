@@ -1,0 +1,21 @@
+viewport 300x300 document 300x300
+  block <html> (0,0 300x72)
+    block <body> (0,0 180x68)
+      block <p> (0,0 180x48)
+        line (0,0 180x16) baseline=13
+          text "Some " (0,0 38.76x16)
+          inline <b> (38.76,0 27.89x16)
+            text "bold" (0,0 27.89x16)
+          text " and " (66.64,0 30.25x16)
+          inline <span> (96.9,-1 61.19x18)
+            text "bordered" (5,1 56.19x16)
+        line (0,16 180x16) baseline=13
+          inline <span> (0,-1 132.52x18)
+            text "inline text that wraps" (0,1 127.52x16)
+          text " plus" (132.52,0 29.31x16)
+        line (0,32 180x16) baseline=13
+          block <span> (0,3 30x10) atomic
+          text "." (30,0 3.75x16)
+      block <p> (0,52 180x16)
+        line (0,0 180x16) baseline=13
+          text "centered" (62.7,0 54.61x16)

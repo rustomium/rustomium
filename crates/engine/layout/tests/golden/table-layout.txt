@@ -1,0 +1,33 @@
+viewport 300x300 document 300x300
+  block <html> (0,0 300x110)
+    block <body> (0,0 300x110)
+      block (anon) (0,0 67.45x86)
+        block <caption> (0,0 67.45x16)
+          line (0,0 67.45x16) baseline=13
+            text "cap" (22.32,0 22.81x16)
+        block <table#t> (0,16 67.45x70)
+          block <tbody> (3,3 61.45x64)
+            block <tr> (0,0 61.45x20)
+              block <td#a> (0,0 12.97x42)
+                line (2,13 8.97x16) baseline=13
+                  text "A" (0,0 8.97x16)
+              block <td#b> (14.97,0 46.48x20)
+                line (2,2 42.48x16) baseline=13
+                  text "B" (0,0 8.51x16)
+            block <tr> (0,22 61.45x20)
+              block <td#c> (14.97,0 46.48x20)
+                line (2,2 42.48x16) baseline=13
+                  text "C wide" (0,0 42.48x16)
+            block <tr> (0,44 61.45x20)
+              block <td#d> (0,0 61.45x20)
+                line (2,2 57.45x16) baseline=13
+                  text "D spans" (0,0 49.83x16)
+      block <table#k> (0,86 200x24)
+        block <tbody> (0.5,1.5 198x21)
+          block <tr> (0,0 198x21)
+            block <td> (0,0 93.88x21)
+              line (1.5,2.5 89.88x16) baseline=13
+                text "x" (0,0 7.1x16)
+            block <td> (93.88,0 104.12x21)
+              line (2.5,2.5 99.12x16) baseline=13
+                text "y" (0,0 7.31x16)

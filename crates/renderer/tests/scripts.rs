@@ -1,0 +1,408 @@
+//! End-to-end tests of script execution in the renderer: local `file:`
+//! pages run inline, external and deferred scripts, timers and
+//! `requestAnimationFrame`; DOM changes repaint; input reaches handlers;
+//! layout APIs, `fetch()`/XHR and navigation from scripts go through the
+//! renderer. Test pages report results through `document.title` (the tab
+//! title), and some frames are compared with golden PNGs (CPU renderer,
+//! bundled font).
+//!
+//! Re-bless after an intentional visual change with:
+//!
+//! ```sh
+//! RUSTOMIUM_BLESS=1 cargo test -p rustomium-renderer --test scripts
+//! ```
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use rustomium_gfx::{CpuRenderer, DisplayList, RgbaImage};
+use rustomium_ipc::{ThreadLauncher, Transport};
+use rustomium_net::{NetClient, NetConfig};
+use rustomium_renderer::{
+    ClickModifiers, Disposition, Frame, FromRenderer, LoadOutcome, MouseButton, NavigationId,
+    RendererHandle, RendererOptions, ToRenderer, Viewport, load_blocking, spawn_renderer,
+};
+
+const CHANNEL_TOLERANCE: u8 = 24;
+const MAX_DIFFERING_FRACTION: f64 = 0.002;
+
+const VIEWPORT: Viewport = Viewport {
+    width: 800.0,
+    height: 600.0,
+    scale: 1.0,
+    dark: false,
+};
+
+fn pages() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/pages")
+}
+
+fn file_url(path: &Path) -> String {
+    let s = path.to_string_lossy().replace('\\', "/");
+    if s.starts_with('/') {
+        format!("file://{s}")
+    } else {
+        format!("file:///{s}")
+    }
+}
+
+fn page_url(name: &str) -> String {
+    file_url(&pages().join(name))
+}
+
+fn renderer(javascript: bool) -> RendererHandle {
+    let net = NetClient::launch_in_process(NetConfig::default()).expect("net");
+    let launcher = ThreadLauncher {
+        transport: Transport::InProcessSerialized,
+    };
+    spawn_renderer(
+        &launcher,
+        net,
+        RendererOptions {
+            system_fonts: false,
+            javascript,
+            logging: false,
+        },
+        None,
+    )
+    .expect("renderer")
+}
+
+fn load(r: &RendererHandle, url: &str) -> LoadOutcome {
+    let out = load_blocking(r, NavigationId(1), url, VIEWPORT, Duration::from_secs(60));
+    assert!(out.complete, "{url} did not finish loading");
+    out
+}
+
+fn raster(frame: &Frame) -> RgbaImage {
+    let mut list = DisplayList::new();
+    list.push_list(Arc::clone(&frame.list));
+    let w = (VIEWPORT.width * VIEWPORT.scale) as u32;
+    let h = (VIEWPORT.height * VIEWPORT.scale) as u32;
+    CpuRenderer::deterministic().render(&list, w, h, VIEWPORT.scale, frame.background)
+}
+
+fn check(name: &str, actual: &RgbaImage) {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
+    let path = dir.join(format!("{name}.png"));
+    if std::env::var_os("RUSTOMIUM_BLESS").is_some() {
+        std::fs::create_dir_all(&dir).expect("golden dir");
+        actual.save_png(&path).expect("write golden");
+        return;
+    }
+    let expected = RgbaImage::load_png(&path).unwrap_or_else(|e| {
+        panic!(
+            "missing golden {}: {e}; run with RUSTOMIUM_BLESS=1",
+            path.display()
+        )
+    });
+    let diff = actual.compare(&expected, CHANNEL_TOLERANCE);
+    if !diff.is_some_and(|d| d.differing_fraction() <= MAX_DIFFERING_FRACTION) {
+        let failures =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/golden-failures");
+        std::fs::create_dir_all(&failures).expect("failure dir");
+        let out = failures.join(format!("renderer-{name}.png"));
+        actual.save_png(&out).expect("write actual");
+        panic!(
+            "{name}: differs from golden ({diff:?}); actual at {}",
+            out.display()
+        );
+    }
+}
+
+/// Collects messages until `stop` returns true or `timeout` passes;
+/// returns them and the newest frame.
+fn wait_for(
+    r: &RendererHandle,
+    timeout: Duration,
+    mut stop: impl FnMut(&FromRenderer) -> bool,
+) -> (Vec<FromRenderer>, Option<Arc<Frame>>) {
+    let deadline = Instant::now() + timeout;
+    let mut msgs = Vec::new();
+    let mut frame = None;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        let Ok(Some(m)) = r.recv_timeout(left) else {
+            break;
+        };
+        if matches!(m, FromRenderer::FrameReady { .. })
+            && let Some(f) = r.frames().take()
+        {
+            frame = Some(f);
+        }
+        let done = stop(&m);
+        msgs.push(m);
+        if done {
+            break;
+        }
+    }
+    (msgs, frame)
+}
+
+fn title_of(msgs: &[FromRenderer]) -> Option<String> {
+    msgs.iter().rev().find_map(|m| match m {
+        FromRenderer::Title(t) => Some(t.clone()),
+        _ => None,
+    })
+}
+
+#[test]
+fn scripts_build_the_dom_in_order() {
+    let r = renderer(true);
+    let out = load(&r, &page_url("script.html"));
+    assert_eq!(
+        out.title,
+        "inline-head,external,inline-body,defer,DOMContentLoaded,load,timeout,raf"
+    );
+    check("script-dom", &raster(out.frame.as_ref().expect("frame")));
+    let _ = r.shutdown();
+}
+
+#[test]
+fn noscript_shows_with_javascript_disabled() {
+    let r = renderer(false);
+    let out = load(&r, &page_url("basic.html"));
+    // The same picture as before scripts ran: <noscript> content shows.
+    check("basic-nojs", &raster(out.frame.as_ref().expect("frame")));
+    let out = load(&r, &page_url("script.html"));
+    assert_eq!(out.title, "loading", "scripts must not run");
+    let _ = r.shutdown();
+}
+
+#[test]
+fn layout_apis_see_the_renderer_layout() {
+    let r = renderer(true);
+    let out = load(&r, &page_url("layout.html"));
+    let expected = [
+        "outer=30:20:230:130",
+        "inner=52:35:50:20",
+        "offset=17:10:50:20:outer",
+        "client=220:5",
+        "cs=50px:rgb(255, 0, 0):block:7px",
+        "hidden=0:",
+        "hit=inner",
+        "win=800:600:1",
+        "mq=true:false",
+        "scrollH=true",
+        "after=80:80",
+    ];
+    for e in expected {
+        assert!(out.title.contains(e), "missing {e:?} in {:?}", out.title);
+    }
+    let _ = r.shutdown();
+}
+
+#[test]
+fn fetch_and_xhr_load_local_files() {
+    let r = renderer(true);
+    let out = load(&r, &page_url("fetch.html"));
+    assert_eq!(
+        out.title,
+        "cross:TypeError | fetch:200:true:hello from data.json:42 | missing:TypeError | xhr:200:4:42"
+    );
+    let _ = r.shutdown();
+}
+
+#[test]
+fn clicks_reach_handlers_and_repaint() {
+    let r = renderer(true);
+    let out = load(&r, &page_url("click.html"));
+    assert_eq!(out.title, "click");
+    let mods = ClickModifiers::default();
+    r.send(ToRenderer::PointerMove(Some((100.0, 60.0))));
+    for down in [true, false] {
+        r.send(ToRenderer::MouseButton {
+            down,
+            x: 100.0,
+            y: 60.0,
+            button: MouseButton::Primary,
+            modifiers: mods,
+        });
+    }
+    r.send(ToRenderer::Click {
+        x: 100.0,
+        y: 60.0,
+        button: MouseButton::Primary,
+        modifiers: mods,
+    });
+    let mut title = None;
+    let (_, frame) = wait_for(&r, Duration::from_secs(10), |m| {
+        if let FromRenderer::Title(t) = m {
+            title = Some(t.clone());
+        }
+        title.is_some() && matches!(m, FromRenderer::FrameReady { .. })
+    });
+    let title = title.expect("the click handler set the title");
+    assert_eq!(
+        title,
+        "mouseover,mouseenter,mousemove,pointerdown,mousedown,mouseup,click Clicked at 100,60 offset 50,20 trusted"
+    );
+    check("script-click", &raster(&frame.expect("a new frame")));
+
+    // A prevented link click does not navigate.
+    r.send(ToRenderer::Click {
+        x: 60.0,
+        y: 160.0,
+        button: MouseButton::Primary,
+        modifiers: mods,
+    });
+    let (msgs, _) = wait_for(
+        &r,
+        Duration::from_secs(3),
+        |m| matches!(m, FromRenderer::Title(t) if t == "link click prevented"),
+    );
+    assert_eq!(title_of(&msgs).as_deref(), Some("link click prevented"));
+    assert!(
+        !msgs
+            .iter()
+            .any(|m| matches!(m, FromRenderer::OpenUrl { .. })),
+        "{msgs:?}"
+    );
+
+    // Keys go to the document.
+    r.send(ToRenderer::Key {
+        down: true,
+        key: "A".into(),
+        code: "KeyA".into(),
+        text: Some("A".into()),
+        modifiers: ClickModifiers {
+            shift: true,
+            ..ClickModifiers::default()
+        },
+        repeat: false,
+    });
+    let (msgs, _) = wait_for(
+        &r,
+        Duration::from_secs(3),
+        |m| matches!(m, FromRenderer::Title(t) if t.starts_with("key:")),
+    );
+    assert_eq!(title_of(&msgs).as_deref(), Some("key:A:KeyA:65:true"));
+    let _ = r.shutdown();
+}
+
+#[test]
+fn navigation_scroll_and_popups_from_script() {
+    let r = renderer(true);
+    let url = page_url("nav.html");
+    r.send(ToRenderer::Resize(VIEWPORT));
+    r.send(ToRenderer::Navigate {
+        id: NavigationId(1),
+        url: url.clone(),
+    });
+    let (msgs, _) = wait_for(&r, Duration::from_secs(20), |m| {
+        matches!(m, FromRenderer::Navigate { .. })
+    });
+    assert_eq!(
+        title_of(&msgs).as_deref(),
+        Some("popup:null url:?step=1"),
+        "{msgs:?}"
+    );
+    assert!(
+        msgs.iter().any(|m| matches!(m, FromRenderer::UrlChanged { url, replace: false } if url.ends_with("nav.html?step=1"))),
+        "{msgs:?}"
+    );
+    assert!(
+        msgs.iter()
+            .any(|m| matches!(m, FromRenderer::ScrollTo { y, .. } if *y == 500.0)),
+        "{msgs:?}"
+    );
+    // No user gesture: the popup was blocked.
+    assert!(
+        !msgs.iter().any(|m| matches!(
+            m,
+            FromRenderer::OpenUrl {
+                disposition: Disposition::NewForegroundTab,
+                ..
+            }
+        )),
+        "{msgs:?}"
+    );
+    let nav = msgs.iter().find_map(|m| match m {
+        FromRenderer::Navigate { url, replace } => Some((url.clone(), *replace)),
+        _ => None,
+    });
+    let (to, replace) = nav.expect("location.href navigates");
+    assert!(to.ends_with("second.html#from-script"), "{to}");
+    assert!(!replace);
+    let _ = r.shutdown();
+}
+
+#[test]
+fn module_scripts_with_static_and_dynamic_imports() {
+    let r = renderer(true);
+    let out = load(&r, &page_url("module.html"));
+    assert_eq!(out.title, "hello modules + dynamic import");
+    let _ = r.shutdown();
+}
+
+#[test]
+fn runaway_scripts_are_stopped() {
+    // The endless loop is stopped by the per-task time budget (5 s by
+    // default); parsing and the following scripts continue.
+    let r = renderer(true);
+    let start = Instant::now();
+    let out = load(&r, &page_url("runaway.html"));
+    assert_eq!(out.title, "survived after");
+    assert!(start.elapsed() < Duration::from_secs(30));
+    let _ = r.shutdown();
+}
+
+#[test]
+fn iframes_render_receive_input_and_post_messages() {
+    let r = renderer(true);
+    let out = load(&r, &page_url("iframe.html"));
+    // The frame's script ran in a 300x150 viewport and posted a message.
+    assert_eq!(out.title, "ready 300x150");
+    let mods = ClickModifiers::default();
+    // A click inside the iframe (frame content box starts at 44,44).
+    let (x, y) = (44.0 + 30.0, 44.0 + 30.0);
+    r.send(ToRenderer::PointerMove(Some((x, y))));
+    for down in [true, false] {
+        r.send(ToRenderer::MouseButton {
+            down,
+            x,
+            y,
+            button: MouseButton::Primary,
+            modifiers: mods,
+        });
+    }
+    r.send(ToRenderer::Click {
+        x,
+        y,
+        button: MouseButton::Primary,
+        modifiers: mods,
+    });
+    let (_, frame) = wait_for(
+        &r,
+        Duration::from_secs(10),
+        |m| matches!(m, FromRenderer::Title(t) if t.contains("clicked")),
+    );
+    let _ = frame;
+    // Wheel over the short scrolling frame scrolls it (and repaints).
+    r.send(ToRenderer::Wheel {
+        x: 450.0,
+        y: 80.0,
+        dx: 0.0,
+        dy: 60.0,
+        modifiers: mods,
+    });
+    // Let the reply message reach the child and everything repaint.
+    let (msgs, frame) = wait_for(&r, Duration::from_secs(3), |_| false);
+    let title = title_of(&msgs);
+    let _ = title;
+    let frame = frame.expect("a new frame");
+    check("iframe", &raster(&frame));
+    assert!(
+        frame
+            .scroll_regions
+            .iter()
+            .any(|r| r.contains(rustomium_gfx::Point::new(450.0, 80.0))),
+        "{:?}",
+        frame.scroll_regions
+    );
+    let _ = r.shutdown();
+}

@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; font: 20px sans-serif; }
+  #outside { position: absolute; left: 0; top: 0; width: 100px; height: 40px; }
+  #pop { inset: auto; left: 400px; top: 300px; margin: 0; width: 100px; height: 50px; }
+  dialog { width: 200px; height: 100px; }
+</style>
+<button id="outside">Outside</button>
+<div id="pop" popover>Popover</div>
+<dialog id="dlg">Dialog <button id="inner">Inner</button></dialog>
+<script>
+  const pop = document.getElementById('pop');
+  const dlg = document.getElementById('dlg');
+  const log = [];
+  const set = (s) => { log.push(s); document.title = 'log:' + log.join(','); };
+  pop.addEventListener('toggle', (e) => set('pop-' + e.newState));
+  dlg.addEventListener('close', () => set('dlg-close'));
+  dlg.addEventListener('cancel', () => set('dlg-cancel'));
+  document.getElementById('outside').addEventListener('click', () => set('outside-click'));
+  window.go = (what) => {
+    if (what === 'pop') pop.showPopover();
+    if (what === 'modal') dlg.showModal();
+  };
+  pop.showPopover();
+</script>

@@ -1,0 +1,1540 @@
+//! The renderer's main loop.
+//!
+//! # Event loop
+//!
+//! One thread runs everything for the current document: browser messages,
+//! network events (document body, subresources, scripts, `fetch()`), the
+//! HTML event loop of the page and frame production. Each iteration:
+//!
+//! 1. waits for the next event or deadline (a due timer, queued tasks, a
+//!    pending frame, `requestAnimationFrame`);
+//! 2. handles every queued event (input is dispatched to the page; pointer
+//!    moves are coalesced);
+//! 3. runs the page's event loop (`set_time` with the real clock, due
+//!    tasks and timers, microtasks), then hands the page's requests (script
+//!    fetches, `fetch()`/XHR, navigations, scrolls) to the loader / browser;
+//! 4. discovers new subresources if the DOM changed;
+//! 5. produces a frame when the DOM, styles or viewport changed, at most
+//!    one per frame interval: `requestAnimationFrame` callbacks run first,
+//!    then style + layout (skipped when nothing changed) + paint.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+use rustomium_dom::NodeId;
+use rustomium_ipc::{Endpoint, Sender};
+use rustomium_net::{Destination, FetchRequest, NetError, ResponseHead};
+use rustomium_script::{InitValue, NavigationRequest};
+use rustomium_text::FontContext;
+use rustomium_url::Url;
+
+use crate::document::{BodyKind, Document, DocumentContext};
+use crate::loader::{DocEvent, Event, Loader};
+use crate::pages;
+use crate::protocol::{
+    ClickModifiers, Disposition, FromRenderer, LoadState, MouseButton, NavigationId,
+    RendererOptions, ToRenderer, Viewport,
+};
+use crate::{Frame, Resources};
+
+mod forms_input;
+mod selection_input;
+
+/// Shortest interval between two frames.
+const MIN_FRAME_INTERVAL: Duration = Duration::from_millis(16);
+/// Shortest interval between frames while the HTML is still being parsed.
+const PARSE_FRAME_INTERVAL: Duration = Duration::from_millis(300);
+/// How often a loaded document is checked for having settled.
+const SETTLE_POLL: Duration = Duration::from_millis(50);
+/// Two clicks closer than this (and 4 px) make a double click.
+const DOUBLE_CLICK: Duration = Duration::from_millis(500);
+
+/// The browser-side policy for `file:` subresources (stand-in for an IPC
+/// request the browser process will validate in P3): a `file:` document may
+/// load `file:` stylesheets, images and scripts; nothing else may.
+pub(crate) fn local_subresource_request(document: &Url, url: &Url) -> Option<FetchRequest> {
+    (document.scheme() == "file" && url.scheme() == "file")
+        .then(|| FetchRequest::navigate(url.href()).with_destination(Destination::Document))
+}
+
+/// A subresource request for an embedder-defined scheme (`app://`): a
+/// document of that scheme may load other URLs of the same scheme; nothing
+/// else may (web pages cannot reach the embedder's assets).
+pub(crate) fn custom_scheme_request(document: &Url, url: &Url) -> Option<FetchRequest> {
+    (document.scheme() == url.scheme() && rustomium_net::is_custom_scheme(url.scheme())).then(
+        || FetchRequest::get(url.href()).with_credentials(rustomium_net::CredentialsMode::Omit),
+    )
+}
+
+/// Entry point of a renderer (see [`crate::spawn_renderer`]).
+pub fn renderer_main(endpoint: Endpoint<FromRenderer, ToRenderer>) {
+    let Endpoint { sender, receiver } = endpoint;
+    let resources = match receiver.recv() {
+        Ok(ToRenderer::Init {
+            remote: Some(remote),
+            options,
+            ..
+        }) => match crate::remote::claim(remote, sender.clone()) {
+            Ok(r) => (r, options),
+            Err(_) => return,
+        },
+        Ok(ToRenderer::Init { token, options, .. }) => match crate::claim(token) {
+            Some(r) => (r, options),
+            None => return,
+        },
+        _ => return,
+    };
+    let (resources, options) = resources;
+    let acks = resources.frames.acks();
+    let (events_tx, events) = mpsc::channel();
+    let forward = events_tx.clone();
+    let forwarder = std::thread::Builder::new()
+        .name("rustomium-renderer-ipc".into())
+        .spawn(move || {
+            loop {
+                match receiver.recv() {
+                    Ok(ToRenderer::FrameAck { frame }) => {
+                        if let Some(acks) = &acks {
+                            acks.fetch_max(frame, std::sync::atomic::Ordering::AcqRel);
+                        }
+                    }
+                    Ok(msg) => {
+                        let stop = matches!(msg, ToRenderer::Shutdown);
+                        if forward.send(Event::Browser(msg)).is_err() || stop {
+                            return;
+                        }
+                    }
+                    Err(rustomium_ipc::RecvError::Disconnected) => {
+                        let _ = forward.send(Event::BrowserGone);
+                        return;
+                    }
+                    Err(_) => {}
+                }
+            }
+        });
+    if forwarder.is_err() {
+        return;
+    }
+    let Ok(loader) = Loader::new(resources.net.clone(), events_tx) else {
+        return;
+    };
+    let mut renderer = Renderer::new(sender, resources, loader, options);
+    renderer.run(&events);
+}
+
+struct PendingNavigation {
+    id: NavigationId,
+    url: Url,
+    generation: u64,
+}
+
+/// Pointer and keyboard state for event dispatch.
+#[derive(Default)]
+struct InputState {
+    /// The element under the pointer (target of over/out/enter/leave).
+    hover: Option<NodeId>,
+    /// Last pointer position (document coordinates).
+    pointer: Option<(f32, f32)>,
+    /// The element pressed with the primary button (`:active`).
+    active: Option<NodeId>,
+    /// A pointer move not yet dispatched (coalesced).
+    pending_move: Option<Option<(f32, f32)>>,
+    /// Pressed buttons (`MouseEvent.buttons`).
+    buttons: u16,
+    /// Modifiers of the last input event.
+    modifiers: ClickModifiers,
+    /// Last click: time, position, click count.
+    last_click: Option<(Instant, f32, f32, u32)>,
+    /// The browser scrolled the document since the last `scroll` event.
+    scrolled: bool,
+    /// The viewport changed since the last `resize` event.
+    resized: bool,
+    /// A mouse text selection in progress (see `selection_input.rs`).
+    select_drag: Option<selection_input::SelectDrag>,
+}
+
+struct Renderer {
+    out: Sender<FromRenderer>,
+    resources: Resources,
+    loader: Loader,
+    fonts: Rc<RefCell<FontContext>>,
+    options: RendererOptions,
+    viewport: Viewport,
+    generation: u64,
+    pending: Option<PendingNavigation>,
+    doc: Option<Document>,
+    frame_id: u64,
+    hover: Option<String>,
+    /// The page cursor last sent to the browser.
+    cursor: crate::protocol::PageCursor,
+    input: InputState,
+    last_title: Option<String>,
+    /// Embedder settings ([`ToRenderer::Embedder`]).
+    embedder: crate::protocol::EmbedderSettings,
+}
+
+fn keycode(key: &str) -> u32 {
+    match key {
+        "Backspace" => 8,
+        "Tab" => 9,
+        "Enter" => 13,
+        "Shift" => 16,
+        "Control" => 17,
+        "Alt" => 18,
+        "Escape" => 27,
+        " " => 32,
+        "PageUp" => 33,
+        "PageDown" => 34,
+        "End" => 35,
+        "Home" => 36,
+        "ArrowLeft" => 37,
+        "ArrowUp" => 38,
+        "ArrowRight" => 39,
+        "ArrowDown" => 40,
+        "Delete" => 46,
+        "F5" => 116,
+        "F6" => 117,
+        k => {
+            let mut chars = k.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) if c.is_ascii_alphanumeric() => u32::from(c.to_ascii_uppercase()),
+                _ => 0,
+            }
+        }
+    }
+}
+
+impl Renderer {
+    fn new(
+        out: Sender<FromRenderer>,
+        resources: Resources,
+        loader: Loader,
+        options: RendererOptions,
+    ) -> Renderer {
+        let fonts = if options.system_fonts {
+            FontContext::with_system_fonts()
+        } else {
+            FontContext::bundled_only()
+        };
+        Renderer {
+            out,
+            resources,
+            loader,
+            fonts: Rc::new(RefCell::new(fonts)),
+            options,
+            viewport: Viewport::default(),
+            generation: 0,
+            pending: None,
+            doc: None,
+            frame_id: 0,
+            hover: None,
+            cursor: crate::protocol::PageCursor::Default,
+            input: InputState::default(),
+            last_title: None,
+            embedder: crate::protocol::EmbedderSettings::default(),
+        }
+    }
+
+    fn context(&self) -> DocumentContext {
+        DocumentContext {
+            fonts: self.fonts.clone(),
+            viewport: self.viewport,
+            net: self.resources.net.clone(),
+            javascript: self.options.javascript,
+            logging: self.options.logging,
+            embedder: self.embedder.clone(),
+        }
+    }
+
+    fn send(&self, msg: FromRenderer) {
+        if self.out.send(msg).is_ok()
+            && let Some(w) = &self.resources.waker
+        {
+            w();
+        }
+    }
+
+    fn run(&mut self, events: &mpsc::Receiver<Event>) {
+        loop {
+            let timeout = self.next_deadline().map_or(Duration::from_secs(3600), |d| {
+                d.saturating_duration_since(Instant::now())
+            });
+            match events.recv_timeout(timeout) {
+                Ok(event) => {
+                    if !self.handle(event) {
+                        return;
+                    }
+                    // Drain whatever else is queued before rendering.
+                    while let Ok(event) = events.try_recv() {
+                        if !self.handle(event) {
+                            return;
+                        }
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            self.update();
+        }
+    }
+
+    /// When the loop must wake up next.
+    fn next_deadline(&self) -> Option<Instant> {
+        let doc = self.doc.as_ref()?;
+        let now = Instant::now();
+        let mut deadline: Option<Instant> = None;
+        let mut at = |t: Instant| deadline = Some(deadline.map_or(t, |d| d.min(t)));
+        if self.input.pending_move.is_some() || self.input.scrolled || self.input.resized {
+            at(now);
+        }
+        if doc.dirty {
+            let gate = doc.first_paint_gate(now).err();
+            at(gate.map_or(doc.next_render_at, |g| g.max(doc.next_render_at)));
+        }
+        if let Some(t) = doc.next_script_deadline() {
+            at(t);
+        }
+        if let Some(t) = self.forms_deadline() {
+            at(t);
+        }
+        if doc.wants_animation_frame() {
+            at(doc.next_render_at);
+        }
+        if doc.first_paint_done && !doc.complete_sent && doc.parse_done() {
+            at(now + SETTLE_POLL);
+        }
+        deadline
+    }
+
+    /// Returns `false` to exit.
+    fn handle(&mut self, event: Event) -> bool {
+        match event {
+            Event::BrowserGone | Event::Browser(ToRenderer::Shutdown) => return false,
+            Event::Browser(msg) => self.browser_message(msg),
+            Event::Doc { generation, event } => self.doc_event(generation, event),
+            Event::Resource {
+                generation,
+                key,
+                payload,
+            } => {
+                if let Some(doc) = self.doc.as_mut()
+                    && doc.generation == generation
+                {
+                    let requests = doc.resource_loaded(key, payload);
+                    for r in requests {
+                        self.loader
+                            .fetch_resource(generation, r.key, r.request, r.kind);
+                    }
+                }
+            }
+            Event::Script {
+                generation,
+                id,
+                body,
+            } => {
+                if let Some(doc) = self.doc.as_mut()
+                    && doc.generation == generation
+                {
+                    doc.script_loaded(id, body);
+                    self.process_outbox();
+                }
+            }
+            Event::Frame {
+                generation,
+                id,
+                result,
+            } => {
+                if let Some(doc) = self.doc.as_mut()
+                    && doc.generation == generation
+                {
+                    doc.frame_loaded(id, result);
+                    self.process_outbox();
+                }
+            }
+            Event::Net {
+                generation,
+                id,
+                result,
+            } => {
+                if let Some(doc) = self.doc.as_mut()
+                    && doc.generation == generation
+                {
+                    doc.net_loaded(id, result);
+                }
+            }
+        }
+        true
+    }
+
+    fn browser_message(&mut self, msg: ToRenderer) {
+        match msg {
+            ToRenderer::Init { .. } | ToRenderer::FrameAck { .. } | ToRenderer::Shutdown => {}
+            ToRenderer::Navigate { id, url } => self.navigate(id, &url),
+            ToRenderer::NavigatePost {
+                id,
+                url,
+                body,
+                content_type,
+            } => self.navigate_with(id, &url, Some((body, content_type))),
+            ToRenderer::Stop => {
+                self.new_generation();
+                if let Some(p) = self.pending.take() {
+                    self.send(FromRenderer::LoadState {
+                        id: p.id,
+                        state: LoadState::Complete,
+                    });
+                }
+                if let Some(doc) = self.doc.as_mut()
+                    && !doc.is_complete()
+                {
+                    doc.stop();
+                }
+            }
+            ToRenderer::Resize(viewport) => {
+                let viewport = viewport.sanitized();
+                if viewport != self.viewport {
+                    self.viewport = viewport;
+                    if let Some(doc) = self.doc.as_mut() {
+                        doc.engine.borrow_mut().viewport = viewport;
+                        doc.dirty = true;
+                        doc.next_render_at = Instant::now();
+                        self.input.resized = true;
+                    }
+                }
+            }
+            ToRenderer::Scroll { x, y } => {
+                if let Some(doc) = self.doc.as_mut() {
+                    let pos = (x.max(0.0), y.max(0.0));
+                    let mut engine = doc.engine.borrow_mut();
+                    if engine.scroll != pos {
+                        engine.scroll = pos;
+                        self.input.scrolled = true;
+                    }
+                }
+            }
+            ToRenderer::PointerMove(pos) => {
+                self.input.pending_move = Some(pos);
+            }
+            ToRenderer::MouseButton {
+                down,
+                x,
+                y,
+                button,
+                modifiers,
+            } => {
+                self.flush_pointer_move();
+                self.mouse_button(down, x, y, button, modifiers);
+            }
+            ToRenderer::Click {
+                x,
+                y,
+                button,
+                modifiers,
+            } => {
+                self.flush_pointer_move();
+                self.click(x, y, button, modifiers);
+            }
+            ToRenderer::Key {
+                down,
+                key,
+                code,
+                text,
+                modifiers,
+                repeat,
+            } => self.key(down, &key, &code, text.as_deref(), modifiers, repeat),
+            ToRenderer::Wheel {
+                x,
+                y,
+                dx,
+                dy,
+                modifiers,
+            } => self.wheel(x, y, dx, dy, modifiers),
+            ToRenderer::Edit(cmd) => {
+                self.edit_command(cmd);
+                self.process_outbox();
+            }
+            ToRenderer::ClipboardText { id, text } => {
+                self.clipboard_text(id, text);
+                self.process_outbox();
+            }
+            ToRenderer::Find {
+                query,
+                forward,
+                next,
+            } => self.find(&query, forward, next),
+            ToRenderer::StopFind => self.stop_find(),
+            ToRenderer::Embedder(settings) => self.embedder = settings,
+            ToRenderer::LoadHtml { id, url, html } => self.load_html(id, &url, &html),
+            ToRenderer::EvaluateJs { id, script } => self.evaluate_js(id, script),
+            ToRenderer::HostReply {
+                document,
+                id,
+                result,
+            } => {
+                let (ok, payload) = match result {
+                    Ok(json) => (true, json),
+                    Err(message) => (false, message),
+                };
+                self.call_bridge_hook(
+                    Some(document),
+                    "hostReply",
+                    &[
+                        InitValue::Number(id as f64),
+                        InitValue::Bool(ok),
+                        InitValue::Str(payload),
+                    ],
+                );
+            }
+            ToRenderer::PostMessage { data } => {
+                self.call_bridge_hook(None, "hostMessage", &[InitValue::Str(data)]);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ embedders
+
+    /// Calls a host bridge hook of the current document (only if it is
+    /// `document`, when given); returns the hook's result.
+    fn call_bridge_hook(
+        &mut self,
+        document: Option<u64>,
+        hook: &str,
+        args: &[InitValue],
+    ) -> Option<bool> {
+        let doc = self.doc.as_mut()?;
+        if document.is_some_and(|d| d != doc.generation) {
+            return None;
+        }
+        let r = doc.with_page(|p| p.call_hook(hook, args)).flatten();
+        doc.after_script();
+        self.process_outbox();
+        r
+    }
+
+    fn evaluate_js(&mut self, id: u64, script: String) {
+        let accepted = self.call_bridge_hook(
+            None,
+            "hostEval",
+            &[InitValue::Number(id as f64), InitValue::Str(script)],
+        );
+        if accepted != Some(true) {
+            let reason = if !self.options.javascript {
+                "JavaScript is disabled"
+            } else if self.embedder.host_bridge.is_none() {
+                "the host bridge is not enabled"
+            } else {
+                "the document has no script context"
+            };
+            self.send(FromRenderer::EvalResult {
+                id,
+                result: Err(reason.into()),
+            });
+        }
+    }
+
+    /// Loads `html` as a new document at `url` (embedders).
+    fn load_html(&mut self, id: NavigationId, url: &str, html: &str) {
+        let Ok(url) = Url::parse(url) else {
+            return;
+        };
+        self.send(FromRenderer::LoadState {
+            id,
+            state: LoadState::Loading,
+        });
+        let generation = self.new_generation();
+        self.pending = None;
+        let ctx = self.context();
+        let doc = Document::new(
+            id,
+            generation,
+            url,
+            BodyKind::Html,
+            Some("utf-8".into()),
+            200,
+            &ctx,
+        );
+        self.commit(doc, false);
+        if let Some(doc) = self.doc.as_mut()
+            && doc.generation == generation
+        {
+            doc.feed(html.as_bytes());
+            doc.finish_body();
+        }
+        self.process_outbox();
+    }
+
+    // ------------------------------------------------------------ input
+
+    /// Init members shared by mouse, pointer and wheel events.
+    fn mouse_init(
+        &self,
+        target: NodeId,
+        x: f32,
+        y: f32,
+        button: i16,
+        detail: u32,
+        related: Option<NodeId>,
+    ) -> Vec<(&'static str, InitValue)> {
+        let Some(doc) = self.doc.as_ref() else {
+            return Vec::new();
+        };
+        // Targets inside frames get coordinates of their frame's viewport.
+        let ((x, y), (cx, cy)) = doc.local_point(target, x, y);
+        let (cx, cy) = (f64::from(cx), f64::from(cy));
+        let padding_origin = doc.dom().and_then(|(dom, document)| {
+            doc.engine
+                .borrow_mut()
+                .metrics(&dom, document, target)
+                .and_then(|m| m.padding_box)
+                .map(|r| (r.x, r.y))
+        });
+        let (ox, oy) =
+            padding_origin.map_or((cx, cy), |(px, py)| (f64::from(x) - px, f64::from(y) - py));
+        let m = self.input.modifiers;
+        let n = InitValue::Number;
+        vec![
+            ("clientX", n(cx)),
+            ("clientY", n(cy)),
+            ("screenX", n(cx)),
+            ("screenY", n(cy)),
+            ("pageX", n(f64::from(x))),
+            ("pageY", n(f64::from(y))),
+            ("offsetX", n(ox)),
+            ("offsetY", n(oy)),
+            ("button", n(f64::from(button))),
+            ("buttons", n(f64::from(self.input.buttons))),
+            ("detail", n(f64::from(detail))),
+            ("ctrlKey", InitValue::Bool(m.ctrl)),
+            ("shiftKey", InitValue::Bool(m.shift)),
+            ("altKey", InitValue::Bool(m.alt)),
+            ("metaKey", InitValue::Bool(m.meta)),
+            ("relatedTarget", InitValue::Node(related)),
+            ("pointerId", n(1.0)),
+            ("pointerType", InitValue::Str("mouse".into())),
+            ("isPrimary", InitValue::Bool(true)),
+            ("width", n(1.0)),
+            ("height", n(1.0)),
+            (
+                "pressure",
+                n(if self.input.buttons != 0 { 0.5 } else { 0.0 }),
+            ),
+        ]
+    }
+
+    /// Dispatches `type_` at `target`; returns `false` if canceled.
+    fn dispatch(&mut self, target: NodeId, type_: &str, init: &[(&str, InitValue)]) -> bool {
+        let Some(doc) = self.doc.as_mut() else {
+            return true;
+        };
+        let r = doc
+            .with_page(|p| p.dispatch_input(target, type_, init))
+            .unwrap_or(true);
+        doc.after_script();
+        r
+    }
+
+    fn has_page(&mut self) -> bool {
+        self.doc.as_ref().is_some_and(Document::has_page)
+    }
+
+    fn element_at(&self, x: f32, y: f32) -> Option<NodeId> {
+        self.doc.as_ref()?.element_at(x, y)
+    }
+
+    /// Inclusive ancestor elements of `n`, from `n` up.
+    fn element_chain(&self, n: Option<NodeId>) -> Vec<NodeId> {
+        let Some(n) = n else { return Vec::new() };
+        let Some((dom, _)) = self.doc.as_ref().and_then(|d| d.dom()) else {
+            return Vec::new();
+        };
+        if !dom.contains(n) {
+            return Vec::new();
+        }
+        std::iter::once(n)
+            .chain(dom.ancestors(n))
+            .filter(|&a| dom.element(a).is_some())
+            .collect()
+    }
+
+    fn flush_pointer_move(&mut self) {
+        let Some(pos) = self.input.pending_move.take() else {
+            return;
+        };
+        self.input.pointer = pos;
+        self.update_hover();
+        self.forms_pointer_move();
+        if let Some((x, y)) = pos
+            && self.input.select_drag.is_some()
+        {
+            self.selection_drag(x, y);
+        }
+        if !self.has_page() {
+            return;
+        }
+        let target = pos.and_then(|(x, y)| self.element_at(x, y));
+        let old = self.input.hover;
+        let (x, y) = pos.unwrap_or((-1.0, -1.0));
+        if target != old {
+            let old_chain = self.element_chain(old);
+            let new_chain = self.element_chain(target);
+            if let Some(o) = old_chain.first().copied() {
+                let init = self.mouse_init(o, x, y, 0, 0, target);
+                self.dispatch(o, "pointerout", &init);
+                self.dispatch(o, "mouseout", &init);
+                for &a in old_chain.iter().filter(|a| !new_chain.contains(a)) {
+                    let init = self.mouse_init(a, x, y, 0, 0, target);
+                    self.dispatch(a, "pointerleave", &init);
+                    self.dispatch(a, "mouseleave", &init);
+                }
+            }
+            if let Some(t) = new_chain.first().copied() {
+                let init = self.mouse_init(t, x, y, 0, 0, old);
+                self.dispatch(t, "pointerover", &init);
+                self.dispatch(t, "mouseover", &init);
+                for &a in new_chain.iter().rev().filter(|a| !old_chain.contains(a)) {
+                    let init = self.mouse_init(a, x, y, 0, 0, old);
+                    self.dispatch(a, "pointerenter", &init);
+                    self.dispatch(a, "mouseenter", &init);
+                }
+            }
+            self.input.hover = target;
+        }
+        self.update_element_state();
+        if let Some(t) = target {
+            let init = self.mouse_init(t, x, y, 0, 0, None);
+            self.dispatch(t, "pointermove", &init);
+            self.dispatch(t, "mousemove", &init);
+        }
+    }
+
+    fn activate(&mut self) {
+        if let Some(doc) = self.doc.as_ref() {
+            doc.outbox.borrow_mut().activation = Some(Instant::now());
+        }
+    }
+
+    fn mouse_button(
+        &mut self,
+        down: bool,
+        x: f32,
+        y: f32,
+        button: MouseButton,
+        modifiers: ClickModifiers,
+    ) {
+        self.input.modifiers = modifiers;
+        if down {
+            self.input.buttons |= button.dom_buttons_bit();
+        } else {
+            self.input.buttons &= !button.dom_buttons_bit();
+        }
+        if button == MouseButton::Primary {
+            self.input.active = if down { self.element_at(x, y) } else { None };
+            self.update_element_state();
+        }
+        // An open drop-down takes presses (form controls, forms_input.rs).
+        if button == MouseButton::Primary && self.forms_popup_mouse(down, x, y) {
+            return;
+        }
+        if !self.has_page() {
+            if down && button == MouseButton::Primary {
+                self.forms_static_focus(x, y);
+            }
+            self.forms_mouse(down, x, y, button, modifiers, true);
+            return;
+        }
+        self.activate();
+        let Some(target) = self.element_at(x, y) else {
+            return;
+        };
+        let init = self.mouse_init(target, x, y, button.dom_button(), 1, None);
+        let (pointer, mouse) = if down {
+            ("pointerdown", "mousedown")
+        } else {
+            ("pointerup", "mouseup")
+        };
+        let p = self.dispatch(target, pointer, &init);
+        if down && button == MouseButton::Primary {
+            self.light_dismiss(Some(target));
+        }
+        let m = self.dispatch(target, mouse, &init);
+        if down
+            && p
+            && m
+            && button == MouseButton::Primary
+            && let Some(doc) = self.doc.as_mut()
+        {
+            doc.with_page(|p| p.focus_at(Some(target)));
+            doc.after_script();
+        }
+        self.forms_sync_focus(false);
+        self.forms_mouse(down, x, y, button, modifiers, p && m);
+        if button == MouseButton::Primary {
+            if !down {
+                self.selection_release();
+            } else if p && m && !self.is_form_control(target) {
+                let count = self.press_count(x, y);
+                self.selection_press(x, y, modifiers, count);
+            }
+        }
+    }
+
+    /// Whether `n` is (inside) a form control that handles the mouse
+    /// itself.
+    fn is_form_control(&self, n: NodeId) -> bool {
+        let Some((dom, _)) = self.doc.as_ref().and_then(|d| d.dom()) else {
+            return false;
+        };
+        dom.contains(n)
+            && std::iter::once(n).chain(dom.ancestors(n)).any(|a| {
+                ["input", "textarea", "select", "button", "option"]
+                    .iter()
+                    .any(|t| dom.is_html_element(a, t))
+            })
+    }
+
+    /// The click count a press at (x, y) would have (double / triple).
+    fn press_count(&self, x: f32, y: f32) -> u32 {
+        match self.input.last_click {
+            Some((at, lx, ly, n))
+                if Instant::now().duration_since(at) < DOUBLE_CLICK
+                    && (lx - x).abs() <= 4.0
+                    && (ly - y).abs() <= 4.0 =>
+            {
+                n + 1
+            }
+            _ => 1,
+        }
+    }
+
+    fn click(&mut self, x: f32, y: f32, button: MouseButton, modifiers: ClickModifiers) {
+        self.input.modifiers = modifiers;
+        let target = self.element_at(x, y);
+        let mut not_canceled = true;
+        if self.has_page()
+            && let Some(t) = target
+        {
+            self.activate();
+            let now = Instant::now();
+            let count = match self.input.last_click {
+                Some((at, lx, ly, n))
+                    if button == MouseButton::Primary
+                        && now.duration_since(at) < DOUBLE_CLICK
+                        && (lx - x).abs() <= 4.0
+                        && (ly - y).abs() <= 4.0 =>
+                {
+                    n + 1
+                }
+                _ => 1,
+            };
+            if button == MouseButton::Primary {
+                self.input.last_click = Some((now, x, y, count));
+            }
+            let type_ = match button {
+                MouseButton::Primary => "click",
+                MouseButton::Middle => "auxclick",
+                MouseButton::Secondary => "contextmenu",
+            };
+            let init = self.mouse_init(t, x, y, button.dom_button(), count, None);
+            not_canceled = self.dispatch(t, type_, &init);
+            if button == MouseButton::Primary && count == 2 {
+                self.dispatch(t, "dblclick", &init);
+            }
+            // Activation (labels focus their control) may move the focus.
+            self.forms_sync_focus(false);
+        }
+        if !not_canceled || button == MouseButton::Secondary {
+            return;
+        }
+        if !self.has_page()
+            && button == MouseButton::Primary
+            && let Some(t) = target
+            && self.forms_static_activate(t)
+        {
+            return;
+        }
+        let Some(doc) = self.doc.as_ref() else { return };
+        let link = match target {
+            Some(t) => doc.link_for(t),
+            None => doc.link_at(x, y).map(|u| (u, String::new())),
+        };
+        let Some((url, target_attr)) = link else {
+            return;
+        };
+        if button == MouseButton::Primary && !modifiers.command && !modifiers.shift {
+            let t = target_attr.trim();
+            let frame = match t.to_ascii_lowercase().as_str() {
+                "_top" | "_blank" | "_parent" => None,
+                "" | "_self" => target.and_then(|n| doc.frame_of(n)),
+                _ => doc.named_frame(t),
+            };
+            if let Some(frame) = frame
+                && let Some(doc) = self.doc.as_mut()
+            {
+                doc.navigate_frame(frame, &url);
+                self.process_outbox();
+                return;
+            }
+        }
+        let disposition = match (button, modifiers.command, modifiers.shift) {
+            (MouseButton::Middle, _, shift) | (MouseButton::Primary, true, shift) => {
+                if shift {
+                    Disposition::NewForegroundTab
+                } else {
+                    Disposition::NewBackgroundTab
+                }
+            }
+            (MouseButton::Primary, false, true) => Disposition::NewForegroundTab,
+            _ if target_attr.eq_ignore_ascii_case("_blank") => Disposition::NewForegroundTab,
+            _ => Disposition::CurrentTab,
+        };
+        self.send(FromRenderer::OpenUrl { url, disposition });
+    }
+
+    fn key(
+        &mut self,
+        down: bool,
+        key: &str,
+        code: &str,
+        text: Option<&str>,
+        modifiers: ClickModifiers,
+        repeat: bool,
+    ) {
+        self.input.modifiers = modifiers;
+        if !self.has_page() {
+            // Pages without scripts: form controls and links only.
+            if down
+                && !self.forms_key(key, text, modifiers)
+                && key == "Enter"
+                && let Some(f) = self.forms_focused()
+                && let Some((url, _)) = self.doc.as_ref().and_then(|d| d.link_for(f))
+            {
+                self.send(FromRenderer::OpenUrl {
+                    url,
+                    disposition: Disposition::CurrentTab,
+                });
+            }
+            return;
+        }
+        let Some(doc) = self.doc.as_mut() else { return };
+        let focused = doc.with_page(|p| p.focused()).flatten();
+        let target = focused.or_else(|| {
+            let (dom, document) = doc.dom()?;
+            dom.children(dom.document_element(document)?)
+                .find(|&n| dom.is_html_element(n, "body"))
+                .or_else(|| dom.document_element(document))
+        });
+        let Some(target) = target else { return };
+        if down && key != "Escape" {
+            self.activate();
+        }
+        let code_num = f64::from(keycode(key));
+        let m = modifiers;
+        let mut init = vec![
+            ("key", InitValue::Str(key.to_owned())),
+            ("code", InitValue::Str(code.to_owned())),
+            ("location", InitValue::Number(0.0)),
+            ("repeat", InitValue::Bool(repeat)),
+            ("ctrlKey", InitValue::Bool(m.ctrl)),
+            ("shiftKey", InitValue::Bool(m.shift)),
+            ("altKey", InitValue::Bool(m.alt)),
+            ("metaKey", InitValue::Bool(m.meta)),
+            ("keyCode", InitValue::Number(code_num)),
+            ("which", InitValue::Number(code_num)),
+            ("charCode", InitValue::Number(0.0)),
+        ];
+        let not_canceled = self.dispatch(target, if down { "keydown" } else { "keyup" }, &init);
+        if !down || !not_canceled {
+            return;
+        }
+        if let Some(c) = text.and_then(|t| t.chars().next())
+            && !c.is_control()
+            && !m.ctrl
+            && !m.meta
+        {
+            let cc = f64::from(u32::from(c));
+            for (k, v) in init.iter_mut() {
+                if matches!(*k, "keyCode" | "which" | "charCode") {
+                    *v = InitValue::Number(cc);
+                }
+            }
+            self.dispatch(target, "keypress", &init);
+        }
+        // Form controls (forms_input.rs), then page selection, editing and
+        // the top layer (selection_input.rs).
+        self.forms_sync_focus(false);
+        if self.forms_key(key, text, modifiers) {
+            return;
+        }
+        if self.selection_key(key, text, modifiers) {
+            self.process_outbox();
+            return;
+        }
+        if key == "Enter"
+            && let Some(f) = focused
+            && let Some(doc) = self.doc.as_ref()
+            && let Some((url, target_attr)) = doc.link_for(f)
+        {
+            let disposition = if target_attr.eq_ignore_ascii_case("_blank") {
+                Disposition::NewForegroundTab
+            } else {
+                Disposition::CurrentTab
+            };
+            self.send(FromRenderer::OpenUrl { url, disposition });
+        }
+    }
+
+    fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32, modifiers: ClickModifiers) {
+        self.input.modifiers = modifiers;
+        if !self.has_page() {
+            return;
+        }
+        let Some(target) = self.element_at(x, y) else {
+            return;
+        };
+        // A scrollable frame under the pointer scrolls (the browser leaves
+        // the page alone over the frame's scroll region).
+        if let Some(doc) = self.doc.as_mut() {
+            doc.scroll_frame_at(x, y, dx, dy);
+        }
+        let mut init = self.mouse_init(target, x, y, 0, 0, None);
+        init.push(("deltaX", InitValue::Number(f64::from(dx))));
+        init.push(("deltaY", InitValue::Number(f64::from(dy))));
+        init.push(("deltaZ", InitValue::Number(0.0)));
+        init.push(("deltaMode", InitValue::Number(0.0)));
+        self.dispatch(target, "wheel", &init);
+    }
+
+    fn update_hover(&mut self) {
+        let link = match (self.input.pointer, self.doc.as_ref()) {
+            (Some((x, y)), Some(doc)) => doc.link_at(x, y),
+            _ => None,
+        };
+        let cursor = match (self.input.pointer, self.doc.as_ref()) {
+            (Some((x, y)), Some(doc)) => {
+                doc.dom()
+                    .map_or(crate::protocol::PageCursor::Default, |(dom, document)| {
+                        doc.engine
+                            .borrow_mut()
+                            .cursor_at(&dom, document, x, y, link.is_some())
+                    })
+            }
+            _ => crate::protocol::PageCursor::Default,
+        };
+        if link != self.hover {
+            self.hover = link.clone();
+            self.send(FromRenderer::Hover(link));
+        }
+        if cursor != self.cursor {
+            self.cursor = cursor;
+            self.send(FromRenderer::Cursor(cursor));
+        }
+    }
+
+    /// Pushes the hovered/pressed elements to the style engine; a change
+    /// schedules a restyle and repaint (pointer moves within the same
+    /// element do not).
+    fn update_element_state(&mut self) {
+        let state = crate::element_state::ElementState {
+            hover: self.input.hover,
+            active: self.input.active,
+        };
+        let Some(doc) = self.doc.as_mut() else { return };
+        if doc.engine.borrow_mut().set_element_state(state) {
+            doc.dirty = true;
+            doc.with_page(|p| p.invalidate_layout());
+        }
+    }
+
+    // ------------------------------------------------------------ loading
+
+    fn new_generation(&mut self) -> u64 {
+        self.generation += 1;
+        self.loader.set_generation(self.generation);
+        self.generation
+    }
+
+    fn navigate(&mut self, id: NavigationId, url: &str) {
+        self.navigate_with(id, url, None);
+    }
+
+    /// Starts a navigation; `post` is a form submission body and its
+    /// content type (POST request).
+    fn navigate_with(&mut self, id: NavigationId, url: &str, post: Option<(Vec<u8>, String)>) {
+        let Ok(url) = Url::parse(url) else {
+            return;
+        };
+        self.send(FromRenderer::LoadState {
+            id,
+            state: LoadState::Loading,
+        });
+        // Fragment navigation within the current document.
+        if let Some(doc) = self.doc.as_mut()
+            && post.is_none()
+            && url.fragment().is_some()
+            && doc.url.without_fragment() == url.without_fragment()
+            && self.pending.is_none()
+        {
+            doc.url = url.clone();
+            doc.navigation = id;
+            doc.with_page(|p| p.navigate_fragment(&url.href()));
+            let offset = doc.fragment_offset();
+            self.send(FromRenderer::Committed {
+                id,
+                url: url.href(),
+                error: false,
+            });
+            if let Some(y) = offset {
+                self.send(FromRenderer::ScrollTo { x: 0.0, y });
+            }
+            self.send(FromRenderer::LoadState {
+                id,
+                state: LoadState::Complete,
+            });
+            return;
+        }
+        let generation = self.new_generation();
+        if url.scheme() == pages::INTERNAL_SCHEME {
+            self.pending = None;
+            let html = pages::internal_page(&url).unwrap_or_else(|| {
+                pages::error_page(
+                    &url.href(),
+                    &NetError::InvalidUrl(format!("unknown page {}", url.href())),
+                )
+            });
+            let ctx = self.context();
+            self.commit(
+                Document::from_html(id, generation, url.clone(), &html, &ctx),
+                false,
+            );
+            return;
+        }
+        self.pending = Some(PendingNavigation {
+            id,
+            url: url.clone(),
+            generation,
+        });
+        self.loader.fetch_document(generation, {
+            let request = FetchRequest::navigate(url.href());
+            match post {
+                Some((body, content_type)) => request
+                    .with_method("POST")
+                    .with_header("content-type", &content_type)
+                    .with_body(body),
+                None => request,
+            }
+        });
+    }
+
+    fn commit(&mut self, doc: Document, error: bool) {
+        self.send(FromRenderer::Committed {
+            id: doc.navigation,
+            url: doc.url.href(),
+            error,
+        });
+        self.last_title = None;
+        if self.hover.take().is_some() {
+            self.send(FromRenderer::Hover(None));
+        }
+        self.input = InputState::default();
+        // Web fonts belong to the previous document.
+        self.doc = None;
+        self.fonts.borrow_mut().clear_web_fonts();
+        self.doc = Some(doc);
+        self.update();
+    }
+
+    fn doc_event(&mut self, generation: u64, event: DocEvent) {
+        if let Some(p) = &self.pending
+            && p.generation == generation
+        {
+            let p = self.pending.take().expect("checked");
+            match event {
+                DocEvent::Head(head) => self.commit_response(p, &head),
+                DocEvent::Failed(error) => {
+                    let html = pages::error_page(&p.url.href(), &error);
+                    let ctx = self.context();
+                    let doc = Document::from_html(p.id, p.generation, p.url, &html, &ctx);
+                    self.commit(doc, true);
+                }
+                DocEvent::Body(_) | DocEvent::Done => {}
+            }
+            return;
+        }
+        let Some(doc) = self.doc.as_mut() else { return };
+        if doc.generation != generation || doc.input_done() {
+            return;
+        }
+        match event {
+            DocEvent::Head(_) => {}
+            DocEvent::Body(bytes) => doc.feed(&bytes),
+            DocEvent::Done | DocEvent::Failed(_) => doc.finish_body(),
+        }
+        self.process_outbox();
+    }
+
+    fn commit_response(&mut self, p: PendingNavigation, head: &ResponseHead) {
+        let url = Url::parse(head.url()).unwrap_or(p.url);
+        let mime = head
+            .headers
+            .get("content-type")
+            .and_then(|c| rustomium_net::MimeType::parse(&c));
+        let charset = mime
+            .as_ref()
+            .and_then(|m| m.parameter("charset").map(str::to_owned));
+        let essence = mime.as_ref().map(|m| m.essence()).unwrap_or_default();
+        let kind =
+            if essence.is_empty() || essence == "text/html" || essence == "application/xhtml+xml" {
+                BodyKind::Html
+            } else if essence.starts_with("text/")
+                || essence == "application/json"
+                || essence == "application/javascript"
+                || essence.ends_with("+json")
+                || essence == "application/xml"
+                || essence.ends_with("+xml")
+            {
+                BodyKind::Text
+            } else {
+                BodyKind::Ignore
+            };
+        let ctx = self.context();
+        if kind == BodyKind::Ignore {
+            // Not displayable as a document: show an internal page and
+            // cancel the body download.
+            let generation = self.new_generation();
+            let html = if essence.starts_with("image/") {
+                pages::image_document(&url.href())
+            } else {
+                pages::unsupported_type_page(&url.href(), &essence)
+            };
+            self.commit(
+                Document::from_html(p.id, generation, url, &html, &ctx),
+                false,
+            );
+            return;
+        }
+        let doc = Document::new(p.id, p.generation, url, kind, charset, head.status, &ctx);
+        self.commit(doc, false);
+    }
+
+    /// Hands the page's queued requests to the loader and the browser.
+    fn process_outbox(&mut self) {
+        // Host bridge calls and console output (embedders).
+        let (calls, console, document, url) = match self.doc.as_ref() {
+            Some(doc) => {
+                let mut out = doc.outbox.borrow_mut();
+                (
+                    std::mem::take(&mut out.host_calls),
+                    std::mem::take(&mut out.console),
+                    doc.generation,
+                    doc.url.href(),
+                )
+            }
+            None => (Vec::new(), Vec::new(), 0, String::new()),
+        };
+        for (level, message) in console {
+            self.send(FromRenderer::Console { level, message });
+        }
+        for call in calls {
+            self.send(match call {
+                rustomium_script::HostCall::Invoke { id, name, args } => FromRenderer::HostInvoke {
+                    document,
+                    id,
+                    name,
+                    args,
+                    url: url.clone(),
+                },
+                rustomium_script::HostCall::Message { data } => FromRenderer::HostMessage {
+                    data,
+                    url: url.clone(),
+                },
+                rustomium_script::HostCall::EvalResult { id, result } => {
+                    FromRenderer::EvalResult { id, result }
+                }
+            });
+        }
+        let reports = match self.doc.as_ref() {
+            Some(doc) => std::mem::take(&mut doc.outbox.borrow_mut().validity),
+            None => Vec::new(),
+        };
+        for (el, message) in reports {
+            self.forms_show_bubble(el, message);
+        }
+        // Clipboard requests from the page (selection_input.rs).
+        let (clipboard, reads) = match self.doc.as_ref() {
+            Some(doc) => {
+                let mut out = doc.outbox.borrow_mut();
+                (
+                    out.clipboard_write.take(),
+                    std::mem::take(&mut out.clipboard_reads),
+                )
+            }
+            None => (None, Vec::new()),
+        };
+        if let Some((text, html)) = clipboard {
+            self.send(FromRenderer::SetClipboard { text, html });
+        }
+        for id in reads {
+            self.send(FromRenderer::ReadClipboard { id });
+        }
+        for _ in 0..32 {
+            let Some(doc) = self.doc.as_mut() else { return };
+            let (scripts, net, navigations, scroll, frames) = {
+                let mut out = doc.outbox.borrow_mut();
+                (
+                    std::mem::take(&mut out.scripts),
+                    std::mem::take(&mut out.net),
+                    std::mem::take(&mut out.navigations),
+                    out.scroll.take(),
+                    std::mem::take(&mut out.frames),
+                )
+            };
+            if scripts.is_empty()
+                && net.is_empty()
+                && navigations.is_empty()
+                && scroll.is_none()
+                && frames.is_empty()
+            {
+                return;
+            }
+            let generation = doc.generation;
+            for (id, url) in frames {
+                match Url::parse(&url).ok().and_then(|u| doc.frame_request(&u)) {
+                    Some(r) => {
+                        doc.frame_fetches.insert(id);
+                        let top = doc.url.origin().ascii_serialization();
+                        self.loader.fetch_frame(generation, id, r, top);
+                    }
+                    None => doc.frame_loaded(id, None),
+                }
+            }
+            for (id, url, cors) in scripts {
+                let request = Url::parse(&url)
+                    .ok()
+                    .and_then(|u| doc.request_for(&u, Destination::Script))
+                    .map(|r| crate::document::with_cors(r, cors));
+                match request {
+                    Some(r) => {
+                        doc.script_fetches.insert(id);
+                        self.loader.fetch_script(generation, id, r, doc.encoding);
+                    }
+                    None => {
+                        doc.with_page(|p| p.fetch_complete(id, None));
+                        doc.after_script();
+                    }
+                }
+            }
+            for (id, request) in net {
+                match crate::netapi::prepare(&doc.url, &request) {
+                    Ok(prepared) => {
+                        doc.net_inflight.insert(id);
+                        self.loader.fetch_api(generation, id, prepared);
+                    }
+                    Err(e) => {
+                        doc.with_page(|p| p.net_response(id, Err(e)));
+                    }
+                }
+            }
+            if let Some((x, y)) = scroll {
+                self.send(FromRenderer::ScrollTo { x, y });
+            }
+            for n in navigations {
+                match n {
+                    NavigationRequest::Navigate { url, replace } => {
+                        self.send(FromRenderer::Navigate { url, replace });
+                    }
+                    NavigationRequest::Post {
+                        url,
+                        body,
+                        content_type,
+                    } => self.send(FromRenderer::NavigatePost {
+                        url,
+                        body,
+                        content_type,
+                    }),
+                    NavigationRequest::Reload => self.send(FromRenderer::Reload),
+                    NavigationRequest::History(delta) => self.send(FromRenderer::HistoryGo(delta)),
+                    NavigationRequest::Open { url } => self.send(FromRenderer::OpenUrl {
+                        url,
+                        disposition: Disposition::NewForegroundTab,
+                    }),
+                    NavigationRequest::UrlChanged { url, replace } => {
+                        if let Some(doc) = self.doc.as_mut()
+                            && let Ok(u) = Url::parse(&url)
+                        {
+                            doc.url = u;
+                        }
+                        self.send(FromRenderer::UrlChanged { url, replace });
+                    }
+                }
+            }
+        }
+    }
+
+    /// Runs the page, discovers resources, renders when due, and reports
+    /// progress.
+    fn update(&mut self) {
+        self.flush_pointer_move();
+        if std::mem::take(&mut self.input.resized)
+            && let Some(doc) = self.doc.as_mut()
+        {
+            doc.with_page(|p| p.notify_viewport_changed());
+            doc.after_script();
+        }
+        if std::mem::take(&mut self.input.scrolled)
+            && let Some(doc) = self.doc.as_mut()
+        {
+            doc.with_page(|p| p.notify_scrolled());
+            doc.after_script();
+        }
+        if let Some(doc) = self.doc.as_mut() {
+            doc.run_event_loop(Instant::now());
+        }
+        self.process_outbox();
+        self.forms_sync_focus(false);
+        self.forms_autofocus();
+        self.forms_tick();
+        self.discover();
+        self.maybe_render();
+        self.process_outbox();
+        self.report_load_state();
+    }
+
+    /// Starts fetches for new subresources and reports title changes.
+    fn discover(&mut self) {
+        let viewport = self.viewport;
+        let Some(doc) = self.doc.as_mut() else { return };
+        if doc.dirty {
+            let generation = doc.generation;
+            for r in doc.discover(viewport) {
+                self.loader
+                    .fetch_resource(generation, r.key, r.request, r.kind);
+            }
+        }
+        let title = doc.title().to_owned();
+        if self.last_title.as_deref() != Some(title.as_str()) {
+            self.last_title = Some(title.clone());
+            self.send(FromRenderer::Title(title));
+        }
+    }
+
+    fn maybe_render(&mut self) {
+        let now = Instant::now();
+        let viewport = self.viewport;
+        let Some(doc) = self.doc.as_mut() else { return };
+        // Web fonts needed by the text (`font-display: block` faces hold the
+        // first paint for a while).
+        if doc.first_paint_done || doc.first_paint_gate(now).is_ok() || doc.fonts_blocking() {
+            let generation = doc.generation;
+            if !doc.first_paint_done && doc.parse_done() || doc.first_paint_done && doc.dirty {
+                for r in doc.discover_fonts() {
+                    self.loader
+                        .fetch_resource(generation, r.key, r.request, r.kind);
+                }
+            }
+        }
+        let Some(doc) = self.doc.as_mut() else { return };
+        if doc.first_paint_gate(now).is_err() || now < doc.next_render_at {
+            return;
+        }
+        if doc.wants_animation_frame() {
+            doc.run_animation_frame(now);
+            doc.next_render_at = now + MIN_FRAME_INTERVAL;
+            self.discover();
+        }
+        let Some(doc) = self.doc.as_mut() else { return };
+        if !doc.dirty {
+            return;
+        }
+        let started = Instant::now();
+        let parse_done = doc.parse_done();
+        let Some(rendered) = doc.render(viewport) else {
+            return;
+        };
+        let cost = started.elapsed();
+        let generation = doc.generation;
+        for r in doc.discover_css_images() {
+            self.loader
+                .fetch_resource(generation, r.key, r.request, r.kind);
+        }
+        let Some(doc) = self.doc.as_mut() else { return };
+        let interval = if parse_done {
+            MIN_FRAME_INTERVAL
+        } else {
+            PARSE_FRAME_INTERVAL
+        };
+        doc.next_render_at = Instant::now() + interval.max(cost * 2);
+        if std::env::var_os("RUSTOMIUM_TRACE_RENDERER").is_some() {
+            eprintln!(
+                "rustomium-renderer: frame {} for {} in {} ms ({} display items, {:.0}x{:.0}, {} layouts)",
+                self.frame_id + 1,
+                doc.url.href(),
+                cost.as_millis(),
+                rendered.list.len(),
+                rendered.width,
+                rendered.height,
+                doc.engine.borrow().layout_count,
+            );
+        }
+        let scroll_to = if !doc.fragment_scrolled {
+            let offset = doc.fragment_offset();
+            if offset.is_some() || parse_done {
+                doc.fragment_scrolled = true;
+            }
+            offset.filter(|&y| y > 0.0)
+        } else {
+            None
+        };
+        let navigation = doc.navigation;
+        self.frame_id += 1;
+        self.resources.frames.put(Arc::new(Frame {
+            id: self.frame_id,
+            navigation,
+            list: rendered.list,
+            document_width: rendered.width,
+            document_height: rendered.height,
+            viewport,
+            background: rendered.background,
+            scroll_regions: rendered
+                .scroll_regions
+                .iter()
+                .map(|r| rustomium_gfx::Rect::new(r.x, r.y, r.x + r.width, r.y + r.height))
+                .collect(),
+        }));
+        self.send(FromRenderer::FrameReady {
+            frame: self.frame_id,
+        });
+        if let Some(y) = scroll_to {
+            if let Some(doc) = self.doc.as_mut() {
+                doc.engine.borrow_mut().scroll = (0.0, y);
+            }
+            self.send(FromRenderer::ScrollTo { x: 0.0, y });
+        }
+        self.update_hover();
+    }
+
+    /// Sends `Interactive` / `Complete` once the first frame is out.
+    fn report_load_state(&mut self) {
+        let Some(doc) = self.doc.as_mut() else { return };
+        if !doc.first_paint_done || doc.complete_sent || doc.dirty {
+            return;
+        }
+        let navigation = doc.navigation;
+        if doc.is_complete() {
+            doc.complete_sent = true;
+            doc.interactive_sent = true;
+            self.send(FromRenderer::LoadState {
+                id: navigation,
+                state: LoadState::Complete,
+            });
+        } else if doc.parse_done() && !doc.interactive_sent {
+            doc.interactive_sent = true;
+            self.send(FromRenderer::LoadState {
+                id: navigation,
+                state: LoadState::Interactive,
+            });
+        }
+    }
+}

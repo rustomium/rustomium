@@ -1,0 +1,30 @@
+viewport 300x300 document 300x300
+  block <html> (0,0 300x176)
+    block <body> (0,0 300x176)
+      block <div#row> (0,0 246x40)
+        block <div#c> (3,10 27.97x20) flex-item
+          line (2,2 23.97x16) baseline=13
+            text "first" (0,0 23.97x16)
+        block <div#a> (34.97,10 182.12x20) flex-item
+          line (2,2 178.12x16) baseline=13
+            text "grow" (0,0 30.85x16)
+        block <div#b> (221.09,3 21.91x34) flex-item
+          line (2,2 17.91x16) baseline=13
+            text "tall" (0,0 17.91x16)
+      block <div#col> (0,40 246x86)
+        block <div#d> (111.06,3 23.88x20) flex-item
+          line (2,2 19.88x16) baseline=13
+            text "top" (0,0 19.88x16)
+        block <div#e> (99.34,63 47.32x20) flex-item
+          line (2,2 43.32x16) baseline=13
+            text "bottom" (0,0 43.32x16)
+      block <div#wrap> (0,126 246x50)
+        block <div> (3,3 104x20) flex-item
+          line (2,2 100x16) baseline=13
+            text "one" (0,0 23.05x16)
+        block <div> (111,3 104x20) flex-item
+          line (2,2 100x16) baseline=13
+            text "two" (0,0 22.64x16)
+        block <div> (3,27 104x20) flex-item
+          line (2,2 100x16) baseline=13
+            text "three" (0,0 31.78x16)

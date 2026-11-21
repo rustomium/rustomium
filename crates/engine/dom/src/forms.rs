@@ -1,0 +1,153 @@
+//! Internal state of form-associated elements (HTML §4.10).
+//!
+//! The DOM only stores the raw per-element slots the HTML Standard gives
+//! form controls (value and its dirty flag, checkedness and its dirty flag,
+//! option selectedness, the selection, the custom validity error message);
+//! their semantics (value sanitization, radio groups, the selectedness
+//! setting algorithm, validation, submission) live in `rustomium-forms`.
+//!
+//! State is created lazily: an element without an entry behaves like a
+//! control whose dirty flags are all unset, so its value and checkedness
+//! follow its content attributes. Every mutable access bumps the DOM
+//! version, so layout and style caches see the change.
+//!
+//! Cloning an element copies its state (the "cloning steps" of `input`,
+//! `textarea` and `option`); freeing a node drops it.
+
+use std::collections::HashMap;
+
+use crate::node::{Dom, NodeId};
+
+/// Direction of a text selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SelectionDirection {
+    /// `"none"` (also reported as `"forward"` on platforms without it).
+    #[default]
+    None,
+    /// `"forward"`: the caret is at the end.
+    Forward,
+    /// `"backward"`: the caret is at the start.
+    Backward,
+}
+
+/// A text control's selection, as byte offsets into its current value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TextSelection {
+    /// Start (inclusive), a char boundary.
+    pub start: usize,
+    /// End (exclusive), a char boundary, `>= start`.
+    pub end: usize,
+    /// Which end holds the caret.
+    pub direction: SelectionDirection,
+}
+
+impl TextSelection {
+    /// A collapsed selection (a caret) at `offset`.
+    pub fn caret(offset: usize) -> Self {
+        TextSelection {
+            start: offset,
+            end: offset,
+            direction: SelectionDirection::None,
+        }
+    }
+
+    /// Whether the selection is collapsed.
+    pub fn is_collapsed(&self) -> bool {
+        self.start == self.end
+    }
+
+    /// The caret position (the moving end).
+    pub fn focus(&self) -> usize {
+        if self.direction == SelectionDirection::Backward {
+            self.start
+        } else {
+            self.end
+        }
+    }
+
+    /// The fixed end.
+    pub fn anchor(&self) -> usize {
+        if self.direction == SelectionDirection::Backward {
+            self.end
+        } else {
+            self.start
+        }
+    }
+}
+
+/// The internal slots of one form-associated element.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ControlState {
+    /// The value of an `input` / `textarea` whose dirty value flag is set
+    /// (`None`: not dirty, the value follows the default value).
+    pub value: Option<String>,
+    /// The checkedness of an `input` whose dirty checkedness flag is set.
+    pub checked: Option<bool>,
+    /// `input.indeterminate`.
+    pub indeterminate: bool,
+    /// The selectedness of an `option` whose dirtiness is set.
+    pub selected: Option<bool>,
+    /// The text selection (byte offsets into the current value); `None`
+    /// puts the caret at the end of the value.
+    pub selection: Option<TextSelection>,
+    /// The custom validity error message (`setCustomValidity`).
+    pub custom_validity: String,
+    /// The user interacted with the control (for `:user-invalid`).
+    pub user_interacted: bool,
+    /// Scroll offset of the control's contents (text fields, text areas,
+    /// list boxes) in CSS px.
+    pub scroll: (f32, f32),
+}
+
+/// Per-element form state, keyed by node (boxed so that DOMs without
+/// form state stay small).
+#[derive(Debug, Default, Clone)]
+#[allow(clippy::box_collection)]
+pub(crate) struct FormStates {
+    map: Option<Box<HashMap<NodeId, ControlState>>>,
+}
+
+impl FormStates {
+    pub(crate) fn remove(&mut self, id: NodeId) -> Option<ControlState> {
+        self.map.as_mut()?.remove(&id)
+    }
+
+    fn get(&self, id: NodeId) -> Option<&ControlState> {
+        self.map.as_ref()?.get(&id)
+    }
+
+    fn entry(&mut self, id: NodeId) -> &mut ControlState {
+        self.map
+            .get_or_insert_with(Default::default)
+            .entry(id)
+            .or_default()
+    }
+}
+
+impl Dom {
+    /// The form state of `id`, if any was ever written.
+    pub fn control_state(&self, id: NodeId) -> Option<&ControlState> {
+        self.forms.get(id)
+    }
+
+    /// The form state of `id` for writing (created on first use). Bumps
+    /// the DOM version.
+    pub fn control_state_mut(&mut self, id: NodeId) -> &mut ControlState {
+        self.bump_version();
+        self.forms.entry(id)
+    }
+
+    /// Drops the form state of `id` (back to "nothing dirty").
+    pub fn clear_control_state(&mut self, id: NodeId) {
+        if self.forms.remove(id).is_some() {
+            self.bump_version();
+        }
+    }
+
+    /// Copies the form state of `from` to `to` (cloning steps).
+    pub(crate) fn copy_control_state(&mut self, from: NodeId, to: NodeId) {
+        if let Some(s) = self.forms.get(from).cloned() {
+            *self.forms.entry(to) = s;
+        }
+    }
+}

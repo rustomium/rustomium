@@ -1,0 +1,30 @@
+[package]
+name = "oxide-js-capi"
+description = "C API for the oxide-js JavaScript engine (opaque handles, eval, native callbacks, limits)."
+version = "0.1.0-alpha.1"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+readme = "README.md"
+documentation = "https://docs.rs/oxide-js-capi"
+keywords = ["javascript", "ecmascript", "engine", "ffi", "c"]
+categories = ["external-ffi-bindings", "development-tools::ffi"]
+include = ["src/**", "include/**", "examples/**", "tests/**", "build.rs", "Cargo.toml", "README.md", "LICENSE-*"]
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[lints]
+workspace = true
+
+[features]
+default = ["intl", "temporal"]
+intl = ["oxide-js/intl"]
+temporal = ["oxide-js/temporal"]
+
+[dependencies]
+oxide-js = { path = "../oxide-js", version = "0.1.0-alpha.1", default-features = false }
+
+[dev-dependencies]
+cc = "1"

@@ -1,0 +1,665 @@
+//! Browser-side state of one tab: its renderer, session history and the
+//! navigation in flight.
+
+use std::sync::Arc;
+
+use rustomium_net::{NetClient, SiteLock};
+use rustomium_renderer::{
+    ClickModifiers, Disposition, Frame, FromRenderer, LoadState, MouseButton, NavigationId,
+    PageCursor, RendererHandle, RendererOptions, ToRenderer, Viewport, Waker,
+};
+
+use rustomium_renderer::protocol::EditCommand;
+
+use crate::history::History;
+
+/// What a navigation does to the session history when it commits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NavAction {
+    /// A new entry (typed URL, link).
+    Push,
+    /// Back/forward to this entry.
+    GoTo(usize),
+    /// Reload of the current entry.
+    Reload,
+    /// Replaces the current entry (`location.replace`).
+    Replace,
+}
+
+/// Something the window must reflect after [`Tab::poll`].
+#[derive(Debug)]
+pub(crate) enum TabUpdate {
+    /// The committed URL changed.
+    Url(String),
+    /// The title changed (already falls back to the URL).
+    Title(String),
+    /// Loading started or stopped.
+    Loading(bool),
+    /// A new frame.
+    Frame(Arc<Frame>),
+    /// Scroll to this offset (fragment, restored position, new document).
+    ScrollTo(f32, f32),
+    /// The hovered link changed.
+    Hover(Option<String>),
+    /// The page cursor changed.
+    Cursor(PageCursor),
+    /// The focused page element uses the arrow keys and Space.
+    TakesKeys(bool),
+    /// The page asked to open a URL.
+    Open(String, Disposition),
+    /// The page navigated itself (`location`): URL and whether the
+    /// current entry is replaced.
+    Navigate(String, bool),
+    /// The page asked for a reload.
+    Reload,
+    /// The page asked to traverse the history by this delta.
+    HistoryGo(i32),
+    /// The renderer crashed.
+    Crashed,
+    /// Find-in-page results: matches, 1-based current match.
+    FindResult(u32, u32),
+    /// The page copied text (and HTML) to the clipboard.
+    SetClipboard(String, Option<String>),
+    /// The page asked to read the clipboard text (request id).
+    ReadClipboard(u64),
+}
+
+/// One tab.
+pub(crate) struct Tab {
+    /// The shell's tab id.
+    pub(crate) id: u64,
+    renderer: Option<RendererHandle>,
+    net: NetClient,
+    waker: Option<Waker>,
+    options: RendererOptions,
+    pub(crate) history: History,
+    pending: Option<(NavigationId, NavAction, String)>,
+    next_nav: u64,
+    pub(crate) title: String,
+    pub(crate) url: String,
+    pub(crate) loading: bool,
+    viewport: Viewport,
+    /// Scroll to apply when the current navigation completes.
+    restore_scroll: Option<f32>,
+    /// The next frame of this navigation starts a new document (scroll to top).
+    reset_scroll_for: Option<NavigationId>,
+    /// The scroll offset last reported to the renderer.
+    last_scroll: (f32, f32),
+    /// The body of a form submission for the next navigation (POST).
+    /// Reloading or going back to the result re-requests it with GET.
+    post: Option<(Vec<u8>, String)>,
+    /// Renderer swaps after cross-site redirects in the current navigation
+    /// (bounded, so sites redirecting to each other cannot loop forever).
+    redirect_swaps: u8,
+}
+
+impl std::fmt::Debug for Tab {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tab")
+            .field("id", &self.id)
+            .field("url", &self.url)
+            .field("loading", &self.loading)
+            .finish_non_exhaustive()
+    }
+}
+
+fn same_origin(a: &str, b: &str) -> bool {
+    match (rustomium_url::Url::parse(a), rustomium_url::Url::parse(b)) {
+        (Ok(a), Ok(b)) => {
+            let (oa, ob) = (a.origin(), b.origin());
+            if oa.is_opaque() || ob.is_opaque() {
+                // file: and other opaque origins: same scheme and path.
+                a.scheme() == b.scheme()
+                    && a.without_fragment().href().split('?').next()
+                        == b.without_fragment().href().split('?').next()
+            } else {
+                oa == ob
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Whether a page at `from` may navigate its tab to `to` (web pages may
+/// not open local files or internal pages).
+fn allowed_page_navigation(from: &str, to: &str) -> bool {
+    let scheme = |u: &str| u.split(':').next().unwrap_or("").to_ascii_lowercase();
+    match scheme(to).as_str() {
+        "http" | "https" | "data" | "about" => true,
+        // Local files and internal pages only from local / internal pages.
+        "file" => matches!(scheme(from).as_str(), "file" | "rustomium" | ""),
+        "rustomium" => matches!(scheme(from).as_str(), "rustomium" | ""),
+        _ => false,
+    }
+}
+
+fn same_document(a: &str, b: &str) -> bool {
+    let strip = |s: &str| s.split('#').next().unwrap_or(s).to_owned();
+    b.contains('#') && strip(a) == strip(b)
+}
+
+impl Tab {
+    /// A tab with a fresh renderer.
+    pub(crate) fn new(
+        id: u64,
+        net: NetClient,
+        waker: Option<Waker>,
+        options: RendererOptions,
+        viewport: Viewport,
+    ) -> Tab {
+        let tab = Tab {
+            id,
+            renderer: None,
+            net,
+            waker,
+            options,
+            history: History::default(),
+            pending: None,
+            next_nav: 1,
+            title: String::new(),
+            url: String::new(),
+            loading: false,
+            viewport,
+            restore_scroll: None,
+            reset_scroll_for: None,
+            last_scroll: (0.0, 0.0),
+            post: None,
+            redirect_swaps: 0,
+        };
+        // The renderer starts with the first navigation, locked to its site.
+        tab
+    }
+
+    /// The renderer for documents at `url`: the current one if it serves
+    /// that site, else a new one (site isolation: a cross-site navigation
+    /// swaps the renderer process; the old one shuts down in the background).
+    fn renderer_for(&mut self, url: &str) -> Option<&RendererHandle> {
+        let lock = SiteLock::for_url_str(url);
+        if let Some(net) = crate::process::replace_dead_network(&self.net) {
+            // The network service was restarted: the renderer's connection
+            // died with the old one.
+            self.net = net;
+            if let Some(old) = self.renderer.take() {
+                retire(old);
+            }
+        }
+        if self
+            .renderer
+            .as_ref()
+            .is_some_and(|r| r.site_lock() != Some(&lock))
+            && let Some(old) = self.renderer.take()
+        {
+            retire(old);
+        }
+        if self.renderer.is_none() {
+            match crate::process::spawn_renderer(&self.net, lock, self.options, self.waker.clone())
+            {
+                Ok(r) => {
+                    r.send(ToRenderer::Resize(self.viewport));
+                    // A new renderer starts unscrolled.
+                    self.last_scroll = (0.0, 0.0);
+                    self.renderer = Some(r);
+                }
+                Err(e) => eprintln!("rustomium: cannot start a renderer: {e}"),
+            }
+        }
+        self.renderer.as_ref()
+    }
+
+    /// Sends to the current renderer (there is none before the first
+    /// navigation or after a crash; the next navigation starts one).
+    fn send(&mut self, msg: ToRenderer) {
+        if let Some(r) = self.renderer.as_ref() {
+            r.send(msg);
+        }
+    }
+
+    /// Starts a navigation. `scroll_y` is the current scroll offset, saved
+    /// in the entry being left.
+    pub(crate) fn navigate(&mut self, url: &str, action: NavAction, scroll_y: f32) {
+        self.redirect_swaps = 0;
+        if let Some(e) = self.history.current_mut() {
+            e.scroll_y = scroll_y;
+        }
+        let id = NavigationId(self.next_nav);
+        self.next_nav += 1;
+        self.restore_scroll = match action {
+            NavAction::GoTo(i) => self.history.get(i).map(|e| e.scroll_y),
+            NavAction::Reload => Some(scroll_y),
+            NavAction::Push | NavAction::Replace => None,
+        };
+        self.pending = Some((id, action, url.to_owned()));
+        self.loading = true;
+        let msg = match self.post.take() {
+            Some((body, content_type)) => ToRenderer::NavigatePost {
+                id,
+                url: url.to_owned(),
+                body,
+                content_type,
+            },
+            None => ToRenderer::Navigate {
+                id,
+                url: url.to_owned(),
+            },
+        };
+        if let Some(r) = self.renderer_for(url) {
+            r.send(msg);
+        }
+    }
+
+    /// Goes back one entry.
+    pub(crate) fn back(&mut self, scroll_y: f32) {
+        if let Some(i) = self.history.back_index()
+            && let Some(url) = self.history.get(i).map(|e| e.url.clone())
+        {
+            self.navigate(&url, NavAction::GoTo(i), scroll_y);
+        }
+    }
+
+    /// Goes forward one entry.
+    pub(crate) fn forward(&mut self, scroll_y: f32) {
+        if let Some(i) = self.history.forward_index()
+            && let Some(url) = self.history.get(i).map(|e| e.url.clone())
+        {
+            self.navigate(&url, NavAction::GoTo(i), scroll_y);
+        }
+    }
+
+    /// Traverses the session history by `delta` entries (if possible).
+    pub(crate) fn go(&mut self, delta: i32, scroll_y: f32) {
+        let Some(current) = self.history.index() else {
+            return;
+        };
+        let target = current as i64 + i64::from(delta);
+        if target < 0 || target as usize >= self.history.len() || delta == 0 {
+            return;
+        }
+        let i = target as usize;
+        if let Some(url) = self.history.get(i).map(|e| e.url.clone()) {
+            self.navigate(&url, NavAction::GoTo(i), scroll_y);
+        }
+    }
+
+    /// Reloads the current entry.
+    pub(crate) fn reload(&mut self, scroll_y: f32) {
+        if let Some(url) = self.history.current().map(|e| e.url.clone()) {
+            // A reload refetches even when only the fragment would match.
+            let url = url.split('#').next().unwrap_or(&url).to_owned();
+            self.navigate(&url, NavAction::Reload, scroll_y);
+        }
+    }
+
+    /// Stops loading.
+    pub(crate) fn stop(&mut self) {
+        self.send(ToRenderer::Stop);
+    }
+
+    /// Updates the viewport.
+    pub(crate) fn resize(&mut self, viewport: Viewport) {
+        if viewport != self.viewport {
+            self.viewport = viewport;
+            self.send(ToRenderer::Resize(viewport));
+        }
+    }
+
+    /// The pointer moved over the page (document coordinates).
+    pub(crate) fn pointer(&mut self, pos: Option<(f32, f32)>) {
+        self.send(ToRenderer::PointerMove(pos));
+    }
+
+    /// A click on the page.
+    pub(crate) fn click(&mut self, x: f32, y: f32, button: MouseButton, modifiers: ClickModifiers) {
+        self.send(ToRenderer::Click {
+            x,
+            y,
+            button,
+            modifiers,
+        });
+    }
+
+    /// A mouse button went down or up over the page.
+    pub(crate) fn mouse_button(
+        &mut self,
+        down: bool,
+        x: f32,
+        y: f32,
+        button: MouseButton,
+        modifiers: ClickModifiers,
+    ) {
+        self.send(ToRenderer::MouseButton {
+            down,
+            x,
+            y,
+            button,
+            modifiers,
+        });
+    }
+
+    /// A key went down or up while the page had the keyboard focus.
+    pub(crate) fn key(
+        &mut self,
+        down: bool,
+        key: String,
+        code: String,
+        text: Option<String>,
+        modifiers: ClickModifiers,
+        repeat: bool,
+    ) {
+        self.send(ToRenderer::Key {
+            down,
+            key,
+            code,
+            text,
+            modifiers,
+            repeat,
+        });
+    }
+
+    /// Sends `msg` only if a renderer is running (no renderer is started
+    /// for it).
+    fn send_existing(&mut self, msg: ToRenderer) {
+        if let Some(r) = self.renderer.as_ref() {
+            r.send(msg);
+        }
+    }
+
+    /// Find in page.
+    pub(crate) fn find(&mut self, query: String, forward: bool, next: bool) {
+        self.send_existing(ToRenderer::Find {
+            query,
+            forward,
+            next,
+        });
+    }
+
+    /// The find bar closed.
+    pub(crate) fn stop_find(&mut self) {
+        self.send_existing(ToRenderer::StopFind);
+    }
+
+    /// An editing command (copy, cut, paste, select all).
+    pub(crate) fn edit(&mut self, cmd: EditCommand) {
+        self.send_existing(ToRenderer::Edit(cmd));
+    }
+
+    /// The answer to a clipboard read request.
+    pub(crate) fn clipboard_text(&mut self, id: u64, text: Option<String>) {
+        self.send_existing(ToRenderer::ClipboardText { id, text });
+    }
+
+    /// Wheel scrolling over the page.
+    pub(crate) fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32, modifiers: ClickModifiers) {
+        self.send(ToRenderer::Wheel {
+            x,
+            y,
+            dx,
+            dy,
+            modifiers,
+        });
+    }
+
+    /// The browser scrolled the page (so scripts see `scrollY`).
+    pub(crate) fn scrolled(&mut self, x: f32, y: f32) {
+        if (x, y) != self.last_scroll {
+            self.last_scroll = (x, y);
+            self.send(ToRenderer::Scroll { x, y });
+        }
+    }
+
+    /// Reads the renderer's messages.
+    pub(crate) fn poll(&mut self) -> Vec<TabUpdate> {
+        let mut out = Vec::new();
+        while let Some(renderer) = self.renderer.as_ref() {
+            let msg = match renderer.try_recv() {
+                Ok(Some(m)) => m,
+                Ok(None) => break,
+                Err(_) => {
+                    // The renderer is gone: a new one starts on the next navigation.
+                    self.renderer = None;
+                    self.loading = false;
+                    out.push(TabUpdate::Loading(false));
+                    out.push(TabUpdate::Crashed);
+                    break;
+                }
+            };
+            self.message(msg, &mut out);
+        }
+        out
+    }
+
+    fn message(&mut self, msg: FromRenderer, out: &mut Vec<TabUpdate>) {
+        match msg {
+            FromRenderer::Committed { id, url, error } => {
+                let Some((pid, action, _)) = self.pending.clone() else {
+                    return;
+                };
+                if pid != id {
+                    return;
+                }
+                // A redirect led to another site (the network service sent
+                // that hop without cookies): load the final URL in a renderer
+                // locked to its site instead.
+                if !error
+                    && self.redirect_swaps < 3
+                    && self
+                        .renderer
+                        .as_ref()
+                        .and_then(RendererHandle::site_lock)
+                        .is_some_and(|lock| *lock != SiteLock::for_url_str(&url))
+                {
+                    self.pending = None;
+                    let scroll = self.last_scroll.1;
+                    let swaps = self.redirect_swaps + 1;
+                    self.navigate(&url, action, scroll);
+                    self.redirect_swaps = swaps;
+                    return;
+                }
+                let same_doc = same_document(&self.url, &url);
+                match action {
+                    NavAction::Push => self.history.push(&url),
+                    NavAction::GoTo(i) => self.history.go_to(i, &url),
+                    NavAction::Reload | NavAction::Replace => match self.history.current_mut() {
+                        Some(e) => e.url = url.clone(),
+                        None => self.history.push(&url),
+                    },
+                }
+                if !same_doc {
+                    self.reset_scroll_for = Some(id);
+                    self.title.clear();
+                    out.push(TabUpdate::Title(url.clone()));
+                }
+                self.url = url.clone();
+                out.push(TabUpdate::Url(url));
+                out.push(TabUpdate::TakesKeys(false));
+            }
+            FromRenderer::Title(title) => {
+                self.title = title;
+                if let Some(e) = self.history.current_mut() {
+                    e.title = self.title.clone();
+                }
+                let shown = if self.title.is_empty() {
+                    self.url.clone()
+                } else {
+                    self.title.clone()
+                };
+                out.push(TabUpdate::Title(shown));
+            }
+            FromRenderer::LoadState { id, state } => {
+                let current = self.pending.as_ref().is_some_and(|p| p.0 == id)
+                    || self.reset_scroll_for.is_some_and(|r| r == id)
+                    || self.pending.is_none();
+                if !current {
+                    return;
+                }
+                match state {
+                    LoadState::Loading => {
+                        self.loading = true;
+                        out.push(TabUpdate::Loading(true));
+                    }
+                    LoadState::Interactive => {}
+                    LoadState::Complete => {
+                        if self.pending.as_ref().is_some_and(|p| p.0 == id) {
+                            self.pending = None;
+                        }
+                        self.loading = false;
+                        out.push(TabUpdate::Loading(false));
+                        if let Some(y) = self.restore_scroll.take()
+                            && y > 0.0
+                        {
+                            out.push(TabUpdate::ScrollTo(0.0, y));
+                        }
+                    }
+                }
+            }
+            // Consumed by the renderer handle (renderer processes).
+            FromRenderer::Frame(_) => {}
+            FromRenderer::FrameReady { .. } => {
+                let Some(frame) = self.renderer.as_ref().and_then(|r| r.frames().take()) else {
+                    return;
+                };
+                if self.reset_scroll_for == Some(frame.navigation) {
+                    self.reset_scroll_for = None;
+                    out.push(TabUpdate::ScrollTo(0.0, 0.0));
+                }
+                out.push(TabUpdate::Frame(frame));
+            }
+            FromRenderer::ScrollTo { x, y } => out.push(TabUpdate::ScrollTo(x, y)),
+            FromRenderer::Hover(link) => out.push(TabUpdate::Hover(link)),
+            FromRenderer::Cursor(c) => out.push(TabUpdate::Cursor(c)),
+            FromRenderer::TakesKeys(b) => out.push(TabUpdate::TakesKeys(b)),
+            FromRenderer::OpenUrl { url, disposition } => {
+                if allowed_page_navigation(&self.url, &url) {
+                    out.push(TabUpdate::Open(url, disposition));
+                }
+            }
+            FromRenderer::Navigate { url, replace } => {
+                if allowed_page_navigation(&self.url, &url) {
+                    out.push(TabUpdate::Navigate(url, replace));
+                }
+            }
+            FromRenderer::NavigatePost {
+                url,
+                body,
+                content_type,
+            } => {
+                if allowed_page_navigation(&self.url, &url) {
+                    self.post = Some((body, content_type));
+                    out.push(TabUpdate::Navigate(url, false));
+                }
+            }
+            FromRenderer::FindResult { matches, active } => {
+                out.push(TabUpdate::FindResult(matches, active));
+            }
+            FromRenderer::SetClipboard { text, html } => {
+                out.push(TabUpdate::SetClipboard(text, html));
+            }
+            FromRenderer::ReadClipboard { id } => out.push(TabUpdate::ReadClipboard(id)),
+            FromRenderer::Reload => out.push(TabUpdate::Reload),
+            // Embedder-only messages (`rustomium-webview`); the browser never
+            // enables the host bridge or console forwarding.
+            FromRenderer::HostInvoke { .. }
+            | FromRenderer::HostMessage { .. }
+            | FromRenderer::EvalResult { .. }
+            | FromRenderer::Console { .. } => {}
+            FromRenderer::HistoryGo(delta) => out.push(TabUpdate::HistoryGo(delta)),
+            FromRenderer::UrlChanged { url, replace } => {
+                // Only same-origin URL changes are accepted (pushState).
+                if !same_origin(&self.url, &url) {
+                    return;
+                }
+                if replace {
+                    if let Some(e) = self.history.current_mut() {
+                        e.url = url.clone();
+                    }
+                } else {
+                    self.history.push(&url);
+                }
+                self.url = url.clone();
+                out.push(TabUpdate::Url(url));
+            }
+        }
+    }
+
+    /// Shuts the renderer down without blocking the caller.
+    pub(crate) fn close(mut self) {
+        if let Some(r) = self.renderer.take() {
+            retire(r);
+        }
+    }
+}
+
+/// Shuts a renderer down without blocking the caller.
+fn retire(renderer: RendererHandle) {
+    let _ = std::thread::Builder::new()
+        .name("rustomium-renderer-shutdown".into())
+        .spawn(move || {
+            renderer.shutdown();
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Site isolation: a navigation to another site gets a new renderer
+    /// locked to that site; same-site navigations keep it.
+    #[test]
+    fn cross_site_navigation_swaps_the_renderer() {
+        let net = NetClient::launch_in_process(rustomium_net::NetConfig::default()).unwrap();
+        let options = RendererOptions {
+            system_fonts: false,
+            ..RendererOptions::default()
+        };
+        let mut tab = Tab::new(1, net, None, options, Viewport::default());
+        assert!(
+            tab.renderer.is_none(),
+            "no renderer before the first navigation"
+        );
+        let lock = |t: &Tab| t.renderer.as_ref().and_then(|r| r.site_lock().cloned());
+        tab.navigate("https://a.example.com/x", NavAction::Push, 0.0);
+        assert_eq!(
+            lock(&tab),
+            Some(SiteLock::Site("https://example.com".into()))
+        );
+        tab.navigate("https://b.example.com/y", NavAction::Push, 0.0);
+        assert_eq!(
+            lock(&tab),
+            Some(SiteLock::Site("https://example.com".into()))
+        );
+        tab.navigate("https://other.test/", NavAction::Push, 0.0);
+        assert_eq!(
+            lock(&tab),
+            Some(SiteLock::Site("https://other.test".into()))
+        );
+        tab.navigate("data:text/html,hi", NavAction::Push, 0.0);
+        assert_eq!(lock(&tab), Some(SiteLock::Opaque));
+        tab.close();
+    }
+
+    #[test]
+    fn page_navigation_policy() {
+        assert!(allowed_page_navigation(
+            "https://a.example/",
+            "https://b.example/"
+        ));
+        assert!(!allowed_page_navigation(
+            "https://a.example/",
+            "file:///etc/passwd"
+        ));
+        assert!(allowed_page_navigation("file:///a.html", "file:///b.html"));
+        assert!(!allowed_page_navigation(
+            "https://a.example/",
+            "rustomium://newtab/"
+        ));
+        assert!(allowed_page_navigation(
+            "rustomium://newtab/",
+            "https://example.com/"
+        ));
+        assert!(!allowed_page_navigation(
+            "https://a.example/",
+            "javascript:alert(1)"
+        ));
+        assert!(same_origin("https://a.example/x", "https://a.example/y?z"));
+        assert!(!same_origin("https://a.example/x", "https://b.example/x"));
+    }
+}

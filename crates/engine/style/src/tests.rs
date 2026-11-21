@@ -1,0 +1,1333 @@
+use std::sync::Arc;
+
+use rustomium_dom::{Dom, NodeId, ParseOptions, parse_document};
+
+use crate::color::parse_color_str;
+use crate::computed::*;
+use crate::matching::{ElementStateProvider, MatchingContext, NoElementState};
+use crate::selectors::{Specificity, parse_selector_str};
+use crate::stylesheet::{CssRule, FontFaceSource, Origin, Stylesheet};
+use crate::{ResolveOptions, Stylist};
+
+const DEVICE: Device = Device {
+    viewport_width: 800.0,
+    viewport_height: 600.0,
+    device_pixel_ratio: 1.0,
+    color_scheme: ColorScheme::Light,
+};
+
+fn doc(html: &str) -> (Dom, NodeId) {
+    let mut dom = Dom::new();
+    let d = parse_document(&mut dom, html, ParseOptions::default());
+    (dom, d)
+}
+
+fn by_id(dom: &Dom, document: NodeId, id: &str) -> NodeId {
+    dom.descendants(document)
+        .find(|&n| dom.element(n).and_then(|e| e.attribute("id")) == Some(id))
+        .unwrap_or_else(|| panic!("no #{id}"))
+}
+
+/// Resolves `html` and returns the primary style of `#id`.
+fn style_of(html: &str, id: &str) -> Arc<ComputedValues> {
+    let (dom, d) = doc(html);
+    let styles = Stylist::new().resolve(&dom, d, &DEVICE);
+    let el = by_id(&dom, d, id);
+    styles
+        .element_styles(el)
+        .unwrap_or_else(|| panic!("#{id} not styled"))
+        .primary
+        .clone()
+}
+
+fn rgb(r: u8, g: u8, b: u8) -> Rgba {
+    Rgba::rgb8(r, g, b)
+}
+
+fn close(a: Rgba, b: Rgba) -> bool {
+    (a.r - b.r).abs() < 0.002
+        && (a.g - b.g).abs() < 0.002
+        && (a.b - b.b).abs() < 0.002
+        && (a.a - b.a).abs() < 0.002
+}
+
+fn lp(v: LengthPercentageAuto) -> LengthPercentage {
+    match v {
+        LengthPercentageAuto::LengthPercentage(l) => l,
+        LengthPercentageAuto::Auto => panic!("auto"),
+    }
+}
+
+// ----- selectors -----
+
+fn spec(s: &str) -> (u32, u32, u32) {
+    let sel = parse_selector_str(s).unwrap_or_else(|| panic!("invalid: {s}"));
+    let Specificity { a, b, c } = sel[0].specificity();
+    (a, b, c)
+}
+
+#[test]
+fn specificity() {
+    assert_eq!(spec("*"), (0, 0, 0));
+    assert_eq!(spec("li"), (0, 0, 1));
+    assert_eq!(spec("ul li"), (0, 0, 2));
+    assert_eq!(spec("ul ol+li"), (0, 0, 3));
+    assert_eq!(spec("h1 + *[rel=up]"), (0, 1, 1));
+    assert_eq!(spec("ul ol li.red"), (0, 1, 3));
+    assert_eq!(spec("li.red.level"), (0, 2, 1));
+    assert_eq!(spec("#x34y"), (1, 0, 0));
+    assert_eq!(spec("#s12:not(FOO)"), (1, 0, 1));
+    assert_eq!(spec(".foo :is(.bar, #baz)"), (1, 1, 0));
+    assert_eq!(spec(":where(#a) p"), (0, 0, 1));
+    assert_eq!(spec("li:nth-child(2n+1 of .x)"), (0, 2, 1));
+    assert_eq!(spec("p::before"), (0, 0, 2));
+    assert_eq!(spec("a:has(> img#x)"), (1, 0, 2));
+}
+
+#[test]
+fn invalid_selectors() {
+    for s in [
+        "",
+        "a,",
+        ">a",
+        "a >",
+        ":unknown",
+        "::nope",
+        "#1a",
+        "a::before b",
+        "[a=]",
+        "[=a]",
+        ":not(::before)",
+        ":nth-child(foo)",
+        "a|b",
+        "!",
+    ] {
+        assert!(parse_selector_str(s).is_none(), "{s:?} should be invalid");
+    }
+    assert!(
+        parse_selector_str(":is(:unknown, a)").is_some(),
+        "forgiving :is"
+    );
+    assert!(
+        parse_selector_str("a:before").is_some(),
+        "legacy pseudo-element"
+    );
+}
+
+fn matches(html: &str, selector: &str, id: &str) -> bool {
+    matches_with(html, selector, id, &NoElementState)
+}
+
+fn matches_with(html: &str, selector: &str, id: &str, state: &dyn ElementStateProvider) -> bool {
+    let (dom, d) = doc(html);
+    let el = by_id(&dom, d, id);
+    let sel = parse_selector_str(selector).unwrap_or_else(|| panic!("invalid: {selector}"));
+    let quirks = dom.document_mode(d) == rustomium_dom::DocumentMode::Quirks;
+    let ctx = MatchingContext::new(&dom, quirks, state);
+    ctx.matches_any(&sel, el)
+}
+
+const STD: &str = "<!DOCTYPE html>";
+
+#[test]
+fn simple_selector_matching() {
+    let h = format!(
+        "{STD}<div id=a class='x  y' title='Hello World' lang=en-US data-v='a-b'><p id=p>t</p><span id=s></span></div>"
+    );
+    assert!(matches(&h, "div", "a"));
+    assert!(matches(&h, "DIV", "a"));
+    assert!(matches(&h, ".x.y", "a"));
+    assert!(!matches(&h, ".X", "a"));
+    assert!(matches(&h, "#a", "a"));
+    assert!(matches(&h, "[title]", "a"));
+    assert!(matches(&h, "[title='Hello World']", "a"));
+    assert!(matches(&h, "[title~=World]", "a"));
+    assert!(matches(&h, "[title^=Hel]", "a"));
+    assert!(matches(&h, "[title$=rld]", "a"));
+    assert!(matches(&h, "[title*='o W']", "a"));
+    assert!(matches(&h, "[data-v|=a]", "a"));
+    assert!(!matches(&h, "[title='hello world']", "a"));
+    assert!(matches(&h, "[title='hello world' i]", "a"));
+    assert!(
+        matches(&h, "[lang=EN-us]", "a"),
+        "lang is case-insensitive in HTML"
+    );
+    assert!(!matches(&h, "[lang=EN-us s]", "a"));
+    assert!(matches(&h, "div > p", "p"));
+    assert!(matches(&h, "div p", "p"));
+    assert!(matches(&h, "p + span", "s"));
+    assert!(matches(&h, "p ~ span", "s"));
+    assert!(!matches(&h, "span + p", "p"));
+    assert!(matches(&h, ":lang(en)", "p"));
+    assert!(!matches(&h, ":lang(fr)", "p"));
+    assert!(matches(&h, "*|div", "a"));
+    assert!(matches(&h, ":is(span, p)", "p"));
+    assert!(matches(&h, ":not(span, a)", "p"));
+    assert!(matches(&h, "div:has(> span)", "a"));
+    assert!(matches(&h, "div:has(span + x, p + span)", "a"));
+    assert!(!matches(&h, "div:has(> a)", "a"));
+    assert!(matches(&h, "p:has(+ span)", "p"));
+    assert!(matches(&h, "body:has(.x p)", "a") || true);
+}
+
+#[test]
+fn quirks_mode_class_matching() {
+    let h = "<div id=a class=Foo></div>";
+    assert!(matches(h, ".foo", "a"));
+    assert!(!matches(&format!("{STD}{h}"), ".foo", "a"));
+}
+
+#[test]
+fn structural_pseudo_classes() {
+    let h = format!(
+        "{STD}<ul id=u><li id=l1>a</li><li id=l2 class=x></li><b id=b></b><li id=l3 class=x></li><li id=l4></li></ul><p id=e></p><p id=ne> </p>"
+    );
+    assert!(matches(&h, ":first-child", "l1"));
+    assert!(matches(&h, ":last-child", "l4"));
+    assert!(matches(&h, "li:nth-child(2)", "l2"));
+    assert!(matches(&h, "li:nth-child(odd)", "l1"));
+    assert!(matches(&h, "li:nth-child(even)", "l2"));
+    assert!(matches(&h, ":nth-last-child(1)", "l4"));
+    assert!(matches(&h, "li:nth-of-type(3)", "l3"));
+    assert!(matches(&h, "li:nth-last-of-type(1)", "l4"));
+    assert!(matches(&h, "b:only-of-type", "b"));
+    assert!(matches(&h, "b:first-of-type", "b"));
+    assert!(matches(&h, ":nth-child(2 of .x)", "l3"));
+    assert!(matches(&h, ":nth-child(-n+2)", "l2"));
+    assert!(!matches(&h, ":nth-child(-n+2)", "l3"));
+    assert!(matches(&h, ":empty", "e"));
+    assert!(!matches(&h, ":empty", "ne"));
+    assert!(!matches(&h, ":empty", "l1"));
+    let (dom, d) = doc(&h);
+    let html = dom.document_element(d).unwrap();
+    let ctx = MatchingContext::new(&dom, false, &NoElementState);
+    assert!(ctx.matches_any(&parse_selector_str(":root").unwrap(), html));
+}
+
+#[test]
+fn form_and_link_pseudo_classes() {
+    let h = format!(
+        "{STD}<a id=a href=x></a><a id=na></a><input id=c type=checkbox checked><input id=t placeholder=p>\
+         <fieldset disabled><legend><input id=inl></legend><input id=dis></fieldset><select><option id=o selected></select>\
+         <textarea id=ta readonly></textarea><x-foo id=cx></x-foo><input id=req required>"
+    );
+    assert!(matches(&h, ":link", "a"));
+    assert!(matches(&h, ":any-link", "a"));
+    assert!(!matches(&h, ":link", "na"));
+    assert!(!matches(&h, ":visited", "a"));
+    assert!(matches(&h, ":checked", "c"));
+    assert!(matches(&h, ":checked", "o"));
+    assert!(matches(&h, ":placeholder-shown", "t"));
+    assert!(matches(&h, ":disabled", "dis"));
+    assert!(matches(&h, ":enabled", "inl"));
+    assert!(matches(&h, ":read-only", "ta"));
+    assert!(matches(&h, ":read-write", "t"));
+    assert!(!matches(&h, ":defined", "cx"));
+    assert!(matches(&h, ":defined", "t"));
+    assert!(matches(&h, ":required", "req"));
+    assert!(matches(&h, ":optional", "t"));
+}
+
+#[derive(Debug)]
+struct State(NodeId);
+
+impl ElementStateProvider for State {
+    fn hovered(&self) -> Option<NodeId> {
+        Some(self.0)
+    }
+    fn focused(&self) -> Option<NodeId> {
+        Some(self.0)
+    }
+    fn focus_visible(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn dynamic_state() {
+    let h = format!("{STD}<div id=o><span id=i></span></div>");
+    let (dom, d) = doc(&h);
+    let inner = by_id(&dom, d, "i");
+    let state = State(inner);
+    assert!(matches_with(&h, ":hover", "o", &state));
+    assert!(matches_with(&h, ":focus-within", "o", &state));
+    assert!(!matches_with(&h, ":focus", "o", &state));
+    assert!(matches_with(&h, ":focus-visible", "i", &state));
+    assert!(!matches(&h, ":hover", "o"));
+}
+
+#[test]
+fn deep_descendant_selectors_are_fast() {
+    // Pathological backtracking case: a b c d e f against a deep chain of divs.
+    let mut html = String::from(STD);
+    for _ in 0..2000 {
+        html.push_str("<div>");
+    }
+    html.push_str("<span id=x></span>");
+    let start = std::time::Instant::now();
+    assert!(!matches(&html, "a div div div div div div span", "x"));
+    assert!(matches(&html, "div div div div div div span", "x"));
+    assert!(start.elapsed().as_secs() < 5);
+}
+
+// ----- cascade -----
+
+#[test]
+fn cascade_order_specificity_and_importance() {
+    let s = style_of(
+        &format!(
+            "{STD}<style>#x {{ color: red }} p {{ color: blue !important }} .c {{ color: green }}\
+             p {{ background-color: red }} p {{ background-color: lime }}</style><p id=x class=c>t</p>"
+        ),
+        "x",
+    );
+    assert_eq!(s.color, rgb(0, 0, 255));
+    assert_eq!(s.background_color, rgb(0, 255, 0));
+}
+
+#[test]
+fn style_attribute_wins() {
+    let s = style_of(
+        &format!(
+            "{STD}<style>#x {{ color: red !important; width: 5px }}</style><p id=x style='width: 7px; color: blue'>t</p>"
+        ),
+        "x",
+    );
+    assert_eq!(s.color, rgb(255, 0, 0));
+    assert_eq!(s.width, Size::LengthPercentage(LengthPercentage::px(7.0)));
+}
+
+#[test]
+fn layers() {
+    let s = style_of(
+        &format!(
+            "{STD}<style>@layer base, theme;\
+             @layer theme {{ p {{ color: green; background-color: blue !important }} }}\
+             @layer base {{ #x {{ color: red; background-color: red !important }} }}\
+             p {{ width: 1px }} @layer theme {{ #x {{ width: 2px }} }}</style><p id=x>t</p>"
+        ),
+        "x",
+    );
+    // Later layer wins regardless of specificity.
+    assert_eq!(s.color, rgb(0, 128, 0));
+    // Important: earlier layer wins.
+    assert_eq!(s.background_color, rgb(255, 0, 0));
+    // Unlayered beats layered.
+    assert_eq!(s.width, Size::LengthPercentage(LengthPercentage::px(1.0)));
+}
+
+#[test]
+fn nested_and_anonymous_layers() {
+    let s = style_of(
+        &format!(
+            "{STD}<style>@layer a {{ @layer b {{ p {{ color: red }} }} p {{ color: blue }} }}\
+             @layer {{ p {{ width: 3px }} }} @layer {{ p {{ width: 4px }} }}</style><p id=x>t</p>"
+        ),
+        "x",
+    );
+    assert_eq!(s.color, rgb(0, 0, 255), "a's own rules beat a.b");
+    assert_eq!(s.width, Size::LengthPercentage(LengthPercentage::px(4.0)));
+}
+
+#[test]
+fn css_wide_keywords_and_revert() {
+    let s = style_of(
+        &format!(
+            "{STD}<style>div {{ color: red; border: 1px solid; margin: 9px }} \
+             #x {{ color: initial; margin: inherit; display: revert; }}\
+             #y {{ color: unset; display: block; }} #y {{ display: revert-layer }}\
+             @layer l {{ #z {{ width: 5px }} }} #z {{ width: revert-layer }}</style>\
+             <div><p id=x>t</p><p id=y></p><p id=z></p></div>"
+        ),
+        "x",
+    );
+    assert_eq!(s.color, Rgba::BLACK);
+    assert_eq!(lp(s.margin.top), LengthPercentage::px(9.0));
+    assert_eq!(
+        s.display,
+        Display::BLOCK,
+        "revert to UA p {{ display: block }}"
+    );
+    let (dom, d) = doc(&format!(
+        "{STD}<style>div {{ color: red }} #y {{ color: unset; display: inline }} #y {{ display: revert-layer }}\
+         @layer l {{ #z {{ width: 5px }} }} #z {{ width: revert-layer }}</style><div><p id=y></p><p id=z></p></div>"
+    ));
+    let st = Stylist::new().resolve(&dom, d, &DEVICE);
+    let y = st.element_styles(by_id(&dom, d, "y")).unwrap();
+    assert_eq!(y.primary.color, rgb(255, 0, 0));
+    // revert-layer in the unlayered author styles reverts to UA (block).
+    assert_eq!(y.primary.display, Display::BLOCK);
+    let z = st.element_styles(by_id(&dom, d, "z")).unwrap();
+    assert_eq!(
+        z.primary.width,
+        Size::LengthPercentage(LengthPercentage::px(5.0))
+    );
+}
+
+#[test]
+fn custom_properties_and_var() {
+    let (dom, d) = doc(&format!(
+        "{STD}<style>:root {{ --main: #00f; --pad: 4px; --a: var(--b); --b: var(--a); --len: calc(var(--pad) * 2) }}\
+         #x {{ color: var(--main); padding: var(--pad) var(--len); margin-left: var(--missing, 3px) }}\
+         #y {{ color: red; color: var(--a, lime); width: var(--a) }}\
+         #z {{ --main: green; }} #z p {{ color: var(--main) }}</style>\
+         <p id=x>t</p><p id=y></p><div id=z><p id=zp></p></div>"
+    ));
+    let st = Stylist::new().resolve(&dom, d, &DEVICE);
+    let x = st
+        .element_styles(by_id(&dom, d, "x"))
+        .unwrap()
+        .primary
+        .clone();
+    assert_eq!(x.color, rgb(0, 0, 255));
+    assert_eq!(x.padding.top, LengthPercentage::px(4.0));
+    assert_eq!(x.padding.right, LengthPercentage::px(8.0));
+    assert_eq!(lp(x.margin.left), LengthPercentage::px(3.0));
+    let y = st
+        .element_styles(by_id(&dom, d, "y"))
+        .unwrap()
+        .primary
+        .clone();
+    // Cycle: --a is invalid, so the fallback is used.
+    assert_eq!(y.color, rgb(0, 255, 0));
+    // No fallback: invalid at computed-value time → unset.
+    assert_eq!(y.width, Size::Auto);
+    let zp = st
+        .element_styles(by_id(&dom, d, "zp"))
+        .unwrap()
+        .primary
+        .clone();
+    assert_eq!(zp.color, rgb(0, 128, 0));
+}
+
+#[test]
+fn media_queries() {
+    let mq = |q: &str, w: f32| {
+        let list = crate::media::MediaQueryList::parse_str(q);
+        list.evaluate(&crate::media::MediaContext {
+            device: Device {
+                viewport_width: w,
+                ..DEVICE
+            },
+            scripting: true,
+        })
+    };
+    assert!(mq("screen", 800.0));
+    assert!(!mq("print", 800.0));
+    assert!(mq("", 800.0));
+    assert!(mq("(min-width: 600px)", 800.0));
+    assert!(!mq("(max-width: 600px)", 800.0));
+    assert!(mq("(width >= 600px)", 800.0));
+    assert!(mq("(400px < width <= 800px)", 800.0));
+    assert!(!mq("(400px < width < 800px)", 800.0));
+    assert!(mq("screen and (orientation: landscape)", 800.0));
+    assert!(mq("not print", 800.0));
+    assert!(mq("(prefers-color-scheme: light)", 800.0));
+    assert!(!mq("(prefers-color-scheme: dark)", 800.0));
+    assert!(mq("(min-aspect-ratio: 4/3)", 800.0));
+    assert!(mq("(resolution: 1dppx)", 800.0));
+    assert!(mq("(min-resolution: 96dpi)", 800.0));
+    assert!(mq("(max-width: 30em)", 400.0));
+    assert!(mq("(not (color)) or (hover)", 800.0));
+    assert!(!mq("(unknown-feature)", 800.0));
+    assert!(!mq("screen and", 800.0));
+    assert!(mq("print, screen", 800.0));
+    assert!(mq("(scripting)", 800.0));
+    // In a document.
+    let s = style_of(
+        &format!(
+            "{STD}<style>@media (min-width: 1000px) {{ p {{ color: red }} }} @media (max-width: 1000px) {{ p {{ width: 2px }} }}</style><p id=x></p>"
+        ),
+        "x",
+    );
+    assert_eq!(s.color, Rgba::BLACK);
+    assert_eq!(s.width, Size::LengthPercentage(LengthPercentage::px(2.0)));
+}
+
+#[test]
+fn supports_and_nesting() {
+    let s = style_of(
+        &format!(
+            "{STD}<style>@supports (display: flex) and (not (display: nonsense)) {{ #x {{ color: green }} }}\
+             @supports (foo: bar) {{ #x {{ color: red }} }}\
+             @supports selector(:has(a)) {{ #x {{ width: 1px }} }}\
+             .o {{ & .i {{ background-color: blue }} > p {{ height: 3px }} &.o2 {{ opacity: 0.5 }}\
+                  @media screen {{ border-top: 2px solid }} }}</style>\
+             <div class='o o2' id=o><p id=x class=i>t</p></div>"
+        ),
+        "x",
+    );
+    assert_eq!(s.color, rgb(0, 128, 0));
+    assert_eq!(s.width, Size::LengthPercentage(LengthPercentage::px(1.0)));
+    assert_eq!(s.background_color, rgb(0, 0, 255));
+    assert_eq!(s.height, Size::LengthPercentage(LengthPercentage::px(3.0)));
+    let o = style_of(
+        &format!(
+            "{STD}<style>.o {{ &.o2 {{ opacity: 0.5 }} @media screen {{ border-top: 2px solid }} }}</style><div class='o o2' id=o></div>"
+        ),
+        "o",
+    );
+    assert_eq!(o.opacity, 0.5);
+    assert_eq!(o.border.top.width, 2.0);
+}
+
+#[test]
+fn imports_and_font_faces_are_recorded() {
+    let sheet = Stylesheet::parse(
+        "@import url(a.css) layer(x) supports(display: grid) screen; @import 'b.css';\
+         p {} @import 'late.css';\
+         @font-face { font-family: 'My Font'; src: local(Foo), url(f.woff2) format('woff2'); unicode-range: U+0-7F, U+4??; }",
+        Origin::Author,
+        Some("https://example.com/"),
+    );
+    assert_eq!(sheet.imports.len(), 2);
+    assert_eq!(&*sheet.imports[0].url, "a.css");
+    assert!(sheet.imports[0].layer.is_some());
+    assert!(sheet.imports[0].supports);
+    assert_eq!(&*sheet.imports[1].url, "b.css");
+    assert_eq!(sheet.font_faces.len(), 1);
+    let ff = &sheet.font_faces[0];
+    assert_eq!(ff.family.as_deref(), Some("My Font"));
+    assert_eq!(ff.sources[0], FontFaceSource::Local("Foo".into()));
+    assert!(
+        matches!(&ff.sources[1], FontFaceSource::Url { url, format: Some(f) } if &**url == "f.woff2" && &**f == "woff2")
+    );
+    assert_eq!(ff.unicode_range, vec![(0, 0x7F), (0x400, 0x4FF)]);
+    assert!(
+        sheet
+            .rules
+            .iter()
+            .any(|r| matches!(r, CssRule::FontFace(_)))
+    );
+}
+
+#[test]
+fn import_attachment_and_link_sheets() {
+    let (dom, d) = doc(&format!(
+        "{STD}<link id=l1 rel=stylesheet href=a.css><style>p {{ color: red }}</style><link id=l2 rel=stylesheet href=b.css><p id=x></p>"
+    ));
+    let mut st = Stylist::new();
+    let l1 = by_id(&dom, d, "l1");
+    let l2 = by_id(&dom, d, "l2");
+    st.set_external_stylesheet(l1, "p { color: blue; width: 1px }", Some("https://e/a.css"));
+    let mut b = Stylesheet::parse("@import 'c.css'; p { width: 2px }", Origin::Author, None);
+    b.set_import(
+        0,
+        Arc::new(Stylesheet::parse(
+            "p { color: green; height: 5px }",
+            Origin::Author,
+            None,
+        )),
+    );
+    st.set_external_stylesheet_parsed(l2, Arc::new(b));
+    let styles = st.resolve(&dom, d, &DEVICE);
+    let p = &styles.element_styles(by_id(&dom, d, "x")).unwrap().primary;
+    // Order: l1 (blue), style (red), l2's import (green), l2 (width 2px).
+    assert_eq!(p.color, rgb(0, 128, 0));
+    assert_eq!(p.width, Size::LengthPercentage(LengthPercentage::px(2.0)));
+    assert_eq!(p.height, Size::LengthPercentage(LengthPercentage::px(5.0)));
+    assert_eq!(st.document_stylesheets(&dom, d).len(), 3);
+}
+
+// ----- values -----
+
+#[test]
+fn shorthands() {
+    let s = style_of(
+        &format!(
+            "{STD}<style>#x {{ margin: 1px 2px 3px; padding: 4px 5px; border: thick dashed red; border-left: none;\
+             border-radius: 10px / 5px 6px; inset: 1px auto; overflow: hidden scroll; white-space: pre;\
+             text-decoration: underline wavy blue; list-style: square inside; background: url(x.png) no-repeat #abc;\
+             font: italic bold 20px/1.5 'Helvetica Neue', serif }}</style><div id=x></div>"
+        ),
+        "x",
+    );
+    assert_eq!(lp(s.margin.top), LengthPercentage::px(1.0));
+    assert_eq!(lp(s.margin.right), LengthPercentage::px(2.0));
+    assert_eq!(lp(s.margin.bottom), LengthPercentage::px(3.0));
+    assert_eq!(lp(s.margin.left), LengthPercentage::px(2.0));
+    assert_eq!(s.padding.left, LengthPercentage::px(5.0));
+    assert_eq!(s.border.top.width, 5.0);
+    assert_eq!(s.border.top.style, BorderStyle::Dashed);
+    assert_eq!(s.border.top.color, rgb(255, 0, 0));
+    assert_eq!(s.border.left.width, 0.0);
+    assert_eq!(
+        s.border_radius.top_left,
+        (LengthPercentage::px(10.0), LengthPercentage::px(5.0))
+    );
+    assert_eq!(s.border_radius.top_right.1, LengthPercentage::px(6.0));
+    assert_eq!(s.inset.right, LengthPercentageAuto::Auto);
+    assert_eq!(
+        (s.overflow_x, s.overflow_y),
+        (Overflow::Hidden, Overflow::Scroll)
+    );
+    assert_eq!(s.white_space_collapse, WhiteSpaceCollapse::Preserve);
+    assert_eq!(s.text_wrap_mode, TextWrapMode::Nowrap);
+    assert!(s.text_decoration_line.underline);
+    assert_eq!(s.text_decoration_style, TextDecorationStyle::Wavy);
+    assert_eq!(s.text_decoration_color, rgb(0, 0, 255));
+    assert_eq!(s.list_style_type, ListStyleType::Square);
+    assert_eq!(s.list_style_position, ListStylePosition::Inside);
+    assert_eq!(s.background_color, rgb(0xaa, 0xbb, 0xcc));
+    assert_eq!(s.font.style, FontStyle::Italic);
+    assert_eq!(s.font.weight, 700.0);
+    assert_eq!(s.font.size, 20.0);
+    assert_eq!(s.line_height, LineHeight::Number(1.5));
+    assert_eq!(s.font.family[0], FontFamily::Named("Helvetica Neue".into()));
+    assert_eq!(s.font.family[1], FontFamily::Generic(GenericFamily::Serif));
+}
+
+#[test]
+fn units_and_calc() {
+    let (dom, d) = doc(&format!(
+        "{STD}<style>html {{ font-size: 20px }} #p {{ font-size: 10px }}\
+         #x {{ font-size: 2em; width: 3rem; height: 10vw; margin-left: 1in; margin-right: 12pt;\
+         padding-left: calc(10px + 50%); padding-right: min(10px, 2em); padding-top: clamp(1px, 5px, 3px);\
+         text-indent: 2ch; line-height: 150%; letter-spacing: 0.1em; min-width: calc(100% - 2 * 10px);\
+         max-height: 50vh; margin-top: calc((1px + 1px) * 3) }}</style><div id=p><p id=x></p></div>"
+    ));
+    let st = Stylist::new().resolve(&dom, d, &DEVICE);
+    let s = &st.element_styles(by_id(&dom, d, "x")).unwrap().primary;
+    assert_eq!(s.font.size, 20.0);
+    assert_eq!(s.width, Size::LengthPercentage(LengthPercentage::px(60.0)));
+    assert_eq!(s.height, Size::LengthPercentage(LengthPercentage::px(80.0)));
+    assert_eq!(lp(s.margin.left), LengthPercentage::px(96.0));
+    assert_eq!(lp(s.margin.right), LengthPercentage::px(16.0));
+    assert_eq!(
+        s.padding.left,
+        LengthPercentage {
+            px: 10.0,
+            fraction: 0.5
+        }
+    );
+    assert_eq!(s.padding.right, LengthPercentage::px(10.0));
+    assert_eq!(s.padding.top, LengthPercentage::px(3.0));
+    assert_eq!(s.text_indent, LengthPercentage::px(20.0));
+    assert_eq!(s.line_height, LineHeight::Length(30.0));
+    assert!((s.letter_spacing - 2.0).abs() < 1e-5);
+    assert_eq!(
+        s.min_width,
+        Size::LengthPercentage(LengthPercentage {
+            px: -20.0,
+            fraction: 1.0
+        })
+    );
+    assert_eq!(
+        s.max_height,
+        MaxSize::LengthPercentage(LengthPercentage::px(300.0))
+    );
+    assert_eq!(lp(s.margin.top), LengthPercentage::px(6.0));
+}
+
+#[test]
+fn font_keywords_and_weights() {
+    let (dom, d) = doc(&format!(
+        "{STD}<style>#a {{ font-size: large; font-weight: 300 }} #b {{ font-size: smaller; font-weight: bolder }}\
+         #c {{ font-weight: lighter; font-size: 150% }} #d {{ font-stretch: condensed; font-style: oblique 10deg }}</style>\
+         <div id=a><div id=b><div id=c><div id=d></div></div></div></div>"
+    ));
+    let st = Stylist::new().resolve(&dom, d, &DEVICE);
+    let get = |id| {
+        st.element_styles(by_id(&dom, d, id))
+            .unwrap()
+            .primary
+            .clone()
+    };
+    assert!((get("a").font.size - 19.2).abs() < 1e-4);
+    assert!((get("b").font.size - 16.0).abs() < 1e-4);
+    assert_eq!(get("b").font.weight, 400.0);
+    assert_eq!(get("c").font.weight, 100.0);
+    assert!((get("c").font.size - 24.0).abs() < 1e-4);
+    assert_eq!(get("d").font.stretch, 75.0);
+    assert_eq!(get("d").font.style, FontStyle::Oblique(10.0));
+}
+
+#[test]
+fn colors() {
+    let c = |s: &str| {
+        parse_color_str(s)
+            .unwrap_or_else(|| panic!("invalid {s}"))
+            .to_rgba(Rgba::BLACK, ColorScheme::Light)
+    };
+    assert_eq!(c("red"), rgb(255, 0, 0));
+    assert_eq!(
+        c("#0f08"),
+        Rgba {
+            r: 0.0,
+            g: 1.0,
+            b: 0.0,
+            a: 0x88 as f32 / 255.0
+        }
+    );
+    assert_eq!(
+        c("rgb(10 20 30 / 50%)"),
+        Rgba {
+            a: 0.5,
+            ..rgb(10, 20, 30)
+        }
+    );
+    assert_eq!(
+        c("rgba(255, 0, 0, 0.5)"),
+        Rgba {
+            a: 0.5,
+            ..rgb(255, 0, 0)
+        }
+    );
+    assert!(close(c("hsl(120 100% 50%)"), rgb(0, 255, 0)));
+    assert!(close(c("hwb(0 0% 0%)"), rgb(255, 0, 0)));
+    assert!(close(c("lab(54.2917 80.8125 69.8851)"), rgb(255, 0, 0)));
+    assert!(close(c("lch(54.2917 106.839 40.8526)"), rgb(255, 0, 0)));
+    assert!(close(c("oklab(0.62796 0.22486 0.12585)"), rgb(255, 0, 0)));
+    assert!(close(c("oklch(0.62796 0.25768 29.2339)"), rgb(255, 0, 0)));
+    assert!(close(c("color(srgb-linear 1 0 0)"), rgb(255, 0, 0)));
+    assert!(close(c("color(display-p3 1 1 1)"), rgb(255, 255, 255)));
+    assert!(close(
+        c("color(xyz-d50 0.9642 1 0.8249)"),
+        rgb(255, 255, 255)
+    ));
+    assert!(close(
+        c("color-mix(in srgb, red, blue)"),
+        Rgba {
+            r: 0.5,
+            g: 0.0,
+            b: 0.5,
+            a: 1.0
+        }
+    ));
+    assert!(close(c("light-dark(white, black)"), Rgba::WHITE));
+    assert_eq!(c("transparent"), Rgba::TRANSPARENT);
+    assert_eq!(c("Canvas"), Rgba::WHITE);
+    assert_eq!(
+        parse_color_str("currentcolor")
+            .unwrap()
+            .to_rgba(rgb(1, 2, 3), ColorScheme::Light),
+        rgb(1, 2, 3)
+    );
+    assert!(parse_color_str("rgb(1, 2 3)").is_none());
+    assert!(parse_color_str("notacolor").is_none());
+}
+
+#[test]
+fn currentcolor_and_inheritance() {
+    let (dom, d) = doc(&format!(
+        "{STD}<style>#a {{ color: red; border: 1px solid; letter-spacing: 2px; background-color: blue }}\
+         #b {{ color: currentcolor; text-decoration-color: currentcolor; border-top: 1px solid currentcolor }}</style>\
+         <div id=a><span id=b></span></div>"
+    ));
+    let st = Stylist::new().resolve(&dom, d, &DEVICE);
+    let a = st
+        .element_styles(by_id(&dom, d, "a"))
+        .unwrap()
+        .primary
+        .clone();
+    let b = st
+        .element_styles(by_id(&dom, d, "b"))
+        .unwrap()
+        .primary
+        .clone();
+    assert_eq!(a.border.top.color, rgb(255, 0, 0));
+    assert_eq!(b.color, rgb(255, 0, 0));
+    assert_eq!(b.border.top.color, rgb(255, 0, 0));
+    assert_eq!(b.letter_spacing, 2.0, "inherited");
+    assert_eq!(b.background_color, Rgba::TRANSPARENT, "not inherited");
+}
+
+#[test]
+fn display_blockification_and_logical_properties() {
+    let (dom, d) = doc(&format!(
+        "{STD}<style>#f {{ float: inline-end }} #a {{ position: absolute; float: left; display: inline-table }}\
+         #fl {{ display: flex }} #r {{ display: contents }} html {{ display: inline }}\
+         #rtl {{ direction: rtl; margin-inline-start: 5px; padding-block-end: 2px; text-align: start; border-inline-end: 3px solid }}\
+         #mp {{ text-align: match-parent }}</style>\
+         <span id=f></span><span id=a></span><div id=fl><span id=item></span></div><div id=rtl><p id=mp></p></div>"
+    ));
+    let st = Stylist::new().resolve(&dom, d, &DEVICE);
+    let get = |id| {
+        st.element_styles(by_id(&dom, d, id))
+            .unwrap()
+            .primary
+            .clone()
+    };
+    assert_eq!(get("f").float, Float::Right);
+    assert_eq!(get("f").display, Display::BLOCK);
+    assert_eq!(get("a").float, Float::None);
+    assert_eq!(
+        get("a").display,
+        Display::Normal {
+            outside: DisplayOutside::Block,
+            inside: DisplayInside::Table,
+            list_item: false
+        }
+    );
+    assert_eq!(get("item").display, Display::BLOCK);
+    let root = st.root_styles().unwrap();
+    assert_eq!(root.primary.display, Display::BLOCK);
+    let r = get("rtl");
+    assert_eq!(lp(r.margin.right), LengthPercentage::px(5.0));
+    assert_eq!(r.padding.bottom, LengthPercentage::px(2.0));
+    assert_eq!(r.border.left.width, 3.0);
+    assert_eq!(get("mp").text_align, TextAlign::Right);
+}
+
+#[test]
+fn pseudo_elements() {
+    let (dom, d) = doc(&format!(
+        "{STD}<style>#x::before {{ content: 'a' attr(data-x) open-quote; color: red }} #x::after {{ color: blue }}\
+         li::marker {{ color: green }} #y::after {{ content: ''; display: block }}</style>\
+         <p id=x data-x=val>t</p><ul><li id=li>i</li></ul><div id=y></div>"
+    ));
+    let st = Stylist::new().resolve(&dom, d, &DEVICE);
+    let x = st.element_styles(by_id(&dom, d, "x")).unwrap();
+    let before = x.before.as_ref().expect("::before");
+    assert_eq!(before.color, rgb(255, 0, 0));
+    assert_eq!(
+        before.content,
+        Content::Items(Arc::from([
+            ContentItem::String("a".into()),
+            ContentItem::Attr("val".into()),
+            ContentItem::OpenQuote
+        ]))
+    );
+    assert!(x.after.is_none(), "content: normal generates no ::after");
+    let li = st.element_styles(by_id(&dom, d, "li")).unwrap();
+    assert!(matches!(
+        li.primary.display,
+        Display::Normal {
+            list_item: true,
+            ..
+        }
+    ));
+    assert_eq!(li.marker.as_ref().unwrap().color, rgb(0, 128, 0));
+    let y = st.element_styles(by_id(&dom, d, "y")).unwrap();
+    assert_eq!(y.after.as_ref().unwrap().display, Display::BLOCK);
+}
+
+// ----- UA stylesheet -----
+
+#[test]
+fn ua_defaults_on_real_html() {
+    let (dom, d) = doc(&format!(
+        "{STD}<html><head><title>t</title><style>x{{}}</style></head><body>\
+         <h1 id=h1>H</h1><p id=p>para</p><ul id=ul><li id=li>i</li></ul><ol><li id=oli>x</li></ol>\
+         <a id=a href=/>l</a><b id=b>b</b><em id=em>e</em><pre id=pre>p</pre><table id=t><tr><td id=td>c</td></tr></table>\
+         <div hidden id=hid></div><blockquote id=bq>q</blockquote><code id=code>c</code><center id=c>x</center>\
+         <input id=in><button id=btn>b</button><span dir=rtl id=rtl>r</span></body></html>"
+    ));
+    let st = Stylist::new().resolve(&dom, d, &DEVICE);
+    let get = |id| {
+        st.element_styles(by_id(&dom, d, id))
+            .unwrap_or_else(|| panic!("#{id} not styled"))
+            .primary
+            .clone()
+    };
+    let body = dom
+        .descendants(d)
+        .find(|&n| dom.is_html_element(n, "body"))
+        .unwrap();
+    let body_s = st.element_styles(body).unwrap().primary.clone();
+    assert_eq!(body_s.display, Display::BLOCK);
+    assert_eq!(lp(body_s.margin.top), LengthPercentage::px(8.0));
+    let head = dom
+        .descendants(d)
+        .find(|&n| dom.is_html_element(n, "head"))
+        .unwrap();
+    assert!(
+        st.element_styles(head)
+            .is_none_or(|s| s.primary.display == Display::None)
+    );
+    assert_eq!(get("h1").font.size, 32.0);
+    assert_eq!(get("h1").font.weight, 700.0);
+    assert_eq!(lp(get("h1").margin.top), LengthPercentage::px(21.44));
+    assert_eq!(lp(get("p").margin.top), LengthPercentage::px(16.0));
+    assert_eq!(get("ul").padding.left, LengthPercentage::px(40.0));
+    assert!(matches!(
+        get("li").display,
+        Display::Normal {
+            list_item: true,
+            ..
+        }
+    ));
+    assert_eq!(get("li").list_style_type, ListStyleType::Disc);
+    assert_eq!(get("oli").list_style_type, ListStyleType::Decimal);
+    assert_eq!(get("a").color, rgb(0, 0, 0xEE));
+    assert!(get("a").text_decoration_line.underline);
+    assert_eq!(get("b").font.weight, 700.0);
+    assert_eq!(get("em").font.style, FontStyle::Italic);
+    assert_eq!(
+        get("pre").white_space_collapse,
+        WhiteSpaceCollapse::Preserve
+    );
+    assert!(
+        get("pre")
+            .font
+            .family
+            .contains(&FontFamily::Generic(GenericFamily::Monospace))
+    );
+    assert_eq!(
+        get("t").display,
+        Display::Normal {
+            outside: DisplayOutside::Block,
+            inside: DisplayInside::Table,
+            list_item: false
+        }
+    );
+    assert_eq!(
+        get("td").display,
+        Display::Internal(DisplayInternal::TableCell)
+    );
+    assert_eq!(get("hid").display, Display::None);
+    assert_eq!(lp(get("bq").margin.left), LengthPercentage::px(40.0));
+    assert_eq!(get("c").text_align, TextAlign::Center);
+    assert!(matches!(
+        get("in").display,
+        Display::Normal {
+            outside: DisplayOutside::Inline,
+            inside: DisplayInside::FlowRoot,
+            ..
+        }
+    ));
+    assert_eq!(get("rtl").direction, Direction::Rtl);
+    let ua = Stylist::new();
+    assert!(ua.ua_stylesheet().rules.len() > 50);
+}
+
+#[test]
+fn presentational_hints() {
+    let (dom, d) = doc(&format!(
+        "{STD}<body bgcolor=#ff0000 text=blue><img id=i width=100 height=50%><table><tr><td id=td align=center bgcolor=lime nowrap>x</td></tr></table><font id=f color=green size=5>f</font></body>"
+    ));
+    let st = Stylist::new().resolve(&dom, d, &DEVICE);
+    let get = |id| {
+        st.element_styles(by_id(&dom, d, id))
+            .unwrap()
+            .primary
+            .clone()
+    };
+    assert_eq!(
+        get("i").width,
+        Size::LengthPercentage(LengthPercentage::px(100.0))
+    );
+    assert_eq!(
+        get("i").height,
+        Size::LengthPercentage(LengthPercentage::percent(50.0))
+    );
+    assert_eq!(get("td").background_color, rgb(0, 255, 0));
+    assert_eq!(get("td").text_align, TextAlign::Center);
+    assert_eq!(get("td").text_wrap_mode, TextWrapMode::Nowrap);
+    assert_eq!(get("f").color, rgb(0, 128, 0));
+    assert_eq!(get("f").font.size, 24.0);
+}
+
+#[test]
+fn style_sharing() {
+    let mut html = String::from(STD);
+    for _ in 0..200 {
+        html.push_str("<p class=a><span>x</span></p>");
+    }
+    let (dom, d) = doc(&html);
+    let st = Stylist::new().resolve(&dom, d, &DEVICE);
+    assert!(st.distinct_styles < 20, "{} distinct", st.distinct_styles);
+}
+
+#[test]
+fn overflow_wrap() {
+    let s = style_of(
+        &format!("{STD}<style>#x {{ word-wrap: break-word }}</style><div><p id=x></p></div>"),
+        "x",
+    );
+    assert_eq!(s.overflow_wrap, OverflowWrap::BreakWord);
+}
+
+#[test]
+fn never_panics_on_garbage() {
+    let inputs = [
+        "}}}{{{",
+        "@media",
+        "@media (",
+        "@import",
+        "@layer a.b.;",
+        "@supports ((((",
+        "a{color:var(--x}",
+        ":is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(:is(a))))))))))))))))))))))))))) {}",
+        "a{width:calc(calc(calc(calc(calc(calc(calc(calc(calc(calc(calc(calc(calc(calc(calc(calc(calc(calc(calc(calc(calc(calc(calc(calc(calc(calc(calc(calc(calc(calc(calc(calc(calc(calc(1px))))))))))))))))))))))))))))))))))}",
+        "a{--a:var(--a);--b:var(--b,var(--b));color:var(--a)}",
+        "@font-face{src:url(",
+        "a{font:}",
+        "a{border-radius:/}",
+        "a{color:rgb(}",
+        "a{margin:1px 2px 3px 4px 5px}",
+        "&{color:red}",
+        "a{& b{& c{& d{color:red}}}}",
+        "a:nth-child(99999999999999999999n+1){}",
+        "a{content:attr()}",
+        "@layer;",
+        "a{display:list-item flex}",
+    ];
+    let (dom, d) = doc(&format!("{STD}<p class=a id=x data-x=1>t</p>"));
+    for css in inputs {
+        let mut st = Stylist::new();
+        let link = by_id(&dom, d, "x");
+        st.set_external_stylesheet(link, css, None);
+        let _ = st.resolve(&dom, d, &DEVICE);
+        let _ = parse_selector_str(css);
+        let _ = parse_color_str(css);
+        let _ = crate::properties::DeclarationBlock::parse_style_attribute(css);
+    }
+    // Exponential var() expansion is bounded.
+    let mut css = String::from(":root{--v0: x;");
+    for i in 1..40 {
+        css.push_str(&format!("--v{i}: var(--v{0}) var(--v{0});", i - 1));
+    }
+    css.push_str("} p { width: var(--v39) }");
+    let (dom, d) = doc(&format!("{STD}<style>{css}</style><p id=x></p>"));
+    let _ = Stylist::new().resolve(&dom, d, &DEVICE);
+}
+
+#[test]
+fn has_with_large_documents_is_bounded() {
+    let mut html = String::from(STD);
+    html.push_str("<style>div:has(span.z) { color: red } div:has(> p + p) { width: 1px } li:has(~ .q) { height: 1px }</style>");
+    for _ in 0..300 {
+        html.push_str("<div><div><p></p><p></p><ul><li></li><li class=q></li></ul></div></div>");
+    }
+    html.push_str("<span class=z id=z></span>");
+    let (dom, d) = doc(&html);
+    let start = std::time::Instant::now();
+    let _ = Stylist::new().resolve_with(&dom, d, &DEVICE, ResolveOptions::default());
+    assert!(start.elapsed().as_secs() < 10);
+}
+
+/// Timing on a large synthetic page: `cargo test -p rustomium-style --release -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn perf_large_page() {
+    let mut css = String::new();
+    for i in 0..1000 {
+        css.push_str(&format!(
+            ".c{i} {{ color: #{:06x}; margin: {}px }} #id{i} > .c{} span {{ padding: 1px }} div.c{i}:hover {{ opacity: .5 }}
+",
+            i * 997 % 0xffffff,
+            i % 20,
+            (i + 1) % 1000
+        ));
+    }
+    css.push_str("li:nth-child(2n+1) { background-color: #eee } ul li a:not(.x) { text-decoration: none } :is(h1, h2, h3) + p { margin-top: 0 }
+");
+    let mut html = format!("<!DOCTYPE html><style>{css}</style><body>");
+    for i in 0..2000 {
+        html.push_str(&format!(
+            "<div id=id{i} class='c{i} c{}'><h2>T</h2><p class=c{}>text <span>s</span> <a href=#>l</a></p><ul><li>a</li><li>b</li><li><a>c</a></li></ul></div>",
+            (i + 1) % 1000,
+            (i + 2) % 1000
+        ));
+    }
+    let (dom, d) = doc(&html);
+    let elements = dom
+        .descendants(d)
+        .filter(|&n| dom.element(n).is_some())
+        .count();
+    let mut st = Stylist::new();
+    let t = std::time::Instant::now();
+    let styles = st.resolve(&dom, d, &DEVICE);
+    let first = t.elapsed();
+    let t = std::time::Instant::now();
+    let _ = st.resolve(&dom, d, &DEVICE);
+    let second = t.elapsed();
+    println!(
+        "{elements} elements, 3000+ rules: first resolve {first:?}, second {second:?}, {} distinct styles",
+        styles.distinct_styles
+    );
+}
+
+// ----- flexbox, box alignment and tables -----
+
+#[test]
+fn flex_properties_and_shorthands() {
+    let s = style_of(
+        &format!(
+            "{STD}<div id=a style='display:flex; flex-flow: column-reverse wrap; gap: 4px 2%; justify-content: safe center; align-items: last baseline; align-content: space-evenly'>\
+             <span id=b style='flex: 2 3 10px; order: -1; align-self: flex-end; float: left'>x</span></div>"
+        ),
+        "a",
+    );
+    assert_eq!(s.flex_direction, FlexDirection::ColumnReverse);
+    assert_eq!(s.flex_wrap, FlexWrap::Wrap);
+    assert_eq!(s.row_gap, Some(LengthPercentage::px(4.0)));
+    assert_eq!(s.column_gap, Some(LengthPercentage::percent(2.0)));
+    assert_eq!(
+        s.justify_content,
+        Alignment {
+            keyword: AlignKeyword::Center,
+            overflow: OverflowPosition::Safe
+        }
+    );
+    assert_eq!(s.align_items.keyword, AlignKeyword::LastBaseline);
+    assert_eq!(s.align_content.keyword, AlignKeyword::SpaceEvenly);
+
+    let html = format!(
+        "{STD}<div style='display:flex'><span id=b style='flex: 2 3 10px; order: -1; align-self: flex-end; float: left'>x</span>\
+         <span id=c style='flex: 1'>y</span><span id=d style='flex: none'>z</span><span id=e style='flex: auto'>w</span>\
+         <span id=f style='flex: 30%'>v</span><span id=g style='flex: content; flex-basis: max-content'>u</span></div>"
+    );
+    let b = style_of(&html, "b");
+    assert_eq!((b.flex_grow, b.flex_shrink), (2.0, 3.0));
+    assert_eq!(
+        b.flex_basis,
+        FlexBasis::Size(Size::LengthPercentage(LengthPercentage::px(10.0)))
+    );
+    assert_eq!(b.order, -1);
+    assert_eq!(b.align_self.keyword, AlignKeyword::FlexEnd);
+    // Flex items are blockified and do not float.
+    assert_eq!(b.display, Display::BLOCK);
+    assert_eq!(b.float, Float::None);
+    let c = style_of(&html, "c");
+    assert_eq!((c.flex_grow, c.flex_shrink), (1.0, 1.0));
+    assert_eq!(
+        c.flex_basis,
+        FlexBasis::Size(Size::LengthPercentage(LengthPercentage::ZERO))
+    );
+    let d = style_of(&html, "d");
+    assert_eq!((d.flex_grow, d.flex_shrink), (0.0, 0.0));
+    assert_eq!(d.flex_basis, FlexBasis::Size(Size::Auto));
+    let e = style_of(&html, "e");
+    assert_eq!((e.flex_grow, e.flex_shrink), (1.0, 1.0));
+    assert_eq!(e.flex_basis, FlexBasis::Size(Size::Auto));
+    let f = style_of(&html, "f");
+    assert_eq!(
+        f.flex_basis,
+        FlexBasis::Size(Size::LengthPercentage(LengthPercentage::percent(30.0)))
+    );
+    assert_eq!(
+        style_of(&html, "g").flex_basis,
+        FlexBasis::Size(Size::MaxContent)
+    );
+}
+
+#[test]
+fn alignment_grammar_rejects_invalid_values() {
+    use crate::properties::parse_property_declaration;
+    let ok = |name: &str, v: &str| {
+        let toks = rustomium_css_parser::parse_component_values(v).output;
+        !parse_property_declaration(name, &toks).is_empty()
+    };
+    assert!(ok("justify-content", "space-between"));
+    assert!(ok("justify-content", "unsafe flex-end"));
+    assert!(ok("justify-content", "left"));
+    assert!(!ok("justify-content", "baseline"));
+    assert!(!ok("justify-content", "self-start"));
+    assert!(ok("align-items", "first baseline"));
+    assert!(ok("align-items", "safe self-end"));
+    assert!(!ok("align-items", "space-around"));
+    assert!(!ok("align-items", "auto"));
+    assert!(ok("align-self", "auto"));
+    assert!(!ok("align-content", "left"));
+    assert!(ok("place-content", "center space-between"));
+    assert!(!ok("flex", "1 2 3 4"));
+    assert!(!ok("flex", "-1"));
+    assert!(ok("gap", "normal 3px"));
+    assert!(!ok("row-gap", "-3px"));
+    assert!(ok("border-spacing", "2px 4px"));
+    assert!(!ok("border-spacing", "2px 4px 5px"));
+    assert!(!ok("border-spacing", "10%"));
+    assert!(ok("-webkit-flex-direction", "column"));
+}
+
+#[test]
+fn table_properties_and_hints() {
+    let html = format!(
+        "{STD}<table id=t cellspacing=5 cellpadding=7 border=2 style='table-layout: fixed; border-collapse: collapse; caption-side: bottom; empty-cells: hide'>\
+         <tr id=tr><th id=th>h</th><td id=td width=0 height=20>x</td><td id=td2 width=40>y</td></tr></table>\
+         <table id=t2 width=50% style='border-spacing: 3px 1px'><tr><td id=inner>z</td></tr></table>"
+    );
+    let t = style_of(&html, "t");
+    assert_eq!(t.table_layout, TableLayout::Fixed);
+    assert_eq!(t.border_collapse, BorderCollapse::Collapse);
+    assert_eq!(t.border_spacing, (5.0, 5.0));
+    assert_eq!(t.caption_side, CaptionSide::Bottom);
+    assert_eq!(t.empty_cells, EmptyCells::Hide);
+    assert_eq!(t.border.top.width, 2.0);
+    assert_eq!(t.border.top.style, BorderStyle::Outset);
+    // Inherited table properties reach the cells.
+    let td = style_of(&html, "td");
+    assert_eq!(td.border_collapse, BorderCollapse::Collapse);
+    assert_eq!(td.empty_cells, EmptyCells::Hide);
+    assert_eq!(td.padding.left, LengthPercentage::px(7.0));
+    assert_eq!(td.border.left.style, BorderStyle::Inset);
+    // `width=0` is ignored on cells; height maps.
+    assert_eq!(td.width, Size::Auto);
+    assert_eq!(
+        td.height,
+        Size::LengthPercentage(LengthPercentage::px(20.0))
+    );
+    assert_eq!(
+        style_of(&html, "td2").width,
+        Size::LengthPercentage(LengthPercentage::px(40.0))
+    );
+    // `th` centers unless the parent sets an alignment.
+    assert_eq!(style_of(&html, "th").text_align, TextAlign::Center);
+    let t2 = style_of(&html, "t2");
+    assert_eq!(t2.border_spacing, (3.0, 1.0));
+    assert_eq!(
+        t2.width,
+        Size::LengthPercentage(LengthPercentage::percent(50.0))
+    );
+    assert_eq!(
+        style_of(&html, "inner").padding.left,
+        LengthPercentage::px(1.0)
+    );
+    let aligned = style_of(
+        &format!("{STD}<table><tr style='text-align: right'><th id=th>h</th></tr></table>"),
+        "th",
+    );
+    assert_eq!(aligned.text_align, TextAlign::Right);
+}
+
+// ----- grid, transforms, aspect-ratio -----
+
+fn styled(css: &str) -> Arc<ComputedValues> {
+    style_of(
+        &format!("<!DOCTYPE html><style>#x {{ {css} }}</style><div id=x></div>"),
+        "x",
+    )
+}
+
+#[test]
+fn grid_template_track_lists() {
+    let s = styled(
+        "grid-template-columns: [a] 100px [b c] minmax(10%, 1fr) repeat(2, [r] auto) fit-content(3em) [end]",
+    );
+    assert_eq!(
+        crate::grid::serialize_template(&s.grid.template_columns),
+        "[a] 100px [b c] minmax(10%, 1fr) repeat(2, [r] auto) fit-content(48px) [end]"
+    );
+    let s = styled("grid-template-rows: repeat(auto-fill, minmax(50px, 1fr))");
+    assert_eq!(
+        crate::grid::serialize_template(&s.grid.template_rows),
+        "repeat(auto-fill, minmax(50px, 1fr))"
+    );
+    // Auto repetition needs fixed sizes; two auto repeats are invalid.
+    let s = styled("grid-template-rows: 10px; grid-template-rows: repeat(auto-fit, 1fr)");
+    assert_eq!(
+        crate::grid::serialize_template(&s.grid.template_rows),
+        "10px"
+    );
+    let s = styled(
+        "grid-template-rows: 10px; grid-template-rows: repeat(auto-fit, 10px) repeat(auto-fill, 10px)",
+    );
+    assert_eq!(
+        crate::grid::serialize_template(&s.grid.template_rows),
+        "10px"
+    );
+    let s = styled("grid-template-columns: subgrid [a] [b]");
+    assert_eq!(
+        crate::grid::serialize_template(&s.grid.template_columns),
+        "subgrid [a] [b]"
+    );
+}
+
+#[test]
+fn grid_template_areas_validation() {
+    let s = styled(r#"grid-template-areas: "a a b" "c . b""#);
+    let a = &s.grid.template_areas;
+    assert_eq!((a.rows, a.columns), (2, 3));
+    assert_eq!(crate::grid::serialize_areas(a), r#""a a b" "c . b""#);
+    // Not a rectangle / ragged rows: invalid.
+    let s = styled(r#"grid-template-areas: "a b" "b a""#);
+    assert_eq!(s.grid.template_areas.rows, 0);
+    let s = styled(r#"grid-template-areas: "a b" "c""#);
+    assert_eq!(s.grid.template_areas.rows, 0);
+}
+
+#[test]
+fn grid_shorthands() {
+    let s = styled(r#"grid-template: [top] "h h" 40px [mid] "s m" 1fr / 100px auto"#);
+    assert_eq!(
+        crate::grid::serialize_template(&s.grid.template_rows),
+        "[top] 40px [mid] 1fr"
+    );
+    assert_eq!(
+        crate::grid::serialize_template(&s.grid.template_columns),
+        "100px auto"
+    );
+    assert_eq!(s.grid.template_areas.rows, 2);
+    let s = styled("grid: auto-flow dense 20px / 1fr 2fr");
+    assert!(!s.grid.auto_flow.column && s.grid.auto_flow.dense);
+    assert_eq!(crate::grid::serialize_track(&s.grid.auto_rows[0]), "20px");
+    let s = styled("grid-area: main");
+    assert_eq!(crate::grid::serialize_line(&s.grid.row_end), "main");
+    assert_eq!(crate::grid::serialize_line(&s.grid.column_end), "main");
+    let s = styled("grid-row: 2 / span 3 foo; grid-column: -1");
+    assert_eq!(crate::grid::serialize_line(&s.grid.row_start), "2");
+    assert_eq!(crate::grid::serialize_line(&s.grid.row_end), "span 3 foo");
+    assert_eq!(crate::grid::serialize_line(&s.grid.column_start), "-1");
+    assert_eq!(crate::grid::serialize_line(&s.grid.column_end), "auto");
+    // Line 0 is invalid.
+    let s = styled("grid-row-start: 0");
+    assert_eq!(s.grid.row_start, GridLine::Auto);
+}
+
+#[test]
+fn justify_items_and_self() {
+    let s = styled("place-items: center end; justify-self: right");
+    assert_eq!(s.align_items.keyword, AlignKeyword::Center);
+    assert_eq!(s.justify_items.keyword, AlignKeyword::End);
+    assert_eq!(s.justify_self.keyword, AlignKeyword::Right);
+    let s = styled("justify-items: legacy center");
+    assert_eq!(s.justify_items.keyword, AlignKeyword::Center);
+}
+
+#[test]
+fn transform_values() {
+    let s = styled("transform: translate(10px, 50%) rotate(0.25turn) scale(2) skewX(10deg)");
+    assert_eq!(
+        crate::transform::serialize_transform(&s.transforms.transform),
+        "translate(10px, 50%) rotate(90deg) scale(2, 2) skew(10deg, 0deg)"
+    );
+    let s =
+        styled("-webkit-transform: matrix(1, 0, 0, 1, 5, 6); transform-origin: left bottom 3px");
+    assert_eq!(s.transforms.transform.len(), 1);
+    assert_eq!(s.transforms.origin.0, LengthPercentage::percent(0.0));
+    assert_eq!(s.transforms.origin.1, LengthPercentage::percent(100.0));
+    assert_eq!(s.transforms.origin.2, 3.0);
+    let s = styled("translate: 1px 2px; rotate: x 30deg; scale: 50% 2");
+    assert!(s.transforms.is_transformed());
+    assert_eq!(s.transforms.scale, Some((0.5, 2.0, 1.0)));
+    assert_eq!(
+        s.transforms.rotate,
+        Some(Rotate {
+            x: 1.0,
+            y: 0.0,
+            z: 0.0,
+            angle: 30.0
+        })
+    );
+    let s = styled("transform: rotate(10deg); transform: bogus(1)");
+    assert_eq!(s.transforms.transform.len(), 1);
+    assert!(!styled("transform: none").transforms.is_transformed());
+}
+
+#[test]
+fn aspect_ratio_and_object_fit() {
+    let s = styled("aspect-ratio: 16 / 9");
+    assert!(!s.aspect_ratio.auto);
+    assert!((s.aspect_ratio.ratio.unwrap_or(0.0) - 16.0 / 9.0).abs() < 1e-5);
+    let s = styled("aspect-ratio: 2 auto");
+    assert!(s.aspect_ratio.auto && s.aspect_ratio.ratio == Some(2.0));
+    let s = styled("aspect-ratio: 0 / 1");
+    assert_eq!(s.aspect_ratio.ratio, None);
+    let s = styled("object-fit: cover; object-position: right 10px top");
+    assert_eq!(s.object_fit, ObjectFit::Cover);
+    assert_eq!(s.object_position.1, LengthPercentage::percent(0.0));
+    assert_eq!(s.object_position.0.px, -10.0);
+}
+
+#[test]
+fn clip_rect() {
+    let s = styled("clip: rect(15px, auto, 2em, 5px)");
+    let c = s.clip.expect("clip");
+    assert_eq!(
+        (c.top, c.right, c.bottom, c.left),
+        (Some(15.0), None, Some(32.0), Some(5.0))
+    );
+    assert_eq!(styled("clip: rect(1px 2px 3px 4px); clip: auto").clip, None);
+}

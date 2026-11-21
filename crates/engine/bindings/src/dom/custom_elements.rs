@@ -1,0 +1,1374 @@
+//! Custom elements (HTML §4.13): `CustomElementRegistry`, element
+//! definitions, the upgrade and creation algorithms, the `[HTMLConstructor]`
+//! behaviour of HTML element interfaces, lifecycle callbacks through the
+//! custom element reactions stack (`[CEReactions]`), and `ElementInternals`.
+//!
+//! <https://html.spec.whatwg.org/multipage/custom-elements.html>
+//!
+//! - Definitions live in [`CeState`] (part of the binding [`Env`]); a
+//!   definition's id is stored in the element's custom element data in the
+//!   DOM ([`rustomium_dom::CustomElementInfo::definition`]), next to its
+//!   custom element state (which `:defined` reads).
+//! - `[CEReactions]` members are wrapped by the generated glue in
+//!   [`ce_reactions`]: an element queue is pushed before the member runs and
+//!   the queued reactions run before it returns. Reactions enqueued with an
+//!   empty stack go to the backup element queue, processed in a microtask.
+//! - The parser creates elements without running scripts; elements that
+//!   may be custom are upgraded when they are connected (on insertion,
+//!   `define()` and [`upgrade_parsed`] after each parser step).
+
+use std::collections::{HashMap, VecDeque};
+
+use oxide_js::vm::GcMarker;
+use oxide_js::vm::vm::Job;
+use rustomium_dom::{CustomElementState, Namespace, NodeId, is_valid_custom_element_name};
+
+use crate::Imp;
+use crate::dom::node::{with_dom, with_dom_mut};
+use crate::generated::{
+    CUSTOM_ELEMENT_REGISTRY_CLASS, CUSTOM_ELEMENT_REGISTRY_SPEC, CustomElementRegistryMethods,
+    ELEMENT_INTERNALS_CLASS, ELEMENT_INTERNALS_SPEC, ElementInternalsMethods, dicts, unions,
+};
+use crate::rt::{
+    self, CallCtx, HostData, HostPayload, InterfaceSpec, JsResult, ObjRef, ObjectKind, Throw,
+    Value, Vm,
+};
+use crate::state::{Env, env};
+
+/// Lifecycle callback names, in the order `define()` gets them.
+const CALLBACKS: [&str; 5] = [
+    "connectedCallback",
+    "disconnectedCallback",
+    "connectedMoveCallback",
+    "adoptedCallback",
+    "attributeChangedCallback",
+];
+const CONNECTED: usize = 0;
+const DISCONNECTED: usize = 1;
+const ADOPTED: usize = 3;
+const ATTRIBUTE_CHANGED: usize = 4;
+
+/// Form-associated callback names.
+const FORM_CALLBACKS: [&str; 4] = [
+    "formAssociatedCallback",
+    "formResetCallback",
+    "formDisabledCallback",
+    "formStateRestoreCallback",
+];
+
+/// A custom element definition.
+#[derive(Debug)]
+pub struct Definition {
+    /// The registry (a `CustomElementRegistry` object) it belongs to.
+    pub registry: ObjRef,
+    /// Name.
+    pub name: String,
+    /// Local name (`extends` for customized built-ins).
+    pub local_name: String,
+    /// The constructor.
+    pub ctor: Value,
+    /// `constructor.prototype` at definition time.
+    pub proto: Value,
+    /// Observed attributes.
+    pub observed: Vec<String>,
+    /// Lifecycle callbacks (connected, disconnected, connectedMove, adopted,
+    /// attributeChanged; `Undefined` if absent).
+    pub callbacks: [Value; 5],
+    /// Form-associated callbacks (associated, reset, disabled, stateRestore).
+    pub form_callbacks: [Value; 4],
+    /// `static formAssociated`.
+    pub form_associated: bool,
+    /// `disabledFeatures` contains `"internals"`.
+    pub disable_internals: bool,
+    /// `disabledFeatures` contains `"shadow"`.
+    pub disable_shadow: bool,
+    /// The construction stack (`None` = "already constructed" marker).
+    pub construction_stack: Vec<Option<NodeId>>,
+}
+
+/// A custom element reaction.
+#[derive(Debug)]
+enum Reaction {
+    Upgrade(u32),
+    Callback(Value, Vec<Value>),
+}
+
+/// Custom element state of a binding runtime.
+#[derive(Debug, Default)]
+pub struct CeState {
+    /// All definitions (index = definition id).
+    pub defs: Vec<Definition>,
+    /// `CustomElementRegistry` objects of windows: (global, registry).
+    registries: Vec<(ObjRef, ObjRef)>,
+    /// Registries whose "element definition is running" flag is set.
+    defining: Vec<ObjRef>,
+    /// Pending `whenDefined()` promises: (registry, name, promise, resolve).
+    when_defined: Vec<(ObjRef, String, Value, Value)>,
+    /// Custom element reaction queues.
+    reactions: HashMap<NodeId, VecDeque<Reaction>>,
+    /// The custom element reactions stack.
+    stack: Vec<Vec<NodeId>>,
+    /// The backup element queue.
+    backup: Vec<NodeId>,
+    /// A microtask to process the backup queue is queued.
+    backup_queued: bool,
+    /// Elements whose `attachInternals()` was called.
+    internals: HashMap<NodeId, ObjRef>,
+    /// Slots with a pending `slotchange` ("signal slots").
+    pub(crate) signal_slots: Vec<NodeId>,
+    /// A microtask to fire `slotchange` events is queued.
+    pub(crate) slot_microtask: bool,
+}
+
+/// Reports the JS values and nodes held by the custom element state.
+pub fn trace_roots(env: &Env, marker: &mut GcMarker<'_>) {
+    let Ok(st) = env.custom.try_borrow() else {
+        return;
+    };
+    for d in &st.defs {
+        marker.mark_object(d.registry);
+        marker.mark(&d.ctor);
+        marker.mark(&d.proto);
+        for c in d.callbacks.iter().chain(&d.form_callbacks) {
+            marker.mark(c);
+        }
+        for n in d.construction_stack.iter().flatten() {
+            marker.external(n.to_bits());
+        }
+    }
+    for (g, r) in &st.registries {
+        marker.mark_object(*g);
+        marker.mark_object(*r);
+    }
+    for (r, _, p, f) in &st.when_defined {
+        marker.mark_object(*r);
+        marker.mark(p);
+        marker.mark(f);
+    }
+    for (n, q) in &st.reactions {
+        marker.external(n.to_bits());
+        for r in q {
+            if let Reaction::Callback(f, args) = r {
+                marker.mark(f);
+                for a in args {
+                    marker.mark(a);
+                }
+            }
+        }
+    }
+    for n in st.stack.iter().flatten().chain(&st.backup) {
+        marker.external(n.to_bits());
+    }
+    for (n, o) in &st.internals {
+        marker.external(n.to_bits());
+        marker.mark_object(*o);
+    }
+    for n in &st.signal_slots {
+        marker.external(n.to_bits());
+    }
+}
+
+/// Payload of `CustomElementRegistry` objects.
+#[derive(Debug)]
+struct RegistryData;
+
+impl HostPayload for RegistryData {}
+
+/// Payload of `ElementInternals` objects.
+#[derive(Debug)]
+struct InternalsData {
+    target: NodeId,
+}
+
+impl HostPayload for InternalsData {
+    fn externals(&self, report: &mut dyn FnMut(u64)) {
+        report(self.target.to_bits());
+    }
+}
+
+fn has_definitions(vm: &Vm) -> bool {
+    !env(vm).custom.borrow().defs.is_empty()
+}
+
+// ----------------------------------------------------------------------
+// Registries and lookup
+// ----------------------------------------------------------------------
+
+fn new_registry_object(vm: &mut Vm, proto: ObjRef) -> ObjRef {
+    let mut hd = HostData::new(&CUSTOM_ELEMENT_REGISTRY_CLASS);
+    hd.payload = Some(Box::new(RegistryData));
+    vm.new_object_with(Some(proto), ObjectKind::Host(Box::new(hd)))
+}
+
+/// `window.customElements` of the window whose global is `global`.
+pub fn registry_for_global(vm: &mut Vm, global: ObjRef) -> ObjRef {
+    let env = env(vm);
+    if let Some(&(_, r)) = env
+        .custom
+        .borrow()
+        .registries
+        .iter()
+        .find(|(g, _)| *g == global)
+    {
+        return r;
+    }
+    let saved = vm.realm;
+    if let Some(w) = crate::frames::window_for_global(&env, global) {
+        vm.realm = w.realm;
+    }
+    let proto = rt::interface_proto(vm, &CUSTOM_ELEMENT_REGISTRY_SPEC);
+    let r = new_registry_object(vm, proto);
+    vm.realm = saved;
+    env.custom.borrow_mut().registries.push((global, r));
+    r
+}
+
+/// The registry used for elements of `doc` (its window's), if any.
+fn registry_for_document(vm: &Vm, doc: NodeId) -> Option<ObjRef> {
+    let env = env(vm);
+    let w = crate::frames::window_for_document(&env, doc)?;
+    let st = env.custom.borrow();
+    st.registries
+        .iter()
+        .find(|(g, _)| *g == w.global)
+        .map(|(_, r)| *r)
+}
+
+/// "Look up a custom element definition".
+///
+/// <https://html.spec.whatwg.org/multipage/custom-elements.html#look-up-a-custom-element-definition>
+pub fn lookup_definition(
+    vm: &Vm,
+    doc: NodeId,
+    ns: Option<&Namespace>,
+    local: &str,
+    is: Option<&str>,
+) -> Option<u32> {
+    if ns != Some(&Namespace::Html) {
+        return None;
+    }
+    let env = env(vm);
+    if env.custom.borrow().defs.is_empty() {
+        return None;
+    }
+    let registry = registry_for_document(vm, doc)?;
+    let st = env.custom.borrow();
+    st.defs
+        .iter()
+        .position(|d| {
+            d.registry == registry
+                && d.local_name == local
+                && (d.name == local || is.is_some_and(|i| i == d.name))
+        })
+        .map(|i| i as u32)
+}
+
+fn def_value(vm: &Vm, def: u32, f: impl FnOnce(&Definition) -> Value) -> Value {
+    env(vm)
+        .custom
+        .borrow()
+        .defs
+        .get(def as usize)
+        .map(f)
+        .unwrap_or_default()
+}
+
+fn element_definition(vm: &Vm, el: NodeId) -> Option<u32> {
+    with_dom(vm, |d| {
+        d.contains(el)
+            .then(|| d.custom_element_info(el).and_then(|i| i.definition))
+            .flatten()
+    })
+}
+
+fn state_of(vm: &Vm, el: NodeId) -> CustomElementState {
+    with_dom(vm, |d| {
+        if d.contains(el) {
+            d.custom_element_state(el)
+        } else {
+            CustomElementState::Uncustomized
+        }
+    })
+}
+
+// ----------------------------------------------------------------------
+// Reactions
+// ----------------------------------------------------------------------
+
+/// Whether `a` and `b` are the same object.
+fn same_object(a: &Value, b: &Value) -> bool {
+    matches!((a, b), (Value::Object(x), Value::Object(y)) if x == y)
+}
+
+fn enqueue_element(vm: &mut Vm, el: NodeId) {
+    let schedule = {
+        let e = env(vm);
+        let mut st = e.custom.borrow_mut();
+        if let Some(q) = st.stack.last_mut() {
+            q.push(el);
+            false
+        } else {
+            st.backup.push(el);
+            !std::mem::replace(&mut st.backup_queued, true)
+        }
+    };
+    if schedule {
+        let f = vm.new_native_with_slots(
+            "processBackupElementQueue",
+            0,
+            |vm, _c| {
+                env(vm).custom.borrow_mut().backup_queued = false;
+                process_backup_queue(vm);
+                Ok(Value::Undefined)
+            },
+            false,
+            Vec::new(),
+        );
+        vm.enqueue_job(Job::Callback {
+            f: Value::Object(f),
+            args: Vec::new(),
+        });
+    }
+}
+
+/// Runs the reactions of the backup element queue.
+pub fn process_backup_queue(vm: &mut Vm) {
+    let queue = std::mem::take(&mut env(vm).custom.borrow_mut().backup);
+    invoke_reactions(vm, queue);
+}
+
+fn enqueue_reaction(vm: &mut Vm, el: NodeId, r: Reaction) {
+    env(vm)
+        .custom
+        .borrow_mut()
+        .reactions
+        .entry(el)
+        .or_default()
+        .push_back(r);
+    enqueue_element(vm, el);
+}
+
+/// "Enqueue a custom element callback reaction".
+fn enqueue_callback(vm: &mut Vm, el: NodeId, index: usize, args: Vec<Value>) {
+    let Some(def) = element_definition(vm, el) else {
+        return;
+    };
+    let f = def_value(vm, def, |d| d.callbacks[index].clone());
+    if f.is_undefined() {
+        return;
+    }
+    if index == ATTRIBUTE_CHANGED {
+        let name = match args.first() {
+            Some(Value::String(s)) => s.to_rust_string(),
+            _ => return,
+        };
+        let observed = env(vm).custom.borrow().defs[def as usize]
+            .observed
+            .contains(&name);
+        if !observed {
+            return;
+        }
+    }
+    enqueue_reaction(vm, el, Reaction::Callback(f, args));
+}
+
+fn invoke_reactions(vm: &mut Vm, queue: Vec<NodeId>) {
+    for el in queue {
+        loop {
+            let r = {
+                let env = env(vm);
+                let mut st = env.custom.borrow_mut();
+                let Some(q) = st.reactions.get_mut(&el) else {
+                    break;
+                };
+                let r = q.pop_front();
+                if q.is_empty() {
+                    st.reactions.remove(&el);
+                }
+                r
+            };
+            let Some(r) = r else { break };
+            let alive = with_dom(vm, |d| d.contains(el));
+            if !alive {
+                continue;
+            }
+            let result = match r {
+                Reaction::Upgrade(def) => upgrade(vm, el, def),
+                Reaction::Callback(f, args) => {
+                    let this = Value::Object(rt::wrap_node(vm, el));
+                    vm.root(&f);
+                    vm.call(&f, this, &args).map(drop)
+                }
+            };
+            if let Err(t) = result {
+                if matches!(t, Throw::Halt(_)) {
+                    return;
+                }
+                let _ = crate::dom::events::report_exception(vm, t);
+            }
+        }
+    }
+}
+
+/// Runs `f` as a `[CEReactions]` member: custom element reactions queued
+/// meanwhile run before it returns.
+pub fn ce_reactions<R>(vm: &mut Vm, f: impl FnOnce(&mut Vm) -> JsResult<R>) -> JsResult<R> {
+    let env = env(vm);
+    env.custom.borrow_mut().stack.push(Vec::new());
+    let r = f(vm);
+    let queue = env.custom.borrow_mut().stack.pop().unwrap_or_default();
+    if !queue.is_empty() {
+        invoke_reactions(vm, queue);
+    }
+    r
+}
+
+// ----------------------------------------------------------------------
+// Upgrades and element creation
+// ----------------------------------------------------------------------
+
+/// "Upgrade an element".
+///
+/// <https://html.spec.whatwg.org/multipage/custom-elements.html#concept-upgrade-an-element>
+fn upgrade(vm: &mut Vm, el: NodeId, def: u32) -> JsResult<()> {
+    let state = state_of(vm, el);
+    if !matches!(
+        state,
+        CustomElementState::Undefined | CustomElementState::Uncustomized
+    ) {
+        return Ok(());
+    }
+    with_dom_mut(vm, |d| {
+        let info = d.custom_element_info_mut(el);
+        info.definition = Some(def);
+        info.state = CustomElementState::Failed;
+    });
+    let attrs: Vec<(String, String, Option<String>)> = with_dom(vm, |d| {
+        d.element(el)
+            .map(|e| {
+                e.attributes
+                    .iter()
+                    .map(|a| {
+                        (
+                            a.local_name.to_string(),
+                            a.value.clone(),
+                            a.namespace.as_ref().map(|n| n.url().to_owned()),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    });
+    for (name, value, ns) in attrs {
+        let ns = ns.map_or(Value::Null, |n| Value::str(&n));
+        enqueue_callback(
+            vm,
+            el,
+            ATTRIBUTE_CHANGED,
+            vec![Value::str(&name), Value::Null, Value::str(&value), ns],
+        );
+    }
+    if with_dom(vm, |d| d.is_connected(el)) {
+        enqueue_callback(vm, el, CONNECTED, Vec::new());
+    }
+    let (ctor, disable_shadow) = {
+        let env = env(vm);
+        let mut st = env.custom.borrow_mut();
+        let d = &mut st.defs[def as usize];
+        d.construction_stack.push(Some(el));
+        (d.ctor.clone(), d.disable_shadow)
+    };
+    let result = (|| -> JsResult<()> {
+        if disable_shadow && with_dom(vm, |d| d.shadow_root(el).is_some()) {
+            return Err(rt::dom_exception(
+                vm,
+                "NotSupportedError",
+                "The element has a shadow root but its definition disables shadow.",
+            ));
+        }
+        with_dom_mut(vm, |d| {
+            d.set_custom_element_state(el, CustomElementState::Precustomized)
+        });
+        let r = vm.construct(&ctor, &[], None)?;
+        if rt::wrap::node_of_value(vm, &r) != Some(el) {
+            return Err(vm.type_error(
+                "The custom element constructor did not produce the element being upgraded.",
+            ));
+        }
+        Ok(())
+    })();
+    {
+        let env = env(vm);
+        let mut st = env.custom.borrow_mut();
+        st.defs[def as usize].construction_stack.pop();
+        if result.is_err() {
+            st.reactions.remove(&el);
+        }
+    }
+    if let Err(e) = result {
+        with_dom_mut(vm, |d| {
+            let info = d.custom_element_info_mut(el);
+            info.definition = None;
+            info.state = CustomElementState::Failed;
+        });
+        return Err(e);
+    }
+    with_dom_mut(vm, |d| {
+        d.set_custom_element_state(el, CustomElementState::Custom)
+    });
+    let form = def_value(vm, def, |d| Value::Bool(d.form_associated));
+    if form.to_boolean() {
+        let f = def_value(vm, def, |d| d.form_callbacks[0].clone());
+        if !f.is_undefined() {
+            enqueue_reaction(vm, el, Reaction::Callback(f, vec![Value::Null]));
+        }
+    }
+    Ok(())
+}
+
+/// "Try to upgrade an element".
+pub fn try_upgrade(vm: &mut Vm, el: NodeId) {
+    let key = with_dom(vm, |d| {
+        let e = d.element(el)?;
+        Some((
+            d.node_document(el),
+            e.namespace.clone(),
+            e.local_name.to_string(),
+            d.is_value(el).map(str::to_owned),
+        ))
+    });
+    let Some((doc, ns, local, is)) = key else {
+        return;
+    };
+    if let Some(def) = lookup_definition(vm, doc, ns.as_ref(), &local, is.as_deref()) {
+        enqueue_reaction(vm, el, Reaction::Upgrade(def));
+    }
+}
+
+/// "Create an element" with custom element support.
+///
+/// <https://dom.spec.whatwg.org/#concept-create-element>
+pub fn create_element(
+    vm: &mut Vm,
+    doc: NodeId,
+    ns: Option<Namespace>,
+    prefix: Option<String>,
+    local: &str,
+    is: Option<String>,
+    sync: bool,
+) -> JsResult<NodeId> {
+    let def = lookup_definition(vm, doc, ns.as_ref(), local, is.as_deref());
+    let plain = |vm: &mut Vm, is: Option<String>| {
+        with_dom_mut(vm, |d| {
+            let el = d.create_element(doc, ns.clone(), prefix.as_deref(), local, Vec::new());
+            if let Some(is) = is
+                && ns == Some(Namespace::Html)
+            {
+                let info = d.custom_element_info_mut(el);
+                info.is_value = Some(is.into());
+                info.state = CustomElementState::Undefined;
+            }
+            el
+        })
+    };
+    let Some(def) = def else {
+        return Ok(plain(vm, is));
+    };
+    let (name, def_local) = {
+        let env = env(vm);
+        let st = env.custom.borrow();
+        let d = &st.defs[def as usize];
+        (d.name.clone(), d.local_name.clone())
+    };
+    if name != def_local {
+        // Customized built-in element.
+        let el = plain(vm, Some(name));
+        if sync {
+            if let Err(t) = upgrade(vm, el, def) {
+                crate::dom::events::report_exception(vm, t)?;
+            }
+        } else {
+            enqueue_reaction(vm, el, Reaction::Upgrade(def));
+        }
+        return Ok(el);
+    }
+    if !sync {
+        let el = plain(vm, None);
+        enqueue_reaction(vm, el, Reaction::Upgrade(def));
+        return Ok(el);
+    }
+    let ctor = def_value(vm, def, |d| d.ctor.clone());
+    let result = (|| -> JsResult<NodeId> {
+        let r = vm.construct(&ctor, &[], None)?;
+        let Some(el) = rt::wrap::node_of_value(vm, &r).filter(|&n| {
+            vm.host_data(r.as_object().unwrap_or(ObjRef::from_bits(0)))
+                .is_some_and(|h| h.class.is_a(&crate::generated::HTML_ELEMENT_CLASS))
+                && with_dom(vm, |d| d.element(n).is_some())
+        }) else {
+            return Err(
+                vm.type_error("The custom element constructor did not return an HTMLElement.")
+            );
+        };
+        let ok = with_dom(vm, |d| {
+            let e = d.element(el)?;
+            Some(
+                e.attributes.is_empty()
+                    && !d.has_children(el)
+                    && d.parent(el).is_none()
+                    && d.node_document(el) == doc
+                    && &*e.local_name == local,
+            )
+        });
+        if ok != Some(true) {
+            return Err(rt::dom_exception(
+                vm,
+                "NotSupportedError",
+                "The custom element constructor produced an invalid element.",
+            ));
+        }
+        Ok(el)
+    })();
+    match result {
+        Ok(el) => Ok(el),
+        Err(Throw::Halt(h)) => Err(Throw::Halt(h)),
+        Err(t) => {
+            crate::dom::events::report_exception(vm, t)?;
+            let el = plain(vm, None);
+            with_dom_mut(vm, |d| {
+                d.set_custom_element_state(el, CustomElementState::Failed)
+            });
+            Ok(el)
+        }
+    }
+}
+
+/// `[HTMLConstructor]`: the HTML element constructor steps for the
+/// interface `spec`.
+///
+/// <https://html.spec.whatwg.org/multipage/dom.html#html-element-constructors>
+pub fn html_constructor(
+    vm: &mut Vm,
+    c: &CallCtx<'_>,
+    spec: &'static InterfaceSpec,
+) -> JsResult<Value> {
+    let Some(nt) = c.new_target else {
+        return Err(vm.type_error(&format!(
+            "Failed to construct '{}': Please use the 'new' operator.",
+            spec.name
+        )));
+    };
+    if nt == c.callee {
+        return Err(vm.type_error("Illegal constructor"));
+    }
+    let env = env(vm);
+    let Some(window) = crate::frames::current_window(vm) else {
+        return Err(vm.type_error("Illegal constructor"));
+    };
+    let registry = registry_for_global(vm, window.global);
+    let def = env
+        .custom
+        .borrow()
+        .defs
+        .iter()
+        .position(|d| d.registry == registry && same_object(&d.ctor, &Value::Object(nt)))
+        .map(|i| i as u32);
+    let Some(def) = def else {
+        return Err(
+            vm.type_error("Illegal constructor: the constructor is not a defined custom element.")
+        );
+    };
+    let (name, local, stack_empty) = {
+        let st = env.custom.borrow();
+        let d = &st.defs[def as usize];
+        (
+            d.name.clone(),
+            d.local_name.clone(),
+            d.construction_stack.is_empty(),
+        )
+    };
+    let mut is_value = None;
+    if name == local {
+        if !std::ptr::eq(spec, &crate::generated::HTML_ELEMENT_SPEC) {
+            return Err(vm.type_error(
+                "Illegal constructor: autonomous custom elements must extend HTMLElement.",
+            ));
+        }
+    } else {
+        if !std::ptr::eq(crate::dom::html::interface_for_local_name(&local), spec) {
+            return Err(
+                vm.type_error("Illegal constructor: wrong interface for the extended element.")
+            );
+        }
+        is_value = Some(name);
+    }
+    let proto = vm.get_prop(nt, "prototype")?;
+    let proto = match proto {
+        Value::Object(p) => p,
+        _ => {
+            let realm = vm.get_function_realm(nt)?;
+            let saved = vm.realm;
+            vm.realm = realm;
+            let p = rt::interface_proto(vm, spec);
+            vm.realm = saved;
+            p
+        }
+    };
+    if stack_empty {
+        let doc = window
+            .document
+            .get()
+            .ok_or_else(|| vm.type_error("No document"))?;
+        let el = with_dom_mut(vm, |d| {
+            let el = d.create_element(doc, Some(Namespace::Html), None, &local, Vec::new());
+            let info = d.custom_element_info_mut(el);
+            info.state = CustomElementState::Custom;
+            info.definition = Some(def);
+            info.is_value = is_value.map(Into::into);
+            el
+        });
+        let w = rt::wrap::wrap_node_with_proto(vm, el, proto);
+        return Ok(Value::Object(w));
+    }
+    let top = env.custom.borrow().defs[def as usize]
+        .construction_stack
+        .last()
+        .copied()
+        .flatten();
+    let Some(el) = top else {
+        return Err(rt::dom_exception(
+            vm,
+            "InvalidStateError",
+            "The custom element was already constructed.",
+        ));
+    };
+    let w = rt::wrap_node(vm, el);
+    vm.obj_mut(w).proto = Some(proto);
+    if let Some(last) = env.custom.borrow_mut().defs[def as usize]
+        .construction_stack
+        .last_mut()
+    {
+        *last = None;
+    }
+    Ok(Value::Object(w))
+}
+
+// ----------------------------------------------------------------------
+// Tree hooks
+// ----------------------------------------------------------------------
+
+/// Insertion steps for custom elements: `connectedCallback` for connected
+/// custom elements among the shadow-including inclusive descendants of
+/// `nodes`, upgrades for undefined ones.
+pub fn after_insert(vm: &mut Vm, nodes: &[NodeId]) {
+    if !has_definitions(vm) {
+        return;
+    }
+    for &n in nodes {
+        let els: Vec<(NodeId, CustomElementState)> = with_dom(vm, |d| {
+            if !d.contains(n) || !d.is_connected(n) {
+                return Vec::new();
+            }
+            d.shadow_including_descendants(n)
+                .into_iter()
+                .filter(|&x| d.element(x).is_some())
+                .map(|x| (x, d.custom_element_state(x)))
+                .collect()
+        });
+        for (el, state) in els {
+            match state {
+                CustomElementState::Custom => enqueue_callback(vm, el, CONNECTED, Vec::new()),
+                CustomElementState::Undefined => try_upgrade(vm, el),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Removal steps: `disconnectedCallback` for custom elements in the
+/// removed subtree (which was connected).
+pub fn after_remove(vm: &mut Vm, node: NodeId) {
+    if !has_definitions(vm) {
+        return;
+    }
+    let els: Vec<NodeId> = with_dom(vm, |d| {
+        if !d.contains(node) {
+            return Vec::new();
+        }
+        d.shadow_including_descendants(node)
+            .into_iter()
+            .filter(|&x| d.custom_element_state(x) == CustomElementState::Custom)
+            .collect()
+    });
+    for el in els {
+        enqueue_callback(vm, el, DISCONNECTED, Vec::new());
+    }
+}
+
+/// Adoption steps: `adoptedCallback(oldDocument, newDocument)`.
+pub fn adopted(vm: &mut Vm, node: NodeId, old_doc: NodeId, new_doc: NodeId) {
+    if !has_definitions(vm) || old_doc == new_doc {
+        return;
+    }
+    let els: Vec<NodeId> = with_dom(vm, |d| {
+        d.shadow_including_descendants(node)
+            .into_iter()
+            .filter(|&x| d.custom_element_state(x) == CustomElementState::Custom)
+            .collect()
+    });
+    if els.is_empty() {
+        return;
+    }
+    let old = Value::Object(rt::wrap_node(vm, old_doc));
+    let new = Value::Object(rt::wrap_node(vm, new_doc));
+    for el in els {
+        enqueue_callback(vm, el, ADOPTED, vec![old.clone(), new.clone()]);
+    }
+}
+
+/// Attribute change steps: `attributeChangedCallback`.
+pub fn attribute_changed(
+    vm: &mut Vm,
+    el: NodeId,
+    local: &str,
+    ns: Option<&Namespace>,
+    old: Option<&str>,
+) {
+    if state_of(vm, el) != CustomElementState::Custom {
+        return;
+    }
+    let new = with_dom(vm, |d| {
+        d.element(el)
+            .and_then(|e| e.attribute_ns(ns, local))
+            .map(str::to_owned)
+    });
+    let s = |v: Option<&str>| v.map_or(Value::Null, Value::str);
+    let ns = ns.map_or(Value::Null, |n| Value::str(n.url()));
+    enqueue_callback(
+        vm,
+        el,
+        ATTRIBUTE_CHANGED,
+        vec![Value::str(local), s(old), s(new.as_deref()), ns],
+    );
+}
+
+/// Clone steps: copies made by `cloneNode()`/`importNode()` are created
+/// with their `is` value and upgraded when a definition exists.
+pub fn after_clone(vm: &mut Vm, copy: NodeId) {
+    if !has_definitions(vm) {
+        return;
+    }
+    let candidates: Vec<NodeId> = with_dom(vm, |d| {
+        d.shadow_including_descendants(copy)
+            .into_iter()
+            .filter(|&x| d.custom_element_state(x) == CustomElementState::Undefined)
+            .collect()
+    });
+    for el in candidates {
+        try_upgrade(vm, el);
+    }
+}
+
+/// Upgrades connected elements created by the HTML parser since the last
+/// call (parser-created custom elements are upgraded right after they are
+/// inserted rather than constructed synchronously).
+pub fn upgrade_parsed(vm: &mut Vm, root: NodeId) {
+    if !has_definitions(vm) {
+        return;
+    }
+    let candidates: Vec<NodeId> = with_dom(vm, |d| {
+        if !d.contains(root) {
+            return Vec::new();
+        }
+        d.shadow_including_descendants(root)
+            .into_iter()
+            .filter(|&x| d.custom_element_state(x) == CustomElementState::Undefined)
+            .collect()
+    });
+    if candidates.is_empty() {
+        return;
+    }
+    let _ = ce_reactions(vm, |vm| {
+        for el in candidates {
+            try_upgrade(vm, el);
+        }
+        Ok(())
+    });
+}
+
+/// Whether the definition of `el` disables shadow roots.
+pub fn shadow_disabled(vm: &Vm, el: NodeId) -> bool {
+    let key = with_dom(vm, |d| {
+        let e = d.element(el)?;
+        Some((
+            d.node_document(el),
+            e.namespace.clone(),
+            e.local_name.to_string(),
+            d.is_value(el).map(str::to_owned),
+        ))
+    });
+    let Some((doc, ns, local, is)) = key else {
+        return false;
+    };
+    lookup_definition(vm, doc, ns.as_ref(), &local, is.as_deref())
+        .is_some_and(|d| env(vm).custom.borrow().defs[d as usize].disable_shadow)
+}
+
+// ----------------------------------------------------------------------
+// CustomElementRegistry
+// ----------------------------------------------------------------------
+
+fn get_callback(vm: &mut Vm, proto: ObjRef, name: &'static str) -> JsResult<Value> {
+    let v = vm.get_prop(proto, name)?;
+    if v.is_undefined() {
+        return Ok(v);
+    }
+    if !vm.is_callable(&v) {
+        return Err(vm.type_error(&format!("'{name}' is not a function.")));
+    }
+    Ok(v)
+}
+
+fn string_list(vm: &mut Vm, v: &Value) -> JsResult<Vec<String>> {
+    if v.is_undefined() {
+        return Ok(Vec::new());
+    }
+    if !v.is_object() {
+        return Err(vm.type_error("The value is not iterable."));
+    }
+    let items = vm.iterate_to_list(v)?;
+    let mut out = Vec::new();
+    for i in items {
+        out.push(rt::conv::dom_string(vm, &i, false)?);
+    }
+    Ok(out)
+}
+
+impl CustomElementRegistryMethods for Imp {
+    fn constructor(vm: &mut Vm, proto: ObjRef) -> JsResult<ObjRef> {
+        Ok(new_registry_object(vm, proto))
+    }
+
+    fn define(
+        vm: &mut Vm,
+        this: ObjRef,
+        name: String,
+        constructor: Value,
+        options: dicts::ElementDefinitionOptions,
+    ) -> JsResult<()> {
+        if !vm.is_constructor(&constructor) {
+            return Err(vm.type_error(
+                "Failed to execute 'define' on 'CustomElementRegistry': parameter 2 is not a constructor.",
+            ));
+        }
+        if !is_valid_custom_element_name(&name) {
+            return Err(rt::dom_exception(
+                vm,
+                "SyntaxError",
+                &format!("'{name}' is not a valid custom element name"),
+            ));
+        }
+        let env = env(vm);
+        {
+            let st = env.custom.borrow();
+            if st.defs.iter().any(|d| d.registry == this && d.name == name) {
+                drop(st);
+                return Err(rt::dom_exception(
+                    vm,
+                    "NotSupportedError",
+                    &format!("the name \"{name}\" has already been used with this registry"),
+                ));
+            }
+            if st
+                .defs
+                .iter()
+                .any(|d| d.registry == this && same_object(&d.ctor, &constructor))
+            {
+                drop(st);
+                return Err(rt::dom_exception(
+                    vm,
+                    "NotSupportedError",
+                    "this constructor has already been used with this registry",
+                ));
+            }
+        }
+        let mut local = name.clone();
+        if let Some(ext) = &options.extends {
+            if is_valid_custom_element_name(ext) {
+                return Err(rt::dom_exception(
+                    vm,
+                    "NotSupportedError",
+                    "'extends' must name a built-in element",
+                ));
+            }
+            if std::ptr::eq(
+                crate::dom::html::interface_for_local_name(ext),
+                &crate::generated::HTML_UNKNOWN_ELEMENT_SPEC,
+            ) {
+                return Err(rt::dom_exception(
+                    vm,
+                    "NotSupportedError",
+                    &format!("'{ext}' is not a known HTML element"),
+                ));
+            }
+            local = ext.clone();
+        }
+        if env.custom.borrow().defining.contains(&this) {
+            return Err(rt::dom_exception(
+                vm,
+                "NotSupportedError",
+                "A custom element definition is already running",
+            ));
+        }
+        env.custom.borrow_mut().defining.push(this);
+        let Value::Object(ctor_obj) = constructor else {
+            unreachable!("checked by is_constructor")
+        };
+        let gathered = (|| -> JsResult<_> {
+            let proto = vm.get_prop(ctor_obj, "prototype")?;
+            let Value::Object(proto_obj) = proto else {
+                return Err(vm.type_error("The constructor's prototype is not an object."));
+            };
+            vm.root(&proto);
+            let mut callbacks: [Value; 5] = Default::default();
+            for (i, n) in CALLBACKS.iter().enumerate() {
+                callbacks[i] = get_callback(vm, proto_obj, n)?;
+                vm.root(&callbacks[i]);
+            }
+            let mut observed = Vec::new();
+            if !callbacks[ATTRIBUTE_CHANGED].is_undefined() {
+                let v = vm.get_prop(ctor_obj, "observedAttributes")?;
+                observed = string_list(vm, &v)?;
+            }
+            let v = vm.get_prop(ctor_obj, "disabledFeatures")?;
+            let disabled = string_list(vm, &v)?;
+            let form_associated = vm.get_prop(ctor_obj, "formAssociated")?.to_boolean();
+            let mut form_callbacks: [Value; 4] = Default::default();
+            if form_associated {
+                for (i, n) in FORM_CALLBACKS.iter().enumerate() {
+                    form_callbacks[i] = get_callback(vm, proto_obj, n)?;
+                    vm.root(&form_callbacks[i]);
+                }
+            }
+            Ok((
+                proto,
+                callbacks,
+                observed,
+                disabled,
+                form_associated,
+                form_callbacks,
+            ))
+        })();
+        env.custom.borrow_mut().defining.retain(|r| *r != this);
+        let (proto, callbacks, observed, disabled, form_associated, form_callbacks) = gathered?;
+        let def = {
+            let mut st = env.custom.borrow_mut();
+            st.defs.push(Definition {
+                registry: this,
+                name: name.clone(),
+                local_name: local.clone(),
+                ctor: constructor.clone(),
+                proto,
+                observed,
+                callbacks,
+                form_callbacks,
+                form_associated,
+                disable_internals: disabled.iter().any(|f| f == "internals"),
+                disable_shadow: disabled.iter().any(|f| f == "shadow"),
+                construction_stack: Vec::new(),
+            });
+            (st.defs.len() - 1) as u32
+        };
+        // Upgrade candidates in the window's document.
+        let global = env
+            .custom
+            .borrow()
+            .registries
+            .iter()
+            .find(|(_, r)| *r == this)
+            .map(|(g, _)| *g);
+        let doc = global
+            .and_then(|g| crate::frames::window_for_global(&env, g))
+            .and_then(|w| w.document.get());
+        if let Some(doc) = doc {
+            let candidates: Vec<NodeId> = with_dom(vm, |d| {
+                d.shadow_including_descendants(doc)
+                    .into_iter()
+                    .filter(|&x| {
+                        d.element(x).is_some_and(|e| {
+                            e.namespace == Some(Namespace::Html)
+                                && *e.local_name == *local
+                                && (local == name || d.is_value(x) == Some(name.as_str()))
+                        })
+                    })
+                    .collect()
+            });
+            for el in candidates {
+                enqueue_reaction(vm, el, Reaction::Upgrade(def));
+            }
+        }
+        let pending: Vec<(Value, Value)> = {
+            let mut st = env.custom.borrow_mut();
+            let mut out = Vec::new();
+            st.when_defined.retain(|(r, n, p, f)| {
+                if *r == this && *n == name {
+                    out.push((p.clone(), f.clone()));
+                    false
+                } else {
+                    true
+                }
+            });
+            out
+        };
+        for (_, resolve) in pending {
+            vm.call(
+                &resolve,
+                Value::Undefined,
+                std::slice::from_ref(&constructor),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn get(
+        vm: &mut Vm,
+        this: ObjRef,
+        name: String,
+    ) -> JsResult<unions::CustomElementConstructorOrUndefined> {
+        let c = env(vm)
+            .custom
+            .borrow()
+            .defs
+            .iter()
+            .find(|d| d.registry == this && d.name == name)
+            .map(|d| d.ctor.clone());
+        Ok(match c {
+            Some(c) => unions::CustomElementConstructorOrUndefined::CustomElementConstructor(c),
+            None => unions::CustomElementConstructorOrUndefined::Undefined(()),
+        })
+    }
+
+    fn get_name(vm: &mut Vm, this: ObjRef, constructor: Value) -> JsResult<Option<String>> {
+        Ok(env(vm)
+            .custom
+            .borrow()
+            .defs
+            .iter()
+            .find(|d| d.registry == this && same_object(&d.ctor, &constructor))
+            .map(|d| d.name.clone()))
+    }
+
+    fn when_defined(vm: &mut Vm, this: ObjRef, name: String) -> JsResult<Value> {
+        if !is_valid_custom_element_name(&name) {
+            let (p, _, reject) = vm.new_intrinsic_capability();
+            let e = rt::make_dom_exception(
+                vm,
+                "SyntaxError",
+                &format!("'{name}' is not a valid custom element name"),
+            );
+            vm.call(&reject, Value::Undefined, &[e])?;
+            return Ok(p);
+        }
+        let env = env(vm);
+        let existing = {
+            let st = env.custom.borrow();
+            if let Some(d) = st
+                .defs
+                .iter()
+                .find(|d| d.registry == this && d.name == name)
+            {
+                Err(d.ctor.clone())
+            } else {
+                Ok(st
+                    .when_defined
+                    .iter()
+                    .find(|(r, n, _, _)| *r == this && *n == name)
+                    .map(|(_, _, p, _)| p.clone()))
+            }
+        };
+        match existing {
+            Err(ctor) => {
+                let (p, resolve, _) = vm.new_intrinsic_capability();
+                vm.call(&resolve, Value::Undefined, &[ctor])?;
+                Ok(p)
+            }
+            Ok(Some(p)) => Ok(p),
+            Ok(None) => {
+                let (p, resolve, _) = vm.new_intrinsic_capability();
+                env.custom
+                    .borrow_mut()
+                    .when_defined
+                    .push((this, name, p.clone(), resolve));
+                Ok(p)
+            }
+        }
+    }
+
+    fn upgrade(vm: &mut Vm, _this: ObjRef, root: NodeId) -> JsResult<()> {
+        let candidates: Vec<NodeId> = with_dom(vm, |d| {
+            d.shadow_including_descendants(root)
+                .into_iter()
+                .filter(|&x| d.element(x).is_some())
+                .collect()
+        });
+        for el in candidates {
+            try_upgrade(vm, el);
+        }
+        Ok(())
+    }
+
+    fn initialize(_vm: &mut Vm, _this: ObjRef, _root: NodeId) -> JsResult<()> {
+        Ok(())
+    }
+}
+
+// ----------------------------------------------------------------------
+// ElementInternals
+// ----------------------------------------------------------------------
+
+/// `HTMLElement.attachInternals()`.
+pub fn attach_internals(vm: &mut Vm, el: NodeId) -> JsResult<ObjRef> {
+    let (is_value, local, state, def) = with_dom(vm, |d| {
+        (
+            d.is_value(el).is_some(),
+            d.element(el)
+                .map(|e| e.local_name.to_string())
+                .unwrap_or_default(),
+            d.custom_element_state(el),
+            d.custom_element_info(el).and_then(|i| i.definition),
+        )
+    });
+    let not_supported =
+        |vm: &mut Vm, msg: &str| Err(rt::dom_exception(vm, "NotSupportedError", msg));
+    if is_value {
+        return not_supported(
+            vm,
+            "Unable to attach ElementInternals to a customized built-in element.",
+        );
+    }
+    let Some(def) = def.filter(|_| {
+        matches!(
+            state,
+            CustomElementState::Precustomized | CustomElementState::Custom
+        )
+    }) else {
+        return not_supported(
+            vm,
+            "Unable to attach ElementInternals to non-custom elements.",
+        );
+    };
+    let env = env(vm);
+    {
+        let st = env.custom.borrow();
+        let d = &st.defs[def as usize];
+        if d.name != local {
+            drop(st);
+            return not_supported(vm, "Unable to attach ElementInternals to this element.");
+        }
+        if d.disable_internals {
+            drop(st);
+            return not_supported(vm, "ElementInternals is disabled by disabledFeatures.");
+        }
+        if st.internals.contains_key(&el) {
+            drop(st);
+            return not_supported(
+                vm,
+                "ElementInternals for the specified element was already attached.",
+            );
+        }
+    }
+    let proto = rt::interface_proto(vm, &ELEMENT_INTERNALS_SPEC);
+    let mut hd = HostData::new(&ELEMENT_INTERNALS_CLASS);
+    hd.payload = Some(Box::new(InternalsData { target: el }));
+    let o = vm.new_object_with(Some(proto), ObjectKind::Host(Box::new(hd)));
+    env.custom.borrow_mut().internals.insert(el, o);
+    Ok(o)
+}
+
+fn internals_target(vm: &mut Vm, this: ObjRef) -> JsResult<NodeId> {
+    match vm
+        .host_data(this)
+        .and_then(|h| h.payload::<InternalsData>())
+        .map(|d| d.target)
+    {
+        Some(t) => Ok(t),
+        None => Err(vm.type_error("Illegal invocation")),
+    }
+}
+
+impl ElementInternalsMethods for Imp {
+    fn shadow_root(vm: &mut Vm, this: ObjRef) -> JsResult<Option<NodeId>> {
+        let el = internals_target(vm, this)?;
+        Ok(with_dom(vm, |d| {
+            let root = d.shadow_root(el)?;
+            d.shadow_root_data(root)
+                .is_some_and(|s| s.available_to_element_internals)
+                .then_some(root)
+        }))
+    }
+    fn form(vm: &mut Vm, this: ObjRef) -> JsResult<Option<NodeId>> {
+        let el = internals_target(vm, this)?;
+        Ok(with_dom(vm, |d| {
+            d.ancestors(el).find(|&a| d.is_html_element(a, "form"))
+        })
+        .filter(|_| form_associated(vm, el)))
+    }
+    fn will_validate(vm: &mut Vm, this: ObjRef) -> JsResult<bool> {
+        let el = internals_target(vm, this)?;
+        Ok(form_associated(vm, el))
+    }
+    fn validation_message(vm: &mut Vm, this: ObjRef) -> JsResult<String> {
+        internals_target(vm, this)?;
+        Ok(String::new())
+    }
+    fn labels(vm: &mut Vm, this: ObjRef) -> JsResult<ObjRef> {
+        internals_target(vm, this)?;
+        let empty = vm.new_array(Vec::new());
+        Ok(empty)
+    }
+    fn set_form_value(
+        vm: &mut Vm,
+        this: ObjRef,
+        _value: Option<String>,
+        _state: Option<Option<String>>,
+    ) -> JsResult<()> {
+        let el = internals_target(vm, this)?;
+        if !form_associated(vm, el) {
+            return Err(rt::dom_exception(
+                vm,
+                "NotSupportedError",
+                "The target element is not a form-associated custom element.",
+            ));
+        }
+        Ok(())
+    }
+    fn set_validity(
+        vm: &mut Vm,
+        this: ObjRef,
+        _flags: dicts::ValidityStateFlags,
+        _message: Option<String>,
+        _anchor: Option<NodeId>,
+    ) -> JsResult<()> {
+        let el = internals_target(vm, this)?;
+        if !form_associated(vm, el) {
+            return Err(rt::dom_exception(
+                vm,
+                "NotSupportedError",
+                "The target element is not a form-associated custom element.",
+            ));
+        }
+        Ok(())
+    }
+    fn check_validity(vm: &mut Vm, this: ObjRef) -> JsResult<bool> {
+        internals_target(vm, this)?;
+        Ok(true)
+    }
+    fn report_validity(vm: &mut Vm, this: ObjRef) -> JsResult<bool> {
+        internals_target(vm, this)?;
+        Ok(true)
+    }
+}
+
+fn form_associated(vm: &Vm, el: NodeId) -> bool {
+    element_definition(vm, el)
+        .is_some_and(|d| env(vm).custom.borrow().defs[d as usize].form_associated)
+}

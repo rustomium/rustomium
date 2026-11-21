@@ -1,0 +1,1224 @@
+//! Display list generation in CSS painting order.
+//!
+//! [`paint`] walks a layout [`FragmentTree`] and emits a
+//! [`rustomium_gfx::DisplayList`] following CSS 2 Appendix E
+//! (<https://www.w3.org/TR/CSS2/zindex.html>):
+//!
+//! 1. the canvas background (root background, or `<body>`'s when the root's
+//!    is transparent — CSS Backgrounds 3 §2.11.2);
+//! 2. per stacking context: its own background and borders, child stacking
+//!    contexts with negative `z-index`, in-flow block backgrounds/borders,
+//!    floats (painted atomically), inline content (inline box backgrounds
+//!    and borders, text, text decorations, inline-blocks and replaced
+//!    elements atomically), positioned descendants with `z-index: auto`/`0`
+//!    in tree order, then positive `z-index` stacking contexts.
+//!
+//! Stacking contexts are created by positioned boxes with a `z-index`
+//! other than `auto`, `position: fixed`, and `opacity` < 1 (painted inside
+//! an opacity group). Positioned boxes with `z-index: auto` are painted as
+//! pseudo stacking contexts; their positioned descendants are hoisted to
+//! the enclosing stacking context.
+//!
+//! Transformed boxes (`BoxFragment::transform`) create stacking contexts
+//! and paint inside a gfx transform layer (CSS Transforms 1 §6). Replaced
+//! images honour `object-fit` / `object-position` (CSS Images 3 §5.5).
+//!
+//! Flex and grid items paint atomically like inline-blocks, in `order`-modified
+//! document order, and `z-index` makes them stacking contexts without
+//! positioning (CSS Flexbox 1 §5.4). Tables paint their part backgrounds
+//! (columns, row groups, rows, cells) in the block-background phase; in the
+//! collapsing border model the table paints the resolved border segments
+//! above the cell backgrounds and the boxes' own borders are skipped
+//! (CSS 2 §17.5.1, §17.6.2).
+//!
+//! Box backgrounds, borders and clips are snapped to whole pixels (edges
+//! rounded, as browsers do), so abutting boxes and same-sized children do
+//! not leave anti-aliased seams.
+//!
+//! `overflow` other than `visible` clips descendants to the padding box
+//! (rounded when the box has a `border-radius`). `visibility: hidden` boxes
+//! and text are skipped (their visible descendants still paint).
+//!
+//! Borders: `solid`, `double`, `groove`, `ridge`, `inset` and `outset` are
+//! drawn with the gfx border primitive (the 3D styles use darkened/lightened
+//! colours); `dashed` and `dotted` are drawn as stroked dash patterns along
+//! each side's centre line (corners are not rounded for those styles).
+//! Text decorations support `solid`, `double`, `dotted`, `dashed` and an
+//! approximated `wavy`.
+
+#![forbid(unsafe_code)]
+
+mod background;
+
+pub use background::css_image_urls;
+
+use rustomium_dom::NodeId;
+use rustomium_gfx::{
+    Affine, Border, Color, CornerRadii, DisplayList, Glyph, GlyphRun, Image, Insets, LineCap, Path,
+    Point as GPoint, Rect as GRect, Shape, StrokeStyle,
+};
+use rustomium_layout::{
+    BoxFragment, BoxFragmentKind, Fragment, FragmentTree, Point, Rect, TextFragment,
+};
+use rustomium_style::computed::{
+    BorderStyle, ComputedValues, Position, Rgba, TextDecorationStyle, Visibility,
+};
+
+/// Supplies decoded images for replaced elements (e.g. `<img>`).
+pub trait ImageProvider {
+    /// The image to draw into the content box of `node`, if available.
+    fn image(&self, node: NodeId) -> Option<Image>;
+
+    /// A decoded CSS image (`background-image`, `mask-image`, …) by its
+    /// computed URL (see [`css_image_urls`]), if available.
+    fn css_image(&self, _url: &str) -> Option<Image> {
+        None
+    }
+
+    /// Vector content for the replaced element `node` (an inline `<svg>`
+    /// root, or an `<img>` showing an SVG image) rendered for a concrete
+    /// object size of `width` × `height` CSS px, with its origin at
+    /// (0, 0). When available it is drawn instead of
+    /// [`ImageProvider::image`], so it stays crisp at any scale.
+    fn vector_image(
+        &self,
+        _node: NodeId,
+        _width: f32,
+        _height: f32,
+    ) -> Option<std::sync::Arc<DisplayList>> {
+        None
+    }
+
+    /// A CSS image rendered for a tile of `width` × `height` CSS px (an SVG
+    /// image rasterized at the provider's device scale), used instead of
+    /// [`ImageProvider::css_image`] for drawing when available. Its pixel
+    /// size need not match the tile.
+    fn css_image_sized(&self, _url: &str, _width: f32, _height: f32) -> Option<Image> {
+        None
+    }
+}
+
+/// Paints form-control widgets: replaced boxes of kind
+/// `ReplacedKind::Widget` (see `rustomium_layout::IntrinsicSizes::widget`).
+pub trait WidgetPainter {
+    /// Paints the control `node` whose border box and content box (in
+    /// document coordinates) are given, after its CSS background and
+    /// borders. Returns `false` if `node` is not a widget.
+    fn paint_widget(
+        &self,
+        node: NodeId,
+        style: &ComputedValues,
+        border_box: GRect,
+        content_box: GRect,
+        list: &mut DisplayList,
+    ) -> bool;
+
+    /// Highlighted ranges of text node `node` (selection, find-in-page
+    /// matches), painted behind its text with an optional text colour.
+    fn text_highlights(&self, _node: NodeId) -> Vec<TextHighlight> {
+        Vec::new()
+    }
+}
+
+/// A highlighted range of a text node's data (see
+/// [`WidgetPainter::text_highlights`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextHighlight {
+    /// Start (UTF-8 byte offset into the node's data).
+    pub start: usize,
+    /// End (exclusive).
+    pub end: usize,
+    /// The background colour.
+    pub background: Color,
+    /// The text colour over the highlight (`None`: unchanged).
+    pub color: Option<Color>,
+}
+
+/// Options for [`paint_with_options`].
+#[derive(Clone, Copy, Default)]
+pub struct PaintOptions<'a> {
+    /// Images for replaced elements; without one (or when it returns
+    /// `None`) a placeholder outline is drawn for `<img>`.
+    pub images: Option<&'a dyn ImageProvider>,
+    /// Form-control widgets; without one they paint only their CSS boxes.
+    pub widgets: Option<&'a dyn WidgetPainter>,
+}
+
+impl std::fmt::Debug for PaintOptions<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PaintOptions")
+            .field("images", &self.images.is_some())
+            .field("widgets", &self.widgets.is_some())
+            .finish()
+    }
+}
+
+/// Paints the whole document (document coordinates, no scrolling).
+pub fn paint(tree: &FragmentTree) -> DisplayList {
+    paint_with_options(tree, PaintOptions::default())
+}
+
+/// [`paint`] with options.
+pub fn paint_with_options(tree: &FragmentTree, options: PaintOptions<'_>) -> DisplayList {
+    let mut list = DisplayList::new();
+    paint_into(tree, options, &mut list);
+    list
+}
+
+/// Appends the painting of `tree` to `list`.
+pub fn paint_into(tree: &FragmentTree, options: PaintOptions<'_>, list: &mut DisplayList) {
+    let viewport = Rect::new(0.0, 0.0, tree.viewport.width, tree.viewport.height);
+    let mut p = Painter {
+        list,
+        options,
+        top_layer: &tree.top_layer,
+        viewport,
+        legend_gaps: &tree.legend_gaps,
+        inline_shadows: background::InlineFragments::new(tree),
+    };
+    let size = tree.document_size;
+    let canvas = Rect::new(
+        0.0,
+        0.0,
+        size.width.max(tree.viewport.width),
+        size.height.max(tree.viewport.height),
+    );
+    if !tree.canvas_background.is_transparent() {
+        p.list
+            .fill_rect(grect(canvas), color(tree.canvas_background));
+    }
+    let bg = p.bg();
+    background::paint_canvas(p.list, tree, canvas, &bg);
+    p.stacking_context(&tree.root, Point::ZERO, None, 0);
+}
+
+/// Maximum fragment nesting painted (layout already bounds box depth).
+const MAX_PAINT_DEPTH: usize = 2048;
+
+fn color(c: Rgba) -> Color {
+    let ch = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Color::rgba(ch(c.r), ch(c.g), ch(c.b), ch(c.a))
+}
+
+/// Snaps a rectangle's edges to whole pixels, as browsers do when painting
+/// boxes, so abutting boxes and backgrounds under same-sized children do
+/// not leave anti-aliased seams.
+fn snap(r: Rect) -> Rect {
+    if !(r.x.is_finite() && r.y.is_finite() && r.width.is_finite() && r.height.is_finite()) {
+        return r;
+    }
+    let x0 = r.x.round();
+    let y0 = r.y.round();
+    let x1 = r.right().round();
+    let y1 = r.bottom().round();
+    Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
+}
+
+fn grect(r: Rect) -> GRect {
+    GRect::new(r.x, r.y, r.right(), r.bottom())
+}
+
+/// The rectangle a replaced element's image is drawn into: `object-fit`
+/// and `object-position` (CSS Images 3 §5.5–5.6) against the content box,
+/// for an image of natural size `iw`×`ih`.
+fn object_rect(style: &ComputedValues, content: Rect, iw: f32, ih: f32) -> Rect {
+    use rustomium_style::computed::ObjectFit;
+    let fit = style.object_fit;
+    if fit == ObjectFit::Fill || !(iw > 0.0 && ih > 0.0) {
+        return content;
+    }
+    let (cw, ch) = (content.width, content.height);
+    let contain = (cw / iw).min(ch / ih);
+    let cover = (cw / iw).max(ch / ih);
+    let scale = match fit {
+        ObjectFit::Contain => contain,
+        ObjectFit::Cover => cover,
+        ObjectFit::None => 1.0,
+        ObjectFit::ScaleDown => contain.min(1.0),
+        ObjectFit::Fill => 1.0,
+    };
+    if !scale.is_finite() {
+        return content;
+    }
+    let (w, h) = (iw * scale, ih * scale);
+    let (px, py) = style.object_position;
+    Rect::new(
+        content.x + px.resolve(cw - w),
+        content.y + py.resolve(ch - h),
+        w,
+        h,
+    )
+}
+
+/// The `clip: rect()` of an absolutely positioned box at absolute border
+/// box `abs` (CSS 2 §11.1.2; `auto` edges are the border edges).
+fn css_clip(b: &BoxFragment, abs: Rect) -> Option<GRect> {
+    let c = b.style.clip?;
+    if !b.is_abspos {
+        return None;
+    }
+    let x0 = abs.x + c.left.unwrap_or(0.0);
+    let y0 = abs.y + c.top.unwrap_or(0.0);
+    let x1 = c.right.map_or(abs.right(), |r| abs.x + r);
+    let y1 = c.bottom.map_or(abs.bottom(), |v| abs.y + v);
+    Some(GRect::new(x0, y0, x1.max(x0), y1.max(y0)))
+}
+
+/// The gfx transform of a transformed box at absolute border-box `abs`.
+fn box_transform(b: &BoxFragment, abs: Rect) -> Option<Affine> {
+    let m = *b.transform.as_deref()?;
+    // T(abs) · M · T(-abs), as `rustomium_layout` defines the matrix
+    // relative to the border-box origin.
+    let e = m[4] + abs.x - (m[0] * abs.x + m[2] * abs.y);
+    let f = m[5] + abs.y - (m[1] * abs.x + m[3] * abs.y);
+    Some(Affine([
+        f64::from(m[0]),
+        f64::from(m[1]),
+        f64::from(m[2]),
+        f64::from(m[3]),
+        f64::from(e),
+        f64::from(f),
+    ]))
+}
+
+fn creates_stacking_context(b: &BoxFragment) -> bool {
+    b.kind != BoxFragmentKind::Inline
+        && (b.style.opacity < 1.0
+            || b.transform.is_some()
+            || background::has_mask(&b.style)
+            || b.style.position == Position::Fixed
+            || ((b.style.position != Position::Static || b.is_flex_or_grid_item())
+                && b.style.z_index.is_some()))
+}
+
+fn is_positioned(b: &BoxFragment) -> bool {
+    b.style.position != Position::Static
+}
+
+/// A box painted later at stacking-context level.
+struct Layer<'a> {
+    frag: &'a BoxFragment,
+    /// Absolute origin of the fragment's parent.
+    origin: Point,
+    /// Clip from ancestors between the stacking context root and the box.
+    clip: Option<Rect>,
+    z: i32,
+    real: bool,
+}
+
+struct Painter<'l, 'o> {
+    list: &'l mut DisplayList,
+    options: PaintOptions<'o>,
+    /// The top layer (see [`FragmentTree::top_layer`]).
+    top_layer: &'o [NodeId],
+    /// The initial viewport (for `background-attachment: fixed`).
+    viewport: Rect,
+    /// Fieldsets whose legend interrupts the top border.
+    legend_gaps: &'o std::collections::HashMap<NodeId, rustomium_layout::LegendGap>,
+    /// Inline boxes with box shadows: fragment count and fragments seen so
+    /// far (`box-decoration-break: slice`).
+    inline_shadows: background::InlineFragments,
+}
+
+/// Resolved corner radii of a box (CSS Backgrounds 3 §5.5, horizontal radii).
+fn radii(style: &ComputedValues, r: Rect) -> CornerRadii {
+    let c = &style.border_radius;
+    let res = |v: (
+        rustomium_style::computed::LengthPercentage,
+        rustomium_style::computed::LengthPercentage,
+    )| {
+        let h = v.0.resolve(r.width);
+        let w = v.1.resolve(r.height);
+        let x = h.min(w.max(h));
+        if x.is_finite() { x.max(0.0) } else { 0.0 }
+    };
+    let mut rad = CornerRadii::new(
+        res(c.top_left),
+        res(c.top_right),
+        res(c.bottom_right),
+        res(c.bottom_left),
+    );
+    let mut f: f32 = 1.0;
+    let check = |sum: f32, len: f32, f: &mut f32| {
+        if sum > len && sum > 0.0 {
+            *f = f.min(len / sum);
+        }
+    };
+    check(rad.top_left + rad.top_right, r.width, &mut f);
+    check(rad.bottom_left + rad.bottom_right, r.width, &mut f);
+    check(rad.top_left + rad.bottom_left, r.height, &mut f);
+    check(rad.top_right + rad.bottom_right, r.height, &mut f);
+    if f < 1.0 {
+        rad = CornerRadii::new(
+            rad.top_left * f,
+            rad.top_right * f,
+            rad.bottom_right * f,
+            rad.bottom_left * f,
+        );
+    }
+    rad
+}
+
+fn shade(c: Color, factor: f32) -> Color {
+    let s = |v: u8| ((f32::from(v) * factor).clamp(0.0, 255.0)).round() as u8;
+    Color::rgba(s(c.r), s(c.g), s(c.b), c.a)
+}
+
+impl<'o> Painter<'_, 'o> {
+    fn bg(&self) -> background::BgContext<'o> {
+        background::BgContext {
+            images: self.options.images,
+            viewport: self.viewport,
+        }
+    }
+}
+
+impl Painter<'_, '_> {
+    fn clip_shape(b: &BoxFragment, abs: Rect) -> Shape {
+        let abs = snap(abs);
+        let pr = abs.deflate(b.border);
+        let rad = radii(&b.style, abs);
+        if rad.is_zero() {
+            Shape::Rect(grect(pr))
+        } else {
+            let bw = b.border;
+            Shape::RoundedRect(
+                grect(pr),
+                rad.shrink(Insets::new(bw.top, bw.right, bw.bottom, bw.left)),
+            )
+        }
+    }
+
+    /// Paints a stacking context rooted at `sc` (whose parent's absolute
+    /// origin is `origin`).
+    fn stacking_context(
+        &mut self,
+        sc: &BoxFragment,
+        origin: Point,
+        clip: Option<Rect>,
+        depth: usize,
+    ) {
+        if depth > MAX_PAINT_DEPTH {
+            return;
+        }
+        let abs = sc.rect.translate(origin.x, origin.y);
+        let mut pushes = 0;
+        if let Some(c) = clip {
+            self.list.push_clip(Shape::Rect(grect(c)));
+            pushes += 1;
+        }
+        // CSS Transforms 1 §6: the box and its descendants paint in the
+        // transformed coordinate space.
+        if sc.kind != BoxFragmentKind::Viewport
+            && let Some(t) = box_transform(sc, abs)
+        {
+            self.list.push_transform(t);
+            pushes += 1;
+        }
+        if let Some(c) = css_clip(sc, abs) {
+            self.list.push_clip(Shape::Rect(c));
+            pushes += 1;
+        }
+        let opacity = sc.style.opacity;
+        if sc.kind != BoxFragmentKind::Viewport && opacity < 1.0 {
+            if opacity <= 0.0 {
+                for _ in 0..pushes {
+                    self.list.pop();
+                }
+                return;
+            }
+            self.list.push_opacity(opacity);
+            pushes += 1;
+        }
+        let masked = sc.kind != BoxFragmentKind::Viewport && background::has_mask(&sc.style);
+        if masked {
+            background::begin_mask(self.list, sc, abs);
+            pushes += 1;
+        }
+        if sc.kind != BoxFragmentKind::Viewport {
+            self.box_decorations(sc, abs);
+        }
+        let mut layers = Vec::new();
+        let own_clip = sc.clips_overflow();
+        self.collect(sc, origin, None, &mut layers, depth);
+        if own_clip {
+            self.list.push_clip(Self::clip_shape(sc, abs));
+        }
+        let mut negative: Vec<&Layer<'_>> = layers.iter().filter(|l| l.real && l.z < 0).collect();
+        negative.sort_by_key(|l| l.z);
+        for l in negative {
+            self.layer(l, depth);
+        }
+        self.contents(sc, abs, depth);
+        for l in layers.iter().filter(|l| !l.real || l.z == 0) {
+            self.layer(l, depth);
+        }
+        let mut positive: Vec<&Layer<'_>> = layers.iter().filter(|l| l.real && l.z > 0).collect();
+        positive.sort_by_key(|l| l.z);
+        for l in positive {
+            self.layer(l, depth);
+        }
+        if own_clip {
+            self.list.pop();
+        }
+        if masked {
+            let bg = self.bg();
+            background::end_mask(self.list, sc, abs, &bg);
+        }
+        for _ in 0..pushes {
+            self.list.pop();
+        }
+    }
+
+    fn layer(&mut self, l: &Layer<'_>, depth: usize) {
+        if l.real {
+            self.stacking_context(l.frag, l.origin, l.clip, depth + 1);
+            return;
+        }
+        let abs = l.frag.rect.translate(l.origin.x, l.origin.y);
+        if let Some(c) = l.clip {
+            self.list.push_clip(Shape::Rect(grect(c)));
+        }
+        let own = css_clip(l.frag, abs);
+        if let Some(c) = own {
+            self.list.push_clip(Shape::Rect(c));
+        }
+        self.atomic(l.frag, abs, depth + 1);
+        if own.is_some() {
+            self.list.pop();
+        }
+        if l.clip.is_some() {
+            self.list.pop();
+        }
+    }
+
+    /// Collects positioned descendants and child stacking contexts of `f`.
+    fn collect<'a>(
+        &self,
+        f: &'a BoxFragment,
+        origin: Point,
+        clip: Option<Rect>,
+        out: &mut Vec<Layer<'a>>,
+        depth: usize,
+    ) {
+        if depth > MAX_PAINT_DEPTH {
+            return;
+        }
+        let abs = f.rect.translate(origin.x, origin.y);
+        self.collect_children(&f.children, abs.origin(), clip, out, depth);
+    }
+
+    fn collect_children<'a>(
+        &self,
+        children: &'a [Fragment],
+        origin: Point,
+        clip: Option<Rect>,
+        out: &mut Vec<Layer<'a>>,
+        depth: usize,
+    ) {
+        for c in children {
+            match c {
+                Fragment::Box(b) => {
+                    // Top-layer boxes paint last, bottom-most first, each
+                    // `::backdrop` just below its element, unclipped.
+                    if let Some(i) = self.top_layer_index(b) {
+                        out.push(Layer {
+                            frag: b,
+                            origin,
+                            clip: None,
+                            z: i,
+                            real: true,
+                        });
+                        continue;
+                    }
+                    if creates_stacking_context(b) {
+                        out.push(Layer {
+                            frag: b,
+                            origin,
+                            clip,
+                            z: b.style.z_index.unwrap_or(0),
+                            real: true,
+                        });
+                        continue;
+                    }
+                    if is_positioned(b) && b.kind != BoxFragmentKind::Inline {
+                        out.push(Layer {
+                            frag: b,
+                            origin,
+                            clip,
+                            z: 0,
+                            real: false,
+                        });
+                    }
+                    let abs = b.rect.translate(origin.x, origin.y);
+                    let child_clip = if b.clips_overflow() {
+                        let pr = snap(abs).deflate(b.border);
+                        Some(clip.map_or(pr, |c| c.intersect(&pr)))
+                    } else {
+                        clip
+                    };
+                    self.collect(b, origin, child_clip, out, depth + 1);
+                }
+                Fragment::Line(l) => {
+                    let abs = l.rect.translate(origin.x, origin.y);
+                    self.collect_children(&l.children, abs.origin(), clip, out, depth + 1);
+                }
+                Fragment::Text(_) => {}
+            }
+        }
+    }
+
+    /// The paint order of a top-layer box (`None` for other boxes).
+    fn top_layer_index(&self, b: &BoxFragment) -> Option<i32> {
+        if self.top_layer.is_empty() {
+            return None;
+        }
+        let node = b.node?;
+        let backdrop = match b.pseudo {
+            None => false,
+            Some(rustomium_layout::PseudoElement::Backdrop) => true,
+            Some(_) => return None,
+        };
+        let i = self.top_layer.iter().position(|&n| n == node)?;
+        let i = i32::try_from(i).unwrap_or(0).min(1 << 20);
+        Some(i32::MAX - (1 << 22) + i * 2 + i32::from(!backdrop))
+    }
+
+    /// Paints a box atomically (as for floats and inline-blocks): its
+    /// decorations and contents; positioned descendants are hoisted.
+    fn atomic(&mut self, b: &BoxFragment, abs: Rect, depth: usize) {
+        if depth > MAX_PAINT_DEPTH {
+            return;
+        }
+        self.box_decorations(b, abs);
+        let clip = b.clips_overflow();
+        if clip {
+            self.list.push_clip(Self::clip_shape(b, abs));
+        }
+        self.contents(b, abs, depth);
+        if clip {
+            self.list.pop();
+        }
+    }
+
+    /// The three in-flow phases for the descendants of `b` (at `abs`).
+    fn contents(&mut self, b: &BoxFragment, abs: Rect, depth: usize) {
+        if b.kind == BoxFragmentKind::Replaced {
+            self.replaced(b, abs);
+        }
+        self.block_backgrounds(&b.children, abs.origin(), depth);
+        self.collapsed_borders(b, abs);
+        self.floats(&b.children, abs.origin(), depth);
+        self.inlines(&b.children, abs.origin(), depth);
+    }
+
+    fn skip(b: &BoxFragment) -> bool {
+        creates_stacking_context(b) || (is_positioned(b) && b.kind != BoxFragmentKind::Inline)
+    }
+
+    fn block_backgrounds(&mut self, children: &[Fragment], origin: Point, depth: usize) {
+        if depth > MAX_PAINT_DEPTH {
+            return;
+        }
+        for c in children {
+            let Fragment::Box(b) = c else {
+                continue;
+            };
+            if Self::skip(b)
+                || b.is_float
+                || b.is_atomic_inline
+                || b.is_flex_or_grid_item()
+                || b.kind == BoxFragmentKind::Inline
+            {
+                continue;
+            }
+            let abs = b.rect.translate(origin.x, origin.y);
+            self.box_decorations(b, abs);
+            if b.kind == BoxFragmentKind::Replaced {
+                self.replaced(b, abs);
+            }
+            let clip = b.clips_overflow();
+            if clip {
+                self.list.push_clip(Self::clip_shape(b, abs));
+            }
+            self.block_backgrounds(&b.children, abs.origin(), depth + 1);
+            self.collapsed_borders(b, abs);
+            if clip {
+                self.list.pop();
+            }
+        }
+    }
+
+    fn floats(&mut self, children: &[Fragment], origin: Point, depth: usize) {
+        if depth > MAX_PAINT_DEPTH {
+            return;
+        }
+        for c in children {
+            let Fragment::Box(b) = c else {
+                continue;
+            };
+            if Self::skip(b)
+                || b.is_atomic_inline
+                || b.is_flex_or_grid_item()
+                || b.kind == BoxFragmentKind::Inline
+            {
+                continue;
+            }
+            let abs = b.rect.translate(origin.x, origin.y);
+            if b.is_float {
+                self.atomic(b, abs, depth + 1);
+                continue;
+            }
+            let clip = b.clips_overflow();
+            if clip {
+                self.list.push_clip(Self::clip_shape(b, abs));
+            }
+            self.floats(&b.children, abs.origin(), depth + 1);
+            if clip {
+                self.list.pop();
+            }
+        }
+    }
+
+    fn inlines(&mut self, children: &[Fragment], origin: Point, depth: usize) {
+        if depth > MAX_PAINT_DEPTH {
+            return;
+        }
+        for c in children {
+            match c {
+                Fragment::Box(b) => {
+                    if Self::skip(b)
+                        || b.is_float
+                        || b.is_atomic_inline
+                        || b.kind == BoxFragmentKind::Inline
+                    {
+                        continue;
+                    }
+                    let abs = b.rect.translate(origin.x, origin.y);
+                    if b.is_flex_or_grid_item() {
+                        // Flex items paint like inline-blocks (CSS Flexbox 1 §5.4).
+                        self.atomic(b, abs, depth + 1);
+                        continue;
+                    }
+                    let clip = b.clips_overflow();
+                    if clip {
+                        self.list.push_clip(Self::clip_shape(b, abs));
+                    }
+                    self.inlines(&b.children, abs.origin(), depth + 1);
+                    if clip {
+                        self.list.pop();
+                    }
+                }
+                Fragment::Line(l) => {
+                    let abs = l.rect.translate(origin.x, origin.y);
+                    self.line_content(&l.children, abs.origin(), depth + 1);
+                }
+                Fragment::Text(_) => {}
+            }
+        }
+    }
+
+    fn line_content(&mut self, children: &[Fragment], origin: Point, depth: usize) {
+        if depth > MAX_PAINT_DEPTH {
+            return;
+        }
+        for c in children {
+            match c {
+                Fragment::Text(t) => self.text(t, origin),
+                Fragment::Box(b) => {
+                    if Self::skip(b) {
+                        continue;
+                    }
+                    let abs = b.rect.translate(origin.x, origin.y);
+                    if b.kind == BoxFragmentKind::Inline {
+                        self.box_decorations(b, abs);
+                        self.line_content(&b.children, abs.origin(), depth + 1);
+                    } else {
+                        self.atomic(b, abs, depth + 1);
+                    }
+                }
+                Fragment::Line(l) => {
+                    let abs = l.rect.translate(origin.x, origin.y);
+                    self.line_content(&l.children, abs.origin(), depth + 1);
+                }
+            }
+        }
+    }
+
+    fn replaced(&mut self, b: &BoxFragment, abs: Rect) {
+        if b.style.visibility != Visibility::Visible {
+            return;
+        }
+        let content = snap(abs).deflate(b.border).deflate(b.padding);
+        if content.is_empty() {
+            return;
+        }
+        if let (Some(widgets), Some(node)) = (self.options.widgets, b.node)
+            && widgets.paint_widget(node, &b.style, grect(snap(abs)), grect(content), self.list)
+        {
+            return;
+        }
+        if let (Some(provider), Some(node)) = (self.options.images, b.node) {
+            // Vector content (inline SVG, SVG images): an image's natural
+            // size (from its raster) places it with `object-fit`.
+            let raster = provider.image(node);
+            let dest = raster.as_ref().map_or(content, |i| {
+                object_rect(&b.style, content, i.width() as f32, i.height() as f32)
+            });
+            if let Some(v) = provider.vector_image(node, dest.width, dest.height) {
+                // Images are clipped to the content box; inline SVG clips
+                // itself according to `overflow`.
+                if raster.is_some() {
+                    self.list.push_clip(Shape::Rect(grect(content)));
+                }
+                self.list.push_transform(Affine::translate(dest.x, dest.y));
+                self.list.push_list(v);
+                self.list.pop();
+                if raster.is_some() {
+                    self.list.pop();
+                }
+                return;
+            }
+        }
+        if let (Some(provider), Some(node)) = (self.options.images, b.node)
+            && let Some(image) = provider.image(node)
+        {
+            let dest = object_rect(
+                &b.style,
+                content,
+                image.width() as f32,
+                image.height() as f32,
+            );
+            let clipped = dest.x < content.x - 0.01
+                || dest.y < content.y - 0.01
+                || dest.right() > content.right() + 0.01
+                || dest.bottom() > content.bottom() + 0.01;
+            if clipped {
+                self.list.push_clip(Shape::Rect(grect(content)));
+            }
+            if matches!(
+                b.style.image_rendering,
+                rustomium_style::computed::ImageRendering::Pixelated
+                    | rustomium_style::computed::ImageRendering::CrispEdges
+            ) {
+                let r = grect(dest);
+                self.list
+                    .tiled_image(image, r, r, rustomium_gfx::ImageSmoothing::Pixelated);
+            } else {
+                self.list.image(image, grect(dest));
+            }
+            if clipped {
+                self.list.pop();
+            }
+            return;
+        }
+        let is_img = b.node.is_some()
+            && b.style.display != rustomium_style::computed::Display::None
+            && content.width > 2.0
+            && content.height > 2.0;
+        if is_img {
+            // Placeholder: a light outline until images are decoded.
+            let r = GRect::new(
+                content.x + 0.5,
+                content.y + 0.5,
+                content.right() - 0.5,
+                content.bottom() - 0.5,
+            );
+            self.list.stroke(
+                Shape::Rect(r),
+                Color::rgb(0xbb, 0xbb, 0xbb),
+                StrokeStyle::new(1.0),
+            );
+        }
+    }
+
+    /// Background and borders of a box.
+    fn box_decorations(&mut self, b: &BoxFragment, abs: Rect) {
+        if let Some(gap) = b.node.and_then(|n| self.legend_gaps.get(&n).copied()) {
+            // A fieldset with a rendered legend: the box starts at the
+            // border line, and the top border is interrupted by the legend.
+            let shifted = Rect::new(
+                abs.x,
+                abs.y + gap.border_offset,
+                abs.width,
+                (abs.height - gap.border_offset).max(0.0),
+            );
+            let band = shifted.y + b.border.top;
+            let (gx0, gx1) = (abs.x + gap.x0, abs.x + gap.x1);
+            let mut clip = Path::new();
+            for r in [
+                GRect::new(abs.x - 1.0, abs.y - 1.0, gx0, abs.bottom() + 1.0),
+                GRect::new(gx1, abs.y - 1.0, abs.right() + 1.0, abs.bottom() + 1.0),
+                GRect::new(gx0, band, gx1, abs.bottom() + 1.0),
+            ] {
+                if r.width() > 0.0 && r.height() > 0.0 {
+                    clip.extend(&Path::rect(r));
+                }
+            }
+            self.list.push_clip(Shape::Path(clip));
+            self.box_decorations_plain(b, shifted);
+            self.list.pop();
+            return;
+        }
+        self.box_decorations_plain(b, abs);
+    }
+
+    /// Background and borders of a box (no fieldset legend gap).
+    fn box_decorations_plain(&mut self, b: &BoxFragment, abs: Rect) {
+        let abs = snap(abs);
+        let style = &b.style;
+        if style.visibility != Visibility::Visible || abs.width < 0.0 || abs.height < 0.0 {
+            return;
+        }
+        let rad = if b.kind == BoxFragmentKind::Inline {
+            CornerRadii::ZERO
+        } else {
+            radii(style, abs)
+        };
+        let slice = self.inline_shadows.next(b);
+        background::paint_outer_shadows(self.list, b, abs, rad, slice);
+        if !b.background_propagated && !abs.is_empty() {
+            let bg = self.bg();
+            background::paint_background(self.list, b, abs, rad, &bg);
+        }
+        background::paint_inset_shadows(self.list, b, abs, rad);
+        if !b.borders_collapsed {
+            self.borders(b, abs, rad);
+        }
+    }
+
+    fn borders(&mut self, b: &BoxFragment, abs: Rect, rad: CornerRadii) {
+        let w = b.border;
+        if w.top <= 0.0 && w.right <= 0.0 && w.bottom <= 0.0 && w.left <= 0.0 {
+            return;
+        }
+        let s = &b.style.border;
+        let sides = [
+            (w.top, s.top.style, s.top.color),
+            (w.right, s.right.style, s.right.color),
+            (w.bottom, s.bottom.style, s.bottom.color),
+            (w.left, s.left.style, s.left.color),
+        ];
+        // Solid-like sides go through the border primitive; dashed/dotted are stroked.
+        let mut widths = [0.0f32; 4];
+        let mut colors = [Color::TRANSPARENT; 4];
+        let mut inner: Option<([f32; 4], [Color; 4])> = None;
+        for (i, &(width, st, c)) in sides.iter().enumerate() {
+            if width <= 0.0 {
+                continue;
+            }
+            let base = color(c);
+            // Top/left are the "upper-left" sides for 3D styles.
+            let upper = i == 0 || i == 3;
+            match st {
+                BorderStyle::Solid | BorderStyle::Hidden | BorderStyle::None => {
+                    widths[i] = width;
+                    colors[i] = base;
+                }
+                BorderStyle::Inset | BorderStyle::Outset => {
+                    let dark = (st == BorderStyle::Inset) == upper;
+                    widths[i] = width;
+                    colors[i] = if dark { shade(base, 0.6) } else { base };
+                }
+                BorderStyle::Double => {
+                    if width >= 3.0 {
+                        let third = width / 3.0;
+                        widths[i] = third;
+                        colors[i] = base;
+                        let e = inner.get_or_insert(([0.0; 4], [Color::TRANSPARENT; 4]));
+                        e.0[i] = third;
+                        e.1[i] = base;
+                    } else {
+                        widths[i] = width;
+                        colors[i] = base;
+                    }
+                }
+                BorderStyle::Groove | BorderStyle::Ridge => {
+                    let half = width / 2.0;
+                    let dark_outer = (st == BorderStyle::Groove) == upper;
+                    widths[i] = half;
+                    colors[i] = if dark_outer { shade(base, 0.6) } else { base };
+                    let e = inner.get_or_insert(([0.0; 4], [Color::TRANSPARENT; 4]));
+                    e.0[i] = half;
+                    e.1[i] = if dark_outer { base } else { shade(base, 0.6) };
+                }
+                BorderStyle::Dashed | BorderStyle::Dotted => {}
+            }
+        }
+        if widths.iter().any(|&v| v > 0.0) {
+            self.list.border(Border {
+                rect: grect(abs),
+                radii: rad,
+                widths: Insets::new(widths[0], widths[1], widths[2], widths[3]),
+                colors,
+            });
+        }
+        if let Some((iw, ic)) = inner {
+            // Inner ring: inset by the full width minus the inner part.
+            let inset = |i: usize| sides[i].0 - iw[i];
+            let r = abs.deflate(rustomium_layout::Edges::new(
+                inset(0),
+                inset(1),
+                inset(2),
+                inset(3),
+            ));
+            let rr = rad.shrink(Insets::new(inset(0), inset(1), inset(2), inset(3)));
+            self.list.border(Border {
+                rect: grect(r),
+                radii: rr,
+                widths: Insets::new(iw[0], iw[1], iw[2], iw[3]),
+                colors: ic,
+            });
+        }
+        // Dashed and dotted sides: stroke along the centre line.
+        for (i, &(width, st, c)) in sides.iter().enumerate() {
+            if width <= 0.0 || !matches!(st, BorderStyle::Dashed | BorderStyle::Dotted) {
+                continue;
+            }
+            let half = width / 2.0;
+            let (x0, y0, x1, y1) = match i {
+                0 => (abs.x, abs.y + half, abs.right(), abs.y + half),
+                1 => (abs.right() - half, abs.y, abs.right() - half, abs.bottom()),
+                2 => (abs.x, abs.bottom() - half, abs.right(), abs.bottom() - half),
+                _ => (abs.x + half, abs.y, abs.x + half, abs.bottom()),
+            };
+            let mut path = Path::new();
+            path.move_to(x0, y0).line_to(x1, y1);
+            let mut stroke = StrokeStyle::new(width);
+            if st == BorderStyle::Dotted {
+                stroke.cap = LineCap::Round;
+                stroke.dashes = vec![width * 0.01, width * 2.0];
+            } else {
+                stroke.dashes = vec![width * 3.0, width * 3.0];
+            }
+            self.list.stroke(Shape::Path(path), color(c), stroke);
+        }
+    }
+
+    /// The resolved borders of a table in the collapsing border model,
+    /// painted above the table's cell backgrounds (CSS 2 §17.6.2).
+    fn collapsed_borders(&mut self, b: &BoxFragment, abs: Rect) {
+        if b.collapsed_border_segments().is_empty() || b.style.visibility != Visibility::Visible {
+            return;
+        }
+        for seg in b.collapsed_border_segments() {
+            let r = snap(seg.rect.translate(abs.x, abs.y));
+            if r.is_empty() {
+                continue;
+            }
+            let c = color(seg.color);
+            let thickness = if seg.horizontal { r.height } else { r.width };
+            match seg.style {
+                BorderStyle::None | BorderStyle::Hidden => {}
+                BorderStyle::Dashed | BorderStyle::Dotted => {
+                    let mut path = Path::new();
+                    if seg.horizontal {
+                        let y = r.y + r.height / 2.0;
+                        path.move_to(r.x, y).line_to(r.right(), y);
+                    } else {
+                        let x = r.x + r.width / 2.0;
+                        path.move_to(x, r.y).line_to(x, r.bottom());
+                    }
+                    let mut stroke = StrokeStyle::new(thickness);
+                    if seg.style == BorderStyle::Dotted {
+                        stroke.cap = LineCap::Round;
+                        stroke.dashes = vec![thickness * 0.01, thickness * 2.0];
+                    } else {
+                        stroke.dashes = vec![thickness * 3.0, thickness * 3.0];
+                    }
+                    self.list.stroke(Shape::Path(path), c, stroke);
+                }
+                BorderStyle::Double if thickness >= 3.0 => {
+                    let t = thickness / 3.0;
+                    let (a, b2) = if seg.horizontal {
+                        (
+                            Rect::new(r.x, r.y, r.width, t),
+                            Rect::new(r.x, r.bottom() - t, r.width, t),
+                        )
+                    } else {
+                        (
+                            Rect::new(r.x, r.y, t, r.height),
+                            Rect::new(r.right() - t, r.y, t, r.height),
+                        )
+                    };
+                    self.list.fill_rect(grect(a), c);
+                    self.list.fill_rect(grect(b2), c);
+                }
+                BorderStyle::Inset | BorderStyle::Groove => {
+                    self.list.fill_rect(grect(r), shade(c, 0.8));
+                }
+                _ => self.list.fill_rect(grect(r), c),
+            }
+        }
+    }
+
+    fn text(&mut self, t: &TextFragment, origin: Point) {
+        if t.style.visibility != Visibility::Visible {
+            return;
+        }
+        let abs = t.rect.translate(origin.x, origin.y);
+        let baseline = abs.y + t.baseline;
+        background::paint_text_shadows(self.list, t, abs.x, baseline);
+        // Underlines and overlines are painted below the text, line-through above.
+        for d in t.decorations.iter() {
+            if d.line.underline {
+                let off = t.metrics.underline_offset.max(1.0);
+                self.decoration_line(abs.x, abs.width, baseline + off, t, d.style, d.color);
+            }
+            if d.line.overline {
+                self.decoration_line(
+                    abs.x,
+                    abs.width,
+                    baseline - t.metrics.ascent,
+                    t,
+                    d.style,
+                    d.color,
+                );
+            }
+        }
+        // Highlights (selection, find matches): backgrounds below the text,
+        // recoloured glyphs above it.
+        let highlights: Vec<(GRect, Option<Color>)> = match (self.options.widgets, t.node) {
+            (Some(w), Some(node)) if t.pseudo.is_none() && !t.offsets.stops.is_empty() => {
+                let (d0, d1) = t.offsets.data_range();
+                w.text_highlights(node)
+                    .into_iter()
+                    .filter(|h| h.end > d0 && h.start < d1)
+                    .filter_map(|h| {
+                        let s = t.offsets.text_offset(h.start.max(d0)).unwrap_or(0);
+                        let e = t.offsets.text_offset(h.end.min(d1)).unwrap_or(t.text.len());
+                        let (x0, x1) = (t.offsets.caret_x(s), t.offsets.caret_x(e));
+                        let (x0, x1) = (x0.min(x1), x0.max(x1));
+                        (x1 > x0).then(|| {
+                            let r = GRect::new(abs.x + x0, abs.y, abs.x + x1, abs.bottom());
+                            self.list.fill_rect(r, h.background);
+                            (r, h.color)
+                        })
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        self.glyphs(t, abs, baseline, color(t.style.color));
+        for (r, c) in highlights {
+            if let Some(c) = c {
+                self.list.push_clip(Shape::Rect(r));
+                self.glyphs(t, abs, baseline, c);
+                self.list.pop();
+            }
+        }
+        for d in t.decorations.iter() {
+            if d.line.line_through {
+                let y = baseline - t.metrics.x_height / 2.0;
+                self.decoration_line(abs.x, abs.width, y, t, d.style, d.color);
+            }
+        }
+    }
+
+    fn glyphs(&mut self, t: &TextFragment, abs: Rect, baseline: f32, brush: Color) {
+        for run in &t.runs {
+            if run.glyphs.is_empty() {
+                continue;
+            }
+            // Synthetic oblique (no italic face available): skew about the baseline.
+            let skew = run
+                .font
+                .synthetic_skew()
+                .filter(|s| s.is_finite() && *s != 0.0);
+            if let Some(deg) = skew {
+                let o = Affine::translate(abs.x, baseline)
+                    * Affine::skew(-deg.to_radians(), 0.0)
+                    * Affine::translate(-abs.x, -baseline);
+                self.list.push_transform(o);
+            }
+            self.list.glyph_run(GlyphRun {
+                font: run.font.clone(),
+                size: run.size,
+                origin: GPoint::new(abs.x, baseline),
+                glyphs: run
+                    .glyphs
+                    .iter()
+                    .map(|g| Glyph {
+                        id: g.id,
+                        x: g.x,
+                        y: g.y,
+                    })
+                    .collect(),
+                brush: brush.into(),
+            });
+            if skew.is_some() {
+                self.list.pop();
+            }
+        }
+    }
+
+    fn decoration_line(
+        &mut self,
+        x: f32,
+        width: f32,
+        y: f32,
+        t: &TextFragment,
+        style: TextDecorationStyle,
+        c: Rgba,
+    ) {
+        if width <= 0.0 {
+            return;
+        }
+        let th = t.metrics.underline_thickness.max(1.0);
+        let c = color(c);
+        match style {
+            TextDecorationStyle::Solid => {
+                self.list
+                    .fill_rect(GRect::new(x, y - th / 2.0, x + width, y + th / 2.0), c);
+            }
+            TextDecorationStyle::Double => {
+                self.list
+                    .fill_rect(GRect::new(x, y - th / 2.0, x + width, y + th / 2.0), c);
+                let y2 = y + th * 2.0;
+                self.list
+                    .fill_rect(GRect::new(x, y2 - th / 2.0, x + width, y2 + th / 2.0), c);
+            }
+            TextDecorationStyle::Dotted | TextDecorationStyle::Dashed => {
+                let mut path = Path::new();
+                path.move_to(x, y).line_to(x + width, y);
+                let mut stroke = StrokeStyle::new(th);
+                if style == TextDecorationStyle::Dotted {
+                    stroke.cap = LineCap::Round;
+                    stroke.dashes = vec![th * 0.01, th * 2.0];
+                } else {
+                    stroke.dashes = vec![th * 3.0, th * 2.0];
+                }
+                self.list.stroke(Shape::Path(path), c, stroke);
+            }
+            TextDecorationStyle::Wavy => {
+                let amp = th * 1.5;
+                let step = th * 3.0;
+                let mut path = Path::new();
+                path.move_to(x, y);
+                let mut cx = x;
+                let mut up = true;
+                let mut guard = 0;
+                while cx < x + width && guard < 100_000 {
+                    let nx = (cx + step).min(x + width);
+                    let cy = if up { y - amp } else { y + amp };
+                    path.quad_to((cx + nx) / 2.0, cy, nx, y);
+                    cx = nx;
+                    up = !up;
+                    guard += 1;
+                }
+                self.list.stroke(Shape::Path(path), c, StrokeStyle::new(th));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colour_conversion() {
+        assert_eq!(color(Rgba::rgb8(10, 20, 30)), Color::rgb(10, 20, 30));
+        assert_eq!(color(Rgba::TRANSPARENT).a, 0);
+    }
+}

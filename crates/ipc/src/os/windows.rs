@@ -1,0 +1,615 @@
+//! Windows implementation: anonymous pipes, pagefile-backed file mappings,
+//! `DuplicateHandle` into child processes and `CreateProcess[AsUser]W` with
+//! an explicit inherited-handle list.
+//!
+//! This is one of the few modules allowed to use `unsafe`: every block calls
+//! a documented Win32 API with arguments whose validity is stated in its
+//! `// SAFETY:` comment. Handles are owned by [`OwnedHandle`] as soon as an
+//! API returns them, so they are closed exactly once.
+
+use std::ffi::OsString;
+use std::fs::File;
+use std::io;
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{
+    AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle, RawHandle,
+};
+use std::path::Path;
+use std::ptr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use windows_sys::Win32::Foundation::{
+    DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    WAIT_TIMEOUT,
+};
+use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE};
+use windows_sys::Win32::System::Memory::{
+    CreateFileMappingW, FILE_MAP_ALL_ACCESS, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
+    PAGE_READWRITE, UnmapViewOfFile,
+};
+use windows_sys::Win32::System::Pipes::CreatePipe;
+use windows_sys::Win32::System::Threading::{
+    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, CreateProcessW,
+    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
+    GetExitCodeProcess, GetProcessId, INFINITE, InitializeProcThreadAttributeList,
+    LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION,
+    ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, TerminateProcess,
+    WaitForSingleObject,
+};
+
+use super::CHANNEL_ENV;
+
+/// Pipe buffer size: large enough that frames move in few round trips.
+const PIPE_BUFFER: u32 = 1024 * 1024;
+
+fn last_error() -> io::Error {
+    io::Error::last_os_error()
+}
+
+fn check(ok: i32) -> io::Result<()> {
+    if ok != 0 { Ok(()) } else { Err(last_error()) }
+}
+
+/// Wraps a handle returned by a successful Win32 call.
+///
+/// # Safety
+/// `h` must be a valid, open handle that nothing else owns.
+unsafe fn own(h: HANDLE) -> OwnedHandle {
+    // SAFETY: guaranteed by the caller.
+    unsafe { OwnedHandle::from_raw_handle(h as RawHandle) }
+}
+
+/// One end of a link: a read pipe and a write pipe.
+#[derive(Debug)]
+pub(crate) struct RawLink {
+    read: OwnedHandle,
+    write: OwnedHandle,
+}
+
+fn pipe() -> io::Result<(OwnedHandle, OwnedHandle)> {
+    let mut r: HANDLE = ptr::null_mut();
+    let mut w: HANDLE = ptr::null_mut();
+    // SAFETY: both out-pointers are valid; null security attributes create
+    // non-inheritable handles.
+    check(unsafe { CreatePipe(&mut r, &mut w, ptr::null(), PIPE_BUFFER) })?;
+    // SAFETY: CreatePipe succeeded, so both handles are fresh and owned by us.
+    Ok(unsafe { (own(r), own(w)) })
+}
+
+pub(crate) fn raw_link_pair() -> io::Result<(RawLink, RawLink)> {
+    let (a_read, b_write) = pipe()?;
+    let (b_read, a_write) = pipe()?;
+    Ok((
+        RawLink {
+            read: a_read,
+            write: a_write,
+        },
+        RawLink {
+            read: b_read,
+            write: b_write,
+        },
+    ))
+}
+
+impl RawLink {
+    pub(crate) fn split(self) -> io::Result<(File, File)> {
+        Ok((File::from(self.read), File::from(self.write)))
+    }
+}
+
+/// Duplicates `h` into `process` (or this process when `None`), returning
+/// the new handle's value there.
+fn duplicate(
+    h: BorrowedHandle<'_>,
+    process: Option<&OwnedHandle>,
+    inherit: bool,
+) -> io::Result<u64> {
+    let mut out: HANDLE = ptr::null_mut();
+    // SAFETY: GetCurrentProcess returns a pseudo-handle that needs no closing.
+    let current = unsafe { GetCurrentProcess() };
+    let target = process.map_or(current, |p| p.as_raw_handle() as HANDLE);
+    // SAFETY: `h` is a valid handle of this process (borrowed for the call),
+    // `target` is this process or a process handle we own with
+    // PROCESS_DUP_HANDLE access (we created it), `out` is a valid pointer.
+    check(unsafe {
+        DuplicateHandle(
+            current,
+            h.as_raw_handle() as HANDLE,
+            target,
+            &mut out,
+            0,
+            i32::from(inherit),
+            DUPLICATE_SAME_ACCESS,
+        )
+    })?;
+    Ok(out as u64)
+}
+
+/// The target of handle transfers: a child process.
+#[derive(Debug)]
+pub(crate) struct Target {
+    process: Arc<OwnedHandle>,
+}
+
+pub(crate) fn transfer_link(target: &Target, link: RawLink) -> io::Result<(u64, u64)> {
+    let r = duplicate(link.read.as_handle(), Some(&target.process), false)?;
+    let w = duplicate(link.write.as_handle(), Some(&target.process), false)?;
+    // Our copies close when `link` drops here.
+    Ok((r, w))
+}
+
+pub(crate) fn transfer_mapping(target: &Target, mapping: &Mapping) -> io::Result<u64> {
+    duplicate(mapping.handle.as_handle(), Some(&target.process), false)
+}
+
+/// Takes ownership of a handle value that the parent process duplicated
+/// into this process for one transfer token.
+///
+/// # Safety
+/// `value` must be a handle the parent duplicated into this process for
+/// this purpose, not owned by anything else here (the caller checks that a
+/// token is claimed at most once).
+pub(crate) unsafe fn claim_handle(value: u64) -> io::Result<OwnedHandle> {
+    if value == 0 || value as HANDLE == INVALID_HANDLE_VALUE {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid handle value",
+        ));
+    }
+    // SAFETY: guaranteed by the caller.
+    Ok(unsafe { own(value as HANDLE) })
+}
+
+pub(crate) fn claim_link(a: u64, b: u64) -> io::Result<RawLink> {
+    // SAFETY: tokens are only produced by `transfer_link` in the parent and
+    // claimed once (see `super::claim_once`).
+    let read = unsafe { claim_handle(a)? };
+    // SAFETY: as above.
+    let write = unsafe { claim_handle(b)? };
+    Ok(RawLink { read, write })
+}
+
+/// A mapped, pagefile-backed shared memory section.
+#[derive(Debug)]
+pub(crate) struct Mapping {
+    handle: OwnedHandle,
+    ptr: *mut u8,
+    len: usize,
+}
+
+// SAFETY: the view is plain memory owned by this struct; it is only accessed
+// through raw-pointer copies (never references), so sharing it between
+// threads is no different from sharing a `*mut u8` behind a lock-free copy API.
+unsafe impl Send for Mapping {}
+// SAFETY: see `Send`; all access goes through `ptr::copy_nonoverlapping`.
+unsafe impl Sync for Mapping {}
+
+impl Mapping {
+    pub(crate) fn create(len: usize) -> io::Result<Mapping> {
+        if len == 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty mapping"));
+        }
+        let size = len as u64;
+        // SAFETY: INVALID_HANDLE_VALUE requests a pagefile-backed section; a
+        // null name creates an unnamed one; null security attributes make the
+        // handle non-inheritable.
+        let h = unsafe {
+            CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                ptr::null(),
+                PAGE_READWRITE,
+                (size >> 32) as u32,
+                size as u32,
+                ptr::null(),
+            )
+        };
+        if h.is_null() {
+            return Err(last_error());
+        }
+        // SAFETY: CreateFileMappingW succeeded.
+        let handle = unsafe { own(h) };
+        Self::map(handle, len)
+    }
+
+    fn map(handle: OwnedHandle, len: usize) -> io::Result<Mapping> {
+        // SAFETY: `handle` is a file-mapping handle with read/write access;
+        // mapping `len` bytes from offset 0 fails cleanly if the section is
+        // smaller.
+        let view = unsafe {
+            MapViewOfFile(
+                handle.as_raw_handle() as HANDLE,
+                FILE_MAP_ALL_ACCESS,
+                0,
+                0,
+                len,
+            )
+        };
+        if view.Value.is_null() {
+            return Err(last_error());
+        }
+        Ok(Mapping {
+            handle,
+            ptr: view.Value.cast(),
+            len,
+        })
+    }
+
+    pub(crate) fn claim(value: u64, len: u64) -> io::Result<Mapping> {
+        let len = usize::try_from(len)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "mapping too large"))?;
+        // SAFETY: tokens are only produced by `transfer_mapping` in the parent
+        // and claimed once (see `super::claim_once`).
+        let handle = unsafe { claim_handle(value)? };
+        Self::map(handle, len)
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    pub(crate) fn ptr(&self) -> *mut u8 {
+        self.ptr
+    }
+
+    pub(crate) fn duplicate_local(&self) -> io::Result<Mapping> {
+        let value = duplicate(self.handle.as_handle(), None, false)?;
+        // SAFETY: `duplicate` just created this handle in our process.
+        let handle = unsafe { own(value as HANDLE) };
+        Self::map(handle, self.len)
+    }
+}
+
+impl Drop for Mapping {
+    fn drop(&mut self) {
+        // SAFETY: `ptr` is the base address returned by MapViewOfFile and is
+        // unmapped exactly once.
+        unsafe {
+            UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
+                Value: self.ptr.cast(),
+            });
+        }
+    }
+}
+
+/// The bootstrap link of a child process, from [`CHANNEL_ENV`] (`w:<read>,<write>`).
+pub(crate) fn child_link() -> io::Result<RawLink> {
+    let value = std::env::var(CHANNEL_ENV)
+        .map_err(|_| io::Error::new(io::ErrorKind::NotFound, "no IPC channel"))?;
+    let bad = || io::Error::new(io::ErrorKind::InvalidData, "malformed IPC channel");
+    let (r, w) = value
+        .strip_prefix("w:")
+        .and_then(|v| v.split_once(','))
+        .ok_or_else(bad)?;
+    let r: u64 = r.parse().map_err(|_| bad())?;
+    let w: u64 = w.parse().map_err(|_| bad())?;
+    claim_link(r, w)
+}
+
+/// Platform options for [`super::Command`].
+#[derive(Debug, Default)]
+pub(crate) struct PlatformOptions {
+    /// Primary token for `CreateProcessAsUserW` (a restricted token).
+    pub(crate) token: Option<OwnedHandle>,
+    /// Run the child in this AppContainer (SID bytes) with no capabilities.
+    pub(crate) appcontainer: Option<Vec<u8>>,
+    /// Impersonation token for the main thread until the child calls
+    /// `RevertToSelf`.
+    pub(crate) thread_token: Option<OwnedHandle>,
+    /// Job object the child is assigned to before it runs. Kept open for
+    /// the child's lifetime (kill-on-close jobs end the child with it).
+    pub(crate) job: Option<OwnedHandle>,
+}
+
+/// A running child process.
+#[derive(Debug)]
+pub(crate) struct Child {
+    process: Arc<OwnedHandle>,
+    id: u32,
+    _job: Option<OwnedHandle>,
+}
+
+/// Quotes one argument for `CommandLineToArgvW` / the MSVC runtime.
+fn quote_arg(arg: &str, out: &mut String) {
+    if !arg.is_empty() && !arg.contains([' ', '\t', '\n', '\u{b}', '"']) {
+        out.push_str(arg);
+        return;
+    }
+    out.push('"');
+    let mut backslashes = 0;
+    for c in arg.chars() {
+        match c {
+            '\\' => backslashes += 1,
+            '"' => {
+                out.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+                out.push('"');
+                backslashes = 0;
+            }
+            c => {
+                out.extend(std::iter::repeat_n('\\', backslashes));
+                out.push(c);
+                backslashes = 0;
+            }
+        }
+    }
+    out.extend(std::iter::repeat_n('\\', backslashes * 2));
+    out.push('"');
+}
+
+fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
+    s.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+/// Spawns `program` suspended with only the listed handles inherited,
+/// applies the job, and resumes it.
+pub(crate) fn spawn(
+    program: &Path,
+    args: &[String],
+    env: &[(String, String)],
+    link: RawLink,
+    options: PlatformOptions,
+) -> io::Result<(Child, Target)> {
+    // Inheritable copies of the child's handles; ours close when this returns.
+    let dup_inheritable = |h: BorrowedHandle<'_>| -> io::Result<OwnedHandle> {
+        let v = duplicate(h, None, true)?;
+        // SAFETY: `duplicate` just created this handle in our process.
+        Ok(unsafe { own(v as HANDLE) })
+    };
+    let read = dup_inheritable(link.read.as_handle())?;
+    let write = dup_inheritable(link.write.as_handle())?;
+    drop(link);
+    // Standard output and error both go to our standard error (stdout of a
+    // child must not interfere with anything), if we have one.
+    // SAFETY: GetStdHandle has no preconditions; the returned handle is
+    // borrowed (not owned) and only duplicated.
+    let stderr = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
+    let stderr = if stderr.is_null() || stderr == INVALID_HANDLE_VALUE {
+        None
+    } else {
+        // SAFETY: a valid standard handle stays open for this call.
+        dup_inheritable(unsafe { BorrowedHandle::borrow_raw(stderr as RawHandle) }).ok()
+    };
+
+    let mut inherit: Vec<HANDLE> = vec![
+        read.as_raw_handle() as HANDLE,
+        write.as_raw_handle() as HANDLE,
+    ];
+    if let Some(e) = &stderr {
+        inherit.push(e.as_raw_handle() as HANDLE);
+    }
+
+    let mut cmdline = String::new();
+    quote_arg(&program.to_string_lossy(), &mut cmdline);
+    for a in args {
+        cmdline.push(' ');
+        quote_arg(a, &mut cmdline);
+    }
+    let mut cmdline: Vec<u16> = wide(OsString::from(cmdline).as_os_str());
+    let program_w = wide(program.as_os_str());
+
+    // Environment: ours, plus the channel (overriding any inherited value).
+    let mut block: Vec<u16> = Vec::new();
+    let channel = format!(
+        "w:{},{}",
+        read.as_raw_handle() as usize,
+        write.as_raw_handle() as usize
+    );
+    let mut vars: Vec<(OsString, OsString)> = std::env::vars_os()
+        .filter(|(k, _)| {
+            !k.eq_ignore_ascii_case(CHANNEL_ENV)
+                && !env.iter().any(|(e, _)| k.eq_ignore_ascii_case(e.as_str()))
+        })
+        .collect();
+    vars.extend(env.iter().map(|(k, v)| (k.into(), v.into())));
+    vars.push((CHANNEL_ENV.into(), channel.into()));
+    for (k, v) in &vars {
+        block.extend(k.encode_wide());
+        block.push(u16::from(b'='));
+        block.extend(v.encode_wide());
+        block.push(0);
+    }
+    block.push(0);
+
+    // The attribute list restricting inheritance to `inherit`.
+    let mut size = 0usize;
+    let attributes = if options.appcontainer.is_some() { 2 } else { 1 };
+    // SAFETY: a null list with a size pointer queries the required size; the
+    // documented failure (ERROR_INSUFFICIENT_BUFFER) is expected.
+    unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), attributes, 0, &mut size) };
+    let mut attr_buf = vec![0usize; size.div_ceil(size_of::<usize>()).max(1)];
+    let list: LPPROC_THREAD_ATTRIBUTE_LIST = attr_buf.as_mut_ptr().cast();
+    // SAFETY: `list` points to at least `size` writable, pointer-aligned bytes.
+    check(unsafe { InitializeProcThreadAttributeList(list, attributes, 0, &mut size) })?;
+    struct ListGuard(LPPROC_THREAD_ATTRIBUTE_LIST);
+    impl Drop for ListGuard {
+        fn drop(&mut self) {
+            // SAFETY: the list was initialized and is deleted once.
+            unsafe { DeleteProcThreadAttributeList(self.0) };
+        }
+    }
+    let _guard = ListGuard(list);
+    // SAFETY: `inherit` outlives the CreateProcess call below (the list
+    // stores the pointer, not a copy); the size matches the array.
+    check(unsafe {
+        windows_sys::Win32::System::Threading::UpdateProcThreadAttribute(
+            list,
+            0,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+            inherit.as_ptr().cast(),
+            inherit.len() * size_of::<HANDLE>(),
+            ptr::null_mut(),
+            ptr::null(),
+        )
+    })?;
+
+    // The AppContainer SID and capabilities must outlive CreateProcess too.
+    let mut ac_sid = options.appcontainer.clone().unwrap_or_default();
+    let capabilities = windows_sys::Win32::Security::SECURITY_CAPABILITIES {
+        AppContainerSid: ac_sid.as_mut_ptr().cast(),
+        Capabilities: ptr::null_mut(),
+        CapabilityCount: 0,
+        Reserved: 0,
+    };
+    if options.appcontainer.is_some() {
+        // SAFETY: `capabilities` (and the SID it points to) outlive the
+        // CreateProcess call; the size matches the structure.
+        check(unsafe {
+            windows_sys::Win32::System::Threading::UpdateProcThreadAttribute(
+                list,
+                0,
+                windows_sys::Win32::System::Threading::PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES
+                    as usize,
+                (&raw const capabilities).cast(),
+                size_of::<windows_sys::Win32::Security::SECURITY_CAPABILITIES>(),
+                ptr::null_mut(),
+                ptr::null(),
+            )
+        })?;
+    }
+
+    let err = stderr
+        .as_ref()
+        .map_or(ptr::null_mut(), |e| e.as_raw_handle() as HANDLE);
+    // SAFETY: zero is a valid bit pattern for these plain C structs.
+    let mut si: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
+    si.StartupInfo = STARTUPINFOW {
+        cb: size_of::<STARTUPINFOEXW>() as u32,
+        dwFlags: STARTF_USESTDHANDLES,
+        hStdInput: ptr::null_mut(),
+        hStdOutput: err,
+        hStdError: err,
+        // SAFETY: as above.
+        ..unsafe { std::mem::zeroed() }
+    };
+    si.lpAttributeList = list;
+    // SAFETY: as above.
+    let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    let flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT;
+    let ok = match &options.token {
+        // SAFETY: all string buffers are NUL-terminated and live across the
+        // call; `cmdline` is mutable as required; `si` is a fully initialized
+        // STARTUPINFOEXW whose attribute list lists only inheritable handles;
+        // `token` is a primary token derived from our own (assignable without
+        // extra privileges).
+        Some(token) => unsafe {
+            CreateProcessAsUserW(
+                token.as_raw_handle() as HANDLE,
+                program_w.as_ptr(),
+                cmdline.as_mut_ptr(),
+                ptr::null(),
+                ptr::null(),
+                1,
+                flags,
+                block.as_ptr().cast(),
+                ptr::null(),
+                &si.StartupInfo,
+                &mut pi,
+            )
+        },
+        // SAFETY: as above, without a token.
+        None => unsafe {
+            CreateProcessW(
+                program_w.as_ptr(),
+                cmdline.as_mut_ptr(),
+                ptr::null(),
+                ptr::null(),
+                1,
+                flags,
+                block.as_ptr().cast(),
+                ptr::null(),
+                &si.StartupInfo,
+                &mut pi,
+            )
+        },
+    };
+    check(ok)?;
+    // SAFETY: CreateProcess succeeded; both handles are ours.
+    let (process, thread) = unsafe { (own(pi.hProcess), own(pi.hThread)) };
+    if let Some(job) = &options.job {
+        // SAFETY: both handles are valid; the process has not run yet.
+        let assigned = unsafe {
+            windows_sys::Win32::System::JobObjects::AssignProcessToJobObject(
+                job.as_raw_handle() as HANDLE,
+                process.as_raw_handle() as HANDLE,
+            )
+        };
+        if assigned == 0 {
+            let e = last_error();
+            // SAFETY: valid process handle; the suspended child never runs.
+            unsafe { TerminateProcess(process.as_raw_handle() as HANDLE, 1) };
+            return Err(e);
+        }
+    }
+    if let Some(imp) = &options.thread_token {
+        let th = thread.as_raw_handle() as HANDLE;
+        // SAFETY: `th` is the suspended main thread (a valid handle with
+        // THREAD_SET_THREAD_TOKEN access), `imp` an impersonation token.
+        let set = unsafe {
+            windows_sys::Win32::System::Threading::SetThreadToken(
+                &th,
+                imp.as_raw_handle() as HANDLE,
+            )
+        };
+        if set == 0 {
+            let e = io::Error::new(
+                last_error().kind(),
+                format!("SetThreadToken: {}", last_error()),
+            );
+            // SAFETY: valid process handle; the suspended child never runs.
+            unsafe { TerminateProcess(process.as_raw_handle() as HANDLE, 1) };
+            return Err(e);
+        }
+    }
+    // SAFETY: valid thread handle of the suspended main thread.
+    if unsafe { ResumeThread(thread.as_raw_handle() as HANDLE) } == u32::MAX {
+        let e = last_error();
+        // SAFETY: valid process handle.
+        unsafe { TerminateProcess(process.as_raw_handle() as HANDLE, 1) };
+        return Err(e);
+    }
+    drop(thread);
+    // SAFETY: valid process handle.
+    let id = unsafe { GetProcessId(process.as_raw_handle() as HANDLE) };
+    let process = Arc::new(process);
+    Ok((
+        Child {
+            process: process.clone(),
+            id,
+            _job: options.job,
+        },
+        Target { process },
+    ))
+}
+
+impl Child {
+    pub(crate) fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// Waits for the exit code (`None` on timeout).
+    pub(crate) fn wait(&self, timeout: Option<Duration>) -> Option<u32> {
+        let ms = timeout.map_or(INFINITE, |t| {
+            t.as_millis().min(u128::from(INFINITE - 1)) as u32
+        });
+        let h = self.process.as_raw_handle() as HANDLE;
+        // SAFETY: valid process handle.
+        match unsafe { WaitForSingleObject(h, ms) } {
+            WAIT_OBJECT_0 => {
+                let mut code = 0u32;
+                // SAFETY: valid process handle and out-pointer.
+                if unsafe { GetExitCodeProcess(h, &mut code) } == 0 {
+                    code = u32::MAX;
+                }
+                Some(code)
+            }
+            WAIT_TIMEOUT => None,
+            _ => Some(u32::MAX),
+        }
+    }
+
+    pub(crate) fn kill(&self) {
+        // SAFETY: valid process handle; terminating an exited process fails
+        // harmlessly.
+        unsafe { TerminateProcess(self.process.as_raw_handle() as HANDLE, 0xDEAD) };
+    }
+}

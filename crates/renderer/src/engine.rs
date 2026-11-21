@@ -1,0 +1,1082 @@
+//! The style → layout → paint state of a document, shared (through
+//! `Rc<RefCell<…>>`) between the renderer and the scripts' layout queries
+//! ([`crate::view::RendererView`]).
+//!
+//! Layout is cached by its inputs: the DOM version, a style generation
+//! (bumped when stylesheets or images arrive) and the viewport. A query or a
+//! frame whose inputs did not change reuses the last fragment tree, so a
+//! frame is only relaid out when something changed, and a script reading
+//! `offsetTop` after a DOM change forces a synchronous restyle + relayout.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use rustomium_dom::{Dom, NodeId};
+use rustomium_gfx::{Color, DisplayList, Image};
+use rustomium_layout::{
+    BoxFragment, BoxFragmentKind, Fragment, FragmentTree, IntrinsicSizes, LayoutOptions,
+    NaturalDimensions, Point, Rect, Size,
+};
+use rustomium_paint::{ImageProvider, PaintOptions};
+use rustomium_script::{ElementMetrics, RectF};
+use rustomium_style::ComputedStyles;
+use rustomium_style::computed::{
+    ComputedValues, Display, DisplayInside, DisplayOutside, FontFamily, FontStyle,
+    LengthPercentage, LengthPercentageAuto, LineHeight, MaxSize, Position, Rgba, Size as CssSize,
+    StyleLookup,
+};
+use rustomium_style::{ResolveOptions, Stylist};
+use rustomium_text::FontContext;
+
+use crate::element_state::ElementState;
+use crate::protocol::Viewport;
+
+/// The result of [`Engine::paint`].
+#[derive(Debug)]
+pub(crate) struct Rendered {
+    pub(crate) list: Arc<DisplayList>,
+    pub(crate) width: f32,
+    pub(crate) height: f32,
+    pub(crate) background: Color,
+    /// The canvas colour as painted (`None`: transparent), for frames.
+    pub(crate) canvas: Option<Color>,
+    /// Content boxes of scrollable frames (document coordinates): wheel
+    /// input there scrolls the frame, not the page.
+    pub(crate) scroll_regions: Vec<Rect>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct LayoutKey {
+    dom_version: u64,
+    style_generation: u64,
+    viewport: Viewport,
+}
+
+/// Style, layout and paint state of one document.
+pub(crate) struct Engine {
+    pub(crate) stylist: Stylist,
+    pub(crate) images: HashMap<NodeId, (Image, Size)>,
+    /// Images with a natural aspect ratio but no natural size (SVG with
+    /// only a `viewBox`).
+    pub(crate) ratio_only: HashMap<NodeId, f32>,
+    /// Decoded CSS images by computed URL (see [`crate::css_images`]).
+    pub(crate) css_images: HashMap<Arc<str>, Image>,
+    /// CSS image URLs used by the last layout.
+    pub(crate) wanted_css_images: Vec<Arc<str>>,
+    /// `:hover` / `:active` state (see [`crate::element_state`]).
+    pub(crate) element_state: ElementState,
+    /// Form interaction state (see [`crate::forms`]).
+    pub(crate) forms: crate::forms::UiState,
+    pub(crate) fonts: Rc<RefCell<FontContext>>,
+    pub(crate) viewport: Viewport,
+    /// The document scroll offset (synchronized with the browser).
+    pub(crate) scroll: (f32, f32),
+    style_generation: u64,
+    styles: Option<ComputedStyles>,
+    layout: Option<FragmentTree>,
+    key: Option<LayoutKey>,
+    /// Number of layouts run (for tests: no relayout without changes).
+    pub(crate) layout_count: u64,
+    /// All nested browsing contexts of the page: (frame element, its
+    /// document), set by the document before rendering.
+    pub(crate) frame_docs: Vec<(NodeId, NodeId)>,
+    /// Engines of the frames whose element is in this engine's document.
+    pub(crate) children: HashMap<NodeId, crate::frames::ChildFrame>,
+    /// Text selection, caret and find-in-page state (see
+    /// [`crate::selection`]).
+    pub(crate) selection: crate::selection::EngineSelection,
+}
+
+impl std::fmt::Debug for Engine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Engine")
+            .field("viewport", &self.viewport)
+            .field("scroll", &self.scroll)
+            .field("layout_count", &self.layout_count)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Engine {
+    pub(crate) fn new(fonts: Rc<RefCell<FontContext>>, viewport: Viewport) -> Engine {
+        Engine {
+            stylist: Stylist::new(),
+            images: HashMap::new(),
+            ratio_only: HashMap::new(),
+            css_images: HashMap::new(),
+            wanted_css_images: Vec::new(),
+            element_state: ElementState::default(),
+            forms: crate::forms::UiState::default(),
+            fonts,
+            viewport,
+            scroll: (0.0, 0.0),
+            style_generation: 0,
+            styles: None,
+            layout: None,
+            key: None,
+            layout_count: 0,
+            frame_docs: Vec::new(),
+            children: HashMap::new(),
+            selection: crate::selection::EngineSelection::default(),
+        }
+    }
+
+    /// Stylesheets or image sizes changed: the next layout restyles.
+    pub(crate) fn invalidate_style(&mut self) {
+        self.style_generation += 1;
+    }
+
+    fn key(&self, dom: &Dom) -> LayoutKey {
+        LayoutKey {
+            dom_version: dom.version(),
+            style_generation: self.style_generation,
+            viewport: self.viewport,
+        }
+    }
+
+    /// The styles of the last layout.
+    pub(crate) fn styles(&self) -> Option<&ComputedStyles> {
+        self.styles.as_ref()
+    }
+
+    /// The last layout, possibly stale (for hover / link lookups).
+    pub(crate) fn last_layout(&self) -> Option<&FragmentTree> {
+        self.layout.as_ref()
+    }
+
+    /// Restyles and relays out if any input changed; returns the layout.
+    pub(crate) fn ensure_layout(&mut self, dom: &Dom, document: NodeId) -> &FragmentTree {
+        let key = self.key(dom);
+        if self.layout.is_none() || self.key != Some(key) {
+            let device = crate::document::device(self.viewport);
+            let styles = self.stylist.resolve_with(
+                dom,
+                document,
+                &device,
+                ResolveOptions {
+                    state: &crate::forms::FormElementState {
+                        base: &self.element_state,
+                        dom,
+                        ui: &self.forms,
+                    },
+                    ..ResolveOptions::default()
+                },
+            );
+            let sizes = ImageSizes(&self.images, &self.ratio_only);
+            let tree = {
+                let mut fonts = self.fonts.borrow_mut();
+                let widgets = crate::forms::measure_widgets(dom, document, &styles, &mut fonts);
+                let hooks = crate::forms::LayoutHooks {
+                    base: &sizes,
+                    widgets: &widgets,
+                };
+                rustomium_layout::layout_with_options(
+                    dom,
+                    document,
+                    &styles,
+                    &mut fonts,
+                    LayoutOptions {
+                        viewport: Size::new(self.viewport.width, self.viewport.height),
+                        intrinsic_sizes: Some(&hooks),
+                    },
+                )
+            };
+            self.styles = Some(styles);
+            self.key = Some(key);
+            self.layout_count += 1;
+            self.wanted_css_images = rustomium_paint::css_image_urls(&tree);
+            // `<image>` elements of inline SVG load like CSS images.
+            self.wanted_css_images
+                .extend(crate::svg::image_hrefs(dom, document));
+            self.layout = Some(tree);
+        }
+        self.layout.get_or_insert_with(|| empty_tree(self.viewport))
+    }
+
+    /// Lays out and paints the frames whose element is in `document` (each
+    /// with its own engine sized to the iframe's content box).
+    fn paint_frames(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+    ) -> HashMap<NodeId, crate::frames::FramePaint> {
+        let mine = crate::frames::frames_of(dom, document, &self.frame_docs);
+        let ids: Vec<NodeId> = mine.iter().map(|f| f.0).collect();
+        let boxes = match self.layout.as_ref() {
+            Some(t) => crate::frames::frame_boxes(t, &ids),
+            None => HashMap::new(),
+        };
+        self.children.retain(|k, _| boxes.contains_key(k));
+        let mut out = HashMap::new();
+        for (frame, doc) in mine {
+            let Some(content) = boxes.get(&frame).copied() else {
+                continue;
+            };
+            let viewport = Viewport {
+                width: content.width.max(0.0),
+                height: content.height.max(0.0),
+                scale: self.viewport.scale,
+                dark: self.viewport.dark,
+            };
+            let child = self
+                .children
+                .entry(frame)
+                .or_insert_with(|| crate::frames::ChildFrame {
+                    engine: Engine::new(self.fonts.clone(), viewport),
+                    document: doc,
+                    content,
+                    document_size: (0.0, 0.0),
+                    parent_generation: u64::MAX,
+                });
+            if child.document != doc {
+                child.document = doc;
+                child.engine.scroll = (0.0, 0.0);
+                child.parent_generation = u64::MAX;
+            }
+            child.content = content;
+            child.engine.viewport = viewport;
+            child.engine.frame_docs.clone_from(&self.frame_docs);
+            if child.engine.element_state != self.element_state {
+                child.engine.set_element_state(self.element_state);
+            }
+            if child.parent_generation != self.style_generation {
+                child.parent_generation = self.style_generation;
+                // `<link>` stylesheets of the frame document are loaded by
+                // the document into the top engine's stylist.
+                for ds in self.stylist.document_stylesheets(dom, doc) {
+                    if dom.is_html_element(ds.owner, "link") {
+                        child
+                            .engine
+                            .stylist
+                            .set_external_stylesheet_parsed(ds.owner, ds.sheet);
+                    }
+                }
+                child.engine.images.clone_from(&self.images);
+                child.engine.ratio_only.clone_from(&self.ratio_only);
+                child.engine.css_images.clone_from(&self.css_images);
+                child.engine.invalidate_style();
+            }
+            let r = child.engine.paint(dom, doc);
+            child.document_size = (r.width, r.height);
+            out.insert(
+                frame,
+                crate::frames::FramePaint {
+                    list: r.list,
+                    background: r.canvas,
+                    scroll: child.engine.scroll,
+                },
+            );
+        }
+        out
+    }
+
+    /// The innermost frame (by element) containing the document point.
+    fn frame_at(&mut self, x: f32, y: f32) -> Option<&mut crate::frames::ChildFrame> {
+        let key = self
+            .children
+            .iter()
+            .find(|(_, c)| c.content.contains(Point::new(x, y)))
+            .map(|(k, _)| *k)?;
+        self.children.get_mut(&key)
+    }
+
+    /// Scrolls the innermost scrollable frame under the point; returns
+    /// whether a frame scrolled (or could have: the wheel is consumed).
+    pub(crate) fn scroll_frame_at(&mut self, x: f32, y: f32, dx: f32, dy: f32) -> bool {
+        let Some(child) = self.frame_at(x, y) else {
+            return false;
+        };
+        let (lx, ly) = child.to_local(x, y);
+        if child.engine.scroll_frame_at(lx, ly, dx, dy) {
+            return true;
+        }
+        if child.scrollable() {
+            child.scroll_by(dx, dy);
+            return true;
+        }
+        false
+    }
+
+    /// The engine (this one or a frame's) that lays out `doc`, with the
+    /// offset from that document's coordinates to this one's.
+    pub(crate) fn engine_for(&mut self, doc: NodeId) -> Option<(&mut Engine, (f32, f32))> {
+        let mut found = None;
+        for (k, c) in &self.children {
+            if c.document == doc || c.engine.contains_document(doc) {
+                found = Some(*k);
+                break;
+            }
+        }
+        let child = self.children.get_mut(&found?)?;
+        let (sx, sy) = child.engine.scroll;
+        let base = (child.content.x - sx, child.content.y - sy);
+        if child.document == doc {
+            return Some((&mut child.engine, base));
+        }
+        let (e, (ox, oy)) = child.engine.engine_for(doc)?;
+        Some((e, (base.0 + ox, base.1 + oy)))
+    }
+
+    /// The content box of the frame element `frame` in its document's
+    /// coordinates (forces layout of that document).
+    pub(crate) fn frame_content_box(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        frame: NodeId,
+    ) -> Option<Rect> {
+        if !dom.contains(frame) {
+            return None;
+        }
+        let doc = dom.node_document(frame);
+        if doc != document {
+            let (engine, _) = self.engine_for(doc)?;
+            return engine.frame_content_box(dom, doc, frame);
+        }
+        let tree = self.ensure_layout(dom, document);
+        crate::frames::frame_boxes(tree, &[frame]).remove(&frame)
+    }
+
+    fn contains_document(&self, doc: NodeId) -> bool {
+        self.children
+            .values()
+            .any(|c| c.document == doc || c.engine.contains_document(doc))
+    }
+
+    /// Lays out (if needed) and paints.
+    pub(crate) fn paint(&mut self, dom: &Dom, document: NodeId) -> Rendered {
+        self.ensure_layout(dom, document);
+        let frames = self.paint_frames(dom, document);
+        let tree = self.layout.get_or_insert_with(|| empty_tree(self.viewport));
+        let raster = Images(&self.images, &self.css_images);
+        // Inline `<svg>` and SVG images paint as vectors.
+        let provider = crate::svg::Provider::new(
+            &raster,
+            dom,
+            document,
+            self.styles.as_ref(),
+            &self.fonts,
+            &self.css_images,
+            self.viewport.scale,
+        );
+        let painter = crate::forms::Painter {
+            dom,
+            fonts: &self.fonts,
+            state: crate::forms::paint_state(&self.forms, &self.element_state, self.viewport.dark),
+        };
+        let frame_painter = crate::frames::FramePainter {
+            inner: &painter,
+            frames: &frames,
+        };
+        // Selection and find-in-page highlights (crate::selection).
+        let highlights =
+            crate::selection::highlights(&mut self.selection, tree, dom, document, &self.styles);
+        let highlight_painter = crate::selection::HighlightPainter {
+            inner: &frame_painter,
+            highlights: &highlights,
+        };
+        let mut list = rustomium_paint::paint_with_options(
+            tree,
+            PaintOptions {
+                images: Some(&provider),
+                widgets: Some(&highlight_painter),
+            },
+        );
+        crate::selection::paint_caret(
+            &mut self.selection,
+            tree,
+            dom,
+            document,
+            &self.styles,
+            &mut list,
+        );
+        {
+            let (sx, sy) = self.scroll;
+            let visible = Rect::new(sx, sy, self.viewport.width, self.viewport.height);
+            let mut fonts = self.fonts.borrow_mut();
+            crate::forms::paint_overlays(
+                dom,
+                tree,
+                &mut self.forms,
+                self.viewport.dark,
+                visible,
+                &mut fonts,
+                &mut list,
+            );
+        }
+        let bg = tree.canvas_background;
+        let background = if bg.is_transparent() {
+            Color::WHITE
+        } else {
+            let ch = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            // Blend a translucent canvas colour over white.
+            let a = bg.a.clamp(0.0, 1.0);
+            let mix = |c: f32| ch(c * a + (1.0 - a));
+            Color::rgba(mix(bg.r), mix(bg.g), mix(bg.b), 255)
+        };
+        let canvas = (!bg.is_transparent()).then_some(background);
+        let size = tree.document_size();
+        let scroll_regions = self
+            .children
+            .values()
+            .filter(|c| c.scrollable())
+            .map(|c| c.content)
+            .collect();
+        Rendered {
+            list: Arc::new(list),
+            width: size.width,
+            height: size.height,
+            background,
+            canvas,
+            scroll_regions,
+        }
+    }
+
+    /// Sets the `:hover` / `:active` state; returns whether it changed (the
+    /// next layout then restyles).
+    pub(crate) fn set_element_state(&mut self, state: ElementState) -> bool {
+        if state == self.element_state {
+            return false;
+        }
+        self.element_state = state;
+        self.invalidate_style();
+        true
+    }
+
+    /// The cursor for a document position (forces layout).
+    pub(crate) fn cursor_at(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        x: f32,
+        y: f32,
+        over_link: bool,
+    ) -> crate::protocol::PageCursor {
+        let hit = self.hit_test(dom, document, x, y);
+        match self.styles.as_ref() {
+            Some(styles) => crate::element_state::cursor_for_hit(dom, styles, hit, over_link),
+            None => crate::protocol::PageCursor::Default,
+        }
+    }
+
+    /// The scrollable document size (forces layout).
+    pub(crate) fn document_size(&mut self, dom: &Dom, document: NodeId) -> Size {
+        self.ensure_layout(dom, document).document_size()
+    }
+
+    /// Clamps a scroll offset to the scrollable area (forces layout).
+    pub(crate) fn clamp_scroll(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        x: f32,
+        y: f32,
+    ) -> (f32, f32) {
+        let size = self.document_size(dom, document);
+        let max_x = (size.width - self.viewport.width).max(0.0);
+        let max_y = (size.height - self.viewport.height).max(0.0);
+        let fix = |v: f32, max: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, max)
+            } else {
+                0.0
+            }
+        };
+        (fix(x, max_x), fix(y, max_y))
+    }
+
+    /// The node at a document position (forces layout).
+    pub(crate) fn hit_test(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        x: f32,
+        y: f32,
+    ) -> Option<NodeId> {
+        let hit = self
+            .ensure_layout(dom, document)
+            .hit_test(Point::new(x, y))?;
+        let node = dom.contains(hit.node).then_some(hit.node)?;
+        // Into frames: the frame document's node under the point.
+        if let Some(child) = self.children.get_mut(&node)
+            && child.content.contains(Point::new(x, y))
+        {
+            let (lx, ly) = child.to_local(x, y);
+            let doc = child.document;
+            return child.engine.hit_test(dom, doc, lx, ly).or(Some(node));
+        }
+        Some(node)
+    }
+
+    /// The element under a document position: the hit node, or its parent
+    /// element for text.
+    pub(crate) fn element_at(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        x: f32,
+        y: f32,
+    ) -> Option<NodeId> {
+        let n = self.hit_test(dom, document, x, y)?;
+        if dom.element(n).is_some() {
+            Some(n)
+        } else {
+            dom.parent_element(n)
+        }
+    }
+
+    /// CSSOM View information about `node` (forces layout).
+    pub(crate) fn metrics(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+    ) -> Option<ElementMetrics> {
+        // Nodes of frame documents are measured by the frame's engine.
+        if dom.contains(node) {
+            let doc = dom.node_document(node);
+            if doc != document
+                && let Some((engine, _)) = self.engine_for(doc)
+            {
+                return engine.metrics(dom, doc, node);
+            }
+        }
+        self.ensure_layout(dom, document);
+        let tree = self.layout.as_ref()?;
+        let mut boxes = Vec::new();
+        let mut first: Option<(&BoxFragment, Rect)> = None;
+        walk(tree, |f, abs| {
+            match f {
+                Fragment::Box(b) if b.node == Some(node) && b.pseudo.is_none() => {
+                    boxes.push(abs);
+                    if first.is_none() {
+                        first = Some((b, abs));
+                    }
+                }
+                Fragment::Text(t) if t.node == Some(node) && t.pseudo.is_none() => boxes.push(abs),
+                _ => {}
+            }
+            true
+        });
+        if boxes.is_empty() {
+            return None;
+        }
+        boxes.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
+        let rect = |r: Rect| RectF {
+            x: f64::from(r.x),
+            y: f64::from(r.y),
+            width: f64::from(r.width),
+            height: f64::from(r.height),
+        };
+        let styles = self.styles.as_ref();
+        let position = styles
+            .and_then(|s| s.element_styles(node))
+            .map(|s| s.primary.position);
+        let mut m = ElementMetrics {
+            border_boxes: boxes.iter().map(|&r| rect(r)).collect(),
+            offset_parent: styles.and_then(|s| offset_parent(dom, s, node)),
+            fixed: position == Some(Position::Fixed),
+            inline: true,
+            ..ElementMetrics::default()
+        };
+        if let Some((b, abs)) = first {
+            let e = b.border;
+            m.border_widths = [e.top, e.right, e.bottom, e.left].map(f64::from);
+            let padding = Rect::new(
+                abs.x + e.left,
+                abs.y + e.top,
+                (abs.width - e.left - e.right).max(0.0),
+                (abs.height - e.top - e.bottom).max(0.0),
+            );
+            m.padding_box = Some(rect(padding));
+            m.inline = b.kind == BoxFragmentKind::Inline;
+            // Scrollable overflow: the union of descendant fragments,
+            // measured from the padding box origin.
+            let (mut w, mut h) = (padding.width, padding.height);
+            walk_children(b, abs, &mut |_, r| {
+                w = w.max(r.x + r.width - padding.x);
+                h = h.max(r.y + r.height - padding.y);
+            });
+            m.scroll_size = (f64::from(w), f64::from(h));
+        }
+        Some(m)
+    }
+
+    /// `getComputedStyle()` values for `node` (or its `::before` /
+    /// `::after`), serialized as CSS.
+    pub(crate) fn computed_style(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+        pseudo: Option<&str>,
+    ) -> Vec<(String, String)> {
+        self.ensure_layout(dom, document);
+        let Some(styles) = self.styles.as_ref().and_then(|s| s.element_styles(node)) else {
+            return Vec::new();
+        };
+        let cv = match pseudo {
+            Some("before") => styles.before.clone(),
+            Some("after") => styles.after.clone(),
+            _ => Some(styles.primary.clone()),
+        };
+        let Some(cv) = cv else {
+            return Vec::new();
+        };
+        // Used sizes of a rendered element (content box).
+        let used = if pseudo.is_none() {
+            self.layout.as_ref().and_then(|tree| {
+                let mut out = None;
+                walk(tree, |f, abs| {
+                    if out.is_some() {
+                        return false;
+                    }
+                    if let Fragment::Box(b) = f
+                        && b.node == Some(node)
+                        && b.pseudo.is_none()
+                        && b.kind != BoxFragmentKind::Inline
+                    {
+                        let e = b.border;
+                        let p = b.padding;
+                        out = Some((
+                            (abs.width - e.left - e.right - p.left - p.right).max(0.0),
+                            (abs.height - e.top - e.bottom - p.top - p.bottom).max(0.0),
+                        ));
+                    }
+                    true
+                });
+                out
+            })
+        } else {
+            None
+        };
+        serialize_computed(&cv, used)
+    }
+}
+
+fn empty_tree(viewport: Viewport) -> FragmentTree {
+    let mut dom = Dom::new();
+    let document = dom.create_document();
+    let mut fonts = FontContext::bundled_only();
+    let styles = ComputedStyles::default();
+    rustomium_layout::layout(
+        &dom,
+        document,
+        &styles,
+        &mut fonts,
+        Size::new(viewport.width, viewport.height),
+    )
+}
+
+/// Visits every fragment with its absolute rectangle; `f` returns whether
+/// to descend.
+fn walk<'a>(tree: &'a FragmentTree, mut f: impl FnMut(&'a Fragment, Rect) -> bool) {
+    let mut stack: Vec<(&Fragment, Point)> = tree
+        .root
+        .children
+        .iter()
+        .rev()
+        .map(|c| (c, Point::ZERO))
+        .collect();
+    while let Some((frag, origin)) = stack.pop() {
+        let abs = frag.rect().translate(origin.x, origin.y);
+        if f(frag, abs) {
+            for c in frag.children().iter().rev() {
+                stack.push((c, abs.origin()));
+            }
+        }
+    }
+}
+
+fn walk_children(b: &BoxFragment, abs: Rect, f: &mut impl FnMut(&Fragment, Rect)) {
+    let mut stack: Vec<(&Fragment, Point)> = b.children.iter().map(|c| (c, abs.origin())).collect();
+    while let Some((frag, origin)) = stack.pop() {
+        let r = frag.rect().translate(origin.x, origin.y);
+        f(frag, r);
+        // Content clipped by an overflow box does not extend the area.
+        if let Fragment::Box(inner) = frag
+            && inner.clips_overflow()
+        {
+            continue;
+        }
+        for c in frag.children() {
+            stack.push((c, r.origin()));
+        }
+    }
+}
+
+/// The `offsetParent` of `node` (CSSOM View §6.1), given that it is
+/// rendered.
+fn offset_parent(dom: &Dom, styles: &ComputedStyles, node: NodeId) -> Option<NodeId> {
+    let position = |n: NodeId| styles.element_styles(n).map(|s| s.primary.position);
+    if position(node) == Some(Position::Fixed) {
+        return None;
+    }
+    let is_static = position(node).is_none_or(|p| p == Position::Static);
+    for a in dom.ancestors(node) {
+        if dom.element(a).is_none() {
+            continue;
+        }
+        if position(a).is_some_and(|p| p != Position::Static) {
+            return Some(a);
+        }
+        if is_static
+            && ["td", "th", "table"]
+                .iter()
+                .any(|t| dom.is_html_element(a, t))
+        {
+            return Some(a);
+        }
+        if dom.is_html_element(a, "body") {
+            return Some(a);
+        }
+    }
+    None
+}
+
+fn num(v: f32) -> String {
+    if !v.is_finite() {
+        return "0".into();
+    }
+    let r = (v * 1000.0).round() / 1000.0;
+    if r.fract() == 0.0 {
+        format!("{r:.0}")
+    } else {
+        let s = format!("{r:.3}");
+        s.trim_end_matches('0').trim_end_matches('.').to_owned()
+    }
+}
+
+fn px(v: f32) -> String {
+    format!("{}px", num(v))
+}
+
+fn length_percentage(l: LengthPercentage) -> String {
+    if l.fraction == 0.0 {
+        px(l.px)
+    } else if l.px == 0.0 {
+        format!("{}%", num(l.fraction * 100.0))
+    } else {
+        format!("calc({}% + {})", num(l.fraction * 100.0), px(l.px))
+    }
+}
+
+fn length_percentage_auto(l: LengthPercentageAuto) -> String {
+    match l {
+        LengthPercentageAuto::Auto => "auto".into(),
+        LengthPercentageAuto::LengthPercentage(l) => length_percentage(l),
+    }
+}
+
+fn size(s: CssSize) -> String {
+    match s {
+        CssSize::Auto => "auto".into(),
+        CssSize::LengthPercentage(l) => length_percentage(l),
+        CssSize::MinContent => "min-content".into(),
+        CssSize::MaxContent => "max-content".into(),
+        CssSize::FitContent => "fit-content".into(),
+    }
+}
+
+fn max_size(s: MaxSize) -> String {
+    match s {
+        MaxSize::None => "none".into(),
+        MaxSize::LengthPercentage(l) => length_percentage(l),
+        MaxSize::MinContent => "min-content".into(),
+        MaxSize::MaxContent => "max-content".into(),
+        MaxSize::FitContent => "fit-content".into(),
+    }
+}
+
+fn color(c: Rgba) -> String {
+    let ch = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    if c.a >= 1.0 {
+        format!("rgb({}, {}, {})", ch(c.r), ch(c.g), ch(c.b))
+    } else {
+        format!(
+            "rgba({}, {}, {}, {})",
+            ch(c.r),
+            ch(c.g),
+            ch(c.b),
+            num(c.a.max(0.0))
+        )
+    }
+}
+
+/// `SansSerif` → `sans-serif` (enum variant names to CSS keywords).
+fn keyword(v: &impl std::fmt::Debug) -> String {
+    let name = format!("{v:?}");
+    let name = name.split(['(', ' ', '{']).next().unwrap_or("");
+    let mut out = String::new();
+    for (i, c) in name.chars().enumerate() {
+        if c.is_ascii_uppercase() {
+            if i > 0 {
+                out.push('-');
+            }
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn display(d: Display) -> String {
+    match d {
+        Display::None => "none".into(),
+        Display::Contents => "contents".into(),
+        Display::Internal(i) => keyword(&i),
+        Display::Normal {
+            outside,
+            inside,
+            list_item,
+        } => {
+            if list_item {
+                return "list-item".into();
+            }
+            let inline = outside == DisplayOutside::Inline;
+            match inside {
+                DisplayInside::Flow => if inline { "inline" } else { "block" }.into(),
+                DisplayInside::FlowRoot => if inline { "inline-block" } else { "flow-root" }.into(),
+                other => {
+                    let k = keyword(&other);
+                    if inline { format!("inline-{k}") } else { k }
+                }
+            }
+        }
+    }
+}
+
+fn font_family(families: &[FontFamily]) -> String {
+    families
+        .iter()
+        .map(|f| match f {
+            FontFamily::Named(n) if n.contains(' ') => format!("\"{n}\""),
+            FontFamily::Named(n) => n.to_string(),
+            FontFamily::Generic(g) => keyword(g),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn serialize_computed(cv: &ComputedValues, used: Option<(f32, f32)>) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut p = |k: &str, v: String| out.push((k.to_owned(), v));
+    p("display", display(cv.display));
+    p("position", keyword(&cv.position));
+    p("float", keyword(&cv.float));
+    p("clear", keyword(&cv.clear));
+    p("box-sizing", keyword(&cv.box_sizing));
+    p("overflow-x", keyword(&cv.overflow_x));
+    p("overflow-y", keyword(&cv.overflow_y));
+    p(
+        "overflow",
+        if cv.overflow_x == cv.overflow_y {
+            keyword(&cv.overflow_x)
+        } else {
+            format!("{} {}", keyword(&cv.overflow_x), keyword(&cv.overflow_y))
+        },
+    );
+    p("top", length_percentage_auto(cv.inset.top));
+    p("right", length_percentage_auto(cv.inset.right));
+    p("bottom", length_percentage_auto(cv.inset.bottom));
+    p("left", length_percentage_auto(cv.inset.left));
+    p(
+        "z-index",
+        cv.z_index.map_or("auto".into(), |z| z.to_string()),
+    );
+    let rendered = cv.display != Display::None;
+    match used.filter(|_| rendered) {
+        Some((w, h)) => {
+            p("width", px(w));
+            p("height", px(h));
+        }
+        None => {
+            p("width", size(cv.width));
+            p("height", size(cv.height));
+        }
+    }
+    p("min-width", size(cv.min_width));
+    p("min-height", size(cv.min_height));
+    p("max-width", max_size(cv.max_width));
+    p("max-height", max_size(cv.max_height));
+    for (side, m, pd, b) in [
+        ("top", cv.margin.top, cv.padding.top, &cv.border.top),
+        ("right", cv.margin.right, cv.padding.right, &cv.border.right),
+        (
+            "bottom",
+            cv.margin.bottom,
+            cv.padding.bottom,
+            &cv.border.bottom,
+        ),
+        ("left", cv.margin.left, cv.padding.left, &cv.border.left),
+    ] {
+        p(&format!("margin-{side}"), length_percentage_auto(m));
+        p(&format!("padding-{side}"), length_percentage(pd));
+        p(&format!("border-{side}-width"), px(b.width));
+        p(&format!("border-{side}-style"), keyword(&b.style));
+        p(&format!("border-{side}-color"), color(b.color));
+    }
+    p("background-color", color(cv.background_color));
+    p("opacity", num(cv.opacity));
+    p("color", color(cv.color));
+    p("font-family", font_family(&cv.font.family));
+    p("font-size", px(cv.font.size));
+    p("font-weight", num(cv.font.weight));
+    p(
+        "font-style",
+        match cv.font.style {
+            FontStyle::Normal => "normal".into(),
+            FontStyle::Italic => "italic".into(),
+            FontStyle::Oblique(a) => format!("oblique {}deg", num(a)),
+        },
+    );
+    p(
+        "line-height",
+        match cv.line_height {
+            LineHeight::Normal => "normal".into(),
+            LineHeight::Number(n) => px(n * cv.font.size),
+            LineHeight::Length(l) => px(l),
+        },
+    );
+    p("text-align", keyword(&cv.text_align));
+    p("text-indent", length_percentage(cv.text_indent));
+    p("text-transform", keyword(&cv.text_transform));
+    p("direction", keyword(&cv.direction));
+    p(
+        "letter-spacing",
+        if cv.letter_spacing == 0.0 {
+            "normal".into()
+        } else {
+            px(cv.letter_spacing)
+        },
+    );
+    p("word-spacing", px(cv.word_spacing));
+    p("visibility", keyword(&cv.visibility));
+    p("vertical-align", keyword(&cv.vertical_align));
+    p("list-style-position", keyword(&cv.list_style_position));
+    {
+        use rustomium_style::background as bg;
+        let b = &cv.backgrounds.background;
+        p("background-image", bg::serialize_images(&b.images));
+        p("background-position", bg::serialize_positions(b));
+        p("background-size", bg::serialize_sizes(&b.size));
+        p("background-repeat", bg::serialize_repeats(&b.repeat));
+        p(
+            "background-attachment",
+            bg::serialize_attachments(&b.attachment),
+        );
+        p("background-origin", bg::serialize_boxes(&b.origin));
+        p("background-clip", bg::serialize_boxes(&b.clip));
+        p(
+            "mask-image",
+            bg::serialize_images(&cv.backgrounds.mask.layers.images),
+        );
+        p(
+            "box-shadow",
+            bg::serialize_shadows(&cv.backgrounds.box_shadow),
+        );
+        p("cursor", bg::serialize_cursor(cv.cursor).to_owned());
+    }
+    {
+        use rustomium_style::grid as g;
+        let gv = &cv.grid;
+        let tracks = |t: &[rustomium_style::computed::TrackSize]| {
+            if t.is_empty() {
+                "auto".to_owned()
+            } else {
+                t.iter()
+                    .map(g::serialize_track)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            }
+        };
+        p(
+            "grid-template-rows",
+            g::serialize_template(&gv.template_rows),
+        );
+        p(
+            "grid-template-columns",
+            g::serialize_template(&gv.template_columns),
+        );
+        p(
+            "grid-template-areas",
+            g::serialize_areas(&gv.template_areas),
+        );
+        p("grid-auto-rows", tracks(&gv.auto_rows));
+        p("grid-auto-columns", tracks(&gv.auto_columns));
+        p("grid-row-start", g::serialize_line(&gv.row_start));
+        p("grid-row-end", g::serialize_line(&gv.row_end));
+        p("grid-column-start", g::serialize_line(&gv.column_start));
+        p("grid-column-end", g::serialize_line(&gv.column_end));
+        p(
+            "transform",
+            rustomium_style::transform::serialize_transform(&cv.transforms.transform),
+        );
+        p(
+            "aspect-ratio",
+            rustomium_style::transform::serialize_aspect_ratio(cv.aspect_ratio),
+        );
+    }
+    out
+}
+
+struct ImageSizes<'a>(&'a HashMap<NodeId, (Image, Size)>, &'a HashMap<NodeId, f32>);
+
+impl IntrinsicSizes for ImageSizes<'_> {
+    fn intrinsic_size(&self, node: NodeId) -> Option<Size> {
+        self.0.get(&node).map(|(_, s)| *s)
+    }
+
+    fn natural_dimensions(&self, node: NodeId) -> Option<NaturalDimensions> {
+        if let Some(&r) = self.1.get(&node) {
+            return Some(NaturalDimensions::ratio_only(r));
+        }
+        self.intrinsic_size(node).map(NaturalDimensions::from_size)
+    }
+}
+
+struct Images<'a>(
+    &'a HashMap<NodeId, (Image, Size)>,
+    &'a HashMap<Arc<str>, Image>,
+);
+
+impl ImageProvider for Images<'_> {
+    fn image(&self, node: NodeId) -> Option<Image> {
+        self.0.get(&node).map(|(i, _)| i.clone())
+    }
+
+    fn css_image(&self, url: &str) -> Option<Image> {
+        self.1.get(url).cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keywords_and_numbers() {
+        assert_eq!(keyword(&Position::Static), "static");
+        assert_eq!(
+            keyword(&rustomium_style::computed::GenericFamily::SansSerif),
+            "sans-serif"
+        );
+        assert_eq!(num(12.0), "12");
+        assert_eq!(num(12.5), "12.5");
+        assert_eq!(num(1.0 / 3.0), "0.333");
+        assert_eq!(
+            color(Rgba {
+                r: 1.0,
+                g: 0.0,
+                b: 0.0,
+                a: 1.0
+            }),
+            "rgb(255, 0, 0)"
+        );
+        assert_eq!(display(Display::BLOCK), "block");
+        assert_eq!(display(Display::INLINE), "inline");
+    }
+}

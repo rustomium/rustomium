@@ -1,0 +1,209 @@
+//! External conformance suites, pinned to exact commits, and fetching them.
+//!
+//! Suites are checked out (shallow) into `tests/third_party/<name>`, which is
+//! git-ignored. To update a suite, change its `revision` here and re-run
+//! `cargo xtask fetch`, then refresh expectations.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[derive(Debug)]
+pub(crate) struct Suite {
+    pub(crate) name: &'static str,
+    pub(crate) url: &'static str,
+    pub(crate) revision: &'static str,
+    /// If non-empty, only these paths are checked out (git sparse checkout).
+    pub(crate) sparse: &'static [&'static str],
+}
+
+pub(crate) const TEST262: Suite = Suite {
+    name: "test262",
+    url: "https://github.com/tc39/test262.git",
+    revision: "2a1ade303f72d3de80565c921d685222405c32ce",
+    sparse: &[],
+};
+
+/// Tokenizer tests. Tree-construction tests moved to WPT (see [`WPT`]).
+pub(crate) const HTML5LIB: Suite = Suite {
+    name: "html5lib-tests",
+    url: "https://github.com/html5lib/html5lib-tests.git",
+    revision: "c5495c539ca8a79c3c5107f5f14010bcff9a35d5",
+    sparse: &[],
+};
+
+/// web-platform-tests. WPT is very large, so only the parts we run are
+/// checked out; extend `sparse` as more of WPT is wired up.
+pub(crate) const WPT: Suite = Suite {
+    name: "wpt",
+    url: "https://github.com/web-platform-tests/wpt.git",
+    revision: "6c8a4923cb89464b20a5cac22abbd10e5594285d",
+    sparse: &[
+        "/html/syntax/parsing/resources/",
+        "/url/resources/",
+        "/fetch/data-urls/resources/",
+        "/resources/",
+        "/common/",
+        "/dom/",
+        "/interfaces/",
+        "/custom-elements/",
+        "/shadow-dom/",
+        "/html/resources/",
+        "/html/semantics/forms/",
+        // Platform APIs: Web Crypto, frames and messaging, font loading.
+        "/WebCryptoAPI/",
+        "/html/browsers/windows/",
+        "/html/infrastructure/safe-passing-of-structured-data/",
+        "/webmessaging/",
+        "/css/css-font-loading/",
+        // Selection, editing and the top layer.
+        "/selection/",
+        "/editing/",
+        "/html/semantics/popovers/",
+        "/html/semantics/interactive-elements/",
+        "/html/editing/",
+        // Reftests (`cargo xtask reftest`) and what they reference.
+        "/css/CSS2/normal-flow/",
+        "/css/CSS2/floats/",
+        "/css/CSS2/floats-clear/",
+        "/css/CSS2/margin-padding-clear/",
+        "/css/CSS2/box-display/",
+        "/css/CSS2/linebox/",
+        "/css/CSS2/positioning/",
+        "/css/CSS2/visudet/",
+        "/css/CSS2/visuren/",
+        "/css/CSS2/colors/",
+        "/css/CSS2/backgrounds/",
+        "/css/CSS2/borders/",
+        "/css/CSS2/text/",
+        "/css/CSS2/tables/",
+        "/css/CSS2/support/",
+        "/css/CSS2/reference/",
+        "/css/CSS2/generated-content/",
+        "/css/css-flexbox/",
+        "/css/css-tables/",
+        "/css/css-text/white-space/",
+        "/css/css-text/support/",
+        "/css/css-backgrounds/",
+        "/css/css-grid/",
+        "/css/css-transforms/",
+        "/css/css-sizing/aspect-ratio/",
+        "/css/css-sizing/support/",
+        "/css/support/",
+        "/css/reference/",
+        "/css/filter-effects/reference/",
+        "/fonts/",
+        "/images/",
+        // SVG reftests (`cargo xtask reftest`, `.svg` documents and HTML
+        // with inline SVG) and their support files.
+        "/svg/",
+    ],
+};
+
+/// CSS syntax and colour parsing tests (CC0). Run with `cargo xtask css`.
+pub(crate) const CSS_PARSING_TESTS: Suite = Suite {
+    name: "css-parsing-tests",
+    url: "https://github.com/SimonSapin/css-parsing-tests.git",
+    revision: "203ce36bffd617db7f118c551e32794561fb273d",
+    sparse: &[],
+};
+
+pub(crate) const ALL: &[&Suite] = &[&TEST262, &HTML5LIB, &WPT, &CSS_PARSING_TESTS];
+
+pub(crate) fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("xtask lives one level below the workspace root")
+        .to_path_buf()
+}
+
+pub(crate) fn checkout_dir(suite: &Suite) -> PathBuf {
+    workspace_root()
+        .join("tests")
+        .join("third_party")
+        .join(suite.name)
+}
+
+fn current_revision(dir: &Path) -> Option<String> {
+    let out = Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(dir)
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// Returns the checkout directory, failing if the suite is missing or at the wrong revision.
+pub(crate) fn require(suite: &Suite) -> Result<PathBuf, String> {
+    let dir = checkout_dir(suite);
+    match current_revision(&dir) {
+        Some(rev) if rev == suite.revision => Ok(dir),
+        Some(rev) => Err(format!(
+            "{} is at {rev}, expected {}; run `cargo xtask fetch {}`",
+            suite.name, suite.revision, suite.name
+        )),
+        None => Err(format!(
+            "{} is not checked out; run `cargo xtask fetch {}`",
+            suite.name, suite.name
+        )),
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> Result<(), String> {
+    let status = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .map_err(|e| format!("cannot run git: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("`git {}` failed ({status})", args.join(" ")))
+    }
+}
+
+/// Shallow-fetches the pinned revision of `suite`. Does nothing if already up to date.
+pub(crate) fn fetch(suite: &Suite) -> Result<PathBuf, String> {
+    let dir = checkout_dir(suite);
+    let up_to_date = current_revision(&dir).as_deref() == Some(suite.revision);
+    if up_to_date && suite.sparse.is_empty() {
+        eprintln!("xtask: {} already at {}", suite.name, suite.revision);
+        return Ok(dir);
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    if !dir.join(".git").exists() {
+        git(&dir, &["init", "--quiet"])?;
+        git(&dir, &["config", "core.longpaths", "true"])?;
+        git(&dir, &["config", "core.autocrlf", "false"])?;
+    }
+    if !suite.sparse.is_empty() {
+        // Re-applied on every fetch so that edits to `sparse` take effect.
+        let mut args = vec!["sparse-checkout", "set", "--no-cone"];
+        args.extend_from_slice(suite.sparse);
+        git(&dir, &args)?;
+    }
+    if !up_to_date {
+        eprintln!("xtask: fetching {} @ {}", suite.name, suite.revision);
+        let mut args = vec!["fetch", "--quiet", "--depth", "1"];
+        if !suite.sparse.is_empty() {
+            // Download file contents lazily, only for the sparse paths.
+            args.push("--filter=blob:none");
+        }
+        args.extend([suite.url, suite.revision]);
+        git(&dir, &args)?;
+    }
+    git(
+        &dir,
+        &[
+            "-c",
+            "advice.detachedHead=false",
+            "checkout",
+            "--quiet",
+            "--force",
+            "--detach",
+            suite.revision,
+        ],
+    )?;
+    Ok(dir)
+}

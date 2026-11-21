@@ -1,0 +1,41 @@
+[package]
+name = "rustomium-renderer"
+description = "Renderer process main: hosts one site's documents."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+rustomium-ipc.workspace = true
+rustomium-net.workspace = true
+rustomium-url.workspace = true
+rustomium-dom.workspace = true
+rustomium-html-parser.workspace = true
+rustomium-script.workspace = true
+rustomium-style.workspace = true
+rustomium-css-parser.workspace = true
+rustomium-layout.workspace = true
+rustomium-paint.workspace = true
+rustomium-forms.workspace = true
+rustomium-svg.workspace = true
+rustomium-gfx.workspace = true
+rustomium-text.workspace = true
+serde.workspace = true
+encoding_rs.workspace = true
+png.workspace = true
+gif.workspace = true
+image-webp.workspace = true
+zune-jpeg.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+# The tests load pages over HTTP from local servers.
+rustomium-net = { workspace = true, features = ["http"] }
+# Tests run pages with the full standard library, like the browser.
+oxide-js = { workspace = true, features = ["intl", "temporal"] }

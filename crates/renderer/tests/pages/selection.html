@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; font: 20px sans-serif; }
+  p { margin: 0; height: 40px; }
+  #none { user-select: none; }
+</style>
+<p id="a">Hello world</p>
+<p id="b">Second <b>line</b> here</p>
+<p id="none">Not selectable</p>
+<script>
+  document.addEventListener('selectionchange', () => {
+    document.title = 'sel:' + getSelection().toString();
+  });
+  document.addEventListener('copy', () => { document.title += ' (copy)'; });
+</script>

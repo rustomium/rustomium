@@ -1,0 +1,554 @@
+//! The Fetch algorithm, for the parts the network service owns.
+//!
+//! Spec: <https://fetch.spec.whatwg.org/#fetching>. Implemented: scheme
+//! fetch for `about:blank`, `data:`, `file:` and HTTP(S)
+//! (<https://fetch.spec.whatwg.org/#scheme-fetch>), HTTP-redirect fetch
+//! (<https://fetch.spec.whatwg.org/#http-redirect-fetch>), default request
+//! headers, cookies, content decoding, size limits and timeouts, and the
+//! request modes with the CORS protocol (preflights, the preflight cache,
+//! CORS checks on every hop, response filtering; see [`crate::cors`]). The
+//! HTTP cache, CSP, mixed content and the other policy checks (NET-003,
+//! NET-007) come later; they live partly in the renderer-facing layer.
+
+use std::sync::Mutex;
+#[cfg(feature = "http")]
+use std::sync::PoisonError;
+#[cfg(feature = "http")]
+use std::time::{Duration, SystemTime};
+
+#[cfg(feature = "http")]
+use bytes::Bytes;
+#[cfg(feature = "http")]
+use http_body_util::{BodyExt, Full};
+use rustomium_url::Url;
+
+use crate::config::NetConfig;
+use crate::cookies::CookieJar;
+#[cfg(feature = "http")]
+use crate::cookies::CookieSource;
+use crate::cors::{self, PreflightCache, Tainting};
+#[cfg(feature = "http")]
+use crate::decode::{ACCEPT_ENCODING, ContentDecoder};
+use crate::error::NetError;
+use crate::headers::Headers;
+use crate::http::HttpClient;
+#[cfg(feature = "http")]
+use crate::http::{classify, request_uri};
+#[cfg(feature = "http")]
+use crate::protocol::{CredentialsMode, RedirectMode};
+use crate::protocol::{
+    Destination, FetchRequest, MAX_CHUNK, RequestMode, ResponseHead, ResponseType,
+};
+use crate::site_lock::SiteLock;
+use crate::{data_url, file};
+
+/// Maximum number of redirects. <https://fetch.spec.whatwg.org/#http-redirect-fetch> step 9.
+pub const MAX_REDIRECTS: usize = 20;
+
+/// Shared state of one network service instance.
+pub(crate) struct FetchContext {
+    pub(crate) config: NetConfig,
+    /// `Err` if TLS could not be set up; only non-HTTP schemes work then.
+    pub(crate) client: Result<HttpClient, NetError>,
+    pub(crate) cookies: Mutex<CookieJar>,
+    pub(crate) preflight: Mutex<PreflightCache>,
+    /// Requests for custom schemes waiting for the client's answer.
+    pub(crate) schemes: crate::scheme::SchemeBridge,
+}
+
+impl std::fmt::Debug for FetchContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FetchContext")
+            .field("config", &self.config)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Output of a running fetch.
+#[derive(Debug)]
+pub(crate) enum Event {
+    Head(ResponseHead),
+    Body(Vec<u8>),
+}
+
+/// Receives fetch events; returns `false` if the consumer is gone.
+pub(crate) type Emit<'a> = dyn FnMut(Event) -> bool + Send + 'a;
+
+pub(crate) fn emit_body(emit: &mut Emit<'_>, data: Vec<u8>) -> Result<(), NetError> {
+    if data.len() <= MAX_CHUNK {
+        if !data.is_empty() && !emit(Event::Body(data)) {
+            return Err(NetError::Cancelled);
+        }
+        return Ok(());
+    }
+    for chunk in data.chunks(MAX_CHUNK) {
+        if !emit(Event::Body(chunk.to_vec())) {
+            return Err(NetError::Cancelled);
+        }
+    }
+    Ok(())
+}
+
+/// Emits a complete, non-HTTP response (status 200).
+pub(crate) fn emit_basic(
+    emit: &mut Emit<'_>,
+    url: &Url,
+    content_type: &str,
+    body: Vec<u8>,
+) -> Result<(), NetError> {
+    let mut headers = Headers::new();
+    headers.append("content-type", content_type.as_bytes());
+    let head = ResponseHead {
+        url_list: vec![url.href()],
+        status: 200,
+        status_text: "OK".into(),
+        headers,
+        http_version: String::new(),
+        response_type: ResponseType::Basic,
+    };
+    if !emit(Event::Head(head)) {
+        return Err(NetError::Cancelled);
+    }
+    emit_body(emit, body)
+}
+
+/// Runs `request` to completion, reporting the response through `emit`.
+/// The request must already have passed validation (and, for a renderer
+/// connection, [`SiteLock::apply`] with `lock`).
+pub(crate) async fn fetch(
+    ctx: &FetchContext,
+    request: FetchRequest,
+    lock: Option<&SiteLock>,
+    emit: &mut Emit<'_>,
+) -> Result<(), NetError> {
+    let url = Url::parse(&request.url).map_err(|_| NetError::InvalidUrl(request.url.clone()))?;
+    // https://fetch.spec.whatwg.org/#main-fetch step 12: data: URLs are
+    // basic; other cross-origin non-HTTP URLs are network errors for CORS
+    // and same-origin requests.
+    if matches!(request.mode, RequestMode::Cors | RequestMode::SameOrigin)
+        && !matches!(url.scheme(), "http" | "https" | "data")
+        && cors::tainting(&request, &url, false) != Tainting::Basic
+    {
+        return Err(NetError::Cors(format!(
+            "the {} scheme cannot be fetched cross-origin",
+            url.scheme()
+        )));
+    }
+    match url.scheme() {
+        // https://fetch.spec.whatwg.org/#scheme-fetch
+        "about" if url.pathname() == "blank" => {
+            emit_basic(emit, &url, "text/html;charset=utf-8", Vec::new())
+        }
+        "data" => {
+            let data = data_url::process(&url).ok_or(NetError::DataUrl)?;
+            emit_basic(emit, &url, &data.mime_type.to_string(), data.body)
+        }
+        "file" if ctx.config.allow_file_urls && request.destination == Destination::Document => {
+            file::fetch(&url, ctx.config.max_body_size, emit).await
+        }
+        "http" | "https" => http_fetch(ctx, request, url, lock, emit).await,
+        s if ctx.config.scheme_handlers && crate::protocol::is_custom_scheme(s) => {
+            crate::scheme::fetch(ctx, request, &url, emit).await
+        }
+        other => Err(NetError::UnsupportedScheme(other.to_owned())),
+    }
+}
+
+/// HTTP(S) is not part of this build.
+#[cfg(not(feature = "http"))]
+async fn http_fetch(
+    _ctx: &FetchContext,
+    _request: FetchRequest,
+    url: Url,
+    _lock: Option<&SiteLock>,
+    _emit: &mut Emit<'_>,
+) -> Result<(), NetError> {
+    Err(NetError::UnsupportedScheme(format!(
+        "{} (built without the `http` feature)",
+        url.scheme()
+    )))
+}
+
+#[cfg(feature = "http")]
+/// Whether cookies are sent/stored for `url`.
+/// <https://fetch.spec.whatwg.org/#concept-request-credentials-mode>
+///
+/// On a renderer connection only first-party URLs (the locked site) get
+/// cookies: third-party cookies are blocked (NET-004).
+fn credentials_apply(request: &FetchRequest, url: &Url, lock: Option<&SiteLock>) -> bool {
+    if lock.is_some_and(|l| !l.allows_cookies_for(url)) {
+        return false;
+    }
+    match request.credentials {
+        CredentialsMode::Omit => false,
+        CredentialsMode::Include => true,
+        CredentialsMode::SameOrigin => request
+            .origin
+            .as_deref()
+            .is_none_or(|o| url.origin().ascii_serialization() == o),
+    }
+}
+
+#[cfg(feature = "http")]
+/// The default `Accept` header. <https://fetch.spec.whatwg.org/#fetching> step 12.
+fn default_accept(destination: Destination) -> &'static str {
+    match destination {
+        Destination::Document => "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        Destination::Image => {
+            "image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5"
+        }
+        Destination::Style => "text/css,*/*;q=0.1",
+        Destination::Script | Destination::Font | Destination::Other => "*/*",
+    }
+}
+
+#[cfg(feature = "http")]
+fn build_request(
+    ctx: &FetchContext,
+    request: &FetchRequest,
+    url: &Url,
+    cors_origin: Option<&str>,
+    lock: Option<&SiteLock>,
+) -> Result<http::Request<Full<Bytes>>, NetError> {
+    let invalid = |e: &dyn std::fmt::Display| NetError::InvalidRequest(e.to_string());
+    let method = http::Method::from_bytes(request.method.as_bytes()).map_err(|e| invalid(&e))?;
+    let mut builder = http::Request::builder()
+        .method(method)
+        .uri(request_uri(url)?);
+    let mut headers = request.headers.clone();
+    let mut set_default = |name: &str, value: &str| {
+        if !headers.contains(name) {
+            headers.append(name, value.as_bytes());
+        }
+    };
+    set_default("user-agent", &ctx.config.user_agent);
+    set_default("accept", default_accept(request.destination));
+    set_default("accept-language", &ctx.config.accept_language);
+    headers.set("accept-encoding", ACCEPT_ENCODING);
+    if let Some(referrer) = &request.referrer {
+        headers.set("referer", referrer.as_bytes());
+    }
+    // https://fetch.spec.whatwg.org/#append-a-request-origin-header
+    if let Some(origin) = cors_origin {
+        headers.set("origin", origin.as_bytes());
+    } else if let Some(origin) = &request.origin
+        && !matches!(request.method.as_str(), "GET" | "HEAD")
+    {
+        headers.set("origin", origin.as_bytes());
+    }
+    if credentials_apply(request, url, lock) {
+        let cookie = ctx
+            .cookies
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .cookie_header(url, CookieSource::Http, SystemTime::now());
+        if let Some(cookie) = cookie {
+            headers.set("cookie", cookie.as_bytes());
+        }
+    }
+    for (name, value) in headers.iter() {
+        let name = http::HeaderName::from_bytes(name.as_bytes()).map_err(|e| invalid(&e))?;
+        let value = http::HeaderValue::from_bytes(value).map_err(|e| invalid(&e))?;
+        builder = builder.header(name, value);
+    }
+    let body = Full::new(Bytes::from(request.body.clone().unwrap_or_default()));
+    builder.body(body).map_err(|e| invalid(&e))
+}
+
+#[cfg(feature = "http")]
+fn version_string(v: http::Version) -> &'static str {
+    match v {
+        http::Version::HTTP_09 => "HTTP/0.9",
+        http::Version::HTTP_10 => "HTTP/1.0",
+        http::Version::HTTP_2 => "HTTP/2",
+        http::Version::HTTP_3 => "HTTP/3",
+        _ => "HTTP/1.1",
+    }
+}
+
+#[cfg(feature = "http")]
+/// Runs a CORS preflight for `request` at `url` unless the cache allows
+/// it. <https://fetch.spec.whatwg.org/#cors-preflight-fetch>
+async fn preflight(
+    ctx: &FetchContext,
+    client: &HttpClient,
+    request: &FetchRequest,
+    url: &Url,
+    origin: &str,
+    deadline: tokio::time::Instant,
+) -> Result<(), NetError> {
+    let credentials = cors::include_credentials(request);
+    let names = cors::cors_unsafe_request_header_names(&request.headers);
+    let now = std::time::Instant::now();
+    let cached = ctx
+        .preflight
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .allows(
+            origin,
+            &url.href(),
+            credentials,
+            &request.method,
+            &names,
+            now,
+        );
+    if cached {
+        return Ok(());
+    }
+    let pre = cors::preflight_request(request, url, origin);
+    let http_request = build_request(ctx, &pre, url, Some(origin), None)?;
+    let response = tokio::time::timeout_at(deadline, client.request(http_request))
+        .await
+        .map_err(|_| NetError::Timeout)?
+        .map_err(|e| classify(&e))?;
+    let mut headers = Headers::new();
+    for (name, value) in response.headers() {
+        headers.append(name.as_str(), value.as_bytes());
+    }
+    let status = response.status().as_u16();
+    drop(response);
+    let mut cache = ctx.preflight.lock().unwrap_or_else(PoisonError::into_inner);
+    cors::check_preflight(
+        status,
+        &headers,
+        request,
+        &url.href(),
+        origin,
+        credentials,
+        &mut cache,
+        std::time::Instant::now(),
+    )
+    .map_err(NetError::Cors)
+}
+
+#[cfg(feature = "http")]
+/// HTTP(S) fetch with redirects.
+async fn http_fetch(
+    ctx: &FetchContext,
+    mut request: FetchRequest,
+    url: Url,
+    lock: Option<&SiteLock>,
+    emit: &mut Emit<'_>,
+) -> Result<(), NetError> {
+    let client = ctx.client.as_ref().map_err(Clone::clone)?;
+    let head_timeout =
+        Duration::from_millis(request.timeout_ms.unwrap_or(ctx.config.request_timeout_ms));
+    let deadline = tokio::time::Instant::now() + head_timeout;
+    let mut url_list = vec![url];
+    // https://fetch.spec.whatwg.org/#concept-request-tainted-origin
+    let mut origin_tainted = false;
+
+    let (response, taint) = loop {
+        let current = url_list.last().cloned().ok_or(NetError::Cancelled)?;
+        let taint = cors::tainting(&request, &current, origin_tainted);
+        if request.mode == RequestMode::SameOrigin && taint != Tainting::Basic {
+            return Err(NetError::Cors(format!(
+                "request mode 'same-origin' does not allow the cross-origin URL '{}'",
+                current.href()
+            )));
+        }
+        let cors_origin = match (&request.origin, request.mode, taint) {
+            (Some(o), RequestMode::Cors, Tainting::Cors) => Some(if origin_tainted {
+                "null".to_owned()
+            } else {
+                o.clone()
+            }),
+            _ => None,
+        };
+        if let Some(origin) = &cors_origin
+            && cors::needs_preflight(&request)
+        {
+            preflight(ctx, client, &request, &current, origin, deadline).await?;
+        }
+        let http_request = build_request(ctx, &request, &current, cors_origin.as_deref(), lock)?;
+        let response = tokio::time::timeout_at(deadline, client.request(http_request))
+            .await
+            .map_err(|_| NetError::Timeout)?
+            .map_err(|e| classify(&e))?;
+
+        if credentials_apply(&request, &current, lock) {
+            let mut jar = ctx.cookies.lock().unwrap_or_else(PoisonError::into_inner);
+            let now = SystemTime::now();
+            for value in response.headers().get_all(http::header::SET_COOKIE) {
+                jar.set_cookie(
+                    &current,
+                    &String::from_utf8_lossy(value.as_bytes()),
+                    CookieSource::Http,
+                    now,
+                );
+            }
+        }
+
+        let status = response.status().as_u16();
+        // https://fetch.spec.whatwg.org/#concept-cors-check, for every hop.
+        if let Some(origin) = &cors_origin {
+            let mut h = Headers::new();
+            for (name, value) in response.headers() {
+                h.append(name.as_str(), value.as_bytes());
+            }
+            cors::cors_check(&h, origin, cors::include_credentials(&request))
+                .map_err(NetError::Cors)?;
+        }
+        let location = response.headers().get(http::header::LOCATION);
+        // https://fetch.spec.whatwg.org/#redirect-status
+        let is_redirect = matches!(status, 301 | 302 | 303 | 307 | 308) && location.is_some();
+        if !is_redirect || request.redirect == RedirectMode::Manual {
+            break (response, taint);
+        }
+        if request.redirect == RedirectMode::Error {
+            return Err(NetError::RedirectNotAllowed);
+        }
+        // https://fetch.spec.whatwg.org/#http-redirect-fetch
+        let location =
+            String::from_utf8_lossy(location.map_or(&[][..], |l| l.as_bytes())).into_owned();
+        let mut location_url = current
+            .join(&location)
+            .map_err(|_| NetError::InvalidUrl(location.clone()))?;
+        if location_url.fragment().is_none()
+            && let Some(f) = current.fragment()
+        {
+            location_url.set_hash(f);
+        }
+        if !matches!(location_url.scheme(), "http" | "https") {
+            return Err(NetError::UnsupportedScheme(
+                location_url.scheme().to_owned(),
+            ));
+        }
+        // https://fetch.spec.whatwg.org/#http-redirect-fetch steps 7-8.
+        let has_credentials =
+            !location_url.username().is_empty() || !location_url.password().is_empty();
+        if has_credentials
+            && request.origin.is_some()
+            && ((request.mode == RequestMode::Cors
+                && request.origin.as_deref()
+                    != Some(location_url.origin().ascii_serialization().as_str()))
+                || taint == Tainting::Cors)
+        {
+            return Err(NetError::Cors("a redirect URL includes credentials".into()));
+        }
+        if let Some(o) = &request.origin
+            && location_url.origin() != current.origin()
+            && current.origin().ascii_serialization() != *o
+        {
+            origin_tainted = true;
+        }
+        if url_list.len() > MAX_REDIRECTS {
+            return Err(NetError::TooManyRedirects);
+        }
+        let method = request.method.as_str();
+        if ((status == 301 || status == 302) && method == "POST")
+            || (status == 303 && method != "GET" && method != "HEAD")
+        {
+            request.method = "GET".into();
+            request.body = None;
+            // Request-body-header names.
+            for name in [
+                "content-encoding",
+                "content-language",
+                "content-location",
+                "content-type",
+            ] {
+                request.headers.remove(name);
+            }
+        }
+        if location_url.origin() != current.origin() || current.origin().is_opaque() {
+            request.headers.remove("authorization");
+        }
+        url_list.push(location_url);
+    };
+
+    let status = response.status();
+    let mut headers = Headers::new();
+    for (name, value) in response.headers() {
+        headers.append(name.as_str(), value.as_bytes());
+    }
+    // Decoding uses the real headers (CORS filtering may hide them).
+    let content_encoding = headers.get_combined("content-encoding");
+    let content_length = headers
+        .get("content-length")
+        .and_then(|l| l.trim().parse::<u64>().ok());
+    let mut response_type = cors::response_type(taint);
+    let mut withhold = false;
+    match taint {
+        Tainting::Cors => {
+            headers = cors::cors_filter_headers(&headers, cors::include_credentials(&request));
+        }
+        Tainting::Opaque if cors::withhold_opaque_body(request.destination, &headers) => {
+            withhold = true;
+        }
+        _ => {}
+    }
+    let manual_redirect = request.redirect == RedirectMode::Manual
+        && request.origin.is_some()
+        && request.destination == Destination::Other
+        && matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308)
+        && headers.contains("location");
+    if manual_redirect {
+        response_type = ResponseType::OpaqueRedirect;
+        withhold = true;
+    }
+    let status_text = response
+        .extensions()
+        .get::<hyper::ext::ReasonPhrase>()
+        .map(|r| String::from_utf8_lossy(r.as_bytes()).into_owned())
+        .unwrap_or_else(|| status.canonical_reason().unwrap_or("").to_owned());
+    let head = if withhold {
+        ResponseHead {
+            url_list: url_list.iter().map(Url::href).collect(),
+            status: 0,
+            status_text: String::new(),
+            headers: Headers::new(),
+            http_version: version_string(response.version()).into(),
+            response_type,
+        }
+    } else {
+        ResponseHead {
+            url_list: url_list.iter().map(Url::href).collect(),
+            status: status.as_u16(),
+            status_text,
+            headers,
+            http_version: version_string(response.version()).into(),
+            response_type,
+        }
+    };
+    let max = ctx.config.max_body_size;
+    if content_length.is_some_and(|l| l > max) {
+        return Err(NetError::BodyTooLarge);
+    }
+    let mut decoder = content_encoding.and_then(|enc| ContentDecoder::new(&enc, max));
+    let has_body =
+        !withhold && request.method != "HEAD" && !matches!(status.as_u16(), 204 | 205 | 304);
+    if !emit(Event::Head(head)) {
+        return Err(NetError::Cancelled);
+    }
+    if !has_body {
+        return Ok(());
+    }
+
+    let idle = Duration::from_millis(ctx.config.body_idle_timeout_ms);
+    let mut body = response.into_body();
+    let mut received: u64 = 0;
+    loop {
+        let frame = tokio::time::timeout(idle, body.frame())
+            .await
+            .map_err(|_| NetError::Timeout)?;
+        let Some(frame) = frame else { break };
+        let frame = frame.map_err(|e| NetError::Http(e.to_string()))?;
+        let Ok(data) = frame.into_data() else {
+            continue; // trailers
+        };
+        received += data.len() as u64;
+        if received > max {
+            return Err(NetError::BodyTooLarge);
+        }
+        let out = match decoder.as_mut() {
+            Some(d) => d.push(&data)?,
+            None => data.to_vec(),
+        };
+        emit_body(emit, out)?;
+    }
+    if let Some(d) = decoder.as_mut() {
+        emit_body(emit, d.finish()?)?;
+    }
+    Ok(())
+}

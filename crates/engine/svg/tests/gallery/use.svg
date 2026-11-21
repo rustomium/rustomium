@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="320" height="200">
+  <defs>
+    <symbol id="star" viewBox="0 0 100 100">
+      <path d="M50 5 L61 39 L97 39 L68 61 L79 95 L50 74 L21 95 L32 61 L3 39 L39 39 Z"/>
+    </symbol>
+    <g id="pair"><circle cx="10" cy="10" r="8"/><circle cx="30" cy="10" r="8" fill="red"/></g>
+    <symbol id="icon" viewBox="0 0 16 16"><path fill="currentColor" d="M8 0a8 8 0 1 1 0 16A8 8 0 0 1 8 0zm0 3a5 5 0 1 0 0 10A5 5 0 0 0 8 3z"/></symbol>
+    <g id="loop"><use href="#loop"/><rect width="10" height="10" fill="lime"/></g>
+  </defs>
+  <use href="#star" x="10" y="10" width="60" height="60" fill="gold" stroke="black"/>
+  <use xlink:href="#star" x="80" y="10" width="40" height="80" fill="crimson"/>
+  <use href="#pair" x="140" y="20" fill="blue"/>
+  <use href="#pair" x="140" y="50" transform="scale(1.5)" fill="green"/>
+  <g style="color: purple"><use href="#icon" x="220" y="10" width="40" height="40"/></g>
+  <g style="color: darkorange"><use href="#icon" x="270" y="10" width="40" height="40"/></g>
+  <use href="#loop" x="20" y="120"/>
+  <svg x="80" y="110" width="100" height="80" viewBox="0 0 10 10" preserveAspectRatio="xMinYMid meet">
+    <rect width="10" height="10" fill="teal"/><circle cx="10" cy="10" r="5" fill="pink"/>
+  </svg>
+  <svg x="200" y="110" width="100" height="80" viewBox="0 0 10 10" preserveAspectRatio="xMidYMid slice">
+    <rect width="10" height="10" fill="slategray"/><circle cx="5" cy="5" r="4" fill="yellow"/>
+  </svg>
+</svg>

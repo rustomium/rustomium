@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>click</title>
+<style>
+html, body { margin: 0; }
+#button { position: absolute; left: 50px; top: 40px; width: 200px; height: 60px; background: #36c; color: white; font: 20px sans-serif; }
+#button.clicked { background: #e80; }
+#link { position: absolute; left: 50px; top: 150px; font: 20px sans-serif; }
+</style>
+</head>
+<body>
+<div id="button">Click me</div>
+<a id="link" href="second.html">prevented link</a>
+<script>
+  var events = [];
+  var b = document.getElementById('button');
+  ['mousedown', 'mouseup', 'click', 'mouseover', 'mouseenter', 'mousemove', 'pointerdown'].forEach(function (t) {
+    b.addEventListener(t, function (e) {
+      if (events.indexOf(t) < 0) events.push(t);
+      if (t === 'click') {
+        b.className = 'clicked';
+        b.textContent = 'Clicked at ' + e.clientX + ',' + e.clientY + ' offset ' + e.offsetX + ',' + e.offsetY + (e.isTrusted ? ' trusted' : '');
+        document.title = events.join(',') + ' ' + b.textContent;
+      }
+    });
+  });
+  document.getElementById('link').addEventListener('click', function (e) {
+    e.preventDefault();
+    document.title = 'link click prevented';
+  });
+  document.addEventListener('keydown', function (e) {
+    document.title = 'key:' + e.key + ':' + e.code + ':' + e.keyCode + ':' + e.shiftKey;
+  });
+</script>
+</body>
+</html>

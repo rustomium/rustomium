@@ -1,0 +1,1155 @@
+//! Selector matching against the DOM.
+//!
+//! <https://www.w3.org/TR/selectors-4/#match-a-selector-against-an-element>
+//!
+//! Matching is right to left. Failures carry a hint about where matching can
+//! resume (the classic technique of returning "restart from the closest
+//! descendant/later sibling combinator"), which keeps descendant and sibling
+//! combinators from backtracking exponentially. Structural pseudo-classes
+//! use a per-parent index cache, so `:nth-child()` is O(1) per element after
+//! one pass over the siblings. `:has()` results are memoized per element,
+//! descendant `:has(compound)` is computed bottom-up, and the total work
+//! spent in `:has()` per style resolution is bounded ([`HAS_BUDGET`]).
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+
+use rustomium_dom::{Dom, ElementData, Namespace, NodeData, NodeId};
+
+use crate::selectors::{
+    AttrCase, AttrNamespace, AttrOperator, AttrSelector, Combinator, Component, Dir, NthKind,
+    NthSelector, RelativeSelector, Selector,
+};
+
+/// Upper bound on nodes visited by `:has()` per resolution; beyond it,
+/// `:has()` stops matching (protects against pathological pages).
+pub const HAS_BUDGET: u64 = 20_000_000;
+
+/// Dynamic element state (hover, focus, …), supplied by the embedder.
+///
+/// The default implementation of every method reports "no state", which is
+/// what a page without user interaction looks like.
+pub trait ElementStateProvider: std::fmt::Debug {
+    /// The element under the pointer (`:hover` matches it and its ancestors).
+    fn hovered(&self) -> Option<NodeId> {
+        None
+    }
+    /// The element being activated (`:active` matches it and its ancestors).
+    fn active(&self) -> Option<NodeId> {
+        None
+    }
+    /// The focused element (`:focus`, `:focus-within`).
+    fn focused(&self) -> Option<NodeId> {
+        None
+    }
+    /// Whether the focused element should show a focus indicator (`:focus-visible`).
+    fn focus_visible(&self) -> bool {
+        false
+    }
+    /// The document's target element (`:target`).
+    fn target(&self) -> Option<NodeId> {
+        None
+    }
+    /// Overrides checkedness (`:checked`); `None` uses the `checked`/`selected` attributes.
+    fn checked(&self, _element: NodeId) -> Option<bool> {
+        None
+    }
+    /// Overrides custom element definedness (`:defined`); `None` treats
+    /// elements with a valid custom element name as undefined.
+    fn defined(&self, _element: NodeId) -> Option<bool> {
+        None
+    }
+    /// Constraint validity (`:valid` / `:invalid`); `None` makes `:valid`
+    /// match everything and `:invalid` nothing (no form state known).
+    fn validity(&self, _element: NodeId) -> Option<ConstraintValidity> {
+        None
+    }
+    /// Overrides `:placeholder-shown` (the control's current value is
+    /// empty); `None` uses the `value` attribute / text content.
+    fn placeholder_shown(&self, _element: NodeId) -> Option<bool> {
+        None
+    }
+}
+
+/// The constraint-validation state of an element for `:valid` / `:invalid`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConstraintValidity {
+    /// A candidate for constraint validation that satisfies its constraints
+    /// (or a form / fieldset without invalid controls).
+    Valid,
+    /// It does not satisfy its constraints.
+    Invalid,
+    /// Neither `:valid` nor `:invalid` matches.
+    NotApplicable,
+}
+
+/// No dynamic state.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoElementState;
+
+impl ElementStateProvider for NoElementState {}
+
+/// Result of matching part of a complex selector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MatchResult {
+    Matched,
+    NotMatchedRestartFromClosestLaterSibling,
+    NotMatchedRestartFromClosestDescendant,
+    NotMatchedGlobally,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct NthInfo {
+    index: u32,
+    last_index: u32,
+    type_index: u32,
+    type_last_index: u32,
+}
+
+/// Matching state for one document (caches live as long as this does; it
+/// must not outlive DOM changes).
+#[derive(Debug)]
+pub struct MatchingContext<'a> {
+    /// The DOM.
+    pub dom: &'a Dom,
+    /// Whether the document is in quirks mode (class/ID matching is then
+    /// ASCII case-insensitive).
+    pub quirks: bool,
+    /// Dynamic state.
+    pub state: &'a dyn ElementStateProvider,
+    nth_cache: RefCell<Vec<Option<NthInfo>>>,
+    has_cache: RefCell<HashMap<(usize, NodeId), bool>>,
+    has_subtree: RefCell<HashMap<(usize, NodeId), bool>>,
+    has_budget: Cell<u64>,
+    /// The shadow root whose style rules are being matched (`None` for
+    /// the document's): its host is featureless and the top of the
+    /// ancestor chain for combinators.
+    scope: Cell<Option<NodeId>>,
+}
+
+fn is_html(e: &ElementData) -> bool {
+    e.namespace == Some(Namespace::Html)
+}
+
+/// HTML attributes whose values are matched case-insensitively by
+/// attribute selectors without a flag.
+///
+/// <https://html.spec.whatwg.org/multipage/semantics-other.html#case-sensitivity-of-selectors>
+fn html_case_insensitive_attr(name: &str) -> bool {
+    matches!(
+        name,
+        "accept"
+            | "accept-charset"
+            | "align"
+            | "alink"
+            | "axis"
+            | "bgcolor"
+            | "charset"
+            | "checked"
+            | "clear"
+            | "codetype"
+            | "color"
+            | "compact"
+            | "declare"
+            | "defer"
+            | "dir"
+            | "direction"
+            | "disabled"
+            | "enctype"
+            | "face"
+            | "frame"
+            | "hreflang"
+            | "http-equiv"
+            | "lang"
+            | "language"
+            | "link"
+            | "media"
+            | "method"
+            | "multiple"
+            | "nohref"
+            | "noresize"
+            | "noshade"
+            | "nowrap"
+            | "readonly"
+            | "rel"
+            | "rev"
+            | "rules"
+            | "scope"
+            | "scrolling"
+            | "selected"
+            | "shape"
+            | "target"
+            | "text"
+            | "type"
+            | "valign"
+            | "valuetype"
+            | "vlink"
+    )
+}
+
+fn eq_case(a: &str, b: &str, insensitive: bool) -> bool {
+    if insensitive {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
+}
+
+fn is_ascii_ws(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\x0C' | '\r')
+}
+
+impl<'a> MatchingContext<'a> {
+    /// A context for matching in `dom`.
+    pub fn new(dom: &'a Dom, quirks: bool, state: &'a dyn ElementStateProvider) -> Self {
+        MatchingContext {
+            dom,
+            quirks,
+            state,
+            nth_cache: RefCell::new(Vec::new()),
+            has_cache: RefCell::new(HashMap::new()),
+            has_subtree: RefCell::new(HashMap::new()),
+            has_budget: Cell::new(HAS_BUDGET),
+            scope: Cell::new(None),
+        }
+    }
+
+    /// Sets the tree scope of the rules matched next (a shadow root, or
+    /// `None` for the document) and returns the previous one.
+    pub fn set_scope(&self, scope: Option<NodeId>) -> Option<NodeId> {
+        self.scope.replace(scope)
+    }
+
+    /// The host of the current scope.
+    fn scope_host(&self) -> Option<NodeId> {
+        self.scope.get().and_then(|r| self.dom.shadow_host(r))
+    }
+
+    /// Whether `el` is the featureless shadow host of the current scope.
+    fn featureless(&self, el: NodeId) -> bool {
+        self.scope.get().is_some() && self.scope_host() == Some(el)
+    }
+
+    /// The parent element for combinators: the DOM parent element, or the
+    /// (featureless) host for the top-level elements of the scope's shadow
+    /// tree.
+    fn parent_for_matching(&self, el: NodeId) -> Option<NodeId> {
+        if self.featureless(el) {
+            return None;
+        }
+        let p = self.dom.parent(el)?;
+        if self.dom.element(p).is_some() {
+            return Some(p);
+        }
+        match self.scope.get() {
+            Some(root) if root == p => self.dom.shadow_host(root),
+            _ => None,
+        }
+    }
+
+    /// The slot of the current scope that `el` is assigned to (directly
+    /// or through nested slots).
+    fn scoped_slot(&self, el: NodeId) -> Option<NodeId> {
+        let root = self.scope.get()?;
+        let mut cur = el;
+        for _ in 0..64 {
+            let slot = self.dom.assigned_slot(cur)?;
+            if self.dom.containing_shadow_root(slot) == Some(root) {
+                return Some(slot);
+            }
+            cur = slot;
+        }
+        None
+    }
+
+    fn with_scope<R>(&self, scope: Option<NodeId>, f: impl FnOnce() -> R) -> R {
+        let saved = self.scope.replace(scope);
+        let r = f();
+        self.scope.set(saved);
+        r
+    }
+
+    fn element(&self, id: NodeId) -> Option<&'a ElementData> {
+        if !self.dom.contains(id) {
+            return None;
+        }
+        self.dom.element(id)
+    }
+
+    fn prev_element_sibling(&self, id: NodeId) -> Option<NodeId> {
+        let mut cur = self.dom.previous_sibling(id);
+        while let Some(c) = cur {
+            if self.dom.element(c).is_some() {
+                return Some(c);
+            }
+            cur = self.dom.previous_sibling(c);
+        }
+        None
+    }
+
+    fn next_element_sibling(&self, id: NodeId) -> Option<NodeId> {
+        let mut cur = self.dom.next_sibling(id);
+        while let Some(c) = cur {
+            if self.dom.element(c).is_some() {
+                return Some(c);
+            }
+            cur = self.dom.next_sibling(c);
+        }
+        None
+    }
+
+    /// Whether `selector` matches `element` (the pseudo-element part, if
+    /// any, is ignored: the caller decides which pseudo-element it styles).
+    pub fn matches(&self, selector: &Selector, element: NodeId) -> bool {
+        self.matches_complex(&selector.components, 0, element, None) == MatchResult::Matched
+    }
+
+    /// Whether any selector of the list matches.
+    pub fn matches_any(&self, list: &[Selector], element: NodeId) -> bool {
+        list.iter().any(|s| self.matches(s, element))
+    }
+
+    fn matches_complex(
+        &self,
+        comps: &[Component],
+        start: usize,
+        element: NodeId,
+        anchor: Option<NodeId>,
+    ) -> MatchResult {
+        let mut i = start;
+        let featureless = self.featureless(element);
+        while i < comps.len() {
+            match &comps[i] {
+                Component::Combinator(_) => break,
+                c => {
+                    if featureless
+                        && !matches!(
+                            c,
+                            Component::Host(_)
+                                | Component::HostContext(_)
+                                | Component::Is(_)
+                                | Component::Where(_)
+                                | Component::Not(_)
+                                | Component::Always
+                        )
+                    {
+                        return MatchResult::NotMatchedRestartFromClosestLaterSibling;
+                    }
+                    if !self.matches_simple(c, element, anchor) {
+                        return MatchResult::NotMatchedRestartFromClosestLaterSibling;
+                    }
+                }
+            }
+            i += 1;
+        }
+        let Some(Component::Combinator(comb)) = comps.get(i) else {
+            return MatchResult::Matched;
+        };
+        let comb = *comb;
+        let next = i + 1;
+        let candidate_not_found = match comb {
+            Combinator::NextSibling | Combinator::LaterSibling => {
+                MatchResult::NotMatchedRestartFromClosestDescendant
+            }
+            Combinator::Child | Combinator::Descendant | Combinator::Slot => {
+                MatchResult::NotMatchedGlobally
+            }
+        };
+        let scoped = self.scope.get().is_some();
+        let step = |e: NodeId| match comb {
+            Combinator::Child | Combinator::Descendant if scoped => self.parent_for_matching(e),
+            Combinator::Child | Combinator::Descendant => self.dom.parent_element(e),
+            Combinator::NextSibling | Combinator::LaterSibling => {
+                if self.featureless(e) {
+                    None
+                } else {
+                    self.prev_element_sibling(e)
+                }
+            }
+            Combinator::Slot => self.scoped_slot(e),
+        };
+        let mut cur = step(element);
+        loop {
+            let Some(e) = cur else {
+                return candidate_not_found;
+            };
+            let r = self.matches_complex(comps, next, e, anchor);
+            match (r, comb) {
+                (MatchResult::Matched | MatchResult::NotMatchedGlobally, _)
+                | (_, Combinator::NextSibling | Combinator::Slot) => return r,
+                (_, Combinator::Child) => {
+                    return MatchResult::NotMatchedRestartFromClosestDescendant;
+                }
+                (MatchResult::NotMatchedRestartFromClosestDescendant, Combinator::LaterSibling) => {
+                    return r;
+                }
+                _ => {}
+            }
+            cur = step(e);
+        }
+    }
+
+    fn matches_simple(&self, c: &Component, el: NodeId, anchor: Option<NodeId>) -> bool {
+        let Some(e) = self.element(el) else {
+            return false;
+        };
+        match c {
+            Component::Combinator(_) => false,
+            Component::LocalName { name, lower } => {
+                if is_html(e) {
+                    *e.local_name == **lower
+                } else {
+                    *e.local_name == **name
+                }
+            }
+            Component::Namespace(ns) => e.namespace == *ns,
+            Component::Id(id) => e
+                .attribute_ns(None, "id")
+                .is_some_and(|v| eq_case(v, id, self.quirks)),
+            Component::Class(class) => e.attribute_ns(None, "class").is_some_and(|v| {
+                v.split(is_ascii_ws)
+                    .any(|c| !c.is_empty() && eq_case(c, class, self.quirks))
+            }),
+            Component::Attribute(a) => self.matches_attribute(a, e),
+            Component::Root => self
+                .dom
+                .parent(el)
+                .is_some_and(|p| matches!(self.dom.data(p), NodeData::Document(_))),
+            Component::Scope => self
+                .dom
+                .parent(el)
+                .is_some_and(|p| matches!(self.dom.data(p), NodeData::Document(_))),
+            Component::Empty => self.dom.children(el).all(|c| match self.dom.data(c) {
+                NodeData::Element(_) => false,
+                NodeData::Text(t) => t.is_empty(),
+                _ => true,
+            }),
+            Component::Nth(n) => self.matches_nth(n, el, e),
+            Component::OnlyChild => {
+                self.prev_element_sibling(el).is_none() && self.next_element_sibling(el).is_none()
+            }
+            Component::OnlyOfType => {
+                let info = self.nth_info(el);
+                info.type_index == 1 && info.type_last_index == 1
+            }
+            Component::AnyLink => {
+                is_html(e)
+                    && matches!(&*e.local_name, "a" | "area")
+                    && e.attribute_ns(None, "href").is_some()
+            }
+            Component::Hover => self
+                .state
+                .hovered()
+                .is_some_and(|h| self.dom.contains(h) && self.dom.is_inclusive_ancestor(el, h)),
+            Component::Active => self
+                .state
+                .active()
+                .is_some_and(|h| self.dom.contains(h) && self.dom.is_inclusive_ancestor(el, h)),
+            Component::Focus => self.state.focused() == Some(el),
+            Component::FocusVisible => {
+                self.state.focused() == Some(el) && self.state.focus_visible()
+            }
+            Component::FocusWithin => self
+                .state
+                .focused()
+                .is_some_and(|f| self.dom.contains(f) && self.dom.is_inclusive_ancestor(el, f)),
+            Component::Target => self.state.target() == Some(el),
+            Component::Checked => self.is_checked(el, e),
+            Component::Indeterminate => {
+                is_html(e)
+                    && &*e.local_name == "progress"
+                    && e.attribute_ns(None, "value").is_none()
+            }
+            Component::Disabled => self.is_disabled(el, e) == Some(true),
+            Component::Enabled => self.is_disabled(el, e) == Some(false),
+            Component::Required => is_form_input(e) && e.attribute_ns(None, "required").is_some(),
+            Component::Optional => is_form_input(e) && e.attribute_ns(None, "required").is_none(),
+            Component::ReadWrite => self.is_read_write(el, e),
+            Component::ReadOnly => !self.is_read_write(el, e),
+            Component::PlaceholderShown => self
+                .state
+                .placeholder_shown(el)
+                .unwrap_or_else(|| self.placeholder_shown(el, e)),
+            Component::Valid => self
+                .state
+                .validity(el)
+                .is_none_or(|v| v == ConstraintValidity::Valid),
+            Component::Invalid => self.state.validity(el) == Some(ConstraintValidity::Invalid),
+            Component::Default => self.is_checked(el, e),
+            Component::Defined => self
+                .state
+                .defined(el)
+                .unwrap_or_else(|| self.dom.is_defined(el)),
+            Component::Lang(langs) => {
+                let lang = self.lang_of(el);
+                langs.iter().any(|l| lang_matches(lang, l))
+            }
+            Component::Dir(d) => self.dir_of(el) == *d,
+            Component::Heading(levels) => {
+                is_html(e)
+                    && heading_level(&e.local_name)
+                        .is_some_and(|lvl| levels.is_empty() || levels.contains(&lvl))
+            }
+            Component::Modal => self.dom.is_modal(el),
+            Component::PopoverOpen => self.dom.is_popover_showing(el),
+            Component::Open => {
+                is_html(e)
+                    && matches!(&*e.local_name, "details" | "dialog")
+                    && e.attribute_ns(None, "open").is_some()
+            }
+            Component::Never => false,
+            Component::Always => true,
+            Component::Is(list) | Component::Where(list) => list.iter().any(|s| {
+                self.matches_complex(&s.components, 0, el, anchor) == MatchResult::Matched
+            }),
+            Component::Not(list) => !list.iter().any(|s| {
+                self.matches_complex(&s.components, 0, el, anchor) == MatchResult::Matched
+            }),
+            Component::Has(rels) => rels.iter().any(|r| self.matches_has(r, el)),
+            Component::RelativeAnchor => anchor == Some(el),
+            Component::Host(arg) => {
+                self.featureless(el)
+                    && arg
+                        .as_deref()
+                        .is_none_or(|l| self.with_scope(None, || self.matches_any(l, el)))
+            }
+            Component::HostContext(list) => {
+                self.featureless(el)
+                    && self.with_scope(None, || {
+                        let mut cur = Some(el);
+                        while let Some(n) = cur {
+                            if self.dom.element(n).is_some() && self.matches_any(list, n) {
+                                return true;
+                            }
+                            cur = self.dom.parent_or_host(n);
+                        }
+                        false
+                    })
+            }
+            Component::Slotted(list) => self.with_scope(None, || self.matches_any(list, el)),
+        }
+    }
+
+    fn matches_attribute(&self, a: &AttrSelector, e: &ElementData) -> bool {
+        let html = is_html(e);
+        let name: &str = if html { &a.lower_name } else { &a.name };
+        let mut values = e.attributes.iter().filter(|attr| {
+            *attr.local_name == *name
+                && match &a.namespace {
+                    AttrNamespace::None => attr.namespace.is_none(),
+                    AttrNamespace::Any => true,
+                    AttrNamespace::Specific(ns) => attr.namespace.as_ref() == Some(ns),
+                }
+        });
+        let insensitive = match a.case {
+            AttrCase::Insensitive => true,
+            AttrCase::Sensitive => false,
+            AttrCase::Default => html && html_case_insensitive_attr(&a.lower_name),
+        };
+        values.any(|attr| {
+            let v = attr.value.as_str();
+            let want: &str = &a.value;
+            match a.operator {
+                AttrOperator::Exists => true,
+                AttrOperator::Equals => eq_case(v, want, insensitive),
+                AttrOperator::Includes => {
+                    !want.is_empty()
+                        && !want.contains(is_ascii_ws)
+                        && v.split(is_ascii_ws).any(|w| eq_case(w, want, insensitive))
+                }
+                AttrOperator::DashMatch => {
+                    eq_case(v, want, insensitive)
+                        || (v.len() > want.len()
+                            && v.as_bytes()[want.len()] == b'-'
+                            && v.is_char_boundary(want.len())
+                            && eq_case(&v[..want.len()], want, insensitive))
+                }
+                AttrOperator::Prefix => {
+                    !want.is_empty()
+                        && v.len() >= want.len()
+                        && v.is_char_boundary(want.len())
+                        && eq_case(&v[..want.len()], want, insensitive)
+                }
+                AttrOperator::Suffix => {
+                    !want.is_empty()
+                        && v.len() >= want.len()
+                        && v.is_char_boundary(v.len() - want.len())
+                        && eq_case(&v[v.len() - want.len()..], want, insensitive)
+                }
+                AttrOperator::Substring => {
+                    !want.is_empty()
+                        && if insensitive {
+                            v.to_ascii_lowercase().contains(&want.to_ascii_lowercase())
+                        } else {
+                            v.contains(want)
+                        }
+                }
+            }
+        })
+    }
+
+    fn nth_info(&self, el: NodeId) -> NthInfo {
+        let idx = el.index() as usize;
+        if let Some(Some(info)) = self.nth_cache.borrow().get(idx) {
+            return *info;
+        }
+        // Fill the cache for all element siblings at once.
+        let Some(parent) = self.dom.parent(el) else {
+            return NthInfo {
+                index: 1,
+                last_index: 1,
+                type_index: 1,
+                type_last_index: 1,
+            };
+        };
+        let children: Vec<NodeId> = self.dom.element_children(parent).collect();
+        let n = children.len() as u32;
+        let mut type_counts: HashMap<(Option<&Namespace>, &str), u32> = HashMap::new();
+        let mut infos: Vec<NthInfo> = Vec::with_capacity(children.len());
+        for (i, &c) in children.iter().enumerate() {
+            let e = self.dom.element(c);
+            let key = e.map(|e| (e.namespace.as_ref(), &*e.local_name));
+            let ti = key.map_or(1, |k| {
+                let t = type_counts.entry(k).or_insert(0);
+                *t += 1;
+                *t
+            });
+            infos.push(NthInfo {
+                index: i as u32 + 1,
+                last_index: n - i as u32,
+                type_index: ti,
+                type_last_index: 0,
+            });
+        }
+        for (info, &c) in infos.iter_mut().zip(&children) {
+            let e = self.dom.element(c);
+            let total = e
+                .map(|e| (e.namespace.as_ref(), &*e.local_name))
+                .and_then(|k| type_counts.get(&k).copied())
+                .unwrap_or(1);
+            info.type_last_index = total - info.type_index + 1;
+        }
+        let mut cache = self.nth_cache.borrow_mut();
+        let max = children
+            .iter()
+            .map(|c| c.index() as usize)
+            .max()
+            .unwrap_or(0);
+        if cache.len() <= max {
+            cache.resize(max + 1, None);
+        }
+        let mut result = NthInfo::default();
+        for (info, &c) in infos.iter().zip(&children) {
+            cache[c.index() as usize] = Some(*info);
+            if c == el {
+                result = *info;
+            }
+        }
+        result
+    }
+
+    fn matches_nth(&self, n: &NthSelector, el: NodeId, _e: &ElementData) -> bool {
+        if let Some(of) = &n.of {
+            // `of S`: count only siblings matching S (computed directly).
+            if !self.matches_any(of, el) {
+                return false;
+            }
+            let mut index = 1i64;
+            let mut cur = el;
+            loop {
+                let sib = match n.kind {
+                    NthKind::LastChild => self.next_element_sibling(cur),
+                    _ => self.prev_element_sibling(cur),
+                };
+                let Some(s) = sib else { break };
+                if self.matches_any(of, s) {
+                    index += 1;
+                }
+                cur = s;
+            }
+            return n.matches_index(index);
+        }
+        let info = self.nth_info(el);
+        let index = match n.kind {
+            NthKind::Child => info.index,
+            NthKind::LastChild => info.last_index,
+            NthKind::OfType => info.type_index,
+            NthKind::LastOfType => info.type_last_index,
+        };
+        n.matches_index(i64::from(index))
+    }
+
+    fn is_checked(&self, el: NodeId, e: &ElementData) -> bool {
+        if let Some(c) = self.state.checked(el) {
+            return c;
+        }
+        if !is_html(e) {
+            return false;
+        }
+        match &*e.local_name {
+            "input" => {
+                let ty = e.attribute_ns(None, "type").unwrap_or("");
+                (ty.eq_ignore_ascii_case("checkbox") || ty.eq_ignore_ascii_case("radio"))
+                    && e.attribute_ns(None, "checked").is_some()
+            }
+            "option" => e.attribute_ns(None, "selected").is_some(),
+            _ => false,
+        }
+    }
+
+    /// `Some(disabled)` for elements that can be disabled, `None` otherwise.
+    ///
+    /// <https://html.spec.whatwg.org/multipage/semantics-other.html#concept-element-disabled>
+    fn is_disabled(&self, el: NodeId, e: &ElementData) -> Option<bool> {
+        if !is_html(e) {
+            return None;
+        }
+        let name = &*e.local_name;
+        if !matches!(
+            name,
+            "button" | "input" | "select" | "textarea" | "optgroup" | "option" | "fieldset"
+        ) {
+            return None;
+        }
+        if e.attribute_ns(None, "disabled").is_some() {
+            return Some(true);
+        }
+        match name {
+            "option" => {
+                let parent = self.dom.parent_element(el);
+                Some(parent.and_then(|p| self.element(p)).is_some_and(|p| {
+                    p.is_html("optgroup") && p.attribute_ns(None, "disabled").is_some()
+                }))
+            }
+            "optgroup" => Some(false),
+            _ => {
+                // Inside a disabled fieldset, unless in its first legend.
+                let mut child = el;
+                for anc in self.dom.ancestors(el) {
+                    if let Some(a) = self.element(anc)
+                        && a.is_html("fieldset")
+                        && a.attribute_ns(None, "disabled").is_some()
+                    {
+                        let first_legend = self
+                            .dom
+                            .element_children(anc)
+                            .find(|&c| self.element(c).is_some_and(|c| c.is_html("legend")));
+                        if first_legend != Some(child) {
+                            return Some(true);
+                        }
+                    }
+                    child = anc;
+                }
+                Some(false)
+            }
+        }
+    }
+
+    fn is_read_write(&self, el: NodeId, e: &ElementData) -> bool {
+        if !is_html(e) {
+            return false;
+        }
+        match &*e.local_name {
+            "input" => {
+                let ty = e
+                    .attribute_ns(None, "type")
+                    .unwrap_or("text")
+                    .to_ascii_lowercase();
+                let text_like = matches!(
+                    ty.as_str(),
+                    "text"
+                        | "search"
+                        | "url"
+                        | "tel"
+                        | "email"
+                        | "password"
+                        | "date"
+                        | "month"
+                        | "week"
+                        | "time"
+                        | "datetime-local"
+                        | "number"
+                        | ""
+                ) || !matches!(
+                    ty.as_str(),
+                    "hidden"
+                        | "checkbox"
+                        | "radio"
+                        | "file"
+                        | "submit"
+                        | "image"
+                        | "reset"
+                        | "button"
+                        | "range"
+                        | "color"
+                ) && !ty.is_empty();
+                text_like
+                    && e.attribute_ns(None, "readonly").is_none()
+                    && self.is_disabled(el, e) != Some(true)
+            }
+            "textarea" => {
+                e.attribute_ns(None, "readonly").is_none() && self.is_disabled(el, e) != Some(true)
+            }
+            _ => {
+                // contenteditable (inherited unless "false").
+                for anc in std::iter::once(el).chain(self.dom.ancestors(el)) {
+                    if let Some(a) = self.element(anc)
+                        && let Some(v) = a.attribute_ns(None, "contenteditable")
+                    {
+                        return !v.eq_ignore_ascii_case("false");
+                    }
+                }
+                false
+            }
+        }
+    }
+
+    fn placeholder_shown(&self, el: NodeId, e: &ElementData) -> bool {
+        if !is_html(e) || e.attribute_ns(None, "placeholder").is_none() {
+            return false;
+        }
+        match &*e.local_name {
+            "input" => e.attribute_ns(None, "value").is_none_or(str::is_empty),
+            "textarea" => self
+                .dom
+                .children(el)
+                .all(|c| self.dom.character_data(c).is_none_or(str::is_empty)),
+            _ => false,
+        }
+    }
+
+    /// The element's language (from `lang`/`xml:lang` on it or an ancestor).
+    pub fn lang_of(&self, el: NodeId) -> &'a str {
+        for anc in std::iter::once(el).chain(self.dom.ancestors(el)) {
+            if let Some(a) = self.element(anc) {
+                if let Some(v) = a.attribute_ns(Some(&Namespace::Xml), "lang") {
+                    return v;
+                }
+                if is_html(a)
+                    && let Some(v) = a.attribute_ns(None, "lang")
+                {
+                    return v;
+                }
+            }
+        }
+        ""
+    }
+
+    /// The element's directionality (from `dir` attributes; `auto` is treated as `ltr`).
+    pub fn dir_of(&self, el: NodeId) -> Dir {
+        for anc in std::iter::once(el).chain(self.dom.ancestors(el)) {
+            if let Some(a) = self.element(anc)
+                && let Some(v) = a.attribute_ns(None, "dir")
+            {
+                if v.eq_ignore_ascii_case("rtl") {
+                    return Dir::Rtl;
+                }
+                if v.eq_ignore_ascii_case("ltr") || v.eq_ignore_ascii_case("auto") {
+                    return Dir::Ltr;
+                }
+            }
+        }
+        Dir::Ltr
+    }
+
+    fn spend(&self, n: u64) -> bool {
+        let left = self.has_budget.get();
+        if left < n {
+            self.has_budget.set(0);
+            return false;
+        }
+        self.has_budget.set(left - n);
+        true
+    }
+
+    fn matches_has(&self, rel: &RelativeSelector, el: NodeId) -> bool {
+        let key = (rel as *const RelativeSelector as usize, el);
+        if let Some(&r) = self.has_cache.borrow().get(&key) {
+            return r;
+        }
+        let r = self.compute_has(rel, el);
+        self.has_cache.borrow_mut().insert(key, r);
+        r
+    }
+
+    fn compute_has(&self, rel: &RelativeSelector, el: NodeId) -> bool {
+        let comps = &rel.selector.components;
+        // Single compound (`:has(> img)`, `:has(img)`, `:has(+ p)`)?
+        let compound_len = comps.len() - 2;
+        let simple = !comps[..compound_len]
+            .iter()
+            .any(|c| matches!(c, Component::Combinator(_)));
+        let compound = &comps[..compound_len];
+        let matches_compound =
+            |n: NodeId| compound.iter().all(|c| self.matches_simple(c, n, Some(el)));
+        if simple {
+            match rel.combinator {
+                Combinator::Child => {
+                    return self
+                        .dom
+                        .element_children(el)
+                        .any(|c| self.spend(1) && matches_compound(c));
+                }
+                Combinator::NextSibling => {
+                    return self.next_element_sibling(el).is_some_and(matches_compound);
+                }
+                Combinator::LaterSibling => {
+                    let mut cur = self.next_element_sibling(el);
+                    while let Some(s) = cur {
+                        if !self.spend(1) {
+                            return false;
+                        }
+                        if matches_compound(s) {
+                            return true;
+                        }
+                        cur = self.next_element_sibling(s);
+                    }
+                    return false;
+                }
+                Combinator::Descendant => {
+                    // Anchor-independent compound: memoize "subtree contains a match".
+                    if !compound.iter().any(uses_anchor) {
+                        return self.subtree_has(rel, compound, el);
+                    }
+                }
+                Combinator::Slot => return false,
+            }
+        }
+        // General case: test every candidate in scope.
+        let candidates: Box<dyn Iterator<Item = NodeId>> = match rel.combinator {
+            Combinator::Descendant | Combinator::Child => {
+                Box::new(self.dom.descendants(el).skip(1))
+            }
+            Combinator::Slot => return false,
+            Combinator::NextSibling | Combinator::LaterSibling => {
+                let mut sibs = Vec::new();
+                let mut cur = self.next_element_sibling(el);
+                while let Some(s) = cur {
+                    sibs.push(s);
+                    cur = self.next_element_sibling(s);
+                }
+                Box::new(sibs.into_iter().flat_map(move |s| self.dom.descendants(s)))
+            }
+        };
+        for c in candidates {
+            if !self.spend(1) {
+                return false;
+            }
+            if self.dom.element(c).is_some()
+                && self.matches_complex(comps, 0, c, Some(el)) == MatchResult::Matched
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether any descendant of `el` matches `compound` (memoized bottom-up).
+    fn subtree_has(&self, rel: &RelativeSelector, compound: &[Component], el: NodeId) -> bool {
+        let id = rel as *const RelativeSelector as usize;
+        if let Some(&r) = self.has_subtree.borrow().get(&(id, el)) {
+            return r;
+        }
+        // Post-order over the subtree with an explicit stack.
+        let mut stack: Vec<(NodeId, bool)> = vec![(el, false)];
+        while let Some((n, children_done)) = stack.pop() {
+            if self.has_subtree.borrow().contains_key(&(id, n)) {
+                continue;
+            }
+            if !children_done {
+                stack.push((n, true));
+                for c in self.dom.element_children(n) {
+                    if !self.has_subtree.borrow().contains_key(&(id, c)) {
+                        stack.push((c, false));
+                    }
+                }
+                continue;
+            }
+            if !self.spend(1) {
+                return false;
+            }
+            let r = self.dom.element_children(n).any(|c| {
+                compound.iter().all(|s| self.matches_simple(s, c, None))
+                    || self
+                        .has_subtree
+                        .borrow()
+                        .get(&(id, c))
+                        .copied()
+                        .unwrap_or(false)
+            });
+            self.has_subtree.borrow_mut().insert((id, n), r);
+        }
+        self.has_subtree
+            .borrow()
+            .get(&(id, el))
+            .copied()
+            .unwrap_or(false)
+    }
+}
+
+fn uses_anchor(c: &Component) -> bool {
+    match c {
+        Component::RelativeAnchor => true,
+        Component::Is(l) | Component::Where(l) | Component::Not(l) => {
+            l.iter().any(|s| s.components.iter().any(uses_anchor))
+        }
+        Component::Nth(n) => {
+            n.of.as_deref()
+                .is_some_and(|l| l.iter().any(|s| s.components.iter().any(uses_anchor)))
+        }
+        _ => false,
+    }
+}
+
+fn is_form_input(e: &ElementData) -> bool {
+    is_html(e) && matches!(&*e.local_name, "input" | "select" | "textarea")
+}
+
+fn heading_level(name: &str) -> Option<i32> {
+    match name {
+        "h1" => Some(1),
+        "h2" => Some(2),
+        "h3" => Some(3),
+        "h4" => Some(4),
+        "h5" => Some(5),
+        "h6" => Some(6),
+        _ => None,
+    }
+}
+
+/// `:lang()` matching (extended filtering, simplified): `en` matches `en`
+/// and `en-US`; `*` matches any non-empty language; `*-CH` matches any
+/// language with that subtag.
+fn lang_matches(lang: &str, range: &str) -> bool {
+    if range == "*" {
+        return !lang.is_empty();
+    }
+    if let Some(sub) = range.strip_prefix("*-") {
+        return lang.split('-').skip(1).any(|s| s.eq_ignore_ascii_case(sub));
+    }
+    if range.is_empty() {
+        return lang.is_empty();
+    }
+    lang.len() >= range.len()
+        && lang.is_char_boundary(range.len())
+        && lang[..range.len()].eq_ignore_ascii_case(range)
+        && (lang.len() == range.len() || lang.as_bytes()[range.len()] == b'-')
+}
+
+/// A counting Bloom filter of the current element's ancestors' tag names,
+/// IDs and classes, used to reject descendant selectors quickly.
+#[derive(Debug, Clone)]
+pub struct AncestorFilter {
+    counts: Vec<u8>,
+}
+
+const FILTER_BITS: usize = 4096;
+
+/// Hashes a selector key (case-folded) for the [`AncestorFilter`].
+pub fn filter_hash(kind: u8, s: &str) -> u32 {
+    // FNV-1a over a kind byte and the ASCII-lowercased string.
+    let mut h: u32 = 0x811c_9dc5;
+    for b in std::iter::once(kind).chain(s.bytes().map(|b| b.to_ascii_lowercase())) {
+        h ^= u32::from(b);
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    h
+}
+
+impl Default for AncestorFilter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AncestorFilter {
+    /// An empty filter.
+    pub fn new() -> Self {
+        AncestorFilter {
+            counts: vec![0; FILTER_BITS],
+        }
+    }
+
+    fn slots(h: u32) -> [usize; 2] {
+        [
+            (h as usize) & (FILTER_BITS - 1),
+            ((h >> 16) as usize) & (FILTER_BITS - 1),
+        ]
+    }
+
+    fn element_hashes(e: &ElementData, out: &mut Vec<u32>) {
+        out.push(filter_hash(b't', &e.local_name));
+        if let Some(id) = e.attribute_ns(None, "id") {
+            out.push(filter_hash(b'#', id));
+        }
+        if let Some(class) = e.attribute_ns(None, "class") {
+            for c in class.split(is_ascii_ws).filter(|c| !c.is_empty()) {
+                out.push(filter_hash(b'.', c));
+            }
+        }
+    }
+
+    /// Adds an element (when descending into its children).
+    pub fn push(&mut self, e: &ElementData) {
+        let mut hs = Vec::new();
+        Self::element_hashes(e, &mut hs);
+        for h in hs {
+            for s in Self::slots(h) {
+                self.counts[s] = self.counts[s].saturating_add(1);
+            }
+        }
+    }
+
+    /// Removes an element previously pushed.
+    pub fn pop(&mut self, e: &ElementData) {
+        let mut hs = Vec::new();
+        Self::element_hashes(e, &mut hs);
+        for h in hs {
+            for s in Self::slots(h) {
+                // Saturated counters stay (never cause false negatives).
+                if self.counts[s] != u8::MAX {
+                    self.counts[s] = self.counts[s].saturating_sub(1);
+                }
+            }
+        }
+    }
+
+    /// Whether `h` may be present.
+    pub fn may_contain(&self, h: u32) -> bool {
+        Self::slots(h).iter().all(|&s| self.counts[s] > 0)
+    }
+}
+
+/// Hashes of simple selectors that must match some ancestor for `selector`
+/// to match (taken from compounds reached through descendant/child
+/// combinators only), at most four.
+pub fn ancestor_hashes(selector: &Selector) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut in_ancestor = false;
+    let mut skip_compound = false;
+    for c in &selector.components {
+        match c {
+            Component::Combinator(
+                Combinator::Descendant | Combinator::Child | Combinator::Slot,
+            ) => {
+                in_ancestor = true;
+                skip_compound = false;
+            }
+            Component::Combinator(_) => {
+                // Sibling compounds aren't ancestors; but compounds further left
+                // through descendant/child combinators still are ancestors of
+                // the sibling, hence of the element.
+                skip_compound = true;
+            }
+            _ if !in_ancestor || skip_compound => {}
+            Component::LocalName { lower, .. } => out.push(filter_hash(b't', lower)),
+            Component::Id(id) => out.push(filter_hash(b'#', id)),
+            Component::Class(class) => out.push(filter_hash(b'.', class)),
+            _ => {}
+        }
+        if out.len() >= 4 {
+            break;
+        }
+    }
+    out
+}

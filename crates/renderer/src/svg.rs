@@ -1,0 +1,444 @@
+//! SVG in the renderer, on top of `rustomium-svg`:
+//!
+//! - **SVG images** (`<img src=*.svg>`, CSS `url(*.svg)` backgrounds,
+//!   masks and list images) are parsed once when decoded. Decoding yields
+//!   a raster at the natural size (used for layout's natural size and as
+//!   a fallback) and registers the parsed document under the raster's
+//!   image id ([`register`]). Paint then asks for **vector** content:
+//!   `<img>` is drawn from the SVG's display list at the concrete object
+//!   size (crisp at any zoom or device scale, honouring the SVG's own
+//!   `preserveAspectRatio`), and CSS images are re-rasterized for each
+//!   tile size at the device scale (cached), since background tiling
+//!   works on bitmaps.
+//! - **Inline `<svg>`** roots are replaced boxes; `Provider` renders
+//!   their content (with the document's computed styles, fonts and id
+//!   map) as a vector display list into the content box.
+//! - `<image>` elements inside SVG load `data:` URLs, and (inline SVG
+//!   only) URLs fetched like CSS images (`image_hrefs`).
+
+use std::cell::{OnceCell, RefCell};
+use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+
+use rustomium_dom::{Dom, Namespace, NodeId};
+use rustomium_gfx::{DisplayList, Image, RgbaImage};
+use rustomium_paint::ImageProvider;
+use rustomium_style::ComputedStyles;
+use rustomium_svg::{IdMap, ImageLoader, RenderOptions, SvgImage};
+use rustomium_text::FontContext;
+
+/// Most SVG documents kept for vector rendering.
+const MAX_DOCUMENTS: usize = 512;
+/// Most source bytes kept for vector rendering.
+const MAX_DOCUMENT_BYTES: usize = 64 * 1024 * 1024;
+/// Most re-rasterized CSS images (and `data:` images) cached.
+const MAX_RASTERS: usize = 256;
+/// Most pixels of cached rasters.
+const MAX_RASTER_PIXELS: u64 = 64 * 1024 * 1024;
+
+/// Whether `bytes` look like an SVG document.
+pub fn sniff(bytes: &[u8]) -> bool {
+    rustomium_svg::sniff(bytes)
+}
+
+/// The natural dimensions of an SVG image: its root's `width`, `height`
+/// (absolute lengths only) and aspect ratio, each if given (CSS Images 3
+/// §4.1: an SVG with only a `viewBox` has a natural aspect ratio but no
+/// natural size).
+pub fn natural_size(bytes: &[u8]) -> (Option<f32>, Option<f32>, Option<f32>) {
+    if !sniff(bytes) {
+        return (None, None, None);
+    }
+    match SvgImage::parse(bytes) {
+        Some(svg) => {
+            let n = svg.natural_size();
+            (n.width, n.height, n.ratio)
+        }
+        None => (None, None, None),
+    }
+}
+
+/// The natural aspect ratio of an SVG image that has a `viewBox` but no
+/// `width`/`height` (no natural size), if that is the case.
+pub fn ratio_only(bytes: &[u8]) -> Option<f32> {
+    match natural_size(bytes) {
+        (None, None, Some(r)) => Some(r),
+        _ => None,
+    }
+}
+
+/// Rasterizes an SVG document at its natural size (an image with only a
+/// ratio at its `viewBox` size, else 300×150) at 1x.
+pub fn rasterize(bytes: &[u8]) -> Option<RgbaImage> {
+    let svg = SvgImage::parse(bytes)?;
+    raster_of(&svg)
+}
+
+fn raster_of(svg: &SvgImage) -> Option<RgbaImage> {
+    let (w, h) = svg.raster_size();
+    // A natural size that rounds to nothing (an extreme ratio) paints
+    // nothing, like an image that failed to load.
+    if !(w >= 0.5 && h >= 0.5) {
+        return None;
+    }
+    let (w, h) = (w.min(4096.0), h.min(4096.0));
+    let loader = DataUrls;
+    let options = RenderOptions {
+        images: Some(&loader),
+        ..RenderOptions::default()
+    };
+    // Pixel size = the (rounded up) natural size, so layout sees it.
+    let pw = w.ceil();
+    let ph = h.ceil();
+    svg.rasterize(pw, ph, 1.0, &options)
+}
+
+/// Decodes an SVG image: the raster at its natural size (registered for
+/// vector rendering, see [`vector_source`]) and its ratio when it has no
+/// natural size.
+pub fn decode(bytes: &[u8]) -> Option<(Image, Option<f32>)> {
+    let svg = SvgImage::parse(bytes)?;
+    let raster = raster_of(&svg)?;
+    let n = svg.natural_size();
+    let ratio = match (n.width, n.height, n.ratio) {
+        (None, None, Some(r)) => Some(r),
+        _ => None,
+    };
+    let image = Image::from_rgba(raster);
+    register(&image, Arc::new(svg), bytes.len());
+    Some((image, ratio))
+}
+
+struct Registry {
+    docs: HashMap<u64, (Arc<SvgImage>, usize)>,
+    order: VecDeque<u64>,
+    bytes: usize,
+    rasters: HashMap<RasterKey, Image>,
+    raster_order: VecDeque<RasterKey>,
+    raster_pixels: u64,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum RasterKey {
+    /// A re-rasterized image: id and pixel size.
+    Sized(u64, u32, u32),
+    /// A decoded `data:` URL (hash of the URL).
+    Data(u64),
+}
+
+static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(|| {
+    Mutex::new(Registry {
+        docs: HashMap::new(),
+        order: VecDeque::new(),
+        bytes: 0,
+        rasters: HashMap::new(),
+        raster_order: VecDeque::new(),
+        raster_pixels: 0,
+    })
+});
+
+fn registry() -> std::sync::MutexGuard<'static, Registry> {
+    REGISTRY.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Remembers the SVG document an image was rasterized from.
+pub fn register(image: &Image, svg: Arc<SvgImage>, source_len: usize) {
+    let mut r = registry();
+    if r.docs.contains_key(&image.id()) {
+        return;
+    }
+    r.docs.insert(image.id(), (svg, source_len));
+    r.order.push_back(image.id());
+    r.bytes += source_len;
+    while r.order.len() > MAX_DOCUMENTS || r.bytes > MAX_DOCUMENT_BYTES {
+        let Some(old) = r.order.pop_front() else {
+            break;
+        };
+        if let Some((_, len)) = r.docs.remove(&old) {
+            r.bytes -= len;
+        }
+    }
+}
+
+/// The SVG document `image` was rasterized from, if it is one.
+pub fn vector_source(image: &Image) -> Option<Arc<SvgImage>> {
+    registry().docs.get(&image.id()).map(|(s, _)| s.clone())
+}
+
+fn cached_raster(key: &RasterKey) -> Option<Image> {
+    registry().rasters.get(key).cloned()
+}
+
+fn cache_raster(key: RasterKey, image: Image) {
+    let mut r = registry();
+    let px = u64::from(image.width()) * u64::from(image.height());
+    if r.rasters.insert(key.clone(), image).is_none() {
+        r.raster_order.push_back(key);
+        r.raster_pixels += px;
+    }
+    while r.raster_order.len() > MAX_RASTERS || r.raster_pixels > MAX_RASTER_PIXELS {
+        let Some(old) = r.raster_order.pop_front() else {
+            break;
+        };
+        if let Some(i) = r.rasters.remove(&old) {
+            r.raster_pixels -= u64::from(i.width()) * u64::from(i.height());
+        }
+    }
+}
+
+fn hash(s: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
+/// Loads `data:` URL images for `<image>` elements.
+struct DataUrls;
+
+fn data_image(href: &str) -> Option<Image> {
+    let href = href.trim();
+    if !href.starts_with("data:") {
+        return None;
+    }
+    let key = RasterKey::Data(hash(href));
+    if let Some(i) = cached_raster(&key) {
+        return Some(i);
+    }
+    let url = rustomium_url::Url::parse(href).ok()?;
+    let data = rustomium_net::data_url::process(&url)?;
+    // Nested SVG images are rasterized (not followed as vectors).
+    let decoded = crate::image_decode::decode(&data.body).ok()?;
+    let image = Image::from_rgba(decoded);
+    cache_raster(key, image.clone());
+    Some(image)
+}
+
+impl ImageLoader for DataUrls {
+    fn image(&self, href: &str) -> Option<Image> {
+        data_image(href)
+    }
+}
+
+/// `<image>` sources of inline SVG: `data:` URLs, else images fetched
+/// like CSS images (by the URL as written).
+struct InlineImages<'a> {
+    css_images: &'a HashMap<Arc<str>, Image>,
+}
+
+impl ImageLoader for InlineImages<'_> {
+    fn image(&self, href: &str) -> Option<Image> {
+        data_image(href).or_else(|| self.css_images.get(href.trim()).cloned())
+    }
+}
+
+/// The `href`s of `<image>` elements in inline SVG that need fetching
+/// (not `data:` URLs), to load with the CSS image loader.
+pub(crate) fn image_hrefs(dom: &Dom, document: NodeId) -> Vec<Arc<str>> {
+    let mut out: Vec<Arc<str>> = Vec::new();
+    for n in dom.descendants(document) {
+        let Some(e) = dom.element(n) else { continue };
+        if e.namespace != Some(Namespace::Svg) || &*e.local_name != "image" {
+            continue;
+        }
+        let href = e
+            .attribute_ns(None, "href")
+            .or_else(|| e.attribute_ns(Some(&Namespace::XLink), "href"))
+            .map(str::trim);
+        if let Some(h) = href
+            && !h.is_empty()
+            && !h.starts_with("data:")
+            && !out.iter().any(|o| &**o == h)
+        {
+            out.push(h.into());
+        }
+        if out.len() >= 256 {
+            break;
+        }
+    }
+    out
+}
+
+/// The paint-time image provider: wraps the engine's raster images and
+/// adds vector content for inline `<svg>` and SVG images.
+pub(crate) struct Provider<'a> {
+    pub(crate) base: &'a dyn ImageProvider,
+    pub(crate) dom: &'a Dom,
+    pub(crate) document: NodeId,
+    pub(crate) styles: Option<&'a ComputedStyles>,
+    pub(crate) fonts: &'a Rc<RefCell<FontContext>>,
+    pub(crate) css_images: &'a HashMap<Arc<str>, Image>,
+    /// Device pixels per CSS px.
+    pub(crate) scale: f32,
+    ids: OnceCell<IdMap>,
+}
+
+impl<'a> Provider<'a> {
+    pub(crate) fn new(
+        base: &'a dyn ImageProvider,
+        dom: &'a Dom,
+        document: NodeId,
+        styles: Option<&'a ComputedStyles>,
+        fonts: &'a Rc<RefCell<FontContext>>,
+        css_images: &'a HashMap<Arc<str>, Image>,
+        scale: f32,
+    ) -> Self {
+        Provider {
+            base,
+            dom,
+            document,
+            styles,
+            fonts,
+            css_images,
+            scale,
+            ids: OnceCell::new(),
+        }
+    }
+
+    fn is_inline_svg(&self, node: NodeId) -> bool {
+        self.dom
+            .element(node)
+            .is_some_and(|e| e.namespace == Some(Namespace::Svg) && &*e.local_name == "svg")
+    }
+}
+
+impl ImageProvider for Provider<'_> {
+    fn image(&self, node: NodeId) -> Option<Image> {
+        self.base.image(node)
+    }
+
+    fn css_image(&self, url: &str) -> Option<Image> {
+        self.base.css_image(url)
+    }
+
+    fn vector_image(&self, node: NodeId, width: f32, height: f32) -> Option<Arc<DisplayList>> {
+        if self.is_inline_svg(node) {
+            let styles = self.styles?;
+            let ids = self
+                .ids
+                .get_or_init(|| IdMap::build(self.dom, self.document));
+            let loader = InlineImages {
+                css_images: self.css_images,
+            };
+            let options = RenderOptions {
+                fonts: Some(&**self.fonts),
+                images: Some(&loader),
+                document_url: None,
+                raster_scale: self.scale,
+            };
+            let list =
+                rustomium_svg::render_inline(self.dom, node, styles, ids, width, height, &options);
+            return Some(Arc::new(list));
+        }
+        let image = self.base.image(node)?;
+        let svg = vector_source(&image)?;
+        let loader = DataUrls;
+        let options = RenderOptions {
+            fonts: Some(&**self.fonts),
+            images: Some(&loader),
+            document_url: None,
+            raster_scale: self.scale,
+        };
+        Some(Arc::new(svg.render(width, height, &options)))
+    }
+
+    fn css_image_sized(&self, url: &str, width: f32, height: f32) -> Option<Image> {
+        let image = self.base.css_image(url)?;
+        let svg = vector_source(&image)?;
+        let scale = if self.scale > 0.0 { self.scale } else { 1.0 };
+        let pw = (width * scale).ceil();
+        let ph = (height * scale).ceil();
+        if !(pw >= 1.0 && ph >= 1.0 && pw.is_finite() && ph.is_finite()) {
+            return None;
+        }
+        let key = RasterKey::Sized(image.id(), pw as u32, ph as u32);
+        if let Some(i) = cached_raster(&key) {
+            return Some(i);
+        }
+        let loader = DataUrls;
+        let options = RenderOptions {
+            images: Some(&loader),
+            raster_scale: scale,
+            ..RenderOptions::default()
+        };
+        // Rendered at the tile size in CSS px, rasterized at the scale.
+        let raster = svg.rasterize(pw / scale, ph / scale, scale, &options)?;
+        let out = Image::from_rgba(raster);
+        cache_raster(key, out.clone());
+        Some(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rasterizes_a_simple_icon() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10" viewBox="0 0 40 20">
+            <rect width="20" height="20" fill="#f00"/>
+            <circle cx="30" cy="10" r="8" style="fill: blue"/>
+            <path d="M0 0" fill="none" stroke="lime"/>
+        </svg>"##;
+        assert!(sniff(svg));
+        let img = rasterize(svg).expect("rasterized");
+        assert_eq!((img.width, img.height), (20, 10));
+        assert_eq!(img.pixel(4, 5), [255, 0, 0, 255]);
+        assert_eq!(img.pixel(15, 5)[2], 255);
+        assert_eq!(img.pixel(10, 0)[3], 0);
+        assert!(rasterize(b"<html></html>").is_none());
+        assert!(!sniff(b"\x89PNG"));
+    }
+
+    #[test]
+    fn natural_dimensions() {
+        let ratio = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"/>"#;
+        assert_eq!(natural_size(ratio), (None, None, Some(2.0)));
+        assert_eq!(ratio_only(ratio), Some(2.0));
+        let sized = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" viewBox="0 0 40 20"/>"#;
+        assert_eq!(natural_size(sized), (Some(10.0), None, Some(2.0)));
+        assert_eq!(ratio_only(sized), None);
+        let pct = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100%" viewBox="0 0 1 4"/>"#;
+        assert_eq!(ratio_only(pct), Some(0.25));
+        assert_eq!(ratio_only(b"not svg"), None);
+    }
+
+    #[test]
+    fn decoded_images_keep_their_vector_source() {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 2"><rect width="4" height="2"/></svg>"#;
+        let (image, ratio) = decode(svg).expect("decoded");
+        assert_eq!(ratio, Some(2.0));
+        assert!(vector_source(&image).is_some());
+        assert!(vector_source(&Image::from_rgba(RgbaImage::new(1, 1))).is_none());
+        // `data:` images inside SVG images.
+        let png = {
+            let mut i = RgbaImage::new(2, 2);
+            i.data.fill(255);
+            i.to_png().expect("png")
+        };
+        let b64 = base64(&png);
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><image width="4" height="4" href="data:image/png;base64,{b64}"/></svg>"#
+        );
+        let img = rasterize(svg.as_bytes()).expect("rasterized");
+        assert_eq!(img.pixel(2, 2), [255, 255, 255, 255]);
+    }
+
+    fn base64(data: &[u8]) -> String {
+        const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for c in data.chunks(3) {
+            let b = [c[0], *c.get(1).unwrap_or(&0), *c.get(2).unwrap_or(&0)];
+            let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+            for i in 0..4 {
+                if i <= c.len() {
+                    out.push(T[((n >> (18 - 6 * i)) & 63) as usize] as char);
+                } else {
+                    out.push('=');
+                }
+            }
+        }
+        out
+    }
+}

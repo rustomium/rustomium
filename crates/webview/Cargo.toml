@@ -1,0 +1,48 @@
+[package]
+name = "rustomium-webview"
+description = "An embeddable web view: show and drive web content in Rust applications with rustOmium's own HTML, CSS and JavaScript engine."
+version = "0.1.0-alpha.1"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["webview", "browser", "html", "embedding", "gui"]
+categories = ["gui", "rendering", "web-programming"]
+# Not yet: every rustomium-* dependency is `publish = false` (see README).
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+default = ["gpu", "network", "intl", "temporal"]
+# Render into wgpu textures with Vello (`WebView::render_to_texture`).
+# Without it there is no wgpu in the dependency tree (CPU pixels only).
+gpu = ["rustomium-gfx/gpu"]
+# HTTP(S) loading (hyper + rustls). Without it only `load_html`, `data:`,
+# `about:blank`, `file:` and custom schemes load.
+network = ["rustomium-net/http"]
+# ECMA-402 `Intl` in page JavaScript (forwards to oxide-js's `intl`; ICU4X
+# data, most of the JS engine's size).
+intl = ["oxide-js/intl"]
+# The `Temporal` global in page JavaScript (forwards to oxide-js's `temporal`).
+temporal = ["oxide-js/temporal"]
+
+[dependencies]
+oxide-js.workspace = true
+rustomium-gfx.workspace = true
+rustomium-ipc.workspace = true
+rustomium-net.workspace = true
+rustomium-renderer.workspace = true
+rustomium-url.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+pollster.workspace = true
+winit.workspace = true
+
+[[example]]
+name = "winit_browser"
+required-features = ["gpu"]

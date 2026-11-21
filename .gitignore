@@ -1,0 +1,9 @@
+/target
+**/*.rs.bk
+*.pdb
+/tests/wpt-results/
+.DS_Store
+/tests/third_party/
+
+# Design documents are kept locally for now (not tracked).
+/docs/

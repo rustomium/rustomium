@@ -1,0 +1,1165 @@
+//! RegExp objects ([§22.2](https://tc39.es/ecma262/#sec-regexp-regular-expression-objects)),
+//! %RegExpStringIteratorPrototype% ([§22.2.9](https://tc39.es/ecma262/#sec-regexp-string-iterator-objects))
+//! and the Annex B `compile` method ([§B.2.4](https://tc39.es/ecma262/#sec-additional-properties-of-the-regexp.prototype-object)).
+//!
+//! The compiled matcher is an [`oxide_js_regexp::Regex`] wrapped in
+//! [`Compiled`] and stored (type-erased) in `RegExpData::matcher`.
+
+use std::rc::Rc;
+
+use oxide_js_regexp::{Flags, Regex};
+use oxide_js_vm::object::RegExpData;
+use oxide_js_vm::shape::attrs;
+use oxide_js_vm::{
+    CallCtx, ErrorType, JsObject, JsResult, JsStr, ObjRef, ObjectKind, PropertyKey, RealmId, Value,
+    Vm,
+};
+
+use crate::string::{code_point_at_units, make_str};
+use crate::util::{make_ctor, species_constructor, to_string_tag};
+
+/// Slots tag: RegExp String Iterator [matcher, string, global, fullUnicode, done].
+const REGEXP_STRING_ITER: u32 = 150;
+/// Slots tag: legacy RegExp static properties of a realm (Annex B legacy
+/// features proposal): [input, lastMatch, lastParen, leftContext,
+/// rightContext, $1..$9]; `Value::Empty` = invalidated.
+const LEGACY_STATICS: u32 = 151;
+const LEGACY_SLOTS: usize = 14;
+
+/// Per-exec backtracking budget of the matcher.
+const MATCH_BUDGET: u64 = 50_000_000;
+
+/// A compiled pattern plus derived data cached for `exec`.
+#[derive(Debug)]
+struct Compiled {
+    re: Regex,
+    /// Group name for each capture index (index 0 unused).
+    names: Vec<Option<JsStr>>,
+    has_groups: bool,
+    /// `[[Realm]]` of the RegExp object (legacy features).
+    realm: RealmId,
+}
+
+pub(crate) fn init(vm: &mut Vm) {
+    let proto = vm.new_object();
+    vm.intrinsics_mut().regexp_prototype = proto;
+    let c = make_ctor(vm, "RegExp", 2, regexp_ctor, proto);
+    vm.intrinsics_mut().regexp = c;
+    crate::util::species_getter(vm, c);
+    vm.define_method(c, "escape", 1, escape);
+    init_legacy(vm, c);
+
+    let exec_fn = vm.define_method(proto, "exec", 1, exec);
+    vm.intrinsics_mut()
+        .extra
+        .insert("RegExp.prototype.exec", exec_fn);
+    vm.define_method(proto, "test", 1, test);
+    vm.define_method(proto, "toString", 0, to_string);
+    vm.define_method(proto, "compile", 2, compile);
+    vm.define_getter(
+        proto,
+        "dotAll",
+        |vm, c| flag_getter(vm, c, b's', "dotAll"),
+        None,
+    );
+    vm.define_getter(proto, "flags", flags_getter, None);
+    vm.define_getter(
+        proto,
+        "global",
+        |vm, c| flag_getter(vm, c, b'g', "global"),
+        None,
+    );
+    vm.define_getter(
+        proto,
+        "hasIndices",
+        |vm, c| flag_getter(vm, c, b'd', "hasIndices"),
+        None,
+    );
+    vm.define_getter(
+        proto,
+        "ignoreCase",
+        |vm, c| flag_getter(vm, c, b'i', "ignoreCase"),
+        None,
+    );
+    vm.define_getter(
+        proto,
+        "multiline",
+        |vm, c| flag_getter(vm, c, b'm', "multiline"),
+        None,
+    );
+    vm.define_getter(proto, "source", source_getter, None);
+    vm.define_getter(
+        proto,
+        "sticky",
+        |vm, c| flag_getter(vm, c, b'y', "sticky"),
+        None,
+    );
+    vm.define_getter(
+        proto,
+        "unicode",
+        |vm, c| flag_getter(vm, c, b'u', "unicode"),
+        None,
+    );
+    vm.define_getter(
+        proto,
+        "unicodeSets",
+        |vm, c| flag_getter(vm, c, b'v', "unicodeSets"),
+        None,
+    );
+    let k = PropertyKey::Symbol(vm.symbols.match_.clone());
+    vm.define_method(proto, k, 1, symbol_match);
+    let k = PropertyKey::Symbol(vm.symbols.match_all.clone());
+    vm.define_method(proto, k, 1, symbol_match_all);
+    let k = PropertyKey::Symbol(vm.symbols.replace.clone());
+    vm.define_method(proto, k, 2, symbol_replace);
+    let k = PropertyKey::Symbol(vm.symbols.search.clone());
+    vm.define_method(proto, k, 1, symbol_search);
+    let k = PropertyKey::Symbol(vm.symbols.split.clone());
+    vm.define_method(proto, k, 2, symbol_split);
+
+    let ip = vm.intrinsics().iterator_prototype;
+    let rsip = vm.new_object_with(Some(ip), ObjectKind::Ordinary);
+    vm.define_method(rsip, "next", 0, regexp_string_iter_next);
+    to_string_tag(vm, rsip, "RegExp String Iterator");
+    vm.intrinsics_mut()
+        .extra
+        .insert("RegExpStringIteratorPrototype", rsip);
+}
+
+// ------------------------------------------------------------------ helpers
+
+fn key(s: &str) -> PropertyKey {
+    PropertyKey::from_static(s)
+}
+
+/// The compiled matcher and flags of a RegExp object, if initialized.
+fn regexp_parts(vm: &Vm, o: ObjRef) -> Option<(Rc<dyn std::any::Any>, JsStr)> {
+    match &vm.obj(o).kind {
+        ObjectKind::RegExp(d) => d.matcher.clone().map(|m| (m, d.flags.clone())),
+        _ => None,
+    }
+}
+
+fn has_regexp_slot(vm: &Vm, v: &Value) -> bool {
+    matches!(v, Value::Object(o) if matches!(vm.obj(*o).kind, ObjectKind::RegExp(_)))
+}
+
+fn contains_flag(flags: &JsStr, f: u8) -> bool {
+    flags.units().contains(&u16::from(f))
+}
+
+fn syntax_error(vm: &mut Vm, msg: &str) -> oxide_js_vm::Throw {
+    vm.throw_error(ErrorType::Syntax, msg)
+}
+
+/// The `this` object of a RegExp.prototype method, or a TypeError.
+fn this_obj(vm: &mut Vm, c: &CallCtx<'_>, method: &str) -> JsResult<ObjRef> {
+    match &c.this {
+        Value::Object(o) => Ok(*o),
+        _ => Err(vm.type_error(&format!(
+            "RegExp.prototype.{method} called on incompatible receiver"
+        ))),
+    }
+}
+
+/// IsRegExp ([§7.2.8](https://tc39.es/ecma262/#sec-isregexp)).
+pub(crate) fn is_regexp(vm: &mut Vm, v: &Value) -> JsResult<bool> {
+    let Value::Object(o) = v else {
+        return Ok(false);
+    };
+    let k = PropertyKey::Symbol(vm.symbols.match_.clone());
+    let m = vm.get(*o, &k, v)?;
+    if !m.is_undefined() {
+        return Ok(m.to_boolean());
+    }
+    Ok(has_regexp_slot(vm, v))
+}
+
+/// RegExpAlloc ([§22.2.3.2](https://tc39.es/ecma262/#sec-regexpalloc)).
+fn regexp_alloc(vm: &mut Vm, new_target: ObjRef) -> JsResult<ObjRef> {
+    let p = vm.get_prototype_from_constructor(new_target, |i| i.regexp_prototype)?;
+    let o = vm.alloc(JsObject::new(
+        Some(p),
+        ObjectKind::RegExp(Box::new(RegExpData {
+            source: JsStr::empty(),
+            flags: JsStr::empty(),
+            matcher: None,
+            legacy: new_target == vm.intrinsics().regexp,
+        })),
+    ));
+    vm.define_value(o, "lastIndex", Value::Undefined, attrs::WRITABLE);
+    Ok(o)
+}
+
+/// Compiles `pattern` with `flags`, throwing a SyntaxError for early errors.
+fn compile_pattern(vm: &mut Vm, pattern: &JsStr, flags: &JsStr) -> JsResult<Compiled> {
+    let fl = match Flags::parse(&flags.to_rust_string()) {
+        Ok(f)
+            if !flags
+                .units()
+                .iter()
+                .any(|&u| (0xD800..=0xDFFF).contains(&u)) =>
+        {
+            f
+        }
+        Ok(_) => return Err(syntax_error(vm, "Invalid regular expression flags")),
+        Err(e) => {
+            return Err(syntax_error(
+                vm,
+                &format!("Invalid regular expression flags: {}", e.message),
+            ));
+        }
+    };
+    vm.tick(pattern.len() as u64 / 8)?;
+    let re = match Regex::new(pattern.units(), fl) {
+        Ok(r) => r,
+        Err(e) => {
+            return Err(syntax_error(
+                vm,
+                &format!(
+                    "Invalid regular expression: /{pattern}/{flags}: {}",
+                    e.message
+                ),
+            ));
+        }
+    };
+    let mut names = vec![None; re.capture_count() + 1];
+    let groups = re.group_names();
+    let has_groups = !groups.is_empty();
+    for (name, idxs) in groups {
+        let n = JsStr::from_vec(name);
+        for i in idxs {
+            if let Some(slot) = names.get_mut(i) {
+                *slot = Some(n.clone());
+            }
+        }
+    }
+    Ok(Compiled {
+        re,
+        names,
+        has_groups,
+        realm: vm.realm,
+    })
+}
+
+/// RegExpInitialize ([§22.2.3.3](https://tc39.es/ecma262/#sec-regexpinitialize)).
+fn regexp_initialize(vm: &mut Vm, o: ObjRef, pattern: &Value, flags: &Value) -> JsResult<Value> {
+    let p = if pattern.is_undefined() {
+        JsStr::empty()
+    } else {
+        vm.to_string(pattern)?
+    };
+    let f = if flags.is_undefined() {
+        JsStr::empty()
+    } else {
+        vm.to_string(flags)?
+    };
+    let mut compiled = compile_pattern(vm, &p, &f)?;
+    if let Some(r) = regexp_realm(vm, o) {
+        compiled.realm = r;
+    }
+    if let ObjectKind::RegExp(d) = &mut vm.obj_mut(o).kind {
+        d.source = p;
+        d.flags = f;
+        d.matcher = Some(Rc::new(compiled));
+    }
+    vm.set_prop(o, "lastIndex", Value::Number(0.0), true)?;
+    Ok(Value::Object(o))
+}
+
+/// The `[[Realm]]` of an initialized RegExp object.
+fn regexp_realm(vm: &Vm, o: ObjRef) -> Option<RealmId> {
+    let (m, _) = regexp_parts(vm, o)?;
+    m.downcast_ref::<Compiled>().map(|c| c.realm)
+}
+
+fn regexp_legacy(vm: &Vm, o: ObjRef) -> bool {
+    matches!(&vm.obj(o).kind, ObjectKind::RegExp(d) if d.legacy)
+}
+
+/// RegExpCreate ([§22.2.3.1](https://tc39.es/ecma262/#sec-regexpcreate)).
+pub(crate) fn regexp_create(vm: &mut Vm, pattern: &Value, flags: &Value) -> JsResult<Value> {
+    let c = vm.intrinsics().regexp;
+    let o = regexp_alloc(vm, c)?;
+    regexp_initialize(vm, o, pattern, flags)
+}
+
+/// AdvanceStringIndex ([§22.2.7.3](https://tc39.es/ecma262/#sec-advancestringindex)).
+fn advance_string_index(s: &JsStr, index: f64, unicode: bool) -> f64 {
+    if !unicode || index + 1.0 >= s.len() as f64 {
+        return index + 1.0;
+    }
+    index + code_point_at_units(s.units(), index as usize).1 as f64
+}
+
+fn get_length(vm: &mut Vm, o: ObjRef, name: &str) -> JsResult<f64> {
+    let v = vm.get(o, &key(name), &Value::Object(o))?;
+    vm.to_length(&v)
+}
+
+// ------------------------------------------------------------ constructor
+
+/// RegExp ( pattern, flags ) ([§22.2.4.1](https://tc39.es/ecma262/#sec-regexp-pattern-flags)).
+fn regexp_ctor(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let (pattern, flags) = (c.arg(0), c.arg(1));
+    let pattern_is_regexp = is_regexp(vm, &pattern)?;
+    let new_target = match c.new_target {
+        Some(nt) => nt,
+        None => {
+            let nt = c.callee;
+            if pattern_is_regexp && flags.is_undefined() {
+                let pc = vm.get_v(&pattern, &key("constructor"))?;
+                if matches!(pc, Value::Object(p) if p == nt) {
+                    return Ok(pattern);
+                }
+            }
+            nt
+        }
+    };
+    let (p, f) = if let Value::Object(po) = &pattern
+        && has_regexp_slot(vm, &pattern)
+    {
+        let (src, fl) = match &vm.obj(*po).kind {
+            ObjectKind::RegExp(d) => (d.source.clone(), d.flags.clone()),
+            _ => (JsStr::empty(), JsStr::empty()),
+        };
+        (
+            Value::String(src),
+            if flags.is_undefined() {
+                Value::String(fl)
+            } else {
+                flags
+            },
+        )
+    } else if pattern_is_regexp {
+        let src = vm.get_v(&pattern, &key("source"))?;
+        vm.root(&src);
+        let fl = if flags.is_undefined() {
+            vm.get_v(&pattern, &key("flags"))?
+        } else {
+            flags
+        };
+        vm.root(&fl);
+        (src, fl)
+    } else {
+        (pattern, flags)
+    };
+    let o = regexp_alloc(vm, new_target)?;
+    regexp_initialize(vm, o, &p, &f)
+}
+
+/// RegExp.escape ( S ) (ES2025, [§22.2.5.1](https://tc39.es/ecma262/#sec-regexp.escape)).
+fn escape(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Value::String(s) = c.arg(0) else {
+        return Err(vm.type_error("RegExp.escape requires a string argument"));
+    };
+    let u = s.units();
+    let mut out: Vec<u16> = Vec::with_capacity(u.len() * 2);
+    let push_str = |out: &mut Vec<u16>, t: &str| out.extend(t.encode_utf16());
+    let mut i = 0;
+    while i < u.len() {
+        let (cp, n, lone) = code_point_at_units(u, i);
+        let is_alnum = cp < 0x80 && (cp as u8).is_ascii_alphanumeric();
+        if out.is_empty() && is_alnum {
+            push_str(&mut out, &format!("\\x{cp:02x}"));
+        } else if cp < 0x80 && b"^$\\.*+?()[]{}|/".contains(&(cp as u8)) {
+            out.push(u16::from(b'\\'));
+            out.push(cp as u16);
+        } else if (9..=13).contains(&cp) {
+            out.push(u16::from(b'\\'));
+            out.push(u16::from(b"tnvfr"[(cp - 9) as usize]));
+        } else if (cp < 0x80 && b",-=<>#&!%:;@~'`\"".contains(&(cp as u8)))
+            || (cp <= 0xFFFF && oxide_js_vm::conv::is_js_whitespace(cp as u16))
+            || lone
+        {
+            if cp <= 0xFF {
+                push_str(&mut out, &format!("\\x{cp:02x}"));
+            } else {
+                push_str(&mut out, &format!("\\u{cp:04x}"));
+            }
+        } else {
+            out.extend_from_slice(&u[i..i + n]);
+        }
+        i += n;
+    }
+    make_str(vm, out)
+}
+
+// ---------------------------------------------------------------- exec
+
+/// RegExpBuiltinExec ([§22.2.7.2](https://tc39.es/ecma262/#sec-regexpbuiltinexec)).
+fn builtin_exec(vm: &mut Vm, r: ObjRef, s: &JsStr) -> JsResult<Value> {
+    let Some((m, flags)) = regexp_parts(vm, r) else {
+        return Err(vm.type_error("RegExp.prototype.exec called on an uninitialized RegExp"));
+    };
+    let Some(comp) = m.downcast_ref::<Compiled>() else {
+        return Err(vm.type_error("RegExp.prototype.exec called on incompatible receiver"));
+    };
+    let length = s.len();
+    let li = vm.get(r, &key("lastIndex"), &Value::Object(r))?;
+    let mut last_index = vm.to_length(&li)?;
+    let global = contains_flag(&flags, b'g');
+    let sticky = contains_flag(&flags, b'y');
+    let has_indices = contains_flag(&flags, b'd');
+    if !global && !sticky {
+        last_index = 0.0;
+    }
+    if last_index > length as f64 {
+        if global || sticky {
+            vm.set_prop(r, "lastIndex", Value::Number(0.0), true)?;
+        }
+        return Ok(Value::Null);
+    }
+    let mut budget = MATCH_BUDGET;
+    let res = if sticky {
+        comp.re
+            .match_at(s.units(), last_index as usize, &mut budget)
+    } else {
+        comp.re
+            .find_from(s.units(), last_index as usize, &mut budget)
+    };
+    vm.tick((MATCH_BUDGET - budget) / 32)?;
+    let caps = match res {
+        Ok(Some(c)) => c,
+        Ok(None) => {
+            if global || sticky {
+                vm.set_prop(r, "lastIndex", Value::Number(0.0), true)?;
+            }
+            return Ok(Value::Null);
+        }
+        Err(_) => {
+            return Err(vm.range_error("Maximum regular expression backtracking steps exceeded"));
+        }
+    };
+    let Some(Some((start, end))) = caps.first().copied() else {
+        return Ok(Value::Null);
+    };
+    if global || sticky {
+        vm.set_prop(r, "lastIndex", Value::Number(end as f64), true)?;
+    }
+    let n = comp.re.capture_count();
+    let mut values = Vec::with_capacity(n + 1);
+    values.push(Value::String(s.slice(start, end)));
+    for i in 1..=n {
+        values.push(match caps.get(i).copied().flatten() {
+            Some((a, b)) => Value::String(s.slice(a, b)),
+            None => Value::Undefined,
+        });
+    }
+    if comp.realm == vm.realm {
+        update_legacy(vm, regexp_legacy(vm, r).then_some((s, start, end, &values)));
+    }
+    let a = vm.new_array(values.clone());
+    vm.define_value(a, "index", Value::Number(start as f64), attrs::WEC);
+    vm.define_value(a, "input", Value::String(s.clone()), attrs::WEC);
+    let groups = if comp.has_groups {
+        let g = vm.new_object_with(None, ObjectKind::Ordinary);
+        fill_groups(vm, g, &comp.names, &values);
+        Value::Object(g)
+    } else {
+        Value::Undefined
+    };
+    vm.define_value(a, "groups", groups, attrs::WEC);
+    if has_indices {
+        let mut pairs = Vec::with_capacity(n + 1);
+        for i in 0..=n {
+            pairs.push(match caps.get(i).copied().flatten() {
+                Some((x, y)) => Value::Object(
+                    vm.new_array(vec![Value::Number(x as f64), Value::Number(y as f64)]),
+                ),
+                None => Value::Undefined,
+            });
+        }
+        let ind = vm.new_array(pairs.clone());
+        let igroups = if comp.has_groups {
+            let g = vm.new_object_with(None, ObjectKind::Ordinary);
+            fill_groups(vm, g, &comp.names, &pairs);
+            Value::Object(g)
+        } else {
+            Value::Undefined
+        };
+        vm.define_value(ind, "groups", igroups, attrs::WEC);
+        vm.define_value(a, "indices", Value::Object(ind), attrs::WEC);
+    }
+    Ok(Value::Object(a))
+}
+
+/// Defines the named-group properties of `g` (a fresh null-prototype
+/// object) from per-capture `values`. With duplicate named groups only the
+/// participating group sets the value; the property is created at the first
+/// occurrence of the name (§22.2.7.2 step 34).
+fn fill_groups(vm: &mut Vm, g: ObjRef, names: &[Option<JsStr>], values: &[Value]) {
+    let mut set: Vec<&JsStr> = Vec::new();
+    for (i, name) in names.iter().enumerate().skip(1) {
+        let Some(name) = name else { continue };
+        let v = values.get(i).cloned().unwrap_or_default();
+        let seen = set.contains(&name);
+        if !seen || !v.is_undefined() {
+            vm.define_value(
+                g,
+                PropertyKey::from_str_value(name.clone()),
+                v.clone(),
+                attrs::WEC,
+            );
+        }
+        if !v.is_undefined() || !seen {
+            set.push(name);
+        }
+    }
+}
+
+/// RegExpExec ([§22.2.7.1](https://tc39.es/ecma262/#sec-regexpexec)).
+fn regexp_exec(vm: &mut Vm, r: ObjRef, s: &JsStr) -> JsResult<Value> {
+    let ex = vm.get(r, &key("exec"), &Value::Object(r))?;
+    let builtin = vm.intrinsic("RegExp.prototype.exec");
+    if let Value::Object(f) = ex
+        && Some(f) == builtin
+        && has_regexp_slot(vm, &Value::Object(r))
+    {
+        return builtin_exec(vm, r, s);
+    }
+    if vm.is_callable(&ex) {
+        let res = vm.call(&ex, Value::Object(r), &[Value::String(s.clone())])?;
+        if !matches!(res, Value::Object(_) | Value::Null) {
+            return Err(
+                vm.type_error("RegExp exec method returned something other than an Object or null")
+            );
+        }
+        return Ok(res);
+    }
+    if !has_regexp_slot(vm, &Value::Object(r)) {
+        return Err(vm.type_error("RegExp.prototype.exec called on incompatible receiver"));
+    }
+    builtin_exec(vm, r, s)
+}
+
+/// RegExp.prototype.exec ([§22.2.6.2](https://tc39.es/ecma262/#sec-regexp.prototype.exec)).
+fn exec(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let r = match &c.this {
+        Value::Object(o) if has_regexp_slot(vm, &c.this) => *o,
+        _ => return Err(vm.type_error("RegExp.prototype.exec called on incompatible receiver")),
+    };
+    let s = vm.to_string(&c.arg(0))?;
+    builtin_exec(vm, r, &s)
+}
+
+/// RegExp.prototype.test ([§22.2.6.16](https://tc39.es/ecma262/#sec-regexp.prototype.test)).
+fn test(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let r = this_obj(vm, c, "test")?;
+    let s = vm.to_string(&c.arg(0))?;
+    let m = regexp_exec(vm, r, &s)?;
+    Ok(Value::Bool(!matches!(m, Value::Null)))
+}
+
+/// RegExp.prototype.toString ([§22.2.6.17](https://tc39.es/ecma262/#sec-regexp.prototype.tostring)).
+fn to_string(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let r = this_obj(vm, c, "toString")?;
+    let src = vm.get(r, &key("source"), &Value::Object(r))?;
+    let src = vm.to_string(&src)?;
+    let fl = vm.get(r, &key("flags"), &Value::Object(r))?;
+    let fl = vm.to_string(&fl)?;
+    let mut out = Vec::with_capacity(src.len() + fl.len() + 2);
+    out.push(u16::from(b'/'));
+    out.extend_from_slice(src.units());
+    out.push(u16::from(b'/'));
+    out.extend_from_slice(fl.units());
+    make_str(vm, out)
+}
+
+/// RegExp.prototype.compile ([§B.2.4.1](https://tc39.es/ecma262/#sec-regexp.prototype.compile)).
+fn compile(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let o = match &c.this {
+        Value::Object(o) if has_regexp_slot(vm, &c.this) => *o,
+        _ => return Err(vm.type_error("RegExp.prototype.compile called on incompatible receiver")),
+    };
+    if regexp_realm(vm, o).is_some_and(|r| r != vm.realm) || !regexp_legacy(vm, o) {
+        return Err(
+            vm.type_error("RegExp.prototype.compile called on a RegExp without legacy features")
+        );
+    }
+    let (pattern, flags) = (c.arg(0), c.arg(1));
+    let (p, f) = if let Value::Object(po) = &pattern
+        && has_regexp_slot(vm, &pattern)
+    {
+        if !flags.is_undefined() {
+            return Err(
+                vm.type_error("Cannot supply flags when constructing one RegExp from another")
+            );
+        }
+        match &vm.obj(*po).kind {
+            ObjectKind::RegExp(d) => (
+                Value::String(d.source.clone()),
+                Value::String(d.flags.clone()),
+            ),
+            _ => (Value::Undefined, Value::Undefined),
+        }
+    } else {
+        (pattern, flags)
+    };
+    regexp_initialize(vm, o, &p, &f)
+}
+
+// ------------------------------------------------------- legacy statics
+
+/// (name, alias, slot, has setter) of the legacy static accessors.
+const LEGACY_NAMES: [(&str, &str, usize, bool); 5] = [
+    ("input", "$_", 0, true),
+    ("lastMatch", "$&", 1, false),
+    ("lastParen", "$+", 2, false),
+    ("leftContext", "$`", 3, false),
+    ("rightContext", "$'", 4, false),
+];
+
+/// Installs the legacy static accessors on %RegExp% `c`.
+fn init_legacy(vm: &mut Vm, c: ObjRef) {
+    let store = vm.new_object_with(
+        None,
+        ObjectKind::Slots(
+            LEGACY_STATICS,
+            vec![Value::String(JsStr::empty()); LEGACY_SLOTS],
+        ),
+    );
+    vm.intrinsics_mut()
+        .extra
+        .insert("RegExpLegacyStatics", store);
+    let mut props: Vec<(String, usize, bool)> = Vec::new();
+    for (name, alias, idx, settable) in LEGACY_NAMES {
+        props.push((name.to_string(), idx, settable));
+        props.push((alias.to_string(), idx, settable));
+    }
+    for i in 1..=9 {
+        props.push((format!("${i}"), 4 + i, false));
+    }
+    for (name, idx, settable) in props {
+        let g = vm.new_native_closure(legacy_get, vec![Value::Number(idx as f64)], 0);
+        vm.define_value(
+            g,
+            "name",
+            Value::String(JsStr::from(format!("get {name}"))),
+            attrs::CONFIGURABLE,
+        );
+        let s = if settable {
+            let s = vm.new_native_closure(legacy_set, vec![Value::Number(idx as f64)], 1);
+            vm.define_value(
+                s,
+                "name",
+                Value::String(JsStr::from(format!("set {name}"))),
+                attrs::CONFIGURABLE,
+            );
+            Some(s)
+        } else {
+            None
+        };
+        vm.define_accessor(
+            c,
+            JsStr::from(name.as_str()),
+            Some(g),
+            s,
+            attrs::CONFIGURABLE,
+        );
+    }
+}
+
+fn legacy_slot_index(vm: &Vm, c: &CallCtx<'_>) -> usize {
+    match vm.native_slots(c.callee).first() {
+        Some(Value::Number(n)) => *n as usize,
+        _ => 0,
+    }
+}
+
+/// UpdateLegacyRegExpStaticProperties (`Some`) /
+/// InvalidateLegacyRegExpStaticProperties (`None`).
+fn update_legacy(vm: &mut Vm, m: Option<(&JsStr, usize, usize, &Vec<Value>)>) {
+    let Some(store) = vm.intrinsic("RegExpLegacyStatics") else {
+        return;
+    };
+    let vals: Vec<Value> = match m {
+        None => vec![Value::Empty; LEGACY_SLOTS],
+        Some((s, start, end, caps)) => {
+            let cap = |i: usize| match caps.get(i) {
+                Some(Value::String(c)) => Value::String(c.clone()),
+                _ => Value::String(JsStr::empty()),
+            };
+            let n = caps.len().saturating_sub(1);
+            let mut v = vec![
+                Value::String(s.clone()),
+                Value::String(s.slice(start, end)),
+                if n > 0 {
+                    cap(n)
+                } else {
+                    Value::String(JsStr::empty())
+                },
+                Value::String(s.slice(0, start)),
+                Value::String(s.slice(end, s.len())),
+            ];
+            for i in 1..=9 {
+                v.push(cap(i));
+            }
+            v
+        }
+    };
+    if let ObjectKind::Slots(_, sl) = &mut vm.obj_mut(store).kind {
+        *sl = vals;
+    }
+}
+
+fn legacy_check_this(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<ObjRef> {
+    let ctor = vm.intrinsics().regexp;
+    match (&c.this, vm.intrinsic("RegExpLegacyStatics")) {
+        (Value::Object(o), Some(store)) if *o == ctor => Ok(store),
+        _ => Err(vm.type_error("RegExp legacy static accessor called on incompatible receiver")),
+    }
+}
+
+/// GetLegacyRegExpStaticProperty.
+fn legacy_get(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let store = legacy_check_this(vm, c)?;
+    let idx = legacy_slot_index(vm, c);
+    let v = match &vm.obj(store).kind {
+        ObjectKind::Slots(_, sl) => sl.get(idx).cloned().unwrap_or(Value::Empty),
+        _ => Value::Empty,
+    };
+    if matches!(v, Value::Empty) {
+        return Err(vm.type_error("RegExp legacy static properties are not available"));
+    }
+    Ok(v)
+}
+
+/// SetLegacyRegExpStaticProperty.
+fn legacy_set(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let store = legacy_check_this(vm, c)?;
+    let idx = legacy_slot_index(vm, c);
+    let s = vm.to_string(&c.arg(0))?;
+    if let ObjectKind::Slots(_, sl) = &mut vm.obj_mut(store).kind
+        && let Some(slot) = sl.get_mut(idx)
+    {
+        *slot = Value::String(s);
+    }
+    Ok(Value::Undefined)
+}
+
+// ------------------------------------------------------------- getters
+
+/// RegExpHasFlag ([§22.2.6.4.1](https://tc39.es/ecma262/#sec-regexphasflag)).
+fn flag_getter(vm: &mut Vm, c: &CallCtx<'_>, flag: u8, name: &str) -> JsResult<Value> {
+    let Value::Object(o) = &c.this else {
+        return Err(vm.type_error(&format!(
+            "RegExp.prototype.{name} getter called on non-object"
+        )));
+    };
+    match &vm.obj(*o).kind {
+        ObjectKind::RegExp(d) => Ok(Value::Bool(contains_flag(&d.flags, flag))),
+        _ if *o == vm.intrinsics().regexp_prototype => Ok(Value::Undefined),
+        _ => Err(vm.type_error(&format!(
+            "RegExp.prototype.{name} getter called on non-RegExp object"
+        ))),
+    }
+}
+
+/// get RegExp.prototype.flags ([§22.2.6.4](https://tc39.es/ecma262/#sec-get-regexp.prototype.flags)).
+fn flags_getter(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Value::Object(r) = c.this else {
+        return Err(vm.type_error("RegExp.prototype.flags getter called on non-object"));
+    };
+    let mut out = Vec::new();
+    for (name, ch) in [
+        ("hasIndices", b'd'),
+        ("global", b'g'),
+        ("ignoreCase", b'i'),
+        ("multiline", b'm'),
+        ("dotAll", b's'),
+        ("unicode", b'u'),
+        ("unicodeSets", b'v'),
+        ("sticky", b'y'),
+    ] {
+        if vm.get(r, &key(name), &c.this)?.to_boolean() {
+            out.push(u16::from(ch));
+        }
+    }
+    Ok(Value::String(JsStr::from_vec(out)))
+}
+
+/// EscapeRegExpPattern ([§22.2.6.13.1](https://tc39.es/ecma262/#sec-escaperegexppattern)).
+fn escape_pattern(src: &JsStr) -> JsStr {
+    if src.is_empty() {
+        return JsStr::from("(?:)");
+    }
+    let u = src.units();
+    let mut out = Vec::with_capacity(u.len());
+    let mut in_class = false;
+    let mut i = 0;
+    while i < u.len() {
+        let c = u[i];
+        let escaped = i > 0 && u[i - 1] == u16::from(b'\\') && {
+            // Count preceding backslashes.
+            let mut k = i;
+            let mut n = 0;
+            while k > 0 && u[k - 1] == u16::from(b'\\') {
+                n += 1;
+                k -= 1;
+            }
+            n % 2 == 1
+        };
+        match c {
+            0x2F if !escaped && !in_class => out.extend("\\/".encode_utf16()),
+            0x0A | 0x0D | 0x2028 | 0x2029 => {
+                let rep = match c {
+                    0x0A => "n",
+                    0x0D => "r",
+                    0x2028 => "u2028",
+                    _ => "u2029",
+                };
+                if !escaped {
+                    out.push(u16::from(b'\\'));
+                }
+                out.extend(rep.encode_utf16());
+            }
+            0x5B if !escaped => {
+                in_class = true;
+                out.push(c);
+            }
+            0x5D if !escaped => {
+                in_class = false;
+                out.push(c);
+            }
+            _ => out.push(c),
+        }
+        i += 1;
+    }
+    JsStr::from_vec(out)
+}
+
+/// get RegExp.prototype.source ([§22.2.6.13](https://tc39.es/ecma262/#sec-get-regexp.prototype.source)).
+fn source_getter(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Value::Object(o) = &c.this else {
+        return Err(vm.type_error("RegExp.prototype.source getter called on non-object"));
+    };
+    match &vm.obj(*o).kind {
+        ObjectKind::RegExp(d) => Ok(Value::String(escape_pattern(&d.source))),
+        _ if *o == vm.intrinsics().regexp_prototype => Ok(Value::str("(?:)")),
+        _ => Err(vm.type_error("RegExp.prototype.source getter called on non-RegExp object")),
+    }
+}
+
+// ------------------------------------------------------- symbol methods
+
+fn flags_of(vm: &mut Vm, r: ObjRef) -> JsResult<JsStr> {
+    let f = vm.get(r, &key("flags"), &Value::Object(r))?;
+    vm.to_string(&f)
+}
+
+fn match_string(vm: &mut Vm, result: &Value) -> JsResult<JsStr> {
+    let m = vm.get_v(result, &PropertyKey::Index(0))?;
+    vm.to_string(&m)
+}
+
+/// Advances `lastIndex` of `r` after an empty match.
+fn bump_last_index(vm: &mut Vm, r: ObjRef, s: &JsStr, unicode: bool) -> JsResult<()> {
+    let this_index = get_length(vm, r, "lastIndex")?;
+    let next = advance_string_index(s, this_index, unicode);
+    vm.set_prop(r, "lastIndex", Value::Number(next), true)
+}
+
+/// RegExp.prototype [ @@match ] ([§22.2.6.8](https://tc39.es/ecma262/#sec-regexp.prototype-@@match)).
+fn symbol_match(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let rx = this_obj(vm, c, "[Symbol.match]")?;
+    let s = vm.to_string(&c.arg(0))?;
+    let flags = flags_of(vm, rx)?;
+    if !contains_flag(&flags, b'g') {
+        return regexp_exec(vm, rx, &s);
+    }
+    let unicode = contains_flag(&flags, b'u') || contains_flag(&flags, b'v');
+    vm.set_prop(rx, "lastIndex", Value::Number(0.0), true)?;
+    let mut out = Vec::new();
+    loop {
+        let result = regexp_exec(vm, rx, &s)?;
+        if matches!(result, Value::Null) {
+            if out.is_empty() {
+                return Ok(Value::Null);
+            }
+            return Ok(Value::Object(vm.new_array(out)));
+        }
+        let m = match_string(vm, &result)?;
+        if m.is_empty() {
+            bump_last_index(vm, rx, &s, unicode)?;
+        }
+        out.push(Value::String(m));
+        vm.tick(1)?;
+    }
+}
+
+/// RegExp.prototype [ @@matchAll ] ([§22.2.6.9](https://tc39.es/ecma262/#sec-regexp-prototype-matchall)).
+fn symbol_match_all(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let r = this_obj(vm, c, "[Symbol.matchAll]")?;
+    let s = vm.to_string(&c.arg(0))?;
+    let default = vm.intrinsics().regexp;
+    let ctor = species_constructor(vm, r, default)?;
+    let flags = flags_of(vm, r)?;
+    let matcher = vm.construct(
+        &ctor,
+        &[Value::Object(r), Value::String(flags.clone())],
+        None,
+    )?;
+    let li = get_length(vm, r, "lastIndex")?;
+    vm.set_v(&matcher, key("lastIndex"), Value::Number(li), true)?;
+    let global = contains_flag(&flags, b'g');
+    let unicode = contains_flag(&flags, b'u') || contains_flag(&flags, b'v');
+    let p = vm
+        .intrinsic("RegExpStringIteratorPrototype")
+        .unwrap_or(vm.intrinsics().iterator_prototype);
+    let it = vm.alloc(JsObject::new(
+        Some(p),
+        ObjectKind::Slots(
+            REGEXP_STRING_ITER,
+            vec![
+                matcher,
+                Value::String(s),
+                Value::Bool(global),
+                Value::Bool(unicode),
+                Value::Bool(false),
+            ],
+        ),
+    ));
+    Ok(Value::Object(it))
+}
+
+/// %RegExpStringIteratorPrototype%.next ([§22.2.9.2.1](https://tc39.es/ecma262/#sec-%regexpstringiteratorprototype%.next)).
+fn regexp_string_iter_next(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let slots = match &c.this {
+        Value::Object(o) => match &vm.obj(*o).kind {
+            ObjectKind::Slots(REGEXP_STRING_ITER, v) => Some((*o, v.clone())),
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some((it, s)) = slots else {
+        return Err(
+            vm.type_error("%RegExpStringIteratorPrototype%.next called on incompatible receiver")
+        );
+    };
+    let [
+        Value::Object(r),
+        Value::String(st),
+        Value::Bool(global),
+        Value::Bool(unicode),
+        Value::Bool(done),
+    ] = s.as_slice()
+    else {
+        return Ok(vm.create_iter_result(Value::Undefined, true));
+    };
+    let (r, st, global, unicode) = (*r, st.clone(), *global, *unicode);
+    if *done {
+        return Ok(vm.create_iter_result(Value::Undefined, true));
+    }
+    let set_done = |vm: &mut Vm| {
+        if let ObjectKind::Slots(_, v) = &mut vm.obj_mut(it).kind
+            && let Some(d) = v.get_mut(4)
+        {
+            *d = Value::Bool(true);
+        }
+    };
+    let m = regexp_exec(vm, r, &st)?;
+    if matches!(m, Value::Null) {
+        set_done(vm);
+        return Ok(vm.create_iter_result(Value::Undefined, true));
+    }
+    if global {
+        let ms = match_string(vm, &m)?;
+        if ms.is_empty() {
+            bump_last_index(vm, r, &st, unicode)?;
+        }
+    } else {
+        set_done(vm);
+    }
+    Ok(vm.create_iter_result(m, false))
+}
+
+/// RegExp.prototype [ @@replace ] ([§22.2.6.11](https://tc39.es/ecma262/#sec-regexp.prototype-@@replace)).
+fn symbol_replace(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let rx = this_obj(vm, c, "[Symbol.replace]")?;
+    let s = vm.to_string(&c.arg(0))?;
+    let len_s = s.len();
+    let mut replace_value = c.arg(1);
+    let functional = vm.is_callable(&replace_value);
+    if !functional {
+        replace_value = Value::String(vm.to_string(&replace_value)?);
+    }
+    let flags = flags_of(vm, rx)?;
+    let global = contains_flag(&flags, b'g');
+    let unicode = contains_flag(&flags, b'u') || contains_flag(&flags, b'v');
+    if global {
+        vm.set_prop(rx, "lastIndex", Value::Number(0.0), true)?;
+    }
+    let mut results = Vec::new();
+    loop {
+        let result = regexp_exec(vm, rx, &s)?;
+        if matches!(result, Value::Null) {
+            break;
+        }
+        results.push(result.clone());
+        if !global {
+            break;
+        }
+        let m = match_string(vm, &result)?;
+        if m.is_empty() {
+            bump_last_index(vm, rx, &s, unicode)?;
+        }
+        vm.tick(1)?;
+    }
+    let mut acc: Vec<u16> = Vec::new();
+    let mut next_pos = 0usize;
+    for result in results {
+        let Value::Object(ro) = result else { continue };
+        let result_len = vm.length_of_array_like(ro)?;
+        let n_caps = result_len.saturating_sub(1);
+        let matched = match_string(vm, &result)?;
+        let idx = vm.get(ro, &key("index"), &result)?;
+        let position = vm.to_integer_or_infinity(&idx)?.clamp(0.0, len_s as f64) as usize;
+        let mut captures = Vec::new();
+        for n in 1..=n_caps {
+            vm.tick(1)?;
+            let cap = vm.get(ro, &PropertyKey::from_u64(n as u64), &result)?;
+            vm.root(&cap);
+            captures.push(if cap.is_undefined() {
+                cap
+            } else {
+                Value::String(vm.to_string(&cap)?)
+            });
+        }
+        let mut named = vm.get(ro, &key("groups"), &result)?;
+        vm.root(&named);
+        let replacement = if functional {
+            let mut args = Vec::with_capacity(captures.len() + 4);
+            args.push(Value::String(matched.clone()));
+            args.extend(captures);
+            args.push(Value::Number(position as f64));
+            args.push(Value::String(s.clone()));
+            if !named.is_undefined() {
+                args.push(named);
+            }
+            let v = vm.call(&replace_value, Value::Undefined, &args)?;
+            vm.to_string(&v)?.units().to_vec()
+        } else {
+            if !named.is_undefined() {
+                named = Value::Object(vm.to_object(&named)?);
+            }
+            let tpl = match &replace_value {
+                Value::String(t) => t.clone(),
+                _ => JsStr::empty(),
+            };
+            crate::string::get_substitution(
+                vm,
+                matched.units(),
+                s.units(),
+                position,
+                &captures,
+                &named,
+                tpl.units(),
+            )?
+        };
+        if position >= next_pos {
+            acc.extend_from_slice(&s.units()[next_pos..position]);
+            acc.extend_from_slice(&replacement);
+            if acc.len() > oxide_js_vm::MAX_STRING_LEN {
+                return Err(crate::string::length_error(vm));
+            }
+            next_pos = position + matched.len();
+        }
+    }
+    if next_pos < len_s {
+        acc.extend_from_slice(&s.units()[next_pos..]);
+    }
+    make_str(vm, acc)
+}
+
+/// RegExp.prototype [ @@search ] ([§22.2.6.12](https://tc39.es/ecma262/#sec-regexp.prototype-@@search)).
+fn symbol_search(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let rx = this_obj(vm, c, "[Symbol.search]")?;
+    let s = vm.to_string(&c.arg(0))?;
+    let prev = vm.get(rx, &key("lastIndex"), &c.this)?;
+    vm.root(&prev);
+    let zero = Value::Number(0.0);
+    if !oxide_js_vm::conv::same_value(&prev, &zero) {
+        vm.set_prop(rx, "lastIndex", zero, true)?;
+    }
+    let result = regexp_exec(vm, rx, &s)?;
+    let cur = vm.get(rx, &key("lastIndex"), &c.this)?;
+    if !oxide_js_vm::conv::same_value(&cur, &prev) {
+        vm.set_prop(rx, "lastIndex", prev, true)?;
+    }
+    if matches!(result, Value::Null) {
+        return Ok(Value::Number(-1.0));
+    }
+    vm.get_v(&result, &key("index"))
+}
+
+/// RegExp.prototype [ @@split ] ([§22.2.6.14](https://tc39.es/ecma262/#sec-regexp.prototype-@@split)).
+fn symbol_split(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let rx = this_obj(vm, c, "[Symbol.split]")?;
+    let s = vm.to_string(&c.arg(0))?;
+    let default = vm.intrinsics().regexp;
+    let ctor = species_constructor(vm, rx, default)?;
+    let flags = flags_of(vm, rx)?;
+    let unicode = contains_flag(&flags, b'u') || contains_flag(&flags, b'v');
+    let new_flags = if contains_flag(&flags, b'y') {
+        flags.clone()
+    } else {
+        flags.concat(&JsStr::from("y"))
+    };
+    let splitter = vm.construct(&ctor, &[Value::Object(rx), Value::String(new_flags)], None)?;
+    let Value::Object(sp) = splitter else {
+        return Err(vm.type_error("RegExp species constructor returned a non-object"));
+    };
+    let mut out: Vec<Value> = Vec::new();
+    let limit = c.arg(1);
+    let lim = if limit.is_undefined() {
+        u32::MAX
+    } else {
+        vm.to_uint32(&limit)?
+    } as usize;
+    if lim == 0 {
+        return Ok(Value::Object(vm.new_array(out)));
+    }
+    let size = s.len();
+    if size == 0 {
+        let z = regexp_exec(vm, sp, &s)?;
+        if matches!(z, Value::Null) {
+            out.push(Value::String(s));
+        }
+        return Ok(Value::Object(vm.new_array(out)));
+    }
+    let mut p = 0usize;
+    let mut q = p;
+    while q < size {
+        vm.set_prop(sp, "lastIndex", Value::Number(q as f64), true)?;
+        let z = regexp_exec(vm, sp, &s)?;
+        if matches!(z, Value::Null) {
+            q = advance_string_index(&s, q as f64, unicode) as usize;
+            continue;
+        }
+        let e = get_length(vm, sp, "lastIndex")?.min(size as f64) as usize;
+        if e == p {
+            q = advance_string_index(&s, q as f64, unicode) as usize;
+            continue;
+        }
+        out.push(Value::String(s.slice(p, q)));
+        if out.len() == lim {
+            return Ok(Value::Object(vm.new_array(out)));
+        }
+        p = e;
+        let Value::Object(zo) = z else { continue };
+        let ncap = vm.length_of_array_like(zo)?.saturating_sub(1);
+        for i in 1..=ncap {
+            vm.tick(1)?;
+            let cap = vm.get(zo, &PropertyKey::from_u64(i as u64), &z)?;
+            vm.root(&cap);
+            out.push(cap);
+            if out.len() == lim {
+                return Ok(Value::Object(vm.new_array(out)));
+            }
+        }
+        q = p;
+    }
+    out.push(Value::String(s.slice(p, size)));
+    Ok(Value::Object(vm.new_array(out)))
+}

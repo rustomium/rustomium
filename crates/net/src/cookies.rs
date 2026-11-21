@@ -1,0 +1,618 @@
+//! A small in-memory cookie jar.
+//!
+//! Spec: RFC 6265bis (<https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis>).
+//! Parsing follows §5.6, storage §5.7, retrieval §5.8. A `Domain` attribute
+//! naming a public suffix (per the Public Suffix List, [`rustomium_url::psl`])
+//! is ignored or rejected as §5.7 step 9 requires.
+//!
+//! `SameSite` and third-party blocking (NET-004) are enforced by the fetch
+//! layer: on a renderer connection cookies are only sent to and stored for
+//! URLs of the renderer's locked site (see [`crate::site_lock`]), so every
+//! cookie exchange a renderer can cause is same-site and `Strict`, `Lax`
+//! and `None` cookies all behave as specified for same-site requests;
+//! cross-site requests (third-party subresources, cross-site frames) carry
+//! no cookies at all.
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use rustomium_url::{Host, Url};
+
+/// Longest cookie lifetime (400 days, §5.6.1).
+const MAX_AGE_CAP: Duration = Duration::from_secs(400 * 24 * 60 * 60);
+/// Name plus value may not exceed this (§5.6).
+const MAX_NAME_VALUE: usize = 4096;
+/// Attribute values longer than this are ignored (§5.6).
+const MAX_ATTRIBUTE_VALUE: usize = 1024;
+/// Per-domain and total limits; the least recently used cookies are evicted.
+const MAX_PER_DOMAIN: usize = 180;
+const MAX_TOTAL: usize = 3000;
+
+/// The `SameSite` attribute. <https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis#section-4.1.2.7>
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SameSite {
+    /// `SameSite=Strict`.
+    Strict,
+    /// `SameSite=Lax`.
+    Lax,
+    /// `SameSite=None` (requires `Secure`).
+    None,
+    /// No (valid) attribute given.
+    Default,
+}
+
+/// A stored cookie.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cookie {
+    /// Name (may be empty).
+    pub name: String,
+    /// Value.
+    pub value: String,
+    /// Canonicalized domain.
+    pub domain: String,
+    /// Only sent to exactly `domain` (no `Domain` attribute was given).
+    pub host_only: bool,
+    /// Path.
+    pub path: String,
+    /// Expiry time; `None` for a session cookie.
+    pub expires: Option<SystemTime>,
+    /// Only sent over secure connections.
+    pub secure: bool,
+    /// Hidden from scripts.
+    pub http_only: bool,
+    /// The `SameSite` attribute.
+    pub same_site: SameSite,
+    creation: SystemTime,
+    last_access: SystemTime,
+}
+
+/// Which API stores or reads cookies (`HttpOnly` cookies are hidden from scripts).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CookieSource {
+    /// HTTP `Set-Cookie` / `Cookie` headers.
+    Http,
+    /// `document.cookie` and similar script APIs.
+    Script,
+}
+
+/// An in-memory cookie store.
+#[derive(Debug, Default, Clone)]
+pub struct CookieJar {
+    cookies: Vec<Cookie>,
+}
+
+fn is_secure_scheme(url: &Url) -> bool {
+    matches!(url.scheme(), "https" | "wss")
+}
+
+/// The request host as a cookie domain, or `None` for hostless URLs.
+fn canonical_host(url: &Url) -> Option<(String, bool)> {
+    match url.host()? {
+        Host::Domain(d) => Some((d.clone(), false)),
+        Host::Ipv4(_) | Host::Ipv6(_) => Some((url.hostname(), true)),
+        Host::Opaque(_) | Host::Empty => None,
+    }
+}
+
+/// <https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis#section-5.1.3>
+fn domain_matches(host: &str, host_is_ip: bool, domain: &str) -> bool {
+    host == domain
+        || (!host_is_ip
+            && host.len() > domain.len()
+            && host.ends_with(domain)
+            && host.as_bytes()[host.len() - domain.len() - 1] == b'.')
+}
+
+/// <https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis#section-5.1.4>
+fn default_path(url: &Url) -> String {
+    let path = url.pathname();
+    if !path.starts_with('/') {
+        return "/".into();
+    }
+    match path.rfind('/') {
+        Some(0) | None => "/".into(),
+        Some(i) => path[..i].to_owned(),
+    }
+}
+
+/// <https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis#section-5.1.4>
+fn path_matches(request_path: &str, cookie_path: &str) -> bool {
+    request_path == cookie_path
+        || (request_path.starts_with(cookie_path)
+            && (cookie_path.ends_with('/')
+                || request_path.as_bytes().get(cookie_path.len()) == Some(&b'/')))
+}
+
+/// Parses a cookie date. <https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis#section-5.1.1>
+pub fn parse_cookie_date(input: &str) -> Option<SystemTime> {
+    let is_delimiter = |c: char| matches!(c, '\t' | '\u{20}'..='\u{2F}' | '\u{3B}'..='\u{40}' | '\u{5B}'..='\u{60}' | '\u{7B}'..='\u{7E}');
+    let (mut time, mut day, mut month, mut year) = (None, None, None, None);
+    for token in input.split(is_delimiter).filter(|t| !t.is_empty()) {
+        if time.is_none()
+            && let Some(t) = parse_time(token)
+        {
+            time = Some(t);
+        } else if day.is_none()
+            && let Some(d) = leading_digits(token, 1, 2)
+        {
+            day = Some(d);
+        } else if month.is_none()
+            && let Some(m) = parse_month(token)
+        {
+            month = Some(m);
+        } else if year.is_none()
+            && let Some(y) = leading_digits(token, 2, 4)
+        {
+            year = Some(y);
+        }
+    }
+    let (h, mi, s) = time?;
+    let (day, month, mut year) = (day?, month?, year?);
+    if (70..=99).contains(&year) {
+        year += 1900;
+    } else if year <= 69 {
+        year += 2000;
+    }
+    if !(1..=31).contains(&day) || year < 1601 || h > 23 || mi > 59 || s > 59 {
+        return None;
+    }
+    let days_in_month = match month {
+        2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if day > days_in_month {
+        return None;
+    }
+    let days = days_from_civil(i64::from(year), i64::from(month), i64::from(day));
+    let secs = days * 86_400 + i64::from(h) * 3600 + i64::from(mi) * 60 + i64::from(s);
+    if secs >= 0 {
+        UNIX_EPOCH.checked_add(Duration::from_secs(secs as u64))
+    } else {
+        UNIX_EPOCH.checked_sub(Duration::from_secs(secs.unsigned_abs()))
+    }
+}
+
+/// Days since 1970-01-01 (Howard Hinnant's algorithm).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// `min..=max` ASCII digits followed by anything that is not a digit.
+fn leading_digits(token: &str, min: usize, max: usize) -> Option<u32> {
+    let n = token.bytes().take_while(u8::is_ascii_digit).count();
+    if n < min || n > max {
+        return None;
+    }
+    token[..n].parse().ok()
+}
+
+fn parse_time(token: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = token.splitn(3, ':');
+    let h = parts.next()?;
+    let m = parts.next()?;
+    let s = parts.next()?;
+    let full = |p: &str| {
+        let n = p.bytes().take_while(u8::is_ascii_digit).count();
+        ((1..=2).contains(&n) && n == p.len())
+            .then(|| p.parse().ok())
+            .flatten()
+    };
+    Some((full(h)?, full(m)?, leading_digits(s, 1, 2)?))
+}
+
+fn parse_month(token: &str) -> Option<u32> {
+    const MONTHS: [&str; 12] = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
+    let prefix = token.get(..3)?.to_ascii_lowercase();
+    MONTHS
+        .iter()
+        .position(|m| *m == prefix)
+        .map(|i| i as u32 + 1)
+}
+
+impl CookieJar {
+    /// An empty jar.
+    pub fn new() -> CookieJar {
+        CookieJar::default()
+    }
+
+    /// Number of stored cookies (including expired ones not yet evicted).
+    pub fn len(&self) -> usize {
+        self.cookies.len()
+    }
+
+    /// Whether the jar is empty.
+    pub fn is_empty(&self) -> bool {
+        self.cookies.is_empty()
+    }
+
+    /// Removes all cookies.
+    pub fn clear(&mut self) {
+        self.cookies.clear();
+    }
+
+    /// Iterates over stored cookies.
+    pub fn iter(&self) -> impl Iterator<Item = &Cookie> {
+        self.cookies.iter()
+    }
+
+    /// Parses one `Set-Cookie` value received for `url` and stores it.
+    /// Returns whether a cookie was stored (or deleted by expiry).
+    ///
+    /// <https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis#section-5.6>
+    pub fn set_cookie(
+        &mut self,
+        url: &Url,
+        header: &str,
+        source: CookieSource,
+        now: SystemTime,
+    ) -> bool {
+        // §5.6 step 1: control characters other than HTAB void the cookie.
+        if header.chars().any(|c| c.is_ascii_control() && c != '\t') {
+            return false;
+        }
+        let (pair, attributes) = match header.find(';') {
+            Some(i) => (&header[..i], &header[i + 1..]),
+            None => (header, ""),
+        };
+        let (name, value) = match pair.find('=') {
+            Some(i) => (&pair[..i], &pair[i + 1..]),
+            None => ("", pair),
+        };
+        let trim = |s: &str| s.trim_matches([' ', '\t']).to_owned();
+        let (name, value) = (trim(name), trim(value));
+        if (name.is_empty() && value.is_empty()) || name.len() + value.len() > MAX_NAME_VALUE {
+            return false;
+        }
+
+        let mut expires: Option<SystemTime> = None;
+        let mut max_age: Option<SystemTime> = None;
+        let mut domain_attr: Option<String> = None;
+        let mut path_attr: Option<String> = None;
+        let (mut secure, mut http_only, mut same_site) = (false, false, SameSite::Default);
+        for av in attributes.split(';') {
+            let (k, v) = match av.find('=') {
+                Some(i) => (trim(&av[..i]), trim(&av[i + 1..])),
+                None => (trim(av), String::new()),
+            };
+            if v.len() > MAX_ATTRIBUTE_VALUE {
+                continue;
+            }
+            match k.to_ascii_lowercase().as_str() {
+                "expires" => {
+                    if let Some(t) = parse_cookie_date(&v) {
+                        expires = Some(t);
+                    }
+                }
+                "max-age" => {
+                    let digits = v.strip_prefix('-').unwrap_or(&v);
+                    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                        continue;
+                    }
+                    let delta: i64 =
+                        v.parse()
+                            .unwrap_or(if v.starts_with('-') { -1 } else { i64::MAX });
+                    max_age = Some(if delta <= 0 {
+                        UNIX_EPOCH
+                    } else {
+                        now + Duration::from_secs(delta as u64).min(MAX_AGE_CAP)
+                    });
+                }
+                "domain" if !v.is_empty() => {
+                    domain_attr = Some(v.trim_start_matches('.').to_ascii_lowercase());
+                }
+                "path" => {
+                    path_attr = v.starts_with('/').then_some(v);
+                }
+                "secure" => secure = true,
+                "httponly" => http_only = true,
+                "samesite" => {
+                    same_site = match v.to_ascii_lowercase().as_str() {
+                        "strict" => SameSite::Strict,
+                        "lax" => SameSite::Lax,
+                        "none" => SameSite::None,
+                        _ => SameSite::Default,
+                    };
+                }
+                _ => {}
+            }
+        }
+
+        // §5.7: storage model.
+        let Some((host, host_is_ip)) = canonical_host(url) else {
+            return false;
+        };
+        let expires = max_age.or(expires).map(|t| t.min(now + MAX_AGE_CAP));
+        let (domain, host_only) = match domain_attr {
+            Some(d) => {
+                let Ok(d) = rustomium_url::domain_to_ascii(&d) else {
+                    return false;
+                };
+                // A public suffix may only name the host itself (§5.7 step 9).
+                let public_suffix = !host_is_ip
+                    && (!d.contains('.')
+                        || rustomium_url::psl::public_suffix(&d).is_some_and(|ps| ps == d));
+                if public_suffix {
+                    if d == host {
+                        (host.clone(), true)
+                    } else {
+                        return false;
+                    }
+                } else if !domain_matches(&host, host_is_ip, &d) {
+                    return false;
+                } else {
+                    (d, host_is_ip)
+                }
+            }
+            None => (host.clone(), true),
+        };
+        let path = path_attr.unwrap_or_else(|| default_path(url));
+        if secure && !is_secure_scheme(url) {
+            return false;
+        }
+        if http_only && source == CookieSource::Script {
+            return false;
+        }
+        if !secure
+            && !is_secure_scheme(url)
+            && self.cookies.iter().any(|c| {
+                c.name == name
+                    && c.secure
+                    && (domain_matches(&c.domain, false, &domain)
+                        || domain_matches(&domain, false, &c.domain))
+                    && path_matches(&path, &c.path)
+            })
+        {
+            return false;
+        }
+        if same_site == SameSite::None && !secure {
+            return false;
+        }
+        let lower = name.to_ascii_lowercase();
+        if lower.starts_with("__secure-") && !secure {
+            return false;
+        }
+        if lower.starts_with("__host-") && !(secure && host_only && path == "/") {
+            return false;
+        }
+
+        let mut creation = now;
+        if let Some(i) = self.cookies.iter().position(|c| {
+            c.name == name && c.domain == domain && c.host_only == host_only && c.path == path
+        }) {
+            if self.cookies[i].http_only && source == CookieSource::Script {
+                return false;
+            }
+            creation = self.cookies[i].creation;
+            self.cookies.remove(i);
+        }
+        if expires.is_some_and(|e| e <= now) {
+            return true;
+        }
+        self.cookies.push(Cookie {
+            name,
+            value,
+            domain,
+            host_only,
+            path,
+            expires,
+            secure,
+            http_only,
+            same_site,
+            creation,
+            last_access: now,
+        });
+        self.evict(now);
+        true
+    }
+
+    fn evict(&mut self, now: SystemTime) {
+        self.cookies.retain(|c| c.expires.is_none_or(|e| e > now));
+        let Some(newest) = self.cookies.last() else {
+            return;
+        };
+        let domain = newest.domain.clone();
+        let mut same_domain: Vec<usize> = (0..self.cookies.len())
+            .filter(|&i| self.cookies[i].domain == domain)
+            .collect();
+        if same_domain.len() > MAX_PER_DOMAIN {
+            same_domain.sort_by_key(|&i| self.cookies[i].last_access);
+            let victim = same_domain[0];
+            self.cookies.remove(victim);
+        }
+        while self.cookies.len() > MAX_TOTAL {
+            let victim = (0..self.cookies.len())
+                .min_by_key(|&i| self.cookies[i].last_access)
+                .unwrap_or(0);
+            self.cookies.remove(victim);
+        }
+    }
+
+    /// The `Cookie` header value for a request to `url`, or `None` if no
+    /// cookie applies. Updates last-access times.
+    ///
+    /// <https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis#section-5.8.3>
+    pub fn cookie_header(
+        &mut self,
+        url: &Url,
+        source: CookieSource,
+        now: SystemTime,
+    ) -> Option<String> {
+        let (host, host_is_ip) = canonical_host(url)?;
+        let path = url.pathname();
+        let secure = is_secure_scheme(url);
+        self.cookies.retain(|c| c.expires.is_none_or(|e| e > now));
+        let mut matching: Vec<&mut Cookie> = self
+            .cookies
+            .iter_mut()
+            .filter(|c| {
+                (if c.host_only {
+                    c.domain == host
+                } else {
+                    domain_matches(&host, host_is_ip, &c.domain)
+                }) && path_matches(&path, &c.path)
+                    && (!c.secure || secure)
+                    && (!c.http_only || source == CookieSource::Http)
+            })
+            .collect();
+        if matching.is_empty() {
+            return None;
+        }
+        matching.sort_by(|a, b| {
+            b.path
+                .len()
+                .cmp(&a.path.len())
+                .then(a.creation.cmp(&b.creation))
+        });
+        let mut out = String::new();
+        for c in matching {
+            c.last_access = now;
+            if !out.is_empty() {
+                out.push_str("; ");
+            }
+            if !c.name.is_empty() {
+                out.push_str(&c.name);
+                out.push('=');
+            }
+            out.push_str(&c.value);
+        }
+        Some(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn url(s: &str) -> Url {
+        Url::parse(s).unwrap()
+    }
+
+    fn at(secs: u64) -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(secs)
+    }
+
+    #[test]
+    fn dates() {
+        let t = parse_cookie_date("Wed, 21 Oct 2015 07:28:00 GMT").unwrap();
+        assert_eq!(t, at(1_445_412_480));
+        assert_eq!(
+            parse_cookie_date("Sun, 06-Nov-94 08:49:37 GMT"),
+            Some(at(784_111_777))
+        );
+        assert_eq!(parse_cookie_date("31 Feb 2020 00:00:00"), None);
+        assert_eq!(parse_cookie_date("garbage"), None);
+        assert_eq!(parse_cookie_date("1 Jan 1600 00:00:00"), None);
+    }
+
+    #[test]
+    fn store_and_send() {
+        let mut jar = CookieJar::new();
+        let now = at(1_000_000);
+        let u = url("https://www.example.com/a/b");
+        assert!(jar.set_cookie(&u, "a=1", CookieSource::Http, now));
+        assert!(jar.set_cookie(
+            &u,
+            "b=2; Domain=.Example.COM; Path=/; Secure; HttpOnly; SameSite=Lax",
+            CookieSource::Http,
+            now
+        ));
+        assert!(jar.set_cookie(&u, "c=3; Path=/a/b", CookieSource::Http, now));
+        // Domain mismatch and public-suffix-like domain are rejected.
+        assert!(!jar.set_cookie(&u, "d=4; Domain=other.com", CookieSource::Http, now));
+        assert!(!jar.set_cookie(&u, "e=5; Domain=com", CookieSource::Http, now));
+        // Multi-label public suffixes (PSL) are rejected too.
+        let mut psl_jar = CookieJar::new();
+        let uk = url("https://shop.example.co.uk/");
+        assert!(!psl_jar.set_cookie(&uk, "f=6; Domain=co.uk", CookieSource::Http, now));
+        assert!(psl_jar.set_cookie(&uk, "g=7; Domain=example.co.uk", CookieSource::Http, now));
+        let gh = url("https://user.github.io/");
+        assert!(!psl_jar.set_cookie(&gh, "h=8; Domain=github.io", CookieSource::Http, now));
+        assert_eq!(jar.len(), 3);
+
+        assert_eq!(
+            jar.cookie_header(&u, CookieSource::Http, now).as_deref(),
+            Some("c=3; a=1; b=2")
+        );
+        assert_eq!(
+            jar.cookie_header(&url("https://example.com/"), CookieSource::Http, now)
+                .as_deref(),
+            Some("b=2")
+        );
+        // Not secure: the Secure cookie is withheld. Scripts never see HttpOnly.
+        assert_eq!(
+            jar.cookie_header(&url("http://example.com/"), CookieSource::Http, now),
+            None
+        );
+        assert_eq!(
+            jar.cookie_header(&url("https://example.com/"), CookieSource::Script, now),
+            None
+        );
+        let b = jar.iter().find(|c| c.name == "b").unwrap();
+        assert!(b.http_only && b.secure && !b.host_only && b.same_site == SameSite::Lax);
+    }
+
+    #[test]
+    fn expiry_and_replacement() {
+        let mut jar = CookieJar::new();
+        let now = at(1_000_000);
+        let u = url("http://example.com/");
+        jar.set_cookie(&u, "a=1; Max-Age=10", CookieSource::Http, now);
+        jar.set_cookie(&u, "a=2; Max-Age=10", CookieSource::Http, now);
+        assert_eq!(
+            jar.cookie_header(&u, CookieSource::Http, now).as_deref(),
+            Some("a=2")
+        );
+        assert_eq!(
+            jar.cookie_header(&u, CookieSource::Http, at(1_000_011)),
+            None
+        );
+        jar.set_cookie(&u, "x=1", CookieSource::Http, now);
+        jar.set_cookie(
+            &u,
+            "x=; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+            CookieSource::Http,
+            now,
+        );
+        assert_eq!(jar.cookie_header(&u, CookieSource::Http, now), None);
+    }
+
+    #[test]
+    fn rejects_bad_cookies() {
+        let mut jar = CookieJar::new();
+        let now = at(0);
+        let http = url("http://example.com/");
+        assert!(!jar.set_cookie(&http, "a=1; Secure", CookieSource::Http, now));
+        assert!(!jar.set_cookie(&http, "a\u{1}=1", CookieSource::Http, now));
+        assert!(!jar.set_cookie(&http, "=", CookieSource::Http, now));
+        assert!(!jar.set_cookie(&http, "__Host-a=1; Secure; Path=/", CookieSource::Http, now));
+        let https = url("https://example.com/x/y");
+        assert!(!jar.set_cookie(&https, "__Host-a=1; Secure", CookieSource::Http, now));
+        assert!(jar.set_cookie(
+            &https,
+            "__Host-a=1; Secure; Path=/",
+            CookieSource::Http,
+            now
+        ));
+        assert!(!jar.set_cookie(&https, "n=1; SameSite=None", CookieSource::Http, now));
+        assert!(!jar.set_cookie(&https, "h=1; HttpOnly", CookieSource::Script, now));
+        assert!(!jar.set_cookie(&url("data:,x"), "a=1", CookieSource::Http, now));
+    }
+
+    #[test]
+    fn paths() {
+        assert!(path_matches("/a/b", "/a"));
+        assert!(path_matches("/a/b", "/a/"));
+        assert!(!path_matches("/ab", "/a"));
+        assert_eq!(default_path(&url("http://x/a/b/c")), "/a/b");
+        assert_eq!(default_path(&url("http://x/a")), "/");
+    }
+}

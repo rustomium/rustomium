@@ -1,0 +1,19 @@
+<!doctype html>
+<html>
+<head>
+<title>Backgrounds and hover</title>
+<style>
+body { margin: 0; font-family: sans-serif }
+#tiles { width: 200px; height: 120px; background: url(logo.png) 0 0 / 40px 40px; border: 4px solid #333 }
+#box { width: 120px; height: 60px; margin: 20px; background: rgb(0, 0, 255); cursor: pointer }
+#box:hover { background: rgb(0, 200, 0) }
+#box:active { background: rgb(200, 0, 0) }
+#grad { width: 200px; height: 40px; background: linear-gradient(to right, red, blue) }
+</style>
+</head>
+<body>
+<div id="tiles"></div>
+<div id="box"></div>
+<div id="grad" style="mask-image: linear-gradient(to right, black, transparent)"></div>
+</body>
+</html>

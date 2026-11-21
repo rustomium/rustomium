@@ -1,0 +1,264 @@
+//! Nested browsing contexts: frame documents with scripts, load events,
+//! `postMessage`, cross-origin restrictions and `sandbox`.
+
+use std::collections::HashMap;
+
+use rustomium_script::{FetchId, FetchResponse, Host, Page, PageOptions};
+
+#[derive(Debug, Default)]
+struct MapHost {
+    files: HashMap<String, String>,
+    /// Frame documents delivered later (`Pending`).
+    deferred: Vec<String>,
+}
+
+impl Host for MapHost {
+    fn fetch(&mut self, url: &str, id: FetchId) -> FetchResponse {
+        if self.deferred.iter().any(|p| url.ends_with(p.as_str())) {
+            return FetchResponse::Pending(id);
+        }
+        match self.files.iter().find(|(k, _)| url.ends_with(k.as_str())) {
+            Some((_, v)) => FetchResponse::Ready(v.clone()),
+            None => FetchResponse::Failed,
+        }
+    }
+
+    fn fetch_sync(&mut self, url: &str) -> Option<String> {
+        self.files
+            .iter()
+            .find(|(k, _)| url.ends_with(k.as_str()))
+            .map(|(_, v)| v.clone())
+    }
+}
+
+fn page(url: &str, files: &[(&str, &str)], deferred: &[&str]) -> Page {
+    let mut p = Page::new(PageOptions {
+        url: url.into(),
+        host: Box::new(MapHost {
+            files: files
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+            deferred: deferred.iter().map(|s| (*s).to_owned()).collect(),
+        }),
+        ..PageOptions::default()
+    });
+    p.set_step_limit(Some(50_000_000));
+    p
+}
+
+fn log(page: &mut Page) -> Vec<String> {
+    page.take_console()
+        .into_iter()
+        .filter(|m| m.level == "log" || m.level == "error")
+        .map(|m| m.text)
+        .collect()
+}
+
+#[test]
+fn srcdoc_scripts_run_in_the_frame_realm_and_post_messages() {
+    let mut p = page("https://a.test/", &[], &[]);
+    p.load(
+        r#"<!doctype html>
+        <iframe id=f name=kid srcdoc="<script>
+            window.x = 1;
+            parent.postMessage({hello: 'from child', n: [1, 2]}, '*');
+            addEventListener('message', (e) => {
+              parent.console.log('child got ' + e.data + ' from ' + e.origin + ' ' + (e.source === parent));
+            });
+            document.body.textContent = 'child body';
+          </script>"></iframe>
+        <script>
+          addEventListener('message', (e) => {
+            console.log('parent got ' + e.data.hello + ' ' + e.data.n.length + ' ' + e.origin + ' ' +
+              (e.source === f.contentWindow) + ' ' + (e instanceof MessageEvent) + ' ' + e.isTrusted);
+            e.source.postMessage('reply', '*');
+          });
+          f.addEventListener('load', () => {
+            const w = f.contentWindow;
+            console.log('load', w.x, typeof w.Array, w.Array !== Array, f.contentDocument.body.textContent,
+              w.parent === window, w.top === window, w.frameElement === f, window.frames[0] === w,
+              window.length, window.kid === w, w.name, w.document === f.contentDocument);
+          });
+        </script>"#,
+        1000.0,
+    );
+    assert_eq!(
+        log(&mut p),
+        [
+            "load 1 function true child body true true true true 1 true kid true",
+            "parent got from child 2 https://a.test true true true",
+            "child got reply from https://a.test true",
+        ]
+    );
+}
+
+#[test]
+fn src_frames_load_asynchronously_and_cross_origin_access_is_restricted() {
+    let mut p = page(
+        "https://a.test/",
+        &[
+            (
+                "/same.html",
+                "<script>window.secret = 42; parent.console.log('same loaded ' + location.href);</script>",
+            ),
+            (
+                "/other.html",
+                "<script>parent.postMessage('hi from ' + location.origin, 'https://a.test');\
+                 try { parent.document; } catch (e) { parent.postMessage('parent blocked ' + e.name, '*'); }\
+                 parent.postMessage('lost', 'https://elsewhere.test');</script>",
+            ),
+        ],
+        &[],
+    );
+    p.load(
+        r#"<!doctype html>
+        <iframe id=a src="/same.html"></iframe>
+        <iframe id=b src="https://b.test/other.html"></iframe>
+        <script>
+          addEventListener('message', (e) => console.log('message ' + e.data + ' origin=' + e.origin));
+          onload = () => {
+            console.log('same', a.contentWindow.secret, a.contentDocument !== null);
+            const w = b.contentWindow;
+            console.log('cross', b.contentDocument, typeof w.postMessage, w.length, w.top === window, w.window === w);
+            for (const k of ['document', 'secret', 'alert']) {
+              try { w[k]; console.log('leak', k); } catch (e) { console.log('blocked', k, e.name); }
+            }
+            try { w.foo = 1; } catch (e) { console.log('set blocked', e.name); }
+            try { w.location.href; } catch (e) { console.log('location blocked', e.name); }
+          };
+        </script>"#,
+        1000.0,
+    );
+    assert_eq!(
+        log(&mut p),
+        [
+            "same loaded https://a.test/same.html",
+            "same 42 true",
+            "cross null function 0 true true",
+            "blocked document SecurityError",
+            "blocked secret SecurityError",
+            "blocked alert SecurityError",
+            "set blocked SecurityError",
+            "location blocked SecurityError",
+            "message hi from https://b.test origin=https://b.test",
+            "message parent blocked SecurityError origin=https://b.test",
+        ]
+    );
+}
+
+#[test]
+fn deferred_frame_documents_and_navigation() {
+    let mut p = page(
+        "https://a.test/",
+        &[
+            (
+                "/one.html",
+                "<title>one</title><script>parent.console.log('one ran')</script>",
+            ),
+            (
+                "/two.html",
+                "<title>two</title><script>parent.console.log('two ran')</script>",
+            ),
+        ],
+        &["/one.html"],
+    );
+    p.load(
+        r#"<iframe id=f src="one.html"></iframe>
+        <script>
+          let loads = 0;
+          f.onload = () => {
+            loads++;
+            console.log('load ' + loads + ' ' + f.contentDocument.title);
+            if (loads === 1) f.src = 'two.html';
+          };
+        </script>"#,
+        1000.0,
+    );
+    // one.html is still in flight; the page's own load waits for nothing.
+    assert!(log(&mut p).is_empty());
+    p.fetch_complete(
+        FetchId(1),
+        Some("<title>one</title><script>parent.console.log('one ran')</script>".into()),
+    );
+    p.run_virtual(1000.0);
+    assert_eq!(
+        log(&mut p),
+        ["one ran", "load 1 one", "two ran", "load 2 two"]
+    );
+}
+
+#[test]
+fn sandboxed_frames() {
+    let mut p = page("https://a.test/", &[], &[]);
+    p.load(
+        r#"<iframe id=n sandbox srcdoc="<script>parent.console.log('must not run')</script><p>static</p>"></iframe>
+        <iframe id=s sandbox="allow-scripts" srcdoc="<script>
+            try { parent.document; } catch (e) { parent.postMessage('opaque ' + e.name + ' ' + origin, '*'); }
+          </script>"></iframe>
+        <iframe id=o sandbox="allow-scripts allow-same-origin" srcdoc="<script>parent.console.log('same-origin sandbox ' + origin)</script>"></iframe>
+        <script>
+          addEventListener('message', (e) => console.log(e.data + ' from ' + e.origin));
+          onload = () => console.log(n.contentDocument, s.contentDocument, o.contentDocument.body.textContent === '');
+        </script>"#,
+        1000.0,
+    );
+    assert_eq!(
+        log(&mut p),
+        [
+            "same-origin sandbox https://a.test",
+            "null null true",
+            "opaque SecurityError null from null",
+        ]
+    );
+}
+
+#[test]
+fn structured_clone_and_nesting_limits() {
+    let mut p = page("https://a.test/", &[], &[]);
+    p.load(
+        r#"<script>
+          const o = { a: [1, 'x', new Date(5)], m: new Map([[1, 'one']]), s: new Set([2]), b: new Uint8Array([7, 8]) };
+          o.self = o;
+          const c = structuredClone(o);
+          console.log(c !== o, c.self === c, c.a[2].getTime(), c.m.get(1), c.s.has(2), c.b[1], c.b instanceof Uint8Array);
+          try { structuredClone(() => 1); } catch (e) { console.log(e.name); }
+          try { structuredClone(document.documentElement); } catch (e) { console.log(e.name); }
+          // Deeply nested frames stop at the depth limit instead of recursing forever.
+          let html = 'x';
+          for (let i = 0; i < 40; i++) html = '<iframe srcdoc="' + html.replace(/&/g, '&amp;').replace(/"/g, '&quot;') + '"></iframe>';
+          document.documentElement.insertAdjacentHTML('beforeend', html);
+          let w = window, depth = 0;
+          while (w.length) { w = w[0]; depth++; }
+          console.log('depth', depth);
+        </script>"#,
+        1000.0,
+    );
+    assert_eq!(
+        log(&mut p),
+        [
+            "true true 5 one true 8 true",
+            "DataCloneError",
+            "DataCloneError",
+            "depth 16",
+        ]
+    );
+}
+
+#[test]
+fn dynamically_inserted_cross_origin_frame_loads() {
+    let mut p = page("http://a.test/", &[("/common/blank.html", "<p>blank")], &[]);
+    p.load(
+        r#"<body><script>
+          const f = document.createElement('iframe');
+          f.src = 'https://not-web-platform.test:8443/common/blank.html';
+          document.body.appendChild(f);
+          f.addEventListener('load', () => {
+            const w = f.contentWindow;
+            try { window.addEventListener('click', w); console.log('added'); } catch (e) { console.log('threw ' + e.name); }
+          });
+        </script>"#,
+        1000.0,
+    );
+    assert_eq!(log(&mut p), ["added"]);
+}

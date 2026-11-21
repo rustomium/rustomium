@@ -1,0 +1,1698 @@
+//! One loaded document: decoding, incremental parsing (with or without
+//! scripts), subresource discovery, and the hand-off to the style → layout
+//! → paint [`Engine`].
+//!
+//! The document does not fetch anything itself: discovery returns
+//! [`ResourceRequest`]s for the renderer to start, and finished resources
+//! come back through [`Document::resource_loaded`]. With JavaScript on, the
+//! document is a [`rustomium_script::Page`] (parser with script execution,
+//! event loop, DOM bindings); its requests (script fetches, `fetch()`,
+//! navigations) are queued in the shared [`Outbox`](crate::view::Outbox)
+//! for the renderer. With JavaScript off (or for internal pages), the HTML
+//! parser builds the DOM directly with the scripting flag off, so
+//! `<noscript>` content shows.
+
+use std::cell::{Ref, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::ops::Deref;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use encoding_rs::{Encoding, UTF_8};
+use rustomium_dom::{Dom, Namespace, NodeData, NodeId, OwnedDomSink};
+use rustomium_gfx::Image;
+use rustomium_html_parser::{HtmlParser, TreeBuilderOptions};
+use rustomium_layout::Size;
+use rustomium_net::{Destination, FetchRequest, NetClient};
+use rustomium_script::{FetchId, Page, PageOptions};
+use rustomium_style::computed::{ColorScheme, Device};
+use rustomium_style::media::{MediaContext, MediaQueryList};
+use rustomium_style::stylesheet::{Origin, Stylesheet};
+use rustomium_text::FontContext;
+use rustomium_url::Url;
+
+use crate::encoding::{self, PRESCAN_BYTES, StreamDecoder};
+use crate::engine::{Engine, Rendered};
+use crate::loader::{Payload, ResourceKind};
+use crate::protocol::{NavigationId, Viewport};
+use crate::srcset;
+use crate::view::{RendererView, ScriptHost, SharedOutbox};
+
+/// Applies a CORS setting (`crossorigin`, module scripts) to a subresource
+/// request: CORS mode, enforced by the network service. `file:` requests
+/// (local pages) are left alone.
+pub(crate) fn with_cors(
+    mut request: FetchRequest,
+    cors: rustomium_script::CorsSetting,
+) -> FetchRequest {
+    use rustomium_script::CorsSetting;
+    if request.origin.is_none() || cors == CorsSetting::NoCors {
+        return request;
+    }
+    request.mode = rustomium_net::RequestMode::Cors;
+    request.credentials = if cors == CorsSetting::UseCredentials {
+        rustomium_net::CredentialsMode::Include
+    } else {
+        rustomium_net::CredentialsMode::SameOrigin
+    };
+    request
+}
+
+/// Most stylesheets (including imports) loaded per document.
+const MAX_STYLESHEETS: usize = 64;
+/// Deepest `@import` chain followed.
+const MAX_IMPORT_DEPTH: u32 = 4;
+/// Most images loaded per document.
+const MAX_IMAGES: usize = 512;
+/// Largest non-HTML text body shown.
+const MAX_TEXT_BODY: usize = 8 * 1024 * 1024;
+/// How long render-blocking stylesheets may delay the first paint.
+pub(crate) const STYLESHEET_TIMEOUT: Duration = Duration::from_millis(3000);
+/// How long a slow document may delay the first paint while parsing.
+pub(crate) const PARSE_PAINT_DELAY: Duration = Duration::from_millis(400);
+/// Wall-clock budget of one script task before it is stopped.
+pub(crate) const SCRIPT_TASK_BUDGET: Duration = Duration::from_secs(5);
+/// JS heap limit per document (live cells).
+const SCRIPT_HEAP_LIMIT: usize = 24_000_000;
+/// Console messages kept per document.
+const MAX_CONSOLE: usize = 1000;
+
+/// How the response body is turned into a document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BodyKind {
+    /// Parse as HTML.
+    Html,
+    /// Show as plain text.
+    Text,
+    /// Not displayable; the document was replaced by an internal page.
+    Ignore,
+}
+
+/// What a document needs from its renderer.
+#[derive(Clone)]
+pub(crate) struct DocumentContext {
+    pub(crate) fonts: Rc<RefCell<FontContext>>,
+    pub(crate) viewport: Viewport,
+    pub(crate) net: NetClient,
+    pub(crate) javascript: bool,
+    pub(crate) logging: bool,
+    /// Embedder settings (host bridge, console forwarding).
+    pub(crate) embedder: crate::protocol::EmbedderSettings,
+}
+
+enum StaticTree {
+    Parsing(Box<HtmlParser<OwnedDomSink>>),
+    Done(Box<OwnedDomSink>),
+    /// Transient state while switching.
+    Empty,
+}
+
+enum Tree {
+    /// Parsed without scripts.
+    Static(StaticTree),
+    /// A scripted page.
+    Scripted(Box<Page>),
+}
+
+/// Shared access to a document's DOM.
+pub(crate) enum DomRef<'a> {
+    Plain(&'a Dom),
+    Shared(Ref<'a, Dom>),
+}
+
+impl Deref for DomRef<'_> {
+    type Target = Dom;
+    fn deref(&self) -> &Dom {
+        match self {
+            DomRef::Plain(d) => d,
+            DomRef::Shared(d) => d,
+        }
+    }
+}
+
+enum Input {
+    Html {
+        sniff: Vec<u8>,
+        decoder: Option<StreamDecoder>,
+    },
+    Text(Vec<u8>),
+    Ignore,
+}
+
+/// A subresource to fetch.
+#[derive(Debug)]
+pub(crate) struct ResourceRequest {
+    pub(crate) key: u64,
+    pub(crate) request: FetchRequest,
+    pub(crate) kind: ResourceKind,
+}
+
+struct SheetEntry {
+    owner: NodeId,
+    /// Root sheet key (itself for `<link>` sheets).
+    root: u64,
+    depth: u32,
+    sheet: Option<Stylesheet>,
+    /// `(import index, child key)`.
+    children: Vec<(usize, u64)>,
+}
+
+enum Resource {
+    Sheet(SheetEntry),
+    Image { targets: Vec<(NodeId, f32)> },
+}
+
+pub(crate) struct Document {
+    pub(crate) navigation: NavigationId,
+    /// Load generation of this document's subresources.
+    pub(crate) generation: u64,
+    pub(crate) url: Url,
+    base: Url,
+    base_set: bool,
+    tree: Tree,
+    input: Input,
+    charset: Option<String>,
+    status: u16,
+    body_bytes: usize,
+    pub(crate) encoding: &'static Encoding,
+    pub(crate) engine: Rc<RefCell<Engine>>,
+    pub(crate) outbox: SharedOutbox,
+    /// Elements already handled by discovery, with the URL they requested.
+    seen: HashMap<NodeId, String>,
+    title: String,
+    next_key: u64,
+    resources: HashMap<u64, Resource>,
+    image_keys: HashMap<String, u64>,
+    decoded: HashMap<u64, Image>,
+    /// Natural aspect ratios of decoded SVG images without a natural size.
+    ratio_only: HashMap<u64, f32>,
+    /// CSS image fetches (backgrounds, masks).
+    css: crate::css_images::CssImageLoader,
+    sheet_count: usize,
+    pending: HashSet<u64>,
+    blocking: HashSet<u64>,
+    /// Script fetches in flight.
+    pub(crate) script_fetches: HashSet<FetchId>,
+    /// `fetch()` / XHR requests in flight.
+    pub(crate) net_inflight: HashSet<u64>,
+    /// Frame documents in flight.
+    pub(crate) frame_fetches: HashSet<FetchId>,
+    /// All body bytes were handed to the parser.
+    input_done: bool,
+    pub(crate) committed_at: Instant,
+    pub(crate) first_paint_done: bool,
+    pub(crate) dirty: bool,
+    pub(crate) next_render_at: Instant,
+    pub(crate) complete_sent: bool,
+    pub(crate) interactive_sent: bool,
+    pub(crate) fragment_scrolled: bool,
+    pub(crate) stopped: bool,
+    /// When the window `load` event was seen to have fired.
+    pub(crate) load_seen_at: Option<Instant>,
+    /// Recent console messages (`level`, text).
+    pub(crate) console: Vec<(String, String)>,
+    logging: bool,
+    /// Forward console output to the embedder.
+    forward_console: bool,
+    /// The script engine panicked; scripts no longer run.
+    script_crashed: bool,
+    /// `@font-face` loading (see [`crate::webfonts`]).
+    webfonts: crate::webfonts::WebFonts,
+    /// Inputs of the last `@font-face` rule collection: loaded sheets,
+    /// `<style>` elements, parse state, layout count.
+    font_rules_key: Option<(usize, usize, bool)>,
+    font_layout_seen: u64,
+    /// Number of `<style>` elements seen by the last discovery.
+    style_elements: usize,
+    /// Stylesheets that finished loading.
+    sheets_loaded: usize,
+}
+
+impl std::fmt::Debug for Document {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Document")
+            .field("url", &self.url.href())
+            .field("parse_done", &self.parse_done())
+            .field("pending", &self.pending.len())
+            .finish_non_exhaustive()
+    }
+}
+
+fn new_static_parser() -> HtmlParser<OwnedDomSink> {
+    let mut dom = Dom::new();
+    let document = dom.create_document();
+    // The scripting flag is off, so <noscript> content is parsed and shown.
+    dom.set_scripting_enabled(document, false);
+    HtmlParser::for_document(
+        OwnedDomSink::new(dom, document),
+        TreeBuilderOptions {
+            scripting: false,
+            iframe_srcdoc: false,
+            pause_on_scripts: false,
+        },
+    )
+}
+
+/// Collapses ASCII whitespace runs and trims (for `document.title`).
+fn collapse_whitespace(s: &str) -> String {
+    s.split([' ', '\t', '\n', '\x0C', '\r'])
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn is_html(dom: &Dom, n: NodeId, name: &str) -> bool {
+    dom.is_html_element(n, name)
+}
+
+impl Document {
+    /// A document whose body will be streamed in with [`Document::feed`].
+    pub(crate) fn new(
+        navigation: NavigationId,
+        generation: u64,
+        url: Url,
+        kind: BodyKind,
+        charset: Option<String>,
+        status: u16,
+        ctx: &DocumentContext,
+    ) -> Document {
+        let input = match kind {
+            BodyKind::Html => Input::Html {
+                sniff: Vec::new(),
+                decoder: None,
+            },
+            BodyKind::Text => Input::Text(Vec::new()),
+            BodyKind::Ignore => Input::Ignore,
+        };
+        let engine = Rc::new(RefCell::new(Engine::new(ctx.fonts.clone(), ctx.viewport)));
+        let outbox = SharedOutbox::default();
+        let tree = if kind == BodyKind::Html && ctx.javascript {
+            let view = RendererView {
+                engine: engine.clone(),
+                outbox: outbox.clone(),
+                net: ctx.net.clone(),
+                document: url.clone(),
+            };
+            let mut page = Page::new(PageOptions {
+                url: url.href(),
+                scripting: true,
+                host: Box::new(ScriptHost {
+                    outbox: outbox.clone(),
+                    document: url.clone(),
+                    net: ctx.net.clone(),
+                }),
+                console_to_stderr: false,
+                view: Some(Rc::new(view)),
+            });
+            let budget = std::env::var("RUSTOMIUM_SCRIPT_TIMEOUT_MS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .map_or(SCRIPT_TASK_BUDGET, Duration::from_millis);
+            page.set_time_budget(Some(budget));
+            page.set_heap_limit(Some(SCRIPT_HEAP_LIMIT));
+            if let Some(global) = &ctx.embedder.host_bridge {
+                page.install_host_bridge(global);
+            }
+            Tree::Scripted(Box::new(page))
+        } else {
+            Tree::Static(StaticTree::Parsing(Box::new(new_static_parser())))
+        };
+        let now = Instant::now();
+        Document {
+            navigation,
+            generation,
+            base: url.clone(),
+            url,
+            base_set: false,
+            tree,
+            input,
+            charset,
+            status,
+            body_bytes: 0,
+            encoding: UTF_8,
+            engine,
+            outbox,
+            seen: HashMap::new(),
+            title: String::new(),
+            next_key: 1,
+            resources: HashMap::new(),
+            image_keys: HashMap::new(),
+            decoded: HashMap::new(),
+            ratio_only: HashMap::new(),
+            css: crate::css_images::CssImageLoader::default(),
+            sheet_count: 0,
+            pending: HashSet::new(),
+            blocking: HashSet::new(),
+            script_fetches: HashSet::new(),
+            net_inflight: HashSet::new(),
+            frame_fetches: HashSet::new(),
+            input_done: false,
+            committed_at: now,
+            first_paint_done: false,
+            dirty: true,
+            next_render_at: now,
+            complete_sent: false,
+            interactive_sent: false,
+            fragment_scrolled: false,
+            stopped: false,
+            load_seen_at: None,
+            console: Vec::new(),
+            logging: ctx.logging,
+            forward_console: ctx.embedder.forward_console,
+            script_crashed: false,
+            webfonts: crate::webfonts::WebFonts::default(),
+            font_rules_key: None,
+            font_layout_seen: 0,
+            style_elements: 0,
+            sheets_loaded: 0,
+        }
+    }
+
+    /// A document from complete HTML text (internal pages; never scripted).
+    pub(crate) fn from_html(
+        navigation: NavigationId,
+        generation: u64,
+        url: Url,
+        html: &str,
+        ctx: &DocumentContext,
+    ) -> Document {
+        let mut doc = Document::new(
+            navigation,
+            generation,
+            url,
+            BodyKind::Ignore,
+            None,
+            200,
+            ctx,
+        );
+        doc.feed_text(html);
+        doc.end_parser();
+        doc
+    }
+
+    /// Replaces the content with an internal page (e.g. an error page
+    /// for an empty HTTP error response) before anything was shown.
+    fn replace_with_html(&mut self, html: &str) {
+        self.tree = Tree::Static(StaticTree::Parsing(Box::new(new_static_parser())));
+        self.seen.clear();
+        self.input = Input::Ignore;
+        self.feed_text(html);
+        self.end_parser();
+    }
+
+    /// The DOM and the document node.
+    pub(crate) fn dom(&self) -> Option<(DomRef<'_>, NodeId)> {
+        match &self.tree {
+            Tree::Static(StaticTree::Parsing(p)) => {
+                let sink = p.builder().sink();
+                Some((DomRef::Plain(sink.dom()), sink.document_id()))
+            }
+            Tree::Static(StaticTree::Done(sink)) => {
+                Some((DomRef::Plain(sink.dom()), sink.document_id()))
+            }
+            Tree::Static(StaticTree::Empty) => None,
+            Tree::Scripted(page) => {
+                Some((DomRef::Shared(page.env().dom.borrow()), page.document()))
+            }
+        }
+    }
+
+    /// Runs `f` with the DOM borrowed mutably (form state changes from user
+    /// input). The DOM version changes, so the next frame relays out.
+    pub(crate) fn with_dom_mut<R>(&mut self, f: impl FnOnce(&mut Dom, NodeId) -> R) -> Option<R> {
+        let r = match &mut self.tree {
+            Tree::Static(StaticTree::Parsing(p)) => {
+                let sink = p.builder_mut().sink_mut();
+                let document = sink.document_id();
+                Some(f(sink.dom_mut(), document))
+            }
+            Tree::Static(StaticTree::Done(sink)) => {
+                let document = sink.document_id();
+                Some(f(sink.dom_mut(), document))
+            }
+            Tree::Static(StaticTree::Empty) => None,
+            Tree::Scripted(page) => {
+                let document = page.document();
+                let env = page.env().clone();
+                let mut dom = env.dom.borrow_mut();
+                Some(f(&mut dom, document))
+            }
+        };
+        if r.is_some() {
+            self.dirty = true;
+        }
+        r
+    }
+
+    /// The document base URL (`<base href>` aware).
+    pub(crate) fn base_url(&self) -> &Url {
+        &self.base
+    }
+
+    /// Whether JavaScript runs in this document.
+    pub(crate) fn has_page(&self) -> bool {
+        matches!(self.tree, Tree::Scripted(_)) && !self.script_crashed
+    }
+
+    /// Runs `f` with the scripted page, if JavaScript runs in this document.
+    /// A panic inside the script engine (a bug, never expected) disables the
+    /// page's scripts instead of taking the renderer down.
+    pub(crate) fn with_page<R>(&mut self, f: impl FnOnce(&mut Page) -> R) -> Option<R> {
+        if self.script_crashed {
+            return None;
+        }
+        let Tree::Scripted(page) = &mut self.tree else {
+            return None;
+        };
+        let page: &mut Page = page;
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(page))) {
+            Ok(r) => Some(r),
+            Err(_) => {
+                self.script_crashed = true;
+                eprintln!(
+                    "rustomium-renderer: the script engine failed on {}; scripts are disabled for this page",
+                    self.url.href()
+                );
+                None
+            }
+        }
+    }
+
+    /// Whether parsing finished (all input parsed, scripts included).
+    pub(crate) fn parse_done(&self) -> bool {
+        match &self.tree {
+            Tree::Static(StaticTree::Parsing(_)) => false,
+            Tree::Static(_) => true,
+            Tree::Scripted(p) => {
+                self.input_done
+                    && (p.ready_state() != "loading" || p.is_halted() || self.script_crashed)
+            }
+        }
+    }
+
+    fn feed_text(&mut self, text: &str) {
+        match &mut self.tree {
+            Tree::Static(StaticTree::Parsing(p)) => {
+                p.feed(text);
+            }
+            Tree::Scripted(_) => {
+                self.with_page(|p| p.feed(text));
+            }
+            Tree::Static(_) => {}
+        }
+        self.after_script();
+        self.dirty = true;
+    }
+
+    fn end_parser(&mut self) {
+        match &mut self.tree {
+            Tree::Static(t) => {
+                if let StaticTree::Parsing(mut p) = std::mem::replace(t, StaticTree::Empty) {
+                    p.end();
+                    *t = StaticTree::Done(Box::new(p.finish()));
+                }
+            }
+            Tree::Scripted(_) => {
+                self.with_page(Page::finish);
+            }
+        }
+        self.input_done = true;
+        self.after_script();
+        self.dirty = true;
+    }
+
+    /// Bookkeeping after the page ran: console output and DOM changes.
+    pub(crate) fn after_script(&mut self) {
+        let logging = self.logging;
+        let url = self.url.href();
+        let Some((console, changed)) =
+            self.with_page(|p| (p.take_console(), p.dom_version_changed()))
+        else {
+            return;
+        };
+        if changed || self.selection_changed() {
+            self.dirty = true;
+        }
+        if std::mem::take(&mut self.outbox.borrow_mut().fonts_changed) {
+            self.dirty = true;
+            self.with_page(|p| p.invalidate_layout());
+        }
+        for m in console {
+            if logging || std::env::var_os("RUSTOMIUM_TRACE_RENDERER").is_some() {
+                eprintln!("[console.{}] {}: {}", m.level, url, m.text);
+            }
+            if self.forward_console {
+                let mut out = self.outbox.borrow_mut();
+                if out.console.len() < MAX_CONSOLE {
+                    out.console.push((m.level.to_owned(), m.text.clone()));
+                }
+            }
+            if self.console.len() >= MAX_CONSOLE {
+                self.console.remove(0);
+            }
+            self.console.push((m.level.to_owned(), m.text));
+        }
+    }
+
+    /// Whether the selection differs from the one last painted.
+    fn selection_changed(&self) -> bool {
+        let Some((dom, document)) = self.dom() else {
+            return false;
+        };
+        let now = crate::selection::current_selection(&dom, document);
+        let painted = self.engine.borrow().selection.painted;
+        now != painted
+    }
+
+    /// Adds body bytes.
+    pub(crate) fn feed(&mut self, bytes: &[u8]) {
+        self.body_bytes = self.body_bytes.saturating_add(bytes.len());
+        match &mut self.input {
+            Input::Html { sniff, decoder } => match decoder {
+                Some(d) => {
+                    let text = d.decode(bytes, false);
+                    self.feed_text(&text);
+                }
+                None => {
+                    sniff.extend_from_slice(bytes);
+                    if sniff.len() >= PRESCAN_BYTES {
+                        self.start_decoding(false);
+                    }
+                }
+            },
+            Input::Text(buf) => {
+                if buf.len() < MAX_TEXT_BODY {
+                    buf.extend_from_slice(&bytes[..bytes.len().min(MAX_TEXT_BODY - buf.len())]);
+                }
+            }
+            Input::Ignore => {}
+        }
+    }
+
+    /// Sniffs the encoding from the buffered bytes and feeds them.
+    fn start_decoding(&mut self, last: bool) {
+        let Input::Html { sniff, decoder } = &mut self.input else {
+            return;
+        };
+        let sniffed = encoding::sniff_html(sniff, self.charset.as_deref());
+        self.encoding = sniffed.encoding;
+        let mut d = StreamDecoder::new(sniffed.encoding);
+        let text = d.decode(&std::mem::take(sniff), last);
+        *decoder = Some(d);
+        self.feed_text(&text);
+    }
+
+    /// The body is complete (or the load was stopped / failed midway).
+    pub(crate) fn finish_body(&mut self) {
+        if self.input_done {
+            return;
+        }
+        if self.status >= 400 && self.body_bytes == 0 {
+            let html = crate::pages::http_error_page(&self.url.href(), self.status);
+            self.replace_with_html(&html);
+            return;
+        }
+        match std::mem::replace(&mut self.input, Input::Ignore) {
+            Input::Html { sniff, decoder } => match decoder {
+                None => {
+                    self.input = Input::Html {
+                        sniff,
+                        decoder: None,
+                    };
+                    self.start_decoding(true);
+                }
+                Some(mut d) => {
+                    let text = d.decode(&[], true);
+                    self.feed_text(&text);
+                }
+            },
+            Input::Text(bytes) => {
+                let charset = self.charset.as_deref();
+                let encoding = encoding::bom(&bytes)
+                    .or_else(|| charset.and_then(|c| Encoding::for_label(c.trim().as_bytes())))
+                    .unwrap_or(UTF_8);
+                let (text, _, _) = encoding.decode(&bytes);
+                let html = crate::pages::text_document(&text);
+                self.feed_text(&html);
+            }
+            Input::Ignore => {}
+        }
+        self.end_parser();
+    }
+
+    /// Whether the body was fully handed over.
+    pub(crate) fn input_done(&self) -> bool {
+        self.input_done
+    }
+
+    /// Stops loading: ends parsing with what arrived and drops pending
+    /// resources (pending scripts fail).
+    pub(crate) fn stop(&mut self) {
+        self.stopped = true;
+        self.finish_body();
+        self.pending.clear();
+        self.blocking.clear();
+        for id in std::mem::take(&mut self.script_fetches) {
+            self.with_page(|p| p.fetch_complete(id, None));
+        }
+        for id in std::mem::take(&mut self.net_inflight) {
+            self.with_page(|p| p.net_response(id, Err("the load was stopped".into())));
+        }
+        self.update_load_delay();
+        self.after_script();
+        self.dirty = true;
+    }
+
+    /// A script fetch finished.
+    pub(crate) fn script_loaded(&mut self, id: FetchId, body: Option<String>) {
+        if !self.script_fetches.remove(&id) {
+            return;
+        }
+        self.with_page(|p| p.fetch_complete(id, body));
+        self.after_script();
+    }
+
+    /// A frame document arrived (see `Loader::fetch_frame`).
+    pub(crate) fn frame_loaded(&mut self, id: FetchId, result: Option<(String, String)>) {
+        self.frame_fetches.remove(&id);
+        self.with_page(|p| p.frame_complete(id, result));
+        self.after_script();
+        self.dirty = true;
+    }
+
+    /// The request for a frame document: a navigation request (only
+    /// documents may load `file:` URLs, and only from `file:` pages).
+    pub(crate) fn frame_request(&self, url: &Url) -> Option<FetchRequest> {
+        match url.scheme() {
+            "http" | "https" | "data" => {}
+            "file" => return crate::renderer::local_subresource_request(&self.url, url),
+            s if rustomium_net::is_custom_scheme(s) => {
+                return crate::renderer::custom_scheme_request(&self.url, url)
+                    .map(|r| r.with_destination(Destination::Document));
+            }
+            _ => return None,
+        }
+        if self.url.scheme() == "https" && url.scheme() == "http" {
+            return None;
+        }
+        let mut request = FetchRequest::navigate(url.href());
+        if matches!(self.url.scheme(), "http" | "https") {
+            let doc_origin = self.url.origin();
+            request.referrer = if url.origin() == doc_origin {
+                let mut r = self.url.without_fragment();
+                r.set_username("");
+                r.set_password("");
+                Some(r.href())
+            } else {
+                Some(format!("{}/", doc_origin.ascii_serialization()))
+            };
+        }
+        Some(request)
+    }
+
+    /// A `fetch()` / XHR response arrived.
+    pub(crate) fn net_loaded(
+        &mut self,
+        id: u64,
+        result: Result<rustomium_script::NetResponse, String>,
+    ) {
+        if !self.net_inflight.remove(&id) {
+            return;
+        }
+        self.with_page(|p| p.net_response(id, result));
+    }
+
+    /// Runs due tasks, timers and microtasks.
+    pub(crate) fn run_event_loop(&mut self, now: Instant) {
+        let t = self.page_time(now);
+        self.with_page(|p| {
+            p.set_time(t);
+            p.run_until_idle();
+        });
+        self.after_script();
+        if self.load_seen_at.is_none() && self.page_load_fired() {
+            self.load_seen_at = Some(now);
+        }
+    }
+
+    /// Runs the `requestAnimationFrame` callbacks for a frame at `now`.
+    pub(crate) fn run_animation_frame(&mut self, now: Instant) {
+        let t = self.page_time(now);
+        self.with_page(|p| {
+            if p.has_animation_frame_callbacks() {
+                p.run_animation_frame(t);
+            }
+        });
+        self.after_script();
+    }
+
+    /// The page clock: ms since the document was committed.
+    fn page_time(&self, now: Instant) -> f64 {
+        now.saturating_duration_since(self.committed_at)
+            .as_secs_f64()
+            * 1000.0
+    }
+
+    fn page_load_fired(&self) -> bool {
+        match &self.tree {
+            Tree::Scripted(p) => p.load_fired() || p.is_halted() || self.script_crashed,
+            Tree::Static(_) => true,
+        }
+    }
+
+    /// When the event loop must run next: now for queued tasks, else the
+    /// next timer.
+    pub(crate) fn next_script_deadline(&self) -> Option<Instant> {
+        let Tree::Scripted(p) = &self.tree else {
+            return None;
+        };
+        if p.is_halted() || self.script_crashed {
+            return None;
+        }
+        if p.has_tasks() {
+            return Some(Instant::now());
+        }
+        let due = p.next_timer_due()?;
+        let ms = if due.is_finite() {
+            due.clamp(0.0, 1.0e12)
+        } else {
+            0.0
+        };
+        Some(self.committed_at + Duration::from_secs_f64(ms / 1000.0))
+    }
+
+    /// Whether `requestAnimationFrame` callbacks wait for a frame.
+    pub(crate) fn wants_animation_frame(&self) -> bool {
+        !self.script_crashed
+            && matches!(&self.tree, Tree::Scripted(p) if !p.is_halted() && p.has_animation_frame_callbacks())
+    }
+
+    /// Whether the page is quiet: no runnable task, no timer due soon, no
+    /// request in flight.
+    fn script_idle(&self, now: Instant) -> bool {
+        let Tree::Scripted(p) = &self.tree else {
+            return true;
+        };
+        if p.is_halted() || self.script_crashed {
+            return true;
+        }
+        if p.has_tasks() || !self.net_inflight.is_empty() || p.has_animation_frame_callbacks() {
+            return false;
+        }
+        let t = self.page_time(now);
+        p.next_timer_due().is_none_or(|due| due > t + 50.0)
+    }
+
+    /// Keeps the window `load` event waiting while subresources load.
+    pub(crate) fn update_load_delay(&mut self) {
+        let delayed = !self.pending.is_empty();
+        self.with_page(|p| p.set_load_delayed(delayed));
+    }
+
+    /// Whether loading is complete: parsed, subresources loaded, `load`
+    /// fired, and the page's scripts settled (no task or request pending
+    /// and no timer due within 50 ms, or 1 s after `load`).
+    pub(crate) fn is_complete(&self) -> bool {
+        if !(self.parse_done()
+            && self.pending.is_empty()
+            && self.script_fetches.is_empty()
+            && self.frame_fetches.is_empty())
+        {
+            return false;
+        }
+        if self.stopped {
+            return true;
+        }
+        if !self.page_load_fired() {
+            return false;
+        }
+        let now = Instant::now();
+        let settled_by_time = self
+            .load_seen_at
+            .is_some_and(|t| now.saturating_duration_since(t) >= Duration::from_secs(1));
+        settled_by_time || self.script_idle(now)
+    }
+
+    /// The current title (whitespace collapsed).
+    pub(crate) fn title(&self) -> &str {
+        &self.title
+    }
+
+    fn media_context(&self, viewport: Viewport) -> MediaContext {
+        MediaContext {
+            device: device(viewport),
+            scripting: matches!(self.tree, Tree::Scripted(_)),
+        }
+    }
+
+    /// Finds new elements (title, `<base>`, stylesheets, images) and returns
+    /// the fetches to start.
+    pub(crate) fn discover(&mut self, viewport: Viewport) -> Vec<ResourceRequest> {
+        enum Found {
+            Base(String),
+            Sheet {
+                node: NodeId,
+                href: String,
+                blocking: bool,
+                cors: rustomium_script::CorsSetting,
+            },
+            Image {
+                node: NodeId,
+                url: String,
+                density: f32,
+                cors: rustomium_script::CorsSetting,
+            },
+        }
+        let media = self.media_context(viewport);
+        let mut found = Vec::new();
+        let mut title = None;
+        let mut seen_now = Vec::new();
+        let mut style_elements = 0;
+        let frame_docs: Vec<NodeId> = self.frame_docs().into_iter().map(|(_, d)| d).collect();
+        {
+            let Some((dom, document)) = self.dom() else {
+                return Vec::new();
+            };
+            let dom = &*dom;
+            let nodes = std::iter::once(document)
+                .chain(frame_docs.iter().copied().filter(|&d| dom.contains(d)))
+                .flat_map(|d| dom.descendants(d));
+            for n in nodes {
+                let Some(e) = dom.element(n) else { continue };
+                if e.namespace != Some(Namespace::Html) {
+                    continue;
+                }
+                if title.is_none() && &*e.local_name == "title" && dom.node_document(n) == document
+                {
+                    title = Some(collapse_whitespace(&text_of_children(dom, n)));
+                }
+                let previous = self.seen.get(&n);
+                match &*e.local_name {
+                    "style" => style_elements += 1,
+                    "base" if dom.node_document(n) != document => {}
+                    "base" => {
+                        if previous.is_none()
+                            && let Some(href) = e.attribute("href")
+                        {
+                            found.push(Found::Base(href.to_owned()));
+                        }
+                        seen_now.push((n, String::new()));
+                    }
+                    "link" => {
+                        let rel = e.attribute("rel").unwrap_or("");
+                        let has = |t: &str| {
+                            rel.split_ascii_whitespace()
+                                .any(|r| r.eq_ignore_ascii_case(t))
+                        };
+                        if has("stylesheet")
+                            && !has("alternate")
+                            && let Some(href) = e.attribute("href").filter(|h| !h.trim().is_empty())
+                        {
+                            let mut href = href.trim().to_owned();
+                            // Frame documents resolve against their own base.
+                            if dom.node_document(n) != document
+                                && let Ok(u) = self.base_of(dom, n).join(&href)
+                            {
+                                href = u.href();
+                            }
+                            if previous != Some(&href) {
+                                let blocking = e
+                                    .attribute("media")
+                                    .is_none_or(|m| MediaQueryList::parse_str(m).evaluate(&media));
+                                found.push(Found::Sheet {
+                                    node: n,
+                                    href: href.clone(),
+                                    blocking,
+                                    cors: rustomium_script::CorsSetting::from_attribute(
+                                        e.attribute("crossorigin"),
+                                    ),
+                                });
+                                seen_now.push((n, href));
+                            }
+                        }
+                    }
+                    "img" => {
+                        let selected = select_image(dom, n, &media).map(|mut sel| {
+                            // Frame documents resolve against their own base.
+                            if dom.node_document(n) != document
+                                && let Ok(u) = self.base_of(dom, n).join(sel.url.trim())
+                            {
+                                sel.url = u.href();
+                            }
+                            sel
+                        });
+                        if let Some(sel) = selected
+                            && previous != Some(&sel.url)
+                        {
+                            seen_now.push((n, sel.url.clone()));
+                            found.push(Found::Image {
+                                node: n,
+                                url: sel.url,
+                                density: sel.density,
+                                cors: rustomium_script::CorsSetting::from_attribute(
+                                    e.attribute("crossorigin"),
+                                ),
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for (n, key) in seen_now {
+            self.seen.insert(n, key);
+        }
+        self.style_elements = style_elements;
+        if let Some(t) = title {
+            self.title = t;
+        }
+        let mut requests = Vec::new();
+        for f in found {
+            match f {
+                Found::Base(href) => {
+                    // The first <base href> sets the document base URL.
+                    if !self.base_set {
+                        self.base_set = true;
+                        if let Ok(u) = self.url.join(href.trim()) {
+                            self.base = u;
+                        }
+                    }
+                }
+                Found::Sheet {
+                    node,
+                    href,
+                    blocking,
+                    cors,
+                } => {
+                    if self.sheet_count >= MAX_STYLESHEETS {
+                        continue;
+                    }
+                    let Ok(url) = self.base.join(&href) else {
+                        continue;
+                    };
+                    let Some(request) = self.request_for(&url, Destination::Style) else {
+                        continue;
+                    };
+                    let request = with_cors(request, cors);
+                    let key = self.key();
+                    self.sheet_count += 1;
+                    self.resources.insert(
+                        key,
+                        Resource::Sheet(SheetEntry {
+                            owner: node,
+                            root: key,
+                            depth: 0,
+                            sheet: None,
+                            children: Vec::new(),
+                        }),
+                    );
+                    self.pending.insert(key);
+                    if blocking && !self.first_paint_done {
+                        self.blocking.insert(key);
+                    }
+                    requests.push(ResourceRequest {
+                        key,
+                        request,
+                        kind: ResourceKind::Stylesheet(self.encoding),
+                    });
+                }
+                Found::Image {
+                    node,
+                    url,
+                    density,
+                    cors,
+                } => {
+                    let Ok(url) = self.base.join(&url) else {
+                        continue;
+                    };
+                    let href = url.href();
+                    if let Some(&key) = self.image_keys.get(&href) {
+                        if let Some(Resource::Image { targets }) = self.resources.get_mut(&key) {
+                            targets.push((node, density));
+                        }
+                        // Already decoded: use it right away.
+                        if let Some(image) = self.decoded.get(&key).cloned() {
+                            let d = if density > 0.0 { density } else { 1.0 };
+                            let size =
+                                Size::new(image.width() as f32 / d, image.height() as f32 / d);
+                            let mut engine = self.engine.borrow_mut();
+                            engine.images.insert(node, (image, size));
+                            if let Some(&r) = self.ratio_only.get(&key) {
+                                engine.ratio_only.insert(node, r);
+                            }
+                            engine.invalidate_style();
+                        }
+                        continue;
+                    }
+                    if self.image_keys.len() >= MAX_IMAGES {
+                        continue;
+                    }
+                    let Some(request) = self.request_for(&url, Destination::Image) else {
+                        continue;
+                    };
+                    let request = with_cors(request, cors);
+                    let key = self.key();
+                    self.image_keys.insert(href, key);
+                    self.resources.insert(
+                        key,
+                        Resource::Image {
+                            targets: vec![(node, density)],
+                        },
+                    );
+                    self.pending.insert(key);
+                    requests.push(ResourceRequest {
+                        key,
+                        request,
+                        kind: ResourceKind::Image,
+                    });
+                }
+            }
+        }
+        if !requests.is_empty() {
+            self.update_load_delay();
+        }
+        requests
+    }
+
+    /// Starts fetches for the CSS images used by the last layout (see
+    /// [`crate::css_images`]).
+    pub(crate) fn discover_css_images(&mut self) -> Vec<ResourceRequest> {
+        let wanted = std::mem::take(&mut self.engine.borrow_mut().wanted_css_images);
+        if wanted.is_empty() {
+            return Vec::new();
+        }
+        let base = self.base.clone();
+        let mut css = std::mem::take(&mut self.css);
+        let mut count = css.len() + self.image_keys.len();
+        let mut requests = Vec::new();
+        let found = css.wanted(&wanted, &base, |url| {
+            if count >= MAX_IMAGES {
+                return None;
+            }
+            let request = self.request_for(url, Destination::Image)?;
+            count += 1;
+            let key = self.key();
+            self.pending.insert(key);
+            requests.push(ResourceRequest {
+                key,
+                request,
+                kind: ResourceKind::Image,
+            });
+            Some(key)
+        });
+        self.css = css;
+        for (url, key) in found.shared {
+            if let Some(image) = self.decoded.get(&key).cloned() {
+                self.engine.borrow_mut().css_images.insert(url, image);
+                self.dirty = true;
+            }
+        }
+        if !requests.is_empty() {
+            self.update_load_delay();
+        }
+        requests
+    }
+
+    fn key(&mut self) -> u64 {
+        let k = self.next_key;
+        self.next_key += 1;
+        k
+    }
+
+    /// A subresource request for `url` with the referrer policy
+    /// `strict-origin-when-cross-origin`.
+    pub(crate) fn request_for(&self, url: &Url, destination: Destination) -> Option<FetchRequest> {
+        match url.scheme() {
+            "http" | "https" | "data" => {}
+            "file" => return crate::renderer::local_subresource_request(&self.url, url),
+            s if rustomium_net::is_custom_scheme(s) => {
+                return crate::renderer::custom_scheme_request(&self.url, url)
+                    .map(|r| r.with_destination(destination));
+            }
+            _ => return None,
+        }
+        let mut request = FetchRequest::get(url.href()).with_destination(destination);
+        let doc_origin = self.url.origin();
+        if matches!(self.url.scheme(), "http" | "https") {
+            request.origin = Some(doc_origin.ascii_serialization());
+            let downgrade = self.url.scheme() == "https" && url.scheme() == "http";
+            if url.origin() == doc_origin {
+                let mut r = self.url.without_fragment();
+                r.set_username("");
+                r.set_password("");
+                request.referrer = Some(r.href());
+            } else if !downgrade {
+                request.referrer = Some(format!("{}/", doc_origin.ascii_serialization()));
+            }
+        }
+        Some(request)
+    }
+
+    /// Handles a finished subresource; may return `@import` fetches.
+    pub(crate) fn resource_loaded(&mut self, key: u64, payload: Payload) -> Vec<ResourceRequest> {
+        if !self.pending.remove(&key) {
+            return Vec::new();
+        }
+        self.blocking.remove(&key);
+        let mut requests = Vec::new();
+        if self.webfonts.owns(key) {
+            let data = match payload {
+                Payload::Font(data) => Ok(data),
+                Payload::Failed(reason) => Err(reason),
+                _ => Err("not a font".into()),
+            };
+            let (registered, next) = {
+                let engine = self.engine.borrow();
+                let mut fonts = engine.fonts.borrow_mut();
+                self.webfonts.loaded(key, data, &mut fonts)
+            };
+            if registered {
+                self.fonts_changed();
+            }
+            if let Some(r) = next {
+                requests.extend(self.font_request(r));
+            }
+            self.update_load_delay();
+            self.notify_fonts();
+            return requests;
+        }
+        match payload {
+            Payload::Stylesheet { text, url } => {
+                let Some(Resource::Sheet(entry)) = self.resources.get(&key) else {
+                    return requests;
+                };
+                self.sheets_loaded += 1;
+                let (root, depth, owner) = (entry.root, entry.depth, entry.owner);
+                let sheet = Stylesheet::parse(&text, Origin::Author, Some(&url));
+                let base = Url::parse(&url).unwrap_or_else(|_| self.url.clone());
+                let mut children = Vec::new();
+                if depth < MAX_IMPORT_DEPTH {
+                    for (index, import) in sheet.imports.iter().enumerate() {
+                        if !import.supports || self.sheet_count >= MAX_STYLESHEETS {
+                            continue;
+                        }
+                        let Ok(u) = base.join(import.url.trim()) else {
+                            continue;
+                        };
+                        let Some(request) = self.request_for(&u, Destination::Style) else {
+                            continue;
+                        };
+                        let child = self.key();
+                        self.sheet_count += 1;
+                        self.resources.insert(
+                            child,
+                            Resource::Sheet(SheetEntry {
+                                owner,
+                                root,
+                                depth: depth + 1,
+                                sheet: None,
+                                children: Vec::new(),
+                            }),
+                        );
+                        self.pending.insert(child);
+                        if self.blocking.contains(&root) || (!self.first_paint_done && depth == 0) {
+                            self.blocking.insert(child);
+                        }
+                        children.push((index, child));
+                        requests.push(ResourceRequest {
+                            key: child,
+                            request,
+                            kind: ResourceKind::Stylesheet(self.encoding),
+                        });
+                    }
+                }
+                if let Some(Resource::Sheet(entry)) = self.resources.get_mut(&key) {
+                    entry.sheet = Some(sheet);
+                    entry.children = children;
+                }
+                if let Some(built) = self.build_sheet(root, 0) {
+                    let mut engine = self.engine.borrow_mut();
+                    engine.stylist.set_external_stylesheet_parsed(owner, built);
+                    engine.invalidate_style();
+                }
+                self.dirty = true;
+            }
+            Payload::Image(image, _) if self.css.owns(key) => {
+                let mut engine = self.engine.borrow_mut();
+                for url in self.css.targets(key) {
+                    engine.css_images.insert(url.clone(), image.clone());
+                }
+                drop(engine);
+                self.decoded.insert(key, image);
+                self.dirty = true;
+            }
+            Payload::Image(image, ratio) => {
+                if let Some(r) = ratio {
+                    self.ratio_only.insert(key, r);
+                }
+                if let Some(Resource::Image { targets }) = self.resources.get(&key) {
+                    let mut engine = self.engine.borrow_mut();
+                    for &(node, density) in targets {
+                        let d = if density > 0.0 { density } else { 1.0 };
+                        let size = Size::new(image.width() as f32 / d, image.height() as f32 / d);
+                        engine.images.insert(node, (image.clone(), size));
+                        match ratio {
+                            Some(r) => engine.ratio_only.insert(node, r),
+                            None => engine.ratio_only.remove(&node),
+                        };
+                    }
+                    engine.invalidate_style();
+                    drop(engine);
+                    self.decoded.insert(key, image);
+                    self.dirty = true;
+                }
+            }
+            Payload::Font(_) => {}
+            Payload::Failed(reason) => {
+                if std::env::var_os("RUSTOMIUM_TRACE_RENDERER").is_some() {
+                    eprintln!("rustomium-renderer: subresource {key} failed: {reason}");
+                }
+                // Missing stylesheets are ignored; missing images keep
+                // their placeholder.
+                self.dirty = true;
+            }
+        }
+        self.with_page(|p| p.invalidate_layout());
+        self.update_load_delay();
+        requests
+    }
+
+    /// Builds the sheet `key` with its loaded imports attached.
+    fn build_sheet(&self, key: u64, depth: u32) -> Option<Arc<Stylesheet>> {
+        let Some(Resource::Sheet(entry)) = self.resources.get(&key) else {
+            return None;
+        };
+        let mut sheet = entry.sheet.clone()?;
+        if depth <= MAX_IMPORT_DEPTH {
+            for &(index, child) in &entry.children {
+                if let Some(c) = self.build_sheet(child, depth + 1) {
+                    sheet.set_import(index, c);
+                }
+            }
+        }
+        Some(Arc::new(sheet))
+    }
+
+    /// Starts loading the `@font-face` faces the laid-out text needs
+    /// (see [`crate::webfonts`]); forces a layout.
+    pub(crate) fn discover_fonts(&mut self) -> Vec<ResourceRequest> {
+        let rules_key = (self.sheets_loaded, self.style_elements, self.parse_done());
+        let layout_count = self.engine.borrow().layout_count;
+        let new_rules = self.font_rules_key != Some(rules_key);
+        if !new_rules && layout_count == self.font_layout_seen {
+            return Vec::new();
+        }
+        let mut rules = Vec::new();
+        {
+            let Some((dom, document)) = self.dom() else {
+                return Vec::new();
+            };
+            let mut engine = self.engine.borrow_mut();
+            engine.ensure_layout(&dom, document);
+            if new_rules {
+                // The base URL of each rule: the sheet it came from, else the
+                // document (inline `<style>`).
+                let mut bases: Vec<(&rustomium_style::stylesheet::FontFaceRule, Url)> = Vec::new();
+                for r in self.resources.values() {
+                    if let Resource::Sheet(SheetEntry {
+                        sheet: Some(sheet), ..
+                    }) = r
+                    {
+                        let base = sheet
+                            .base_url
+                            .as_deref()
+                            .and_then(|b| Url::parse(b).ok())
+                            .unwrap_or_else(|| self.base.clone());
+                        bases.extend(sheet.font_faces.iter().map(|f| (f, base.clone())));
+                    }
+                }
+                let device = device(engine.viewport);
+                for rule in engine.stylist.font_faces(&dom, document, &device) {
+                    let base = bases
+                        .iter()
+                        .find(|(f, _)| **f == rule)
+                        .map_or_else(|| self.base.clone(), |(_, b)| b.clone());
+                    rules.push((rule, Some(base)));
+                }
+            }
+        }
+        self.font_rules_key = Some(rules_key);
+        self.font_layout_seen = layout_count;
+        let (wanted, registered) = {
+            let engine = self.engine.borrow();
+            let used = engine
+                .last_layout()
+                .map(crate::webfonts::used_text)
+                .unwrap_or_default();
+            let mut fonts = engine.fonts.borrow_mut();
+            self.webfonts.wanted(rules, &used, &mut fonts)
+        };
+        if registered {
+            self.fonts_changed();
+        }
+        let mut requests = Vec::new();
+        for r in wanted {
+            requests.extend(self.font_request(r));
+        }
+        if !requests.is_empty() {
+            self.update_load_delay();
+        }
+        if registered || !requests.is_empty() {
+            self.notify_fonts();
+        }
+        requests
+    }
+
+    /// A fetch for a web font: destination `font`, CORS mode (the network
+    /// service checks cross-origin responses).
+    fn font_request(&mut self, r: crate::webfonts::FontRequest) -> Option<ResourceRequest> {
+        let mut request = self.request_for(&r.url, Destination::Font)?;
+        if request.origin.is_some() {
+            request.mode = rustomium_net::RequestMode::Cors;
+            request.credentials = rustomium_net::CredentialsMode::SameOrigin;
+        }
+        let key = self.key();
+        self.webfonts.started(r.face, key);
+        self.pending.insert(key);
+        Some(ResourceRequest {
+            key,
+            request,
+            kind: ResourceKind::Font,
+        })
+    }
+
+    /// A web font was registered: restyle and relayout.
+    fn fonts_changed(&mut self) {
+        self.engine.borrow_mut().invalidate_style();
+        self.dirty = true;
+        self.with_page(|p| p.invalidate_layout());
+    }
+
+    /// Reports the `@font-face` faces to `document.fonts`.
+    fn notify_fonts(&mut self) {
+        let statuses = self.webfonts.statuses();
+        let loading = self.webfonts.loading();
+        let faces: Vec<(String, &str)> = statuses.iter().map(|(f, s)| (f.clone(), *s)).collect();
+        self.with_page(|p| p.notify_fonts(&faces, loading));
+        self.after_script();
+    }
+
+    /// Whether a render-blocking web font is still loading.
+    pub(crate) fn fonts_blocking(&self) -> bool {
+        self.webfonts.blocking()
+    }
+
+    /// Whether the first paint may happen now; otherwise when to check again.
+    pub(crate) fn first_paint_gate(&self, now: Instant) -> Result<(), Instant> {
+        if self.first_paint_done {
+            return Ok(());
+        }
+        if !self.blocking.is_empty() && now < self.committed_at + STYLESHEET_TIMEOUT {
+            return Err(self.committed_at + STYLESHEET_TIMEOUT);
+        }
+        let font_deadline = self.committed_at + crate::webfonts::FONT_BLOCK_TIMEOUT;
+        if self.webfonts.blocking() && now < font_deadline {
+            return Err(font_deadline);
+        }
+        if !self.parse_done() && now < self.committed_at + PARSE_PAINT_DELAY {
+            return Err(self.committed_at + PARSE_PAINT_DELAY);
+        }
+        Ok(())
+    }
+
+    /// Runs style, layout (if anything changed) and paint.
+    pub(crate) fn render(&mut self, viewport: Viewport) -> Option<Rendered> {
+        self.sync_frames();
+        let rendered = {
+            let (dom, document) = self.dom()?;
+            let mut engine = self.engine.borrow_mut();
+            if engine.viewport != viewport {
+                engine.viewport = viewport;
+            }
+            engine.paint(&dom, document)
+        };
+        self.first_paint_done = true;
+        self.dirty = false;
+        Some(rendered)
+    }
+
+    /// The element at a document position (forces layout).
+    pub(crate) fn element_at(&self, x: f32, y: f32) -> Option<NodeId> {
+        self.sync_frames();
+        let (dom, document) = self.dom()?;
+        let mut n = self.engine.borrow_mut().element_at(&dom, document, x, y)?;
+        // Inert content is not hit-testable: the nearest non-inert
+        // ancestor gets the event (nothing outside a modal dialog).
+        while dom.is_inert(n) {
+            n = dom.parent_element(n)?;
+        }
+        Some(n)
+    }
+
+    /// The page's nested browsing contexts: (frame element, document).
+    fn frame_docs(&self) -> Vec<(NodeId, NodeId)> {
+        let Tree::Scripted(p) = &self.tree else {
+            return Vec::new();
+        };
+        p.env()
+            .windows
+            .borrow()
+            .iter()
+            .filter_map(|w| Some((w.frame?, w.document.get()?)))
+            .collect()
+    }
+
+    /// Hands the current frames to the engine (before layout / hit tests).
+    pub(crate) fn sync_frames(&self) {
+        let frames = self.frame_docs();
+        let mut engine = self.engine.borrow_mut();
+        if engine.frame_docs != frames {
+            engine.frame_docs = frames;
+            engine.invalidate_style();
+        }
+    }
+
+    /// The frame element whose document contains `node` (`None` for the
+    /// top-level document).
+    pub(crate) fn frame_of(&self, node: NodeId) -> Option<NodeId> {
+        let (dom, document) = self.dom()?;
+        if !dom.contains(node) {
+            return None;
+        }
+        let doc = dom.node_document(node);
+        if doc == document {
+            return None;
+        }
+        self.frame_docs()
+            .into_iter()
+            .find(|&(_, d)| d == doc)
+            .map(|(f, _)| f)
+    }
+
+    /// The base URL of the document containing `node`.
+    fn base_of(&self, dom: &Dom, node: NodeId) -> Url {
+        let doc = dom.node_document(node);
+        if self.dom().is_some_and(|(_, d)| d == doc) {
+            return self.base.clone();
+        }
+        let url = dom
+            .document_data(doc)
+            .and_then(|d| d.url.as_deref().map(str::to_owned))
+            .filter(|u| !u.starts_with("about:"));
+        let base = dom
+            .descendants(doc)
+            .find(|&n| is_html(dom, n, "base") && dom.has_attribute(n, "href"))
+            .and_then(|b| dom.get_attribute(b, "href").map(str::to_owned));
+        let doc_url = url
+            .and_then(|u| Url::parse(&u).ok())
+            .unwrap_or_else(|| self.base.clone());
+        base.and_then(|b| doc_url.join(b.trim()).ok())
+            .unwrap_or(doc_url)
+    }
+
+    /// Wheel input at a document position: scrolls a frame under it if
+    /// it can scroll (then the page must not).
+    pub(crate) fn scroll_frame_at(&mut self, x: f32, y: f32, dx: f32, dy: f32) -> bool {
+        let consumed = self.engine.borrow_mut().scroll_frame_at(x, y, dx, dy);
+        if consumed {
+            self.dirty = true;
+        }
+        consumed
+    }
+
+    /// Navigates the frame `frame` to `url` (a link inside it).
+    pub(crate) fn navigate_frame(&mut self, frame: NodeId, url: &str) {
+        self.with_page(|p| p.navigate_frame(frame, url));
+        self.after_script();
+    }
+
+    /// The frame named `name` (a link's `target`), if any.
+    pub(crate) fn named_frame(&self, name: &str) -> Option<NodeId> {
+        let (dom, _) = self.dom()?;
+        self.frame_docs()
+            .into_iter()
+            .map(|(f, _)| f)
+            .find(|&f| dom.get_attribute(f, "name") == Some(name))
+    }
+
+    /// Document coordinates of the top-level document turned into the
+    /// coordinates of the document of `node` (page and client).
+    pub(crate) fn local_point(&self, node: NodeId, x: f32, y: f32) -> ((f32, f32), (f32, f32)) {
+        let Some((dom, document)) = self.dom() else {
+            return ((x, y), (x, y));
+        };
+        let mut engine = self.engine.borrow_mut();
+        let top_scroll = engine.scroll;
+        if dom.contains(node) {
+            let doc = dom.node_document(node);
+            if doc != document
+                && let Some((e, (ox, oy))) = engine.engine_for(doc)
+            {
+                let local = (x - ox, y - oy);
+                return (local, (local.0 - e.scroll.0, local.1 - e.scroll.1));
+            }
+        }
+        ((x, y), (x - top_scroll.0, y - top_scroll.1))
+    }
+
+    /// The link (`<a href>` / `<area href>`) containing `node`, resolved,
+    /// with its `target`.
+    pub(crate) fn link_for(&self, node: NodeId) -> Option<(String, String)> {
+        let (dom, _) = self.dom()?;
+        let dom = &*dom;
+        if !dom.contains(node) {
+            return None;
+        }
+        let link = std::iter::once(node)
+            .chain(dom.ancestors(node))
+            .find(|&n| {
+                (is_html(dom, n, "a") || is_html(dom, n, "area")) && dom.has_attribute(n, "href")
+            })?;
+        let href = dom.get_attribute(link, "href")?;
+        let target = dom.get_attribute(link, "target").unwrap_or("").to_owned();
+        let url = self.base_of(dom, link).join(href.trim()).ok()?;
+        if url.scheme().eq_ignore_ascii_case("javascript") {
+            return None;
+        }
+        Some((url.href(), target))
+    }
+
+    /// The link (resolved `<a href>`/`<area href>`) at a document position.
+    pub(crate) fn link_at(&self, x: f32, y: f32) -> Option<String> {
+        let hit = {
+            let (dom, _) = self.dom()?;
+            let engine = self.engine.borrow();
+            let tree = engine.last_layout()?;
+            let hit = tree.hit_test(rustomium_layout::Point::new(x, y))?;
+            if !dom.contains(hit.node) {
+                return None;
+            }
+            hit.node
+        };
+        self.link_for(hit).map(|(url, _)| url)
+    }
+
+    /// The scroll position for the URL's fragment, if it names an element.
+    pub(crate) fn fragment_offset(&self) -> Option<f32> {
+        let fragment = self.url.fragment()?;
+        let decoded = rustomium_url::percent::percent_decode(fragment.as_bytes());
+        let name = String::from_utf8_lossy(&decoded).into_owned();
+        let (dom, document) = self.dom()?;
+        let dom = &*dom;
+        let target = dom
+            .descendants(document)
+            .find(|&n| {
+                dom.element(n)
+                    .is_some_and(|e| e.attribute("id") == Some(name.as_str()))
+            })
+            .or_else(|| {
+                dom.descendants(document).find(|&n| {
+                    is_html(dom, n, "a") && dom.get_attribute(n, "name") == Some(name.as_str())
+                })
+            });
+        match target {
+            Some(n) => {
+                let engine = self.engine.borrow();
+                let tree = engine.last_layout()?;
+                tree.bounding_box(n).map(|r| r.y.max(0.0))
+            }
+            None if name.is_empty() || name.eq_ignore_ascii_case("top") => Some(0.0),
+            None => None,
+        }
+    }
+}
+
+fn text_of_children(dom: &Dom, n: NodeId) -> String {
+    dom.children(n)
+        .filter_map(|c| match dom.data(c) {
+            NodeData::Text(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+pub(crate) fn device(viewport: Viewport) -> Device {
+    Device {
+        viewport_width: viewport.width,
+        viewport_height: viewport.height,
+        device_pixel_ratio: viewport.scale,
+        color_scheme: if viewport.dark {
+            ColorScheme::Dark
+        } else {
+            ColorScheme::Light
+        },
+    }
+}
+
+/// Picks the image source of an `<img>` (its own `srcset`/`src`, or the
+/// first matching `<source>` of a parent `<picture>`).
+fn select_image(dom: &Dom, img: NodeId, media: &MediaContext) -> Option<srcset::Selected> {
+    let dpr = media.device.device_pixel_ratio;
+    if let Some(parent) = dom.parent_element(img)
+        && is_html(dom, parent, "picture")
+    {
+        for source in dom.element_children(parent) {
+            if source == img {
+                break;
+            }
+            if !is_html(dom, source, "source") {
+                continue;
+            }
+            let Some(set) = dom.get_attribute(source, "srcset") else {
+                continue;
+            };
+            if let Some(t) = dom.get_attribute(source, "type")
+                && !t.trim().is_empty()
+                && !crate::image_decode::is_supported_mime_type(t)
+            {
+                continue;
+            }
+            if let Some(m) = dom.get_attribute(source, "media")
+                && !MediaQueryList::parse_str(m).evaluate(media)
+            {
+                continue;
+            }
+            let candidates = srcset::parse_srcset(set);
+            if candidates.is_empty() {
+                continue;
+            }
+            let size = dom
+                .get_attribute(source, "sizes")
+                .map_or(media.device.viewport_width, |s| {
+                    srcset::parse_sizes(s, media)
+                });
+            return srcset::select(&candidates, None, dpr, size);
+        }
+    }
+    let candidates = dom
+        .get_attribute(img, "srcset")
+        .map(srcset::parse_srcset)
+        .unwrap_or_default();
+    let size = dom
+        .get_attribute(img, "sizes")
+        .map_or(media.device.viewport_width, |s| {
+            srcset::parse_sizes(s, media)
+        });
+    srcset::select(&candidates, dom.get_attribute(img, "src"), dpr, size)
+}

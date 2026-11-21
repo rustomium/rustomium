@@ -1,0 +1,1867 @@
+//! Box tree construction from the DOM and computed styles.
+//!
+//! - CSS Display 3 §2 (box generation): <https://drafts.csswg.org/css-display-3/#box-generation>
+//! - CSS 2 §9.2.1.1 (anonymous block boxes): <https://www.w3.org/TR/CSS2/visuren.html#anonymous-block-level>
+//! - CSS Lists 3 (markers): <https://drafts.csswg.org/css-lists-3/#markers>
+//! - CSS Pseudo 4 (`::before`/`::after`): <https://drafts.csswg.org/css-pseudo-4/#generated-content>
+//!
+//! - CSS Flexbox 1 §4 (flex items): <https://www.w3.org/TR/css-flexbox-1/#flex-items>
+//! - CSS 2 §17.2.1 (anonymous table objects): <https://www.w3.org/TR/CSS2/tables.html#anonymous-boxes>
+//!   and CSS Tables 3 §3.5 (fixup): <https://www.w3.org/TR/css-tables-3/#fixup>
+//!
+//! Simplifications (documented gaps):
+//! - Elements nested deeper than [`MAX_DEPTH`] are flattened: their text is
+//!   laid out inline in the box of the ancestor at the limit. This keeps
+//!   layout recursion bounded on pathological documents.
+
+use std::sync::Arc;
+
+use rustomium_dom::{Dom, Namespace, NodeData, NodeId};
+use rustomium_style::computed::{
+    ComputedValues, Content, ContentItem, Display, DisplayInside, DisplayInternal, DisplayOutside,
+    ElementStyles, Float, ListStylePosition, ListStyleType, Position, Rgba, StyleLookup,
+    TextDecorationLine, TextDecorationStyle, WhiteSpaceCollapse,
+};
+
+use crate::geom::Size;
+
+/// Maximum box nesting depth; deeper elements are flattened into their
+/// ancestor at the limit (see module docs).
+pub const MAX_DEPTH: usize = 160;
+
+/// Index of a box in a [`BoxTree`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct BoxId(u32);
+
+impl BoxId {
+    /// The index into the tree's box arena.
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// Which generated pseudo-element a box belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PseudoElement {
+    /// `::before`.
+    Before,
+    /// `::after`.
+    After,
+    /// `::marker`.
+    Marker,
+    /// `::backdrop` (of a top-layer element).
+    Backdrop,
+}
+
+/// Kind of replaced content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplacedKind {
+    /// `<img>`.
+    Image,
+    /// `<canvas>`.
+    Canvas,
+    /// `<video>`.
+    Video,
+    /// `<iframe>`, `<embed>`, `<object>`.
+    Embedded,
+    /// An `<svg>` root inside HTML.
+    Svg,
+    /// A form control drawn by the embedder (`input`, `select`,
+    /// `textarea`, `progress`, `meter`); see [`IntrinsicSizes::widget`].
+    Widget,
+}
+
+/// A replaced element's sizing inputs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Replaced {
+    /// What is being replaced.
+    pub kind: ReplacedKind,
+    /// Natural size from the [`IntrinsicSizes`] hook (e.g. decoded image size).
+    pub intrinsic: Option<Size>,
+    /// The `width` attribute, if a valid non-negative number.
+    pub attr_width: Option<f32>,
+    /// The `height` attribute, if a valid non-negative number.
+    pub attr_height: Option<f32>,
+    /// Widgets: the baseline offset from the top of the content box at
+    /// the natural height (`None`: the bottom margin edge).
+    pub baseline: Option<f32>,
+    /// A natural aspect ratio (width / height) without natural dimensions
+    /// (e.g. an SVG image with only a `viewBox`), from
+    /// [`IntrinsicSizes::natural_dimensions`]. `intrinsic` is `None` then.
+    pub natural_ratio: Option<f32>,
+}
+
+/// The natural dimensions of replaced content (CSS Images 3 §4.1): any of
+/// width, height and aspect ratio may be missing.
+///
+/// <https://www.w3.org/TR/css-images-3/#natural-dimensions>
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct NaturalDimensions {
+    /// Natural width in CSS px.
+    pub width: Option<f32>,
+    /// Natural height in CSS px.
+    pub height: Option<f32>,
+    /// Natural aspect ratio (width / height).
+    pub ratio: Option<f32>,
+}
+
+impl NaturalDimensions {
+    /// Dimensions of content with a natural size (and the ratio it implies).
+    pub fn from_size(size: Size) -> Self {
+        NaturalDimensions {
+            width: Some(size.width),
+            height: Some(size.height),
+            ratio: (size.width > 0.0 && size.height > 0.0).then(|| size.width / size.height),
+        }
+    }
+
+    /// Content with only a natural aspect ratio (`width / height`).
+    pub fn ratio_only(ratio: f32) -> Self {
+        NaturalDimensions {
+            width: None,
+            height: None,
+            ratio: (ratio.is_finite() && ratio > 0.0).then_some(ratio),
+        }
+    }
+}
+
+/// The natural content size and baseline of a form-control widget.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WidgetSize {
+    /// Natural content-box size.
+    pub size: Size,
+    /// Baseline offset from the content-box top (`None`: no baseline; the
+    /// box sits on the line's baseline with its bottom margin edge).
+    pub baseline: Option<f32>,
+}
+
+/// Hook for natural sizes of replaced content (images decode later).
+pub trait IntrinsicSizes {
+    /// The natural size of the replaced element `node`, if known.
+    fn intrinsic_size(&self, node: NodeId) -> Option<Size>;
+
+    /// The full natural dimensions of `node`, which may be a ratio without
+    /// a size (an SVG image with only a `viewBox`). The default derives
+    /// them from [`IntrinsicSizes::intrinsic_size`]; embedders override it
+    /// to report ratio-only content (and wrappers must forward it).
+    fn natural_dimensions(&self, node: NodeId) -> Option<NaturalDimensions> {
+        self.intrinsic_size(node).map(NaturalDimensions::from_size)
+    }
+
+    /// If `node` is a form control the embedder draws itself, its natural
+    /// size: it becomes a [`ReplacedKind::Widget`] box (its children are
+    /// not rendered) painted through the paint crate's widget hook.
+    fn widget(&self, _node: NodeId) -> Option<WidgetSize> {
+        None
+    }
+}
+
+/// A text decoration that applies to text in a box (propagated from the
+/// decorating box per CSS Text Decoration 3 §2).
+///
+/// <https://drafts.csswg.org/css-text-decor-3/#line-decoration>
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextDecoration {
+    /// Which lines.
+    pub line: TextDecorationLine,
+    /// Line style.
+    pub style: TextDecorationStyle,
+    /// Line colour.
+    pub color: Rgba,
+}
+
+/// What a box is.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BoxKind {
+    /// A block container whose children are all block-level (or out-of-flow).
+    BlockFlow,
+    /// A block container establishing an inline formatting context: its
+    /// children are inline-level (or out-of-flow).
+    InlineFlow,
+    /// A non-atomic inline box (`display: inline`).
+    Inline,
+    /// A run of text (raw DOM text; white-space processing happens in inline layout).
+    Text(Arc<str>),
+    /// A forced line break (`<br>`).
+    LineBreak,
+    /// A replaced element.
+    Replaced(Replaced),
+    /// A grid container; every child is a grid item (block-level box) or
+    /// out-of-flow (CSS Grid 2 §6).
+    Grid,
+    /// A flex container; every child is a flex item (block-level box) or
+    /// out-of-flow.
+    Flex,
+    /// A table box. Children, after anonymous-object fixup: captions
+    /// (block containers with `display: table-caption`), column groups,
+    /// columns, row groups and rows.
+    Table,
+    /// `table-row-group` / `table-header-group` / `table-footer-group`
+    /// (children are rows).
+    TableRowGroup,
+    /// `table-row` (children are cells: block containers with
+    /// `display: table-cell`).
+    TableRow,
+    /// `table-column-group` (children are columns).
+    TableColumnGroup,
+    /// `table-column`.
+    TableColumn,
+}
+
+/// One box of the box tree.
+#[derive(Debug, Clone)]
+pub struct LayoutBox {
+    /// What the box is.
+    pub kind: BoxKind,
+    /// The generating DOM node (`None` for anonymous boxes). Text boxes
+    /// carry the text node; pseudo-element boxes carry the originating element.
+    pub node: Option<NodeId>,
+    /// The pseudo-element this box was generated for.
+    pub pseudo: Option<PseudoElement>,
+    /// Computed values (text boxes use their parent's).
+    pub style: Arc<ComputedValues>,
+    /// Child boxes in tree order.
+    pub children: Vec<BoxId>,
+    /// Decorations painted on text directly inside this box.
+    pub decorations: Arc<[TextDecoration]>,
+    /// For inline boxes split around blocks: whether this part holds the
+    /// inline-start edge (margin/border/padding).
+    pub first_part: bool,
+    /// Whether this part holds the inline-end edge.
+    pub last_part: bool,
+    /// Table cells: the number of columns spanned (HTML `colspan`);
+    /// columns and column groups: the number of columns (`span`). 1 otherwise.
+    pub span: u32,
+    /// Table cells: the number of rows spanned (HTML `rowspan`; 0 spans to
+    /// the end of the row group). 1 otherwise.
+    pub row_span: u32,
+    /// `<fieldset>`: its rendered legend (laid out in the top border,
+    /// HTML Rendering §15.3.12).
+    pub rendered_legend: Option<NodeId>,
+}
+
+impl LayoutBox {
+    /// Whether the box is out of flow (floated or absolutely positioned).
+    pub fn is_out_of_flow(&self) -> bool {
+        is_out_of_flow(&self.style)
+    }
+
+    /// Whether the box is absolutely positioned (`absolute` or `fixed`).
+    pub fn is_absolutely_positioned(&self) -> bool {
+        matches!(self.style.position, Position::Absolute | Position::Fixed)
+    }
+
+    /// Whether the box is floated (and not absolutely positioned).
+    pub fn is_float(&self) -> bool {
+        self.style.float != Float::None && !self.is_absolutely_positioned()
+    }
+
+    /// Whether this is an atomic inline (inline-block, inline replaced element).
+    pub fn is_atomic_inline(&self) -> bool {
+        !self.is_out_of_flow()
+            && matches!(
+                self.kind,
+                BoxKind::BlockFlow
+                    | BoxKind::InlineFlow
+                    | BoxKind::Replaced(_)
+                    | BoxKind::Flex
+                    | BoxKind::Grid
+                    | BoxKind::Table
+            )
+            && outer_is_inline(&self.style.display)
+    }
+
+    /// Whether this box is an independent formatting context root that is
+    /// laid out as a unit (block containers, flex
+    /// containers and tables).
+    pub fn is_formatting_root_kind(&self) -> bool {
+        matches!(
+            self.kind,
+            BoxKind::BlockFlow
+                | BoxKind::InlineFlow
+                | BoxKind::Flex
+                | BoxKind::Grid
+                | BoxKind::Table
+        )
+    }
+
+    /// Whether this box is a block container (`BlockFlow` or `InlineFlow`).
+    pub fn is_block_container(&self) -> bool {
+        matches!(self.kind, BoxKind::BlockFlow | BoxKind::InlineFlow)
+    }
+}
+
+pub(crate) fn is_out_of_flow(style: &ComputedValues) -> bool {
+    style.float != Float::None || matches!(style.position, Position::Absolute | Position::Fixed)
+}
+
+fn outer_is_inline(display: &Display) -> bool {
+    matches!(
+        display,
+        Display::Normal {
+            outside: DisplayOutside::Inline,
+            ..
+        }
+    )
+}
+
+/// The box tree of one document.
+#[derive(Debug, Clone, Default)]
+pub struct BoxTree {
+    boxes: Vec<LayoutBox>,
+    root: Option<BoxId>,
+}
+
+impl BoxTree {
+    /// Builds the box tree of `document` (the root element's box is [`BoxTree::root`]).
+    pub fn build(
+        dom: &Dom,
+        document: NodeId,
+        styles: &dyn StyleLookup,
+        intrinsic: Option<&dyn IntrinsicSizes>,
+    ) -> BoxTree {
+        let mut builder = Builder {
+            dom,
+            styles,
+            intrinsic,
+            tree: BoxTree::default(),
+        };
+        let root_element = if dom.contains(document) {
+            match dom.data(document) {
+                NodeData::Element(_) => Some(document),
+                _ => dom.document_element(document),
+            }
+        } else {
+            None
+        };
+        if let Some(root) = root_element {
+            let empty: Arc<[TextDecoration]> = Arc::from([]);
+            let mut markers = Vec::new();
+            let mut counter = ListCounter::default();
+            let items = builder.element_items(root, 0, &empty, &mut markers, &mut counter);
+            let root_box = match items.as_slice() {
+                [Item::Block(id)] | [Item::OutOfFlow(id)] => Some(*id),
+                [] => None,
+                _ => {
+                    // The cascade blockifies the root; be robust if it did not.
+                    let style = builder
+                        .styles
+                        .element_styles(root)
+                        .map(|s| s.primary.clone())
+                        .unwrap_or_else(|| Arc::new(ComputedValues::initial()));
+                    let mut anon = ComputedValues::inherited_from(&style);
+                    anon.display = Display::BLOCK;
+                    let anon = Arc::new(anon);
+                    let items = builder.wrap_table_parts(items, &anon, &empty, false);
+                    Some(builder.finish_container(None, None, anon, items, &empty))
+                }
+            };
+            builder.tree.root = root_box;
+            if let Some(root_box) = root_box {
+                builder.top_layer_boxes(root, root_box, &mut markers, &mut counter);
+            }
+        }
+        builder.tree
+    }
+
+    /// The root element's box (`None` for an empty document).
+    pub fn root(&self) -> Option<BoxId> {
+        self.root
+    }
+
+    /// The box with id `id`.
+    pub fn get(&self, id: BoxId) -> &LayoutBox {
+        &self.boxes[id.index()]
+    }
+
+    /// Number of boxes.
+    pub fn len(&self) -> usize {
+        self.boxes.len()
+    }
+
+    /// Whether the tree has no boxes.
+    pub fn is_empty(&self) -> bool {
+        self.boxes.is_empty()
+    }
+
+    fn push(&mut self, b: LayoutBox) -> BoxId {
+        let id = BoxId(u32::try_from(self.boxes.len()).unwrap_or(u32::MAX));
+        self.boxes.push(b);
+        id
+    }
+
+    /// A readable dump of the box tree (one box per line, indented).
+    pub fn dump(&self, dom: &Dom) -> String {
+        let mut out = String::new();
+        let Some(root) = self.root else {
+            return out;
+        };
+        let mut stack = vec![(root, 0usize)];
+        while let Some((id, depth)) = stack.pop() {
+            let b = self.get(id);
+            for _ in 0..depth {
+                out.push_str("  ");
+            }
+            let kind = match &b.kind {
+                BoxKind::BlockFlow => "BlockFlow".to_owned(),
+                BoxKind::InlineFlow => "InlineFlow".to_owned(),
+                BoxKind::Inline => "Inline".to_owned(),
+                BoxKind::Text(t) => format!("Text {:?}", t),
+                BoxKind::LineBreak => "LineBreak".to_owned(),
+                BoxKind::Replaced(r) => format!("Replaced {:?}", r.kind),
+                BoxKind::Flex => "Flex".to_owned(),
+                BoxKind::Grid => "Grid".to_owned(),
+                BoxKind::Table => "Table".to_owned(),
+                BoxKind::TableRowGroup => "TableRowGroup".to_owned(),
+                BoxKind::TableRow => "TableRow".to_owned(),
+                BoxKind::TableColumnGroup => "TableColumnGroup".to_owned(),
+                BoxKind::TableColumn => "TableColumn".to_owned(),
+            };
+            let kind = if matches!(
+                b.style.display,
+                Display::Internal(DisplayInternal::TableCell)
+            ) && b.is_block_container()
+            {
+                format!("{kind} cell")
+            } else if matches!(
+                b.style.display,
+                Display::Internal(DisplayInternal::TableCaption)
+            ) && b.is_block_container()
+            {
+                format!("{kind} caption")
+            } else {
+                kind
+            };
+            out.push_str(&kind);
+            out.push(' ');
+            out.push_str(&describe_node(dom, b.node, b.pseudo));
+            if b.is_float() {
+                out.push_str(" float");
+            }
+            if b.is_absolutely_positioned() {
+                out.push_str(" abspos");
+            }
+            if b.is_atomic_inline() {
+                out.push_str(" atomic");
+            }
+            out.push('\n');
+            for &c in b.children.iter().rev() {
+                stack.push((c, depth + 1));
+            }
+        }
+        out
+    }
+}
+
+/// `<tag#id>` / `::before` / `anon` description of a node for dumps.
+pub(crate) fn describe_node(
+    dom: &Dom,
+    node: Option<NodeId>,
+    pseudo: Option<PseudoElement>,
+) -> String {
+    let mut s = match node {
+        None => "(anon)".to_owned(),
+        Some(n) if dom.contains(n) => match dom.data(n) {
+            NodeData::Element(e) => match e.attribute("id") {
+                Some(id) => format!("<{}#{}>", e.local_name, id),
+                None => format!("<{}>", e.local_name),
+            },
+            NodeData::Text(_) => "#text".to_owned(),
+            _ => "#node".to_owned(),
+        },
+        Some(_) => "(stale)".to_owned(),
+    };
+    match pseudo {
+        Some(PseudoElement::Before) => s.push_str("::before"),
+        Some(PseudoElement::After) => s.push_str("::after"),
+        Some(PseudoElement::Marker) => s.push_str("::marker"),
+        Some(PseudoElement::Backdrop) => s.push_str("::backdrop"),
+        None => {}
+    }
+    s
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Item {
+    Inline(BoxId),
+    Block(BoxId),
+    OutOfFlow(BoxId),
+    /// An internal table box (row group, row, cell, caption, column
+    /// group, column) still looking for its table parent.
+    TablePart(BoxId),
+}
+
+impl Item {
+    fn id(self) -> BoxId {
+        match self {
+            Item::Inline(id) | Item::Block(id) | Item::OutOfFlow(id) | Item::TablePart(id) => id,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Level {
+    Inline,
+    Atomic,
+    Block,
+}
+
+fn level_of(style: &ComputedValues) -> Level {
+    if is_out_of_flow(style) {
+        return Level::Block;
+    }
+    match style.display {
+        Display::Normal {
+            outside: DisplayOutside::Inline,
+            inside: DisplayInside::Flow | DisplayInside::Ruby,
+            ..
+        } => Level::Inline,
+        Display::Normal {
+            outside: DisplayOutside::Inline,
+            ..
+        } => Level::Atomic,
+        _ => Level::Block,
+    }
+}
+
+/// `style` with `overflow: visible` (kept out of line: the copy is large and
+/// [`Builder::element_items`] is on the recursion path).
+#[inline(never)]
+fn visible_overflow(style: &ComputedValues) -> Arc<ComputedValues> {
+    let mut s = style.clone();
+    s.overflow_x = rustomium_style::computed::Overflow::Visible;
+    s.overflow_y = rustomium_style::computed::Overflow::Visible;
+    Arc::new(s)
+}
+
+/// Style of an anonymous box: inherits from `parent`, with `display`.
+fn anon_style(parent: &ComputedValues, display: Display) -> Arc<ComputedValues> {
+    let mut s = ComputedValues::inherited_from(parent);
+    s.display = display;
+    Arc::new(s)
+}
+
+/// Per-parent `list-item` counter state (HTML `ol start/reversed`, `li value`).
+#[derive(Debug, Default)]
+struct ListCounter {
+    next: Option<i64>,
+    step: i64,
+}
+
+struct Builder<'a> {
+    dom: &'a Dom,
+    styles: &'a dyn StyleLookup,
+    intrinsic: Option<&'a dyn IntrinsicSizes>,
+    tree: BoxTree,
+}
+
+fn content_text(content: &Content) -> Option<String> {
+    match content {
+        Content::Normal | Content::None => None,
+        Content::Items(items) => {
+            let mut s = String::new();
+            for item in items.iter() {
+                match item {
+                    ContentItem::String(t) | ContentItem::Attr(t) => s.push_str(t),
+                    ContentItem::OpenQuote => s.push('\u{201C}'),
+                    ContentItem::CloseQuote => s.push('\u{201D}'),
+                }
+            }
+            Some(s)
+        }
+    }
+}
+
+/// HTML "rules for parsing non-negative integers" (leading digits).
+fn parse_html_uint(v: &str) -> Option<u32> {
+    let v = v.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    let v = v.strip_prefix('+').unwrap_or(v);
+    let end = v.find(|c: char| !c.is_ascii_digit()).unwrap_or(v.len());
+    if end == 0 {
+        return None;
+    }
+    Some(
+        v[..end]
+            .parse::<u64>()
+            .map_or(u32::MAX, |n| n.min(u64::from(u32::MAX)) as u32),
+    )
+}
+
+/// The natural dimensions of an inline `<svg>` root (SVG 2 §8.2): its
+/// `width`/`height` attributes when they are absolute lengths, and the
+/// ratio of both, else of the `viewBox`.
+fn svg_natural(el: &rustomium_dom::ElementData) -> NaturalDimensions {
+    let length = |name: &str| -> Option<f32> {
+        let v = el.attribute(name)?.trim();
+        let split = v
+            .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E')))
+            .unwrap_or(v.len());
+        let n: f32 = v[..split].parse().ok()?;
+        let factor = match v[split..].trim() {
+            "" | "px" => 1.0,
+            "in" => 96.0,
+            "cm" => 96.0 / 2.54,
+            "mm" => 96.0 / 25.4,
+            "pt" => 4.0 / 3.0,
+            "pc" => 16.0,
+            _ => return None,
+        };
+        let px = n * factor;
+        (px.is_finite() && px >= 0.0).then_some(px)
+    };
+    let width = length("width");
+    let height = length("height");
+    let view_box = el.attribute("viewBox").and_then(|vb| {
+        let n = vb
+            .split(|c: char| c == ',' || c.is_ascii_whitespace())
+            .filter(|t| !t.is_empty())
+            .map(|t| t.parse::<f32>().ok())
+            .collect::<Option<Vec<_>>>()?;
+        (n.len() == 4 && n[2] > 0.0 && n[3] > 0.0 && n[2].is_finite() && n[3].is_finite())
+            .then(|| n[2] / n[3])
+    });
+    let ratio = match (width, height) {
+        (Some(w), Some(h)) if w > 0.0 && h > 0.0 => Some(w / h),
+        (Some(_), Some(_)) => None,
+        _ => view_box,
+    };
+    NaturalDimensions {
+        width,
+        height,
+        ratio,
+    }
+}
+
+fn parse_dimension(v: &str) -> Option<f32> {
+    // HTML "rules for parsing dimension values", simplified: leading digits
+    // with an optional fraction.
+    let v = v.trim_start();
+    let end = v
+        .char_indices()
+        .find(|(_, c)| !(c.is_ascii_digit() || *c == '.'))
+        .map_or(v.len(), |(i, _)| i);
+    let n: f32 = v[..end].parse().ok()?;
+    (n.is_finite() && n >= 0.0).then_some(n)
+}
+
+/// Marker text for an ordinal, per CSS Counter Styles 3 predefined styles.
+///
+/// <https://drafts.csswg.org/css-counter-styles-3/#predefined-counters>
+pub(crate) fn marker_string(kind: &ListStyleType, ordinal: i64) -> Option<String> {
+    let alpha = |n: i64, upper: bool| -> String {
+        if n <= 0 {
+            return n.to_string();
+        }
+        let mut n = n;
+        let mut out = Vec::new();
+        while n > 0 {
+            n -= 1;
+            let c = (b'a' + (n % 26) as u8) as char;
+            out.push(if upper { c.to_ascii_uppercase() } else { c });
+            n /= 26;
+        }
+        out.iter().rev().collect()
+    };
+    let roman = |n: i64, upper: bool| -> String {
+        if !(1..4000).contains(&n) {
+            return n.to_string();
+        }
+        const TABLE: [(i64, &str); 13] = [
+            (1000, "m"),
+            (900, "cm"),
+            (500, "d"),
+            (400, "cd"),
+            (100, "c"),
+            (90, "xc"),
+            (50, "l"),
+            (40, "xl"),
+            (10, "x"),
+            (9, "ix"),
+            (5, "v"),
+            (4, "iv"),
+            (1, "i"),
+        ];
+        let mut n = n;
+        let mut s = String::new();
+        for (v, r) in TABLE {
+            while n >= v {
+                s.push_str(r);
+                n -= v;
+            }
+        }
+        if upper { s.to_uppercase() } else { s }
+    };
+    let greek = |n: i64| -> String {
+        const LETTERS: [char; 24] = [
+            'α', 'β', 'γ', 'δ', 'ε', 'ζ', 'η', 'θ', 'ι', 'κ', 'λ', 'μ', 'ν', 'ξ', 'ο', 'π', 'ρ',
+            'σ', 'τ', 'υ', 'φ', 'χ', 'ψ', 'ω',
+        ];
+        if n <= 0 {
+            return n.to_string();
+        }
+        let mut n = n;
+        let mut out = Vec::new();
+        while n > 0 {
+            n -= 1;
+            out.push(LETTERS[(n % 24) as usize]);
+            n /= 24;
+        }
+        out.iter().rev().collect()
+    };
+    Some(match kind {
+        ListStyleType::None => return None,
+        ListStyleType::Disc => "\u{2022} ".to_owned(),
+        ListStyleType::Circle => "\u{25E6} ".to_owned(),
+        ListStyleType::Square => "\u{25AA} ".to_owned(),
+        ListStyleType::Decimal => format!("{ordinal}. "),
+        ListStyleType::DecimalLeadingZero => {
+            if (0..10).contains(&ordinal) {
+                format!("0{ordinal}. ")
+            } else {
+                format!("{ordinal}. ")
+            }
+        }
+        ListStyleType::LowerAlpha => format!("{}. ", alpha(ordinal, false)),
+        ListStyleType::UpperAlpha => format!("{}. ", alpha(ordinal, true)),
+        ListStyleType::LowerRoman => format!("{}. ", roman(ordinal, false)),
+        ListStyleType::UpperRoman => format!("{}. ", roman(ordinal, true)),
+        ListStyleType::LowerGreek => format!("{}. ", greek(ordinal)),
+        ListStyleType::String(s) => s.to_string(),
+    })
+}
+
+impl Builder<'_> {
+    /// Appends the boxes of the top layer (each element's `::backdrop`,
+    /// then the element) to the root box, so they are positioned against
+    /// the initial containing block and paint above everything else.
+    fn top_layer_boxes(
+        &mut self,
+        root: NodeId,
+        root_box: BoxId,
+        markers: &mut Vec<BoxId>,
+        counter: &mut ListCounter,
+    ) {
+        if self.dom.top_layer().is_empty() || self.tree.get(root_box).kind != BoxKind::BlockFlow {
+            return;
+        }
+        let doc = self.dom.node_document(root);
+        let top: Vec<NodeId> = self
+            .dom
+            .top_layer()
+            .iter()
+            .copied()
+            .filter(|&e| {
+                self.dom.contains(e)
+                    && self.dom.node_document(e) == doc
+                    && self.dom.is_connected(e)
+                    && self.dom.is_inclusive_ancestor(root, e)
+            })
+            .collect();
+        let empty: Arc<[TextDecoration]> = Arc::from([]);
+        for el in top {
+            let backdrop = self
+                .styles
+                .element_styles(el)
+                .and_then(|s| s.backdrop.clone());
+            let mut ids = Vec::new();
+            if let Some(bs) = backdrop {
+                ids.push(self.new_box(
+                    BoxKind::BlockFlow,
+                    Some(el),
+                    Some(PseudoElement::Backdrop),
+                    bs,
+                    Vec::new(),
+                    empty.clone(),
+                ));
+            }
+            for item in self.element_items(el, 1, &empty, markers, counter) {
+                match item {
+                    Item::Block(id) | Item::OutOfFlow(id) => ids.push(id),
+                    Item::Inline(_) | Item::TablePart(_) => {}
+                }
+            }
+            self.tree.boxes[root_box.index()].children.extend(ids);
+        }
+    }
+
+    fn new_box(
+        &mut self,
+        kind: BoxKind,
+        node: Option<NodeId>,
+        pseudo: Option<PseudoElement>,
+        style: Arc<ComputedValues>,
+        children: Vec<BoxId>,
+        decorations: Arc<[TextDecoration]>,
+    ) -> BoxId {
+        let rendered_legend = match (&kind, node, pseudo) {
+            (BoxKind::BlockFlow | BoxKind::InlineFlow, Some(n), None) => self.rendered_legend(n),
+            _ => None,
+        };
+        self.tree.push(LayoutBox {
+            kind,
+            node,
+            pseudo,
+            style,
+            children,
+            decorations,
+            first_part: true,
+            last_part: true,
+            span: 1,
+            row_span: 1,
+            rendered_legend,
+        })
+    }
+
+    /// The rendered legend of an HTML `fieldset`: its first `legend` child,
+    /// if that is in flow.
+    fn rendered_legend(&self, node: NodeId) -> Option<NodeId> {
+        if !self.dom.is_html_element(node, "fieldset") {
+            return None;
+        }
+        let legend = self
+            .dom
+            .element_children(node)
+            .find(|&c| self.dom.is_html_element(c, "legend"))?;
+        let style = &self.styles.element_styles(legend)?.primary;
+        (style.display != Display::None && !is_out_of_flow(style)).then_some(legend)
+    }
+
+    fn text_box(
+        &mut self,
+        node: Option<NodeId>,
+        pseudo: Option<PseudoElement>,
+        text: &str,
+        style: &Arc<ComputedValues>,
+        decor: &Arc<[TextDecoration]>,
+    ) -> BoxId {
+        self.new_box(
+            BoxKind::Text(Arc::from(text)),
+            node,
+            pseudo,
+            style.clone(),
+            Vec::new(),
+            decor.clone(),
+        )
+    }
+
+    fn with_own_decorations(
+        decor: &Arc<[TextDecoration]>,
+        style: &ComputedValues,
+    ) -> Arc<[TextDecoration]> {
+        let line = style.text_decoration_line;
+        if !(line.underline || line.overline || line.line_through) {
+            return decor.clone();
+        }
+        let mut v: Vec<TextDecoration> = decor.iter().copied().collect();
+        v.push(TextDecoration {
+            line,
+            style: style.text_decoration_style,
+            color: style.text_decoration_color,
+        });
+        Arc::from(v)
+    }
+
+    /// Whether `item` is inline content that is not just collapsible white space.
+    fn is_significant(&self, item: &Item) -> bool {
+        match item {
+            Item::Inline(id) => {
+                let b = self.tree.get(*id);
+                match &b.kind {
+                    BoxKind::Text(t) => {
+                        let collapsible =
+                            matches!(b.style.white_space_collapse, WhiteSpaceCollapse::Collapse);
+                        !(collapsible
+                            && t.chars()
+                                .all(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}')))
+                    }
+                    _ => true,
+                }
+            }
+            Item::Block(_) | Item::TablePart(_) => true,
+            Item::OutOfFlow(_) => false,
+        }
+    }
+
+    /// Boxes generated by `node` (an element) and its subtree.
+    fn element_items(
+        &mut self,
+        node: NodeId,
+        depth: usize,
+        parent_decor: &Arc<[TextDecoration]>,
+        markers: &mut Vec<BoxId>,
+        counter: &mut ListCounter,
+    ) -> Vec<Item> {
+        let Some(es) = self.styles.element_styles(node) else {
+            return Vec::new();
+        };
+        let es = es.clone();
+        let mut style = es.primary.clone();
+        // `overflow` on <body> propagates to the viewport when the root's is
+        // `visible` (CSS Overflow 3 §3.3): the body itself then uses `visible`.
+        if style.overflow_x != rustomium_style::computed::Overflow::Visible
+            && self.dom.is_html_element(node, "body")
+            && let Some(parent) = self.dom.parent(node)
+            && self.dom.is_html_element(parent, "html")
+            && self
+                .dom
+                .parent(parent)
+                .is_some_and(|d| !matches!(self.dom.data(d), NodeData::Element(_)))
+            && self.styles.element_styles(parent).is_some_and(|p| {
+                p.primary.overflow_x == rustomium_style::computed::Overflow::Visible
+                    && p.primary.overflow_y == rustomium_style::computed::Overflow::Visible
+            })
+        {
+            style = visible_overflow(&style);
+        }
+        match style.display {
+            Display::None => return Vec::new(),
+            Display::Contents => {
+                return self.children_items(
+                    node,
+                    Some(&es),
+                    &style,
+                    depth + 1,
+                    parent_decor,
+                    markers,
+                );
+            }
+            _ => {}
+        }
+        let Some(el) = self.dom.element(node) else {
+            return Vec::new();
+        };
+        let html = el.namespace == Some(Namespace::Html);
+        let local = el.local_name.clone();
+        let level = level_of(&style);
+        let oof = is_out_of_flow(&style);
+        // Decorations do not propagate into atomic inlines or out-of-flow boxes.
+        let inherited_decor: Arc<[TextDecoration]> = if oof || level == Level::Atomic {
+            Arc::from([])
+        } else {
+            parent_decor.clone()
+        };
+        let decor = Self::with_own_decorations(&inherited_decor, &style);
+        let wrap = |id: BoxId| -> Item {
+            if oof {
+                Item::OutOfFlow(id)
+            } else if level == Level::Block {
+                Item::Block(id)
+            } else {
+                Item::Inline(id)
+            }
+        };
+
+        if html && &*local == "br" {
+            let id = self.new_box(
+                BoxKind::LineBreak,
+                Some(node),
+                None,
+                style,
+                Vec::new(),
+                decor,
+            );
+            return vec![Item::Inline(id)];
+        }
+        let widget = if html {
+            self.intrinsic.and_then(|p| p.widget(node))
+        } else {
+            None
+        };
+        let replaced_kind = if widget.is_some() {
+            Some(ReplacedKind::Widget)
+        } else if html {
+            match &*local {
+                "img" => Some(ReplacedKind::Image),
+                "canvas" => Some(ReplacedKind::Canvas),
+                "video" => Some(ReplacedKind::Video),
+                "iframe" | "embed" => Some(ReplacedKind::Embedded),
+                _ => None,
+            }
+        } else if el.namespace == Some(Namespace::Svg) && &*local == "svg" {
+            Some(ReplacedKind::Svg)
+        } else {
+            None
+        };
+        if let Some(kind) = replaced_kind {
+            let natural = match widget {
+                Some(w) => Some(NaturalDimensions::from_size(w.size)),
+                None => self
+                    .intrinsic
+                    .and_then(|p| p.natural_dimensions(node))
+                    .or_else(|| (kind == ReplacedKind::Svg).then(|| svg_natural(el))),
+            };
+            // An `<svg>` root's `width`/`height` attributes are presentation
+            // attributes (CSS `width`/`height`), not HTML dimensions.
+            let html_dims = widget.is_none() && kind != ReplacedKind::Svg;
+            let (intrinsic, natural_ratio) = match natural {
+                Some(NaturalDimensions {
+                    width: Some(w),
+                    height: Some(h),
+                    ..
+                }) => (Some(Size::new(w, h)), None),
+                Some(NaturalDimensions {
+                    width: Some(w),
+                    height: None,
+                    ratio: Some(r),
+                }) if r > 0.0 => (Some(Size::new(w, w / r)), None),
+                Some(NaturalDimensions {
+                    width: None,
+                    height: Some(h),
+                    ratio: Some(r),
+                }) => (Some(Size::new(h * r, h)), None),
+                Some(NaturalDimensions {
+                    width: None,
+                    height: None,
+                    ratio: Some(r),
+                }) if r.is_finite() && r > 0.0 => (None, Some(r)),
+                _ => (None, None),
+            };
+            let replaced = Replaced {
+                kind,
+                intrinsic,
+                natural_ratio,
+                attr_width: el
+                    .attribute("width")
+                    .and_then(parse_dimension)
+                    .filter(|_| html_dims),
+                attr_height: el
+                    .attribute("height")
+                    .and_then(parse_dimension)
+                    .filter(|_| html_dims),
+                baseline: widget.and_then(|w| w.baseline),
+            };
+            let id = self.new_box(
+                BoxKind::Replaced(replaced),
+                Some(node),
+                None,
+                style,
+                Vec::new(),
+                decor,
+            );
+            return vec![wrap(id)];
+        }
+
+        if depth >= MAX_DEPTH {
+            // Flatten the rest of the subtree into inline text.
+            return self.flatten_text(node, &style, &decor);
+        }
+
+        // Flex containers, tables and internal table boxes.
+        match style.display {
+            Display::Normal {
+                inside: DisplayInside::Flex,
+                ..
+            } => {
+                let mut none = Vec::new();
+                let items =
+                    self.children_items(node, Some(&es), &style, depth + 1, &decor, &mut none);
+                let id = self.build_flex(Some(node), style, items, &decor, BoxKind::Flex);
+                return vec![wrap(id)];
+            }
+            Display::Normal {
+                inside: DisplayInside::Grid,
+                ..
+            } => {
+                let mut none = Vec::new();
+                let items =
+                    self.children_items(node, Some(&es), &style, depth + 1, &decor, &mut none);
+                let id = self.build_flex(Some(node), style, items, &decor, BoxKind::Grid);
+                return vec![wrap(id)];
+            }
+            Display::Normal {
+                inside: DisplayInside::Table,
+                ..
+            } => {
+                let mut none = Vec::new();
+                let items =
+                    self.children_items(node, Some(&es), &style, depth + 1, &decor, &mut none);
+                let id = self.build_table(Some(node), style, items, &decor);
+                return vec![wrap(id)];
+            }
+            Display::Internal(internal) => {
+                let mut none = Vec::new();
+                let items =
+                    self.children_items(node, Some(&es), &style, depth + 1, &decor, &mut none);
+                let id = match internal {
+                    DisplayInternal::TableRowGroup
+                    | DisplayInternal::TableHeaderGroup
+                    | DisplayInternal::TableFooterGroup => {
+                        self.build_row_group(Some(node), style, items, &decor)
+                    }
+                    DisplayInternal::TableRow => self.build_row(Some(node), style, items, &decor),
+                    DisplayInternal::TableCell | DisplayInternal::TableCaption => {
+                        let items = self.wrap_table_parts(items, &style, &decor, false);
+                        self.finish_container(Some(node), None, style, items, &decor)
+                    }
+                    DisplayInternal::TableColumnGroup => {
+                        let cols = items
+                            .into_iter()
+                            .filter(|i| {
+                                matches!(i, Item::TablePart(id)
+                                    if self.tree.get(*id).kind == BoxKind::TableColumn)
+                            })
+                            .map(Item::id)
+                            .collect();
+                        self.new_box(
+                            BoxKind::TableColumnGroup,
+                            Some(node),
+                            None,
+                            style,
+                            cols,
+                            decor,
+                        )
+                    }
+                    DisplayInternal::TableColumn => self.new_box(
+                        BoxKind::TableColumn,
+                        Some(node),
+                        None,
+                        style,
+                        Vec::new(),
+                        decor,
+                    ),
+                };
+                // HTML `colspan`/`rowspan` (cells) and `span` (columns).
+                // <https://html.spec.whatwg.org/multipage/tables.html#processing-model-1>
+                let attr = |n: &str| self.dom.get_attribute(node, n).and_then(parse_html_uint);
+                if html {
+                    let b = &mut self.tree.boxes[id.index()];
+                    match internal {
+                        DisplayInternal::TableCell if matches!(&*local, "td" | "th") => {
+                            b.span = attr("colspan").map_or(1, |v| v.clamp(1, 1000));
+                            b.row_span = attr("rowspan").map_or(1, |v| v.min(65534));
+                        }
+                        DisplayInternal::TableColumn | DisplayInternal::TableColumnGroup
+                            if matches!(&*local, "col" | "colgroup") =>
+                        {
+                            b.span = attr("span").map_or(1, |v| v.clamp(1, 1000));
+                        }
+                        _ => {}
+                    }
+                }
+                return vec![Item::TablePart(id)];
+            }
+            _ => {}
+        }
+
+        let is_list_item = matches!(
+            style.display,
+            Display::Normal {
+                list_item: true,
+                ..
+            }
+        );
+        let mut own_markers: Vec<BoxId> = Vec::new();
+        let mut inside_marker: Option<BoxId> = None;
+        if is_list_item && let Some(m) = self.make_marker(node, &es, counter) {
+            if style.list_style_position == ListStylePosition::Inside {
+                inside_marker = Some(m);
+            } else {
+                own_markers.push(m);
+            }
+        }
+
+        if level == Level::Inline {
+            let mut no_markers = Vec::new();
+            let mut items =
+                self.children_items(node, Some(&es), &style, depth + 1, &decor, &mut no_markers);
+            if let Some(m) = inside_marker {
+                items.insert(0, Item::Inline(m));
+            }
+            let items = self.wrap_table_parts(items, &style, &decor, true);
+            return self.inline_box_items(node, style, items, decor);
+        }
+
+        // Block container (block, inline-block, list-item, flow-root, degraded table/flex/grid).
+        let mut pending: Vec<BoxId> = if level == Level::Block && !oof {
+            std::mem::take(markers)
+        } else {
+            Vec::new()
+        };
+        pending.extend(own_markers);
+        let mut items =
+            self.children_items(node, Some(&es), &style, depth + 1, &decor, &mut pending);
+        if let Some(m) = inside_marker {
+            items.insert(0, Item::Inline(m));
+        }
+        if !pending.is_empty() {
+            for (i, m) in pending.into_iter().enumerate() {
+                items.insert(i, Item::Inline(m));
+            }
+        }
+        let items = self.wrap_table_parts(items, &style, &decor, false);
+        let id = self.finish_container(Some(node), None, style, items, &decor);
+        vec![wrap(id)]
+    }
+
+    fn make_marker(
+        &mut self,
+        node: NodeId,
+        es: &ElementStyles,
+        counter: &mut ListCounter,
+    ) -> Option<BoxId> {
+        // Ordinal: `li value` resets, otherwise continue from the parent's counter.
+        let value = self
+            .dom
+            .get_attribute(node, "value")
+            .and_then(|v| v.trim().parse::<i64>().ok());
+        let ordinal = match value {
+            Some(v) => v,
+            None => counter.next.unwrap_or(1),
+        };
+        let step = if counter.step == 0 { 1 } else { counter.step };
+        counter.next = Some(ordinal.saturating_add(step));
+        if counter.step == 0 {
+            counter.step = 1;
+        }
+
+        let style = es.marker.clone().unwrap_or_else(|| {
+            let mut s = ComputedValues::inherited_from(&es.primary);
+            s.display = Display::INLINE;
+            Arc::new(s)
+        });
+        let text = match content_text(&style.content) {
+            Some(t) => t,
+            None => marker_string(&es.primary.list_style_type, ordinal)?,
+        };
+        if text.is_empty() {
+            return None;
+        }
+        let marker_decor: Arc<[TextDecoration]> = Arc::from([]);
+        let text_id = self.text_box(
+            Some(node),
+            Some(PseudoElement::Marker),
+            &text,
+            &style,
+            &marker_decor,
+        );
+        Some(self.new_box(
+            BoxKind::Inline,
+            Some(node),
+            Some(PseudoElement::Marker),
+            style,
+            vec![text_id],
+            marker_decor,
+        ))
+    }
+
+    /// Items for the children of `parent` (plus its `::before`/`::after`).
+    fn children_items(
+        &mut self,
+        parent: NodeId,
+        parent_styles: Option<&ElementStyles>,
+        parent_style: &Arc<ComputedValues>,
+        depth: usize,
+        decor: &Arc<[TextDecoration]>,
+        markers: &mut Vec<BoxId>,
+    ) -> Vec<Item> {
+        let mut items: Vec<Item> = Vec::new();
+        if let Some(es) = parent_styles
+            && let Some(before) = &es.before
+        {
+            items.extend(self.pseudo_items(parent, PseudoElement::Before, before, decor));
+        }
+        let mut counter = self.list_counter_for(parent);
+        let mut seen_inline = items.iter().any(|i| self.is_significant(i));
+        // The flat tree: a shadow host's children are its shadow root's,
+        // a slot's are its assigned nodes.
+        let dom = self.dom;
+        for c in dom.flat_children(parent) {
+            match self.dom.data(c) {
+                NodeData::Text(t) => {
+                    if t.is_empty() {
+                        continue;
+                    }
+                    let t = t.clone();
+                    let id = self.text_box(Some(c), None, &t, parent_style, decor);
+                    let item = Item::Inline(id);
+                    if self.is_significant(&item) {
+                        seen_inline = true;
+                    }
+                    items.push(item);
+                }
+                // Top-layer elements are laid out as children of the root.
+                NodeData::Element(_) if self.dom.in_top_layer(c) => {}
+                NodeData::Element(_) => {
+                    let new_items = if seen_inline {
+                        let mut none = Vec::new();
+                        self.element_items(c, depth, decor, &mut none, &mut counter)
+                    } else {
+                        self.element_items(c, depth, decor, markers, &mut counter)
+                    };
+                    for item in new_items {
+                        if self.is_significant(&item) {
+                            seen_inline = true;
+                        }
+                        items.push(item);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(es) = parent_styles
+            && let Some(after) = &es.after
+        {
+            items.extend(self.pseudo_items(parent, PseudoElement::After, after, decor));
+        }
+        items
+    }
+
+    fn list_counter_for(&self, parent: NodeId) -> ListCounter {
+        if !self.dom.is_html_element(parent, "ol") {
+            return ListCounter::default();
+        }
+        let reversed = self.dom.has_attribute(parent, "reversed");
+        let start = self
+            .dom
+            .get_attribute(parent, "start")
+            .and_then(|v| v.trim().parse::<i64>().ok());
+        if reversed {
+            let count = self
+                .dom
+                .element_children(parent)
+                .filter(|&c| self.dom.is_html_element(c, "li"))
+                .count() as i64;
+            ListCounter {
+                next: Some(start.unwrap_or(count)),
+                step: -1,
+            }
+        } else {
+            ListCounter {
+                next: Some(start.unwrap_or(1)),
+                step: 1,
+            }
+        }
+    }
+
+    fn pseudo_items(
+        &mut self,
+        node: NodeId,
+        pseudo: PseudoElement,
+        style: &Arc<ComputedValues>,
+        parent_decor: &Arc<[TextDecoration]>,
+    ) -> Vec<Item> {
+        if matches!(style.display, Display::None) {
+            return Vec::new();
+        }
+        let Some(text) = content_text(&style.content) else {
+            return Vec::new();
+        };
+        let level = level_of(style);
+        let oof = is_out_of_flow(style);
+        let inherited: Arc<[TextDecoration]> = if oof || level == Level::Atomic {
+            Arc::from([])
+        } else {
+            parent_decor.clone()
+        };
+        let decor = Self::with_own_decorations(&inherited, style);
+        let mut children = Vec::new();
+        if !text.is_empty() {
+            children.push(self.text_box(Some(node), Some(pseudo), &text, style, &decor));
+        }
+        if level == Level::Inline || matches!(style.display, Display::Contents) {
+            let id = self.new_box(
+                BoxKind::Inline,
+                Some(node),
+                Some(pseudo),
+                style.clone(),
+                children,
+                decor,
+            );
+            return vec![Item::Inline(id)];
+        }
+        let id = self.new_box(
+            BoxKind::InlineFlow,
+            Some(node),
+            Some(pseudo),
+            style.clone(),
+            children,
+            decor,
+        );
+        vec![if oof {
+            Item::OutOfFlow(id)
+        } else if level == Level::Block {
+            Item::Block(id)
+        } else {
+            Item::Inline(id)
+        }]
+    }
+
+    /// Creates the inline box for `node`, splitting it around block-level
+    /// children (CSS 2 §9.2.1.1).
+    fn inline_box_items(
+        &mut self,
+        node: NodeId,
+        style: Arc<ComputedValues>,
+        items: Vec<Item>,
+        decor: Arc<[TextDecoration]>,
+    ) -> Vec<Item> {
+        if !items.iter().any(|i| matches!(i, Item::Block(_))) {
+            let children = items
+                .iter()
+                .map(|i| match i {
+                    Item::Inline(id)
+                    | Item::Block(id)
+                    | Item::OutOfFlow(id)
+                    | Item::TablePart(id) => *id,
+                })
+                .collect();
+            let id = self.new_box(BoxKind::Inline, Some(node), None, style, children, decor);
+            return vec![Item::Inline(id)];
+        }
+        let mut out = Vec::new();
+        let mut run: Vec<BoxId> = Vec::new();
+        let mut parts: Vec<usize> = Vec::new();
+        for item in items {
+            match item {
+                Item::Inline(id) | Item::OutOfFlow(id) | Item::TablePart(id) => run.push(id),
+                Item::Block(id) => {
+                    let part = self.new_box(
+                        BoxKind::Inline,
+                        Some(node),
+                        None,
+                        style.clone(),
+                        std::mem::take(&mut run),
+                        decor.clone(),
+                    );
+                    parts.push(out.len());
+                    out.push(Item::Inline(part));
+                    out.push(Item::Block(id));
+                }
+            }
+        }
+        let part = self.new_box(BoxKind::Inline, Some(node), None, style, run, decor);
+        parts.push(out.len());
+        out.push(Item::Inline(part));
+        let n = parts.len();
+        for (k, &idx) in parts.iter().enumerate() {
+            if let Item::Inline(id) = out[idx] {
+                let b = &mut self.tree.boxes[id.index()];
+                b.first_part = k == 0;
+                b.last_part = k + 1 == n;
+            }
+        }
+        out
+    }
+
+    /// Creates a block container, wrapping inline runs in anonymous blocks
+    /// when block-level children are present (CSS 2 §9.2.1.1).
+    fn finish_container(
+        &mut self,
+        node: Option<NodeId>,
+        pseudo: Option<PseudoElement>,
+        style: Arc<ComputedValues>,
+        items: Vec<Item>,
+        decor: &Arc<[TextDecoration]>,
+    ) -> BoxId {
+        let has_block = items.iter().any(|i| matches!(i, Item::Block(_)));
+        if !has_block {
+            let children = items
+                .iter()
+                .map(|i| match i {
+                    Item::Inline(id)
+                    | Item::Block(id)
+                    | Item::OutOfFlow(id)
+                    | Item::TablePart(id) => *id,
+                })
+                .collect();
+            return self.new_box(
+                BoxKind::InlineFlow,
+                node,
+                pseudo,
+                style,
+                children,
+                decor.clone(),
+            );
+        }
+        let mut children: Vec<BoxId> = Vec::new();
+        let mut run: Vec<Item> = Vec::new();
+        for item in items {
+            match item {
+                Item::Block(id) => {
+                    self.flush_run(&mut run, &mut children, &style, decor);
+                    children.push(id);
+                }
+                Item::OutOfFlow(id) if run.is_empty() => children.push(id),
+                other => run.push(other),
+            }
+        }
+        self.flush_run(&mut run, &mut children, &style, decor);
+        self.new_box(
+            BoxKind::BlockFlow,
+            node,
+            pseudo,
+            style,
+            children,
+            decor.clone(),
+        )
+    }
+
+    fn flush_run(
+        &mut self,
+        run: &mut Vec<Item>,
+        children: &mut Vec<BoxId>,
+        parent_style: &Arc<ComputedValues>,
+        decor: &Arc<[TextDecoration]>,
+    ) {
+        if run.is_empty() {
+            return;
+        }
+        let items = std::mem::take(run);
+        if items.iter().any(|i| self.is_significant(i)) {
+            let mut anon = ComputedValues::inherited_from(parent_style);
+            anon.display = Display::BLOCK;
+            let ids = items
+                .iter()
+                .map(|i| match i {
+                    Item::Inline(id)
+                    | Item::Block(id)
+                    | Item::OutOfFlow(id)
+                    | Item::TablePart(id) => *id,
+                })
+                .collect();
+            let id = self.new_box(
+                BoxKind::InlineFlow,
+                None,
+                None,
+                Arc::new(anon),
+                ids,
+                decor.clone(),
+            );
+            children.push(id);
+        } else {
+            for item in items {
+                if let Item::OutOfFlow(id) = item {
+                    children.push(id);
+                }
+            }
+        }
+    }
+
+    /// Whether `id` is a table cell box.
+    fn is_cell(&self, id: BoxId) -> bool {
+        let b = self.tree.get(id);
+        b.is_block_container()
+            && matches!(
+                b.style.display,
+                Display::Internal(DisplayInternal::TableCell)
+            )
+    }
+
+    /// Wraps runs of misparented internal table boxes in anonymous tables
+    /// (CSS 2 §17.2.1 rule 3; an `inline-table` when the parent is inline).
+    fn wrap_table_parts(
+        &mut self,
+        items: Vec<Item>,
+        parent: &Arc<ComputedValues>,
+        decor: &Arc<[TextDecoration]>,
+        inline: bool,
+    ) -> Vec<Item> {
+        if !items.iter().any(|i| matches!(i, Item::TablePart(_))) {
+            return items;
+        }
+        let mut out = Vec::with_capacity(items.len());
+        let mut run: Vec<Item> = Vec::new();
+        for item in items {
+            match item {
+                Item::TablePart(_) => run.push(item),
+                Item::Inline(_) if !run.is_empty() && !self.is_significant(&item) => run.push(item),
+                other => {
+                    self.flush_table_run(&mut run, &mut out, parent, decor, inline);
+                    out.push(other);
+                }
+            }
+        }
+        self.flush_table_run(&mut run, &mut out, parent, decor, inline);
+        out
+    }
+
+    fn flush_table_run(
+        &mut self,
+        run: &mut Vec<Item>,
+        out: &mut Vec<Item>,
+        parent: &Arc<ComputedValues>,
+        decor: &Arc<[TextDecoration]>,
+        inline: bool,
+    ) {
+        if run.is_empty() {
+            return;
+        }
+        // White space after the last part stays outside the table.
+        let mut trailing = Vec::new();
+        while let Some(last) = run.last() {
+            if matches!(last, Item::TablePart(_)) {
+                break;
+            }
+            if let Some(t) = run.pop() {
+                trailing.push(t);
+            }
+        }
+        let display = Display::Normal {
+            outside: if inline {
+                DisplayOutside::Inline
+            } else {
+                DisplayOutside::Block
+            },
+            inside: DisplayInside::Table,
+            list_item: false,
+        };
+        let style = anon_style(parent, display);
+        let id = self.build_table(None, style, std::mem::take(run), decor);
+        out.push(if inline {
+            Item::Inline(id)
+        } else {
+            Item::Block(id)
+        });
+        out.extend(trailing.into_iter().rev());
+    }
+
+    /// A flex container: in-flow children become flex items; contiguous
+    /// runs of inline content are wrapped in anonymous block flex items
+    /// (white space alone generates none). CSS Flexbox 1 §4; grid
+    /// containers (`kind` = [`BoxKind::Grid`]) work the same way (CSS Grid 2 §6).
+    fn build_flex(
+        &mut self,
+        node: Option<NodeId>,
+        style: Arc<ComputedValues>,
+        items: Vec<Item>,
+        decor: &Arc<[TextDecoration]>,
+        kind: BoxKind,
+    ) -> BoxId {
+        let items = self.wrap_table_parts(items, &style, decor, false);
+        let mut children = Vec::new();
+        let mut run: Vec<Item> = Vec::new();
+        for item in items {
+            match item {
+                Item::Inline(_) => run.push(item),
+                Item::OutOfFlow(id) if run.is_empty() => children.push(id),
+                Item::OutOfFlow(_) => run.push(item),
+                Item::Block(id) | Item::TablePart(id) => {
+                    self.flush_run(&mut run, &mut children, &style, decor);
+                    children.push(id);
+                }
+            }
+        }
+        self.flush_run(&mut run, &mut children, &style, decor);
+        self.new_box(kind, node, None, style, children, decor.clone())
+    }
+
+    /// A table box with anonymous rows/cells generated for misparented
+    /// content (CSS 2 §17.2.1 rules 1–2).
+    fn build_table(
+        &mut self,
+        node: Option<NodeId>,
+        style: Arc<ComputedValues>,
+        items: Vec<Item>,
+        decor: &Arc<[TextDecoration]>,
+    ) -> BoxId {
+        let mut children = Vec::new();
+        let mut run: Vec<Item> = Vec::new();
+        for item in items {
+            match item {
+                Item::TablePart(id) if !self.is_cell(id) => {
+                    self.flush_anon_row(&mut run, &mut children, &style, decor);
+                    children.push(id);
+                }
+                // Absolutely positioned children are not table parts and are
+                // never wrapped in anonymous rows/cells (CSS Tables 3 §3.3);
+                // table layout places them as out-of-flow boxes.
+                Item::OutOfFlow(id) if self.tree.get(id).is_absolutely_positioned() => {
+                    children.push(id);
+                }
+                Item::Inline(_) if run.is_empty() && !self.is_significant(&item) => {}
+                other => run.push(other),
+            }
+        }
+        self.flush_anon_row(&mut run, &mut children, &style, decor);
+        self.new_box(BoxKind::Table, node, None, style, children, decor.clone())
+    }
+
+    fn flush_anon_row(
+        &mut self,
+        run: &mut Vec<Item>,
+        children: &mut Vec<BoxId>,
+        parent: &Arc<ComputedValues>,
+        decor: &Arc<[TextDecoration]>,
+    ) {
+        if run.is_empty() {
+            return;
+        }
+        let items = std::mem::take(run);
+        if !items.iter().any(|i| self.is_significant(i)) {
+            return;
+        }
+        let style = anon_style(parent, Display::Internal(DisplayInternal::TableRow));
+        let id = self.build_row(None, style, items, decor);
+        children.push(id);
+    }
+
+    /// A row group: children are rows; other content goes into anonymous rows.
+    fn build_row_group(
+        &mut self,
+        node: Option<NodeId>,
+        style: Arc<ComputedValues>,
+        items: Vec<Item>,
+        decor: &Arc<[TextDecoration]>,
+    ) -> BoxId {
+        let mut children = Vec::new();
+        let mut run: Vec<Item> = Vec::new();
+        for item in items {
+            match item {
+                Item::TablePart(id) if self.tree.get(id).kind == BoxKind::TableRow => {
+                    self.flush_anon_row(&mut run, &mut children, &style, decor);
+                    children.push(id);
+                }
+                // Out of flow, never wrapped (see `build_table`).
+                Item::OutOfFlow(id) if self.tree.get(id).is_absolutely_positioned() => {
+                    children.push(id);
+                }
+                Item::Inline(_) if run.is_empty() && !self.is_significant(&item) => {}
+                other => run.push(other),
+            }
+        }
+        self.flush_anon_row(&mut run, &mut children, &style, decor);
+        self.new_box(
+            BoxKind::TableRowGroup,
+            node,
+            None,
+            style,
+            children,
+            decor.clone(),
+        )
+    }
+
+    /// A row: children are cells; other content goes into anonymous cells.
+    fn build_row(
+        &mut self,
+        node: Option<NodeId>,
+        style: Arc<ComputedValues>,
+        items: Vec<Item>,
+        decor: &Arc<[TextDecoration]>,
+    ) -> BoxId {
+        let mut children = Vec::new();
+        let mut run: Vec<Item> = Vec::new();
+        for item in items {
+            match item {
+                Item::TablePart(id) if self.is_cell(id) => {
+                    self.flush_anon_cell(&mut run, &mut children, &style, decor);
+                    children.push(id);
+                }
+                // Out of flow, never wrapped (see `build_table`).
+                Item::OutOfFlow(id) if self.tree.get(id).is_absolutely_positioned() => {
+                    children.push(id);
+                }
+                Item::Inline(_) if run.is_empty() && !self.is_significant(&item) => {}
+                other => run.push(other),
+            }
+        }
+        self.flush_anon_cell(&mut run, &mut children, &style, decor);
+        self.new_box(
+            BoxKind::TableRow,
+            node,
+            None,
+            style,
+            children,
+            decor.clone(),
+        )
+    }
+
+    fn flush_anon_cell(
+        &mut self,
+        run: &mut Vec<Item>,
+        children: &mut Vec<BoxId>,
+        parent: &Arc<ComputedValues>,
+        decor: &Arc<[TextDecoration]>,
+    ) {
+        if run.is_empty() {
+            return;
+        }
+        let items = std::mem::take(run);
+        if !items.iter().any(|i| self.is_significant(i)) {
+            return;
+        }
+        let style = anon_style(parent, Display::Internal(DisplayInternal::TableCell));
+        let items = self.wrap_table_parts(items, &style, decor, false);
+        let id = self.finish_container(None, None, style, items, decor);
+        children.push(id);
+    }
+
+    /// Flattens the subtree of `node` into inline text boxes (depth limit).
+    fn flatten_text(
+        &mut self,
+        node: NodeId,
+        style: &Arc<ComputedValues>,
+        decor: &Arc<[TextDecoration]>,
+    ) -> Vec<Item> {
+        let mut items = Vec::new();
+        let texts: Vec<(NodeId, String)> = self
+            .dom
+            .descendants(node)
+            .filter_map(|d| match self.dom.data(d) {
+                NodeData::Text(t) if !t.is_empty() => Some((d, t.clone())),
+                _ => None,
+            })
+            .collect();
+        for (d, t) in texts {
+            let hidden = self
+                .dom
+                .parent(d)
+                .and_then(|p| self.styles.element_styles(p))
+                .is_some_and(|s| matches!(s.primary.display, Display::None));
+            if hidden {
+                continue;
+            }
+            let id = self.text_box(Some(d), None, &t, style, decor);
+            items.push(Item::Inline(id));
+        }
+        let id = self.new_box(
+            BoxKind::Inline,
+            Some(node),
+            None,
+            style.clone(),
+            items
+                .iter()
+                .map(|i| match i {
+                    Item::Inline(id)
+                    | Item::Block(id)
+                    | Item::OutOfFlow(id)
+                    | Item::TablePart(id) => *id,
+                })
+                .collect(),
+            decor.clone(),
+        );
+        vec![Item::Inline(id)]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marker_strings() {
+        assert_eq!(
+            marker_string(&ListStyleType::Decimal, 3).as_deref(),
+            Some("3. ")
+        );
+        assert_eq!(
+            marker_string(&ListStyleType::LowerAlpha, 28).as_deref(),
+            Some("ab. ")
+        );
+        assert_eq!(
+            marker_string(&ListStyleType::UpperRoman, 1994).as_deref(),
+            Some("MCMXCIV. ")
+        );
+        assert_eq!(
+            marker_string(&ListStyleType::DecimalLeadingZero, 7).as_deref(),
+            Some("07. ")
+        );
+        assert_eq!(marker_string(&ListStyleType::None, 1), None);
+    }
+
+    #[test]
+    fn dimension_attribute_parsing() {
+        assert_eq!(parse_dimension("100"), Some(100.0));
+        assert_eq!(parse_dimension(" 50px"), Some(50.0));
+        assert_eq!(parse_dimension("abc"), None);
+    }
+}

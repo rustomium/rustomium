@@ -1,0 +1,203 @@
+//! Real multi-process mode: the network service and renderers run as
+//! sandboxed child processes of the `rustomium` binary (P3, D-09).
+
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use rustomium_gfx::{CpuRenderer, DisplayList};
+use rustomium_ipc::{ChildExit, ThreadLauncher};
+use rustomium_net::{NetClient, NetConfig, SiteLock};
+use rustomium_renderer::{
+    FromRenderer, NavigationId, RendererHandle, RendererOptions, Viewport, load_blocking,
+    spawn_site_renderer,
+};
+use rustomium_sandbox::OsProcessLauncher;
+
+const PAGE: &str = "data:text/html,<!doctype html><title>t</title>\
+<style>body{margin:8px;font:16px sans-serif}div{width:40px;height:30px;background:%23c33}</style>\
+<h1>Hello from a sandboxed renderer</h1><p>Some <b>text</b>.</p><div></div>\
+<img src='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' width=20 height=20>";
+
+fn exe() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_rustomium"))
+}
+
+fn options() -> RendererOptions {
+    RendererOptions {
+        system_fonts: false,
+        javascript: true,
+        logging: false,
+    }
+}
+
+fn viewport() -> Viewport {
+    Viewport {
+        width: 400.0,
+        height: 300.0,
+        scale: 1.0,
+        dark: false,
+    }
+}
+
+fn render(renderer: &RendererHandle) -> rustomium_gfx::RgbaImage {
+    let outcome = load_blocking(
+        renderer,
+        NavigationId(1),
+        PAGE,
+        viewport(),
+        Duration::from_secs(60),
+    );
+    assert!(outcome.complete, "load did not complete");
+    let frame = outcome.frame.expect("a frame");
+    assert!(!frame.list.is_empty());
+    let mut list = DisplayList::new();
+    list.push_list(frame.list.clone());
+    CpuRenderer::new().render(&list, 400, 300, 1.0, frame.background)
+}
+
+#[test]
+fn sandboxed_renderer_process_renders_like_a_thread() {
+    let launcher = OsProcessLauncher::new(exe());
+    let net = NetClient::launch(&launcher, NetConfig::default()).expect("network process");
+    assert!(net.is_out_of_process());
+
+    let start = Instant::now();
+    let renderer = spawn_site_renderer(&launcher, &net, SiteLock::Opaque, options(), None)
+        .expect("renderer process");
+    assert!(renderer.is_out_of_process());
+    assert!(renderer.pid().is_some());
+    let remote = render(&renderer);
+    eprintln!(
+        "out-of-process render in {} ms; {}",
+        start.elapsed().as_millis(),
+        renderer.frame_stats()
+    );
+    let stats = renderer.frame_stats();
+    assert!(stats.frames >= 1 && stats.shared >= 1, "{stats}");
+    assert!(stats.resource_bytes > 0, "the font crossed: {stats}");
+    assert_eq!(renderer.shutdown(), ChildExit::Normal);
+
+    // The same page rendered by a renderer thread is pixel-identical.
+    let local_net = NetClient::launch_in_process(NetConfig::default()).unwrap();
+    let local = spawn_site_renderer(
+        &ThreadLauncher::default(),
+        &local_net,
+        SiteLock::Opaque,
+        options(),
+        None,
+    )
+    .unwrap();
+    assert!(!local.is_out_of_process());
+    let image = render(&local);
+    let diff = remote.compare(&image, 0).expect("same size");
+    assert_eq!(diff.differing_pixels, 0, "{diff:?}");
+    local.shutdown();
+    assert_eq!(net.shutdown(), ChildExit::Normal);
+}
+
+/// Waits until the handle reports the renderer gone.
+fn wait_gone(renderer: &RendererHandle) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        if renderer.recv_timeout(Duration::from_millis(200)).is_err() {
+            return true;
+        }
+    }
+    false
+}
+
+#[test]
+fn crashes_and_lock_violations_end_the_renderer() {
+    let launcher = OsProcessLauncher::new(exe());
+    let net = NetClient::launch(&launcher, NetConfig::default()).expect("network process");
+
+    // A renderer that dies is reported (the tab shows its crash page).
+    let renderer = spawn_site_renderer(&launcher, &net, SiteLock::Opaque, options(), None).unwrap();
+    renderer.terminate();
+    assert!(wait_gone(&renderer));
+    assert!(matches!(renderer.shutdown(), ChildExit::Crashed(_)));
+
+    // A renderer locked to a web site that asks the network service for a
+    // local file broke its site lock: the service closes its connection and
+    // the browser terminates it.
+    let renderer = spawn_site_renderer(
+        &launcher,
+        &net,
+        SiteLock::for_url_str("https://example.com/"),
+        options(),
+        None,
+    )
+    .unwrap();
+    let file = rustomium_url::Url::parse("file:///").unwrap().href();
+    assert!(renderer.send(rustomium_renderer::ToRenderer::Navigate {
+        id: NavigationId(1),
+        url: file,
+    }));
+    assert!(wait_gone(&renderer), "renderer still running");
+    assert!(matches!(renderer.shutdown(), ChildExit::Crashed(_)));
+
+    // The network service survives misbehaving renderers.
+    let renderer = spawn_site_renderer(&launcher, &net, SiteLock::Opaque, options(), None).unwrap();
+    render(&renderer);
+    renderer.shutdown();
+    assert!(net.is_alive());
+    net.shutdown();
+}
+
+#[test]
+fn renderer_process_accepts_messages_before_navigating() {
+    // Messages before the first navigation are fine and answered with
+    // nothing unexpected.
+    let launcher = OsProcessLauncher::new(exe());
+    let net = NetClient::launch(&launcher, NetConfig::default()).unwrap();
+    let renderer = spawn_site_renderer(&launcher, &net, SiteLock::Opaque, options(), None).unwrap();
+    renderer.send(rustomium_renderer::ToRenderer::Stop);
+    renderer.send(rustomium_renderer::ToRenderer::Resize(viewport()));
+    match renderer.recv_timeout(Duration::from_millis(300)) {
+        Ok(None) | Ok(Some(FromRenderer::Cursor(_))) => {}
+        other => panic!("unexpected {other:?}"),
+    }
+    assert_eq!(renderer.shutdown(), ChildExit::Normal);
+}
+
+fn screenshot(extra: &[&str], out: &PathBuf, page: &PathBuf) -> String {
+    let output = Command::new(exe())
+        .args(extra)
+        .args([
+            "--content-only",
+            "--width",
+            "400",
+            "--height",
+            "300",
+            "--screenshot",
+        ])
+        .arg(out)
+        .arg(page)
+        .output()
+        .expect("run rustomium");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(output.status.success(), "{stderr}");
+    stderr
+}
+
+#[test]
+fn screenshots_match_in_both_process_models() {
+    let dir = std::env::temp_dir().join(format!("rustomium-mp-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (multi, single) = (dir.join("multi.png"), dir.join("single.png"));
+    // A local page: loaded by the network service for a file: renderer.
+    let page = dir.join("page.html");
+    let html = PAGE
+        .trim_start_matches("data:text/html,")
+        .replace("%23", "#");
+    std::fs::write(&page, html).unwrap();
+    let log = screenshot(&[], &multi, &page);
+    assert!(log.contains("renderer process"), "{log}");
+    let log = screenshot(&["--single-process"], &single, &page);
+    assert!(!log.contains("renderer process"), "{log}");
+    let a = rustomium_gfx::RgbaImage::load_png(&multi).unwrap();
+    let b = rustomium_gfx::RgbaImage::load_png(&single).unwrap();
+    assert_eq!(a.compare(&b, 0).expect("same size").differing_pixels, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}

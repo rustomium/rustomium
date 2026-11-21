@@ -1,0 +1,17 @@
+viewport 320x300 document 320x300
+  block <html> (0,0 320x104)
+    block <body> (0,0 320x98)
+      block <div> (0,0 284x72)
+        block <div#m> (160.38,36 27.25x15) grid-item
+          line (0,0 27.25x15) baseline=12
+            text "main" (0,0 27.25x15)
+        block <div#s> (2,36 60x15) grid-item
+          line (0,0 60x15) baseline=12
+            text "side" (0,0 23.58x15)
+        block <div#h> (2,2 280x30) grid-item
+          line (0,0 280x15) baseline=12
+            text "head" (0,0 28.29x15)
+        block <div> (2,55 60x15) grid-item
+          line (0,0 60x15) baseline=12
+            text "auto" (0,0 24.84x15)
+      block <div> (6,78 40x20) transform(0,1,-1,0,30,-5)

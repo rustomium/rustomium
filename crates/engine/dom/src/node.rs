@@ -1,0 +1,1173 @@
+//! The node arena: node identities, node data and tree links.
+//!
+//! <https://dom.spec.whatwg.org/#nodes>
+
+use std::fmt;
+
+/// A generational reference to a node in a [`Dom`].
+///
+/// Stale ids (of freed nodes) are detected: accessors return `None` or
+/// panic with a clear message instead of aliasing a reused slot.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NodeId {
+    index: u32,
+    generation: u32,
+}
+
+impl NodeId {
+    /// The slot index (stable for the node's lifetime; useful as a map key
+    /// together with [`NodeId::generation`]).
+    pub fn index(self) -> u32 {
+        self.index
+    }
+
+    /// The slot generation.
+    pub fn generation(self) -> u32 {
+        self.generation
+    }
+
+    /// Packs the id into 64 bits (e.g. to store it in a GC object).
+    pub fn to_bits(self) -> u64 {
+        (u64::from(self.generation) << 32) | u64::from(self.index)
+    }
+
+    /// Unpacks an id made by [`NodeId::to_bits`]. The id may be stale;
+    /// check it with [`Dom::contains`].
+    pub fn from_bits(bits: u64) -> NodeId {
+        NodeId {
+            index: bits as u32,
+            generation: (bits >> 32) as u32,
+        }
+    }
+}
+
+impl fmt::Debug for NodeId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "NodeId({}v{})", self.index, self.generation)
+    }
+}
+
+/// `Node.nodeType` values.
+///
+/// <https://dom.spec.whatwg.org/#dom-node-nodetype>
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u16)]
+pub enum NodeType {
+    /// `ELEMENT_NODE`
+    Element = 1,
+    /// `ATTRIBUTE_NODE`
+    Attribute = 2,
+    /// `TEXT_NODE`
+    Text = 3,
+    /// `PROCESSING_INSTRUCTION_NODE`
+    ProcessingInstruction = 7,
+    /// `COMMENT_NODE`
+    Comment = 8,
+    /// `DOCUMENT_NODE`
+    Document = 9,
+    /// `DOCUMENT_TYPE_NODE`
+    DocumentType = 10,
+    /// `DOCUMENT_FRAGMENT_NODE`
+    DocumentFragment = 11,
+}
+
+/// A namespace. `None` (no namespace) is represented as `Option<Namespace>`.
+///
+/// <https://infra.spec.whatwg.org/#namespaces>
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Namespace {
+    /// The HTML namespace.
+    Html,
+    /// The SVG namespace.
+    Svg,
+    /// The MathML namespace.
+    MathMl,
+    /// The XLink namespace.
+    XLink,
+    /// The XML namespace.
+    Xml,
+    /// The XMLNS namespace.
+    Xmlns,
+    /// Any other namespace URL.
+    Other(Box<str>),
+}
+
+impl Namespace {
+    /// Maps a namespace URL to a [`Namespace`].
+    pub fn from_url(url: &str) -> Self {
+        match url {
+            "http://www.w3.org/1999/xhtml" => Namespace::Html,
+            "http://www.w3.org/2000/svg" => Namespace::Svg,
+            "http://www.w3.org/1998/Math/MathML" => Namespace::MathMl,
+            "http://www.w3.org/1999/xlink" => Namespace::XLink,
+            "http://www.w3.org/XML/1998/namespace" => Namespace::Xml,
+            "http://www.w3.org/2000/xmlns/" => Namespace::Xmlns,
+            other => Namespace::Other(other.into()),
+        }
+    }
+
+    /// The namespace URL.
+    pub fn url(&self) -> &str {
+        match self {
+            Namespace::Html => "http://www.w3.org/1999/xhtml",
+            Namespace::Svg => "http://www.w3.org/2000/svg",
+            Namespace::MathMl => "http://www.w3.org/1998/Math/MathML",
+            Namespace::XLink => "http://www.w3.org/1999/xlink",
+            Namespace::Xml => "http://www.w3.org/XML/1998/namespace",
+            Namespace::Xmlns => "http://www.w3.org/2000/xmlns/",
+            Namespace::Other(url) => url,
+        }
+    }
+}
+
+impl From<rustomium_html_parser::Namespace> for Namespace {
+    fn from(ns: rustomium_html_parser::Namespace) -> Self {
+        use rustomium_html_parser::Namespace as P;
+        match ns {
+            P::Html => Namespace::Html,
+            P::MathMl => Namespace::MathMl,
+            P::Svg => Namespace::Svg,
+            P::XLink => Namespace::XLink,
+            P::Xml => Namespace::Xml,
+            P::Xmlns => Namespace::Xmlns,
+        }
+    }
+}
+
+/// A document's mode.
+///
+/// <https://dom.spec.whatwg.org/#concept-document-mode>
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum DocumentMode {
+    /// "no-quirks"
+    #[default]
+    NoQuirks,
+    /// "quirks"
+    Quirks,
+    /// "limited-quirks"
+    LimitedQuirks,
+}
+
+impl From<rustomium_html_parser::QuirksMode> for DocumentMode {
+    fn from(mode: rustomium_html_parser::QuirksMode) -> Self {
+        use rustomium_html_parser::QuirksMode as Q;
+        match mode {
+            Q::NoQuirks => DocumentMode::NoQuirks,
+            Q::Quirks => DocumentMode::Quirks,
+            Q::LimitedQuirks => DocumentMode::LimitedQuirks,
+        }
+    }
+}
+
+impl From<DocumentMode> for rustomium_html_parser::QuirksMode {
+    fn from(mode: DocumentMode) -> Self {
+        use rustomium_html_parser::QuirksMode as Q;
+        match mode {
+            DocumentMode::NoQuirks => Q::NoQuirks,
+            DocumentMode::Quirks => Q::Quirks,
+            DocumentMode::LimitedQuirks => Q::LimitedQuirks,
+        }
+    }
+}
+
+/// An attribute.
+///
+/// <https://dom.spec.whatwg.org/#concept-attribute>
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attribute {
+    /// The attribute's namespace.
+    pub namespace: Option<Namespace>,
+    /// The attribute's namespace prefix.
+    pub prefix: Option<Box<str>>,
+    /// The attribute's local name.
+    pub local_name: Box<str>,
+    /// The attribute's value.
+    pub value: String,
+}
+
+impl Attribute {
+    /// An attribute in no namespace.
+    pub fn new(local_name: &str, value: &str) -> Self {
+        Self {
+            namespace: None,
+            prefix: None,
+            local_name: local_name.into(),
+            value: value.to_owned(),
+        }
+    }
+
+    /// The qualified name: `prefix:localName`, or the local name.
+    ///
+    /// <https://dom.spec.whatwg.org/#concept-attribute-qualified-name>
+    pub fn qualified_name(&self) -> String {
+        match &self.prefix {
+            Some(prefix) => format!("{prefix}:{}", self.local_name),
+            None => self.local_name.to_string(),
+        }
+    }
+
+    fn has_qualified_name(&self, name: &str) -> bool {
+        match &self.prefix {
+            Some(prefix) => {
+                name.len() == prefix.len() + 1 + self.local_name.len()
+                    && name.starts_with(&**prefix)
+                    && name.as_bytes()[prefix.len()] == b':'
+                    && name.ends_with(&*self.local_name)
+            }
+            None => *self.local_name == *name,
+        }
+    }
+}
+
+/// Element-specific data.
+///
+/// <https://dom.spec.whatwg.org/#concept-element>
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ElementData {
+    /// The element's namespace.
+    pub namespace: Option<Namespace>,
+    /// The element's namespace prefix.
+    pub prefix: Option<Box<str>>,
+    /// The element's local name.
+    pub local_name: Box<str>,
+    /// The attribute list, in order.
+    pub attributes: Vec<Attribute>,
+    /// For HTML `template` elements: the template contents fragment.
+    ///
+    /// <https://html.spec.whatwg.org/multipage/scripting.html#template-contents>
+    pub template_contents: Option<NodeId>,
+    /// Attr nodes created for this element's attributes (lazily, by the
+    /// bindings), kept so that the same attribute always yields the same
+    /// Attr node. The attribute list stays authoritative for values.
+    pub attr_nodes: Vec<NodeId>,
+}
+
+impl ElementData {
+    /// True if the element is in the HTML namespace with local name `name`.
+    pub fn is_html(&self, name: &str) -> bool {
+        self.namespace == Some(Namespace::Html) && *self.local_name == *name
+    }
+
+    /// The qualified name.
+    ///
+    /// <https://dom.spec.whatwg.org/#concept-element-qualified-name>
+    pub fn qualified_name(&self) -> String {
+        match &self.prefix {
+            Some(prefix) => format!("{prefix}:{}", self.local_name),
+            None => self.local_name.to_string(),
+        }
+    }
+
+    /// The first attribute whose qualified name is `name`.
+    ///
+    /// <https://dom.spec.whatwg.org/#concept-element-attributes-get-by-name>
+    pub fn attribute(&self, name: &str) -> Option<&str> {
+        self.attributes
+            .iter()
+            .find(|a| a.has_qualified_name(name))
+            .map(|a| a.value.as_str())
+    }
+
+    /// The attribute with the given namespace and local name.
+    ///
+    /// <https://dom.spec.whatwg.org/#concept-element-attributes-get-by-namespace>
+    pub fn attribute_ns(&self, namespace: Option<&Namespace>, local_name: &str) -> Option<&str> {
+        self.attributes
+            .iter()
+            .find(|a| a.namespace.as_ref() == namespace && *a.local_name == *local_name)
+            .map(|a| a.value.as_str())
+    }
+}
+
+/// Document-specific data.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DocumentData {
+    /// The document's mode.
+    pub mode: DocumentMode,
+    /// An XML document (`false` = an HTML document).
+    ///
+    /// <https://dom.spec.whatwg.org/#html-document>
+    pub xml: bool,
+    /// The content type (`None` = `text/html`, or `application/xml` for
+    /// XML documents).
+    pub content_type: Option<Box<str>>,
+    /// The document's URL (`None` = `about:blank`).
+    pub url: Option<Box<str>>,
+    /// The fallback base URL of an `about:blank` / `about:srcdoc` document
+    /// that is not in a frame any more (a clone keeps its source's).
+    pub fallback_base_url: Option<Box<str>>,
+    /// The document's JS interface is `XMLDocument` (documents created by
+    /// `DOMImplementation.createDocument()`).
+    pub xml_document_interface: bool,
+    /// Whether scripting is enabled for this document (affects `noscript`
+    /// parsing and serialization).
+    pub scripting_enabled: bool,
+    /// `document.designMode` is "on" (the whole document is editable).
+    pub design_mode: bool,
+    /// The appropriate template contents owner document, once created.
+    pub(crate) template_owner: Option<NodeId>,
+    /// This document is itself a template contents owner document.
+    pub(crate) is_template_owner: bool,
+}
+
+/// What a node is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NodeData {
+    /// A Document.
+    Document(DocumentData),
+    /// A DocumentType.
+    DocumentType {
+        /// The name.
+        name: Box<str>,
+        /// The public ID.
+        public_id: Box<str>,
+        /// The system ID.
+        system_id: Box<str>,
+    },
+    /// A DocumentFragment.
+    DocumentFragment {
+        /// The host (the template element, for template contents).
+        host: Option<NodeId>,
+    },
+    /// An Element.
+    Element(ElementData),
+    /// A Text node.
+    Text(String),
+    /// A Comment.
+    Comment(String),
+    /// A ProcessingInstruction.
+    ProcessingInstruction {
+        /// The target.
+        target: Box<str>,
+        /// The data.
+        data: String,
+    },
+    /// An Attr node.
+    Attr(AttrData),
+}
+
+/// Attr node data. While the Attr has an owner element, the element's
+/// attribute list holds the authoritative value and `value` is unused.
+///
+/// <https://dom.spec.whatwg.org/#interface-attr>
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttrData {
+    /// The attribute's namespace.
+    pub namespace: Option<Namespace>,
+    /// The namespace prefix.
+    pub prefix: Option<Box<str>>,
+    /// The local name.
+    pub local_name: Box<str>,
+    /// The value while the Attr has no owner element.
+    pub value: String,
+    /// The element whose attribute this is.
+    pub owner: Option<NodeId>,
+}
+
+impl AttrData {
+    /// The qualified name.
+    pub fn qualified_name(&self) -> String {
+        match &self.prefix {
+            Some(prefix) => format!("{prefix}:{}", self.local_name),
+            None => self.local_name.to_string(),
+        }
+    }
+}
+
+impl NodeData {
+    /// The node type.
+    pub fn node_type(&self) -> NodeType {
+        match self {
+            NodeData::Document(_) => NodeType::Document,
+            NodeData::DocumentType { .. } => NodeType::DocumentType,
+            NodeData::DocumentFragment { .. } => NodeType::DocumentFragment,
+            NodeData::Element(_) => NodeType::Element,
+            NodeData::Text(_) => NodeType::Text,
+            NodeData::Comment(_) => NodeType::Comment,
+            NodeData::ProcessingInstruction { .. } => NodeType::ProcessingInstruction,
+            NodeData::Attr(_) => NodeType::Attribute,
+        }
+    }
+}
+
+/// An opaque handle the JS bindings can store on a node (its reflector /
+/// wrapper object in the GC heap). See [`crate::gc`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Reflector(pub u64);
+
+#[derive(Debug)]
+pub(crate) struct Node {
+    pub(crate) parent: Option<NodeId>,
+    pub(crate) first_child: Option<NodeId>,
+    pub(crate) last_child: Option<NodeId>,
+    pub(crate) prev_sibling: Option<NodeId>,
+    pub(crate) next_sibling: Option<NodeId>,
+    pub(crate) node_document: NodeId,
+    pub(crate) reflector: Option<Reflector>,
+    pub(crate) data: NodeData,
+}
+
+#[derive(Debug)]
+struct Slot {
+    generation: u32,
+    node: Option<Node>,
+}
+
+/// An arena holding DOM nodes, possibly of several documents (so nodes can
+/// be adopted between documents without copying).
+#[derive(Debug, Default)]
+pub struct Dom {
+    slots: Vec<Slot>,
+    free: Vec<u32>,
+    live: usize,
+    version: u64,
+    /// Form control state (see [`crate::forms`]).
+    pub(crate) forms: crate::forms::FormStates,
+    /// Shadow roots, slots and custom element state (see [`crate::shadow`]).
+    pub(crate) shadow: crate::shadow::ShadowStates,
+    /// Live ranges and selections (see [`crate::range`]).
+    pub(crate) ranges: crate::range::RangeRegistry,
+    /// Top layer, popovers and modal dialogs (see [`crate::toplayer`]).
+    pub(crate) top_layer: crate::toplayer::TopLayerState,
+}
+
+impl Dom {
+    /// An empty arena.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Number of live nodes.
+    pub fn len(&self) -> usize {
+        self.live
+    }
+
+    /// True if there are no live nodes.
+    pub fn is_empty(&self) -> bool {
+        self.live == 0
+    }
+
+    /// A counter that changes whenever any node is mutated (tree links,
+    /// attributes, data). Live collections use it to invalidate caches.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Records a mutation made through means the arena cannot see (it is
+    /// bumped automatically by every mutating accessor).
+    pub fn bump_version(&mut self) {
+        self.version = self.version.wrapping_add(1);
+    }
+
+    /// True if `id` refers to a live node.
+    pub fn contains(&self, id: NodeId) -> bool {
+        self.try_node(id).is_some()
+    }
+
+    /// Iterates over all live nodes (in slot order).
+    pub fn all_nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.slots.iter().enumerate().filter_map(|(i, s)| {
+            s.node.as_ref().map(|_| NodeId {
+                index: i as u32,
+                generation: s.generation,
+            })
+        })
+    }
+
+    pub(crate) fn try_node(&self, id: NodeId) -> Option<&Node> {
+        self.slots
+            .get(id.index as usize)
+            .filter(|s| s.generation == id.generation)
+            .and_then(|s| s.node.as_ref())
+    }
+
+    pub(crate) fn node(&self, id: NodeId) -> &Node {
+        self.try_node(id)
+            .unwrap_or_else(|| panic!("stale or foreign {id:?}"))
+    }
+
+    pub(crate) fn node_mut(&mut self, id: NodeId) -> &mut Node {
+        self.version = self.version.wrapping_add(1);
+        self.slots
+            .get_mut(id.index as usize)
+            .filter(|s| s.generation == id.generation)
+            .and_then(|s| s.node.as_mut())
+            .unwrap_or_else(|| panic!("stale or foreign {id:?}"))
+    }
+
+    fn alloc(&mut self, node_document: Option<NodeId>, data: NodeData) -> NodeId {
+        self.live += 1;
+        let make = |id: NodeId| Node {
+            parent: None,
+            first_child: None,
+            last_child: None,
+            prev_sibling: None,
+            next_sibling: None,
+            node_document: node_document.unwrap_or(id),
+            reflector: None,
+            data,
+        };
+        if let Some(index) = self.free.pop() {
+            let slot = &mut self.slots[index as usize];
+            let id = NodeId {
+                index,
+                generation: slot.generation,
+            };
+            slot.node = Some(make(id));
+            return id;
+        }
+        let index = u32::try_from(self.slots.len()).expect("fewer than 2^32 nodes");
+        let id = NodeId {
+            index,
+            generation: 0,
+        };
+        self.slots.push(Slot {
+            generation: 0,
+            node: Some(make(id)),
+        });
+        id
+    }
+
+    /// Frees a single node slot. The caller must have unlinked it.
+    pub(crate) fn free_node(&mut self, id: NodeId) {
+        if let Some(slot) = self.slots.get_mut(id.index as usize)
+            && slot.generation == id.generation
+            && slot.node.take().is_some()
+        {
+            slot.generation = slot.generation.wrapping_add(1);
+            self.forms.remove(id);
+            self.shadow.remove(id);
+            self.free.push(id.index);
+            self.live -= 1;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Node creation
+    // ------------------------------------------------------------------
+
+    /// Creates a new, empty HTML document.
+    pub fn create_document(&mut self) -> NodeId {
+        self.alloc(None, NodeData::Document(DocumentData::default()))
+    }
+
+    /// Creates an element in `document`. HTML `template` elements get their
+    /// template contents fragment (owned by the document's appropriate
+    /// template contents owner document).
+    ///
+    /// <https://dom.spec.whatwg.org/#concept-create-element>
+    pub fn create_element(
+        &mut self,
+        document: NodeId,
+        namespace: Option<Namespace>,
+        prefix: Option<&str>,
+        local_name: &str,
+        attributes: Vec<Attribute>,
+    ) -> NodeId {
+        let is_template = namespace == Some(Namespace::Html) && local_name == "template";
+        let is_value = (namespace == Some(Namespace::Html))
+            .then(|| {
+                attributes
+                    .iter()
+                    .find(|a| a.namespace.is_none() && &*a.local_name == "is")
+                    .map(|a| a.value.clone())
+            })
+            .flatten();
+        let element = self.alloc(
+            Some(document),
+            NodeData::Element(ElementData {
+                namespace,
+                prefix: prefix.map(Into::into),
+                local_name: local_name.into(),
+                attributes,
+                template_contents: None,
+                attr_nodes: Vec::new(),
+            }),
+        );
+        if is_template {
+            let owner = self.template_contents_owner_document(document);
+            let contents = self.alloc(
+                Some(owner),
+                NodeData::DocumentFragment {
+                    host: Some(element),
+                },
+            );
+            if let NodeData::Element(e) = &mut self.node_mut(element).data {
+                e.template_contents = Some(contents);
+            }
+        }
+        self.init_custom_element_state(element, is_value.as_deref());
+        element
+    }
+
+    /// Creates an HTML element with no attributes.
+    pub fn create_html_element(&mut self, document: NodeId, local_name: &str) -> NodeId {
+        self.create_element(
+            document,
+            Some(Namespace::Html),
+            None,
+            local_name,
+            Vec::new(),
+        )
+    }
+
+    /// Creates a Text node.
+    pub fn create_text(&mut self, document: NodeId, data: &str) -> NodeId {
+        self.alloc(Some(document), NodeData::Text(data.to_owned()))
+    }
+
+    /// Creates a Comment node.
+    pub fn create_comment(&mut self, document: NodeId, data: &str) -> NodeId {
+        self.alloc(Some(document), NodeData::Comment(data.to_owned()))
+    }
+
+    /// Creates a ProcessingInstruction node.
+    pub fn create_processing_instruction(
+        &mut self,
+        document: NodeId,
+        target: &str,
+        data: &str,
+    ) -> NodeId {
+        self.alloc(
+            Some(document),
+            NodeData::ProcessingInstruction {
+                target: target.into(),
+                data: data.to_owned(),
+            },
+        )
+    }
+
+    /// Creates a DocumentType node.
+    pub fn create_document_type(
+        &mut self,
+        document: NodeId,
+        name: &str,
+        public_id: &str,
+        system_id: &str,
+    ) -> NodeId {
+        self.alloc(
+            Some(document),
+            NodeData::DocumentType {
+                name: name.into(),
+                public_id: public_id.into(),
+                system_id: system_id.into(),
+            },
+        )
+    }
+
+    /// Creates an Attr node (with no owner element).
+    pub fn create_attr(
+        &mut self,
+        document: NodeId,
+        namespace: Option<Namespace>,
+        prefix: Option<&str>,
+        local_name: &str,
+        value: &str,
+    ) -> NodeId {
+        self.alloc(
+            Some(document),
+            NodeData::Attr(AttrData {
+                namespace,
+                prefix: prefix.map(Into::into),
+                local_name: local_name.into(),
+                value: value.to_owned(),
+                owner: None,
+            }),
+        )
+    }
+
+    /// Creates a DocumentFragment.
+    pub fn create_document_fragment(&mut self, document: NodeId) -> NodeId {
+        self.alloc(Some(document), NodeData::DocumentFragment { host: None })
+    }
+
+    /// The appropriate template contents owner document of `document`.
+    ///
+    /// <https://html.spec.whatwg.org/multipage/scripting.html#appropriate-template-contents-owner-document>
+    pub fn template_contents_owner_document(&mut self, document: NodeId) -> NodeId {
+        let (existing, is_owner) = match &self.node(document).data {
+            NodeData::Document(d) => (d.template_owner, d.is_template_owner),
+            _ => (None, true),
+        };
+        if is_owner {
+            return document;
+        }
+        if let Some(owner) = existing {
+            return owner;
+        }
+        let owner = self.alloc(
+            None,
+            NodeData::Document(DocumentData {
+                is_template_owner: true,
+                ..DocumentData::default()
+            }),
+        );
+        if let NodeData::Document(d) = &mut self.node_mut(document).data {
+            d.template_owner = Some(owner);
+        }
+        owner
+    }
+
+    // ------------------------------------------------------------------
+    // Accessors
+    // ------------------------------------------------------------------
+
+    /// The node's data.
+    pub fn data(&self, id: NodeId) -> &NodeData {
+        &self.node(id).data
+    }
+
+    /// The node's data, mutably. Changing the variant is not supported.
+    pub fn data_mut(&mut self, id: NodeId) -> &mut NodeData {
+        &mut self.node_mut(id).data
+    }
+
+    /// The node type.
+    pub fn node_type(&self, id: NodeId) -> NodeType {
+        self.node(id).data.node_type()
+    }
+
+    /// The node document (a Document returns itself).
+    ///
+    /// <https://dom.spec.whatwg.org/#concept-node-document>
+    pub fn node_document(&self, id: NodeId) -> NodeId {
+        self.node(id).node_document
+    }
+
+    /// The parent.
+    pub fn parent(&self, id: NodeId) -> Option<NodeId> {
+        self.node(id).parent
+    }
+
+    /// The parent, if it is an element.
+    pub fn parent_element(&self, id: NodeId) -> Option<NodeId> {
+        self.parent(id).filter(|&p| self.element(p).is_some())
+    }
+
+    /// The first child.
+    pub fn first_child(&self, id: NodeId) -> Option<NodeId> {
+        self.node(id).first_child
+    }
+
+    /// The last child.
+    pub fn last_child(&self, id: NodeId) -> Option<NodeId> {
+        self.node(id).last_child
+    }
+
+    /// The next sibling.
+    pub fn next_sibling(&self, id: NodeId) -> Option<NodeId> {
+        self.node(id).next_sibling
+    }
+
+    /// The previous sibling.
+    pub fn previous_sibling(&self, id: NodeId) -> Option<NodeId> {
+        self.node(id).prev_sibling
+    }
+
+    /// True if the node has children.
+    pub fn has_children(&self, id: NodeId) -> bool {
+        self.node(id).first_child.is_some()
+    }
+
+    /// The children, in tree order.
+    pub fn children(&self, id: NodeId) -> Children<'_> {
+        Children {
+            dom: self,
+            next: self.first_child(id),
+            next_back: self.last_child(id),
+        }
+    }
+
+    /// The element children, in tree order.
+    pub fn element_children(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        self.children(id).filter(|&c| self.element(c).is_some())
+    }
+
+    /// The ancestors, nearest first (not including `id`).
+    pub fn ancestors(&self, id: NodeId) -> Ancestors<'_> {
+        Ancestors {
+            dom: self,
+            next: self.parent(id),
+        }
+    }
+
+    /// The inclusive descendants of `id` in tree order (pre-order),
+    /// excluding template contents. Iterative, so depth is unbounded.
+    pub fn descendants(&self, id: NodeId) -> Descendants<'_> {
+        Descendants {
+            dom: self,
+            root: id,
+            next: Some(id),
+        }
+    }
+
+    /// The nodes following `start` in tree order, restricted to the
+    /// subtree of `root` (which must be an inclusive ancestor of `start`).
+    pub(crate) fn following_within(&self, root: NodeId, start: NodeId) -> Descendants<'_> {
+        let mut it = Descendants {
+            dom: self,
+            root,
+            next: Some(start),
+        };
+        it.next();
+        it
+    }
+
+    /// The root (the topmost inclusive ancestor).
+    ///
+    /// <https://dom.spec.whatwg.org/#concept-tree-root>
+    pub fn root(&self, id: NodeId) -> NodeId {
+        self.ancestors(id).last().unwrap_or(id)
+    }
+
+    /// True if `ancestor` is an inclusive ancestor of `node`.
+    pub fn is_inclusive_ancestor(&self, ancestor: NodeId, node: NodeId) -> bool {
+        node == ancestor || self.ancestors(node).any(|a| a == ancestor)
+    }
+
+    /// The index of `id` among its siblings.
+    ///
+    /// <https://dom.spec.whatwg.org/#concept-tree-index>
+    pub fn index(&self, id: NodeId) -> usize {
+        let mut n = 0;
+        let mut cur = self.previous_sibling(id);
+        while let Some(c) = cur {
+            n += 1;
+            cur = self.previous_sibling(c);
+        }
+        n
+    }
+
+    /// Element data, if `id` is an element.
+    pub fn element(&self, id: NodeId) -> Option<&ElementData> {
+        match &self.node(id).data {
+            NodeData::Element(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    /// Element data, mutably.
+    pub fn element_mut(&mut self, id: NodeId) -> Option<&mut ElementData> {
+        match &mut self.node_mut(id).data {
+            NodeData::Element(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    /// True if `id` is an HTML element with local name `name`.
+    pub fn is_html_element(&self, id: NodeId, name: &str) -> bool {
+        self.element(id).is_some_and(|e| e.is_html(name))
+    }
+
+    /// The template contents of a `template` element.
+    pub fn template_contents(&self, id: NodeId) -> Option<NodeId> {
+        self.element(id).and_then(|e| e.template_contents)
+    }
+
+    /// The value of the attribute with qualified name `name`.
+    pub fn get_attribute(&self, id: NodeId, name: &str) -> Option<&str> {
+        self.element(id).and_then(|e| e.attribute(name))
+    }
+
+    /// Sets (or adds) an attribute in no namespace. For HTML elements in
+    /// HTML documents, `name` is ASCII-lowercased first, as
+    /// `setAttribute()` does. Returns false if `id` is not an element.
+    ///
+    /// <https://dom.spec.whatwg.org/#dom-element-setattribute>
+    pub fn set_attribute(&mut self, id: NodeId, name: &str, value: &str) -> bool {
+        let Some(e) = self.element_mut(id) else {
+            return false;
+        };
+        let name = if e.namespace == Some(Namespace::Html) {
+            name.to_ascii_lowercase()
+        } else {
+            name.to_owned()
+        };
+        if let Some(a) = e
+            .attributes
+            .iter_mut()
+            .find(|a| a.has_qualified_name(&name))
+        {
+            a.value = value.to_owned();
+        } else {
+            e.attributes.push(Attribute::new(&name, value));
+        }
+        true
+    }
+
+    /// Sets (or adds) a namespaced attribute.
+    ///
+    /// <https://dom.spec.whatwg.org/#concept-element-attributes-set-value>
+    pub fn set_attribute_ns(
+        &mut self,
+        id: NodeId,
+        namespace: Option<Namespace>,
+        prefix: Option<&str>,
+        local_name: &str,
+        value: &str,
+    ) -> bool {
+        let Some(e) = self.element_mut(id) else {
+            return false;
+        };
+        if let Some(a) = e
+            .attributes
+            .iter_mut()
+            .find(|a| a.namespace == namespace && *a.local_name == *local_name)
+        {
+            a.value = value.to_owned();
+        } else {
+            e.attributes.push(Attribute {
+                namespace,
+                prefix: prefix.map(Into::into),
+                local_name: local_name.into(),
+                value: value.to_owned(),
+            });
+        }
+        true
+    }
+
+    /// Removes the first attribute with qualified name `name`. Returns its value.
+    ///
+    /// <https://dom.spec.whatwg.org/#dom-element-removeattribute>
+    pub fn remove_attribute(&mut self, id: NodeId, name: &str) -> Option<String> {
+        let e = self.element_mut(id)?;
+        let i = e
+            .attributes
+            .iter()
+            .position(|a| a.has_qualified_name(name))?;
+        Some(e.attributes.remove(i).value)
+    }
+
+    /// True if the element has an attribute with qualified name `name`.
+    pub fn has_attribute(&self, id: NodeId, name: &str) -> bool {
+        self.get_attribute(id, name).is_some()
+    }
+
+    /// The data of a Text, Comment or ProcessingInstruction node.
+    ///
+    /// <https://dom.spec.whatwg.org/#concept-cd-data>
+    pub fn character_data(&self, id: NodeId) -> Option<&str> {
+        match &self.node(id).data {
+            NodeData::Text(s) | NodeData::Comment(s) => Some(s),
+            NodeData::ProcessingInstruction { data, .. } => Some(data),
+            _ => None,
+        }
+    }
+
+    /// The data of a character data node, mutably.
+    pub fn character_data_mut(&mut self, id: NodeId) -> Option<&mut String> {
+        match &mut self.node_mut(id).data {
+            NodeData::Text(s) | NodeData::Comment(s) => Some(s),
+            NodeData::ProcessingInstruction { data, .. } => Some(data),
+            _ => None,
+        }
+    }
+
+    /// The document's mode.
+    pub fn document_mode(&self, document: NodeId) -> DocumentMode {
+        match &self.node(document).data {
+            NodeData::Document(d) => d.mode,
+            _ => DocumentMode::NoQuirks,
+        }
+    }
+
+    /// Sets the document's mode.
+    pub fn set_document_mode(&mut self, document: NodeId, mode: DocumentMode) {
+        if let NodeData::Document(d) = &mut self.node_mut(document).data {
+            d.mode = mode;
+        }
+    }
+
+    /// Whether scripting is enabled for `document`.
+    pub fn scripting_enabled(&self, document: NodeId) -> bool {
+        matches!(&self.node(document).data, NodeData::Document(d) if d.scripting_enabled)
+    }
+
+    /// Sets whether scripting is enabled for `document`.
+    pub fn set_scripting_enabled(&mut self, document: NodeId, enabled: bool) {
+        if let NodeData::Document(d) = &mut self.node_mut(document).data {
+            d.scripting_enabled = enabled;
+        }
+    }
+
+    /// The document element (the first element child of the document).
+    ///
+    /// <https://dom.spec.whatwg.org/#document-element>
+    pub fn document_element(&self, document: NodeId) -> Option<NodeId> {
+        self.element_children(document).next()
+    }
+
+    /// The document's doctype.
+    ///
+    /// <https://dom.spec.whatwg.org/#dom-document-doctype>
+    pub fn doctype(&self, document: NodeId) -> Option<NodeId> {
+        self.children(document)
+            .find(|&c| self.node_type(c) == NodeType::DocumentType)
+    }
+
+    /// The concatenated data of all Text descendants (`textContent` for
+    /// elements and fragments; the data for character data nodes).
+    ///
+    /// <https://dom.spec.whatwg.org/#dom-node-textcontent>
+    pub fn text_content(&self, id: NodeId) -> Option<String> {
+        match &self.node(id).data {
+            NodeData::Document(_) | NodeData::DocumentType { .. } => None,
+            NodeData::Text(s) | NodeData::Comment(s) => Some(s.clone()),
+            NodeData::ProcessingInstruction { data, .. } => Some(data.clone()),
+            NodeData::Attr(a) => Some(self.attr_value(id).unwrap_or_else(|| a.value.clone())),
+            NodeData::Element(_) | NodeData::DocumentFragment { .. } => {
+                let mut out = String::new();
+                for d in self.descendants(id) {
+                    if let NodeData::Text(s) = &self.node(d).data {
+                        out.push_str(s);
+                    }
+                }
+                Some(out)
+            }
+        }
+    }
+
+    /// The value of an Attr node (read from its owner element if it has
+    /// one).
+    pub fn attr_value(&self, attr: NodeId) -> Option<String> {
+        let NodeData::Attr(a) = &self.node(attr).data else {
+            return None;
+        };
+        if let Some(owner) = a.owner
+            && let Some(e) = self.try_node(owner).and_then(|n| match &n.data {
+                NodeData::Element(e) => Some(e),
+                _ => None,
+            })
+            && let Some(v) = e.attribute_ns(a.namespace.as_ref(), &a.local_name)
+        {
+            return Some(v.to_owned());
+        }
+        Some(a.value.clone())
+    }
+
+    /// Whether `id` is an HTML document (not an XML document).
+    pub fn is_html_document(&self, id: NodeId) -> bool {
+        matches!(&self.node(id).data, NodeData::Document(d) if !d.xml)
+    }
+
+    /// The document data of a Document node.
+    pub fn document_data(&self, id: NodeId) -> Option<&DocumentData> {
+        match &self.node(id).data {
+            NodeData::Document(d) => Some(d),
+            _ => None,
+        }
+    }
+
+    /// The document data of a Document node, mutably.
+    pub fn document_data_mut(&mut self, id: NodeId) -> Option<&mut DocumentData> {
+        match &mut self.node_mut(id).data {
+            NodeData::Document(d) => Some(d),
+            _ => None,
+        }
+    }
+
+    /// Like [`Dom::data`], but `None` for a stale id.
+    pub fn try_data(&self, id: NodeId) -> Option<&NodeData> {
+        self.try_node(id).map(|n| &n.data)
+    }
+
+    /// The reflector (JS wrapper) attached to a node, if any.
+    pub fn reflector(&self, id: NodeId) -> Option<Reflector> {
+        self.node(id).reflector
+    }
+
+    /// Attaches (or clears) a node's reflector.
+    pub fn set_reflector(&mut self, id: NodeId, reflector: Option<Reflector>) {
+        // Not a mutation of the node tree: the version counter is unchanged.
+        if let Some(n) = self
+            .slots
+            .get_mut(id.index as usize)
+            .filter(|s| s.generation == id.generation)
+            .and_then(|s| s.node.as_mut())
+        {
+            n.reflector = reflector;
+        }
+    }
+}
+
+/// Iterator over a node's children.
+#[derive(Debug)]
+pub struct Children<'a> {
+    dom: &'a Dom,
+    next: Option<NodeId>,
+    next_back: Option<NodeId>,
+}
+
+impl Iterator for Children<'_> {
+    type Item = NodeId;
+
+    fn next(&mut self) -> Option<NodeId> {
+        let cur = self.next?;
+        if Some(cur) == self.next_back {
+            self.next = None;
+            self.next_back = None;
+        } else {
+            self.next = self.dom.next_sibling(cur);
+        }
+        Some(cur)
+    }
+}
+
+impl DoubleEndedIterator for Children<'_> {
+    fn next_back(&mut self) -> Option<NodeId> {
+        let cur = self.next_back?;
+        if Some(cur) == self.next {
+            self.next = None;
+            self.next_back = None;
+        } else {
+            self.next_back = self.dom.previous_sibling(cur);
+        }
+        Some(cur)
+    }
+}
+
+/// Iterator over a node's ancestors.
+#[derive(Debug)]
+pub struct Ancestors<'a> {
+    dom: &'a Dom,
+    next: Option<NodeId>,
+}
+
+impl Iterator for Ancestors<'_> {
+    type Item = NodeId;
+
+    fn next(&mut self) -> Option<NodeId> {
+        let cur = self.next?;
+        self.next = self.dom.parent(cur);
+        Some(cur)
+    }
+}
+
+/// Pre-order iterator over inclusive descendants.
+#[derive(Debug)]
+pub struct Descendants<'a> {
+    dom: &'a Dom,
+    root: NodeId,
+    next: Option<NodeId>,
+}
+
+impl Iterator for Descendants<'_> {
+    type Item = NodeId;
+
+    fn next(&mut self) -> Option<NodeId> {
+        let cur = self.next?;
+        self.next = self.dom.first_child(cur).or_else(|| {
+            let mut n = cur;
+            loop {
+                if n == self.root {
+                    return None;
+                }
+                if let Some(s) = self.dom.next_sibling(n) {
+                    return Some(s);
+                }
+                n = self.dom.parent(n)?;
+            }
+        });
+        Some(cur)
+    }
+}

@@ -1,0 +1,1139 @@
+//! Embedder services for scripts: layout queries (CSSOM View), scrolling,
+//! navigation, networking (`fetch()` / `XMLHttpRequest`) and focus.
+//!
+//! The embedder (the renderer) implements [`ViewHost`] and installs it with
+//! [`set_view_host`]. Most of the script-facing API surface is written in
+//! JavaScript ([`PRELUDE`], run in every window realm when it is set up)
+//! on top of a small object of native functions (`N` in the prelude) that
+//! call the host. Without a host every query answers as for a 0×0 viewport
+//! with nothing rendered, and network requests fail.
+//!
+//! The host is called with the DOM borrowed (`&Dom`); it must not call back
+//! into the page.
+
+use std::rc::Rc;
+
+use oxide_js::vm::object::{ArrayBufferData, ObjectKind};
+use oxide_js::vm::shape::attrs;
+use oxide_js::vm::{CallCtx, JsResult, ObjRef, PropertyKey, Value, Vm};
+use rustomium_dom::{Dom, NodeId};
+
+use crate::state::env;
+
+/// Size and scale of the viewport.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ViewportInfo {
+    /// Width in CSS px.
+    pub width: f64,
+    /// Height in CSS px.
+    pub height: f64,
+    /// Device pixels per CSS px.
+    pub device_pixel_ratio: f64,
+    /// Whether the user prefers a dark colour scheme.
+    pub dark: bool,
+}
+
+/// A rectangle in CSS px.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct RectF {
+    /// Left.
+    pub x: f64,
+    /// Top.
+    pub y: f64,
+    /// Width.
+    pub width: f64,
+    /// Height.
+    pub height: f64,
+}
+
+/// Layout information about one element (document coordinates).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ElementMetrics {
+    /// Border boxes of all its fragments, in document coordinates.
+    pub border_boxes: Vec<RectF>,
+    /// Border widths of the first fragment: top, right, bottom, left.
+    pub border_widths: [f64; 4],
+    /// Padding box of the first fragment.
+    pub padding_box: Option<RectF>,
+    /// Size of the scrollable overflow measured from the padding box
+    /// origin (at least the padding box size).
+    pub scroll_size: (f64, f64),
+    /// The `offsetParent` (CSSOM View), if any.
+    pub offset_parent: Option<NodeId>,
+    /// Whether the element is `position: fixed`.
+    pub fixed: bool,
+    /// Whether the element generates inline boxes (no client area).
+    pub inline: bool,
+}
+
+/// A navigation requested by a script.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NavigationRequest {
+    /// `location.href = url`, `location.assign(url)` (`replace: false`) or
+    /// `location.replace(url)` (`replace: true`).
+    Navigate {
+        /// The absolute URL.
+        url: String,
+        /// Replace the current session history entry.
+        replace: bool,
+    },
+    /// `location.reload()`.
+    Reload,
+    /// `history.go(delta)` / `back()` / `forward()`.
+    History(i32),
+    /// `window.open(url)` with transient user activation.
+    Open {
+        /// The absolute URL.
+        url: String,
+    },
+    /// A form was submitted with the POST method (HTTP(S) action).
+    Post {
+        /// The absolute action URL.
+        url: String,
+        /// The request body.
+        body: Vec<u8>,
+        /// The body's `Content-Type`.
+        content_type: String,
+    },
+    /// `history.pushState` / `replaceState` changed the document URL.
+    UrlChanged {
+        /// The new URL.
+        url: String,
+        /// `replaceState` (no new entry).
+        replace: bool,
+    },
+}
+
+/// A `fetch()` / `XMLHttpRequest` request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetRequest {
+    /// Method (upper-cased for the standard methods).
+    pub method: String,
+    /// Absolute URL.
+    pub url: String,
+    /// Author request headers.
+    pub headers: Vec<(String, String)>,
+    /// Body.
+    pub body: Option<Vec<u8>>,
+    /// Request mode: `cors`, `no-cors`, `same-origin`.
+    pub mode: String,
+    /// Credentials mode: `omit`, `same-origin`, `include`.
+    pub credentials: String,
+}
+
+/// A response to a [`NetRequest`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NetResponse {
+    /// HTTP status (0 for opaque responses).
+    pub status: u16,
+    /// Reason phrase.
+    pub status_text: String,
+    /// Final URL.
+    pub url: String,
+    /// Whether a redirect was followed.
+    pub redirected: bool,
+    /// Response type: `basic`, `cors` or `opaque`.
+    pub kind: String,
+    /// Headers visible to the script.
+    pub headers: Vec<(String, String)>,
+    /// Body bytes.
+    pub body: Vec<u8>,
+}
+
+/// Services of the embedder (see the module docs). Every method has a
+/// "nothing rendered / not supported" default.
+pub trait ViewHost: std::fmt::Debug {
+    /// The viewport.
+    fn viewport(&self) -> ViewportInfo {
+        ViewportInfo::default()
+    }
+    /// The document's scroll offset.
+    fn scroll_offset(&self) -> (f64, f64) {
+        (0.0, 0.0)
+    }
+    /// Scrolls the document (the host clamps to the scrollable area).
+    fn scroll_to(&self, _dom: &Dom, _document: NodeId, _x: f64, _y: f64) {}
+    /// The scrollable size of the document (forces layout).
+    fn document_size(&self, _dom: &Dom, _document: NodeId) -> (f64, f64) {
+        let v = self.viewport();
+        (v.width, v.height)
+    }
+    /// Layout information about `node` (forces layout); `None` if it is not
+    /// rendered.
+    fn element_metrics(
+        &self,
+        _dom: &Dom,
+        _document: NodeId,
+        _node: NodeId,
+    ) -> Option<ElementMetrics> {
+        None
+    }
+    /// The node at a document position (forces layout).
+    fn hit_test(&self, _dom: &Dom, _document: NodeId, _x: f64, _y: f64) -> Option<NodeId> {
+        None
+    }
+    /// Computed values of `node` (or its `::before`/`::after`) as
+    /// `(property, serialized value)` pairs.
+    fn computed_style(
+        &self,
+        _dom: &Dom,
+        _document: NodeId,
+        _node: NodeId,
+        _pseudo: Option<&str>,
+    ) -> Vec<(String, String)> {
+        Vec::new()
+    }
+    /// A navigation requested by the page.
+    fn navigate(&self, _request: NavigationRequest) {}
+    /// Starts a network request; the response is delivered later with
+    /// [`deliver_net_response`]. Returns `false` if requests are not
+    /// supported (the request fails right away).
+    fn net_request(&self, _id: u64, _request: NetRequest) -> bool {
+        false
+    }
+    /// Runs a network request synchronously (synchronous XHR).
+    fn net_request_sync(&self, _request: NetRequest) -> Result<NetResponse, String> {
+        Err("network requests are not supported here".into())
+    }
+    /// Cancels a pending request.
+    fn net_abort(&self, _id: u64) {}
+    /// Consumes the transient user activation (popups); `true` if the page
+    /// had one.
+    fn consume_user_activation(&self) -> bool {
+        false
+    }
+    /// Whether the page has transient user activation (not consumed).
+    fn has_user_activation(&self) -> bool {
+        false
+    }
+    /// The DOM position (node, UTF-16 offset) nearest to a document point
+    /// (`document.caretPositionFromPoint`), forcing layout.
+    fn caret_position(
+        &self,
+        _dom: &Dom,
+        _document: NodeId,
+        _x: f64,
+        _y: f64,
+    ) -> Option<(NodeId, u32)> {
+        None
+    }
+    /// Border boxes (document coordinates) of the rendered parts of a
+    /// range (`Range.getClientRects()`), forcing layout.
+    fn range_rects(
+        &self,
+        _dom: &Dom,
+        _document: NodeId,
+        _range: &rustomium_dom::RangeBounds,
+    ) -> Vec<RectF> {
+        Vec::new()
+    }
+    /// The rendered text of the document's selection (for copying), if
+    /// the host can compute it.
+    fn selection_text(&self, _dom: &Dom, _document: NodeId) -> Option<String> {
+        None
+    }
+    /// Writes to the system clipboard; `false` if unavailable.
+    fn write_clipboard(&self, _text: &str, _html: Option<&str>) -> bool {
+        false
+    }
+    /// Starts reading the clipboard text; the result is delivered with
+    /// [`crate::editing::deliver_clipboard_text`]. `false` if unavailable.
+    fn read_clipboard(&self, _id: u64) -> bool {
+        false
+    }
+    /// Interactive validation: show `message` for the invalid `element`
+    /// (`reportValidity()`, blocked form submission).
+    fn report_validity(&self, _element: NodeId, _message: &str) {}
+    /// The content box size of the frame element `frame` (the viewport of
+    /// its nested browsing context), forcing layout.
+    fn frame_size(&self, _dom: &Dom, _document: NodeId, _frame: NodeId) -> Option<(f64, f64)> {
+        None
+    }
+    /// Registers a font loaded by a script (`FontFace`): WOFF, WOFF2 or
+    /// OpenType `data` for `family`, with its CSS descriptors.
+    fn register_font(
+        &self,
+        _family: &str,
+        _data: &[u8],
+        _descriptors: &crate::fonts::FontDescriptors,
+    ) -> Result<(), String> {
+        Err("fonts cannot be loaded here".into())
+    }
+    /// A call through the host bridge ([`crate::host_bridge`]); returns
+    /// whether the embedder accepted it (the default refuses everything).
+    fn host_call(&self, _call: crate::host_bridge::HostCall) -> bool {
+        false
+    }
+}
+
+/// Installs the embedder's services.
+pub fn set_view_host(env: &crate::Env, host: Option<Rc<dyn ViewHost>>) {
+    *env.view.borrow_mut() = host;
+}
+
+fn host(vm: &Vm) -> Option<Rc<dyn ViewHost>> {
+    env(vm).view.borrow().clone()
+}
+
+/// The embedder's services, if installed.
+pub fn host_of(vm: &Vm) -> Option<Rc<dyn ViewHost>> {
+    host(vm)
+}
+
+/// The script-facing implementation, in JavaScript.
+pub const PRELUDE: &str = include_str!("prelude.js");
+
+fn num(vm: &mut Vm, v: &Value) -> JsResult<f64> {
+    let n = vm.to_number(v)?;
+    Ok(if n.is_finite() { n } else { 0.0 })
+}
+
+fn string(vm: &mut Vm, v: &Value) -> JsResult<String> {
+    Ok(vm.to_string(v)?.to_rust_string())
+}
+
+fn node_arg(vm: &Vm, v: &Value) -> Option<NodeId> {
+    crate::rt::wrap::node_of_value(vm, v)
+}
+
+fn numbers(vm: &mut Vm, values: &[f64]) -> Value {
+    Value::Object(vm.new_array(values.iter().map(|&n| Value::Number(n)).collect()))
+}
+
+fn rect_array(vm: &mut Vm, r: RectF) -> Value {
+    numbers(vm, &[r.x, r.y, r.width, r.height])
+}
+
+fn set(vm: &mut Vm, o: ObjRef, name: &'static str, v: Value) {
+    vm.define_value(o, PropertyKey::from_static(name), v, attrs::WEC);
+}
+
+/// The main document (layout queries only apply to it).
+fn document(vm: &Vm) -> Option<NodeId> {
+    env(vm).document()
+}
+
+fn n_viewport(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+    let mut v = host(vm).map(|h| h.viewport()).unwrap_or_default();
+    // A nested browsing context's viewport is its frame's content box.
+    let frame = crate::frames::current_window(vm).and_then(|w| w.frame);
+    if let (Some(frame), Some(h), Some(doc)) = (frame, host(vm), document(vm)) {
+        let env = env(vm);
+        let size = h.frame_size(&env.dom.borrow(), doc, frame);
+        let (w, hgt) = size.unwrap_or((300.0, 150.0));
+        v.width = w;
+        v.height = hgt;
+    }
+    let dpr = if v.device_pixel_ratio > 0.0 {
+        v.device_pixel_ratio
+    } else {
+        1.0
+    };
+    Ok(numbers(
+        vm,
+        &[v.width, v.height, dpr, f64::from(u8::from(v.dark))],
+    ))
+}
+
+fn n_scroll(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+    let (x, y) = host(vm).map_or((0.0, 0.0), |h| h.scroll_offset());
+    Ok(numbers(vm, &[x, y]))
+}
+
+fn n_scroll_to(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let x = num(vm, &c.arg(0))?;
+    let y = num(vm, &c.arg(1))?;
+    if let (Some(h), Some(doc)) = (host(vm), document(vm)) {
+        let env = env(vm);
+        let dom = env.dom.borrow();
+        h.scroll_to(&dom, doc, x, y);
+    }
+    Ok(Value::Undefined)
+}
+
+fn n_document_size(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+    let size = match (host(vm), document(vm)) {
+        (Some(h), Some(doc)) => {
+            let env = env(vm);
+            let dom = env.dom.borrow();
+            h.document_size(&dom, doc)
+        }
+        _ => (0.0, 0.0),
+    };
+    Ok(numbers(vm, &[size.0, size.1]))
+}
+
+fn n_metrics(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(node) = node_arg(vm, &c.arg(0)) else {
+        return Ok(Value::Null);
+    };
+    let m = match (host(vm), document(vm)) {
+        (Some(h), Some(doc)) => {
+            let env = env(vm);
+            let dom = env.dom.borrow();
+            if dom.contains(node) && dom.is_connected(node) && dom.node_document(node) == doc {
+                h.element_metrics(&dom, doc, node)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    let Some(m) = m else {
+        return Ok(Value::Null);
+    };
+    let o = vm.new_object();
+    let boxes: Vec<Value> = m.border_boxes.iter().map(|&r| rect_array(vm, r)).collect();
+    let boxes = Value::Object(vm.new_array(boxes));
+    set(vm, o, "boxes", boxes);
+    let border = numbers(vm, &m.border_widths);
+    set(vm, o, "border", border);
+    let padding = match m.padding_box {
+        Some(r) => rect_array(vm, r),
+        None => Value::Null,
+    };
+    set(vm, o, "padding", padding);
+    let scroll = numbers(vm, &[m.scroll_size.0, m.scroll_size.1]);
+    set(vm, o, "scroll", scroll);
+    let parent = match m.offset_parent {
+        Some(p) => crate::wrap(vm, p),
+        None => Value::Null,
+    };
+    set(vm, o, "offsetParent", parent);
+    set(vm, o, "fixed", Value::Bool(m.fixed));
+    set(vm, o, "inline", Value::Bool(m.inline));
+    Ok(Value::Object(o))
+}
+
+fn n_hit(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let x = num(vm, &c.arg(0))?;
+    let y = num(vm, &c.arg(1))?;
+    let hit = match (host(vm), document(vm)) {
+        (Some(h), Some(doc)) => {
+            let env = env(vm);
+            let dom = env.dom.borrow();
+            h.hit_test(&dom, doc, x, y).filter(|&n| dom.contains(n))
+        }
+        _ => None,
+    };
+    Ok(match hit {
+        Some(n) => crate::wrap(vm, n),
+        None => Value::Null,
+    })
+}
+
+fn n_style(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(node) = node_arg(vm, &c.arg(0)) else {
+        return Ok(Value::Object(vm.new_array(Vec::new())));
+    };
+    let pseudo = match c.arg(1) {
+        Value::String(s) => Some(s.to_rust_string()),
+        _ => None,
+    };
+    let pairs = match (host(vm), document(vm)) {
+        (Some(h), Some(doc)) => {
+            let env = env(vm);
+            let dom = env.dom.borrow();
+            if dom.contains(node) && dom.is_connected(node) && dom.node_document(node) == doc {
+                h.computed_style(&dom, doc, node, pseudo.as_deref())
+            } else {
+                Vec::new()
+            }
+        }
+        _ => Vec::new(),
+    };
+    let mut flat = Vec::with_capacity(pairs.len() * 2);
+    for (k, v) in pairs {
+        flat.push(Value::str(&k));
+        flat.push(Value::str(&v));
+    }
+    Ok(Value::Object(vm.new_array(flat)))
+}
+
+fn n_media(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    use rustomium_style::computed::{ColorScheme, Device};
+    use rustomium_style::media::{MediaContext, MediaQueryList};
+    let q = string(vm, &c.arg(0))?;
+    let v = host(vm).map(|h| h.viewport()).unwrap_or_default();
+    let media = MediaContext {
+        device: Device {
+            viewport_width: v.width as f32,
+            viewport_height: v.height as f32,
+            device_pixel_ratio: if v.device_pixel_ratio > 0.0 {
+                v.device_pixel_ratio as f32
+            } else {
+                1.0
+            },
+            color_scheme: if v.dark {
+                ColorScheme::Dark
+            } else {
+                ColorScheme::Light
+            },
+        },
+        scripting: true,
+    };
+    Ok(Value::Bool(MediaQueryList::parse_str(&q).evaluate(&media)))
+}
+
+fn n_resolve(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let input = string(vm, &c.arg(0))?;
+    let base = match c.arg(1) {
+        Value::String(s) => s.to_rust_string(),
+        _ => document_base(vm),
+    };
+    let resolved = rustomium_url::Url::parse(&base)
+        .ok()
+        .and_then(|b| b.join(input.trim()).ok())
+        .or_else(|| rustomium_url::Url::parse(input.trim()).ok());
+    Ok(match resolved {
+        Some(u) => Value::str(&u.href()),
+        None => Value::Null,
+    })
+}
+
+fn url_parts(vm: &mut Vm, u: &rustomium_url::Url) -> Value {
+    let parts = [
+        u.href(),
+        u.protocol(),
+        u.username().to_owned(),
+        u.password().to_owned(),
+        u.host_with_port(),
+        u.hostname(),
+        u.port_string(),
+        u.pathname(),
+        u.search(),
+        u.hash(),
+        u.origin().ascii_serialization(),
+    ];
+    let values = parts.iter().map(|s| Value::str(s)).collect();
+    Value::Object(vm.new_array(values))
+}
+
+/// Parses a URL into its components for the prelude's `URL` class:
+/// `[href, protocol, username, password, host, hostname, port, pathname,
+/// search, hash, origin]`, or `null` if it is invalid.
+fn n_parse_url(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let input = string(vm, &c.arg(0))?;
+    let parsed = match c.arg(1) {
+        Value::Undefined | Value::Null => rustomium_url::Url::parse(&input).ok(),
+        b => {
+            let base = string(vm, &b)?;
+            rustomium_url::Url::parse(&base)
+                .ok()
+                .and_then(|b| b.join(&input).ok())
+        }
+    };
+    Ok(match parsed {
+        Some(u) => url_parts(vm, &u),
+        None => Value::Null,
+    })
+}
+
+/// `N.setUrlPart(href, part, value)`: the components after a URL setter.
+fn n_set_url_part(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let href = string(vm, &c.arg(0))?;
+    let part = string(vm, &c.arg(1))?;
+    let value = string(vm, &c.arg(2))?;
+    let Ok(mut u) = rustomium_url::Url::parse(&href) else {
+        return Ok(Value::Null);
+    };
+    match part.as_str() {
+        "href" => {
+            if u.set_href(&value).is_err() {
+                return Ok(Value::Null);
+            }
+        }
+        "protocol" => u.set_protocol(&value),
+        "username" => u.set_username(&value),
+        "password" => u.set_password(&value),
+        "host" => u.set_host(&value),
+        "hostname" => u.set_hostname(&value),
+        "port" => u.set_port(&value),
+        "pathname" => u.set_pathname(&value),
+        "search" => u.set_search(&value),
+        "hash" => u.set_hash(&value),
+        _ => {}
+    }
+    Ok(url_parts(vm, &u))
+}
+
+/// `N.formParse(string)`: `application/x-www-form-urlencoded` pairs,
+/// flattened.
+fn n_form_parse(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let input = string(vm, &c.arg(0))?;
+    let mut flat = Vec::new();
+    for (k, v) in rustomium_url::form_urlencoded::parse(input.as_bytes()) {
+        flat.push(Value::str(&k));
+        flat.push(Value::str(&v));
+    }
+    Ok(Value::Object(vm.new_array(flat)))
+}
+
+/// `N.formSerialize(flatPairs)`.
+fn n_form_serialize(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let pairs = headers_of(vm, &c.arg(0))?;
+    let s = rustomium_url::form_urlencoded::serialize(
+        pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+    );
+    Ok(Value::str(&s))
+}
+
+/// The document's base URL (`<base href>` aware).
+pub(crate) fn document_base(vm: &Vm) -> String {
+    let env = env(vm);
+    let url = env.url.borrow().clone();
+    let Some(doc) = env.document() else {
+        return url;
+    };
+    let dom = env.dom.borrow();
+    if !dom.contains(doc) {
+        return url;
+    }
+    let base = dom
+        .descendants(doc)
+        .find(|&n| dom.is_html_element(n, "base") && dom.has_attribute(n, "href"))
+        .and_then(|n| dom.get_attribute(n, "href").map(str::to_owned));
+    match base {
+        Some(b) => rustomium_url::Url::parse(&url)
+            .ok()
+            .and_then(|u| u.join(b.trim()).ok())
+            .map_or(url, |u| u.href()),
+        None => url,
+    }
+}
+
+fn bytes_of(vm: &mut Vm, v: &Value) -> JsResult<Option<Vec<u8>>> {
+    match v {
+        Value::Undefined | Value::Null => Ok(None),
+        Value::Object(o) => {
+            let o = *o;
+            match &vm.obj(o).kind {
+                ObjectKind::ArrayBuffer(b) => Ok(Some(b.bytes.clone().unwrap_or_default())),
+                _ => {
+                    let s = string(vm, v)?;
+                    Ok(Some(s.into_bytes()))
+                }
+            }
+        }
+        other => Ok(Some(string(vm, other)?.into_bytes())),
+    }
+}
+
+fn headers_of(vm: &mut Vm, v: &Value) -> JsResult<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    if let Value::Object(o) = v {
+        let o = *o;
+        let len = vm.get(o, &PropertyKey::from_static("length"), v)?;
+        let len = vm.to_number(&len)?;
+        let len = if len.is_finite() { len as usize } else { 0 };
+        let mut i = 0;
+        while i + 1 < len {
+            let k = vm.get(o, &PropertyKey::from(i as u32), v)?;
+            let val = vm.get(o, &PropertyKey::from((i + 1) as u32), v)?;
+            out.push((string(vm, &k)?, string(vm, &val)?));
+            i += 2;
+        }
+    }
+    Ok(out)
+}
+
+fn net_request_from_args(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<NetRequest> {
+    let method = string(vm, &c.arg(0))?;
+    let url = string(vm, &c.arg(1))?;
+    let headers = headers_of(vm, &c.arg(2))?;
+    let body = bytes_of(vm, &c.arg(3))?;
+    let mode = match c.arg(4) {
+        Value::String(s) => s.to_rust_string(),
+        _ => "cors".into(),
+    };
+    let credentials = match c.arg(5) {
+        Value::String(s) => s.to_rust_string(),
+        _ => "same-origin".into(),
+    };
+    Ok(NetRequest {
+        method,
+        url,
+        headers,
+        body,
+        mode,
+        credentials,
+    })
+}
+
+/// `N.net(method, url, headers, body, mode, credentials, callback)`:
+/// starts a request; returns its id. `callback(error, response)` is called
+/// from a task later (`deliver_net_response`).
+fn n_net(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let request = net_request_from_args(vm, c)?;
+    let callback = c.arg(6);
+    let env = env(vm);
+    let id = {
+        let mut st = env.state.borrow_mut();
+        st.next_net_id += 1;
+        let id = st.next_net_id;
+        st.net_callbacks.push((id, callback));
+        id
+    };
+    let started = host(vm).is_some_and(|h| h.net_request(id, request));
+    if !started {
+        // Fail asynchronously, like a network error.
+        env.state
+            .borrow_mut()
+            .net_failures
+            .push((id, "network requests are not available".into()));
+    }
+    Ok(Value::Number(id as f64))
+}
+
+/// `N.netSync(method, url, headers, body, mode, credentials)`: a blocking
+/// request; returns a response object or throws a string.
+fn n_net_sync(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let request = net_request_from_args(vm, c)?;
+    let result = match host(vm) {
+        Some(h) => h.net_request_sync(request),
+        None => Err("network requests are not available".into()),
+    };
+    match result {
+        Ok(r) => Ok(response_object(vm, r)),
+        Err(e) => Ok(Value::str(&e)),
+    }
+}
+
+fn n_net_abort(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let id = num(vm, &c.arg(0))? as u64;
+    let env = env(vm);
+    env.state
+        .borrow_mut()
+        .net_callbacks
+        .retain(|(i, _)| *i != id);
+    if let Some(h) = host(vm) {
+        h.net_abort(id);
+    }
+    Ok(Value::Undefined)
+}
+
+fn array_buffer(vm: &mut Vm, bytes: Vec<u8>) -> Value {
+    let proto = vm.current_realm().intrinsics.array_buffer_prototype;
+    Value::Object(vm.new_object_with(
+        Some(proto),
+        ObjectKind::ArrayBuffer(Box::new(ArrayBufferData {
+            bytes: Some(bytes),
+            max_len: None,
+            shared: false,
+            detach_key: Value::Undefined,
+        })),
+    ))
+}
+
+fn response_object(vm: &mut Vm, r: NetResponse) -> Value {
+    let o = vm.new_object();
+    vm.root(&Value::Object(o));
+    set(vm, o, "status", Value::Number(f64::from(r.status)));
+    set(vm, o, "statusText", Value::str(&r.status_text));
+    set(vm, o, "url", Value::str(&r.url));
+    set(vm, o, "redirected", Value::Bool(r.redirected));
+    set(vm, o, "type", Value::str(&r.kind));
+    let mut flat = Vec::with_capacity(r.headers.len() * 2);
+    for (k, v) in &r.headers {
+        flat.push(Value::str(k));
+        flat.push(Value::str(v));
+    }
+    let headers = Value::Object(vm.new_array(flat));
+    set(vm, o, "headers", headers);
+    let text = String::from_utf8_lossy(&r.body).into_owned();
+    set(vm, o, "text", Value::str(&text));
+    let buffer = array_buffer(vm, r.body);
+    set(vm, o, "buffer", buffer);
+    Value::Object(o)
+}
+
+/// Delivers the response (or network error) of request `id` to its
+/// callback. Call at a quiescent point (as a task); exceptions are reported.
+pub fn deliver_net_response(
+    vm: &mut Vm,
+    id: u64,
+    result: Result<NetResponse, String>,
+) -> JsResult<()> {
+    let env = env(vm);
+    let cb = {
+        let mut st = env.state.borrow_mut();
+        let i = st.net_callbacks.iter().position(|(i, _)| *i == id);
+        i.map(|i| st.net_callbacks.remove(i).1)
+    };
+    let Some(cb) = cb else {
+        return Ok(());
+    };
+    vm.root(&cb);
+    let args = match result {
+        Ok(r) => vec![Value::Null, response_object(vm, r)],
+        Err(e) => vec![Value::str(&e), Value::Undefined],
+    };
+    if let Err(t) = vm.call(&cb, Value::Undefined, &args) {
+        crate::dom::events::report_exception(vm, t)?;
+    }
+    Ok(())
+}
+
+/// Delivers requests that failed without reaching the host. Returns
+/// whether any was delivered.
+pub fn deliver_net_failures(vm: &mut Vm) -> JsResult<bool> {
+    let failures = std::mem::take(&mut env(vm).state.borrow_mut().net_failures);
+    let any = !failures.is_empty();
+    for (id, reason) in failures {
+        deliver_net_response(vm, id, Err(reason))?;
+    }
+    Ok(any)
+}
+
+fn n_navigate(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let url = string(vm, &c.arg(0))?;
+    let replace = c.arg(1).to_boolean();
+    navigate(vm, &url, replace);
+    Ok(Value::Undefined)
+}
+
+/// Navigates the top-level window to `url` (from a nested browsing
+/// context's cross-origin `location` setter).
+pub fn navigate_top(vm: &mut Vm, url: &str) {
+    let saved = vm.realm;
+    if let Some(w) = env(vm).windows.borrow().first() {
+        vm.realm = w.realm;
+    }
+    navigate(vm, url, false);
+    vm.realm = saved;
+}
+
+/// Navigates the window to `url` (relative to the document base). Fragment
+/// changes stay in the document.
+pub fn navigate(vm: &mut Vm, url: &str, replace: bool) {
+    let base = document_base(vm);
+    let Some(target) = rustomium_url::Url::parse(&base)
+        .ok()
+        .and_then(|b| b.join(url.trim()).ok())
+    else {
+        crate::dom::window::console_message(vm, "error", &format!("Invalid URL: {url}"));
+        return;
+    };
+    if target.scheme().eq_ignore_ascii_case("javascript") {
+        return;
+    }
+    let href = target.href();
+    let current = env(vm).url.borrow().clone();
+    let strip = |u: &str| u.split('#').next().unwrap_or(u).to_owned();
+    if href.contains('#') && strip(&href) == strip(&current) {
+        crate::dom::window::navigate_fragment(vm, &href);
+        if let Some(h) = host(vm) {
+            h.navigate(NavigationRequest::UrlChanged { url: href, replace });
+        }
+        return;
+    }
+    if let Some(h) = host(vm) {
+        h.navigate(NavigationRequest::Navigate { url: href, replace });
+    }
+}
+
+fn n_reload(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+    if let Some(h) = host(vm) {
+        h.navigate(NavigationRequest::Reload);
+    }
+    Ok(Value::Undefined)
+}
+
+fn n_go(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let delta = num(vm, &c.arg(0))? as i32;
+    if let Some(h) = host(vm) {
+        if delta == 0 {
+            h.navigate(NavigationRequest::Reload);
+        } else {
+            h.navigate(NavigationRequest::History(delta));
+        }
+    }
+    Ok(Value::Undefined)
+}
+
+/// `N.setUrl(url, replace)` for `pushState` / `replaceState` (the URL is
+/// already resolved and checked to be same-origin).
+fn n_set_url(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let url = string(vm, &c.arg(0))?;
+    let replace = c.arg(1).to_boolean();
+    *env(vm).url.borrow_mut() = url.clone();
+    if let Some(h) = host(vm) {
+        h.navigate(NavigationRequest::UrlChanged { url, replace });
+    }
+    Ok(Value::Undefined)
+}
+
+/// `window.open(url)`: opens a new tab when the page has transient user
+/// activation; returns whether it did.
+pub fn open_window(vm: &mut Vm, url: &str) -> bool {
+    let Some(h) = host(vm) else {
+        return false;
+    };
+    let base = document_base(vm);
+    let target = if url.trim().is_empty() {
+        "about:blank".to_owned()
+    } else {
+        match rustomium_url::Url::parse(&base)
+            .ok()
+            .and_then(|b| b.join(url.trim()).ok())
+        {
+            Some(u) => u.href(),
+            None => return false,
+        }
+    };
+    if target.to_ascii_lowercase().starts_with("javascript:") {
+        return false;
+    }
+    if !h.consume_user_activation() {
+        crate::dom::window::console_message(
+            vm,
+            "warn",
+            &format!("Blocked opening '{target}' in a new window: no user gesture."),
+        );
+        return false;
+    }
+    h.navigate(NavigationRequest::Open { url: target });
+    true
+}
+
+pub(crate) fn n_trusted(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    if let Value::Object(o) = c.arg(0)
+        && let Some(d) = vm
+            .host_data_mut(o)
+            .and_then(|h| h.payload_mut::<crate::dom::events::EventData>())
+    {
+        d.is_trusted = true;
+    }
+    Ok(Value::Undefined)
+}
+
+/// `N.dispatch(target, event)`: dispatches an event as the user agent
+/// does (keeping `isTrusted`); returns whether it was not canceled.
+pub(crate) fn n_dispatch(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let (Value::Object(t), Value::Object(e)) = (c.arg(0), c.arg(1)) else {
+        return Ok(Value::Bool(true));
+    };
+    if !crate::dom::events::is_event_target(vm, t) {
+        return Ok(Value::Bool(true));
+    }
+    let ready = vm
+        .host_data(e)
+        .and_then(|h| h.payload::<crate::dom::events::EventData>())
+        .is_some_and(|d| d.initialized && !d.dispatching);
+    if !ready {
+        return Ok(Value::Bool(true));
+    }
+    crate::dom::events::dispatch(vm, t, e).map(Value::Bool)
+}
+
+/// `N.field(event, name)`: an event's stored init field.
+fn n_field(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let name = string(vm, &c.arg(1))?;
+    if let Value::Object(o) = c.arg(0)
+        && let Some(d) = vm
+            .host_data(o)
+            .and_then(|h| h.payload::<crate::dom::events::EventData>())
+    {
+        return Ok(d
+            .fields
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map_or(Value::Undefined, |(_, v)| v.clone()));
+    }
+    Ok(Value::Undefined)
+}
+
+fn n_focused(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+    Ok(match focused(vm) {
+        Some(n) => crate::wrap(vm, n),
+        None => Value::Null,
+    })
+}
+
+/// The focused element of the main document, if it is still connected.
+pub fn focused(vm: &Vm) -> Option<NodeId> {
+    let env = env(vm);
+    let f = env.state.borrow().focused?;
+    let dom = env.dom.borrow();
+    (dom.contains(f) && dom.is_connected(f)).then_some(f)
+}
+
+fn n_set_focused(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let n = node_arg(vm, &c.arg(0));
+    env(vm).state.borrow_mut().focused = n;
+    Ok(Value::Undefined)
+}
+
+fn n_version(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+    let env = env(vm);
+    let v = env.dom.borrow().version();
+    let g = env.state.borrow().layout_generation;
+    Ok(Value::Number((v.wrapping_add(g) % (1 << 52)) as f64))
+}
+
+fn n_log(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let level = match string(vm, &c.arg(0))?.as_str() {
+        "error" => "error",
+        "warn" => "warn",
+        "info" => "info",
+        _ => "log",
+    };
+    let msg = string(vm, &c.arg(1))?;
+    crate::dom::window::console_message(vm, level, &msg);
+    Ok(Value::Undefined)
+}
+
+/// `N.setHook(name, fn)`: registers a prelude function the embedder calls
+/// (`dispatchInput`, `viewportChanged`, `scrolled`). Only the main window's
+/// registration is kept.
+pub(crate) fn n_set_hook(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let env = env(vm);
+    let main = env
+        .windows
+        .borrow()
+        .first()
+        .is_none_or(|w| w.realm == vm.realm);
+    if !main {
+        return Ok(Value::Undefined);
+    }
+    let name = string(vm, &c.arg(0))?;
+    let f = c.arg(1);
+    let mut st = env.state.borrow_mut();
+    st.prelude_hooks.retain(|(n, _)| *n != name);
+    st.prelude_hooks.push((name, f));
+    Ok(Value::Undefined)
+}
+
+/// Calls a prelude hook registered with `N.setHook`; `None` if missing.
+pub fn call_hook(vm: &mut Vm, name: &str, args: &[Value]) -> JsResult<Option<Value>> {
+    let f = env(vm)
+        .state
+        .borrow()
+        .prelude_hooks
+        .iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, f)| f.clone());
+    let Some(f) = f else {
+        return Ok(None);
+    };
+    match vm.call(&f, Value::Undefined, args) {
+        Ok(v) => Ok(Some(v)),
+        Err(oxide_js::vm::Throw::Halt(h)) => Err(oxide_js::vm::Throw::Halt(h)),
+        Err(t) => {
+            crate::dom::events::report_exception(vm, t)?;
+            Ok(None)
+        }
+    }
+}
+
+const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
+    ("viewport", 0, n_viewport),
+    ("scroll", 0, n_scroll),
+    ("scrollTo", 2, n_scroll_to),
+    ("docSize", 0, n_document_size),
+    ("metrics", 1, n_metrics),
+    ("hit", 2, n_hit),
+    ("style", 2, n_style),
+    ("media", 1, n_media),
+    ("resolve", 2, n_resolve),
+    ("parseUrl", 2, n_parse_url),
+    ("setUrlPart", 3, n_set_url_part),
+    ("formParse", 1, n_form_parse),
+    ("formSerialize", 1, n_form_serialize),
+    ("net", 7, n_net),
+    ("netSync", 6, n_net_sync),
+    ("netAbort", 1, n_net_abort),
+    ("navigate", 2, n_navigate),
+    ("reload", 0, n_reload),
+    ("go", 1, n_go),
+    ("setUrl", 2, n_set_url),
+    ("trusted", 1, n_trusted),
+    ("dispatch", 2, n_dispatch),
+    ("field", 2, n_field),
+    ("focused", 0, n_focused),
+    ("setFocused", 1, n_set_focused),
+    ("version", 0, n_version),
+    ("log", 2, n_log),
+    ("setHook", 2, n_set_hook),
+    ("adoptSheets", 2, crate::dom::shadow::n_adopt_sheets),
+    ("inert", 1, crate::editing::n_inert),
+];
+
+/// Runs [`PRELUDE`] in the current realm.
+pub(crate) fn install_prelude(vm: &mut Vm) {
+    let natives = vm.new_object();
+    vm.root(&Value::Object(natives));
+    for &(name, len, f) in NATIVES {
+        let func = vm.new_native(PropertyKey::from_static(name), len, f, false);
+        vm.define_value(
+            natives,
+            PropertyKey::from_static(name),
+            Value::Object(func),
+            attrs::WEC,
+        );
+    }
+    let saved_path = std::mem::replace(&mut vm.script_path, "rustomium:prelude".into());
+    let realm = vm.realm;
+    let f = vm.eval_script_in(PRELUDE, realm);
+    vm.script_path = saved_path;
+    match f {
+        Ok(f) => {
+            if let Err(t) = vm.call(&f, Value::Undefined, &[Value::Object(natives)]) {
+                let msg = match t {
+                    oxide_js::vm::Throw::Value(v) => crate::dom::events::describe(vm, &v),
+                    oxide_js::vm::Throw::Halt(h) => format!("{h:?}"),
+                };
+                crate::dom::window::console_message(vm, "error", &format!("prelude failed: {msg}"));
+            }
+        }
+        Err(e) => {
+            let msg = match e {
+                oxide_js::vm::eval::ScriptError::Syntax(m) => m,
+                oxide_js::vm::eval::ScriptError::Throw(_) => "exception".into(),
+            };
+            crate::dom::window::console_message(vm, "error", &format!("prelude failed: {msg}"));
+        }
+    }
+    crate::dom::forms::install_forms_prelude(vm);
+    crate::crypto::install_crypto_prelude(vm);
+    crate::fonts::install_fonts_prelude(vm);
+    crate::frames::install_frames_prelude(vm);
+    crate::editing::install_editing_prelude(vm);
+}
+
+/// Runs a prelude module (`(function (N) { ... })`) with its natives in
+/// the current realm; failures are reported to the console.
+pub(crate) fn run_prelude_module(
+    vm: &mut Vm,
+    path: &str,
+    source: &str,
+    natives: &[(&'static str, u32, oxide_js::vm::NativeFn)],
+) {
+    let obj = vm.new_object();
+    vm.root(&Value::Object(obj));
+    for &(name, len, f) in natives {
+        let func = vm.new_native(PropertyKey::from_static(name), len, f, false);
+        vm.define_value(
+            obj,
+            PropertyKey::from_static(name),
+            Value::Object(func),
+            attrs::WEC,
+        );
+    }
+    let saved_path = std::mem::replace(&mut vm.script_path, path.into());
+    let realm = vm.realm;
+    let f = vm.eval_script_in(source, realm);
+    vm.script_path = saved_path;
+    let failure = match f {
+        Ok(f) => match vm.call(&f, Value::Undefined, &[Value::Object(obj)]) {
+            Ok(_) => None,
+            Err(oxide_js::vm::Throw::Value(v)) => Some(crate::dom::events::describe(vm, &v)),
+            Err(oxide_js::vm::Throw::Halt(h)) => Some(format!("{h:?}")),
+        },
+        Err(oxide_js::vm::eval::ScriptError::Syntax(m)) => Some(m),
+        Err(oxide_js::vm::eval::ScriptError::Throw(_)) => Some("exception".into()),
+    };
+    if let Some(msg) = failure {
+        crate::dom::window::console_message(vm, "error", &format!("{path} failed: {msg}"));
+    }
+}

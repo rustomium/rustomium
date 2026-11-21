@@ -1,0 +1,236 @@
+//! Iterator abstract operations ([§7.4](https://tc39.es/ecma262/#sec-operations-on-iterator-objects))
+//! and for-in enumeration ([§14.7.5.10](https://tc39.es/ecma262/#sec-for-in-iterator-objects)).
+
+use std::collections::{HashSet, VecDeque};
+
+use crate::object::{ForInData, JsObject, MapKey, ObjectKind, tags};
+use crate::shape::attrs;
+use crate::value::{ObjRef, PropertyKey, Value};
+use crate::vm::{Halt, JsResult, Throw, Vm};
+
+impl Vm {
+    /// GetIterator(obj, sync): returns (iterator, next method).
+    pub fn get_iterator(&mut self, v: &Value) -> JsResult<(Value, Value)> {
+        let key = PropertyKey::Symbol(self.symbols.iterator.clone());
+        let m = self.get_method(v, &key)?;
+        if m.is_undefined() {
+            return Err(self.type_error(&format!("{} is not iterable", self.describe_value(v))));
+        }
+        self.get_iterator_from_method(v, &m)
+    }
+
+    /// GetIteratorFromMethod.
+    pub fn get_iterator_from_method(&mut self, v: &Value, m: &Value) -> JsResult<(Value, Value)> {
+        let it = self.call(m, v.clone(), &[])?;
+        if !it.is_object() {
+            return Err(self.type_error("Result of the Symbol.iterator method is not an object"));
+        }
+        let next = self.get_v(&it, &PropertyKey::from_static("next"))?;
+        Ok((it, next))
+    }
+
+    /// GetIterator(obj, async).
+    pub fn get_async_iterator(&mut self, v: &Value) -> JsResult<(Value, Value)> {
+        let key = PropertyKey::Symbol(self.symbols.async_iterator.clone());
+        let m = self.get_method(v, &key)?;
+        if m.is_undefined() {
+            let skey = PropertyKey::Symbol(self.symbols.iterator.clone());
+            let sm = self.get_method(v, &skey)?;
+            if sm.is_undefined() {
+                return Err(
+                    self.type_error(&format!("{} is not async iterable", self.describe_value(v)))
+                );
+            }
+            let (it, next) = self.get_iterator_from_method(v, &sm)?;
+            return Ok(self.create_async_from_sync_iterator(it, next));
+        }
+        let it = self.call(&m, v.clone(), &[])?;
+        if !it.is_object() {
+            return Err(
+                self.type_error("Result of the Symbol.asyncIterator method is not an object")
+            );
+        }
+        let next = self.get_v(&it, &PropertyKey::from_static("next"))?;
+        Ok((it, next))
+    }
+
+    /// CreateAsyncFromSyncIterator.
+    pub fn create_async_from_sync_iterator(&mut self, it: Value, next: Value) -> (Value, Value) {
+        let proto = self.intrinsics().async_from_sync_iterator_prototype;
+        let o = self.alloc(JsObject::new(
+            Some(proto),
+            ObjectKind::Slots(tags::ASYNC_FROM_SYNC, vec![it, next]),
+        ));
+        let next = self
+            .obj(proto)
+            .props
+            .get_data(&self.shapes, &PropertyKey::from_static("next"))
+            .unwrap_or_default();
+        (Value::Object(o), next)
+    }
+
+    /// A short description of a value for error messages.
+    pub fn describe_value(&self, v: &Value) -> String {
+        match v {
+            Value::String(s) => format!("\"{s}\""),
+            Value::Object(o) => {
+                if self.obj(*o).is_callable() {
+                    "function".into()
+                } else {
+                    "object".into()
+                }
+            }
+            Value::Symbol(s) => s.descriptive_string().to_rust_string(),
+            Value::Number(n) => crate::conv::number_to_jsstr(*n).to_rust_string(),
+            Value::BigInt(b) => format!("{}n", b.to_string_radix(10)),
+            other => other.type_name().to_owned(),
+        }
+    }
+
+    /// IteratorStep + IteratorValue: `None` when done.
+    pub fn iterator_step_value(&mut self, it: &Value, next: &Value) -> JsResult<Option<Value>> {
+        let r = self.call(next, it.clone(), &[])?;
+        let Value::Object(ro) = r else {
+            return Err(self.type_error("Iterator result is not an object"));
+        };
+        let done = self.get(ro, &PropertyKey::from_static("done"), &r)?;
+        if self.truthy(&done) {
+            return Ok(None);
+        }
+        Ok(Some(self.get(
+            ro,
+            &PropertyKey::from_static("value"),
+            &r,
+        )?))
+    }
+
+    /// IteratorClose with a normal completion.
+    pub fn iterator_close(&mut self, it: &Value) -> JsResult<()> {
+        let m = self.get_method(it, &PropertyKey::from_static("return"))?;
+        if m.is_undefined() {
+            return Ok(());
+        }
+        let r = self.call(&m, it.clone(), &[])?;
+        if !r.is_object() {
+            return Err(self.type_error("Iterator return() result is not an object"));
+        }
+        Ok(())
+    }
+
+    /// IteratorClose with a throw completion: errors from `return` are
+    /// ignored (halts still propagate).
+    pub fn iterator_close_quiet(&mut self, it: &Value) -> Result<(), Halt> {
+        let r = (|| -> JsResult<()> {
+            let m = self.get_method(it, &PropertyKey::from_static("return"))?;
+            if !m.is_undefined() {
+                self.call(&m, it.clone(), &[])?;
+            }
+            Ok(())
+        })();
+        match r {
+            Err(Throw::Halt(h)) => Err(h),
+            _ => Ok(()),
+        }
+    }
+
+    /// CreateIterResultObject.
+    pub fn create_iter_result(&mut self, value: Value, done: bool) -> Value {
+        let o = self.new_object();
+        self.define_value(o, "value", value, attrs::WEC);
+        self.define_value(o, "done", Value::Bool(done), attrs::WEC);
+        Value::Object(o)
+    }
+
+    /// Collects all values of an iterable.
+    pub fn iterate_to_list(&mut self, v: &Value) -> JsResult<Vec<Value>> {
+        let (it, next) = self.get_iterator(v)?;
+        self.root(&it);
+        let mut out = Vec::new();
+        while let Some(x) = self.iterator_step_value(&it, &next)? {
+            self.root(&x);
+            out.push(x);
+            self.tick(1)?;
+        }
+        Ok(out)
+    }
+
+    // --------------------------------------------------------------- for-in
+
+    pub(crate) fn for_in_iterator(&mut self, v: &Value) -> JsResult<Value> {
+        let object = if v.is_nullish() {
+            None
+        } else {
+            Some(self.to_object(v)?)
+        };
+        let proto = self.intrinsics().for_in_iterator_prototype;
+        let o = self.alloc(JsObject::new(
+            Some(proto),
+            ObjectKind::ForIn(Box::new(ForInData {
+                object,
+                keys: VecDeque::new(),
+                visited: HashSet::new(),
+                fetched: false,
+            })),
+        ));
+        Ok(Value::Object(o))
+    }
+
+    fn for_in_state(&mut self, it: ObjRef) -> Option<&mut ForInData> {
+        match &mut self.obj_mut(it).kind {
+            ObjectKind::ForIn(f) => Some(f),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn for_in_next(&mut self, it: &Value) -> JsResult<Option<Value>> {
+        let Value::Object(it) = it else {
+            return Ok(None);
+        };
+        let it = *it;
+        loop {
+            let Some(state) = self.for_in_state(it) else {
+                return Ok(None);
+            };
+            let Some(o) = state.object else {
+                return Ok(None);
+            };
+            if !state.fetched {
+                let keys = self.own_property_keys(o)?;
+                let state = self.for_in_state(it).expect("for-in state");
+                state.fetched = true;
+                state.keys = keys
+                    .into_iter()
+                    .filter(|k| !k.is_symbol())
+                    .map(|k| k.to_value())
+                    .collect();
+            }
+            loop {
+                let Some(state) = self.for_in_state(it) else {
+                    return Ok(None);
+                };
+                let Some(k) = state.keys.pop_front() else {
+                    break;
+                };
+                let mk = MapKey::from_value(&k);
+                if state.visited.contains(&mk) {
+                    continue;
+                }
+                let pk = self.to_property_key(&k)?;
+                if let Some(d) = self.get_own_property(o, &pk)? {
+                    let state = self.for_in_state(it).expect("for-in state");
+                    state.visited.insert(mk);
+                    if d.enumerable == Some(true) {
+                        return Ok(Some(k));
+                    }
+                }
+            }
+            let proto = self.get_prototype_of(o)?;
+            let state = self.for_in_state(it).expect("for-in state");
+            state.object = proto;
+            state.fetched = false;
+            if proto.is_none() {
+                return Ok(None);
+            }
+        }
+    }
+}

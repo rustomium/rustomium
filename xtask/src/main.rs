@@ -1,0 +1,122 @@
+//! Developer automation for rustOmium. Run with `cargo xtask <command>`.
+
+#![forbid(unsafe_code)]
+
+mod css;
+mod deps;
+mod html5lib;
+mod icons;
+mod notices;
+mod reftest;
+mod release;
+mod report;
+mod suites;
+mod test262;
+mod url;
+mod wpt;
+
+use std::process::{Command, ExitCode};
+
+const HELP: &str = "\
+usage: cargo xtask <command> [args]
+
+commands:
+  ci                         run the same checks as CI (fmt, clippy, test, doc)
+  check-deps                 check that no JS crate depends on a rustomium-* crate (D-17)
+  release <cmd>              publish the library crates to crates.io (plan/bump/check/publish; see release.rs)
+  icons                      render resources/icons/rustomium.svg to PNGs and rustomium.ico
+  notices [--target <triple>] [--out <file>]
+                             write THIRD-PARTY-NOTICES.txt for the rustomium binary (bundled
+                             data licences + every linked crate with its licence texts)
+  fetch [suite]              download pinned conformance suites (test262, html5lib-tests, wpt)
+  test262 [filter] [opts]    run test262 against oxide-js
+  html5lib [filter] [opts]   run html5lib-tests against the HTML parser
+  css [filter] [opts]        run css-parsing-tests against the CSS parser and colour parser
+  url [filter] [opts]        run WPT URL, IDNA and data: URL tests (url, net crates)
+  wpt [filter] [opts]        run WPT testharness tests headlessly (dom/nodes, dom/events)
+  reftest [filter] [opts]    run WPT CSS reftests through layout and paint (800x600, Ahem);
+                             with -v, failing test/ref/diff PNGs go to target/reftest-failures/
+
+runner options:
+  --update-expectations      record currently passing tests in tests/expectations/
+  --verbose, -v              print every failure
+  --parse-only               test262 only: parse each test file (no harness) and check
+                             early errors; results go to the test262-parse expectations
+
+A filter is a substring of test ids, e.g. `test/built-ins/Array` or `tests1.dat`.
+";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let rest = args.get(1..).unwrap_or_default();
+    match args.first().map(String::as_str) {
+        Some("ci") => ci(),
+        Some("check-deps") => deps::run(),
+        Some("release") => release::run(rest),
+        Some("icons") => icons::run(rest),
+        Some("notices") => notices::run(rest),
+        Some("fetch") => fetch(rest),
+        Some("test262") => test262::run(rest),
+        Some("html5lib") => html5lib::run(rest),
+        Some("css") => css::run(rest),
+        Some("url") => url::run(rest),
+        Some("wpt") => wpt::run(rest),
+        Some("reftest") => reftest::run(rest),
+        _ => {
+            eprint!("{HELP}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn fetch(args: &[String]) -> ExitCode {
+    let wanted = args.first().map(String::as_str);
+    let selected: Vec<_> = suites::ALL
+        .iter()
+        .filter(|s| {
+            wanted.is_none_or(|w| w == s.name || (w == "html5lib" && s.name == "html5lib-tests"))
+        })
+        .collect();
+    if selected.is_empty() {
+        eprintln!("xtask: unknown suite {:?}", wanted.unwrap_or_default());
+        return ExitCode::FAILURE;
+    }
+    for suite in selected {
+        if let Err(e) = suites::fetch(suite) {
+            eprintln!("xtask: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn ci() -> ExitCode {
+    let steps: &[&[&str]] = &[
+        &["fmt", "--all", "--check"],
+        &[
+            "clippy",
+            "--workspace",
+            "--all-targets",
+            "--",
+            "-D",
+            "warnings",
+        ],
+        &["test", "--workspace"],
+        &["doc", "--workspace", "--no-deps"],
+    ];
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    for step in steps {
+        eprintln!("xtask: cargo {}", step.join(" "));
+        let ok = Command::new(&cargo)
+            .args(*step)
+            // Same as CI: broken intra-doc links and other rustdoc warnings fail.
+            .env("RUSTDOCFLAGS", "-D warnings")
+            .status()
+            .is_ok_and(|s| s.success());
+        if !ok {
+            eprintln!("xtask: step failed: cargo {}", step.join(" "));
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
+}

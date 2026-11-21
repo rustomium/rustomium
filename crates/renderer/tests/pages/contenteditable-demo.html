@@ -1,0 +1,45 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>contentEditable demo</title>
+<style>
+  body { font: 16px sans-serif; margin: 16px; }
+  #editor { border: 1px solid #888; padding: 8px; min-height: 80px; width: 420px; }
+  #editor:focus { outline: 2px solid #4285f4; }
+  ::selection { background: #ffd54f; }
+  #log { font: 12px monospace; white-space: pre; color: #333; }
+  [popover] { border: 1px solid #333; padding: 8px; }
+  dialog::backdrop { background: rgba(0, 0, 80, 0.2); }
+</style>
+<h1>contentEditable demo</h1>
+<div id="editor" contenteditable>Hello <b>rustOmium</b> editing.</div>
+<p>
+  <button popovertarget="tip">Toggle tip</button>
+  <button id="open">Open dialog</button>
+</p>
+<div id="tip" popover>A popover in the top layer.</div>
+<dialog id="dlg"><form method="dialog">Modal dialog <button value="ok">OK</button></form></dialog>
+<div id="log"></div>
+<script>
+  const ed = document.getElementById('editor');
+  const log = (s) => { document.getElementById('log').textContent += s + '\n'; console.log(s); };
+  ed.addEventListener('beforeinput', (e) => log('beforeinput ' + e.inputType));
+  ed.addEventListener('input', (e) => log('input ' + e.inputType + ' -> ' + ed.innerHTML));
+  document.getElementById('open').onclick = () => document.getElementById('dlg').showModal();
+  // Exercise the editing commands the way an editor toolbar would.
+  ed.focus();
+  const sel = getSelection();
+  sel.collapse(ed.lastChild, ed.lastChild.length);
+  document.execCommand('insertText', false, ' Typed text');
+  document.execCommand('insertParagraph');
+  document.execCommand('insertText', false, 'Second paragraph');
+  sel.setBaseAndExtent(ed.firstChild, 0, ed.firstChild, 5);
+  document.execCommand('italic');
+  log('isContentEditable=' + ed.isContentEditable + ' state(italic)=' + document.queryCommandState('italic'));
+  const r = document.createRange();
+  r.selectNodeContents(ed.querySelector('b'));
+  log('range text=' + r.toString() + ' rects=' + r.getClientRects().length);
+  sel.removeAllRanges();
+  sel.addRange(r);
+  document.getElementById('tip').showPopover();
+  log('popover open=' + document.getElementById('tip').matches(':popover-open'));
+</script>

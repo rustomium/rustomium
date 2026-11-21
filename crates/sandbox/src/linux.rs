@@ -1,0 +1,345 @@
+//! Linux sandbox, entered by the child itself right after start (while it
+//! is still single-threaded):
+//!
+//! 1. **Namespaces** (best effort): a new user namespace plus a new network
+//!    namespace for strict children, so they have no network interfaces at
+//!    all. (No PID namespace: after `unshare(CLONE_NEWPID)` a process can no
+//!    longer create threads; seccomp already forbids `execve`.) Distributions that restrict unprivileged user
+//!    namespaces (Ubuntu 24.04 AppArmor policy) make this fail; the other
+//!    layers still apply.
+//! 2. **Landlock** (best effort, kernel 5.13+): strict children may only
+//!    read system directories (libraries, `/etc`, fonts) and use
+//!    `/dev/null`; the user's home is out of reach and nothing is writable.
+//!    TCP bind/connect are denied too where the kernel supports it (ABI 4).
+//!    Medium children may read everything but write nothing.
+//! 3. **seccomp-bpf** (always): an allowlist of system calls; anything else
+//!    fails with `EPERM`. Strict children may only create `AF_UNIX`
+//!    sockets and cannot `execve`, `ptrace`, mount or load modules.
+//!
+//! `PR_SET_NO_NEW_PRIVS` is set first (required for unprivileged seccomp).
+
+use std::collections::BTreeMap;
+use std::io;
+
+use landlock::{
+    ABI, Access, AccessFs, AccessNet, Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus,
+    path_beneath_rules,
+};
+use seccompiler::{
+    BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
+    SeccompRule, TargetArch,
+};
+
+use crate::Level;
+
+/// The layers that took effect.
+#[derive(Debug)]
+pub(crate) struct Applied {
+    pub(crate) namespaces: bool,
+    pub(crate) filesystem: bool,
+    pub(crate) syscalls: bool,
+}
+
+fn os_err(e: impl std::fmt::Display) -> io::Error {
+    io::Error::other(e.to_string())
+}
+
+/// Number of threads of this process (from `/proc/self/status`).
+fn thread_count() -> Option<usize> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    status
+        .lines()
+        .find_map(|l| l.strip_prefix("Threads:"))
+        .and_then(|n| n.trim().parse().ok())
+}
+
+fn namespaces(level: Level) -> bool {
+    if level != Level::Strict || thread_count() != Some(1) {
+        return false;
+    }
+    // SAFETY: getuid/getgid have no preconditions.
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    // SAFETY: unshare only changes this (single-threaded) process's
+    // namespace membership; no Rust invariants depend on it.
+    let ok = unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) } == 0;
+    if !ok {
+        return false;
+    }
+    // Map our ids so files keep their apparent owners (best effort).
+    let _ = std::fs::write("/proc/self/setgroups", "deny");
+    let _ = std::fs::write("/proc/self/uid_map", format!("{uid} {uid} 1"));
+    let _ = std::fs::write("/proc/self/gid_map", format!("{gid} {gid} 1"));
+    true
+}
+
+/// Directories a strict child may read.
+const STRICT_READ: &[&str] = &[
+    "/usr",
+    "/lib",
+    "/lib32",
+    "/lib64",
+    "/etc",
+    "/opt",
+    "/nix/store",
+    "/var/cache/fontconfig",
+    "/proc/self",
+    "/sys/devices/system/cpu",
+    "/sys/fs/cgroup",
+    "/dev/urandom",
+];
+
+fn landlock(level: Level) -> Result<bool, io::Error> {
+    let abi = ABI::V5;
+    let mut ruleset = Ruleset::default()
+        .handle_access(AccessFs::from_all(abi))
+        .map_err(os_err)?;
+    if level == Level::Strict {
+        ruleset = ruleset
+            .handle_access(AccessNet::from_all(abi))
+            .map_err(os_err)?;
+    }
+    let mut created = ruleset.create().map_err(os_err)?;
+    created = match level {
+        Level::Strict => created
+            .add_rules(path_beneath_rules(STRICT_READ, AccessFs::from_read(abi)))
+            .map_err(os_err)?
+            .add_rules(path_beneath_rules(["/dev/null"], AccessFs::from_all(abi)))
+            .map_err(os_err)?,
+        Level::Medium => created
+            .add_rules(path_beneath_rules(["/"], AccessFs::from_read(abi)))
+            .map_err(os_err)?
+            .add_rules(path_beneath_rules(["/dev/null"], AccessFs::from_all(abi)))
+            .map_err(os_err)?,
+    };
+    let status = created.restrict_self().map_err(os_err)?;
+    Ok(status.ruleset != RulesetStatus::NotEnforced)
+}
+
+/// System calls every sandboxed child may make.
+fn base_syscalls() -> Vec<i64> {
+    let mut v = vec![
+        libc::SYS_read,
+        libc::SYS_write,
+        libc::SYS_readv,
+        libc::SYS_writev,
+        libc::SYS_pread64,
+        libc::SYS_pwrite64,
+        libc::SYS_close,
+        libc::SYS_close_range,
+        libc::SYS_fstat,
+        libc::SYS_newfstatat,
+        libc::SYS_statx,
+        libc::SYS_lseek,
+        libc::SYS_openat,
+        libc::SYS_faccessat,
+        libc::SYS_faccessat2,
+        libc::SYS_readlinkat,
+        libc::SYS_getdents64,
+        libc::SYS_fcntl,
+        libc::SYS_dup,
+        libc::SYS_dup3,
+        libc::SYS_pipe2,
+        libc::SYS_fstatfs,
+        libc::SYS_statfs,
+        libc::SYS_getcwd,
+        libc::SYS_ftruncate,
+        libc::SYS_memfd_create,
+        libc::SYS_mmap,
+        libc::SYS_mprotect,
+        libc::SYS_munmap,
+        libc::SYS_mremap,
+        libc::SYS_madvise,
+        libc::SYS_mincore,
+        libc::SYS_brk,
+        libc::SYS_membarrier,
+        libc::SYS_rt_sigaction,
+        libc::SYS_rt_sigprocmask,
+        libc::SYS_rt_sigreturn,
+        libc::SYS_sigaltstack,
+        libc::SYS_tgkill,
+        libc::SYS_futex,
+        libc::SYS_set_robust_list,
+        libc::SYS_get_robust_list,
+        libc::SYS_rseq,
+        libc::SYS_set_tid_address,
+        libc::SYS_clone,
+        libc::SYS_clone3,
+        libc::SYS_exit,
+        libc::SYS_exit_group,
+        libc::SYS_sched_yield,
+        libc::SYS_sched_getaffinity,
+        libc::SYS_sched_setaffinity,
+        libc::SYS_sched_getparam,
+        libc::SYS_sched_getscheduler,
+        libc::SYS_nanosleep,
+        libc::SYS_clock_nanosleep,
+        libc::SYS_clock_gettime,
+        libc::SYS_clock_getres,
+        libc::SYS_gettimeofday,
+        libc::SYS_getpid,
+        libc::SYS_getppid,
+        libc::SYS_gettid,
+        libc::SYS_getuid,
+        libc::SYS_geteuid,
+        libc::SYS_getgid,
+        libc::SYS_getegid,
+        libc::SYS_getresuid,
+        libc::SYS_getresgid,
+        libc::SYS_getrandom,
+        libc::SYS_uname,
+        libc::SYS_sysinfo,
+        libc::SYS_prlimit64,
+        libc::SYS_getrlimit,
+        libc::SYS_getrusage,
+        libc::SYS_prctl,
+        libc::SYS_restart_syscall,
+        libc::SYS_epoll_create1,
+        libc::SYS_epoll_ctl,
+        libc::SYS_epoll_pwait,
+        libc::SYS_epoll_pwait2,
+        libc::SYS_eventfd2,
+        libc::SYS_ppoll,
+        libc::SYS_pselect6,
+        libc::SYS_timerfd_create,
+        libc::SYS_timerfd_settime,
+        libc::SYS_sendmsg,
+        libc::SYS_recvmsg,
+        libc::SYS_recvfrom,
+        libc::SYS_shutdown,
+        libc::SYS_getsockopt,
+        libc::SYS_setsockopt,
+        libc::SYS_getsockname,
+        libc::SYS_getpeername,
+        libc::SYS_socketpair,
+    ];
+    #[cfg(target_arch = "x86_64")]
+    v.extend([
+        libc::SYS_open,
+        libc::SYS_stat,
+        libc::SYS_lstat,
+        libc::SYS_access,
+        libc::SYS_readlink,
+        libc::SYS_getdents,
+        libc::SYS_dup2,
+        libc::SYS_pipe,
+        libc::SYS_poll,
+        libc::SYS_select,
+        libc::SYS_epoll_wait,
+        libc::SYS_epoll_create,
+        libc::SYS_eventfd,
+        libc::SYS_arch_prctl,
+        libc::SYS_time,
+    ]);
+    v
+}
+
+/// Additional system calls for medium children (the network service).
+fn network_syscalls() -> Vec<i64> {
+    vec![
+        libc::SYS_socket,
+        libc::SYS_ioctl,
+        libc::SYS_sendto,
+        libc::SYS_connect,
+        libc::SYS_bind,
+        libc::SYS_listen,
+        libc::SYS_accept4,
+        libc::SYS_sendmmsg,
+        libc::SYS_recvmmsg,
+    ]
+}
+
+#[cfg(target_arch = "x86_64")]
+const ARCH: Option<TargetArch> = Some(TargetArch::x86_64);
+#[cfg(target_arch = "aarch64")]
+const ARCH: Option<TargetArch> = Some(TargetArch::aarch64);
+#[cfg(target_arch = "riscv64")]
+const ARCH: Option<TargetArch> = Some(TargetArch::riscv64);
+#[cfg(not(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "riscv64"
+)))]
+const ARCH: Option<TargetArch> = None;
+
+fn seccomp_program(level: Level) -> Result<Option<BpfProgram>, io::Error> {
+    let Some(arch) = ARCH else {
+        return Ok(None);
+    };
+    let mut rules: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
+    for nr in base_syscalls() {
+        rules.insert(nr, Vec::new());
+    }
+    match level {
+        Level::Medium => {
+            for nr in network_syscalls() {
+                rules.insert(nr, Vec::new());
+            }
+        }
+        Level::Strict => {
+            let arg = |index: u8, value: u64| {
+                SeccompCondition::new(index, SeccompCmpArgLen::Qword, SeccompCmpOp::Eq, value)
+                    .and_then(|c| SeccompRule::new(vec![c]))
+                    .map_err(os_err)
+            };
+            // ioctl: only the harmless terminal query and descriptor flags
+            // (no TIOCSTI input injection into a terminal). The request
+            // constants are `c_ulong` or `c_int` depending on the libc.
+            #[allow(clippy::unnecessary_cast)]
+            rules.insert(
+                libc::SYS_ioctl,
+                vec![
+                    arg(1, libc::TCGETS as u64)?,
+                    arg(1, libc::FIONBIO as u64)?,
+                    arg(1, libc::FIOCLEX as u64)?,
+                    arg(1, libc::FIONCLEX as u64)?,
+                ],
+            );
+            // sendto: only on connected sockets (no destination address), so
+            // no datagrams to other local services.
+            rules.insert(libc::SYS_sendto, vec![arg(4, 0)?]);
+            // socket(AF_UNIX, ...) only.
+            let unix_only = SeccompCondition::new(
+                0,
+                SeccompCmpArgLen::Dword,
+                SeccompCmpOp::Eq,
+                libc::AF_UNIX as u64,
+            )
+            .map_err(os_err)?;
+            rules.insert(
+                libc::SYS_socket,
+                vec![SeccompRule::new(vec![unix_only]).map_err(os_err)?],
+            );
+        }
+    }
+    let filter = SeccompFilter::new(
+        rules,
+        SeccompAction::Errno(libc::EPERM as u32),
+        SeccompAction::Allow,
+        arch,
+    )
+    .map_err(os_err)?;
+    let program: BpfProgram = filter.try_into().map_err(os_err)?;
+    Ok(Some(program))
+}
+
+pub(crate) fn lockdown(level: Level) -> io::Result<Applied> {
+    // SAFETY: prctl(PR_SET_NO_NEW_PRIVS, 1) only affects this process's
+    // ability to gain privileges through execve.
+    if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let namespaces = namespaces(level);
+    let filesystem = landlock(level).unwrap_or(false);
+    let syscalls = match seccomp_program(level)? {
+        Some(program) => {
+            seccompiler::apply_filter_all_threads(&program).map_err(os_err)?;
+            true
+        }
+        None => false,
+    };
+    Ok(Applied {
+        namespaces,
+        filesystem,
+        syscalls,
+    })
+}

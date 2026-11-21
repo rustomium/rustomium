@@ -1,0 +1,8 @@
+Test fonts for the WOFF/WOFF2 decoder and web font registration.
+
+`ahem-subset.*` is a subset (ASCII letters, digits, space and `.,!?`) of the
+Ahem font from web-platform-tests (`fonts/Ahem.ttf`). Ahem belongs to the
+public domain; where that is not recognized, the Creative Commons Zero
+declaration applies (see the font's `name` table). Generated with fontTools:
+`ahem-subset.woff` (WOFF 1.0, zlib), `ahem-subset.woff2` (WOFF 2.0, transformed
+`glyf`/`loca`) and `ahem-subset-hmtx.woff2` (also a transformed `hmtx`).

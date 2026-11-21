@@ -1,0 +1,11 @@
+viewport 300x300 document 300x300
+  block <html> (0,0 300x123)
+    block <body> (8,10 284x103)
+      block <div#outer> (10,0 264x103)
+        block <p#a> (6,26 252x17)
+          line (0,0 252x17) baseline=14
+            text "First" (0,0 28.9x17)
+        block <p#b> (6,73 252x17)
+          line (0,0 252x17) baseline=14
+            text "Second" (0,0 50.38x17)
+        block <div#empty> (6,97 252x0)

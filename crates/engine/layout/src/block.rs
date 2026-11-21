@@ -1,0 +1,883 @@
+//! Block formatting context layout: block-level boxes, margin collapsing,
+//! clearance, floats and BFC roots.
+//!
+//! - CSS 2 §9.4.1 (block formatting contexts): <https://www.w3.org/TR/CSS2/visuren.html#block-formatting>
+//! - CSS 2 §8.3.1 (collapsing margins): <https://www.w3.org/TR/CSS2/box.html#collapsing-margins>
+//! - CSS 2 §9.5 (floats): <https://www.w3.org/TR/CSS2/visuren.html#floats>
+//! - CSS 2 §10.6.3 / §10.6.7 (auto heights): <https://www.w3.org/TR/CSS2/visudet.html#normal-block>
+//!
+//! # Coordinates
+//!
+//! Boxes in one block formatting context are laid out top-down in the
+//! coordinate space of the BFC root's border box ("BFC coordinates"), so
+//! floats, clearance and margin collapsing can be resolved in one pass. When
+//! a box finishes, its children are converted to be relative to its own
+//! border box; the box's own rect stays in BFC coordinates until its parent
+//! finishes. Collapsed margins that are not yet resolved travel in a
+//! [`Strut`].
+
+use std::sync::Arc;
+
+use rustomium_style::computed::{
+    ComputedValues, Display, DisplayInside, DisplayInternal, Overflow, Position,
+};
+
+use crate::box_tree::{BoxId, BoxKind};
+use crate::context::{IntrinsicSizes, LayoutContext};
+use crate::float::FloatContext;
+use crate::fragment::{BoxFragment, BoxFragmentKind, Fragment};
+use crate::geom::{Edges, Point, Rect};
+use crate::inline;
+use crate::intrinsic::intrinsic_sizes;
+use crate::positioned;
+use crate::replaced;
+use crate::sizing::{self, AutoWidth, Horizontal};
+use crate::{flex, table};
+
+/// Adjoining margins not yet resolved (CSS 2 §8.3.1): the collapsed margin
+/// is the largest positive plus the most negative one.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Strut {
+    pos: f32,
+    neg: f32,
+}
+
+impl Strut {
+    pub(crate) fn push(&mut self, m: f32) {
+        if !m.is_finite() {
+            return;
+        }
+        if m > 0.0 {
+            self.pos = self.pos.max(m);
+        } else {
+            self.neg = self.neg.min(m);
+        }
+    }
+
+    pub(crate) fn resolve(self) -> f32 {
+        self.pos + self.neg
+    }
+}
+
+/// The in-flow position inside a block container.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Flow {
+    /// Bottom of the last in-flow content (BFC coordinates).
+    pub(crate) cursor_y: f32,
+    /// Pending collapsed margins below `cursor_y`.
+    pub(crate) strut: Strut,
+    /// Where pending margins were first resolved inside this container
+    /// (`Some` from the start for containers with top border/padding).
+    pub(crate) resolved_at: Option<f32>,
+}
+
+impl Flow {
+    /// Resolves the pending margins at the current position.
+    pub(crate) fn resolve(&mut self) -> f32 {
+        self.cursor_y += self.strut.resolve();
+        self.strut = Strut::default();
+        if self.resolved_at.is_none() {
+            self.resolved_at = Some(self.cursor_y);
+        }
+        self.cursor_y
+    }
+
+    /// The position content would start at, without resolving.
+    pub(crate) fn hypothetical_y(&self) -> f32 {
+        self.cursor_y + self.strut.resolve()
+    }
+}
+
+/// Containing block dimensions (content box of the containing block).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Cb {
+    pub(crate) width: f32,
+    pub(crate) height: Option<f32>,
+    /// The containing block is right-to-left (over-constrained margins, CSS 2 §10.3.3).
+    pub(crate) rtl: bool,
+}
+
+/// An absolutely positioned box waiting for its containing block.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PendingAbs {
+    pub(crate) box_id: BoxId,
+    /// Static position (hypothetical margin-box top-left), in the
+    /// coordinates of whatever holds the list (see module docs).
+    pub(crate) static_pos: Point,
+    pub(crate) fixed: bool,
+    /// Alignment within the static-position rectangle (CSS Align 3 §4.3,
+    /// grid and flex containers), for axes whose insets are both `auto`.
+    pub(crate) static_align: Option<StaticAlign>,
+}
+
+/// The static-position rectangle of an absolutely positioned child of a
+/// grid container (its top-left is the static position) and where the box
+/// aligns in it: 0 = start, 0.5 = center, 1 = end, per axis.
+/// <https://www.w3.org/TR/css-align-3/#align-abspos-static>
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct StaticAlign {
+    pub(crate) width: f32,
+    pub(crate) height: f32,
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+}
+
+pub(crate) fn offset_pending(pending: &mut [PendingAbs], dx: f32, dy: f32) {
+    for p in pending {
+        p.static_pos = p.static_pos.offset(dx, dy);
+    }
+}
+
+/// Whether a block-level box establishes an independent formatting context.
+///
+/// CSS 2 §9.4.1 and CSS Display 3 §3 (`flow-root`). Degraded table/flex/grid
+/// containers also do.
+pub(crate) fn establishes_bfc(style: &ComputedValues) -> bool {
+    if style.overflow_x != Overflow::Visible || style.overflow_y != Overflow::Visible {
+        return true;
+    }
+    if style.float != rustomium_style::computed::Float::None
+        || matches!(style.position, Position::Absolute | Position::Fixed)
+    {
+        return true;
+    }
+    match style.display {
+        Display::Normal { inside, .. } => !matches!(inside, DisplayInside::Flow),
+        Display::Internal(DisplayInternal::TableCell | DisplayInternal::TableCaption) => true,
+        _ => false,
+    }
+}
+
+/// The `position: relative` offset (CSS 2 §9.4.3), also used for `sticky`
+/// (without scrolling it has no offset).
+pub(crate) fn relative_offset(style: &ComputedValues, cb: Cb) -> (f32, f32) {
+    if style.position != Position::Relative {
+        return (0.0, 0.0);
+    }
+    let left = sizing::lpa(style.inset.left, cb.width);
+    let right = sizing::lpa(style.inset.right, cb.width);
+    let dx = match (left, right) {
+        (Some(l), _) => l,
+        (None, Some(r)) => -r,
+        (None, None) => 0.0,
+    };
+    let resolve_v = |v| match v {
+        rustomium_style::computed::LengthPercentageAuto::LengthPercentage(l)
+            if !l.has_percentage() || cb.height.is_some() =>
+        {
+            Some(sizing::lp(l, cb.height.unwrap_or(0.0)))
+        }
+        _ => None,
+    };
+    let dy = match (resolve_v(style.inset.top), resolve_v(style.inset.bottom)) {
+        (Some(t), _) => t,
+        (None, Some(b)) => -b,
+        (None, None) => 0.0,
+    };
+    (dx, dy)
+}
+
+/// Mutable state of one block formatting context.
+#[derive(Debug, Default)]
+pub(crate) struct Bfc {
+    pub(crate) floats: FloatContext,
+}
+
+pub(crate) fn new_box_fragment(
+    ctx: &LayoutContext<'_>,
+    id: BoxId,
+    kind: BoxFragmentKind,
+    rect: Rect,
+    h: &Horizontal,
+    margin_v: (f32, f32),
+) -> BoxFragment {
+    let b = ctx.tree.get(id);
+    BoxFragment {
+        node: b.node,
+        pseudo: b.pseudo,
+        style: b.style.clone(),
+        kind,
+        rect,
+        border: h.border,
+        padding: h.padding,
+        margin: Edges::new(margin_v.0, h.margin_right, margin_v.1, h.margin_left),
+        children: Vec::new(),
+        baseline: None,
+        is_float: b.is_float(),
+        is_abspos: b.is_absolutely_positioned(),
+        is_atomic_inline: b.is_atomic_inline(),
+        background_propagated: false,
+        is_flex_item: false,
+        is_grid_item: false,
+        transform: None,
+        borders_collapsed: false,
+        collapsed_borders: None,
+    }
+}
+
+fn intrinsic_fn<'c, 'a>(
+    ctx: &'c std::cell::RefCell<&'c mut LayoutContext<'a>>,
+    id: BoxId,
+) -> impl Fn() -> IntrinsicSizes + 'c {
+    move || {
+        let mut c = ctx.borrow_mut();
+        intrinsic_sizes(&mut c, id)
+    }
+}
+
+/// [`sizing::block_widths`] with the box's intrinsic sizes computed on demand.
+pub(crate) fn widths(
+    ctx: &mut LayoutContext<'_>,
+    id: BoxId,
+    cb_width: f32,
+    cb_rtl: bool,
+    mode: AutoWidth,
+) -> Horizontal {
+    let mut style = ctx.tree.get(id).style.clone();
+    let is_table = ctx.tree.get(id).kind == BoxKind::Table;
+    // An `auto` width with a fixed height and a preferred aspect ratio
+    // (CSS Sizing 4 §5.1) is the transferred size.
+    if sizing::box_ratio(&style).is_some() {
+        let bp_h =
+            sizing::border(&style).horizontal() + sizing::padding(&style, cb_width).horizontal();
+        let bp_v = sizing::border(&style).vertical() + sizing::padding(&style, cb_width).vertical();
+        if let Some(w) = sizing::ratio_width_from_height(&style, bp_h, bp_v) {
+            let mut s = (*style).clone();
+            let w = match s.box_sizing {
+                rustomium_style::computed::BoxSizing::ContentBox => w,
+                rustomium_style::computed::BoxSizing::BorderBox => w + bp_h,
+            };
+            s.width = rustomium_style::computed::Size::LengthPercentage(
+                rustomium_style::computed::LengthPercentage::px(w),
+            );
+            style = Arc::new(s);
+        }
+    }
+    let cell = std::cell::RefCell::new(ctx);
+    let f = intrinsic_fn(&cell, id);
+    if !is_table {
+        return sizing::block_widths(&style, cb_width, cb_rtl, mode, &f);
+    }
+    // Tables: an `auto` width is shrink-to-fit even for block-level tables,
+    // and the used width is never below the minimum content width
+    // (CSS 2 §17.5.2, CSS Tables 3 §3.9.3). Auto margins still center.
+    let auto = sizing::width_is_auto(&style);
+    let m = if mode == AutoWidth::Fill && auto {
+        AutoWidth::ShrinkToFit
+    } else {
+        mode
+    };
+    let mut h = sizing::block_widths(&style, cb_width, cb_rtl, m, &f);
+    let bp = h.border.horizontal() + h.padding.horizontal();
+    let min = f().min;
+    if h.content_width + bp < min {
+        h.content_width = (min - bp).max(0.0);
+    }
+    if mode == AutoWidth::Fill {
+        let (l, r) = sizing::solve_margins(&style, cb_width, cb_rtl, h.content_width, bp);
+        h.margin_left = l;
+        h.margin_right = r;
+    }
+    h
+}
+
+/// Lays out `id` as the root of an independent formatting context with the
+/// given horizontal metrics. The fragment's border box is at `(0, 0)`;
+/// pending absolutely positioned descendants are relative to it.
+///
+/// `forced_height` overrides the content height (absolute positioning with
+/// both `top` and `bottom`).
+/// `forced_definite` says whether a forced height counts as definite for
+/// percentages inside (a flexed main size of a column item in an indefinite
+/// container does not, CSS Flexbox 1 §9.8); with no forced height, `false`
+/// measures contents with the box's own height treated as indefinite.
+pub(crate) fn layout_bfc_root(
+    ctx: &mut LayoutContext<'_>,
+    id: BoxId,
+    h: &Horizontal,
+    cb: Cb,
+    forced_height: Option<f32>,
+    forced_definite: bool,
+) -> (BoxFragment, Vec<PendingAbs>) {
+    // Boxed results (one temporary for all kinds) keep this frame small:
+    // it is on the recursion path of every nested formatting context.
+    if let Some(r) = layout_container_boxed(ctx, id, h, cb, forced_height, forced_definite) {
+        return *r;
+    }
+    let style = ctx.tree.get(id).style.clone();
+    let margins = sizing::margins_auto_zero(&style, cb.width);
+    let bp_v = h.border.vertical() + h.padding.vertical();
+    // A forced height that is not definite (a flexed column item in an
+    // indefinite container, or a content-size measurement) hides the box's
+    // own `height` as well.
+    let child_cb_height = match forced_height {
+        _ if !forced_definite => None,
+        Some(f) => Some(f),
+        None => sizing::definite_height_or_ratio(
+            &style,
+            cb.height,
+            bp_v,
+            h.content_width,
+            h.border.horizontal() + h.padding.horizontal(),
+        ),
+    };
+    let content_top = h.border.top + h.padding.top;
+    let content_x = h.border.left + h.padding.left;
+    let mut bfc = Bfc::default();
+    let mut flow = Flow {
+        cursor_y: content_top,
+        strut: Strut::default(),
+        resolved_at: Some(content_top),
+    };
+    let mut children = Vec::new();
+    let mut pending = Vec::new();
+    let mut baseline = None;
+    let child_cb = Cb {
+        width: h.content_width,
+        height: child_cb_height,
+        rtl: style.direction == rustomium_style::computed::Direction::Rtl,
+    };
+    layout_contents(
+        ctx,
+        id,
+        &mut bfc,
+        &mut flow,
+        content_x,
+        child_cb,
+        &mut children,
+        &mut pending,
+        &mut baseline,
+    );
+    let mut auto_h = flow.hypothetical_y() - content_top;
+    if let Some(fb) = bfc.floats.max_bottom() {
+        auto_h = auto_h.max(fb - content_top);
+    }
+    let content_h = match forced_height {
+        Some(f) => f,
+        None => sizing::used_height_or_ratio(
+            &style,
+            cb.height,
+            bp_v,
+            auto_h.max(0.0),
+            h.content_width,
+            h.border.horizontal() + h.padding.horizontal(),
+        ),
+    };
+    let rect = Rect::new(
+        0.0,
+        0.0,
+        h.content_width + h.border.horizontal() + h.padding.horizontal(),
+        content_h + bp_v,
+    );
+    let mut frag = new_box_fragment(
+        ctx,
+        id,
+        BoxFragmentKind::Block,
+        rect,
+        h,
+        (margins.top, margins.bottom),
+    );
+    frag.children = children;
+    frag.baseline = baseline;
+    if let Some(legend) = ctx.tree.get(id).rendered_legend
+        && forced_height.is_none()
+    {
+        place_rendered_legend(ctx, &mut frag, legend);
+    }
+    let pending = positioned::resolve_pending(ctx, &mut frag, pending);
+    (frag, pending)
+}
+
+/// Flex, grid and table containers: their layout, boxed.
+#[inline(never)]
+fn layout_container_boxed(
+    ctx: &mut LayoutContext<'_>,
+    id: BoxId,
+    h: &Horizontal,
+    cb: Cb,
+    forced_height: Option<f32>,
+    forced_definite: bool,
+) -> Option<Box<(BoxFragment, Vec<PendingAbs>)>> {
+    Some(match ctx.tree.get(id).kind {
+        BoxKind::Flex => flex::layout_flex_boxed(ctx, id, h, cb, forced_height, forced_definite),
+        BoxKind::Table => table::layout_table_boxed(ctx, id, h, cb, forced_height, forced_definite),
+        BoxKind::Grid => {
+            crate::grid::layout_grid_boxed(ctx, id, h, cb, forced_height, forced_definite)
+        }
+        _ => return None,
+    })
+}
+
+/// Moves a fieldset's rendered legend (laid out as its first in-flow
+/// child) into the top border and pulls the rest of the contents up: the
+/// border box starts at the legend's top, the top border runs through the
+/// legend's middle with a gap for it (HTML Rendering §15.3.12).
+fn place_rendered_legend(
+    ctx: &mut LayoutContext<'_>,
+    frag: &mut BoxFragment,
+    legend: rustomium_dom::NodeId,
+) {
+    let Some(i) = frag.children.iter().position(
+        |c| matches!(c, Fragment::Box(b) if b.node == Some(legend) && b.pseudo.is_none()),
+    ) else {
+        return;
+    };
+    let (outer_top, outer_h, x0, x1) = match &frag.children[i] {
+        Fragment::Box(b) => (
+            b.rect.y - b.margin.top,
+            b.rect.height + b.margin.vertical(),
+            b.rect.x,
+            b.rect.x + b.rect.width,
+        ),
+        _ => return,
+    };
+    let bt = frag.border.top;
+    let new_top = if outer_h >= bt {
+        0.0
+    } else {
+        (bt - outer_h) / 2.0
+    };
+    let legend_dy = new_top - outer_top;
+    let content_dy = outer_h.max(bt) - bt - outer_h;
+    for (k, c) in frag.children.iter_mut().enumerate() {
+        let dy = if k == i { legend_dy } else { content_dy };
+        c.translate(0.0, dy);
+    }
+    frag.rect.height = (frag.rect.height + content_dy).max(outer_h.max(bt));
+    if let Some(node) = frag.node {
+        ctx.legend_gaps.insert(
+            node,
+            crate::fragment::LegendGap {
+                border_offset: ((outer_h - bt) / 2.0).max(0.0),
+                x0,
+                x1,
+            },
+        );
+    }
+}
+
+/// Lays out the children of block container `id` in the current BFC.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn layout_contents(
+    ctx: &mut LayoutContext<'_>,
+    id: BoxId,
+    bfc: &mut Bfc,
+    flow: &mut Flow,
+    content_x: f32,
+    cb: Cb,
+    out: &mut Vec<Fragment>,
+    pending: &mut Vec<PendingAbs>,
+    baseline: &mut Option<f32>,
+) {
+    match ctx.tree.get(id).kind {
+        BoxKind::BlockFlow => {
+            layout_block_children(ctx, id, bfc, flow, content_x, cb, out, pending, baseline)
+        }
+        BoxKind::InlineFlow => {
+            inline::layout_inline_content(ctx, id, bfc, flow, content_x, cb, out, pending, baseline)
+        }
+        _ => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn layout_block_children(
+    ctx: &mut LayoutContext<'_>,
+    id: BoxId,
+    bfc: &mut Bfc,
+    flow: &mut Flow,
+    content_x: f32,
+    cb: Cb,
+    out: &mut Vec<Fragment>,
+    pending: &mut Vec<PendingAbs>,
+    baseline: &mut Option<f32>,
+) {
+    let tree = ctx.tree;
+    for &child in &tree.get(id).children {
+        let cbox = tree.get(child);
+        if cbox.is_absolutely_positioned() {
+            pending.push(PendingAbs {
+                box_id: child,
+                static_pos: Point::new(content_x, flow.hypothetical_y()),
+                fixed: cbox.style.position == Position::Fixed,
+                static_align: None,
+            });
+            continue;
+        }
+        if cbox.is_float() {
+            let min_y = flow.hypothetical_y();
+            let (frag, mut pend) = layout_float(ctx, child, bfc, min_y, content_x, cb);
+            pending.append(&mut pend);
+            out.push(Fragment::Box(frag));
+            continue;
+        }
+        // Independent formatting contexts skip `layout_in_flow_block`'s
+        // (large) frame: this is the recursion path of nested BFC roots.
+        let (frag, mut pend) = if is_in_flow_bfc_root(ctx, child) {
+            layout_in_flow_bfc_root(ctx, child, bfc, flow, content_x, cb)
+        } else {
+            layout_in_flow_block(ctx, child, bfc, flow, content_x, cb)
+        };
+        if let Some(b) = frag.baseline {
+            *baseline = Some(frag.rect.y + b);
+        }
+        pending.append(&mut pend);
+        out.push(Fragment::Box(frag));
+    }
+}
+
+/// Lays out and places a float. Returns its fragment in BFC coordinates and
+/// pending abspos descendants in BFC coordinates.
+pub(crate) fn layout_float(
+    ctx: &mut LayoutContext<'_>,
+    id: BoxId,
+    bfc: &mut Bfc,
+    min_y: f32,
+    content_x: f32,
+    cb: Cb,
+) -> (BoxFragment, Vec<PendingAbs>) {
+    let (mut frag, mut pending) = layout_atomic(ctx, id, cb);
+    let side = ctx.tree.get(id).style.float;
+    let m = frag.margin;
+    let rect = bfc.floats.place(
+        side,
+        (frag.rect.width + m.horizontal()).max(0.0),
+        (frag.rect.height + m.vertical()).max(0.0),
+        min_y,
+        content_x,
+        content_x + cb.width,
+    );
+    let (dx, dy) = relative_offset(&ctx.tree.get(id).style, cb);
+    let x = rect.x + m.left + dx;
+    let y = rect.y + m.top + dy;
+    frag.translate(x, y);
+    offset_pending(&mut pending, x, y);
+    (frag, pending)
+}
+
+/// Lays out a box that is sized like an atomic inline: floats, inline-blocks
+/// and inline replaced elements (shrink-to-fit width). The border box is at
+/// `(0, 0)`; margins are in `frag.margin`.
+pub(crate) fn layout_atomic(
+    ctx: &mut LayoutContext<'_>,
+    id: BoxId,
+    cb: Cb,
+) -> (BoxFragment, Vec<PendingAbs>) {
+    if let BoxKind::Replaced(r) = ctx.tree.get(id).kind {
+        let style = ctx.tree.get(id).style.clone();
+        let (w, hgt) = replaced::used_size(&style, &r, cb);
+        let border = sizing::border(&style);
+        let padding = sizing::padding(&style, cb.width);
+        let m = sizing::margins_auto_zero(&style, cb.width);
+        let h = Horizontal {
+            content_width: w,
+            margin_left: m.left,
+            margin_right: m.right,
+            border,
+            padding,
+        };
+        let rect = Rect::new(
+            0.0,
+            0.0,
+            w + border.horizontal() + padding.horizontal(),
+            hgt + border.vertical() + padding.vertical(),
+        );
+        let mut frag = new_box_fragment(
+            ctx,
+            id,
+            BoxFragmentKind::Replaced,
+            rect,
+            &h,
+            (m.top, m.bottom),
+        );
+        if let Some(bl) = r.baseline {
+            // Widget text stays vertically centred when the box is taller
+            // or shorter than its natural height.
+            let natural = r.intrinsic.map_or(hgt, |s| s.height);
+            frag.baseline = Some(border.top + padding.top + (hgt - natural) / 2.0 + bl);
+        }
+        return (frag, Vec::new());
+    }
+    let h = widths(ctx, id, cb.width, cb.rtl, AutoWidth::ShrinkToFit);
+    layout_bfc_root(ctx, id, &h, cb, None, true)
+}
+
+/// Applies clearance (CSS 2 §9.5.2): moves the flow below relevant floats.
+/// Returns whether clearance was introduced.
+fn apply_clearance(style: &ComputedValues, bfc: &Bfc, flow: &mut Flow) -> bool {
+    if let Some(clear_y) = bfc.floats.clearance_y(style.clear)
+        && flow.hypothetical_y() < clear_y
+    {
+        flow.cursor_y = clear_y;
+        flow.strut = Strut::default();
+        if flow.resolved_at.is_none() {
+            flow.resolved_at = Some(clear_y);
+        }
+        return true;
+    }
+    false
+}
+
+/// Lays out an in-flow block-level box in the current BFC. The returned
+/// fragment's rect and the pending list are in BFC coordinates.
+pub(crate) fn layout_in_flow_block(
+    ctx: &mut LayoutContext<'_>,
+    id: BoxId,
+    bfc: &mut Bfc,
+    flow: &mut Flow,
+    cb_x: f32,
+    cb: Cb,
+) -> (BoxFragment, Vec<PendingAbs>) {
+    let b = ctx.tree.get(id);
+    let style = b.style.clone();
+    if is_in_flow_bfc_root(ctx, id) {
+        return layout_in_flow_bfc_root(ctx, id, bfc, flow, cb_x, cb);
+    }
+
+    let h = widths(ctx, id, cb.width, cb.rtl, AutoWidth::Fill);
+    let mt = sizing::lpa(style.margin.top, cb.width).unwrap_or(0.0);
+    let mb = sizing::lpa(style.margin.bottom, cb.width).unwrap_or(0.0);
+    let (border, padding) = (h.border, h.padding);
+    let bp_v = border.vertical() + padding.vertical();
+    let bp_h = border.horizontal() + padding.horizontal();
+    let definite = sizing::definite_height_or_ratio(&style, cb.height, bp_v, h.content_width, bp_h);
+
+    flow.strut.push(mt);
+    let cleared =
+        style.clear != rustomium_style::computed::Clear::None && apply_clearance(&style, bfc, flow);
+    let top_separated = border.top + padding.top > 0.0 || cleared;
+
+    let mut inner = if top_separated {
+        let y = flow.resolve();
+        Flow {
+            cursor_y: y + border.top + padding.top,
+            strut: Strut::default(),
+            resolved_at: Some(y + border.top + padding.top),
+        }
+    } else {
+        Flow {
+            cursor_y: flow.cursor_y,
+            strut: std::mem::take(&mut flow.strut),
+            resolved_at: None,
+        }
+    };
+    let border_x = cb_x + h.margin_left;
+    let content_x = border_x + border.left + padding.left;
+    let child_cb = Cb {
+        width: h.content_width,
+        height: definite,
+        rtl: style.direction == rustomium_style::computed::Direction::Rtl,
+    };
+    let mut children = Vec::new();
+    let mut pending = Vec::new();
+    let mut baseline = None;
+    layout_contents(
+        ctx,
+        id,
+        bfc,
+        &mut inner,
+        content_x,
+        child_cb,
+        &mut children,
+        &mut pending,
+        &mut baseline,
+    );
+
+    let min_h = sizing::specified_size(
+        style.min_height,
+        cb.height,
+        style.box_sizing,
+        bp_v,
+        None,
+        0.0,
+    )
+    .unwrap_or(0.0);
+    let bottom_separated = border.bottom + padding.bottom > 0.0;
+    let collapse_through = !top_separated
+        && inner.resolved_at.is_none()
+        && !bottom_separated
+        && definite.unwrap_or(0.0) <= 0.0
+        && min_h <= 0.0;
+
+    let (border_top_y, content_h);
+    if collapse_through {
+        // Top and bottom margins adjoin (CSS 2 §8.3.1): the box sits where
+        // its top border edge would be; all margins carry on.
+        border_top_y = inner.hypothetical_y();
+        content_h = 0.0;
+        flow.strut = inner.strut;
+        flow.strut.push(mb);
+    } else {
+        border_top_y = if top_separated {
+            inner.resolved_at.unwrap_or(inner.cursor_y) - border.top - padding.top
+        } else if let Some(y) = inner.resolved_at {
+            y
+        } else {
+            // Empty but not collapsing through: resolve margins at its top.
+            let y = inner.hypothetical_y();
+            inner.cursor_y = y;
+            inner.strut = Strut::default();
+            inner.resolved_at = Some(y);
+            y
+        };
+        if flow.resolved_at.is_none() {
+            flow.resolved_at = Some(border_top_y);
+        }
+        let content_top = border_top_y + border.top + padding.top;
+        let auto_h = if definite.is_some() || bottom_separated {
+            inner.hypothetical_y() - content_top
+        } else {
+            inner.cursor_y - content_top
+        };
+        content_h = sizing::used_height_or_ratio(
+            &style,
+            cb.height,
+            bp_v,
+            auto_h.max(0.0),
+            h.content_width,
+            bp_h,
+        );
+        let carries =
+            definite.is_none() && !bottom_separated && content_h <= auto_h.max(0.0) + 0.001;
+        flow.cursor_y = content_top + content_h + border.bottom + padding.bottom;
+        flow.strut = if carries {
+            inner.strut
+        } else {
+            Strut::default()
+        };
+        flow.strut.push(mb);
+    }
+
+    let rect = Rect::new(
+        border_x,
+        border_top_y,
+        h.content_width + border.horizontal() + padding.horizontal(),
+        content_h + bp_v,
+    );
+    let mut frag = new_box_fragment(ctx, id, BoxFragmentKind::Block, rect, &h, (mt, mb));
+    for c in &mut children {
+        c.translate(-rect.x, -rect.y);
+    }
+    frag.children = children;
+    frag.baseline = baseline.map(|b| b - rect.y);
+    offset_pending(&mut pending, -rect.x, -rect.y);
+    let mut pending = positioned::resolve_pending(ctx, &mut frag, pending);
+    let (dx, dy) = relative_offset(&style, cb);
+    frag.translate(dx, dy);
+    offset_pending(&mut pending, frag.rect.x, frag.rect.y);
+    (frag, pending)
+}
+
+/// Whether in-flow block-level `id` is laid out as an independent
+/// formatting context root (or a replaced box). A fieldset with a rendered
+/// legend is one, so its legend can be placed in its border.
+fn is_in_flow_bfc_root(ctx: &LayoutContext<'_>, id: BoxId) -> bool {
+    let b = ctx.tree.get(id);
+    matches!(b.kind, BoxKind::Replaced(_))
+        || establishes_bfc(&b.style)
+        || !b.is_block_container()
+        || b.rendered_legend.is_some()
+}
+
+/// An in-flow block-level box that establishes a new BFC (or is replaced):
+/// its border box avoids floats (CSS 2 §9.5).
+fn layout_in_flow_bfc_root(
+    ctx: &mut LayoutContext<'_>,
+    id: BoxId,
+    bfc: &mut Bfc,
+    flow: &mut Flow,
+    cb_x: f32,
+    cb: Cb,
+) -> (BoxFragment, Vec<PendingAbs>) {
+    let style: Arc<ComputedValues> = ctx.tree.get(id).style.clone();
+    let replaced = match ctx.tree.get(id).kind {
+        BoxKind::Replaced(r) => Some(r),
+        _ => None,
+    };
+    let mt = sizing::lpa(style.margin.top, cb.width).unwrap_or(0.0);
+    let mb = sizing::lpa(style.margin.bottom, cb.width).unwrap_or(0.0);
+    flow.strut.push(mt);
+    if style.clear != rustomium_style::computed::Clear::None {
+        apply_clearance(&style, bfc, flow);
+    }
+    let mut y = flow.resolve();
+
+    let compute_h = |ctx: &mut LayoutContext<'_>, width: f32| -> Horizontal {
+        match &replaced {
+            Some(r) => {
+                let (w, _) = replaced::used_size(
+                    &style,
+                    r,
+                    Cb {
+                        width,
+                        height: cb.height,
+                        rtl: cb.rtl,
+                    },
+                );
+                replaced::block_level_horizontal(&style, width, w)
+            }
+            None => widths(ctx, id, width, cb.rtl, AutoWidth::Fill),
+        }
+    };
+    let mut h = compute_h(ctx, cb.width);
+    let mut x = cb_x;
+    if !bfc.floats.is_empty() {
+        let auto_width = sizing::width_is_auto(&style) && replaced.is_none();
+        for _ in 0..64 {
+            let (l, r) = bfc.floats.available(y, y + 1.0, cb_x, cb_x + cb.width);
+            if l <= cb_x + 0.01 && r >= cb_x + cb.width - 0.01 {
+                break;
+            }
+            let avail = (r - l).max(0.0);
+            if auto_width {
+                h = compute_h(ctx, avail);
+                x = l;
+                break;
+            }
+            let needed = h.content_width + h.border.horizontal() + h.padding.horizontal();
+            if needed <= avail + 0.01 {
+                x = l;
+                h.margin_left = h.margin_left.min(avail - needed).max(0.0);
+                break;
+            }
+            match bfc.floats.next_bottom_after(y) {
+                Some(nb) => y = nb,
+                None => break,
+            }
+        }
+        flow.cursor_y = y;
+    }
+
+    let (mut frag, mut pending) = match &replaced {
+        Some(r) => {
+            let (w, hgt) = replaced::used_size(&style, r, cb);
+            let rect = Rect::new(
+                0.0,
+                0.0,
+                w + h.border.horizontal() + h.padding.horizontal(),
+                hgt + h.border.vertical() + h.padding.vertical(),
+            );
+            let mut hh = h;
+            hh.content_width = w;
+            (
+                new_box_fragment(ctx, id, BoxFragmentKind::Replaced, rect, &hh, (mt, mb)),
+                Vec::new(),
+            )
+        }
+        None => layout_bfc_root(ctx, id, &h, cb, None, true),
+    };
+    frag.margin.top = mt;
+    frag.margin.bottom = mb;
+    let bx = x + h.margin_left;
+    frag.translate(bx, y);
+    flow.cursor_y = y + frag.rect.height;
+    flow.strut = Strut::default();
+    flow.strut.push(mb);
+    if style.overflow_x != Overflow::Visible || style.overflow_y != Overflow::Visible {
+        frag.baseline = None;
+    }
+    let (dx, dy) = relative_offset(&style, cb);
+    frag.translate(dx, dy);
+    offset_pending(&mut pending, frag.rect.x, frag.rect.y);
+    (frag, pending)
+}

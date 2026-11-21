@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Web fonts</title>
+<style>
+  /* The first source is missing: the WOFF2 one is used. */
+  @font-face { font-family: "Web Ahem"; src: url(missing.woff2) format("woff2"), url(ahem-subset.woff2) format("woff2"); }
+  /* Only uppercase letters come from this face. */
+  @font-face { font-family: "Upper"; src: url(ahem-subset.woff) format("woff"); unicode-range: U+41-5A; }
+  /* Never used: not fetched. */
+  @font-face { font-family: "Unused"; src: url(unused.woff2); }
+  body { margin: 20px; font: 20px sans-serif; }
+  p { margin: 0 0 12px; }
+  .a { font-family: "Web Ahem", sans-serif; color: #c00; }
+  .u { font-family: "Upper", sans-serif; color: #06c; }
+  .j { font-family: "JS Ahem", sans-serif; color: #090; }
+</style>
+<p class="a">Hello Ahem</p>
+<p class="u">UPPER lower</p>
+<p>Fallback text</p>
+<p class="j">Script font</p>
+<p id="status">pending</p>
+<script>
+  const face = new FontFace("JS Ahem", "url(ahem-subset.woff)");
+  document.fonts.add(face);
+  face.load().then(() => document.fonts.ready).then(() => {
+    document.getElementById("status").textContent =
+      "loaded " + face.status + " " + document.fonts.check('20px "JS Ahem"') + " " + document.fonts.status;
+  }, (e) => {
+    document.getElementById("status").textContent = "failed " + e;
+  });
+</script>

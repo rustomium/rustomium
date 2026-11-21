@@ -1,0 +1,6 @@
+# Pinned stable toolchain (PLT-005). Bump at most once per quarter, together with
+# `rust-version` in Cargo.toml.
+[toolchain]
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

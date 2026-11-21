@@ -1,0 +1,483 @@
+//! Renderer process main: hosts one site's documents.
+//!
+//! A renderer loads documents and turns them into display lists:
+//!
+//! ```text
+//! navigate(url) ─► fetch (network service) ─► encoding sniff ─► incremental HTML parse
+//!   (with script execution: rustomium_script::Page)
+//!   ─► <link rel=stylesheet>/@import fetches ─► Stylist
+//!   ─► <img>/<picture> fetches ─► decode (PNG/JPEG/GIF/WebP) ─► IntrinsicSizes/ImageProvider
+//!   ─► style ─► layout ─► paint ─► Frame (display list) ─► browser
+//! ```
+//!
+//! It runs as [`ProcessKind::Renderer`] through a [`ProcessLauncher`] and
+//! talks to the browser with the typed messages in [`protocol`]: navigate,
+//! stop, resize, scroll, pointer moves and clicks in; commits, titles, load
+//! states, frame notifications, hover/link requests out.
+//!
+//! **Processes.** [`spawn_site_renderer`] starts a renderer for one site
+//! ([`SiteLock`]) with its own site-locked network connection. With an
+//! out-of-process launcher (`rustomium_sandbox::OsProcessLauncher`) the
+//! renderer is a sandboxed process: the connection and a shared-memory
+//! frame buffer are transferred to it, and frames cross the boundary
+//! encoded (see [`remote`]). With [`rustomium_ipc::ThreadLauncher`]
+//! (`--single-process`, tests) things that need not cross a process
+//! boundary use an in-process handoff: the browser registers a
+//! [`NetClient`], a [`FrameSlot`] and a wake-up callback under a token, and
+//! the renderer claims them with its first message ([`ToRenderer::Init`]).
+//! Either way frames ([`Frame`]: an `Arc<DisplayList>` with fonts and
+//! images) end up in the handle's slot and are announced with
+//! [`FromRenderer::FrameReady`].
+//!
+//! Progressive rendering: the first frame is painted once the HTML is
+//! parsed (or after a short delay for slow documents) and the render-blocking
+//! stylesheets arrived (or timed out); later frames follow as images arrive
+//! or scripts change the DOM, throttled by the measured cost of a render.
+//! Viewport changes re-run style (media queries) and layout.
+//!
+//! **Scripts.** With JavaScript on ([`RendererOptions::javascript`]), each
+//! HTML document is a [`rustomium_script::Page`]: parser-inserted classic
+//! scripts (inline, external parser-blocking, `defer`, `async`), module
+//! scripts, `document.write`, `DOMContentLoaded`/`load` (which waits for
+//! images and stylesheets). The renderer thread drives the HTML event loop
+//! with a real clock (see `renderer.rs`), dispatches input events to the
+//! page (with default actions such as following links unless
+//! `preventDefault()` was called), answers layout queries from scripts with
+//! its current layout (forcing a synchronous restyle + relayout when the DOM
+//! changed), runs `fetch()`/XHR through the network service (which
+//! enforces CORS, including preflights), loads `@font-face` web fonts
+//! (`webfonts`), renders `<iframe>` documents inside their boxes
+//! (`frames`), and forwards navigations, history
+//! traversals, popups (only with a user gesture) and scrolls requested by
+//! scripts to the browser. Each script task has a wall-clock budget; a
+//! runaway script is stopped and reported, and the page keeps running.
+//! With JavaScript off, the parser's scripting flag is off, so `<noscript>`
+//! content shows.
+
+#![forbid(unsafe_code)]
+
+mod css_images;
+mod document;
+mod element_state;
+pub mod encoding;
+mod engine;
+mod forms;
+mod frames;
+mod headless;
+pub mod image_decode;
+mod loader;
+mod netapi;
+pub mod pages;
+pub mod protocol;
+pub mod remote;
+mod renderer;
+mod selection;
+pub mod srcset;
+pub mod svg;
+mod view;
+mod webfonts;
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
+
+use rustomium_gfx::{Color, DisplayList};
+use rustomium_ipc::os::SharedMemory;
+use rustomium_ipc::{ChildExit, ChildProcess, LaunchError, ProcessKind, ProcessLauncher};
+use rustomium_net::{NetClient, SiteLock};
+
+pub use headless::{LoadOutcome, load_blocking};
+pub use protocol::{
+    ClickModifiers, Disposition, EmbedderSettings, FromRenderer, LoadState, MouseButton,
+    NavigationId, PageCursor, RendererOptions, ToRenderer, Viewport,
+};
+pub use remote::FrameStats;
+pub use renderer::renderer_main;
+
+/// One rendered picture of a document.
+#[derive(Debug, Clone)]
+pub struct Frame {
+    /// Increasing frame number (matches [`FromRenderer::FrameReady`]).
+    pub id: u64,
+    /// The navigation that produced the document.
+    pub navigation: NavigationId,
+    /// The display list in document coordinates (CSS px).
+    pub list: Arc<DisplayList>,
+    /// Scrollable size of the document.
+    pub document_width: f32,
+    /// Scrollable height of the document.
+    pub document_height: f32,
+    /// The viewport the frame was laid out for.
+    pub viewport: Viewport,
+    /// Colour to fill the viewport with before drawing the list.
+    pub background: Color,
+    /// Areas (document coordinates) where wheel input scrolls a nested
+    /// frame instead of the document (scrollable iframes).
+    pub scroll_regions: Vec<rustomium_gfx::Rect>,
+}
+
+/// The latest frame of a renderer, shared between the renderer (writer) and
+/// the browser (reader). Newer frames replace unread older ones.
+#[derive(Clone, Default)]
+pub struct FrameSlot(Arc<Mutex<Option<Arc<Frame>>>>);
+
+impl fmt::Debug for FrameSlot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FrameSlot").finish_non_exhaustive()
+    }
+}
+
+impl FrameSlot {
+    /// Stores a new frame.
+    pub fn put(&self, frame: Arc<Frame>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(frame);
+    }
+
+    /// Takes the newest frame, if one arrived since the last call.
+    pub fn take(&self) -> Option<Arc<Frame>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
+/// Called by the renderer after it sent messages, so the browser's event
+/// loop can wake up and read them.
+pub type Waker = Arc<dyn Fn() + Send + Sync>;
+
+/// Where a renderer puts its frames.
+#[derive(Clone)]
+pub(crate) enum FrameSink {
+    /// The browser's slot (same process).
+    Slot(FrameSlot),
+    /// Encoded through the IPC layer (renderer process).
+    Remote(Arc<remote::RemoteFrames>),
+}
+
+impl FrameSink {
+    pub(crate) fn put(&self, frame: Arc<Frame>) {
+        match self {
+            FrameSink::Slot(slot) => slot.put(frame),
+            FrameSink::Remote(remote) => remote.put(&frame),
+        }
+    }
+
+    /// Where frame acknowledgements go (renderer processes).
+    pub(crate) fn acks(&self) -> Option<Arc<AtomicU64>> {
+        match self {
+            FrameSink::Slot(_) => None,
+            FrameSink::Remote(r) => Some(r.acks()),
+        }
+    }
+}
+
+/// Browser-side services a renderer may use.
+#[derive(Clone)]
+pub(crate) struct Resources {
+    pub(crate) net: NetClient,
+    pub(crate) frames: FrameSink,
+    pub(crate) waker: Option<Waker>,
+}
+
+static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
+static HANDOFF: Mutex<Option<HashMap<u64, Resources>>> = Mutex::new(None);
+
+fn register(resources: Resources) -> u64 {
+    let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
+    HANDOFF
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_with(HashMap::new)
+        .insert(token, resources);
+    token
+}
+
+pub(crate) fn claim(token: u64) -> Option<Resources> {
+    HANDOFF
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_mut()?
+        .remove(&token)
+}
+
+/// The browser's handle to a running renderer.
+pub struct RendererHandle {
+    child: ChildProcess<ToRenderer, FromRenderer>,
+    frames: FrameSlot,
+    /// Messages forwarded by the pump thread (renderer processes).
+    local: Option<mpsc::Receiver<FromRenderer>>,
+    /// Set when the renderer broke the rules (site lock, broken frames):
+    /// it is treated as crashed.
+    broken: Arc<AtomicBool>,
+    stats: Arc<Mutex<FrameStats>>,
+    lock: Option<SiteLock>,
+}
+
+impl fmt::Debug for RendererHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RendererHandle")
+            .field("child", &self.child)
+            .field("lock", &self.lock)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RendererHandle {
+    /// Sends a message; returns `false` if the renderer is gone.
+    pub fn send(&self, msg: ToRenderer) -> bool {
+        self.child.endpoint.sender.send(msg).is_ok()
+    }
+
+    fn next(
+        &self,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<Option<FromRenderer>, rustomium_ipc::RecvError> {
+        use rustomium_ipc::RecvError;
+        if self.broken.load(Ordering::Acquire) {
+            return Err(RecvError::Disconnected);
+        }
+        match (&self.local, timeout) {
+            (Some(rx), None) => match rx.try_recv() {
+                Ok(m) => Ok(Some(m)),
+                Err(mpsc::TryRecvError::Empty) => Ok(None),
+                Err(mpsc::TryRecvError::Disconnected) => Err(RecvError::Disconnected),
+            },
+            (Some(rx), Some(t)) => match rx.recv_timeout(t) {
+                Ok(m) => Ok(Some(m)),
+                Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
+                Err(mpsc::RecvTimeoutError::Disconnected) => Err(RecvError::Disconnected),
+            },
+            (None, None) => self.child.endpoint.receiver.try_recv(),
+            (None, Some(t)) => self.child.endpoint.receiver.recv_timeout(t),
+        }
+    }
+
+    /// The next validated message from the renderer, if one is queued.
+    /// `Err` means the renderer exited, crashed or was terminated.
+    pub fn try_recv(&self) -> Result<Option<FromRenderer>, rustomium_ipc::RecvError> {
+        use rustomium_ipc::Validate;
+        loop {
+            match self.next(None)? {
+                None => return Ok(None),
+                // A renderer is untrusted: drop invalid messages.
+                Some(msg) if msg.validate().is_ok() => return Ok(Some(msg)),
+                Some(_) => {}
+            }
+        }
+    }
+
+    /// Waits up to `timeout` for the next validated message.
+    pub fn recv_timeout(
+        &self,
+        timeout: std::time::Duration,
+    ) -> Result<Option<FromRenderer>, rustomium_ipc::RecvError> {
+        use rustomium_ipc::Validate;
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match self.next(Some(left))? {
+                None => return Ok(None),
+                Some(msg) if msg.validate().is_ok() => return Ok(Some(msg)),
+                Some(_) => {}
+            }
+        }
+    }
+
+    /// The renderer's frame slot.
+    pub fn frames(&self) -> &FrameSlot {
+        &self.frames
+    }
+
+    /// The site this renderer is locked to (`None` for renderers started
+    /// with [`spawn_renderer`]).
+    pub fn site_lock(&self) -> Option<&SiteLock> {
+        self.lock.as_ref()
+    }
+
+    /// Whether the renderer runs in its own OS process.
+    pub fn is_out_of_process(&self) -> bool {
+        self.child.is_out_of_process()
+    }
+
+    /// The renderer's OS process id (out-of-process renderers).
+    pub fn pid(&self) -> Option<u32> {
+        self.child.pid()
+    }
+
+    /// Frame transfer measurements (out-of-process renderers).
+    pub fn frame_stats(&self) -> FrameStats {
+        *self.stats.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Terminates the renderer at once (e.g. an unresponsive page). The
+    /// handle then reports it as gone. In-process renderers cannot be
+    /// killed; they are only disowned.
+    pub fn terminate(&self) {
+        self.broken.store(true, Ordering::Release);
+        self.child.killer().kill();
+    }
+
+    /// Asks the renderer to exit and waits for it.
+    pub fn shutdown(self) -> ChildExit {
+        let _ = self.child.endpoint.sender.send(ToRenderer::Shutdown);
+        self.child.join()
+    }
+}
+
+fn handle(child: ChildProcess<ToRenderer, FromRenderer>, frames: FrameSlot) -> RendererHandle {
+    RendererHandle {
+        child,
+        frames,
+        local: None,
+        broken: Arc::default(),
+        stats: Arc::default(),
+        lock: None,
+    }
+}
+
+/// Starts a renderer with `launcher`, giving it `net` for fetches.
+/// `waker` is called (from the renderer's thread) after it sends messages.
+///
+/// The renderer is not site-locked: use this for tests and tools; the
+/// browser uses [`spawn_site_renderer`].
+pub fn spawn_renderer(
+    launcher: &impl ProcessLauncher,
+    net: NetClient,
+    options: RendererOptions,
+    waker: Option<Waker>,
+) -> Result<RendererHandle, LaunchError> {
+    let frames = FrameSlot::default();
+    let child =
+        launcher.launch::<ToRenderer, FromRenderer>(ProcessKind::Renderer, renderer_main)?;
+    if child.is_out_of_process() {
+        return Err(LaunchError::new(
+            "an out-of-process renderer needs spawn_site_renderer",
+        ));
+    }
+    let token = register(Resources {
+        net,
+        frames: FrameSink::Slot(frames.clone()),
+        waker,
+    });
+    if child
+        .endpoint
+        .sender
+        .send(ToRenderer::Init {
+            token,
+            options,
+            remote: None,
+        })
+        .is_err()
+    {
+        claim(token);
+        return Err(LaunchError::new("renderer exited during startup"));
+    }
+    Ok(handle(child, frames))
+}
+
+/// Starts a renderer for documents of `lock`'s site with `launcher`.
+///
+/// The browser opens a new connection to the network service bound to the
+/// lock (`net` must be the browser's control client), so the renderer can
+/// only fetch as its own site (see [`rustomium_net::site_lock`]). If the
+/// service reports that the renderer broke its lock, the renderer is
+/// terminated and the handle reports it as crashed. With an out-of-process
+/// launcher the connection and a shared frame buffer are transferred to the
+/// new process ([`remote`]); `waker` is then called from the handle's pump
+/// thread.
+pub fn spawn_site_renderer(
+    launcher: &impl ProcessLauncher,
+    net: &NetClient,
+    lock: SiteLock,
+    options: RendererOptions,
+    waker: Option<Waker>,
+) -> Result<RendererHandle, LaunchError> {
+    let err = |e: std::io::Error| LaunchError::new(e.to_string());
+    let mut child =
+        launcher.launch::<ToRenderer, FromRenderer>(ProcessKind::Renderer, renderer_main)?;
+    let frames = FrameSlot::default();
+    let broken: Arc<AtomicBool> = Arc::default();
+    let stats: Arc<Mutex<FrameStats>> = Arc::default();
+    let killer = child.killer();
+    let watch = |connection| {
+        let (broken, killer) = (broken.clone(), killer.clone());
+        net.watch_connection(
+            connection,
+            Box::new(move |violation| {
+                if violation.is_some() {
+                    broken.store(true, Ordering::Release);
+                    killer.kill();
+                }
+            }),
+        );
+    };
+    let local = if child.is_out_of_process() {
+        let (connection, link) = net.connect_link(lock.clone()).map_err(err)?;
+        watch(connection);
+        let transferer = child.transferer().clone();
+        let shm = SharedMemory::create(remote::FRAME_BUFFER_SIZE).map_err(err)?;
+        let remote = remote::RemoteResources {
+            net: transferer.link(link).map_err(err)?,
+            frames: transferer.shared_memory(&shm).map_err(err)?,
+        };
+        let (tx, rx) = mpsc::channel();
+        let (_, dummy) = rustomium_ipc::channel(rustomium_ipc::Transport::InProcess);
+        let pump = remote::Pump {
+            receiver: std::mem::replace(&mut child.endpoint.receiver, dummy),
+            acks: child.endpoint.sender.clone(),
+            forward: tx,
+            slot: frames.clone(),
+            shm,
+            waker,
+            killer: killer.clone(),
+            stats: stats.clone(),
+            broken: broken.clone(),
+        };
+        std::thread::Builder::new()
+            .name("rustomium-renderer-pump".into())
+            .spawn(move || pump.run())
+            .map_err(err)?;
+        if child
+            .endpoint
+            .sender
+            .send(ToRenderer::Init {
+                token: 0,
+                options,
+                remote: Some(remote),
+            })
+            .is_err()
+        {
+            return Err(LaunchError::new("renderer exited during startup"));
+        }
+        Some(rx)
+    } else {
+        let (connection, client) = net.connect(lock.clone()).map_err(err)?;
+        watch(connection);
+        let token = register(Resources {
+            net: client,
+            frames: FrameSink::Slot(frames.clone()),
+            waker,
+        });
+        if child
+            .endpoint
+            .sender
+            .send(ToRenderer::Init {
+                token,
+                options,
+                remote: None,
+            })
+            .is_err()
+        {
+            claim(token);
+            return Err(LaunchError::new("renderer exited during startup"));
+        }
+        None
+    };
+    Ok(RendererHandle {
+        child,
+        frames,
+        local,
+        broken,
+        stats,
+        lock: Some(lock),
+    })
+}

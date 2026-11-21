@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Shadow DOM golden</title>
+<style>
+  body { margin: 16px; font: 16px sans-serif; background: #fff; }
+  .card { color: #333; }
+  /* Light-tree rule: beats the shadow tree's ::slotted() rule. */
+  .card [slot=title].important { color: #b00; }
+  x-card { margin-bottom: 12px; }
+  x-card:not(:defined) { visibility: hidden; }
+</style>
+</head>
+<body>
+  <x-card class="card">
+    <span slot="title">Custom element</span>
+    <p>Light-DOM paragraph projected into the default slot.</p>
+  </x-card>
+  <x-card class="card" accent="green">
+    <span slot="title" class="important">Second card (light-tree colour wins)</span>
+    <p>Another paragraph.</p>
+  </x-card>
+  <div id="dsd">
+    <template shadowrootmode="open">
+      <style>
+        :host { display: block; border: 3px dashed #36c; padding: 6px; }
+        b { color: #36c; }
+        ::slotted(i) { background: #fe8; }
+      </style>
+      <b>Declarative shadow root</b> &mdash; <slot></slot>
+    </template>
+    <i>slotted light text</i>
+  </div>
+  <script>
+    class XCard extends HTMLElement {
+      static observedAttributes = ['accent'];
+      constructor() {
+        super();
+        const root = this.attachShadow({ mode: 'open' });
+        root.innerHTML = `
+          <style>
+            :host { display: block; border: 2px solid var(--accent, #c60); padding: 8px; border-radius: 6px; }
+            :host([accent=green]) { --accent: #2a2; background: #efe; }
+            header { font-weight: bold; padding-bottom: 4px; border-bottom: 1px solid #ccc; }
+            ::slotted([slot=title]) { color: #c60; }
+            ::slotted(p) { margin: 6px 0 0; font-style: italic; }
+            .fallback { color: #999; }
+          </style>
+          <header><slot name="title"><span class="fallback">Untitled</span></slot></header>
+          <slot></slot>`;
+      }
+      attributeChangedCallback() {}
+    }
+    customElements.define('x-card', XCard);
+  </script>
+</body>
+</html>

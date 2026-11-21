@@ -1,0 +1,116 @@
+//! DOM node wrappers ("reflectors", decision D-05).
+//!
+//! A node's JS wrapper is a host object whose [`HostData::external`] is the
+//! node's [`NodeId`] and whose class is the node's most derived interface.
+//! The node stores the wrapper handle in its [`Reflector`] slot, so asking
+//! for the same node twice yields the same object (`node === node`). The GC
+//! hooks ([`super::gc`]) keep the two alive together.
+
+use rustomium_dom::{NodeId, Reflector};
+
+use super::{HostData, JsResult, ObjRef, ObjectKind, PropertyKey, Value, Vm, attrs};
+use crate::dom::events::EventTargetData;
+use crate::state::env;
+
+/// The wrapper of `id` (created on first use).
+pub fn wrap_node(vm: &mut Vm, id: NodeId) -> ObjRef {
+    let env = env(vm);
+    let (existing, spec) = {
+        let dom = env.dom.borrow();
+        if !dom.contains(id) {
+            drop(dom);
+            // Cannot happen for ids obtained from live wrappers; return a
+            // detached placeholder instead of panicking.
+            return vm.new_object();
+        }
+        (dom.reflector(id), crate::dom::html::spec_for_node(&dom, id))
+    };
+    if let Some(Reflector(bits)) = existing {
+        let o = ObjRef::from_bits(bits);
+        if vm
+            .host_data(o)
+            .is_some_and(|h| h.external == Some(id.to_bits()))
+        {
+            return o;
+        }
+    }
+    // Wrappers live in the realm of the node document's window.
+    let doc = env.dom.borrow().node_document(id);
+    let saved = vm.realm;
+    if let Some(w) = crate::frames::window_for_document(&env, doc) {
+        vm.realm = w.realm;
+    }
+    let proto = super::interface_proto(vm, spec);
+    let mut data = HostData::new(spec.class);
+    data.external = Some(id.to_bits());
+    data.payload = Some(Box::new(EventTargetData::default()));
+    let o = vm.new_object_with(Some(proto), ObjectKind::Host(Box::new(data)));
+    if super::install::has_unforgeables(spec) {
+        super::install::define_unforgeables(vm, o, spec);
+    }
+    vm.realm = saved;
+    env.dom
+        .borrow_mut()
+        .set_reflector(id, Some(Reflector(o.to_bits())));
+    o
+}
+
+/// Creates the wrapper of a node that was just created by a constructor
+/// with an explicit prototype (`new Text()`, subclassing).
+pub fn wrap_node_with_proto(vm: &mut Vm, id: NodeId, proto: ObjRef) -> ObjRef {
+    let o = wrap_node(vm, id);
+    vm.obj_mut(o).proto = Some(proto);
+    o
+}
+
+/// The node behind a wrapper.
+pub fn node_of_object(vm: &mut Vm, o: ObjRef) -> JsResult<NodeId> {
+    match vm.host_data(o).and_then(|h| h.external) {
+        Some(e) => Ok(NodeId::from_bits(e)),
+        None => Err(vm.type_error("Illegal invocation")),
+    }
+}
+
+/// The node behind a value, if it is a node wrapper.
+pub fn node_of_value(vm: &Vm, v: &Value) -> Option<NodeId> {
+    let Value::Object(o) = v else { return None };
+    let h = vm.host_data(*o)?;
+    if !h.class.is_a(&crate::generated::NODE_CLASS) {
+        return None;
+    }
+    h.external.map(NodeId::from_bits)
+}
+
+/// A per-wrapper cache for `[SameObject]` attributes (`classList`,
+/// `childNodes`, …): returns the cached value of `key` on node `id`'s
+/// wrapper, creating it with `make` on first use.
+pub fn cached(
+    vm: &mut Vm,
+    id: NodeId,
+    key: &str,
+    make: impl FnOnce(&mut Vm) -> JsResult<Value>,
+) -> JsResult<Value> {
+    let w = wrap_node(vm, id);
+    vm.root(&Value::Object(w));
+    let cache = match vm.host_data(w).and_then(|h| h.slots.first().cloned()) {
+        Some(Value::Object(c)) => c,
+        _ => {
+            let c = vm.new_object_with(None, ObjectKind::Ordinary);
+            if let Some(h) = vm.host_data_mut(w) {
+                if h.slots.is_empty() {
+                    h.slots.push(Value::Object(c));
+                } else {
+                    h.slots[0] = Value::Object(c);
+                }
+            }
+            c
+        }
+    };
+    let k = PropertyKey::from_static(key);
+    if let Some(v) = vm.ordinary_get_own(cache, &k).and_then(|d| d.value) {
+        return Ok(v);
+    }
+    let v = make(vm)?;
+    vm.define_value(cache, k, v.clone(), attrs::WEC);
+    Ok(v)
+}

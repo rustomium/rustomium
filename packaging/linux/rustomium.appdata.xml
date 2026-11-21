@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright The rustOmium contributors -->
+<component type="desktop-application">
+  <id>io.github.rustomium.rustomium</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+  <name>rustOmium</name>
+  <summary>Open-source web browser written in Rust</summary>
+  <description>
+    <p>
+      rustOmium is a desktop web browser with its own HTML/CSS rendering engine and its own
+      JavaScript engine, both written in Rust. Its user interface follows the familiar model of
+      tabs in the title bar and an omnibox.
+    </p>
+    <p>
+      Pages are rendered in sandboxed renderer processes, one per tab and site. This is an early
+      development build: many web features are still missing.
+    </p>
+  </description>
+  <launchable type="desktop-id">rustomium.desktop</launchable>
+  <developer id="io.github.rustomium">
+    <name>The rustOmium contributors</name>
+  </developer>
+  <url type="homepage">https://github.com/rustomium/rustomium</url>
+  <url type="bugtracker">https://github.com/rustomium/rustomium/issues</url>
+  <categories>
+    <category>Network</category>
+    <category>WebBrowser</category>
+  </categories>
+  <keywords>
+    <keyword>browser</keyword>
+    <keyword>web</keyword>
+  </keywords>
+  <provides>
+    <binary>rustomium</binary>
+    <mediatype>text/html</mediatype>
+    <mediatype>application/xhtml+xml</mediatype>
+    <mediatype>x-scheme-handler/http</mediatype>
+    <mediatype>x-scheme-handler/https</mediatype>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

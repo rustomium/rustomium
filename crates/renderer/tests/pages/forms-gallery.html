@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Form gallery</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 14px sans-serif; margin: 12px; background: Canvas; color: CanvasText; }
+  body { background: light-dark(#ffffff, #1e1e1e); color: light-dark(#111111, #eeeeee); }
+  .grid { display: flex; gap: 24px; }
+  .col { width: 370px; }
+  .row { margin: 0 0 9px 0; }
+  .row > b { display: inline-block; width: 92px; font-weight: normal; }
+  input:invalid, textarea:invalid { border-color: #d93025; }
+  .styled { border: 2px solid #7a3cff; border-radius: 8px; background: light-dark(#f4efff, #2b2340); padding: 4px 8px; }
+  .plain { appearance: none; width: 14px; height: 14px; border: 2px solid #888; background: light-dark(#eee, #444); }
+  .plain:checked { background: #e8710a; }
+  .accent { accent-color: #188038; }
+</style>
+</head>
+<body>
+<div class="grid">
+<div class="col">
+  <div class="row"><b>text</b><input value="Hello forms" autofocus style="caret-color: transparent"></div>
+  <div class="row"><b>placeholder</b><input placeholder="Search the web"></div>
+  <div class="row"><b>password</b><input type="password" value="secret"></div>
+  <div class="row"><b>email</b><input type="email" value="not-an-email"></div>
+  <div class="row"><b>number</b><input type="number" value="42" min="0" max="100" size="8"></div>
+  <div class="row"><b>disabled</b><input value="Disabled" disabled></div>
+  <div class="row"><b>required</b><input required placeholder="Required"></div>
+  <div class="row"><b>date</b><input type="date" value="2026-11-21" size="12"></div>
+  <div class="row"><b>styled</b><input class="styled" value="Author CSS"></div>
+  <div class="row"><b>textarea</b><textarea rows="3" cols="28">Multi-line text that wraps inside the text area and scrolls when it is too long.</textarea></div>
+  <div class="row"><b>range</b><input type="range" value="30"> <input type="range" class="accent" value="70" disabled></div>
+  <div class="row"><b>color</b><input type="color" value="#1a73e8"></div>
+</div>
+<div class="col">
+  <div class="row"><b>checkbox</b><input type="checkbox" checked> <input type="checkbox"> <input type="checkbox" checked disabled> <input type="checkbox" class="accent" checked> <input type="checkbox" class="plain" checked></div>
+  <div class="row"><b>radio</b><input type="radio" name="r" checked> <input type="radio" name="r"> <input type="radio" name="d" checked disabled> <input type="radio" class="accent" name="a" checked></div>
+  <div class="row"><b>buttons</b><input type="submit"> <input type="reset"> <button>Button</button> <button disabled>Off</button></div>
+  <div class="row"><b>select</b><select><option>First option</option><option selected>Second option</option></select> <select disabled><option>Disabled</option></select></div>
+  <div class="row"><b>list box</b><select size="4" multiple><optgroup label="Fruit"><option selected>Apple</option><option>Banana</option></optgroup><option selected>Cherry</option><option disabled>Date</option></select></div>
+  <div class="row"><b>progress</b><progress value="0.6"></progress> <progress></progress></div>
+  <div class="row"><b>meter</b><meter value="0.8"></meter> <meter value="0.5" low="0.6" high="0.9" optimum="1"></meter> <meter value="0.1" low="0.3" optimum="1"></meter></div>
+  <div class="row"><b>file</b><input type="file"></div>
+  <fieldset><legend>Fieldset</legend><label><input type="checkbox" checked> Remember me</label></fieldset>
+</div>
+</div>
+</body>
+</html>

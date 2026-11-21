@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>fetch</title></head>
+<body>
+<p id="out">waiting</p>
+<script>
+  var results = [];
+  function done(s) {
+    results.push(s);
+    if (results.length === 4) {
+      results.sort();
+      document.title = results.join(' | ');
+      document.getElementById('out').textContent = document.title;
+    }
+  }
+  fetch('data.json')
+    .then(function (r) { return r.json().then(function (j) { done('fetch:' + r.status + ':' + r.ok + ':' + j.greeting + ':' + j.n); }); })
+    .catch(function (e) { done('fetch:error:' + e); });
+  var xhr = new XMLHttpRequest();
+  xhr.open('GET', 'data.json');
+  xhr.responseType = 'json';
+  xhr.onload = function () { done('xhr:' + xhr.status + ':' + xhr.readyState + ':' + xhr.response.n); };
+  xhr.onerror = function () { done('xhr:error'); };
+  xhr.send();
+  fetch('missing-file.json').then(function () { done('missing:resolved'); }, function (e) { done('missing:' + e.name); });
+  fetch('https://example.invalid/x', { method: 'PUT' }).then(function () { done('cross:resolved'); }, function (e) { done('cross:' + e.name); });
+</script>
+</body>
+</html>

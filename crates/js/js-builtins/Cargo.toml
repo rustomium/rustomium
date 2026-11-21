@@ -1,0 +1,65 @@
+[package]
+name = "oxide-js-builtins"
+description = "ECMAScript standard library with optional Intl (ECMA-402) and Temporal (part of the oxide-js JavaScript engine)."
+version = "0.1.0-alpha.1"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+readme = "README.md"
+documentation = "https://docs.rs/oxide-js-builtins"
+keywords = ["javascript", "ecmascript", "intl", "temporal"]
+categories = ["compilers", "internationalization", "date-and-time"]
+
+[lints]
+workspace = true
+
+[features]
+default = ["intl", "temporal"]
+# ECMA-402 `Intl` and locale-sensitive `toLocale*` methods (ICU4X compiled data).
+intl = [
+    "dep:temporal_rs",
+    "dep:icu_calendar",
+    "dep:icu_casemap",
+    "dep:icu_collator",
+    "dep:icu_datetime",
+    "dep:icu_decimal",
+    "dep:icu_experimental",
+    "dep:icu_list",
+    "dep:icu_locale",
+    "dep:icu_plurals",
+    "dep:icu_segmenter",
+    "dep:icu_time",
+    "dep:fixed_decimal",
+    "dep:icu_pattern",
+    "dep:icu_provider",
+    "dep:tinystr",
+    "dep:writeable",
+]
+# The `Temporal` global (and the IANA time zone database used by `Date`).
+temporal = ["dep:temporal_rs"]
+
+[dependencies]
+oxide-js-vm.workspace = true
+oxide-js-regexp.workspace = true
+# Temporal calendar/time-zone arithmetic (project decision D-06).
+temporal_rs = { version = "0.2.6", default-features = false, features = ["compiled_data", "float64_representable_durations"], optional = true }
+# ECMA-402 `Intl` (ICU4X compiled data, JS-008; versions match temporal_rs's ICU4X 2.4).
+icu_calendar = { version = "2.4.0", default-features = false, features = ["compiled_data"], optional = true }
+icu_casemap = { version = "2.4.0", default-features = false, features = ["compiled_data"], optional = true }
+icu_collator = { version = "2.4.0", default-features = false, features = ["compiled_data"], optional = true }
+icu_datetime = { version = "~2.4.0", default-features = false, features = ["compiled_data", "unstable"], optional = true }
+icu_decimal = { version = "~2.4.0", default-features = false, features = ["compiled_data", "unstable"], optional = true }
+icu_experimental = { version = "0.7.0", default-features = false, features = ["compiled_data"], optional = true }
+icu_list = { version = "2.4.0", default-features = false, features = ["compiled_data"], optional = true }
+icu_locale = { version = "2.4.0", default-features = false, features = ["compiled_data"], optional = true }
+icu_plurals = { version = "~2.4.0", default-features = false, features = ["compiled_data", "unstable"], optional = true }
+icu_segmenter = { workspace = true, optional = true }
+icu_time = { version = "2.4.0", default-features = false, features = ["compiled_data"], optional = true }
+fixed_decimal = { version = "0.7.3", default-features = false, optional = true }
+icu_pattern = { version = "0.5.1", default-features = false, features = ["alloc"], optional = true }
+icu_provider = { version = "2.4.0", default-features = false, optional = true }
+tinystr = { version = "0.8.5", optional = true }
+writeable = { version = "0.6.4", optional = true }
+# Host time zone detection (falls back to UTC).
+iana-time-zone = "0.1.65"

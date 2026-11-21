@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>invalid</title>
+<style>body { margin: 0; font: 14px sans-serif; } input { position: absolute; left: 10px; top: 10px; caret-color: transparent; }</style>
+</head>
+<body>
+<form action="target.html"><input name="q" required autofocus></form>
+<script>
+  document.querySelector('input').addEventListener('invalid', (e) => {
+    document.title = 'invalid:' + e.target.name + ':' + e.target.validationMessage;
+  });
+</script>
+</body>
+</html>

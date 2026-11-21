@@ -1,0 +1,277 @@
+//! Out-of-process renderers: what replaces the in-process side channel.
+//!
+//! A renderer process gets, in [`ToRenderer::Init`], transfer tokens for
+//! ([`RemoteResources`]):
+//!
+//! - its own **site-locked network connection** (an OS link the browser
+//!   opened with [`NetClient::connect_link`] and moved into the network
+//!   service and into the renderer), and
+//! - a **shared memory frame buffer** created by the browser.
+//!
+//! Frames are encoded with [`ListEncoder`] (fonts and images by content
+//! hash, each crossing once per renderer) into a [`FramePacket`], written
+//! into the frame buffer and announced with
+//! [`FromRenderer::Frame`]`(`[`FrameData::Shared`]`)`; the browser copies the
+//! bytes out, acknowledges with [`ToRenderer::FrameAck`] (the buffer is free
+//! again), validates and decodes them ([`ListDecoder`]) and puts the
+//! [`Frame`] into the handle's [`crate::FrameSlot`]. A frame that arrives
+//! while the buffer is still busy, or that is larger than the buffer,
+//! travels inline in the message instead. The `FrameReady` message that
+//! follows reaches the tab exactly as in single-process mode.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::time::Instant;
+
+use rustomium_gfx::transfer::{ListDecoder, ListEncoder, WireList};
+use rustomium_gfx::{Color, Rect};
+use rustomium_ipc::os::{LinkEnd, SharedMemory, TransferToken};
+use rustomium_ipc::{Killer, Receiver, Sender};
+use rustomium_net::NetClient;
+use serde::{Deserialize, Serialize};
+
+use crate::protocol::{FromRenderer, NavigationId, ToRenderer, Viewport};
+use crate::{Frame, FrameSlot, Resources, Waker};
+
+/// Size of the shared frame buffer of one renderer process.
+pub const FRAME_BUFFER_SIZE: usize = 32 * 1024 * 1024;
+
+/// Resources of a renderer process (see the module documentation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteResources {
+    /// The renderer's site-locked network connection.
+    pub net: TransferToken,
+    /// The shared frame buffer.
+    pub frames: TransferToken,
+}
+
+/// How a frame's bytes travel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FrameData {
+    /// In the shared frame buffer, at offset 0.
+    Shared {
+        /// The frame number.
+        frame: u64,
+        /// Length of the encoded [`FramePacket`].
+        len: u64,
+    },
+    /// In the message.
+    Inline(Vec<u8>),
+    /// A frame could not be sent; resource caches start over.
+    Reset,
+}
+
+/// A frame as it crosses the process boundary.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FramePacket {
+    /// Frame number.
+    pub id: u64,
+    /// The navigation that produced the document.
+    pub navigation: NavigationId,
+    /// The encoded display list.
+    pub list: WireList,
+    /// Scrollable width.
+    pub document_width: f32,
+    /// Scrollable height.
+    pub document_height: f32,
+    /// The viewport the frame was laid out for.
+    pub viewport: Viewport,
+    /// Background colour.
+    pub background: Color,
+    /// Nested scroll areas.
+    pub scroll_regions: Vec<Rect>,
+    /// Time the renderer spent encoding the list, in µs.
+    pub encode_micros: u64,
+}
+
+/// The renderer side: encodes frames and sends them.
+pub(crate) struct RemoteFrames {
+    shm: SharedMemory,
+    out: Sender<FromRenderer>,
+    encoder: Mutex<ListEncoder>,
+    /// Last frame written to the shared buffer, and the last acknowledged.
+    in_buffer: AtomicU64,
+    acked: Arc<AtomicU64>,
+}
+
+impl RemoteFrames {
+    pub(crate) fn acks(&self) -> Arc<AtomicU64> {
+        self.acked.clone()
+    }
+
+    pub(crate) fn put(&self, frame: &Frame) {
+        let start = Instant::now();
+        let mut encoder = self.encoder.lock().unwrap_or_else(PoisonError::into_inner);
+        let list = encoder.encode(&frame.list);
+        let packet = FramePacket {
+            id: frame.id,
+            navigation: frame.navigation,
+            list,
+            document_width: frame.document_width,
+            document_height: frame.document_height,
+            viewport: frame.viewport,
+            background: frame.background,
+            scroll_regions: frame.scroll_regions.clone(),
+            encode_micros: start.elapsed().as_micros() as u64,
+        };
+        let Ok(bytes) = rustomium_ipc::wire::encode(&packet) else {
+            // Too large for any message: start the caches over.
+            *encoder = ListEncoder::new();
+            let _ = self.out.send(FromRenderer::Frame(FrameData::Reset));
+            return;
+        };
+        let free = self.acked.load(Ordering::Acquire) >= self.in_buffer.load(Ordering::Acquire);
+        let data = if free && bytes.len() <= self.shm.len() && self.shm.write(0, &bytes).is_ok() {
+            self.in_buffer.store(frame.id, Ordering::Release);
+            FrameData::Shared {
+                frame: frame.id,
+                len: bytes.len() as u64,
+            }
+        } else {
+            FrameData::Inline(bytes)
+        };
+        if self.out.send(FromRenderer::Frame(data)).is_err() {
+            // The browser is gone; the main loop notices.
+        }
+    }
+}
+
+/// Builds a renderer process's resources from its [`RemoteResources`].
+pub(crate) fn claim(r: RemoteResources, out: Sender<FromRenderer>) -> std::io::Result<Resources> {
+    let net = NetClient::from_endpoint(LinkEnd::claim(r.net)?.into_endpoint()?)?;
+    let shm = SharedMemory::claim(r.frames)?;
+    Ok(Resources {
+        net,
+        frames: crate::FrameSink::Remote(Arc::new(RemoteFrames {
+            shm,
+            out,
+            encoder: Mutex::new(ListEncoder::new()),
+            in_buffer: AtomicU64::new(0),
+            acked: Arc::new(AtomicU64::new(0)),
+        })),
+        waker: None,
+    })
+}
+
+/// Frame transfer measurements of one renderer, kept by the browser.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FrameStats {
+    /// Frames received.
+    pub frames: u64,
+    /// Frames that came through the shared buffer.
+    pub shared: u64,
+    /// Encoded bytes received (lists and resources).
+    pub bytes: u64,
+    /// Font file and pixel bytes among them.
+    pub resource_bytes: u64,
+    /// Largest encoded frame.
+    pub max_bytes: u64,
+    /// Total renderer-side encoding time, µs.
+    pub encode_micros: u64,
+    /// Total browser-side copy + decode time, µs.
+    pub decode_micros: u64,
+}
+
+impl std::fmt::Display for FrameStats {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let per = |v: u64| v.checked_div(self.frames).unwrap_or(0);
+        write!(
+            f,
+            "{} frames ({} via shared memory), {:.1} KiB total ({:.1} KiB fonts/images), \
+             largest {:.1} KiB, encode {:.2} ms/frame, copy+decode {:.2} ms/frame",
+            self.frames,
+            self.shared,
+            self.bytes as f64 / 1024.0,
+            self.resource_bytes as f64 / 1024.0,
+            self.max_bytes as f64 / 1024.0,
+            per(self.encode_micros) as f64 / 1000.0,
+            per(self.decode_micros) as f64 / 1000.0,
+        )
+    }
+}
+
+/// The browser side of one renderer process: reads its messages, turns
+/// frames into [`Frame`]s and forwards everything else.
+pub(crate) struct Pump {
+    pub(crate) receiver: Receiver<FromRenderer>,
+    pub(crate) acks: Sender<ToRenderer>,
+    pub(crate) forward: mpsc::Sender<FromRenderer>,
+    pub(crate) slot: FrameSlot,
+    pub(crate) shm: SharedMemory,
+    pub(crate) waker: Option<Waker>,
+    pub(crate) killer: Killer,
+    pub(crate) stats: Arc<Mutex<FrameStats>>,
+    pub(crate) broken: Arc<AtomicBool>,
+}
+
+impl Pump {
+    pub(crate) fn run(self) {
+        let mut decoder = ListDecoder::new();
+        while let Ok(msg) = self.receiver.recv() {
+            let FromRenderer::Frame(data) = msg else {
+                if self.forward.send(msg).is_err() {
+                    return;
+                }
+                if let Some(w) = &self.waker {
+                    w();
+                }
+                continue;
+            };
+            let start = Instant::now();
+            let (bytes, shared) = match data {
+                FrameData::Shared { frame, len } => {
+                    let bytes = usize::try_from(len)
+                        .ok()
+                        .and_then(|len| self.shm.read(0, len).ok());
+                    // The buffer is ours to read until we acknowledge.
+                    let _ = self.acks.send(ToRenderer::FrameAck { frame });
+                    (bytes, true)
+                }
+                FrameData::Inline(bytes) => (Some(bytes), false),
+                FrameData::Reset => {
+                    decoder = ListDecoder::new();
+                    continue;
+                }
+            };
+            let frame = bytes.as_deref().and_then(|b| {
+                let packet: FramePacket = rustomium_ipc::wire::decode(b).ok()?;
+                let resource_bytes = packet.list.resource_bytes();
+                let encode = packet.encode_micros;
+                let list = decoder.decode(packet.list).ok()?;
+                Some((
+                    Frame {
+                        id: packet.id,
+                        navigation: packet.navigation,
+                        list: Arc::new(list),
+                        document_width: packet.document_width,
+                        document_height: packet.document_height,
+                        viewport: packet.viewport.sanitized(),
+                        background: packet.background,
+                        scroll_regions: packet.scroll_regions,
+                    },
+                    b.len() as u64,
+                    resource_bytes as u64,
+                    encode,
+                ))
+            });
+            let Some((frame, len, resource_bytes, encode)) = frame else {
+                // A renderer that sends broken frames is compromised or
+                // buggy: terminate it (the tab shows the crash page).
+                self.broken.store(true, Ordering::Release);
+                self.killer.kill();
+                return;
+            };
+            {
+                let mut s = self.stats.lock().unwrap_or_else(PoisonError::into_inner);
+                s.frames += 1;
+                s.shared += u64::from(shared);
+                s.bytes += len;
+                s.resource_bytes += resource_bytes;
+                s.max_bytes = s.max_bytes.max(len);
+                s.encode_micros += encode;
+                s.decode_micros += start.elapsed().as_micros() as u64;
+            }
+            self.slot.put(Arc::new(frame));
+        }
+    }
+}

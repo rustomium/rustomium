@@ -1,0 +1,102 @@
+//! Per-layout-pass state: the box tree, the font context and caches.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use rustomium_style::computed::ComputedValues;
+use rustomium_text::{FontContext, FontMetrics, TextStyle};
+
+use crate::box_tree::{BoxId, BoxTree};
+use crate::fonts::text_style;
+use crate::inline::Prepared;
+
+/// Text style and primary-font metrics of a computed `Font`.
+#[derive(Debug)]
+pub(crate) struct FontInfo {
+    pub(crate) style: TextStyle,
+    pub(crate) metrics: FontMetrics,
+}
+
+impl FontInfo {
+    /// `normal` line height (ascent + descent + line gap).
+    pub(crate) fn normal_line_height(&self) -> f32 {
+        self.metrics.line_height()
+    }
+}
+
+/// Min-content and max-content inline sizes of a box's border box.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(crate) struct IntrinsicSizes {
+    pub(crate) min: f32,
+    pub(crate) max: f32,
+}
+
+pub(crate) struct LayoutContext<'a> {
+    pub(crate) tree: &'a BoxTree,
+    pub(crate) fonts: &'a mut FontContext,
+
+    font_cache: HashMap<usize, Rc<FontInfo>>,
+    pub(crate) intrinsic_cache: HashMap<BoxId, IntrinsicSizes>,
+    pub(crate) prepared_cache: HashMap<BoxId, Rc<Prepared>>,
+    pub(crate) table_cache: HashMap<BoxId, Rc<crate::table::TableData>>,
+    /// See `flex::depends_on_definite_height`.
+    pub(crate) height_dependency: HashMap<BoxId, bool>,
+    /// Tracks a parent grid passes to a subgrid (rows, columns) while the
+    /// subgrid item is laid out (see `grid`).
+    pub(crate) subgrid: HashMap<BoxId, [Option<Rc<crate::grid::SubgridAxis>>; 2]>,
+    /// Fieldset legend gaps (see `FragmentTree::legend_gaps`).
+    pub(crate) legend_gaps: HashMap<rustomium_dom::NodeId, crate::fragment::LegendGap>,
+}
+
+impl<'a> LayoutContext<'a> {
+    pub(crate) fn new(tree: &'a BoxTree, fonts: &'a mut FontContext) -> Self {
+        Self {
+            tree,
+            fonts,
+
+            font_cache: HashMap::new(),
+            intrinsic_cache: HashMap::new(),
+            prepared_cache: HashMap::new(),
+            table_cache: HashMap::new(),
+            height_dependency: HashMap::new(),
+            subgrid: HashMap::new(),
+            legend_gaps: HashMap::new(),
+        }
+    }
+
+    /// Font information for `style.font` (cached per `Arc<Font>` identity;
+    /// styles outlive the layout pass, so pointers are stable).
+    pub(crate) fn font_info(&mut self, style: &ComputedValues) -> Rc<FontInfo> {
+        let key = Arc::as_ptr(&style.font) as *const () as usize;
+        if let Some(info) = self.font_cache.get(&key) {
+            return info.clone();
+        }
+        let ts = text_style(&style.font);
+        let mut metrics = self.fonts.metrics(&ts);
+        // Whole-pixel ascent, descent and line gap, as Blink does
+        // (`SimpleFontData`), so `line-height: normal` lines and the boxes
+        // after them sit on the pixel grid and paint without seams.
+        metrics.ascent = metrics.ascent.round();
+        metrics.descent = metrics.descent.round();
+        metrics.line_gap = metrics.line_gap.round();
+        let info = Rc::new(FontInfo { style: ts, metrics });
+        self.font_cache.insert(key, info.clone());
+        info
+    }
+
+    /// The used `line-height` of `style` in px.
+    pub(crate) fn line_height(&mut self, style: &ComputedValues) -> f32 {
+        let info = self.font_info(style);
+        let lh = style.line_height_px(info.normal_line_height());
+        if lh.is_finite() { lh.max(0.0) } else { 0.0 }
+    }
+}
+
+impl std::fmt::Debug for LayoutContext<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LayoutContext")
+            .field("boxes", &self.tree.len())
+            .finish_non_exhaustive()
+    }
+}

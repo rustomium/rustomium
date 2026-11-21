@@ -1,0 +1,996 @@
+//! The agent: heap, realms, frames, job queue and GC integration.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use oxide_js_gc::{Heap, PersistentRoots, RootStack};
+
+use crate::heap::{Cell, DeclEnv, Env, EnvKind, trace_frame, trace_value};
+use crate::interp::Frame;
+use crate::object::{CallCtx, JsObject, NativeData, NativeFn, ObjectKind, Reaction, RealmId};
+use crate::realm::{Intrinsics, Realm, WellKnownSymbols};
+use crate::shape::{Shapes, Slot, attrs};
+use crate::value::{EnvRef, JsStr, ObjRef, PropertyKey, Symbol, Value};
+
+/// Why execution was stopped without a catchable exception.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Halt {
+    /// The step budget was exhausted.
+    StepLimit,
+    /// The heap limit was reached.
+    HeapLimit,
+    /// [`Vm::interrupt_handle`] was set.
+    Interrupted,
+}
+
+/// An abrupt completion propagating through Rust code.
+#[derive(Debug, Clone)]
+pub enum Throw {
+    /// A thrown JS value (catchable).
+    Value(Value),
+    /// Termination (not catchable by scripts).
+    Halt(Halt),
+}
+
+/// Result of an operation that may throw.
+pub type JsResult<T> = Result<T, Throw>;
+
+/// Native error constructors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorType {
+    /// `Error`
+    Error,
+    /// `TypeError`
+    Type,
+    /// `RangeError`
+    Range,
+    /// `ReferenceError`
+    Reference,
+    /// `SyntaxError`
+    Syntax,
+    /// `EvalError`
+    Eval,
+    /// `URIError`
+    Uri,
+}
+
+/// A pending job ([§9.5 Jobs](https://tc39.es/ecma262/#sec-jobs)).
+#[derive(Debug, Clone)]
+pub enum Job {
+    /// NewPromiseReactionJob.
+    Reaction {
+        /// The reaction.
+        reaction: Reaction,
+        /// Settlement value.
+        argument: Value,
+    },
+    /// NewPromiseResolveThenableJob.
+    ResolveThenable {
+        /// Promise to resolve.
+        promise: Value,
+        /// The thenable.
+        thenable: Value,
+        /// Its `then` method.
+        then: Value,
+    },
+    /// A host callback.
+    Callback {
+        /// Function.
+        f: Value,
+        /// Arguments.
+        args: Vec<Value>,
+    },
+}
+
+/// Host hooks.
+#[derive(Clone, Copy)]
+pub struct HostHooks {
+    /// Installs the built-ins into a new realm (called by [`Vm::create_realm`]).
+    pub init_realm: fn(&mut Vm, RealmId),
+    /// Called for `print(…)` output and similar host logging.
+    pub print: Option<fn(&mut Vm, &str)>,
+}
+
+impl std::fmt::Debug for HostHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HostHooks")
+    }
+}
+
+fn no_init(_: &mut Vm, _: RealmId) {}
+
+/// Marks values (and reports external ids) on behalf of [`GcHooks`].
+pub struct GcMarker<'a> {
+    tracer: &'a mut oxide_js_gc::Tracer,
+}
+
+impl std::fmt::Debug for GcMarker<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GcMarker")
+    }
+}
+
+impl GcMarker<'_> {
+    /// Marks a value as reachable.
+    pub fn mark(&mut self, v: &Value) {
+        trace_value(v, self.tracer);
+    }
+
+    /// Marks an object as reachable.
+    pub fn mark_object(&mut self, o: ObjRef) {
+        self.tracer.mark(o.0);
+    }
+
+    /// Reports an external id as reachable (it is passed back to
+    /// [`GcHooks::trace_external`]).
+    pub fn external(&mut self, id: u64) {
+        self.tracer.external(id);
+    }
+}
+
+/// Embedder hooks into garbage collection (installed in [`Vm::gc_hooks`]).
+///
+/// A collection marks the VM's roots plus [`GcHooks::roots`], then
+/// repeatedly hands the external ids reported by marked host objects
+/// ([`crate::HostData::external`]) to [`GcHooks::trace_external`] until no new
+/// ones appear, sweeps, and finally calls [`GcHooks::after_collection`].
+pub trait GcHooks: std::fmt::Debug {
+    /// Whether a collection may run now. Returning false skips it (the next
+    /// safepoint tries again).
+    fn can_collect(&self) -> bool {
+        true
+    }
+    /// Marks extra roots held by the embedder.
+    fn roots(&mut self, marker: &mut GcMarker<'_>);
+    /// Called with external ids reported by newly marked host objects (each
+    /// id may be reported more than once). Mark what they keep alive.
+    fn trace_external(&mut self, ids: &[u64], marker: &mut GcMarker<'_>);
+    /// Called after sweeping. `is_live` tells whether an object survived.
+    fn after_collection(&mut self, is_live: &dyn Fn(ObjRef) -> bool);
+}
+
+/// One ECMAScript agent.
+pub struct Vm {
+    pub(crate) heap: Heap<Cell>,
+    /// Hidden classes.
+    pub shapes: Shapes,
+    /// All realms (never freed).
+    pub realms: Vec<Realm>,
+    /// The current realm.
+    pub realm: RealmId,
+    pub(crate) frames: Vec<Frame>,
+    pub(crate) roots: RootStack<Value>,
+    /// Long-lived embedder roots.
+    pub persistent: PersistentRoots<Value>,
+    pub(crate) jobs: VecDeque<Job>,
+    /// Well-known symbols.
+    pub symbols: WellKnownSymbols,
+    /// The `Symbol.for` registry.
+    pub symbol_registry: HashMap<JsStr, Symbol>,
+    /// Output of the host `print` function.
+    pub printed: Vec<String>,
+    /// Remaining steps before [`Halt::StepLimit`] (`u64::MAX` = unlimited).
+    pub steps_left: u64,
+    pub(crate) interrupt: Arc<AtomicBool>,
+    pub(crate) stack_base: usize,
+    /// Maximum native stack (bytes) used by nested calls before a
+    /// RangeError.
+    pub stack_limit: usize,
+    /// Maximum interpreter frames.
+    pub max_frames: usize,
+    /// Host hooks.
+    pub hooks: HostHooks,
+    /// Module records.
+    pub modules: Vec<crate::module::ModuleRecord>,
+    /// Scripts (for `[[ScriptOrModule]]` of dynamic import).
+    pub scripts: Vec<crate::module::ScriptRecord>,
+    /// Module loader: maps (referrer path, specifier) to source text.
+    pub module_loader: Option<crate::module::ModuleLoader>,
+    pub(crate) gc_count: usize,
+    /// Arbitrary host data keyed by name (e.g. the test262 `$262` agent).
+    pub host_data: HashMap<&'static str, Value>,
+    /// Path used as the referrer for `import()` in scripts.
+    pub script_path: String,
+    /// Maximum live heap cells before [`Halt::HeapLimit`].
+    pub heap_limit: Option<usize>,
+    /// Embedder GC hooks (tracing of data outside the heap).
+    pub gc_hooks: Option<Box<dyn GcHooks>>,
+    /// Arbitrary embedder state, reachable from native functions (see
+    /// [`Vm::embedder`]).
+    pub embedder: Option<std::rc::Rc<dyn std::any::Any>>,
+    /// Stack trace captured where a value without `[[ErrorData]]` was last
+    /// thrown by a `throw` statement (for hosts reporting uncaught
+    /// exceptions).
+    pub last_throw_stack: Option<Box<crate::stack::ErrorStack>>,
+}
+
+impl std::fmt::Debug for Vm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Vm")
+            .field("heap", &self.heap)
+            .field("realms", &self.realms.len())
+            .field("frames", &self.frames.len())
+            .finish()
+    }
+}
+
+#[inline(never)]
+pub(crate) fn stack_position() -> usize {
+    let probe = 0u8;
+    std::hint::black_box(&probe) as *const u8 as usize
+}
+
+impl Default for Vm {
+    fn default() -> Self {
+        Self::new(HostHooks {
+            init_realm: no_init,
+            print: None,
+        })
+    }
+}
+
+impl Vm {
+    /// Creates an agent with no realms.
+    pub fn new(hooks: HostHooks) -> Vm {
+        Vm {
+            heap: Heap::new(),
+            shapes: Shapes::default(),
+            realms: Vec::new(),
+            realm: 0,
+            frames: Vec::new(),
+            roots: RootStack::default(),
+            persistent: PersistentRoots::default(),
+            jobs: VecDeque::new(),
+            symbols: WellKnownSymbols::default(),
+            symbol_registry: HashMap::new(),
+            printed: Vec::new(),
+            steps_left: u64::MAX,
+            interrupt: Arc::new(AtomicBool::new(false)),
+            stack_base: stack_position(),
+            stack_limit: 4 * 1024 * 1024,
+            max_frames: 20_000,
+            hooks,
+            modules: Vec::new(),
+            scripts: Vec::new(),
+            module_loader: None,
+            gc_count: 0,
+            host_data: HashMap::new(),
+            script_path: String::new(),
+            heap_limit: None,
+            gc_hooks: None,
+            embedder: None,
+            last_throw_stack: None,
+        }
+    }
+
+    /// The embedder state, if it is a `T`.
+    pub fn embedder<T: 'static>(&self) -> Option<std::rc::Rc<T>> {
+        self.embedder.clone()?.downcast().ok()
+    }
+
+    /// Whether `r` refers to a live object (not collected, not an
+    /// environment).
+    pub fn is_live_object(&self, r: ObjRef) -> bool {
+        matches!(self.heap.try_get(r.0), Some(Cell::Object(_)))
+    }
+
+    /// Borrows an object, or `None` if `r` is stale.
+    pub fn try_obj(&self, r: ObjRef) -> Option<&JsObject> {
+        match self.heap.try_get(r.0) {
+            Some(Cell::Object(o)) => Some(o),
+            _ => None,
+        }
+    }
+
+    /// The host data of `o`, if it is a host object.
+    pub fn host_data(&self, o: ObjRef) -> Option<&crate::object::HostData> {
+        match &self.try_obj(o)?.kind {
+            ObjectKind::Host(h) => Some(h),
+            _ => None,
+        }
+    }
+
+    /// The host data of `o`, mutably.
+    pub fn host_data_mut(&mut self, o: ObjRef) -> Option<&mut crate::object::HostData> {
+        match self.heap.try_get(o.0) {
+            Some(Cell::Object(_)) => {}
+            _ => return None,
+        }
+        match &mut self.obj_mut(o).kind {
+            ObjectKind::Host(h) => Some(h),
+            _ => None,
+        }
+    }
+
+    /// A handle that can be set from another thread to stop execution with
+    /// [`Halt::Interrupted`].
+    pub fn interrupt_handle(&self) -> Arc<AtomicBool> {
+        self.interrupt.clone()
+    }
+
+    /// Re-anchors the native stack measurement at the current position.
+    pub fn reset_stack_base(&mut self) {
+        self.stack_base = stack_position();
+    }
+
+    /// Enables GC stress mode (collect at every safepoint).
+    pub fn set_gc_stress(&mut self, on: bool) {
+        self.heap.set_stress(on);
+    }
+
+    /// Sets a maximum number of live heap cells (checked at safepoints).
+    pub fn set_heap_limit(&mut self, cells: Option<usize>) {
+        self.heap_limit = cells;
+    }
+
+    /// Number of live heap cells.
+    pub fn heap_live(&self) -> usize {
+        self.heap.stats().live
+    }
+
+    // ------------------------------------------------------------ heap
+
+    /// Allocates an object. In native code the new object is rooted until
+    /// the native call returns.
+    pub fn alloc(&mut self, obj: JsObject) -> ObjRef {
+        let h = self.heap.alloc(Cell::Object(obj));
+        let r = ObjRef(h);
+        self.roots.push(Value::Object(r));
+        r
+    }
+
+    pub(crate) fn alloc_env(&mut self, env: Env) -> EnvRef {
+        EnvRef(self.heap.alloc(Cell::Env(env)))
+    }
+
+    /// Borrows an object.
+    pub fn obj(&self, r: ObjRef) -> &JsObject {
+        match self.heap.get(r.0) {
+            Cell::Object(o) => o,
+            Cell::Env(_) => unreachable!("object handle refers to an environment"),
+        }
+    }
+
+    /// Mutably borrows an object.
+    pub fn obj_mut(&mut self, r: ObjRef) -> &mut JsObject {
+        match self.heap.get_mut(r.0) {
+            Cell::Object(o) => o,
+            Cell::Env(_) => unreachable!("object handle refers to an environment"),
+        }
+    }
+
+    pub(crate) fn env(&self, r: EnvRef) -> &Env {
+        match self.heap.get(r.0) {
+            Cell::Env(e) => e,
+            Cell::Object(_) => unreachable!("environment handle refers to an object"),
+        }
+    }
+
+    pub(crate) fn env_mut(&mut self, r: EnvRef) -> &mut Env {
+        match self.heap.get_mut(r.0) {
+            Cell::Env(e) => e,
+            Cell::Object(_) => unreachable!("environment handle refers to an object"),
+        }
+    }
+
+    pub(crate) fn new_decl_env(
+        &mut self,
+        parent: Option<EnvRef>,
+        scope: std::rc::Rc<oxide_js_bytecode::code::ScopeInfo>,
+    ) -> EnvRef {
+        let slots = scope
+            .kinds
+            .iter()
+            .map(|k| {
+                if k.is_lexical()
+                    || matches!(
+                        k,
+                        oxide_js_bytecode::code::BindKind::ClassInner
+                            | oxide_js_bytecode::code::BindKind::Import
+                    )
+                {
+                    Value::Empty
+                } else {
+                    Value::Undefined
+                }
+            })
+            .collect();
+        self.alloc_env(Env {
+            parent,
+            kind: EnvKind::Decl(DeclEnv {
+                scope,
+                slots,
+                dynamic: Vec::new(),
+                imports: Vec::new(),
+            }),
+        })
+    }
+
+    /// Roots a value until the current native call returns.
+    pub fn root(&mut self, v: &Value) {
+        if let Value::Object(_) = v {
+            self.roots.push(v.clone());
+        }
+    }
+
+    /// The height of the temporary root stack (values rooted by
+    /// [`Vm::alloc`], [`Vm::root`] and returned from calls). Embedders that
+    /// call into the VM outside of a native function (where nothing pops
+    /// these roots) record a mark before and pass it to
+    /// [`Vm::truncate_roots`] afterwards, once every value they still need
+    /// is rooted elsewhere (e.g. in [`Vm::persistent`]).
+    pub fn root_stack_mark(&self) -> usize {
+        self.roots.mark()
+    }
+
+    /// Drops the temporary roots above `mark` (from
+    /// [`Vm::root_stack_mark`]). Objects only reachable from those roots may
+    /// be collected at the next safepoint.
+    pub fn truncate_roots(&mut self, mark: usize) {
+        self.roots.truncate(mark);
+    }
+
+    pub(crate) fn roots_mark(&self) -> usize {
+        self.roots.mark()
+    }
+
+    pub(crate) fn roots_truncate(&mut self, mark: usize) {
+        self.roots.truncate(mark);
+    }
+
+    /// Runs a garbage collection now. Only call at a safepoint (no unrooted
+    /// handles in Rust locals).
+    pub fn collect_garbage(&mut self) {
+        let mut hooks = self.gc_hooks.take();
+        if hooks.as_ref().is_some_and(|h| !h.can_collect()) {
+            self.gc_hooks = hooks;
+            return;
+        }
+        let Vm {
+            heap,
+            realms,
+            frames,
+            roots,
+            persistent,
+            jobs,
+            modules,
+            host_data,
+            ..
+        } = self;
+        let mut collection = heap.begin_collection(|t| {
+            if let Some(h) = hooks.as_mut() {
+                h.roots(&mut GcMarker { tracer: t });
+            }
+            for r in realms.iter() {
+                r.trace(t);
+            }
+            for f in frames.iter() {
+                trace_frame(f, t);
+            }
+            for v in roots.iter() {
+                trace_value(v, t);
+            }
+            for v in persistent.iter() {
+                trace_value(v, t);
+            }
+            for v in host_data.values() {
+                trace_value(v, t);
+            }
+            for j in jobs.iter() {
+                match j {
+                    Job::Reaction { reaction, argument } => {
+                        trace_value(argument, t);
+                        if let Some(h) = &reaction.handler {
+                            trace_value(h, t);
+                        }
+                        if let Some((a, b, c)) = &reaction.capability {
+                            trace_value(a, t);
+                            trace_value(b, t);
+                            trace_value(c, t);
+                        }
+                    }
+                    Job::ResolveThenable {
+                        promise,
+                        thenable,
+                        then,
+                    } => {
+                        trace_value(promise, t);
+                        trace_value(thenable, t);
+                        trace_value(then, t);
+                    }
+                    Job::Callback { f, args } => {
+                        trace_value(f, t);
+                        for a in args {
+                            trace_value(a, t);
+                        }
+                    }
+                }
+            }
+            for m in modules.iter() {
+                m.trace(t);
+            }
+        });
+        loop {
+            let ids = collection.take_externals();
+            if ids.is_empty() {
+                break;
+            }
+            match hooks.as_mut() {
+                Some(h) => collection.with_tracer(|t| {
+                    h.trace_external(&ids, &mut GcMarker { tracer: t });
+                }),
+                None => break,
+            }
+        }
+        collection.finish();
+        if let Some(h) = hooks.as_mut() {
+            let heap = &self.heap;
+            h.after_collection(&|o: ObjRef| matches!(heap.try_get(o.0), Some(Cell::Object(_))));
+        }
+        self.gc_hooks = hooks;
+        self.gc_count += 1;
+    }
+
+    /// Safepoint: collects if the heap asks for it.
+    pub(crate) fn maybe_gc(&mut self) {
+        if self.heap.should_collect() {
+            self.collect_garbage();
+        }
+    }
+
+    /// Checks the step budget and interrupt flag.
+    pub(crate) fn check_halt(&mut self) -> JsResult<()> {
+        if self.interrupt.load(Ordering::Relaxed) {
+            return Err(Throw::Halt(Halt::Interrupted));
+        }
+        Ok(())
+    }
+
+    /// Consumes `n` steps of the budget (for long-running built-ins).
+    pub fn tick(&mut self, n: u64) -> JsResult<()> {
+        if self.steps_left != u64::MAX {
+            if self.steps_left <= n {
+                self.steps_left = 0;
+                return Err(Throw::Halt(Halt::StepLimit));
+            }
+            self.steps_left -= n;
+        }
+        if self.interrupt.load(Ordering::Relaxed) {
+            return Err(Throw::Halt(Halt::Interrupted));
+        }
+        Ok(())
+    }
+
+    /// Native stack guard: RangeError when nested too deeply.
+    pub fn check_stack(&mut self) -> JsResult<()> {
+        if stack_position().abs_diff(self.stack_base) > self.stack_limit
+            || self.frames.len() > self.max_frames
+        {
+            return Err(self.throw_error(ErrorType::Range, "Maximum call stack size exceeded"));
+        }
+        Ok(())
+    }
+
+    // ---------------------------------------------------------- realms
+
+    /// The current realm.
+    pub fn current_realm(&self) -> &Realm {
+        &self.realms[self.realm as usize]
+    }
+
+    /// Intrinsics of the current realm.
+    pub fn intrinsics(&self) -> &Intrinsics {
+        &self.realms[self.realm as usize].intrinsics
+    }
+
+    /// Mutable intrinsics of the current realm (realm setup).
+    pub fn intrinsics_mut(&mut self) -> &mut Intrinsics {
+        let r = self.realm as usize;
+        &mut self.realms[r].intrinsics
+    }
+
+    /// An extra intrinsic registered by name in the current realm.
+    pub fn intrinsic(&self, name: &str) -> Option<ObjRef> {
+        self.intrinsics().extra.get(name).copied()
+    }
+
+    /// Creates a realm with fresh intrinsics and global object, runs the
+    /// host's realm initializer and returns its id.
+    pub fn create_realm(&mut self) -> RealmId {
+        let object_prototype = self.alloc(JsObject::new(None, ObjectKind::Ordinary));
+        let function_prototype = self.alloc(JsObject::new(
+            Some(object_prototype),
+            ObjectKind::Native(Box::new(NativeData {
+                f: |_, _| Ok(Value::Undefined),
+                realm: self.realms.len() as RealmId,
+                is_constructor: false,
+                slots: Vec::new(),
+            })),
+        ));
+        let global = self.alloc(JsObject::new(Some(object_prototype), ObjectKind::Ordinary));
+        let id = self.realms.len() as RealmId;
+        let global_env = self.alloc_env(Env {
+            parent: None,
+            kind: EnvKind::Global(id),
+        });
+        let mut intrinsics = Intrinsics::new(object_prototype);
+        intrinsics.function_prototype = function_prototype;
+        self.realms.push(Realm {
+            intrinsics,
+            global,
+            global_this: global,
+            global_env,
+            global_lex: HashMap::new(),
+            var_names: Default::default(),
+            templates: HashMap::new(),
+            host: Vec::new(),
+        });
+        let saved = self.realm;
+        self.realm = id;
+        let init = self.hooks.init_realm;
+        init(self, id);
+        self.realm = saved;
+        id
+    }
+
+    // ---------------------------------------------------------- errors
+
+    /// Allocates an object with `[[ErrorData]]` and prototype `proto`,
+    /// capturing the current stack trace.
+    pub fn new_error_object(&mut self, proto: ObjRef) -> ObjRef {
+        let st = self.capture_stack(None);
+        self.alloc(JsObject::new(Some(proto), ObjectKind::Error(st)))
+    }
+
+    /// Creates an error object of the given type in the current realm.
+    pub fn make_error(&mut self, ty: ErrorType, msg: &str) -> Value {
+        let i = self.intrinsics();
+        let proto = match ty {
+            ErrorType::Error => i.error_prototype,
+            ErrorType::Type => i.type_error_prototype,
+            ErrorType::Range => i.range_error_prototype,
+            ErrorType::Reference => i.reference_error_prototype,
+            ErrorType::Syntax => i.syntax_error_prototype,
+            ErrorType::Eval => i.eval_error_prototype,
+            ErrorType::Uri => i.uri_error_prototype,
+        };
+        let o = self.new_error_object(proto);
+        self.define_value(o, "message", Value::str(msg), attrs::WC);
+        Value::Object(o)
+    }
+
+    /// Creates and returns a throw completion of a new error.
+    pub fn throw_error(&mut self, ty: ErrorType, msg: &str) -> Throw {
+        Throw::Value(self.make_error(ty, msg))
+    }
+
+    /// `throw new TypeError(msg)`.
+    pub fn type_error(&mut self, msg: &str) -> Throw {
+        self.throw_error(ErrorType::Type, msg)
+    }
+
+    /// `throw new RangeError(msg)`.
+    pub fn range_error(&mut self, msg: &str) -> Throw {
+        self.throw_error(ErrorType::Range, msg)
+    }
+
+    // -------------------------------------------------- object helpers
+
+    /// A new ordinary object with %Object.prototype%.
+    pub fn new_object(&mut self) -> ObjRef {
+        let p = self.intrinsics().object_prototype;
+        self.alloc(JsObject::new(Some(p), ObjectKind::Ordinary))
+    }
+
+    /// A new object with the given prototype and kind.
+    pub fn new_object_with(&mut self, proto: Option<ObjRef>, kind: ObjectKind) -> ObjRef {
+        self.alloc(JsObject::new(proto, kind))
+    }
+
+    /// Creates an array from values (`CreateArrayFromList`).
+    pub fn new_array(&mut self, values: Vec<Value>) -> ObjRef {
+        let p = self.intrinsics().array_prototype;
+        let len = values.len() as u32;
+        let mut o = JsObject::new(
+            Some(p),
+            ObjectKind::Array {
+                length: len,
+                length_writable: true,
+            },
+        );
+        o.props.elements = crate::shape::Elements::Dense(values);
+        self.alloc(o)
+    }
+
+    /// Defines (or replaces) an own data property without checks.
+    pub fn define_value(&mut self, o: ObjRef, key: impl Into<PropertyKey>, v: Value, a: u8) {
+        let key = key.into();
+        let Vm { heap, shapes, .. } = self;
+        if let Cell::Object(obj) = heap.get_mut(o.0) {
+            obj.props.set(shapes, key, a, Slot::Data(v));
+        }
+    }
+
+    /// Defines (or replaces) an own accessor property without checks.
+    pub fn define_accessor(
+        &mut self,
+        o: ObjRef,
+        key: impl Into<PropertyKey>,
+        get: Option<ObjRef>,
+        set: Option<ObjRef>,
+        a: u8,
+    ) {
+        let key = key.into();
+        let Vm { heap, shapes, .. } = self;
+        if let Cell::Object(obj) = heap.get_mut(o.0) {
+            obj.props.set(
+                shapes,
+                key,
+                (a & !attrs::WRITABLE) | attrs::ACCESSOR,
+                Slot::Accessor(get, set),
+            );
+        }
+    }
+
+    /// Creates a built-in function object.
+    pub fn new_native(
+        &mut self,
+        name: impl Into<PropertyKey>,
+        length: u32,
+        f: NativeFn,
+        ctor: bool,
+    ) -> ObjRef {
+        let proto = self.intrinsics().function_prototype;
+        let o = self.alloc(JsObject::new(
+            Some(proto),
+            ObjectKind::Native(Box::new(NativeData {
+                f,
+                realm: self.realm,
+                is_constructor: ctor,
+                slots: Vec::new(),
+            })),
+        ));
+        self.define_value(
+            o,
+            "length",
+            Value::Number(f64::from(length)),
+            attrs::CONFIGURABLE,
+        );
+        let name = match name.into() {
+            PropertyKey::Symbol(s) => {
+                let mut v: Vec<u16> = "[".encode_utf16().collect();
+                if let Some(d) = s.description() {
+                    v.extend_from_slice(d.units());
+                }
+                v.push(u16::from(b']'));
+                if s.description().is_none() {
+                    v.clear();
+                }
+                JsStr::from_vec(v)
+            }
+            k => k.to_js_string(),
+        };
+        self.define_value(o, "name", Value::String(name), attrs::CONFIGURABLE);
+        o
+    }
+
+    /// Creates a named built-in function carrying host data in its slots
+    /// (read them back with [`Vm::native_slots`] on `CallCtx::callee`).
+    pub fn new_native_with_slots(
+        &mut self,
+        name: impl Into<PropertyKey>,
+        length: u32,
+        f: NativeFn,
+        ctor: bool,
+        slots: Vec<Value>,
+    ) -> ObjRef {
+        let o = self.new_native(name, length, f, ctor);
+        if let ObjectKind::Native(n) = &mut self.obj_mut(o).kind {
+            n.slots = slots;
+        }
+        o
+    }
+
+    /// Creates a built-in function with captured slots (no name/length).
+    pub fn new_native_closure(&mut self, f: NativeFn, slots: Vec<Value>, length: u32) -> ObjRef {
+        let proto = self.intrinsics().function_prototype;
+        let o = self.alloc(JsObject::new(
+            Some(proto),
+            ObjectKind::Native(Box::new(NativeData {
+                f,
+                realm: self.realm,
+                is_constructor: false,
+                slots,
+            })),
+        ));
+        self.define_value(
+            o,
+            "length",
+            Value::Number(f64::from(length)),
+            attrs::CONFIGURABLE,
+        );
+        self.define_value(
+            o,
+            "name",
+            Value::String(JsStr::empty()),
+            attrs::CONFIGURABLE,
+        );
+        o
+    }
+
+    /// The captured slots of the native function being called.
+    pub fn native_slots(&self, callee: ObjRef) -> &[Value] {
+        match &self.obj(callee).kind {
+            ObjectKind::Native(n) => &n.slots,
+            _ => &[],
+        }
+    }
+
+    /// Defines a built-in method `name` on `o`.
+    pub fn define_method(
+        &mut self,
+        o: ObjRef,
+        name: impl Into<PropertyKey>,
+        length: u32,
+        f: NativeFn,
+    ) -> ObjRef {
+        let key = name.into();
+        let func = self.new_native(key.clone(), length, f, false);
+        self.define_value(o, key, Value::Object(func), attrs::WC);
+        func
+    }
+
+    /// Defines a built-in getter (and optional setter) on `o`.
+    pub fn define_getter(
+        &mut self,
+        o: ObjRef,
+        name: impl Into<PropertyKey>,
+        get: NativeFn,
+        set: Option<NativeFn>,
+    ) {
+        let key = name.into();
+        let base = key.to_js_string();
+        let gname = match &key {
+            PropertyKey::Symbol(s) => {
+                format!(
+                    "get [{}]",
+                    s.description()
+                        .map(|d| d.to_rust_string())
+                        .unwrap_or_default()
+                )
+            }
+            _ => format!("get {base}"),
+        };
+        let g = self.new_native(JsStr::from(gname), 0, get, false);
+        let s = set.map(|sf| {
+            let sname = match &key {
+                PropertyKey::Symbol(s) => format!(
+                    "set [{}]",
+                    s.description()
+                        .map(|d| d.to_rust_string())
+                        .unwrap_or_default()
+                ),
+                _ => format!("set {base}"),
+            };
+            self.new_native(JsStr::from(sname), 1, sf, false)
+        });
+        self.define_accessor(o, key, Some(g), s, attrs::CONFIGURABLE);
+    }
+
+    /// Calls a native function with rooting and realm switching.
+    pub(crate) fn call_native(
+        &mut self,
+        callee: ObjRef,
+        f: NativeFn,
+        realm: RealmId,
+        this: Value,
+        args: &[Value],
+        new_target: Option<ObjRef>,
+    ) -> JsResult<Value> {
+        self.check_stack()?;
+        let mark = self.roots.mark();
+        self.roots.push(Value::Object(callee));
+        self.roots.push(this.clone());
+        for a in args {
+            self.root(a);
+        }
+        if let Some(nt) = new_target {
+            self.roots.push(Value::Object(nt));
+        }
+        let saved = self.realm;
+        self.realm = realm;
+        let ctx = CallCtx {
+            this,
+            args,
+            new_target,
+            callee,
+        };
+        let r = f(self, &ctx);
+        self.realm = saved;
+        self.roots.truncate(mark);
+        if let Ok(v) = &r {
+            self.root(v);
+        }
+        r
+    }
+
+    // ------------------------------------------------------------ jobs
+
+    /// HostEnqueuePromiseJob.
+    pub fn enqueue_job(&mut self, job: Job) {
+        self.jobs.push_back(job);
+    }
+
+    /// Runs queued jobs until the queue is empty. Stops at the first
+    /// uncatchable halt; JS exceptions in jobs are reported to `on_error`.
+    pub fn run_jobs(&mut self) -> JsResult<()> {
+        while let Some(job) = self.jobs.pop_front() {
+            let r = self.run_job(job);
+            match r {
+                Ok(()) => {}
+                Err(Throw::Halt(h)) => return Err(Throw::Halt(h)),
+                Err(e) => return Err(e),
+            }
+            self.maybe_gc();
+        }
+        Ok(())
+    }
+
+    fn run_job(&mut self, job: Job) -> JsResult<()> {
+        let mark = self.roots.mark();
+        // The job left the (rooted) queue: root everything it refers to.
+        match &job {
+            Job::Reaction { reaction, argument } => {
+                self.root(argument);
+                if let Some(h) = &reaction.handler {
+                    self.root(h);
+                }
+                if let Some((a, b, c)) = &reaction.capability {
+                    self.root(a);
+                    self.root(b);
+                    self.root(c);
+                }
+            }
+            Job::ResolveThenable {
+                promise,
+                thenable,
+                then,
+            } => {
+                self.root(promise);
+                self.root(thenable);
+                self.root(then);
+            }
+            Job::Callback { f, args } => {
+                self.root(f);
+                for a in args {
+                    self.root(a);
+                }
+            }
+        }
+        let r = match job {
+            Job::Reaction { reaction, argument } => self.promise_reaction_job(reaction, argument),
+            Job::ResolveThenable {
+                promise,
+                thenable,
+                then,
+            } => self.promise_resolve_thenable_job(promise, thenable, then),
+            Job::Callback { f, args } => self.call(&f, Value::Undefined, &args).map(drop),
+        };
+        self.roots.truncate(mark);
+        r
+    }
+
+    /// Prints a line through the host `print` hook.
+    pub fn host_print(&mut self, s: &str) {
+        match self.hooks.print {
+            Some(p) => p(self, s),
+            None => self.printed.push(s.to_owned()),
+        }
+    }
+}
+
+/// Helper: a `Value::String` from Rust text.
+pub fn js_str(s: &str) -> Value {
+    Value::String(JsStr::from(s))
+}

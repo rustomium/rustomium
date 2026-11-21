@@ -1,0 +1,286 @@
+//! CPU rendering with Vello CPU (headless screenshots, tests, CI).
+
+use std::collections::HashMap;
+use std::fmt;
+
+use vello::kurbo::{self, BezPath, Stroke};
+use vello::peniko::{
+    self, BlendMode, Color as PColor, Compose, Extend, Fill, ImageAlphaType, ImageBrush,
+    ImageQuality, ImageSampler, Mix,
+};
+use vello_cpu::{
+    ImageSource, Level, Pixmap, RasterizerSettings, RenderContext, RenderSettings, Resources,
+    TargetInit,
+};
+
+use crate::display_list::{DisplayList, GlyphRun, ImageSmoothing};
+use crate::encode::{self, Backend, to_color};
+use crate::geom::Color;
+use crate::image::{Image, RgbaImage};
+
+/// Renders display lists to RGBA buffers on the CPU.
+///
+/// Uses the same encoder as [`crate::GpuRenderer`], so output matches the
+/// windowed path (up to anti-aliasing differences).
+pub struct CpuRenderer {
+    resources: Resources,
+    images: HashMap<u64, vello_cpu::Image>,
+    patterns: HashMap<(u64, bool, bool, bool), vello_cpu::Image>,
+    level: Level,
+}
+
+impl fmt::Debug for CpuRenderer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CpuRenderer")
+            .field("cached_images", &self.images.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for CpuRenderer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CpuRenderer {
+    /// A renderer using the best SIMD level of this machine.
+    pub fn new() -> Self {
+        Self {
+            resources: Resources::new(),
+            images: HashMap::new(),
+            patterns: HashMap::new(),
+            level: Level::try_detect().unwrap_or(Level::baseline()),
+        }
+    }
+
+    /// A renderer pinned to the baseline SIMD level of the architecture, for
+    /// output that is as reproducible as possible across machines (golden tests).
+    pub fn deterministic() -> Self {
+        Self {
+            level: Level::baseline(),
+            ..Self::new()
+        }
+    }
+
+    /// Renders `list` into a `width` × `height` device-pixel image.
+    ///
+    /// `scale` is the device scale factor applied to the logical coordinates
+    /// of the list; the target is first cleared to `background`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `width` or `height` exceed 65535.
+    pub fn render(
+        &mut self,
+        list: &DisplayList,
+        width: u32,
+        height: u32,
+        scale: f32,
+        background: Color,
+    ) -> RgbaImage {
+        let w = u16::try_from(width).expect("width fits in u16");
+        let h = u16::try_from(height).expect("height fits in u16");
+        if w == 0 || h == 0 {
+            return RgbaImage::new(width, height);
+        }
+        let mut ctx = RenderContext::new_with(
+            w,
+            h,
+            RenderSettings {
+                level: self.level,
+                num_threads: 0,
+            },
+        );
+        {
+            let mut backend = CpuBackend {
+                ctx: &mut ctx,
+                resources: &mut self.resources,
+                images: &mut self.images,
+                patterns: &mut self.patterns,
+            };
+            encode::encode(
+                list,
+                kurbo::Affine::scale(f64::from(scale)),
+                (width, height),
+                &mut backend,
+            );
+        }
+        ctx.flush();
+        let mut pixmap = Pixmap::new(w, h);
+        ctx.render_with(
+            &mut pixmap,
+            &mut self.resources,
+            RasterizerSettings {
+                target_init: TargetInit::Clear(to_color(background)),
+                ..RasterizerSettings::default()
+            },
+        );
+        RgbaImage {
+            width,
+            height,
+            data: pixmap.take_rgba8(ImageAlphaType::Alpha),
+        }
+    }
+}
+
+fn paint(brush: &peniko::Brush) -> vello_cpu::PaintType {
+    match brush {
+        peniko::Brush::Solid(c) => vello_cpu::PaintType::Solid(*c),
+        peniko::Brush::Gradient(g) => vello_cpu::PaintType::Gradient(g.clone()),
+        // The encoder never produces image brushes; images go through `Backend::image`.
+        peniko::Brush::Image(_) => vello_cpu::PaintType::Solid(PColor::TRANSPARENT),
+    }
+}
+
+struct CpuBackend<'a> {
+    ctx: &'a mut RenderContext,
+    resources: &'a mut Resources,
+    images: &'a mut HashMap<u64, vello_cpu::Image>,
+    patterns: &'a mut HashMap<(u64, bool, bool, bool), vello_cpu::Image>,
+}
+
+impl Backend for CpuBackend<'_> {
+    fn fill(
+        &mut self,
+        path: &BezPath,
+        rule: Fill,
+        brush: &peniko::Brush,
+        transform: kurbo::Affine,
+    ) {
+        self.ctx.set_transform(transform);
+        self.ctx.set_fill_rule(rule);
+        self.ctx.set_paint(paint(brush));
+        self.ctx.fill_path(path);
+    }
+
+    fn stroke(
+        &mut self,
+        path: &BezPath,
+        stroke: &Stroke,
+        brush: &peniko::Brush,
+        transform: kurbo::Affine,
+    ) {
+        self.ctx.set_transform(transform);
+        self.ctx.set_stroke(stroke.clone());
+        self.ctx.set_paint(paint(brush));
+        self.ctx.stroke_path(path);
+    }
+
+    fn blurred_rounded_rect(
+        &mut self,
+        area: &BezPath,
+        rect: kurbo::Rect,
+        radius: f64,
+        std_dev: f64,
+        color: PColor,
+        invert: bool,
+        transform: kurbo::Affine,
+    ) {
+        self.ctx.set_transform(transform);
+        self.ctx.set_fill_rule(Fill::NonZero);
+        self.ctx.set_paint(color);
+        self.ctx
+            .fill_blurred_rounded_rect_in(area, &rect, radius as f32, std_dev as f32, invert);
+    }
+
+    fn glyphs(&mut self, run: &GlyphRun, brush: &peniko::Brush, transform: kurbo::Affine) {
+        let font = peniko::FontData::new(run.font.blob().clone(), run.font.index());
+        self.ctx.set_transform(transform);
+        self.ctx.set_fill_rule(Fill::NonZero);
+        self.ctx.set_paint(paint(brush));
+        let glyphs = run.glyphs.iter().map(|g| vello_cpu::Glyph {
+            id: g.id,
+            x: g.x,
+            y: g.y,
+        });
+        // Rendering errors only affect individual glyphs, which are skipped.
+        let _ = self
+            .ctx
+            .glyph_run(self.resources, &font)
+            .font_size(run.size)
+            .normalized_coords(run.font.normalized_coords())
+            .hint(false)
+            .fill_glyphs(glyphs);
+    }
+
+    fn image(&mut self, image: &Image, transform: kurbo::Affine) {
+        let paint = self
+            .images
+            .entry(image.id())
+            .or_insert_with(|| ImageBrush {
+                image: ImageSource::from_peniko_image_data(&image.data),
+                sampler: ImageSampler::default().with_quality(ImageQuality::Medium),
+            })
+            .clone();
+        self.ctx.set_transform(transform);
+        self.ctx.set_fill_rule(Fill::NonZero);
+        self.ctx.set_paint(paint);
+        self.ctx.fill_rect(&kurbo::Rect::new(
+            0.0,
+            0.0,
+            f64::from(image.width()),
+            f64::from(image.height()),
+        ));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn image_pattern(
+        &mut self,
+        image: &Image,
+        area: &BezPath,
+        brush: kurbo::Affine,
+        (rx, ry): (bool, bool),
+        smoothing: ImageSmoothing,
+        transform: kurbo::Affine,
+    ) {
+        let pixelated = smoothing == ImageSmoothing::Pixelated;
+        let extend = |r: bool| if r { Extend::Repeat } else { Extend::Pad };
+        let paint = self
+            .patterns
+            .entry((image.id(), pixelated, rx, ry))
+            .or_insert_with(|| ImageBrush {
+                image: ImageSource::from_peniko_image_data(&image.data),
+                sampler: ImageSampler {
+                    x_extend: extend(rx),
+                    y_extend: extend(ry),
+                    quality: if pixelated {
+                        ImageQuality::Low
+                    } else {
+                        ImageQuality::Medium
+                    },
+                    alpha: 1.0,
+                },
+            })
+            .clone();
+        self.ctx.set_transform(transform);
+        self.ctx.set_fill_rule(Fill::NonZero);
+        self.ctx.set_paint(paint);
+        self.ctx.set_paint_transform(brush);
+        self.ctx.fill_path(area);
+        self.ctx.reset_paint_transform();
+    }
+
+    fn push_mask_layer(&mut self, clip: &BezPath, transform: kurbo::Affine) {
+        self.ctx.set_transform(transform);
+        self.ctx.set_fill_rule(Fill::NonZero);
+        self.ctx.push_layer(
+            Some(clip),
+            Some(BlendMode::new(Mix::Normal, Compose::DestIn)),
+            None,
+            None,
+            None,
+        );
+    }
+
+    fn push_layer(&mut self, clip: &BezPath, rule: Fill, opacity: f32, transform: kurbo::Affine) {
+        self.ctx.set_transform(transform);
+        self.ctx.set_fill_rule(rule);
+        let opacity = (opacity < 1.0).then_some(opacity);
+        self.ctx.push_layer(Some(clip), None, opacity, None, None);
+    }
+
+    fn pop_layer(&mut self) {
+        self.ctx.pop_layer();
+    }
+}

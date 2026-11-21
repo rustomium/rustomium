@@ -1,0 +1,643 @@
+//! Layout, hit-testing, focus and shell interaction tests (no window needed).
+
+use rustomium_gfx::{Point, Size};
+use rustomium_text::FontContext;
+use rustomium_ui::icons::Icon;
+use rustomium_ui::widgets::{Button, Label, Panel, TextField};
+use rustomium_ui::{
+    ActionKind, Align, BrowserShell, InputEvent, Key, KeyEvent, Length, Modifiers, NamedKey,
+    PointerButton, ShellCommand, ShellOptions, Style, Theme, Ui, WindowRegion,
+};
+
+fn ui() -> Ui {
+    let mut ui = Ui::new(Theme::light(), FontContext::bundled_only());
+    ui.set_size(Size::new(400.0, 300.0));
+    ui
+}
+
+fn shell(custom_frame: bool) -> BrowserShell {
+    let mut shell = BrowserShell::new(ShellOptions {
+        theme: Theme::light(),
+        custom_frame,
+        fonts: FontContext::bundled_only(),
+    });
+    shell.set_size(Size::new(1280.0, 800.0));
+    shell
+}
+
+fn click(shell: &mut BrowserShell, p: Point) {
+    shell.handle_input(&InputEvent::PointerMove(p));
+    shell.handle_input(&InputEvent::PointerDown {
+        pos: p,
+        button: PointerButton::Primary,
+    });
+    shell.handle_input(&InputEvent::PointerUp {
+        pos: p,
+        button: PointerButton::Primary,
+    });
+}
+
+fn type_text(shell: &mut BrowserShell, text: &str) {
+    for c in text.chars() {
+        shell.handle_input(&InputEvent::Key(KeyEvent::character(
+            &c.to_string(),
+            Modifiers::default(),
+        )));
+    }
+}
+
+fn key(shell: &mut BrowserShell, k: NamedKey, mods: Modifiers) {
+    shell.handle_input(&InputEvent::Key(KeyEvent::named(k, mods)));
+}
+
+const CTRL: Modifiers = Modifiers {
+    shift: false,
+    ctrl: true,
+    alt: false,
+    meta: false,
+};
+
+fn command() -> Modifiers {
+    if cfg!(target_os = "macos") {
+        Modifiers {
+            meta: true,
+            ..Modifiers::default()
+        }
+    } else {
+        CTRL
+    }
+}
+
+fn omnibox_text(shell: &mut BrowserShell) -> String {
+    let id = shell.omnibox();
+    shell
+        .ui()
+        .widget::<TextField>(id)
+        .expect("omnibox")
+        .text()
+        .to_owned()
+}
+
+#[test]
+fn row_layout_fixed_flex_and_fit() {
+    let mut ui = ui();
+    let root = ui.root();
+    let row = ui.add(
+        root,
+        Panel::new(),
+        Style::row()
+            .height(Length::Fixed(40.0))
+            .padding(rustomium_gfx::Insets::uniform(5.0))
+            .gap(10.0),
+    );
+    let a = ui.add(row, Panel::new(), Style::fixed(50.0, 20.0));
+    let b = ui.add(
+        row,
+        Panel::new(),
+        Style::default()
+            .width(Length::Flex(1.0))
+            .height(Length::Flex(1.0)),
+    );
+    let c = ui.add(
+        row,
+        Panel::new(),
+        Style::default()
+            .width(Length::Flex(3.0))
+            .height(Length::Fixed(10.0))
+            .align_self(Align::End),
+    );
+    let ra = ui.rect(a);
+    let rb = ui.rect(b);
+    let rc = ui.rect(c);
+    assert_eq!((ra.x0, ra.width()), (5.0, 50.0));
+    // Centred on the cross axis by default: (30 - 20) / 2 + 5.
+    assert_eq!(ra.y0, 10.0);
+    // 400 - 10 padding - 50 - 20 gaps = 320, split 1:3.
+    assert!((rb.width() - 80.0).abs() < 0.01 && (rc.width() - 240.0).abs() < 0.01);
+    assert_eq!(rb.x0, 65.0);
+    assert_eq!(rb.height(), 30.0);
+    assert_eq!(rc.y1, 35.0);
+}
+
+#[test]
+fn flex_respects_max_and_gives_rest_to_others() {
+    let mut ui = ui();
+    let root = ui.root();
+    let row = ui.add(root, Panel::new(), Style::row().height(Length::Fixed(30.0)));
+    let a = ui.add(row, Panel::new(), Style::row().main_range(0.0, 100.0));
+    let b = ui.add(row, Panel::new(), Style::row().main_range(0.0, 100.0));
+    let rest = ui.add(
+        row,
+        Panel::new(),
+        Style::default().width(Length::Flex(0.001)),
+    );
+    assert_eq!(ui.rect(a).width(), 100.0);
+    assert_eq!(ui.rect(b).width(), 100.0);
+    assert!((ui.rect(rest).width() - 200.0).abs() < 0.01);
+}
+
+#[test]
+fn fit_size_measures_text() {
+    let mut ui = ui();
+    let root = ui.root();
+    let row = ui.add(root, Panel::new(), Style::row().height(Length::Fit));
+    let label = ui.add(row, Label::new("Hello"), Style::default());
+    let r = ui.rect(label);
+    assert!(r.width() > 20.0 && r.width() < 60.0, "{r:?}");
+    assert!(r.height() > 10.0 && r.height() < 25.0);
+}
+
+#[test]
+fn hit_testing_and_hover_state() {
+    let mut ui = ui();
+    let root = ui.root();
+    let row = ui.add(root, Panel::new(), Style::row().height(Length::Fixed(40.0)));
+    let button = ui.add(row, Button::new(Icon::Plus), Style::fixed(30.0, 30.0));
+    let r = ui.rect(button);
+    assert_eq!(ui.hit_test(r.center()), Some(button));
+    assert_eq!(ui.hit_test(Point::new(200.0, 200.0)), None);
+    ui.handle(&InputEvent::PointerMove(r.center()));
+    assert_eq!(ui.hovered(), Some(button));
+    ui.handle(&InputEvent::PointerLeave);
+    assert_eq!(ui.hovered(), None);
+}
+
+#[test]
+fn click_requires_press_and_release_on_same_widget() {
+    let mut ui = ui();
+    let root = ui.root();
+    let row = ui.add(root, Panel::new(), Style::row().height(Length::Fixed(40.0)));
+    let a = ui.add(row, Button::new(Icon::Plus), Style::fixed(30.0, 30.0));
+    let b = ui.add(row, Button::new(Icon::Close), Style::fixed(30.0, 30.0));
+    let (ca, cb) = (ui.rect(a).center(), ui.rect(b).center());
+    ui.handle(&InputEvent::PointerDown {
+        pos: ca,
+        button: PointerButton::Primary,
+    });
+    ui.handle(&InputEvent::PointerUp {
+        pos: cb,
+        button: PointerButton::Primary,
+    });
+    assert!(ui.take_actions().is_empty());
+    ui.handle(&InputEvent::PointerDown {
+        pos: cb,
+        button: PointerButton::Primary,
+    });
+    ui.handle(&InputEvent::PointerUp {
+        pos: cb,
+        button: PointerButton::Primary,
+    });
+    let actions = ui.take_actions();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(
+        (actions[0].source, &actions[0].kind),
+        (b, &ActionKind::Click)
+    );
+}
+
+#[test]
+fn keyboard_focus_traversal() {
+    let mut ui = ui();
+    let root = ui.root();
+    let a = ui.add(root, TextField::new(), Style::fixed(100.0, 30.0));
+    let b = ui.add(root, TextField::new(), Style::fixed(100.0, 30.0));
+    let tab = |ui: &mut Ui, shift: bool| {
+        ui.handle(&InputEvent::Key(KeyEvent::named(
+            NamedKey::Tab,
+            Modifiers {
+                shift,
+                ..Modifiers::default()
+            },
+        )))
+    };
+    tab(&mut ui, false);
+    assert_eq!(ui.focused(), Some(a));
+    tab(&mut ui, false);
+    assert_eq!(ui.focused(), Some(b));
+    tab(&mut ui, false);
+    assert_eq!(ui.focused(), Some(a));
+    tab(&mut ui, true);
+    assert_eq!(ui.focused(), Some(b));
+    // Removing the focused widget clears focus.
+    ui.remove(b);
+    assert_eq!(ui.focused(), None);
+    assert!(!ui.contains(b));
+}
+
+#[test]
+fn text_field_editing() {
+    let mut ui = ui();
+    let root = ui.root();
+    let id = ui.add(root, TextField::new(), Style::fixed(300.0, 30.0));
+    ui.focus(id);
+    let send = |ui: &mut Ui, e: KeyEvent| ui.handle(&InputEvent::Key(e));
+    for c in ["h", "e", "l", "l", "o", " ", "w", "o", "r", "l", "d"] {
+        send(&mut ui, KeyEvent::character(c, Modifiers::default()));
+    }
+    let field = |ui: &Ui| ui.widget::<TextField>(id).expect("field").clone();
+    assert_eq!(field(&ui).text(), "hello world");
+    send(
+        &mut ui,
+        KeyEvent::named(NamedKey::Backspace, Modifiers::default()),
+    );
+    assert_eq!(field(&ui).text(), "hello worl");
+    let word = Modifiers {
+        ctrl: !cfg!(target_os = "macos"),
+        alt: cfg!(target_os = "macos"),
+        ..Modifiers::default()
+    };
+    send(&mut ui, KeyEvent::named(NamedKey::ArrowLeft, word));
+    assert_eq!(field(&ui).caret(), 6);
+    send(&mut ui, KeyEvent::named(NamedKey::Backspace, word));
+    assert_eq!(field(&ui).text(), "worl");
+    send(
+        &mut ui,
+        KeyEvent::named(
+            NamedKey::End,
+            Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+        ),
+    );
+    assert_eq!(field(&ui).selection(), 0..4);
+    send(&mut ui, KeyEvent::character("X", Modifiers::default()));
+    assert_eq!(field(&ui).text(), "X");
+    // Combining sequences are deleted as one grapheme.
+    ui.handle(&InputEvent::Text("e\u{301}".into()));
+    send(
+        &mut ui,
+        KeyEvent::named(NamedKey::Backspace, Modifiers::default()),
+    );
+    assert_eq!(field(&ui).text(), "X");
+    send(
+        &mut ui,
+        KeyEvent::named(NamedKey::Enter, Modifiers::default()),
+    );
+    let actions = ui.take_actions();
+    assert!(
+        actions
+            .iter()
+            .any(|a| a.kind == ActionKind::Submit("X".into()))
+    );
+}
+
+#[test]
+fn text_field_pointer_selection() {
+    let mut ui = ui();
+    let root = ui.root();
+    let id = ui.add(root, TextField::new(), Style::fixed(300.0, 30.0));
+    ui.widget_mut::<TextField>(id)
+        .expect("field")
+        .set_text("alpha beta");
+    let r = ui.rect(id);
+    let p = Point::new(r.x0 + 200.0, r.center().y);
+    // First click focuses and selects all.
+    ui.handle(&InputEvent::PointerDown {
+        pos: p,
+        button: PointerButton::Primary,
+    });
+    ui.handle(&InputEvent::PointerUp {
+        pos: p,
+        button: PointerButton::Primary,
+    });
+    assert_eq!(ui.focused(), Some(id));
+    assert_eq!(
+        ui.widget::<TextField>(id).expect("field").selection(),
+        0..10
+    );
+    // Next click places the caret at the end (clicked past the text).
+    ui.set_time(10.0);
+    ui.handle(&InputEvent::PointerDown {
+        pos: p,
+        button: PointerButton::Primary,
+    });
+    ui.handle(&InputEvent::PointerUp {
+        pos: p,
+        button: PointerButton::Primary,
+    });
+    assert_eq!(ui.widget::<TextField>(id).expect("field").caret(), 10);
+    // Double click selects a word.
+    let start = Point::new(r.x0 + 18.0, r.center().y);
+    ui.set_time(20.0);
+    ui.handle(&InputEvent::PointerDown {
+        pos: start,
+        button: PointerButton::Primary,
+    });
+    ui.handle(&InputEvent::PointerUp {
+        pos: start,
+        button: PointerButton::Primary,
+    });
+    ui.set_time(20.1);
+    ui.handle(&InputEvent::PointerDown {
+        pos: start,
+        button: PointerButton::Primary,
+    });
+    ui.handle(&InputEvent::PointerUp {
+        pos: start,
+        button: PointerButton::Primary,
+    });
+    assert_eq!(ui.widget::<TextField>(id).expect("field").selection(), 0..5);
+}
+
+#[test]
+fn shell_new_tab_and_navigation() {
+    let mut s = shell(true);
+    assert_eq!(s.tabs().len(), 2);
+    let plus = s.new_tab_button();
+    let center = s.ui().rect(plus).center();
+    click(&mut s, center);
+    assert_eq!(s.tabs().len(), 3);
+    assert_eq!(s.active_tab(), 2);
+    let omnibox = s.omnibox();
+    assert_eq!(s.ui().focused(), Some(omnibox));
+    type_text(&mut s, "example.com");
+    assert_eq!(omnibox_text(&mut s), "example.com");
+    key(&mut s, NamedKey::Enter, Modifiers::default());
+    assert_eq!(
+        s.take_commands(),
+        vec![ShellCommand::Navigate("example.com".into())]
+    );
+    assert_eq!(s.tabs()[2].title, "example.com");
+    assert_eq!(s.ui().focused(), None);
+}
+
+#[test]
+fn shell_tab_switching_and_closing() {
+    let mut s = shell(true);
+    let (tab1, close1) = s.tab_widgets(1).expect("tab 1");
+    let r = s.ui().rect(tab1);
+    click(&mut s, Point::new(r.x0 + 40.0, r.center().y));
+    assert_eq!(s.active_tab(), 1);
+    assert_eq!(omnibox_text(&mut s), "");
+    let (_, close1b) = s.tab_widgets(1).expect("tab 1");
+    assert_ne!(close1, close1b, "tabs are rebuilt on activation");
+    let c = s.ui().rect(close1b).center();
+    click(&mut s, c);
+    assert_eq!(s.tabs().len(), 1);
+    assert_eq!(s.active_tab(), 0);
+    assert_eq!(omnibox_text(&mut s), "rustomium://welcome");
+    // Closing the last tab closes the window.
+    let (_, close0) = s.tab_widgets(0).expect("tab 0");
+    let c = s.ui().rect(close0).center();
+    click(&mut s, c);
+    assert_eq!(s.take_commands(), vec![ShellCommand::Close]);
+}
+
+#[test]
+fn shell_keyboard_shortcuts() {
+    let mut s = shell(true);
+    s.handle_input(&InputEvent::Key(KeyEvent::character("t", command())));
+    assert_eq!((s.tabs().len(), s.active_tab()), (3, 2));
+    s.handle_input(&InputEvent::Key(KeyEvent::named(NamedKey::Tab, command())));
+    assert_eq!(s.active_tab(), 0);
+    s.handle_input(&InputEvent::Key(KeyEvent::character("2", command())));
+    assert_eq!(s.active_tab(), 1);
+    s.handle_input(&InputEvent::Key(KeyEvent::character("9", command())));
+    assert_eq!(s.active_tab(), 2);
+    s.handle_input(&InputEvent::Key(KeyEvent::character("w", command())));
+    assert_eq!(s.tabs().len(), 2);
+    s.handle_input(&InputEvent::Key(KeyEvent::character("l", command())));
+    let omnibox = s.omnibox();
+    assert_eq!(s.ui().focused(), Some(omnibox));
+    s.handle_input(&InputEvent::Key(KeyEvent {
+        key: Key::Named(NamedKey::F5),
+        mods: Modifiers::default(),
+        text: None,
+        repeat: false,
+    }));
+    assert_eq!(s.take_commands(), vec![ShellCommand::Reload]);
+}
+
+#[test]
+fn tabs_shrink_when_crowded() {
+    let mut s = shell(true);
+    let (t0, _) = s.tab_widgets(0).expect("tab");
+    assert_eq!(s.ui().rect(t0).width(), 240.0);
+    for _ in 0..10 {
+        s.add_tab();
+    }
+    let (t0, _) = s.tab_widgets(0).expect("tab");
+    let w = s.ui().rect(t0).width();
+    assert!((52.0..120.0).contains(&w), "tab width {w}");
+}
+
+#[test]
+fn window_regions_for_custom_frame() {
+    let mut s = shell(true);
+    // Empty strip area right of the "+" button is draggable.
+    assert_eq!(
+        s.window_region(Point::new(800.0, 20.0)),
+        WindowRegion::Caption
+    );
+    // Tabs and window controls are client area.
+    assert_eq!(
+        s.window_region(Point::new(100.0, 25.0)),
+        WindowRegion::Client
+    );
+    assert_eq!(
+        s.window_region(Point::new(1260.0, 15.0)),
+        WindowRegion::Client
+    );
+    // Edges resize.
+    assert!(matches!(
+        s.window_region(Point::new(1.0, 400.0)),
+        WindowRegion::Resize(_)
+    ));
+    assert!(matches!(
+        s.window_region(Point::new(1279.0, 799.0)),
+        WindowRegion::Resize(_)
+    ));
+    // Pressing in the caption starts a window drag; a double click maximizes.
+    s.handle_input(&InputEvent::PointerDown {
+        pos: Point::new(800.0, 20.0),
+        button: PointerButton::Primary,
+    });
+    assert_eq!(s.take_commands(), vec![ShellCommand::DragWindow]);
+    s.handle_input(&InputEvent::PointerDown {
+        pos: Point::new(800.0, 20.0),
+        button: PointerButton::Primary,
+    });
+    assert_eq!(s.take_commands(), vec![ShellCommand::ToggleMaximize]);
+    // Maximized windows have no resize borders.
+    s.set_maximized(true);
+    assert_eq!(
+        s.window_region(Point::new(1.0, 400.0)),
+        WindowRegion::Client
+    );
+    // Window control buttons.
+    click(&mut s, Point::new(1280.0 - 23.0, 15.0));
+    assert_eq!(s.take_commands(), vec![ShellCommand::Close]);
+    click(&mut s, Point::new(1280.0 - 46.0 * 2.5, 15.0));
+    assert_eq!(s.take_commands(), vec![ShellCommand::Minimize]);
+}
+
+#[test]
+fn native_frame_has_no_caption_or_controls() {
+    let mut s = shell(false);
+    assert_eq!(
+        s.window_region(Point::new(800.0, 20.0)),
+        WindowRegion::Client
+    );
+    assert_eq!(
+        s.window_region(Point::new(1.0, 400.0)),
+        WindowRegion::Client
+    );
+    assert_eq!(s.ui().hit_test(Point::new(1260.0, 15.0)), None);
+}
+
+#[test]
+fn paint_is_balanced_and_nonempty() {
+    let mut s = shell(true);
+    let list = s.paint();
+    assert!(list.len() > 20);
+    assert_eq!(list.depth(), 0);
+    assert!(!s.needs_redraw());
+}
+
+#[test]
+fn content_scrolling_and_clicks() {
+    use rustomium_gfx::{Color, DisplayList, Vec2};
+    use rustomium_ui::{PageView, TabInfo};
+    use std::sync::Arc;
+
+    let mut s = shell(true);
+    s.set_tabs(vec![TabInfo::with_url("Page", "https://example.com/")], 0);
+    let id = s.tabs()[0].id;
+    s.set_page(
+        id,
+        Some(PageView {
+            list: Arc::new(DisplayList::new()),
+            document_size: Size::new(1280.0, 5000.0),
+            background: Color::WHITE,
+            scroll_regions: Vec::new(),
+        }),
+    );
+    let content = s.content_rect();
+    let inside = Point::new(content.x0 + 300.0, content.y0 + 200.0);
+    // Precise (touchpad) wheel deltas apply immediately.
+    s.handle_input(&InputEvent::Wheel {
+        pos: inside,
+        delta: Vec2::new(0.0, 250.0),
+        precise: true,
+    });
+    assert_eq!(s.page_scroll(id).y, 250.0);
+    // Wheel outside the content does nothing.
+    s.handle_input(&InputEvent::Wheel {
+        pos: Point::new(10.0, 10.0),
+        delta: Vec2::new(0.0, 250.0),
+        precise: true,
+    });
+    assert_eq!(s.page_scroll(id).y, 250.0);
+    // End scrolls to the bottom (animated; jump the clock past it).
+    key(&mut s, NamedKey::End, Modifiers::default());
+    s.set_time(10.0);
+    assert_eq!(s.page_scroll(id).y, 5000.0 - content.height());
+    key(&mut s, NamedKey::Home, Modifiers::default());
+    s.set_time(20.0);
+    assert_eq!(s.page_scroll(id).y, 0.0);
+    // Scrolling keys go to the omnibox while it is focused.
+    s.focus_omnibox();
+    key(&mut s, NamedKey::End, Modifiers::default());
+    s.set_time(30.0);
+    assert_eq!(s.page_scroll(id).y, 0.0);
+    // A click on the page reports document coordinates.
+    s.take_commands();
+    s.scroll_page_to(id, Vec2::new(0.0, 100.0), false);
+    click(&mut s, inside);
+    let cmds = s.take_commands();
+    assert!(
+        cmds.contains(&ShellCommand::ContentClick {
+            pos: Point::new(300.0, 300.0),
+            button: PointerButton::Primary,
+            mods: Modifiers::default(),
+        }),
+        "{cmds:?}"
+    );
+    assert!(cmds.contains(&ShellCommand::ContentPointer(Some(Point::new(
+        300.0, 300.0
+    )))));
+    // Hovering a link shows the hand cursor and a status bubble.
+    s.set_link_status(id, Some("https://example.com/x".into()));
+    assert_eq!(s.cursor(), rustomium_ui::CursorKind::Pointer);
+    // Loading turns reload into stop.
+    s.set_tab_loading(id, true);
+    assert!(s.next_frame().is_some());
+}
+
+#[test]
+fn find_bar_commands() {
+    let mut s = shell(true);
+    let tab = s.tabs()[0].id;
+    let (field, count) = s.find_widgets();
+    assert!(!s.find_open());
+    s.handle_input(&InputEvent::Key(KeyEvent::character("f", command())));
+    assert!(s.find_open());
+    assert_eq!(s.ui().focused(), Some(field));
+    s.take_commands();
+    // Typing searches (and does not reach the page).
+    type_text(&mut s, "ab");
+    let cmds = s.take_commands();
+    assert_eq!(
+        cmds,
+        vec![
+            ShellCommand::Find {
+                tab,
+                query: "a".into(),
+                forward: true,
+                next: false
+            },
+            ShellCommand::Find {
+                tab,
+                query: "ab".into(),
+                forward: true,
+                next: false
+            },
+        ]
+    );
+    s.set_find_result(tab, 10, 3);
+    assert_eq!(s.ui().widget::<Label>(count).expect("count").text(), "3/10");
+    key(&mut s, NamedKey::Enter, Modifiers::default());
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    key(&mut s, NamedKey::Enter, shift);
+    key(&mut s, NamedKey::F3, shift);
+    let step = |forward| ShellCommand::Find {
+        tab,
+        query: "ab".into(),
+        forward,
+        next: true,
+    };
+    assert_eq!(
+        s.take_commands(),
+        vec![step(true), step(false), step(false)]
+    );
+    // Escape closes and clears the highlights.
+    key(&mut s, NamedKey::Escape, Modifiers::default());
+    assert!(!s.find_open());
+    assert_eq!(s.take_commands(), vec![ShellCommand::StopFind { tab }]);
+    assert_eq!(s.ui().focused(), None);
+    // Reopening searches the old query again, with its text selected.
+    s.handle_input(&InputEvent::Key(KeyEvent::character("f", command())));
+    assert_eq!(
+        s.take_commands(),
+        vec![ShellCommand::Find {
+            tab,
+            query: "ab".into(),
+            forward: true,
+            next: false
+        }]
+    );
+    let sel = s
+        .ui()
+        .widget::<TextField>(field)
+        .expect("field")
+        .selection();
+    assert_eq!(sel, 0..2);
+    // Switching tabs closes the bar.
+    s.activate_tab(1);
+    assert!(!s.find_open());
+    assert_eq!(s.take_commands(), vec![ShellCommand::StopFind { tab }]);
+}

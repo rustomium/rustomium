@@ -1,0 +1,16 @@
+viewport 300x300 document 300x300
+  block <html> (0,0 300x69)
+    block <body> (0,0 300x57)
+      block <div#c> (0,0 200x30)
+        block <div#f> (0,0 50x40) float
+        block <p> (0,0 200x30)
+          line (0,0 200x15) baseline=12
+            text "Text next to a float that" (50,0 130.4x15)
+          line (0,15 200x15) baseline=12
+            text "wraps below it." (50,0 85.85x15)
+        block <div#abs> (175,5 20x20) abspos
+      block <ul> (0,42 300x15)
+        block <li> (40,0 260x15)
+          line (0,0 260x15) baseline=12
+            text "• " (-10.13,0 10.13x15) marker
+            text "item" (0,0 24.22x15)

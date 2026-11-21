@@ -1,0 +1,415 @@
+//! Form submission (HTML §4.10.21): constructing the entry list, the
+//! `application/x-www-form-urlencoded`, `multipart/form-data` and
+//! `text/plain` encodings, and planning the navigation (action URL,
+//! method, target, body).
+//!
+//! File inputs contribute no entries (there is no file picker yet).
+
+use rustomium_dom::{Dom, NodeId};
+use rustomium_url::Url;
+
+use crate::owner;
+use crate::types::{ControlKind, InputType, control_kind, is_submit_button};
+use crate::value;
+
+/// One entry of an entry list (`FormData` / submission).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// The name.
+    pub name: String,
+    /// The (string) value.
+    pub value: String,
+}
+
+impl Entry {
+    fn new(name: &str, value: impl Into<String>) -> Entry {
+        Entry {
+            name: name.to_owned(),
+            value: value.into(),
+        }
+    }
+}
+
+/// Constructs the entry list of `form` with an optional `submitter`.
+///
+/// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#constructing-the-form-data-set>
+pub fn entry_list(dom: &Dom, form: NodeId, submitter: Option<NodeId>) -> Vec<Entry> {
+    let mut out = Vec::new();
+    for el in owner::listed_elements(dom, form) {
+        if !crate::types::is_submittable(dom, el)
+            || dom
+                .ancestors(el)
+                .any(|a| crate::types::is_html(dom, a, "datalist"))
+            || owner::is_disabled(dom, el)
+        {
+            continue;
+        }
+        let kind = control_kind(dom, el);
+        let is_button = matches!(
+            kind,
+            Some(ControlKind::Button(_))
+                | Some(ControlKind::Input(
+                    InputType::Submit | InputType::Reset | InputType::Button | InputType::Image
+                ))
+        );
+        if is_button && Some(el) != submitter {
+            continue;
+        }
+        if let Some(ControlKind::Input(InputType::Checkbox | InputType::Radio)) = kind
+            && !value::checked(dom, el)
+        {
+            continue;
+        }
+        if let Some(ControlKind::Input(InputType::Image)) = kind {
+            let name = dom.get_attribute(el, "name").unwrap_or("");
+            let (x, y) = if name.is_empty() {
+                ("x".to_owned(), "y".to_owned())
+            } else {
+                (format!("{name}.x"), format!("{name}.y"))
+            };
+            out.push(Entry::new(&x, "0"));
+            out.push(Entry::new(&y, "0"));
+            continue;
+        }
+        let Some(name) = dom.get_attribute(el, "name").filter(|n| !n.is_empty()) else {
+            continue;
+        };
+        match kind {
+            Some(ControlKind::Select) => {
+                for o in value::selected_options(dom, el) {
+                    if !value::option_disabled(dom, o) {
+                        out.push(Entry::new(name, value::option_value(dom, o)));
+                    }
+                }
+            }
+            Some(ControlKind::Input(InputType::Checkbox | InputType::Radio)) => {
+                out.push(Entry::new(
+                    name,
+                    dom.get_attribute(el, "value").unwrap_or("on"),
+                ));
+            }
+            Some(ControlKind::Input(InputType::File)) => {
+                // No file picker yet: no entries.
+            }
+            Some(ControlKind::Input(InputType::Hidden))
+                if name.eq_ignore_ascii_case("_charset_") =>
+            {
+                out.push(Entry::new(name, "UTF-8"));
+            }
+            _ => out.push(Entry::new(name, value::value(dom, el))),
+        }
+        let dirname_applies = matches!(
+            kind,
+            Some(ControlKind::TextArea)
+                | Some(ControlKind::Input(
+                    InputType::Text
+                        | InputType::Search
+                        | InputType::Hidden
+                        | InputType::Tel
+                        | InputType::Url
+                        | InputType::Email
+                        | InputType::Password
+                        | InputType::Submit
+                        | InputType::Reset
+                        | InputType::Button
+                ))
+        );
+        if dirname_applies
+            && let Some(d) = dom.get_attribute(el, "dirname").filter(|d| !d.is_empty())
+        {
+            out.push(Entry::new(d, "ltr"));
+        }
+    }
+    out
+}
+
+fn crlf(s: &str) -> String {
+    s.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\n', "\r\n")
+}
+
+/// `application/x-www-form-urlencoded` serialization (line breaks
+/// normalized to CRLF first).
+pub fn urlencode(entries: &[Entry]) -> String {
+    let pairs: Vec<(String, String)> = entries
+        .iter()
+        .map(|e| (crlf(&e.name), crlf(&e.value)))
+        .collect();
+    rustomium_url::form_urlencoded::serialize(pairs.iter().map(|(a, b)| (a.as_str(), b.as_str())))
+}
+
+/// `text/plain` encoding.
+pub fn text_plain(entries: &[Entry]) -> String {
+    let mut out = String::new();
+    for e in entries {
+        out.push_str(&crlf(&e.name));
+        out.push('=');
+        out.push_str(&crlf(&e.value));
+        out.push_str("\r\n");
+    }
+    out
+}
+
+fn escape_multipart_name(s: &str) -> String {
+    crlf(s)
+        .replace('\n', "%0A")
+        .replace('\r', "%0D")
+        .replace('"', "%22")
+}
+
+/// `multipart/form-data` encoding with `boundary`.
+pub fn multipart(entries: &[Entry], boundary: &str) -> Vec<u8> {
+    let mut out = String::new();
+    for e in entries {
+        out.push_str("--");
+        out.push_str(boundary);
+        out.push_str("\r\nContent-Disposition: form-data; name=\"");
+        out.push_str(&escape_multipart_name(&e.name));
+        out.push_str("\"\r\n\r\n");
+        out.push_str(&crlf(&e.value));
+        out.push_str("\r\n");
+    }
+    out.push_str("--");
+    out.push_str(boundary);
+    out.push_str("--\r\n");
+    out.into_bytes()
+}
+
+/// A fresh multipart boundary.
+pub fn new_boundary() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let t = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("----rustOmiumFormBoundary{:016x}", (t as u64) ^ 0x5DEECE66D)
+}
+
+/// The submission method.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    /// `get`
+    Get,
+    /// `post`
+    Post,
+    /// `dialog`
+    Dialog,
+}
+
+/// The form encoding type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Enctype {
+    /// `application/x-www-form-urlencoded`
+    UrlEncoded,
+    /// `multipart/form-data`
+    Multipart,
+    /// `text/plain`
+    TextPlain,
+}
+
+impl Enctype {
+    fn parse(v: Option<&str>) -> Enctype {
+        match v.map(str::to_ascii_lowercase).as_deref() {
+            Some("multipart/form-data") => Enctype::Multipart,
+            Some("text/plain") => Enctype::TextPlain,
+            _ => Enctype::UrlEncoded,
+        }
+    }
+
+    /// The keyword (`form.enctype`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Enctype::UrlEncoded => "application/x-www-form-urlencoded",
+            Enctype::Multipart => "multipart/form-data",
+            Enctype::TextPlain => "text/plain",
+        }
+    }
+}
+
+fn parse_method(v: Option<&str>) -> Method {
+    match v.map(str::to_ascii_lowercase).as_deref() {
+        Some("post") => Method::Post,
+        Some("dialog") => Method::Dialog,
+        _ => Method::Get,
+    }
+}
+
+/// An attribute of the submitter (`formaction`, …) if it is a submit
+/// button with that attribute, else the form's (`action`, …).
+fn overridden<'a>(
+    dom: &'a Dom,
+    form: NodeId,
+    submitter: Option<NodeId>,
+    submitter_attr: &str,
+    form_attr: &str,
+) -> Option<&'a str> {
+    submitter
+        .filter(|&s| is_submit_button(dom, s))
+        .and_then(|s| dom.get_attribute(s, submitter_attr))
+        .or_else(|| dom.get_attribute(form, form_attr))
+}
+
+/// The form's method (`form.method`).
+pub fn form_method(dom: &Dom, form: NodeId, submitter: Option<NodeId>) -> Method {
+    parse_method(overridden(dom, form, submitter, "formmethod", "method"))
+}
+
+/// The form's encoding (`form.enctype`).
+pub fn form_enctype(dom: &Dom, form: NodeId, submitter: Option<NodeId>) -> Enctype {
+    Enctype::parse(overridden(dom, form, submitter, "formenctype", "enctype"))
+}
+
+/// Whether submission skips validation (`novalidate` / `formnovalidate`).
+pub fn no_validate(dom: &Dom, form: NodeId, submitter: Option<NodeId>) -> bool {
+    submitter
+        .filter(|&s| is_submit_button(dom, s))
+        .is_some_and(|s| dom.has_attribute(s, "formnovalidate"))
+        || dom.has_attribute(form, "novalidate")
+}
+
+/// The form's action URL (`form.action`): the `action` / `formaction`
+/// attribute resolved against `base`, or the document URL when missing or
+/// empty.
+pub fn action_url(
+    dom: &Dom,
+    form: NodeId,
+    submitter: Option<NodeId>,
+    base: &Url,
+    document_url: &Url,
+) -> Option<Url> {
+    match overridden(dom, form, submitter, "formaction", "action") {
+        Some(a) if !a.trim().is_empty() => base.join(a.trim()).ok(),
+        _ => Some(document_url.clone()),
+    }
+}
+
+/// A planned form submission navigation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Submission {
+    /// The URL to navigate to (with the query for GET).
+    pub url: String,
+    /// The method.
+    pub method: Method,
+    /// The request body (POST).
+    pub body: Option<Vec<u8>>,
+    /// The `Content-Type` of the body.
+    pub content_type: Option<String>,
+    /// The target browsing context name (`_blank`, …; empty for self).
+    pub target: String,
+}
+
+/// Plans the submission of `form` (HTML §4.10.21.3 steps after the
+/// `submit` event and validation): which URL to navigate to, with which
+/// method and body. `None` if nothing is to be navigated (`dialog`
+/// method, `javascript:` actions, unsupported schemes).
+pub fn plan(
+    dom: &Dom,
+    form: NodeId,
+    submitter: Option<NodeId>,
+    base: &Url,
+    document_url: &Url,
+) -> Option<Submission> {
+    let mut url = action_url(dom, form, submitter, base, document_url)?;
+    let method = form_method(dom, form, submitter);
+    if method == Method::Dialog {
+        return None;
+    }
+    let enctype = form_enctype(dom, form, submitter);
+    let target = overridden(dom, form, submitter, "formtarget", "target")
+        .unwrap_or("")
+        .to_owned();
+    let entries = entry_list(dom, form, submitter);
+    let scheme = url.scheme().to_ascii_lowercase();
+    match (scheme.as_str(), method) {
+        ("http" | "https" | "data" | "file", Method::Get) | ("data" | "file", Method::Post) => {
+            // "Mutate action URL" (POST to file:/data: just gets the action).
+            if method == Method::Get {
+                let q = urlencode(&entries);
+                url.set_search(&q);
+            }
+            Some(Submission {
+                url: url.href(),
+                method: Method::Get,
+                body: None,
+                content_type: None,
+                target,
+            })
+        }
+        ("http" | "https", Method::Post) => {
+            let (body, ct) = match enctype {
+                Enctype::UrlEncoded => (
+                    urlencode(&entries).into_bytes(),
+                    Enctype::UrlEncoded.as_str().to_owned(),
+                ),
+                Enctype::TextPlain => (
+                    text_plain(&entries).into_bytes(),
+                    "text/plain;charset=UTF-8".to_owned(),
+                ),
+                Enctype::Multipart => {
+                    let b = new_boundary();
+                    (
+                        multipart(&entries, &b),
+                        format!("multipart/form-data; boundary={b}"),
+                    )
+                }
+            };
+            Some(Submission {
+                url: url.href(),
+                method: Method::Post,
+                body: Some(body),
+                content_type: Some(ct),
+                target,
+            })
+        }
+        ("mailto", _) => {
+            let body = match enctype {
+                Enctype::TextPlain => text_plain(&entries),
+                _ => urlencode(&entries),
+            };
+            if method == Method::Get {
+                url.set_search(&urlencode(&entries));
+            } else {
+                url.set_search(&urlencode(&[Entry::new("body", body)]));
+            }
+            Some(Submission {
+                url: url.href(),
+                method: Method::Get,
+                body: None,
+                content_type: None,
+                target,
+            })
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn e(n: &str, v: &str) -> Entry {
+        Entry::new(n, v)
+    }
+
+    #[test]
+    fn urlencoded() {
+        let list = [e("q", "a b&c"), e("x", "line1\nline2"), e("é", "ü")];
+        assert_eq!(
+            urlencode(&list),
+            "q=a+b%26c&x=line1%0D%0Aline2&%C3%A9=%C3%BC"
+        );
+    }
+
+    #[test]
+    fn plain_and_multipart() {
+        let list = [e("a", "1"), e("b\"n", "x\ny")];
+        assert_eq!(text_plain(&list), "a=1\r\nb\"n=x\r\ny\r\n");
+        let body = String::from_utf8(multipart(&list, "XX")).expect("utf8");
+        assert_eq!(
+            body,
+            "--XX\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n\
+             --XX\r\nContent-Disposition: form-data; name=\"b%22n\"\r\n\r\nx\r\ny\r\n--XX--\r\n"
+        );
+    }
+}

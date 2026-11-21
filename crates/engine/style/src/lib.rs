@@ -1,0 +1,42 @@
+//! Selector matching, cascade, computed values and style invalidation.
+//!
+//! [`computed`] is the contract with layout: the cascade produces
+//! [`ComputedValues`](computed::ComputedValues) and exposes them through
+//! [`StyleLookup`](computed::StyleLookup).
+//!
+//! - [`Stylist`] collects stylesheets (the built-in UA sheet, user sheets,
+//!   `<style>` elements found in the DOM, and `<link>` sheets supplied by
+//!   the embedder with [`Stylist::set_external_stylesheet`]) and resolves
+//!   a document into [`ComputedStyles`].
+//! - [`selectors`] / [`matching`]: Selectors Level 4.
+//! - [`stylesheet`]: the rule model (`@media`, `@supports`, `@layer`,
+//!   `@import`, `@font-face`, nesting).
+//! - [`properties`], [`values`], [`color`]: property and value parsing;
+//!   [`background`]: backgrounds, gradients, masks, shadows, `cursor`.
+//! - `cascade` (internal): CSS Cascade 5 and value computation.
+
+#![forbid(unsafe_code)]
+
+pub mod background;
+mod cascade;
+pub mod color;
+pub mod computed;
+pub mod grid;
+pub mod input;
+pub mod matching;
+pub mod media;
+pub mod properties;
+pub mod selectors;
+pub mod stylesheet;
+mod stylist;
+pub mod svg;
+pub mod transform;
+pub mod ui;
+pub mod values;
+
+#[cfg(test)]
+mod tests;
+
+pub use stylist::{
+    ComputedStyles, DocumentStylesheet, QUIRKS_STYLESHEET, ResolveOptions, Stylist, UA_STYLESHEET,
+};

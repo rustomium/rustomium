@@ -1,0 +1,358 @@
+//! Font handles, font stacks and metrics.
+
+use std::fmt;
+use std::sync::Arc;
+
+use skrifa::MetadataProvider;
+use skrifa::instance::{LocationRef, NormalizedCoord, Size};
+
+pub use fontique::Blob;
+
+/// A CSS-like font weight (1–1000; 400 is normal, 700 is bold).
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+pub struct FontWeight(pub f32);
+
+impl FontWeight {
+    /// Thin (100).
+    pub const THIN: Self = Self(100.0);
+    /// Light (300).
+    pub const LIGHT: Self = Self(300.0);
+    /// Normal (400).
+    pub const NORMAL: Self = Self(400.0);
+    /// Medium (500).
+    pub const MEDIUM: Self = Self(500.0);
+    /// Semi-bold (600).
+    pub const SEMI_BOLD: Self = Self(600.0);
+    /// Bold (700).
+    pub const BOLD: Self = Self(700.0);
+    /// Black (900).
+    pub const BLACK: Self = Self(900.0);
+}
+
+impl Default for FontWeight {
+    fn default() -> Self {
+        Self::NORMAL
+    }
+}
+
+/// One entry of a font stack (`font-family` list).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum FontFamily {
+    /// A family name such as `"Segoe UI"`.
+    Named(Arc<str>),
+    /// The generic `sans-serif` family.
+    SansSerif,
+    /// The generic `serif` family.
+    Serif,
+    /// The generic `monospace` family.
+    Monospace,
+    /// The generic `system-ui` family (the platform UI font).
+    SystemUi,
+}
+
+impl FontFamily {
+    /// Creates a named family.
+    pub fn named(name: &str) -> Self {
+        Self::Named(Arc::from(name))
+    }
+}
+
+/// An OpenType feature setting such as `liga=0` or `tnum=1`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FontFeature {
+    /// Four-byte OpenType feature tag.
+    pub tag: [u8; 4],
+    /// Feature value (0 disables, 1 enables, larger values pick alternates).
+    pub value: u32,
+}
+
+impl FontFeature {
+    /// Creates a feature setting from a tag such as `b"tnum"`.
+    pub const fn new(tag: &[u8; 4], value: u32) -> Self {
+        Self { tag: *tag, value }
+    }
+}
+
+/// Style parameters for shaping a run of text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextStyle {
+    /// Ordered font stack; the bundled fallback family is always tried last.
+    pub families: Vec<FontFamily>,
+    /// Font size in pixels (CSS px).
+    pub size: f32,
+    /// Font weight.
+    pub weight: FontWeight,
+    /// Whether an italic face is requested.
+    pub italic: bool,
+    /// BCP 47 language tag (affects shaping of some scripts and fallback).
+    pub language: Option<String>,
+    /// OpenType feature settings.
+    pub features: Vec<FontFeature>,
+}
+
+impl TextStyle {
+    /// A `system-ui, sans-serif` style at the given size.
+    pub fn ui(size: f32) -> Self {
+        Self {
+            families: vec![FontFamily::SystemUi, FontFamily::SansSerif],
+            size,
+            ..Self::default()
+        }
+    }
+
+    /// Returns a copy with a different weight.
+    pub fn with_weight(mut self, weight: FontWeight) -> Self {
+        self.weight = weight;
+        self
+    }
+
+    /// Returns a copy with a different size.
+    pub fn with_size(mut self, size: f32) -> Self {
+        self.size = size;
+        self
+    }
+}
+
+impl Default for TextStyle {
+    fn default() -> Self {
+        Self {
+            families: vec![FontFamily::SansSerif],
+            size: 16.0,
+            weight: FontWeight::NORMAL,
+            italic: false,
+            language: None,
+            features: Vec::new(),
+        }
+    }
+}
+
+/// Vertical font metrics scaled to a font size, in pixels.
+///
+/// `ascent` and `descent` are both positive distances from the baseline.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FontMetrics {
+    /// Units per em of the font.
+    pub units_per_em: u16,
+    /// Distance from the baseline to the top of the line box.
+    pub ascent: f32,
+    /// Distance from the baseline to the bottom of the line box.
+    pub descent: f32,
+    /// Recommended extra gap between lines.
+    pub line_gap: f32,
+    /// Height of lowercase letters such as `x`.
+    pub x_height: f32,
+    /// Height of capital letters.
+    pub cap_height: f32,
+    /// Offset of the underline from the baseline (positive is below).
+    pub underline_offset: f32,
+    /// Thickness of the underline.
+    pub underline_thickness: f32,
+}
+
+impl FontMetrics {
+    /// `ascent + descent + line_gap`.
+    pub fn line_height(&self) -> f32 {
+        self.ascent + self.descent + self.line_gap
+    }
+
+    fn scale(&self, size: f32) -> Self {
+        let s = size / f32::from(self.units_per_em.max(1));
+        Self {
+            units_per_em: self.units_per_em,
+            ascent: self.ascent * s,
+            descent: self.descent * s,
+            line_gap: self.line_gap * s,
+            x_height: self.x_height * s,
+            cap_height: self.cap_height * s,
+            underline_offset: self.underline_offset * s,
+            underline_thickness: self.underline_thickness * s,
+        }
+    }
+}
+
+pub(crate) struct FontInner {
+    pub(crate) id: u64,
+    pub(crate) blob: Blob<u8>,
+    pub(crate) index: u32,
+    pub(crate) shaper: harfrust::Font,
+    pub(crate) coords: Vec<i16>,
+    pub(crate) family_name: String,
+    pub(crate) unscaled: FontMetrics,
+    pub(crate) embolden: bool,
+    pub(crate) skew: Option<f32>,
+    /// A web font's `unicode-range` (`None`: all code points).
+    pub(crate) unicode_range: Option<Arc<[(u32, u32)]>>,
+}
+
+/// A loaded font face at one location in its design space.
+///
+/// Cheap to clone. Equality is identity of the underlying face instance.
+#[derive(Clone)]
+pub struct Font(pub(crate) Arc<FontInner>);
+
+impl Font {
+    pub(crate) fn load(
+        id: u64,
+        blob: Blob<u8>,
+        index: u32,
+        family_name: String,
+        variations: &[(harfrust::Tag, f32)],
+        embolden: bool,
+        skew: Option<f32>,
+    ) -> Option<Self> {
+        let data: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(blob.clone());
+        let base = harfrust::Font::new(data, index)?;
+        let shaper = if variations.is_empty() {
+            base
+        } else {
+            base.instance_builder()
+                .variations(variations.iter().copied())
+                .build()
+        };
+        let coords: Vec<i16> = shaper
+            .normalized_coords()
+            .iter()
+            .map(|c| c.to_bits())
+            .collect();
+        let font_ref = skrifa::FontRef::from_index(blob.as_ref(), index).ok()?;
+        let sk_coords: Vec<NormalizedCoord> = coords
+            .iter()
+            .map(|&c| NormalizedCoord::from_bits(c))
+            .collect();
+        let m = font_ref.metrics(Size::unscaled(), LocationRef::new(&sk_coords));
+        let upem = m.units_per_em;
+        let (ul_offset, ul_thickness) = m
+            .underline
+            .map(|u| (-u.offset, u.thickness))
+            .unwrap_or((f32::from(upem) * 0.1, f32::from(upem) * 0.05));
+        let unscaled = FontMetrics {
+            units_per_em: upem,
+            ascent: m.ascent,
+            descent: -m.descent,
+            line_gap: m.leading,
+            x_height: m.x_height.unwrap_or(f32::from(upem) * 0.5),
+            cap_height: m.cap_height.unwrap_or(f32::from(upem) * 0.7),
+            underline_offset: ul_offset,
+            underline_thickness: ul_thickness,
+        };
+        Some(Self(Arc::new(FontInner {
+            id,
+            blob,
+            index,
+            shaper,
+            coords,
+            family_name,
+            unscaled,
+            embolden,
+            skew,
+            unicode_range: None,
+        })))
+    }
+
+    /// Rebuilds a face from what a display list needs to draw it: the font
+    /// data, face index, normalized variation coordinates (F2Dot14 bits) and
+    /// synthesis flags, e.g. after receiving them from a renderer process.
+    /// `None` if the data is not a font. Shaping and metrics use the default
+    /// instance; drawing uses `coords`.
+    pub fn from_parts(
+        id: u64,
+        blob: Blob<u8>,
+        index: u32,
+        family_name: String,
+        coords: &[i16],
+        embolden: bool,
+        skew: Option<f32>,
+    ) -> Option<Self> {
+        let mut font = Self::load(id, blob, index, family_name, &[], embolden, skew)?;
+        if let Some(inner) = Arc::get_mut(&mut font.0) {
+            inner.coords = coords.to_vec();
+        }
+        Some(font)
+    }
+
+    /// Limits a freshly loaded face to a web font's `unicode-range`.
+    pub(crate) fn with_unicode_range(mut self, range: Option<Arc<[(u32, u32)]>>) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.0) {
+            inner.unicode_range = range;
+        }
+        self
+    }
+
+    /// Unique identifier of this face instance within the process.
+    pub fn id(&self) -> u64 {
+        self.0.id
+    }
+
+    /// The raw font file data (shared, never copied).
+    pub fn blob(&self) -> &Blob<u8> {
+        &self.0.blob
+    }
+
+    /// Index of the face within a font collection file.
+    pub fn index(&self) -> u32 {
+        self.0.index
+    }
+
+    /// Normalized variation coordinates (F2Dot14 bits), empty for the default instance.
+    pub fn normalized_coords(&self) -> &[i16] {
+        &self.0.coords
+    }
+
+    /// Family name as reported by the font collection.
+    pub fn family_name(&self) -> &str {
+        &self.0.family_name
+    }
+
+    /// Whether the renderer should synthesize bold (no real bold face available).
+    pub fn synthetic_bold(&self) -> bool {
+        self.0.embolden
+    }
+
+    /// Synthetic oblique skew angle in degrees, if italics must be synthesized.
+    pub fn synthetic_skew(&self) -> Option<f32> {
+        self.0.skew
+    }
+
+    /// Units per em.
+    pub fn units_per_em(&self) -> u16 {
+        self.0.unscaled.units_per_em
+    }
+
+    /// Vertical metrics scaled to `size` pixels.
+    pub fn metrics(&self, size: f32) -> FontMetrics {
+        self.0.unscaled.scale(size)
+    }
+
+    /// Returns `true` if the font maps `c` to a glyph.
+    pub fn covers(&self, c: char) -> bool {
+        if let Some(r) = &self.0.unicode_range
+            && !crate::webfont::range_covers(r, c)
+        {
+            return false;
+        }
+        self.0.shaper.charmap().map_unicode(c).is_some()
+    }
+
+    pub(crate) fn shaper(&self) -> &harfrust::Font {
+        &self.0.shaper
+    }
+}
+
+impl PartialEq for Font {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.id == other.0.id
+    }
+}
+
+impl Eq for Font {}
+
+impl fmt::Debug for Font {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Font")
+            .field("id", &self.0.id)
+            .field("family", &self.0.family_name)
+            .field("index", &self.0.index)
+            .field("coords", &self.0.coords)
+            .finish()
+    }
+}

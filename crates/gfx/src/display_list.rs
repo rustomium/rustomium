@@ -1,0 +1,544 @@
+//! The display list: a flat, ordered list of drawing primitives.
+//!
+//! The future paint crate (walking the fragment tree in CSS painting order)
+//! and the browser UI both emit a [`DisplayList`]. It is rendered by
+//! [`crate::CpuRenderer`] (headless/CI) or [`crate::GpuRenderer`] (windows),
+//! which share one encoder so both paths produce the same picture.
+//!
+//! Coordinates are logical pixels; the renderer applies the device scale factor.
+//! Stack items (`PushClip`, `PushMask`, `PushOpacity`, `PushTransform`) must be balanced by `Pop`.
+
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+use rustomium_text::{Font, ShapedText};
+
+use crate::geom::{Affine, Color, CornerRadii, Insets, Point, Rect, Vec2};
+use crate::image::Image;
+use crate::path::Path;
+
+/// A geometric shape that can be filled, stroked or used as a clip.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Shape {
+    /// An axis-aligned rectangle.
+    Rect(Rect),
+    /// A rectangle with per-corner radii.
+    RoundedRect(Rect, CornerRadii),
+    /// An ellipse inscribed in the rectangle.
+    Ellipse(Rect),
+    /// An arbitrary path.
+    Path(Path),
+}
+
+impl Shape {
+    /// Converts to a path.
+    pub fn to_path(&self) -> Path {
+        match self {
+            Shape::Rect(r) => Path::rect(*r),
+            Shape::RoundedRect(r, radii) => Path::rounded_rect(*r, *radii),
+            Shape::Ellipse(r) => Path::ellipse(*r),
+            Shape::Path(p) => p.clone(),
+        }
+    }
+}
+
+/// A colour stop of a gradient.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GradientStop {
+    /// Position along the gradient (0–1).
+    pub offset: f32,
+    /// Colour at this position.
+    pub color: Color,
+}
+
+impl GradientStop {
+    /// Creates a stop.
+    pub const fn new(offset: f32, color: Color) -> Self {
+        Self { offset, color }
+    }
+}
+
+/// How a shape is painted.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Brush {
+    /// A solid colour.
+    Solid(Color),
+    /// A linear gradient between two points.
+    LinearGradient {
+        /// Start point (offset 0).
+        start: Point,
+        /// End point (offset 1).
+        end: Point,
+        /// Colour stops, sorted by offset.
+        stops: Vec<GradientStop>,
+    },
+    /// A radial gradient.
+    RadialGradient {
+        /// Centre (offset 0).
+        center: Point,
+        /// Radius (offset 1).
+        radius: f32,
+        /// Colour stops, sorted by offset.
+        stops: Vec<GradientStop>,
+    },
+    /// A gradient with an extend mode (CSS gradients: linear, radial,
+    /// conic, and their repeating forms).
+    Gradient(Box<Gradient>),
+}
+
+/// The geometry of a [`Gradient`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum GradientKind {
+    /// Linear between two points (offset 0 at `start`, 1 at `end`).
+    Linear {
+        /// Start point.
+        start: Point,
+        /// End point.
+        end: Point,
+    },
+    /// Circular, offset 0 at `center`, 1 at `radius`. Elliptical gradients
+    /// are drawn under a scaling transform.
+    Radial {
+        /// Centre.
+        center: Point,
+        /// Radius.
+        radius: f32,
+    },
+    /// Sweep (conic) around `center`; angles in radians, clockwise from the
+    /// positive x axis (y down).
+    Sweep {
+        /// Centre.
+        center: Point,
+        /// Angle of offset 0.
+        start_angle: f32,
+        /// Angle of offset 1.
+        end_angle: f32,
+    },
+}
+
+/// A gradient brush.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Gradient {
+    /// Geometry.
+    pub kind: GradientKind,
+    /// Colour stops, sorted by offset, offsets in 0–1.
+    pub stops: Vec<GradientStop>,
+    /// Repeat the 0–1 range outside it (otherwise the end colours extend).
+    pub repeat: bool,
+}
+
+/// Sampling of scaled images.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImageSmoothing {
+    /// Bilinear filtering.
+    #[default]
+    Smooth,
+    /// Nearest neighbour (`image-rendering: pixelated` / `crisp-edges`).
+    Pixelated,
+}
+
+impl From<Color> for Brush {
+    fn from(c: Color) -> Self {
+        Brush::Solid(c)
+    }
+}
+
+/// Fill rule for paths.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FillRule {
+    /// Non-zero winding.
+    #[default]
+    NonZero,
+    /// Even-odd.
+    EvenOdd,
+}
+
+/// Line cap style.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LineCap {
+    /// Flat ends at the endpoints.
+    #[default]
+    Butt,
+    /// Rounded ends.
+    Round,
+    /// Square ends extending past the endpoints.
+    Square,
+}
+
+/// Line join style.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LineJoin {
+    /// Mitered joins.
+    #[default]
+    Miter,
+    /// Rounded joins.
+    Round,
+    /// Bevelled joins.
+    Bevel,
+}
+
+/// Stroke parameters.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StrokeStyle {
+    /// Line width.
+    pub width: f32,
+    /// Cap style.
+    pub cap: LineCap,
+    /// Join style.
+    pub join: LineJoin,
+    /// Dash pattern (on/off lengths); empty for solid lines.
+    pub dashes: Vec<f32>,
+    /// Distance into the dash pattern at the start of the path.
+    pub dash_offset: f32,
+    /// Miter length limit, as a multiple of the width (miter joins beyond
+    /// it are drawn bevelled).
+    pub miter_limit: f32,
+}
+
+impl StrokeStyle {
+    /// A solid stroke of the given width with butt caps and miter joins.
+    pub fn new(width: f32) -> Self {
+        Self {
+            width,
+            cap: LineCap::Butt,
+            join: LineJoin::Miter,
+            dashes: Vec::new(),
+            dash_offset: 0.0,
+            miter_limit: 4.0,
+        }
+    }
+
+    /// A solid stroke with round caps and joins (good for icons).
+    pub fn round(width: f32) -> Self {
+        Self {
+            width,
+            cap: LineCap::Round,
+            join: LineJoin::Round,
+            dashes: Vec::new(),
+            dash_offset: 0.0,
+            miter_limit: 4.0,
+        }
+    }
+}
+
+/// A CSS-like solid border.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Border {
+    /// Border box (outer edge).
+    pub rect: Rect,
+    /// Outer corner radii.
+    pub radii: CornerRadii,
+    /// Width of each side.
+    pub widths: Insets,
+    /// Colours in CSS order: top, right, bottom, left.
+    pub colors: [Color; 4],
+}
+
+/// A CSS box shadow.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BoxShadow {
+    /// The box casting the shadow (border box).
+    pub rect: Rect,
+    /// Corner radii of the box.
+    pub radii: CornerRadii,
+    /// Shadow offset.
+    pub offset: Vec2,
+    /// CSS blur radius (twice the Gaussian standard deviation).
+    pub blur: f32,
+    /// Spread distance.
+    pub spread: f32,
+    /// Shadow colour.
+    pub color: Color,
+    /// Inset shadow (drawn inside the box) instead of a drop shadow.
+    pub inset: bool,
+}
+
+/// A positioned glyph of a [`GlyphRun`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Glyph {
+    /// Glyph id in the run's font.
+    pub id: u32,
+    /// X offset from the run origin.
+    pub x: f32,
+    /// Y offset from the run origin (baseline), positive is down.
+    pub y: f32,
+}
+
+/// A run of glyphs in one font and size.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GlyphRun {
+    /// The font face (data, index and variation coordinates).
+    pub font: Font,
+    /// Font size in pixels.
+    pub size: f32,
+    /// Baseline origin of the run.
+    pub origin: Point,
+    /// The glyphs.
+    pub glyphs: Vec<Glyph>,
+    /// Paint for the glyphs.
+    pub brush: Brush,
+}
+
+/// One display item.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DisplayItem {
+    /// Fill a shape.
+    Fill {
+        /// Shape to fill.
+        shape: Shape,
+        /// Paint.
+        brush: Brush,
+        /// Fill rule.
+        rule: FillRule,
+    },
+    /// Stroke a shape outline.
+    Stroke {
+        /// Shape to stroke.
+        shape: Shape,
+        /// Paint.
+        brush: Brush,
+        /// Stroke parameters.
+        style: StrokeStyle,
+    },
+    /// A solid border.
+    Border(Border),
+    /// A box shadow.
+    BoxShadow(BoxShadow),
+    /// A glyph run.
+    Glyphs(GlyphRun),
+    /// An image scaled into `dest`.
+    Image {
+        /// The image.
+        image: Image,
+        /// Destination rectangle.
+        dest: Rect,
+    },
+    /// An image tiled over `area`: one copy is scaled into `tile`, and
+    /// copies repeat from there (CSS background tiling). Along an axis where
+    /// `area` lies within `tile` the image is not repeated, so its edge
+    /// pixels are not filtered with the opposite edge.
+    TiledImage {
+        /// The image.
+        image: Image,
+        /// Position and size of one tile.
+        tile: Rect,
+        /// The area painted.
+        area: Rect,
+        /// Sampling.
+        smoothing: ImageSmoothing,
+    },
+    /// Start clipping subsequent items to a shape.
+    PushClip(Shape),
+    /// Start a mask layer: items until the matching `Pop` form an alpha
+    /// mask applied (destination-in) to what was drawn before in the
+    /// enclosing group, within `Shape`; outside `Shape` the group is
+    /// unchanged. The enclosing group should be an isolated layer
+    /// (`PushClip`/`PushOpacity`), so the mask only affects its content.
+    PushMask(Shape),
+    /// Start a group composited with the given opacity.
+    PushOpacity(f32),
+    /// Apply a transform to subsequent items.
+    PushTransform(Affine),
+    /// End the innermost `Push*`.
+    Pop,
+    /// Draw another (balanced) display list with the current transform,
+    /// clips and opacity. The list is shared, so embedding a large list
+    /// (e.g. a web page in the browser UI) does not copy it.
+    List(Arc<DisplayList>),
+}
+
+/// An ordered list of display items.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DisplayList {
+    items: Vec<DisplayItem>,
+    depth: usize,
+}
+
+impl DisplayList {
+    /// An empty list.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The items, in painting order.
+    pub fn items(&self) -> &[DisplayItem] {
+        &self.items
+    }
+
+    /// Number of items.
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Whether there are no items.
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Current stack depth (number of unbalanced pushes).
+    pub fn depth(&self) -> usize {
+        self.depth
+    }
+
+    /// Removes all items.
+    pub fn clear(&mut self) {
+        self.items.clear();
+        self.depth = 0;
+    }
+
+    /// Appends a raw item.
+    pub fn push(&mut self, item: DisplayItem) {
+        match item {
+            DisplayItem::PushClip(_)
+            | DisplayItem::PushMask(_)
+            | DisplayItem::PushOpacity(_)
+            | DisplayItem::PushTransform(_) => {
+                self.depth += 1;
+            }
+            DisplayItem::Pop => {
+                assert!(self.depth > 0, "unbalanced DisplayItem::Pop");
+                self.depth -= 1;
+            }
+            _ => {}
+        }
+        self.items.push(item);
+    }
+
+    /// Embeds `other` (which must be balanced) by reference, see
+    /// [`DisplayItem::List`].
+    pub fn push_list(&mut self, other: Arc<DisplayList>) {
+        assert_eq!(other.depth, 0, "embedded display list must be balanced");
+        self.items.push(DisplayItem::List(other));
+    }
+
+    /// Appends all items of `other` (which must be balanced).
+    pub fn append(&mut self, other: &DisplayList) {
+        assert_eq!(other.depth, 0, "appended display list must be balanced");
+        self.items.extend_from_slice(&other.items);
+    }
+
+    /// Fills a shape.
+    pub fn fill(&mut self, shape: Shape, brush: impl Into<Brush>) {
+        self.push(DisplayItem::Fill {
+            shape,
+            brush: brush.into(),
+            rule: FillRule::NonZero,
+        });
+    }
+
+    /// Fills a rectangle.
+    pub fn fill_rect(&mut self, rect: Rect, brush: impl Into<Brush>) {
+        self.fill(Shape::Rect(rect), brush);
+    }
+
+    /// Fills a rounded rectangle with a uniform radius.
+    pub fn fill_rounded_rect(&mut self, rect: Rect, radius: f32, brush: impl Into<Brush>) {
+        self.fill(
+            Shape::RoundedRect(rect, CornerRadii::uniform(radius)),
+            brush,
+        );
+    }
+
+    /// Fills a path with the given rule.
+    pub fn fill_path(&mut self, path: Path, rule: FillRule, brush: impl Into<Brush>) {
+        self.push(DisplayItem::Fill {
+            shape: Shape::Path(path),
+            brush: brush.into(),
+            rule,
+        });
+    }
+
+    /// Strokes a shape.
+    pub fn stroke(&mut self, shape: Shape, brush: impl Into<Brush>, style: StrokeStyle) {
+        self.push(DisplayItem::Stroke {
+            shape,
+            brush: brush.into(),
+            style,
+        });
+    }
+
+    /// Draws a border.
+    pub fn border(&mut self, border: Border) {
+        self.push(DisplayItem::Border(border));
+    }
+
+    /// Draws a uniform border of one colour.
+    pub fn uniform_border(&mut self, rect: Rect, radii: CornerRadii, width: f32, color: Color) {
+        self.border(Border {
+            rect,
+            radii,
+            widths: Insets::uniform(width),
+            colors: [color; 4],
+        });
+    }
+
+    /// Draws a box shadow.
+    pub fn box_shadow(&mut self, shadow: BoxShadow) {
+        self.push(DisplayItem::BoxShadow(shadow));
+    }
+
+    /// Draws a glyph run.
+    pub fn glyph_run(&mut self, run: GlyphRun) {
+        self.push(DisplayItem::Glyphs(run));
+    }
+
+    /// Draws shaped text with its baseline starting at `origin`.
+    pub fn text(&mut self, text: &ShapedText, origin: Point, brush: impl Into<Brush>) {
+        let brush = brush.into();
+        for run in &text.runs {
+            if run.glyphs.is_empty() {
+                continue;
+            }
+            self.glyph_run(GlyphRun {
+                font: run.font.clone(),
+                size: run.size,
+                origin,
+                glyphs: run
+                    .positioned_glyphs()
+                    .map(|(id, x, y)| Glyph { id, x, y })
+                    .collect(),
+                brush: brush.clone(),
+            });
+        }
+    }
+
+    /// Draws an image scaled into `dest`.
+    pub fn image(&mut self, image: Image, dest: Rect) {
+        self.push(DisplayItem::Image { image, dest });
+    }
+
+    /// Tiles an image over `area` (see [`DisplayItem::TiledImage`]).
+    pub fn tiled_image(&mut self, image: Image, tile: Rect, area: Rect, smoothing: ImageSmoothing) {
+        self.push(DisplayItem::TiledImage {
+            image,
+            tile,
+            area,
+            smoothing,
+        });
+    }
+
+    /// Starts a mask layer (see [`DisplayItem::PushMask`]).
+    pub fn push_mask(&mut self, shape: Shape) {
+        self.push(DisplayItem::PushMask(shape));
+    }
+
+    /// Clips subsequent items to `shape` until the matching [`pop`](Self::pop).
+    pub fn push_clip(&mut self, shape: Shape) {
+        self.push(DisplayItem::PushClip(shape));
+    }
+
+    /// Composites subsequent items as a group with `opacity`.
+    pub fn push_opacity(&mut self, opacity: f32) {
+        self.push(DisplayItem::PushOpacity(opacity));
+    }
+
+    /// Transforms subsequent items.
+    pub fn push_transform(&mut self, transform: Affine) {
+        self.push(DisplayItem::PushTransform(transform));
+    }
+
+    /// Ends the innermost push.
+    pub fn pop(&mut self) {
+        self.push(DisplayItem::Pop);
+    }
+}

@@ -1,0 +1,184 @@
+//! Painting order and robustness tests.
+
+use rustomium_dom::Dom;
+use rustomium_gfx::{Brush, Color, CpuRenderer, DisplayItem, DisplayList, RgbaImage, Shape};
+use rustomium_layout::{FragmentTree, Size, layout, testing::SimpleStyler};
+use rustomium_text::FontContext;
+
+fn tree(html: &str, css: &str, w: f32, h: f32) -> FragmentTree {
+    let (dom, doc) = Dom::parse_html(html, Default::default());
+    let styles = SimpleStyler::new(&dom, doc, css);
+    let mut fonts = FontContext::bundled_only();
+    layout(&dom, doc, &styles, &mut fonts, Size::new(w, h))
+}
+
+fn list(html: &str, css: &str) -> DisplayList {
+    let l = rustomium_paint::paint(&tree(html, css, 400.0, 300.0));
+    assert_eq!(l.depth(), 0);
+    l
+}
+
+fn render(html: &str, css: &str) -> RgbaImage {
+    let l = list(html, css);
+    CpuRenderer::deterministic().render(&l, 400, 300, 1.0, Color::WHITE)
+}
+
+/// Index of the first rect fill with colour `c`.
+fn fill_index(l: &DisplayList, c: Color) -> Option<usize> {
+    l.items().iter().position(|i| match i {
+        DisplayItem::Fill {
+            brush: Brush::Solid(b),
+            shape: Shape::Rect(_) | Shape::RoundedRect(..),
+            ..
+        } => *b == c,
+        _ => false,
+    })
+}
+
+const RED: Color = Color::rgb(255, 0, 0);
+const BLUE: Color = Color::rgb(0, 0, 255);
+const LIME: Color = Color::rgb(0, 255, 0);
+
+#[test]
+fn canvas_background_comes_from_body_when_root_is_transparent() {
+    let t = tree("<p>x</p>", "body { background: red }", 100.0, 100.0);
+    assert_eq!(
+        t.canvas_background,
+        rustomium_style::computed::Rgba::rgb8(255, 0, 0)
+    );
+    let l = rustomium_paint::paint(&t);
+    // Painted once, on the canvas (not again for <body>).
+    let fills = l
+        .items()
+        .iter()
+        .filter(|i| matches!(i, DisplayItem::Fill { brush: Brush::Solid(c), .. } if *c == RED))
+        .count();
+    assert_eq!(fills, 1);
+}
+
+#[test]
+fn stacking_order_follows_appendix_e() {
+    let l = list(
+        r#"<div style="position: relative; z-index: 0; background: lime; height: 50px">
+             <div style="position: absolute; z-index: -1; background: red; width: 10px; height: 10px"></div>
+             <div style="position: absolute; z-index: 5; background: blue; width: 10px; height: 10px"></div>
+             <div style="background: rgb(1,2,3); height: 10px"></div>
+           </div>"#,
+        "",
+    );
+    let lime = fill_index(&l, LIME).expect("lime");
+    let red = fill_index(&l, RED).expect("red");
+    let blue = fill_index(&l, BLUE).expect("blue");
+    let block = fill_index(&l, Color::rgb(1, 2, 3)).expect("in-flow block");
+    // Stacking context background, negative z, in-flow blocks, positive z.
+    assert!(
+        lime < red && red < block && block < blue,
+        "{lime} {red} {block} {blue}"
+    );
+}
+
+#[test]
+fn floats_paint_after_blocks_and_positioned_last() {
+    let l = list(
+        r#"<div style="position: relative; background: blue; width: 10px; height: 10px"></div>
+           <div style="float: left; background: lime; width: 10px; height: 10px"></div>
+           <div style="background: red; height: 10px"></div>"#,
+        "",
+    );
+    let red = fill_index(&l, RED).expect("block");
+    let lime = fill_index(&l, LIME).expect("float");
+    let blue = fill_index(&l, BLUE).expect("positioned");
+    assert!(red < lime && lime < blue);
+}
+
+#[test]
+fn overflow_hidden_clips_and_opacity_groups() {
+    let l = list(
+        r#"<div style="overflow: hidden; width: 20px; height: 20px"><div style="background: red; width: 100px; height: 100px"></div></div>
+           <div style="opacity: 0.5; background: blue; height: 10px"></div>"#,
+        "body { margin: 0 }",
+    );
+    assert!(
+        l.items()
+            .iter()
+            .any(|i| matches!(i, DisplayItem::PushClip(_)))
+    );
+    assert!(
+        l.items()
+            .iter()
+            .any(|i| matches!(i, DisplayItem::PushOpacity(o) if (*o - 0.5).abs() < 1e-6))
+    );
+    let img = CpuRenderer::deterministic().render(&l, 400, 300, 1.0, Color::WHITE);
+    assert_eq!(img.pixel(10, 10), [255, 0, 0, 255]);
+    // Outside the 20×20 clip the red child is not visible.
+    assert_eq!(img.pixel(50, 10), [255, 255, 255, 255]);
+}
+
+#[test]
+fn visibility_hidden_is_not_painted() {
+    let img = render(
+        r#"<div style="visibility: hidden; background: red; height: 50px"><div style="visibility: visible; background: blue; height: 10px"></div></div>"#,
+        "body { margin: 0 }",
+    );
+    assert_eq!(img.pixel(5, 5), [0, 0, 255, 255]);
+    assert_eq!(img.pixel(5, 30), [255, 255, 255, 255]);
+}
+
+#[test]
+fn text_and_decorations_are_emitted() {
+    let l = list(
+        r#"<p style="text-decoration: underline line-through">hello <b>world</b></p>"#,
+        "",
+    );
+    let glyph_runs = l
+        .items()
+        .iter()
+        .filter(|i| matches!(i, DisplayItem::Glyphs(_)))
+        .count();
+    assert!(glyph_runs >= 2);
+    let first_glyphs = l
+        .items()
+        .iter()
+        .position(|i| matches!(i, DisplayItem::Glyphs(_)))
+        .expect("glyphs");
+    let black_fills: Vec<usize> = l
+        .items()
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| matches!(i, DisplayItem::Fill { brush: Brush::Solid(c), .. } if *c == Color::BLACK))
+        .map(|(n, _)| n)
+        .collect();
+    // Underline before the text, line-through after it.
+    assert!(black_fills.first().is_some_and(|&n| n < first_glyphs));
+    assert!(black_fills.last().is_some_and(|&n| n > first_glyphs));
+}
+
+#[test]
+fn deep_documents_paint_without_stack_overflow() {
+    let depth = 4000;
+    let html = format!(
+        "{}deep{}",
+        "<div style=\"position: relative; opacity: 0.99; overflow: hidden\">".repeat(depth),
+        "</div>".repeat(depth)
+    );
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(move || {
+            let l = list(&html, "");
+            assert_eq!(l.depth(), 0);
+        })
+        .expect("spawn")
+        .join()
+        .expect("must not crash");
+}
+
+#[test]
+fn malformed_documents_render() {
+    let img = render(
+        r#"<div style="width: 1e30px; border: 1e9px solid red; border-radius: 1e20px; opacity: -1">x</div>
+           <span style="font-size: 0; letter-spacing: -1000px; word-spacing: 1e9px">a b c</span>
+           <div style="position: fixed; left: -1e9px; top: 1e9px; z-index: -2147483648">y</div>"#,
+        "",
+    );
+    assert_eq!(img.width, 400);
+}

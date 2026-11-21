@@ -1,0 +1,164 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: 1
+
+jobs:
+  fmt:
+    name: rustfmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup toolchain install
+      - run: cargo fmt --all --check
+
+  build-test:
+    name: build & test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Tier 1: Windows, Linux. Tier 2: macOS (PLT-001..003).
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Build
+        run: cargo build --workspace --all-targets --locked
+      - name: Test
+        run: cargo test --workspace --locked
+      - name: Smoke test binaries
+        shell: bash
+        run: |
+          cargo run --locked -p rustomium -- --version
+          cargo run --locked -p oxjs -- --version
+      # The workspace build covers the default features (and the examples);
+      # this checks the slim embedding build (no wgpu, no HTTP stack).
+      - name: rustomium-webview without default features
+        run: cargo build --locked -p rustomium-webview --no-default-features --lib
+
+  docs:
+    name: rustdoc
+    runs-on: ubuntu-latest
+    env:
+      RUSTDOCFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo doc --workspace --no-deps --locked
+
+  conformance:
+    name: conformance (test262, html5lib)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Cache test suites
+        uses: actions/cache@v4
+        with:
+          path: tests/third_party
+          key: suites-${{ hashFiles('xtask/src/suites.rs') }}
+      - name: Fetch pinned suites
+        run: cargo xtask fetch
+      # Fails on regressions against tests/expectations/*.txt. Release build: a
+      # debug test262 run is ~10x slower. Expectations are recorded with debug
+      # builds; release only ever adds passes (deeper native recursion limits).
+      - name: test262
+        run: cargo run --release --locked -p xtask -- test262
+      - name: html5lib
+        if: ${{ !cancelled() }}
+        run: cargo run --release --locked -p xtask -- html5lib
+      - name: test262 parse-only
+        if: ${{ !cancelled() }}
+        run: cargo run --release --locked -p xtask -- test262 --parse-only
+      - name: URL + data URLs (WPT)
+        if: ${{ !cancelled() }}
+        run: cargo run --release --locked -p xtask -- url
+      - name: css-parsing-tests
+        if: ${{ !cancelled() }}
+        run: cargo run --release --locked -p xtask -- css
+      - name: WPT dom/nodes + dom/events (headless testharness)
+        if: ${{ !cancelled() }}
+        run: cargo run --release --locked -p xtask -- wpt
+      - name: WPT CSS reftests (layout + paint)
+        if: ${{ !cancelled() }}
+        run: cargo run --release --locked -p xtask -- reftest
+      - name: Upload reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: conformance-reports
+          path: target/conformance/
+
+  deny:
+    name: cargo-deny (licenses, advisories, sources)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+          arguments: --all-features
+
+  # Release packages (packaging/README.md). Not on PRs: release builds are slow.
+  # The AppImage is built on Ubuntu 22.04 so it runs with glibc >= 2.35.
+  package-linux:
+    name: package (AppImage, ubuntu-22.04)
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-22.04
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: bash packaging/linux/build-appimage.sh
+      - name: Smoke test
+        run: ./target/package/rustOmium-*-x86_64.AppImage --appimage-extract-and-run --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustomium-appimage
+          path: target/package/*.AppImage
+
+  package-windows:
+    name: package (Windows portable + installer)
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      # Inno Setup 6 is preinstalled on the GitHub Windows images.
+      - run: powershell -ExecutionPolicy Bypass -File packaging/windows/package.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustomium-windows
+          path: |
+            target/package/*-portable.zip
+            target/package/*-setup.exe

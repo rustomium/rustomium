@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; font: 20px sans-serif; }
+  #e { width: 300px; min-height: 30px; }
+</style>
+<div id="e" contenteditable>ab</div>
+<script>
+  const e = document.getElementById('e');
+  e.addEventListener('input', (ev) => {
+    document.title = 'v:' + ev.inputType + ':' + e.innerHTML;
+  });
+</script>

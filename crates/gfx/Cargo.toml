@@ -1,0 +1,31 @@
+[package]
+name = "rustomium-gfx"
+description = "GPU device, Vello/tiny-skia raster and compositor."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+rustomium-base.workspace = true
+rustomium-text.workspace = true
+png.workspace = true
+serde.workspace = true
+pollster = { workspace = true, optional = true }
+vello.workspace = true
+vello_cpu.workspace = true
+wgpu = { workspace = true, optional = true }
+
+[features]
+default = ["gpu"]
+# GPU rasterization with Vello on wgpu (`GpuRenderer`, `TextureRenderer`).
+# Without it only the CPU renderer is built (no wgpu in the dependency tree).
+gpu = ["dep:wgpu", "dep:pollster", "vello/wgpu"]
+
+[dev-dependencies]
+postcard.workspace = true

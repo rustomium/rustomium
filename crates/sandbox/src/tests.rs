@@ -1,0 +1,209 @@
+//! Sandbox escape tests: this test binary re-executes itself as a
+//! sandboxed child (filtered to [`escape_child`]) that tries to read the
+//! user's profile, write a file and open a TCP connection, and reports
+//! what succeeded. The same child without the sandbox is the control.
+
+use std::net::TcpListener;
+use std::time::Duration;
+
+use rustomium_ipc::{Endpoint, ProcessKind, ProcessLauncher, os};
+use serde::{Deserialize, Serialize};
+
+use super::*;
+
+const ROLE_ENV: &str = "RUSTOMIUM_SANDBOX_TEST_ROLE";
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Probe {
+    /// A file in the user's profile (or home) the child must not read.
+    secret_file: String,
+    /// The profile/home directory itself.
+    profile_dir: String,
+    /// A directory where the child must not create files.
+    write_dir: String,
+    /// A local TCP port the child must not reach.
+    port: u16,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+enum Report {
+    /// Attempt name and whether it succeeded, and the layers in force.
+    Results(Vec<(String, bool)>, Vec<String>),
+    LockdownFailed(String),
+}
+
+fn attempts(p: &Probe) -> Vec<(String, bool)> {
+    let read_file = std::fs::read(&p.secret_file).is_ok();
+    let list_profile = std::fs::read_dir(&p.profile_dir).is_ok();
+    let write = std::fs::write(
+        std::path::Path::new(&p.write_dir).join(format!("escape-{}.txt", std::process::id())),
+        b"x",
+    )
+    .is_ok();
+    let connect = std::net::TcpStream::connect_timeout(
+        &([127, 0, 0, 1], p.port).into(),
+        Duration::from_secs(2),
+    )
+    .is_ok();
+    // Starting another program must fail too (job / seccomp / Seatbelt).
+    let spawn = std::process::Command::new(std::env::current_exe().unwrap_or_default())
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|mut c| {
+            let _ = c.kill();
+            let _ = c.wait();
+        })
+        .is_ok();
+    vec![
+        ("read profile file".into(), read_file),
+        ("list profile directory".into(), list_profile),
+        ("write file".into(), write),
+        ("tcp connect".into(), connect),
+        ("spawn process".into(), spawn),
+    ]
+}
+
+/// The child side; a no-op unless started by `run_probe`.
+#[test]
+fn escape_child() {
+    let Ok(role) = std::env::var(ROLE_ENV) else {
+        return;
+    };
+    let link = os::child_link().expect("bootstrap link");
+    let mut applied = Vec::new();
+    if role == "sandboxed" {
+        // Windows children are sandboxed at creation; others lock down now.
+        // (The test harness has started threads, so Linux namespaces are
+        // skipped; Landlock and seccomp apply to all threads.)
+        match lockdown(ProcessKind::Renderer) {
+            Ok(r) => applied = r.applied.iter().map(|s| s.to_string()).collect(),
+            Err(e) => {
+                let ep: Endpoint<Report, Probe> = link.into_endpoint().expect("endpoint");
+                let _ = ep.sender.send(Report::LockdownFailed(e.to_string()));
+                return;
+            }
+        }
+    }
+    let ep: Endpoint<Report, Probe> = link.into_endpoint().expect("endpoint");
+    let probe = ep.receiver.recv().expect("probe");
+    ep.sender
+        .send(Report::Results(attempts(&probe), applied))
+        .expect("report");
+}
+
+fn home_dir() -> PathBuf {
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(PathBuf::from)
+        .expect("home directory")
+}
+
+fn run_probe(sandboxed: bool) -> (Vec<(String, bool)>, Vec<String>) {
+    // A secret in the profile: the temp directory lives there on Windows;
+    // on Unix use a dot-directory under $HOME.
+    let dir = if cfg!(windows) {
+        std::env::temp_dir()
+    } else {
+        home_dir().join(".rustomium-sandbox-test")
+    };
+    std::fs::create_dir_all(&dir).expect("test dir");
+    let secret = dir.join(format!("secret-{}.txt", std::process::id()));
+    std::fs::write(&secret, b"secret").expect("secret file");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    let port = listener.local_addr().expect("addr").port();
+
+    let launcher = OsProcessLauncher::current_exe()
+        .expect("exe")
+        .sandboxed(sandboxed)
+        .with_args(vec![
+            "tests::escape_child".into(),
+            "--exact".into(),
+            "--nocapture".into(),
+            "--test-threads=1".into(),
+        ])
+        .env(ROLE_ENV, if sandboxed { "sandboxed" } else { "control" });
+    let child = launcher
+        .launch::<Probe, Report>(ProcessKind::Renderer, |_| {})
+        .expect("launch");
+    child
+        .endpoint
+        .sender
+        .send(Probe {
+            secret_file: secret.to_string_lossy().into_owned(),
+            profile_dir: home_dir().to_string_lossy().into_owned(),
+            write_dir: dir.to_string_lossy().into_owned(),
+            port,
+        })
+        .expect("send probe");
+    let report = child
+        .endpoint
+        .receiver
+        .recv_timeout(Duration::from_secs(60));
+    let report = match report {
+        Ok(Some(r)) => r,
+        other => panic!("no report from child ({other:?}): {:?}", child.join()),
+    };
+    let _ = std::fs::remove_file(&secret);
+    for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().starts_with("escape-") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    child.join();
+    match report {
+        Report::Results(r, applied) => (r, applied),
+        Report::LockdownFailed(e) => panic!("lockdown failed: {e}"),
+    }
+}
+
+#[test]
+fn unsandboxed_control_can_do_everything() {
+    let (results, _) = run_probe(false);
+    for (name, ok) in &results {
+        assert!(*ok, "control child could not {name}: {results:?}");
+    }
+}
+
+#[test]
+fn sandboxed_renderer_cannot_escape() {
+    let (results, applied) = run_probe(true);
+    eprintln!("sandbox layers: {applied:?}");
+    for (name, ok) in &results {
+        // On Linux kernels without Landlock the file checks cannot be
+        // enforced (seccomp still blocks sockets and exec).
+        let file_check = name.contains("profile") || name.contains("write");
+        if cfg!(target_os = "linux") && file_check && !applied.iter().any(|a| a == "landlock") {
+            continue;
+        }
+        assert!(
+            !*ok,
+            "sandboxed child could {name}: {results:?} (layers {applied:?})"
+        );
+    }
+}
+
+#[test]
+fn process_type_switches() {
+    let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        child_process_type(&args(&["--process-type=renderer"])),
+        Some((ProcessKind::Renderer, true))
+    );
+    assert_eq!(
+        child_process_type(&args(&["--process-type=network", "--no-sandbox"])),
+        Some((ProcessKind::Network, false))
+    );
+    assert_eq!(child_process_type(&args(&["--process-type=bogus"])), None);
+    assert_eq!(child_process_type(&args(&["https://example.com"])), None);
+    assert_eq!(Level::for_kind(ProcessKind::Browser), None);
+    assert_eq!(Level::for_kind(ProcessKind::Renderer), Some(Level::Strict));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn seatbelt_profile_quotes_paths() {
+    let p = macos::profile(Level::Strict, Some("/Users/a \"b\""));
+    assert!(p.contains("(subpath \"/Users/a \\\"b\\\"\")"));
+    assert!(macos::profile(Level::Medium, Some("/Users/a")).contains("(deny file-write*)"));
+}

@@ -1,0 +1,17 @@
+[package]
+name = "oxide-js-gc"
+description = "Precise tracing garbage collector with generational handles and rooting (part of the oxide-js JavaScript engine)."
+version = "0.1.0-alpha.1"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+readme = "README.md"
+documentation = "https://docs.rs/oxide-js-gc"
+keywords = ["gc", "garbage-collector", "javascript", "heap"]
+categories = ["memory-management"]
+
+[lints]
+workspace = true
+
+[dependencies]
