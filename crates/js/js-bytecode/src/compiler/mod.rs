@@ -15,7 +15,6 @@ mod module;
 mod pattern;
 mod stmt;
 
-use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -472,7 +471,9 @@ impl<'a> Compiler<'a> {
         for h in &mut fs.handlers {
             h.target = fs.labels[h.target as usize].unwrap_or(0);
         }
-        let ics: Box<[Cell<u64>]> = (0..fs.ics).map(|_| Cell::new(u64::MAX)).collect();
+        let ics: Box<[crate::code::InlineCache]> = (0..fs.ics)
+            .map(|_| crate::code::InlineCache::default())
+            .collect();
         Rc::new(CodeBlock {
             name,
             kind: fs.kind,
@@ -530,6 +531,17 @@ impl<'a> Compiler<'a> {
     /// bindings, pushes its environment if it has one and puts lexical
     /// register bindings in the TDZ.
     fn enter_scope(&mut self, scope: u32) -> CResult<()> {
+        self.enter_scope_with(scope, false)
+    }
+
+    /// [`Compiler::enter_scope`] at a function's entry, where every
+    /// register still holds `undefined` (no initialization needed for
+    /// `var`-like bindings).
+    fn enter_scope_fresh(&mut self, scope: u32) -> CResult<()> {
+        self.enter_scope_with(scope, true)
+    }
+
+    fn enter_scope_with(&mut self, scope: u32, fresh: bool) -> CResult<()> {
         self.fs.scope = scope;
         let s = &self.res.scopes[scope as usize];
         let needs_env = s.needs_env && s.ty != ScopeType::With;
@@ -545,7 +557,7 @@ impl<'a> Compiler<'a> {
             self.fs.binding_regs.insert((scope, i), r);
             if hole {
                 tdz.push(r);
-            } else {
+            } else if !fresh {
                 // Registers may hold stale values from an earlier scope
                 // that reused them (e.g. loops); vars start undefined.
                 self.emit(Insn::LdaUndefined);
@@ -690,8 +702,8 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    fn tdz_check(&mut self, name: BindName, kind: BindKind) {
-        let needs = match kind {
+    fn needs_tdz(&self, name: BindName, kind: BindKind) -> bool {
+        match kind {
             BindKind::Let
             | BindKind::Const
             | BindKind::Class
@@ -699,10 +711,99 @@ impl<'a> Compiler<'a> {
             | BindKind::Import => true,
             BindKind::Special => name == BindName::This && self.special_scope_is_derived(),
             _ => false,
-        };
-        if needs {
+        }
+    }
+
+    fn tdz_check(&mut self, name: BindName, kind: BindKind) {
+        if self.needs_tdz(name, kind) {
             let n = self.name_const(name);
             self.emit(Insn::ThrowIfHole(n));
+        }
+    }
+
+    /// The register of a binding whose load is a plain `Ldar` (a
+    /// non-captured local without a TDZ check), if `e` is one. Such a
+    /// register can only be written by this function's own code, so an
+    /// expression that does not syntactically assign it (see
+    /// [`Compiler::no_writes`]) cannot change it.
+    pub(super) fn pure_reg(&self, e: oxide_js_parser::ast::ExprId) -> Option<Reg> {
+        let e = self.unparen(e);
+        let name = match &self.ast[e].kind {
+            oxide_js_parser::ast::ExprKind::Ident(a) => BindName::Atom(*a),
+            oxide_js_parser::ast::ExprKind::This => BindName::This,
+            _ => return None,
+        };
+        match self.lookup(name) {
+            Loc::Reg(r, kind) if !self.needs_tdz(name, kind) => Some(r),
+            _ => None,
+        }
+    }
+
+    /// Whether evaluating `e` cannot assign any binding of this function
+    /// (no assignment or update outside nested functions, no `yield` /
+    /// `await`). Conservative: unknown forms answer false.
+    pub(super) fn no_writes(&self, e: oxide_js_parser::ast::ExprId) -> bool {
+        self.no_writes_depth(e, 0)
+    }
+
+    fn no_writes_depth(&self, e: oxide_js_parser::ast::ExprId, depth: u32) -> bool {
+        use oxide_js_parser::ast::{Argument, ArrayElement, ExprKind, MemberProp};
+        if depth > 24 {
+            return false;
+        }
+        let d = depth + 1;
+        match &self.ast[e].kind {
+            ExprKind::Ident(_)
+            | ExprKind::This
+            | ExprKind::Null
+            | ExprKind::Bool(_)
+            | ExprKind::Number(_)
+            | ExprKind::BigInt(_)
+            | ExprKind::String(_)
+            | ExprKind::RegExp { .. }
+            | ExprKind::Function(_)
+            | ExprKind::Arrow(_)
+            | ExprKind::NewTarget => true,
+            ExprKind::Unary { argument, .. } => self.no_writes_depth(*argument, d),
+            ExprKind::Binary { left, right, .. } | ExprKind::Logical { left, right, .. } => {
+                self.no_writes_depth(*left, d) && self.no_writes_depth(*right, d)
+            }
+            ExprKind::Conditional {
+                test,
+                consequent,
+                alternate,
+            } => {
+                self.no_writes_depth(*test, d)
+                    && self.no_writes_depth(*consequent, d)
+                    && self.no_writes_depth(*alternate, d)
+            }
+            ExprKind::Paren(x) | ExprKind::OptionalChain(x) => self.no_writes_depth(*x, d),
+            ExprKind::Member {
+                object, property, ..
+            } => {
+                self.no_writes_depth(*object, d)
+                    && match property {
+                        MemberProp::Computed(k) => self.no_writes_depth(*k, d),
+                        _ => true,
+                    }
+            }
+            ExprKind::Call {
+                callee, arguments, ..
+            }
+            | ExprKind::New { callee, arguments } => {
+                // A direct `eval` could assign anything.
+                !matches!(&self.ast[self.unparen(*callee)].kind, ExprKind::Ident(a) if self.atom_str(*a).eq_str("eval"))
+                    && self.no_writes_depth(*callee, d)
+                    && arguments.iter().all(|a| match a {
+                        Argument::Expr(x) | Argument::Spread(x) => self.no_writes_depth(*x, d),
+                    })
+            }
+            ExprKind::Array(els) => els.iter().all(|el| match el {
+                ArrayElement::Hole => true,
+                ArrayElement::Expr(x) | ArrayElement::Spread(x) => self.no_writes_depth(*x, d),
+            }),
+            ExprKind::Sequence(xs) => xs.iter().all(|x| self.no_writes_depth(*x, d)),
+            _ => false,
         }
     }
 

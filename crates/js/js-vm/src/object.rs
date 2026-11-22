@@ -1,6 +1,6 @@
 //! Objects and their internal slots.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use oxide_js_bytecode::CodeBlock;
@@ -109,7 +109,7 @@ pub struct MapData {
     /// Entries (`None` = deleted).
     pub entries: Vec<Option<(Value, Value)>>,
     /// Hash index from key to entry position.
-    pub index: HashMap<MapKey, usize>,
+    pub index: oxide_js_bytecode::hash::FastHashMap<MapKey, usize>,
     /// Live entries.
     pub size: usize,
 }
@@ -438,9 +438,12 @@ pub struct ForInData {
     /// Keys of the current object still to visit.
     pub keys: VecDeque<Value>,
     /// Keys already visited.
-    pub visited: std::collections::HashSet<crate::object::MapKey>,
+    pub visited: oxide_js_bytecode::hash::FastHashSet<crate::object::MapKey>,
     /// Whether keys of `object` have been collected.
     pub fetched: bool,
+    /// The prototype chain of `object` has no enumerable properties: its
+    /// keys are the last ones and no shadowing bookkeeping is needed.
+    pub last: bool,
 }
 
 /// Object kinds ([§10.4 exotic objects](https://tc39.es/ecma262/#sec-built-in-exotic-object-internal-methods-and-slots)
@@ -676,4 +679,8 @@ pub mod tags {
     pub const RESOLVE_RECORD: u32 = 1;
     /// Async-from-sync iterator: [sync iterator, next method].
     pub const ASYNC_FROM_SYNC: u32 = 2;
+    /// Array iterator (created by the built-ins): [target (undefined once
+    /// exhausted), next index, kind (0 keys, 1 values, 2 entries)]. The
+    /// interpreter steps `for (x of array)` loops over it directly.
+    pub const ARRAY_ITERATOR: u32 = 100;
 }

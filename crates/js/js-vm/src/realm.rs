@@ -82,6 +82,8 @@ intrinsics! {
     async_iterator_prototype,
     /// %ArrayIteratorPrototype%
     array_iterator_prototype,
+    /// %ArrayIteratorPrototype%.next
+    array_iterator_next,
     /// %GeneratorFunction%
     generator_function,
     /// %GeneratorFunction.prototype%
@@ -158,10 +160,14 @@ pub struct Realm {
     pub global_this: ObjRef,
     /// The global environment.
     pub global_env: EnvRef,
-    /// Declarative part of the global environment.
-    pub global_lex: HashMap<JsStr, LexBinding>,
+    /// Declarative part of the global environment: name → index in
+    /// `global_lex_values` (bindings are never removed, so indices are
+    /// stable and inline caches may keep them).
+    pub global_lex: oxide_js_bytecode::hash::FastHashMap<JsStr, u32>,
+    /// Values of the global lexical bindings.
+    pub global_lex_values: Vec<LexBinding>,
     /// Var names declared by scripts (`[[VarNames]]`).
-    pub var_names: std::collections::HashSet<JsStr>,
+    pub var_names: oxide_js_bytecode::hash::FastHashSet<JsStr>,
     /// `[[TemplateMap]]`: site id → template object.
     pub templates: HashMap<u64, ObjRef>,
     /// Host-defined data (e.g. `$262` object).
@@ -169,12 +175,40 @@ pub struct Realm {
 }
 
 impl Realm {
+    /// The global lexical binding `name`.
+    pub fn lex(&self, name: &JsStr) -> Option<&LexBinding> {
+        let i = *self.global_lex.get(name)?;
+        self.global_lex_values.get(i as usize)
+    }
+
+    /// The global lexical binding `name`, mutably.
+    pub fn lex_mut(&mut self, name: &JsStr) -> Option<&mut LexBinding> {
+        let i = *self.global_lex.get(name)?;
+        self.global_lex_values.get_mut(i as usize)
+    }
+
+    /// Whether a global lexical binding `name` exists.
+    pub fn lex_contains(&self, name: &JsStr) -> bool {
+        self.global_lex.contains_key(name)
+    }
+
+    /// Adds (or replaces) a global lexical binding.
+    pub fn lex_insert(&mut self, name: JsStr, b: LexBinding) {
+        if let Some(&i) = self.global_lex.get(&name) {
+            self.global_lex_values[i as usize] = b;
+            return;
+        }
+        self.global_lex
+            .insert(name, self.global_lex_values.len() as u32);
+        self.global_lex_values.push(b);
+    }
+
     pub(crate) fn trace(&self, t: &mut Tracer) {
         self.intrinsics.trace(t);
         t.mark(self.global.0);
         t.mark(self.global_this.0);
         t.mark(self.global_env.0);
-        for b in self.global_lex.values() {
+        for b in &self.global_lex_values {
             trace_value(&b.value, t);
         }
         for o in self.templates.values() {

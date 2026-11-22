@@ -6,11 +6,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use oxide_js_gc::{Heap, PersistentRoots, RootStack};
 
-use crate::heap::{Cell, DeclEnv, Env, EnvKind, trace_frame, trace_value};
-use crate::interp::Frame;
+use crate::heap::{Cell, DeclEnv, Env, EnvKind, trace_active_frame, trace_value};
+use crate::interp::ActiveFrame;
 use crate::object::{CallCtx, JsObject, NativeData, NativeFn, ObjectKind, Reaction, RealmId};
 use crate::realm::{Intrinsics, Realm, WellKnownSymbols};
-use crate::shape::{Shapes, Slot, attrs};
+use crate::shape::{ShapeId, Shapes, Slot, attrs};
 use crate::value::{EnvRef, JsStr, ObjRef, PropertyKey, Symbol, Value};
 
 /// Why execution was stopped without a catchable exception.
@@ -150,6 +150,30 @@ pub trait GcHooks: std::fmt::Debug {
     fn after_collection(&mut self, is_live: &dyn Fn(ObjRef) -> bool);
 }
 
+/// Property keys used often by the VM.
+#[derive(Debug, Clone)]
+pub(crate) struct CommonKeys {
+    pub length: PropertyKey,
+    pub name: PropertyKey,
+    pub prototype: PropertyKey,
+    pub constructor: PropertyKey,
+    pub value: PropertyKey,
+    pub done: PropertyKey,
+}
+
+impl Default for CommonKeys {
+    fn default() -> Self {
+        CommonKeys {
+            length: PropertyKey::from_static("length"),
+            name: PropertyKey::from_static("name"),
+            prototype: PropertyKey::from_static("prototype"),
+            constructor: PropertyKey::from_static("constructor"),
+            value: PropertyKey::from_static("value"),
+            done: PropertyKey::from_static("done"),
+        }
+    }
+}
+
 /// One ECMAScript agent.
 pub struct Vm {
     pub(crate) heap: Heap<Cell>,
@@ -159,13 +183,31 @@ pub struct Vm {
     pub realms: Vec<Realm>,
     /// The current realm.
     pub realm: RealmId,
-    pub(crate) frames: Vec<Frame>,
+    pub(crate) frames: Vec<ActiveFrame>,
+    /// Arguments and registers of the active frames (see `interp`).
+    pub(crate) stack: Vec<Value>,
+    /// The accumulator of the executing frame.
+    pub(crate) acc: Value,
+    /// Reusable argument vectors for native calls.
+    pub(crate) arg_pool: Vec<Vec<Value>>,
     pub(crate) roots: RootStack<Value>,
     /// Long-lived embedder roots.
     pub persistent: PersistentRoots<Value>,
     pub(crate) jobs: VecDeque<Job>,
     /// Well-known symbols.
     pub symbols: WellKnownSymbols,
+    /// Property keys the VM uses often (built once).
+    pub(crate) keys: CommonKeys,
+    /// Shapes of fresh closures: `(length, name)`, `(length, name,
+    /// prototype)` and of their prototype objects `(constructor)`.
+    pub(crate) closure_shapes: Option<(ShapeId, ShapeId, ShapeId)>,
+    /// Shapes of unmapped / mapped arguments objects (learned from the
+    /// first one created).
+    pub(crate) arguments_shapes: [Option<ShapeId>; 2],
+    /// Shape of iterator result objects `{value, done}`.
+    pub(crate) iter_result_shape: Option<ShapeId>,
+    /// The megamorphic property cache (see `ic`; allocated on first use).
+    pub(crate) mega: Vec<crate::ic::MegaEntry>,
     /// The `Symbol.for` registry.
     pub symbol_registry: HashMap<JsStr, Symbol>,
     /// Output of the host `print` function.
@@ -246,10 +288,18 @@ impl Vm {
             realms: Vec::new(),
             realm: 0,
             frames: Vec::new(),
+            stack: Vec::new(),
+            acc: Value::Undefined,
+            arg_pool: Vec::new(),
             roots: RootStack::default(),
             persistent: PersistentRoots::default(),
             jobs: VecDeque::new(),
             symbols: WellKnownSymbols::default(),
+            keys: CommonKeys::default(),
+            closure_shapes: None,
+            arguments_shapes: [None; 2],
+            iter_result_shape: None,
+            mega: Vec::new(),
             symbol_registry: HashMap::new(),
             printed: Vec::new(),
             steps_left: u64::MAX,
@@ -461,6 +511,8 @@ impl Vm {
             heap,
             realms,
             frames,
+            stack,
+            acc,
             roots,
             persistent,
             jobs,
@@ -477,8 +529,12 @@ impl Vm {
                 r.trace(t);
             }
             for f in frames.iter() {
-                trace_frame(f, t);
+                trace_active_frame(f, t);
             }
+            for v in stack.iter() {
+                trace_value(v, t);
+            }
+            trace_value(acc, t);
             for v in roots.iter() {
                 trace_value(v, t);
             }
@@ -718,7 +774,8 @@ impl Vm {
             global,
             global_this: global,
             global_env,
-            global_lex: HashMap::new(),
+            global_lex: Default::default(),
+            global_lex_values: Vec::new(),
             var_names: Default::default(),
             templates: HashMap::new(),
             host: Vec::new(),

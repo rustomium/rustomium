@@ -1,7 +1,7 @@
 //! Iterator abstract operations ([§7.4](https://tc39.es/ecma262/#sec-operations-on-iterator-objects))
 //! and for-in enumeration ([§14.7.5.10](https://tc39.es/ecma262/#sec-for-in-iterator-objects)).
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 
 use crate::object::{ForInData, JsObject, MapKey, ObjectKind, tags};
 use crate::shape::attrs;
@@ -93,15 +93,13 @@ impl Vm {
         let Value::Object(ro) = r else {
             return Err(self.type_error("Iterator result is not an object"));
         };
-        let done = self.get(ro, &PropertyKey::from_static("done"), &r)?;
+        let k = self.keys.done.clone();
+        let done = self.get(ro, &k, &r)?;
         if self.truthy(&done) {
             return Ok(None);
         }
-        Ok(Some(self.get(
-            ro,
-            &PropertyKey::from_static("value"),
-            &r,
-        )?))
+        let k = self.keys.value.clone();
+        Ok(Some(self.get(ro, &k, &r)?))
     }
 
     /// IteratorClose with a normal completion.
@@ -135,10 +133,26 @@ impl Vm {
 
     /// CreateIterResultObject.
     pub fn create_iter_result(&mut self, value: Value, done: bool) -> Value {
-        let o = self.new_object();
-        self.define_value(o, "value", value, attrs::WEC);
-        self.define_value(o, "done", Value::Bool(done), attrs::WEC);
-        Value::Object(o)
+        let shape = match self.iter_result_shape {
+            Some(s) => s,
+            None => {
+                let k = self.keys.clone();
+                let s = self.shapes.transition_to(0, &k.value, attrs::WEC);
+                let s = self.shapes.transition_to(s, &k.done, attrs::WEC);
+                self.iter_result_shape = Some(s);
+                s
+            }
+        };
+        let p = self.intrinsics().object_prototype;
+        let mut obj = crate::object::JsObject::new(Some(p), crate::object::ObjectKind::Ordinary);
+        obj.props = crate::shape::PropertyMap::from_shape(
+            shape,
+            vec![
+                crate::shape::Slot::Data(value),
+                crate::shape::Slot::Data(Value::Bool(done)),
+            ],
+        );
+        Value::Object(self.alloc(obj))
     }
 
     /// Collects all values of an iterable.
@@ -156,6 +170,28 @@ impl Vm {
 
     // --------------------------------------------------------------- for-in
 
+    /// Whether the chain starting at `p` consists of ordinary objects
+    /// without enumerable properties (so for-in over an object with this
+    /// prototype only visits the object's own keys).
+    fn no_enumerable_in_chain(&self, mut p: Option<ObjRef>) -> bool {
+        let mut depth = 0;
+        while let Some(o) = p {
+            depth += 1;
+            let ob = self.obj(o);
+            if depth > 64
+                || !matches!(
+                    ob.kind,
+                    ObjectKind::Ordinary | ObjectKind::Function(_) | ObjectKind::Native(_)
+                )
+                || ob.props.has_enumerable(&self.shapes)
+            {
+                return false;
+            }
+            p = ob.proto;
+        }
+        true
+    }
+
     pub(crate) fn for_in_iterator(&mut self, v: &Value) -> JsResult<Value> {
         let object = if v.is_nullish() {
             None
@@ -168,8 +204,9 @@ impl Vm {
             ObjectKind::ForIn(Box::new(ForInData {
                 object,
                 keys: VecDeque::new(),
-                visited: HashSet::new(),
+                visited: Default::default(),
                 fetched: false,
+                last: false,
             })),
         ));
         Ok(Value::Object(o))
@@ -195,9 +232,13 @@ impl Vm {
                 return Ok(None);
             };
             if !state.fetched {
+                // (Keys visited on an earlier object could be shadowed.)
+                let last =
+                    state.visited.is_empty() && self.no_enumerable_in_chain(self.obj(o).proto);
                 let keys = self.own_property_keys(o)?;
                 let state = self.for_in_state(it).expect("for-in state");
                 state.fetched = true;
+                state.last = last;
                 state.keys = keys
                     .into_iter()
                     .filter(|k| !k.is_symbol())
@@ -211,6 +252,17 @@ impl Vm {
                 let Some(k) = state.keys.pop_front() else {
                     break;
                 };
+                if state.last {
+                    // No prototype can contribute or shadow keys: only check
+                    // that the property still exists and is enumerable.
+                    let pk = self.to_property_key(&k)?;
+                    if let Some(d) = self.get_own_property(o, &pk)?
+                        && d.enumerable == Some(true)
+                    {
+                        return Ok(Some(k));
+                    }
+                    continue;
+                }
                 let mk = MapKey::from_value(&k);
                 if state.visited.contains(&mk) {
                     continue;
@@ -223,6 +275,12 @@ impl Vm {
                         return Ok(Some(k));
                     }
                 }
+            }
+            if self.for_in_state(it).is_some_and(|s| s.last) {
+                if let Some(state) = self.for_in_state(it) {
+                    state.object = None;
+                }
+                return Ok(None);
             }
             let proto = self.get_prototype_of(o)?;
             let state = self.for_in_state(it).expect("for-in state");

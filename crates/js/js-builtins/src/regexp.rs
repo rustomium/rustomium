@@ -24,7 +24,12 @@ const REGEXP_STRING_ITER: u32 = 150;
 /// features proposal): [input, lastMatch, lastParen, leftContext,
 /// rightContext, $1..$9]; `Value::Empty` = invalidated.
 const LEGACY_STATICS: u32 = 151;
-const LEGACY_SLOTS: usize = 14;
+const LEGACY_SLOTS: usize = 17;
+
+/// Slots holding the last match's subject, start and end: `lastMatch`,
+/// `leftContext` and `rightContext` are null until read, then sliced from
+/// them (copying the contexts on every match is costly for long inputs).
+const LEGACY_SUBJECT: usize = 14;
 
 /// Per-exec backtracking budget of the matcher.
 const MATCH_BUDGET: u64 = 50_000_000;
@@ -683,18 +688,21 @@ fn update_legacy(vm: &mut Vm, m: Option<(&JsStr, usize, usize, &Vec<Value>)>) {
             let n = caps.len().saturating_sub(1);
             let mut v = vec![
                 Value::String(s.clone()),
-                Value::String(s.slice(start, end)),
+                Value::Null,
                 if n > 0 {
                     cap(n)
                 } else {
                     Value::String(JsStr::empty())
                 },
-                Value::String(s.slice(0, start)),
-                Value::String(s.slice(end, s.len())),
+                Value::Null,
+                Value::Null,
             ];
             for i in 1..=9 {
                 v.push(cap(i));
             }
+            v.push(Value::String(s.clone()));
+            v.push(Value::Number(start as f64));
+            v.push(Value::Number(end as f64));
             v
         }
     };
@@ -716,7 +724,18 @@ fn legacy_get(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let store = legacy_check_this(vm, c)?;
     let idx = legacy_slot_index(vm, c);
     let v = match &vm.obj(store).kind {
-        ObjectKind::Slots(_, sl) => sl.get(idx).cloned().unwrap_or(Value::Empty),
+        ObjectKind::Slots(_, sl) => match (sl.get(idx), &sl[LEGACY_SUBJECT..]) {
+            (Some(Value::Null), [Value::String(s), Value::Number(start), Value::Number(end)]) => {
+                let (start, end) = (*start as usize, *end as usize);
+                Value::String(match idx {
+                    1 => s.slice(start, end),
+                    3 => s.slice(0, start),
+                    _ => s.slice(end, s.len()),
+                })
+            }
+            (Some(v), _) => v.clone(),
+            (None, _) => Value::Empty,
+        },
         _ => Value::Empty,
     };
     if matches!(v, Value::Empty) {

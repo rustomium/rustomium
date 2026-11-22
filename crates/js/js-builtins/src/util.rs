@@ -104,6 +104,18 @@ pub fn list_from_array_like(vm: &mut Vm, v: &Value) -> JsResult<Vec<Value>> {
     if len > 10_000_000 {
         return Err(vm.range_error("Too many arguments"));
     }
+    // Arrays and unmapped arguments objects with dense, hole-free
+    // elements: no getters can run.
+    let ob = vm.obj(o);
+    if matches!(
+        ob.kind,
+        oxide_js_vm::ObjectKind::Array { .. } | oxide_js_vm::ObjectKind::Arguments(None)
+    ) && let Some(d) = ob.props.dense()
+        && d.len() >= len
+        && d[..len].iter().all(|x| !matches!(x, Value::Empty))
+    {
+        return Ok(d[..len].to_vec());
+    }
     let mut out = Vec::with_capacity(len);
     for i in 0..len {
         out.push(vm.get(o, &PropertyKey::from_u64(i as u64), v)?);

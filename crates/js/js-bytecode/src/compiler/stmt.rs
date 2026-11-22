@@ -41,12 +41,13 @@ impl Compiler<'_> {
         let ast = self.ast;
         let mark = self.reg_mark();
         match &ast[s].kind {
-            StmtKind::Expr(e) => {
-                self.expr(*e)?;
-                if let Some(c) = self.fs.completion {
+            StmtKind::Expr(e) => match self.fs.completion {
+                Some(c) => {
+                    self.expr(*e)?;
                     self.emit(Insn::Star(c));
                 }
-            }
+                None => self.expr_discard(*e)?,
+            },
             StmtKind::Block(b) => {
                 let labels = self.take_labels();
                 let brk = if labels.is_empty() {
@@ -743,7 +744,7 @@ impl Compiler<'_> {
             self.emit(Insn::CopyEnv);
         }
         if let Some(u) = update {
-            self.expr(u)?;
+            self.expr_discard(u)?;
         }
         self.jump(top);
         self.pop_breakable(idx);

@@ -9,7 +9,7 @@ use oxide_js_vm::{CallCtx, JsObject, JsResult, ObjRef, ObjectKind, PropertyKey, 
 use crate::util::to_string_tag;
 
 /// Slots tag: array iterator [iterated, index, kind].
-pub(crate) const ARRAY_ITER: u32 = 100;
+pub(crate) const ARRAY_ITER: u32 = oxide_js_vm::object::tags::ARRAY_ITERATOR;
 /// Slots tag: string iterator [string, position].
 pub(crate) const STRING_ITER: u32 = 101;
 
@@ -27,7 +27,8 @@ pub(crate) fn init(vm: &mut Vm) {
     vm.intrinsics_mut().async_iterator_prototype = aip;
 
     let aip_p = vm.new_object_with(Some(ip), ObjectKind::Ordinary);
-    vm.define_method(aip_p, "next", 0, array_iter_next);
+    let next = vm.define_method(aip_p, "next", 0, array_iter_next);
+    vm.intrinsics_mut().array_iterator_next = next;
     to_string_tag(vm, aip_p, "Array Iterator");
     vm.intrinsics_mut().array_iterator_prototype = aip_p;
 

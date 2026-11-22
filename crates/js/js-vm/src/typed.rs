@@ -119,14 +119,80 @@ impl Vm {
         let Some((kind, buf, offset, _)) = self.ta_info(o) else {
             return;
         };
-        let bytes = value_to_raw(kind, v);
+        let mut bytes = [0u8; 8];
+        encode_value(kind, v, &mut bytes);
         if let ObjectKind::ArrayBuffer(d) = &mut self.obj_mut(buf).kind
             && let Some(data) = d.bytes.as_mut()
         {
             let at = offset + i * kind.size();
             if let Some(dst) = data.get_mut(at..at + kind.size()) {
-                dst.copy_from_slice(&bytes);
+                dst.copy_from_slice(&bytes[..kind.size()]);
             }
+        }
+    }
+
+    /// Interpreter fast path: element `i` of typed array `o`, if `o` is a
+    /// typed array and `i` is in bounds.
+    #[inline]
+    pub(crate) fn typed_get_fast(&self, o: &crate::object::JsObject, i: usize) -> Option<Value> {
+        let ObjectKind::TypedArray(t) = &o.kind else {
+            return None;
+        };
+        let ObjectKind::ArrayBuffer(d) = &self.try_obj(t.buffer)?.kind else {
+            return None;
+        };
+        let bytes = d.bytes.as_ref()?;
+        let size = t.kind.size();
+        let len = match t.length {
+            Some(l) if t.offset + l * size <= bytes.len() => l,
+            Some(_) => return None,
+            None => bytes.len().checked_sub(t.offset)? / size,
+        };
+        if i >= len {
+            return None;
+        }
+        let at = t.offset + i * size;
+        Some(raw_to_value(t.kind, bytes.get(at..at + size)?))
+    }
+
+    /// Interpreter fast path: stores Number `n` at in-bounds element `i` of
+    /// typed array `o` (not BigInt kinds). Returns false when not
+    /// applicable.
+    #[inline]
+    pub(crate) fn typed_set_fast(&mut self, o: ObjRef, i: usize, n: f64) -> bool {
+        let (kind, buf, offset, length) = match &self.obj(o).kind {
+            ObjectKind::TypedArray(t) if !t.kind.is_bigint() => {
+                (t.kind, t.buffer, t.offset, t.length)
+            }
+            _ => return false,
+        };
+        let size = kind.size();
+        let ObjectKind::ArrayBuffer(d) = &mut self.obj_mut(buf).kind else {
+            return false;
+        };
+        let Some(bytes) = d.bytes.as_mut() else {
+            return false;
+        };
+        let len = match length {
+            Some(l) if offset + l * size <= bytes.len() => l,
+            Some(_) => return false,
+            None => match bytes.len().checked_sub(offset) {
+                Some(b) => b / size,
+                None => return false,
+            },
+        };
+        if i >= len {
+            return false;
+        }
+        let at = offset + i * size;
+        let mut raw = [0u8; 8];
+        encode_number(kind, n, &mut raw);
+        match bytes.get_mut(at..at + size) {
+            Some(dst) => {
+                dst.copy_from_slice(&raw[..size]);
+                true
+            }
+            None => false,
         }
     }
 
@@ -209,13 +275,35 @@ pub fn raw_to_value(kind: TypedKind, b: &[u8]) -> Value {
 
 /// Encodes a numeric value (Number or BigInt per kind) to little-endian bytes.
 pub fn value_to_raw(kind: TypedKind, v: &Value) -> Vec<u8> {
+    let mut b = [0u8; 8];
+    encode_value(kind, v, &mut b);
+    b[..kind.size()].to_vec()
+}
+
+/// Encodes a numeric value into the first `kind.size()` bytes of `dst`.
+fn encode_value(kind: TypedKind, v: &Value, dst: &mut [u8; 8]) {
+    if kind.is_bigint() {
+        let b = match v {
+            Value::BigInt(b) => b.to_i64_wrapping(),
+            _ => 0,
+        };
+        *dst = b.to_le_bytes();
+        return;
+    }
     let n = match v {
         Value::Number(n) => *n,
         _ => 0.0,
     };
+    encode_number(kind, n, dst);
+}
+
+/// Encodes Number `n` (not BigInt kinds) into the first `kind.size()`
+/// bytes of `dst`.
+#[inline]
+fn encode_number(kind: TypedKind, n: f64, dst: &mut [u8; 8]) {
     match kind {
-        TypedKind::Int8 => vec![crate::conv::f64_to_int32(n) as i8 as u8],
-        TypedKind::Uint8 => vec![crate::conv::f64_to_uint32(n) as u8],
+        TypedKind::Int8 => dst[0] = crate::conv::f64_to_int32(n) as i8 as u8,
+        TypedKind::Uint8 => dst[0] = crate::conv::f64_to_uint32(n) as u8,
         TypedKind::Uint8Clamped => {
             let c = if n.is_nan() {
                 0.0
@@ -230,23 +318,21 @@ pub fn value_to_raw(kind: TypedKind, v: &Value) -> Vec<u8> {
                     f
                 }
             };
-            vec![c as u8]
+            dst[0] = c as u8;
         }
-        TypedKind::Int16 => (crate::conv::f64_to_int32(n) as i16).to_le_bytes().to_vec(),
-        TypedKind::Uint16 => (crate::conv::f64_to_uint32(n) as u16)
-            .to_le_bytes()
-            .to_vec(),
-        TypedKind::Int32 => crate::conv::f64_to_int32(n).to_le_bytes().to_vec(),
-        TypedKind::Uint32 => crate::conv::f64_to_uint32(n).to_le_bytes().to_vec(),
-        TypedKind::Float16 => f64_to_f16_bits(n).to_le_bytes().to_vec(),
-        TypedKind::Float32 => (n as f32).to_le_bytes().to_vec(),
-        TypedKind::Float64 => n.to_le_bytes().to_vec(),
-        TypedKind::BigInt64 | TypedKind::BigUint64 => {
-            let b = match v {
-                Value::BigInt(b) => b.to_i64_wrapping(),
-                _ => 0,
-            };
-            b.to_le_bytes().to_vec()
+        TypedKind::Int16 => {
+            dst[..2].copy_from_slice(&(crate::conv::f64_to_int32(n) as i16).to_le_bytes());
         }
+        TypedKind::Uint16 => {
+            dst[..2].copy_from_slice(&(crate::conv::f64_to_uint32(n) as u16).to_le_bytes());
+        }
+        TypedKind::Int32 => dst[..4].copy_from_slice(&crate::conv::f64_to_int32(n).to_le_bytes()),
+        TypedKind::Uint32 => {
+            dst[..4].copy_from_slice(&crate::conv::f64_to_uint32(n).to_le_bytes());
+        }
+        TypedKind::Float16 => dst[..2].copy_from_slice(&f64_to_f16_bits(n).to_le_bytes()),
+        TypedKind::Float32 => dst[..4].copy_from_slice(&(n as f32).to_le_bytes()),
+        TypedKind::Float64 => *dst = n.to_le_bytes(),
+        TypedKind::BigInt64 | TypedKind::BigUint64 => *dst = [0; 8],
     }
 }

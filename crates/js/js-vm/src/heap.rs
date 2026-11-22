@@ -5,7 +5,7 @@ use std::rc::Rc;
 use oxide_js_bytecode::code::ScopeInfo;
 use oxide_js_gc::{Trace, Tracer};
 
-use crate::interp::Frame;
+use crate::interp::{ActiveFrame, Frame};
 use crate::object::{JsObject, ObjectKind, PrivateElement};
 use crate::value::{EnvRef, JsStr, ObjRef, Value};
 
@@ -70,6 +70,13 @@ fn trace_obj(o: &Option<ObjRef>, t: &mut Tracer) {
     if let Some(o) = o {
         t.mark(o.0);
     }
+}
+
+pub(crate) fn trace_active_frame(f: &ActiveFrame, t: &mut Tracer) {
+    trace_value(&f.this, t);
+    trace_value(&f.new_target, t);
+    trace_obj(&f.func, t);
+    t.mark(f.env.0);
 }
 
 pub(crate) fn trace_frame(f: &Frame, t: &mut Tracer) {

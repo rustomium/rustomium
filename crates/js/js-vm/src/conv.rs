@@ -233,6 +233,10 @@ pub fn f64_to_int32(n: f64) -> i32 {
 
 /// ToUint32 of a number.
 pub fn f64_to_uint32(n: f64) -> u32 {
+    if n.abs() < 9.0e18 {
+        // Truncation toward zero, then wrapping modulo 2^32.
+        return n as i64 as u32;
+    }
     if !n.is_finite() || n == 0.0 {
         return 0;
     }
@@ -731,6 +735,12 @@ impl Vm {
 
 /// Number remainder (truncating, like C fmod).
 pub fn js_rem(x: f64, y: f64) -> f64 {
+    // Integers (the common case): exact integer remainder, avoiding fmod.
+    let (xi, yi) = (x as i64, y as i64);
+    if xi as f64 == x && yi as f64 == y && yi != 0 && x.abs() < 9.0e15 && y.abs() < 9.0e15 {
+        let r = xi % yi;
+        return if r == 0 { 0.0f64.copysign(x) } else { r as f64 };
+    }
     if y.is_infinite() && x.is_finite() {
         return x;
     }

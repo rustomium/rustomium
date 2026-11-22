@@ -293,3 +293,222 @@ fn intl_options_robustness() {
         ["localeMatcher,numberingSystem,style,currency", "boom", "RangeError", "true 0"]
     );
 }
+
+// Interpreter fast paths (inline caches, register-direct bytecode, typed
+// array and dense array shortcuts, ropes, built-in fast paths) must not
+// change observable behaviour: each script's output was recorded with the
+// generic paths.
+#[test]
+fn fast_paths_keep_semantics() {
+    let cases: &[(&str, &str, &[&str])] = &[
+        (
+            "ic1",
+            r#"function P(){ this.a=1; this.b=2; }
+P.prototype.m = function(){ return this.a + this.b; };
+var s=0; for (var i=0;i<1000;i++){ var p=new P(); s+=p.m(); }
+print(s);
+// proto mutation invalidation
+var o = new P(); var r=[];
+for (var i=0;i<5;i++){ if(i==2) P.prototype.m=function(){return 42;}; if(i==3) o.m=function(){return 7;}; r.push(o.m()); }
+print(r.join());
+// missing then added on proto
+var q={}; var r2=[]; for (var i=0;i<4;i++){ if(i==2) Object.prototype.zz=5; r2.push(q.zz);} print(r2.join()); delete Object.prototype.zz;
+// array length via setPrototypeOf
+var x={length:3}; var arr=[1,2]; Object.setPrototypeOf(arr, null);
+function L(v){return v.length;} print(L(x), L(x), L(arr), L([1,2,3,4]));
+// getter on proto
+class C { constructor(){ this._v=3;} get v(){ return this._v*2; } }
+var t=0; for (var i=0;i<100;i++){ t+= new C().v; } print(t);
+// store add transitions & frozen
+function Q(){ this.x=1; this.y=2; } var qs=[]; for (var i=0;i<3;i++) qs.push(new Q()); Object.freeze(qs[2]);
+"use strict"; function setx(o){ o.x = 9; return o.x; } print(setx(qs[0]), setx(qs[1]), setx(qs[2]));
+// setter on proto prevents add
+var log=[]; var proto={ set w(v){ log.push(v); } }; function W(){ this.w = 1; } W.prototype=proto; new W(); new W(); new W(); print(log.join());
+// globals
+var g1 = 1; function rg(){ return g1; } var gs=0; for (var i=0;i<10;i++){ if(i==5) g1=10; gs+=rg(); } print(gs);
+globalThis.g2 = 3; function rg2(){ return g2; } print(rg2(), rg2()); delete globalThis.g2; try { rg2(); } catch(e) { print(e.name); }
+let lx = 4; function rl(){ return lx; } print(rl(), rl()); lx = 6; print(rl());
+const cx = 1; function wc(){ cx = 2; } try { wc(); } catch(e){ print(e.name); } try { wc(); } catch(e){ print(e.name); }
+"#,
+            &[
+                "3000",
+                "3,3,42,7,7",
+                ",,5,5",
+                "3 3 2 4",
+                "600",
+                "9 9 1",
+                "1,1,1",
+                "55",
+                "3 3",
+                "ReferenceError",
+                "4 4",
+                "6",
+                "TypeError",
+                "TypeError",
+            ],
+        ),
+        (
+            "prim",
+            r#"var s="hello world"; var t=0; for (var i=0;i<100;i++){ t+=s.length + s.charCodeAt(i%11) + s.indexOf("o"); } print(t);
+String.prototype.foo = function(){ return this.length*2; }; var u=0; for (var i=0;i<5;i++){ if(i==3) String.prototype.foo=function(){return 1;}; u+="ab".foo(); } print(u);
+var n=0; for (var i=0;i<10;i++) n += (1.5).toFixed(1).length; print(n);
+var ta = new Float64Array(10); for (var i=0;i<10;i++) ta[i]=i*1.5; var z=0; for (var i=0;i<12;i++) z+= (ta[i]||0); print(z);
+var u8 = new Uint8ClampedArray(4); u8[0]=300; u8[1]=-5; u8[2]=1.5; u8[3]=2.5; print(u8.join());
+var i32 = new Int32Array(3); i32[0]=4294967295; i32[1]=1e10; i32[2]=-0; print(i32.join(), Object.is(i32[2], -0));
+var c = 0; for (var i = 0; i < 10; i++) { if (i < 5 || i > 8) c++; } print(c);
+var b = 3 < 4 || 5; print(b); var q = (1 > 2) && 7; print(q);
+"#,
+            &[
+                "11648",
+                "14",
+                "30",
+                "67.5",
+                "255,0,2,2",
+                "-1,1410065408,0 false",
+                "6",
+                "true",
+                "false",
+            ],
+        ),
+        (
+            "args",
+            r#"function f(a,b){ return arguments.length + (arguments[0]|0) + Object.keys(arguments).join() + typeof arguments.callee; }
+function g(a,b){ "use strict"; try { arguments.callee } catch(e) { return arguments.length + e.name + Object.getOwnPropertyNames(arguments).join(); } }
+for (var i=0;i<3;i++) print(f(1,2,3), g(4,5));
+function h(a){ arguments[0] = 9; return a; } print(h(1), h(2));
+function k(){ return Math.max.apply(null, arguments); } print(k(1,5,3), k());
+var arr=[1,,3]; Array.prototype[1]=7; function cnt(){ return Array.prototype.slice.call(arguments).join(); } print(cnt.apply(null, arr)); delete Array.prototype[1];
+"#,
+            &[
+                "40,1,2function 2TypeError0,1,length,callee",
+                "40,1,2function 2TypeError0,1,length,callee",
+                "40,1,2function 2TypeError0,1,length,callee",
+                "9 9",
+                "5 -Infinity",
+                "1,7,3",
+            ],
+        ),
+        (
+            "comp",
+            r#"function a(x){ var y = 1; y += (x = 5, x); return y + x; } print(a(2));
+function b(o){ var i = 0; var r = []; r[i] = i++; o.p = o.q = 3; return r.join()+o.p; } print(b({}));
+function c(){ var s = 0; for (var i = 0; i < 5; i++) s += i; var j = 0; j++; return s + j + (j++) + j; } print(c());
+function d(o){ return o.f(o = {f: function(){ return 9; }}); } print(d({f:function(){return this.tag;}, tag: 7}));
+function e(x){ return x + (x = 10); } print(e(1));
+function f(a, k){ a[k] = k = 3; return a.join() + k; } print(f([0,0,0,0], 1));
+function g(){ var n = "3"; n++; var m = "4"; ++m; var p = {valueOf(){ print("v"); return 1; }}; p++; return n + m + p; } print(g());
+function h(o){ var t = o; return t.m(1) + t.n; } print(h({m: function(v){ return this.n + v; }, n: 4}));
+function k(x){ x *= 2; x -= 1; x |= 0; return x; } print(k(3.7));
+let L = 1; function m(){ let q = 2; q += L; return q; } print(m());
+"#,
+            &[
+                "11", "03", "14", "7", "11", "0,3,0,03", "v", "11", "9", "6", "3",
+            ],
+        ),
+        (
+            "num",
+            r#"print(5%3, -5%3, 5%-3, -6%3, Object.is(-6%3,-0), 5.5%2, 7%0, 2**53%3, -0%5, Object.is(-0%5,-0), 1e20%7);
+print(~~3.7, ~~-3.7, (4294967296+5)|0, (-1)>>>0, 1e19|0, 2147483648|0, NaN|0, Infinity|0, -2147483649|0, 3e9>>>0);
+var a=[1,2,,4]; print(a.indexOf(4), a.includes(undefined), a.join(), [3,1,2].sort().join(), a.lastIndexOf(2));
+Array.prototype[2]=9; print(a.indexOf(9), a.join()); delete Array.prototype[2];
+"#,
+            &[
+                "2 -2 2 0 true 1.5 NaN 2 0 true 2",
+                "3 -3 5 4294967295 -1981284352 -2147483648 0 0 2147483647 3000000000",
+                "3 true 1,2,,4 1,2,3 1",
+                "2 1,2,9,4",
+            ],
+        ),
+        (
+            "arr",
+            r#"var a=[1,2,3,4,5]; print(a.shift(), a.pop(), a.push(9,8), a.join(), a.length);
+print(a.splice(1,2).join(), a.join(), a.splice(1,0,"x","y").length, a.join(), a.splice(-1).join(), a.join());
+var h=[1,,3]; print(h.shift(), h.length, 1 in h, h.join());
+class MyA extends Array {} var m = MyA.from([1,2,3]); var r = m.splice(0,1); print(r instanceof MyA, r.join(), m.join());
+var fz=[1,2,3]; Object.freeze(fz); try { fz.pop(); } catch(e) { print(e.name, fz.join()); }
+var ne=[1,2]; Object.preventExtensions(ne); try { ne.push(3); } catch(e) { print(e.name, ne.join()); }
+Object.defineProperty(Array.prototype, 3, {set(v){ print("setter", v); }, configurable: true}); var q=[0,1,2]; q.push(7); print(q.length, q.hasOwnProperty(3)); delete Array.prototype[3];
+var w=[1,2,3]; Object.defineProperty(w,"length",{writable:false}); try { w.shift(); } catch(e) { print(e.name, w.join()); }
+var big=[]; for (var i=0;i<10;i++) big.push(i); big.splice(2,3,"a"); print(big.join(), big.length);
+"#,
+            &[
+                "1 5 5 2,3,4,9,8 5",
+                "3,4 2,9,8 0 2,x,y,9,8 8 2,x,y,9",
+                "1 2 true ,3",
+                "true 1 2,3",
+                "TypeError 1,2,3",
+                "TypeError 1,2",
+                "setter 7",
+                "4 false",
+                "TypeError 2,3,",
+                "0,1,a,5,6,7,8,9 8",
+            ],
+        ),
+        (
+            "poly",
+            r#"function A(){ this.x=1; this.y=2; } function B(){ this.y=3; this.x=4; } function C(){ this.z=0; this.x=5; }
+A.prototype.m=function(){return "A"}; B.prototype.m=function(){return "B"}; C.prototype.m=function(){return "C"};
+var objs=[new A(), new B(), new C(), {x:9, m:function(){return "lit"}}]; var s="";
+for (var r=0;r<3;r++) for (var i=0;i<objs.length;i++){ var o=objs[i]; s+=o.x+o.m(); o.x=o.x+1; }
+print(s);
+for (var i=0;i<objs.length;i++){ if (i==1) B.prototype.m=function(){return "B2"}; s+=objs[i].m(); } print(s.slice(-10));
+function mk(k){ var o={}; o.a=k; return o; } var t=0; for (var i=0;i<20;i++){ var o = i%2? mk(i) : {b:1, a:i}; t+=o.a; o.a=0; t+=o.a; } print(t);
+"#,
+            &["1A4B5C9lit2A5B6C10lit3A6B7C11lit", "litAB2Clit", "190"],
+        ),
+        (
+            "forof",
+            r#"var s=0; for (var x of [1,2,3]) s+=x; print(s);
+var h=[1,,3]; Array.prototype[1]=5; var r=[]; for (var x of h) r.push(x); print(r.join()); delete Array.prototype[1];
+var a=[1,2,3]; var r2=[]; for (var x of a) { r2.push(x); if (x==1) a.push(4); } print(r2.join());
+var [p,q,...rest] = [7,8,9,10]; print(p,q,rest.join());
+for (var [k,v] of [[1,2],[3,4]].entries()) print(k, v.join());
+var it=[1,2][Symbol.iterator](); it.next(); for (var y of it) print("y",y);
+Array.prototype[Symbol.iterator] = function*(){ yield 42; }; for (var z of [1,2]) print("z", z);
+"#,
+            &[
+                "6", "1,5,3", "1,2,3,4", "7 8 9,10", "0 1,2", "1 3,4", "y 2", "z 42",
+            ],
+        ),
+        (
+            "forin",
+            r#"var o={a:1,b:2,c:3}; var r=[]; for (var k in o) r.push(k); print(r.join());
+var p={x:1}; var q=Object.create(p); q.y=2; q.x=3; r=[]; for (var k in q) r.push(k); print(r.join());
+var a=[5,6]; a.z=1; r=[]; for (var k in a) r.push(k); print(r.join());
+var d={a:1,b:2,c:3}; r=[]; for (var k in d) { r.push(k); delete d.b; } print(r.join());
+Object.prototype.inh=1; r=[]; for (var k in {m:1}) r.push(k); print(r.join()); delete Object.prototype.inh;
+var s=new String("ab"); r=[]; for (var k in s) r.push(k); print(r.join());
+var ne={}; Object.defineProperty(ne,"h",{value:1,enumerable:false}); ne.v=2; r=[]; for (var k in ne) r.push(k); print(r.join());
+"#,
+            &["a,b,c", "y,x", "0,1,z", "a,c", "m,inh", "0,1", "v"],
+        ),
+        (
+            "json",
+            r#"var B = String.fromCharCode(92);
+var t = '{"a":1,"b":[1,2,{"c":"x' + B + 'ny","d":-0,"e":1.5e3,"f":12345678901234567890}],"a":2,"g":"' + B + 'u0041bc","h":true,"i":null,"k":"' + B + '"q"}';
+var o = JSON.parse(t); print(JSON.stringify(o), Object.is(o.b[2].d, -0), o.b[2].f, o.c);
+print(JSON.stringify(JSON.parse(t, function(k,v){ return typeof v === "number" ? v+1 : v; })));
+try { JSON.parse('{"a":"' + String.fromCharCode(1) + '"}'); } catch(e) { print(e.name); } try { JSON.parse('{"a":01}'); } catch(e) { print(e.name); }
+var arr = JSON.parse('[{"x":1,"y":2},{"x":3,"y":4},{"y":5,"x":6}]'); print(arr.map(function(e){return Object.keys(e).join()+e.x;}).join("|"));
+"#,
+            &[
+                "{\"a\":2,\"b\":[1,2,{\"c\":\"x\\ny\",\"d\":0,\"e\":1500,\"f\":12345678901234567000}],\"g\":\"Abc\",\"h\":true,\"i\":null,\"k\":\"\\\"q\"} true 12345678901234567000 undefined",
+                "{\"a\":3,\"b\":[2,3,{\"c\":\"x\\ny\",\"d\":1,\"e\":1501,\"f\":12345678901234567000}],\"g\":\"Abc\",\"h\":true,\"i\":null,\"k\":\"\\\"q\"}",
+                "SyntaxError",
+                "SyntaxError",
+                "x,y1|x,y3|y,x6",
+            ],
+        ),
+        (
+            "re",
+            r#"/b(c)(d)?/.exec("abcde"); print(RegExp.$1, RegExp["$&"], RegExp.lastMatch, RegExp.leftContext, RegExp.rightContext, RegExp.lastParen, RegExp.input, RegExp.$2);
+RegExp.input = "zz"; print(RegExp.$_, RegExp.lastMatch);
+"xyz".replace(/y/, "Q"); print(RegExp["$`"], RegExp["$'"]);
+"#,
+            &["c bcd bcd a e d abcde d", "zz bcd", "x z"],
+        ),
+    ];
+    for (name, src, expected) in cases {
+        assert_eq!(run(src), *expected, "case {name}");
+    }
+}

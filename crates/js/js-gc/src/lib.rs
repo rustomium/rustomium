@@ -471,7 +471,7 @@ impl<T: Trace> Collection<'_, T> {
         heap.stats.allocated_since_gc = 0;
         heap.stats.collections += 1;
         heap.stats.last_freed = freed;
-        heap.threshold = INITIAL_THRESHOLD.max(heap.stats.live);
+        heap.threshold = INITIAL_THRESHOLD.max(heap.stats.live * 2);
         freed
     }
 }

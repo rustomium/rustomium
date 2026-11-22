@@ -234,9 +234,42 @@ impl Compiler<'_> {
                 argument,
             } => self.update(*op, *prefix, *argument)?,
             ExprKind::Binary { op, left, right } => {
-                self.expr(*left)?;
-                let l = self.alloc_reg()?;
-                self.emit(Insn::Star(l));
+                // Register / register and register / integer literal
+                // operands need no accumulator traffic.
+                if let Some(l) = self.pure_reg(*left) {
+                    let r = self.unparen(*right);
+                    if let ExprKind::Number(n) = ast[r].kind
+                        && n.fract() == 0.0
+                        && n.abs() <= f64::from(i32::MAX)
+                        && !(n == 0.0 && n.is_sign_negative())
+                    {
+                        self.emit(Insn::BinaryInt {
+                            op: bin_op(*op),
+                            lhs: l,
+                            imm: n as i32,
+                        });
+                        return Ok(());
+                    }
+                    if let Some(rr) = self.pure_reg(*right) {
+                        self.emit(Insn::BinaryReg {
+                            op: bin_op(*op),
+                            lhs: l,
+                            rhs: rr,
+                        });
+                        return Ok(());
+                    }
+                }
+                // A local register on the left that the right side cannot
+                // change is used in place (no copy to a temporary).
+                let l = match self.pure_reg(*left) {
+                    Some(r) if self.no_writes(*right) => r,
+                    _ => {
+                        self.expr(*left)?;
+                        let l = self.alloc_reg()?;
+                        self.emit(Insn::Star(l));
+                        l
+                    }
+                };
                 self.expr(*right)?;
                 self.emit(Insn::Binary {
                     op: bin_op(*op),
@@ -300,13 +333,22 @@ impl Compiler<'_> {
                 property,
                 optional,
             } => {
-                self.expr(*object)?;
-                if *optional {
-                    self.opt_jump()?;
+                let key_ok = match property {
+                    MemberProp::Computed(k) => self.no_writes(*k),
+                    _ => true,
+                };
+                match self.pure_reg(*object) {
+                    Some(o) if key_ok && !*optional => self.get_prop(o, property)?,
+                    _ => {
+                        self.expr(*object)?;
+                        if *optional {
+                            self.opt_jump()?;
+                        }
+                        let o = self.alloc_reg()?;
+                        self.emit(Insn::Star(o));
+                        self.get_prop(o, property)?;
+                    }
                 }
-                let o = self.alloc_reg()?;
-                self.emit(Insn::Star(o));
-                self.get_prop(o, property)?;
             }
             ExprKind::OptionalChain(x) => {
                 let nullish = self.new_label();
@@ -532,11 +574,42 @@ impl Compiler<'_> {
     }
 
     fn call(&mut self, callee_e: ExprId, arguments: &[Argument], optional: bool) -> CResult<()> {
-        let callee = self.alloc_reg()?;
-        let this = self.alloc_reg()?;
         let c = self.unparen(callee_e);
         let is_eval = matches!(self.ast[c].kind, ExprKind::Ident(Atom::EVAL));
-        self.callee_and_this(callee_e, callee, this)?;
+        // `o.m(args)` with `o` a local register the arguments cannot change:
+        // `o` itself is the `this` register.
+        let args_pure = arguments.iter().all(|a| match a {
+            Argument::Expr(x) | Argument::Spread(x) => self.no_writes(*x),
+        });
+        let direct_this = match &self.ast[c].kind {
+            ExprKind::Member {
+                object,
+                property,
+                optional: false,
+            } if args_pure
+                && !is_eval
+                && match property {
+                    MemberProp::Computed(k) => self.no_writes(*k),
+                    _ => true,
+                } =>
+            {
+                self.pure_reg(*object).map(|r| (r, *property))
+            }
+            _ => None,
+        };
+        let callee = self.alloc_reg()?;
+        let this = match direct_this {
+            Some((r, property)) => {
+                self.get_prop(r, &property)?;
+                self.emit(Insn::Star(callee));
+                r
+            }
+            None => {
+                let this = self.alloc_reg()?;
+                self.callee_and_this(callee_e, callee, this)?;
+                this
+            }
+        };
         if optional {
             self.emit(Insn::Ldar(callee));
             self.opt_jump()?;
@@ -1057,7 +1130,10 @@ impl Compiler<'_> {
         };
         let r = match target_expr {
             Err(a) => self.ident_ref(a)?,
-            Ok(e) => self.eval_ref(e)?,
+            Ok(e) => match self.direct_member_ref(op, e, value) {
+                Some(r) => r,
+                None => self.eval_ref(e)?,
+            },
         };
         let name = match (&r, target_expr) {
             (Ref::Binding(BindName::Atom(_)) | Ref::DynName { .. }, Err(a)) => {
@@ -1084,24 +1160,97 @@ impl Compiler<'_> {
             }
             _ => {
                 let bop = assign_bin_op(op).ok_or_else(|| err("bad assignment operator"))?;
-                self.ref_get(&r)?;
-                let l = self.alloc_reg()?;
-                self.emit(Insn::Star(l));
-                self.expr(value)?;
-                self.emit(Insn::Binary { op: bop, lhs: l });
-                self.ref_put(&r)?;
+                // `x op= v` on a local register `v` cannot change: operate on
+                // the register directly.
+                let direct = match (&r, target_expr) {
+                    (Ref::Binding(_), Err(a)) if self.no_writes(value) => {
+                        match self.lookup(BindName::Atom(a)) {
+                            Loc::Reg(reg, kind)
+                                if !self.needs_tdz(BindName::Atom(a), kind)
+                                    && !kind.is_immutable() =>
+                            {
+                                Some(reg)
+                            }
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(l) = direct {
+                    self.expr(value)?;
+                    self.emit(Insn::Binary { op: bop, lhs: l });
+                    self.ref_put(&r)?;
+                } else {
+                    self.ref_get(&r)?;
+                    let l = self.alloc_reg()?;
+                    self.emit(Insn::Star(l));
+                    self.expr(value)?;
+                    self.emit(Insn::Binary { op: bop, lhs: l });
+                    self.ref_put(&r)?;
+                }
             }
         }
         Ok(())
     }
 
+    /// Compiles an expression whose value is not used (expression
+    /// statements without a completion value, `for` updates).
+    pub(super) fn expr_discard(&mut self, e: ExprId) -> CResult<()> {
+        let x = self.unparen(e);
+        if let ExprKind::Update {
+            op,
+            prefix: false,
+            argument,
+        } = &self.ast[x].kind
+        {
+            // `i++` whose value is unused behaves like `++i`.
+            return self.update(*op, true, *argument);
+        }
+        self.expr(e)
+    }
+
+    /// For a plain `=` to `o.x` / `o[k]` where `o` (and `k`) are local
+    /// registers the value cannot change, a reference using those
+    /// registers in place.
+    fn direct_member_ref(&mut self, op: AssignOp, target: ExprId, value: ExprId) -> Option<Ref> {
+        if op != AssignOp::Assign {
+            return None;
+        }
+        let t = self.unparen(target);
+        let ExprKind::Member {
+            object,
+            property,
+            optional: false,
+        } = &self.ast[t].kind
+        else {
+            return None;
+        };
+        if !self.no_writes(value) {
+            return None;
+        }
+        let obj = self.pure_reg(*object)?;
+        match property {
+            MemberProp::Name(id) => Some(Ref::Named {
+                obj,
+                name: self.atom_const(id.name),
+            }),
+            MemberProp::Computed(k) => Some(Ref::Keyed {
+                obj,
+                key: self.pure_reg(*k)?,
+            }),
+            MemberProp::Private(_) => None,
+        }
+    }
+
     fn update(&mut self, op: UpdateOp, prefix: bool, arg: ExprId) -> CResult<()> {
         let r = self.eval_ref(arg)?;
         self.ref_get(&r)?;
-        self.emit(Insn::Unary(UnOp::ToNumeric));
+        // Inc / Dec apply ToNumeric themselves; the postfix form needs the
+        // converted old value.
         let old = if prefix {
             None
         } else {
+            self.emit(Insn::Unary(UnOp::ToNumeric));
             let o = self.alloc_reg()?;
             self.emit(Insn::Star(o));
             Some(o)

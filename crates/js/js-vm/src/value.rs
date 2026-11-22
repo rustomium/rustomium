@@ -267,9 +267,36 @@ impl PropertyKey {
         }
     }
 
-    /// A key from Rust text.
+    /// A key from Rust text. Recently built keys are reused (a small
+    /// cache keyed by the text's address, verified by content), which
+    /// saves an allocation for the literal keys used by built-ins and lets
+    /// shape lookups compare them by identity.
     pub fn from_static(s: &str) -> PropertyKey {
-        PropertyKey::from_str_value(JsStr::from(s))
+        thread_local! {
+            static KEYS: std::cell::RefCell<Vec<Option<(usize, PropertyKey)>>> =
+                std::cell::RefCell::new(vec![None; 512]);
+        }
+        let addr = s.as_ptr() as usize;
+        let h = ((addr >> 3) ^ s.len().wrapping_mul(0x9E37)) & 511;
+        KEYS.with(|c| {
+            if let Ok(c) = c.try_borrow()
+                && let Some((a, k)) = &c[h]
+                && *a == addr
+                && k.is_str(s)
+            {
+                return Some(k.clone());
+            }
+            None
+        })
+        .unwrap_or_else(|| {
+            let k = PropertyKey::from_str_value(JsStr::from(s));
+            KEYS.with(|c| {
+                if let Ok(mut c) = c.try_borrow_mut() {
+                    c[h] = Some((addr, k.clone()));
+                }
+            });
+            k
+        })
     }
 
     /// A key from an integer (index if in range, else its string).
@@ -308,7 +335,11 @@ impl PropertyKey {
     pub fn is_str(&self, s: &str) -> bool {
         match self {
             PropertyKey::String(k) => k.eq_str(s),
-            PropertyKey::Index(i) => i.to_string() == s,
+            PropertyKey::Index(i) => {
+                (s == "0" || (!s.is_empty() && !s.starts_with('0')))
+                    && s.bytes().all(|b| b.is_ascii_digit())
+                    && s.parse::<u32>().ok() == Some(*i)
+            }
             PropertyKey::Symbol(_) => false,
         }
     }

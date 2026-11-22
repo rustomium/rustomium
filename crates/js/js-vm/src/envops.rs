@@ -75,7 +75,7 @@ impl Vm {
         or_undef: bool,
     ) -> JsResult<Value> {
         let realm = self.frames[fi].realm;
-        if let Some(b) = self.realms[realm as usize].global_lex.get(name) {
+        if let Some(b) = self.realms[realm as usize].lex(name) {
             if matches!(b.value, Value::Empty) {
                 return Err(self.throw_error(
                     ErrorType::Reference,
@@ -112,7 +112,7 @@ impl Vm {
         strict: bool,
     ) -> JsResult<()> {
         let realm = self.frames[fi].realm;
-        if let Some(b) = self.realms[realm as usize].global_lex.get_mut(name) {
+        if let Some(b) = self.realms[realm as usize].lex_mut(name) {
             if matches!(b.value, Value::Empty) {
                 return Err(self.throw_error(
                     ErrorType::Reference,
@@ -220,7 +220,7 @@ impl Vm {
     ) -> JsResult<()> {
         let realm = self.frames[fi].realm;
         for (name, _) in &d.lexicals {
-            if self.realms[realm as usize].global_lex.contains_key(name) {
+            if self.realms[realm as usize].lex_contains(name) {
                 return Err(self.throw_error(
                     ErrorType::Syntax,
                     &format!("Identifier '{name}' has already been declared"),
@@ -234,7 +234,7 @@ impl Vm {
             }
         }
         for name in d.vars.iter().chain(&d.functions) {
-            if self.realms[realm as usize].global_lex.contains_key(name) {
+            if self.realms[realm as usize].lex_contains(name) {
                 return Err(self.throw_error(
                     ErrorType::Syntax,
                     &format!("Identifier '{name}' has already been declared"),
@@ -256,7 +256,7 @@ impl Vm {
             if d.lexicals.iter().any(|(n, _)| n == name) || d.functions.contains(name) {
                 continue;
             }
-            if self.realms[realm as usize].global_lex.contains_key(name) {
+            if self.realms[realm as usize].lex_contains(name) {
                 continue;
             }
             if self.can_declare_global_var(realm, name)? {
@@ -264,7 +264,7 @@ impl Vm {
             }
         }
         for (name, is_const) in &d.lexicals {
-            self.realms[realm as usize].global_lex.insert(
+            self.realms[realm as usize].lex_insert(
                 name.clone(),
                 LexBinding {
                     value: Value::Empty,
@@ -307,7 +307,7 @@ impl Vm {
         let is_global = matches!(self.env(var_env).kind, EnvKind::Global(_));
         if is_global {
             for n in &names {
-                if self.realms[realm as usize].global_lex.contains_key(n) {
+                if self.realms[realm as usize].lex_contains(n) {
                     return Err(self.throw_error(
                         ErrorType::Syntax,
                         &format!("Identifier '{n}' has already been declared"),
@@ -367,7 +367,7 @@ impl Vm {
                 }
             }
             if is_global {
-                if self.realms[realm as usize].global_lex.contains_key(n)
+                if self.realms[realm as usize].lex_contains(n)
                     || !self.can_declare_global_var(realm, n)?
                 {
                     continue;
@@ -491,7 +491,7 @@ impl Vm {
                     EnvKind::Object(_) => None,
                     EnvKind::Global(r) => {
                         let r = *r;
-                        if self.realms[r as usize].global_lex.contains_key(name) {
+                        if self.realms[r as usize].lex_contains(name) {
                             Some(DynRef::GlobalLex(r))
                         } else {
                             Some(DynRef::GlobalObj(r))
@@ -576,7 +576,7 @@ impl Vm {
                 Ok((v, Value::Object(o)))
             }
             DynRef::GlobalLex(r) => {
-                let b = self.realms[r as usize].global_lex.get(name).cloned();
+                let b = self.realms[r as usize].lex(name).cloned();
                 match b {
                     Some(b) if !matches!(b.value, Value::Empty) => Ok((b.value, Value::Undefined)),
                     _ => Err(self.throw_error(

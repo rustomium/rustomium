@@ -14,6 +14,7 @@
 
 pub mod code;
 mod compiler;
+pub mod hash;
 pub mod scope;
 pub mod string;
 

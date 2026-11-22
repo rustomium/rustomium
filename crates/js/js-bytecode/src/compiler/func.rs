@@ -75,7 +75,7 @@ impl Compiler<'_> {
     fn function_body(&mut self, fid: FuncId, ps: u32) -> CResult<()> {
         let ast = self.ast;
         let f = &ast[fid];
-        self.enter_scope(ps)?;
+        self.enter_scope_fresh(ps)?;
         let derived = f.kind == FunctionKind::DerivedConstructor;
         let scope = self.res.scopes[ps as usize].clone();
         // Special bindings.
@@ -151,7 +151,7 @@ impl Compiler<'_> {
         }
         // Separate var environment when parameters have expressions.
         if let Some(bs) = self.res.scope(ScopeKey::FuncBody(fid)) {
-            self.enter_scope(bs)?;
+            self.enter_scope_fresh(bs)?;
             let body_scope = self.res.scopes[bs as usize].clone();
             for b in &body_scope.bindings {
                 if let (BindName::Atom(a), BindKind::Var) = (b.name, b.kind)

@@ -1,0 +1,3 @@
+# `JsStr` (oxide-js) caches lazily (flattened ropes) behind interior mutability,
+# but its `Hash` / `Eq` only depend on its immutable contents.
+ignore-interior-mutability = ["oxide_js_bytecode::string::JsStr"]

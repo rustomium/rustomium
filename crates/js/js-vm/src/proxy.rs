@@ -512,7 +512,11 @@ impl Vm {
 
     /// LengthOfArrayLike.
     pub fn length_of_array_like(&mut self, o: ObjRef) -> JsResult<usize> {
-        let v = self.get(o, &PropertyKey::from_static("length"), &Value::Object(o))?;
+        if let ObjectKind::Array { length, .. } = self.obj(o).kind {
+            return Ok(length as usize);
+        }
+        let key = self.keys.length.clone();
+        let v = self.get(o, &key, &Value::Object(o))?;
         Ok(self.to_length(&v)? as usize)
     }
 }

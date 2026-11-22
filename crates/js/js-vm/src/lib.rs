@@ -6,8 +6,9 @@
 //! * [`object`] / [`shape`]: objects with hidden classes (shapes), dense
 //!   and sparse element storage and all exotic kinds;
 //! * [`props`] / [`proxy`]: the object internal methods;
-//! * [`interp`]: the register/accumulator interpreter with monomorphic
-//!   property inline caches;
+//! * [`interp`]: the register/accumulator interpreter (frame layout in its
+//!   module docs); [`ic`]: inline caches for properties and globals (their
+//!   layout is shared with the planned baseline JIT);
 //! * [`generator`] / [`promise`]: coroutines, async functions and the job
 //!   queue; [`module`]: module linking and evaluation;
 //! * [`vm`]: the agent tying it together, including GC rooting: every heap
@@ -26,6 +27,7 @@ mod envops;
 pub mod eval;
 pub mod generator;
 pub mod heap;
+pub mod ic;
 pub mod interp;
 pub mod iter;
 pub mod module;

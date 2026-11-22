@@ -7,7 +7,9 @@
 //! attribute changes or many properties, in a per-object *dictionary*.
 //! Inline caches remember `(shape, slot)` pairs (see `interp.rs`).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+
+use oxide_js_bytecode::hash::FastHashMap as HashMap;
 use std::rc::Rc;
 
 use crate::value::{ObjRef, PropertyKey, Value};
@@ -43,6 +45,19 @@ pub type ShapeId = u32;
 /// Maximum named properties in shaped mode.
 const MAX_SHAPED: usize = 64;
 
+/// Maximum named properties in shaped mode for properties added by name
+/// in the source (`o.x = …`, object literals; see `Shapes::named_store`):
+/// objects built that way are records with a fixed layout, while objects
+/// that grow through computed keys are usually used as dictionaries.
+const MAX_SHAPED_NAMED: usize = 512;
+
+/// Entries of the shape lookup cache (a power of two).
+const LOOKUP_CACHE: usize = 4096;
+
+/// A lookup cache entry: shape, key (kept alive, compared by identity)
+/// and slot (`u32::MAX` = absent).
+type LookupEntry = Option<(ShapeId, crate::value::JsStr, u32)>;
+
 #[derive(Debug)]
 struct Shape {
     props: Rc<Vec<(PropertyKey, u8)>>,
@@ -51,9 +66,24 @@ struct Shape {
 }
 
 /// The shape table (owned by the VM; shapes are never freed).
-#[derive(Debug)]
+///
+/// Lookups of string keys go through a direct-mapped cache keyed by
+/// (shape, key string identity), which saves hashing the key on the
+/// non-inline-cached paths (keyed access, prototype walks, built-ins).
 pub struct Shapes {
     shapes: Vec<Shape>,
+    cache: std::cell::RefCell<Box<[LookupEntry]>>,
+    /// Set while the interpreter performs a store of a property named in
+    /// the source (raises the shaped-mode limit to `MAX_SHAPED_NAMED`).
+    pub named_store: std::cell::Cell<bool>,
+}
+
+impl std::fmt::Debug for Shapes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Shapes")
+            .field("len", &self.shapes.len())
+            .finish()
+    }
 }
 
 impl Default for Shapes {
@@ -61,14 +91,46 @@ impl Default for Shapes {
         Shapes {
             shapes: vec![Shape {
                 props: Rc::new(Vec::new()),
-                index: Rc::new(HashMap::new()),
-                transitions: HashMap::new(),
+                index: Rc::new(HashMap::default()),
+                transitions: HashMap::default(),
             }],
+            cache: std::cell::RefCell::new(vec![None; LOOKUP_CACHE].into_boxed_slice()),
+            named_store: std::cell::Cell::new(false),
         }
     }
 }
 
 impl Shapes {
+    /// Slot of `key` in shape `shape`.
+    #[inline]
+    fn find(&self, shape: ShapeId, key: &PropertyKey) -> Option<u32> {
+        let sh = &self.shapes[shape as usize];
+        if sh.props.len() <= 8 {
+            // Small shapes: a scan beats hashing the key.
+            return sh
+                .props
+                .iter()
+                .position(|(k, _)| k == key)
+                .map(|i| i as u32);
+        }
+        let PropertyKey::String(s) = key else {
+            return sh.index.get(key).copied();
+        };
+        let h = ((shape as usize).wrapping_mul(0x9E37_79B9) ^ (s.addr() >> 4)) & (LOOKUP_CACHE - 1);
+        if let Ok(c) = self.cache.try_borrow()
+            && let Some((cs, ck, slot)) = &c[h]
+            && *cs == shape
+            && ck.ptr_eq(s)
+        {
+            return (*slot != u32::MAX).then_some(*slot);
+        }
+        let r = self.shapes[shape as usize].index.get(key).copied();
+        if let Ok(mut c) = self.cache.try_borrow_mut() {
+            c[h] = Some((shape, s.clone(), r.unwrap_or(u32::MAX)));
+        }
+        r
+    }
+
     fn transition(&mut self, from: ShapeId, key: &PropertyKey, a: u8) -> ShapeId {
         if let Some(&s) = self.shapes[from as usize]
             .transitions
@@ -85,12 +147,28 @@ impl Shapes {
         self.shapes.push(Shape {
             props: Rc::new(props),
             index: Rc::new(index),
-            transitions: HashMap::new(),
+            transitions: HashMap::default(),
         });
         self.shapes[from as usize]
             .transitions
             .insert((key.clone(), a), id);
         id
+    }
+
+    /// The shape reached from `from` by adding `key` with attributes `a`,
+    /// if that transition exists.
+    pub fn lookup_transition(&self, from: ShapeId, key: &PropertyKey, a: u8) -> Option<ShapeId> {
+        self.shapes
+            .get(from as usize)?
+            .transitions
+            .get(&(key.clone(), a))
+            .copied()
+    }
+
+    /// The shape reached from `from` by adding `key` with attributes `a`
+    /// (created if needed).
+    pub fn transition_to(&mut self, from: ShapeId, key: &PropertyKey, a: u8) -> ShapeId {
+        self.transition(from, key, a)
     }
 
     /// Number of shapes created.
@@ -108,12 +186,16 @@ impl Shapes {
 struct Dict {
     entries: Vec<Option<(PropertyKey, u8, Slot)>>,
     index: HashMap<PropertyKey, usize>,
+    /// Changes whenever entry positions change (inline caches keep
+    /// positions).
+    epoch: u32,
 }
 
 impl Dict {
     fn compact(&mut self) {
         if self.entries.len() > 16 && self.index.len() * 2 < self.entries.len() {
             self.entries.retain(Option::is_some);
+            self.epoch = self.epoch.wrapping_add(1);
             self.index.clear();
             for (i, e) in self.entries.iter().enumerate() {
                 if let Some((k, _, _)) = e {
@@ -159,6 +241,17 @@ impl Default for PropertyMap {
     }
 }
 
+impl PropertyMap {
+    /// Shaped storage with shape `shape` and its slot values (one per
+    /// property of the shape, in order).
+    pub fn from_shape(shape: ShapeId, slots: Vec<Slot>) -> PropertyMap {
+        PropertyMap {
+            named: Named::Shaped { shape, slots },
+            elements: Elements::Dense(Vec::new()),
+        }
+    }
+}
+
 /// Maximum gap allowed when growing dense elements.
 const MAX_DENSE_GAP: usize = 1024;
 
@@ -176,9 +269,8 @@ impl PropertyMap {
         }
         match &self.named {
             Named::Shaped { shape, slots } => {
-                let s = &shapes.shapes[*shape as usize];
-                let i = *s.index.get(key)? as usize;
-                Some((s.props[i].1, slots[i].clone()))
+                let i = shapes.find(*shape, key)? as usize;
+                Some((shapes.shapes[*shape as usize].props[i].1, slots[i].clone()))
             }
             Named::Dict(d) => {
                 let i = *d.index.get(key)?;
@@ -204,7 +296,7 @@ impl PropertyMap {
             };
         }
         match &self.named {
-            Named::Shaped { shape, .. } => shapes.shapes[*shape as usize].index.contains_key(key),
+            Named::Shaped { shape, .. } => shapes.find(*shape, key).is_some(),
             Named::Dict(d) => d.index.contains_key(key),
         }
     }
@@ -258,13 +350,16 @@ impl PropertyMap {
         }
         match &mut self.named {
             Named::Shaped { shape, slots } => {
+                let found = shapes.find(*shape, &key);
                 let s = &shapes.shapes[*shape as usize];
-                if let Some(&i) = s.index.get(&key) {
+                if let Some(i) = found {
                     if s.props[i as usize].1 == a {
                         slots[i as usize] = slot;
                         return;
                     }
-                } else if s.props.len() < MAX_SHAPED {
+                } else if s.props.len() < MAX_SHAPED
+                    || (s.props.len() < MAX_SHAPED_NAMED && shapes.named_store.get())
+                {
                     let ns = shapes.transition(*shape, &key, a);
                     *shape = ns;
                     slots.push(slot);
@@ -305,8 +400,8 @@ impl PropertyMap {
             };
         }
         match &mut self.named {
-            Named::Shaped { shape, slots } => match shapes.shapes[*shape as usize].index.get(key) {
-                Some(&i) => {
+            Named::Shaped { shape, slots } => match shapes.find(*shape, key) {
+                Some(i) => {
                     slots[i as usize] = Slot::Data(value);
                     true
                 }
@@ -400,34 +495,61 @@ impl PropertyMap {
 
     /// Visits every value (for tracing).
     pub fn for_each_value(&self, mut f: impl FnMut(&Value)) {
-        let mut slot = |s: &Slot| match s {
-            Slot::Data(v) => f(v),
-            Slot::Accessor(g, s) => {
-                if let Some(g) = g {
-                    f(&Value::Object(*g));
-                }
-                if let Some(s) = s {
-                    f(&Value::Object(*s));
+        fn slot(f: &mut impl FnMut(&Value), s: &Slot) {
+            match s {
+                Slot::Data(v) => f(v),
+                Slot::Accessor(g, s) => {
+                    if let Some(g) = g {
+                        f(&Value::Object(*g));
+                    }
+                    if let Some(s) = s {
+                        f(&Value::Object(*s));
+                    }
                 }
             }
-        };
+        }
         match &self.named {
-            Named::Shaped { slots, .. } => slots.iter().for_each(&mut slot),
-            Named::Dict(d) => d.entries.iter().flatten().for_each(|(_, _, s)| slot(s)),
+            Named::Shaped { slots, .. } => slots.iter().for_each(|s| slot(&mut f, s)),
+            Named::Dict(d) => d
+                .entries
+                .iter()
+                .flatten()
+                .for_each(|(_, _, s)| slot(&mut f, s)),
         }
         match &self.elements {
             Elements::Dense(v) => {
                 for x in v {
                     if let Value::Object(_) = x {
-                        slot(&Slot::Data(x.clone()));
+                        f(x);
                     }
                 }
             }
-            Elements::Sparse(m) => m.values().for_each(|(_, s)| slot(s)),
+            Elements::Sparse(m) => m.values().for_each(|(_, s)| slot(&mut f, s)),
         }
     }
 
+    /// Whether any own property (named or indexed) is enumerable.
+    pub fn has_enumerable(&self, shapes: &Shapes) -> bool {
+        let named = match &self.named {
+            Named::Shaped { shape, .. } => shapes.shapes[*shape as usize]
+                .props
+                .iter()
+                .any(|(_, a)| a & attrs::ENUMERABLE != 0),
+            Named::Dict(d) => d
+                .entries
+                .iter()
+                .flatten()
+                .any(|(_, a, _)| a & attrs::ENUMERABLE != 0),
+        };
+        named
+            || match &self.elements {
+                Elements::Dense(v) => v.iter().any(|x| !matches!(x, Value::Empty)),
+                Elements::Sparse(m) => m.values().any(|(a, _)| a & attrs::ENUMERABLE != 0),
+            }
+    }
+
     /// The shape id when in shaped mode (for inline caches).
+    #[inline]
     pub fn shape(&self) -> Option<ShapeId> {
         match &self.named {
             Named::Shaped { shape, .. } => Some(*shape),
@@ -439,15 +561,15 @@ impl PropertyMap {
     pub fn shaped_slot(&self, shapes: &Shapes, key: &PropertyKey) -> Option<(u32, u8)> {
         match &self.named {
             Named::Shaped { shape, .. } => {
-                let s = &shapes.shapes[*shape as usize];
-                let i = *s.index.get(key)?;
-                Some((i, s.props[i as usize].1))
+                let i = shapes.find(*shape, key)?;
+                Some((i, shapes.shapes[*shape as usize].props[i as usize].1))
             }
             Named::Dict(_) => None,
         }
     }
 
     /// Reads slot `i` in shaped mode.
+    #[inline]
     pub fn slot_value(&self, i: u32) -> Option<&Value> {
         match &self.named {
             Named::Shaped { slots, .. } => match slots.get(i as usize) {
@@ -458,7 +580,68 @@ impl PropertyMap {
         }
     }
 
+    /// Slot `i` in shaped mode.
+    pub fn slot(&self, i: u32) -> Option<&Slot> {
+        match &self.named {
+            Named::Shaped { slots, .. } => slots.get(i as usize),
+            Named::Dict(_) => None,
+        }
+    }
+
+    /// Appends a slot in shaped mode, moving from shape `from` to `to`
+    /// (which must be `from` plus one property). Returns false (and does
+    /// nothing) unless the object has shape `from`.
+    pub fn push_shaped(&mut self, from: ShapeId, to: ShapeId, slot: Slot) -> bool {
+        match &mut self.named {
+            Named::Shaped { shape, slots } if *shape == from => {
+                *shape = to;
+                slots.push(slot);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The dictionary epoch in dictionary mode (see inline caches).
+    pub fn dict_epoch(&self) -> Option<u32> {
+        match &self.named {
+            Named::Dict(d) => Some(d.epoch),
+            Named::Shaped { .. } => None,
+        }
+    }
+
+    /// Position of `key` in dictionary mode.
+    pub fn dict_find(&self, key: &PropertyKey) -> Option<usize> {
+        match &self.named {
+            Named::Dict(d) => d.index.get(key).copied(),
+            Named::Shaped { .. } => None,
+        }
+    }
+
+    /// Attributes and slot of dictionary entry `i`.
+    pub fn dict_entry(&self, i: usize) -> Option<(u8, &Slot)> {
+        match &self.named {
+            Named::Dict(d) => d.entries.get(i)?.as_ref().map(|(_, a, s)| (*a, s)),
+            Named::Shaped { .. } => None,
+        }
+    }
+
+    /// Writes dictionary entry `i` if it is a writable data property.
+    pub fn dict_set_writable(&mut self, i: usize, v: Value) -> bool {
+        match &mut self.named {
+            Named::Dict(d) => match d.entries.get_mut(i) {
+                Some(Some((_, a, s @ Slot::Data(_)))) if *a & attrs::WRITABLE != 0 => {
+                    *s = Slot::Data(v);
+                    true
+                }
+                _ => false,
+            },
+            Named::Shaped { .. } => false,
+        }
+    }
+
     /// Writes slot `i` in shaped mode.
+    #[inline]
     pub fn set_slot_value(&mut self, i: u32, v: Value) -> bool {
         match &mut self.named {
             Named::Shaped { slots, .. } => match slots.get_mut(i as usize) {

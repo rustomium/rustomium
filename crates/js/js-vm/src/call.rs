@@ -6,11 +6,11 @@ use std::rc::Rc;
 
 use oxide_js_bytecode::code::{CodeBlock, CodeKind, MethodKind};
 
-use crate::interp::{Frame, Outcome, runs_inline};
+use crate::interp::{Frame, runs_inline};
 use crate::object::{FunctionData, JsObject, ObjectKind, PrivateElement, RealmId};
 use crate::props::PropertyDescriptor;
 use crate::realm::Intrinsics;
-use crate::shape::attrs;
+use crate::shape::{PropertyMap, ShapeId, Slot, attrs};
 use crate::value::{EnvRef, JsStr, ObjRef, PropertyKey, Symbol, Value};
 use crate::vm::{JsResult, Vm};
 
@@ -104,11 +104,7 @@ impl Vm {
                     return self.start_async_function(o, this, args);
                 }
                 debug_assert!(runs_inline(&code));
-                let frame = self.prepare_frame(o, this, args.to_vec(), Value::Undefined, false)?;
-                match self.run(frame, None)? {
-                    Outcome::Return(v) => Ok(v),
-                    _ => Err(self.type_error("unexpected suspension")),
-                }
+                self.run_function(o, this, args, Value::Undefined, false)
             }
             K::Native(f, realm) => self.call_native(o, f, realm, this, args, None),
             K::Bound(target, bthis, mut bargs) => {
@@ -159,11 +155,7 @@ impl Vm {
                         self.ordinary_create_from_constructor(nt, |i| i.object_prototype)?,
                     )
                 };
-                let frame = self.prepare_frame(o, this, args.to_vec(), Value::Object(nt), true)?;
-                match self.run(frame, None)? {
-                    Outcome::Return(v) => Ok(v),
-                    _ => Err(self.type_error("unexpected suspension")),
-                }
+                self.run_function(o, this, args, Value::Object(nt), true)
             }
             K::Native(f, realm, true) => {
                 self.call_native(o, f, realm, Value::Undefined, args, Some(nt))
@@ -204,11 +196,8 @@ impl Vm {
         ctor: ObjRef,
         default: fn(&Intrinsics) -> ObjRef,
     ) -> JsResult<ObjRef> {
-        let p = self.get(
-            ctor,
-            &PropertyKey::from_static("prototype"),
-            &Value::Object(ctor),
-        )?;
+        let key = self.keys.prototype.clone();
+        let p = self.get(ctor, &key, &Value::Object(ctor))?;
         if let Value::Object(p) = p {
             return Ok(p);
         }
@@ -276,7 +265,16 @@ impl Vm {
                 code.kind,
                 CodeKind::ClassConstructor | CodeKind::DerivedConstructor
             );
-        let f = self.alloc(JsObject::new(
+        let (plain_shape, ctor_shape, proto_shape) = self.closure_shapes();
+        let with_proto = gen_proto.is_some() || is_ctor;
+        let mut slots = vec![
+            Slot::Data(Value::Number(f64::from(length))),
+            Slot::Data(Value::String(name)),
+        ];
+        if with_proto {
+            slots.push(Slot::Data(Value::Undefined));
+        }
+        let mut obj = JsObject::new(
             Some(proto),
             ObjectKind::Function(Box::new(FunctionData {
                 code,
@@ -287,23 +285,39 @@ impl Vm {
                 private_methods: Vec::new(),
                 script_or_module: sm,
             })),
-        ));
-        self.define_value(
-            f,
-            "length",
-            Value::Number(f64::from(length)),
-            attrs::CONFIGURABLE,
         );
-        self.define_value(f, "name", Value::String(name), attrs::CONFIGURABLE);
+        obj.props =
+            PropertyMap::from_shape(if with_proto { ctor_shape } else { plain_shape }, slots);
+        let f = self.alloc(obj);
         if let Some(gp) = gen_proto {
             let p = self.alloc(JsObject::new(Some(gp), ObjectKind::Ordinary));
-            self.define_value(f, "prototype", Value::Object(p), attrs::WRITABLE);
+            self.obj_mut(f).props.set_slot_value(2, Value::Object(p));
         } else if is_ctor {
-            let p = self.new_object();
-            self.define_value(p, "constructor", Value::Object(f), attrs::WC);
-            self.define_value(f, "prototype", Value::Object(p), attrs::WRITABLE);
+            let op = self.intrinsics().object_prototype;
+            let mut po = JsObject::new(Some(op), ObjectKind::Ordinary);
+            po.props = PropertyMap::from_shape(proto_shape, vec![Slot::Data(Value::Object(f))]);
+            let p = self.alloc(po);
+            self.obj_mut(f).props.set_slot_value(2, Value::Object(p));
         }
         f
+    }
+
+    /// The shapes of fresh closures and their prototype objects (see
+    /// `Vm::closure_shapes`).
+    fn closure_shapes(&mut self) -> (ShapeId, ShapeId, ShapeId) {
+        if let Some(s) = self.closure_shapes {
+            return s;
+        }
+        let k = self.keys.clone();
+        let len = self.shapes.transition_to(0, &k.length, attrs::CONFIGURABLE);
+        let plain = self.shapes.transition_to(len, &k.name, attrs::CONFIGURABLE);
+        let ctor = self
+            .shapes
+            .transition_to(plain, &k.prototype, attrs::WRITABLE);
+        let proto = self.shapes.transition_to(0, &k.constructor, attrs::WC);
+        let s = (plain, ctor, proto);
+        self.closure_shapes = Some(s);
+        s
     }
 
     /// SetFunctionName ([§10.2.9](https://tc39.es/ecma262/#sec-setfunctionname)).
@@ -725,8 +739,43 @@ impl Vm {
 
     /// Creates an arguments object for frame `fi`.
     pub(crate) fn create_arguments_object(&mut self, fi: usize, map: Option<Rc<[u32]>>) -> ObjRef {
-        let args = self.frames[fi].args.clone();
+        let args = self.frame_args(fi).to_vec();
         let proto = self.intrinsics().object_prototype;
+        // After the first one, build arguments objects directly in their
+        // shape: `length`, `@@iterator`, `callee` (see below).
+        let mapped = map.is_some();
+        if let Some(shape) = self.arguments_shapes[usize::from(mapped)] {
+            let n = args.len();
+            let kind = match &map {
+                Some(m) => {
+                    let mut slots: Vec<u32> = m.iter().copied().collect();
+                    slots.truncate(n);
+                    ObjectKind::Arguments(Some(Box::new(crate::object::ArgumentsData {
+                        env: self.frames[fi].env,
+                        map: slots,
+                    })))
+                }
+                None => ObjectKind::Arguments(None),
+            };
+            let values = self.intrinsics().array_proto_values;
+            let callee = if mapped {
+                Slot::Data(self.frames[fi].func.map_or(Value::Undefined, Value::Object))
+            } else {
+                let t = self.intrinsics().throw_type_error;
+                Slot::Accessor(Some(t), Some(t))
+            };
+            let mut obj = JsObject::new(Some(proto), kind);
+            obj.props = PropertyMap::from_shape(
+                shape,
+                vec![
+                    Slot::Data(Value::Number(n as f64)),
+                    Slot::Data(Value::Object(values)),
+                    callee,
+                ],
+            );
+            obj.props.elements = crate::shape::Elements::Dense(args);
+            return self.alloc(obj);
+        }
         let kind = match &map {
             Some(m) => {
                 let mut slots: Vec<u32> = m.iter().copied().collect();
@@ -752,6 +801,9 @@ impl Vm {
         } else {
             let t = self.intrinsics().throw_type_error;
             self.define_accessor(o, "callee", Some(t), Some(t), 0);
+        }
+        if args.iter().all(|v| !matches!(v, Value::Empty)) {
+            self.arguments_shapes[usize::from(mapped)] = self.obj(o).props.shape();
         }
         o
     }
@@ -817,6 +869,13 @@ impl Vm {
         }
         let key = PropertyKey::Symbol(self.symbols.has_instance.clone());
         let h = self.get_method(target, &key)?;
+        // The default %Function.prototype%[@@hasInstance] is
+        // OrdinaryHasInstance: skip the native call.
+        if let Value::Object(ho) = &h
+            && self.intrinsics().extra.get("FunctionPrototypeHasInstance") == Some(ho)
+        {
+            return self.ordinary_has_instance(target, v);
+        }
         if !h.is_undefined() {
             let r = self.call(&h, target.clone(), std::slice::from_ref(v))?;
             return Ok(self.truthy(&r));
@@ -842,7 +901,8 @@ impl Vm {
         let Value::Object(mut obj) = o.clone() else {
             return Ok(false);
         };
-        let p = self.get(*co, &PropertyKey::from_static("prototype"), c)?;
+        let key = self.keys.prototype.clone();
+        let p = self.get(*co, &key, c)?;
         let Value::Object(p) = p else {
             return Err(self.type_error("Function has non-object prototype in instanceof check"));
         };

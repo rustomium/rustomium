@@ -128,18 +128,46 @@ fn num(n: f64) -> Value {
 
 /// LengthOfArrayLike as an f64.
 pub(crate) fn len_of(vm: &mut Vm, o: ObjRef) -> JsResult<f64> {
+    if let ObjectKind::Array { length, .. } = vm.obj(o).kind {
+        return Ok(f64::from(length));
+    }
     let v = vm.get(o, &PropertyKey::from_static("length"), &Value::Object(o))?;
     vm.to_length(&v)
 }
 
+/// Element `i` of an ordinary object or array with dense storage, when it
+/// is present (so `[[Get]]` / `[[HasProperty]]` cannot reach a getter or
+/// the prototype chain).
+fn dense_elem(vm: &Vm, o: ObjRef, i: f64) -> Option<Value> {
+    let ob = vm.obj(o);
+    if !matches!(ob.kind, ObjectKind::Array { .. } | ObjectKind::Ordinary) {
+        return None;
+    }
+    let d = ob.props.dense()?;
+    let idx = i as usize;
+    if idx as f64 != i {
+        return None;
+    }
+    match d.get(idx)? {
+        Value::Empty => None,
+        v => Some(v.clone()),
+    }
+}
+
 /// Get(O, ToString(i)), rooting the result.
 pub(crate) fn get_i(vm: &mut Vm, o: ObjRef, i: f64) -> R {
-    let v = vm.get(o, &key(i), &Value::Object(o))?;
+    let v = match dense_elem(vm, o, i) {
+        Some(v) => v,
+        None => vm.get(o, &key(i), &Value::Object(o))?,
+    };
     vm.root(&v);
     Ok(v)
 }
 
 fn has_i(vm: &mut Vm, o: ObjRef, i: f64) -> JsResult<bool> {
+    if dense_elem(vm, o, i).is_some() {
+        return Ok(true);
+    }
     vm.has_property(o, &key(i))
 }
 
@@ -421,6 +449,59 @@ fn concat(vm: &mut Vm, c: &CallCtx<'_>) -> R {
 /// Whether `o` and its prototype chain consist only of ordinary objects
 /// and arrays (no proxies or exotic index handling), so that scanning for
 /// present indices by inspecting own keys is unobservable.
+/// Runs `f` on the elements of `o` if it is a plain dense array: extensible,
+/// with a writable `length` equal to the length of its dense storage, and
+/// no indexed properties on its prototype chain. Holes (`Value::Empty`)
+/// are then truly absent, so moving, removing or appending elements in the
+/// vector is equivalent to the generic `[[Get]]` / `[[Set]]` /
+/// `[[Delete]]` sequence. The array's `length` is updated to the vector's
+/// length afterwards.
+fn with_packed<T>(vm: &mut Vm, o: ObjRef, f: impl FnOnce(&mut Vec<Value>) -> T) -> Option<T> {
+    if !no_proto_elements(vm, o) {
+        return None;
+    }
+    let ob = vm.obj_mut(o);
+    let ObjectKind::Array {
+        length,
+        length_writable: true,
+    } = ob.kind
+    else {
+        return None;
+    };
+    if !ob.extensible {
+        return None;
+    }
+    let d = ob.props.dense_mut()?;
+    if d.len() != length as usize {
+        return None;
+    }
+    let r = f(d);
+    let n = u32::try_from(d.len()).ok()?;
+    if let ObjectKind::Array { length, .. } = &mut ob.kind {
+        *length = n;
+    }
+    Some(r)
+}
+
+/// Whether no object on `o`'s prototype chain can have indexed properties
+/// (ordinary objects and arrays without elements).
+fn no_proto_elements(vm: &Vm, o: ObjRef) -> bool {
+    let mut cur = vm.obj(o).proto;
+    let mut depth = 0;
+    while let Some(c) = cur {
+        depth += 1;
+        let ob = vm.obj(c);
+        if depth > 100
+            || !matches!(ob.kind, ObjectKind::Ordinary | ObjectKind::Array { .. })
+            || !ob.props.dense().is_some_and(Vec::is_empty)
+        {
+            return false;
+        }
+        cur = ob.proto;
+    }
+    true
+}
+
 fn plain_chain(vm: &Vm, o: ObjRef) -> bool {
     let mut cur = Some(o);
     let mut depth = 0;
@@ -454,11 +535,14 @@ fn skip_absent(vm: &mut Vm, o: ObjRef, k: f64, len: f64) -> JsResult<Option<f64>
     if k >= len {
         return Ok(None);
     }
+    if dense_elem(vm, o, k).is_some() {
+        return Ok(Some(k));
+    }
     // Small ranges / observable chains: linear scan using HasProperty.
     if len - k < 10_000.0 || !plain_chain(vm, o) || vm.has_property(o, &key(k))? {
         let mut i = k;
         while i < len {
-            if vm.has_property(o, &key(i))? {
+            if has_i(vm, o, i)? {
                 return Ok(Some(i));
             }
             i += 1.0;
@@ -969,6 +1053,12 @@ fn pop(vm: &mut Vm, c: &CallCtx<'_>) -> R {
         set_len(vm, o, 0.0)?;
         return Ok(Value::Undefined);
     }
+    if let Some(Some(e)) = with_packed(vm, o, Vec::pop) {
+        return Ok(match e {
+            Value::Empty => Value::Undefined,
+            v => v,
+        });
+    }
     let nl = len - 1.0;
     let e = get_i(vm, o, nl)?;
     del_i(vm, o, nl)?;
@@ -982,6 +1072,14 @@ fn push(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     let mut len = len_of(vm, o)?;
     if len + c.args.len() as f64 > MAX_SAFE {
         return Err(vm.type_error("Array.prototype.push: length exceeds 2^53 - 1"));
+    }
+    if len + (c.args.len() as f64) < 4294967295.0
+        && let Some(n) = with_packed(vm, o, |d| {
+            d.extend_from_slice(c.args);
+            d.len()
+        })
+    {
+        return Ok(num(n as f64));
     }
     for a in c.args {
         set_i(vm, o, len, a.clone())?;
@@ -1117,6 +1215,12 @@ fn shift(vm: &mut Vm, c: &CallCtx<'_>) -> R {
     if len == 0.0 {
         set_len(vm, o, 0.0)?;
         return Ok(Value::Undefined);
+    }
+    if let Some(first) = with_packed(vm, o, |d| d.remove(0)) {
+        return Ok(match first {
+            Value::Empty => Value::Undefined,
+            v => v,
+        });
     }
     let first = get_i(vm, o, 0.0)?;
     let mut k = 1.0;
@@ -1354,6 +1458,29 @@ fn splice(vm: &mut Vm, c: &CallCtx<'_>) -> R {
         return Err(vm.type_error("Array.prototype.splice: length exceeds 2^53 - 1"));
     }
     let a = array_species_create(vm, o, dc)?;
+    // Packed arrays: move the elements in place (the deleted ones go to
+    // `a` through the generic path below only when `a` is not a plain
+    // array).
+    if len + item_count - dc < 4294967295.0
+        && a != o
+        && matches!(vm.obj(a).kind, ObjectKind::Array { length, .. } if length == 0 || f64::from(length) == dc)
+        && vm.obj(a).extensible
+        && vm.obj(a).props.dense().is_some_and(Vec::is_empty)
+        && let Some(removed) = with_packed(vm, o, |d| {
+            let s = start as usize;
+            let e = s + dc as usize;
+            d.splice(s..e, items.iter().cloned())
+                .collect::<Vec<Value>>()
+        })
+    {
+        let n = removed.len() as u32;
+        let ao = vm.obj_mut(a);
+        ao.props.elements = oxide_js_vm::shape::Elements::Dense(removed);
+        if let ObjectKind::Array { length, .. } = &mut ao.kind {
+            *length = n;
+        }
+        return Ok(Value::Object(a));
+    }
     let mut k = 0.0;
     while k < dc {
         vm.tick(1)?;

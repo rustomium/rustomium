@@ -417,6 +417,18 @@ pub enum Insn {
         op: BinOp,
         lhs: Reg,
     },
+    /// `acc = lhs op rhs` (both operands in registers).
+    BinaryReg {
+        op: BinOp,
+        lhs: Reg,
+        rhs: Reg,
+    },
+    /// `acc = lhs op imm` (an integer literal on the right).
+    BinaryInt {
+        op: BinOp,
+        lhs: Reg,
+        imm: i32,
+    },
     Unary(UnOp),
     // ---------------------------------------------------------- control
     Jump(u32),
@@ -673,6 +685,12 @@ pub enum Constant {
     ArgMap(Rc<[u32]>),
 }
 
+/// Storage of one inline cache site: eight words whose meaning is defined
+/// by the VM (`oxide_js_vm::ic` documents the layout). All words start at 0,
+/// which the VM reads as an empty cache.
+#[derive(Debug, Default)]
+pub struct InlineCache(pub [Cell<u64>; 8]);
+
 /// A compiled function, script, module or eval body.
 #[derive(Debug)]
 pub struct CodeBlock {
@@ -696,9 +714,9 @@ pub struct CodeBlock {
     pub handlers: Vec<Handler>,
     /// Number of registers.
     pub num_regs: u32,
-    /// Inline cache slots (opaque to the compiler; the VM stores
-    /// shape/slot pairs here).
-    pub ics: Box<[Cell<u64>]>,
+    /// Inline cache sites, one per `ic` operand (opaque to the compiler;
+    /// the VM defines their layout).
+    pub ics: Box<[InlineCache]>,
     /// Source text of the whole program this code came from.
     pub source: Rc<str>,
     /// Byte range of this function in `source` (for `toString`).

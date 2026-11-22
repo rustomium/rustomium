@@ -51,6 +51,9 @@ pub(crate) fn init(vm: &mut Vm) {
         false,
     );
     vm.define_value(proto, hi, Value::Object(f), 0);
+    vm.intrinsics_mut()
+        .extra
+        .insert("FunctionPrototypeHasInstance", f);
 
     // %ThrowTypeError%.
     let tte = vm.new_native(

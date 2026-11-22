@@ -52,7 +52,13 @@ struct Parser<'a> {
     s: &'a [u16],
     i: usize,
     records: bool,
+    /// Recently seen object keys (objects in JSON documents tend to repeat
+    /// the same keys): reusing the string saves an allocation and makes
+    /// shape lookups compare by identity.
+    keys: Vec<Option<JsStr>>,
 }
+
+const KEY_CACHE: usize = 256;
 
 fn is_ws(c: u16) -> bool {
     matches!(c, 0x09 | 0x0a | 0x0d | 0x20)
@@ -163,10 +169,21 @@ impl Parser<'_> {
                 return Err(self.err(vm));
             }
         }
-        let text: String = self.s[start..self.i]
-            .iter()
-            .map(|&c| c as u8 as char)
-            .collect();
+        let digits = &self.s[start..self.i];
+        // Integers of up to 15 digits are exact in f64: no text round trip.
+        let (neg, mag) = match digits.split_first() {
+            Some((&0x2d, rest)) => (true, rest),
+            _ => (false, digits),
+        };
+        if mag.len() <= 15 && mag.iter().all(|c| (0x30..=0x39).contains(c)) {
+            let mut v: u64 = 0;
+            for &c in mag {
+                v = v * 10 + u64::from(c - 0x30);
+            }
+            let f = v as f64;
+            return Ok(if neg { -f } else { f });
+        }
+        let text: String = digits.iter().map(|&c| c as u8 as char).collect();
         Ok(text.parse::<f64>().unwrap_or(f64::NAN))
     }
 
@@ -186,9 +203,54 @@ impl Parser<'_> {
         Ok(v)
     }
 
+    /// An object key: like [`Parser::string`], through the key cache.
+    fn key(&mut self, vm: &mut Vm) -> JsResult<JsStr> {
+        let start = self.i + 1;
+        let mut j = start;
+        while let Some(&c) = self.s.get(j) {
+            if c == 0x22 {
+                let units = &self.s[start..j];
+                let mut h: usize = units.len();
+                for &u in units {
+                    h = h.wrapping_mul(31).wrapping_add(usize::from(u));
+                }
+                let slot = h % KEY_CACHE;
+                if let Some(k) = &self.keys[slot]
+                    && k.units() == units
+                {
+                    self.i = j + 1;
+                    return Ok(k.clone());
+                }
+                let k = JsStr::from_units(units);
+                self.keys[slot] = Some(k.clone());
+                self.i = j + 1;
+                return Ok(k);
+            }
+            if c == 0x5c || c < 0x20 {
+                break;
+            }
+            j += 1;
+        }
+        self.string(vm)
+    }
+
     fn string(&mut self, vm: &mut Vm) -> JsResult<JsStr> {
         self.i += 1; // opening quote
-        let mut out: Vec<u16> = Vec::new();
+        // Fast path: no escapes.
+        let start = self.i;
+        let mut j = start;
+        while let Some(&c) = self.s.get(j) {
+            if c == 0x22 {
+                self.i = j + 1;
+                return Ok(JsStr::from_units(&self.s[start..j]));
+            }
+            if c == 0x5c || c < 0x20 {
+                break;
+            }
+            j += 1;
+        }
+        let mut out: Vec<u16> = self.s[start..j].to_vec();
+        self.i = j;
         loop {
             let Some(c) = self.peek() else {
                 return Err(syntax_error(vm, "Unterminated string in JSON"));
@@ -244,7 +306,7 @@ impl Parser<'_> {
                 if self.peek() != Some(0x22) {
                     return Err(self.err(vm));
                 }
-                let k = self.string(vm)?;
+                let k = self.key(vm)?;
                 self.ws();
                 if self.peek() != Some(0x3a) {
                     return Err(self.err(vm));
@@ -312,7 +374,12 @@ impl Parser<'_> {
 
 /// Parses a complete JSON text.
 fn parse_text(vm: &mut Vm, s: &[u16], records: bool) -> JsResult<Record> {
-    let mut p = Parser { s, i: 0, records };
+    let mut p = Parser {
+        s,
+        i: 0,
+        records,
+        keys: vec![None; KEY_CACHE],
+    };
     let r = p.value(vm)?;
     p.ws();
     if p.i != s.len() {
@@ -440,6 +507,8 @@ struct State {
     indent: Vec<u16>,
     gap: Vec<u16>,
     out: Vec<u16>,
+    /// The key `toJSON` (built once per call).
+    to_json: PropertyKey,
 }
 
 /// JSON.stringify ( value [ , replacer [ , space ] ] ) ([§25.5.2](https://tc39.es/ecma262/#sec-json.stringify)).
@@ -454,6 +523,7 @@ fn stringify(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         indent: Vec::new(),
         gap: Vec::new(),
         out: Vec::new(),
+        to_json: PropertyKey::from_static("toJSON"),
     };
     if let Value::Object(r) = replacer {
         if vm.is_callable(&replacer) {
@@ -527,7 +597,7 @@ fn serialize_property(
     vm.check_stack()?;
     let mut value = vm.get(holder, &key, &Value::Object(holder))?;
     if matches!(value, Value::Object(_) | Value::BigInt(_)) {
-        let to_json = vm.get_v(&value, &PropertyKey::from_static("toJSON"))?;
+        let to_json = vm.get_v(&value, &st.to_json)?;
         if vm.is_callable(&to_json) {
             value = vm.call(&to_json, value.clone(), &[key.to_value()])?;
         }
