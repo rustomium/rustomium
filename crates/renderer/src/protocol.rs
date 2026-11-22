@@ -228,6 +228,10 @@ pub enum ToRenderer {
     },
     /// Stop loading the current document.
     Stop,
+    /// Liveness probe: the renderer answers [`FromRenderer::Pong`] with the
+    /// same number from its event loop. A renderer that does not answer for
+    /// several seconds is busy or stuck (the browser offers to stop it).
+    Ping(u64),
     /// The viewport changed.
     Resize(Viewport),
     /// The browser scrolled the document to this offset.
@@ -385,6 +389,10 @@ pub enum ToRenderer {
         /// Skip the HTTP cache.
         bypass_cache: bool,
     },
+    /// A message from the browser's broker (cross-process
+    /// `BroadcastChannel`, shared workers and message ports; see
+    /// [`BrokerEvent`]).
+    Broker(BrokerEvent),
 }
 
 /// What a focused sign-in field is (see [`FromRenderer::LoginFieldFocused`]).
@@ -574,6 +582,8 @@ pub enum FromRenderer {
         /// Whether the slow task is still running.
         running: bool,
     },
+    /// The answer to [`ToRenderer::Ping`], sent from the event loop.
+    Pong(u64),
     /// The page asks for `url` to be downloaded (a navigation response that
     /// is an attachment or cannot be displayed, `<a download>`, Alt+click).
     /// The renderer cannot write files: the browser decides, fetches the
@@ -614,6 +624,149 @@ pub enum FromRenderer {
         /// A new password (sign-up or change form).
         new_password: bool,
     },
+    /// A message for the browser's broker (see [`BrokerRequest`]). The
+    /// browser checks it against the renderer's site lock.
+    Broker(BrokerRequest),
+}
+
+/// A renderer's message for the browser's broker, which relays
+/// cross-process messaging between the renderers of one storage key (the
+/// origin, partitioned by the renderer's site). Mirrors
+/// `rustomium_bindings::workers::remote::RelayOut`; payloads are
+/// structured-clone values the broker never decodes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[allow(missing_docs)]
+pub enum BrokerRequest {
+    /// The renderer has subscribers for this broadcast channel.
+    Subscribe { origin: String, name: String },
+    /// The renderer no longer has subscribers for this channel.
+    Unsubscribe { origin: String, name: String },
+    /// A message posted on a broadcast channel.
+    Broadcast {
+        origin: String,
+        name: String,
+        payload: Vec<u8>,
+    },
+    /// Connect to a shared worker not running in this renderer; the
+    /// client's port waits under `link` (a new id).
+    SharedConnect {
+        origin: String,
+        url: String,
+        name: String,
+        module: bool,
+        credentials: String,
+        link: u64,
+    },
+    /// The renderer (re)started a shared worker it hosts.
+    SharedHosted {
+        origin: String,
+        url: String,
+        name: String,
+    },
+    /// The shared worker the renderer hosted ended.
+    SharedGone {
+        origin: String,
+        url: String,
+        name: String,
+    },
+    /// A message for the port at the other end of `link`, transferring the
+    /// ports of the new `links`.
+    LinkPost {
+        link: u64,
+        payload: Vec<u8>,
+        links: Vec<u64>,
+    },
+    /// The port at this end of `link` is closed.
+    LinkClose { link: u64 },
+}
+
+/// A message from the browser's broker for a renderer. Mirrors
+/// `rustomium_bindings::workers::remote::RelayIn`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[allow(missing_docs)]
+pub enum BrokerEvent {
+    /// The browser runs a broker for this renderer, which is locked to
+    /// `site` (`scheme://registrable-domain`): relay that site's origins
+    /// through it. Sent right after the renderer starts; renderers of
+    /// embedders never get it and keep their messaging local.
+    Connect { site: String },
+    /// A message posted on a broadcast channel in another renderer.
+    Broadcast {
+        origin: String,
+        name: String,
+        payload: Vec<u8>,
+    },
+    /// A client in another renderer connects to a shared worker this
+    /// renderer hosts; its port is at the other end of `link`.
+    SharedConnect {
+        origin: String,
+        url: String,
+        name: String,
+        module: bool,
+        credentials: String,
+        link: u64,
+    },
+    /// The shared worker of the request `link` runs in another renderer.
+    SharedConnected { link: u64 },
+    /// No renderer runs the shared worker of the request `link`: this one
+    /// hosts it.
+    SharedHost { link: u64 },
+    /// A message for the port at this end of `link`.
+    LinkPost {
+        link: u64,
+        payload: Vec<u8>,
+        links: Vec<u64>,
+    },
+    /// The port at the other end of `link` is closed.
+    LinkClose { link: u64 },
+}
+
+/// Largest structured-clone payload relayed by the broker.
+pub const MAX_BROKER_PAYLOAD: usize = 64 * 1024 * 1024;
+/// Longest broadcast channel or shared worker name relayed by the broker.
+pub const MAX_BROKER_NAME: usize = 64 * 1024;
+/// Most ports one relayed message may transfer.
+pub const MAX_BROKER_LINKS: usize = 1024;
+
+impl BrokerRequest {
+    fn check(&self) -> Result<(), ValidationError> {
+        let name_ok = |n: &str| n.len() <= MAX_BROKER_NAME;
+        let origin_ok = |o: &str| o.len() <= 2048;
+        let ok = match self {
+            BrokerRequest::Subscribe { origin, name }
+            | BrokerRequest::Unsubscribe { origin, name } => origin_ok(origin) && name_ok(name),
+            BrokerRequest::Broadcast {
+                origin,
+                name,
+                payload,
+            } => origin_ok(origin) && name_ok(name) && payload.len() <= MAX_BROKER_PAYLOAD,
+            BrokerRequest::SharedConnect {
+                origin,
+                url,
+                name,
+                credentials,
+                ..
+            } => {
+                origin_ok(origin)
+                    && url.len() <= MAX_URL_LEN
+                    && name_ok(name)
+                    && credentials.len() <= 16
+            }
+            BrokerRequest::SharedHosted { origin, url, name }
+            | BrokerRequest::SharedGone { origin, url, name } => {
+                origin_ok(origin) && url.len() <= MAX_URL_LEN && name_ok(name)
+            }
+            BrokerRequest::LinkPost { payload, links, .. } => {
+                payload.len() <= MAX_BROKER_PAYLOAD && links.len() <= MAX_BROKER_LINKS
+            }
+            BrokerRequest::LinkClose { .. } => true,
+        };
+        if ok {
+            Ok(())
+        } else {
+            Err(ValidationError::new("broker message too large"))
+        }
+    }
 }
 
 /// Longest username or password accepted from a renderer.
@@ -781,6 +934,7 @@ impl Validate for FromRenderer {
                 }
                 Ok(())
             }
+            FromRenderer::Broker(request) => request.check(),
             FromRenderer::CredentialsSubmitted {
                 url,
                 username,

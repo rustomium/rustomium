@@ -708,12 +708,17 @@ impl WebView {
             // Embedders get no slow-script notice (their renderers use
             // the headless limits).
             FromRenderer::SlowScript { .. } => {}
+            // Web views do not probe their renderer's liveness.
+            FromRenderer::Pong(_) => {}
             // Downloads and the password manager are browser features; a
             // web view has neither (pages cannot save files or passwords).
             FromRenderer::Download { .. }
             | FromRenderer::LoginFormsFound { .. }
             | FromRenderer::LoginFieldFocused { .. }
             | FromRenderer::CredentialsSubmitted { .. } => {}
+            // A web view has no cross-process broker (its renderers never
+            // connect to one).
+            FromRenderer::Broker(_) => {}
             FromRenderer::Console { level, message } => {
                 let level = match level.as_str() {
                     "error" => ConsoleLevel::Error,

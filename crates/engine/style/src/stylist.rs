@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
-use rustomium_dom::{DocumentMode, Dom, ElementData, Namespace, NodeData, NodeId};
+use rustomium_dom::{DocumentMode, Dom, DomChange, ElementData, Namespace, NodeData, NodeId};
 
 use crate::cascade::{ApplicableBlock, CascadeKey, ComputeInputs, CustomProperties, compute};
 use crate::computed::{ComputedValues, Content, Device, Display, ElementStyles, StyleLookup};
@@ -26,7 +26,7 @@ use crate::matching::{
 };
 use crate::media::{MediaContext, MediaQueryList};
 use crate::properties::DeclarationBlock;
-use crate::selectors::{Component, PseudoElement, Selector};
+use crate::selectors::{Combinator, Component, PseudoElement, RelativeSelector, Selector};
 use crate::stylesheet::{
     CssRule, FontFaceRule, ImportRule, KeyframesRule, LayerName, Origin, Stylesheet,
 };
@@ -37,9 +37,16 @@ pub const UA_STYLESHEET: &str = include_str!("../../../../resources/css/ua.css")
 pub const QUIRKS_STYLESHEET: &str = include_str!("../../../../resources/css/quirks.css");
 
 /// Resolved styles of a document.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ComputedStyles {
     styles: Vec<Option<(u32, ElementStyles)>>,
+    /// The custom properties of each styled element (inherited by its
+    /// children; kept for incremental restyles).
+    custom: Vec<Option<Arc<CustomProperties>>>,
+    /// The rule maps the styles were resolved with.
+    cascade: Option<Arc<CascadeData>>,
+    /// The `:has()` compounds matched when the styles were resolved.
+    has_matches: Arc<HasMatches>,
     root: Option<NodeId>,
     /// Number of distinct `ComputedValues` allocated for primary styles.
     pub distinct_styles: usize,
@@ -83,13 +90,56 @@ impl ComputedStyles {
         }
     }
 
-    fn insert(&mut self, id: NodeId, styles: ElementStyles) {
+    fn insert(&mut self, id: NodeId, styles: ElementStyles, custom: Arc<CustomProperties>) {
         let i = id.index() as usize;
         if self.styles.len() <= i {
             self.styles.resize_with(i + 1, || None);
         }
+        if self.custom.len() <= i {
+            self.custom.resize_with(i + 1, || None);
+        }
         self.styles[i] = Some((id.generation(), styles));
+        self.custom[i] = Some(custom);
         self.styled_elements += 1;
+    }
+
+    /// Forgets the styles of `id`.
+    fn remove(&mut self, id: NodeId) {
+        let i = id.index() as usize;
+        if let Some(slot @ Some(_)) = self.styles.get_mut(i) {
+            *slot = None;
+            self.styled_elements = self.styled_elements.saturating_sub(1);
+        }
+        if let Some(c) = self.custom.get_mut(i) {
+            *c = None;
+        }
+    }
+
+    /// The computed custom properties of a styled element as `(name,
+    /// serialized value)` pairs, sorted by name (`getComputedStyle()`).
+    pub fn custom_properties(&self, id: NodeId) -> Vec<(String, String)> {
+        let Some(custom) = self.custom_of(id) else {
+            return Vec::new();
+        };
+        let mut out: Vec<(String, String)> = custom
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.to_string(),
+                    rustomium_css_parser::serialize_component_values(v)
+                        .trim()
+                        .to_owned(),
+                )
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// The custom properties of a styled element.
+    fn custom_of(&self, id: NodeId) -> Option<&Arc<CustomProperties>> {
+        self.element_styles(id)?;
+        self.custom.get(id.index() as usize)?.as_ref()
     }
 
     /// The root element's styles.
@@ -127,6 +177,20 @@ pub struct Stylist {
     attr_cache: HashMap<String, Arc<DeclarationBlock>>,
     /// Presentational hint blocks by key.
     hint_cache: HashMap<String, Arc<DeclarationBlock>>,
+    /// The rule maps of the last document resolve, reused while the same
+    /// sheets apply in the same media environment (building them indexes
+    /// every rule of every sheet; scripts that force a style flush after
+    /// each DOM change would pay that each time).
+    cascade_cache: Option<CachedCascade>,
+}
+
+/// Rule maps built from `sheets` (by identity) for `media` and `quirks`.
+#[derive(Debug)]
+struct CachedCascade {
+    sheets: Vec<Arc<Stylesheet>>,
+    media: MediaContext,
+    quirks: bool,
+    data: Arc<CascadeData>,
 }
 
 impl Default for Stylist {
@@ -361,6 +425,275 @@ struct CascadeData {
     keyframes: HashMap<Arc<str>, Arc<KeyframesRule>>,
     /// Whether any `@container` rule was collected.
     has_container_rules: bool,
+    /// What the selectors depend on beyond each element and its ancestors
+    /// (for incremental restyles).
+    features: SelectorFeatures,
+}
+
+/// Selector features that make an element's style depend on more than the
+/// element itself and its ancestors.
+#[derive(Debug, Default, Clone)]
+struct SelectorFeatures {
+    /// The compounds with `:has()` (their subjects depend on descendants
+    /// or later siblings).
+    has: HasSubjects,
+    /// Sibling combinators and structural pseudo-classes (`:nth-*`,
+    /// `:only-child`, ...): the siblings.
+    siblings: bool,
+    /// `:empty`: the children (text included).
+    empty: bool,
+    /// `:dir()`: text content (`dir=auto`).
+    dir: bool,
+    /// `:valid`, `:invalid`, `:default`: form and fieldset descendants.
+    validity: bool,
+}
+
+/// What the elements that `:has()` compounds may match have in common: the
+/// compounds' most selective simple selector.
+#[derive(Debug, Default, Clone)]
+struct HasSubjects {
+    /// A compound without an ID, class or type selector.
+    any: bool,
+    /// A relative selector starting with `+` or `~` (the subject is an
+    /// earlier sibling).
+    siblings: bool,
+    ids: std::collections::HashSet<Box<str>>,
+    classes: std::collections::HashSet<Box<str>>,
+    tags: std::collections::HashSet<Box<str>>,
+    /// Each compound with `:has()` (as a selector of its own) and the key
+    /// its elements have.
+    compounds: Vec<(HasKey, Selector)>,
+}
+
+/// The most selective simple selector of a `:has()` compound (ASCII
+/// lowercase).
+#[derive(Debug, Clone)]
+enum HasKey {
+    Id(Box<str>),
+    Class(Box<str>),
+    Tag(Box<str>),
+}
+
+impl HasKey {
+    fn matches(&self, e: &ElementData) -> bool {
+        match self {
+            HasKey::Id(id) => e
+                .attribute_ns(None, "id")
+                .is_some_and(|v| v.eq_ignore_ascii_case(id)),
+            HasKey::Class(c) => e.attribute_ns(None, "class").is_some_and(|v| {
+                v.split_ascii_whitespace()
+                    .any(|x| x.eq_ignore_ascii_case(c))
+            }),
+            HasKey::Tag(t) => e.local_name.eq_ignore_ascii_case(t),
+        }
+    }
+}
+
+/// Which `:has()` compounds (by index in [`HasSubjects::compounds`]) match
+/// which elements, as of a resolve (for incremental restyles).
+type HasMatches = std::collections::HashSet<(usize, NodeId)>;
+
+impl HasSubjects {
+    fn is_empty(&self) -> bool {
+        !self.any && self.ids.is_empty() && self.classes.is_empty() && self.tags.is_empty()
+    }
+
+    /// Records the compound `has` (simple selectors) holding `:has()`;
+    /// `compound` is the one whose simple selectors its elements match
+    /// (`has` itself, or the compound it is an argument of).
+    fn add(&mut self, compound: &[Component], has: &[Component], relative: &[RelativeSelector]) {
+        if relative.iter().any(|r| {
+            matches!(
+                r.combinator,
+                Combinator::NextSibling | Combinator::LaterSibling
+            )
+        }) {
+            self.siblings = true;
+        }
+        let id = compound.iter().find_map(|c| match c {
+            Component::Id(id) => Some(id),
+            _ => None,
+        });
+        let class = compound.iter().find_map(|c| match c {
+            Component::Class(c) => Some(c),
+            _ => None,
+        });
+        let tag = compound.iter().find_map(|c| match c {
+            Component::LocalName { lower, .. } => Some(lower),
+            _ => None,
+        });
+        let key = match (id, class, tag) {
+            (Some(id), _, _) => {
+                self.ids.insert(id.to_ascii_lowercase().into());
+                HasKey::Id(id.to_ascii_lowercase().into())
+            }
+            (_, Some(c), _) => {
+                self.classes.insert(c.to_ascii_lowercase().into());
+                HasKey::Class(c.to_ascii_lowercase().into())
+            }
+            (_, _, Some(t)) => {
+                self.tags.insert(t.clone());
+                HasKey::Tag(t.to_ascii_lowercase().into())
+            }
+            _ => {
+                self.any = true;
+                return;
+            }
+        };
+        let selector = Selector {
+            components: has.to_vec(),
+            specificity: 0,
+            pseudo_element: None,
+        };
+        self.compounds.push((key, selector));
+    }
+
+    /// The `:has()` compounds `element` matches now.
+    fn matches_of<'s>(
+        &'s self,
+        mctx: &'s MatchingContext<'_>,
+        element: NodeId,
+        e: &'s ElementData,
+    ) -> impl Iterator<Item = usize> + 's {
+        self.compounds
+            .iter()
+            .enumerate()
+            .filter(move |(_, (key, sel))| key.matches(e) && mctx.matches(sel, element))
+            .map(|(i, _)| i)
+    }
+
+    /// Every (compound, element) match in the document.
+    fn all_matches(&self, mctx: &MatchingContext<'_>, document: NodeId) -> HasMatches {
+        let dom = mctx.dom;
+        let mut out = HasMatches::new();
+        if self.compounds.is_empty() {
+            return out;
+        }
+        for n in dom.descendants(document) {
+            if let Some(e) = dom.element(n)
+                && self.may_match(e)
+            {
+                out.extend(self.matches_of(mctx, n, e).map(|i| (i, n)));
+            }
+        }
+        out
+    }
+
+    /// Whether `e` may be the subject of a `:has()` compound (compared
+    /// ASCII case-insensitively, which only widens the set).
+    fn may_match(&self, e: &ElementData) -> bool {
+        if self.any
+            || self
+                .tags
+                .contains(e.local_name.to_ascii_lowercase().as_str())
+        {
+            return true;
+        }
+        if !self.ids.is_empty()
+            && e.attribute_ns(None, "id")
+                .is_some_and(|v| self.ids.contains(v.to_ascii_lowercase().as_str()))
+        {
+            return true;
+        }
+        !self.classes.is_empty()
+            && e.attribute_ns(None, "class").is_some_and(|v| {
+                v.split_ascii_whitespace()
+                    .any(|c| self.classes.contains(c.to_ascii_lowercase().as_str()))
+            })
+    }
+}
+
+impl SelectorFeatures {
+    fn scan(&mut self, selector: &Selector) {
+        self.scan_in(selector, None);
+    }
+
+    /// Scans `selector`; `outer` is the compound it is an argument of
+    /// (`:is()`, `:not()`, ...), whose element its subject compound
+    /// also matches.
+    fn scan_in(&mut self, selector: &Selector, outer: Option<&[Component]>) {
+        // Compounds with `:has()` (components are stored right to left,
+        // compounds separated by combinators; the subject compound first).
+        for (i, compound) in selector
+            .components
+            .split(|c| matches!(c, Component::Combinator(_)))
+            .enumerate()
+        {
+            for c in compound {
+                if let Component::Has(relative) = c {
+                    let keyed = compound.iter().any(|c| {
+                        matches!(
+                            c,
+                            Component::Id(_) | Component::Class(_) | Component::LocalName { .. }
+                        )
+                    });
+                    match outer {
+                        Some(o) if !keyed && i == 0 => self.has.add(o, compound, relative),
+                        _ => self.has.add(compound, compound, relative),
+                    }
+                    for r in relative.iter() {
+                        self.scan(&r.selector);
+                    }
+                }
+            }
+        }
+        for compound in selector
+            .components
+            .split(|c| matches!(c, Component::Combinator(_)))
+        {
+            for c in compound {
+                match c {
+                    Component::Is(list) | Component::Where(list) | Component::Not(list) => {
+                        for s in list.iter() {
+                            self.scan_in(s, Some(compound));
+                        }
+                    }
+                    // Other elements than the compound's.
+                    Component::HostContext(list)
+                    | Component::Slotted(list)
+                    | Component::Host(Some(list)) => {
+                        for s in list.iter() {
+                            self.scan_in(s, None);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for c in &selector.components {
+            match c {
+                Component::Combinator(Combinator::NextSibling | Combinator::LaterSibling)
+                | Component::Nth(_)
+                | Component::OnlyChild
+                | Component::OnlyOfType => self.siblings = true,
+                Component::Empty => self.empty = true,
+                Component::Dir(_) => self.dir = true,
+                Component::Valid | Component::Invalid | Component::Default => {
+                    self.validity = true;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn of(data: &CascadeData) -> SelectorFeatures {
+        let mut f = SelectorFeatures::default();
+        for map in [
+            &data.primary,
+            &data.host,
+            &data.slotted,
+            &data.before,
+            &data.after,
+            &data.marker,
+            &data.selection,
+            &data.backdrop,
+        ] {
+            for entry in &map.entries {
+                f.scan(entry.selector());
+            }
+        }
+        f
+    }
 }
 
 fn origin_index(o: Origin) -> usize {
@@ -543,6 +876,7 @@ impl Stylist {
             style_cache: HashMap::new(),
             attr_cache: HashMap::new(),
             hint_cache: HashMap::new(),
+            cascade_cache: None,
         }
     }
 
@@ -657,13 +991,61 @@ impl Stylist {
             device: *device,
             scripting: dom.scripting_enabled(document),
         };
-        self.collect(dom, document, &media, false).font_faces
+        self.collect(dom, document, &media, false)
+            .font_faces
+            .clone()
     }
 
     fn collect(
         &mut self,
         dom: &Dom,
         document: NodeId,
+        media: &MediaContext,
+        quirks: bool,
+    ) -> Arc<CascadeData> {
+        // The author sheets that apply, in order.
+        let mut sheets = Vec::new();
+        for ds in self.document_stylesheets(dom, document) {
+            // The owner's `media` attribute.
+            if let Some(m) = dom
+                .element(ds.owner)
+                .and_then(|e| e.attribute_ns(None, "media"))
+                && !MediaQueryList::parse_str(m).evaluate(media)
+            {
+                continue;
+            }
+            if let Some(e) = dom.element(ds.owner)
+                && (e.attribute_ns(None, "disabled").is_some() && e.is_html("link"))
+            {
+                continue;
+            }
+            sheets.push(ds.sheet);
+        }
+        for text in dom.adopted_style_sheets(document) {
+            sheets.push(self.style_sheet_for_text(text));
+        }
+        if let Some(c) = &self.cascade_cache
+            && c.media == *media
+            && c.quirks == quirks
+            && c.sheets.len() == sheets.len()
+            && c.sheets.iter().zip(&sheets).all(|(a, b)| Arc::ptr_eq(a, b))
+        {
+            return c.data.clone();
+        }
+        let data = Arc::new(self.build_cascade(&sheets, media, quirks));
+        self.cascade_cache = Some(CachedCascade {
+            sheets,
+            media: *media,
+            quirks,
+            data: data.clone(),
+        });
+        data
+    }
+
+    /// Builds the rule maps of the UA, user and `author` sheets.
+    fn build_cascade(
+        &self,
+        author: &[Arc<Stylesheet>],
         media: &MediaContext,
         quirks: bool,
     ) -> CascadeData {
@@ -690,29 +1072,13 @@ impl Stylist {
         for u in self.user.clone() {
             c.add_sheet(&u, Origin::User, 0, 0);
         }
-        for ds in self.document_stylesheets(dom, document) {
-            // The owner's `media` attribute.
-            if let Some(m) = dom
-                .element(ds.owner)
-                .and_then(|e| e.attribute_ns(None, "media"))
-                && !MediaQueryList::parse_str(m).evaluate(media)
-            {
-                continue;
-            }
-            if let Some(e) = dom.element(ds.owner)
-                && (e.attribute_ns(None, "disabled").is_some() && e.is_html("link"))
-            {
-                continue;
-            }
-            c.add_sheet(&ds.sheet, Origin::Author, 0, 0);
-        }
-        for text in dom.adopted_style_sheets(document) {
-            let sheet = self.style_sheet_for_text(text);
-            c.add_sheet(&sheet, Origin::Author, 0, 0);
+        for sheet in author {
+            c.add_sheet(sheet, Origin::Author, 0, 0);
         }
         for l in &mut c.data.layers {
             l.compute_ranks();
         }
+        c.data.features = SelectorFeatures::of(&c.data);
         c.data
     }
 
@@ -756,6 +1122,7 @@ impl Stylist {
         for l in &mut c.data.layers {
             l.compute_ranks();
         }
+        c.data.features = SelectorFeatures::of(&c.data);
         c.data
     }
 
@@ -800,7 +1167,10 @@ impl Stylist {
             scripting,
         };
         let data = self.collect(dom, document, &media, quirks);
-        let mut out = ComputedStyles::default();
+        let mut out = ComputedStyles {
+            cascade: Some(data.clone()),
+            ..ComputedStyles::default()
+        };
         let Some(root) = (if matches!(dom.data(document), NodeData::Document(_)) {
             dom.document_element(document)
         } else {
@@ -838,10 +1208,283 @@ impl Stylist {
         }
         resolver.run(root, &mut out);
         out.distinct_styles = resolver.share.len();
+        if !data.features.has.any && matches!(dom.data(document), NodeData::Document(_)) {
+            out.has_matches = Arc::new(data.features.has.all_matches(&mctx, document));
+        }
         if let Some(t) = options.timeline {
             t.borrow_mut().end_resolve();
         }
         out
+    }
+}
+
+/// Most logged DOM changes an incremental restyle takes on.
+const MAX_INCREMENTAL_CHANGES: usize = 20_000;
+
+impl Stylist {
+    /// Restyles the document incrementally: `previous` are its styles at
+    /// DOM version `since` (with the same device, stylesheets and options),
+    /// and only the elements the DOM changes since then can affect are
+    /// restyled. Answers `None` when that cannot be done exactly (the
+    /// change log does not reach back, shadow trees, container queries,
+    /// `:has()`, the root element changed, ...): the caller then resolves
+    /// everything with [`Stylist::resolve_with`].
+    pub fn resolve_incremental(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        device: &Device,
+        options: ResolveOptions<'_>,
+        previous: &ComputedStyles,
+        since: u64,
+    ) -> Option<ComputedStyles> {
+        let changes = dom.changes_since(since)?;
+        if changes.len() > MAX_INCREMENTAL_CHANGES
+            || !dom.contains(document)
+            || !matches!(dom.data(document), NodeData::Document(_))
+            || dom.has_shadow_roots()
+        {
+            return None;
+        }
+        let root = dom.document_element(document)?;
+        if previous.root != Some(root) {
+            return None;
+        }
+        let quirks = dom.document_mode(document) == DocumentMode::Quirks;
+        let scripting = options
+            .scripting
+            .unwrap_or_else(|| dom.scripting_enabled(document));
+        let media = MediaContext {
+            device: *device,
+            scripting,
+        };
+        let data = self.collect(dom, document, &media, quirks);
+        if !previous
+            .cascade
+            .as_ref()
+            .is_some_and(|c| Arc::ptr_eq(c, &data))
+            || data.has_container_rules
+            || data.features.has.any
+        {
+            return None;
+        }
+        let features = &data.features;
+        let in_document =
+            |n: NodeId| dom.contains(n) && dom.node_document(n) == document && dom.is_connected(n);
+        // The elements whose subtrees are restyled.
+        let mut roots: Vec<NodeId> = Vec::new();
+        let add_children = |p: NodeId, roots: &mut Vec<NodeId>| {
+            roots.extend(dom.children(p).filter(|&c| dom.element(c).is_some()));
+        };
+        for &(_, change) in changes {
+            match change {
+                DomChange::Data(n) | DomChange::Inserted(n) => {
+                    if !in_document(n) {
+                        continue;
+                    }
+                    if dom.element(n).is_some() {
+                        roots.push(n);
+                        if features.siblings
+                            && let Some(p) = dom.parent_element(n)
+                        {
+                            add_children(p, &mut roots);
+                        }
+                    } else if features.empty
+                        && let Some(p) = dom.parent_element(n)
+                    {
+                        roots.push(p);
+                    }
+                }
+                DomChange::Children(p) => {
+                    if !in_document(p) || dom.element(p).is_none() {
+                        continue;
+                    }
+                    if features.siblings {
+                        add_children(p, &mut roots);
+                    }
+                    if features.empty {
+                        roots.push(p);
+                    }
+                }
+            }
+        }
+        if features.dir {
+            // `:dir()` of an element with `dir=auto` (or a `<bdi>`) comes
+            // from the text inside it.
+            let auto = |e: &ElementData| match e.attribute_ns(None, "dir") {
+                Some(d) => d.eq_ignore_ascii_case("auto"),
+                None => e.is_html("bdi"),
+            };
+            let mut extra = Vec::new();
+            for &(_, change) in changes {
+                let (DomChange::Data(n) | DomChange::Inserted(n) | DomChange::Children(n)) = change;
+                if !in_document(n) {
+                    continue;
+                }
+                let mut at = if dom.element(n).is_some() {
+                    Some(n)
+                } else {
+                    dom.parent_element(n)
+                };
+                while let Some(a) = at {
+                    if dom.element(a).is_some_and(auto) {
+                        extra.push(a);
+                    }
+                    at = dom.parent_element(a);
+                }
+            }
+            roots.extend(extra);
+        }
+        let mctx = MatchingContext::new(dom, quirks, options.state);
+        let mut has_matches = previous.has_matches.clone();
+        if !features.has.is_empty() {
+            // The elements a `:has()` compound may match whose descendants
+            // (or later siblings) changed: restyled where a compound's
+            // match changed.
+            let has = &features.has;
+            let mut candidates = Vec::new();
+            for &(_, change) in changes {
+                let (DomChange::Data(n) | DomChange::Inserted(n) | DomChange::Children(n)) = change;
+                if !in_document(n) {
+                    continue;
+                }
+                let mut at = if dom.element(n).is_some() {
+                    Some(n)
+                } else {
+                    dom.parent_element(n)
+                };
+                while let Some(a) = at {
+                    if dom.element(a).is_some_and(|e| has.may_match(e)) {
+                        candidates.push(a);
+                    }
+                    if has.siblings {
+                        let mut prev = dom.previous_sibling(a);
+                        while let Some(p) = prev {
+                            if dom.element(p).is_some_and(|e| has.may_match(e)) {
+                                candidates.push(p);
+                            }
+                            prev = dom.previous_sibling(p);
+                        }
+                    }
+                    at = dom.parent_element(a);
+                }
+            }
+            let mut checked = std::collections::HashSet::new();
+            let updated = Arc::make_mut(&mut has_matches);
+            for a in candidates {
+                if !checked.insert(a) {
+                    continue;
+                }
+                let Some(e) = dom.element(a) else { continue };
+                let now: Vec<usize> = has.matches_of(&mctx, a, e).collect();
+                let mut changed = false;
+                for (i, (key, _)) in has.compounds.iter().enumerate() {
+                    if !key.matches(e) {
+                        continue;
+                    }
+                    let matched = now.contains(&i);
+                    if matched != updated.contains(&(i, a)) {
+                        changed = true;
+                        if matched {
+                            updated.insert((i, a));
+                        } else {
+                            updated.remove(&(i, a));
+                        }
+                    }
+                }
+                if changed {
+                    roots.push(a);
+                }
+            }
+        }
+        if features.validity {
+            // A form or fieldset matches `:valid` / `:invalid` from its
+            // descendants.
+            let extra: Vec<NodeId> = roots
+                .iter()
+                .flat_map(|&r| dom.ancestors(r))
+                .filter(|&a| {
+                    dom.element(a)
+                        .is_some_and(|e| e.is_html("form") || e.is_html("fieldset"))
+                })
+                .collect();
+            roots.extend(extra);
+        }
+        if roots.contains(&root) {
+            return None;
+        }
+        // Outermost roots only.
+        let set: std::collections::HashSet<NodeId> = roots.iter().copied().collect();
+        let mut seen = std::collections::HashSet::new();
+        roots.retain(|&r| seen.insert(r) && !dom.ancestors(r).any(|a| set.contains(&a)));
+
+        let mut out = previous.clone();
+        out.cascade = Some(data.clone());
+        out.has_matches = has_matches;
+        let root_style = out.element_styles(root)?.primary.clone();
+        let root_font = root_style.font.size;
+        let ctx_root = (root_font, root_style.line_height_px(root_font * 1.2));
+        let shadow: HashMap<NodeId, CascadeData> = HashMap::new();
+        let mut resolver = Resolver {
+            stylist: self,
+            shadow: &shadow,
+            data: &data,
+            mctx: &mctx,
+            device,
+            filter: AncestorFilter::new(),
+            share: HashMap::new(),
+            candidates: Vec::new(),
+            timeline: options.timeline,
+            container_sizes: options.container_sizes,
+            containers: Vec::new(),
+        };
+        // Check every root before changing anything.
+        let mut work: Vec<(NodeId, Vec<NodeId>)> = Vec::new();
+        for r in roots {
+            let ancestors: Vec<NodeId> = dom
+                .ancestors(r)
+                .filter(|&a| dom.element(a).is_some())
+                .collect();
+            let mut hidden = false;
+            for &a in &ancestors {
+                let styles = out.element_styles(a)?;
+                if styles.primary.container.ty.is_container() {
+                    return None;
+                }
+                if styles.primary.display == Display::None {
+                    hidden = true;
+                }
+            }
+            if hidden {
+                // Unrendered subtrees keep no styles, except where SVG
+                // elements can still be used (see `Resolver::run`).
+                let svg =
+                    |n: NodeId| dom.element(n).map(|e| &e.namespace) == Some(&Some(Namespace::Svg));
+                if svg(r) || dom.descendants(r).any(svg) {
+                    return None;
+                }
+                for d in dom.descendants(r) {
+                    out.remove(d);
+                }
+                out.remove(r);
+                continue;
+            }
+            work.push((r, ancestors));
+        }
+        if let Some(t) = options.timeline {
+            t.borrow_mut().begin_resolve();
+        }
+        for (r, ancestors) in work {
+            resolver.restyle_subtree(r, &ancestors, &mut out, ctx_root);
+        }
+        out.distinct_styles = out.distinct_styles.max(resolver.share.len());
+        if let Some(t) = options.timeline {
+            // Elements outside the restyled subtrees keep their animations.
+            t.borrow_mut().end_partial_resolve(&|n: NodeId| {
+                out.element_styles(n).is_some() && dom.contains(n) && dom.is_connected(n)
+            });
+        }
+        Some(out)
     }
 }
 
@@ -944,10 +1587,11 @@ impl<'a> Resolver<'a, '_> {
             true
         };
         let (rs, rc) = root_styles;
+        let custom_of_root = rc.clone();
         if push(&mut stack, &mut self.filter, root, &rs, rc) {
             self.enter_container(root, &rs.primary);
         }
-        out.insert(root, rs);
+        out.insert(root, rs, custom_of_root);
         while let Some((frame, kids)) = stack.last_mut() {
             let Some(child) = kids.next(dom) else {
                 let (frame, _) = stack.pop().expect("non-empty");
@@ -987,10 +1631,113 @@ impl<'a> Resolver<'a, '_> {
                 ctx_root.0,
                 ctx_root.1,
             );
-            if push(&mut stack, &mut self.filter, child, &styles, custom) {
+            if push(&mut stack, &mut self.filter, child, &styles, custom.clone()) {
                 self.enter_container(child, &styles.primary);
             }
-            out.insert(child, styles);
+            out.insert(child, styles, custom);
+        }
+    }
+
+    /// Restyles the subtree of `start` (an element whose ancestors keep
+    /// their styles in `out`): an incremental restyle. `ancestors` are its
+    /// ancestor elements, nearest first; the caller checked that they are
+    /// all styled, rendered (no `display: none`) and no size containers.
+    fn restyle_subtree(
+        &mut self,
+        start: NodeId,
+        ancestors: &[NodeId],
+        out: &mut ComputedStyles,
+        ctx_root: (f32, f32),
+    ) {
+        let dom = self.mctx.dom;
+        let Some(&parent) = ancestors.first() else {
+            return;
+        };
+        let (Some(parent_styles), Some(parent_custom)) =
+            (out.element_styles(parent), out.custom_of(parent))
+        else {
+            return;
+        };
+        let parent_style = parent_styles.primary.clone();
+        let parent_custom = parent_custom.clone();
+        // Displays of the ancestors, outermost first (blockification looks
+        // through `display: contents`).
+        let mut displays: Vec<Display> = ancestors
+            .iter()
+            .rev()
+            .filter_map(|&a| out.element_styles(a).map(|s| s.primary.display))
+            .collect();
+        for &a in ancestors.iter().rev() {
+            if let Some(e) = dom.element(a) {
+                self.filter.push(e);
+            }
+        }
+        // The old styles of the subtree go: elements that are no longer
+        // rendered must not keep them.
+        for d in dom.descendants(start) {
+            out.remove(d);
+        }
+        out.remove(start);
+        let mut stack: Vec<(NodeId, Arc<ComputedValues>, Arc<CustomProperties>, Kids)> = Vec::new();
+        let mut pending = Some((start, parent_style, parent_custom));
+        loop {
+            let (child, parent_style, parent_custom) = match pending.take() {
+                Some(p) => p,
+                None => {
+                    let Some((_, style, custom, kids)) = stack.last_mut() else {
+                        break;
+                    };
+                    let Some(c) = kids.next(dom) else {
+                        let (element, ..) = stack.pop().expect("non-empty");
+                        displays.pop();
+                        if let Some(e) = dom.element(element) {
+                            self.filter.pop(e);
+                        }
+                        continue;
+                    };
+                    if dom.element(c).is_none() {
+                        continue;
+                    }
+                    (c, style.clone(), custom.clone())
+                }
+            };
+            let parent_display = displays
+                .iter()
+                .rev()
+                .copied()
+                .find(|d| *d != Display::Contents)
+                .or(Some(parent_style.display));
+            let (styles, custom) = self.style_element(
+                child,
+                &parent_style,
+                &parent_custom,
+                false,
+                parent_display,
+                ctx_root.0,
+                ctx_root.1,
+            );
+            let descend = styles.primary.display != Display::None
+                || dom
+                    .descendants(child)
+                    .any(|d| dom.element(d).map(|e| &e.namespace) == Some(&Some(Namespace::Svg)));
+            if descend {
+                if let Some(e) = dom.element(child) {
+                    self.filter.push(e);
+                }
+                displays.push(styles.primary.display);
+                stack.push((
+                    child,
+                    styles.primary.clone(),
+                    custom.clone(),
+                    Kids::of(dom, child),
+                ));
+            }
+            out.insert(child, styles, custom);
+        }
+        for &a in ancestors {
+            if let Some(e) = dom.element(a) {
+                self.filter.pop(e);
+            }
         }
     }
 

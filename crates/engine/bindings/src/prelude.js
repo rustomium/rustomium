@@ -500,8 +500,14 @@
       text: () => '',
       setText() { throw domError('The declaration is read-only.', 'NoModificationAllowedError'); },
       get(name) {
-        if (LAYOUT_DEPENDENT.has(name) || full[0] === N.version()) return lookup(fetch(full, true), name);
-        return lookup(fetch(styleOnly, false), name);
+        // A snapshot of every value is current: read it.
+        const v = N.version();
+        if (full[0] === v) return lookup(full, name);
+        if (styleOnly[0] === v && !LAYOUT_DEPENDENT.has(name)) return lookup(styleOnly, name);
+        // Otherwise ask for this one value (scripts reading a property or
+        // two of many elements would serialize every property each time).
+        const value = N.styleProp(el, pseudo, LAYOUT_DEPENDENT.has(name), name);
+        return value === undefined ? null : [name, value, ''];
       },
       set() { throw domError('The declaration is read-only.', 'NoModificationAllowedError'); },
     };
@@ -1082,6 +1088,12 @@
       }
       if (init.headers !== undefined) st.headers = new Headers(init.headers);
       for (const k of ['mode', 'credentials', 'cache', 'redirect']) if (init[k] !== undefined) st[k] = String(init[k]);
+      if (!['default', 'no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached'].includes(st.cache)) {
+        throw new TypeError(`Failed to construct 'Request': The provided value '${st.cache}' is not a valid enum value of type RequestCache.`);
+      }
+      if (st.cache === 'only-if-cached' && st.mode !== 'same-origin') {
+        throw new TypeError("Failed to construct 'Request': 'only-if-cached' can be set only with 'same-origin' mode");
+      }
       if (st.mode === 'navigate') throw new TypeError("Cannot construct a Request with a RequestInit whose mode member is set as 'navigate'.");
       if (init.signal !== undefined) st.signal = init.signal;
       if (init.body !== undefined && init.body !== null) {
@@ -1203,7 +1215,7 @@
           return;
         }
         resolve(responseFrom(r));
-      });
+      }, st.cache);
       if (signal) signal.addEventListener('abort', onAbort);
     });
   }
@@ -1616,6 +1628,16 @@
   G.addEventListener('scroll', refreshObservers, { passive: true, capture: true });
   G.addEventListener('resize', refreshObservers, { passive: true });
   G.addEventListener('load', refreshObservers);
+  // Rendering steps: after a frame with DOM changes, observers look again
+  // (an element laid out later, e.g. after hydration, starts intersecting).
+  let observedVersion = -1;
+  N.setHook('rendered', function () {
+    if (!intersectionObservers.size && !resizeObservers.size) return;
+    const v = N.version();
+    if (v === observedVersion) return;
+    observedVersion = v;
+    refreshObservers();
+  });
 
   // PerformanceObserver: no entry types are supported yet.
   class PerformanceObserver {
@@ -2094,21 +2116,53 @@
     }
     global('CSSStyleSheet', CSSStyleSheet);
     global('CSSRule', CSSRule);
+    // adoptedStyleSheets is an ObservableArray: in-place changes
+    // (`push`, `splice`, index writes) adopt the sheets too.
+    const current = new WeakMap();
+    const sync = (owner) => {
+      for (const s of current.get(owner) || []) state(s).owners.delete(owner);
+      const list = (adopted.get(owner) || []).filter((s) => s instanceof CSSStyleSheet);
+      for (const s of list) state(s).owners.add(owner);
+      current.set(owner, list);
+      push(owner);
+    };
+    const observable = new WeakMap();
+    const view = (owner) => {
+      let p = observable.get(owner);
+      if (!p) {
+        const list = [];
+        adopted.set(owner, list);
+        p = new Proxy(list, {
+          set(t, k, v) {
+            if (typeof k === 'string' && /^\d+$/.test(k) && !(v instanceof CSSStyleSheet)) {
+              throw new TypeError("Failed to set an indexed property on 'adoptedStyleSheets': not a CSSStyleSheet");
+            }
+            t[k] = v;
+            sync(owner);
+            return true;
+          },
+          deleteProperty(t, k) {
+            delete t[k];
+            sync(owner);
+            return true;
+          },
+        });
+        observable.set(owner, p);
+      }
+      return p;
+    };
     const adoptedDesc = {
-      get() {
-        let list = adopted.get(this);
-        if (!list) { list = []; adopted.set(this, list); }
-        return list;
-      },
+      get() { return view(this); },
       set(v) {
         const list = Array.from(v);
         for (const s of list) {
           if (!(s instanceof CSSStyleSheet)) throw new TypeError("Failed to set 'adoptedStyleSheets': not a CSSStyleSheet");
         }
-        for (const s of adopted.get(this) || []) state(s).owners.delete(this);
-        for (const s of list) state(s).owners.add(this);
-        adopted.set(this, list);
-        push(this);
+        view(this);
+        const target = adopted.get(this);
+        target.length = 0;
+        target.push(...list);
+        sync(this);
       },
     };
     if (G.ShadowRoot) def(ShadowRoot.prototype, 'adoptedStyleSheets', adoptedDesc);

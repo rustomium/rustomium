@@ -48,6 +48,19 @@ pub(crate) struct Rendered {
 }
 
 /// `RUSTOMIUM_TRACE_RENDERER`: report style and layout times.
+/// `RUSTOMIUM_FULL_RESTYLE=1` turns incremental restyles off (debugging).
+fn incremental_styles() -> bool {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("RUSTOMIUM_FULL_RESTYLE").is_none());
+    *ON
+}
+
+fn verify_styles() -> bool {
+    static VERIFY: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("RUSTOMIUM_VERIFY_STYLE").is_some());
+    *VERIFY
+}
+
 fn trace_enabled() -> bool {
     static TRACE: std::sync::LazyLock<bool> =
         std::sync::LazyLock::new(|| std::env::var_os("RUSTOMIUM_TRACE_RENDERER").is_some());
@@ -106,6 +119,18 @@ pub(crate) struct Engine {
     /// Content-box sizes of the size containers in the last layout (for
     /// `@container` queries).
     container_sizes: HashMap<NodeId, (f32, f32)>,
+    /// Serialized computed values for `getComputedStyle()` property reads,
+    /// valid for one set of layout inputs (see
+    /// [`Engine::computed_style_property`]).
+    computed_cache: ComputedCache,
+}
+
+/// Serialized computed styles by (element, pseudo-element, laid out), for
+/// the layout inputs in `key`.
+#[derive(Default)]
+struct ComputedCache {
+    key: Option<LayoutKey>,
+    entries: HashMap<(NodeId, u8, bool), HashMap<String, String>>,
 }
 
 /// Most style + layout passes per layout for container queries.
@@ -146,6 +171,7 @@ impl Engine {
             selection: crate::selection::EngineSelection::default(),
             timeline: RefCell::new(rustomium_style::timeline::Timeline::new()),
             container_sizes: HashMap::new(),
+            computed_cache: ComputedCache::default(),
         }
     }
 
@@ -172,8 +198,51 @@ impl Engine {
         self.layout.as_ref()
     }
 
-    /// Resolves the document's styles for the current inputs.
+    /// Resolves the document's styles for the current inputs: only what
+    /// the DOM changes since the last resolve can affect when possible
+    /// (see [`Stylist::resolve_incremental`]), else everything.
     fn resolve_styles(&mut self, dom: &Dom, document: NodeId) -> ComputedStyles {
+        let key = self.key(dom);
+        let same_inputs = |k: &LayoutKey| {
+            k.style_generation == key.style_generation && k.viewport == key.viewport
+        };
+        // The newest styles resolved with the same stylesheets and viewport.
+        let previous = match (&self.style_only, self.key, &self.styles) {
+            (Some((k, s)), _, _) if same_inputs(k) => Some((k.dom_version, s)),
+            (_, Some(k), Some(s)) if same_inputs(&k) => Some((k.dom_version, s)),
+            _ => None,
+        };
+        if let Some((since, previous)) = previous.filter(|_| incremental_styles()) {
+            let device = crate::document::device(self.viewport);
+            let incremental = self.stylist.resolve_incremental(
+                dom,
+                document,
+                &device,
+                ResolveOptions {
+                    state: &crate::forms::FormElementState {
+                        base: &self.element_state,
+                        dom,
+                        ui: &self.forms,
+                    },
+                    timeline: Some(&self.timeline),
+                    container_sizes: Some(&self.container_sizes),
+                    ..ResolveOptions::default()
+                },
+                previous,
+                since,
+            );
+            if let Some(styles) = incremental {
+                if verify_styles() {
+                    self.verify_incremental(dom, document, &styles);
+                }
+                return styles;
+            }
+        }
+        self.resolve_all_styles(dom, document)
+    }
+
+    /// Resolves every element's styles.
+    fn resolve_all_styles(&mut self, dom: &Dom, document: NodeId) -> ComputedStyles {
         let device = crate::document::device(self.viewport);
         self.stylist.resolve_with(
             dom,
@@ -192,13 +261,60 @@ impl Engine {
         )
     }
 
-    /// [`Engine::resolve_styles`] for an animation frame.
+    /// `RUSTOMIUM_VERIFY_STYLE=1`: compares an incremental restyle with a
+    /// full one (without animations) and reports the elements that differ.
+    fn verify_incremental(&mut self, dom: &Dom, document: NodeId, styles: &ComputedStyles) {
+        if !self.timeline.borrow().is_empty() {
+            return;
+        }
+        let device = crate::document::device(self.viewport);
+        let full = self.stylist.resolve_with(
+            dom,
+            document,
+            &device,
+            ResolveOptions {
+                state: &crate::forms::FormElementState {
+                    base: &self.element_state,
+                    dom,
+                    ui: &self.forms,
+                },
+                timeline: None,
+                container_sizes: Some(&self.container_sizes),
+                ..ResolveOptions::default()
+            },
+        );
+        use rustomium_style::computed::StyleLookup;
+        let mut bad = 0;
+        for n in dom.descendants(document) {
+            if dom.element(n).is_none() {
+                continue;
+            }
+            if full.element_styles(n) != styles.element_styles(n) {
+                bad += 1;
+                if bad <= 5 {
+                    let e = dom.element(n).map(|e| e.local_name.to_string());
+                    eprintln!(
+                        "rustomium-renderer: incremental restyle differs for {n:?} <{}> (full: {}, incremental: {})",
+                        e.unwrap_or_default(),
+                        full.element_styles(n).is_some(),
+                        styles.element_styles(n).is_some()
+                    );
+                }
+            }
+        }
+        if bad > 0 {
+            eprintln!("rustomium-renderer: incremental restyle: {bad} elements differ");
+        }
+    }
+
+    /// [`Engine::resolve_styles`] for an animation frame: everything, as
+    /// the animated values change with time.
     pub(crate) fn resolve_styles_for_animation(
         &mut self,
         dom: &Dom,
         document: NodeId,
     ) -> ComputedStyles {
-        self.resolve_styles(dom, document)
+        self.resolve_all_styles(dom, document)
     }
 
     /// Whether the last layout is up to date with the DOM and styles.
@@ -284,7 +400,7 @@ impl Engine {
                 if let Some(t) = &snapshot {
                     *self.timeline.borrow_mut() = t.clone();
                 }
-                styles = self.resolve_styles(dom, document);
+                styles = self.resolve_all_styles(dom, document);
             };
             if let (Some(t), Some(styled)) = (traced, styled) {
                 eprintln!(
@@ -748,6 +864,46 @@ impl Engine {
         self.computed_style_with(dom, document, node, pseudo, true)
     }
 
+    /// One value of [`Engine::computed_style_with`], from a cache of the
+    /// serialized styles that lives as long as the layout inputs: scripts
+    /// read a few properties of many elements, or the same element again
+    /// and again, between DOM changes.
+    pub(crate) fn computed_style_property(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+        pseudo: Option<&str>,
+        name: &str,
+        layout: bool,
+    ) -> Option<String> {
+        let pseudo_slot = match pseudo {
+            Some("before") => 1,
+            Some("after") => 2,
+            _ => 0,
+        };
+        let key = self.key(dom);
+        // Without `layout`, a current layout still gives used sizes.
+        let laid_out = layout || (self.layout.is_some() && self.key == Some(key));
+        let slot = (node, pseudo_slot, laid_out);
+        if self.computed_cache.key == Some(key)
+            && let Some(map) = self.computed_cache.entries.get(&slot)
+        {
+            return map.get(name).cloned();
+        }
+        let map: HashMap<String, String> = self
+            .computed_style_with(dom, document, node, pseudo, laid_out)
+            .into_iter()
+            .collect();
+        let value = map.get(name).cloned();
+        if self.computed_cache.key != Some(key) {
+            self.computed_cache.key = Some(key);
+            self.computed_cache.entries.clear();
+        }
+        self.computed_cache.entries.insert(slot, map);
+        value
+    }
+
     /// [`Engine::computed_style`]; without `layout` (the caller reads no
     /// layout-dependent value: `width`, `height`), a stale layout is not
     /// redone, only the styles, and `width` / `height` are the computed
@@ -767,7 +923,15 @@ impl Engine {
         } else {
             self.ensure_styles(dom, document)
         };
-        let Some(styles) = styles.and_then(|s| s.element_styles(node)) else {
+        let Some(all) = styles else {
+            return Vec::new();
+        };
+        let custom = if pseudo.is_none() {
+            all.custom_properties(node)
+        } else {
+            Vec::new()
+        };
+        let Some(styles) = all.element_styles(node) else {
             return Vec::new();
         };
         let cv = match pseudo {
@@ -805,7 +969,9 @@ impl Engine {
         } else {
             None
         };
-        serialize_computed(&cv, used)
+        let mut out = serialize_computed(&cv, used);
+        out.extend(custom);
+        out
     }
 }
 

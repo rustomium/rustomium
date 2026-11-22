@@ -10091,7 +10091,6 @@ custom-elements/microtasks-and-constructors.html#Microtasks evaluate immediately
 custom-elements/microtasks-and-constructors.html#Microtasks evaluate immediately when the stack is empty inside the parser, causing the checks on no attributes to fail
 custom-elements/parser/parser-constructs-custom-element-in-document-write.html#HTML parser should call connectedCallback before appending child nodes inside document.write
 custom-elements/parser/parser-constructs-custom-element-synchronously.html#HTML parser must only append nodes that appear before a custom element before instantiating the custom element
-custom-elements/parser/parser-custom-element-in-foreign-content.html#HTML parser should not create custom elements in non-HTML namespaces
 custom-elements/parser/parser-fallsback-to-unknown-element.html#HTML parser must create a fallback HTMLUnknownElement when a custom element constructor returns a Text node
 custom-elements/parser/parser-fallsback-to-unknown-element.html#HTML parser must create a fallback HTMLUnknownElement when a custom element constructor returns non-Element object
 custom-elements/parser/parser-sets-attributes-after-autonomous-constructor.html#An empty class attribute: parser attribute mutation records on an autonomous custom element without observedAttributes
@@ -10143,9 +10142,6 @@ custom-elements/pseudo-class-defined.html#createElementNS("http://www.w3.org/199
 custom-elements/pseudo-class-defined.html#createElementNS("http://www.w3.org/2000/svg", "a-a") should be :defined
 custom-elements/pseudo-class-defined.html#createElementNS("http://www.w3.org/2000/svg", "div") should be :defined
 custom-elements/pseudo-class-defined.html#createElementNS("http://www.w3.org/2000/svg", "font-face") should be :defined
-custom-elements/reactions/Animation.html#Animation.animate must enqueue an attributeChanged reaction when it adds the observed style attribute
-custom-elements/reactions/Animation.html#Animation.animate must enqueue an attributeChanged reaction when it mutates the observed style attribute
-custom-elements/reactions/Animation.html#Animation.animate must not enqueue an attributeChanged reaction when it mutates the style attribute but the style attribute is not observed
 custom-elements/reactions/AriaMixin-element-attributes.html#ariaActiveDescendantElement in Element must enqueue an attributeChanged reaction when adding aria-activedescendant content attribute
 custom-elements/reactions/AriaMixin-element-attributes.html#ariaActiveDescendantElement in Element must enqueue an attributeChanged reaction when replacing an existing attribute
 custom-elements/reactions/AriaMixin-element-attributes.html#ariaControlsElements in Element must enqueue an attributeChanged reaction when adding aria-controls content attribute
@@ -10266,8 +10262,6 @@ custom-elements/reactions/Document.html#write on Document must enqueue disconnec
 custom-elements/reactions/Document.html#writeln on Document must enqueue connectedCallback after constructing a custom element
 custom-elements/reactions/Document.html#writeln on Document must enqueue disconnectedCallback when removing a custom element
 custom-elements/reactions/HTMLAnchorElement.html#text on HTMLAnchorElement must enqueue disconnectedCallback when removing a custom element
-custom-elements/reactions/HTMLElement.html#dir on HTMLElement must enqueue an attributeChanged reaction when adding dir content attribute
-custom-elements/reactions/HTMLElement.html#dir on HTMLElement must enqueue an attributeChanged reaction when replacing an existing attribute
 custom-elements/reactions/HTMLElement.html#draggable on HTMLElement must enqueue an attributeChanged reaction when adding draggable content attribute
 custom-elements/reactions/HTMLElement.html#draggable on HTMLElement must enqueue an attributeChanged reaction when replacing an existing attribute
 custom-elements/reactions/HTMLElement.html#outerText on HTMLElement must enqueue a disconnected reaction
@@ -10409,7 +10403,6 @@ dom/events/Event-init-while-dispatching.html#Calling initMouseEvent while dispat
 dom/events/Event-init-while-dispatching.html#Calling initUIEvent while dispatching.
 dom/events/Event-isTrusted.any.html#Event-isTrusted
 dom/events/Event-timestamp-high-resolution.https.html#Constructed GamepadEvent timestamp should be high resolution and have the same time origin as performance.now()
-dom/events/Event-timestamp-safe-resolution.html#Event timestamp should not have a resolution better than 5 microseconds
 dom/events/EventListener-handleEvent-cross-realm.html#EventListener is cross-realm callable revoked Proxy
 dom/events/EventListener-handleEvent-cross-realm.html#EventListener is cross-realm non-callable revoked Proxy
 dom/events/EventListener-handleEvent-cross-realm.html#EventListener is cross-realm plain object with non-callable 'handleEvent' property
@@ -45818,10 +45811,6 @@ service-workers/cache-storage/cross-partition.https.tentative.html#CacheStorage 
 service-workers/cache-storage/cross-partition.https.tentative.html#CacheStorage caches shouldn't be shared with a cross-partition iframe
 service-workers/cache-storage/cross-partition.https.tentative.html#CacheStorage caches shouldn't be shared with a cross-partition service worker
 service-workers/cache-storage/cross-partition.https.tentative.html#CacheStorage caches shouldn't be shared with a cross-partition shared worker
-service-workers/service-worker/Service-Worker-Allowed-header.https.html#Registering within Service-Worker-Allowed path
-service-workers/service-worker/Service-Worker-Allowed-header.https.html#Registering within Service-Worker-Allowed path (absolute URL)
-service-workers/service-worker/Service-Worker-Allowed-header.https.html#Registering within Service-Worker-Allowed path with parent reference
-service-workers/service-worker/Service-Worker-Allowed-header.https.html#Service-Worker-Allowed is cross-origin to script, registering on a normally allowed scope
 service-workers/service-worker/about-blank-replacement.https.html
 service-workers/service-worker/about-blank-replacement.https.html#Dynamic about:blank is controlled and is exposed to clients.matchAll().
 service-workers/service-worker/about-blank-replacement.https.html#Initial about:blank is controlled, exposed to clients.matchAll(), and final Client is not controlled by a service worker.
@@ -46434,6 +46423,7 @@ service-workers/service-worker/fetch-waits-for-activate.https.html#Navigation fe
 service-workers/service-worker/fetch-waits-for-activate.https.html#Subresource fetch events should wait for the activate event to complete.
 service-workers/service-worker/fetch-with-body.https.html#Validate body is preserved
 service-workers/service-worker/getregistrations.https.html
+service-workers/service-worker/global-serviceworker.https.any.serviceworker.html#Can post message to self during startup
 service-workers/service-worker/http-to-https-redirect-and-register.https.html
 service-workers/service-worker/http-to-https-redirect-and-register.https.html#register on a non-secure page after redirect from an non-secure url
 service-workers/service-worker/http-to-https-redirect-and-register.https.html#register on a secure page after redirect from an non-secure url
@@ -46615,7 +46605,6 @@ service-workers/service-worker/navigation-redirect.https.html#SW-generated redir
 service-workers/service-worker/navigation-redirect.https.html#SW-generated redirect to same-origin out-scope with different hash fragments.
 service-workers/service-worker/navigation-redirect.https.html#SW-generated redirect to same-origin out-scope.
 service-workers/service-worker/navigation-redirect.https.html#SW-generated redirect to same-origin same-scope.
-service-workers/service-worker/navigation-redirect.https.html#clean up global state
 service-workers/service-worker/navigation-sets-cookie.https.html
 service-workers/service-worker/navigation-sets-cookie.https.html#Setup service workers
 service-workers/service-worker/navigation-timing-extended.https.html
@@ -46631,6 +46620,7 @@ service-workers/service-worker/nested-blob-url-workers.https.html#Nested blob UR
 service-workers/service-worker/nested-blob-url-workers.https.html#Nested worker created from a blob URL worker should be intercepted by a service worker.
 service-workers/service-worker/next-hop-protocol.https.html#nextHopProtocol reports H1 correctly when routed via a service worker.
 service-workers/service-worker/next-hop-protocol.https.html#nextHopProtocol reports H2 correctly when routed via a service worker.
+service-workers/service-worker/no-dynamic-import.any.serviceworker.html#Module data: URL
 service-workers/service-worker/opaque-response-preloaded.https.html
 service-workers/service-worker/opaque-response-preloaded.https.html#Opaque responses should not be reused for XHRs, done case
 service-workers/service-worker/opaque-response-preloaded.https.html#Opaque responses should not be reused for XHRs, loading case
@@ -47218,8 +47208,6 @@ shadow-dom/MouseEvent-prototype-offsetX-offsetY.html#MouseEvent's offsetX and of
 shadow-dom/MouseEvent-prototype-offsetX-offsetY.html#MouseEvent's offsetX and offsetY attributes must be relative to the target.
 shadow-dom/ShadowRoot-interface.html#ShadowRoot.activeElement must return the focused element of the context object when shadow root is closed.
 shadow-dom/ShadowRoot-interface.html#ShadowRoot.activeElement must return the focused element of the context object when shadow root is open.
-shadow-dom/ShadowRoot-interface.html#ShadowRoot.styleSheets must return a StyleSheetList sequence containing the shadow root style sheets when shadow root is closed.
-shadow-dom/ShadowRoot-interface.html#ShadowRoot.styleSheets must return a StyleSheetList sequence containing the shadow root style sheets when shadow root is open.
 shadow-dom/accesskey.tentative.html#button element with accesskey in the shadow tree of closed mode
 shadow-dom/accesskey.tentative.html#button element with accesskey in the shadow tree of open mode
 shadow-dom/declarative/declarative-after-attachshadow.html#Declarative Shadow DOM: declarative shadow should fail if attachShadow() already called
@@ -47317,7 +47305,6 @@ shadow-dom/touch-event-retargeting-leak.html#TouchEvent retargeting does not lea
 shadow-dom/touch-event-retargeting-leak.html#TouchEvent retargeting does not leak closed shadow-dom nodes to host during capturing
 shadow-dom/untriaged/events/event-dispatch/test-002.html#A_05_05_02_T01
 shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/dom-tree-accessors-001.html#Elements in a shadow tree should not be accessible from owner document's "all" attribute.
-shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/test-011.html#A_04_01_11_T2
 shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/window-named-properties-001.html#An iframe element in a shadow tree should not be accessible from window's named properties with its "name" attribute value.
 shadow-dom/wheel-event-related-target.html#wheel relatedTarget should be retargeted to shadow host when entering shadow DOM
 webmessaging/Channel_postMessage_Blob.any.html
@@ -47325,10 +47312,6 @@ webmessaging/Channel_postMessage_clone_port.any.html
 webmessaging/Channel_postMessage_event_properties.any.html
 webmessaging/Channel_postMessage_ports_readonly_array.any.html
 webmessaging/Channel_postMessage_target_source.any.html
-webmessaging/Channel_postMessage_transfer_target_port.any.html#Transferring the entangled target port detaches it
-webmessaging/Channel_postMessage_transfer_target_port.any.html#Transferring the entangled target port via StructuredSerializeOptions detaches it
-webmessaging/Channel_postMessage_transfer_target_port.any.worker.html#Transferring the entangled target port detaches it
-webmessaging/Channel_postMessage_transfer_target_port.any.worker.html#Transferring the entangled target port via StructuredSerializeOptions detaches it
 webmessaging/MessageEvent.any.html#initMessageEvent with no arguments
 webmessaging/MessageEvent.any.worker.html#initMessageEvent with no arguments
 webmessaging/Transferred_objects_unusable.sub.htm
@@ -47407,6 +47390,7 @@ workers/Worker-location.sub.any.worker.html#Test WorkerLocation properties.
 workers/Worker-nested-importScripts-error.html#Tests that errors from the import scripts come from the expected file.
 workers/Worker-postMessage-happens-in-parallel.https.html
 workers/Worker-postMessage-happens-in-parallel.https.html#Tests that calling "worker.postMessage()" will occur truly in parallel to the main JS thread
+workers/Worker-replace-self.any.serviceworker.html#Test that self is not replaceable.
 workers/Worker-replace-self.any.sharedworker.html#Test that self is not replaceable.
 workers/Worker-replace-self.any.worker.html#Test that self is not replaceable.
 workers/WorkerGlobalScope-close.html
@@ -47462,6 +47446,12 @@ workers/dedicated-worker-in-data-url-context.window.html#Create a data url dedic
 workers/dedicated-worker-in-data-url-context.window.html#Create a data url dedicated worker in a data url frame
 workers/dedicated-worker-in-data-url-context.window.html#Create a dedicated worker in a data url dedicated worker
 workers/dedicated-worker-in-data-url-context.window.html#Create a dedicated worker in a data url frame
+workers/importscripts_mime.any.serviceworker.html#importScripts() requires scripty MIME types: application/javascript is allowed.
+workers/importscripts_mime.any.serviceworker.html#importScripts() requires scripty MIME types: text/ecmascript is allowed.
+workers/importscripts_mime.any.serviceworker.html#importScripts() requires scripty MIME types: text/javascript is allowed.
+workers/importscripts_mime.any.serviceworker.html#importScripts() requires scripty MIME types: text/javascript; charset=utf-8 is allowed.
+workers/importscripts_mime.any.serviceworker.html#importScripts() requires scripty MIME types: text/javascript;bla;bla is allowed.
+workers/importscripts_mime.any.serviceworker.html#importScripts() requires scripty MIME types: text/javascript;charset=utf-8 is allowed.
 workers/importscripts_mime.any.sharedworker.html#importScripts() requires scripty MIME types: application/javascript is allowed.
 workers/importscripts_mime.any.sharedworker.html#importScripts() requires scripty MIME types: text/ecmascript is allowed.
 workers/importscripts_mime.any.sharedworker.html#importScripts() requires scripty MIME types: text/javascript is allowed.
@@ -47505,6 +47495,8 @@ workers/interfaces/WorkerGlobalScope/onerror/propagate-to-window-onerror.html#on
 workers/interfaces/WorkerUtils/WindowTimers/005.html
 workers/interfaces/WorkerUtils/WindowTimers/005.html#setInterval when closing
 workers/interfaces/WorkerUtils/importScripts/blob-url.worker.html#A revoked blob URL will fail
+workers/interfaces/WorkerUtils/importScripts/catch.sub.any.serviceworker.html#Cross-origin syntax error
+workers/interfaces/WorkerUtils/importScripts/catch.sub.any.serviceworker.html#Cross-origin throw
 workers/interfaces/WorkerUtils/importScripts/catch.sub.any.sharedworker.html#Cross-origin syntax error
 workers/interfaces/WorkerUtils/importScripts/catch.sub.any.sharedworker.html#Cross-origin throw
 workers/interfaces/WorkerUtils/importScripts/catch.sub.any.worker.html#Cross-origin syntax error

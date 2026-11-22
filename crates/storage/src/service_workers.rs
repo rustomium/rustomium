@@ -33,6 +33,13 @@ pub struct SwRecord {
     pub script: (String, String, String),
     /// Scripts imported with `importScripts()` (URL, content type, body).
     pub imported: Vec<(String, String, String)>,
+    /// Navigation preload is enabled (`NavigationPreloadManager`).
+    #[serde(default)]
+    pub navigation_preload: bool,
+    /// The `Service-Worker-Navigation-Preload` header value (empty: the
+    /// default, `true`).
+    #[serde(default)]
+    pub preload_header: String,
 }
 
 /// A service worker registration operation.
@@ -64,6 +71,7 @@ impl SwOp {
             SwOp::List => 0,
             SwOp::Put(r) => {
                 r.scope.len()
+                    + r.preload_header.len()
                     + r.script_url.len()
                     + r.script.0.len()
                     + r.script.2.len()
@@ -203,6 +211,8 @@ mod tests {
                 "text/javascript".into(),
                 "var x;".into(),
             )],
+            navigation_preload: true,
+            preload_header: "v1".into(),
         }
     }
 

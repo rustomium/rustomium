@@ -377,6 +377,21 @@ fn worker_jobs(dir: &str, name: &str, source: &str) -> Vec<(String, String)> {
                 format!("{dir}/{base}.any.sharedworker.html"),
                 page(&format!("new SharedWorker(\"{script}\")"), title),
             )),
+            // As wptserve generates it: register the script as a service
+            // worker (out of the way of other tests) and fetch its tests.
+            "serviceworker" => {
+                let register = format!(
+                    r#"(async function() {{
+  const scope = 'does/not/exist';
+  let reg = await navigator.serviceWorker.getRegistration(scope);
+  if (reg) await reg.unregister();
+  reg = await navigator.serviceWorker.register("{script}", {{scope}});
+  fetch_tests_from_worker(reg.installing);
+}})();"#
+                );
+                let html = page("null", title).replace("fetch_tests_from_worker(null);", &register);
+                out.push((format!("{dir}/{base}.any.serviceworker.html"), html));
+            }
             _ => {}
         }
     }
@@ -405,6 +420,30 @@ fn any_worker_script(root: &Path, url_path: &str) -> Option<String> {
     }
     out.push_str(&format!("importScripts({test_path:?});\ndone();\n"));
     Some(out)
+}
+
+/// The value of a `?pipe=header(name,value)` wptserve pipe in `url`.
+fn pipe_header(url: &str, name: &str) -> Option<String> {
+    let q = url.split_once('?')?.1.split('#').next()?;
+    q.split('&')
+        .filter_map(|part| part.strip_prefix("pipe="))
+        .flat_map(|p| {
+            p.replace("%20", " ")
+                .replace("%2C", ",")
+                .replace("%2F", "/")
+                .replace("%3A", ":")
+                .replace("%7C", "|")
+                .split('|')
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .find_map(|pipe| {
+            let args = pipe.strip_prefix("header(")?.strip_suffix(')')?.to_owned();
+            let (k, v) = args.split_once(',')?;
+            k.trim()
+                .eq_ignore_ascii_case(name)
+                .then(|| v.trim().to_owned())
+        })
 }
 
 /// Serves the checkout to worker threads (scripts, `importScripts()`,
@@ -509,6 +548,7 @@ impl rustomium_bindings::workers::WorkerEnvironment for WptWorkerEnv {
             url,
             content_type,
             body: String::from_utf8_lossy(&body).into_owned(),
+            service_worker_allowed: pipe_header(&request.url, "service-worker-allowed"),
         })
     }
 
@@ -646,7 +686,7 @@ fn status_name(s: i64) -> &'static str {
 }
 
 fn run_test(root: &Path, job: &Job) -> Vec<(String, Outcome)> {
-    let origin = if job.id.contains(".https.") {
+    let origin = if job.id.contains(".https.") || job.id.ends_with(".serviceworker.html") {
         HTTPS_ORIGIN
     } else {
         ORIGIN

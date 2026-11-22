@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>start</title>
+<!-- A page that never goes idle: every task queues the next one through a
+     MessageChannel (the pattern of setImmediate polyfills and schedulers
+     that yield to the event loop). The renderer must keep rendering and
+     answering the browser between tasks. -->
+<p id="n">0</p>
+<script>
+  let n = 0;
+  const ch = new MessageChannel();
+  ch.port1.onmessage = () => {
+    n++;
+    if (n % 500 === 0) document.getElementById('n').textContent = String(n);
+    ch.port2.postMessage(0);
+  };
+  ch.port2.postMessage(0);
+  addEventListener('load', () => { document.title = 'flooding'; });
+</script>

@@ -1707,3 +1707,113 @@ fn container_queries_and_units() {
         crate::container::ContainerType::InlineSize
     );
 }
+
+/// Applies `change` to `html`'s DOM and checks that an incremental restyle
+/// gives exactly the styles of a full one (and that it was incremental).
+fn check_incremental(html: &str, change: impl FnOnce(&mut Dom, NodeId)) {
+    let (mut dom, d) = doc(html);
+    let mut stylist = Stylist::new();
+    let before = stylist.resolve(&dom, d, &DEVICE);
+    let since = dom.version();
+    change(&mut dom, d);
+    let incremental = stylist
+        .resolve_incremental(&dom, d, &DEVICE, ResolveOptions::default(), &before, since)
+        .unwrap_or_else(|| panic!("not incremental: {html}"));
+    let full = Stylist::new().resolve(&dom, d, &DEVICE);
+    for n in dom.descendants(d) {
+        if let Some(e) = dom.element(n) {
+            assert!(
+                incremental.element_styles(n) == full.element_styles(n),
+                "<{}> {:?} differs after the change in {html}",
+                e.local_name,
+                e.attribute("id")
+            );
+        }
+    }
+}
+
+fn element(dom: &mut Dom, d: NodeId, name: &str, attrs: &[(&str, &str)]) -> NodeId {
+    let e = dom.create_element(
+        d,
+        Some(rustomium_dom::Namespace::Html),
+        None,
+        name,
+        Vec::new(),
+    );
+    for (k, v) in attrs {
+        dom.set_attribute(e, k, v);
+    }
+    e
+}
+
+#[test]
+fn incremental_restyles_match_full_restyles() {
+    // Attribute change: descendants inherit, descendant selectors.
+    check_incremental(
+        "<style>.on p { color: red } .on { font-size: 30px }</style><div id=a><p id=p>x</p></div><div id=b><p>y</p></div>",
+        |dom, d| {
+            let a = by_id(dom, d, "a");
+            dom.set_attribute(a, "class", "on");
+        },
+    );
+    // Sibling combinators and structural pseudo-classes.
+    check_incremental(
+        "<style>.x + p { color: red } li:last-child { color: blue } li:nth-child(2n) { color: green }</style>
+         <div id=c><span id=s></span><p id=p>p</p></div><ul id=u><li>1</li><li>2</li></ul>",
+        |dom, d| {
+            let s = by_id(dom, d, "s");
+            dom.set_attribute(s, "class", "x");
+            let u = by_id(dom, d, "u");
+            let li = element(dom, d, "li", &[]);
+            dom.append_child(u, li).unwrap();
+            let first = dom.first_child(u).unwrap();
+            let li0 = element(dom, d, "li", &[]);
+            dom.insert_before(u, li0, Some(first)).unwrap();
+        },
+    );
+    // `:empty`, removal, `:has()` (descendant and sibling relative).
+    check_incremental(
+        "<style>div:empty { color: red } .card:has(img) { color: blue } h2:has(+ .note) { color: green }</style>
+         <div id=e></div><div id=f>t</div><section class=card id=card><p id=q></p></section>
+         <h2 id=h>h</h2><p id=n>n</p>",
+        |dom, d| {
+            let e = by_id(dom, d, "e");
+            let t = dom.create_text(d, "now");
+            dom.append_child(e, t).unwrap();
+            let f = by_id(dom, d, "f");
+            let ft = dom.first_child(f).unwrap();
+            dom.remove_child(f, ft).unwrap();
+            let q = by_id(dom, d, "q");
+            let img = element(dom, d, "img", &[]);
+            dom.append_child(q, img).unwrap();
+            let n = by_id(dom, d, "n");
+            dom.set_attribute(n, "class", "note");
+        },
+    );
+    // `display: none` toggles and inserted subtrees with inline styles.
+    check_incremental(
+        "<style>.hide { display: none } .big span { font-size: 2em }</style><div id=a><p><span id=s>x</span></p></div><div id=b></div>",
+        |dom, d| {
+            let a = by_id(dom, d, "a");
+            dom.set_attribute(a, "class", "hide");
+            let b = by_id(dom, d, "b");
+            let p = element(
+                dom,
+                d,
+                "p",
+                &[("class", "big"), ("style", "color: rgb(1, 2, 3)")],
+            );
+            let span = element(dom, d, "span", &[]);
+            dom.append_child(p, span).unwrap();
+            dom.append_child(b, p).unwrap();
+        },
+    );
+    // Custom properties inherit into restyled subtrees.
+    check_incremental(
+        "<style>#a { --c: rgb(9, 8, 7) } .use { color: var(--c) }</style><div id=a><p id=p>x</p></div>",
+        |dom, d| {
+            let p = by_id(dom, d, "p");
+            dom.set_attribute(p, "class", "use");
+        },
+    );
+}

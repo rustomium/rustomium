@@ -153,6 +153,7 @@ fn fetch_via(
             body: None,
             mode: "navigate".into(),
             credentials: "include".into(),
+            cache: String::new(),
         },
         String::new(),
         true,
@@ -350,7 +351,13 @@ fn registration_errors() {
     let env = env(&[
         ("app/bad.js", "throw new Error('install fails');"),
         ("app/syntax.js", "this is bad"),
+        ("app/sw.js", "// fine"),
+        ("app/allowed.js", "// fine"),
     ]);
+    // The maximum scope (checked once the script arrived) is the script's
+    // directory, or its Service-Worker-Allowed header.
+    env.files
+        .allow_scope(&format!("{ORIGIN}/app/allowed.js"), "/");
     let mut page = page(&env, None);
     let out = run(
         &mut page,
@@ -363,6 +370,7 @@ fn registration_errors() {
           log(sw.register('sw.js', { scope: '/' }), 'scope above script'),
           log(sw.register('ftp://a.test/sw.js'), 'scheme'),
           log(sw.register('syntax.js', { scope: 'syn/' }), 'syntax'),
+          log(sw.register('allowed.js', { scope: '/allowed/' }), 'allowed by header'),
         ]).then(() => console.log('DONE'));
         </script>"#,
     );
@@ -371,6 +379,7 @@ fn registration_errors() {
     assert!(t.contains("cross-origin SecurityError"), "{t}");
     assert!(t.contains("scope above script SecurityError"), "{t}");
     assert!(t.contains("scheme TypeError"), "{t}");
+    assert!(t.contains("allowed by header ok true"), "{t}");
 }
 
 #[test]
@@ -404,4 +413,134 @@ fn registrations_persist_and_run_offline_from_the_stored_script() {
         .expect("handled")
         .expect("a response");
     assert!(String::from_utf8_lossy(&r.body).contains("offline shell"));
+}
+
+#[test]
+fn stuck_events_terminate_the_worker_and_fetches_fall_back() {
+    // A fetch handler stuck in a loop: after the event timeout the worker
+    // is terminated and the fetch falls back to the network.
+    let sw = "self.oninstall = () => {}; self.onfetch = (e) => { if (e.request.url.endsWith('/loop')) for (;;) {} e.respondWith(new Response('fine')); };";
+    let env = env(&[("app/sw.js", sw)]);
+    let mut page = page(&env, None);
+    let out = run(
+        &mut page,
+        "<script>navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).then(() => console.log('DONE'));</script>",
+    );
+    assert!(out.contains(&"DONE".to_owned()), "{}", text(&out));
+    let registry = ServiceWorkers::of(&page.agent().cluster());
+    registry.set_event_timeout(Duration::from_millis(500));
+    let version = registry
+        .controller_for_navigation("https://a.test/app/index.html")
+        .expect("controls the scope");
+    let started = Instant::now();
+    assert!(fetch_via(&registry, version, "https://a.test/app/loop").is_none());
+    assert!(started.elapsed() < Duration::from_secs(15));
+    // The worker starts again for the next event.
+    let r = fetch_via(&registry, version, "https://a.test/app/ok")
+        .expect("handled")
+        .expect("a response");
+    assert_eq!(String::from_utf8_lossy(&r.body), "fine");
+
+    // An install handler stuck in a loop: the registration fails.
+    env.files.insert(
+        &format!("{ORIGIN}/app/stuck.js"),
+        "text/javascript",
+        &b"self.oninstall = () => { for (;;) {} };"[..],
+    );
+    page.eval(
+        r#"
+        navigator.serviceWorker.register('stuck.js', { scope: 'stuck/' }).then((reg) => {
+          const w = reg.installing;
+          w.onstatechange = () => { if (w.state === 'redundant') console.log('STUCK REDUNDANT'); };
+        });
+        "#,
+    )
+    .expect("eval");
+    let out = pump_until(&mut page, "STUCK REDUNDANT");
+    assert!(
+        out.contains(&"STUCK REDUNDANT".to_owned()),
+        "{}",
+        text(&out)
+    );
+}
+
+#[test]
+fn navigation_preload_feeds_the_preload_response() {
+    let sw = r#"
+self.oninstall = () => {};
+self.onactivate = (e) => e.waitUntil(self.registration.navigationPreload.enable()
+  .then(() => self.registration.navigationPreload.setHeaderValue('hello')));
+self.onfetch = (e) => {
+  e.respondWith(e.preloadResponse.then((r) => r
+    ? r.text().then((t) => new Response('preloaded ' + r.status + ' ' + t))
+    : new Response('no preload')));
+};"#;
+    let env = env(&[("app/sw.js", sw)]);
+    let mut page = page(&env, None);
+    let out = run(
+        &mut page,
+        r#"<script>
+        navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).then((reg) => {
+          const check = () => reg.navigationPreload.getState().then((s) => {
+            if (!s.enabled) { setTimeout(check, 20); return; }
+            console.log('state ' + s.enabled + ' ' + s.headerValue);
+            return reg.navigationPreload.setHeaderValue('a\nb').catch((e) => console.log('bad header ' + e.name))
+              .then(() => console.log('DONE'));
+          });
+          check();
+        });
+        </script>"#,
+    );
+    let t = text(&out);
+    assert!(t.contains("state true hello"), "{t}");
+    assert!(t.contains("bad header TypeError"), "{t}");
+    let registry = ServiceWorkers::of(&page.agent().cluster());
+    let version = registry
+        .controller_for_navigation("https://a.test/app/index.html")
+        .expect("controls the scope");
+    assert_eq!(
+        registry.navigation_preload(version).as_deref(),
+        Some("hello")
+    );
+    // The embedder fetches the navigation in parallel and hands the
+    // response over; the worker answers from it.
+    let (tx, rx) = mpsc::channel();
+    let token = registry
+        .dispatch_fetch_with_preload(
+            version,
+            NetRequest {
+                method: "GET".into(),
+                url: "https://a.test/app/page".into(),
+                mode: "navigate".into(),
+                credentials: "include".into(),
+                ..NetRequest::default()
+            },
+            String::new(),
+            true,
+            true,
+            Box::new(move |r| {
+                let _ = tx.send(r);
+            }),
+        )
+        .expect("dispatched");
+    registry.deliver_preload(
+        token,
+        Some(NetResponse {
+            status: 200,
+            status_text: "OK".into(),
+            url: "https://a.test/app/page".into(),
+            kind: "basic".into(),
+            body: b"from the network".to_vec(),
+            ..NetResponse::default()
+        }),
+    );
+    let r = rx
+        .recv_timeout(Duration::from_secs(20))
+        .expect("an answer")
+        .expect("handled")
+        .expect("a response");
+    assert_eq!(
+        String::from_utf8_lossy(&r.body),
+        "preloaded 200 from the network"
+    );
 }

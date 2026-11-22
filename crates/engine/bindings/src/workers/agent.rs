@@ -21,15 +21,21 @@
 //! - **Shared workers** are registered by (origin, URL, name) so that
 //!   `new SharedWorker()` connects to a running instance.
 //!
+//! With a [`Relay`] ([`Cluster::set_relay`]) the cluster also reaches the
+//! other renderers of its site through the browser's broker: broadcast
+//! channels, shared workers and ports entangled across processes (see
+//! [`super::remote`]).
+//!
 //! Everything here is plain data behind mutexes; no JS value crosses a
 //! thread (messages are [`SerializedMessage`]s).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use super::clone::SerializedMessage;
+use super::remote::{self, HostRuntime, PendingShared, Relay, RelayIn, RelayOut};
 
 /// Wakes an embedder's event loop (e.g. the renderer's main loop) when a
 /// message arrives in its inbox.
@@ -86,6 +92,17 @@ pub enum ServiceMessage {
         navigate: bool,
         /// `FetchEvent.resultingClientId` (navigations).
         resulting_client: String,
+        /// Navigation preload: `preloadResponse` waits for a
+        /// [`ServiceMessage::Preload`] with the token.
+        preload: bool,
+    },
+    /// The navigation preload response of the fetch event `token` (`None`:
+    /// the preload failed).
+    Preload {
+        /// The fetch event's token.
+        token: u64,
+        /// The response.
+        response: Option<crate::NetResponse>,
     },
     /// A message for the service worker global (`ServiceWorker.postMessage`).
     Message {
@@ -300,6 +317,14 @@ struct PortEntry {
     peer: Option<PortId>,
     enabled: bool,
     pending: VecDeque<SerializedMessage>,
+    /// The peer is a port in another renderer, at the other end of this
+    /// link (see [`super::remote`]).
+    peer_link: Option<u64>,
+    /// This port moved to another renderer through this link: messages
+    /// delivered to it are forwarded, messages arriving on the link are
+    /// posted from it. `false` while the link waits for the broker's
+    /// answer (messages stay in `pending`).
+    away: Option<(u64, bool)>,
 }
 
 #[derive(Debug)]
@@ -382,6 +407,184 @@ struct ClusterState {
     ports: HashMap<PortId, PortEntry>,
     subscribers: Vec<Subscriber>,
     shared: Vec<SharedWorkerEntry>,
+    /// Link id → the port that is its end here.
+    links: HashMap<u64, PortId>,
+    /// Broadcast channels announced to the broker.
+    announced: HashSet<(String, String)>,
+    /// Shared worker connections waiting for the broker, by link.
+    pending_shared: HashMap<u64, PendingShared>,
+    /// Clients in other renderers of shared workers hosted here: link →
+    /// (worker inbox id, owner id).
+    remote_owners: HashMap<u64, (u64, u64)>,
+    /// The shared workers the broker knows this renderer hosts: inbox id →
+    /// (origin, script URL, name).
+    hosted: HashMap<u64, (String, String, String)>,
+}
+
+impl ClusterState {
+    /// Delivers `message` to port `id` (forwarded when it moved to another
+    /// renderer).
+    fn deliver(
+        &mut self,
+        id: PortId,
+        message: SerializedMessage,
+        ids: &AtomicU64,
+        out: &mut Vec<RelayOut>,
+    ) {
+        let Some(entry) = self.ports.get_mut(&id) else {
+            return;
+        };
+        if let Some((link, ready)) = entry.away {
+            if ready {
+                self.send_link(link, message, ids, out);
+            } else {
+                entry.pending.push_back(message);
+            }
+            return;
+        }
+        match (&entry.owner, entry.enabled) {
+            (Some(owner), true) => {
+                if !owner.push(AgentMessage::Port { port: id, message }) {
+                    entry.owner = None;
+                    entry.enabled = false;
+                }
+            }
+            _ => entry.pending.push_back(message),
+        }
+    }
+
+    /// Posts `message` from port `from` to its peer.
+    fn post_from(
+        &mut self,
+        from: PortId,
+        message: SerializedMessage,
+        ids: &AtomicU64,
+        out: &mut Vec<RelayOut>,
+    ) {
+        let Some(entry) = self.ports.get(&from) else {
+            return;
+        };
+        if let Some(peer) = entry.peer {
+            self.deliver(peer, message, ids, out);
+        } else if let Some(link) = entry.peer_link {
+            self.send_link(link, message, ids, out);
+        }
+    }
+
+    /// Sends `message` over `link`; its ports move to the other renderer
+    /// (each gets a new link; messages already queued at them follow).
+    fn send_link(
+        &mut self,
+        link: u64,
+        message: SerializedMessage,
+        ids: &AtomicU64,
+        out: &mut Vec<RelayOut>,
+    ) {
+        let mut links = Vec::with_capacity(message.ports.len());
+        let mut later = Vec::new();
+        for p in &message.ports {
+            let l = ids.fetch_add(1, Ordering::Relaxed);
+            links.push(l);
+            let pending = match self.ports.get_mut(p) {
+                Some(e) => {
+                    e.owner = None;
+                    e.enabled = false;
+                    e.away = Some((l, true));
+                    std::mem::take(&mut e.pending)
+                }
+                None => {
+                    // Closed meanwhile: the other side learns at once.
+                    later.push((l, None));
+                    continue;
+                }
+            };
+            self.links.insert(l, *p);
+            for m in pending {
+                later.push((l, Some(m)));
+            }
+        }
+        out.push(RelayOut::LinkPost {
+            link,
+            payload: super::clone::encode(&message.value),
+            links,
+        });
+        for (l, m) in later {
+            match m {
+                Some(m) => self.send_link(l, m, ids, out),
+                None => out.push(RelayOut::LinkClose { link: l }),
+            }
+        }
+    }
+
+    /// Removes a port (closed, or its agent is gone): its peer is
+    /// disentangled, and links it had are closed.
+    fn remove_port(&mut self, port: PortId, out: &mut Vec<RelayOut>) {
+        let Some(entry) = self.ports.remove(&port) else {
+            return;
+        };
+        for link in [entry.away.map(|a| a.0), entry.peer_link]
+            .into_iter()
+            .flatten()
+        {
+            self.links.remove(&link);
+            self.pending_shared.remove(&link);
+            out.push(RelayOut::LinkClose { link });
+        }
+        if let Some(peer) = entry.peer
+            && let Some(p) = self.ports.get_mut(&peer)
+        {
+            p.peer = None;
+            // A forwarder whose local peer closed: close it remotely too.
+            if p.away.is_some() && p.peer_link.is_none() {
+                self.remove_port(peer, out);
+            }
+        }
+    }
+
+    /// The broadcast channels with live subscribers that go through the
+    /// broker, compared with those announced: the messages that bring the
+    /// broker up to date.
+    fn sync_announced(&mut self, site: Option<&str>, out: &mut Vec<RelayOut>) {
+        let Some(site) = site else {
+            return;
+        };
+        let now: HashSet<(String, String)> = self
+            .subscribers
+            .iter()
+            .filter(|s| s.inbox.strong_count() > 0 && remote::relayed_origin(&s.origin, site))
+            .map(|s| (s.origin.clone(), s.name.clone()))
+            .collect();
+        for (origin, name) in now.difference(&self.announced) {
+            out.push(RelayOut::Subscribe {
+                origin: origin.clone(),
+                name: name.clone(),
+            });
+        }
+        for (origin, name) in self.announced.difference(&now) {
+            out.push(RelayOut::Unsubscribe {
+                origin: origin.clone(),
+                name: name.clone(),
+            });
+        }
+        self.announced = now;
+    }
+
+    /// Removes `owner` from shared workers' owner sets; returns the
+    /// workers left without owners (to terminate).
+    fn remove_owner(&mut self, owner: u64) -> Vec<Arc<WorkerControl>> {
+        let mut orphans = Vec::new();
+        self.shared.retain_mut(|s| {
+            let had = s.owners.contains(&owner);
+            s.owners.retain(|o| *o != owner);
+            if had && s.owners.is_empty() {
+                orphans.push(s.control.clone());
+                false
+            } else {
+                s.inbox.id != owner
+            }
+        });
+        orphans
+    }
 }
 
 /// The agents of one renderer (an "agent cluster" in the loose sense: all
@@ -396,6 +599,12 @@ pub struct Cluster {
     /// The service worker registry of this renderer, if any (set by the
     /// embedder; see `super::service`).
     pub(crate) services: Mutex<Option<Arc<super::service::ServiceWorkers>>>,
+    /// The connection to the browser's broker, if any.
+    relay: Mutex<Option<Arc<dyn Relay>>>,
+    /// The site the renderer is locked to (with a relay).
+    relay_site: Mutex<Option<String>>,
+    /// Starts shared workers for clients in other renderers.
+    host_runtime: Mutex<Option<HostRuntime>>,
 }
 
 impl std::fmt::Debug for Cluster {
@@ -426,6 +635,9 @@ impl Cluster {
             live_workers: AtomicUsize::new(0),
             max_workers: max,
             services: Mutex::new(None),
+            relay: Mutex::new(None),
+            relay_site: Mutex::new(None),
+            host_runtime: Mutex::new(None),
         }
     }
 
@@ -532,28 +744,33 @@ impl Cluster {
         lock(&self.state).ports.get(&port).and_then(|p| p.peer)
     }
 
+    /// Whether `port` is entangled (with a local port or one in another
+    /// renderer).
+    pub fn port_entangled(&self, port: PortId) -> bool {
+        lock(&self.state)
+            .ports
+            .get(&port)
+            .is_some_and(|p| p.peer.is_some() || p.peer_link.is_some())
+    }
+
     /// Posts `message` from `from` to its entangled peer (dropped when the
     /// port is not entangled).
     pub fn port_post(&self, from: PortId, message: SerializedMessage) {
-        let mut st = lock(&self.state);
-        let Some(peer) = st.ports.get(&from).and_then(|p| p.peer) else {
-            return;
-        };
-        let Some(entry) = st.ports.get_mut(&peer) else {
-            return;
-        };
-        Self::deliver(peer, entry, message);
+        let mut out = Vec::new();
+        lock(&self.state).post_from(from, message, &self.next_id, &mut out);
+        self.emit(out);
     }
 
-    fn deliver(id: PortId, entry: &mut PortEntry, message: SerializedMessage) {
-        match (&entry.owner, entry.enabled) {
-            (Some(owner), true) => {
-                if !owner.push(AgentMessage::Port { port: id, message }) {
-                    entry.owner = None;
-                    entry.enabled = false;
-                }
+    /// Sends messages to the broker (outside the state lock).
+    fn emit(&self, out: Vec<RelayOut>) {
+        if out.is_empty() {
+            return;
+        }
+        let relay = lock(&self.relay).clone();
+        if let Some(r) = relay {
+            for m in out {
+                r.send(m);
             }
-            _ => entry.pending.push_back(message),
         }
     }
 
@@ -597,21 +814,16 @@ impl Cluster {
     /// A message for `port` reached an agent that no longer holds the port
     /// (it was transferred meanwhile): route it to the current owner.
     pub fn port_requeue(&self, port: PortId, message: SerializedMessage) {
-        let mut st = lock(&self.state);
-        if let Some(entry) = st.ports.get_mut(&port) {
-            Self::deliver(port, entry, message);
-        }
+        let mut out = Vec::new();
+        lock(&self.state).deliver(port, message, &self.next_id, &mut out);
+        self.emit(out);
     }
 
     /// Closes a port: it and its peer are disentangled.
     pub fn port_close(&self, port: PortId) {
-        let mut st = lock(&self.state);
-        if let Some(entry) = st.ports.remove(&port)
-            && let Some(peer) = entry.peer
-            && let Some(p) = st.ports.get_mut(&peer)
-        {
-            p.peer = None;
-        }
+        let mut out = Vec::new();
+        lock(&self.state).remove_port(port, &mut out);
+        self.emit(out);
     }
 
     /// Number of ports in the table (tests).
@@ -624,23 +836,37 @@ impl Cluster {
     /// Subscribes `inbox` to the broadcast channel (`origin`, `name`).
     pub fn subscribe(&self, origin: &str, name: &str, inbox: &Arc<Inbox>) -> u64 {
         let id = self.next_id();
-        lock(&self.state).subscribers.push(Subscriber {
-            id,
-            origin: origin.to_owned(),
-            name: name.to_owned(),
-            inbox: Arc::downgrade(inbox),
-        });
+        let mut out = Vec::new();
+        {
+            let mut st = lock(&self.state);
+            st.subscribers.push(Subscriber {
+                id,
+                origin: origin.to_owned(),
+                name: name.to_owned(),
+                inbox: Arc::downgrade(inbox),
+            });
+            st.sync_announced(self.relay_site().as_deref(), &mut out);
+        }
+        self.emit(out);
         id
     }
 
     /// Ends a subscription.
     pub fn unsubscribe(&self, id: u64) {
-        lock(&self.state).subscribers.retain(|s| s.id != id);
+        let mut out = Vec::new();
+        {
+            let mut st = lock(&self.state);
+            st.subscribers.retain(|s| s.id != id);
+            st.sync_announced(self.relay_site().as_deref(), &mut out);
+        }
+        self.emit(out);
     }
 
     /// Posts on the channel of subscription `from` to every other live
     /// subscriber of the same (origin, name), in subscription order.
     pub fn broadcast(&self, from: u64, message: &SerializedMessage) {
+        let mut out = Vec::new();
+        let site = self.relay_site();
         let targets: Vec<(u64, String, Arc<Inbox>)> = {
             let mut st = lock(&self.state);
             st.subscribers.retain(|s| s.inbox.strong_count() > 0);
@@ -648,12 +874,26 @@ impl Cluster {
                 return;
             };
             let (origin, name) = (src.origin.clone(), src.name.clone());
-            st.subscribers
+            if site
+                .as_deref()
+                .is_some_and(|site| remote::relayed_origin(&origin, site))
+            {
+                out.push(RelayOut::Broadcast {
+                    origin: origin.clone(),
+                    name: name.clone(),
+                    payload: super::clone::encode(&message.value),
+                });
+            }
+            let targets = st
+                .subscribers
                 .iter()
                 .filter(|s| s.id != from && s.origin == origin && s.name == name)
                 .filter_map(|s| s.inbox.upgrade().map(|i| (s.id, s.origin.clone(), i)))
-                .collect()
+                .collect();
+            st.sync_announced(site.as_deref(), &mut out);
+            targets
         };
+        self.emit(out);
         for (channel, origin, inbox) in targets {
             inbox.push(AgentMessage::Broadcast {
                 channel,
@@ -698,6 +938,8 @@ impl Cluster {
     /// shared workers it was the last owner of are terminated.
     pub fn agent_gone(&self, inbox: &Inbox) {
         let id = inbox.id;
+        let mut out = Vec::new();
+        let site = self.relay_site();
         let orphans: Vec<Arc<WorkerControl>> = {
             let mut st = lock(&self.state);
             let owned: Vec<PortId> = st
@@ -707,34 +949,294 @@ impl Cluster {
                 .map(|(k, _)| *k)
                 .collect();
             for port in owned {
-                if let Some(entry) = st.ports.remove(&port)
-                    && let Some(peer) = entry.peer
-                    && let Some(p) = st.ports.get_mut(&peer)
-                {
-                    p.peer = None;
-                }
+                st.remove_port(port, &mut out);
             }
             st.subscribers.retain(|s| {
                 s.inbox
                     .upgrade()
                     .is_some_and(|i| i.id != id && !i.is_closed())
             });
-            let mut orphans = Vec::new();
-            st.shared.retain_mut(|s| {
-                let had = s.owners.contains(&id);
-                s.owners.retain(|o| *o != id);
-                if had && s.owners.is_empty() {
-                    orphans.push(s.control.clone());
-                    false
-                } else {
-                    s.inbox.id != id
-                }
-            });
-            orphans
+            st.sync_announced(site.as_deref(), &mut out);
+            st.remove_owner(id)
         };
+        self.emit(out);
         for c in orphans {
             c.terminate();
         }
+    }
+
+    // ------------------------------------------------------------ the broker
+
+    /// Connects the cluster to the browser's broker (see
+    /// [`super::remote`]): the renderer is locked to `site`
+    /// (`scheme://registrable-domain`; only origins of that site are
+    /// relayed) and `runtime` starts shared workers for clients in other
+    /// renderers. Call before any page runs.
+    pub fn set_relay(&self, relay: Option<(Arc<dyn Relay>, String)>, runtime: Option<HostRuntime>) {
+        let (relay, site) = relay.unzip();
+        *lock(&self.relay) = relay;
+        *lock(&self.relay_site) = site;
+        *lock(&self.host_runtime) = runtime;
+    }
+
+    /// Whether the cluster is connected to a broker.
+    pub fn has_relay(&self) -> bool {
+        lock(&self.relay).is_some()
+    }
+
+    fn relay_site(&self) -> Option<String> {
+        if !self.has_relay() {
+            return None;
+        }
+        lock(&self.relay_site).clone()
+    }
+
+    /// Whether broadcasts and shared workers of `origin` go through the
+    /// broker.
+    pub fn relays(&self, origin: &str) -> bool {
+        self.relay_site()
+            .is_some_and(|site| remote::relayed_origin(origin, &site))
+    }
+
+    /// Asks the broker for the shared worker of `pending` (not running in
+    /// this renderer); the client's port waits for the answer.
+    pub(crate) fn shared_connect_remote(&self, pending: PendingShared) {
+        let link = self.next_id();
+        let message = RelayOut::SharedConnect {
+            origin: pending.origin.clone(),
+            url: pending.url.clone(),
+            name: pending.name.clone(),
+            module: pending.module,
+            credentials: pending.credentials.clone(),
+            link,
+        };
+        {
+            let mut st = lock(&self.state);
+            if let Some(e) = st.ports.get_mut(&pending.port) {
+                e.away = Some((link, false));
+            }
+            st.links.insert(link, pending.port);
+            st.pending_shared.insert(link, pending);
+        }
+        self.emit(vec![message]);
+    }
+
+    /// The shared worker with inbox `inbox` ended (its thread exits).
+    pub fn worker_exited(&self, inbox: &Inbox) {
+        let mut out = Vec::new();
+        {
+            let mut st = lock(&self.state);
+            if let Some((origin, url, name)) = st.hosted.remove(&inbox.id) {
+                out.push(RelayOut::SharedGone { origin, url, name });
+            }
+            st.shared.retain(|s| s.inbox.id != inbox.id);
+        }
+        self.emit(out);
+    }
+
+    /// Notes that the broker knows this renderer hosts the shared worker
+    /// `entry`.
+    pub(crate) fn mark_hosted(&self, entry: &SharedWorkerEntry) {
+        lock(&self.state).hosted.insert(
+            entry.inbox.id,
+            (entry.origin.clone(), entry.url.clone(), entry.name.clone()),
+        );
+    }
+
+    /// Handles a message from the broker.
+    pub fn relay_in(self: &Arc<Self>, message: RelayIn) {
+        let mut out = Vec::new();
+        match message {
+            RelayIn::Broadcast {
+                origin,
+                name,
+                payload,
+            } => {
+                let Some(value) = super::clone::decode(&payload) else {
+                    return;
+                };
+                let message = SerializedMessage {
+                    value,
+                    ports: Vec::new(),
+                };
+                let targets: Vec<(u64, Arc<Inbox>)> = lock(&self.state)
+                    .subscribers
+                    .iter()
+                    .filter(|s| s.origin == origin && s.name == name)
+                    .filter_map(|s| s.inbox.upgrade().map(|i| (s.id, i)))
+                    .collect();
+                for (channel, inbox) in targets {
+                    inbox.push(AgentMessage::Broadcast {
+                        channel,
+                        origin: origin.clone(),
+                        message: message.clone(),
+                    });
+                }
+            }
+            RelayIn::LinkPost {
+                link,
+                payload,
+                links,
+            } => {
+                let mut st = lock(&self.state);
+                // The transferred ports arrive as ports entangled through
+                // their links (even if the message is dropped, so that
+                // closing them reaches the other side).
+                let mut ports = Vec::with_capacity(links.len());
+                for l in links {
+                    let p = PortId(self.next_id());
+                    st.ports.insert(
+                        p,
+                        PortEntry {
+                            peer_link: Some(l),
+                            ..PortEntry::default()
+                        },
+                    );
+                    st.links.insert(l, p);
+                    ports.push(p);
+                }
+                let value = super::clone::decode(&payload);
+                let target = st.links.get(&link).copied();
+                match (value, target) {
+                    (Some(value), Some(port)) => {
+                        let message = SerializedMessage { value, ports };
+                        let (peer_end, away_end) =
+                            st.ports.get(&port).map_or((false, false), |e| {
+                                (
+                                    e.peer_link == Some(link),
+                                    e.away.is_some_and(|a| a.0 == link),
+                                )
+                            });
+                        if peer_end {
+                            st.deliver(port, message, &self.next_id, &mut out);
+                        } else if away_end {
+                            st.post_from(port, message, &self.next_id, &mut out);
+                        } else {
+                            for p in message.ports {
+                                st.remove_port(p, &mut out);
+                            }
+                        }
+                    }
+                    _ => {
+                        for p in ports {
+                            st.remove_port(p, &mut out);
+                        }
+                    }
+                }
+            }
+            RelayIn::LinkClose { link } => {
+                let orphans = {
+                    let mut st = lock(&self.state);
+                    let orphans = match st.remote_owners.remove(&link) {
+                        Some((_, owner)) => st.remove_owner(owner),
+                        None => Vec::new(),
+                    };
+                    if let Some(port) = st.links.remove(&link)
+                        && let Some(e) = st.ports.get_mut(&port)
+                    {
+                        if e.peer_link == Some(link) {
+                            e.peer_link = None;
+                            // A forwarder without a peer now: close it.
+                            if e.away.is_some() && e.peer.is_none() {
+                                st.remove_port(port, &mut out);
+                            }
+                        } else if e.away.is_some_and(|a| a.0 == link) {
+                            e.away = None;
+                            st.remove_port(port, &mut out);
+                        }
+                    }
+                    orphans
+                };
+                for c in orphans {
+                    c.terminate();
+                }
+            }
+            RelayIn::SharedConnected { link } => {
+                let mut st = lock(&self.state);
+                st.pending_shared.remove(&link);
+                if let Some(&port) = st.links.get(&link)
+                    && let Some(e) = st.ports.get_mut(&port)
+                    && e.away == Some((link, false))
+                {
+                    e.away = Some((link, true));
+                    let pending = std::mem::take(&mut e.pending);
+                    for m in pending {
+                        st.send_link(link, m, &self.next_id, &mut out);
+                    }
+                }
+            }
+            RelayIn::SharedHost { link } => {
+                let pending = {
+                    let mut st = lock(&self.state);
+                    let pending = st.pending_shared.remove(&link);
+                    if let Some(port) = st.links.remove(&link)
+                        && let Some(e) = st.ports.get_mut(&port)
+                    {
+                        e.away = None;
+                    }
+                    pending
+                };
+                if let Some(p) = pending {
+                    super::connect_hosted(self, p);
+                }
+            }
+            RelayIn::SharedConnect {
+                origin,
+                url,
+                name,
+                module,
+                credentials,
+                link,
+            } => {
+                let runtime = lock(&self.host_runtime).clone();
+                let port = PortId(self.next_id());
+                {
+                    let mut st = lock(&self.state);
+                    st.ports.insert(
+                        port,
+                        PortEntry {
+                            peer_link: Some(link),
+                            ..PortEntry::default()
+                        },
+                    );
+                    st.links.insert(link, port);
+                }
+                let owner = self.next_id();
+                let connected = runtime.is_some_and(|runtime| {
+                    super::connect_hosted(
+                        self,
+                        PendingShared {
+                            origin,
+                            url,
+                            name,
+                            module,
+                            credentials,
+                            client_url: String::new(),
+                            port,
+                            owner,
+                            console_to_stderr: false,
+                            runtime,
+                        },
+                    )
+                    .is_some_and(|worker| {
+                        lock(&self.state)
+                            .remote_owners
+                            .insert(link, (worker, owner));
+                        true
+                    })
+                });
+                if !connected {
+                    lock(&self.state).remove_port(port, &mut out);
+                }
+            }
+        }
+        self.emit(out);
+    }
+
+    /// Queues an outgoing broker message (used by the shared worker code in
+    /// the parent module).
+    pub(crate) fn emit_one(&self, message: RelayOut) {
+        self.emit(vec![message]);
     }
 
     /// Waits until `inbox` has messages or the cluster is idle, at most

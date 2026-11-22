@@ -404,6 +404,16 @@ pub struct Page {
 impl Page {
     /// Creates a page with an empty document, ready to [`Page::feed`].
     pub fn new(options: PageOptions) -> Page {
+        Page::new_with(options, false)
+    }
+
+    /// A page whose runtime is a worker's: its realm gets the slim worker
+    /// binding set (`rustomium_bindings::install_worker`).
+    pub(crate) fn new_worker(options: PageOptions) -> Page {
+        Page::new_with(options, true)
+    }
+
+    fn new_with(options: PageOptions, worker: bool) -> Page {
         let mut rt = Runtime::new_bare();
         let mut dom = Dom::new();
         let document = dom.create_document();
@@ -412,7 +422,11 @@ impl Page {
             d.scripting_enabled = options.scripting;
         }
         let mark = rt.vm_mut().root_stack_mark();
-        let env = rustomium_bindings::install(rt.vm_mut(), dom, &options.url);
+        let env = if worker {
+            rustomium_bindings::install_worker(rt.vm_mut(), dom, &options.url)
+        } else {
+            rustomium_bindings::install(rt.vm_mut(), dom, &options.url)
+        };
         rustomium_bindings::set_document(rt.vm_mut(), &env, document);
         // The installed interfaces, preludes and hooks are reachable from
         // the realm and the GC hooks; drop the install's temporaries.
@@ -705,11 +719,11 @@ impl Page {
     /// Sets the host clock (ms; monotonic).
     pub fn set_time(&mut self, now: f64) {
         let mut st = self.env.state.borrow_mut();
-        if now > st.now {
-            // Keep the high-resolution clock monotonic.
-            let total = st.now + st.now_offset;
+        if now >= st.now {
+            // The high-resolution clock runs in real time from here (it
+            // stays monotonic by itself, see `events::now`).
             st.now = now;
-            st.now_offset = (total - now).max(0.0);
+            st.now_set_at = Some(std::time::Instant::now());
         }
     }
 
@@ -743,8 +757,26 @@ impl Page {
     /// Runs queued tasks and due timers (with a microtask checkpoint after
     /// each) until there is nothing runnable at the current time.
     pub fn run_until_idle(&mut self) {
+        self.run_tasks(None);
+    }
+
+    /// Runs ready tasks like [`Page::run_until_idle`], but returns once
+    /// `budget` has elapsed even if more are ready. A page that keeps
+    /// queueing tasks (a `postMessage` loop, a scheduler yielding through
+    /// `MessageChannel`) never goes idle: the embedder must get back to
+    /// rendering and input between tasks, as browsers do. Returns whether
+    /// tasks are still waiting.
+    pub fn run_for(&mut self, budget: std::time::Duration) -> bool {
+        self.run_tasks(Some(std::time::Instant::now() + budget));
+        !self.shared.halted() && self.has_tasks()
+    }
+
+    fn run_tasks(&mut self, deadline: Option<std::time::Instant>) {
         loop {
             if self.shared.halted() {
+                return;
+            }
+            if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
                 return;
             }
             let mut ran = false;
@@ -973,6 +1005,16 @@ impl Page {
     pub fn focused(&mut self) -> Option<NodeId> {
         let vm = self.rt.vm_mut();
         rustomium_bindings::view::focused(vm)
+    }
+
+    /// A frame of the document was rendered (the "update the rendering"
+    /// steps): intersection and resize observers check their targets
+    /// against the new layout.
+    pub fn notify_rendered(&mut self) {
+        self.guard(|vm, s| {
+            rustomium_bindings::view::call_hook(vm, "rendered", &[])?;
+            loader::microtask_checkpoint(vm, s)
+        });
     }
 
     /// The document was scrolled: fires `scroll`.

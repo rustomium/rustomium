@@ -105,7 +105,7 @@ pub enum NavigationRequest {
 }
 
 /// A `fetch()` / `XMLHttpRequest` request.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NetRequest {
     /// Method (upper-cased for the standard methods).
     pub method: String,
@@ -119,6 +119,9 @@ pub struct NetRequest {
     pub mode: String,
     /// Credentials mode: `omit`, `same-origin`, `include`.
     pub credentials: String,
+    /// Cache mode (Fetch `RequestCache`): `default`, `no-store`, `reload`,
+    /// `no-cache`, `force-cache` or `only-if-cached` (empty: `default`).
+    pub cache: String,
 }
 
 /// A response to a [`NetRequest`].
@@ -182,6 +185,26 @@ pub trait ViewHost: std::fmt::Debug {
         _pseudo: Option<&str>,
     ) -> Vec<(String, String)> {
         Vec::new()
+    }
+    /// One property of [`ViewHost::computed_style`] (or of
+    /// [`ViewHost::computed_style_without_layout`] when `layout` is false):
+    /// `getPropertyValue()` on a computed style declaration. Hosts may
+    /// answer from a cache instead of serializing every property.
+    fn computed_style_property(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+        pseudo: Option<&str>,
+        name: &str,
+        layout: bool,
+    ) -> Option<String> {
+        let all = if layout {
+            self.computed_style(dom, document, node, pseudo)
+        } else {
+            self.computed_style_without_layout(dom, document, node, pseudo)
+        };
+        all.into_iter().find(|(k, _)| k == name).map(|(_, v)| v)
     }
     /// Like [`ViewHost::computed_style`] for a caller that reads no
     /// layout-dependent value (`width`, `height`): the host may skip a
@@ -510,6 +533,33 @@ fn n_style(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Object(vm.new_array(flat)))
 }
 
+/// `styleProp(node, pseudo, layout, name)`: one computed value, or
+/// `undefined` (see [`ViewHost::computed_style_property`]).
+fn n_style_prop(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(node) = node_arg(vm, &c.arg(0)) else {
+        return Ok(Value::Undefined);
+    };
+    let pseudo = match c.arg(1) {
+        Value::String(s) => Some(s.to_rust_string()),
+        _ => None,
+    };
+    let layout = !matches!(c.arg(2), Value::Bool(false));
+    let name = string(vm, &c.arg(3))?;
+    let value = match (host(vm), document(vm)) {
+        (Some(h), Some(doc)) => {
+            let env = env(vm);
+            let dom = env.dom.borrow();
+            if dom.contains(node) && dom.is_connected(node) && dom.node_document(node) == doc {
+                h.computed_style_property(&dom, doc, node, pseudo.as_deref(), &name, layout)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    Ok(value.map_or(Value::Undefined, |v| Value::str(&v)))
+}
+
 fn n_media(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     use rustomium_style::computed::{ColorScheme, Device};
     use rustomium_style::media::{MediaContext, MediaQueryList};
@@ -697,7 +747,8 @@ fn headers_of(vm: &mut Vm, v: &Value) -> JsResult<Vec<(String, String)>> {
     Ok(out)
 }
 
-fn net_request_from_args(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<NetRequest> {
+/// Reads the request arguments; the cache mode is argument `cache_arg`.
+fn net_request_from_args(vm: &mut Vm, c: &CallCtx<'_>, cache_arg: usize) -> JsResult<NetRequest> {
     let method = string(vm, &c.arg(0))?;
     let url = string(vm, &c.arg(1))?;
     let headers = headers_of(vm, &c.arg(2))?;
@@ -710,6 +761,10 @@ fn net_request_from_args(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<NetRequest> {
         Value::String(s) => s.to_rust_string(),
         _ => "same-origin".into(),
     };
+    let cache = match c.arg(cache_arg) {
+        Value::String(s) => s.to_rust_string(),
+        _ => "default".into(),
+    };
     Ok(NetRequest {
         method,
         url,
@@ -717,14 +772,15 @@ fn net_request_from_args(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<NetRequest> {
         body,
         mode,
         credentials,
+        cache,
     })
 }
 
-/// `N.net(method, url, headers, body, mode, credentials, callback)`:
-/// starts a request; returns its id. `callback(error, response)` is called
-/// from a task later (`deliver_net_response`).
+/// `N.net(method, url, headers, body, mode, credentials, callback,
+/// cache)`: starts a request; returns its id. `callback(error, response)`
+/// is called from a task later (`deliver_net_response`).
 fn n_net(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
-    let request = net_request_from_args(vm, c)?;
+    let request = net_request_from_args(vm, c, 7)?;
     let callback = c.arg(6);
     let env = env(vm);
     let id = {
@@ -745,10 +801,10 @@ fn n_net(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Number(id as f64))
 }
 
-/// `N.netSync(method, url, headers, body, mode, credentials)`: a blocking
-/// request; returns a response object or throws a string.
+/// `N.netSync(method, url, headers, body, mode, credentials, cache)`: a
+/// blocking request; returns a response object or throws a string.
 fn n_net_sync(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
-    let request = net_request_from_args(vm, c)?;
+    let request = net_request_from_args(vm, c, 6)?;
     let result = match host(vm) {
         Some(h) => h.net_request_sync(request),
         None => Err("network requests are not available".into()),
@@ -1094,6 +1150,7 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("metrics", 1, n_metrics),
     ("hit", 2, n_hit),
     ("style", 2, n_style),
+    ("styleProp", 4, n_style_prop),
     ("media", 1, n_media),
     ("resolve", 2, n_resolve),
     ("parseUrl", 2, n_parse_url),
@@ -1119,8 +1176,24 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("inert", 1, crate::editing::n_inert),
 ];
 
-/// Runs [`PRELUDE`] in the current realm.
+/// Runs [`PRELUDE`] and the other window preludes in the current realm.
 pub(crate) fn install_prelude(vm: &mut Vm) {
+    run_main_prelude(vm);
+    crate::dom::forms::install_forms_prelude(vm);
+    crate::crypto::install_crypto_prelude(vm);
+    crate::fonts::install_fonts_prelude(vm);
+    crate::frames::install_frames_prelude(vm);
+    crate::editing::install_editing_prelude(vm);
+    crate::compat::install_compat_prelude(vm);
+    crate::cookies::install_cookies_prelude(vm);
+    crate::streams::install_streams_prelude(vm);
+    crate::storage::install_storage_prelude(vm);
+    crate::workers::install_workers_prelude(vm);
+}
+
+/// Runs [`PRELUDE`] alone in the current realm (worker realms run it with
+/// a subset of the other preludes, see `workers::scope`).
+pub(crate) fn run_main_prelude(vm: &mut Vm) {
     let natives = vm.new_object();
     vm.root(&Value::Object(natives));
     for &(name, len, f) in NATIVES {
@@ -1154,16 +1227,6 @@ pub(crate) fn install_prelude(vm: &mut Vm) {
             crate::dom::window::console_message(vm, "error", &format!("prelude failed: {msg}"));
         }
     }
-    crate::dom::forms::install_forms_prelude(vm);
-    crate::crypto::install_crypto_prelude(vm);
-    crate::fonts::install_fonts_prelude(vm);
-    crate::frames::install_frames_prelude(vm);
-    crate::editing::install_editing_prelude(vm);
-    crate::compat::install_compat_prelude(vm);
-    crate::cookies::install_cookies_prelude(vm);
-    crate::streams::install_streams_prelude(vm);
-    crate::storage::install_storage_prelude(vm);
-    crate::workers::install_workers_prelude(vm);
 }
 
 /// Runs a prelude module (`(function (N) { ... })`) with its natives in

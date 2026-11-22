@@ -285,6 +285,20 @@ impl ViewHost for RendererView {
             .computed_style_with(dom, document, node, pseudo, false)
     }
 
+    fn computed_style_property(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+        pseudo: Option<&str>,
+        name: &str,
+        layout: bool,
+    ) -> Option<String> {
+        self.engine
+            .borrow_mut()
+            .computed_style_property(dom, document, node, pseudo, name, layout)
+    }
+
     fn navigate(&self, request: NavigationRequest) {
         self.outbox.borrow_mut().navigations.push(request);
     }

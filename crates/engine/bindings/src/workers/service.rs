@@ -36,8 +36,19 @@
 //! - **Fetch.** [`ServiceWorkers::dispatch_fetch`] queues a `FetchEvent` in
 //!   the controlling version's thread and calls back with the response
 //!   (`respondWith`), `None` (fall back to the network) or an error. The
-//!   renderer routes navigations and the requests of controlled pages
-//!   through it.
+//!   renderer routes navigations (top-level and `iframe`) and the requests
+//!   of controlled pages through it. With navigation preload enabled
+//!   ([`ServiceWorkers::navigation_preload`]) the embedder fetches the
+//!   navigation in parallel and hands the response to the event's
+//!   `preloadResponse` ([`ServiceWorkers::deliver_preload`]).
+//! - **Timeouts.** An `install`, `activate` or `fetch` event that is not
+//!   settled within the event timeout ([`EVENT_TIMEOUT`],
+//!   [`ServiceWorkers::set_event_timeout`]) terminates the worker (a
+//!   handler stuck in a loop is interrupted): its unanswered fetches fall
+//!   back to the network and its lifecycle events fail.
+//! - **Scope.** The maximum scope is the script's directory, or the path
+//!   of its `Service-Worker-Allowed` response header (checked when the
+//!   script arrives, [`script_loaded`]).
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -56,6 +67,10 @@ use crate::view::{NetRequest, NetResponse};
 
 /// How often a registration is checked for updates on navigation.
 pub const UPDATE_INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// How long an `install`, `activate` or `fetch` event may stay unsettled
+/// before the service worker is terminated.
+pub const EVENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Persists registrations (implemented by the embedder over its storage
 /// service).
@@ -161,6 +176,10 @@ struct Registration {
     waiting: Option<u64>,
     active: Option<u64>,
     last_update_check: i64,
+    /// Navigation preload is enabled.
+    preload: bool,
+    /// The `Service-Worker-Navigation-Preload` header value.
+    preload_header: String,
 }
 
 #[derive(Debug, Clone)]
@@ -201,6 +220,9 @@ struct Registry {
     seq: u64,
 }
 
+/// Event deadlines (when, token) and the watchdog's wake-up.
+type Deadlines = (Mutex<Vec<(std::time::Instant, u64)>>, std::sync::Condvar);
+
 /// The service worker registry of a renderer (see the module docs).
 pub struct ServiceWorkers {
     state: Mutex<Registry>,
@@ -209,6 +231,10 @@ pub struct ServiceWorkers {
     environment: Mutex<Option<Arc<dyn WorkerEnvironment>>>,
     store: Mutex<Option<Arc<dyn RegistrationStore>>>,
     console_to_stderr: AtomicBool,
+    /// Event deadlines: (when, token).
+    deadlines: Arc<Deadlines>,
+    timeout: Mutex<std::time::Duration>,
+    watchdog: AtomicBool,
 }
 
 impl std::fmt::Debug for ServiceWorkers {
@@ -370,6 +396,8 @@ impl Registry {
                 .iter()
                 .map(|r| (r.url.clone(), r.content_type.clone(), r.body.clone()))
                 .collect(),
+            navigation_preload: reg.preload,
+            preload_header: reg.preload_header.clone(),
         })
     }
 }
@@ -384,6 +412,9 @@ impl ServiceWorkers {
             environment: Mutex::new(None),
             store: Mutex::new(None),
             console_to_stderr: AtomicBool::new(false),
+            deadlines: Arc::default(),
+            timeout: Mutex::new(EVENT_TIMEOUT),
+            watchdog: AtomicBool::new(false),
         })
     }
 
@@ -415,6 +446,77 @@ impl ServiceWorkers {
     /// Echo service workers' console output to stderr.
     pub fn set_console_to_stderr(&self, on: bool) {
         self.console_to_stderr.store(on, Ordering::Relaxed);
+    }
+
+    /// Sets how long an event may stay unsettled before the worker is
+    /// terminated (default [`EVENT_TIMEOUT`]).
+    pub fn set_event_timeout(&self, timeout: std::time::Duration) {
+        *lock(&self.timeout) = timeout;
+    }
+
+    /// Watches the deadline of the event `token` (a watchdog thread per
+    /// registry, started on first use, terminates workers that miss one).
+    fn watch(self: &Arc<Self>, token: u64) {
+        let due = std::time::Instant::now() + *lock(&self.timeout);
+        let (list, cv) = &*self.deadlines;
+        lock(list).push((due, token));
+        cv.notify_all();
+        if self.watchdog.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let weak = Arc::downgrade(self);
+        let deadlines = self.deadlines.clone();
+        let spawned = std::thread::Builder::new()
+            .name("rustomium-sw-watchdog".into())
+            .spawn(move || {
+                let (list, cv) = &*deadlines;
+                loop {
+                    let mut l = lock(list);
+                    let now = std::time::Instant::now();
+                    let expired: Vec<u64> = l
+                        .iter()
+                        .filter(|(due, _)| *due <= now)
+                        .map(|(_, t)| *t)
+                        .collect();
+                    l.retain(|(due, _)| *due > now);
+                    let next = l.iter().map(|(due, _)| *due).min();
+                    drop(l);
+                    let Some(sw) = weak.upgrade() else { return };
+                    for token in expired {
+                        sw.event_timed_out(token);
+                    }
+                    drop(sw);
+                    let wait = next.map_or(std::time::Duration::from_secs(1), |d| {
+                        d.saturating_duration_since(std::time::Instant::now())
+                    });
+                    let l = lock(list);
+                    let _ = cv.wait_timeout(l, wait.max(std::time::Duration::from_millis(1)));
+                }
+            });
+        if spawned.is_err() {
+            self.watchdog.store(false, Ordering::Release);
+        }
+    }
+
+    /// The event `token` missed its deadline: if it is still pending, its
+    /// worker is terminated (the worker's thread then fails its events and
+    /// sends its fetches to the network, see [`worker_stopped`]).
+    fn event_timed_out(&self, token: u64) {
+        let control = {
+            let mut st = lock(&self.state);
+            let version = match st.pending.get(&token) {
+                Some(Pending::Lifecycle { version, .. } | Pending::Fetch { version, .. }) => {
+                    *version
+                }
+                None => return,
+            };
+            st.versions
+                .get_mut(&version)
+                .and_then(|v| v.running.as_ref().map(|(_, c)| c.clone()))
+        };
+        if let Some(c) = control {
+            c.terminate();
+        }
     }
 
     /// Uses `agent`'s spawner and (explicitly set) environment for service
@@ -464,6 +566,7 @@ impl ServiceWorkers {
                         url: r.script.0,
                         content_type: r.script.1,
                         body: r.script.2,
+                        service_worker_allowed: None,
                     }),
                     imported: r
                         .imported
@@ -472,6 +575,7 @@ impl ServiceWorkers {
                             url,
                             content_type,
                             body,
+                            service_worker_allowed: None,
                         })
                         .collect(),
                     running: None,
@@ -491,6 +595,12 @@ impl ServiceWorkers {
                 waiting: None,
                 active: Some(ver_id),
                 last_update_check: r.last_update_check,
+                preload: r.navigation_preload,
+                preload_header: if r.preload_header.is_empty() {
+                    "true".into()
+                } else {
+                    r.preload_header
+                },
             });
         }
     }
@@ -683,6 +793,9 @@ impl ServiceWorkers {
                     kind: kind.to_owned(),
                     token,
                 }));
+                if let Some(me) = lock(&cluster.services).clone() {
+                    me.watch(token);
+                }
             }
             None => {
                 st.pending.remove(&token);
@@ -786,19 +899,36 @@ impl ServiceWorkers {
         navigate: bool,
         callback: FetchCallback,
     ) {
+        self.dispatch_fetch_with_preload(version, request, client, navigate, false, callback);
+    }
+
+    /// Like [`ServiceWorkers::dispatch_fetch`]; with `preload`, the event's
+    /// `preloadResponse` waits for [`ServiceWorkers::deliver_preload`] with
+    /// the returned token. Returns `None` when the event was not dispatched
+    /// (the callback already got `None`).
+    pub fn dispatch_fetch_with_preload(
+        &self,
+        version: u64,
+        request: NetRequest,
+        client: String,
+        navigate: bool,
+        preload: bool,
+        callback: FetchCallback,
+    ) -> Option<u64> {
         let Some(cluster) = self.cluster.upgrade() else {
             callback(None);
-            return;
+            return None;
         };
         let token = cluster.next_id();
         let mut st = lock(&self.state);
         let Some(inbox) = self.ensure_running(&mut st, version) else {
             drop(st);
             callback(None);
-            return;
+            return None;
         };
         st.pending
             .insert(token, Pending::Fetch { version, callback });
+        drop(st);
         let resulting_client = if navigate {
             format!("{:016x}-nav", token)
         } else {
@@ -810,7 +940,42 @@ impl ServiceWorkers {
             client,
             navigate,
             resulting_client,
+            preload,
         }));
+        if let Some(me) = lock(&cluster.services).clone() {
+            me.watch(token);
+        }
+        Some(token)
+    }
+
+    /// The navigation preload header value of `version`'s registration, if
+    /// navigation preload is enabled (the embedder then fetches the
+    /// navigation with `Service-Worker-Navigation-Preload: <value>` in
+    /// parallel with the fetch event).
+    pub fn navigation_preload(&self, version: u64) -> Option<String> {
+        let st = lock(&self.state);
+        let reg = st.reg(st.versions.get(&version)?.registration)?;
+        reg.preload.then(|| reg.preload_header.clone())
+    }
+
+    /// The navigation preload response for the fetch event `token` (`None`:
+    /// the preload failed; `preloadResponse` resolves with `undefined`).
+    pub fn deliver_preload(&self, token: u64, response: Option<NetResponse>) {
+        let inbox = {
+            let st = lock(&self.state);
+            let Some(Pending::Fetch { version, .. }) = st.pending.get(&token) else {
+                return;
+            };
+            st.versions
+                .get(version)
+                .and_then(|v| v.running.as_ref().map(|(i, _)| i.clone()))
+        };
+        if let Some(inbox) = inbox {
+            inbox.push(AgentMessage::Service(ServiceMessage::Preload {
+                token,
+                response,
+            }));
+        }
     }
 
     /// Soft update (on navigation): checks the registration of `url` for a
@@ -918,6 +1083,24 @@ pub fn script_loaded(agent: &AgentContext, script: &ScriptResponse) {
         return;
     }
     let reg_id = v.registration;
+    // The maximum scope: the script's directory, or the path of its
+    // `Service-Worker-Allowed` header (resolved against the script URL;
+    // it must stay same-origin).
+    let scope = st.reg(reg_id).map(|r| r.scope.clone()).unwrap_or_default();
+    if let Err(message) = max_scope_allows(
+        &script.url,
+        script.service_worker_allowed.as_deref(),
+        &scope,
+    ) {
+        sw.finish_job(&mut st, version, Err(("SecurityError".into(), message)));
+        if let Some(v) = st.versions.remove(&version)
+            && let Some((_, c)) = v.running
+        {
+            c.terminate();
+        }
+        sw.remove_if_empty(&mut st, reg_id);
+        return;
+    }
     let identical = st
         .reg(reg_id)
         .and_then(|r| {
@@ -941,6 +1124,41 @@ pub fn script_loaded(agent: &AgentContext, script: &ScriptResponse) {
     }
     if let Some(v) = st.versions.get_mut(&version) {
         v.script = Some(script.clone());
+    }
+}
+
+/// Checks a registration's scope against the maximum scope of its script
+/// at `script_url` (with the `Service-Worker-Allowed` header value, if
+/// any); `Err` is the `SecurityError` message.
+fn max_scope_allows(script_url: &str, allowed: Option<&str>, scope: &str) -> Result<(), String> {
+    let script = rustomium_url::Url::parse(script_url)
+        .map_err(|_| "Failed to register a ServiceWorker: Invalid script URL.".to_owned())?;
+    let max = match allowed.map(str::trim).filter(|a| !a.is_empty()) {
+        Some(a) => {
+            let u = script.join(a).map_err(|_| {
+                format!("Failed to register a ServiceWorker: The Service-Worker-Allowed header value '{a}' is invalid.")
+            })?;
+            if u.origin() != script.origin() {
+                return Err(format!(
+                    "Failed to register a ServiceWorker: The Service-Worker-Allowed header value '{a}' is not same-origin with the script."
+                ));
+            }
+            u.pathname().to_owned()
+        }
+        None => script
+            .join("./")
+            .map(|u| u.pathname().to_owned())
+            .unwrap_or_default(),
+    };
+    let scope_path = rustomium_url::Url::parse(scope)
+        .map(|u| u.pathname().to_owned())
+        .unwrap_or_default();
+    if scope_path.starts_with(&max) {
+        Ok(())
+    } else {
+        Err(format!(
+            "Failed to register a ServiceWorker: The path of the provided scope ('{scope_path}') is not under the max scope allowed ('{max}'). Adjust the scope, move the Service Worker script, or use the Service-Worker-Allowed HTTP header to allow the scope."
+        ))
     }
 }
 
@@ -1220,6 +1438,22 @@ fn ensure_client(vm: &mut Vm, agent: &AgentContext, sw: &ServiceWorkers) -> Stri
     id
 }
 
+/// Makes the current window realm a service worker client at start-up
+/// (its controller is decided now, as at its creation), without loading
+/// the workers prelude (see `super::install_workers_prelude`): `http(s)`
+/// documents in a secure context.
+pub(crate) fn become_client_at_startup(vm: &mut Vm) {
+    let Some(agent) = super::agent(vm) else {
+        return;
+    };
+    let origin = realm_origin(vm);
+    if !trustworthy(&origin) {
+        return;
+    }
+    let sw = registry_of(&agent);
+    ensure_client(vm, &agent, &sw);
+}
+
 fn need(vm: &mut Vm) -> JsResult<Rc<AgentContext>> {
     super::need_agent(vm)
 }
@@ -1297,22 +1531,9 @@ pub(crate) fn n_register(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             "Failed to register a ServiceWorker: The origin of the script or scope does not match the current origin.",
         ));
     }
-    // The maximum scope is the script's directory (Service-Worker-Allowed
-    // is not supported).
+    // The maximum scope (the script's directory, or its
+    // Service-Worker-Allowed header) is checked when the script arrives.
     let script_href = without_fragment(&script_url.href());
-    let max_scope = script_url
-        .join("./")
-        .map(|u| u.pathname().to_owned())
-        .unwrap_or_default();
-    if !scope.pathname().starts_with(&max_scope) {
-        return Err(security_error(
-            vm,
-            &format!(
-                "Failed to register a ServiceWorker: The path of the provided scope ('{}') is not under the max scope allowed ('{max_scope}').",
-                scope.pathname()
-            ),
-        ));
-    }
     let scope_href = without_fragment(&scope.href());
     let realm = vm.realm;
     ensure_client(vm, &agent, &sw);
@@ -1367,6 +1588,8 @@ pub(crate) fn n_register(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
                 waiting: None,
                 active: None,
                 last_update_check: 0,
+                preload: false,
+                preload_header: "true".into(),
             });
             id
         }
@@ -1500,6 +1723,59 @@ pub(crate) fn n_call(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
                 }));
             }
             Ok(Value::Bool(true))
+        }
+        // NavigationPreloadManager: [enabled, header value] of a
+        // registration; `enable`/`disable` need an active worker.
+        "preloadState" | "preloadEnable" | "preloadDisable" | "preloadHeader" => {
+            let reg_id = super::id_arg(vm, &c.arg(1))?;
+            let header = match op.as_str() {
+                "preloadHeader" => Some(string(vm, &c.arg(2))?),
+                _ => None,
+            };
+            let mut st = lock(&sw.state);
+            let Some(r) = st.reg(reg_id) else {
+                drop(st);
+                return Err(crate::rt::dom_exception(
+                    vm,
+                    "InvalidStateError",
+                    "The registration was unregistered.",
+                ));
+            };
+            let has_active = r.active.is_some();
+            if matches!(op.as_str(), "preloadEnable" | "preloadDisable") && !has_active {
+                drop(st);
+                return Err(crate::rt::dom_exception(
+                    vm,
+                    "InvalidStateError",
+                    "The registration does not have an active worker.",
+                ));
+            }
+            let origin = r.origin.clone();
+            if let Some(reg) = st.reg_mut(reg_id) {
+                match op.as_str() {
+                    "preloadEnable" => reg.preload = true,
+                    "preloadDisable" => reg.preload = false,
+                    _ => {}
+                }
+                if let Some(h) = header {
+                    reg.preload_header = h;
+                }
+            }
+            let (enabled, value) = st
+                .reg(reg_id)
+                .map(|r| (r.preload, r.preload_header.clone()))
+                .unwrap_or_default();
+            if op != "preloadState"
+                && let Some(store) = lock(&sw.store).clone()
+                && let Some(reg) = st.reg(reg_id)
+                && let Some(rec) = st.record(reg)
+            {
+                store.save(&origin, rec);
+            }
+            drop(st);
+            Ok(Value::Object(
+                vm.new_array(vec![Value::Bool(enabled), Value::str(&value)]),
+            ))
         }
         // The service worker global's own registration and worker.
         "registration" => {
@@ -1842,8 +2118,11 @@ pub(crate) fn handle_message(vm: &mut Vm, agent: &Rc<AgentContext>, m: ServiceMe
             client,
             navigate,
             resulting_client,
+            preload,
         } => {
             let req = request_value(vm, &request);
+            // [resultingClientId, preload expected]
+            let extra = vm.new_array(vec![Value::str(&resulting_client), Value::Bool(preload)]);
             deliver(
                 vm,
                 main,
@@ -1853,8 +2132,34 @@ pub(crate) fn handle_message(vm: &mut Vm, agent: &Rc<AgentContext>, m: ServiceMe
                     req,
                     Value::str(&client),
                     Value::Bool(navigate),
-                    Value::str(&resulting_client),
+                    Value::Object(extra),
                 ],
+            );
+        }
+        ServiceMessage::Preload { token, response } => {
+            let r = match response {
+                Some(r) => {
+                    let headers: Vec<Value> = r
+                        .headers
+                        .iter()
+                        .flat_map(|(k, v)| [Value::str(k), Value::str(v)])
+                        .collect();
+                    let headers = Value::Object(vm.new_array(headers));
+                    let body = super::array_buffer(vm, r.body);
+                    Value::Object(vm.new_array(vec![
+                        Value::Number(f64::from(r.status)),
+                        Value::str(&r.status_text),
+                        headers,
+                        body,
+                        Value::str(&r.url),
+                    ]))
+                }
+                None => Value::Null,
+            };
+            deliver(
+                vm,
+                main,
+                vec![Value::str("sw-preload"), Value::Number(token as f64), r],
             );
         }
         ServiceMessage::Message { message, client } => {
@@ -2015,6 +2320,8 @@ mod tests {
                 waiting: None,
                 active: None,
                 last_update_check: 0,
+                preload: false,
+                preload_header: "true".into(),
             });
         }
         assert_eq!(
@@ -2029,5 +2336,21 @@ mod tests {
         assert_eq!(st.matching("https://b.test/").map(|r| r.id), None);
         assert!(trustworthy("https://a.test/") && trustworthy("http://localhost:8000/"));
         assert!(!trustworthy("http://a.test/"));
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::max_scope_allows;
+
+    #[test]
+    fn service_worker_allowed_widens_the_maximum_scope() {
+        let script = "https://a.test/js/sw.js";
+        assert!(max_scope_allows(script, None, "https://a.test/js/app/").is_ok());
+        assert!(max_scope_allows(script, None, "https://a.test/").is_err());
+        assert!(max_scope_allows(script, Some("/"), "https://a.test/").is_ok());
+        assert!(max_scope_allows(script, Some("../allowed"), "https://a.test/allowed/x").is_ok());
+        assert!(max_scope_allows(script, Some("../allowed"), "https://a.test/other").is_err());
+        assert!(max_scope_allows(script, Some("https://b.test/"), "https://a.test/js/").is_err());
     }
 }

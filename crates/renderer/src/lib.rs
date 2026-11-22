@@ -274,7 +274,12 @@ pub struct RendererHandle {
     broken: Arc<AtomicBool>,
     stats: Arc<Mutex<FrameStats>>,
     lock: Option<SiteLock>,
+    /// Unique among the renderers of this process (see [`RendererHandle::id`]).
+    id: u64,
 }
+
+/// The next [`RendererHandle::id`].
+static NEXT_RENDERER_ID: AtomicU64 = AtomicU64::new(1);
 
 impl fmt::Debug for RendererHandle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -289,6 +294,18 @@ impl RendererHandle {
     /// Sends a message; returns `false` if the renderer is gone.
     pub fn send(&self, msg: ToRenderer) -> bool {
         self.child.endpoint.sender.send(msg).is_ok()
+    }
+
+    /// An id for this renderer, unique within the browser process (the
+    /// browser's message broker keys renderers by it).
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// A sender of messages to this renderer, for browser components that
+    /// talk to it outside its tab (the message broker).
+    pub fn sender(&self) -> rustomium_ipc::Sender<ToRenderer> {
+        self.child.endpoint.sender.clone()
     }
 
     fn next(
@@ -385,6 +402,24 @@ impl RendererHandle {
         let _ = self.child.endpoint.sender.send(ToRenderer::Shutdown);
         self.child.join()
     }
+
+    /// Asks the renderer to exit and waits for it, terminating it if it
+    /// has not exited after `grace` (a renderer stuck in a loop never
+    /// reads the request).
+    pub fn shutdown_within(self, grace: std::time::Duration) -> ChildExit {
+        let killer = self.child.killer();
+        let (done, exited) = mpsc::channel::<()>();
+        let _ = std::thread::Builder::new()
+            .name("rustomium-renderer-reaper".into())
+            .spawn(move || {
+                if let Err(mpsc::RecvTimeoutError::Timeout) = exited.recv_timeout(grace) {
+                    killer.kill();
+                }
+            });
+        let exit = self.shutdown();
+        let _ = done.send(());
+        exit
+    }
 }
 
 fn handle(child: ChildProcess<ToRenderer, FromRenderer>, frames: FrameSlot) -> RendererHandle {
@@ -395,6 +430,7 @@ fn handle(child: ChildProcess<ToRenderer, FromRenderer>, frames: FrameSlot) -> R
         broken: Arc::default(),
         stats: Arc::default(),
         lock: None,
+        id: NEXT_RENDERER_ID.fetch_add(1, Ordering::Relaxed),
     }
 }
 
@@ -590,5 +626,6 @@ pub fn spawn_site_renderer_with_storage(
         broken,
         stats,
         lock: Some(lock),
+        id: NEXT_RENDERER_ID.fetch_add(1, Ordering::Relaxed),
     })
 }

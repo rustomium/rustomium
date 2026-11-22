@@ -466,6 +466,15 @@ impl App {
                             }),
                         );
                     }
+                    TabUpdate::Unresponsive(stuck) => {
+                        state.shell.set_page_notice(
+                            id,
+                            stuck.then(|| {
+                                "This page is not responding. Press Esc or Stop to close it, or wait."
+                                    .to_owned()
+                            }),
+                        );
+                    }
                     TabUpdate::Cursor(c) => {
                         state.shell.set_page_cursor(id, page_cursor(c));
                         let cursor = state.shell.cursor();
@@ -1149,6 +1158,21 @@ impl ApplicationHandler<WakeUp> for App {
                 return;
             }
             wake = Some(deadline);
+        }
+        // Renderer liveness probes (see `Tab::next_probe`).
+        let next_probe = |windows: &[WindowState]| {
+            windows
+                .iter()
+                .flat_map(|w| w.tabs.iter())
+                .filter_map(Tab::next_probe)
+                .min()
+        };
+        if next_probe(&self.windows).is_some_and(|at| at <= Instant::now()) {
+            self.poll_all();
+        }
+        if let Some(at) = next_probe(&self.windows) {
+            let at = at.max(Instant::now() + Duration::from_millis(50));
+            wake = Some(wake.map_or(at, |w| w.min(at)));
         }
         for state in &mut self.windows {
             state.shell.set_time(now);

@@ -44,6 +44,13 @@ pub const MAX_FRAME_DEPTH: usize = 16;
 
 /// Installs the interfaces and the `Window` global object in `realm`.
 pub(crate) fn setup_window_realm(vm: &mut Vm, realm: RealmId) -> ObjRef {
+    // The new browsing context's time origin.
+    let origin = crate::dom::events::clock(vm);
+    env(vm)
+        .state
+        .borrow_mut()
+        .time_origins
+        .insert(realm, origin);
     let saved = vm.realm;
     vm.realm = realm;
     let global = vm.current_realm().global;

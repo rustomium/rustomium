@@ -2,10 +2,12 @@
 //!
 //! Every worker — dedicated, shared or service — runs on its own OS thread
 //! with its own `oxide-js` runtime. A runtime is `!Send`, so the thread
-//! creates it: the worker is a [`Page`] whose window realm is turned into
-//! a worker global scope right away
-//! (`rustomium_bindings::workers::become_worker_scope`: the DOM and
-//! window-only APIs are removed, `WorkerGlobalScope` members added). The
+//! creates it: the worker is a [`Page`] whose realm has the slim worker
+//! binding set (`rustomium_bindings::install_worker`: no DOM, CSSOM or
+//! layout interfaces; IndexedDB, the Cache API and `Blob` load on first
+//! use) and is turned into a worker global scope right away
+//! (`rustomium_bindings::workers::become_worker_scope`: window-only APIs
+//! are removed, `WorkerGlobalScope` members added). The
 //! page machinery gives the worker its event loop: tasks, timers,
 //! microtasks, `fetch()`/XHR, IndexedDB and the Cache API, the step and
 //! heap budgets, and garbage collection independent of every other
@@ -289,6 +291,10 @@ fn run_worker(start: WorkerStart) {
     };
     run_worker_inner(&start, &mut busy);
     start.inbox.close();
+    if start.kind == AgentKind::Shared {
+        // Other renderers' clients reach it no more (see the broker).
+        cluster.worker_exited(&start.inbox);
+    }
     cluster.release_worker();
     drop(busy);
 }
@@ -309,7 +315,7 @@ fn run_worker_inner(start: &WorkerStart, busy: &mut Busy<'_>) {
         origin: start.origin.clone(),
         credentials: start.credentials.clone(),
     };
-    let mut page = Page::new(PageOptions {
+    let mut page = Page::new_worker(PageOptions {
         url: start.url.clone(),
         scripting: true,
         host: Box::new(scripts),
@@ -346,6 +352,9 @@ fn run_worker_inner(start: &WorkerStart, busy: &mut Busy<'_>) {
     page.set_heap_limit(Some(WORKER_HEAP_LIMIT));
     let kind = start.kind;
     page.guard(|vm, _| w::become_worker_scope(vm, kind));
+    // The window-only APIs the scope dropped (and the code only they used)
+    // are garbage now.
+    page.collect_garbage();
     let notify = start.inbox.clone();
     w::set_current_thread_waker(Some(Arc::new(move || notify.notify())));
     rustomium_bindings::storage::set_backend(&page.env, start.environment.storage());
@@ -548,6 +557,7 @@ impl Page {
 #[derive(Debug, Default)]
 pub struct MemoryEnvironment {
     files: Mutex<std::collections::HashMap<String, (String, Vec<u8>)>>,
+    allowed: Mutex<std::collections::HashMap<String, String>>,
 }
 
 impl MemoryEnvironment {
@@ -562,6 +572,15 @@ impl MemoryEnvironment {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(url.to_owned(), (content_type.to_owned(), body.into()));
+    }
+
+    /// Serves the script at `url` with a `Service-Worker-Allowed: value`
+    /// header.
+    pub fn allow_scope(&self, url: &str, value: &str) {
+        self.allowed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(url.to_owned(), value.to_owned());
     }
 
     fn get(&self, url: &str) -> Option<(String, Vec<u8>)> {
@@ -586,6 +605,12 @@ impl WorkerEnvironment for MemoryEnvironment {
             url: request.url.clone(),
             content_type,
             body: String::from_utf8_lossy(&body).into_owned(),
+            service_worker_allowed: self
+                .allowed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&request.url)
+                .cloned(),
         })
     }
 

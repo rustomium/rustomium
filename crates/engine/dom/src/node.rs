@@ -413,6 +413,23 @@ struct Slot {
     node: Option<Node>,
 }
 
+/// A change recorded in the arena's change log (see [`Dom::changes_since`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DomChange {
+    /// The node's own data changed (attributes, character data, element
+    /// state kept in the node).
+    Data(NodeId),
+    /// The node's list of children changed (a child was inserted or
+    /// removed).
+    Children(NodeId),
+    /// The node was inserted into a parent.
+    Inserted(NodeId),
+}
+
+/// Most entries kept in the change log; older changes are forgotten (and
+/// [`Dom::changes_since`] answers `None` for versions before them).
+const MAX_CHANGES: usize = 100_000;
+
 /// An arena holding DOM nodes, possibly of several documents (so nodes can
 /// be adopted between documents without copying).
 #[derive(Debug, Default)]
@@ -421,6 +438,11 @@ pub struct Dom {
     free: Vec<u32>,
     live: usize,
     version: u64,
+    /// Recent changes with the version they produced (oldest first), for
+    /// incremental consumers such as style resolution.
+    changes: Vec<(u64, DomChange)>,
+    /// The log holds every change made after this version.
+    changes_floor: u64,
     /// Form control state (see [`crate::forms`]).
     pub(crate) forms: crate::forms::FormStates,
     /// Shadow roots, slots and custom element state (see [`crate::shadow`]).
@@ -454,9 +476,37 @@ impl Dom {
     }
 
     /// Records a mutation made through means the arena cannot see (it is
-    /// bumped automatically by every mutating accessor).
+    /// bumped automatically by every mutating accessor). Incremental
+    /// consumers cannot tell what changed: [`Dom::changes_since`] answers
+    /// `None` for earlier versions.
     pub fn bump_version(&mut self) {
         self.version = self.version.wrapping_add(1);
+        self.forget_changes();
+    }
+
+    /// The changes made after `version` (oldest first), or `None` if the
+    /// log does not reach back that far or a change was made that it does
+    /// not describe ([`Dom::bump_version`]). Every mutating accessor is
+    /// recorded, so this may include changes that changed nothing.
+    pub fn changes_since(&self, version: u64) -> Option<&[(u64, DomChange)]> {
+        if version < self.changes_floor || version > self.version {
+            return None;
+        }
+        let start = self.changes.partition_point(|(v, _)| *v <= version);
+        Some(&self.changes[start..])
+    }
+
+    fn forget_changes(&mut self) {
+        self.changes.clear();
+        self.changes_floor = self.version;
+    }
+
+    pub(crate) fn record_change(&mut self, change: DomChange) {
+        if self.changes.len() >= MAX_CHANGES {
+            self.forget_changes();
+            return;
+        }
+        self.changes.push((self.version, change));
     }
 
     /// True if `id` refers to a live node.
@@ -487,6 +537,15 @@ impl Dom {
     }
 
     pub(crate) fn node_mut(&mut self, id: NodeId) -> &mut Node {
+        // Recorded with the version the write below produces.
+        self.version = self.version.wrapping_add(1);
+        self.record_change(DomChange::Data(id));
+        self.version = self.version.wrapping_sub(1);
+        self.node_mut_unrecorded(id)
+    }
+
+    /// [`Dom::node_mut`] for tree links: the caller records the change.
+    pub(crate) fn node_mut_unrecorded(&mut self, id: NodeId) -> &mut Node {
         self.version = self.version.wrapping_add(1);
         self.slots
             .get_mut(id.index as usize)

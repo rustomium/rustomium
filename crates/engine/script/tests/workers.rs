@@ -513,3 +513,130 @@ fn close_ends_the_worker() {
     assert_eq!(alive, 1, "{}", lines(&out));
     assert!(!out.contains(&"after close".to_owned()), "{}", lines(&out));
 }
+
+#[test]
+fn window_realms_load_the_workers_prelude_on_first_use() {
+    let (mut page, _env) = page_with(&[]);
+    let out = run(
+        &mut page,
+        r#"<script>
+        const d = Object.getOwnPropertyDescriptor(window, 'MessageChannel');
+        const lazy = typeof d.get === 'function';
+        const inNav = 'serviceWorker' in navigator;
+        const ch = new MessageChannel();
+        const after = Object.getOwnPropertyDescriptor(window, 'MessageChannel');
+        ch.port2.onmessage = (e) => {
+          console.log([lazy, inNav, 'value' in after, typeof Worker, typeof BroadcastChannel,
+            e.data, ch.port1 instanceof MessagePort].join(' '));
+          console.log('DONE');
+        };
+        ch.port1.postMessage('ping');
+        </script>"#,
+    );
+    assert!(
+        out.contains(&"true true true function function ping true".to_owned()),
+        "{}",
+        lines(&out)
+    );
+}
+
+#[test]
+fn worker_realms_have_the_slim_binding_set() {
+    let (mut page, _env) = page_with(&[(
+        "slim.js",
+        r#"
+        const before = Object.getOwnPropertyDescriptor(self, 'Blob');
+        postMessage([
+          typeof before.get, typeof Node, typeof HTMLElement, typeof CSSStyleDeclaration,
+          typeof getComputedStyle, new Blob(['abc']).size, typeof new Blob([]).stream,
+          typeof indexedDB.open, typeof caches.open, typeof navigator.storage.estimate,
+          typeof performance.mark, typeof FormData, typeof structuredClone, typeof MessageEvent,
+          typeof crypto.subtle, typeof ReadableStream,
+        ].join('|'));
+        "#,
+    )]);
+    let out = run(
+        &mut page,
+        "<script>new Worker('slim.js').onmessage = (e) => { console.log(e.data); console.log('DONE'); };</script>",
+    );
+    let expected = "function|undefined|undefined|undefined|undefined|3|function|function|function|function|function|function|function|function|object|function";
+    assert!(out.contains(&expected.to_owned()), "{}", lines(&out));
+}
+
+/// The process working set in bytes (Windows: through PowerShell; Linux:
+/// `/proc/self/status`).
+fn working_set() -> Option<u64> {
+    if cfg!(windows) {
+        let out = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                &format!("(Get-Process -Id {}).WorkingSet64", std::process::id()),
+            ])
+            .output()
+            .ok()?;
+        String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+    } else {
+        let s = std::fs::read_to_string("/proc/self/status").ok()?;
+        let line = s.lines().find(|l| l.starts_with("VmRSS:"))?;
+        let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+        Some(kb * 1024)
+    }
+}
+
+/// Measurements for the worker layer (run manually, in release:
+/// `cargo test --release -p rustomium-script --test workers -- --ignored
+/// --nocapture worker_cost_report`): the page start-up time and the
+/// working set of 20 idle workers.
+#[test]
+#[ignore = "measurement, run manually"]
+fn worker_cost_report() {
+    // Page start-up: a page that never touches workers.
+    const PAGES: u32 = 40;
+    let mut warm = Page::new(PageOptions {
+        url: format!("{ORIGIN}/index.html"),
+        ..PageOptions::default()
+    });
+    warm.load("<p>warm</p>", 1000.0);
+    drop(warm);
+    let t = Instant::now();
+    for _ in 0..PAGES {
+        let mut p = Page::new(PageOptions {
+            url: format!("{ORIGIN}/index.html"),
+            ..PageOptions::default()
+        });
+        p.load("<p>x</p><script>document.title = 'x';</script>", 1000.0);
+    }
+    let per_page = t.elapsed().as_secs_f64() * 1000.0 / f64::from(PAGES);
+    println!("page start-up (Page::new + tiny document): {per_page:.2} ms/page");
+    let t = Instant::now();
+    for _ in 0..PAGES {
+        let p = Page::new(PageOptions {
+            url: format!("{ORIGIN}/index.html"),
+            ..PageOptions::default()
+        });
+        drop(p);
+    }
+    let per_page = t.elapsed().as_secs_f64() * 1000.0 / f64::from(PAGES);
+    println!("Page::new + drop: {per_page:.2} ms/page");
+
+    // Memory of N idle workers.
+    const N: usize = 20;
+    let (mut page, _env) = page_with(&[("idle.js", "postMessage('ready');")]);
+    std::thread::sleep(Duration::from_millis(300));
+    let before = working_set().unwrap_or(0);
+    let out = run(
+        &mut page,
+        &format!(
+            "<script>let n = 0; window.ws = []; for (let i = 0; i < {N}; i++) {{ const w = new Worker('idle.js'); ws.push(w); w.onmessage = () => {{ if (++n === {N}) console.log('DONE'); }}; }}</script>"
+        ),
+    );
+    assert!(out.contains(&"DONE".to_owned()), "{}", lines(&out));
+    std::thread::sleep(Duration::from_millis(500));
+    let after = working_set().unwrap_or(0);
+    let delta = after.saturating_sub(before) as f64 / (1024.0 * 1024.0);
+    println!(
+        "{N} idle workers: working set +{delta:.1} MiB ({:.2} MiB per worker)",
+        delta / N as f64
+    );
+}

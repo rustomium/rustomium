@@ -1089,14 +1089,19 @@ fn execute_script(
     let nesting = {
         let mut st = s.state.borrow_mut();
         st.script_nesting -= 1;
-        st.current_script.pop();
         st.script_nesting
     };
-    r?;
-    if nesting == 0 {
-        microtask_checkpoint(vm, s)?;
-    }
-    Ok(())
+    // "Clean up after running script" performs the microtask checkpoint
+    // inside "execute the script element", before `currentScript` is
+    // restored: promise jobs queued by the script still see it (bundlers
+    // such as Turbopack read `document.currentScript` from a microtask).
+    // https://html.spec.whatwg.org/#execute-the-script-element
+    let r = match r {
+        Ok(()) if nesting == 0 => microtask_checkpoint(vm, s),
+        other => other,
+    };
+    s.state.borrow_mut().current_script.pop();
+    r
 }
 
 /// Evaluates a classic script, reporting exceptions (halts propagate).

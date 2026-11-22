@@ -338,19 +338,21 @@ impl Dom {
             None => self.last_child(parent),
         };
         {
-            let n = self.node_mut(node);
+            let n = self.node_mut_unrecorded(node);
             n.parent = Some(parent);
             n.prev_sibling = prev;
             n.next_sibling = child;
         }
         match prev {
-            Some(p) => self.node_mut(p).next_sibling = Some(node),
-            None => self.node_mut(parent).first_child = Some(node),
+            Some(p) => self.node_mut_unrecorded(p).next_sibling = Some(node),
+            None => self.node_mut_unrecorded(parent).first_child = Some(node),
         }
         match child {
-            Some(c) => self.node_mut(c).prev_sibling = Some(node),
-            None => self.node_mut(parent).last_child = Some(node),
+            Some(c) => self.node_mut_unrecorded(c).prev_sibling = Some(node),
+            None => self.node_mut_unrecorded(parent).last_child = Some(node),
         }
+        self.record_change(crate::node::DomChange::Children(parent));
+        self.record_change(crate::node::DomChange::Inserted(node));
     }
 
     /// Detaches `node` from its parent.
@@ -359,20 +361,21 @@ impl Dom {
             self.ranges_before_remove(node, parent);
         }
         let (parent, prev, next) = {
-            let n = self.node_mut(node);
+            let n = self.node_mut_unrecorded(node);
             let Some(parent) = n.parent.take() else {
                 return;
             };
             (parent, n.prev_sibling.take(), n.next_sibling.take())
         };
         match prev {
-            Some(p) => self.node_mut(p).next_sibling = next,
-            None => self.node_mut(parent).first_child = next,
+            Some(p) => self.node_mut_unrecorded(p).next_sibling = next,
+            None => self.node_mut_unrecorded(parent).first_child = next,
         }
         match next {
-            Some(n) => self.node_mut(n).prev_sibling = prev,
-            None => self.node_mut(parent).last_child = prev,
+            Some(n) => self.node_mut_unrecorded(n).prev_sibling = prev,
+            None => self.node_mut_unrecorded(parent).last_child = prev,
         }
+        self.record_change(crate::node::DomChange::Children(parent));
     }
 
     /// Frees `root` and all its inclusive descendants (and their template

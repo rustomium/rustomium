@@ -428,3 +428,57 @@ fn img_load_and_error_events_and_preloading() {
     );
     let _ = r.shutdown();
 }
+
+#[test]
+fn a_page_that_never_goes_idle_still_answers_and_renders() {
+    // Regression test for pages freezing their tab: tasks that keep
+    // queueing tasks used to keep the renderer in its event loop forever
+    // (no frames, no input, no answer to the browser's liveness probes).
+    let r = renderer(true);
+    // The page keeps changing, so it never counts as settled: wait for
+    // its load event instead.
+    assert!(r.send(ToRenderer::Resize(VIEWPORT)));
+    assert!(r.send(ToRenderer::Navigate {
+        id: NavigationId(1),
+        url: page_url("task-flood.html"),
+    }));
+    let (msgs, _) = wait_for(
+        &r,
+        Duration::from_secs(30),
+        |m| matches!(m, FromRenderer::Title(t) if t == "flooding"),
+    );
+    assert_eq!(title_of(&msgs).as_deref(), Some("flooding"));
+    for seq in 1..=3 {
+        let sent = Instant::now();
+        assert!(r.send(ToRenderer::Ping(seq)));
+        let (msgs, _) = wait_for(
+            &r,
+            Duration::from_secs(10),
+            |m| matches!(m, FromRenderer::Pong(s) if *s == seq),
+        );
+        assert!(
+            msgs.iter()
+                .any(|m| matches!(m, FromRenderer::Pong(s) if *s == seq)),
+            "probe {seq} was not answered"
+        );
+        assert!(
+            sent.elapsed() < Duration::from_secs(3),
+            "probe {seq} took {:?}",
+            sent.elapsed()
+        );
+    }
+    // Frames keep coming while the page runs.
+    let (_, frame) = wait_for(&r, Duration::from_secs(10), |m| {
+        matches!(m, FromRenderer::FrameReady { .. })
+    });
+    assert!(frame.is_some(), "no frame while the page keeps running");
+    let _ = r.shutdown();
+}
+
+#[test]
+fn computed_style_has_custom_properties() {
+    let r = renderer(true);
+    let out = load(&r, &page_url("computed-style.html"));
+    assert_eq!(out.title, "12px,2,24px;36px");
+    let _ = r.shutdown();
+}

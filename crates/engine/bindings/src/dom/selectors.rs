@@ -4,6 +4,8 @@
 //! `:scope` is supported by marking the scoping element with a private
 //! attribute for the duration of the match.
 
+use std::rc::Rc;
+
 use rustomium_dom::{DocumentMode, Dom, NodeId};
 use rustomium_style::matching::MatchingContext;
 use rustomium_style::selectors::{
@@ -15,8 +17,36 @@ use crate::rt::{self, JsResult, ObjRef, Vm};
 
 const SCOPE_ATTR: &str = "data-rustomium-scope\u{1}";
 
-fn parse(vm: &mut Vm, text: &str) -> JsResult<Vec<Selector>> {
-    match parse_selector_str(text) {
+/// Most selector texts [`parse`] remembers.
+const MAX_CACHED_SELECTORS: usize = 512;
+
+thread_local! {
+    /// Parsed selector lists by text: pages call `matches()` and
+    /// `querySelectorAll()` with the same few selectors over and over (a
+    /// deep query walks every element with `matches()`).
+    static PARSED: std::cell::RefCell<std::collections::HashMap<String, Option<Rc<[Selector]>>>> =
+        std::cell::RefCell::default();
+}
+
+fn parse_cached(text: &str) -> Option<Rc<[Selector]>> {
+    if let Some(hit) = PARSED.with(|c| c.borrow().get(text).cloned()) {
+        return hit;
+    }
+    let parsed: Option<Rc<[Selector]>> = parse_selector_str(text)
+        .filter(|s| !s.is_empty())
+        .map(Rc::from);
+    PARSED.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.len() >= MAX_CACHED_SELECTORS {
+            c.clear();
+        }
+        c.insert(text.to_owned(), parsed.clone());
+    });
+    parsed
+}
+
+fn parse(vm: &mut Vm, text: &str) -> JsResult<Rc<[Selector]>> {
+    match parse_cached(text) {
         Some(s) if !s.is_empty() => Ok(s),
         _ => Err(rt::dom_exception(
             vm,
@@ -24,6 +54,20 @@ fn parse(vm: &mut Vm, text: &str) -> JsResult<Vec<Selector>> {
             &format!("'{text}' is not a valid selector."),
         )),
     }
+}
+
+/// Whether `list` contains `:scope` (see [`rewrite`]).
+fn uses_scope(list: &[Selector]) -> bool {
+    fn comps(c: &[Component]) -> bool {
+        c.iter().any(|c| match c {
+            Component::Scope => true,
+            Component::Is(l) | Component::Where(l) | Component::Not(l) => uses_scope(l),
+            Component::Has(rel) => rel.iter().any(|r| comps(&r.selector.components)),
+            Component::Nth(n) => n.of.as_deref().is_some_and(uses_scope),
+            _ => false,
+        })
+    }
+    list.iter().any(|s| comps(&s.components))
 }
 
 fn rewrite_list(list: &mut [Selector], found: &mut bool) {
@@ -66,13 +110,17 @@ fn rewrite(comps: &mut [Component], found: &mut bool) {
 fn with_scope<R>(
     vm: &mut Vm,
     scope: NodeId,
-    mut selectors: Vec<Selector>,
+    selectors: Rc<[Selector]>,
     f: impl FnOnce(&Dom, &MatchingContext<'_>, &[Selector]) -> R,
 ) -> R {
     let is_element = with_dom(vm, |d| d.element(scope).is_some());
     let mut found = false;
-    if is_element {
-        rewrite_list(&mut selectors, &mut found);
+    // `:scope` is rewritten on a copy (most selectors have none).
+    let mut selectors = selectors;
+    if is_element && uses_scope(&selectors) {
+        let mut copy = selectors.to_vec();
+        rewrite_list(&mut copy, &mut found);
+        selectors = Rc::from(copy);
     }
     if found {
         with_dom_mut(vm, |d| {

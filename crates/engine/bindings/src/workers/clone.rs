@@ -666,6 +666,403 @@ pub fn to_record(vm: &mut Vm, value: &SerializedValue) -> Value {
     Writer { next_id: 0 }.write(vm, value)
 }
 
+// ------------------------------------------------------------ wire format
+
+/// Deepest nesting the wire format carries: [`encode`] marks deeper values
+/// invalid (the receiver drops the message) and [`decode`] refuses them,
+/// so neither side recurses without bound.
+pub const MAX_WIRE_DEPTH: usize = 128;
+
+/// Encodes a serialized value as bytes, for messages that cross processes
+/// (the browser relays them between renderers without looking inside; see
+/// [`super::remote`]). [`decode`] is the inverse.
+pub fn encode(value: &SerializedValue) -> Vec<u8> {
+    let mut out = Vec::with_capacity(64);
+    put_value(&mut out, value, 0);
+    out
+}
+
+/// Decodes bytes made by [`encode`]; `None` if they are malformed (the
+/// payload came from another process: never trust it).
+pub fn decode(bytes: &[u8]) -> Option<SerializedValue> {
+    let mut r = WireReader { bytes, pos: 0 };
+    let v = r.value(0)?;
+    (r.pos == bytes.len()).then_some(v)
+}
+
+fn put_u64(out: &mut Vec<u8>, mut n: u64) {
+    loop {
+        let b = (n & 0x7f) as u8;
+        n >>= 7;
+        if n == 0 {
+            out.push(b);
+            return;
+        }
+        out.push(b | 0x80);
+    }
+}
+
+fn put_f64(out: &mut Vec<u8>, f: f64) {
+    out.extend_from_slice(&f.to_bits().to_le_bytes());
+}
+
+fn put_bytes(out: &mut Vec<u8>, b: &[u8]) {
+    put_u64(out, b.len() as u64);
+    out.extend_from_slice(b);
+}
+
+fn put_wstr(out: &mut Vec<u8>, s: &[u16]) {
+    put_u64(out, s.len() as u64);
+    for u in s {
+        out.extend_from_slice(&u.to_le_bytes());
+    }
+}
+
+fn put_props(out: &mut Vec<u8>, props: &[(WStr, SerializedValue)], depth: usize) {
+    put_u64(out, props.len() as u64);
+    for (k, v) in props {
+        put_wstr(out, k);
+        put_value(out, v, depth + 1);
+    }
+}
+
+/// The tag of a value nested too deeply (never decoded).
+const TOO_DEEP: u8 = 0xff;
+
+fn put_value(out: &mut Vec<u8>, v: &SerializedValue, depth: usize) {
+    use SerializedValue as S;
+    if depth > MAX_WIRE_DEPTH {
+        out.push(TOO_DEEP);
+        return;
+    }
+    match v {
+        S::Undefined => out.push(0),
+        S::Null => out.push(1),
+        S::Bool(b) => out.push(if *b { 3 } else { 2 }),
+        S::Number(n) => {
+            out.push(4);
+            put_f64(out, *n);
+        }
+        S::BigInt(s) => {
+            out.push(5);
+            put_bytes(out, s.as_bytes());
+        }
+        S::String(s) => {
+            out.push(6);
+            put_wstr(out, s);
+        }
+        S::Ref(id) => {
+            out.push(7);
+            put_u64(out, u64::from(*id));
+        }
+        S::Object(p) => {
+            out.push(8);
+            put_props(out, p, depth);
+        }
+        S::Array(len, p) => {
+            out.push(9);
+            put_u64(out, u64::from(*len));
+            put_props(out, p, depth);
+        }
+        S::Date(t) => {
+            out.push(10);
+            put_f64(out, *t);
+        }
+        S::RegExp(src, flags) => {
+            out.push(11);
+            put_wstr(out, src);
+            put_bytes(out, flags.as_bytes());
+        }
+        S::BooleanObject(b) => out.push(if *b { 13 } else { 12 }),
+        S::NumberObject(n) => {
+            out.push(14);
+            put_f64(out, *n);
+        }
+        S::StringObject(s) => {
+            out.push(15);
+            put_wstr(out, s);
+        }
+        S::BigIntObject(s) => {
+            out.push(16);
+            put_bytes(out, s.as_bytes());
+        }
+        S::Map(entries) => {
+            out.push(17);
+            put_u64(out, entries.len() as u64);
+            for (k, v) in entries {
+                put_value(out, k, depth + 1);
+                put_value(out, v, depth + 1);
+            }
+        }
+        S::Set(items) => {
+            out.push(18);
+            put_u64(out, items.len() as u64);
+            for v in items {
+                put_value(out, v, depth + 1);
+            }
+        }
+        S::ArrayBuffer(b) => {
+            out.push(19);
+            put_bytes(out, b);
+        }
+        S::TypedArray {
+            kind,
+            buffer,
+            offset,
+            length,
+        } => {
+            out.push(20);
+            out.push(*kind);
+            put_value(out, buffer, depth + 1);
+            put_u64(out, *offset);
+            put_u64(out, *length);
+        }
+        S::DataView {
+            buffer,
+            offset,
+            length,
+        } => {
+            out.push(21);
+            put_value(out, buffer, depth + 1);
+            put_u64(out, *offset);
+            put_u64(out, *length);
+        }
+        S::Error {
+            name,
+            message,
+            stack,
+        } => {
+            out.push(22);
+            put_bytes(out, name.as_bytes());
+            for part in [message, stack] {
+                match part {
+                    Some(s) => {
+                        out.push(1);
+                        put_wstr(out, s);
+                    }
+                    None => out.push(0),
+                }
+            }
+        }
+        S::DomException { name, message } => {
+            out.push(23);
+            put_bytes(out, name.as_bytes());
+            put_wstr(out, message);
+        }
+        S::Blob { mime, bytes } => {
+            out.push(24);
+            put_bytes(out, mime.as_bytes());
+            put_bytes(out, bytes);
+        }
+        S::File {
+            name,
+            mime,
+            last_modified,
+            bytes,
+        } => {
+            out.push(25);
+            put_wstr(out, name);
+            put_bytes(out, mime.as_bytes());
+            put_f64(out, *last_modified);
+            put_bytes(out, bytes);
+        }
+        S::Port(i) => {
+            out.push(26);
+            put_u64(out, u64::from(*i));
+        }
+    }
+}
+
+struct WireReader<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl WireReader<'_> {
+    fn byte(&mut self) -> Option<u8> {
+        let b = *self.bytes.get(self.pos)?;
+        self.pos += 1;
+        Some(b)
+    }
+
+    fn u64(&mut self) -> Option<u64> {
+        let mut n = 0u64;
+        for shift in (0..64).step_by(7) {
+            let b = self.byte()?;
+            n |= u64::from(b & 0x7f) << shift;
+            if b & 0x80 == 0 {
+                return Some(n);
+            }
+        }
+        None
+    }
+
+    fn u32(&mut self) -> Option<u32> {
+        u32::try_from(self.u64()?).ok()
+    }
+
+    /// A count of items of at least `unit` bytes each that the remaining
+    /// input can hold.
+    fn len(&mut self, unit: usize) -> Option<usize> {
+        let n = usize::try_from(self.u64()?).ok()?;
+        (n.checked_mul(unit)? <= self.bytes.len() - self.pos).then_some(n)
+    }
+
+    fn f64(&mut self) -> Option<f64> {
+        let b = self.bytes.get(self.pos..self.pos + 8)?;
+        self.pos += 8;
+        Some(f64::from_bits(u64::from_le_bytes(b.try_into().ok()?)))
+    }
+
+    fn bytes(&mut self) -> Option<&[u8]> {
+        let n = self.len(1)?;
+        let b = &self.bytes[self.pos..self.pos + n];
+        self.pos += n;
+        Some(b)
+    }
+
+    fn text(&mut self) -> Option<String> {
+        std::str::from_utf8(self.bytes()?).ok().map(str::to_owned)
+    }
+
+    fn wstr(&mut self) -> Option<WStr> {
+        let n = self.len(2)?;
+        let out = self.bytes[self.pos..self.pos + n * 2]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect();
+        self.pos += n * 2;
+        Some(out)
+    }
+
+    fn props(&mut self, depth: usize) -> Option<Vec<(WStr, SerializedValue)>> {
+        let n = self.len(2)?;
+        let mut out = Vec::with_capacity(n);
+        for _ in 0..n {
+            let k = self.wstr()?;
+            out.push((k, self.value(depth + 1)?));
+        }
+        Some(out)
+    }
+
+    fn value(&mut self, depth: usize) -> Option<SerializedValue> {
+        use SerializedValue as S;
+        if depth > MAX_WIRE_DEPTH {
+            return None;
+        }
+        Some(match self.byte()? {
+            0 => S::Undefined,
+            1 => S::Null,
+            2 => S::Bool(false),
+            3 => S::Bool(true),
+            4 => S::Number(self.f64()?),
+            5 => S::BigInt(self.text()?),
+            6 => S::String(self.wstr()?),
+            7 => S::Ref(self.u32()?),
+            8 => S::Object(self.props(depth)?),
+            9 => {
+                let len = self.u32()?;
+                S::Array(len, self.props(depth)?)
+            }
+            10 => S::Date(self.f64()?),
+            11 => {
+                let src = self.wstr()?;
+                S::RegExp(src, self.text()?)
+            }
+            12 => S::BooleanObject(false),
+            13 => S::BooleanObject(true),
+            14 => S::NumberObject(self.f64()?),
+            15 => S::StringObject(self.wstr()?),
+            16 => S::BigIntObject(self.text()?),
+            17 => {
+                let n = self.len(2)?;
+                let mut e = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let k = self.value(depth + 1)?;
+                    e.push((k, self.value(depth + 1)?));
+                }
+                S::Map(e)
+            }
+            18 => {
+                let n = self.len(1)?;
+                let mut e = Vec::with_capacity(n);
+                for _ in 0..n {
+                    e.push(self.value(depth + 1)?);
+                }
+                S::Set(e)
+            }
+            19 => S::ArrayBuffer(self.bytes()?.to_vec()),
+            20 => {
+                let kind = self.byte()?;
+                if usize::from(kind) >= TYPED_ARRAYS.len() {
+                    return None;
+                }
+                let buffer = Box::new(self.value(depth + 1)?);
+                S::TypedArray {
+                    kind,
+                    buffer,
+                    offset: self.u64()?,
+                    length: self.u64()?,
+                }
+            }
+            21 => {
+                let buffer = Box::new(self.value(depth + 1)?);
+                S::DataView {
+                    buffer,
+                    offset: self.u64()?,
+                    length: self.u64()?,
+                }
+            }
+            22 => {
+                let name = self.text()?;
+                let mut parts = [None, None];
+                for p in &mut parts {
+                    *p = match self.byte()? {
+                        0 => None,
+                        1 => Some(self.wstr()?),
+                        _ => return None,
+                    };
+                }
+                let [message, stack] = parts;
+                S::Error {
+                    name,
+                    message,
+                    stack,
+                }
+            }
+            23 => {
+                let name = self.text()?;
+                S::DomException {
+                    name,
+                    message: self.wstr()?,
+                }
+            }
+            24 => {
+                let mime = self.text()?;
+                S::Blob {
+                    mime,
+                    bytes: Arc::from(self.bytes()?),
+                }
+            }
+            25 => {
+                let name = self.wstr()?;
+                let mime = self.text()?;
+                let last_modified = self.f64()?;
+                S::File {
+                    name,
+                    mime,
+                    last_modified,
+                    bytes: Arc::from(self.bytes()?),
+                }
+            }
+            26 => S::Port(self.u32()?),
+            _ => return None,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -813,5 +1210,46 @@ mod tests {
             vm.root(&rec);
             assert!(from_record(vm, &rec).is_err(), "{src}");
         }
+    }
+
+    #[test]
+    fn wire_format_round_trips_and_rejects_garbage() {
+        let v = sample();
+        let bytes = encode(&v);
+        assert_eq!(decode(&bytes), Some(v));
+        for extra in [
+            S::Port(3),
+            S::Blob {
+                mime: "text/plain".into(),
+                bytes: Arc::from(&b"hi"[..]),
+            },
+            S::Error {
+                name: "TypeError".into(),
+                message: Some(w("m")),
+                stack: None,
+            },
+        ] {
+            assert_eq!(decode(&encode(&extra)), Some(extra));
+        }
+        // Truncations, trailing bytes, unknown tags, huge lengths and deep
+        // nesting are refused, never panic.
+        for n in 0..bytes.len() {
+            assert_eq!(decode(&bytes[..n]), None);
+        }
+        let mut long = bytes.clone();
+        long.push(0);
+        assert_eq!(decode(&long), None);
+        assert_eq!(decode(&[99]), None);
+        assert_eq!(decode(&[6, 0xff, 0xff, 0xff, 0xff, 0x0f]), None);
+        let deep: Vec<u8> = std::iter::repeat_n([18u8, 1], MAX_WIRE_DEPTH + 2)
+            .flatten()
+            .chain([0])
+            .collect();
+        assert_eq!(decode(&deep), None);
+        let mut nested = S::Null;
+        for _ in 0..MAX_WIRE_DEPTH + 5 {
+            nested = S::Set(vec![nested]);
+        }
+        assert_eq!(decode(&encode(&nested)), None);
     }
 }

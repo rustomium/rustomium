@@ -2,6 +2,7 @@
 //! navigation in flight.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use rustomium_net::{NetClient, SiteLock};
 use rustomium_renderer::{
@@ -44,6 +45,10 @@ pub(crate) enum TabUpdate {
     /// A page script has been running for long (`true`; show the "page is
     /// slow" notice) or finished (`false`).
     SlowScript(bool),
+    /// The renderer stopped answering liveness probes (`true`: show the
+    /// "page is not responding" notice; Stop then terminates it), or it
+    /// answers again (`false`).
+    Unresponsive(bool),
     /// The page cursor changed.
     Cursor(PageCursor),
     /// The focused page element uses the arrow keys and Space.
@@ -92,6 +97,49 @@ pub(crate) enum LoginEvent {
     Submitted(String, String, String),
 }
 
+/// How often the renderer's event loop is probed ([`ToRenderer::Ping`]).
+const PROBE_INTERVAL: Duration = Duration::from_secs(2);
+/// A renderer that has not answered a probe for this long is unresponsive.
+const UNRESPONSIVE_AFTER: Duration = Duration::from_secs(5);
+/// A slow script that Stop did not end within this time leaves its
+/// renderer unresponsive (a stuck native call, a layout loop).
+const STOP_GRACE: Duration = Duration::from_secs(3);
+
+/// Liveness probing of a tab's renderer. The browser never blocks on a
+/// renderer, but a renderer whose event loop is stuck (a script loop the
+/// script watchdog cannot end, a style or layout loop, a deadlock) would
+/// otherwise leave its tab frozen with no way out but closing it.
+#[derive(Debug, Default)]
+struct Probe {
+    /// The last probe number sent.
+    seq: u64,
+    /// When the unanswered probe was sent.
+    sent: Option<Instant>,
+    /// When the next probe is due.
+    next: Option<Instant>,
+    /// The renderer reported a slow script (it has its own notice).
+    slow_script: bool,
+    /// When Stop was sent for the slow script.
+    stop_sent: Option<Instant>,
+    /// The unresponsive notice is shown.
+    shown: bool,
+}
+
+impl Probe {
+    /// Whether the renderer counts as unresponsive at `now`.
+    fn unresponsive(&self, now: Instant) -> bool {
+        let silent = self
+            .sent
+            .is_some_and(|t| now.duration_since(t) >= UNRESPONSIVE_AFTER);
+        // A slow script has its own notice, whose Stop normally ends it.
+        let script_notice = self.slow_script
+            && self
+                .stop_sent
+                .is_none_or(|t| now.duration_since(t) < STOP_GRACE);
+        silent && !script_notice
+    }
+}
+
 /// Most downloads a page may start in [`DOWNLOAD_WINDOW`].
 const MAX_PAGE_DOWNLOADS: usize = 5;
 /// The window of [`MAX_PAGE_DOWNLOADS`].
@@ -131,6 +179,8 @@ pub(crate) struct Tab {
     bypass_reload: bool,
     /// When the page last asked for downloads (rate limit).
     download_times: Vec<std::time::Instant>,
+    /// Liveness probing of the renderer.
+    probe: Probe,
 }
 
 impl std::fmt::Debug for Tab {
@@ -208,6 +258,7 @@ impl Tab {
             renderer_starts: 0,
             bypass_reload: false,
             download_times: Vec::new(),
+            probe: Probe::default(),
         };
         // The renderer starts with the first navigation, locked to its site.
         tab
@@ -234,6 +285,25 @@ impl Tab {
         {
             retire(old);
         }
+        // A stuck renderer cannot load anything: start over.
+        if self.probe.unresponsive(Instant::now())
+            && let Some(old) = self.renderer.take()
+        {
+            eprintln!(
+                "rustomium: terminating the unresponsive renderer of tab {}",
+                self.id
+            );
+            old.terminate();
+            retire(old);
+        }
+        if self.renderer.is_none() {
+            // Probe the new renderer from scratch (the notice, if shown,
+            // is cleared by the next poll).
+            self.probe = Probe {
+                shown: self.probe.shown,
+                ..Probe::default()
+            };
+        }
         if self.renderer.is_none() {
             match crate::process::spawn_tab_renderer(
                 &self.net,
@@ -243,6 +313,11 @@ impl Tab {
                 self.id,
             ) {
                 Ok(r) => {
+                    // Cross-process messaging with the site's other
+                    // renderers goes through the broker (`broadcast.rs`).
+                    if let Some(m) = crate::broadcast::connect_message(r.site_lock()) {
+                        r.send(m);
+                    }
                     r.send(ToRenderer::Resize(self.viewport));
                     // A new renderer starts unscrolled.
                     self.last_scroll = (0.0, 0.0);
@@ -398,9 +473,56 @@ impl Tab {
         self.send_existing(ToRenderer::FillGeneratedPassword { origin, password });
     }
 
-    /// Stops loading.
+    /// Stops loading. An unresponsive renderer is terminated instead (the
+    /// tab then shows its crash page; reloading starts a new renderer).
     pub(crate) fn stop(&mut self) {
+        let now = Instant::now();
+        if self.probe.unresponsive(now) {
+            if let Some(r) = self.renderer.as_ref() {
+                eprintln!(
+                    "rustomium: terminating the unresponsive renderer of tab {}",
+                    self.id
+                );
+                r.terminate();
+            }
+            return;
+        }
+        if self.probe.slow_script && self.probe.stop_sent.is_none() {
+            self.probe.stop_sent = Some(now);
+        }
         self.send(ToRenderer::Stop);
+    }
+
+    /// When [`Tab::poll`] must run next to probe the renderer.
+    pub(crate) fn next_probe(&self) -> Option<Instant> {
+        self.renderer.as_ref()?;
+        let p = &self.probe;
+        let due = match p.sent {
+            None => p.next.unwrap_or_else(Instant::now),
+            Some(sent) => sent + UNRESPONSIVE_AFTER,
+        };
+        let grace = p.stop_sent.map(|t| t + STOP_GRACE);
+        Some(grace.map_or(due, |g| if g > Instant::now() { g.min(due) } else { due }))
+    }
+
+    /// Sends a probe when one is due and updates the unresponsive notice.
+    fn probe(&mut self, out: &mut Vec<TabUpdate>) {
+        let now = Instant::now();
+        if self.renderer.is_some()
+            && self.probe.sent.is_none()
+            && self.probe.next.is_none_or(|t| now >= t)
+        {
+            self.probe.seq += 1;
+            self.probe.sent = Some(now);
+            self.probe.next = None;
+            let seq = self.probe.seq;
+            self.send(ToRenderer::Ping(seq));
+        }
+        let unresponsive = self.renderer.is_some() && self.probe.unresponsive(now);
+        if unresponsive != self.probe.shown {
+            self.probe.shown = unresponsive;
+            out.push(TabUpdate::Unresponsive(unresponsive));
+        }
     }
 
     /// Updates the viewport.
@@ -524,7 +646,9 @@ impl Tab {
                 Ok(None) => break,
                 Err(_) => {
                     // The renderer is gone: a new one starts on the next navigation.
-                    self.renderer = None;
+                    if let Some(r) = self.renderer.take() {
+                        crate::broadcast::renderer_gone(r.id());
+                    }
                     self.loading = false;
                     out.push(TabUpdate::Loading(false));
                     out.push(TabUpdate::Crashed);
@@ -533,6 +657,7 @@ impl Tab {
             };
             self.message(msg, &mut out);
         }
+        self.probe(&mut out);
         out
     }
 
@@ -672,7 +797,19 @@ impl Tab {
             | FromRenderer::HostMessage { .. }
             | FromRenderer::EvalResult { .. }
             | FromRenderer::Console { .. } => {}
-            FromRenderer::SlowScript { running } => out.push(TabUpdate::SlowScript(running)),
+            FromRenderer::SlowScript { running } => {
+                self.probe.slow_script = running;
+                if !running {
+                    self.probe.stop_sent = None;
+                }
+                out.push(TabUpdate::SlowScript(running));
+            }
+            FromRenderer::Pong(seq) => {
+                if seq == self.probe.seq {
+                    self.probe.sent = None;
+                    self.probe.next = Some(Instant::now() + PROBE_INTERVAL);
+                }
+            }
             FromRenderer::HistoryGo(delta) => out.push(TabUpdate::HistoryGo(delta)),
             FromRenderer::Download {
                 url,
@@ -705,6 +842,18 @@ impl Tab {
             }
             FromRenderer::LoginFieldFocused { url, field } => {
                 out.push(TabUpdate::Login(LoginEvent::FieldFocused(url, field)));
+            }
+            FromRenderer::Broker(request) => {
+                let verdict = match self.renderer.as_ref() {
+                    Some(r) => crate::broadcast::from_renderer(r, request),
+                    None => Ok(()),
+                };
+                if let Err(reason) = verdict {
+                    // The renderer broke its site lock (see broadcast.rs).
+                    self.kill_renderer(&reason);
+                    out.push(TabUpdate::Loading(false));
+                    out.push(TabUpdate::Crashed);
+                }
             }
             FromRenderer::CredentialsSubmitted {
                 url,
@@ -755,10 +904,13 @@ impl Tab {
 
 /// Shuts a renderer down without blocking the caller.
 fn retire(renderer: RendererHandle) {
+    crate::broadcast::renderer_gone(renderer.id());
     let _ = std::thread::Builder::new()
         .name("rustomium-renderer-shutdown".into())
         .spawn(move || {
-            renderer.shutdown();
+            // A stuck renderer never reads the request: do not let it run
+            // (and burn a core) forever.
+            renderer.shutdown_within(Duration::from_secs(5));
         });
 }
 
@@ -826,5 +978,22 @@ mod tests {
         ));
         assert!(same_origin("https://a.example/x", "https://a.example/y?z"));
         assert!(!same_origin("https://a.example/x", "https://b.example/x"));
+    }
+
+    /// A renderer that stops answering probes counts as unresponsive after
+    /// a while; a slow script keeps its own notice until Stop failed.
+    #[test]
+    fn unresponsive_renderers_are_detected() {
+        let now = Instant::now();
+        let mut p = Probe::default();
+        assert!(!p.unresponsive(now));
+        p.sent = Some(now);
+        assert!(!p.unresponsive(now + Duration::from_secs(1)));
+        assert!(p.unresponsive(now + UNRESPONSIVE_AFTER));
+        p.slow_script = true;
+        assert!(!p.unresponsive(now + UNRESPONSIVE_AFTER));
+        p.stop_sent = Some(now + Duration::from_secs(6));
+        assert!(!p.unresponsive(now + Duration::from_secs(7)));
+        assert!(p.unresponsive(now + Duration::from_secs(6) + STOP_GRACE));
     }
 }

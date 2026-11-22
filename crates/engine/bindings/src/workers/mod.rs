@@ -26,12 +26,20 @@
 //! - **Ports and channels** are tables in the [`Cluster`] (see
 //!   [`mod@agent`]); `MessageChannel`, `MessagePort` and `BroadcastChannel`
 //!   therefore work across windows, frames and workers of one renderer.
-//!   Cross-renderer broadcast (other tabs of the same origin in another
-//!   process) is not implemented.
+//!   With a broker connection ([`remote`]) broadcast channels, shared
+//!   workers and entangled ports also reach the other renderers (tabs) of
+//!   the same site.
+//! - **Realms.** Worker realms get a slim binding set ([`scope`]); the
+//!   prelude of this module is loaded lazily in window realms, and the
+//!   compatibility and storage preludes lazily in worker realms
+//!   ([`lazy`]).
 //! - **Service workers**: see [`service`].
 
 pub mod agent;
 pub mod clone;
+pub mod lazy;
+pub mod remote;
+pub mod scope;
 pub mod service;
 pub mod storage_router;
 
@@ -111,7 +119,7 @@ pub struct ScriptRequest {
 }
 
 /// A fetched worker script.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ScriptResponse {
     /// The final URL (after redirects).
     pub url: String,
@@ -119,6 +127,9 @@ pub struct ScriptResponse {
     pub content_type: String,
     /// The source text (decoded as UTF-8).
     pub body: String,
+    /// The `Service-Worker-Allowed` response header (service worker
+    /// scripts: widens the maximum scope).
+    pub service_worker_allowed: Option<String>,
 }
 
 /// Embedder services for workers. Called on worker threads.
@@ -149,6 +160,7 @@ impl WorkerEnvironment for DataUrlEnvironment {
                 url: request.url.clone(),
                 content_type,
                 body: String::from_utf8_lossy(&body).into_owned(),
+                service_worker_allowed: None,
             }),
             None => Err(format!("cannot load {}", request.url)),
         }
@@ -635,6 +647,21 @@ fn main_realm(vm: &Vm) -> RealmId {
         .map_or(vm.realm, |w| w.realm)
 }
 
+/// A new `ArrayBuffer` holding `bytes` in the current realm.
+fn array_buffer(vm: &mut Vm, bytes: Vec<u8>) -> Value {
+    use oxide_js::vm::object::{ArrayBufferData, ObjectKind};
+    let proto = vm.current_realm().intrinsics.array_buffer_prototype;
+    Value::Object(vm.new_object_with(
+        Some(proto),
+        ObjectKind::ArrayBuffer(Box::new(ArrayBufferData {
+            bytes: Some(bytes),
+            max_len: None,
+            shared: false,
+            detach_key: Value::Undefined,
+        })),
+    ))
+}
+
 /// Queues `callback(args)` as a task (a timer due now).
 fn queue_task(vm: &mut Vm, callback: Value, args: Vec<Value>) {
     let env = env(vm);
@@ -879,6 +906,8 @@ fn spawn_worker(
 
 /// `N.shared(url, name, type, credentials)`: connects to (or starts) the
 /// shared worker; returns the id of the creator's end of the new channel.
+/// A worker that does not run in this renderer is asked for through the
+/// broker when the cluster has one (see [`remote`]).
 fn n_shared(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let agent = need_agent(vm)?;
     let url = string(vm, &c.arg(0))?;
@@ -887,75 +916,117 @@ fn n_shared(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let credentials = string(vm, &c.arg(3))?;
     let cluster = agent.cluster();
     let origin = realm_origin(vm);
-    let entry = match cluster.find_shared(&origin, &url, &name) {
+    let Some(spawner) = agent.spawner() else {
+        return Err(crate::rt::dom_exception(
+            vm,
+            "NotSupportedError",
+            "Workers are not supported here.",
+        ));
+    };
+    let (mine, theirs) = cluster.new_channel(&agent.inbox);
+    agent.ports.borrow_mut().insert(mine, vm.realm);
+    cluster.port_ship(theirs);
+    let pending = remote::PendingShared {
+        origin: origin.clone(),
+        url: url.clone(),
+        name: name.clone(),
+        module,
+        credentials,
+        client_url: env(vm).url.borrow().clone(),
+        port: theirs,
+        owner: agent.inbox.id(),
+        console_to_stderr: agent.console_to_stderr.get()
+            || env(vm).state.borrow().console_to_stderr,
+        runtime: remote::HostRuntime {
+            spawner,
+            environment: agent.environment(),
+        },
+    };
+    let local = cluster.find_shared(&origin, &url, &name).is_some();
+    if !local && cluster.relays(&origin) {
+        cluster.shared_connect_remote(pending);
+    } else if let Err(e) = start_and_connect(&cluster, pending) {
+        agent.ports.borrow_mut().remove(&mine);
+        cluster.port_close(mine);
+        cluster.port_close(theirs);
+        return Err(crate::rt::dom_exception(vm, e.0, &e.1));
+    }
+    Ok(Value::Number(mine.0 as f64))
+}
+
+/// Connects the client port of `p` to the running shared worker, starting
+/// it first if needed. Returns the worker's inbox id, or the exception
+/// (name, message) for the constructor.
+fn start_and_connect(
+    cluster: &Arc<Cluster>,
+    p: remote::PendingShared,
+) -> Result<u64, (&'static str, String)> {
+    let entry = match cluster.find_shared(&p.origin, &p.url, &p.name) {
         Some(e) => e,
         None => {
-            let cluster2 = cluster.clone();
             let inbox = cluster.new_inbox();
             let control = WorkerControl::new(&inbox);
             let start = WorkerStart {
                 id: cluster.next_id(),
-                url: url.clone(),
+                url: p.url.clone(),
                 kind: AgentKind::Shared,
-                module,
-                name: name.clone(),
-                credentials,
-                origin: origin.clone(),
-                client_url: env(vm).url.borrow().clone(),
+                module: p.module,
+                name: p.name.clone(),
+                credentials: p.credentials.clone(),
+                origin: p.origin.clone(),
+                client_url: p.client_url.clone(),
                 parent: None,
                 inbox: inbox.clone(),
                 control: control.clone(),
-                cluster: cluster2,
-                environment: agent.environment(),
-                spawner: match agent.spawner() {
-                    Some(s) => s,
-                    None => {
-                        return Err(crate::rt::dom_exception(
-                            vm,
-                            "NotSupportedError",
-                            "Workers are not supported here.",
-                        ));
-                    }
-                },
-                console_to_stderr: agent.console_to_stderr.get()
-                    || env(vm).state.borrow().console_to_stderr,
+                cluster: cluster.clone(),
+                environment: p.runtime.environment.clone(),
+                spawner: p.runtime.spawner.clone(),
+                console_to_stderr: p.console_to_stderr,
                 scope: None,
                 script: None,
             };
             if !cluster.reserve_worker() {
-                return Err(crate::rt::dom_exception(
-                    vm,
-                    "QuotaExceededError",
-                    "Too many workers are running.",
-                ));
+                return Err(("QuotaExceededError", "Too many workers are running.".into()));
             }
             let spawner = start.spawner.clone();
             if let Err(e) = spawner(start) {
                 cluster.release_worker();
-                return Err(crate::rt::dom_exception(
-                    vm,
+                return Err((
                     "NotSupportedError",
-                    &format!("The shared worker could not be started: {e}"),
+                    format!("The shared worker could not be started: {e}"),
                 ));
             }
             let entry = SharedWorkerEntry {
-                origin: origin.clone(),
-                url: url.clone(),
-                name: name.clone(),
+                origin: p.origin.clone(),
+                url: p.url.clone(),
+                name: p.name.clone(),
                 inbox,
                 control,
                 owners: Vec::new(),
             };
             cluster.add_shared(entry.clone());
+            if cluster.relays(&p.origin) {
+                // The broker learns (again) that this renderer hosts it.
+                cluster.mark_hosted(&entry);
+                cluster.emit_one(remote::RelayOut::SharedHosted {
+                    origin: p.origin.clone(),
+                    url: p.url.clone(),
+                    name: p.name.clone(),
+                });
+            }
             entry
         }
     };
-    let (mine, theirs) = cluster.new_channel(&agent.inbox);
-    agent.ports.borrow_mut().insert(mine, vm.realm);
-    cluster.port_ship(theirs);
-    cluster.add_shared_owner(entry.inbox.id(), agent.inbox.id());
-    entry.inbox.push(AgentMessage::Connect { port: theirs });
-    Ok(Value::Number(mine.0 as f64))
+    cluster.add_shared_owner(entry.inbox.id(), p.owner);
+    entry.inbox.push(AgentMessage::Connect { port: p.port });
+    Ok(entry.inbox.id())
+}
+
+/// The broker made this renderer the host of a shared worker, or a client
+/// in another renderer connects to one it hosts: connect the client's port
+/// (see [`Cluster::relay_in`]). Returns the worker's inbox id.
+pub(crate) fn connect_hosted(cluster: &Arc<Cluster>, p: remote::PendingShared) -> Option<u64> {
+    start_and_connect(cluster, p).ok()
 }
 
 /// `N.workerPost(id, record, ports)`: a message to a dedicated worker.
@@ -1046,7 +1117,7 @@ fn n_port_close(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 fn n_port_entangled(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let agent = need_agent(vm)?;
     let id = PortId(id_arg(vm, &c.arg(0))?);
-    Ok(Value::Bool(agent.cluster().port_peer(id).is_some()))
+    Ok(Value::Bool(agent.cluster().port_entangled(id)))
 }
 
 /// `N.bcOpen(name)`: subscribes to a broadcast channel; returns the
@@ -1167,6 +1238,13 @@ pub fn is_javascript_mime(mime: &str) -> bool {
     )
 }
 
+/// `N.cloneRecord(record)`: a deep copy of a serialization record (its
+/// strings and buffers copied), for `structuredClone` within one realm.
+fn n_clone_record(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let value = clone::from_record(vm, &c.arg(0))?;
+    Ok(clone::to_record(vm, &value))
+}
+
 /// `N.workerCount()`: number of live workers in the cluster (tests).
 fn n_worker_count(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Number(
@@ -1218,6 +1296,8 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("importScript", 1, n_import_script),
     ("workerCount", 0, n_worker_count),
     ("esGlobals", 0, n_es_globals),
+    ("load", 1, lazy::n_load),
+    ("cloneRecord", 1, n_clone_record),
     ("trusted", 1, crate::view::n_trusted),
     ("dispatch", 2, crate::view::n_dispatch),
     ("setHook", 2, crate::view::n_set_hook),
@@ -1230,9 +1310,45 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("swClientPost", 3, service::n_client_post),
 ];
 
-/// Runs [`WORKERS_PRELUDE`] in the current realm.
+/// Window realms: installs [`WORKERS_PRELUDE`] lazily (see [`lazy`]). The
+/// prelude costs a few milliseconds to compile, and most pages never use
+/// workers, message channels or service workers; it runs on the first use
+/// of one of its globals or of `navigator.serviceWorker`. A secure
+/// document is a service worker client from the start all the same (its
+/// controller is decided when it is created).
 pub(crate) fn install_workers_prelude(vm: &mut Vm) {
+    lazy::install(vm, lazy::Lazy::Workers);
+    // After start-up (the page's agent is attached by then).
+    let check = vm.new_native(PropertyKey::from("swCheck"), 0, n_sw_check, false);
+    vm.enqueue_job(oxide_js::vm::vm::Job::Callback {
+        f: Value::Object(check),
+        args: Vec::new(),
+    });
+}
+
+/// The globals [`WORKERS_PRELUDE`] defines in window realms.
+pub const WINDOW_GLOBALS: &[&str] = &[
+    "MessagePort",
+    "MessageChannel",
+    "BroadcastChannel",
+    "Worker",
+    "SharedWorker",
+    "ServiceWorker",
+    "ServiceWorkerRegistration",
+    "ServiceWorkerContainer",
+    "NavigationPreloadManager",
+];
+
+/// Runs [`WORKERS_PRELUDE`] in the current realm now.
+pub(crate) fn install_full_prelude(vm: &mut Vm) {
     crate::view::run_prelude_module(vm, "rustomium:workers", WORKERS_PRELUDE, NATIVES);
+}
+
+/// The start-up step of a window realm: it becomes a service worker
+/// client (see [`install_workers_prelude`]).
+fn n_sw_check(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+    service::become_client_at_startup(vm);
+    Ok(Value::Undefined)
 }
 
 // ------------------------------------------------------------ the event loop side

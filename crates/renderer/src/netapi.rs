@@ -162,6 +162,17 @@ pub(crate) fn prepare(document: &Url, req: &NetRequest) -> Result<Prepared, Stri
     };
     request.mode = mode;
     request.credentials = credentials;
+    // The Fetch cache mode (`fetch(url, {cache})`); the network service's
+    // HTTP cache implements all six.
+    request.cache = match req.cache.as_str() {
+        "" => rustomium_net::CacheMode::Default,
+        c => {
+            rustomium_net::CacheMode::parse(c).ok_or_else(|| format!("invalid cache mode '{c}'"))?
+        }
+    };
+    if request.cache == rustomium_net::CacheMode::OnlyIfCached && mode != RequestMode::SameOrigin {
+        return Err("'only-if-cached' can be set only with 'same-origin' mode".into());
+    }
     request.origin = Some(document.origin().ascii_serialization());
     Ok(Prepared {
         request,
@@ -226,6 +237,7 @@ mod tests {
             body: None,
             mode: mode.into(),
             credentials: "same-origin".into(),
+            cache: String::new(),
         }
     }
 
@@ -301,5 +313,33 @@ mod tests {
             (r.status, r.body.len(), r.headers.len(), r.kind.as_str()),
             (0, 0, 0, "opaque")
         );
+    }
+
+    #[test]
+    fn requests_carry_the_cache_mode() {
+        let doc = Url::parse("https://a.example/page").expect("url");
+        let mut r = req("https://a.example/x", "GET", &[], "cors");
+        assert_eq!(
+            prepare(&doc, &r).expect("ok").request.cache,
+            rustomium_net::CacheMode::Default
+        );
+        for (name, mode) in [
+            ("no-store", rustomium_net::CacheMode::NoStore),
+            ("reload", rustomium_net::CacheMode::Reload),
+            ("no-cache", rustomium_net::CacheMode::NoCache),
+            ("force-cache", rustomium_net::CacheMode::ForceCache),
+        ] {
+            r.cache = name.into();
+            assert_eq!(prepare(&doc, &r).expect("ok").request.cache, mode);
+        }
+        r.cache = "only-if-cached".into();
+        assert!(prepare(&doc, &r).is_err());
+        r.mode = "same-origin".into();
+        assert_eq!(
+            prepare(&doc, &r).expect("ok").request.cache,
+            rustomium_net::CacheMode::OnlyIfCached
+        );
+        r.cache = "bogus".into();
+        assert!(prepare(&doc, &r).is_err());
     }
 }

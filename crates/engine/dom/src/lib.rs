@@ -46,7 +46,7 @@ pub use html::{
 pub use mutation::DomException;
 pub use node::{
     Ancestors, AttrData, Attribute, Children, Descendants, DocumentData, DocumentMode, Dom,
-    ElementData, Namespace, NodeData, NodeId, NodeType, Reflector,
+    DomChange, ElementData, Namespace, NodeData, NodeId, NodeType, Reflector,
 };
 pub use range::{
     BoundaryPoint, LiveRange, RangeBounds, SelectionData, SelectionDirection, byte_to_utf16,

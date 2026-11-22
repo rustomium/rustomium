@@ -75,6 +75,23 @@ pub struct Imp;
 /// object, the `Window` global (whose document is set later with
 /// [`set_document`]) and the GC hooks. Returns the shared state.
 pub fn install(vm: &mut Vm, dom: Dom, url: &str) -> Rc<Env> {
+    install_with(vm, dom, url, frames::setup_window_realm)
+}
+
+/// Like [`install`] for a worker's runtime: the realm gets the slim worker
+/// binding set (no DOM, CSSOM or layout interfaces; see
+/// [`workers::scope`]) and becomes a worker global scope with
+/// [`workers::become_worker_scope`].
+pub fn install_worker(vm: &mut Vm, dom: Dom, url: &str) -> Rc<Env> {
+    install_with(vm, dom, url, workers::scope::setup_worker_realm)
+}
+
+fn install_with(
+    vm: &mut Vm,
+    dom: Dom,
+    url: &str,
+    setup: fn(&mut Vm, oxide_js::vm::RealmId) -> oxide_js::vm::ObjRef,
+) -> Rc<Env> {
     let env = Rc::new(Env {
         dom: std::cell::RefCell::new(dom),
         document: std::cell::Cell::new(None),
@@ -96,7 +113,7 @@ pub fn install(vm: &mut Vm, dom: Dom, url: &str) -> Rc<Env> {
     // (`dom::events::report_unhandled_rejections`).
     vm.track_rejections = true;
     let realm = vm.realm;
-    let global = frames::setup_window_realm(vm, realm);
+    let global = setup(vm, realm);
     env.global.set(Some(global));
     env.windows.borrow_mut().push(state::WindowInfo {
         realm,

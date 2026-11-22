@@ -6,6 +6,7 @@
 // that started them (see `console`).
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
+mod broadcast;
 mod clipboard;
 mod console;
 mod crash;

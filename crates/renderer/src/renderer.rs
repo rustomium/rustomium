@@ -148,6 +148,9 @@ pub fn renderer_main(endpoint: Endpoint<FromRenderer, ToRenderer>) {
         resources.storage.clone(),
         events_tx.clone(),
     );
+    // Cross-process messaging goes through the browser's broker once it
+    // says it runs one (`BrokerEvent::Connect`).
+    crate::workers::set_broker_sender(sender.clone(), resources.waker.clone());
     let Ok(loader) = Loader::new(resources.net.clone(), events_tx) else {
         return;
     };
@@ -330,8 +333,13 @@ impl Renderer {
                     if !self.handle(event) {
                         return;
                     }
-                    // Drain whatever else is queued before rendering.
-                    while let Ok(event) = events.try_recv() {
+                    // Drain whatever else is queued before rendering (for a
+                    // bounded time: rendering and the event loop must get
+                    // their turn even under a flood of events).
+                    let drain_until = Instant::now() + Duration::from_millis(50);
+                    while Instant::now() < drain_until
+                        && let Ok(event) = events.try_recv()
+                    {
                         if !self.handle(event) {
                             return;
                         }
@@ -436,11 +444,11 @@ impl Renderer {
                     doc.net_loaded(id, result);
                 }
             }
-            Event::Storage => {
-                if let Some(doc) = self.doc.as_mut() {
-                    doc.run_event_loop(Instant::now());
-                }
-            }
+            // Storage results and agent messages are tasks: they run in
+            // `update` after the queued events (running them here would let
+            // a page that keeps posting messages keep this loop draining
+            // its own wake-ups forever).
+            Event::Storage => {}
         }
         true
     }
@@ -473,6 +481,7 @@ impl Renderer {
                 body,
                 content_type,
             } => self.navigate_with(id, &url, Some((body, content_type))),
+            ToRenderer::Ping(n) => self.send(FromRenderer::Pong(n)),
             ToRenderer::Stop => {
                 self.new_generation();
                 if let Some(p) = self.pending.take() {
@@ -585,6 +594,7 @@ impl Renderer {
             ToRenderer::PostMessage { data } => {
                 self.call_bridge_hook(None, "hostMessage", &[InitValue::Str(data)]);
             }
+            ToRenderer::Broker(event) => crate::workers::broker_event(event),
         }
     }
 
@@ -1643,6 +1653,11 @@ impl Renderer {
         self.send(FromRenderer::FrameReady {
             frame: self.frame_id,
         });
+        // "Update the rendering": intersection and resize observations
+        // follow the layout that was just painted.
+        if let Some(doc) = self.doc.as_mut() {
+            doc.with_page(|p| p.notify_rendered());
+        }
         if let Some(y) = scroll_to {
             if let Some(doc) = self.doc.as_mut() {
                 doc.engine.borrow_mut().scroll = (0.0, y);

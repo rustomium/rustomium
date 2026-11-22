@@ -5,8 +5,12 @@
 //! - **one agent cluster** ([`Cluster`]): every page and worker of this
 //!   renderer can exchange message ports and reach each other's broadcast
 //!   channels and shared workers (same origin only — the cluster keys
-//!   channels and shared workers by origin). Other renderers (other tabs)
-//!   are separate processes; broadcasts do not cross them yet.
+//!   channels and shared workers by origin). Other renderers of the same
+//!   site (other tabs) are reached through the browser's broker once it
+//!   announces itself ([`BrokerEvent::Connect`]): broadcasts, shared
+//!   worker connections and entangled ports cross processes as
+//!   [`BrokerRequest`] / [`BrokerEvent`] messages (see
+//!   `rustomium_bindings::workers::remote`).
 //! - **a worker environment** ([`RendererWorkerEnvironment`]): worker
 //!   threads fetch their scripts and run `fetch()`/XHR through this
 //!   renderer's site-locked network connection with the worker's origin, so
@@ -105,6 +109,7 @@ impl WorkerEnvironment for RendererWorkerEnvironment {
                 url: request.url.clone(),
                 content_type,
                 body: String::from_utf8_lossy(&body).into_owned(),
+                service_worker_allowed: None,
             });
         }
         let client =
@@ -146,6 +151,10 @@ impl WorkerEnvironment for RendererWorkerEnvironment {
             return Err(format!("HTTP {}", response.status));
         }
         let content_type = essence(response.headers.get("content-type").as_deref());
+        let service_worker_allowed = (request.destination == ScriptDestination::ServiceWorker)
+            .then(|| response.headers.get("service-worker-allowed"))
+            .flatten()
+            .map(|v| v.to_string());
         Ok(ScriptResponse {
             url: if response.url.is_empty() {
                 url.href()
@@ -154,6 +163,7 @@ impl WorkerEnvironment for RendererWorkerEnvironment {
             },
             content_type,
             body: response.text(),
+            service_worker_allowed,
         })
     }
 
@@ -363,6 +373,18 @@ fn credentials_name(c: CredentialsMode) -> &'static str {
     }
 }
 
+fn cache_name(c: rustomium_net::CacheMode) -> &'static str {
+    use rustomium_net::CacheMode as C;
+    match c {
+        C::Default => "default",
+        C::NoStore => "no-store",
+        C::Reload => "reload",
+        C::NoCache => "no-cache",
+        C::ForceCache => "force-cache",
+        C::OnlyIfCached => "only-if-cached",
+    }
+}
+
 fn net_request(request: &FetchRequest) -> NetRequest {
     NetRequest {
         method: request.method.clone(),
@@ -375,6 +397,7 @@ fn net_request(request: &FetchRequest) -> NetRequest {
         body: request.body.clone(),
         mode: mode_name(request.mode).to_owned(),
         credentials: credentials_name(request.credentials).to_owned(),
+        cache: cache_name(request.cache).to_owned(),
     }
 }
 
@@ -457,6 +480,150 @@ fn send_response(
     send(crate::loader::DocEvent::Done);
 }
 
+/// A navigation request to a potentially trustworthy URL that a service
+/// worker may intercept.
+fn interceptable_navigation(request: &FetchRequest) -> bool {
+    let secure = request.url.starts_with("https://")
+        || request.url.starts_with("http://localhost")
+        || request.url.starts_with("http://127.0.0.1");
+    secure && request.method == "GET"
+}
+
+/// A navigation preload request running alongside a fetch event: its
+/// response goes to the event's `preloadResponse`, and serves the
+/// navigation if the worker does not respond.
+#[derive(Default)]
+struct PreloadState {
+    /// The fetch event, once dispatched.
+    token: Option<u64>,
+    /// The network's answer, once it arrived.
+    result: Option<Result<rustomium_net::Response, rustomium_net::NetError>>,
+    /// The response was handed to the worker.
+    delivered: bool,
+}
+
+type Preload = Arc<(Mutex<PreloadState>, std::sync::Condvar)>;
+
+fn preload_response(r: &rustomium_net::Response) -> NetResponse {
+    NetResponse {
+        status: r.status,
+        status_text: r.status_text.clone(),
+        url: r.url.clone(),
+        redirected: r.url_list.len() > 1,
+        kind: "basic".into(),
+        headers: r
+            .headers
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.to_ascii_lowercase(),
+                    String::from_utf8_lossy(v).into_owned(),
+                )
+            })
+            .filter(|(k, _)| k != "set-cookie" && k != "set-cookie2")
+            .collect(),
+        body: r.body.clone(),
+    }
+}
+
+/// Hands the preload response to the worker once both the response and the
+/// fetch event exist.
+fn deliver_preload_if_ready(registry: &ServiceWorkers, st: &mut PreloadState) {
+    if st.delivered {
+        return;
+    }
+    let (Some(token), Some(result)) = (st.token, st.result.as_ref()) else {
+        return;
+    };
+    st.delivered = true;
+    registry.deliver_preload(token, result.as_ref().ok().map(preload_response));
+}
+
+/// Starts the navigation preload request of `request` (with the
+/// `Service-Worker-Navigation-Preload` header) on a helper thread.
+fn start_preload(
+    net: NetClient,
+    registry: Arc<ServiceWorkers>,
+    request: &FetchRequest,
+    value: &str,
+) -> Preload {
+    let preload: Preload = Arc::default();
+    let request = request
+        .clone()
+        .with_header("service-worker-navigation-preload", value);
+    let shared = preload.clone();
+    let _ = std::thread::Builder::new()
+        .name("rustomium-sw-preload".into())
+        .spawn(move || {
+            let result = net.fetch(request);
+            let (state, ready) = &*shared;
+            let mut st = lock(state);
+            st.result = Some(result);
+            deliver_preload_if_ready(&registry, &mut st);
+            ready.notify_all();
+        });
+    preload
+}
+
+/// Waits for the preload's response (the worker did not respond).
+fn take_preload(preload: &Preload) -> Result<rustomium_net::Response, rustomium_net::NetError> {
+    let (state, ready) = &**preload;
+    let mut st = lock(state);
+    loop {
+        if let Some(r) = st.result.take() {
+            return r;
+        }
+        st = ready.wait(st).unwrap_or_else(PoisonError::into_inner);
+    }
+}
+
+/// Dispatches a navigation `request` to the service worker `version`
+/// (with navigation preload when the registration enables it); `answer`
+/// gets the worker's response, or — when the worker does not respond, is
+/// stuck or cannot run — the network's (the preload response if there was
+/// one). `answer` is called on another thread.
+fn navigate_through(
+    registry: &Arc<ServiceWorkers>,
+    net: &NetClient,
+    version: u64,
+    request: &FetchRequest,
+    answer: Box<dyn FnOnce(Result<rustomium_net::Response, rustomium_net::NetError>) + Send>,
+) {
+    let preload = registry
+        .navigation_preload(version)
+        .map(|value| start_preload(net.clone(), registry.clone(), request, &value));
+    let mut req = net_request(request);
+    req.mode = "navigate".into();
+    let fallback = request.clone();
+    let net = net.clone();
+    let waiting = preload.clone();
+    let token = registry.dispatch_fetch_with_preload(
+        version,
+        req,
+        String::new(),
+        true,
+        preload.is_some(),
+        Box::new(move |result| match result {
+            Some(Ok(r)) => answer(Ok(response_of(r))),
+            Some(Err(e)) => answer(Err(rustomium_net::NetError::Http(e))),
+            None => {
+                // Not handled: the network (off this thread).
+                let _ = std::thread::Builder::new()
+                    .name("rustomium-sw-fallback".into())
+                    .spawn(move || match waiting {
+                        Some(p) => answer(take_preload(&p)),
+                        None => answer(net.fetch(fallback)),
+                    });
+            }
+        }),
+    );
+    if let (Some(token), Some(p)) = (token, preload) {
+        let mut st = lock(&p.0);
+        st.token = Some(token);
+        deliver_preload_if_ready(registry, &mut st);
+    }
+}
+
 /// Routes a navigation to the service worker controlling its URL, if any:
 /// the response arrives as document events (`Event::Doc`), falling back to
 /// the network when the worker does not respond. Returns `false` when the
@@ -466,10 +633,7 @@ pub(crate) fn intercept_navigation(generation: u64, request: &FetchRequest) -> b
         return false;
     };
     let registry = workers.interception.registry.clone();
-    let secure = request.url.starts_with("https://")
-        || request.url.starts_with("http://localhost")
-        || request.url.starts_with("http://127.0.0.1");
-    if !secure || request.method != "GET" {
+    if !interceptable_navigation(request) {
         return false;
     }
     let Some(version) = registry.controller_for_navigation(&request.url) else {
@@ -477,48 +641,28 @@ pub(crate) fn intercept_navigation(generation: u64, request: &FetchRequest) -> b
     };
     let events = lock(&workers.events).clone();
     let net = workers.environment.net.clone();
-    let fallback = request.clone();
-    let mut req = net_request(request);
-    req.mode = "navigate".into();
-    registry.dispatch_fetch(
+    navigate_through(
+        &registry,
+        &net,
         version,
-        req,
-        String::new(),
-        true,
-        Box::new(move |answer| match answer {
-            Some(Ok(r)) => {
-                let head = head_of(&r);
+        request,
+        Box::new(move |result| match result {
+            Ok(r) => {
+                let head = rustomium_net::protocol::ResponseHead {
+                    url_list: r.url_list.clone(),
+                    status: r.status,
+                    status_text: r.status_text.clone(),
+                    headers: r.headers.clone(),
+                    http_version: r.http_version.clone(),
+                    response_type: r.response_type,
+                };
                 send_response(&events, generation, head, r.body);
             }
-            Some(Err(e)) => {
+            Err(e) => {
                 let _ = events.send(Event::Doc {
                     generation,
-                    event: crate::loader::DocEvent::Failed(rustomium_net::NetError::Http(e)),
+                    event: crate::loader::DocEvent::Failed(e),
                 });
-            }
-            None => {
-                // Not handled: the network (blocking, off this thread).
-                let _ = std::thread::Builder::new()
-                    .name("rustomium-sw-fallback".into())
-                    .spawn(move || match net.fetch(fallback) {
-                        Ok(r) => {
-                            let head = rustomium_net::protocol::ResponseHead {
-                                url_list: r.url_list.clone(),
-                                status: r.status,
-                                status_text: r.status_text.clone(),
-                                headers: r.headers.clone(),
-                                http_version: r.http_version.clone(),
-                                response_type: r.response_type,
-                            };
-                            send_response(&events, generation, head, r.body);
-                        }
-                        Err(e) => {
-                            let _ = events.send(Event::Doc {
-                                generation,
-                                event: crate::loader::DocEvent::Failed(e),
-                            });
-                        }
-                    });
             }
         }),
     );
@@ -527,10 +671,191 @@ pub(crate) fn intercept_navigation(generation: u64, request: &FetchRequest) -> b
     true
 }
 
+/// Fetches the document of an `iframe` navigation: through the service
+/// worker controlling its URL, if any (falling back to the network), else
+/// from the network.
+pub(crate) async fn fetch_navigation(
+    net: &NetClient,
+    interception: Option<&Interception>,
+    request: FetchRequest,
+) -> Result<rustomium_net::Response, rustomium_net::NetError> {
+    if let Some(i) = interception.filter(|_| interceptable_navigation(&request))
+        && let Some(version) = i.registry.controller_for_navigation(&request.url)
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        navigate_through(
+            &i.registry,
+            net,
+            version,
+            &request,
+            Box::new(move |r| {
+                let _ = tx.send(r);
+            }),
+        );
+        i.registry.soft_update(&request.url);
+        if let Ok(r) = rx.await {
+            return r;
+        }
+    }
+    net.fetch_async(request).await
+}
+
 /// The renderer is exiting: stops its service workers (dedicated and shared
 /// workers end with their pages).
 pub(crate) fn shutdown() {
     if let Some(w) = WORKERS.with(|w| w.borrow_mut().take()) {
         w.interception.registry.terminate_all();
     }
+}
+
+// ------------------------------------------------------------ the broker
+
+use crate::protocol::{BrokerEvent, BrokerRequest, FromRenderer};
+use rustomium_bindings::workers::remote::{HostRuntime, Relay, RelayIn, RelayOut};
+
+/// Sends the cluster's cross-process messages to the browser's broker
+/// (from any thread: pages and workers post them).
+struct BrokerRelay {
+    out: Mutex<rustomium_ipc::Sender<FromRenderer>>,
+    waker: Option<crate::Waker>,
+}
+
+impl std::fmt::Debug for BrokerRelay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BrokerRelay").finish_non_exhaustive()
+    }
+}
+
+impl Relay for BrokerRelay {
+    fn send(&self, message: RelayOut) {
+        let request = match message {
+            RelayOut::Subscribe { origin, name } => BrokerRequest::Subscribe { origin, name },
+            RelayOut::Unsubscribe { origin, name } => BrokerRequest::Unsubscribe { origin, name },
+            RelayOut::Broadcast {
+                origin,
+                name,
+                payload,
+            } => BrokerRequest::Broadcast {
+                origin,
+                name,
+                payload,
+            },
+            RelayOut::SharedConnect {
+                origin,
+                url,
+                name,
+                module,
+                credentials,
+                link,
+            } => BrokerRequest::SharedConnect {
+                origin,
+                url,
+                name,
+                module,
+                credentials,
+                link,
+            },
+            RelayOut::SharedHosted { origin, url, name } => {
+                BrokerRequest::SharedHosted { origin, url, name }
+            }
+            RelayOut::SharedGone { origin, url, name } => {
+                BrokerRequest::SharedGone { origin, url, name }
+            }
+            RelayOut::LinkPost {
+                link,
+                payload,
+                links,
+            } => BrokerRequest::LinkPost {
+                link,
+                payload,
+                links,
+            },
+            RelayOut::LinkClose { link } => BrokerRequest::LinkClose { link },
+        };
+        let sent = lock(&self.out).send(FromRenderer::Broker(request)).is_ok();
+        if sent && let Some(w) = &self.waker {
+            w();
+        }
+    }
+}
+
+thread_local! {
+    /// The channel to the browser, for the broker relay (set at start-up).
+    static BROKER_OUT: RefCell<Option<(rustomium_ipc::Sender<FromRenderer>, Option<crate::Waker>)>> =
+        const { RefCell::new(None) };
+}
+
+/// Gives the worker layer the channel to the browser (renderer thread, at
+/// start-up); the relay is installed when the browser announces its broker
+/// ([`BrokerEvent::Connect`]).
+pub(crate) fn set_broker_sender(
+    out: rustomium_ipc::Sender<FromRenderer>,
+    waker: Option<crate::Waker>,
+) {
+    BROKER_OUT.with(|b| *b.borrow_mut() = Some((out, waker)));
+}
+
+/// A message from the browser's broker (renderer thread).
+pub(crate) fn broker_event(event: BrokerEvent) {
+    let Some(workers) = WORKERS.with(|w| w.borrow().clone()) else {
+        return;
+    };
+    let cluster = workers.cluster.clone();
+    let message = match event {
+        BrokerEvent::Connect { site } => {
+            let Some((out, waker)) = BROKER_OUT.with(|b| b.borrow().clone()) else {
+                return;
+            };
+            let relay: Arc<dyn Relay> = Arc::new(BrokerRelay {
+                out: Mutex::new(out),
+                waker,
+            });
+            let environment: Arc<dyn WorkerEnvironment> = workers.environment.clone();
+            cluster.set_relay(
+                Some((relay, site)),
+                Some(HostRuntime {
+                    spawner: rustomium_script::workers::spawner(),
+                    environment,
+                }),
+            );
+            return;
+        }
+        BrokerEvent::Broadcast {
+            origin,
+            name,
+            payload,
+        } => RelayIn::Broadcast {
+            origin,
+            name,
+            payload,
+        },
+        BrokerEvent::SharedConnect {
+            origin,
+            url,
+            name,
+            module,
+            credentials,
+            link,
+        } => RelayIn::SharedConnect {
+            origin,
+            url,
+            name,
+            module,
+            credentials,
+            link,
+        },
+        BrokerEvent::SharedConnected { link } => RelayIn::SharedConnected { link },
+        BrokerEvent::SharedHost { link } => RelayIn::SharedHost { link },
+        BrokerEvent::LinkPost {
+            link,
+            payload,
+            links,
+        } => RelayIn::LinkPost {
+            link,
+            payload,
+            links,
+        },
+        BrokerEvent::LinkClose { link } => RelayIn::LinkClose { link },
+    };
+    cluster.relay_in(message);
 }

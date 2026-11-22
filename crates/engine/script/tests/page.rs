@@ -316,3 +316,46 @@ log: inline 2"
     assert!(joined.contains("bare module specifier"), "{joined}");
     assert!(joined.contains("log: mapped 8 math"), "{joined}");
 }
+
+#[test]
+fn run_for_returns_while_a_page_keeps_queueing_tasks() {
+    // A MessageChannel loop never lets the event loop go idle; `run_for`
+    // must hand control back to the embedder (to render and take input).
+    let mut p = page_with(&[]);
+    p.feed(
+        "<script>let n = 0; const ch = new MessageChannel();
+         ch.port1.onmessage = () => { n++; ch.port2.postMessage(0); };
+         ch.port2.postMessage(0);
+         addEventListener('load', () => console.log('load'));</script>",
+    );
+    p.finish();
+    let mut loaded = false;
+    for _ in 0..20 {
+        let start = std::time::Instant::now();
+        assert!(
+            p.run_for(std::time::Duration::from_millis(20)),
+            "tasks remain"
+        );
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        loaded |= log(&mut p).iter().any(|m| m == "load");
+    }
+    assert!(loaded, "the load event fired between the messages");
+    p.eval("console.log(String(n > 20))").unwrap();
+    assert_eq!(log(&mut p), ["true"]);
+}
+
+#[test]
+fn current_script_is_visible_to_the_scripts_microtasks() {
+    // "Execute the script element" restores `currentScript` only after
+    // the microtask checkpoint of "clean up after running script": promise
+    // jobs queued by a script still see it (bundlers rely on it), while
+    // timers and later tasks do not.
+    let mut p = page_with(&[]);
+    p.load(
+        "<script id=s>Promise.resolve().then(() => console.log('micro', document.currentScript && document.currentScript.id));
+         setTimeout(() => console.log('timer', document.currentScript));</script>
+         <script>console.log('next', document.currentScript.id || 'anon')</script>",
+        1000.0,
+    );
+    assert_eq!(log(&mut p), ["micro s", "next anon", "timer null"]);
+}

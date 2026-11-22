@@ -92,8 +92,14 @@
     try { return toStr.call(v) === '[object ArrayBuffer]' && typeof abSlice.call(v, 0, 0) === 'object'; } catch (e) { return false; }
   };
   const isDetached = (b) => !!(abDetached && abDetached.call(b));
-  const isBlob = (v) => typeof G.Blob === 'function' && v instanceof G.Blob;
-  const isFile = (v) => typeof G.File === 'function' && v instanceof G.File;
+  // A lazily loaded global (an accessor still) has no instances yet: do not
+  // load it to find out.
+  const loadedGlobal = (name) => {
+    const d = Object.getOwnPropertyDescriptor(G, name);
+    return d && !d.get ? d.value : undefined;
+  };
+  const isBlob = (v) => { const B = loadedGlobal('Blob'); return typeof B === 'function' && v instanceof B; };
+  const isFile = (v) => { const F = loadedGlobal('File'); return typeof F === 'function' && v instanceof F; };
   const blobBuffer = (b) => {
     const body = G.__rustomiumFormDataBody;
     if (typeof body === 'function') {
@@ -385,6 +391,31 @@
   global('MessagePort', MessagePort);
   global('MessageChannel', MessageChannel);
 
+  // structuredClone(value, { transfer }) (HTML §2.7.10): with a transfer
+  // list the value goes through this module's serializer, so transferred
+  // ports and ArrayBuffers move to the clone (the originals are detached).
+  const baseClone = G.structuredClone;
+  if (typeof baseClone === 'function') {
+    global('structuredClone', function structuredClone(value, options) {
+      if (arguments.length < 1) throw new TypeError("Failed to execute 'structuredClone': 1 argument required, but only 0 present.");
+      let transfer;
+      if (options !== undefined && options !== null) {
+        if (typeof options !== 'object' && typeof options !== 'function') {
+          throw new TypeError("Failed to execute 'structuredClone': The provided value is not of type 'StructuredSerializeOptions'.");
+        }
+        transfer = options.transfer;
+      }
+      if (transfer === undefined) return baseClone(value);
+      const { record, ports } = serialize(value, transfer, null);
+      const fresh = ports.map((p) => {
+        const id = PORTS.get(p).id;
+        shipLocal(p);
+        return new MessagePort(KEY, id);
+      });
+      return deserialize(N.cloneRecord(record), fresh);
+    });
+  }
+
   // ------------------------------------------------------------ BroadcastChannel
 
   // https://html.spec.whatwg.org/multipage/web-messaging.html#broadcasting-to-other-browsing-contexts
@@ -633,9 +664,12 @@
     const nav = G.navigator || {};
     const navValues = {};
     for (const k of ['userAgent', 'appCodeName', 'appName', 'appVersion', 'platform', 'product', 'language',
-      'languages', 'onLine', 'hardwareConcurrency', 'deviceMemory', 'storage', 'locks', 'userAgentData', 'gpu']) {
+      'languages', 'onLine', 'hardwareConcurrency', 'deviceMemory', 'locks', 'userAgentData', 'gpu']) {
       try { navValues[k] = nav[k]; } catch (e) { /* missing */ }
     }
+    // `navigator.storage` comes with the storage prelude, which a worker
+    // loads on first use: read it when asked.
+    const lazyNav = ['storage'].filter((k) => k in nav);
 
     // Interfaces.
     const EventTargetProto = EventTarget.prototype;
@@ -706,6 +740,7 @@
         return Array.isArray(v) ? v.slice() : v;
       });
     }
+    for (const k of lazyNav) getter(WorkerNavigator.prototype, k, function () { return nav[k]; });
     const navigator = new WorkerNavigator(KEY);
 
     const P = WorkerGlobalScope.prototype;
@@ -808,12 +843,27 @@
   const REGS = new WeakMap();
   const regById = new Map();
   const jobs = new Map();
+  // https://w3c.github.io/ServiceWorker/#navigationpreloadmanager
+  const NPM = new WeakMap();
+  const preloadCall = (m, op, extra) => new Promise((resolve) => {
+    const s = brand(NPM, m, 'NavigationPreloadManager');
+    resolve(extra === undefined ? N.swCall(op, s.reg) : N.swCall(op, s.reg, extra));
+  });
   class NavigationPreloadManager {
-    constructor(token) { if (token !== KEY) illegal(); }
-    enable() { return Promise.resolve(); }
-    disable() { return Promise.resolve(); }
-    setHeaderValue() { return Promise.resolve(); }
-    getState() { return Promise.resolve({ enabled: false, headerValue: 'true' }); }
+    constructor(token, reg) { if (token !== KEY) illegal(); NPM.set(this, { reg }); }
+    enable() { return preloadCall(this, 'preloadEnable').then(() => undefined); }
+    disable() { return preloadCall(this, 'preloadDisable').then(() => undefined); }
+    setHeaderValue(value) {
+      const v = String(value);
+      // A header value: no CR, LF or NUL, no leading/trailing whitespace.
+      if (/[\r\n\0]/.test(v) || v !== v.replace(/^[ \t]+|[ \t]+$/g, '')) {
+        return Promise.reject(new TypeError("Failed to execute 'setHeaderValue' on 'NavigationPreloadManager': The string provided is not a valid HTTP header field value."));
+      }
+      return preloadCall(this, 'preloadHeader', v).then(() => undefined);
+    }
+    getState() {
+      return preloadCall(this, 'preloadState').then((st) => ({ enabled: st[0], headerValue: st[1] }));
+    }
   }
   tag(NavigationPreloadManager, 'NavigationPreloadManager');
   class ServiceWorkerRegistration extends EventTarget {
@@ -825,7 +875,7 @@
     get updateViaCache() { return brand(REGS, this, 'ServiceWorkerRegistration').updateViaCache; }
     get navigationPreload() {
       const s = brand(REGS, this, 'ServiceWorkerRegistration');
-      return s.preload || (s.preload = new NavigationPreloadManager(KEY));
+      return s.preload || (s.preload = new NavigationPreloadManager(KEY, s.id));
     }
     update() {
       const s = brand(REGS, this, 'ServiceWorkerRegistration');
@@ -1209,8 +1259,26 @@
       return req;
     }
 
+    // Navigation preload responses waiting for their fetch event: token →
+    // resolve.
+    const preloads = new Map();
     serviceDeliverImpl = function (kind, id, a, b, c, d) {
       switch (kind) {
+        case 'sw-preload': {
+          const resolve = preloads.get(id);
+          if (!resolve) return;
+          preloads.delete(id);
+          if (!a) { resolve(undefined); return; }
+          const [status, statusText, headers, body, url] = a;
+          const h = new Headers();
+          for (let i = 0; i + 1 < headers.length; i += 2) { try { h.append(headers[i], headers[i + 1]); } catch (e) { /* forbidden */ } }
+          const nullBody = status === 101 || status === 204 || status === 205 || status === 304;
+          let r;
+          try { r = new Response(nullBody ? null : body, { status, statusText, headers: h }); } catch (e) { resolve(undefined); return; }
+          try { Object.defineProperty(r, 'url', { value: url, configurable: true }); } catch (e) { /* keep */ }
+          resolve(r);
+          return;
+        }
         case 'sw-lifecycle': {
           const ev = a === 'install' ? new InstallEvent('install') : new ExtendableEvent(a);
           dispatchExtendable(ev, (ok) => N.swDone(id, ok));
@@ -1219,7 +1287,10 @@
         case 'sw-fetch': {
           let request;
           try { request = makeRequest(a, c); } catch (e) { N.swRespond(id, null); return; }
-          const ev = new FetchEvent('fetch', { request, clientId: b, resultingClientId: d, cancelable: true });
+          const [resultingClientId, preload] = d;
+          const init = { request, clientId: b, resultingClientId, cancelable: true };
+          if (preload) init.preloadResponse = new Promise((resolve) => preloads.set(id, resolve));
+          const ev = new FetchEvent('fetch', init);
           const s = FEV.get(ev);
           dispatchExtendable(ev, () => {});
           if (!s.called) {

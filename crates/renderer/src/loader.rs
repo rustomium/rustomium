@@ -223,9 +223,14 @@ impl Loader {
         let net = self.net.clone();
         let events = self.events.clone();
         let cancel = self.generation.subscribe();
+        // A frame navigation goes through the service worker controlling
+        // its URL, if any.
+        let sw = crate::workers::interception();
         self.runtime.spawn(async move {
             let work = async {
-                let response = net.fetch_async(request).await.ok()?;
+                let response = crate::workers::fetch_navigation(&net, sw.as_deref(), request)
+                    .await
+                    .ok()?;
                 if !response.ok() {
                     return None;
                 }

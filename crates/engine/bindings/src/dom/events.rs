@@ -148,12 +148,36 @@ fn target_data(vm: &Vm, o: ObjRef) -> Option<&EventTargetData> {
     vm.host_data(o)?.payload::<EventTargetData>()
 }
 
-/// The current high-resolution time relative to the time origin (ms).
+/// The current high-resolution time relative to the time origin (ms): the
+/// event loop's clock plus the real time elapsed since it was last set,
+/// coarsened to 100 µs (the resolution for documents that are not
+/// cross-origin isolated) and monotonic.
+/// <https://w3c.github.io/hr-time/#dfn-coarsen-time>
 pub fn now(vm: &Vm) -> f64 {
+    const RESOLUTION_MS: f64 = 0.1;
+    let shared = clock(vm);
+    let origin = env(vm)
+        .state
+        .borrow()
+        .time_origins
+        .get(&vm.realm)
+        .copied()
+        .unwrap_or(0.0);
+    (((shared - origin) / RESOLUTION_MS).floor() * RESOLUTION_MS).max(RESOLUTION_MS)
+}
+
+/// The shared high-resolution clock of the event loop (ms, monotonic): its
+/// clock plus the real time elapsed since it was last set.
+pub fn clock(vm: &Vm) -> f64 {
     let env = env(vm);
     let mut st = env.state.borrow_mut();
-    st.now_offset += 0.001;
-    st.now + st.now_offset
+    // Without a host clock, real time counts from the first reading.
+    let set_at = *st.now_set_at.get_or_insert_with(std::time::Instant::now);
+    let elapsed = set_at.elapsed().as_secs_f64() * 1000.0;
+    // `now_offset` holds the last value returned.
+    let t = (st.now + elapsed).max(st.now_offset);
+    st.now_offset = t;
+    t
 }
 
 /// Creates an event object of `class` with prototype `proto`.

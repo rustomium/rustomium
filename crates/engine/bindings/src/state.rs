@@ -159,10 +159,17 @@ pub struct Timer {
 pub struct LoopState {
     /// Current host time in ms (set by the event loop).
     pub now: f64,
-    /// Sub-millisecond progress since `now` was last set, so that the
-    /// high-resolution clock advances while a script runs on a virtual
-    /// clock.
+    /// The last value of the high-resolution clock (`performance.now()`,
+    /// event time stamps), which never goes back.
     pub now_offset: f64,
+    /// When `now` was last set: the high-resolution clock advances in real
+    /// time from there (scripts measure their own work, also on a
+    /// virtual clock).
+    pub now_set_at: Option<std::time::Instant>,
+    /// The time origin of each nested browsing context's realm, on the
+    /// high-resolution clock (a frame's `performance.now()` counts from
+    /// its creation; the top-level realm's origin is 0).
+    pub time_origins: std::collections::HashMap<oxide_js::vm::RealmId, f64>,
     /// Pending timers.
     pub timers: Vec<Timer>,
     /// Next timer id.

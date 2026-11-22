@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>loading</title>
+<style>
+  :root { --size: 12px; }
+  #a { --scale: 2; width: calc(var(--size) * var(--scale)); }
+</style>
+<div id="a"></div>
+<script>
+  // getComputedStyle() exposes computed custom properties (inherited ones
+  // too) and single properties read after DOM changes.
+  const a = document.getElementById('a');
+  const cs = getComputedStyle(a);
+  const first = [cs.getPropertyValue('--size'), cs.getPropertyValue('--scale'), cs.width].join(',');
+  a.style.setProperty('--scale', '3');
+  const second = getComputedStyle(a).width;
+  document.title = first + ';' + second;
+</script>

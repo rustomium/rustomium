@@ -742,10 +742,17 @@ impl Document {
 
     /// Runs due tasks, timers and microtasks.
     pub(crate) fn run_event_loop(&mut self, now: Instant) {
+        /// Longest run of consecutive tasks between renderer loop turns
+        /// (long enough that a page's start-up work, such as hydration,
+        /// usually finishes in one run, as some pages expect).
+        const TASK_SLICE: Duration = Duration::from_millis(1000);
         let t = self.page_time(now);
         self.with_page(|p| {
             p.set_time(t);
-            p.run_until_idle();
+            // Bounded: a page that keeps queueing tasks must not starve
+            // rendering, input and the browser's liveness probes (the loop
+            // comes back at once while tasks are ready).
+            p.run_for(TASK_SLICE);
         });
         self.after_script();
         if self.load_seen_at.is_none() && self.page_load_fired() {

@@ -575,6 +575,20 @@ impl Timeline {
         self.generation += 1;
     }
 
+    /// Ends an incremental style resolve, which styled only some elements:
+    /// those it did not style keep their animations while `keep` says they
+    /// still have styles; the others are cancelled as by
+    /// [`Timeline::end_resolve`].
+    pub fn end_partial_resolve(&mut self, keep: &dyn Fn(rustomium_dom::NodeId) -> bool) {
+        let generation = self.generation;
+        for (key, e) in self.elements.iter_mut() {
+            if e.seen != generation && keep(key.0) {
+                e.seen = generation;
+            }
+        }
+        self.end_resolve();
+    }
+
     /// Ends a style resolve: the animations and transitions of elements
     /// that were not styled (removed or `display: none`) are cancelled.
     pub fn end_resolve(&mut self) {
