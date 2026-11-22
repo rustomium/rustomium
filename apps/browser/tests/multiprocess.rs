@@ -40,7 +40,46 @@ fn viewport() -> Viewport {
     }
 }
 
+/// Where failing comparisons leave their images (CI uploads it).
+fn artifacts_dir() -> PathBuf {
+    let target = std::env::var_os("CARGO_TARGET_DIR").map_or_else(
+        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"),
+        PathBuf::from,
+    );
+    target.join("test-artifacts").join("multiprocess")
+}
+
+/// Saves the images (and display lists, if given) of a failed comparison
+/// under [`artifacts_dir`] and returns where they went.
+fn save_diagnostics(
+    test: &str,
+    images: &[(&str, &rustomium_gfx::RgbaImage)],
+    lists: &[(&str, &str)],
+) -> String {
+    let dir = artifacts_dir().join(test);
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return format!("(cannot create {}: {e})", dir.display());
+    }
+    for (name, image) in images {
+        if let Err(e) = image.save_png(dir.join(format!("{name}.png"))) {
+            eprintln!("cannot save {name}.png: {e}");
+        }
+    }
+    for (name, text) in lists {
+        if let Err(e) = std::fs::write(dir.join(format!("{name}.txt")), text) {
+            eprintln!("cannot save {name}.txt: {e}");
+        }
+    }
+    dir.display().to_string()
+}
+
 fn render(renderer: &RendererHandle) -> rustomium_gfx::RgbaImage {
+    render_with_list(renderer).0
+}
+
+/// The page's first complete frame, rendered, and its display list
+/// (debug-printed, for diagnostics).
+fn render_with_list(renderer: &RendererHandle) -> (rustomium_gfx::RgbaImage, String) {
     let outcome = load_blocking(
         renderer,
         NavigationId(1),
@@ -53,7 +92,8 @@ fn render(renderer: &RendererHandle) -> rustomium_gfx::RgbaImage {
     assert!(!frame.list.is_empty());
     let mut list = DisplayList::new();
     list.push_list(frame.list.clone());
-    CpuRenderer::new().render(&list, 400, 300, 1.0, frame.background)
+    let image = CpuRenderer::new().render(&list, 400, 300, 1.0, frame.background);
+    (image, format!("{:#?}", frame.list))
 }
 
 #[test]
@@ -68,7 +108,7 @@ fn sandboxed_renderer_process_renders_like_a_thread() {
         .expect("renderer process");
     assert!(renderer.is_out_of_process());
     assert!(renderer.pid().is_some());
-    let remote = render(&renderer);
+    let (remote, remote_list) = render_with_list(&renderer);
     eprintln!(
         "out-of-process render in {} ms; {}",
         start.elapsed().as_millis(),
@@ -90,9 +130,16 @@ fn sandboxed_renderer_process_renders_like_a_thread() {
     )
     .unwrap();
     assert!(!local.is_out_of_process());
-    let image = render(&local);
+    let (image, local_list) = render_with_list(&local);
     let diff = remote.compare(&image, 0).expect("same size");
-    assert_eq!(diff.differing_pixels, 0, "{diff:?}");
+    if diff.differing_pixels != 0 {
+        let at = save_diagnostics(
+            "sandboxed_renderer_process_renders_like_a_thread",
+            &[("process", &remote), ("thread", &image)],
+            &[("process-list", &remote_list), ("thread-list", &local_list)],
+        );
+        panic!("{diff:?}; images and display lists saved in {at}");
+    }
     local.shutdown();
     assert_eq!(net.shutdown(), ChildExit::Normal);
 }
@@ -199,6 +246,14 @@ fn screenshots_match_in_both_process_models() {
     assert!(!log.contains("renderer process"), "{log}");
     let a = rustomium_gfx::RgbaImage::load_png(&multi).unwrap();
     let b = rustomium_gfx::RgbaImage::load_png(&single).unwrap();
-    assert_eq!(a.compare(&b, 0).expect("same size").differing_pixels, 0);
+    let diff = a.compare(&b, 0).expect("same size");
+    if diff.differing_pixels != 0 {
+        let at = save_diagnostics(
+            "screenshots_match_in_both_process_models",
+            &[("multi", &a), ("single", &b)],
+            &[],
+        );
+        panic!("{diff:?}; images saved in {at}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

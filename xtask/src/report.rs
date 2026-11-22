@@ -129,13 +129,13 @@ enum ListMode {
 /// Known results. To keep files small, a file lists whichever of the passing
 /// or the not-passing ids is shorter, as declared by its `# mode:` line.
 #[derive(Debug, Default)]
-struct Expectations {
+pub(crate) struct Expectations {
     mode: ListMode,
     ids: BTreeSet<String>,
 }
 
 impl Expectations {
-    fn expects_pass(&self, id: &str) -> bool {
+    pub(crate) fn expects_pass(&self, id: &str) -> bool {
         match self.mode {
             ListMode::Passing => self.ids.contains(id),
             ListMode::Failing => !self.ids.contains(id),
@@ -160,7 +160,7 @@ fn expectations_path(run: &Run<'_>) -> PathBuf {
         .join(format!("{}.txt", run.name))
 }
 
-fn load_expectations(run: &Run<'_>) -> Result<Expectations, String> {
+pub(crate) fn load_expectations(run: &Run<'_>) -> Result<Expectations, String> {
     let path = expectations_path(run);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,

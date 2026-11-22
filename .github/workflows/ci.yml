@@ -61,6 +61,15 @@ jobs:
         run: powershell -ExecutionPolicy Bypass -File packaging/windows/check-imports.ps1 target/debug/rustomium.exe target/debug/rustomium-cli.exe target/debug/oxjs.exe
       - name: Test
         run: cargo test --workspace --locked
+      # Tests that compare renderings leave their images (and display lists)
+      # in target/test-artifacts/ when they fail.
+      - name: Upload test artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-artifacts-${{ matrix.os }}
+          path: target/test-artifacts/
+          if-no-files-found: ignore
       - name: Smoke test binaries
         shell: bash
         run: |

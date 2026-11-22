@@ -207,3 +207,17 @@ fn seatbelt_profile_quotes_paths() {
     assert!(p.contains("(subpath \"/Users/a \\\"b\\\"\")"));
     assert!(macos::profile(Level::Medium, Some("/Users/a")).contains("(deny file-write*)"));
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn seatbelt_strict_profile_allows_user_fonts() {
+    let p = macos::profile(Level::Strict, Some("/Users/a/"));
+    let deny = p
+        .find("(deny file-read* (subpath \"/Users/a\"))")
+        .expect("home denied");
+    let fonts = p
+        .find("(allow file-read* (subpath \"/Users/a/Library/Fonts\"))")
+        .expect("user fonts allowed");
+    // The last matching rule wins: the allowance must come after the deny.
+    assert!(fonts > deny);
+}

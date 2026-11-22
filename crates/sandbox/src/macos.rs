@@ -20,6 +20,9 @@ unsafe extern "C" {
     fn sandbox_free_error(errorbuf: *mut c_char);
 }
 
+/// Font directories below the home directory that strict children may read.
+const USER_FONT_DIRS: &[&str] = &["Library/Fonts", "Library/FontCollections"];
+
 /// Quotes `s` as an SBPL string literal.
 fn sbpl_string(s: &str) -> String {
     let mut out = String::from("\"");
@@ -49,10 +52,23 @@ pub(crate) fn profile(level: Level, home: Option<&str>) -> String {
              (deny network-bind (local ip))\n",
         );
         if let Some(home) = home.filter(|h| h.starts_with('/') && h.len() > 1) {
+            let home = home.trim_end_matches('/');
             p.push_str(&format!(
                 "(deny file-read* (subpath {}))\n",
                 sbpl_string(home)
             ));
+            // Fonts the user installed: renderers with system fonts
+            // enumerate and read them lazily (CoreText), after this profile
+            // is in force. In SBPL the last matching rule wins, so these
+            // re-allow reads below the denied home directory. The system
+            // font directories (/System/Library/Fonts, /Library/Fonts) and
+            // the font caches outside the home are not denied.
+            for dir in USER_FONT_DIRS {
+                p.push_str(&format!(
+                    "(allow file-read* (subpath {}))\n",
+                    sbpl_string(&format!("{home}/{dir}"))
+                ));
+            }
         }
     }
     p

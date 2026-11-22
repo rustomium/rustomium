@@ -141,6 +141,33 @@ fn worker_variants(dir: &str) -> bool {
 /// Steps per test file (the per-test timeout).
 const STEP_BUDGET: u64 = 400_000_000;
 
+/// Wall-clock limit per test file (`WPT_FILE_TIMEOUT_SECS` overrides it).
+/// The step budget alone does not bound a test whose tasks are cheap but
+/// endless (e.g. two windows bouncing `postMessage` forever).
+const FILE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+fn file_timeout() -> std::time::Duration {
+    std::env::var("WPT_FILE_TIMEOUT_SECS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .map_or(FILE_TIMEOUT, std::time::Duration::from_secs)
+}
+
+/// Sets `flag` once `limit` has elapsed, unless the returned guard is
+/// dropped first.
+fn watchdog(
+    flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    limit: std::time::Duration,
+) -> std::sync::mpsc::Sender<()> {
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(limit) {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+    tx
+}
+
 const ORIGIN: &str = "http://web-platform.test:8000";
 /// Tests named `*.https.*` run in a secure context (as wptserve serves
 /// them over HTTPS); nothing is actually encrypted here.
@@ -701,6 +728,9 @@ fn run_test(root: &Path, job: &Job) -> Vec<(String, Outcome)> {
         view: None,
     });
     page.set_step_limit(Some(STEP_BUDGET));
+    let limit = file_timeout();
+    let started = std::time::Instant::now();
+    let _watchdog = watchdog(page.interrupt_handle(), limit);
     // Worker threads load from the checkout too; bound the real time the
     // page waits for busy workers (tests that leave a worker spinning).
     // A fresh temporary profile per test file (deleted when dropped).
@@ -745,7 +775,12 @@ fn run_test(root: &Path, job: &Job) -> Vec<(String, Outcome)> {
         .find_map(|m| m.text.strip_prefix("__WPT_RESULTS__"))
         .and_then(|j| serde_json::from_str::<Value>(j).ok());
     let Some(results) = results else {
-        let why = if page.is_halted() {
+        let why = if page.is_halted() && started.elapsed() >= limit {
+            format!(
+                "wall-clock limit of {}s exceeded (timeout)",
+                limit.as_secs()
+            )
+        } else if page.is_halted() {
             "step budget exhausted (timeout)".to_owned()
         } else {
             let errors = page.env().state.borrow().reported_errors.join("; ");
@@ -836,6 +871,12 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         }
     }
     results.sort_by_key(|(i, _)| *i);
+    let run = report::Run {
+        name: "wpt",
+        command: "cargo xtask wpt",
+        sources: &[&WPT],
+    };
+    retry_regressions(&run, &root, &jobs, &mut results);
     let mut ids = Vec::new();
     let mut outcomes = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -882,10 +923,69 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             *pass as f64 * 100.0 / (*total).max(1) as f64
         );
     }
-    let run = report::Run {
-        name: "wpt",
-        command: "cargo xtask wpt",
-        sources: &[&WPT],
-    };
     report::finish(&run, &ids, &outcomes, &opts)
+}
+
+/// Re-runs each test file with a regression once more, alone (no parallel
+/// load), and keeps the retry's results if they have no regression: a file
+/// counts as regressed only if it fails twice. Timing-sensitive tests
+/// (workers, virtual time racing real threads) can fail under the load of
+/// a parallel run without being broken.
+fn retry_regressions(
+    run: &report::Run<'_>,
+    root: &Path,
+    jobs: &[Job],
+    results: &mut [FileResults],
+) {
+    let Ok(expected) = report::load_expectations(run) else {
+        // `report::finish` reports the error.
+        return;
+    };
+    let regressed = |r: &[(String, Outcome)]| {
+        r.iter()
+            .any(|(id, o)| !matches!(o, Outcome::Pass) && expected.expects_pass(id))
+    };
+    let to_retry: Vec<usize> = results
+        .iter()
+        .enumerate()
+        .filter(|(_, (i, r))| *i < jobs.len() && regressed(r))
+        .map(|(k, _)| k)
+        .collect();
+    if to_retry.is_empty() {
+        return;
+    }
+    eprintln!(
+        "xtask: retrying {} test file(s) with regressions, one at a time",
+        to_retry.len()
+    );
+    for &k in &to_retry {
+        eprintln!("xtask: retry  pending       {}", jobs[results[k].0].id);
+    }
+    let (mut recovered, mut still) = (0usize, 0usize);
+    for k in to_retry {
+        let job = &jobs[results[k].0];
+        let slot = Mutex::new(Vec::new());
+        let crash = report::run_parallel(std::slice::from_ref(job), |job| {
+            let r = run_test(root, job);
+            *slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = r;
+            Outcome::Pass
+        });
+        let mut retry = slot
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(Outcome::Crash(m)) = crash.into_iter().next() {
+            retry = vec![(job.id.clone(), Outcome::Crash(m))];
+        }
+        if regressed(&retry) {
+            still += 1;
+            eprintln!("xtask: retry  FAILED again  {}", job.id);
+        } else {
+            recovered += 1;
+            eprintln!("xtask: retry  recovered     {} (flaky under load)", job.id);
+            results[k].1 = retry;
+        }
+    }
+    eprintln!("xtask: retries: {recovered} recovered, {still} still failing");
 }

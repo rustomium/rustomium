@@ -40,8 +40,38 @@ pub(crate) struct RawLink {
     sock: OwnedFd,
 }
 
+/// Serializes the creation of descriptors that are not close-on-exec from
+/// the start with process spawning.
+///
+/// Where `socketpair` has no `SOCK_CLOEXEC` (macOS), the standard library
+/// sets the flag right after creating the pair. A child spawned by another
+/// thread in between inherits both ends, and as long as it lives the peer
+/// never sees end-of-file: a renderer that crashed or was killed would not
+/// be noticed. Creating such descriptors holds this lock shared, spawning
+/// holds it exclusively.
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd")))]
+static SPAWN_LOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// Held while creating descriptors (see `SPAWN_LOCK`).
+fn creating_descriptors() -> impl Sized {
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd")))]
+    {
+        SPAWN_LOCK.read().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Held while spawning a child (see `SPAWN_LOCK`).
+fn spawning() -> impl Sized {
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd")))]
+    {
+        SPAWN_LOCK.write().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 pub(crate) fn raw_link_pair() -> io::Result<(RawLink, RawLink)> {
+    let guard = creating_descriptors();
     let (a, b) = UnixStream::pair()?;
+    drop(guard);
     Ok((RawLink { sock: a.into() }, RawLink { sock: b.into() }))
 }
 
@@ -250,11 +280,14 @@ fn anonymous_shm() -> io::Result<OwnedFd> {
             NEXT.fetch_add(1, Ordering::Relaxed),
             nanos
         );
+        let guard = creating_descriptors();
         let fd = rustix::shm::open(
             name.as_str(),
             OFlags::CREATE | OFlags::EXCL | OFlags::RDWR,
             Mode::RUSR | Mode::WUSR,
         )?;
+        rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC)?;
+        drop(guard);
         rustix::shm::unlink(name.as_str())?;
         Ok(fd)
     }
@@ -385,7 +418,9 @@ pub(crate) fn spawn(
     link: RawLink,
     _options: PlatformOptions,
 ) -> io::Result<(Child, Target)> {
+    let guard = creating_descriptors();
     let (courier, courier_child) = UnixStream::pair()?;
+    drop(guard);
     let link_fd = link.sock.as_raw_fd();
     let courier_fd = courier_child.as_raw_fd();
     let mut cmd = std::process::Command::new(program);
@@ -414,7 +449,10 @@ pub(crate) fn spawn(
             Ok(())
         });
     }
-    let child = cmd.spawn()?;
+    let guard = spawning();
+    let child = cmd.spawn();
+    drop(guard);
+    let child = child?;
     drop(link);
     drop(courier_child);
     let id = child.id();
