@@ -112,6 +112,7 @@ pub fn spec_for_node(dom: &Dom, id: NodeId) -> &'static InterfaceSpec {
                 &g::HTML_UNKNOWN_ELEMENT_SPEC
             }
             Some(Namespace::Html) => html_spec(&e.local_name),
+            Some(Namespace::Svg) => crate::dom::svg::spec_for_local_name(&e.local_name),
             _ => &g::ELEMENT_SPEC,
         },
         NodeData::Text(_) => &g::TEXT_SPEC,
@@ -291,6 +292,10 @@ impl HTMLScriptElementMethods for Imp {
     fn set_text(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
         crate::dom::node::string_replace_all(vm, this, &value);
         Ok(())
+    }
+    // https://html.spec.whatwg.org/multipage/scripting.html#dom-script-supports
+    fn supports(_vm: &mut Vm, type_: String) -> JsResult<bool> {
+        Ok(matches!(type_.as_str(), "classic" | "module" | "importmap"))
     }
 }
 

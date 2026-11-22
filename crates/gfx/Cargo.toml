@@ -20,12 +20,17 @@ pollster = { workspace = true, optional = true }
 vello.workspace = true
 vello_cpu.workspace = true
 wgpu = { workspace = true, optional = true }
+raw-window-handle = { workspace = true, optional = true }
+softbuffer = { workspace = true, optional = true }
 
 [features]
 default = ["gpu"]
 # GPU rasterization with Vello on wgpu (`GpuRenderer`, `TextureRenderer`).
 # Without it only the CPU renderer is built (no wgpu in the dependency tree).
 gpu = ["dep:wgpu", "dep:pollster", "vello/wgpu"]
+# Window presentation with automatic fallback (`WindowRenderer`): GPU, then the
+# CPU renderer blitted with softbuffer (a software adapter such as WARP on request).
+window = ["gpu", "dep:raw-window-handle", "dep:softbuffer"]
 
 [dev-dependencies]
 postcard.workspace = true

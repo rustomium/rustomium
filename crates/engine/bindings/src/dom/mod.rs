@@ -19,4 +19,5 @@ pub mod range;
 pub mod selection;
 pub mod selectors;
 pub mod shadow;
+pub mod svg;
 pub mod window;

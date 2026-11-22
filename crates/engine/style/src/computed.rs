@@ -1931,6 +1931,12 @@ pub struct ComputedValues {
     /// SVG painting, marker, stop and geometry properties (shared; see
     /// [`crate::svg::SvgValues`]).
     pub svg: Arc<crate::svg::SvgValues>,
+    /// Animation longhands (see [`crate::animation`]).
+    pub animations: Arc<crate::animation::AnimationValues>,
+    /// Outline longhands (see [`crate::outline`]).
+    pub outline: crate::outline::Outline,
+    /// `container-type` / `container-name` (see [`crate::container`]).
+    pub container: crate::container::ContainerValues,
 }
 
 impl ComputedValues {
@@ -2030,6 +2036,14 @@ impl ComputedValues {
             user_select: crate::ui::UserSelect::Auto,
             pointer_events: crate::ui::PointerEvents::Auto,
             svg: crate::svg::initial_svg(),
+            animations: crate::animation::initial_animations(),
+            container: crate::container::ContainerValues::default(),
+            outline: crate::outline::Outline {
+                style: crate::outline::OutlineStyle::None,
+                width: 3.0,
+                color: None,
+                offset: 0.0,
+            },
         }
     }
 

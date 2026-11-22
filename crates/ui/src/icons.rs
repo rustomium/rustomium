@@ -41,6 +41,10 @@ pub enum Icon {
     ChevronUp,
     /// ˅ Chevron down (next match).
     ChevronDown,
+    /// ⤓ Download (arrow into a tray).
+    Download,
+    /// Key (passwords).
+    Key,
 }
 
 fn p(rect: Rect, x: f32, y: f32) -> (f32, f32) {
@@ -236,6 +240,28 @@ pub fn draw_icon(list: &mut DisplayList, icon: Icon, rect: Rect, color: Color) {
                 .line_to(x + 9.0, y - 2.0)
                 .line_to(x + 9.0, y + 5.0);
             list.stroke(Shape::Path(path), color, thin);
+        }
+        Icon::Download => {
+            line(&mut path, rect, &[(10.0, 3.5), (10.0, 12.5)]);
+            line(&mut path, rect, &[(6.0, 8.5), (10.0, 12.5), (14.0, 8.5)]);
+            line(
+                &mut path,
+                rect,
+                &[(4.0, 13.5), (4.0, 16.0), (16.0, 16.0), (16.0, 13.5)],
+            );
+            list.stroke(Shape::Path(path), color, stroke);
+        }
+        Icon::Key => {
+            let (cx, cy) = p(rect, 6.5, 10.0);
+            list.stroke(
+                Shape::Path(Path::circle(Point::new(cx, cy), 3.4 * s)),
+                color,
+                stroke.clone(),
+            );
+            line(&mut path, rect, &[(9.9, 10.0), (17.0, 10.0)]);
+            line(&mut path, rect, &[(14.5, 10.0), (14.5, 13.0)]);
+            line(&mut path, rect, &[(17.0, 10.0), (17.0, 12.5)]);
+            list.stroke(Shape::Path(path), color, stroke);
         }
         Icon::WindowClose => {
             let c = rect.center();

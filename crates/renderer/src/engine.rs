@@ -47,6 +47,13 @@ pub(crate) struct Rendered {
     pub(crate) scroll_regions: Vec<Rect>,
 }
 
+/// `RUSTOMIUM_TRACE_RENDERER`: report style and layout times.
+fn trace_enabled() -> bool {
+    static TRACE: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("RUSTOMIUM_TRACE_RENDERER").is_some());
+    *TRACE
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct LayoutKey {
     dom_version: u64,
@@ -61,6 +68,9 @@ pub(crate) struct Engine {
     /// Images with a natural aspect ratio but no natural size (SVG with
     /// only a `viewBox`).
     pub(crate) ratio_only: HashMap<NodeId, f32>,
+    /// `<img>` elements whose image failed to load or decode (for
+    /// `complete` / `error` events; see [`crate::view`]).
+    pub(crate) broken_images: std::collections::HashSet<NodeId>,
     /// Decoded CSS images by computed URL (see [`crate::css_images`]).
     pub(crate) css_images: HashMap<Arc<str>, Image>,
     /// CSS image URLs used by the last layout.
@@ -75,6 +85,9 @@ pub(crate) struct Engine {
     pub(crate) scroll: (f32, f32),
     style_generation: u64,
     styles: Option<ComputedStyles>,
+    /// Styles resolved for a query without a layout (see
+    /// [`Engine::ensure_styles`]), with their inputs.
+    style_only: Option<(LayoutKey, ComputedStyles)>,
     layout: Option<FragmentTree>,
     key: Option<LayoutKey>,
     /// Number of layouts run (for tests: no relayout without changes).
@@ -87,7 +100,16 @@ pub(crate) struct Engine {
     /// Text selection, caret and find-in-page state (see
     /// [`crate::selection`]).
     pub(crate) selection: crate::selection::EngineSelection,
+    /// The document timeline (CSS animations and transitions, script
+    /// animations; see [`crate::animations`]).
+    pub(crate) timeline: RefCell<rustomium_style::timeline::Timeline>,
+    /// Content-box sizes of the size containers in the last layout (for
+    /// `@container` queries).
+    container_sizes: HashMap<NodeId, (f32, f32)>,
 }
+
+/// Most style + layout passes per layout for container queries.
+const MAX_CONTAINER_PASSES: u32 = 4;
 
 impl std::fmt::Debug for Engine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -105,6 +127,7 @@ impl Engine {
             stylist: Stylist::new(),
             images: HashMap::new(),
             ratio_only: HashMap::new(),
+            broken_images: std::collections::HashSet::new(),
             css_images: HashMap::new(),
             wanted_css_images: Vec::new(),
             element_state: ElementState::default(),
@@ -114,12 +137,15 @@ impl Engine {
             scroll: (0.0, 0.0),
             style_generation: 0,
             styles: None,
+            style_only: None,
             layout: None,
             key: None,
             layout_count: 0,
             frame_docs: Vec::new(),
             children: HashMap::new(),
             selection: crate::selection::EngineSelection::default(),
+            timeline: RefCell::new(rustomium_style::timeline::Timeline::new()),
+            container_sizes: HashMap::new(),
         }
     }
 
@@ -146,43 +172,128 @@ impl Engine {
         self.layout.as_ref()
     }
 
+    /// Resolves the document's styles for the current inputs.
+    fn resolve_styles(&mut self, dom: &Dom, document: NodeId) -> ComputedStyles {
+        let device = crate::document::device(self.viewport);
+        self.stylist.resolve_with(
+            dom,
+            document,
+            &device,
+            ResolveOptions {
+                state: &crate::forms::FormElementState {
+                    base: &self.element_state,
+                    dom,
+                    ui: &self.forms,
+                },
+                timeline: Some(&self.timeline),
+                container_sizes: Some(&self.container_sizes),
+                ..ResolveOptions::default()
+            },
+        )
+    }
+
+    /// [`Engine::resolve_styles`] for an animation frame.
+    pub(crate) fn resolve_styles_for_animation(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+    ) -> ComputedStyles {
+        self.resolve_styles(dom, document)
+    }
+
+    /// Whether the last layout is up to date with the DOM and styles.
+    pub(crate) fn layout_is_current(&self, dom: &Dom) -> bool {
+        self.layout.is_some() && self.key == Some(self.key(dom))
+    }
+
+    /// The styles and fragments of the last layout, for in-place updates.
+    pub(crate) fn styles_and_layout_mut(
+        &mut self,
+    ) -> Option<(&mut ComputedStyles, &mut FragmentTree)> {
+        match (self.styles.as_mut(), self.layout.as_mut()) {
+            (Some(s), Some(l)) => Some((s, l)),
+            _ => None,
+        }
+    }
+
+    /// Restyles (without layout) if any input changed, for queries that
+    /// only need computed values (`getComputedStyle()` reads between DOM
+    /// writes): the next layout reuses these styles.
+    pub(crate) fn ensure_styles(&mut self, dom: &Dom, document: NodeId) -> Option<&ComputedStyles> {
+        let key = self.key(dom);
+        if self.layout.is_some() && self.key == Some(key) {
+            return self.styles.as_ref();
+        }
+        if self.style_only.as_ref().is_none_or(|(k, _)| *k != key) {
+            let traced = trace_enabled().then(std::time::Instant::now);
+            let styles = self.resolve_styles(dom, document);
+            if let Some(t) = traced {
+                eprintln!(
+                    "rustomium-renderer: restyle without layout: {:.1} ms",
+                    t.elapsed().as_secs_f64() * 1e3
+                );
+            }
+            self.style_only = Some((key, styles));
+        }
+        self.style_only.as_ref().map(|(_, s)| s)
+    }
+
     /// Restyles and relays out if any input changed; returns the layout.
     pub(crate) fn ensure_layout(&mut self, dom: &Dom, document: NodeId) -> &FragmentTree {
         let key = self.key(dom);
         if self.layout.is_none() || self.key != Some(key) {
-            let device = crate::document::device(self.viewport);
-            let styles = self.stylist.resolve_with(
-                dom,
-                document,
-                &device,
-                ResolveOptions {
-                    state: &crate::forms::FormElementState {
-                        base: &self.element_state,
-                        dom,
-                        ui: &self.forms,
-                    },
-                    ..ResolveOptions::default()
-                },
-            );
-            let sizes = ImageSizes(&self.images, &self.ratio_only);
-            let tree = {
-                let mut fonts = self.fonts.borrow_mut();
-                let widgets = crate::forms::measure_widgets(dom, document, &styles, &mut fonts);
-                let hooks = crate::forms::LayoutHooks {
-                    base: &sizes,
-                    widgets: &widgets,
-                };
-                rustomium_layout::layout_with_options(
-                    dom,
-                    document,
-                    &styles,
-                    &mut fonts,
-                    LayoutOptions {
-                        viewport: Size::new(self.viewport.width, self.viewport.height),
-                        intrinsic_sizes: Some(&hooks),
-                    },
-                )
+            let traced = trace_enabled().then(std::time::Instant::now);
+            let mut styles = match self.style_only.take() {
+                Some((k, styles)) if k == key => styles,
+                _ => self.resolve_styles(dom, document),
             };
+            let styled = traced.map(|t| t.elapsed());
+            // Container queries: lay out, measure the size containers, and
+            // restyle + relayout while their sizes differ from the ones the
+            // styles were resolved with. Containment makes a container's
+            // size independent of its contents, so each extra pass settles
+            // one more level of nesting; steady-state frames reuse the
+            // sizes of the previous layout and need no extra pass.
+            let mut passes = 0;
+            // Extra passes redo the first one's timeline updates (so
+            // transitions compare against the previous frame, not against
+            // a pass with stale container sizes).
+            let snapshot = (!self.container_sizes.is_empty() || self.layout_count == 0)
+                .then(|| self.timeline.borrow().clone());
+            let tree = loop {
+                let tree = self.layout_pass(dom, document, &styles);
+                passes += 1;
+                let measured = rustomium_layout::container_sizes(&tree);
+                if traced.is_some() && passes > 1 {
+                    let changed: Vec<String> = measured
+                        .iter()
+                        .filter(|(k, v)| self.container_sizes.get(k) != Some(v))
+                        .map(|(k, v)| format!("{k:?}: {:?} -> {v:?}", self.container_sizes.get(k)))
+                        .collect();
+                    eprintln!(
+                        "rustomium-renderer: container query pass {passes} ({} containers; {})",
+                        measured.len(),
+                        changed.join(", ")
+                    );
+                }
+                if measured == self.container_sizes || passes >= MAX_CONTAINER_PASSES {
+                    self.container_sizes = measured;
+                    break tree;
+                }
+                self.container_sizes = measured;
+                if let Some(t) = &snapshot {
+                    *self.timeline.borrow_mut() = t.clone();
+                }
+                styles = self.resolve_styles(dom, document);
+            };
+            if let (Some(t), Some(styled)) = (traced, styled) {
+                eprintln!(
+                    "rustomium-renderer: layout {}: style {:.1} ms, layout {:.1} ms",
+                    self.layout_count + 1,
+                    styled.as_secs_f64() * 1e3,
+                    (t.elapsed() - styled).as_secs_f64() * 1e3
+                );
+            }
             self.styles = Some(styles);
             self.key = Some(key);
             self.layout_count += 1;
@@ -193,6 +304,27 @@ impl Engine {
             self.layout = Some(tree);
         }
         self.layout.get_or_insert_with(|| empty_tree(self.viewport))
+    }
+
+    /// Builds the box tree and lays it out with `styles`.
+    fn layout_pass(&self, dom: &Dom, document: NodeId, styles: &ComputedStyles) -> FragmentTree {
+        let sizes = ImageSizes(&self.images, &self.ratio_only);
+        let mut fonts = self.fonts.borrow_mut();
+        let widgets = crate::forms::measure_widgets(dom, document, styles, &mut fonts);
+        let hooks = crate::forms::LayoutHooks {
+            base: &sizes,
+            widgets: &widgets,
+        };
+        rustomium_layout::layout_with_options(
+            dom,
+            document,
+            styles,
+            &mut fonts,
+            LayoutOptions {
+                viewport: Size::new(self.viewport.width, self.viewport.height),
+                intrinsic_sizes: Some(&hooks),
+            },
+        )
     }
 
     /// Lays out and paints the frames whose element is in `document` (each
@@ -613,8 +745,29 @@ impl Engine {
         node: NodeId,
         pseudo: Option<&str>,
     ) -> Vec<(String, String)> {
-        self.ensure_layout(dom, document);
-        let Some(styles) = self.styles.as_ref().and_then(|s| s.element_styles(node)) else {
+        self.computed_style_with(dom, document, node, pseudo, true)
+    }
+
+    /// [`Engine::computed_style`]; without `layout` (the caller reads no
+    /// layout-dependent value: `width`, `height`), a stale layout is not
+    /// redone, only the styles, and `width` / `height` are the computed
+    /// values unless the layout is current anyway.
+    pub(crate) fn computed_style_with(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+        pseudo: Option<&str>,
+        layout: bool,
+    ) -> Vec<(String, String)> {
+        let laid_out = layout || (self.layout.is_some() && self.key == Some(self.key(dom)));
+        let styles = if laid_out {
+            self.ensure_layout(dom, document);
+            self.styles.as_ref()
+        } else {
+            self.ensure_styles(dom, document)
+        };
+        let Some(styles) = styles.and_then(|s| s.element_styles(node)) else {
             return Vec::new();
         };
         let cv = match pseudo {
@@ -626,7 +779,7 @@ impl Engine {
             return Vec::new();
         };
         // Used sizes of a rendered element (content box).
-        let used = if pseudo.is_none() {
+        let used = if pseudo.is_none() && laid_out {
             self.layout.as_ref().and_then(|tree| {
                 let mut out = None;
                 walk(tree, |f, abs| {

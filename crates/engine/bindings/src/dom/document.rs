@@ -25,6 +25,34 @@ pub fn document_url(vm: &Vm, doc: NodeId) -> String {
     })
 }
 
+/// The URL whose cookies `document.cookie` of `doc` reads and writes, or
+/// `None` for a cookie-averse document (no browsing context, or not an
+/// `http(s)` URL).
+///
+/// <https://html.spec.whatwg.org/multipage/dom.html#cookie-averse-document-object>
+pub(crate) fn cookie_url(vm: &Vm, doc: NodeId) -> Option<String> {
+    crate::frames::window_for_document(&env(vm), doc)?;
+    let url = document_url(vm, doc);
+    (url.starts_with("https:") || url.starts_with("http:")).then_some(url)
+}
+
+/// `document.cookie`'s serialization: `name=value` pairs (just the value
+/// for a nameless cookie) joined by `"; "`, in the given order.
+pub(crate) fn serialize_cookies(list: &[crate::view::CookieInfo]) -> String {
+    let mut out = String::new();
+    for c in list {
+        if !out.is_empty() {
+            out.push_str("; ");
+        }
+        if !c.name.is_empty() {
+            out.push_str(&c.name);
+            out.push('=');
+        }
+        out.push_str(&c.value);
+    }
+    out
+}
+
 /// The document base URL (the first `<base href>` resolved, else the URL).
 pub fn document_base_url(vm: &Vm, doc: NodeId) -> String {
     let url = document_url(vm, doc);
@@ -218,10 +246,22 @@ impl DocumentMethods for Imp {
     fn referrer(_vm: &mut Vm, _this: NodeId) -> JsResult<String> {
         Ok(String::new())
     }
-    fn cookie(_vm: &mut Vm, _this: NodeId) -> JsResult<String> {
-        Ok(String::new())
+    // https://html.spec.whatwg.org/multipage/dom.html#dom-document-cookie
+    fn cookie(vm: &mut Vm, this: NodeId) -> JsResult<String> {
+        let Some(url) = cookie_url(vm, this) else {
+            return Ok(String::new());
+        };
+        let Some(host) = crate::view::host_of(vm) else {
+            return Ok(String::new());
+        };
+        Ok(serialize_cookies(&host.cookies(&url)))
     }
-    fn set_cookie(_vm: &mut Vm, _this: NodeId, _value: String) -> JsResult<()> {
+    fn set_cookie(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
+        if let Some(url) = cookie_url(vm, this)
+            && let Some(host) = crate::view::host_of(vm)
+        {
+            host.set_cookie(&url, &value);
+        }
         Ok(())
     }
     fn last_modified(_vm: &mut Vm, _this: NodeId) -> JsResult<String> {

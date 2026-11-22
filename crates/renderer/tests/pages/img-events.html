@@ -1,0 +1,24 @@
+<!doctype html>
+<title>loading</title>
+<body>
+<img id=a src="logo.png">
+<img id=b src="missing-image.png">
+<script>
+  // <img> load/error events, natural size and `complete`, for images in the
+  // document and for `new Image()` preloading (not in the document).
+  const log = [];
+  let pending = 4;
+  const done = () => { if (--pending === 0) document.title = log.sort().join(','); };
+  const a = document.getElementById('a');
+  const b = document.getElementById('b');
+  a.onload = () => { log.push('a-load:' + a.complete + ':' + (a.naturalWidth > 0)); done(); };
+  b.onerror = () => { log.push('b-error:' + b.complete + ':' + b.naturalWidth); done(); };
+  const p = new Image();
+  p.onload = () => { log.push('pre-load:' + (p.naturalWidth === a.naturalWidth)); done(); };
+  p.src = 'logo.png';
+  const q = new Image();
+  q.addEventListener('load', () => {
+    q.decode().then(() => { log.push('decode'); done(); });
+  });
+  q.src = 'photo.jpg';
+</script>

@@ -1,0 +1,199 @@
+//! Splits the events of one storage connection among the runtimes (page,
+//! workers) that share it: IndexedDB results go to the runtime that made the
+//! request (by request, connection and transaction id), `storage` events to
+//! all. Used by the renderer and the conformance runner.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use rustomium_storage::StorageBackend;
+use rustomium_storage::protocol::{Call, Event as StorageEvent, Post, Reply};
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Who made a request, connection or transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Owned {
+    Request(u64),
+    Conn(u64),
+    Txn(u64),
+}
+
+pub type ConsumerWaker = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Default)]
+struct RouterState {
+    owners: HashMap<Owned, u64>,
+    queues: HashMap<u64, VecDeque<StorageEvent>>,
+    wakers: HashMap<u64, ConsumerWaker>,
+    next: u64,
+}
+
+/// Splits the events of one storage connection among several runtimes.
+pub struct StorageRouter {
+    client: Arc<dyn StorageBackend + Send + Sync>,
+    state: Mutex<RouterState>,
+}
+
+impl std::fmt::Debug for StorageRouter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StorageRouter").finish_non_exhaustive()
+    }
+}
+
+impl StorageRouter {
+    /// A router over `client`. Embedders whose backend reports events
+    /// asynchronously call [`StorageRouter::distribute`] when they arrive.
+    pub fn new(client: Arc<dyn StorageBackend + Send + Sync>) -> Arc<StorageRouter> {
+        Arc::new(StorageRouter {
+            client,
+            state: Mutex::new(RouterState::default()),
+        })
+    }
+
+    /// A backend for one runtime; `waker` is called when an event for it
+    /// arrives.
+    pub fn consumer(self: &Arc<Self>, waker: ConsumerWaker) -> RoutedBackend {
+        let mut st = lock(&self.state);
+        st.next += 1;
+        let id = st.next;
+        st.queues.insert(id, VecDeque::new());
+        st.wakers.insert(id, waker);
+        RoutedBackend {
+            router: self.clone(),
+            id,
+        }
+    }
+
+    fn remove(&self, id: u64) {
+        let mut st = lock(&self.state);
+        st.queues.remove(&id);
+        st.wakers.remove(&id);
+        st.owners.retain(|_, c| *c != id);
+    }
+
+    fn own(&self, consumer: u64, what: Owned) {
+        lock(&self.state).owners.insert(what, consumer);
+    }
+
+    /// Moves the connection's events to the queues of their runtimes and
+    /// wakes those runtimes.
+    pub fn distribute(&self) {
+        let mut wake: Vec<ConsumerWaker> = Vec::new();
+        {
+            let mut st = lock(&self.state);
+            while let Some(ev) = self.client.poll_event() {
+                let owner = |st: &RouterState, k: Owned| st.owners.get(&k).copied();
+                let targets: Vec<u64> = match &ev {
+                    StorageEvent::Storage { .. } => st.queues.keys().copied().collect(),
+                    StorageEvent::Opened {
+                        request,
+                        conn,
+                        upgrade,
+                        ..
+                    } => {
+                        let o = owner(&st, Owned::Request(*request));
+                        if let Some(o) = o {
+                            st.owners.insert(Owned::Conn(*conn), o);
+                            if let Some(t) = upgrade {
+                                st.owners.insert(Owned::Txn(*t), o);
+                            }
+                        }
+                        o.into_iter().collect()
+                    }
+                    StorageEvent::RequestFailed { request, .. }
+                    | StorageEvent::Blocked { request, .. }
+                    | StorageEvent::Deleted { request, .. } => {
+                        owner(&st, Owned::Request(*request)).into_iter().collect()
+                    }
+                    StorageEvent::VersionChange { conn, .. }
+                    | StorageEvent::ForcedClose { conn, .. } => {
+                        owner(&st, Owned::Conn(*conn)).into_iter().collect()
+                    }
+                    StorageEvent::Result { txn, request, .. } => {
+                        owner(&st, Owned::Request(*request))
+                            .or_else(|| owner(&st, Owned::Txn(*txn)))
+                            .into_iter()
+                            .collect()
+                    }
+                    StorageEvent::TxnDone { txn, .. } => {
+                        owner(&st, Owned::Txn(*txn)).into_iter().collect()
+                    }
+                    #[allow(unreachable_patterns)]
+                    _ => st.queues.keys().copied().collect(),
+                };
+                for t in targets {
+                    if let Some(q) = st.queues.get_mut(&t) {
+                        q.push_back(ev.clone());
+                        if let Some(w) = st.wakers.get(&t) {
+                            wake.push(w.clone());
+                        }
+                    }
+                }
+            }
+        }
+        for w in wake {
+            w();
+        }
+    }
+}
+
+/// One runtime's view of the routed storage connection.
+pub struct RoutedBackend {
+    router: Arc<StorageRouter>,
+    id: u64,
+}
+
+impl std::fmt::Debug for RoutedBackend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RoutedBackend")
+            .field("id", &self.id)
+            .finish()
+    }
+}
+
+impl Drop for RoutedBackend {
+    fn drop(&mut self) {
+        self.router.remove(self.id);
+    }
+}
+
+impl StorageBackend for RoutedBackend {
+    fn call(&self, call: Call) -> Reply {
+        self.router.client.call(call)
+    }
+
+    fn post(&self, post: Post) {
+        match &post {
+            Post::Open { request, .. } | Post::DeleteDatabase { request, .. } => {
+                self.router.own(self.id, Owned::Request(*request));
+            }
+            Post::Begin { conn, txn, .. } => {
+                self.router.own(self.id, Owned::Conn(*conn));
+                self.router.own(self.id, Owned::Txn(*txn));
+            }
+            Post::Op { txn, request, .. } => {
+                self.router.own(self.id, Owned::Txn(*txn));
+                self.router.own(self.id, Owned::Request(*request));
+            }
+            _ => {}
+        }
+        self.router.client.post(post);
+        // Backends that answer synchronously queued the events already.
+        self.router.distribute();
+    }
+
+    fn poll_event(&self) -> Option<StorageEvent> {
+        self.router.distribute();
+        lock(&self.router.state)
+            .queues
+            .get_mut(&self.id)
+            .and_then(VecDeque::pop_front)
+    }
+
+    fn allows(&self, origin: &str) -> bool {
+        self.router.client.allows(origin)
+    }
+}

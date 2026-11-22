@@ -1,0 +1,1514 @@
+// Web-compatibility layer (see compat.rs): small Web APIs that real sites
+// assume exist and whose absence throws during start-up, taking whole
+// applications down (`new Image()`, `SVGElement`, `Blob`, `performance.timing`,
+// `element.animate()`, ...). Each piece follows its specification for the
+// commonly used surface; deeper behaviour is documented where it is
+// approximated. Runs once per window realm after the other preludes and
+// receives its natives as `N`.
+(function (N) {
+  'use strict';
+  const G = globalThis;
+  const def = (o, name, desc) =>
+    Object.defineProperty(o, name, Object.assign({ configurable: true, enumerable: true }, desc));
+  const getter = (o, name, get, set) => def(o, name, { get, set });
+  const method = (o, name, value) => def(o, name, { value, writable: true });
+  const global = (name, value) =>
+    Object.defineProperty(G, name, { value, writable: true, configurable: true, enumerable: false });
+  const missing = (name) => !Object.prototype.hasOwnProperty.call(G, name);
+  const illegal = () => {
+    throw new TypeError('Illegal constructor');
+  };
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const kebab = (p) => (p === 'cssFloat' ? 'float' : p.startsWith('--') ? p : p.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()));
+
+  // ------------------------------------------------------------ MediaError
+  // https://html.spec.whatwg.org/multipage/media.html#mediaerror
+  // (no media playback yet: never produced, but scripts reference the
+  // interface and its constants, e.g. `e instanceof MediaError`).
+  if (typeof G.Window === 'function' && missing('MediaError')) {
+    class MediaError {
+      constructor() { illegal(); }
+    }
+    const codes = { MEDIA_ERR_ABORTED: 1, MEDIA_ERR_NETWORK: 2, MEDIA_ERR_DECODE: 3, MEDIA_ERR_SRC_NOT_SUPPORTED: 4 };
+    for (const k of Object.keys(codes)) {
+      Object.defineProperty(MediaError, k, { value: codes[k], enumerable: true });
+      Object.defineProperty(MediaError.prototype, k, { value: codes[k], enumerable: true });
+    }
+    global('MediaError', MediaError);
+  }
+
+  // ------------------------------------------------------------ navigator.plugins, BarProp, StyleSheet, screen.orientation
+  // https://html.spec.whatwg.org/multipage/system-state.html#pdf-viewing-support
+  // Without a PDF viewer (`pdfViewerEnabled` is false) `plugins` and
+  // `mimeTypes` are empty, as the spec requires.
+  if (G.Navigator && missing('PluginArray')) {
+    const makeList = (name, itemName) => {
+      const C = class { constructor() { illegal(); } };
+      Object.defineProperty(C, 'name', { value: name });
+      const P = C.prototype;
+      getter(P, 'length', function () { return 0; });
+      method(P, 'item', function item() { return null; });
+      method(P, 'namedItem', function namedItem() { return null; });
+      method(P, Symbol.iterator, function* () {});
+      Object.defineProperty(P, Symbol.toStringTag, { value: name, configurable: true });
+      const I = class { constructor() { illegal(); } };
+      Object.defineProperty(I, 'name', { value: itemName });
+      Object.defineProperty(I.prototype, Symbol.toStringTag, { value: itemName, configurable: true });
+      global(name, C);
+      global(itemName, I);
+      return Object.create(P);
+    };
+    const plugins = makeList('PluginArray', 'Plugin');
+    method(Object.getPrototypeOf(plugins), 'refresh', function refresh() {});
+    const mimeTypes = makeList('MimeTypeArray', 'MimeType');
+    if (!('plugins' in Navigator.prototype)) getter(Navigator.prototype, 'plugins', function () { return plugins; });
+    if (!('mimeTypes' in Navigator.prototype)) getter(Navigator.prototype, 'mimeTypes', function () { return mimeTypes; });
+    if (!('javaEnabled' in Navigator.prototype)) method(Navigator.prototype, 'javaEnabled', function javaEnabled() { return false; });
+  }
+  // https://html.spec.whatwg.org/multipage/nav-history-apis.html#barprop
+  if (typeof G.Window === 'function' && missing('BarProp')) {
+    class BarProp { constructor() { illegal(); } }
+    getter(BarProp.prototype, 'visible', function () { return true; });
+    Object.defineProperty(BarProp.prototype, Symbol.toStringTag, { value: 'BarProp', configurable: true });
+    global('BarProp', BarProp);
+    for (const n of ['locationbar', 'menubar', 'personalbar', 'scrollbars', 'statusbar', 'toolbar']) {
+      if (n in G) continue;
+      const bar = Object.create(BarProp.prototype);
+      Object.defineProperty(G, n, { get() { return bar; }, configurable: true, enumerable: true });
+    }
+  }
+  // https://drafts.csswg.org/cssom/#the-stylesheet-interface
+  if (G.CSSStyleSheet && missing('StyleSheet')) {
+    const base = Object.getPrototypeOf(CSSStyleSheet.prototype);
+    if (base === Object.prototype) {
+      class StyleSheet { constructor() { illegal(); } }
+      Object.setPrototypeOf(CSSStyleSheet.prototype, StyleSheet.prototype);
+      Object.setPrototypeOf(CSSStyleSheet, StyleSheet);
+      Object.defineProperty(StyleSheet.prototype, Symbol.toStringTag, { value: 'StyleSheet', configurable: true });
+      global('StyleSheet', StyleSheet);
+    }
+  }
+  // https://w3c.github.io/screen-orientation/ (a desktop screen; locking
+  // is not supported).
+  if (G.Screen && G.EventTarget && missing('ScreenOrientation')) {
+    let token = false;
+    class ScreenOrientation extends EventTarget {
+      constructor() { if (!token) illegal(); super(); this.onchange = null; }
+      get type() { return G.innerWidth >= G.innerHeight ? 'landscape-primary' : 'portrait-primary'; }
+      get angle() { return 0; }
+      lock() { return Promise.reject(new DOMException('The page is not fullscreen.', 'NotSupportedError')); }
+      unlock() {}
+    }
+    Object.defineProperty(ScreenOrientation.prototype, Symbol.toStringTag, { value: 'ScreenOrientation', configurable: true });
+    token = true;
+    const orientation = new ScreenOrientation();
+    token = false;
+    global('ScreenOrientation', ScreenOrientation);
+    if (!('orientation' in Screen.prototype)) getter(Screen.prototype, 'orientation', function () { return orientation; });
+  }
+
+  // ------------------------------------------------------------ Image(), Audio()
+  // https://html.spec.whatwg.org/multipage/embedded-content.html#dom-image
+  function legacyFactory(name, iface, make) {
+    if (!iface || !missing(name)) return;
+    const F = function () {
+      if (!new.target) throw new TypeError(`Failed to construct '${name}': Please use the 'new' operator, this DOM object constructor cannot be called as a function.`);
+      const el = make.apply(null, arguments);
+      if (new.target !== F && new.target.prototype) Object.setPrototypeOf(el, new.target.prototype);
+      return el;
+    };
+    Object.defineProperty(F, 'name', { value: name });
+    Object.defineProperty(F, 'length', { value: 0 });
+    Object.defineProperty(F, 'prototype', { value: iface.prototype, writable: false });
+    global(name, F);
+  }
+  legacyFactory('Image', G.HTMLImageElement, function (width, height) {
+    const img = G.document.createElement('img');
+    if (width !== undefined) img.setAttribute('width', String(Number(width) >>> 0));
+    if (height !== undefined) img.setAttribute('height', String(Number(height) >>> 0));
+    return img;
+  });
+  legacyFactory('Audio', G.HTMLAudioElement, function (src) {
+    const a = G.document.createElement('audio');
+    a.setAttribute('preload', 'auto');
+    if (src !== undefined) a.setAttribute('src', String(src));
+    return a;
+  });
+
+  // ------------------------------------------------------------ HTMLDocument
+  // Legacy alias of Document (every document is an HTMLDocument in practice).
+  if (missing('HTMLDocument') && G.Document) {
+    const HTMLDocument = function HTMLDocument() { illegal(); };
+    Object.defineProperty(HTMLDocument, 'prototype', { value: Document.prototype, writable: false });
+    Object.setPrototypeOf(HTMLDocument, Document);
+    global('HTMLDocument', HTMLDocument);
+  }
+
+  // ------------------------------------------------------------ reflected attributes
+  // Members the generated bindings only stub (they warn and return defaults).
+  const reflectString = (P, name, attr) => P && getter(P, name, function () {
+    const v = this.getAttribute(attr);
+    return v === null ? '' : v;
+  }, function (v) { this.setAttribute(attr, String(v)); });
+  const reflectBool = (P, name, attr) => P && getter(P, name, function () {
+    return this.hasAttribute(attr);
+  }, function (v) { if (v) this.setAttribute(attr, ''); else this.removeAttribute(attr); });
+  if (G.HTMLElement) {
+    const HP = HTMLElement.prototype;
+    // https://html.spec.whatwg.org/multipage/dom.html#dom-dir (enumerated)
+    getter(HP, 'dir', function () {
+      const v = (this.getAttribute('dir') || '').toLowerCase();
+      return v === 'ltr' || v === 'rtl' || v === 'auto' ? v : '';
+    }, function (v) { this.setAttribute('dir', String(v)); });
+    getter(HP, 'accessKeyLabel', function () { return ''; });
+  }
+  // https://html.spec.whatwg.org/multipage/urls-and-fetching.html#dom-noncedelement-nonce
+  const nonces = new WeakMap();
+  for (const C of [G.HTMLElement, G.SVGElement]) {
+    if (!C) continue;
+    getter(C.prototype, 'nonce', function () {
+      return nonces.has(this) ? nonces.get(this) : (this.getAttribute('nonce') || '');
+    }, function (v) { nonces.set(this, String(v)); });
+  }
+  if (G.HTMLScriptElement) reflectBool(HTMLScriptElement.prototype, 'async', 'async');
+  if (G.HTMLLinkElement) reflectString(HTMLLinkElement.prototype, 'as', 'as');
+  if (G.HTMLMediaElement) {
+    const MP = HTMLMediaElement.prototype;
+    getter(MP, 'readyState', function () { return 0; });
+    reflectBool(MP, 'muted', 'muted');
+    method(MP, 'play', function play() {
+      return Promise.reject(new DOMException('Media playback is not supported.', 'NotSupportedError'));
+    });
+    method(MP, 'pause', function pause() {});
+    method(MP, 'load', function load() {});
+    method(MP, 'canPlayType', function canPlayType() { return ''; });
+  }
+  if (G.HTMLCanvasElement) {
+    const dim = (name, dflt) => getter(HTMLCanvasElement.prototype, name, function () {
+      const v = parseInt(this.getAttribute(name), 10);
+      return v >= 0 && v <= 0x7fffffff ? v : dflt;
+    }, function (v) { this.setAttribute(name, String(Number(v) >>> 0)); });
+    dim('width', 300);
+    dim('height', 150);
+    // https://html.spec.whatwg.org/multipage/canvas.html#dom-canvas-getcontext
+    // There are no canvas rendering contexts yet: every context type is
+    // unsupported, for which the method returns null. Feature checks such
+    // as `canvas.getContext('webgl') || …` then fail softly instead of
+    // throwing (a throw inside a React render retried the render for
+    // seconds on github.com).
+    if (!('getContext' in HTMLCanvasElement.prototype)) {
+      method(HTMLCanvasElement.prototype, 'getContext', function getContext(contextId) {
+        if (arguments.length < 1) throw new TypeError("Failed to execute 'getContext' on 'HTMLCanvasElement': 1 argument required, but only 0 present.");
+        String(contextId);
+        return null;
+      });
+    }
+  }
+
+  // ------------------------------------------------------------ <img> state
+  // https://html.spec.whatwg.org/multipage/embedded-content.html#dom-img-complete
+  if (G.HTMLImageElement) {
+    const IP = HTMLImageElement.prototype;
+    const status = (img) => N.imageStatus(img); // undefined | [loaded, w, h]
+    const hasSource = (img) => !!(img.getAttribute('src') || img.getAttribute('srcset'));
+    getter(IP, 'naturalWidth', function () { const s = status(this); return s && s[0] ? Math.round(s[1]) : 0; });
+    getter(IP, 'naturalHeight', function () { const s = status(this); return s && s[0] ? Math.round(s[2]) : 0; });
+    // https://html.spec.whatwg.org/multipage/embedded-content.html#dom-img-width
+    // (the attribute value, else the natural size; the rendered size is
+    // not exposed here).
+    for (const [dim, idx] of [['width', 1], ['height', 2]]) {
+      getter(IP, dim, function () {
+        const v = parseInt(this.getAttribute(dim), 10);
+        if (v >= 0) return v;
+        const s = status(this);
+        return s && s[0] ? Math.round(s[idx]) : 0;
+      }, function (v) { this.setAttribute(dim, String(Number(v) >>> 0)); });
+    }
+    getter(IP, 'complete', function () { return !hasSource(this) || status(this) !== undefined; });
+    getter(IP, 'currentSrc', function () {
+      const s = status(this);
+      return s && s[0] ? this.src : (this.getAttribute('src') ? this.src : '');
+    });
+    method(IP, 'decode', function decode() {
+      const img = this;
+      return new Promise((resolve, reject) => {
+        const settle = () => {
+          const s = status(img);
+          if (s === undefined && hasSource(img)) return false;
+          if (s && s[0]) resolve();
+          else reject(new DOMException('The source image cannot be decoded.', 'EncodingError'));
+          return true;
+        };
+        if (settle()) return;
+        const done = () => {
+          img.removeEventListener('load', done);
+          img.removeEventListener('error', done);
+          settle() || reject(new DOMException('The source image cannot be decoded.', 'EncodingError'));
+        };
+        img.addEventListener('load', done);
+        img.addEventListener('error', done);
+      });
+    });
+  }
+
+  // ------------------------------------------------------------ SVG elements
+  // The interfaces themselves are installed natively (dom/svg.rs).
+  if (G.SVGElement) {
+    const SP = SVGElement.prototype;
+    const datasets = new WeakMap();
+    const attrName = (k) => 'data-' + String(k).replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
+    const camel = (n) => n.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+    // https://html.spec.whatwg.org/multipage/dom.html#dom-dataset
+    getter(SP, 'dataset', function () {
+      let m = datasets.get(this);
+      if (m) return m;
+      const el = this;
+      m = new Proxy({}, {
+        get(_, k) { return typeof k === 'string' && el.hasAttribute(attrName(k)) ? el.getAttribute(attrName(k)) : undefined; },
+        set(_, k, v) { if (typeof k === 'string') el.setAttribute(attrName(k), String(v)); return true; },
+        deleteProperty(_, k) { if (typeof k === 'string') el.removeAttribute(attrName(k)); return true; },
+        has(_, k) { return typeof k === 'string' && el.hasAttribute(attrName(k)); },
+        ownKeys() {
+          return Array.from(el.attributes).filter((a) => a.name.startsWith('data-')).map((a) => camel(a.name.slice(5)));
+        },
+        getOwnPropertyDescriptor(_, k) {
+          if (typeof k !== 'string' || !el.hasAttribute(attrName(k))) return undefined;
+          return { value: el.getAttribute(attrName(k)), writable: true, enumerable: true, configurable: true };
+        },
+      });
+      datasets.set(this, m);
+      return m;
+    });
+    getter(SP, 'tabIndex', function () {
+      const v = parseInt(this.getAttribute('tabindex'), 10);
+      return Number.isFinite(v) ? v : (this.localName === 'a' ? 0 : -1);
+    }, function (v) { this.setAttribute('tabindex', String(Number(v) | 0)); });
+    method(SP, 'focus', function focus() {});
+    method(SP, 'blur', function blur() {});
+    const owner = (el) => {
+      for (let p = el.parentNode; p && p.nodeType === 1; p = p.parentNode) {
+        if (p.namespaceURI === SVG_NS && p.localName === 'svg') return p;
+        if (p.namespaceURI === SVG_NS && p.localName === 'foreignObject') return null;
+      }
+      return null;
+    };
+    getter(SP, 'ownerSVGElement', function () { return owner(this); });
+    getter(SP, 'viewportElement', function () { return owner(this); });
+    if (G.SVGGraphicsElement) {
+      const GP = SVGGraphicsElement.prototype;
+      // https://www.w3.org/TR/SVG2/types.html#__svg__SVGGraphicsElement__getBBox
+      // Approximation: the rendered box relative to the nearest <svg>.
+      method(GP, 'getBBox', function getBBox() {
+        const r = this.getBoundingClientRect();
+        const svg = this.localName === 'svg' ? null : owner(this);
+        const o = svg ? svg.getBoundingClientRect() : { left: r.left, top: r.top };
+        return new DOMRect(r.left - o.left, r.top - o.top, r.width, r.height);
+      });
+      const ctm = (el) => {
+        const r = el.getBoundingClientRect();
+        return new G.DOMMatrix([1, 0, 0, 1, r.left, r.top]);
+      };
+      method(GP, 'getCTM', function getCTM() { return ctm(this); });
+      method(GP, 'getScreenCTM', function getScreenCTM() { return ctm(this); });
+    }
+    if (G.SVGGeometryElement) {
+      method(SVGGeometryElement.prototype, 'getTotalLength', function getTotalLength() {
+        const r = this.getBoundingClientRect();
+        return 2 * (r.width + r.height);
+      });
+      method(SVGGeometryElement.prototype, 'isPointInFill', function isPointInFill() { return false; });
+      method(SVGGeometryElement.prototype, 'isPointInStroke', function isPointInStroke() { return false; });
+    }
+    if (G.SVGSVGElement) {
+      const VP = SVGSVGElement.prototype;
+      method(VP, 'createSVGPoint', function createSVGPoint() { return new G.DOMPoint(); });
+      method(VP, 'createSVGMatrix', function createSVGMatrix() { return new G.DOMMatrix(); });
+      method(VP, 'pauseAnimations', function pauseAnimations() {});
+      method(VP, 'unpauseAnimations', function unpauseAnimations() {});
+      method(VP, 'getCurrentTime', function getCurrentTime() { return 0; });
+    }
+  }
+
+  // ------------------------------------------------------------ DOMMatrix, DOMPoint
+  // https://drafts.fxtf.org/geometry/ (2D matrices; 3D components are kept
+  // as the identity).
+  if (missing('DOMMatrix')) {
+    class DOMPointReadOnly {
+      constructor(x = 0, y = 0, z = 0, w = 1) { this._x = +x; this._y = +y; this._z = +z; this._w = +w; }
+      static fromPoint(p = {}) { return new this(p.x, p.y, p.z, p.w); }
+      get x() { return this._x; }
+      get y() { return this._y; }
+      get z() { return this._z; }
+      get w() { return this._w; }
+      matrixTransform(m) {
+        const t = m instanceof DOMMatrixReadOnly ? m : new DOMMatrix(m);
+        return new DOMPoint(t.a * this._x + t.c * this._y + t.e, t.b * this._x + t.d * this._y + t.f, this._z, this._w);
+      }
+      toJSON() { return { x: this._x, y: this._y, z: this._z, w: this._w }; }
+    }
+    class DOMPoint extends DOMPointReadOnly {
+      get x() { return this._x; } set x(v) { this._x = +v; }
+      get y() { return this._y; } set y(v) { this._y = +v; }
+      get z() { return this._z; } set z(v) { this._z = +v; }
+      get w() { return this._w; } set w(v) { this._w = +v; }
+    }
+    const parseTransform = (s) => {
+      // `matrix(a, b, c, d, e, f)`, `none`, or a list of translate/scale/rotate.
+      let m = [1, 0, 0, 1, 0, 0];
+      const str = String(s).trim();
+      if (str === '' || str === 'none') return m;
+      const re = /([a-zA-Z0-9]+)\(([^)]*)\)/g;
+      let match;
+      let any = false;
+      const mul = (n) => {
+        const [a, b, c, d, e, f] = m;
+        m = [a * n[0] + c * n[1], b * n[0] + d * n[1], a * n[2] + c * n[3], b * n[2] + d * n[3], a * n[4] + c * n[5] + e, b * n[4] + d * n[5] + f];
+      };
+      while ((match = re.exec(str))) {
+        any = true;
+        const fn = match[1].toLowerCase();
+        const args = match[2].split(/[\s,]+/).filter(Boolean).map((v) => parseFloat(v));
+        const ang = (v, raw) => (/turn$/.test(raw) ? v * 2 * Math.PI : /grad$/.test(raw) ? v * Math.PI / 200 : /rad$/.test(raw) && !/grad$/.test(raw) ? v : v * Math.PI / 180);
+        const raws = match[2].split(/[\s,]+/).filter(Boolean);
+        if (fn === 'matrix' && args.length === 6) mul(args);
+        else if (fn === 'matrix3d' && args.length === 16) mul([args[0], args[1], args[4], args[5], args[12], args[13]]);
+        else if (fn === 'translate') mul([1, 0, 0, 1, args[0] || 0, args[1] || 0]);
+        else if (fn === 'translatex') mul([1, 0, 0, 1, args[0] || 0, 0]);
+        else if (fn === 'translatey') mul([1, 0, 0, 1, 0, args[0] || 0]);
+        else if (fn === 'translate3d') mul([1, 0, 0, 1, args[0] || 0, args[1] || 0]);
+        else if (fn === 'scale') mul([args[0], 0, 0, args.length > 1 ? args[1] : args[0], 0, 0]);
+        else if (fn === 'scalex') mul([args[0], 0, 0, 1, 0, 0]);
+        else if (fn === 'scaley') mul([1, 0, 0, args[0], 0, 0]);
+        else if (fn === 'rotate' || fn === 'rotatez') {
+          const r = ang(args[0] || 0, raws[0] || '');
+          mul([Math.cos(r), Math.sin(r), -Math.sin(r), Math.cos(r), 0, 0]);
+        } else if (fn === 'skewx') mul([1, 0, Math.tan(ang(args[0] || 0, raws[0] || '')), 1, 0, 0]);
+        else if (fn === 'skewy') mul([1, Math.tan(ang(args[0] || 0, raws[0] || '')), 0, 1, 0, 0]);
+      }
+      if (!any) throw new DOMException(`Failed to parse '${str}'.`, 'SyntaxError');
+      return m;
+    };
+    class DOMMatrixReadOnly {
+      constructor(init) {
+        let m = [1, 0, 0, 1, 0, 0];
+        if (typeof init === 'string') m = parseTransform(init);
+        else if (init && typeof init.length === 'number') {
+          const a = Array.from(init, Number);
+          if (a.length === 6) m = a;
+          else if (a.length === 16) m = [a[0], a[1], a[4], a[5], a[12], a[13]];
+          else throw new TypeError('Failed to construct DOMMatrix: the sequence must contain 6 or 16 elements.');
+        }
+        this._m = m;
+      }
+      static fromMatrix(o = {}) {
+        if (o instanceof DOMMatrixReadOnly) return new this(o._m);
+        return new this([o.a ?? o.m11 ?? 1, o.b ?? o.m12 ?? 0, o.c ?? o.m21 ?? 0, o.d ?? o.m22 ?? 1, o.e ?? o.m41 ?? 0, o.f ?? o.m42 ?? 0]);
+      }
+      get a() { return this._m[0]; } get b() { return this._m[1]; } get c() { return this._m[2]; }
+      get d() { return this._m[3]; } get e() { return this._m[4]; } get f() { return this._m[5]; }
+      get m11() { return this._m[0]; } get m12() { return this._m[1]; } get m21() { return this._m[2]; }
+      get m22() { return this._m[3]; } get m41() { return this._m[4]; } get m42() { return this._m[5]; }
+      get m13() { return 0; } get m14() { return 0; } get m23() { return 0; } get m24() { return 0; }
+      get m31() { return 0; } get m32() { return 0; } get m33() { return 1; } get m34() { return 0; }
+      get m43() { return 0; } get m44() { return 1; }
+      get is2D() { return true; }
+      get isIdentity() { const m = this._m; return m[0] === 1 && m[1] === 0 && m[2] === 0 && m[3] === 1 && m[4] === 0 && m[5] === 0; }
+      multiply(o) {
+        const n = o instanceof DOMMatrixReadOnly ? o._m : DOMMatrix.fromMatrix(o)._m;
+        const [a, b, c, d, e, f] = this._m;
+        return new DOMMatrix([a * n[0] + c * n[1], b * n[0] + d * n[1], a * n[2] + c * n[3], b * n[2] + d * n[3], a * n[4] + c * n[5] + e, b * n[4] + d * n[5] + f]);
+      }
+      translate(x = 0, y = 0) { return this.multiply(new DOMMatrix([1, 0, 0, 1, +x, +y])); }
+      scale(sx = 1, sy = sx) { return this.multiply(new DOMMatrix([+sx, 0, 0, +sy, 0, 0])); }
+      rotate(deg = 0) { const r = deg * Math.PI / 180; return this.multiply(new DOMMatrix([Math.cos(r), Math.sin(r), -Math.sin(r), Math.cos(r), 0, 0])); }
+      inverse() {
+        const [a, b, c, d, e, f] = this._m;
+        const det = a * d - b * c;
+        if (!det) return new DOMMatrix([NaN, NaN, NaN, NaN, NaN, NaN]);
+        return new DOMMatrix([d / det, -b / det, -c / det, a / det, (c * f - d * e) / det, (b * e - a * f) / det]);
+      }
+      transformPoint(p = {}) { return new DOMPoint(p.x || 0, p.y || 0, p.z || 0, p.w ?? 1).matrixTransform(this); }
+      toFloat64Array() { const [a, b, c, d, e, f] = this._m; return new Float64Array([a, b, 0, 0, c, d, 0, 0, 0, 0, 1, 0, e, f, 0, 1]); }
+      toString() { return `matrix(${this._m.join(', ')})`; }
+      toJSON() { const o = {}; for (const k of ['a', 'b', 'c', 'd', 'e', 'f', 'is2D', 'isIdentity']) o[k] = this[k]; return o; }
+    }
+    class DOMMatrix extends DOMMatrixReadOnly {
+      set a(v) { this._m[0] = +v; } set b(v) { this._m[1] = +v; } set c(v) { this._m[2] = +v; }
+      set d(v) { this._m[3] = +v; } set e(v) { this._m[4] = +v; } set f(v) { this._m[5] = +v; }
+      get a() { return this._m[0]; } get b() { return this._m[1]; } get c() { return this._m[2]; }
+      get d() { return this._m[3]; } get e() { return this._m[4]; } get f() { return this._m[5]; }
+      multiplySelf(o) { this._m = this.multiply(o)._m; return this; }
+      preMultiplySelf(o) { this._m = DOMMatrix.fromMatrix(o).multiply(this)._m; return this; }
+      translateSelf(x, y) { this._m = this.translate(x, y)._m; return this; }
+      scaleSelf(x, y) { this._m = this.scale(x, y)._m; return this; }
+      rotateSelf(d) { this._m = this.rotate(d)._m; return this; }
+      invertSelf() { this._m = this.inverse()._m; return this; }
+      setMatrixValue(s) { this._m = parseTransform(s); return this; }
+    }
+    global('DOMPointReadOnly', DOMPointReadOnly);
+    global('DOMPoint', DOMPoint);
+    global('DOMMatrixReadOnly', DOMMatrixReadOnly);
+    global('DOMMatrix', DOMMatrix);
+    if (missing('WebKitCSSMatrix')) global('WebKitCSSMatrix', DOMMatrix);
+  }
+
+  // ------------------------------------------------------------ events
+  const eventClass = (name, Base, fields) => {
+    if (!missing(name) || !Base) return;
+    const C = class extends Base {
+      constructor(type, init = {}) {
+        if (arguments.length < 1) throw new TypeError(`Failed to construct '${name}': 1 argument required, but only 0 present.`);
+        super(type, init);
+        for (const [k, d] of fields) Object.defineProperty(this, k, { value: init && init[k] !== undefined ? init[k] : d, enumerable: true });
+      }
+    };
+    Object.defineProperty(C, 'name', { value: name });
+    global(name, C);
+  };
+  // https://drafts.csswg.org/css-animations/#interface-animationevent
+  eventClass('AnimationEvent', G.Event, [['animationName', ''], ['elapsedTime', 0], ['pseudoElement', '']]);
+  eventClass('TransitionEvent', G.Event, [['propertyName', ''], ['elapsedTime', 0], ['pseudoElement', '']]);
+  // https://w3c.github.io/pointerevents/#pointerevent-interface (mouse only)
+  eventClass('PointerEvent', G.MouseEvent, [['pointerId', 0], ['width', 1], ['height', 1], ['pressure', 0],
+    ['tangentialPressure', 0], ['tiltX', 0], ['tiltY', 0], ['twist', 0], ['altitudeAngle', Math.PI / 2],
+    ['azimuthAngle', 0], ['pointerType', ''], ['isPrimary', false]]);
+  if (G.PointerEvent && !G.PointerEvent.prototype.getCoalescedEvents) {
+    method(G.PointerEvent.prototype, 'getCoalescedEvents', function getCoalescedEvents() { return []; });
+    method(G.PointerEvent.prototype, 'getPredictedEvents', function getPredictedEvents() { return []; });
+  }
+  eventClass('DragEvent', G.MouseEvent, [['dataTransfer', null]]);
+  eventClass('StorageEvent', G.Event, [['key', null], ['oldValue', null], ['newValue', null], ['url', ''], ['storageArea', null]]);
+  eventClass('MediaQueryListEvent', G.Event, [['media', ''], ['matches', false]]);
+  eventClass('SecurityPolicyViolationEvent', G.Event, [['documentURI', ''], ['blockedURI', ''], ['violatedDirective', ''], ['effectiveDirective', ''], ['originalPolicy', ''], ['disposition', 'enforce']]);
+  eventClass('ClipboardEvent', G.Event, [['clipboardData', null]]);
+
+  // ------------------------------------------------------------ Blob, File, FileReader
+  // https://w3c.github.io/FileAPI/ (in-memory blobs).
+  const blobBytes = new WeakMap();
+  if (missing('Blob')) {
+    const toBytes = (part) => {
+      if (part instanceof Blob) return blobBytes.get(part);
+      if (part instanceof ArrayBuffer) return new Uint8Array(part.slice(0));
+      if (ArrayBuffer.isView(part)) return new Uint8Array(part.buffer.slice(part.byteOffset, part.byteOffset + part.byteLength));
+      return new TextEncoder().encode(String(part));
+    };
+    const normType = (t) => {
+      const s = t === undefined ? '' : String(t);
+      return /^[\x20-\x7e]*$/.test(s) ? s.toLowerCase() : '';
+    };
+    class Blob {
+      constructor(parts = [], options = {}) {
+        if (parts === null || typeof parts !== 'object' || typeof parts[Symbol.iterator] !== 'function') {
+          if (arguments.length > 0 && parts !== undefined) throw new TypeError("Failed to construct 'Blob': The provided value cannot be converted to a sequence.");
+          parts = [];
+        }
+        const chunks = Array.from(parts, toBytes);
+        const out = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+        let o = 0;
+        for (const c of chunks) { out.set(c, o); o += c.length; }
+        blobBytes.set(this, out);
+        Object.defineProperty(this, '_type', { value: normType(options && options.type), writable: true });
+      }
+      get size() { return blobBytes.get(this).length; }
+      get type() { return this._type; }
+      slice(start = 0, end, type) {
+        const b = blobBytes.get(this);
+        const n = b.length;
+        const rel = (v, d) => (v === undefined ? d : v < 0 ? Math.max(n + v, 0) : Math.min(v, n));
+        const s = rel(Math.trunc(start) || 0, 0);
+        const e = rel(end === undefined ? undefined : Math.trunc(end) || 0, n);
+        const r = new Blob([b.subarray(s, Math.max(s, e))]);
+        r._type = normType(type);
+        return r;
+      }
+      text() { return Promise.resolve(new TextDecoder().decode(blobBytes.get(this))); }
+      arrayBuffer() { return Promise.resolve(blobBytes.get(this).slice().buffer); }
+      bytes() { return Promise.resolve(blobBytes.get(this).slice()); }
+      stream() {
+        if (!G.ReadableStream) throw new TypeError('ReadableStream is not supported.');
+        const bytes = blobBytes.get(this).slice();
+        return new G.ReadableStream({ start(c) { if (bytes.length) c.enqueue(bytes); c.close(); } });
+      }
+      get [Symbol.toStringTag]() { return 'Blob'; }
+    }
+    class File extends Blob {
+      constructor(bits, name, options = {}) {
+        if (arguments.length < 2) throw new TypeError("Failed to construct 'File': 2 arguments required.");
+        super(bits, options);
+        Object.defineProperty(this, '_name', { value: String(name) });
+        Object.defineProperty(this, '_lastModified', { value: options && options.lastModified !== undefined ? Number(options.lastModified) : Date.now() });
+      }
+      get name() { return this._name; }
+      get lastModified() { return this._lastModified; }
+      get webkitRelativePath() { return ''; }
+      get [Symbol.toStringTag]() { return 'File'; }
+    }
+    const b64 = (bytes) => {
+      let s = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      return btoa(s);
+    };
+    class FileReader extends EventTarget {
+      constructor() {
+        super();
+        this._state = 0; this._result = null; this._error = null; this._token = 0;
+        for (const h of ['onloadstart', 'onprogress', 'onload', 'onabort', 'onerror', 'onloadend']) this[h] = null;
+      }
+      get readyState() { return this._state; }
+      get result() { return this._result; }
+      get error() { return this._error; }
+      _read(blob, kind, enc) {
+        if (!(blob instanceof Blob)) throw new TypeError("Failed to execute 'read' on 'FileReader': parameter 1 is not of type 'Blob'.");
+        if (this._state === 1) throw new DOMException('The object is already busy reading Blobs.', 'InvalidStateError');
+        this._state = 1; this._result = null; this._error = null;
+        const token = ++this._token;
+        const bytes = blobBytes.get(blob);
+        const fire = (t) => {
+          const e = G.ProgressEvent ? new G.ProgressEvent(t, { lengthComputable: true, loaded: bytes.length, total: bytes.length }) : new Event(t);
+          this.dispatchEvent(e);
+          const h = this['on' + t];
+          if (typeof h === 'function') h.call(this, e);
+        };
+        setTimeout(() => {
+          if (token !== this._token) return;
+          fire('loadstart');
+          if (kind === 'text') this._result = new TextDecoder(enc || 'utf-8').decode(bytes);
+          else if (kind === 'buffer') this._result = bytes.slice().buffer;
+          else if (kind === 'binary') { let s = ''; for (const c of bytes) s += String.fromCharCode(c); this._result = s; }
+          else this._result = `data:${blob.type || 'application/octet-stream'};base64,${b64(bytes)}`;
+          this._state = 2;
+          fire('progress'); fire('load'); fire('loadend');
+        }, 0);
+      }
+      readAsText(b, enc) { this._read(b, 'text', enc); }
+      readAsArrayBuffer(b) { this._read(b, 'buffer'); }
+      readAsBinaryString(b) { this._read(b, 'binary'); }
+      readAsDataURL(b) { this._read(b, 'url'); }
+      abort() {
+        if (this._state !== 1) return;
+        this._token++; this._state = 2; this._result = null;
+        const e = new Event('abort');
+        this.dispatchEvent(e);
+        if (typeof this.onabort === 'function') this.onabort.call(this, e);
+      }
+    }
+    for (const [k, v] of [['EMPTY', 0], ['LOADING', 1], ['DONE', 2]]) {
+      Object.defineProperty(FileReader, k, { value: v, enumerable: true });
+      Object.defineProperty(FileReader.prototype, k, { value: v, enumerable: true });
+    }
+    global('Blob', Blob);
+    global('File', File);
+    global('FileReader', FileReader);
+    // Object URLs: blobs become `data:` URLs (no blob: URL store yet).
+    if (G.URL) {
+      Object.defineProperty(URL, 'createObjectURL', {
+        value: function createObjectURL(obj) {
+          if (!(obj instanceof Blob)) throw new TypeError("Failed to execute 'createObjectURL' on 'URL': Overload resolution failed.");
+          return `data:${obj.type || 'application/octet-stream'};base64,${b64(blobBytes.get(obj))}`;
+        },
+        writable: true, configurable: true,
+      });
+    }
+    // fetch()/XMLHttpRequest bodies and Response.blob().
+    const prevBody = G.__rustomiumFormDataBody;
+    if (typeof prevBody === 'function') {
+      Object.defineProperty(G, '__rustomiumFormDataBody', {
+        value: function (body) {
+          if (body instanceof Blob) return [body.type || 'application/octet-stream', blobBytes.get(body).slice().buffer];
+          return prevBody(body);
+        },
+        writable: true, configurable: true, enumerable: false,
+      });
+    }
+    for (const C of [G.Response, G.Request]) {
+      if (C && !('blob' in C.prototype)) {
+        method(C.prototype, 'blob', function blob() {
+          const type = (this.headers && this.headers.get('content-type')) || '';
+          return this.arrayBuffer().then((b) => new Blob([b], { type }));
+        });
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ MessageChannel, BroadcastChannel
+  // https://html.spec.whatwg.org/multipage/web-messaging.html (same realm).
+  const handlerProp = (P, name) => {
+    const slot = new WeakMap();
+    getter(P, 'on' + name, function () { return slot.get(this) || null; }, function (v) {
+      const old = slot.get(this);
+      if (old) this.removeEventListener(name, old);
+      if (typeof v === 'function') { slot.set(this, v); this.addEventListener(name, v); if (name === 'message' && this.start) this.start(); } else slot.delete(this);
+    });
+  };
+  if (missing('MessageChannel') && G.MessageEvent) {
+    const clone = (v) => (G.structuredClone ? G.structuredClone(v) : v);
+    class MessagePort extends EventTarget {
+      constructor(token) {
+        if (token !== illegal) illegal();
+        super();
+        this._other = null; this._queue = []; this._started = false; this._closed = false;
+      }
+      postMessage(message) {
+        const other = this._other;
+        if (!other || this._closed) return;
+        other._queue.push(clone(message));
+        other._flush();
+      }
+      _flush() {
+        if (!this._started || this._scheduled) return;
+        this._scheduled = true;
+        setTimeout(() => {
+          this._scheduled = false;
+          while (this._queue.length && !this._closed) this.dispatchEvent(new MessageEvent('message', { data: this._queue.shift() }));
+        }, 0);
+      }
+      start() { this._started = true; this._flush(); }
+      close() { this._closed = true; if (this._other) this._other._other = null; this._other = null; }
+    }
+    handlerProp(MessagePort.prototype, 'message');
+    handlerProp(MessagePort.prototype, 'messageerror');
+    class MessageChannel {
+      constructor() {
+        const a = new MessagePort(illegal);
+        const b = new MessagePort(illegal);
+        a._other = b; b._other = a;
+        Object.defineProperty(this, 'port1', { value: a, enumerable: true });
+        Object.defineProperty(this, 'port2', { value: b, enumerable: true });
+      }
+    }
+    global('MessagePort', MessagePort);
+    global('MessageChannel', MessageChannel);
+  }
+  if (missing('BroadcastChannel')) {
+    const channels = new Map();
+    class BroadcastChannel extends EventTarget {
+      constructor(name) {
+        if (arguments.length < 1) throw new TypeError("Failed to construct 'BroadcastChannel': 1 argument required, but only 0 present.");
+        super();
+        this._name = String(name); this._closed = false;
+        if (!channels.has(this._name)) channels.set(this._name, new Set());
+        channels.get(this._name).add(this);
+      }
+      get name() { return this._name; }
+      postMessage(message) {
+        if (this._closed) throw new DOMException('BroadcastChannel is closed.', 'InvalidStateError');
+        const data = G.structuredClone ? G.structuredClone(message) : message;
+        for (const c of channels.get(this._name) || []) {
+          if (c !== this) setTimeout(() => { if (!c._closed) c.dispatchEvent(new MessageEvent('message', { data })); }, 0);
+        }
+      }
+      close() { this._closed = true; const s = channels.get(this._name); if (s) s.delete(this); }
+    }
+    handlerProp(BroadcastChannel.prototype, 'message');
+    handlerProp(BroadcastChannel.prototype, 'messageerror');
+    global('BroadcastChannel', BroadcastChannel);
+  }
+
+  // ------------------------------------------------------------ animation event handlers
+  // https://html.spec.whatwg.org/multipage/webappapis.html#globaleventhandlers
+  // (onanimation*, ontransition*) and the legacy prefixed handlers, which
+  // listen for the `webkitAnimationEnd`-style event types.
+  {
+    const types = [['animationstart'], ['animationend'], ['animationiteration'], ['animationcancel'],
+      ['transitionrun'], ['transitionstart'], ['transitionend'], ['transitioncancel'],
+      ['webkitanimationstart', 'webkitAnimationStart'], ['webkitanimationend', 'webkitAnimationEnd'],
+      ['webkitanimationiteration', 'webkitAnimationIteration'], ['webkittransitionend', 'webkitTransitionEnd']];
+    for (const P of [G.HTMLElement && HTMLElement.prototype, G.SVGElement && SVGElement.prototype,
+      G.Document && Document.prototype, G.Window && Window.prototype]) {
+      if (!P) continue;
+      for (const [h, type = h] of types) {
+        if (Object.prototype.hasOwnProperty.call(P, 'on' + h)) continue;
+        const slot = new WeakMap();
+        getter(P, 'on' + h, function () { const s = slot.get(this); return s ? s.handler : null; }, function (v) {
+          const old = slot.get(this);
+          if (old) this.removeEventListener(type, old.listener);
+          if (typeof v === 'function' || (v !== null && typeof v === 'object')) {
+            const target = this;
+            const listener = function (e) {
+              const f = slot.get(target);
+              if (f && typeof f.handler === 'function') return f.handler.call(target, e);
+              return undefined;
+            };
+            slot.set(this, { handler: v, listener });
+            this.addEventListener(type, listener);
+          } else {
+            slot.delete(this);
+          }
+        });
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ navigator
+  if (G.Navigator) {
+    const NP = Navigator.prototype;
+    // Gecko-only; Chromium/WebKit do not expose it.
+    delete NP.oscpu;
+    getter(NP, 'webdriver', function () { return false; });
+    getter(NP, 'deviceMemory', function () { return 8; });
+    // https://w3c.github.io/beacon/
+    method(NP, 'sendBeacon', function sendBeacon(url, data) {
+      if (arguments.length < 1) throw new TypeError("Failed to execute 'sendBeacon' on 'Navigator': 1 argument required, but only 0 present.");
+      try {
+        const init = { method: 'POST', keepalive: true, credentials: 'include', mode: 'no-cors' };
+        if (data !== undefined && data !== null) init.body = data;
+        G.fetch(String(url), init).catch(() => {});
+        return true;
+      } catch (e) {
+        return false;
+      }
+    });
+    if (!('permissions' in NP)) {
+      class PermissionStatus extends EventTarget {
+        constructor(name, state) { super(); this._name = name; this._state = state; this.onchange = null; }
+        get name() { return this._name; }
+        get state() { return this._state; }
+      }
+      class Permissions {
+        query(desc) {
+          if (!desc || typeof desc !== 'object' || !('name' in desc)) return Promise.reject(new TypeError("Failed to execute 'query' on 'Permissions': required member name is undefined."));
+          return Promise.resolve(new PermissionStatus(String(desc.name), 'prompt'));
+        }
+      }
+      global('PermissionStatus', PermissionStatus);
+      global('Permissions', Permissions);
+      const perms = new Permissions();
+      getter(NP, 'permissions', function () { return perms; });
+    }
+  }
+
+  // ------------------------------------------------------------ performance
+  // Navigation Timing (Level 1 `performance.timing`/`navigation` and the
+  // Level 2 entry) and User Timing marks/measures.
+  if (G.Performance && G.performance) {
+    const PP = Performance.prototype;
+    const origin = () => performance.timeOrigin;
+    const stamps = { domInteractive: 0, domContentLoadedEventStart: 0, domContentLoadedEventEnd: 0, domComplete: 0, loadEventStart: 0, loadEventEnd: 0 };
+    const now = () => performance.now();
+    // (The prelude runs before the document exists: DOMContentLoaded
+    // bubbles to the window.)
+    G.addEventListener('DOMContentLoaded', () => {
+      if (!stamps.domInteractive) stamps.domInteractive = now();
+      stamps.domContentLoadedEventStart = now();
+      setTimeout(() => { stamps.domContentLoadedEventEnd = now(); }, 0);
+    });
+    G.addEventListener('load', () => {
+      if (!stamps.domComplete) stamps.domComplete = now();
+      stamps.loadEventStart = now();
+      setTimeout(() => { stamps.loadEventEnd = now(); }, 0);
+    });
+    class PerformanceEntry {
+      constructor(token, name, entryType, startTime, duration) {
+        if (token !== illegal) illegal();
+        this._n = name; this._t = entryType; this._s = startTime; this._d = duration;
+      }
+      get name() { return this._n; }
+      get entryType() { return this._t; }
+      get startTime() { return this._s; }
+      get duration() { return this._d; }
+      toJSON() { return { name: this.name, entryType: this.entryType, startTime: this.startTime, duration: this.duration }; }
+    }
+    class PerformanceMark extends PerformanceEntry {
+      constructor(name, options = {}) {
+        if (typeof name !== 'string' && arguments.length < 1) throw new TypeError("Failed to construct 'PerformanceMark': 1 argument required.");
+        super(illegal, String(name), 'mark', options && options.startTime !== undefined ? Number(options.startTime) : now(), 0);
+        this._detail = options && options.detail !== undefined ? options.detail : null;
+      }
+      get detail() { return this._detail; }
+    }
+    class PerformanceMeasure extends PerformanceEntry {
+      get detail() { return this._detail === undefined ? null : this._detail; }
+    }
+    const navProps = ['unloadEventStart', 'unloadEventEnd', 'redirectStart', 'redirectEnd', 'workerStart', 'fetchStart', 'domainLookupStart',
+      'domainLookupEnd', 'connectStart', 'secureConnectionStart', 'connectEnd', 'requestStart', 'responseStart', 'responseEnd',
+      'domInteractive', 'domContentLoadedEventStart', 'domContentLoadedEventEnd', 'domComplete', 'loadEventStart', 'loadEventEnd'];
+    const relative = (k) => (k in stamps ? stamps[k] : (k.startsWith('unload') || k.startsWith('redirect') || k === 'workerStart' || k === 'secureConnectionStart' ? 0 : 0));
+    class PerformanceResourceTiming extends PerformanceEntry {}
+    class PerformanceNavigationTiming extends PerformanceResourceTiming {
+      get type() { return 'navigate'; }
+      get redirectCount() { return 0; }
+      get initiatorType() { return 'navigation'; }
+      get nextHopProtocol() { return ''; }
+      get transferSize() { return 0; }
+      get encodedBodySize() { return 0; }
+      get decodedBodySize() { return 0; }
+      get serverTiming() { return []; }
+      get duration() { return stamps.loadEventEnd; }
+      toJSON() {
+        const o = super.toJSON();
+        for (const k of navProps) o[k] = this[k];
+        o.type = this.type;
+        o.redirectCount = 0;
+        return o;
+      }
+    }
+    for (const k of navProps) getter(PerformanceNavigationTiming.prototype, k, function () { return relative(k); });
+    const navEntry = new PerformanceNavigationTiming(illegal, G.location ? G.location.href : '', 'navigation', 0, 0);
+    // https://w3c.github.io/navigation-timing/#the-performancetiming-interface (epoch ms)
+    class PerformanceTiming {
+      constructor(token) { if (token !== illegal) illegal(); }
+      get navigationStart() { return Math.round(origin()); }
+      toJSON() { const o = {}; for (const k of ['navigationStart'].concat(navProps)) o[k] = this[k]; return o; }
+    }
+    for (const k of navProps) {
+      getter(PerformanceTiming.prototype, k, function () {
+        const r = relative(k);
+        if (k in stamps && !r) return 0;
+        if (k.startsWith('unload') || k.startsWith('redirect') || k === 'workerStart' || k === 'secureConnectionStart') return 0;
+        return Math.round(origin() + r);
+      });
+    }
+    class PerformanceNavigation {
+      constructor(token) { if (token !== illegal) illegal(); }
+      get type() { return 0; }
+      get redirectCount() { return 0; }
+      toJSON() { return { type: 0, redirectCount: 0 }; }
+    }
+    for (const [k, v] of [['TYPE_NAVIGATE', 0], ['TYPE_RELOAD', 1], ['TYPE_BACK_FORWARD', 2], ['TYPE_RESERVED', 255]]) {
+      Object.defineProperty(PerformanceNavigation, k, { value: v, enumerable: true });
+      Object.defineProperty(PerformanceNavigation.prototype, k, { value: v, enumerable: true });
+    }
+    const timing = new PerformanceTiming(illegal);
+    const navigation = new PerformanceNavigation(illegal);
+    getter(PP, 'timing', function () { return timing; });
+    getter(PP, 'navigation', function () { return navigation; });
+    const entries = [];
+    const all = () => [navEntry].concat(entries);
+    method(PP, 'getEntries', function getEntries() { return all().sort((a, b) => a.startTime - b.startTime); });
+    method(PP, 'getEntriesByType', function getEntriesByType(type) { return all().filter((e) => e.entryType === String(type)); });
+    method(PP, 'getEntriesByName', function getEntriesByName(name, type) {
+      return all().filter((e) => e.name === String(name) && (type === undefined || e.entryType === String(type)));
+    });
+    method(PP, 'mark', function mark(name, options) {
+      const m = new PerformanceMark(name, options);
+      entries.push(m);
+      return m;
+    });
+    const markTime = (v) => {
+      if (v === undefined) return undefined;
+      if (typeof v === 'number') return v;
+      const name = String(v);
+      for (let i = entries.length - 1; i >= 0; i--) if (entries[i].entryType === 'mark' && entries[i].name === name) return entries[i].startTime;
+      if (name === 'navigationStart') return 0;
+      if (navProps.includes(name)) return relative(name);
+      throw new DOMException(`The mark '${name}' does not exist.`, 'SyntaxError');
+    };
+    method(PP, 'measure', function measure(name, start, end) {
+      let s; let e; let detail = null;
+      if (start && typeof start === 'object') {
+        s = markTime(start.start); e = markTime(start.end);
+        if (start.duration !== undefined) {
+          if (s === undefined && e !== undefined) s = e - start.duration;
+          else e = (s || 0) + Number(start.duration);
+        }
+        detail = start.detail === undefined ? null : start.detail;
+      } else {
+        s = markTime(start); e = markTime(end);
+      }
+      if (s === undefined) s = 0;
+      if (e === undefined) e = now();
+      const m = new PerformanceMeasure(illegal, String(name), 'measure', s, e - s);
+      m._detail = detail;
+      entries.push(m);
+      return m;
+    });
+    const clear = (type) => function (name) {
+      for (let i = entries.length - 1; i >= 0; i--) {
+        if (entries[i].entryType === type && (name === undefined || entries[i].name === String(name))) entries.splice(i, 1);
+      }
+    };
+    method(PP, 'clearMarks', clear('mark'));
+    method(PP, 'clearMeasures', clear('measure'));
+    for (const [n, c] of [['PerformanceEntry', PerformanceEntry], ['PerformanceMark', PerformanceMark], ['PerformanceMeasure', PerformanceMeasure],
+      ['PerformanceResourceTiming', PerformanceResourceTiming], ['PerformanceNavigationTiming', PerformanceNavigationTiming],
+      ['PerformanceTiming', PerformanceTiming], ['PerformanceNavigation', PerformanceNavigation]]) {
+      if (missing(n)) global(n, c);
+    }
+  }
+
+  // ------------------------------------------------------------ visualViewport
+  // https://drafts.csswg.org/cssom-view/#the-visualviewport-interface (no pinch zoom)
+  if (missing('visualViewport')) {
+    class VisualViewport extends EventTarget {
+      constructor(token) { if (token !== illegal) illegal(); super(); }
+      get offsetLeft() { return 0; }
+      get offsetTop() { return 0; }
+      get pageLeft() { return G.scrollX; }
+      get pageTop() { return G.scrollY; }
+      get width() { return G.document && G.document.documentElement ? G.document.documentElement.clientWidth || G.innerWidth : G.innerWidth; }
+      get height() { return G.innerHeight; }
+      get scale() { return 1; }
+    }
+    handlerProp(VisualViewport.prototype, 'resize');
+    handlerProp(VisualViewport.prototype, 'scroll');
+    const vv = new VisualViewport(illegal);
+    G.addEventListener('resize', () => vv.dispatchEvent(new Event('resize')));
+    G.addEventListener('scroll', () => vv.dispatchEvent(new Event('scroll')), { passive: true });
+    global('VisualViewport', VisualViewport);
+    global('visualViewport', vv);
+  }
+
+  // ------------------------------------------------------------ Element.checkVisibility()
+  // https://drafts.csswg.org/cssom-view/#dom-element-checkvisibility
+  if (G.Element && !('checkVisibility' in Element.prototype)) {
+    method(Element.prototype, 'checkVisibility', function checkVisibility(options = {}) {
+      if (!this.isConnected) return false;
+      for (let el = this; el && el.nodeType === 1; el = el.parentElement || (el.parentNode && el.parentNode.host) || null) {
+        const cs = G.getComputedStyle(el);
+        if (cs.display === 'none' || cs.contentVisibility === 'hidden' && el !== this) return false;
+        if ((options.opacityProperty || options.checkOpacity) && cs.opacity === '0') return false;
+      }
+      if (options.visibilityProperty || options.checkVisibilityCSS) {
+        if (G.getComputedStyle(this).visibility !== 'visible') return false;
+      }
+      return true;
+    });
+  }
+
+  // ------------------------------------------------------------ CSSOM: element sheets
+  // https://drafts.csswg.org/cssom/#the-linkstyle-interface — `style.sheet`,
+  // `link.sheet` and `document.styleSheets`. Rules inserted with
+  // insertRule() (CSS-in-JS libraries such as emotion and styled-components
+  // in production mode) reach the style system through N.setCssom; the
+  // sheet resets when the element's text changes, as specified.
+  if (typeof G.CSSStyleSheet === 'function' && typeof G.CSSRule === 'function' && G.HTMLStyleElement) {
+    const splitRules = (text) => {
+      const out = [];
+      let depth = 0, start = 0, quote = null;
+      for (let i = 0; i < text.length; i++) {
+        const c = text[i];
+        if (quote) { if (c === '\\') i++; else if (c === quote) quote = null; continue; }
+        if (c === '/' && text[i + 1] === '*') {
+          const e = text.indexOf('*/', i + 2);
+          i = e < 0 ? text.length : e + 1;
+          if (depth === 0) start = i + 1;
+          continue;
+        }
+        if (c === '"' || c === "'") quote = c;
+        else if (c === '{') depth++;
+        else if (c === '}' && depth > 0 && --depth === 0) { out.push(text.slice(start, i + 1).trim()); start = i + 1; }
+        else if (c === ';' && depth === 0) { const r = text.slice(start, i + 1).trim(); if (r.startsWith('@')) out.push(r); start = i + 1; }
+      }
+      return out.filter((r) => r.length);
+    };
+    const BaseRule = G.CSSRule;
+    const KINDS = { import: 3, media: 4, 'font-face': 5, page: 6, keyframes: 7, namespace: 10, supports: 12 };
+    const ruleKind = (t) => {
+      const m = /^@([-a-zA-Z]+)/.exec(t);
+      if (!m) return 1;
+      const n = m[1].toLowerCase().replace(/^-(webkit|moz|o)-/, '');
+      return KINDS[n] || 0;
+    };
+    const inner = (t) => {
+      const a = t.indexOf('{');
+      const b = t.lastIndexOf('}');
+      return a < 0 || b < a ? '' : t.slice(a + 1, b);
+    };
+    let makeRule = null;
+    // Rule lists are built once per (immutable) grouping rule, and once per
+    // sheet change: scripts index `sheet.cssRules[i]` in loops, which
+    // re-split the sheet's text on every access before.
+    const groupLists = new WeakMap();
+    class CSSGroupingRule extends BaseRule {
+      get type() { return 0; }
+      get cssRules() {
+        let l = groupLists.get(this);
+        if (!l) { l = splitRules(inner(this.cssText)).map(makeRule); groupLists.set(this, l); }
+        return l;
+      }
+    }
+    class CSSStyleRule extends BaseRule {
+      get type() { return 1; }
+      get selectorText() {
+        const t = this.cssText;
+        const i = t.indexOf('{');
+        return (i < 0 ? t : t.slice(0, i)).trim();
+      }
+      get style() {
+        const d = G.document.createElement('div');
+        d.setAttribute('style', inner(this.cssText));
+        return d.style;
+      }
+    }
+    class CSSMediaRule extends CSSGroupingRule {
+      get type() { return 4; }
+      get conditionText() { return this.cssText.slice(6, this.cssText.indexOf('{')).trim(); }
+      get media() {
+        const m = this.conditionText;
+        return { mediaText: m, length: 1, item: () => m, toString: () => m };
+      }
+    }
+    class CSSSupportsRule extends CSSGroupingRule {
+      get type() { return 12; }
+      get conditionText() { return this.cssText.slice(9, this.cssText.indexOf('{')).trim(); }
+    }
+    class CSSImportRule extends BaseRule { get type() { return 3; } }
+    class CSSFontFaceRule extends BaseRule { get type() { return 5; } }
+    class CSSKeyframesRule extends BaseRule {
+      get type() { return 7; }
+      get name() {
+        const t = this.cssText;
+        return t.slice(t.indexOf(' ') + 1, t.indexOf('{')).trim();
+      }
+    }
+    makeRule = (t) => {
+      switch (ruleKind(t)) {
+        case 1: return new CSSStyleRule(t);
+        case 3: return new CSSImportRule(t);
+        case 4: return new CSSMediaRule(t);
+        case 5: return new CSSFontFaceRule(t);
+        case 7: return new CSSKeyframesRule(t);
+        case 12: return new CSSSupportsRule(t);
+        default: return new CSSGroupingRule(t);
+      }
+    };
+    for (const [n, c] of [['CSSGroupingRule', CSSGroupingRule], ['CSSStyleRule', CSSStyleRule], ['CSSMediaRule', CSSMediaRule],
+      ['CSSSupportsRule', CSSSupportsRule], ['CSSImportRule', CSSImportRule], ['CSSFontFaceRule', CSSFontFaceRule],
+      ['CSSKeyframesRule', CSSKeyframesRule]]) {
+      if (missing(n)) global(n, c);
+    }
+    for (const [k, v] of [['STYLE_RULE', 1], ['CHARSET_RULE', 2], ['IMPORT_RULE', 3], ['MEDIA_RULE', 4], ['FONT_FACE_RULE', 5],
+      ['PAGE_RULE', 6], ['KEYFRAMES_RULE', 7], ['KEYFRAME_RULE', 8], ['NAMESPACE_RULE', 10], ['SUPPORTS_RULE', 12]]) {
+      if (!(k in BaseRule)) Object.defineProperty(BaseRule, k, { value: v, enumerable: true });
+    }
+    const owned = new WeakMap(); // sheet -> { owner, base, rules, disabled }
+    const st = (sheet) => {
+      const s = owned.get(sheet);
+      if (!s) throw new TypeError('Illegal invocation');
+      // Replacing the element's text replaces its sheet (checked once per
+      // DOM version: reading a large <style>'s text is not free).
+      const v = N.domVersion();
+      if (s.owner.localName === 'style' && s.checked !== v) {
+        s.checked = v;
+        const text = s.owner.textContent;
+        if (text !== s.base) {
+          s.base = text;
+          s.rules = splitRules(s.base);
+          s.list = null;
+        }
+      }
+      return s;
+    };
+    const commit = (s) => N.setCssom(s.owner, s.base, s.disabled ? '' : s.rules.join('\n'));
+    const isLink = (s) => s.owner.localName === 'link';
+    class ElementSheet extends G.CSSStyleSheet {
+      get cssRules() {
+        const s = st(this);
+        if (isLink(s)) {
+          let cross = true;
+          try { cross = new URL(s.owner.href).origin !== G.location.origin; } catch (e) { cross = true; }
+          if (cross) throw new DOMException("Failed to read the 'cssRules' property from 'CSSStyleSheet': Cannot access rules", 'SecurityError');
+        }
+        if (!s.list) s.list = s.rules.map(makeRule);
+        return s.list;
+      }
+      get rules() { return this.cssRules; }
+      get ownerNode() { return st(this).owner; }
+      get href() { const s = st(this); return isLink(s) ? s.owner.href : null; }
+      get title() { return st(this).owner.getAttribute('title'); }
+      get disabled() { return st(this).disabled; }
+      set disabled(v) { const s = st(this); s.disabled = !!v; if (!isLink(s)) commit(s); }
+      get media() {
+        const m = st(this).owner.getAttribute('media') || '';
+        return { mediaText: m, length: m ? 1 : 0, item: () => m, toString: () => m };
+      }
+      insertRule(rule, index = 0) {
+        const s = st(this);
+        index = index >>> 0;
+        if (index > s.rules.length) throw new DOMException('The index is out of range.', 'IndexSizeError');
+        const parts = splitRules(String(rule));
+        if (parts.length !== 1) throw new DOMException(`Failed to parse the rule '${rule}'.`, 'SyntaxError');
+        s.rules.splice(index, 0, parts[0]);
+        s.list = null;
+        if (!isLink(s)) commit(s);
+        return index;
+      }
+      deleteRule(index) {
+        const s = st(this);
+        index = index >>> 0;
+        if (index >= s.rules.length) throw new DOMException('The index is out of range.', 'IndexSizeError');
+        s.rules.splice(index, 1);
+        s.list = null;
+        if (!isLink(s)) commit(s);
+      }
+      replaceSync() { throw new DOMException("Can't call replaceSync on non-constructed CSSStyleSheets.", 'NotAllowedError'); }
+      replace() { return Promise.reject(new DOMException("Can't call replace on non-constructed CSSStyleSheets.", 'NotAllowedError')); }
+    }
+    const sheetOf = new WeakMap();
+    const sheetFor = (el) => {
+      if (!el.isConnected) return null;
+      if (el.localName === 'link' && !/(^|\s)stylesheet(\s|$)/i.test(el.getAttribute('rel') || '')) return null;
+      if (el.localName === 'style') {
+        const t = el.getAttribute('type');
+        if (t && t.toLowerCase() !== 'text/css') return null;
+      }
+      let sheet = sheetOf.get(el);
+      if (!sheet) {
+        sheet = new ElementSheet();
+        const base = el.localName === 'style' ? el.textContent : '';
+        owned.set(sheet, { owner: el, base, rules: splitRules(base), disabled: false });
+        sheetOf.set(el, sheet);
+      }
+      return sheet;
+    };
+    getter(HTMLStyleElement.prototype, 'sheet', function () { return sheetFor(this); });
+    if (G.HTMLLinkElement) getter(HTMLLinkElement.prototype, 'sheet', function () { return sheetFor(this); });
+    if (G.SVGStyleElement) getter(SVGStyleElement.prototype, 'sheet', function () { return sheetFor(this); });
+    class StyleSheetList {
+      constructor(token, items) {
+        if (token !== illegal) illegal();
+        Object.defineProperty(this, '_items', { value: items });
+        for (let i = 0; i < items.length; i++) Object.defineProperty(this, i, { value: items[i], enumerable: true, configurable: true });
+      }
+      get length() { return this._items.length; }
+      item(i) { return this._items[i >>> 0] || null; }
+      [Symbol.iterator]() { return this._items[Symbol.iterator](); }
+    }
+    const listFor = (root) => new StyleSheetList(illegal,
+      Array.from(root.querySelectorAll('style, link[rel~="stylesheet" i]')).map(sheetFor).filter(Boolean));
+    if (missing('StyleSheetList')) global('StyleSheetList', StyleSheetList);
+    getter(Document.prototype, 'styleSheets', function () { return listFor(this); });
+    if (G.ShadowRoot) getter(ShadowRoot.prototype, 'styleSheets', function () { return listFor(this); });
+  }
+
+  // ------------------------------------------------------------ Web Animations
+  // https://drafts.csswg.org/web-animations-1/ — `element.animate()` and
+  // the `Animation` / `KeyframeEffect` objects. Timing state (play, pause,
+  // seek, playback rate, finish, cancel; promises and events) lives here;
+  // the effect itself runs on the engine's document timeline, the same one
+  // that runs CSS animations and transitions (`N.setAnimation`), so the
+  // keyframes are interpolated every frame.
+  if (G.Element && typeof N.setAnimation === 'function') {
+    N.setHook('animationEvent', function (type, target, name, elapsed, pseudo) {
+      const isT = type.startsWith('transition');
+      const Ctor = (isT ? G.TransitionEvent : G.AnimationEvent) || Event;
+      const init = { bubbles: true, cancelable: false, elapsedTime: elapsed, pseudoElement: pseudo };
+      init[isT ? 'propertyName' : 'animationName'] = name;
+      N.dispatch(target, new Ctor(type, init));
+    });
+  }
+  if (G.Element && !('animate' in Element.prototype)) {
+    const running = new Set();
+    let nextUid = 1;
+    // Keyframes in canonical form: [{ offset, easing, props: { css-name: value } }]
+    // with computed offsets (Web Animations 1 §5.3.3, "processing a keyframes
+    // argument" and "computing missing keyframe offsets").
+    const normalizeFrames = (keyframes) => {
+      const skip = new Set(['offset', 'easing', 'composite']);
+      let frames = [];
+      if (keyframes && typeof keyframes === 'object' && typeof keyframes[Symbol.iterator] === 'function') {
+        for (const kf of keyframes) {
+          if (!kf || typeof kf !== 'object') continue;
+          const props = {};
+          for (const k of Object.keys(kf)) if (!skip.has(k) && kf[k] != null) props[kebab(k)] = String(kf[k]);
+          frames.push({ offset: kf.offset == null ? null : Number(kf.offset), easing: kf.easing ? String(kf.easing) : 'linear', props });
+        }
+      } else if (keyframes && typeof keyframes === 'object') {
+        const byOffset = new Map();
+        for (const k of Object.keys(keyframes)) {
+          if (skip.has(k)) continue;
+          const raw = keyframes[k];
+          const vals = Array.isArray(raw) ? raw : [raw];
+          const n = vals.length;
+          vals.forEach((v, i) => {
+            const off = n === 1 ? 1 : i / (n - 1);
+            let f = byOffset.get(off);
+            if (!f) { f = { offset: off, easing: 'linear', props: {} }; byOffset.set(off, f); }
+            if (v != null) f.props[kebab(k)] = String(v);
+          });
+        }
+        const eas = keyframes.easing;
+        frames = Array.from(byOffset.values()).sort((a, b) => a.offset - b.offset);
+        if (typeof eas === 'string') for (const f of frames) f.easing = eas;
+        else if (Array.isArray(eas)) frames.forEach((f, i) => { if (eas.length) f.easing = String(eas[i % eas.length]); });
+      }
+      const n = frames.length;
+      if (n === 1 && frames[0].offset == null) frames[0].offset = 1;
+      if (n > 1) {
+        if (frames[0].offset == null) frames[0].offset = 0;
+        if (frames[n - 1].offset == null) frames[n - 1].offset = 1;
+      }
+      for (let i = 1; i < n; i++) {
+        if (frames[i].offset != null) continue;
+        let j = i;
+        while (frames[j].offset == null) j++;
+        const a = frames[i - 1].offset, b = frames[j].offset;
+        for (let k = i; k < j; k++) frames[k].offset = a + (b - a) * (k - i + 1) / (j - i + 1);
+        i = j;
+      }
+      return frames;
+    };
+    const finalFrame = (keyframes) => {
+      const out = {};
+      const skip = new Set(['offset', 'easing', 'composite']);
+      if (Array.isArray(keyframes)) {
+        for (const kf of keyframes) {
+          if (!kf || typeof kf !== 'object') continue;
+          for (const k of Object.keys(kf)) if (!skip.has(k)) out[k] = kf[k];
+        }
+      } else if (keyframes && typeof keyframes === 'object') {
+        for (const k of Object.keys(keyframes)) {
+          if (skip.has(k)) continue;
+          const v = keyframes[k];
+          out[k] = Array.isArray(v) ? v[v.length - 1] : v;
+        }
+      }
+      return out;
+    };
+    const timingOf = (options) => {
+      const t = typeof options === 'number' ? { duration: options } : Object.assign({}, options || {});
+      const num = (v, d) => (typeof v === 'number' && !Number.isNaN(v) ? v : d);
+      return {
+        delay: num(t.delay, 0), endDelay: num(t.endDelay, 0), fill: t.fill || 'auto',
+        iterations: t.iterations === undefined ? 1 : Number(t.iterations), duration: num(t.duration, 0),
+        direction: t.direction || 'normal', easing: t.easing || 'linear', iterationStart: num(t.iterationStart, 0),
+        id: t.id === undefined ? '' : String(t.id),
+      };
+    };
+    class AnimationTimeline {
+      get currentTime() { return performance.now(); }
+    }
+    class DocumentTimeline extends AnimationTimeline {
+      constructor(options) { super(); this._origin = options && options.originTime ? Number(options.originTime) : 0; }
+      get currentTime() { return performance.now() - this._origin; }
+    }
+    const docTimeline = new DocumentTimeline();
+    class AnimationEffect {
+      getTiming() { return Object.assign({}, this._timing); }
+      getComputedTiming() {
+        const t = this._timing;
+        const active = t.duration * t.iterations;
+        return Object.assign({}, t, { endTime: t.delay + active + t.endDelay, activeDuration: active, localTime: null, progress: null, currentIteration: null });
+      }
+      updateTiming(timing = {}) {
+        Object.assign(this._timing, timingOf(Object.assign(this.getTiming(), timing)));
+        if (this._anim) { this._anim._sync(); if (this._anim._state === 'running') this._anim._schedule(); }
+      }
+    }
+    class KeyframeEffect extends AnimationEffect {
+      constructor(target, keyframes, options) {
+        super();
+        if (target instanceof KeyframeEffect) {
+          this._target = target._target; this._frames = target._frames; this._timing = Object.assign({}, target._timing);
+        } else {
+          this._target = target || null; this._frames = keyframes || []; this._timing = timingOf(options);
+        }
+        this.composite = 'replace';
+        this.pseudoElement = (options && typeof options === 'object' && options.pseudoElement) || null;
+        this._anim = null;
+      }
+      get target() { return this._target; }
+      set target(v) { this._target = v; if (this._anim) this._anim._sync(); }
+      getKeyframes() {
+        return normalizeFrames(this._frames).map((f) => {
+          const out = { offset: f.offset, computedOffset: f.offset, easing: f.easing, composite: 'auto' };
+          for (const k of Object.keys(f.props)) out[k.replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = f.props[k];
+          return out;
+        });
+      }
+      setKeyframes(f) { this._frames = f || []; if (this._anim) this._anim._sync(); }
+    }
+    class Animation extends EventTarget {
+      constructor(effect = null, timeline = docTimeline) {
+        super();
+        this._effect = effect; this._timeline = timeline; this._state = 'idle'; this._rate = 1;
+        this._timer = 0; this._applied = null; this._start = null; this._hold = null;
+        this._uid = nextUid++;
+        if (effect) effect._anim = this;
+        this.id = effect && effect._timing ? effect._timing.id : '';
+        this.onfinish = null; this.oncancel = null; this.onremove = null;
+        this._newPromises();
+      }
+      _newPromises() {
+        this._finished = new Promise((res, rej) => { this._resFinished = res; this._rejFinished = rej; });
+        this._finished.catch(() => {});
+        this._ready = Promise.resolve(this);
+      }
+      get effect() { return this._effect; }
+      set effect(e) {
+        if (this._effect) this._effect._anim = null;
+        this._effect = e;
+        if (e) e._anim = this;
+        this._sync();
+      }
+      get timeline() { return this._timeline; }
+      get playState() { return this._state; }
+      get pending() { return false; }
+      get replaceState() { return 'active'; }
+      get playbackRate() { return this._rate; }
+      set playbackRate(v) {
+        const t = this.currentTime;
+        this._rate = Number(v) || 0;
+        if (t !== null && this._hold === null) this._start = performance.now() - t / (this._rate || 1);
+        this._sync();
+        if (this._state === 'running') this._schedule();
+      }
+      get finished() { return this._finished; }
+      get ready() { return this._ready; }
+      get startTime() { return this._start; }
+      set startTime(v) { this._start = v === null ? null : Number(v); this._sync(); }
+      _endTime() {
+        const t = this._effect && this._effect._timing;
+        if (!t) return 0;
+        return Math.max(0, t.delay + t.duration * t.iterations + t.endDelay);
+      }
+      get currentTime() {
+        if (this._state === 'idle') return null;
+        if (this._hold !== null) return this._hold;
+        if (this._start === null) return 0;
+        return Math.min(this._endTime(), (performance.now() - this._start) * this._rate);
+      }
+      set currentTime(v) {
+        if (v === null) return;
+        if (this._hold !== null) this._hold = Number(v);
+        this._start = performance.now() - Number(v) / (this._rate || 1);
+        if (this._state === 'finished' && Number(v) < this._endTime()) { this._state = 'running'; this._hold = null; }
+        this._sync();
+        if (this._state === 'running') this._schedule();
+      }
+      // Hands the effect to the engine's document timeline.
+      _sync() {
+        const e = this._effect;
+        const t = e && e._target;
+        const live = this._state !== 'idle' && (this._state !== 'finished' || this._fill());
+        if (!t || !live || !(t instanceof Element)) { N.removeAnimation(this._uid); return; }
+        const tm = e._timing;
+        const frames = normalizeFrames(e._frames).map((f) =>
+          [f.offset, f.easing, Object.keys(f.props).map((k) => k + ':' + f.props[k]).join(';')]);
+        const fill = tm.fill === 'auto' ? 'none' : tm.fill;
+        const hold = this._hold !== null ? this._hold : (this._state === 'paused' ? (this.currentTime || 0) : null);
+        N.setAnimation(this._uid, t, e.pseudoElement || '', frames,
+          [tm.delay, tm.endDelay, tm.duration, tm.iterations, tm.iterationStart, tm.direction, fill, tm.easing],
+          this._start, hold, this._rate);
+      }
+      updatePlaybackRate(r) { this.playbackRate = r; }
+      _schedule() {
+        clearTimeout(this._timer);
+        const end = this._endTime();
+        if (!Number.isFinite(end) || this._rate <= 0) return;
+        const remaining = Math.max(0, (end - this.currentTime) / this._rate);
+        this._timer = setTimeout(() => this._complete(), remaining);
+      }
+      play() {
+        if (this._state === 'finished' || this._state === 'idle') this._newPromises();
+        this._start = performance.now() - (this._hold || 0) / (this._rate || 1);
+        if (this._state === 'finished') this._start = performance.now();
+        this._hold = null;
+        this._state = 'running';
+        running.add(this);
+        this._sync();
+        this._schedule();
+      }
+      pause() {
+        if (this._state === 'idle' && !this._effect) return;
+        this._hold = this.currentTime || 0;
+        clearTimeout(this._timer);
+        this._state = 'paused';
+        running.add(this);
+        this._sync();
+      }
+      reverse() { this._rate = -this._rate; this.play(); }
+      persist() {}
+      _fill() {
+        const t = this._effect && this._effect._timing;
+        return t && (t.fill === 'forwards' || t.fill === 'both');
+      }
+      _apply() {
+        const target = this._effect && this._effect._target;
+        if (!target || !target.style || !this._fill()) return;
+        const frame = finalFrame(this._effect._frames);
+        const saved = {};
+        for (const k of Object.keys(frame)) {
+          const prop = kebab(k);
+          saved[prop] = [target.style.getPropertyValue(prop), target.style.getPropertyPriority(prop)];
+          target.style.setProperty(prop, String(frame[k]));
+        }
+        this._applied = { target, saved };
+      }
+      _unapply() {
+        const a = this._applied;
+        if (!a) return;
+        for (const prop of Object.keys(a.saved)) {
+          const [v, p] = a.saved[prop];
+          if (v) a.target.style.setProperty(prop, v, p); else a.target.style.removeProperty(prop);
+        }
+        this._applied = null;
+      }
+      commitStyles() {
+        const target = this._effect && this._effect._target;
+        if (!target || !target.style) return;
+        const frame = finalFrame(this._effect._frames);
+        for (const k of Object.keys(frame)) target.style.setProperty(kebab(k), String(frame[k]));
+        this._applied = null;
+      }
+      _complete() {
+        if (this._state !== 'running') return;
+        clearTimeout(this._timer);
+        this._state = 'finished';
+        this._hold = this._endTime();
+        this._sync();
+        if (!this._fill()) running.delete(this);
+        this._resFinished(this);
+        const e = new (G.AnimationPlaybackEvent || Event)('finish', { currentTime: this._hold, timelineCurrentTime: performance.now() });
+        this.dispatchEvent(e);
+        if (typeof this.onfinish === 'function') this.onfinish.call(this, e);
+      }
+      finish() {
+        if (!Number.isFinite(this._endTime())) throw new DOMException('Cannot finish an infinite animation.', 'InvalidStateError');
+        if (this._state === 'finished') return;
+        this._state = 'running';
+        this._complete();
+      }
+      cancel() {
+        if (this._state === 'idle') return;
+        clearTimeout(this._timer);
+        this._unapply();
+        this._state = 'idle';
+        N.removeAnimation(this._uid);
+        this._hold = null; this._start = null;
+        running.delete(this);
+        this._rejFinished(new DOMException('The user aborted a request.', 'AbortError'));
+        this._newPromises();
+        const e = new (G.AnimationPlaybackEvent || Event)('cancel', {});
+        this.dispatchEvent(e);
+        if (typeof this.oncancel === 'function') this.oncancel.call(this, e);
+      }
+    }
+    class AnimationPlaybackEvent extends Event {
+      constructor(type, init = {}) {
+        super(type, init);
+        Object.defineProperty(this, 'currentTime', { value: init.currentTime === undefined ? null : init.currentTime, enumerable: true });
+        Object.defineProperty(this, 'timelineTime', { value: init.timelineTime === undefined ? null : init.timelineTime, enumerable: true });
+      }
+    }
+    method(Element.prototype, 'animate', function animate(keyframes, options) {
+      const effect = new KeyframeEffect(this, keyframes, options);
+      const a = new Animation(effect, docTimeline);
+      if (options && typeof options === 'object' && options.id !== undefined) a.id = String(options.id);
+      a.play();
+      return a;
+    });
+    const list = (filter) => Array.from(running).filter((a) => a._state !== 'idle' && (a._state !== 'finished' || a._fill()) && filter(a));
+    method(Element.prototype, 'getAnimations', function getAnimations(options) {
+      const el = this;
+      const sub = options && options.subtree;
+      return list((a) => {
+        const t = a._effect && a._effect._target;
+        return t === el || (sub && t && el.contains(t));
+      });
+    });
+    if (G.Document) {
+      method(Document.prototype, 'getAnimations', function getAnimations() {
+        const d = this;
+        return list((a) => { const t = a._effect && a._effect._target; return t && t.ownerDocument === d; });
+      });
+      getter(Document.prototype, 'timeline', function () { return docTimeline; });
+    }
+    global('AnimationTimeline', AnimationTimeline);
+    global('DocumentTimeline', DocumentTimeline);
+    global('AnimationEffect', AnimationEffect);
+    global('KeyframeEffect', KeyframeEffect);
+    global('Animation', Animation);
+    global('AnimationPlaybackEvent', AnimationPlaybackEvent);
+  }
+})

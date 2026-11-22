@@ -226,6 +226,45 @@ fn check_locks(browser: &NetClient) {
         .unwrap();
     assert!(r.text().starts_with("cookie=sid=1"), "{}", r.text());
 
+    // Script cookie access (`document.cookie`): a renderer reads and writes
+    // only its own site's cookies; HttpOnly ones stay invisible.
+    browser
+        .fetch(FetchRequest::get(format!("{localhost}/set")))
+        .unwrap();
+    let names = |c: &NetClient, url: &str| -> Vec<String> {
+        c.script_cookies(url)
+            .into_iter()
+            .map(|c| format!("{}={}", c.name, c.value))
+            .collect()
+    };
+    assert_eq!(names(&other, &format!("{localhost}/")), ["sid=1"]);
+    other.set_script_cookie(&format!("{localhost}/"), "js=2; Path=/");
+    other.set_script_cookie(&format!("{localhost}/"), "h=3; HttpOnly");
+    assert_eq!(names(&other, &format!("{localhost}/")), ["sid=1", "js=2"]);
+    // The script's cookie goes out with the renderer's next request.
+    let r = other
+        .fetch(
+            FetchRequest::get(format!("{localhost}/echo"))
+                .with_origin(&localhost)
+                .with_credentials(CredentialsMode::Include),
+        )
+        .unwrap();
+    assert!(r.text().starts_with("cookie=sid=1; js=2 "), "{}", r.text());
+    // Another site's cookies: neither readable nor writable.
+    assert!(names(&other, &format!("{ip}/")).is_empty());
+    other.set_script_cookie(&format!("{ip}/"), "evil=1; Path=/");
+    assert_eq!(
+        browser
+            .script_cookies(&format!("{ip}/"))
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>(),
+        ["sid"]
+    );
+    // Opaque-origin documents have no cookies.
+    let (_, opaque_cookies) = browser.connect(SiteLock::Opaque).unwrap();
+    assert!(names(&opaque_cookies, &format!("{ip}/")).is_empty());
+
     // Opaque-origin documents never send cookies and cannot claim origins.
     let (_, opaque) = browser.connect(SiteLock::Opaque).unwrap();
     let r = opaque

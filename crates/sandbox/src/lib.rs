@@ -28,6 +28,8 @@
 
 // This crate is one of the few allowed to use `unsafe`; every block needs a `// SAFETY:` comment.
 
+pub mod keystore;
+pub mod known_folders;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]

@@ -10,12 +10,79 @@ Scripts that turn a release build of the `rustomium` binary into distributable p
 | Linux AppImage (x86_64) | `packaging/linux/build-appimage.sh` | `rustOmium-<ver>-x86_64.AppImage` |
 | All of the above + `SHA256SUMS.txt` | `packaging/package-all.ps1` (Windows host with WSL) | |
 
-`<ver>` defaults to the version of the `rustomium` package (`cargo metadata`).
+`<ver>` defaults to the version of the `rustomium` package (`cargo metadata`): the app has
+its own version in `apps/browser/Cargo.toml` (currently `0.1.0-alpha.2`), used by
+`--version`, the Windows version resource (`apps/browser/build.rs`), the file names and the
+installer. The library crates keep the workspace version.
 
 Everything the browser needs at runtime (Inter font, user-agent stylesheets, Public Suffix
 List, ICU data) is compiled into the executable, so each package contains just the binary,
-`LICENSE-MIT`, `LICENSE-APACHE`, `THIRD-PARTY-NOTICES.txt` and a `README.txt`. The browser
-keeps no profile on disk yet (all state is in memory), so the portable ZIP is fully portable.
+`LICENSE-MIT`, `LICENSE-APACHE`, `THIRD-PARTY-NOTICES.txt` and a `README.txt` (on Windows also
+`rustomium-cli.exe`, see below).
+
+**Profiles and portable mode.** The browser keeps its profile (history, bookmarks, cookies,
+site storage, session, preferences) in `%LOCALAPPDATA%\rustOmium\User Data\Default` on
+Windows, `$XDG_DATA_HOME/rustomium/default` on Linux and
+`~/Library/Application Support/rustOmium/Default` on macOS, or in the directory given with
+`--profile <dir>`. If a file named `portable` sits next to the executable, the profile lives
+in a `Data` folder next to it instead, so a USB stick carries the whole browser. Build the
+Windows portable ZIP with that marker with `package.ps1 -Portable -PortableMarker` (without
+the flag the ZIP uses the per-user profile; users can also create the empty file themselves).
+`--incognito` keeps everything in memory.
+
+## Windows runtime requirements
+
+The Windows packages must run on a clean Windows 10 22H2 / 11 without anything installed:
+
+- **No Visual C++ runtime**: `.cargo/config.toml` links the C runtime statically
+  (`+crt-static`, also for C code built by `cc`, e.g. `ring`). `package.ps1` and the CI
+  Windows job run `packaging/windows/check-imports.ps1`, which reads the import tables of the
+  executables and fails on any DLL that is not part of Windows (e.g. `VCRUNTIME140.dll`,
+  `api-ms-win-crt-*`). The oxide-js C API DLL built in this workspace uses the static CRT too.
+- **No console window**: `rustomium.exe` is a GUI-subsystem program. Command-line modes
+  (`--version`, `--help`, `--screenshot`, `--enable-logging`, usage errors) attach to the
+  console of the terminal that started them. cmd.exe and PowerShell do not *wait* for GUI
+  programs, though, and PowerShell does not even capture or redirect their output
+  (`$v = & rustomium.exe --version` is empty), so the packages include
+  **`rustomium-cli.exe`**, a tiny console front end that runs `rustomium.exe` with the same
+  arguments and handles, waits and returns its exit code: use it in scripts and from
+  PowerShell. Redirection in cmd.exe (`> file`), Git Bash (which waits for either) and
+  `Start-Process -Wait -RedirectStandardOutput` work with `rustomium.exe` too. Child
+  processes (renderers, network service) are the same executable and never open a window
+  (`CREATE_NO_WINDOW`).
+- **No GPU needed**: the window renderer (`crates/gfx/src/window.rs`) tries a hardware
+  adapter (D3D12 with the FXC compiler from `d3dcompiler_47.dll`, which ships with Windows —
+  never DXC, which does not; or Vulkan if `vulkan-1.dll` exists), with **WARP** (the D3D12
+  software adapter of Windows) only if asked for, then the **CPU** (Vello CPU, copied to the
+  window with `softbuffer`/GDI). WARP is not tried automatically: its shader JIT crashes the
+  process (access violation in `d3d10warp.dll`) on some of Vello's compute shaders, and it is
+  no faster than the CPU renderer. The path in use is logged (`rustomium: window … on
+  <path>`). `--disable-gpu` or `RUSTOMIUM_GPU=cpu` force the CPU; `RUSTOMIUM_GPU=gpu`
+  (hardware, then CPU) and `RUSTOMIUM_GPU=warp` (WARP, then CPU) select the adapters. A lost GPU device
+  (driver reset/update) is recreated once, then the window falls back to the CPU
+  (`RUSTOMIUM_TEST_GPU_LOSS=<frames>` simulates a loss).
+- **Crash reports**: started without a terminal (Explorer, Start menu), the browser writes
+  its output and that of its child processes to
+  `%LOCALAPPDATA%\rustOmium\logs\rustomium-<UTC time>-<pid>.log` (the newest 10 are kept;
+  `RUSTOMIUM_LOG_DIR` overrides). A panic of the main thread or a fatal startup error shows
+  a message box with the error and the log path (`RUSTOMIUM_TEST_CRASH=panic` triggers one
+  for testing). Crashed renderers still show a sad tab. A start that dies inside the GPU
+  driver (which cannot be caught) is detected at the next start through
+  `%LOCALAPPDATA%\rustOmium\gpu-status.txt`, which then uses the CPU until the next version
+  (or until a start with `RUSTOMIUM_GPU=gpu` succeeds).
+
+### Testing on a clean Windows (Windows Sandbox)
+
+`packaging/windows/sandbox/new-sandbox-config.ps1` writes `target/package/rustomium-sandbox.wsb`.
+Opening it (Windows Sandbox must be enabled once, as administrator:
+`Enable-WindowsOptionalFeature -Online -FeatureName Containers-DisposableClientVM`, then reboot)
+starts a disposable Windows without the VC++ runtime, without network and with a basic
+display adapter (vGPU disabled), maps `target/package` read-only, and runs
+`sandbox-test.ps1`: it extracts the portable ZIP, runs `--version`, a page screenshot and the
+window for a few seconds (default path and `--disable-gpu`), then installs the installer
+silently per user, takes a screenshot and uninstalls. Results (`results.txt`, logs,
+screenshots, then `done.txt`) appear in `target/package/sandbox-results/`.
+`new-sandbox-config.ps1 -Wait` also starts the sandbox and prints the results.
 
 ## Prerequisites
 
@@ -47,7 +114,7 @@ output goes to `~/.cache/rustomium/target` inside WSL for speed (`CARGO_TARGET_D
 ```powershell
 # Windows: portable ZIP + installer (release build first)
 powershell -ExecutionPolicy Bypass -File packaging\windows\package.ps1
-#   -Version 0.1.0   -SkipBuild   -Portable   -Installer   -Iscc "C:\…\ISCC.exe"
+#   -Version 0.1.0   -SkipBuild   -Portable   -PortableMarker   -Installer   -Iscc "C:\…\ISCC.exe"
 
 # Everything, from Windows (first run: let WSL install rustup)
 powershell -ExecutionPolicy Bypass -File packaging\package-all.ps1 -InstallPrereqs
@@ -110,3 +177,26 @@ when the installer or `rustomium.exe` is first run ("More info" > "Run anyway"),
 antivirus products may be suspicious of unsigned new executables. Signing (Authenticode for
 Windows, a GPG signature/zsync update information for the AppImage) and auto-update
 (PLT-008) are future work. Verify downloads with `SHA256SUMS.txt`.
+
+## Releasing
+
+App releases are separate from the oxide-js crate releases (`release.yml`, tags
+`oxide-js-v*`). To release the browser:
+
+1. Set the version in `apps/browser/Cargo.toml` (`version = "0.1.0-alpha.2"`; pre-releases use
+   a `-alpha.N`/`-beta.N` suffix), run `cargo update -p rustomium --offline` (updates
+   `Cargo.lock`) and commit.
+2. Optionally build locally first: `packaging\package-all.ps1` (and the Windows Sandbox test
+   above).
+3. Tag and push: `git tag rustomium-v0.1.0-alpha.2 && git push origin rustomium-v0.1.0-alpha.2`.
+4. `.github/workflows/release-app.yml` checks that the tag matches the package version,
+   builds the Windows portable ZIP and installer on `windows-latest` (`package.ps1`, with the
+   DLL import check and smoke tests) and the AppImage on `ubuntu-22.04`
+   (`build-appimage.sh`), computes `SHA256SUMS.txt`, and creates a **draft** GitHub Release
+   (marked as a pre-release for versions with a `-` suffix) with the four files, using
+   `GITHUB_TOKEN` (`contents: write`).
+5. Review the draft on GitHub (download and try the artifacts, edit the notes), then
+   publish it.
+
+Running the workflow manually (`workflow_dispatch`) builds the packages as workflow
+artifacts without creating a release.

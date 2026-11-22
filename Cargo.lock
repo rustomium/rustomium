@@ -508,6 +508,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctor"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "83cf0d42651b16c6dfe68685716d18480d18a9c39c62d76e8cf3eb6ed5d8bcbf"
+dependencies = [
+ "dtor",
+]
+
+[[package]]
 name = "cursor-icon"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -597,6 +606,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
+name = "dtor"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "edf234dd1594d6dd434a8fb8cada51ddbbc593e40e4a01556a0b31c62da2775b"
+
+[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -678,6 +693,24 @@ checksum = "f1a05365e3b1c6d1650318537c7460c6923f1abdd272ad6842baa2b509957a06"
 dependencies = [
  "num-traits",
 ]
+
+[[package]]
+name = "fallible-iterator"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2acce4a10f12dc2fb14a218589d4f1f62ef011b2d0cc4b3cb1bba8e94da14649"
+
+[[package]]
+name = "fallible-streaming-iterator"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
+
+[[package]]
+name = "fastrand"
+version = "2.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "fdeflate"
@@ -1757,6 +1790,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "libsqlite3-sys"
+version = "0.40.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b06e69070b7e12262b0cd90832f0a7396f142a2b330181255562decf9f0c6215"
+dependencies = [
+ "cc",
+ "pkg-config",
+ "vcpkg",
+]
+
+[[package]]
 name = "linebender_resource_handle"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2796,6 +2840,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusqlite"
+version = "0.43.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f172c4812a19b26d1c23cdb0070e69db335503dfa378b910eb857386e5b8beba"
+dependencies = [
+ "bitflags 2.13.2",
+ "fallible-iterator",
+ "fallible-streaming-iterator",
+ "libsqlite3-sys",
+ "smallvec",
+]
+
+[[package]]
 name = "rustc-hash"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2920,10 +2977,11 @@ dependencies = [
 
 [[package]]
 name = "rustomium"
-version = "0.0.0"
+version = "0.1.0-alpha.2"
 dependencies = [
  "arboard",
  "oxide-js",
+ "ring",
  "rustomium-base",
  "rustomium-devtools",
  "rustomium-extensions",
@@ -2937,12 +2995,14 @@ dependencies = [
  "rustomium-text",
  "rustomium-ui",
  "rustomium-url",
+ "tokio",
+ "windows-sys 0.61.2",
  "winit",
 ]
 
 [[package]]
 name = "rustomium-base"
-version = "0.0.0"
+version = "0.1.0-alpha.2"
 
 [[package]]
 name = "rustomium-bindings"
@@ -2951,11 +3011,14 @@ dependencies = [
  "aes",
  "oxide-js",
  "ring",
+ "rustomium-base",
  "rustomium-dom",
  "rustomium-forms",
+ "rustomium-storage",
  "rustomium-style",
  "rustomium-url",
  "rustomium-webidl-codegen",
+ "serde_json",
 ]
 
 [[package]]
@@ -2990,8 +3053,12 @@ dependencies = [
 name = "rustomium-features"
 version = "0.0.0"
 dependencies = [
+ "ring",
  "rustomium-base",
  "rustomium-storage",
+ "rustomium-url",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3014,9 +3081,11 @@ dependencies = [
  "png",
  "pollster",
  "postcard",
+ "raw-window-handle",
  "rustomium-base",
  "rustomium-text",
  "serde",
+ "softbuffer",
  "vello",
  "vello_cpu",
  "wgpu",
@@ -3098,6 +3167,7 @@ dependencies = [
  "image-webp",
  "oxide-js",
  "png",
+ "rustomium-bindings",
  "rustomium-css-parser",
  "rustomium-dom",
  "rustomium-forms",
@@ -3108,6 +3178,7 @@ dependencies = [
  "rustomium-net",
  "rustomium-paint",
  "rustomium-script",
+ "rustomium-storage",
  "rustomium-style",
  "rustomium-svg",
  "rustomium-text",
@@ -3138,6 +3209,7 @@ dependencies = [
  "rustomium-bindings",
  "rustomium-dom",
  "rustomium-html-parser",
+ "rustomium-storage",
  "rustomium-url",
 ]
 
@@ -3145,8 +3217,14 @@ dependencies = [
 name = "rustomium-storage"
 version = "0.0.0"
 dependencies = [
+ "ring",
+ "rusqlite",
  "rustomium-base",
  "rustomium-ipc",
+ "rustomium-net",
+ "rustomium-url",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3438,6 +3516,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "softbuffer"
+version = "0.4.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aac18da81ebbf05109ab275b157c22a653bb3c12cf884450179942f81bcbf6c3"
+dependencies = [
+ "as-raw-xcb-connection",
+ "bytemuck",
+ "fastrand",
+ "js-sys",
+ "memmap2",
+ "ndk",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
+ "raw-window-handle",
+ "redox_syscall 0.5.18",
+ "rustix 1.1.6",
+ "tiny-xlib",
+ "tracing",
+ "wasm-bindgen",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-sys",
+ "web-sys",
+ "windows-sys 0.61.2",
+ "x11rb",
+]
+
+[[package]]
 name = "spirv"
 version = "0.4.0+sdk-1.4.341.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3613,6 +3722,19 @@ dependencies = [
  "tzif",
  "zerotrie",
  "zerovec",
+]
+
+[[package]]
+name = "tiny-xlib"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a90a0ca3ee6a69f2ad28fd11621a4c3f03b371f366be500b64df260c4ffbafb4"
+dependencies = [
+ "as-raw-xcb-connection",
+ "ctor",
+ "libloading",
+ "pkg-config",
+ "tracing",
 ]
 
 [[package]]
@@ -3805,6 +3927,12 @@ name = "utf_types"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
+
+[[package]]
+name = "vcpkg"
+version = "0.2.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "vello"
@@ -4656,6 +4784,7 @@ version = "0.0.0"
 dependencies = [
  "encoding_rs",
  "oxide-js",
+ "rustomium-bindings",
  "rustomium-css-parser",
  "rustomium-dom",
  "rustomium-forms",
@@ -4666,10 +4795,12 @@ dependencies = [
  "rustomium-paint",
  "rustomium-renderer",
  "rustomium-script",
+ "rustomium-storage",
  "rustomium-style",
  "rustomium-svg",
  "rustomium-text",
  "rustomium-url",
+ "rustomium-webview",
  "serde_json",
 ]
 

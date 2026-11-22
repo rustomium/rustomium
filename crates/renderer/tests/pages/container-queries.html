@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset=utf-8>
+<title>Container queries</title>
+<style>
+  body { margin: 0 }
+  .card { container-type: inline-size; background: #eee; margin-bottom: 10px }
+  .item { height: 50px; background: rgb(255, 0, 0) }
+  @container (min-width: 400px) { .item { background: rgb(0, 128, 0) } }
+  @container (max-width: 399px) { .item { background: rgb(0, 0, 255); width: 50cqw } }
+  .outer { container: outer / inline-size; width: 600px }
+  .inner { container-type: inline-size; width: 50% }
+  @container outer (min-width: 500px) { .inner { width: 80% } }
+  .deep { height: 50px; background: rgb(255, 0, 0) }
+  @container (min-width: 450px) { .deep { background: rgb(0, 128, 0) } }
+</style>
+<div class=card style="width: 500px"><div class=item></div></div>
+<div class=card style="width: 300px"><div class=item></div></div>
+<div class=outer><div class=inner><div class=deep></div></div></div>

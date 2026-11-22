@@ -1017,7 +1017,8 @@ pub fn report_exception(vm: &mut Vm, t: Throw) -> JsResult<()> {
     let r = dispatch(vm, global, e);
     REPORTING.with(|r| r.set(r.get() - 1));
     let not_handled = matches!(r, Ok(true));
-    if not_handled {
+    // A dedicated worker reports unhandled errors to its `Worker` object.
+    if not_handled && !crate::workers::forward_uncaught(vm, &message, &filename, lineno, colno) {
         env.state
             .borrow_mut()
             .reported_errors
@@ -1026,6 +1027,23 @@ pub fn report_exception(vm: &mut Vm, t: Throw) -> JsResult<()> {
     }
     let _ = saved;
     r.map(drop)
+}
+
+/// Reports the promises rejected without a handler since the last call as
+/// console errors (`Uncaught (in promise) …`, HTML "notify about rejected
+/// promises"; the `unhandledrejection` event is not implemented). Call
+/// after a microtask checkpoint.
+pub fn report_unhandled_rejections(vm: &mut Vm) {
+    for (_, reason) in vm.take_unhandled_rejections() {
+        vm.root(&reason);
+        let message = describe(vm, &reason);
+        let frames = vm.thrown_value_frames(&reason);
+        crate::dom::window::console_message(
+            vm,
+            "error",
+            &format!("Uncaught (in promise) {message}{frames}"),
+        );
+    }
 }
 
 /// Script URL, line and column where thrown value `v` was created (error
@@ -1037,7 +1055,19 @@ fn top_frame_location(vm: &Vm, v: &Value) -> (String, u32, u32) {
         }
         _ => vm.last_throw_stack.as_deref(),
     };
-    match st.and_then(|s| s.frames.first()) {
+    // The innermost frame of page script (frames of the bindings' own
+    // preludes, e.g. `importScripts()`, are skipped).
+    let frame = st.and_then(|s| {
+        s.frames
+            .iter()
+            .find(|f| {
+                !f.path
+                    .as_deref()
+                    .is_some_and(|p| p.starts_with("rustomium:"))
+            })
+            .or_else(|| s.frames.first())
+    });
+    match frame {
         Some(f) => {
             let (l, c) = f.line_col();
             (f.path.as_deref().unwrap_or("").to_owned(), l, c)

@@ -41,6 +41,9 @@ pub(crate) enum TabUpdate {
     ScrollTo(f32, f32),
     /// The hovered link changed.
     Hover(Option<String>),
+    /// A page script has been running for long (`true`; show the "page is
+    /// slow" notice) or finished (`false`).
+    SlowScript(bool),
     /// The page cursor changed.
     Cursor(PageCursor),
     /// The focused page element uses the arrow keys and Space.
@@ -62,7 +65,37 @@ pub(crate) enum TabUpdate {
     SetClipboard(String, Option<String>),
     /// The page asked to read the clipboard text (request id).
     ReadClipboard(u64),
+    /// The page asked for a download (already checked: HTTP(S) or `data:`,
+    /// rate-limited); the referrer is the tab's committed page.
+    Download {
+        /// The URL.
+        url: String,
+        /// The `download` attribute.
+        suggested_name: Option<String>,
+        /// The page it came from.
+        referrer: Option<String>,
+    },
+    /// A password manager report from the renderer (checked against the
+    /// renderer's site lock by `passwords.rs`).
+    Login(LoginEvent),
 }
+
+/// A password manager report (see `FromRenderer::LoginFormsFound` and
+/// friends).
+#[derive(Debug)]
+pub(crate) enum LoginEvent {
+    /// A visible sign-in form in the document at `url`.
+    FormsFound(String),
+    /// A sign-in field got (or lost) the focus.
+    FieldFocused(String, Option<rustomium_renderer::protocol::LoginField>),
+    /// Credentials were submitted: URL, username, password.
+    Submitted(String, String, String),
+}
+
+/// Most downloads a page may start in [`DOWNLOAD_WINDOW`].
+const MAX_PAGE_DOWNLOADS: usize = 5;
+/// The window of [`MAX_PAGE_DOWNLOADS`].
+const DOWNLOAD_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// One tab.
 pub(crate) struct Tab {
@@ -91,6 +124,13 @@ pub(crate) struct Tab {
     /// Renderer swaps after cross-site redirects in the current navigation
     /// (bounded, so sites redirecting to each other cannot loop forever).
     redirect_swaps: u8,
+    /// Renderers started so far (a tab moved to another window keeps its
+    /// renderer: this does not change).
+    renderer_starts: u64,
+    /// The next reload bypasses the HTTP cache (Ctrl+Shift+R).
+    bypass_reload: bool,
+    /// When the page last asked for downloads (rate limit).
+    download_times: Vec<std::time::Instant>,
 }
 
 impl std::fmt::Debug for Tab {
@@ -165,6 +205,9 @@ impl Tab {
             last_scroll: (0.0, 0.0),
             post: None,
             redirect_swaps: 0,
+            renderer_starts: 0,
+            bypass_reload: false,
+            download_times: Vec::new(),
         };
         // The renderer starts with the first navigation, locked to its site.
         tab
@@ -192,13 +235,19 @@ impl Tab {
             retire(old);
         }
         if self.renderer.is_none() {
-            match crate::process::spawn_renderer(&self.net, lock, self.options, self.waker.clone())
-            {
+            match crate::process::spawn_tab_renderer(
+                &self.net,
+                lock,
+                self.options,
+                self.waker.clone(),
+                self.id,
+            ) {
                 Ok(r) => {
                     r.send(ToRenderer::Resize(self.viewport));
                     // A new renderer starts unscrolled.
                     self.last_scroll = (0.0, 0.0);
                     self.renderer = Some(r);
+                    self.renderer_starts += 1;
                 }
                 Err(e) => eprintln!("rustomium: cannot start a renderer: {e}"),
             }
@@ -217,6 +266,13 @@ impl Tab {
     /// Starts a navigation. `scroll_y` is the current scroll offset, saved
     /// in the entry being left.
     pub(crate) fn navigate(&mut self, url: &str, action: NavAction, scroll_y: f32) {
+        // Internal pages built by the browser (history, bookmarks,
+        // settings); their actions run here and show the updated page.
+        let internal = crate::profile::internal_page(url);
+        if let Some(crate::profile::Internal::Redirect(to)) = internal {
+            self.navigate(&to, action, scroll_y);
+            return;
+        }
         self.redirect_swaps = 0;
         if let Some(e) = self.history.current_mut() {
             e.scroll_y = scroll_y;
@@ -230,14 +286,24 @@ impl Tab {
         };
         self.pending = Some((id, action, url.to_owned()));
         self.loading = true;
-        let msg = match self.post.take() {
-            Some((body, content_type)) => ToRenderer::NavigatePost {
+        let msg = match (internal, self.post.take()) {
+            (Some(crate::profile::Internal::Html(html)), _) => ToRenderer::NavigateHtml {
+                id,
+                url: url.to_owned(),
+                html,
+            },
+            (_, Some((body, content_type))) => ToRenderer::NavigatePost {
                 id,
                 url: url.to_owned(),
                 body,
                 content_type,
             },
-            None => ToRenderer::Navigate {
+            (_, None) if action == NavAction::Reload => ToRenderer::Reload {
+                id,
+                url: url.to_owned(),
+                bypass_cache: std::mem::take(&mut self.bypass_reload),
+            },
+            (_, None) => ToRenderer::Navigate {
                 id,
                 url: url.to_owned(),
             },
@@ -287,6 +353,49 @@ impl Tab {
             let url = url.split('#').next().unwrap_or(&url).to_owned();
             self.navigate(&url, NavAction::Reload, scroll_y);
         }
+    }
+
+    /// Reloads the current entry bypassing the HTTP cache.
+    pub(crate) fn hard_reload(&mut self, scroll_y: f32) {
+        self.bypass_reload = true;
+        self.reload(scroll_y);
+        self.bypass_reload = false;
+    }
+
+    /// The site lock of the running renderer.
+    pub(crate) fn renderer_lock(&self) -> Option<SiteLock> {
+        self.renderer
+            .as_ref()
+            .and_then(RendererHandle::site_lock)
+            .cloned()
+    }
+
+    /// Terminates a renderer that broke its site lock (the next
+    /// navigation starts a new one).
+    pub(crate) fn kill_renderer(&mut self, reason: &str) {
+        eprintln!(
+            "rustomium: terminating the renderer of tab {}: {reason}",
+            self.id
+        );
+        if let Some(r) = self.renderer.take() {
+            retire(r);
+        }
+        self.loading = false;
+        self.pending = None;
+    }
+
+    /// Sends checked credentials to fill (see `passwords.rs`).
+    pub(crate) fn fill_credentials(&mut self, origin: String, username: String, password: String) {
+        self.send_existing(ToRenderer::FillCredentials {
+            origin,
+            username,
+            password,
+        });
+    }
+
+    /// Sends a generated password to fill.
+    pub(crate) fn fill_generated(&mut self, origin: String, password: String) {
+        self.send_existing(ToRenderer::FillGeneratedPassword { origin, password });
     }
 
     /// Stops loading.
@@ -467,12 +576,14 @@ impl Tab {
                     self.reset_scroll_for = Some(id);
                     self.title.clear();
                     out.push(TabUpdate::Title(url.clone()));
+                    crate::profile::record_visit(&url, "");
                 }
                 self.url = url.clone();
                 out.push(TabUpdate::Url(url));
                 out.push(TabUpdate::TakesKeys(false));
             }
             FromRenderer::Title(title) => {
+                crate::profile::set_title(&self.url, &title);
                 self.title = title;
                 if let Some(e) = self.history.current_mut() {
                     e.title = self.title.clone();
@@ -561,7 +672,48 @@ impl Tab {
             | FromRenderer::HostMessage { .. }
             | FromRenderer::EvalResult { .. }
             | FromRenderer::Console { .. } => {}
+            FromRenderer::SlowScript { running } => out.push(TabUpdate::SlowScript(running)),
             FromRenderer::HistoryGo(delta) => out.push(TabUpdate::HistoryGo(delta)),
+            FromRenderer::Download {
+                url,
+                suggested_name,
+                referrer: _,
+            } => {
+                // The browser decides: HTTP(S) and data: only, a few per
+                // page at a time, and the referrer is what the tab shows
+                // (not what the renderer claims).
+                let now = std::time::Instant::now();
+                self.download_times
+                    .retain(|t| now.duration_since(*t) < DOWNLOAD_WINDOW);
+                let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase();
+                if matches!(scheme.as_str(), "http" | "https" | "data")
+                    && self.download_times.len() < MAX_PAGE_DOWNLOADS
+                {
+                    self.download_times.push(now);
+                    let referrer = (self.url.starts_with("http://")
+                        || self.url.starts_with("https://"))
+                    .then(|| self.url.clone());
+                    out.push(TabUpdate::Download {
+                        url,
+                        suggested_name,
+                        referrer,
+                    });
+                }
+            }
+            FromRenderer::LoginFormsFound { url } => {
+                out.push(TabUpdate::Login(LoginEvent::FormsFound(url)));
+            }
+            FromRenderer::LoginFieldFocused { url, field } => {
+                out.push(TabUpdate::Login(LoginEvent::FieldFocused(url, field)));
+            }
+            FromRenderer::CredentialsSubmitted {
+                url,
+                username,
+                password,
+                ..
+            } => out.push(TabUpdate::Login(LoginEvent::Submitted(
+                url, username, password,
+            ))),
             FromRenderer::UrlChanged { url, replace } => {
                 // Only same-origin URL changes are accepted (pushState).
                 if !same_origin(&self.url, &url) {
@@ -578,6 +730,19 @@ impl Tab {
                 out.push(TabUpdate::Url(url));
             }
         }
+    }
+
+    /// How many renderers this tab has started (tests check that moving a
+    /// tab between windows keeps its renderer).
+    #[cfg(test)]
+    pub(crate) fn renderer_starts(&self) -> u64 {
+        self.renderer_starts
+    }
+
+    /// Whether the tab has a running renderer.
+    #[cfg(test)]
+    pub(crate) fn has_renderer(&self) -> bool {
+        self.renderer.is_some()
     }
 
     /// Shuts the renderer down without blocking the caller.

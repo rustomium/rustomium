@@ -1,0 +1,612 @@
+//! Worker threads (HTML §10 "Web workers", requirement API-006).
+//!
+//! Every worker — dedicated, shared or service — runs on its own OS thread
+//! with its own `oxide-js` runtime. A runtime is `!Send`, so the thread
+//! creates it: the worker is a [`Page`] whose window realm is turned into
+//! a worker global scope right away
+//! (`rustomium_bindings::workers::become_worker_scope`: the DOM and
+//! window-only APIs are removed, `WorkerGlobalScope` members added). The
+//! page machinery gives the worker its event loop: tasks, timers,
+//! microtasks, `fetch()`/XHR, IndexedDB and the Cache API, the step and
+//! heap budgets, and garbage collection independent of every other
+//! runtime.
+//!
+//! The thread:
+//!
+//! 1. fetches the script through the embedder's
+//!    [`WorkerEnvironment`]
+//!    (the renderer's network path with the worker's origin and CORS; a
+//!    failure fires `error` at the `Worker` object);
+//! 2. runs it as a classic script or a module (imports are fetched the
+//!    same way);
+//! 3. runs its event loop on a real clock: messages from the inbox become
+//!    tasks (`rustomium_bindings::workers::pump`), timers fire when due,
+//!    network results come back from helper threads, and between tasks the
+//!    thread sleeps on the inbox;
+//! 4. stops when terminated (`worker.terminate()`, page unload: the
+//!    runtime's interrupt flag stops running script promptly), after
+//!    `close()`, when its budgets are exhausted, or — service workers —
+//!    after a period without events.
+//!
+//! Console output is forwarded to the creating page's console with a
+//! `[Worker <name or URL>]` label.
+
+use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use oxide_js::vm::{Throw, Value, Vm};
+use rustomium_bindings::dom::events;
+use rustomium_bindings::workers::{
+    self as w, AgentKind, Cluster, ScriptDestination, ScriptRequest, ScriptResponse, Spawner,
+    WorkerEnvironment, WorkerEvent, WorkerInfo, WorkerStart,
+};
+use rustomium_bindings::{NetRequest, NetResponse, ViewHost};
+
+use crate::{FetchId, FetchResponse, Host, Page, PageOptions};
+
+/// Native stack of a worker thread (the JS stack budget is 4 MiB).
+const WORKER_STACK: usize = 16 * 1024 * 1024;
+
+/// JS heap limit of a worker (live cells), like a page's.
+pub const WORKER_HEAP_LIMIT: usize = 64 * 1024 * 1024;
+
+/// A service worker without events for this long is stopped (it starts
+/// again on demand).
+pub const SERVICE_WORKER_IDLE: Duration = Duration::from_secs(30);
+
+/// Real time a page on virtual time ([`Page::run_virtual`]) may spend in
+/// total waiting for its workers.
+pub const VIRTUAL_TIME_AGENT_WAIT: Duration = Duration::from_secs(30);
+
+/// The spawner installed in every page: starts a worker thread.
+pub fn spawner() -> Spawner {
+    Arc::new(|start: WorkerStart| {
+        let name = match start.kind {
+            AgentKind::Shared => "rustomium-shared-worker",
+            AgentKind::Service => "rustomium-service-worker",
+            _ => "rustomium-worker",
+        };
+        start.cluster.add_busy();
+        let cluster = start.cluster.clone();
+        std::thread::Builder::new()
+            .name(name.into())
+            .stack_size(WORKER_STACK)
+            .spawn(move || run_worker(start))
+            .map(drop)
+            .map_err(|e| {
+                cluster.remove_busy();
+                e.to_string()
+            })
+    })
+}
+
+/// Network results waiting for the worker loop.
+type NetResults = Arc<Mutex<Vec<(u64, Result<NetResponse, String>)>>>;
+
+/// `fetch()` / XHR of a worker: blocking requests on helper threads whose
+/// results the worker loop delivers.
+#[derive(Debug)]
+struct WorkerView {
+    environment: Arc<dyn WorkerEnvironment>,
+    url: String,
+    results: NetResults,
+    inflight: Arc<AtomicUsize>,
+    inbox: Arc<w::Inbox>,
+}
+
+impl ViewHost for WorkerView {
+    fn net_request(&self, id: u64, request: NetRequest) -> bool {
+        let environment = self.environment.clone();
+        let url = self.url.clone();
+        let results = self.results.clone();
+        let inflight = self.inflight.clone();
+        let inbox = self.inbox.clone();
+        inflight.fetch_add(1, Ordering::AcqRel);
+        let spawned = std::thread::Builder::new()
+            .name("rustomium-worker-net".into())
+            .spawn(move || {
+                let r = environment.net(&url, request);
+                results
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push((id, r));
+                inflight.fetch_sub(1, Ordering::AcqRel);
+                inbox.notify();
+            });
+        if spawned.is_err() {
+            self.inflight.fetch_sub(1, Ordering::AcqRel);
+            return false;
+        }
+        true
+    }
+
+    fn net_request_sync(&self, request: NetRequest) -> Result<NetResponse, String> {
+        self.environment.net(&self.url, request)
+    }
+}
+
+/// Module imports of a module worker (fetched synchronously).
+#[derive(Debug)]
+struct WorkerScripts {
+    environment: Arc<dyn WorkerEnvironment>,
+    client_url: String,
+    origin: String,
+    credentials: String,
+}
+
+impl WorkerScripts {
+    fn get(&self, url: &str, module: bool) -> Option<String> {
+        let r = self
+            .environment
+            .fetch_script(&ScriptRequest {
+                url: url.to_owned(),
+                client_url: self.client_url.clone(),
+                origin: self.origin.clone(),
+                module,
+                credentials: self.credentials.clone(),
+                destination: ScriptDestination::Script,
+            })
+            .ok()?;
+        if module && !r.content_type.is_empty() && !w::is_javascript_mime(&r.content_type) {
+            return None;
+        }
+        Some(r.body)
+    }
+}
+
+impl Host for WorkerScripts {
+    fn fetch(&mut self, url: &str, _id: FetchId) -> FetchResponse {
+        match self.get(url, false) {
+            Some(s) => FetchResponse::Ready(s),
+            None => FetchResponse::Failed,
+        }
+    }
+
+    fn fetch_sync(&mut self, url: &str) -> Option<String> {
+        self.get(url, true)
+    }
+}
+
+/// The label of a worker's console messages.
+fn label(start: &WorkerStart) -> String {
+    let what = match start.kind {
+        AgentKind::Shared => "SharedWorker",
+        AgentKind::Service => "ServiceWorker",
+        _ => "Worker",
+    };
+    let who = if start.name.is_empty() {
+        if start.url.starts_with("data:") {
+            "data: URL".to_owned()
+        } else {
+            start.url.clone()
+        }
+    } else {
+        start.name.clone()
+    };
+    format!("[{what} {who}]")
+}
+
+/// Marks the worker busy or idle in its cluster (embedders on virtual time
+/// wait for busy workers).
+struct Busy<'a> {
+    cluster: &'a Cluster,
+    busy: bool,
+}
+
+impl Busy<'_> {
+    fn set(&mut self, busy: bool) {
+        if busy != self.busy {
+            if busy {
+                self.cluster.add_busy();
+            } else {
+                self.cluster.remove_busy();
+            }
+            self.busy = busy;
+        }
+    }
+}
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.set(false);
+    }
+}
+
+/// Fetches the worker's main script.
+fn fetch_main_script(start: &WorkerStart) -> Result<ScriptResponse, String> {
+    if let Some(s) = &start.script {
+        return Ok(s.clone());
+    }
+    let destination = match start.kind {
+        AgentKind::Shared => ScriptDestination::SharedWorker,
+        AgentKind::Service => ScriptDestination::ServiceWorker,
+        _ => ScriptDestination::Worker,
+    };
+    let r = start.environment.fetch_script(&ScriptRequest {
+        url: start.url.clone(),
+        client_url: start.client_url.clone(),
+        origin: start.origin.clone(),
+        module: start.module,
+        credentials: start.credentials.clone(),
+        destination,
+    })?;
+    // Module and service worker scripts need a JavaScript MIME type.
+    let strict = start.module || start.kind == AgentKind::Service;
+    if strict && !w::is_javascript_mime(&r.content_type) {
+        return Err(format!(
+            "the script has an unsupported MIME type ('{}')",
+            r.content_type
+        ));
+    }
+    Ok(r)
+}
+
+/// Runs a classic script in the worker's global scope, reporting
+/// exceptions (halts propagate). Returns the parse error, if the script
+/// did not parse (it did not run then).
+fn run_classic(vm: &mut Vm, source: &str, url: &str) -> Result<Option<String>, Throw> {
+    vm.script_path = url.to_owned();
+    let realm = vm.realm;
+    match vm.eval_script_in(source, realm) {
+        Ok(_) => Ok(None),
+        Err(oxide_js::vm::eval::ScriptError::Syntax(msg)) => Ok(Some(msg)),
+        Err(oxide_js::vm::eval::ScriptError::Throw(t)) => {
+            events::report_exception(vm, t).map(|()| None)
+        }
+    }
+}
+
+/// Runs a module script as the worker's main script.
+fn run_module(vm: &mut Vm, source: &str, url: &str) -> Result<(), Throw> {
+    vm.script_path = url.to_owned();
+    match vm.run_module(url.to_owned(), source) {
+        Ok(promise) => {
+            vm.root(&promise);
+            if let Err(t) = vm.run_jobs() {
+                events::report_exception(vm, t)?;
+            }
+            if let Value::Object(p) = promise
+                && let oxide_js::vm::object::ObjectKind::Promise(d) = &vm.obj(p).kind
+                && let oxide_js::vm::object::PromiseState::Rejected(e) = d.state.clone()
+            {
+                events::report_exception(vm, Throw::Value(e))?;
+            }
+            Ok(())
+        }
+        Err(Throw::Halt(h)) => Err(Throw::Halt(h)),
+        Err(t) => events::report_exception(vm, t),
+    }
+}
+
+/// The body of a worker thread.
+fn run_worker(start: WorkerStart) {
+    let cluster = start.cluster.clone();
+    let mut busy = Busy {
+        cluster: &cluster,
+        busy: true,
+    };
+    run_worker_inner(&start, &mut busy);
+    start.inbox.close();
+    cluster.release_worker();
+    drop(busy);
+}
+
+fn run_worker_inner(start: &WorkerStart, busy: &mut Busy<'_>) {
+    let results: NetResults = Arc::default();
+    let inflight = Arc::new(AtomicUsize::new(0));
+    let view = WorkerView {
+        environment: start.environment.clone(),
+        url: start.url.clone(),
+        results: results.clone(),
+        inflight: inflight.clone(),
+        inbox: start.inbox.clone(),
+    };
+    let scripts = WorkerScripts {
+        environment: start.environment.clone(),
+        client_url: start.url.clone(),
+        origin: start.origin.clone(),
+        credentials: start.credentials.clone(),
+    };
+    let mut page = Page::new(PageOptions {
+        url: start.url.clone(),
+        scripting: true,
+        host: Box::new(scripts),
+        console_to_stderr: false,
+        view: Some(Rc::new(view)),
+    });
+    if start.control.attach(page.rt.interrupt_handle()) {
+        return;
+    }
+    // This runtime's agent: the inbox the parent already posts to.
+    let agent = w::attach_with(&page.env, start.cluster.clone(), start.inbox.clone());
+    agent.set_spawner(Some(start.spawner.clone()));
+    agent.set_environment(Some(start.environment.clone()));
+    let parent = start.parent.clone().map(|p| (p, start.id));
+    agent.set_worker(
+        start.kind,
+        WorkerInfo {
+            id: start.id,
+            url: start.url.clone(),
+            name: start.name.clone(),
+            module: start.module,
+            scope: start.scope.clone(),
+        },
+        parent,
+    );
+    page.agent = agent.clone();
+    // A data: URL worker keeps its creator's origin here (object URLs are
+    // data: URLs in this engine).
+    if start.url.starts_with("data:")
+        && let Some(win) = page.env.windows.borrow().first()
+    {
+        *win.origin.borrow_mut() = start.origin.clone();
+    }
+    page.set_heap_limit(Some(WORKER_HEAP_LIMIT));
+    let kind = start.kind;
+    page.guard(|vm, _| w::become_worker_scope(vm, kind));
+    let notify = start.inbox.clone();
+    w::set_current_thread_waker(Some(Arc::new(move || notify.notify())));
+    rustomium_bindings::storage::set_backend(&page.env, start.environment.storage());
+    let label = label(start);
+
+    let script = match fetch_main_script(start) {
+        Ok(s) => s,
+        Err(e) => {
+            let text = format!("{label} failed to load {}: {e}", start.url);
+            if !agent.console_to_parent("error", text.clone()) && start.console_to_stderr {
+                eprintln!("[console.error] {text}");
+            }
+            agent.report_to_parent(WorkerEvent::LoadFailed);
+            if kind == AgentKind::Service {
+                w::service::script_failed(&agent, &e);
+            }
+            return;
+        }
+    };
+    if kind == AgentKind::Service {
+        w::service::script_loaded(&agent, &script);
+    }
+    let url = script.url.clone();
+    let module = start.module;
+    let mut parse_error = None;
+    page.guard(|vm, s| {
+        if module {
+            run_module(vm, &script.body, &url)?;
+        } else {
+            parse_error = run_classic(vm, &script.body, &url)?;
+        }
+        crate::loader::microtask_checkpoint(vm, s)
+    });
+    // A main script that does not parse fires a simple `error` event at
+    // the `Worker` (HTML "run a worker", step "parse error").
+    if let Some(msg) = parse_error {
+        let text = format!("{label} {url}: Uncaught SyntaxError: {msg}");
+        if !agent.console_to_parent("error", text.clone()) && start.console_to_stderr {
+            eprintln!("[console.error] {text}");
+        }
+        agent.report_to_parent(WorkerEvent::LoadFailed);
+        if kind == AgentKind::Service {
+            w::service::script_failed(&agent, &msg);
+        }
+        return;
+    }
+    if kind == AgentKind::Service {
+        page.guard(|vm, _| {
+            w::service::script_evaluated(vm);
+            Ok(())
+        });
+    }
+    forward_console(&mut page, &agent, &label, start.console_to_stderr);
+
+    let epoch = Instant::now();
+    let clock = || epoch.elapsed().as_secs_f64() * 1000.0;
+    let mut idle_since: Option<Instant> = None;
+    loop {
+        if start.control.is_terminated() || page.is_halted() || agent.is_closing() {
+            break;
+        }
+        let delivered: Vec<_> =
+            std::mem::take(&mut *results.lock().unwrap_or_else(PoisonError::into_inner));
+        for (id, r) in delivered {
+            page.net_response(id, r);
+        }
+        page.set_time(clock());
+        page.run_until_idle();
+        forward_console(&mut page, &agent, &label, start.console_to_stderr);
+        if start.control.is_terminated() || page.is_halted() || agent.is_closing() {
+            break;
+        }
+        let pending_results = !results
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty();
+        if page.has_tasks() || pending_results {
+            idle_since = None;
+            continue;
+        }
+        let next = page.next_timer_due();
+        let waiting_net = inflight.load(Ordering::Acquire) > 0;
+        let lifecycle_pending = kind == AgentKind::Service && w::service::has_pending_work(&agent);
+        let idle = next.is_none() && !waiting_net && !lifecycle_pending;
+        busy.set(!idle);
+        let mut timeout = next.map(|t| Duration::from_secs_f64(((t - clock()).max(0.0)) / 1000.0));
+        if kind == AgentKind::Service && idle {
+            let since = *idle_since.get_or_insert_with(Instant::now);
+            let left = SERVICE_WORKER_IDLE.saturating_sub(since.elapsed());
+            if left.is_zero() {
+                break;
+            }
+            timeout = Some(timeout.map_or(left, |t| t.min(left)));
+        } else {
+            idle_since = None;
+        }
+        start.inbox.wait(timeout);
+        busy.set(true);
+    }
+    forward_console(&mut page, &agent, &label, start.console_to_stderr);
+    if kind == AgentKind::Service {
+        w::service::worker_stopped(&agent);
+    }
+    // Stop running script for good, then drop the runtime (and the agent:
+    // its ports close, its subscriptions end, nested workers terminate).
+    agent.terminate_workers();
+}
+
+/// Forwards the worker's console output to its parent (dedicated workers)
+/// or stderr.
+fn forward_console(page: &mut Page, agent: &w::AgentContext, label: &str, to_stderr: bool) {
+    for m in page.take_console() {
+        let text = format!("{label} {}", m.text);
+        if !agent.console_to_parent(m.level, text.clone()) && to_stderr {
+            eprintln!("[console.{}] {text}", m.level);
+        }
+    }
+}
+
+impl Page {
+    /// The page's worker and messaging state.
+    pub fn agent(&self) -> &Rc<w::AgentContext> {
+        &self.agent
+    }
+
+    /// Sets the embedder's services for this page's workers (script
+    /// fetches, network, storage). Without one, workers can only be
+    /// created from `data:` URLs.
+    pub fn set_worker_environment(&mut self, environment: Option<Arc<dyn WorkerEnvironment>>) {
+        self.agent.set_environment(environment);
+        // Service workers of this page's cluster run with it too (unless
+        // the embedder configured them).
+        w::service::ServiceWorkers::of(&self.agent.cluster()).adopt_runtime(&self.agent);
+    }
+
+    /// Puts this page into `cluster` (so that its message ports, broadcast
+    /// channels and shared workers reach other pages and workers of the
+    /// same renderer). Call before running scripts.
+    pub fn set_agent_cluster(&mut self, cluster: Arc<Cluster>) {
+        let inbox = cluster.new_inbox();
+        let spawner = self.agent.spawner();
+        let environment = self.agent.environment();
+        let agent = w::attach_with(&self.env, cluster, inbox);
+        agent.set_spawner(spawner);
+        agent.set_environment(Some(environment));
+        w::service::ServiceWorkers::of(&agent.cluster()).adopt_runtime(&agent);
+        self.agent = agent;
+    }
+
+    /// Sets the function called (on any thread) when a message for this
+    /// page arrives, so the embedder's loop wakes up and runs the page.
+    pub fn set_agent_waker(&mut self, waker: Option<w::Waker>) {
+        self.agent.inbox.set_waker(waker);
+    }
+
+    /// Terminates the page's workers (e.g. when the page is unloaded).
+    pub fn terminate_workers(&mut self) {
+        self.agent.terminate_workers();
+    }
+
+    /// Limits the real time [`Page::run_virtual`] waits for workers in
+    /// total.
+    pub fn set_agent_wait_limit(&mut self, limit: Duration) {
+        self.agent_wait = limit;
+    }
+
+    /// On virtual time: waits (in real time, within the page's budget) while
+    /// workers of the cluster are busy and no message has arrived yet.
+    /// Returns whether messages arrived (the event loop should run).
+    pub(crate) fn wait_for_agents(&mut self) -> bool {
+        // Time spent running the page since the last round of waiting
+        // counts too (a worker flooding the page with messages must not
+        // keep virtual time from advancing forever).
+        let now = Instant::now();
+        if let Some(mark) = self.agent.take_wait_mark() {
+            self.agent_wait = self.agent_wait.saturating_sub(now - mark);
+        }
+        if self.agent_wait.is_zero() {
+            return false;
+        }
+        let cluster = self.agent.cluster();
+        if !self.agent.inbox.has_messages() && !cluster.is_busy() {
+            return false;
+        }
+        let slice = self.agent_wait.min(Duration::from_millis(250));
+        let arrived = cluster.wait_for_activity(&self.agent.inbox, slice);
+        self.agent_wait = self.agent_wait.saturating_sub(now.elapsed());
+        // Still busy without a message: keep waiting on the next round
+        // (the caller loops) unless the budget is gone.
+        let again = arrived || (cluster.is_busy() && !self.agent_wait.is_zero());
+        if again {
+            self.agent.set_wait_mark();
+        }
+        again
+    }
+}
+
+/// A [`WorkerEnvironment`] for tests and tools: scripts and `fetch()` are
+/// served from a map of URLs (plus `data:` URLs).
+#[derive(Debug, Default)]
+pub struct MemoryEnvironment {
+    files: Mutex<std::collections::HashMap<String, (String, Vec<u8>)>>,
+}
+
+impl MemoryEnvironment {
+    /// An empty environment.
+    pub fn new() -> MemoryEnvironment {
+        MemoryEnvironment::default()
+    }
+
+    /// Serves `body` with `content_type` at `url`.
+    pub fn insert(&self, url: &str, content_type: &str, body: impl Into<Vec<u8>>) {
+        self.files
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(url.to_owned(), (content_type.to_owned(), body.into()));
+    }
+
+    fn get(&self, url: &str) -> Option<(String, Vec<u8>)> {
+        if let Some(d) = w::decode_data_url(url) {
+            return Some(d);
+        }
+        let key = url.split('#').next().unwrap_or(url);
+        self.files
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(key)
+            .cloned()
+    }
+}
+
+impl WorkerEnvironment for MemoryEnvironment {
+    fn fetch_script(&self, request: &ScriptRequest) -> Result<ScriptResponse, String> {
+        let (content_type, body) = self
+            .get(&request.url)
+            .ok_or_else(|| format!("404 {}", request.url))?;
+        Ok(ScriptResponse {
+            url: request.url.clone(),
+            content_type,
+            body: String::from_utf8_lossy(&body).into_owned(),
+        })
+    }
+
+    fn net(&self, _client_url: &str, request: NetRequest) -> Result<NetResponse, String> {
+        match self.get(&request.url) {
+            Some((content_type, body)) => Ok(NetResponse {
+                status: 200,
+                status_text: "OK".into(),
+                url: request.url,
+                headers: vec![("content-type".into(), content_type)],
+                kind: "basic".into(),
+                body,
+                ..NetResponse::default()
+            }),
+            None => Ok(NetResponse {
+                status: 404,
+                status_text: "Not Found".into(),
+                url: request.url,
+                kind: "basic".into(),
+                ..NetResponse::default()
+            }),
+        }
+    }
+}

@@ -388,6 +388,7 @@ css/CSS2/normal-flow/inline-replaced-height-005.xht
 css/CSS2/normal-flow/inline-replaced-height-007.xht
 css/CSS2/normal-flow/intrinsic-size-with-anonymous-block.html
 css/CSS2/normal-flow/margin-collapse-through-percentage-padding.html
+css/CSS2/normal-flow/margin-collapsing-dynamic.html
 css/CSS2/normal-flow/max-height-014.xht
 css/CSS2/normal-flow/max-height-080.xht
 css/CSS2/normal-flow/max-height-083.xht
@@ -735,7 +736,6 @@ css/css-backgrounds/animations/background-color-animation-fallback-missing-100-p
 css/css-backgrounds/animations/background-color-animation-fallback-replace.html
 css/css-backgrounds/animations/background-color-animation-fragmented.html
 css/css-backgrounds/animations/background-color-animation-half-opaque.html
-css/css-backgrounds/animations/background-color-animation-in-body.html
 css/css-backgrounds/animations/background-color-animation-non-zero-size-element-change-to-zero.html
 css/css-backgrounds/animations/background-color-animation-offset-position-not-stuck.html
 css/css-backgrounds/animations/background-color-animation-pseudo-element.html
@@ -745,7 +745,6 @@ css/css-backgrounds/animations/background-color-animation-three-keyframes2.html
 css/css-backgrounds/animations/background-color-animation-three-keyframes3.html
 css/css-backgrounds/animations/background-color-animation-will-change-contents.html
 css/css-backgrounds/animations/background-color-animation-with-blur.html
-css/css-backgrounds/animations/background-color-animation-with-images.html
 css/css-backgrounds/animations/background-color-animation-with-mask.html
 css/css-backgrounds/animations/background-color-animation-with-zero-playbackRate.html
 css/css-backgrounds/animations/background-color-animation-zero-size-element-change-to-non-zero.html
@@ -1720,7 +1719,6 @@ css/css-tables/tentative/paint/background-image-row-collapsed.html
 css/css-tables/tentative/paint/background-image-row.html
 css/css-tables/tentative/paint/collapsed-border-large-cell.html
 css/css-tables/toggle-row-display-property-001.html
-css/css-tables/visibility-collapse-border-spacing-001.html
 css/css-tables/visibility-collapse-border-spacing-002.html
 css/css-tables/visibility-collapse-colspan-003.html
 css/css-tables/visibility-collapse-rowspan-005.html
@@ -2041,7 +2039,6 @@ css/css-transforms/css-transform-animate-translate-implied-y.html
 css/css-transforms/css-transform-inherit-rotate.html
 css/css-transforms/css-transforms-transformlist.html
 css/css-transforms/dynamic-fixed-pos-cb-change.html
-css/css-transforms/individual-transform/animation/individual-transform-combine.html
 css/css-transforms/individual-transform/change-rotate-property.html
 css/css-transforms/individual-transform/change-scale-property.html
 css/css-transforms/individual-transform/change-translate-property.html
@@ -2080,7 +2077,6 @@ css/css-transforms/preserve3d-and-flattening-z-order-008.html
 css/css-transforms/preserve3d-button.html
 css/css-transforms/preserve3d-pseudo-element.html
 css/css-transforms/rotateY-180deg-with-overflow-scroll.html
-css/css-transforms/scale-animation-with-var-001.html
 css/css-transforms/scrollable-hidden-3d-transform-z.html
 css/css-transforms/scrollable-scroll-3d-transform-z.html
 css/css-transforms/size-change-under-backface-visibility-hidden.html
@@ -2198,7 +2194,6 @@ svg/linking/reftests/url-processing-fetch-properties-002.sub.svg
 svg/linking/reftests/url-reference-local-textpath.svg
 svg/linking/reftests/use-descendant-combinator-003.html
 svg/linking/reftests/use-hidden-attr-change.html
-svg/linking/reftests/use-keyframes.html
 svg/linking/reftests/use-template.html
 svg/linking/reftests/view-viewbox-invalid-fallback.html
 svg/linking/reftests/view-viewbox-override.html

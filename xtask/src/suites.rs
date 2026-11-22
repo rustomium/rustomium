@@ -55,6 +55,13 @@ pub(crate) const WPT: Suite = Suite {
         "/html/infrastructure/safe-passing-of-structured-data/",
         "/webmessaging/",
         "/css/css-font-loading/",
+        // Storage: IndexedDB, Web Storage and the Cache API (window tests).
+        "/IndexedDB/",
+        "/webstorage/",
+        "/service-workers/cache-storage/",
+        "/service-workers/service-worker/",
+        // Workers (dedicated and shared) and their cross-thread messaging.
+        "/workers/",
         // Selection, editing and the top layer.
         "/selection/",
         "/editing/",

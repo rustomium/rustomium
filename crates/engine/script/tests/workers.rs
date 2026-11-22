@@ -1,0 +1,515 @@
+//! Workers, cross-thread structured clone and transfer, message ports and
+//! broadcast channels (requirement API-006).
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use rustomium_script::workers::MemoryEnvironment;
+use rustomium_script::{Page, PageOptions};
+
+const ORIGIN: &str = "https://a.test";
+
+fn page_with(files: &[(&str, &str)]) -> (Page, Arc<MemoryEnvironment>) {
+    let mut page = Page::new(PageOptions {
+        url: format!("{ORIGIN}/index.html"),
+        ..PageOptions::default()
+    });
+    page.set_step_limit(Some(200_000_000));
+    // Spinning workers keep the cluster busy; do not wait long for them.
+    page.set_agent_wait_limit(Duration::from_secs(3));
+    let env = Arc::new(MemoryEnvironment::new());
+    for (path, body) in files {
+        env.insert(
+            &format!("{ORIGIN}/{path}"),
+            "text/javascript",
+            body.as_bytes(),
+        );
+    }
+    page.set_worker_environment(Some(env.clone()));
+    (page, env)
+}
+
+/// Loads `html` and runs until the page logged `DONE` (or a timeout);
+/// returns the `log` lines.
+fn run(page: &mut Page, html: &str) -> Vec<String> {
+    page.load(html, 60_000.0);
+    let mut out: Vec<String> = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        for m in page.take_console() {
+            out.push(m.text);
+        }
+        if out.iter().any(|l| l == "DONE") || Instant::now() > deadline {
+            break;
+        }
+        page.agent().inbox.wait(Some(Duration::from_millis(20)));
+        page.run_virtual(60_000.0);
+    }
+    out
+}
+
+fn lines(out: &[String]) -> String {
+    out.join("\n")
+}
+
+#[test]
+fn dedicated_worker_echoes_messages() {
+    let (mut page, _env) = page_with(&[("w.js", "onmessage = (e) => postMessage(e.data * 2);")]);
+    let out = run(
+        &mut page,
+        "<script>const w = new Worker('w.js'); w.onmessage = (e) => { console.log('got ' + e.data); console.log('DONE'); }; w.postMessage(21);</script>",
+    );
+    assert!(out.contains(&"got 42".to_owned()), "{}", lines(&out));
+}
+
+#[test]
+fn worker_global_scope_has_no_dom() {
+    let (mut page, _env) = page_with(&[(
+        "scope.js",
+        r#"
+        postMessage([
+          typeof document, typeof window, typeof Node, typeof HTMLElement, typeof localStorage,
+          self === globalThis, self instanceof DedicatedWorkerGlobalScope, self instanceof WorkerGlobalScope,
+          self instanceof EventTarget, Object.prototype.toString.call(self), location.href, location.pathname,
+          typeof navigator.userAgent, name, typeof importScripts, typeof fetch, typeof setTimeout,
+          typeof crypto.getRandomValues, typeof TextEncoder, typeof URL, typeof Blob, typeof structuredClone,
+          typeof indexedDB, typeof caches, typeof performance.now, typeof queueMicrotask, typeof XMLHttpRequest,
+          String(location), typeof MessageChannel, typeof BroadcastChannel, 'onmessage' in self,
+        ].join('|'));
+        "#,
+    )]);
+    let out = run(
+        &mut page,
+        "<script>const w = new Worker('scope.js', { name: 'nm' }); w.onmessage = (e) => { console.log(e.data); console.log('DONE'); };</script>",
+    );
+    let expected = [
+        "undefined",
+        "undefined",
+        "undefined",
+        "undefined",
+        "undefined",
+        "true",
+        "true",
+        "true",
+        "true",
+        "[object DedicatedWorkerGlobalScope]",
+        "https://a.test/scope.js",
+        "/scope.js",
+        "string",
+        "nm",
+        "function",
+        "function",
+        "function",
+        "function",
+        "function",
+        "function",
+        "function",
+        "function",
+        "object",
+        "object",
+        "function",
+        "function",
+        "function",
+        "https://a.test/scope.js",
+        "function",
+        "function",
+        "true",
+    ]
+    .join("|");
+    assert!(out.contains(&expected), "{}", lines(&out));
+}
+
+#[test]
+fn structured_clone_crosses_threads_with_identity_and_cycles() {
+    let (mut page, _env) = page_with(&[(
+        "clone.js",
+        r#"
+        onmessage = (e) => {
+          const v = e.data;
+          const checks = [
+            v.self === v, v.shared === v.list[0], v.map.get('k') instanceof Set, v.map.get('k').has(3),
+            v.date instanceof Date && v.date.getTime() === 1234, v.re instanceof RegExp && v.re.flags === 'gi',
+            v.u8 instanceof Uint8Array && v.u8.join() === '2,3', v.u8.buffer === v.dv.buffer,
+            v.dv.getUint8(0) === 1, typeof v.big === 'bigint' && v.big === 12345678901234567890n,
+            v.err instanceof TypeError && v.err.message === 'bad', v.dom instanceof DOMException && v.dom.name === 'NotFoundError',
+            v.str === 'héllo 😀', v.holes.length === 3 && !(1 in v.holes), v.boxed instanceof Number,
+            v.blob instanceof Blob && v.blob.size === 3 && v.blob.type === 'text/plain',
+            v.neg0 === 0 && 1 / v.neg0 === -Infinity, Number.isNaN(v.nan), v.undef === undefined && 'undef' in v,
+          ];
+          v.blob.text().then((t) => postMessage({ checks: checks.join(','), text: t, back: v }));
+        };
+        "#,
+    )]);
+    let out = run(
+        &mut page,
+        r#"<script>
+        const w = new Worker('clone.js');
+        const shared = { s: 1 };
+        const buf = new Uint8Array([1, 2, 3, 4]).buffer;
+        const v = { shared, list: [shared], map: new Map([['k', new Set([3])]]), date: new Date(1234), re: /a/gi,
+          u8: new Uint8Array(buf, 1, 2), dv: new DataView(buf), big: 12345678901234567890n, err: new TypeError('bad'),
+          dom: new DOMException('x', 'NotFoundError'), str: 'héllo 😀', holes: [1, , 3], boxed: Object(5),
+          blob: new Blob(['abc'], { type: 'text/plain' }), neg0: -0, nan: NaN, undef: undefined };
+        v.self = v;
+        w.onmessage = (e) => {
+          console.log('checks ' + e.data.checks);
+          console.log('text ' + e.data.text);
+          const b = e.data.back;
+          console.log('back ' + (b.self === b) + ' ' + (b.list[0] === b.shared) + ' ' + b.u8.join());
+          console.log('DONE');
+        };
+        w.postMessage(v);
+        </script>"#,
+    );
+    let all_true = vec!["true"; 19].join(",");
+    assert!(
+        out.contains(&format!("checks {all_true}")),
+        "{}",
+        lines(&out)
+    );
+    assert!(out.contains(&"text abc".to_owned()), "{}", lines(&out));
+    assert!(
+        out.contains(&"back true true 2,3".to_owned()),
+        "{}",
+        lines(&out)
+    );
+}
+
+#[test]
+fn transferred_array_buffers_are_detached_in_the_sender() {
+    let (mut page, _env) = page_with(&[(
+        "t.js",
+        "onmessage = (e) => { const b = e.data; postMessage([b.byteLength, new Uint8Array(b)[1000]]); };",
+    )]);
+    let out = run(
+        &mut page,
+        r#"<script>
+        const w = new Worker('t.js');
+        const b = new ArrayBuffer(4096); new Uint8Array(b)[1000] = 7;
+        w.onmessage = (e) => { console.log('worker ' + e.data.join()); console.log('DONE'); };
+        w.postMessage(b, [b]);
+        console.log('sender ' + b.byteLength + ' ' + b.detached);
+        try { w.postMessage(b, [b]); } catch (e) { console.log('again ' + e.name); }
+        try { w.postMessage(1, [{}]); } catch (e) { console.log('bad ' + e.name); }
+        </script>"#,
+    );
+    assert!(out.contains(&"sender 0 true".to_owned()), "{}", lines(&out));
+    assert!(
+        out.contains(&"again DataCloneError".to_owned()),
+        "{}",
+        lines(&out)
+    );
+    assert!(
+        out.contains(&"bad DataCloneError".to_owned()),
+        "{}",
+        lines(&out)
+    );
+    assert!(out.contains(&"worker 4096,7".to_owned()), "{}", lines(&out));
+}
+
+#[test]
+fn message_ports_transfer_to_workers() {
+    let (mut page, _env) = page_with(&[(
+        "p.js",
+        r#"
+        onmessage = (e) => {
+          const port = e.ports[0];
+          port.onmessage = (m) => port.postMessage('pong ' + m.data + ' ' + (e.data.port === port));
+        };
+        "#,
+    )]);
+    let out = run(
+        &mut page,
+        r#"<script>
+        const w = new Worker('p.js');
+        const ch = new MessageChannel();
+        ch.port1.onmessage = (e) => { console.log(e.data); console.log('DONE'); };
+        w.postMessage({ port: ch.port2 }, [ch.port2]);
+        ch.port1.postMessage('ping');
+        try { ch.port1.postMessage(1, [ch.port2]); } catch (e) { console.log('neutered ' + e.name); }
+        try { w.postMessage(ch.port1); } catch (e) { console.log('not transferred ' + e.name); }
+        </script>"#,
+    );
+    assert!(
+        out.contains(&"pong ping true".to_owned()),
+        "{}",
+        lines(&out)
+    );
+    assert!(
+        out.contains(&"neutered DataCloneError".to_owned()),
+        "{}",
+        lines(&out)
+    );
+    assert!(
+        out.contains(&"not transferred DataCloneError".to_owned()),
+        "{}",
+        lines(&out)
+    );
+}
+
+#[test]
+fn messages_keep_their_order() {
+    let (mut page, _env) = page_with(&[(
+        "o.js",
+        "let n = 0; onmessage = (e) => { if (e.data !== n) postMessage('bad ' + e.data); n++; if (n === 2000) postMessage('ok'); };",
+    )]);
+    let out = run(
+        &mut page,
+        r#"<script>
+        const w = new Worker('o.js');
+        w.onmessage = (e) => { console.log(e.data); console.log('DONE'); };
+        for (let i = 0; i < 2000; i++) w.postMessage(i);
+        </script>"#,
+    );
+    assert!(out.contains(&"ok".to_owned()), "{}", lines(&out));
+    assert!(!out.iter().any(|l| l.starts_with("bad")), "{}", lines(&out));
+}
+
+#[test]
+fn terminate_stops_a_busy_worker_promptly() {
+    let (mut page, _env) = page_with(&[("spin.js", "postMessage('started'); for (;;) {}")]);
+    let out = run(
+        &mut page,
+        r#"<script>
+        const w = new Worker('spin.js');
+        w.onmessage = () => { w.terminate(); console.log('terminated'); console.log('DONE'); };
+        </script>"#,
+    );
+    assert!(out.contains(&"terminated".to_owned()), "{}", lines(&out));
+    let cluster = page.agent().cluster();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while cluster.live_workers() > 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        cluster.live_workers(),
+        0,
+        "the worker thread should have exited"
+    );
+}
+
+#[test]
+fn dropping_the_page_terminates_its_workers() {
+    let (mut page, _env) = page_with(&[("spin.js", "postMessage('started'); for (;;) {}")]);
+    let out = run(
+        &mut page,
+        "<script>const w = new Worker('spin.js'); w.onmessage = () => console.log('DONE');</script>",
+    );
+    assert!(out.contains(&"DONE".to_owned()), "{}", lines(&out));
+    let cluster = page.agent().cluster();
+    assert_eq!(cluster.live_workers(), 1);
+    drop(page);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while cluster.live_workers() > 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(cluster.live_workers(), 0);
+}
+
+#[test]
+fn errors_fire_at_the_worker_object() {
+    let (mut page, _env) = page_with(&[
+        (
+            "throw.js",
+            "setTimeout(() => { throw new RangeError('boom'); }, 0);",
+        ),
+        ("syntax.js", "this is not javascript"),
+    ]);
+    let out = run(
+        &mut page,
+        r#"<script>
+        let n = 0;
+        const done = () => { if (++n === 3) console.log('DONE'); };
+        const a = new Worker('throw.js');
+        a.onerror = (e) => { console.log('error ' + e.message + ' ' + e.filename + ':' + e.lineno); e.preventDefault(); done(); };
+        const b = new Worker('syntax.js');
+        b.addEventListener('error', (e) => { console.log('syntax ' + e.type + ' ' + (e instanceof ErrorEvent)); done(); });
+        const c = new Worker('missing.js');
+        c.onerror = (e) => { console.log('missing ' + e.type + ' ' + (e instanceof ErrorEvent)); done(); };
+        try { new Worker('https://b.test/x.js'); } catch (e) { console.log('cross-origin ' + e.name); }
+        try { new Worker('http://[bad'); } catch (e) { console.log('bad url ' + e.name); }
+        </script>"#,
+    );
+    let text = lines(&out);
+    assert!(
+        text.contains("error Uncaught RangeError: boom https://a.test/throw.js:1"),
+        "{text}"
+    );
+    assert!(text.contains("syntax error false"), "{text}");
+    assert!(text.contains("missing error false"), "{text}");
+    assert!(text.contains("cross-origin SecurityError"), "{text}");
+    assert!(text.contains("bad url SyntaxError"), "{text}");
+}
+
+#[test]
+fn import_scripts_and_module_workers() {
+    let (mut page, _env) = page_with(&[
+        ("lib.js", "var fromLib = 40;"),
+        (
+            "classic.js",
+            "importScripts('lib.js'); postMessage('classic ' + (fromLib + 2));",
+        ),
+        ("dep.mjs", "export const answer = 42;"),
+        (
+            "mod.mjs",
+            "import { answer } from './dep.mjs'; const m = await import('./dep.mjs'); let e = ''; try { importScripts('lib.js'); } catch (x) { e = x.name; } postMessage('module ' + answer + ' ' + m.answer + ' ' + e);",
+        ),
+    ]);
+    let out = run(
+        &mut page,
+        r#"<script>
+        let n = 0;
+        const log = (e) => { console.log(e.data); if (++n === 2) console.log('DONE'); };
+        new Worker('classic.js').onmessage = log;
+        new Worker('mod.mjs', { type: 'module' }).onmessage = log;
+        </script>"#,
+    );
+    assert!(out.contains(&"classic 42".to_owned()), "{}", lines(&out));
+    assert!(
+        out.contains(&"module 42 42 TypeError".to_owned()),
+        "{}",
+        lines(&out)
+    );
+}
+
+#[test]
+fn fetch_works_in_workers() {
+    let (mut page, env) = page_with(&[(
+        "f.js",
+        "fetch('data.txt').then((r) => r.text()).then((t) => postMessage('fetched ' + t)); const x = new XMLHttpRequest(); x.open('GET', 'data.txt', false); x.send(); postMessage('xhr ' + x.responseText);",
+    )]);
+    env.insert(&format!("{ORIGIN}/data.txt"), "text/plain", &b"hello"[..]);
+    let out = run(
+        &mut page,
+        r#"<script>
+        let n = 0;
+        new Worker('f.js').onmessage = (e) => { console.log(e.data); if (++n === 2) console.log('DONE'); };
+        </script>"#,
+    );
+    assert!(out.contains(&"fetched hello".to_owned()), "{}", lines(&out));
+    assert!(out.contains(&"xhr hello".to_owned()), "{}", lines(&out));
+}
+
+#[test]
+fn console_is_forwarded_with_a_label() {
+    let (mut page, _env) = page_with(&[("c.js", "console.log('from worker'); postMessage(0);")]);
+    let out = run(
+        &mut page,
+        "<script>new Worker('c.js', { name: 'logger' }).onmessage = () => setTimeout(() => console.log('DONE'), 0);</script>",
+    );
+    assert!(
+        out.contains(&"[Worker logger] from worker".to_owned()),
+        "{}",
+        lines(&out)
+    );
+}
+
+#[test]
+fn broadcast_channel_reaches_workers_and_other_pages() {
+    let (mut page, _env) = page_with(&[(
+        "bc.js",
+        "const bc = new BroadcastChannel('ch'); bc.onmessage = (e) => bc.postMessage('worker saw ' + e.data + ' from ' + e.origin); postMessage('ready');",
+    )]);
+    let out = run(
+        &mut page,
+        r#"<script>
+        const bc = new BroadcastChannel('ch');
+        const other = new BroadcastChannel('other');
+        other.onmessage = () => console.log('wrong channel');
+        const self2 = new BroadcastChannel('ch');
+        self2.onmessage = (e) => console.log('same page ' + e.data);
+        bc.onmessage = (e) => { console.log(e.data); console.log('DONE'); };
+        new Worker('bc.js').onmessage = () => bc.postMessage('hi');
+        </script>"#,
+    );
+    let text = lines(&out);
+    assert!(text.contains("worker saw hi from https://a.test"), "{text}");
+    assert!(text.contains("same page hi"), "{text}");
+    assert!(!text.contains("wrong channel"), "{text}");
+}
+
+#[test]
+fn shared_workers_are_shared_between_pages_of_a_cluster() {
+    let cluster = rustomium_bindings::workers::Cluster::new_shared();
+    let script = "let n = 0; onconnect = (e) => { const p = e.ports[0]; p.postMessage('client ' + (++n) + ' ' + (e.source === p)); };";
+    let (mut a, _env_a) = page_with(&[("sw.js", script)]);
+    let (mut b, _env_b) = page_with(&[("sw.js", script)]);
+    a.set_agent_cluster(cluster.clone());
+    b.set_agent_cluster(cluster.clone());
+    let html = "<script>const s = new SharedWorker('sw.js', 'counter'); s.port.onmessage = (e) => { console.log(e.data); console.log('DONE'); };</script>";
+    let out_a = run(&mut a, html);
+    let out_b = run(&mut b, html);
+    assert!(
+        out_a.contains(&"client 1 true".to_owned()),
+        "{}",
+        lines(&out_a)
+    );
+    assert!(
+        out_b.contains(&"client 2 true".to_owned()),
+        "{}",
+        lines(&out_b)
+    );
+    assert_eq!(cluster.live_workers(), 1);
+    drop(a);
+    drop(b);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while cluster.live_workers() > 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        cluster.live_workers(),
+        0,
+        "the shared worker ends with its last owner"
+    );
+}
+
+#[test]
+fn nested_and_data_url_workers() {
+    let (mut page, _env) = page_with(&[
+        (
+            "outer.js",
+            "const inner = new Worker('inner.js'); inner.onmessage = (e) => postMessage('outer got ' + e.data);",
+        ),
+        ("inner.js", "postMessage('inner ' + location.pathname);"),
+    ]);
+    let out = run(
+        &mut page,
+        r#"<script>
+        let n = 0;
+        const log = (e) => { console.log(e.data); if (++n === 2) console.log('DONE'); };
+        new Worker('outer.js').onmessage = log;
+        new Worker('data:text/javascript,postMessage(%22data%20%22%2Bself.origin)').onmessage = log;
+        </script>"#,
+    );
+    assert!(
+        out.contains(&"outer got inner /inner.js".to_owned()),
+        "{}",
+        lines(&out)
+    );
+    assert!(
+        out.contains(&"data https://a.test".to_owned()),
+        "{}",
+        lines(&out)
+    );
+}
+
+#[test]
+fn close_ends_the_worker() {
+    let (mut page, _env) = page_with(&[(
+        "close.js",
+        "onmessage = (e) => { if (e.data === 'close') { close(); postMessage('after close'); } else postMessage('alive'); };",
+    )]);
+    let out = run(
+        &mut page,
+        r#"<script>
+        const w = new Worker('close.js');
+        w.onmessage = (e) => console.log(e.data);
+        w.postMessage('ping');
+        w.postMessage('close');
+        setTimeout(() => { w.postMessage('ping'); setTimeout(() => console.log('DONE'), 300); }, 300);
+        </script>"#,
+    );
+    let alive = out.iter().filter(|l| *l == "alive").count();
+    assert_eq!(alive, 1, "{}", lines(&out));
+    assert!(!out.contains(&"after close".to_owned()), "{}", lines(&out));
+}

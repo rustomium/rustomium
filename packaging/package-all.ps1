@@ -18,7 +18,7 @@
 .PARAMETER InstallPrereqs
     Let the Linux script install rustup (and, with -Glibc, cargo-zigbuild and zig) in WSL.
 .PARAMETER Glibc
-    Build the Linux binary against this glibc version with cargo-zigbuild (e.g. 2.31).
+    Build the Linux binary against this glibc version with cargo-zigbuild (default 2.31, so the AppImage runs on most distributions since 2020). Use "native" to build against the WSL distro's own glibc.
 .PARAMETER Iscc
     Path to ISCC.exe (see package.ps1).
 .PARAMETER Distro
@@ -36,7 +36,7 @@ param(
     [string]$Version,
     [switch]$SkipBuild,
     [switch]$InstallPrereqs,
-    [string]$Glibc,
+    [string]$Glibc = "2.31",
     [string]$Iscc,
     [string]$Distro = 'Debian',
     [switch]$SkipWindows,

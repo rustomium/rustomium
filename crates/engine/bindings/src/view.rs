@@ -183,6 +183,18 @@ pub trait ViewHost: std::fmt::Debug {
     ) -> Vec<(String, String)> {
         Vec::new()
     }
+    /// Like [`ViewHost::computed_style`] for a caller that reads no
+    /// layout-dependent value (`width`, `height`): the host may skip a
+    /// pending layout and resolve only styles.
+    fn computed_style_without_layout(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+        pseudo: Option<&str>,
+    ) -> Vec<(String, String)> {
+        self.computed_style(dom, document, node, pseudo)
+    }
     /// A navigation requested by the page.
     fn navigate(&self, _request: NavigationRequest) {}
     /// Starts a network request; the response is delivered later with
@@ -259,11 +271,53 @@ pub trait ViewHost: std::fmt::Debug {
     ) -> Result<(), String> {
         Err("fonts cannot be loaded here".into())
     }
+    /// The state of the image resource of the `<img>` element `node`:
+    /// `None` while there is none or it is still loading,
+    /// `Some((true, natural width, natural height))` once it is decoded
+    /// (CSS pixels, density-corrected), `Some((false, 0, 0))` if it is
+    /// broken (`naturalWidth`, `complete`, `decode()`).
+    fn image_status(&self, _node: NodeId) -> Option<(bool, f64, f64)> {
+        None
+    }
     /// A call through the host bridge ([`crate::host_bridge`]); returns
     /// whether the embedder accepted it (the default refuses everything).
     fn host_call(&self, _call: crate::host_bridge::HostCall) -> bool {
         false
     }
+    /// The cookies scripts of the document at `url` (an `http(s)` URL) may
+    /// see, in `Cookie` header order (`document.cookie`, `cookieStore`).
+    /// The privileged side (the network service) enforces the site lock,
+    /// `HttpOnly` and `Secure`. The default has no cookies.
+    fn cookies(&self, _url: &str) -> Vec<CookieInfo> {
+        Vec::new()
+    }
+    /// Stores a cookie string written by a script of the document at `url`
+    /// (parsed like `Set-Cookie`; `HttpOnly` refused by the jar).
+    fn set_cookie(&self, _url: &str, _cookie: &str) {}
+    /// Creates or updates an `element.animate()` animation on the
+    /// document timeline (see [`crate::compat::ScriptAnimationSpec`]).
+    fn set_script_animation(&self, _spec: crate::compat::ScriptAnimationSpec) {}
+    /// Removes a script animation from the document timeline.
+    fn remove_script_animation(&self, _id: u64) {}
+}
+
+/// A cookie as scripts see it (see [`ViewHost::cookies`]).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CookieInfo {
+    /// Name (may be empty).
+    pub name: String,
+    /// Value.
+    pub value: String,
+    /// The `Domain` attribute; `None` for host-only cookies.
+    pub domain: Option<String>,
+    /// Path.
+    pub path: String,
+    /// Expiry in ms since the epoch; `None` for session cookies.
+    pub expires_ms: Option<f64>,
+    /// `Secure`.
+    pub secure: bool,
+    /// `strict`, `lax` or `none`.
+    pub same_site: String,
 }
 
 /// Installs the embedder's services.
@@ -430,12 +484,18 @@ fn n_style(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         Value::String(s) => Some(s.to_rust_string()),
         _ => None,
     };
+    // Third argument `false`: no layout-dependent value is needed.
+    let layout = !matches!(c.arg(2), Value::Bool(false));
     let pairs = match (host(vm), document(vm)) {
         (Some(h), Some(doc)) => {
             let env = env(vm);
             let dom = env.dom.borrow();
             if dom.contains(node) && dom.is_connected(node) && dom.node_document(node) == doc {
-                h.computed_style(&dom, doc, node, pseudo.as_deref())
+                if layout {
+                    h.computed_style(&dom, doc, node, pseudo.as_deref())
+                } else {
+                    h.computed_style_without_layout(&dom, doc, node, pseudo.as_deref())
+                }
             } else {
                 Vec::new()
             }
@@ -1099,6 +1159,11 @@ pub(crate) fn install_prelude(vm: &mut Vm) {
     crate::fonts::install_fonts_prelude(vm);
     crate::frames::install_frames_prelude(vm);
     crate::editing::install_editing_prelude(vm);
+    crate::compat::install_compat_prelude(vm);
+    crate::cookies::install_cookies_prelude(vm);
+    crate::streams::install_streams_prelude(vm);
+    crate::storage::install_storage_prelude(vm);
+    crate::workers::install_workers_prelude(vm);
 }
 
 /// Runs a prelude module (`(function (N) { ... })`) with its natives in

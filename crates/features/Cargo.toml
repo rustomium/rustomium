@@ -1,6 +1,6 @@
 [package]
 name = "rustomium-features"
-description = "Browser features: history, bookmarks, downloads, passwords, sessions, sync."
+description = "Browser features: profiles, history, bookmarks, sessions, preferences, clearing data."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,4 +13,8 @@ workspace = true
 
 [dependencies]
 rustomium-base.workspace = true
+ring.workspace = true
 rustomium-storage.workspace = true
+rustomium-url.workspace = true
+serde.workspace = true
+serde_json.workspace = true

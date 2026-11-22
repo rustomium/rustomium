@@ -187,6 +187,7 @@ impl Renderer {
                 self.send(FromRenderer::TakesKeys(takes_keys));
             }
             self.invalidate_forms_style();
+            self.login_focus_changed(now);
         }
     }
 

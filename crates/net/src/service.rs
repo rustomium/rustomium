@@ -66,14 +66,17 @@ pub fn network_service_main(endpoint: Endpoint<FromNetwork, ToNetwork>) {
         cookies: Mutex::new(CookieJar::new()),
         preflight: Mutex::new(crate::cors::PreflightCache::default()),
         schemes: crate::scheme::SchemeBridge::new(sender.clone()),
+        http_cache: crate::cache_service::CacheService::new(sender.clone()),
     });
     let all_tasks: Arc<Mutex<Vec<Tasks>>> = Arc::default();
+    let cookie_sync = crate::cookie_sync::CookieSync::start(ctx.clone(), sender.clone());
     let control = Connection {
         runtime: runtime.handle().clone(),
         ctx: ctx.clone(),
         tasks: Tasks::default(),
         sender: sender.clone(),
         lock: None,
+        cookies_enabled: cookie_sync.enabled.clone(),
     };
     all_tasks
         .lock()
@@ -99,6 +102,7 @@ pub fn network_service_main(endpoint: Endpoint<FromNetwork, ToNetwork>) {
         }
     }
     drop(control);
+    cookie_sync.stop();
     runtime.shutdown_timeout(Duration::from_secs(1));
 }
 
@@ -110,6 +114,8 @@ struct Connection {
     tasks: Tasks,
     sender: Sender<FromNetwork>,
     lock: Option<SiteLock>,
+    /// Cookie snapshots are on (shared by all connections).
+    cookies_enabled: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// What handling one message decided.
@@ -124,6 +130,37 @@ impl Connection {
     /// Handles a message on the control connection; returns `false` to
     /// stop the service.
     fn handle_control(&self, msg: ToNetwork, all_tasks: &Arc<Mutex<Vec<Tasks>>>) -> bool {
+        match &msg {
+            ToNetwork::LoadCookies(_)
+            | ToNetwork::ClearCookies { .. }
+            | ToNetwork::FlushCookies => {
+                if msg.validate().is_ok() {
+                    crate::cookie_sync::handle(&self.ctx, &self.sender, &self.cookies_enabled, msg);
+                }
+                return true;
+            }
+            // The HTTP cache (see `crate::http_cache`).
+            ToNetwork::EnableHttpCache {
+                persistent,
+                memory_bytes,
+            } => {
+                self.ctx.http_cache.enable(*persistent, *memory_bytes);
+                return true;
+            }
+            ToNetwork::ClearHttpCache { since_ms } => {
+                self.ctx.http_cache.clear(*since_ms);
+                return true;
+            }
+            ToNetwork::HttpCacheEntry { .. } => {
+                if msg.validate().is_ok()
+                    && let ToNetwork::HttpCacheEntry { id, entry } = msg
+                {
+                    self.ctx.http_cache.answer(id, entry.map(|e| *e));
+                }
+                return true;
+            }
+            _ => {}
+        }
         if let ToNetwork::Connect {
             connection,
             lock,
@@ -164,6 +201,7 @@ impl Connection {
             tasks: Tasks::default(),
             sender: endpoint.sender,
             lock: Some(lock),
+            cookies_enabled: self.cookies_enabled.clone(),
         };
         all_tasks
             .lock()
@@ -200,6 +238,19 @@ impl Connection {
             task.abort();
         }
         violation
+    }
+
+    /// The URL of a script cookie access, if this connection may access
+    /// its cookies: on a renderer connection only URLs of the locked site
+    /// (the same first-party rule as for requests, so a renderer cannot
+    /// read or write another site's cookies and third-party documents get
+    /// none). `HttpOnly`, `Secure` and prefix rules are the jar's.
+    fn script_cookie_url(&self, url: &str) -> Option<rustomium_url::Url> {
+        let u = rustomium_url::Url::parse(url).ok()?;
+        match &self.lock {
+            Some(lock) if !lock.allows_cookies_for(&u) => None,
+            _ => Some(u),
+        }
     }
 
     /// Handles one message.
@@ -289,6 +340,44 @@ impl Connection {
                 Next::Continue
             }
             ToNetwork::Shutdown => Next::Stop,
+            ToNetwork::LoadCookies(_)
+            | ToNetwork::ClearCookies { .. }
+            | ToNetwork::FlushCookies => match self.lock {
+                Some(_) => Next::Violation("cookie management on a renderer connection".into()),
+                None => Next::Continue,
+            },
+            ToNetwork::GetScriptCookies { id, url } => {
+                let cookies = self.script_cookie_url(&url).map_or_else(Vec::new, |u| {
+                    self.ctx
+                        .cookies
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .script_cookies(&u, std::time::SystemTime::now())
+                });
+                let _ = self.sender.send(FromNetwork::ScriptCookies { id, cookies });
+                Next::Continue
+            }
+            ToNetwork::SetScriptCookie { url, cookie } => {
+                if let Some(u) = self.script_cookie_url(&url) {
+                    self.ctx
+                        .cookies
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .set_cookie(
+                            &u,
+                            &cookie,
+                            crate::cookies::CookieSource::Script,
+                            std::time::SystemTime::now(),
+                        );
+                }
+                Next::Continue
+            }
+            ToNetwork::EnableHttpCache { .. }
+            | ToNetwork::ClearHttpCache { .. }
+            | ToNetwork::HttpCacheEntry { .. } => match self.lock {
+                Some(_) => Next::Violation("cache management on a renderer connection".into()),
+                None => Next::Continue,
+            },
             ToNetwork::SchemeResponse { id, response } => match self.lock {
                 // Only the embedder (control connection) answers.
                 Some(_) => Next::Violation("SchemeResponse on a renderer connection".into()),

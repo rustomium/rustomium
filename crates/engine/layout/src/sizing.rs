@@ -301,6 +301,13 @@ pub(crate) fn used_height(
         None,
         0.0,
     );
+    // Size containment (`container-type: size`): sized as if empty
+    // (CSS Containment 2 §3.1).
+    let auto_height = if style.container.ty == rustomium_style::container::ContainerType::Size {
+        0.0
+    } else {
+        auto_height
+    };
     let h = specified.unwrap_or(auto_height);
     let min = specified_size(
         style.min_height,

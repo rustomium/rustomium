@@ -42,6 +42,20 @@ impl History {
         self.entries.get(index)
     }
 
+    /// All entries (session saving).
+    pub(crate) fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    /// Replaces the list (session restore); `current` is clamped.
+    pub(crate) fn restore(&mut self, mut entries: Vec<Entry>, current: usize) {
+        if entries.len() > MAX_ENTRIES {
+            entries.drain(..entries.len() - MAX_ENTRIES);
+        }
+        self.index = (!entries.is_empty()).then(|| current.min(entries.len() - 1));
+        self.entries = entries;
+    }
+
     /// Adds an entry after the current one, dropping the forward entries.
     pub(crate) fn push(&mut self, url: &str) {
         let keep = self.index.map_or(0, |i| i + 1);

@@ -23,6 +23,59 @@ pub struct LoadOutcome {
     pub first_frame: Option<Duration>,
     /// Time from the request to completion.
     pub load_time: Option<Duration>,
+    /// The navigation shown: the requested one, or the last same-site
+    /// navigation the page started (form submissions, `location` changes)
+    /// and that was followed. `None` until something was requested.
+    pub navigation: Option<NavigationId>,
+    /// How many page-initiated navigations were followed.
+    pub followed: u32,
+}
+
+/// Most page-initiated navigations followed per load (redirect loops).
+const MAX_FOLLOWED: u32 = 10;
+
+/// Follows a navigation the page asked for (including `location.reload()`),
+/// like a browser tab would: only
+/// `http(s)` URLs of the same site as `start` (the renderer is site-locked;
+/// a cross-site navigation would need another renderer process). Returns
+/// whether it was followed (`outcome.navigation` is then the new id).
+fn follow(
+    renderer: &RendererHandle,
+    start: &str,
+    url: &str,
+    post: Option<(Vec<u8>, String)>,
+    outcome: &mut LoadOutcome,
+) -> bool {
+    let site = |u: &str| {
+        rustomium_url::Url::parse(u)
+            .ok()
+            .filter(|u| matches!(u.scheme(), "http" | "https"))
+            .and_then(|u| u.origin().site())
+    };
+    let same_site = site(url).is_some() && site(url) == site(start);
+    if !same_site || outcome.followed >= MAX_FOLLOWED {
+        return false;
+    }
+    let id = NavigationId(outcome.navigation.map_or(1, |n| n.0) + 1);
+    let msg = match post {
+        Some((body, content_type)) => ToRenderer::NavigatePost {
+            id,
+            url: url.to_owned(),
+            body,
+            content_type,
+        },
+        None => ToRenderer::Navigate {
+            id,
+            url: url.to_owned(),
+        },
+    };
+    if !renderer.send(msg) {
+        return false;
+    }
+    outcome.followed += 1;
+    outcome.navigation = Some(id);
+    outcome.complete = false;
+    true
 }
 
 /// Loads `url` in `renderer` with `viewport` and waits until it completes
@@ -36,7 +89,10 @@ pub fn load_blocking(
 ) -> LoadOutcome {
     let start = Instant::now();
     let deadline = start + timeout;
-    let mut out = LoadOutcome::default();
+    let mut out = LoadOutcome {
+        navigation: Some(id),
+        ..LoadOutcome::default()
+    };
     if !renderer.send(ToRenderer::Resize(viewport))
         || !renderer.send(ToRenderer::Navigate {
             id,
@@ -45,6 +101,7 @@ pub fn load_blocking(
     {
         return out;
     }
+    let current = |out: &LoadOutcome| out.navigation.unwrap_or(id);
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -59,23 +116,42 @@ pub fn load_blocking(
                 id: nav,
                 url,
                 error,
-            } if nav == id => {
+            } if nav == current(&out) => {
                 out.url = url;
                 out.error = error;
             }
             FromRenderer::Title(t) => out.title = t,
             FromRenderer::FrameReady { .. } => {
                 if let Some(f) = renderer.frames().take()
-                    && f.navigation == id
+                    && f.navigation == current(&out)
                 {
                     out.first_frame.get_or_insert(start.elapsed());
                     out.frame = Some(f);
                 }
             }
+            FromRenderer::Navigate { url: to, .. } => {
+                let from = if out.url.is_empty() { url } else { &out.url };
+                let from = from.to_owned();
+                follow(renderer, &from, &to, None, &mut out);
+            }
+            FromRenderer::NavigatePost {
+                url: to,
+                body,
+                content_type,
+            } => {
+                let from = if out.url.is_empty() { url } else { &out.url };
+                let from = from.to_owned();
+                follow(renderer, &from, &to, Some((body, content_type)), &mut out);
+            }
+            FromRenderer::Reload => {
+                let from = if out.url.is_empty() { url } else { &out.url };
+                let from = from.to_owned();
+                follow(renderer, &from, &from, None, &mut out);
+            }
             FromRenderer::LoadState {
                 id: nav,
                 state: LoadState::Complete,
-            } if nav == id => {
+            } if nav == current(&out) => {
                 out.complete = true;
                 out.load_time = Some(start.elapsed());
                 break;
@@ -84,9 +160,88 @@ pub fn load_blocking(
         }
     }
     if let Some(f) = renderer.frames().take()
-        && f.navigation == id
+        && f.navigation == current(&out)
     {
         out.frame = Some(f);
     }
     out
+}
+
+/// After [`load_blocking`] completed, keeps taking frames until the page
+/// has produced none for `quiet` (or `max` has passed): work that pages
+/// start after the `load` event, such as `fetch()` requests whose results
+/// React renders a moment later, is then in the frame. Updates
+/// `outcome.frame` and returns how long it waited.
+pub fn settle_after_load(
+    renderer: &RendererHandle,
+    id: NavigationId,
+    outcome: &mut LoadOutcome,
+    quiet: Duration,
+    max: Duration,
+) -> Duration {
+    let start = Instant::now();
+    let deadline = start + max;
+    let mut quiet_until = start + quiet;
+    let current = |o: &LoadOutcome| o.navigation.unwrap_or(id);
+    loop {
+        let now = Instant::now();
+        let until = quiet_until.min(deadline);
+        if now >= until {
+            break;
+        }
+        match renderer.recv_timeout(until - now) {
+            Ok(Some(FromRenderer::FrameReady { .. })) => {
+                if let Some(f) = renderer.frames().take()
+                    && f.navigation == current(outcome)
+                {
+                    outcome.frame = Some(f);
+                }
+                quiet_until = Instant::now() + quiet;
+            }
+            Ok(Some(FromRenderer::Title(t))) => outcome.title = t,
+            Ok(Some(FromRenderer::Committed {
+                id: nav,
+                url,
+                error,
+            })) if nav == current(outcome) => {
+                outcome.url = url;
+                outcome.error = error;
+            }
+            Ok(Some(FromRenderer::Navigate { url, .. })) => {
+                let from = outcome.url.clone();
+                if follow(renderer, &from, &url, None, outcome) {
+                    quiet_until = Instant::now() + quiet;
+                }
+            }
+            Ok(Some(FromRenderer::NavigatePost {
+                url,
+                body,
+                content_type,
+            })) => {
+                let from = outcome.url.clone();
+                if follow(renderer, &from, &url, Some((body, content_type)), outcome) {
+                    quiet_until = Instant::now() + quiet;
+                }
+            }
+            Ok(Some(FromRenderer::Reload)) => {
+                let from = outcome.url.clone();
+                if follow(renderer, &from, &from, None, outcome) {
+                    quiet_until = Instant::now() + quiet;
+                }
+            }
+            Ok(Some(FromRenderer::LoadState {
+                id: nav,
+                state: LoadState::Complete,
+            })) if nav == current(outcome) => outcome.complete = true,
+            Ok(Some(_)) => {}
+            Ok(None) => {}
+            Err(_) => break,
+        }
+    }
+    if let Some(f) = renderer.frames().take()
+        && f.navigation == current(outcome)
+    {
+        outcome.frame = Some(f);
+    }
+    start.elapsed()
 }

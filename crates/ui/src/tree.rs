@@ -354,6 +354,14 @@ impl Ui {
         self.mods
     }
 
+    /// Forgets the pointer press in progress: the release will not click
+    /// (used when a press turns into a drag handled elsewhere).
+    pub fn cancel_press(&mut self) {
+        if self.pressed.take().is_some() {
+            self.needs_redraw = true;
+        }
+    }
+
     /// Takes the actions emitted since the last call.
     pub fn take_actions(&mut self) -> Vec<Action> {
         std::mem::take(&mut self.actions)
@@ -605,7 +613,7 @@ impl Ui {
                     sizes[i],
                 )
             };
-            self.layout_node(*c, child_rect);
+            self.layout_node(*c, child_rect.translate(s.offset));
             cursor += m_start + sizes[i] + m_end + style.gap;
         }
     }
@@ -627,12 +635,21 @@ impl Ui {
         if node.style.clip && !inside {
             return None;
         }
-        for &child in node.children.iter().rev() {
+        for child in self.paint_order(&node.children).into_iter().rev() {
             if let Some(hit) = self.hit_node(child, pos) {
                 return Some(hit);
             }
         }
         (inside && node.widget.interactive()).then_some(id)
+    }
+
+    /// `children` in painting order: raised nodes (see [`Style::raised`])
+    /// after the others, each group in tree order.
+    fn paint_order(&self, children: &[WidgetId]) -> Vec<WidgetId> {
+        let raised = |c: &WidgetId| self.node(*c).is_some_and(|n| n.style.raised);
+        let mut order: Vec<WidgetId> = children.iter().copied().filter(|c| !raised(c)).collect();
+        order.extend(children.iter().copied().filter(raised));
+        order
     }
 
     /// Whether `ancestor` is `id` or one of its ancestors.
@@ -935,7 +952,7 @@ impl Ui {
     fn paint_node(&mut self, id: WidgetId, list: &mut DisplayList) {
         let state = self.state_of(id);
         let (rect, clip, children) = match self.node(id) {
-            Some(n) if n.style.visible => (n.rect, n.style.clip, n.children.clone()),
+            Some(n) if n.style.visible => (n.rect, n.style.clip, self.paint_order(&n.children)),
             _ => return,
         };
         {

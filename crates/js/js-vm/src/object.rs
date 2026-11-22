@@ -485,9 +485,9 @@ pub enum ObjectKind {
     Map(Box<MapData>),
     /// Set.
     Set(Box<MapData>),
-    /// WeakMap (held strongly by the phase-1 collector).
+    /// WeakMap (an ephemeron table: see `Vm::collect_garbage`).
     WeakMap(Box<MapData>),
-    /// WeakSet.
+    /// WeakSet (keys held weakly).
     WeakSet(Box<MapData>),
     /// WeakRef target.
     WeakRef(Value),

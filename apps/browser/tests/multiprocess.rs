@@ -58,7 +58,8 @@ fn render(renderer: &RendererHandle) -> rustomium_gfx::RgbaImage {
 
 #[test]
 fn sandboxed_renderer_process_renders_like_a_thread() {
-    let launcher = OsProcessLauncher::new(exe());
+    // The children log the sandbox layers in force on this machine.
+    let launcher = OsProcessLauncher::new(exe()).arg("--enable-logging");
     let net = NetClient::launch(&launcher, NetConfig::default()).expect("network process");
     assert!(net.is_out_of_process());
 

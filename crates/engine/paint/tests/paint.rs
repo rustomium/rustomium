@@ -182,3 +182,45 @@ fn malformed_documents_render() {
     );
     assert_eq!(img.width, 400);
 }
+
+#[test]
+fn outlines_are_stroked_outside_the_border_box() {
+    // A 4px solid lime outline around a 100x50 box at (20, 20), offset 2px.
+    let css = "body { margin: 0 } div { margin: 20px; width: 100px; height: 50px; outline: 4px solid lime; outline-offset: 2px }";
+    let l = list("<div></div>", css);
+    let stroke = l.items().iter().find_map(|i| match i {
+        DisplayItem::Stroke {
+            brush: Brush::Solid(c),
+            shape: Shape::Rect(r),
+            ..
+        } if *c == LIME => Some(*r),
+        _ => None,
+    });
+    let r = stroke.expect("outline stroke");
+    // Centre line: border box inflated by offset + width / 2 = 4px.
+    assert!(
+        (r.x0 - 16.0).abs() < 0.01 && (r.y0 - 16.0).abs() < 0.01,
+        "{r:?}"
+    );
+    assert!(
+        (r.x1 - 124.0).abs() < 0.01 && (r.y1 - 74.0).abs() < 0.01,
+        "{r:?}"
+    );
+    let img = render("<div></div>", css);
+    assert_eq!(img.pixel(15, 40), [0, 255, 0, 255]);
+    assert_eq!(
+        img.pixel(19, 40),
+        [255, 255, 255, 255],
+        "offset gap stays unpainted"
+    );
+    // `outline: none` and `auto` (the focus ring, drawn by the embedder) paint nothing.
+    for o in ["none", "auto"] {
+        let l = list(
+            "<div></div>",
+            &css.replace("4px solid lime", &format!("4px {o} lime")),
+        );
+        assert!(!l.items().iter().any(
+            |i| matches!(i, DisplayItem::Stroke { brush: Brush::Solid(c), .. } if *c == LIME)
+        ));
+    }
+}

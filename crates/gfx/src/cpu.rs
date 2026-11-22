@@ -20,7 +20,7 @@ use crate::image::{Image, RgbaImage};
 
 /// Renders display lists to RGBA buffers on the CPU.
 ///
-/// Uses the same encoder as [`crate::GpuRenderer`], so output matches the
+/// Uses the same encoder as the GPU renderers, so output matches the
 /// windowed path (up to anti-aliasing differences).
 pub struct CpuRenderer {
     resources: Resources,

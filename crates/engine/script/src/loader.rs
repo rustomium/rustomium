@@ -406,6 +406,42 @@ impl PageHooks {
 }
 
 impl rustomium_bindings::ScriptHooks for PageHooks {
+    fn trace_nodes(&self, report: &mut dyn FnMut(NodeId)) {
+        let Some(s) = self.shared.upgrade() else {
+            return;
+        };
+        let Ok(st) = s.state.try_borrow() else {
+            return;
+        };
+        for p in st
+            .blocking
+            .iter()
+            .chain(&st.deferred)
+            .chain(&st.waiting_async)
+        {
+            report(p.element);
+        }
+        for t in &st.tasks {
+            match t {
+                Task::Script(p) => report(p.element),
+                Task::FrameLoad(n) => report(*n),
+                Task::Load | Task::Net(..) => {}
+            }
+        }
+        for &n in &st.current_script {
+            report(n);
+        }
+        for (_, frame, _) in &st.frame_fetches {
+            report(*frame);
+        }
+    }
+
+    fn gc_blocked(&self) -> bool {
+        self.shared
+            .upgrade()
+            .is_some_and(|s| s.state.try_borrow().is_err())
+    }
+
     fn document_write(&self, vm: &mut Vm, document: NodeId, text: &str) -> JsResult<()> {
         let Some(s) = self.shared.upgrade() else {
             return Ok(());
@@ -1082,7 +1118,10 @@ fn run_classic(vm: &mut Vm, source: &str, url: &str) -> JsResult<()> {
 pub(crate) fn microtask_checkpoint(vm: &mut Vm, _s: &Rc<Shared>) -> JsResult<()> {
     loop {
         match vm.run_jobs() {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                events::report_unhandled_rejections(vm);
+                return Ok(());
+            }
             Err(Throw::Halt(h)) => return Err(Throw::Halt(h)),
             Err(t) => events::report_exception(vm, t)?,
         }
@@ -1354,6 +1393,10 @@ pub(crate) fn fetch_complete(
 /// Runs one task: a queued task, else the earliest due timer. Returns
 /// whether anything ran.
 pub(crate) fn run_one_task(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<bool> {
+    // Results and events from the storage service become tasks.
+    rustomium_bindings::storage::pump(vm);
+    // Messages from workers and other agents become tasks.
+    rustomium_bindings::workers::pump(vm);
     let task = {
         let mut st = s.state.borrow_mut();
         // `load` waits for async scripts (and the embedder's subresources);

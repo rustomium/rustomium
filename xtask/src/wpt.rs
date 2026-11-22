@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Mutex;
 
+use rustomium_bindings::workers::storage_router::StorageRouter;
 use rustomium_script::{FetchId, FetchResponse, Host, Page, PageOptions};
 use serde_json::Value;
 
@@ -93,7 +94,49 @@ const DIRS: &[&str] = &[
     "editing/other",
     "editing/plaintext-only",
     "editing/run",
+    // Storage (window tests; each test file gets a fresh temporary profile).
+    "IndexedDB",
+    "webstorage",
+    "service-workers/cache-storage",
+    // Workers and service workers (dedicated and shared worker variants of
+    // `.any.js` tests and `.worker.js` tests run here; see
+    // `WORKER_VARIANT_DIRS`).
+    "workers",
+    "workers/baseurl/alpha",
+    "workers/constructors/SharedWorker",
+    "workers/constructors/Worker",
+    "workers/examples",
+    "workers/interfaces/DedicatedWorkerGlobalScope/postMessage",
+    "workers/interfaces/SharedWorkerGlobalScope/name",
+    "workers/interfaces/WorkerGlobalScope/close",
+    "workers/interfaces/WorkerGlobalScope/location",
+    "workers/interfaces/WorkerGlobalScope/onerror",
+    "workers/interfaces/WorkerUtils/importScripts",
+    "workers/interfaces/WorkerUtils/navigator",
+    "workers/interfaces/WorkerUtils/WindowTimers",
+    "workers/modules",
+    "workers/multi-globals",
+    "workers/semantics/encodings",
+    "workers/semantics/interface-objects",
+    "workers/semantics/multiple-workers",
+    "workers/semantics/navigation",
+    "workers/semantics/reporting-errors",
+    "workers/semantics/run-a-worker",
+    "workers/semantics/structured-clone",
+    "workers/semantics/xhr",
+    "service-workers/service-worker",
 ];
+
+/// Directories whose `.any.js` tests also run in their worker globals
+/// (`.any.worker.html`, `.any.sharedworker.html`) and whose `.worker.js`
+/// tests run (`.worker.html`), as wptserve generates them.
+const WORKER_VARIANT_DIRS: &[&str] = &["workers", "webmessaging", "service-workers/service-worker"];
+
+fn worker_variants(dir: &str) -> bool {
+    WORKER_VARIANT_DIRS
+        .iter()
+        .any(|d| dir == *d || dir.starts_with(&format!("{d}/")))
+}
 
 /// Steps per test file (the per-test timeout).
 const STEP_BUDGET: u64 = 400_000_000;
@@ -263,6 +306,245 @@ fn wrapper_for_js(rel: &str, source: &str) -> Option<String> {
     Some(html)
 }
 
+/// The globals an `.any.js` test runs in (`// META: global=`; the default
+/// is window and dedicated worker).
+fn any_globals(source: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = false;
+    for line in source.lines() {
+        let Some(meta) = line.trim().strip_prefix("// META:") else {
+            if line.trim().is_empty() || line.trim_start().starts_with("//") {
+                continue;
+            }
+            break;
+        };
+        if let Some(g) = meta.trim().strip_prefix("global=") {
+            seen = true;
+            for g in g.split(',').map(str::trim) {
+                match g {
+                    "worker" => out.extend(
+                        ["dedicatedworker", "sharedworker", "serviceworker"].map(String::from),
+                    ),
+                    "default" => out.extend(["window", "dedicatedworker"].map(String::from)),
+                    g => out.push(g.to_owned()),
+                }
+            }
+        }
+    }
+    if !seen {
+        out.extend(["window", "dedicatedworker"].map(String::from));
+    }
+    out
+}
+
+/// The worker test pages of an `.any.js` or `.worker.js` test file.
+fn worker_jobs(dir: &str, name: &str, source: &str) -> Vec<(String, String)> {
+    let page = |worker: &str, title: Option<&str>| {
+        let mut html = String::from("<!doctype html>\n<meta charset=utf-8>\n");
+        if let Some(t) = title {
+            html.push_str(&format!("<title>{t}</title>\n"));
+        }
+        html.push_str("<script src=\"/resources/testharness.js\"></script>\n");
+        html.push_str("<script src=\"/resources/testharnessreport.js\"></script>\n");
+        html.push_str("<div id=log></div>\n");
+        html.push_str(&format!(
+            "<script>\nfetch_tests_from_worker({worker});\n</script>\n"
+        ));
+        html
+    };
+    let title = source
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("// META: title=").map(str::trim));
+    if let Some(base) = name.strip_suffix(".worker.js") {
+        if base.ends_with(".any") {
+            return Vec::new();
+        }
+        let worker = format!("new Worker(\"{name}\")");
+        return vec![(format!("{dir}/{base}.worker.html"), page(&worker, title))];
+    }
+    let Some(base) = name.strip_suffix(".any.js") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let script = format!("{base}.any.worker.js");
+    for g in any_globals(source) {
+        match g.as_str() {
+            "dedicatedworker" => out.push((
+                format!("{dir}/{base}.any.worker.html"),
+                page(&format!("new Worker(\"{script}\")"), title),
+            )),
+            "sharedworker" => out.push((
+                format!("{dir}/{base}.any.sharedworker.html"),
+                page(&format!("new SharedWorker(\"{script}\")"), title),
+            )),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// wptserve's generated worker script for `<base>.any.worker.js`.
+fn any_worker_script(root: &Path, url_path: &str) -> Option<String> {
+    let test_path = url_path.strip_suffix(".any.worker.js")?.to_owned() + ".any.js";
+    let file = root.join(test_path.trim_start_matches('/'));
+    let source = std::fs::read_to_string(file).ok()?;
+    let mut out = String::from(
+        "self.GLOBAL = { isWindow: function() { return false; }, isWorker: function() { return true; }, isShadowRealm: function() { return false; } };\n",
+    );
+    out.push_str("importScripts(\"/resources/testharness.js\");\n");
+    for line in source.lines() {
+        let Some(meta) = line.trim().strip_prefix("// META:") else {
+            if line.trim().is_empty() || line.trim_start().starts_with("//") {
+                continue;
+            }
+            break;
+        };
+        if let Some(s) = meta.trim().strip_prefix("script=") {
+            out.push_str(&format!("importScripts({:?});\n", s.trim()));
+        }
+    }
+    out.push_str(&format!("importScripts({test_path:?});\ndone();\n"));
+    Some(out)
+}
+
+/// Serves the checkout to worker threads (scripts, `importScripts()`,
+/// module imports, `fetch()`/XHR), like `WptHost` does for the page.
+#[derive(Debug)]
+struct WptWorkerEnv {
+    root: PathBuf,
+    /// The test's profile, shared by the page and its workers (events are
+    /// routed to the runtime that made the request).
+    storage: Option<std::sync::Arc<StorageRouter>>,
+}
+
+impl WptWorkerEnv {
+    /// (final URL, content type, body) of a URL, or `None` (404).
+    fn load(&self, url: &str) -> Option<(String, String, Vec<u8>)> {
+        if let Some((ct, body)) = rustomium_bindings::workers::decode_data_url(url) {
+            return Some((url.to_owned(), ct, body));
+        }
+        let host = WptHost {
+            root: self.root.clone(),
+        };
+        let path_only = url.split(['?', '#']).next().unwrap_or(url);
+        let after = path_only.split_once("://").map_or("", |(_, r)| r);
+        let url_path = after.find('/').map_or("/", |i| &after[i..]);
+        let mut content_type = match url_path.rsplit('.').next().unwrap_or("") {
+            "js" | "mjs" => "text/javascript",
+            "json" => "application/json",
+            "html" | "htm" => "text/html",
+            "xml" => "application/xml",
+            "css" => "text/css",
+            "txt" => "text/plain",
+            "png" => "image/png",
+            "py" => return None,
+            _ => "application/octet-stream",
+        }
+        .to_owned();
+        let body = if url_path.ends_with(".any.worker.js") {
+            any_worker_script(&self.root, url_path)?.into_bytes()
+        } else {
+            let file = host.path_for(url)?;
+            if let Ok(h) = std::fs::read_to_string(format!("{}.headers", file.display())) {
+                for line in h.lines() {
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("content-type")
+                    {
+                        content_type = v.trim().to_owned();
+                    }
+                }
+            }
+            let bytes = std::fs::read(&file).ok()?;
+            if path_only.contains(".sub.") {
+                substitute(&String::from_utf8_lossy(&bytes), path_only).into_bytes()
+            } else {
+                bytes
+            }
+        };
+        // wptserve pipes: `?pipe=header(Content-Type,...)`.
+        if let Some(q) = url
+            .split_once('?')
+            .map(|(_, q)| q.split('#').next().unwrap_or(q))
+        {
+            for part in q.split('&') {
+                let Some(p) = part.strip_prefix("pipe=") else {
+                    continue;
+                };
+                let p = p
+                    .replace("%20", " ")
+                    .replace("%2C", ",")
+                    .replace("%2F", "/")
+                    .replace("%7C", "|");
+                for pipe in p.split('|') {
+                    if let Some(args) = pipe
+                        .strip_prefix("header(")
+                        .and_then(|a| a.strip_suffix(')'))
+                        && let Some((k, v)) = args.split_once(',')
+                        && k.trim().eq_ignore_ascii_case("content-type")
+                    {
+                        content_type = v.trim().to_owned();
+                    }
+                }
+            }
+        }
+        Some((path_only.to_owned(), content_type, body))
+    }
+}
+
+impl rustomium_bindings::workers::WorkerEnvironment for WptWorkerEnv {
+    fn fetch_script(
+        &self,
+        request: &rustomium_bindings::workers::ScriptRequest,
+    ) -> Result<rustomium_bindings::workers::ScriptResponse, String> {
+        let (url, content_type, body) = self
+            .load(&request.url)
+            .ok_or_else(|| format!("404 {}", request.url))?;
+        let content_type = content_type
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        Ok(rustomium_bindings::workers::ScriptResponse {
+            url,
+            content_type,
+            body: String::from_utf8_lossy(&body).into_owned(),
+        })
+    }
+
+    fn net(
+        &self,
+        _client_url: &str,
+        request: rustomium_script::NetRequest,
+    ) -> Result<rustomium_script::NetResponse, String> {
+        Ok(match self.load(&request.url) {
+            Some((url, content_type, body)) => rustomium_script::NetResponse {
+                status: 200,
+                status_text: "OK".into(),
+                url,
+                headers: vec![("content-type".into(), content_type)],
+                kind: "basic".into(),
+                body,
+                ..rustomium_script::NetResponse::default()
+            },
+            None => rustomium_script::NetResponse {
+                status: 404,
+                status_text: "Not Found".into(),
+                url: request.url,
+                kind: "basic".into(),
+                ..rustomium_script::NetResponse::default()
+            },
+        })
+    }
+
+    fn storage(&self) -> Option<std::rc::Rc<dyn rustomium_storage::StorageBackend>> {
+        let router = self.storage.as_ref()?;
+        let waker = rustomium_bindings::workers::current_thread_waker()
+            .unwrap_or_else(|| std::sync::Arc::new(|| {}));
+        Some(std::rc::Rc::new(router.consumer(waker)))
+    }
+}
+
 fn collect(
     root: &Path,
     opts: &Options,
@@ -284,6 +566,19 @@ fn collect(
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
             let rel = format!("{dir}/{name}");
+            if worker_variants(dir) && (name.ends_with(".any.js") || name.ends_with(".worker.js")) {
+                let src =
+                    String::from_utf8_lossy(&std::fs::read(&path).map_err(|e| e.to_string())?)
+                        .into_owned();
+                for (id, html) in worker_jobs(dir, &name, &src) {
+                    if opts.matches(&id) {
+                        jobs.push(Job { id, html });
+                    }
+                }
+                if name.ends_with(".worker.js") {
+                    continue;
+                }
+            }
             let (id, html) = if name.ends_with(".any.js") || name.ends_with(".window.js") {
                 let id = if let Some(base) = name.strip_suffix(".any.js") {
                     format!("{dir}/{base}.any.html")
@@ -293,7 +588,9 @@ fn collect(
                 if !opts.matches(&id) {
                     continue;
                 }
-                let src = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                let src =
+                    String::from_utf8_lossy(&std::fs::read(&path).map_err(|e| e.to_string())?)
+                        .into_owned();
                 match wrapper_for_js(&rel, &src) {
                     Some(h) => (id, h),
                     None => continue,
@@ -302,7 +599,9 @@ fn collect(
                 if !opts.matches(&rel) || name.contains("-manual") {
                     continue;
                 }
-                let html = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                let html =
+                    String::from_utf8_lossy(&std::fs::read(&path).map_err(|e| e.to_string())?)
+                        .into_owned();
                 if !html.contains("testharness.js") {
                     continue;
                 }
@@ -315,7 +614,9 @@ fn collect(
                 if !opts.matches(&rel) {
                     continue;
                 }
-                let src = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                let src =
+                    String::from_utf8_lossy(&std::fs::read(&path).map_err(|e| e.to_string())?)
+                        .into_owned();
                 if !src.contains("testharness.js") {
                     *skipped += 1;
                     continue;
@@ -360,6 +661,25 @@ fn run_test(root: &Path, job: &Job) -> Vec<(String, Outcome)> {
         view: None,
     });
     page.set_step_limit(Some(STEP_BUDGET));
+    // Worker threads load from the checkout too; bound the real time the
+    // page waits for busy workers (tests that leave a worker spinning).
+    // A fresh temporary profile per test file (deleted when dropped).
+    let profile = rustomium_storage::LocalBackend::temporary().ok().map(|b| {
+        let b: std::sync::Arc<dyn rustomium_storage::StorageBackend + Send + Sync> =
+            std::sync::Arc::new(b);
+        StorageRouter::new(b)
+    });
+    page.set_worker_environment(Some(std::sync::Arc::new(WptWorkerEnv {
+        root: root.to_path_buf(),
+        storage: profile.clone(),
+    })));
+    page.set_agent_wait_limit(std::time::Duration::from_secs(30));
+    let storage = profile.map(|r| {
+        let b: std::rc::Rc<dyn rustomium_storage::StorageBackend> =
+            std::rc::Rc::new(r.consumer(std::sync::Arc::new(|| {})));
+        b
+    });
+    rustomium_bindings::storage::set_backend(page.env(), storage);
     let ct = if job.id.ends_with(".svg") {
         Some("image/svg+xml")
     } else if job.id.ends_with(".xml") {
@@ -379,6 +699,7 @@ fn run_test(root: &Path, job: &Job) -> Vec<(String, Outcome)> {
         None => page.load(&html, 120_000.0),
     }
     let console = page.take_console();
+    rustomium_bindings::storage::set_backend(page.env(), None);
     let results = console
         .iter()
         .find_map(|m| m.text.strip_prefix("__WPT_RESULTS__"))
@@ -449,8 +770,16 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         jobs.len()
     );
     let results: Mutex<Vec<FileResults>> = Mutex::new(Vec::new());
+    let trace = std::env::var_os("WPT_TRACE_JOBS").is_some();
     let crashes = report::run_parallel(&jobs, |job| {
+        let started = std::time::Instant::now();
+        if trace {
+            eprintln!("start {}", job.id);
+        }
         let r = run_test(&root, job);
+        if trace {
+            eprintln!("end {} {:?}", job.id, started.elapsed());
+        }
         let i = jobs
             .iter()
             .position(|j| std::ptr::eq(j, job))

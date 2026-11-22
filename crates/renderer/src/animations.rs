@@ -1,0 +1,225 @@
+//! Frame-by-frame animation updates of a document (see
+//! [`rustomium_style::timeline`]).
+//!
+//! Each animation frame advances the document timeline and redoes as
+//! little as possible:
+//!
+//! 1. Only non-inherited paint-only properties change (`transform`,
+//!    `opacity`, `background-color`, `box-shadow`, …) and no effect started
+//!    or ended: the animated elements are re-sampled and their fragments
+//!    patched in place (styles and transform matrices). No restyle of the
+//!    rest of the document, no relayout.
+//! 2. An inherited paint-only property changes (`color`, `visibility`):
+//!    the document is restyled (descendants inherit the new values) and the
+//!    fragments patched, without relayout.
+//! 3. Otherwise (layout properties such as `width`, effects starting or
+//!    ending): the next frame restyles and relays out.
+//!
+//! When nothing animates the timeline asks for no frames, so an idle page
+//! draws nothing.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use rustomium_dom::{Dom, NodeId};
+use rustomium_layout::PseudoElement as LayoutPseudo;
+use rustomium_style::computed::{ComputedValues, StyleLookup};
+use rustomium_style::selectors::PseudoElement;
+use rustomium_style::timeline::{AnimKey, AnimationEvent};
+
+use crate::engine::Engine;
+
+fn style_pseudo(p: Option<LayoutPseudo>) -> Option<Option<PseudoElement>> {
+    Some(match p {
+        None => None,
+        Some(LayoutPseudo::Before) => Some(PseudoElement::Before),
+        Some(LayoutPseudo::After) => Some(PseudoElement::After),
+        Some(LayoutPseudo::Marker) => Some(PseudoElement::Marker),
+        Some(LayoutPseudo::Backdrop) => Some(PseudoElement::Backdrop),
+    })
+}
+
+fn style_for(
+    styles: &rustomium_style::ComputedStyles,
+    node: NodeId,
+    pseudo: Option<PseudoElement>,
+) -> Option<&Arc<ComputedValues>> {
+    let s = styles.element_styles(node)?;
+    match pseudo {
+        None => Some(&s.primary),
+        Some(PseudoElement::Before) => s.before.as_ref(),
+        Some(PseudoElement::After) => s.after.as_ref(),
+        Some(PseudoElement::Marker) => s.marker.as_ref(),
+        Some(PseudoElement::Backdrop) => s.backdrop.as_ref(),
+        _ => None,
+    }
+}
+
+/// What a frame tick did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tick {
+    /// Nothing changed.
+    Idle,
+    /// Styles or fragments were patched: repaint.
+    Repaint,
+    /// The next paint restyles and relays out.
+    Relayout,
+}
+
+impl Engine {
+    /// Advances the timeline to `now` (ms on the page clock) and updates
+    /// styles and fragments for the next paint.
+    pub(crate) fn tick_animations(&mut self, dom: &Dom, document: NodeId, now: f64) -> Tick {
+        let update = {
+            let mut tl = self.timeline.borrow_mut();
+            tl.set_time(now);
+            tl.update()
+        };
+        if !self.layout_is_current(dom) {
+            // A full restyle and relayout is due anyway.
+            return Tick::Relayout;
+        }
+        let root = dom.document_element(document);
+        let body = root.and_then(|r| {
+            dom.children(r)
+                .find(|&c| dom.element(c).is_some_and(|e| &*e.local_name == "body"))
+        });
+        // The root and body backgrounds propagate to the canvas at layout.
+        let touches_canvas = update
+            .changing
+            .iter()
+            .any(|(n, _)| Some(*n) == root || Some(*n) == body);
+        if update.structure_changed || update.layout || touches_canvas {
+            self.invalidate_style();
+            return Tick::Relayout;
+        }
+        if update.changing.is_empty() {
+            return Tick::Idle;
+        }
+        if update.inherited {
+            self.restyle_without_layout(dom, document);
+            return Tick::Repaint;
+        }
+        self.patch_animated(dom, &update.changing);
+        Tick::Repaint
+    }
+
+    /// Re-samples `keys` and patches their styles and fragments.
+    fn patch_animated(&mut self, dom: &Dom, keys: &[AnimKey]) {
+        let samples: Vec<(AnimKey, Arc<ComputedValues>)> = {
+            let tl = self.timeline.borrow();
+            keys.iter()
+                .filter_map(|&key| Some((key, tl.sample(key, tl.base_of(key)?))))
+                .collect()
+        };
+        let Some((styles, layout)) = self.styles_and_layout_mut() else {
+            return;
+        };
+        let mut changed: HashMap<AnimKey, (Arc<ComputedValues>, Arc<ComputedValues>)> =
+            HashMap::new();
+        for (key, new) in samples {
+            let Some(old) = style_for(styles, key.0, key.1).cloned() else {
+                continue;
+            };
+            styles.set_style(key.0, key.1, new.clone());
+            changed.insert(key, (old, new));
+        }
+        rustomium_layout::restyle_fragments(layout, dom, &mut |node, pseudo, text, current| {
+            if text {
+                return None;
+            }
+            let (old, new) = changed.get(&(node, style_pseudo(pseudo)?))?;
+            Arc::ptr_eq(old, current).then(|| new.clone())
+        });
+    }
+
+    /// Restyles the whole document (with the animations at the current
+    /// time) and patches the fragments, without relayout.
+    fn restyle_without_layout(&mut self, dom: &Dom, document: NodeId) {
+        let new = self.resolve_styles_for_animation(dom, document);
+        let Some((old, layout)) = self.styles_and_layout_mut() else {
+            return;
+        };
+        rustomium_layout::restyle_fragments(layout, dom, &mut |node, pseudo, text, current| {
+            let pseudo = style_pseudo(pseudo)?;
+            let was = style_for(old, node, pseudo)?;
+            if !Arc::ptr_eq(was, current) {
+                // Text inside anonymous boxes or derived styles: keep.
+                return None;
+            }
+            let _ = text;
+            style_for(&new, node, pseudo).cloned()
+        });
+        *old = new;
+    }
+
+    /// When the timeline needs the next frame (ms on the page clock).
+    pub(crate) fn animation_deadline(&self) -> Option<f64> {
+        self.timeline.borrow().next_frame_time()
+    }
+
+    /// Takes the animation events to dispatch.
+    pub(crate) fn take_animation_events(&self) -> Vec<AnimationEvent> {
+        self.timeline.borrow_mut().take_events()
+    }
+}
+
+/// Converts an `element.animate()` animation from the bindings.
+pub(crate) fn script_animation(
+    spec: &rustomium_bindings::compat::ScriptAnimationSpec,
+) -> rustomium_style::timeline::ScriptAnimation {
+    use rustomium_style::animation::{AnimationDirection, AnimationFillMode, EasingFunction};
+    use rustomium_style::easing::parse_easing_str;
+    use rustomium_style::properties::DeclarationBlock;
+    use rustomium_style::timeline::{ScriptAnimation, ScriptKeyframe, Timing};
+    let pseudo = match spec.pseudo.as_str() {
+        "::before" | ":before" => Some(PseudoElement::Before),
+        "::after" | ":after" => Some(PseudoElement::After),
+        _ => None,
+    };
+    let easing = |t: &str| parse_easing_str(t).unwrap_or(EasingFunction::Linear);
+    let mut keyframes: Vec<ScriptKeyframe> = spec
+        .keyframes
+        .iter()
+        .filter(|(o, _, _)| o.is_finite())
+        .map(|(offset, e, text)| ScriptKeyframe {
+            offset: *offset,
+            easing: easing(e),
+            block: Arc::new(DeclarationBlock::parse_style_attribute(text)),
+        })
+        .collect();
+    keyframes.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+    let finite = |v: f64, d: f64| if v.is_finite() { v } else { d };
+    ScriptAnimation {
+        id: spec.id,
+        target: (spec.target, pseudo),
+        keyframes,
+        timing: Timing {
+            delay: finite(spec.delay, 0.0),
+            end_delay: finite(spec.end_delay, 0.0),
+            duration: finite(spec.duration, 0.0).max(0.0),
+            iterations: if spec.iterations.is_nan() {
+                1.0
+            } else {
+                spec.iterations.max(0.0)
+            },
+            iteration_start: finite(spec.iteration_start, 0.0).max(0.0),
+            direction: match spec.direction.as_str() {
+                "reverse" => AnimationDirection::Reverse,
+                "alternate" => AnimationDirection::Alternate,
+                "alternate-reverse" => AnimationDirection::AlternateReverse,
+                _ => AnimationDirection::Normal,
+            },
+            fill: match spec.fill.as_str() {
+                "forwards" => AnimationFillMode::Forwards,
+                "backwards" => AnimationFillMode::Backwards,
+                "both" => AnimationFillMode::Both,
+                _ => AnimationFillMode::None,
+            },
+            easing: easing(&spec.easing),
+        },
+        start: spec.start.filter(|v| v.is_finite()),
+        hold: spec.hold.filter(|v| v.is_finite()),
+        rate: finite(spec.rate, 1.0),
+    }
+}

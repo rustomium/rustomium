@@ -1052,6 +1052,34 @@ fn compute(parent: &ComputedValues, decls: &[(String, String)]) -> ComputedValue
                     cv.background_color = c;
                 }
             }
+            // `outline: <width>px <style> <color>` (solid/dashed/dotted/none/auto).
+            "outline" => {
+                use rustomium_style::outline::OutlineStyle;
+                for t in tokens(lv) {
+                    match t {
+                        "none" => cv.outline.style = OutlineStyle::None,
+                        "auto" => cv.outline.style = OutlineStyle::Auto,
+                        "solid" => cv.outline.style = OutlineStyle::Border(BorderStyle::Solid),
+                        "dashed" => cv.outline.style = OutlineStyle::Border(BorderStyle::Dashed),
+                        "dotted" => cv.outline.style = OutlineStyle::Border(BorderStyle::Dotted),
+                        t if t.ends_with("px") => {
+                            if let Ok(v) = t.trim_end_matches("px").parse::<f32>() {
+                                cv.outline.width = v;
+                            }
+                        }
+                        t => {
+                            if let Some(c) = parse_color(t, current) {
+                                cv.outline.color = Some(c);
+                            }
+                        }
+                    }
+                }
+            }
+            "outline-offset" => {
+                if let Ok(v) = lv.trim().trim_end_matches("px").parse::<f32>() {
+                    cv.outline.offset = v;
+                }
+            }
             "opacity" => {
                 if let Some(o) = parse_number(lv) {
                     cv.opacity = o.clamp(0.0, 1.0);

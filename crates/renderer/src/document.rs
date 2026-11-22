@@ -71,8 +71,6 @@ const MAX_TEXT_BODY: usize = 8 * 1024 * 1024;
 pub(crate) const STYLESHEET_TIMEOUT: Duration = Duration::from_millis(3000);
 /// How long a slow document may delay the first paint while parsing.
 pub(crate) const PARSE_PAINT_DELAY: Duration = Duration::from_millis(400);
-/// Wall-clock budget of one script task before it is stopped.
-pub(crate) const SCRIPT_TASK_BUDGET: Duration = Duration::from_secs(5);
 /// JS heap limit per document (live cells).
 const SCRIPT_HEAP_LIMIT: usize = 24_000_000;
 /// Console messages kept per document.
@@ -99,6 +97,11 @@ pub(crate) struct DocumentContext {
     pub(crate) logging: bool,
     /// Embedder settings (host bridge, console forwarding).
     pub(crate) embedder: crate::protocol::EmbedderSettings,
+    /// The renderer's storage connection (Web Storage, IndexedDB, caches).
+    pub(crate) storage: Option<rustomium_storage::StorageClient>,
+    /// Reports slow script tasks to the browser (the `after` threshold is
+    /// replaced by [`crate::ScriptLimits::current`]).
+    pub(crate) slow_script: Option<rustomium_script::SlowScriptNotice>,
 }
 
 enum StaticTree {
@@ -185,6 +188,8 @@ pub(crate) struct Document {
     resources: HashMap<u64, Resource>,
     image_keys: HashMap<String, u64>,
     decoded: HashMap<u64, Image>,
+    /// Image resources that failed to load or decode.
+    failed_images: HashSet<u64>,
     /// Natural aspect ratios of decoded SVG images without a natural size.
     ratio_only: HashMap<u64, f32>,
     /// CSS image fetches (backgrounds, masks).
@@ -203,6 +208,9 @@ pub(crate) struct Document {
     pub(crate) committed_at: Instant,
     pub(crate) first_paint_done: bool,
     pub(crate) dirty: bool,
+    /// An animation frame changed styles or fragments: repaint (unlike
+    /// `dirty`, this does not hold back the load state).
+    pub(crate) anim_dirty: bool,
     pub(crate) next_render_at: Instant,
     pub(crate) complete_sent: bool,
     pub(crate) interactive_sent: bool,
@@ -305,11 +313,18 @@ impl Document {
                 console_to_stderr: false,
                 view: Some(Rc::new(view)),
             });
-            let budget = std::env::var("RUSTOMIUM_SCRIPT_TIMEOUT_MS")
-                .ok()
-                .and_then(|v| v.parse::<u64>().ok())
-                .map_or(SCRIPT_TASK_BUDGET, Duration::from_millis);
-            page.set_time_budget(Some(budget));
+            if let Some(storage) = &ctx.storage {
+                let backend: Rc<dyn rustomium_storage::StorageBackend> = Rc::new(storage.clone());
+                rustomium_bindings::storage::set_backend(page.env(), Some(backend));
+            }
+            crate::workers::setup_page(&mut page, generation, &url);
+            let limits = crate::ScriptLimits::current();
+            page.set_slow_script_notice(limits.slow_notice.and_then(|after| {
+                ctx.slow_script
+                    .as_ref()
+                    .map(|n| rustomium_script::SlowScriptNotice { after, ..n.clone() })
+            }));
+            page.set_time_budget(Some(limits.hard));
             page.set_heap_limit(Some(SCRIPT_HEAP_LIMIT));
             if let Some(global) = &ctx.embedder.host_bridge {
                 page.install_host_bridge(global);
@@ -339,6 +354,7 @@ impl Document {
             resources: HashMap::new(),
             image_keys: HashMap::new(),
             decoded: HashMap::new(),
+            failed_images: HashSet::new(),
             ratio_only: HashMap::new(),
             css: crate::css_images::CssImageLoader::default(),
             sheet_count: 0,
@@ -351,6 +367,7 @@ impl Document {
             committed_at: now,
             first_paint_done: false,
             dirty: true,
+            anim_dirty: false,
             next_render_at: now,
             complete_sent: false,
             interactive_sent: false,
@@ -747,6 +764,66 @@ impl Document {
         self.after_script();
     }
 
+    /// When the document's animations need the next frame.
+    pub(crate) fn animation_due(&self) -> Option<Instant> {
+        if self.stopped {
+            return None;
+        }
+        let t = self.engine.borrow().animation_deadline()?;
+        let t = if t.is_finite() {
+            t.clamp(0.0, 1.0e12)
+        } else {
+            0.0
+        };
+        Some(self.committed_at + Duration::from_secs_f64(t / 1000.0))
+    }
+
+    /// Advances CSS and script animations to `now` (marking the document
+    /// for a repaint when anything changed) and dispatches their events.
+    pub(crate) fn tick_animations(&mut self, now: Instant) {
+        let t = self.page_time(now);
+        let tick = {
+            let Some((dom, document)) = self.dom() else {
+                return;
+            };
+            self.engine.borrow_mut().tick_animations(&dom, document, t)
+        };
+        if tick != crate::animations::Tick::Idle {
+            self.anim_dirty = true;
+        }
+        self.dispatch_animation_events();
+    }
+
+    /// Dispatches the queued `animation*` / `transition*` events.
+    pub(crate) fn dispatch_animation_events(&mut self) {
+        let events = self.engine.borrow().take_animation_events();
+        if events.is_empty() {
+            return;
+        }
+        use rustomium_script::InitValue;
+        self.with_page(|p| {
+            for e in events {
+                let pseudo = match e.target.1 {
+                    Some(rustomium_style::selectors::PseudoElement::Before) => "::before",
+                    Some(rustomium_style::selectors::PseudoElement::After) => "::after",
+                    Some(rustomium_style::selectors::PseudoElement::Marker) => "::marker",
+                    _ => "",
+                };
+                p.call_hook(
+                    "animationEvent",
+                    &[
+                        InitValue::Str(e.kind.event_type().to_owned()),
+                        InitValue::Node(Some(e.target.0)),
+                        InitValue::Str(e.name),
+                        InitValue::Number(e.elapsed),
+                        InitValue::Str(pseudo.to_owned()),
+                    ],
+                );
+            }
+        });
+        self.after_script();
+    }
+
     /// The page clock: ms since the document was committed.
     fn page_time(&self, now: Instant) -> f64 {
         now.saturating_duration_since(self.committed_at)
@@ -959,6 +1036,32 @@ impl Document {
                     _ => {}
                 }
             }
+            // `<img>` elements that are not in the document still load
+            // their image (`new Image()` preloading, HTML "update the image
+            // data"), so their `load` / `error` events fire.
+            for n in dom.all_nodes() {
+                let Some(e) = dom.element(n) else { continue };
+                if e.namespace != Some(Namespace::Html)
+                    || &*e.local_name != "img"
+                    || dom.node_document(n) != document
+                    || dom.is_connected(n)
+                {
+                    continue;
+                }
+                if let Some(sel) = select_image(dom, n, &media)
+                    && self.seen.get(&n) != Some(&sel.url)
+                {
+                    seen_now.push((n, sel.url.clone()));
+                    found.push(Found::Image {
+                        node: n,
+                        url: sel.url,
+                        density: sel.density,
+                        cors: rustomium_script::CorsSetting::from_attribute(
+                            e.attribute("crossorigin"),
+                        ),
+                    });
+                }
+            }
         }
         for (n, key) in seen_now {
             self.seen.insert(n, key);
@@ -968,6 +1071,7 @@ impl Document {
             self.title = t;
         }
         let mut requests = Vec::new();
+        let mut image_events: Vec<(NodeId, &'static str)> = Vec::new();
         for f in found {
             match f {
                 Found::Base(href) => {
@@ -1038,10 +1142,15 @@ impl Document {
                                 Size::new(image.width() as f32 / d, image.height() as f32 / d);
                             let mut engine = self.engine.borrow_mut();
                             engine.images.insert(node, (image, size));
+                            engine.broken_images.remove(&node);
                             if let Some(&r) = self.ratio_only.get(&key) {
                                 engine.ratio_only.insert(node, r);
                             }
                             engine.invalidate_style();
+                            image_events.push((node, "load"));
+                        } else if self.failed_images.contains(&key) {
+                            self.engine.borrow_mut().broken_images.insert(node);
+                            image_events.push((node, "error"));
                         }
                         continue;
                     }
@@ -1072,7 +1181,23 @@ impl Document {
         if !requests.is_empty() {
             self.update_load_delay();
         }
+        self.fire_image_events(image_events);
         requests
+    }
+
+    /// Fires `load` / `error` at `<img>` elements whose image resource
+    /// finished (HTML "update the image data").
+    fn fire_image_events(&mut self, events: Vec<(NodeId, &'static str)>) {
+        if events.is_empty() {
+            return;
+        }
+        self.with_page(|p| {
+            for (node, ty) in events {
+                if p.with_dom(|dom, _| dom.contains(node)) {
+                    p.dispatch_simple_event(node, ty, false);
+                }
+            }
+        });
     }
 
     /// Starts fetches for the CSS images used by the last layout (see
@@ -1248,19 +1373,23 @@ impl Document {
                 }
                 if let Some(Resource::Image { targets }) = self.resources.get(&key) {
                     let mut engine = self.engine.borrow_mut();
+                    let mut events = Vec::with_capacity(targets.len());
                     for &(node, density) in targets {
                         let d = if density > 0.0 { density } else { 1.0 };
                         let size = Size::new(image.width() as f32 / d, image.height() as f32 / d);
                         engine.images.insert(node, (image.clone(), size));
+                        engine.broken_images.remove(&node);
                         match ratio {
                             Some(r) => engine.ratio_only.insert(node, r),
                             None => engine.ratio_only.remove(&node),
                         };
+                        events.push((node, "load"));
                     }
                     engine.invalidate_style();
                     drop(engine);
                     self.decoded.insert(key, image);
                     self.dirty = true;
+                    self.fire_image_events(events);
                 }
             }
             Payload::Font(_) => {}
@@ -1269,7 +1398,17 @@ impl Document {
                     eprintln!("rustomium-renderer: subresource {key} failed: {reason}");
                 }
                 // Missing stylesheets are ignored; missing images keep
-                // their placeholder.
+                // their placeholder (and fire `error`).
+                if let Some(Resource::Image { targets }) = self.resources.get(&key) {
+                    let targets: Vec<NodeId> = targets.iter().map(|&(n, _)| n).collect();
+                    self.failed_images.insert(key);
+                    let mut engine = self.engine.borrow_mut();
+                    for &n in &targets {
+                        engine.broken_images.insert(n);
+                    }
+                    drop(engine);
+                    self.fire_image_events(targets.into_iter().map(|n| (n, "error")).collect());
+                }
                 self.dirty = true;
             }
         }
@@ -1434,6 +1573,7 @@ impl Document {
         };
         self.first_paint_done = true;
         self.dirty = false;
+        self.anim_dirty = false;
         Some(rendered)
     }
 

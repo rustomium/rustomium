@@ -1,0 +1,227 @@
+//! The web-compatibility layer (`compat.js`, `dom/svg.rs`): small Web APIs
+//! real sites depend on during start-up.
+
+use oxide_js::Runtime;
+use rustomium_dom::{Dom, ParseOptions, parse_document};
+
+fn run(js: &str) -> Vec<String> {
+    let mut rt = Runtime::new_bare();
+    let mut dom = Dom::new();
+    let doc = parse_document(
+        &mut dom,
+        "<!doctype html><body><svg id=s><g id=g><circle id=c r=4 /></g></svg><style id=st>p { color: red }</style>",
+        ParseOptions::default(),
+    );
+    let env = rustomium_bindings::install(rt.vm_mut(), dom, "https://example.test/");
+    rustomium_bindings::set_document(rt.vm_mut(), &env, doc);
+    rt.set_step_limit(Some(50_000_000));
+    if let Err(e) = rt.eval_script(js, "test.js") {
+        return vec![format!("ERROR: {e}")];
+    }
+    let _ = rt.run_jobs();
+    env.state
+        .borrow()
+        .console
+        .iter()
+        .map(|m| m.text.clone())
+        .collect()
+}
+
+const LOG: &str = "const log = (...a) => console.log(a.join(' '));\n";
+
+#[test]
+fn legacy_factories_and_aliases() {
+    let out = run(&format!(
+        "{LOG}
+        const i = new Image(3, 4);
+        log(i instanceof HTMLImageElement, i.localName, i.width, i.height, Image.prototype === HTMLImageElement.prototype);
+        log(i.complete, i.naturalWidth, typeof i.decode);
+        const a = new Audio('x.mp3');
+        log(a instanceof HTMLAudioElement, a.getAttribute('src'));
+        log(document instanceof HTMLDocument, typeof HTMLDocument);
+        try {{ Image(); }} catch (e) {{ log(e instanceof TypeError); }}
+        "
+    ));
+    assert_eq!(
+        out,
+        [
+            "true img 3 4 true",
+            "true 0 function",
+            "true x.mp3",
+            "true function",
+            "true",
+        ]
+    );
+}
+
+#[test]
+fn svg_interfaces() {
+    let out = run(&format!(
+        "{LOG}
+        const s = document.getElementById('s'), g = document.getElementById('g'), c = document.getElementById('c');
+        log(s instanceof SVGSVGElement, s instanceof SVGGraphicsElement, s instanceof SVGElement, s instanceof Element);
+        log(g instanceof SVGGElement, c instanceof SVGCircleElement, c instanceof SVGGeometryElement, s instanceof HTMLElement);
+        log(c.ownerSVGElement === s, String(s.ownerSVGElement), String(Object.prototype.toString.call(c)));
+        c.dataset.fooBar = 'x';
+        log(c.getAttribute('data-foo-bar'), c.dataset.fooBar, 'fooBar' in c.dataset, c.tabIndex);
+        const n = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        log(n instanceof SVGPathElement, typeof n.getTotalLength, typeof s.createSVGPoint);
+        try {{ new SVGElement(); }} catch (e) {{ log(e instanceof TypeError); }}
+        "
+    ));
+    assert_eq!(
+        out,
+        [
+            "true true true true",
+            "true true true false",
+            "true null [object SVGCircleElement]",
+            "x x true -1",
+            "true function function",
+            "true",
+        ]
+    );
+}
+
+#[test]
+fn navigator_and_performance() {
+    let out = run(&format!(
+        "{LOG}
+        log(navigator.maxTouchPoints, navigator.webdriver, 'oscpu' in navigator, navigator.pdfViewerEnabled);
+        log(/rustOmium\\/.* Chrome\\/\\d+/.test(navigator.userAgent), navigator.appVersion === navigator.userAgent.slice(8));
+        log(typeof navigator.sendBeacon, navigator.sendBeacon('/b', 'x'));
+        log(typeof performance.timing.navigationStart, performance.timing.navigationStart >= 0, performance.navigation.type);
+        const nav = performance.getEntriesByType('navigation');
+        log(nav.length, nav[0].entryType, nav[0] instanceof PerformanceEntry);
+        const m = performance.mark('a');
+        log(m.entryType, m.name, performance.getEntriesByName('a').length);
+        const me = performance.measure('m', 'navigationStart', 'a');
+        log(me.entryType, me.duration >= 0);
+        performance.clearMarks(); log(performance.getEntriesByType('mark').length);
+        navigator.permissions.query({{ name: 'notifications' }}).then((p) => log('perm', p.state));
+        "
+    ));
+    assert_eq!(
+        out,
+        [
+            "0 false false false",
+            "true true",
+            "function true",
+            "number true 0",
+            "1 navigation true",
+            "mark a 1",
+            "measure true",
+            "0",
+            "perm prompt",
+        ]
+    );
+}
+
+#[test]
+fn blobs_messages_and_geometry() {
+    let out = run(&format!(
+        "{LOG}
+        const b = new Blob(['ab', new Uint8Array([99])], {{ type: 'Text/Plain' }});
+        log(b.size, b.type, b.slice(1).size, b instanceof Blob);
+        b.text().then((t) => log('text', t));
+        const f = new File(['x'], 'f.txt');
+        log(f.name, f instanceof Blob, URL.createObjectURL(b));
+        const ch = new MessageChannel();
+        log(typeof ch.port1.postMessage, typeof BroadcastChannel);
+        const mtx = new DOMMatrix('translate(10px, 5px) scale(2)');
+        log(mtx.a, mtx.d, mtx.e, mtx.f, mtx.inverse().e);
+        const p = new DOMPoint(1, 1).matrixTransform(mtx);
+        log(p.x, p.y);
+        log(typeof PointerEvent, new PointerEvent('pointerdown', {{ pointerType: 'mouse' }}).pointerType, typeof TouchEvent);
+        log(typeof AnimationEvent, typeof visualViewport.width, document.body.checkVisibility());
+        "
+    ));
+    assert_eq!(
+        out,
+        [
+            "3 text/plain 2 true",
+            "f.txt true data:text/plain;base64,YWJj",
+            "function function",
+            "2 2 10 5 -5",
+            "12 7",
+            "function mouse undefined",
+            "function number true",
+            "text abc",
+        ]
+    );
+}
+
+#[test]
+fn web_animations_finish_and_fill() {
+    let out = run(&format!(
+        "{LOG}
+        const el = document.createElement('div');
+        document.body.appendChild(el);
+        el.style.opacity = '0';
+        const a = el.animate([{{ opacity: 0 }}, {{ opacity: 1 }}], {{ duration: 10, fill: 'forwards' }});
+        log(a instanceof Animation, a.playState, el.getAnimations().length);
+        a.finish();
+        // The fill runs on the engine's timeline: the inline style is untouched.
+        log(a.playState, el.style.opacity, el.getAnimations().length);
+        a.finished.then(() => log('finished'));
+        const b = el.animate({{ transform: ['none', 'translateX(5px)'] }}, 5);
+        b.cancel();
+        log(b.playState, el.style.transform === '');
+        b.finished.catch(() => log('never: replaced promise'));
+        "
+    ));
+    assert_eq!(
+        out,
+        ["true running 1", "finished 0 1", "idle true", "finished",]
+    );
+}
+
+#[test]
+fn cssom_element_sheets() {
+    let out = run(&format!(
+        "{LOG}
+        const st = document.getElementById('st');
+        const sheet = st.sheet;
+        log(sheet instanceof CSSStyleSheet, sheet === st.sheet, sheet.ownerNode === st, sheet.cssRules.length);
+        log(sheet.cssRules[0] instanceof CSSStyleRule, sheet.cssRules[0].selectorText);
+        sheet.insertRule('@media (min-width: 1px) {{ p {{ color: blue }} }}', 1);
+        log(sheet.cssRules.length, sheet.cssRules[1].type, sheet.cssRules[1].cssRules.length);
+        sheet.deleteRule(0);
+        log(sheet.cssRules.length, document.styleSheets.length, document.styleSheets[0] === sheet);
+        try {{ sheet.insertRule('a {{}} b {{}}'); }} catch (e) {{ log(e.name); }}
+        st.textContent = 'a {{}} b {{}}';
+        log(sheet.cssRules.length);
+        log(String(document.createElement('style').sheet));
+        "
+    ));
+    assert_eq!(
+        out,
+        [
+            "true true true 1",
+            "true p",
+            "2 4 1",
+            "1 1 true",
+            "SyntaxError",
+            "2",
+            "null",
+        ]
+    );
+}
+
+#[test]
+fn reflected_members() {
+    let out = run(&format!(
+        "{LOG}
+        const d = document.createElement('div');
+        d.dir = 'RTL'; log(d.dir, d.getAttribute('dir'));
+        d.setAttribute('dir', 'bogus'); log(JSON.stringify(d.dir));
+        d.nonce = 'abc'; log(d.nonce);
+        const s = document.createElement('script');
+        s.async = true; log(s.hasAttribute('async'), s.async, HTMLScriptElement.supports('module'), HTMLScriptElement.supports('x'));
+        const c = document.createElement('canvas'); log(c.width, c.height);
+        "
+    ));
+    assert_eq!(
+        out,
+        ["rtl RTL", "\"\"", "abc", "true true true false", "300 150"]
+    );
+}

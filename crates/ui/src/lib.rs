@@ -10,6 +10,8 @@
 //! - [`widgets`] has the basic widgets (panel, label, icon, button, text field).
 //! - [`shell`] builds the browser window UI: tab strip (in the title bar when
 //!   custom decorations are used), toolbar with omnibox, and the content area.
+//! - [`tab_drag`] has the geometry of dragging tabs (reorder, tear-off,
+//!   drop into another window's strip).
 //!
 //! This crate depends only on `rustomium-gfx` and `rustomium-text`.
 
@@ -19,6 +21,7 @@ mod content;
 mod event;
 pub mod icons;
 pub mod shell;
+pub mod tab_drag;
 pub mod theme;
 mod tree;
 mod widget;
@@ -27,8 +30,9 @@ pub mod widgets;
 pub use content::PageView;
 pub use event::{CursorKind, InputEvent, Key, KeyEvent, Modifiers, NamedKey, PointerButton};
 pub use shell::{
-    BrowserShell, ResizeEdge, ScreenshotOptions, ShellCommand, ShellOptions, TabInfo, WindowRegion,
-    render_screenshot, render_shell,
+    AutofillItem, BrowserShell, DetachedTab, DownloadCommand, DownloadItemState, DownloadItemView,
+    MenuCommand, PasswordPromptCommand, PasswordPromptView, ResizeEdge, ScreenshotOptions,
+    ShellCommand, ShellOptions, TabInfo, WindowRegion, render_screenshot, render_shell,
 };
 pub use theme::{Theme, ThemeMode};
 pub use tree::Ui;

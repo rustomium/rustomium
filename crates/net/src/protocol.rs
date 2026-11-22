@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::NetConfig;
 use crate::error::NetError;
 use crate::headers::{Headers, is_valid_header_name, is_valid_header_value};
+pub use crate::http_cache::{CacheMode, CachedResponse};
 use crate::site_lock::SiteLock;
 
 /// Longest URL accepted (the same 2 MiB limit Chromium uses).
@@ -149,6 +150,13 @@ pub struct FetchRequest {
     pub referrer: Option<String>,
     /// Time allowed until the response head arrives, overriding the service default.
     pub timeout_ms: Option<u64>,
+    /// The cache mode (<https://fetch.spec.whatwg.org/#concept-request-cache-mode>).
+    #[serde(default)]
+    pub cache: CacheMode,
+    /// A download for the browser: no body size limit. Only honoured on the
+    /// browser's own connection (site-locked connections clear it).
+    #[serde(default)]
+    pub download: bool,
 }
 
 impl FetchRequest {
@@ -166,6 +174,8 @@ impl FetchRequest {
             origin: None,
             referrer: None,
             timeout_ms: None,
+            cache: CacheMode::Default,
+            download: false,
         }
     }
 
@@ -229,6 +239,12 @@ impl FetchRequest {
     /// Sets the head timeout.
     pub fn with_timeout_ms(mut self, ms: u64) -> FetchRequest {
         self.timeout_ms = Some(ms);
+        self
+    }
+
+    /// Sets the cache mode.
+    pub fn with_cache(mut self, cache: CacheMode) -> FetchRequest {
+        self.cache = cache;
         self
     }
 }
@@ -308,7 +324,74 @@ pub enum ToNetwork {
         /// The response.
         response: Option<Box<SchemeResponse>>,
     },
+    /// Persistent cookies stored in the profile. Also turns on cookie
+    /// snapshots ([`FromNetwork::Cookies`]). Control connection only.
+    LoadCookies(Vec<crate::cookies::PersistentCookie>),
+    /// Deletes cookies created at or after `since_ms` (ms since the epoch;
+    /// `None`: all). Control connection only.
+    ClearCookies {
+        /// Lower bound of the time range.
+        since_ms: Option<i64>,
+    },
+    /// Sends a cookie snapshot now if the jar changed (before shutdown).
+    /// Control connection only.
+    FlushCookies,
+    /// Turns the HTTP cache on (see [`crate::http_cache`]): a memory tier of
+    /// `memory_bytes`, and with `persistent` the browser's store behind it
+    /// ([`FromNetwork::HttpCacheLookup`] and friends). Private sessions use
+    /// the memory tier only. Control connection only.
+    EnableHttpCache {
+        /// Use the browser's persistent store.
+        persistent: bool,
+        /// Size of the memory tier.
+        memory_bytes: u64,
+    },
+    /// Removes cached responses stored at or after `since_ms` from the
+    /// memory tier (`None`: all). Control connection only.
+    ClearHttpCache {
+        /// Lower bound of the time range.
+        since_ms: Option<i64>,
+    },
+    /// The answer to [`FromNetwork::HttpCacheLookup`]. Control connection only.
+    HttpCacheEntry {
+        /// The lookup.
+        id: CacheLookupId,
+        /// The stored response, if any.
+        entry: Option<Box<CachedResponse>>,
+    },
+    /// The cookies a script of a document at `url` may see
+    /// (`document.cookie`, `cookieStore`); answered with
+    /// [`FromNetwork::ScriptCookies`]. On a renderer connection the service
+    /// answers with an empty list unless `url` is of the connection's site
+    /// (third-party documents get no cookies, as their requests do not).
+    GetScriptCookies {
+        /// Echoed in the answer.
+        id: RequestId,
+        /// The document's URL (`http`/`https`).
+        url: String,
+    },
+    /// Stores a cookie written by a script (`document.cookie = …`,
+    /// `cookieStore.set()`): `cookie` is parsed like a `Set-Cookie` value
+    /// with `HttpOnly` cookies refused. Ignored on a renderer connection
+    /// unless `url` is of the connection's site. Messages on a connection
+    /// are handled in order, so a later [`ToNetwork::GetScriptCookies`] or
+    /// fetch sees the cookie.
+    SetScriptCookie {
+        /// The document's URL (`http`/`https`).
+        url: String,
+        /// The cookie string.
+        cookie: String,
+    },
 }
+
+/// Longest cookie string a script may write (name, value and attributes;
+/// RFC 6265bis limits name + value to 4096 bytes and each attribute value
+/// to 1024).
+pub const MAX_SCRIPT_COOKIE: usize = 8192;
+
+/// Identifies a [`FromNetwork::HttpCacheLookup`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CacheLookupId(pub u64);
 
 /// Identifies a [`FromNetwork::SchemeRequest`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -417,6 +500,36 @@ pub enum FromNetwork {
         /// The request.
         request: Box<SchemeRequest>,
     },
+    /// The persistent cookies after a change (control connection, only
+    /// after [`ToNetwork::LoadCookies`]): the browser stores them.
+    Cookies(Vec<crate::cookies::PersistentCookie>),
+    /// Asks the browser's HTTP cache store for `key` (control connection,
+    /// persistent cache only); answered with [`ToNetwork::HttpCacheEntry`].
+    HttpCacheLookup {
+        /// Echoed in the answer.
+        id: CacheLookupId,
+        /// The cache key ([`crate::http_cache::cache_key`]).
+        key: String,
+    },
+    /// Stores (or replaces) an entry in the browser's HTTP cache store.
+    HttpCacheStore {
+        /// The cache key.
+        key: String,
+        /// The response.
+        entry: Box<CachedResponse>,
+    },
+    /// Removes an entry from the browser's HTTP cache store.
+    HttpCacheRemove {
+        /// The cache key.
+        key: String,
+    },
+    /// The answer to [`ToNetwork::GetScriptCookies`].
+    ScriptCookies {
+        /// The id of the request.
+        id: RequestId,
+        /// The cookies, in `Cookie` header order.
+        cookies: Vec<crate::cookies::ScriptCookie>,
+    },
 }
 
 impl FromNetwork {
@@ -427,7 +540,13 @@ impl FromNetwork {
             | FromNetwork::Body { id, .. }
             | FromNetwork::Done { id }
             | FromNetwork::Failed { id, .. } => Some(*id),
-            FromNetwork::ConnectionClosed { .. } | FromNetwork::SchemeRequest { .. } => None,
+            FromNetwork::ConnectionClosed { .. }
+            | FromNetwork::SchemeRequest { .. }
+            | FromNetwork::Cookies(_)
+            | FromNetwork::ScriptCookies { .. }
+            | FromNetwork::HttpCacheLookup { .. }
+            | FromNetwork::HttpCacheStore { .. }
+            | FromNetwork::HttpCacheRemove { .. } => None,
         }
     }
 }
@@ -568,6 +687,11 @@ impl Validate for FetchRequest {
         if let Some(t) = self.timeout_ms {
             check(t > 0 && t <= MAX_TIMEOUT_MS, "invalid timeout")?;
         }
+        // https://fetch.spec.whatwg.org/#dom-request (step 30).
+        check(
+            self.cache != CacheMode::OnlyIfCached || self.mode == RequestMode::SameOrigin,
+            "only-if-cached requires the same-origin mode",
+        )?;
         Ok(())
     }
 }
@@ -578,7 +702,22 @@ impl Validate for ToNetwork {
             ToNetwork::Configure(config) => config.validate(),
             ToNetwork::Fetch { request, .. } => request.validate(),
             ToNetwork::Connect { lock, .. } => lock.validate(),
-            ToNetwork::Cancel { .. } | ToNetwork::Shutdown => Ok(()),
+            ToNetwork::Cancel { .. }
+            | ToNetwork::Shutdown
+            | ToNetwork::ClearCookies { .. }
+            | ToNetwork::FlushCookies
+            | ToNetwork::EnableHttpCache { .. }
+            | ToNetwork::ClearHttpCache { .. } => Ok(()),
+            ToNetwork::HttpCacheEntry { entry, .. } => check(
+                entry.as_ref().is_none_or(|e| e.is_sane()),
+                "bad cache entry",
+            ),
+            ToNetwork::LoadCookies(list) => check(list.len() <= 100_000, "too many cookies"),
+            ToNetwork::GetScriptCookies { url, .. } => validate_script_cookie_url(url),
+            ToNetwork::SetScriptCookie { url, cookie } => {
+                validate_script_cookie_url(url)?;
+                check(cookie.len() <= MAX_SCRIPT_COOKIE, "cookie too long")
+            }
             ToNetwork::SchemeResponse { response, .. } => match response {
                 None => Ok(()),
                 Some(r) => {
@@ -592,6 +731,14 @@ impl Validate for ToNetwork {
             },
         }
     }
+}
+
+fn validate_script_cookie_url(url: &str) -> Result<(), ValidationError> {
+    let u = validate_url(url, "URL")?;
+    check(
+        matches!(u.scheme(), "http" | "https"),
+        "cookies are only for http(s) documents",
+    )
 }
 
 /// The network service is sandboxed too, so the browser validates its replies.
@@ -624,6 +771,17 @@ impl Validate for FromNetwork {
                 let url = validate_url(&request.url, "URL")?;
                 check(is_custom_scheme(url.scheme()), "not a custom scheme")?;
                 check(request.headers.len() <= MAX_HEADERS, "too many headers")
+            }
+            FromNetwork::Cookies(list) => check(list.len() <= 100_000, "too many cookies"),
+            FromNetwork::HttpCacheLookup { key, .. } | FromNetwork::HttpCacheRemove { key } => {
+                check(key.len() <= MAX_URL_LENGTH + 1024, "cache key too long")
+            }
+            FromNetwork::HttpCacheStore { key, entry } => {
+                check(key.len() <= MAX_URL_LENGTH + 1024, "cache key too long")?;
+                check(entry.is_sane(), "bad cache entry")
+            }
+            FromNetwork::ScriptCookies { cookies, .. } => {
+                check(cookies.len() <= 10_000, "too many cookies")
             }
         }
     }

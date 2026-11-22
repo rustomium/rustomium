@@ -45,6 +45,11 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Build
         run: cargo build --workspace --all-targets --locked
+      # The executables must not depend on the Visual C++ runtime or any other
+      # DLL that a clean Windows lacks (static CRT, .cargo/config.toml).
+      - name: Check DLL imports (Windows)
+        if: runner.os == 'Windows'
+        run: powershell -ExecutionPolicy Bypass -File packaging/windows/check-imports.ps1 target/debug/rustomium.exe target/debug/rustomium-cli.exe target/debug/oxjs.exe
       - name: Test
         run: cargo test --workspace --locked
       - name: Smoke test binaries

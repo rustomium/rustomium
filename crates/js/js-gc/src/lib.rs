@@ -117,6 +117,10 @@ pub struct Tracer {
     marks: Vec<u64>,
     generations: Vec<u32>,
     externals: Vec<u64>,
+    /// The cell whose [`Trace::trace`] is running (`u32::MAX` while roots
+    /// are traced).
+    current: u32,
+    weak: Vec<Handle>,
 }
 
 impl Tracer {
@@ -126,6 +130,22 @@ impl Tracer {
     /// iterating to a fix-point (see the crate docs).
     pub fn external(&mut self, id: u64) {
         self.externals.push(id);
+    }
+
+    /// Reports that the cell being traced is a *weak container* (for
+    /// example an ephemeron table) whose weak edges it did not mark. The
+    /// owner drains these with [`Collection::take_weak_containers`], marks
+    /// what the live entries keep alive (to a fix-point) and clears the dead
+    /// entries once the collection is finished. Only meaningful from a
+    /// cell's [`Trace::trace`]; ignored while roots are traced.
+    pub fn weak_container(&mut self) {
+        let i = self.current;
+        if let Some(&generation) = self.generations.get(i as usize) {
+            self.weak.push(Handle {
+                index: i,
+                generation,
+            });
+        }
     }
 
     /// Marks `handle` as reachable. Stale handles are ignored.
@@ -330,6 +350,8 @@ impl<T: Trace> Heap<T> {
             gray: Vec::new(),
             marks: vec![0; n.div_ceil(64)],
             externals: Vec::new(),
+            current: u32::MAX,
+            weak: Vec::new(),
             generations: self
                 .slots
                 .iter()
@@ -376,9 +398,11 @@ impl<T: Trace> Collection<'_, T> {
     fn drain(&mut self) {
         while let Some(i) = self.tracer.gray.pop() {
             if let Slot::Occupied { value, .. } = &self.heap.slots[i as usize] {
+                self.tracer.current = i;
                 value.trace(&mut self.tracer);
             }
         }
+        self.tracer.current = u32::MAX;
     }
 
     /// Whether `handle` has been found reachable so far.
@@ -414,6 +438,12 @@ impl<T: Trace> Collection<'_, T> {
     /// ([`Tracer::external`]).
     pub fn take_externals(&mut self) -> Vec<u64> {
         std::mem::take(&mut self.tracer.externals)
+    }
+
+    /// Drains the weak containers found so far
+    /// ([`Tracer::weak_container`]).
+    pub fn take_weak_containers(&mut self) -> Vec<Handle> {
+        std::mem::take(&mut self.tracer.weak)
     }
 
     /// Read access to the heap during weak processing.

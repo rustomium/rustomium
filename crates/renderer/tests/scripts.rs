@@ -341,8 +341,8 @@ fn module_scripts_with_static_and_dynamic_imports() {
 
 #[test]
 fn runaway_scripts_are_stopped() {
-    // The endless loop is stopped by the per-task time budget (5 s by
-    // default); parsing and the following scripts continue.
+    // The endless loop is stopped by the per-task time budget (15 s for
+    // headless renderers); parsing and the following scripts continue.
     let r = renderer(true);
     let start = Instant::now();
     let out = load(&r, &page_url("runaway.html"));
@@ -403,6 +403,28 @@ fn iframes_render_receive_input_and_post_messages() {
             .any(|r| r.contains(rustomium_gfx::Point::new(450.0, 80.0))),
         "{:?}",
         frame.scroll_regions
+    );
+    let _ = r.shutdown();
+}
+
+#[test]
+fn img_load_and_error_events_and_preloading() {
+    let r = renderer(true);
+    let url = page_url("img-events.html");
+    r.send(ToRenderer::Resize(VIEWPORT));
+    r.send(ToRenderer::Navigate {
+        id: NavigationId(1),
+        url,
+    });
+    let (msgs, _) = wait_for(
+        &r,
+        Duration::from_secs(60),
+        |m| matches!(m, FromRenderer::Title(t) if t != "loading" && !t.is_empty()),
+    );
+    assert_eq!(
+        title_of(&msgs).as_deref(),
+        Some("a-load:true:true,b-error:true:0,decode,pre-load:true"),
+        "{msgs:?}"
     );
     let _ = r.shutdown();
 }

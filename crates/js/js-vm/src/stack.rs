@@ -300,3 +300,144 @@ impl Vm {
         Some(st.frames_text().trim_start_matches('\n').to_owned())
     }
 }
+
+/// An opt-in sampling profiler (see [`Vm::enable_profiler`]): another
+/// thread sets the request flag and then the interrupt flag; the next
+/// interpreter safepoint records the current stack instead of halting.
+#[derive(Debug, Default)]
+pub struct Profiler {
+    /// Set by the sampling thread before it raises the interrupt.
+    pub request: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Sample counts by folded stack (outermost first, `;`-separated).
+    pub samples: std::collections::HashMap<String, u64>,
+    /// Garbage collections run at safepoints while profiling.
+    pub gc_count: u64,
+    /// Time spent in those collections.
+    pub gc_nanos: u64,
+    /// Exceptions thrown while profiling, by description and location.
+    pub throws: std::collections::HashMap<String, u64>,
+}
+
+/// A script path shortened for profiles: the host and the file name.
+fn profile_path(path: &str) -> String {
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    let file: String = path
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .chars()
+        .take(64)
+        .collect();
+    match path.split_once("://") {
+        Some((_, rest)) => {
+            let host = rest.split('/').next().unwrap_or("");
+            format!("{host}/{file}")
+        }
+        None => file,
+    }
+}
+
+/// Frames kept per profiler sample.
+const PROFILE_DEPTH: usize = 24;
+
+impl Vm {
+    /// Enables the sampling profiler and returns its request flag: setting
+    /// the flag and then the interrupt handle takes one sample at the next
+    /// safepoint (the interrupt is consumed).
+    pub fn enable_profiler(&mut self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        let p = self.profiler.get_or_insert_with(Default::default);
+        p.request.clone()
+    }
+
+    /// Takes the samples collected so far (folded stack, count) and the
+    /// safepoint collections (count, nanoseconds).
+    pub fn take_profile(&mut self) -> (Vec<(String, u64)>, (u64, u64)) {
+        self.profiler
+            .as_mut()
+            .map(|p| {
+                let gc = (
+                    std::mem::take(&mut p.gc_count),
+                    std::mem::take(&mut p.gc_nanos),
+                );
+                (std::mem::take(&mut p.samples).into_iter().collect(), gc)
+            })
+            .unwrap_or_default()
+    }
+
+    /// Takes the exceptions counted while profiling (description, count).
+    pub fn take_profile_throws(&mut self) -> Vec<(String, u64)> {
+        self.profiler
+            .as_mut()
+            .map(|p| std::mem::take(&mut p.throws).into_iter().collect())
+            .unwrap_or_default()
+    }
+
+    /// Counts a thrown value for the profiler.
+    pub(crate) fn profile_throw(&mut self, v: &Value) {
+        let mut key = match v {
+            Value::Object(o) if matches!(self.obj(*o).kind, ObjectKind::Error(_)) => {
+                self.error_header(*o)
+            }
+            Value::Object(_) => "<object>".to_owned(),
+            Value::String(s) => s.to_rust_string(),
+            _ => "<primitive>".to_owned(),
+        };
+        key.truncate(160);
+        if let Some(fr) = self.frames.last() {
+            let path = fr
+                .script_or_module
+                .map(|sm| self.script_or_module_path(sm))
+                .unwrap_or_else(|| Rc::from(""));
+            let short = profile_path(&path);
+            let _ = write!(
+                key,
+                " @{short}+{}",
+                fr.code.position_at(fr.pc.saturating_sub(1))
+            );
+        }
+        if let Some(p) = &mut self.profiler
+            && (p.throws.len() < 10_000 || p.throws.contains_key(&key))
+        {
+            *p.throws.entry(key).or_insert(0) += 1;
+        }
+    }
+
+    /// Consumes a pending profiler sample request; `true` if one was taken
+    /// (the interrupt that carried it must then be ignored).
+    pub(crate) fn take_profile_sample(&mut self) -> bool {
+        use std::sync::atomic::Ordering;
+        let Some(p) = &self.profiler else {
+            return false;
+        };
+        if !p.request.swap(false, Ordering::Relaxed) {
+            return false;
+        }
+        let start = self.frames.len().saturating_sub(PROFILE_DEPTH);
+        let mut key = String::new();
+        for fr in &self.frames[start..] {
+            if !key.is_empty() {
+                key.push(';');
+            }
+            let pc = fr.pc.saturating_sub(1);
+            let name = match fr.func {
+                Some(func) => self.function_debug_name(func, &fr.code).to_rust_string(),
+                None => String::new(),
+            };
+            let path = fr
+                .script_or_module
+                .map(|sm| self.script_or_module_path(sm))
+                .unwrap_or_else(|| Rc::from(""));
+            let short = profile_path(&path);
+            let offset = fr.code.position_at(pc);
+            let _ = write!(
+                key,
+                "{}@{short}+{offset}",
+                if name.is_empty() { "?" } else { &name }
+            );
+        }
+        if let Some(p) = &mut self.profiler {
+            *p.samples.entry(key).or_insert(0) += 1;
+        }
+        true
+    }
+}

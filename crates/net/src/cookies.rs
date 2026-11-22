@@ -74,11 +74,18 @@ pub enum CookieSource {
     Script,
 }
 
-/// An in-memory cookie store.
+/// An in-memory cookie store (persisted by the browser through
+/// [`PersistentCookie`] snapshots, see `cookie_persist.rs`).
 #[derive(Debug, Default, Clone)]
 pub struct CookieJar {
     cookies: Vec<Cookie>,
+    /// Cookies were added, changed or removed since the last snapshot.
+    dirty: bool,
 }
+
+#[path = "cookie_persist.rs"]
+mod persist;
+pub use persist::PersistentCookie;
 
 fn is_secure_scheme(url: &Url) -> bool {
     matches!(url.scheme(), "https" | "wss")
@@ -236,6 +243,7 @@ impl CookieJar {
 
     /// Removes all cookies.
     pub fn clear(&mut self) {
+        self.dirty |= !self.cookies.is_empty();
         self.cookies.clear();
     }
 
@@ -394,6 +402,7 @@ impl CookieJar {
             creation = self.cookies[i].creation;
             self.cookies.remove(i);
         }
+        self.dirty = true;
         if expires.is_some_and(|e| e <= now) {
             return true;
         }
@@ -436,17 +445,12 @@ impl CookieJar {
         }
     }
 
-    /// The `Cookie` header value for a request to `url`, or `None` if no
-    /// cookie applies. Updates last-access times.
-    ///
-    /// <https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis#section-5.8.3>
-    pub fn cookie_header(
-        &mut self,
-        url: &Url,
-        source: CookieSource,
-        now: SystemTime,
-    ) -> Option<String> {
-        let (host, host_is_ip) = canonical_host(url)?;
+    /// The cookies sent to `url` in retrieval order (§5.8.3: longer paths
+    /// first, then older first), updating their last-access times.
+    fn matching(&mut self, url: &Url, source: CookieSource, now: SystemTime) -> Vec<&mut Cookie> {
+        let Some((host, host_is_ip)) = canonical_host(url) else {
+            return Vec::new();
+        };
         let path = url.pathname();
         let secure = is_secure_scheme(url);
         self.cookies.retain(|c| c.expires.is_none_or(|e| e > now));
@@ -463,18 +467,34 @@ impl CookieJar {
                     && (!c.http_only || source == CookieSource::Http)
             })
             .collect();
-        if matching.is_empty() {
-            return None;
-        }
         matching.sort_by(|a, b| {
             b.path
                 .len()
                 .cmp(&a.path.len())
                 .then(a.creation.cmp(&b.creation))
         });
+        for c in &mut matching {
+            c.last_access = now;
+        }
+        matching
+    }
+
+    /// The `Cookie` header value for a request to `url`, or `None` if no
+    /// cookie applies. Updates last-access times.
+    ///
+    /// <https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis#section-5.8.3>
+    pub fn cookie_header(
+        &mut self,
+        url: &Url,
+        source: CookieSource,
+        now: SystemTime,
+    ) -> Option<String> {
+        let matching = self.matching(url, source, now);
+        if matching.is_empty() {
+            return None;
+        }
         let mut out = String::new();
         for c in matching {
-            c.last_access = now;
             if !out.is_empty() {
                 out.push_str("; ");
             }
@@ -486,7 +506,58 @@ impl CookieJar {
         }
         Some(out)
     }
+
+    /// The cookies a script of a document at `url` may see
+    /// (`document.cookie`, the Cookie Store API): like
+    /// [`CookieJar::cookie_header`] with [`CookieSource::Script`], so
+    /// `HttpOnly` cookies are never included and `Secure` ones only for
+    /// secure URLs.
+    pub fn script_cookies(&mut self, url: &Url, now: SystemTime) -> Vec<ScriptCookie> {
+        self.matching(url, CookieSource::Script, now)
+            .into_iter()
+            .map(|c| ScriptCookie {
+                name: c.name.clone(),
+                value: c.value.clone(),
+                domain: (!c.host_only).then(|| c.domain.clone()),
+                path: c.path.clone(),
+                expires_ms: c.expires.map(|e| {
+                    e.duration_since(UNIX_EPOCH)
+                        .map_or(0.0, |d| d.as_millis() as f64)
+                }),
+                secure: c.secure,
+                same_site: match c.same_site {
+                    SameSite::Strict => "strict",
+                    SameSite::Lax | SameSite::Default => "lax",
+                    SameSite::None => "none",
+                }
+                .into(),
+            })
+            .collect()
+    }
 }
+
+/// A cookie as exposed to scripts (`document.cookie`, `cookieStore`).
+///
+/// <https://wicg.github.io/cookie-store/#dictdef-cookielistitem>
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ScriptCookie {
+    /// Name (may be empty).
+    pub name: String,
+    /// Value.
+    pub value: String,
+    /// The `Domain` attribute's value; `None` for host-only cookies.
+    pub domain: Option<String>,
+    /// Path.
+    pub path: String,
+    /// Expiry in ms since the epoch; `None` for session cookies.
+    pub expires_ms: Option<f64>,
+    /// `Secure`.
+    pub secure: bool,
+    /// `strict`, `lax` or `none`.
+    pub same_site: String,
+}
+
+impl Eq for ScriptCookie {}
 
 #[cfg(test)]
 mod tests {
@@ -511,6 +582,41 @@ mod tests {
         assert_eq!(parse_cookie_date("31 Feb 2020 00:00:00"), None);
         assert_eq!(parse_cookie_date("garbage"), None);
         assert_eq!(parse_cookie_date("1 Jan 1600 00:00:00"), None);
+    }
+
+    #[test]
+    fn script_cookies() {
+        let mut jar = CookieJar::new();
+        let now = at(1_000_000);
+        let u = url("https://www.example.com/a/b");
+        assert!(jar.set_cookie(&u, "a=1; Path=/", CookieSource::Http, now));
+        assert!(jar.set_cookie(&u, "h=2; Path=/; HttpOnly", CookieSource::Http, now));
+        assert!(jar.set_cookie(
+            &u,
+            "s=3; Path=/; Secure; SameSite=Strict; Domain=example.com; Max-Age=60",
+            CookieSource::Script,
+            now
+        ));
+        // Scripts cannot create or overwrite HttpOnly cookies.
+        assert!(!jar.set_cookie(&u, "x=1; HttpOnly", CookieSource::Script, now));
+        assert!(!jar.set_cookie(&u, "h=evil; Path=/", CookieSource::Script, now));
+        // Prefix rules apply to scripts too.
+        assert!(!jar.set_cookie(&u, "__Host-a=1; Secure; Path=/a", CookieSource::Script, now));
+        assert!(jar.set_cookie(&u, "__Host-a=1; Secure; Path=/", CookieSource::Script, now));
+        assert!(!jar.set_cookie(&u, "__Secure-b=1", CookieSource::Script, now));
+        let list = jar.script_cookies(&u, now);
+        let names: Vec<&str> = list.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["a", "s", "__Host-a"]);
+        let s = &list[1];
+        assert_eq!(s.domain.as_deref(), Some("example.com"));
+        assert_eq!(s.same_site, "strict");
+        assert!(s.secure);
+        assert_eq!(s.expires_ms, Some(1_000_060_000.0));
+        assert_eq!(list[0].domain, None);
+        // Insecure documents see no Secure cookies.
+        let plain = jar.script_cookies(&url("http://www.example.com/"), now);
+        assert_eq!(plain.len(), 1);
+        assert_eq!(plain[0].name, "a");
     }
 
     #[test]

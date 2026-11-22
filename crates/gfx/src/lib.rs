@@ -6,9 +6,11 @@
 //!   glyph runs, images (scaled or tiled), clips, alpha masks, transforms
 //!   and opacity groups. It uses plain-data types ([`geom`]) that
 //!   do not leak the rasterizer's API.
-//! - [`GpuRenderer`] rasterizes with Vello (compute shaders on `wgpu`) and
-//!   presents to window surfaces; [`TextureRenderer`] renders into textures
-//!   of a device the embedder owns. Both need the `gpu` feature (default).
+//! - `WindowRenderer` (feature `window`) presents to windows: Vello on a
+//!   hardware `wgpu` adapter, else the CPU renderer blitted with
+//!   `softbuffer` (a software adapter such as WARP only on request);
+//!   [`TextureRenderer`] renders into textures of a device the embedder
+//!   owns (feature `gpu`, default).
 //! - [`CpuRenderer`] rasterizes with Vello CPU for headless screenshots,
 //!   tests and CI machines without a GPU.
 //!
@@ -32,6 +34,8 @@ mod gpu;
 mod image;
 mod path;
 pub mod transfer;
+#[cfg(feature = "window")]
+mod window;
 
 pub use cpu::CpuRenderer;
 pub use display_list::{
@@ -40,13 +44,15 @@ pub use display_list::{
 };
 pub use geom::{Affine, Color, CornerRadii, Insets, Point, Rect, Size, Vec2};
 #[cfg(feature = "gpu")]
-pub use gpu::{GpuRenderer, TextureRenderer, WindowSurface};
+pub use gpu::TextureRenderer;
 pub use image::{Image, ImageDiff, RgbaImage};
 pub use path::{Path, PathEl};
 /// The `wgpu` version this crate renders with (hosts that pass their own
 /// devices and textures to [`TextureRenderer`] must use the same one).
 #[cfg(feature = "gpu")]
 pub use wgpu;
+#[cfg(feature = "window")]
+pub use window::{RenderPath, WindowHandle, WindowRenderer, WindowSurface};
 
 /// Errors reported by this crate.
 #[derive(Debug, Clone, PartialEq, Eq)]

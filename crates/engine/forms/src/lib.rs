@@ -20,6 +20,8 @@
 //!   caret movement and selection);
 //! - [`submit`]: the entry list, the three form encodings and the
 //!   submission plan (action, method, target, body);
+//! - [`autofill`]: sign-in forms for the password manager (find,
+//!   capture, fill);
 //! - [`activation`]: the checkbox / radio pre-activation and cancel steps;
 //! - [`widget`]: which elements are drawn by the engine, their natural
 //!   sizes, text layout and hit testing, and painting into a
@@ -32,6 +34,7 @@
 #![forbid(unsafe_code)]
 
 pub mod activation;
+pub mod autofill;
 pub mod datetime;
 pub mod editing;
 pub mod number;

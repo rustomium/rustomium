@@ -12,6 +12,7 @@ publish = false
 workspace = true
 
 [dependencies]
+rustomium-base.workspace = true
 rustomium-dom.workspace = true
 rustomium-forms.workspace = true
 rustomium-style.workspace = true
@@ -19,6 +20,8 @@ rustomium-url.workspace = true
 oxide-js.workspace = true
 aes.workspace = true
 ring.workspace = true
+rustomium-storage.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 # Tests run pages with the full standard library, like the browser.

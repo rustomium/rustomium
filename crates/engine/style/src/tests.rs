@@ -1331,3 +1331,379 @@ fn clip_rect() {
     );
     assert_eq!(styled("clip: rect(1px 2px 3px 4px); clip: auto").clip, None);
 }
+
+#[test]
+fn animation_longhands_and_shorthand_parse() {
+    let s = style_of(
+        "<style>#a { animation: 2s ease-in 500ms 3 alternate both paused fade, spin 1s infinite }</style><p id=a>",
+        "a",
+    );
+    let anims = s.animations.animations();
+    assert_eq!(anims.len(), 2);
+    assert_eq!(&*anims[0].name, "fade");
+    assert_eq!(anims[0].duration, 2.0);
+    assert_eq!(anims[0].delay, 0.5);
+    assert_eq!(anims[0].iteration_count, 3.0);
+    assert_eq!(
+        anims[0].direction,
+        crate::animation::AnimationDirection::Alternate
+    );
+    assert_eq!(
+        anims[0].fill_mode,
+        crate::animation::AnimationFillMode::Both
+    );
+    assert_eq!(
+        anims[0].play_state,
+        crate::animation::AnimationPlayState::Paused
+    );
+    assert_eq!(&*anims[1].name, "spin");
+    assert!(anims[1].iteration_count.is_infinite());
+    // Transitions and timing functions are valid (for @supports) but have
+    // no computed effect.
+    let t = style_of(
+        "<style>@supports (transition: opacity .3s ease-out) { #a { color: red } }</style><p id=a>",
+        "a",
+    );
+    assert!(close(t.color, rgb(255, 0, 0)));
+    let t = style_of(
+        "<style>@supports (animation-timing-function: cubic-bezier(.2,0,0,1)) and (-webkit-animation: x 1s) { #a { color: red } }</style><p id=a>",
+        "a",
+    );
+    assert!(close(t.color, rgb(255, 0, 0)));
+}
+
+#[test]
+fn finished_animation_with_fill_forwards_applies_final_keyframe() {
+    let css = "@keyframes in { from { opacity: 0; transform: translateY(20px) } to { opacity: 1 } }
+        @keyframes out { 0% { opacity: 1 } 100% { opacity: 0.25 } }
+        .h { opacity: 0 }";
+    // fill-mode forwards: the `to` keyframe wins over the base value.
+    let s = style_of(
+        &format!("<style>{css}</style><p id=a class=h style='animation: in .5s forwards'>"),
+        "a",
+    );
+    assert_eq!(s.opacity, 1.0);
+    // fill-mode both, reversed: ends on the `from` keyframe.
+    let s = style_of(
+        &format!("<style>{css}</style><p id=a style='animation: out 1s reverse both'>"),
+        "a",
+    );
+    assert_eq!(s.opacity, 1.0);
+    // Alternate with an even count also ends on `from`.
+    let s = style_of(
+        &format!("<style>{css}</style><p id=a style='animation: out 1s 2 alternate forwards'>"),
+        "a",
+    );
+    assert_eq!(s.opacity, 1.0);
+    let s = style_of(
+        &format!("<style>{css}</style><p id=a style='animation: out 1s 3 alternate forwards'>"),
+        "a",
+    );
+    assert_eq!(s.opacity, 0.25);
+    // No fill: the base value stays (the animation's effect ends).
+    let s = style_of(
+        &format!("<style>{css}</style><p id=a class=h style='animation: in .5s'>"),
+        "a",
+    );
+    assert_eq!(s.opacity, 0.0);
+    // Infinite animations have no end state.
+    let s = style_of(
+        &format!("<style>{css}</style><p id=a class=h style='animation: in .5s infinite both'>"),
+        "a",
+    );
+    assert_eq!(s.opacity, 0.0);
+    // Unknown keyframes names are ignored.
+    let s = style_of(
+        &format!("<style>{css}</style><p id=a class=h style='animation: nope .5s both'>"),
+        "a",
+    );
+    assert_eq!(s.opacity, 0.0);
+    // !important author declarations beat animations.
+    let s = style_of(
+        &format!(
+            "<style>{css} #a {{ opacity: 0.5 !important }}</style><p id=a style='animation: in .5s both'>"
+        ),
+        "a",
+    );
+    assert_eq!(s.opacity, 0.5);
+    // Later animations in the list win; prefixed rules and longhands work.
+    let s = style_of(
+        "<style>@-webkit-keyframes a { to { opacity: .1 } } @keyframes b { to { opacity: .2 } }
+         #a { -webkit-animation-name: a, b; animation-duration: 1s; animation-fill-mode: forwards }</style><p id=a>",
+        "a",
+    );
+    assert!((s.opacity - 0.2).abs() < 1e-6);
+}
+
+#[test]
+fn keyframes_rules_are_parsed() {
+    let sheet = Stylesheet::parse(
+        "@keyframes \"q\" { from, 50% { color: red } 120% { color: blue } to { color: green !important; opacity: 1 } }
+         @keyframes none { to { color: red } }",
+        Origin::Author,
+        None,
+    );
+    let k: Vec<_> = sheet
+        .rules
+        .iter()
+        .filter_map(|r| match r {
+            CssRule::Keyframes(k) => Some(k.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(k.len(), 1, "`none` is not a valid keyframes name");
+    assert_eq!(&*k[0].name, "q");
+    // The out-of-range 120% keyframe is dropped.
+    assert_eq!(k[0].keyframes.len(), 2);
+    assert_eq!(k[0].keyframes[0].offsets, vec![0.0, 0.5]);
+    // `!important` is ignored inside keyframes.
+    assert_eq!(k[0].keyframes[1].block.declarations.len(), 1);
+}
+
+#[test]
+fn outline_properties() {
+    use crate::outline::OutlineStyle;
+    let s = style_of(
+        "<style>#a { color: lime; outline: 2px dashed }</style><p id=a>",
+        "a",
+    );
+    assert_eq!(s.outline.style, OutlineStyle::Border(BorderStyle::Dashed));
+    assert_eq!(s.outline.used_width(), 2.0);
+    assert_eq!(s.outline.color, None, "currentcolor");
+    let s = style_of(
+        "<style>#a { outline: red solid thin; outline-offset: -3px }</style><p id=a>",
+        "a",
+    );
+    assert_eq!(s.outline.width, 1.0);
+    assert!(close(s.outline.color.expect("color"), rgb(255, 0, 0)));
+    assert_eq!(s.outline.offset, -3.0);
+    // `outline: none` (common in author sheets) and the initial value.
+    let s = style_of("<style>#a { outline: none }</style><p id=a>", "a");
+    assert_eq!(s.outline.style, OutlineStyle::None);
+    assert_eq!(s.outline.used_width(), 0.0);
+    let s = style_of("<style>#a { outline: auto }</style><p id=a>", "a");
+    assert_eq!(s.outline.style, OutlineStyle::Auto);
+    // `hidden` is not a valid outline style.
+    let s = style_of("<style>#a { outline-style: hidden }</style><p id=a>", "a");
+    assert_eq!(s.outline.style, OutlineStyle::None);
+}
+
+mod timeline {
+    use super::*;
+    use crate::timeline::{AnimationEventKind, Timeline};
+    use std::cell::RefCell;
+
+    fn resolve_at(
+        stylist: &mut Stylist,
+        dom: &Dom,
+        d: NodeId,
+        tl: &RefCell<Timeline>,
+        t: f64,
+    ) -> crate::ComputedStyles {
+        tl.borrow_mut().set_time(t);
+        let s = stylist.resolve_with(
+            dom,
+            d,
+            &DEVICE,
+            ResolveOptions {
+                timeline: Some(tl),
+                ..ResolveOptions::default()
+            },
+        );
+        tl.borrow_mut().update();
+        s
+    }
+
+    fn primary(s: &crate::ComputedStyles, n: NodeId) -> Arc<ComputedValues> {
+        s.element_styles(n).unwrap().primary.clone()
+    }
+
+    #[test]
+    fn keyframes_interpolate_over_time() {
+        let (dom, d) = doc(
+            "<style>@keyframes f { from { opacity: 0; margin-left: 0 } 50% { opacity: .5 } to { opacity: 1; margin-left: 100px } }
+             #a { animation: f 1s linear 2 alternate }</style><p id=a>",
+        );
+        let a = by_id(&dom, d, "a");
+        let tl = RefCell::new(Timeline::new());
+        let mut st = Stylist::new();
+        let s = resolve_at(&mut st, &dom, d, &tl, 0.0);
+        assert_eq!(primary(&s, a).opacity, 0.0);
+        let s = resolve_at(&mut st, &dom, d, &tl, 250.0);
+        assert!((primary(&s, a).opacity - 0.25).abs() < 1e-4);
+        assert!((lp(primary(&s, a).margin.left).px - 25.0).abs() < 1e-3);
+        // Second iteration plays backwards.
+        let s = resolve_at(&mut st, &dom, d, &tl, 1750.0);
+        assert!((primary(&s, a).opacity - 0.25).abs() < 1e-4);
+        // Finished, no fill: the base value.
+        let s = resolve_at(&mut st, &dom, d, &tl, 2500.0);
+        assert_eq!(primary(&s, a).opacity, 1.0);
+        let kinds: Vec<_> = tl
+            .borrow_mut()
+            .take_events()
+            .iter()
+            .map(|e| e.kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                AnimationEventKind::AnimationStart,
+                AnimationEventKind::AnimationIteration,
+                AnimationEventKind::AnimationEnd
+            ]
+        );
+        assert!(tl.borrow().next_frame_time().is_none());
+    }
+
+    #[test]
+    fn sample_between_resolves_and_easing() {
+        let (dom, d) = doc(
+            "<style>@keyframes s { to { transform: translateX(100px) rotate(90deg) } }
+             #a { animation: s 1s ease-in-out forwards }</style><p id=a>",
+        );
+        let a = by_id(&dom, d, "a");
+        let tl = RefCell::new(Timeline::new());
+        let mut st = Stylist::new();
+        let s = resolve_at(&mut st, &dom, d, &tl, 0.0);
+        let base = s.element_styles(a).unwrap().primary.clone();
+        assert!(base.transforms.is_transformed());
+        tl.borrow_mut().set_time(500.0);
+        let u = tl.borrow_mut().update();
+        assert!(!u.layout && !u.structure_changed && u.changing == vec![(a, None)]);
+        let base = tl.borrow().base_of((a, None)).unwrap().clone();
+        let mid = tl.borrow().sample((a, None), &base);
+        assert_eq!(mid.transforms.transform[1], TransformFunction::Rotate(45.0));
+        // forwards fill keeps the end value, and no more frames are needed.
+        let s = resolve_at(&mut st, &dom, d, &tl, 3000.0);
+        assert_eq!(
+            primary(&s, a).transforms.transform[1],
+            TransformFunction::Rotate(90.0)
+        );
+        assert!(tl.borrow().next_frame_time().is_none());
+    }
+
+    #[test]
+    fn transitions_start_on_change_and_reverse() {
+        let (mut dom, d) = doc(
+            "<style>#a { transition: background-color 1s linear; background-color: rgb(0,0,0) }
+             #a.on { background-color: rgb(200,0,0) }</style><p id=a>",
+        );
+        let a = by_id(&dom, d, "a");
+        let tl = RefCell::new(Timeline::new());
+        let mut st = Stylist::new();
+        resolve_at(&mut st, &dom, d, &tl, 0.0);
+        dom.set_attribute(a, "class", "on");
+        let s = resolve_at(&mut st, &dom, d, &tl, 100.0);
+        assert!(close(primary(&s, a).background_color, rgb(0, 0, 0)));
+        let s = resolve_at(&mut st, &dom, d, &tl, 600.0);
+        assert!(close(primary(&s, a).background_color, rgb(100, 0, 0)));
+        // Reverse half-way: shortened to 0.5 s.
+        dom.set_attribute(a, "class", "");
+        let s = resolve_at(&mut st, &dom, d, &tl, 600.0);
+        assert!(close(primary(&s, a).background_color, rgb(100, 0, 0)));
+        let s = resolve_at(&mut st, &dom, d, &tl, 850.0);
+        assert!(close(primary(&s, a).background_color, rgb(50, 0, 0)));
+        let s = resolve_at(&mut st, &dom, d, &tl, 1200.0);
+        assert!(close(primary(&s, a).background_color, rgb(0, 0, 0)));
+        let kinds: Vec<_> = tl
+            .borrow_mut()
+            .take_events()
+            .iter()
+            .map(|e| e.kind)
+            .collect();
+        assert!(kinds.contains(&AnimationEventKind::TransitionRun));
+        assert!(kinds.contains(&AnimationEventKind::TransitionCancel));
+        assert_eq!(kinds.last(), Some(&AnimationEventKind::TransitionEnd));
+        assert!(tl.borrow().next_frame_time().is_none());
+    }
+
+    #[test]
+    fn discrete_and_auto_do_not_transition() {
+        let (mut dom, d) = doc(
+            "<style>#a { transition: all 1s; width: auto } #a.on { width: 100px; display: inline }</style><div id=a></div>",
+        );
+        let a = by_id(&dom, d, "a");
+        let tl = RefCell::new(Timeline::new());
+        let mut st = Stylist::new();
+        resolve_at(&mut st, &dom, d, &tl, 0.0);
+        dom.set_attribute(a, "class", "on");
+        let s = resolve_at(&mut st, &dom, d, &tl, 100.0);
+        assert_eq!(
+            primary(&s, a).width,
+            Size::LengthPercentage(LengthPercentage::px(100.0))
+        );
+        assert!(tl.borrow().next_frame_time().is_none());
+    }
+
+    #[test]
+    fn paused_animation_holds() {
+        let (dom, d) = doc(
+            "<style>@keyframes f { from { opacity: 0 } to { opacity: 1 } }
+             #a { animation: f 1s linear -0.5s paused }</style><p id=a>",
+        );
+        let a = by_id(&dom, d, "a");
+        let tl = RefCell::new(Timeline::new());
+        let mut st = Stylist::new();
+        let s = resolve_at(&mut st, &dom, d, &tl, 0.0);
+        assert!((primary(&s, a).opacity - 0.5).abs() < 1e-4);
+        let s = resolve_at(&mut st, &dom, d, &tl, 400.0);
+        assert!((primary(&s, a).opacity - 0.5).abs() < 1e-4);
+        assert!(tl.borrow().next_frame_time().is_none());
+    }
+}
+
+#[test]
+fn container_queries_and_units() {
+    let (dom, d) = doc("<style>
+           .c { container: card / inline-size }
+           .s { container-type: size }
+           p { color: rgb(0, 0, 0) }
+           @container (min-width: 400px) { p { color: rgb(0, 128, 0) } }
+           @container card (width < 300px) { p { margin-left: 10cqw } }
+           @container (orientation: landscape) { p { padding-left: 5px } }
+           @container nope (min-width: 1px) { p { color: rgb(255, 0, 0) } }
+           span { width: 50cqi; height: 10cqh }
+         </style>
+         <div class=c id=wide><p id=a>x</p></div>
+         <div class=c id=narrow><p id=b>x</p></div>
+         <div class=s id=sz><span id=s>x</span><p id=e>x</p></div>
+         <p id=none>x</p>");
+    let wide = by_id(&dom, d, "wide");
+    let narrow = by_id(&dom, d, "narrow");
+    let sz = by_id(&dom, d, "sz");
+    let mut sizes = std::collections::HashMap::new();
+    sizes.insert(wide, (500.0, 20.0));
+    sizes.insert(narrow, (200.0, 20.0));
+    sizes.insert(sz, (300.0, 100.0));
+    let styles = Stylist::new().resolve_with(
+        &dom,
+        d,
+        &DEVICE,
+        ResolveOptions {
+            container_sizes: Some(&sizes),
+            ..ResolveOptions::default()
+        },
+    );
+    let get = |id: &str| {
+        styles
+            .element_styles(by_id(&dom, d, id))
+            .unwrap()
+            .primary
+            .clone()
+    };
+    assert!(close(get("a").color, rgb(0, 128, 0)));
+    assert!(close(get("b").color, rgb(0, 0, 0)));
+    assert_eq!(lp(get("b").margin.left).px, 20.0);
+    assert_eq!(lp(get("a").margin.left).px, 0.0);
+    // Orientation needs a size container: only #e.
+    assert_eq!(get("e").padding.left.px, 5.0);
+    assert_eq!(get("a").padding.left.px, 0.0);
+    assert!(close(get("none").color, rgb(0, 0, 0)));
+    let s = get("s");
+    assert_eq!(s.width, Size::LengthPercentage(LengthPercentage::px(150.0)));
+    assert_eq!(s.height, Size::LengthPercentage(LengthPercentage::px(10.0)));
+    assert_eq!(
+        get("wide").container.ty,
+        crate::container::ContainerType::InlineSize
+    );
+}

@@ -988,34 +988,59 @@ impl Ctx {
             self.register_face(&mut fonts, face, sheet_base);
         }
 
-        let styles = stylist.resolve(&dom, document, &device);
-        // Form controls are drawn by the engine, as in the browser.
-        let mut widgets = HashMap::new();
-        for n in dom.descendants(document) {
-            if let Some(w) = rustomium_forms::widget::widget_for(&dom, n)
-                && let Some(es) = rustomium_style::computed::StyleLookup::element_styles(&styles, n)
-            {
-                let m = rustomium_forms::widget::measure(&dom, n, w, &es.primary, &mut fonts);
-                widgets.insert(
-                    n,
-                    rustomium_layout::WidgetSize {
-                        size: Size::new(m.width, m.height),
-                        baseline: m.baseline,
-                    },
-                );
+        // Animations run on a document timeline at time 0 (as when a
+        // browser takes the screenshot right after load).
+        // Container queries: restyle and relayout while the size
+        // containers' sizes change (as the renderer does).
+        let mut container_sizes: HashMap<NodeId, (f32, f32)> = HashMap::new();
+        let mut passes = 0;
+        let (styles, tree) = loop {
+            let timeline = std::cell::RefCell::new(rustomium_style::timeline::Timeline::new());
+            let styles = stylist.resolve_with(
+                &dom,
+                document,
+                &device,
+                rustomium_style::ResolveOptions {
+                    timeline: Some(&timeline),
+                    container_sizes: Some(&container_sizes),
+                    ..rustomium_style::ResolveOptions::default()
+                },
+            );
+            // Form controls are drawn by the engine, as in the browser.
+            let mut widgets = HashMap::new();
+            for n in dom.descendants(document) {
+                if let Some(w) = rustomium_forms::widget::widget_for(&dom, n)
+                    && let Some(es) =
+                        rustomium_style::computed::StyleLookup::element_styles(&styles, n)
+                {
+                    let m = rustomium_forms::widget::measure(&dom, n, w, &es.primary, &mut fonts);
+                    widgets.insert(
+                        n,
+                        rustomium_layout::WidgetSize {
+                            size: Size::new(m.width, m.height),
+                            baseline: m.baseline,
+                        },
+                    );
+                }
             }
-        }
-        let sizes = ImageSizes(&images, &widgets, &ratio_only);
-        let tree = rustomium_layout::layout_with_options(
-            &dom,
-            document,
-            &styles,
-            &mut fonts,
-            LayoutOptions {
-                viewport: Size::new(WIDTH as f32, HEIGHT as f32),
-                intrinsic_sizes: Some(&sizes),
-            },
-        );
+            let sizes = ImageSizes(&images, &widgets, &ratio_only);
+            let tree = rustomium_layout::layout_with_options(
+                &dom,
+                document,
+                &styles,
+                &mut fonts,
+                LayoutOptions {
+                    viewport: Size::new(WIDTH as f32, HEIGHT as f32),
+                    intrinsic_sizes: Some(&sizes),
+                },
+            );
+            passes += 1;
+            let measured = rustomium_layout::container_sizes(&tree);
+            if measured == container_sizes || passes >= 4 {
+                break (styles, tree);
+            }
+            container_sizes = measured;
+        };
         // CSS images (backgrounds, masks) used by the rendered boxes.
         let mut css_images: HashMap<Arc<str>, Image> = HashMap::new();
         for u in rustomium_paint::css_image_urls(&tree) {

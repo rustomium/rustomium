@@ -137,27 +137,6 @@ where
     r
 }
 
-/// Like [`enter`] but leaves the temporary roots created by `f` on the root
-/// stack (the historical behaviour of `Runtime::eval_script`,
-/// `eval_module`, `eval_to_string` and `run_jobs`). The browser's bindings
-/// currently depend on it: some objects they keep are only reachable from
-/// those roots.
-pub(crate) fn enter_keep_roots<C, R>(
-    cx: &mut C,
-    f: impl FnOnce(&mut Vm, &Rc<Registry>) -> Result<R, Fail>,
-) -> Result<R, JsError>
-where
-    C: Context + ?Sized,
-{
-    let (vm, reg) = cx.parts();
-    reg.drain(vm);
-    match f(vm, reg) {
-        Ok(v) => Ok(v),
-        Err(Fail::Error(e)) => Err(e),
-        Err(Fail::Throw(t)) => Err(throw_to_error(vm, reg, t)),
-    }
-}
-
 /// Converts an engine value to a facade value (rooting objects).
 pub(crate) fn from_raw(vm: &mut Vm, reg: &Rc<Registry>, v: RawValue) -> Value {
     match v {

@@ -50,6 +50,15 @@ pub trait ScriptHooks: std::fmt::Debug {
     fn frame_loaded(&self, _vm: &mut Vm, _frame: NodeId) {}
     /// Runs `callback(args)` as a task (`postMessage`).
     fn queue_task(&self, _vm: &mut Vm, _callback: Value, _args: Vec<Value>) {}
+    /// Reports the nodes the script runtime keeps between tasks (pending
+    /// script elements, frames being loaded) so the garbage collector keeps
+    /// them (and their wrappers) alive.
+    fn trace_nodes(&self, _report: &mut dyn FnMut(NodeId)) {}
+    /// Whether that state is being modified, so it cannot be traced now
+    /// (the collection is then skipped).
+    fn gc_blocked(&self) -> bool {
+        false
+    }
 }
 
 /// The result of [`ScriptHooks::load_frame`].
@@ -175,8 +184,11 @@ pub struct LoopState {
     pub pending_mutation_observers: Vec<Value>,
     /// A mutation observer microtask is queued.
     pub mutation_microtask_queued: bool,
-    /// All live mutation observers (`MutationObserver` objects).
-    pub mutation_observers: Vec<Value>,
+    /// All live mutation observers (`MutationObserver` objects) with the
+    /// targets of their registrations. The list holds them weakly: an
+    /// observer stays alive while it is reachable from JS, has pending
+    /// records, or observes a live node (see `rt::gc`).
+    pub mutation_observers: Vec<(Value, Vec<NodeId>)>,
     /// Number of active HTML parsers (nodes are not reclaimed meanwhile).
     pub parsing: u32,
     /// Nodes kept alive by the embedder.

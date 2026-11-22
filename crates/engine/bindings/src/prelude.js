@@ -353,6 +353,16 @@
     name = String(name);
     return name.startsWith('--') ? name : name.toLowerCase();
   }
+  // Numbers serialize with a leading zero (`.55` → `0.55`, CSSOM
+  // "serialize a CSS component value"); strings and url() are left alone.
+  // Libraries feature-test with it (jQuery's `support.opacity` checks
+  // `/^0.55/` against `style="opacity:.55"`).
+  function canonNumbers(v) {
+    if (v.indexOf('.') < 0) return v;
+    return v.split(/("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|url\([^)]*\))/i)
+      .map((part, i) => (i % 2 ? part : part.replace(/(^|[^\w.#\\-])(-?)\.(\d)/g, '$1$20.$3')))
+      .join('');
+  }
   // Splits declarations on `;` outside quotes and parentheses.
   function parseDeclarations(text) {
     const out = [];
@@ -370,6 +380,7 @@
           value = value.slice(0, m.index).trim();
         }
         if (name && value) {
+          if (!name.startsWith('--')) value = canonNumbers(value);
           const i = out.findIndex((p) => p[0] === name);
           if (i >= 0) out.splice(i, 1);
           out.push([name, value, priority]);
@@ -437,6 +448,10 @@
       set(name, value, priority) {
         const l = list().slice();
         const i = l.findIndex((p) => p[0] === name);
+        // CSSOM setProperty / removeProperty: the style attribute is only
+        // updated when a declaration changed ("updated" / "removed"), so a
+        // repeated write is no DOM mutation (and forces no restyle).
+        const before = l.length;
         if (value === '') {
           if (i >= 0) l.splice(i, 1);
           if (SHORTHANDS[name]) {
@@ -445,32 +460,49 @@
               if (j >= 0) l.splice(j, 1);
             }
           }
-        } else if (i >= 0) l[i] = [name, value, priority];
-        else l.push([name, value, priority]);
+          if (l.length === before) return;
+        } else if (i >= 0) {
+          if (l[i][1] === value && l[i][2] === priority) return;
+          l[i] = [name, value, priority];
+        } else l.push([name, value, priority]);
         write(l);
       },
     };
   }
   // Computed style backend (read-only snapshot refreshed when the DOM or
   // the layout inputs change).
+  // Reading a property other than the layout-dependent ones resolves only
+  // styles (no layout): scripts that alternate style writes and reads
+  // (animation libraries converting units) would otherwise lay out the
+  // whole document on every read.
+  const LAYOUT_DEPENDENT = new Set(['width', 'height', 'inline-size', 'block-size']);
   function computedBackend(el, pseudo) {
-    let version = -1, cache = [];
-    const list = () => {
+    // [version, entries, by name] with and without layout-dependent values.
+    let full = [-1, [], null], styleOnly = [-1, [], null];
+    const fetch = (slot, layout) => {
       const v = N.version();
-      if (v !== version) {
-        version = v;
-        const flat = N.style(el, pseudo);
-        cache = [];
-        for (let i = 0; i + 1 < flat.length; i += 2) cache.push([flat[i], flat[i + 1], '']);
+      if (slot[0] !== v) {
+        const flat = N.style(el, pseudo, layout);
+        const entries = [];
+        for (let i = 0; i + 1 < flat.length; i += 2) entries.push([flat[i], flat[i + 1], '']);
+        slot[0] = v; slot[1] = entries; slot[2] = null;
       }
-      return cache;
+      return slot;
+    };
+    const list = () => fetch(full, true)[1];
+    const lookup = (slot, name) => {
+      if (!slot[2]) slot[2] = new Map(slot[1].map((p) => [p[0], p]));
+      return slot[2].get(name) || null;
     };
     return {
       readonly: true,
       list,
       text: () => '',
       setText() { throw domError('The declaration is read-only.', 'NoModificationAllowedError'); },
-      get(name) { return list().find((p) => p[0] === name) || null; },
+      get(name) {
+        if (LAYOUT_DEPENDENT.has(name) || full[0] === N.version()) return lookup(fetch(full, true), name);
+        return lookup(fetch(styleOnly, false), name);
+      },
       set() { throw domError('The declaration is read-only.', 'NoModificationAllowedError'); },
     };
   }
@@ -505,6 +537,7 @@
       priority = String(priority).toLowerCase();
       if (priority !== '' && priority !== 'important') return;
       if (/[;{}]/.test(value) && !b.readonly) return;
+      if (!b.readonly && !name.startsWith('--')) value = canonNumbers(value);
       b.set(name, value, priority);
     }
     removeProperty(name) {
@@ -1318,7 +1351,7 @@
       const headers = new Headers(st.headers);
       let payload = null;
       if (st.method !== 'GET' && st.method !== 'HEAD' && body !== null && body !== undefined) {
-        if (body instanceof Document) payload = new XMLSerializerLite().serializeToString(body);
+        if (typeof G.Document === 'function' && body instanceof G.Document) payload = new XMLSerializerLite().serializeToString(body);
         else payload = extractBody(body, headers);
       }
       st.sent = true;
@@ -1464,25 +1497,7 @@
   const historyObject = new History(TOKEN);
   def(G, 'history', { get: () => historyObject });
 
-  // ------------------------------------------------------------ storage
-
-  class Storage {
-    constructor(token) {
-      if (token !== TOKEN) illegal();
-      hidden.set(this, new Map());
-    }
-    get length() { return hidden.get(this).size; }
-    key(i) { const k = [...hidden.get(this).keys()][i >>> 0]; return k === undefined ? null : k; }
-    getItem(k) { const v = hidden.get(this).get(String(k)); return v === undefined ? null : v; }
-    setItem(k, v) { hidden.get(this).set(String(k), String(v)); }
-    removeItem(k) { hidden.get(this).delete(String(k)); }
-    clear() { hidden.get(this).clear(); }
-  }
-  global('Storage', Storage);
-  // Not persisted yet (API-005 is P3): data lives as long as the document.
-  const local = new Storage(TOKEN), session = new Storage(TOKEN);
-  def(G, 'localStorage', { get: () => local });
-  def(G, 'sessionStorage', { get: () => session });
+  // Web Storage, IndexedDB and the Cache API: storage.js.
 
   // ------------------------------------------------------------ small APIs
 
@@ -2025,7 +2040,7 @@
     };
     const adopted = new WeakMap();
     const push = (owner) => N.adoptSheets(owner, (adopted.get(owner) || []).filter((s) => !state(s).disabled).map((s) => state(s).rules.join('\n')));
-    const changed = (s) => { for (const o of state(s).owners) push(o); };
+    const changed = (s) => { state(s).list = null; for (const o of state(s).owners) push(o); };
     class CSSRule {
       constructor(text) { hidden.set(this, text); }
       get cssText() { return hidden.get(this); }
@@ -2035,7 +2050,11 @@
       constructor(options = {}) {
         sheets.set(this, { rules: [], owners: new Set(), disabled: !!options.disabled, media: String(options.media || '') });
       }
-      get cssRules() { return state(this).rules.map((r) => new CSSRule(r)); }
+      get cssRules() {
+        const st = state(this);
+        if (!st.list) st.list = st.rules.map((r) => new CSSRule(r));
+        return st.list;
+      }
       get rules() { return this.cssRules; }
       get disabled() { return state(this).disabled; }
       set disabled(v) { state(this).disabled = !!v; changed(this); }

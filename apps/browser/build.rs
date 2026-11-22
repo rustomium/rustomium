@@ -1,5 +1,5 @@
-//! Embeds the app icon and version information into `rustomium.exe` when
-//! targeting Windows with the MSVC toolchain.
+//! Embeds the app icon and version information into `rustomium.exe` and
+//! `rustomium-cli.exe` when targeting Windows with the MSVC toolchain.
 //!
 //! Uses the Windows SDK resource compiler (`rc.exe`) directly: from `RC`
 //! (env), `PATH`, or the newest `Windows Kits\10\bin\<version>\<arch>`. If no
@@ -36,36 +36,44 @@ fn main() {
         return;
     };
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("set by cargo"));
-    let rc_file = out.join("rustomium.rc");
-    let res_file = out.join("rustomium.res");
-    let script = resource_script(&icon, &env::var("CARGO_PKG_VERSION").unwrap_or_default());
-    if let Err(e) = std::fs::write(&rc_file, script) {
-        println!("cargo:warning=cannot write {}: {e}", rc_file.display());
-        return;
-    }
-    let status = Command::new(&rc)
-        .arg("/nologo")
-        .arg("/fo")
-        .arg(&res_file)
-        .arg(&rc_file)
-        .status();
-    match status {
-        // link.exe takes compiled resources (.res) as ordinary inputs.
-        Ok(s) if s.success() => println!("cargo:rustc-link-arg-bins={}", res_file.display()),
-        Ok(s) => println!(
-            "cargo:warning=rustomium.exe built without resources: {} exited with {s}",
-            rc.display()
-        ),
-        Err(e) => println!(
-            "cargo:warning=rustomium.exe built without resources: cannot run {}: {e}",
-            rc.display()
-        ),
+    let version = env::var("CARGO_PKG_VERSION").unwrap_or_default();
+    for (bin, description) in [
+        ("rustomium", "rustOmium web browser"),
+        ("rustomium-cli", "rustOmium command-line front end"),
+    ] {
+        let rc_file = out.join(format!("{bin}.rc"));
+        let res_file = out.join(format!("{bin}.res"));
+        let script = resource_script(&icon, &version, bin, description);
+        if let Err(e) = std::fs::write(&rc_file, script) {
+            println!("cargo:warning=cannot write {}: {e}", rc_file.display());
+            return;
+        }
+        let status = Command::new(&rc)
+            .arg("/nologo")
+            .arg("/fo")
+            .arg(&res_file)
+            .arg(&rc_file)
+            .status();
+        match status {
+            // link.exe takes compiled resources (.res) as ordinary inputs.
+            Ok(s) if s.success() => {
+                println!("cargo:rustc-link-arg-bin={bin}={}", res_file.display());
+            }
+            Ok(s) => println!(
+                "cargo:warning={bin}.exe built without resources: {} exited with {s}",
+                rc.display()
+            ),
+            Err(e) => println!(
+                "cargo:warning={bin}.exe built without resources: cannot run {}: {e}",
+                rc.display()
+            ),
+        }
     }
 }
 
 /// The resource script: icon 1 (the one Explorer shows) and VERSIONINFO.
 /// Numeric constants instead of `<winver.h>`, so no SDK include path is needed.
-fn resource_script(icon: &Path, version: &str) -> String {
+fn resource_script(icon: &Path, version: &str, bin: &str, description: &str) -> String {
     let mut parts = version
         .split(['.', '-', '+'])
         .map(|p| p.parse::<u16>().unwrap_or(0));
@@ -92,12 +100,12 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "CompanyName", "The rustOmium contributors"
-            VALUE "FileDescription", "rustOmium web browser"
+            VALUE "FileDescription", "{description}"
             VALUE "FileVersion", "{version}"
-            VALUE "InternalName", "rustomium"
+            VALUE "InternalName", "{bin}"
             VALUE "LegalCopyright", "Copyright (c) The rustOmium contributors"
             VALUE "Comments", "Licensed under MIT OR Apache-2.0"
-            VALUE "OriginalFilename", "rustomium.exe"
+            VALUE "OriginalFilename", "{bin}.exe"
             VALUE "ProductName", "rustOmium"
             VALUE "ProductVersion", "{version}"
         END

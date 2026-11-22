@@ -175,6 +175,13 @@ impl Vm {
             }
             _ => return,
         };
+        if !fulfill
+            && self.track_rejections
+            && matches!(&self.obj(p).kind, ObjectKind::Promise(d) if !d.handled)
+        {
+            // HostPromiseRejectionTracker(promise, "reject").
+            self.unhandled_rejections.push(Value::Object(p));
+        }
         let arg = match state {
             PromiseState::Fulfilled(v) | PromiseState::Rejected(v) => v,
             PromiseState::Pending => Value::Undefined,
@@ -239,9 +246,35 @@ impl Vm {
                 argument: v,
             }),
         }
-        if let ObjectKind::Promise(d) = &mut self.obj_mut(p).kind {
-            d.handled = true;
+        let was_handled = match &mut self.obj_mut(p).kind {
+            ObjectKind::Promise(d) => std::mem::replace(&mut d.handled, true),
+            _ => true,
+        };
+        if !was_handled && self.track_rejections {
+            // HostPromiseRejectionTracker(promise, "handle").
+            self.unhandled_rejections
+                .retain(|v| v.as_object() != Some(p));
         }
+    }
+
+    /// Takes the promises rejected without a handler since the last call
+    /// that still have none (with [`Vm::track_rejections`] on), with their
+    /// rejection reasons: HTML's "about-to-be-notified rejected promises
+    /// list", reported by the host after a microtask checkpoint.
+    pub fn take_unhandled_rejections(&mut self) -> Vec<(ObjRef, Value)> {
+        std::mem::take(&mut self.unhandled_rejections)
+            .into_iter()
+            .filter_map(|v| {
+                let p = v.as_object()?;
+                match &self.try_obj(p)?.kind {
+                    ObjectKind::Promise(d) if !d.handled => match &d.state {
+                        PromiseState::Rejected(r) => Some((p, r.clone())),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            })
+            .collect()
     }
 
     /// PromiseResolve(C, x).

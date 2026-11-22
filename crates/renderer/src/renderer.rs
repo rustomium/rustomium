@@ -40,6 +40,7 @@ use crate::protocol::{
 };
 use crate::{Frame, Resources};
 
+mod features;
 mod forms_input;
 mod selection_input;
 
@@ -72,6 +73,11 @@ pub(crate) fn custom_scheme_request(document: &Url, url: &Url) -> Option<FetchRe
 /// Entry point of a renderer (see [`crate::spawn_renderer`]).
 pub fn renderer_main(endpoint: Endpoint<FromRenderer, ToRenderer>) {
     let Endpoint { sender, receiver } = endpoint;
+    // `prefers-reduced-motion: reduce` (the user's preference, passed down
+    // through the environment).
+    if std::env::var_os("RUSTOMIUM_REDUCED_MOTION").is_some_and(|v| v != "0") {
+        rustomium_style::media::set_prefers_reduced_motion(true);
+    }
     let resources = match receiver.recv() {
         Ok(ToRenderer::Init {
             remote: Some(remote),
@@ -91,6 +97,10 @@ pub fn renderer_main(endpoint: Endpoint<FromRenderer, ToRenderer>) {
     let acks = resources.frames.acks();
     let (events_tx, events) = mpsc::channel();
     let forward = events_tx.clone();
+    // Stop while a slow script runs: the loop thread is busy, so the
+    // forwarder raises the flag the script watchdog watches.
+    let script_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_flag = script_stop.clone();
     let forwarder = std::thread::Builder::new()
         .name("rustomium-renderer-ipc".into())
         .spawn(move || {
@@ -102,6 +112,9 @@ pub fn renderer_main(endpoint: Endpoint<FromRenderer, ToRenderer>) {
                         }
                     }
                     Ok(msg) => {
+                        if matches!(msg, ToRenderer::Stop) {
+                            stop_flag.store(true, std::sync::atomic::Ordering::Release);
+                        }
                         let stop = matches!(msg, ToRenderer::Shutdown);
                         if forward.send(Event::Browser(msg)).is_err() || stop {
                             return;
@@ -118,11 +131,50 @@ pub fn renderer_main(endpoint: Endpoint<FromRenderer, ToRenderer>) {
     if forwarder.is_err() {
         return;
     }
+    if let Some(storage) = &resources.storage {
+        // Storage events (IndexedDB results, `storage` events) wake the loop.
+        let wake = std::sync::Mutex::new(events_tx.clone());
+        storage.set_waker(Some(std::sync::Arc::new(move || {
+            let _ = wake
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .send(Event::Storage);
+        })));
+    }
+    // Workers: the renderer's agent cluster, worker environment and storage
+    // routing (replaces the storage waker installed above).
+    crate::workers::init(
+        resources.net.clone(),
+        resources.storage.clone(),
+        events_tx.clone(),
+    );
     let Ok(loader) = Loader::new(resources.net.clone(), events_tx) else {
         return;
     };
+    let slow_script = {
+        let out = std::sync::Mutex::new(sender.clone());
+        let waker = resources.waker.clone();
+        rustomium_script::SlowScriptNotice {
+            after: Duration::MAX,
+            callback: Arc::new(move |running: bool| {
+                let sent = out
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .send(FromRenderer::SlowScript { running })
+                    .is_ok();
+                if sent && let Some(w) = &waker {
+                    w();
+                }
+            }),
+            stop: script_stop,
+        }
+    };
     let mut renderer = Renderer::new(sender, resources, loader, options);
+    renderer.slow_script = Some(slow_script);
     renderer.run(&events);
+    // Pages are gone with the renderer: stop their service workers too.
+    drop(renderer);
+    crate::workers::shutdown();
 }
 
 struct PendingNavigation {
@@ -157,6 +209,8 @@ struct InputState {
 }
 
 struct Renderer {
+    /// Markup for the next internal page navigation (`NavigateHtml`).
+    internal_html: Option<String>,
     out: Sender<FromRenderer>,
     resources: Resources,
     loader: Loader,
@@ -174,6 +228,10 @@ struct Renderer {
     last_title: Option<String>,
     /// Embedder settings ([`ToRenderer::Embedder`]).
     embedder: crate::protocol::EmbedderSettings,
+    /// Downloads, reload cache modes and password hooks (`features.rs`).
+    features: features::FeatureState,
+    /// Reports slow script tasks (see [`FromRenderer::SlowScript`]).
+    slow_script: Option<rustomium_script::SlowScriptNotice>,
 }
 
 fn keycode(key: &str) -> u32 {
@@ -220,6 +278,7 @@ impl Renderer {
             FontContext::bundled_only()
         };
         Renderer {
+            internal_html: None,
             out,
             resources,
             loader,
@@ -235,6 +294,8 @@ impl Renderer {
             input: InputState::default(),
             last_title: None,
             embedder: crate::protocol::EmbedderSettings::default(),
+            features: features::FeatureState::default(),
+            slow_script: None,
         }
     }
 
@@ -246,6 +307,8 @@ impl Renderer {
             javascript: self.options.javascript,
             logging: self.options.logging,
             embedder: self.embedder.clone(),
+            storage: self.resources.storage.clone(),
+            slow_script: self.slow_script.clone(),
         }
     }
 
@@ -301,6 +364,14 @@ impl Renderer {
             at(t);
         }
         if doc.wants_animation_frame() {
+            at(doc.next_render_at);
+        }
+        if doc.first_paint_done
+            && let Some(t) = doc.animation_due()
+        {
+            at(t.max(doc.next_render_at));
+        }
+        if doc.anim_dirty {
             at(doc.next_render_at);
         }
         if doc.first_paint_done && !doc.complete_sent && doc.parse_done() {
@@ -365,6 +436,11 @@ impl Renderer {
                     doc.net_loaded(id, result);
                 }
             }
+            Event::Storage => {
+                if let Some(doc) = self.doc.as_mut() {
+                    doc.run_event_loop(Instant::now());
+                }
+            }
         }
         true
     }
@@ -373,6 +449,24 @@ impl Renderer {
         match msg {
             ToRenderer::Init { .. } | ToRenderer::FrameAck { .. } | ToRenderer::Shutdown => {}
             ToRenderer::Navigate { id, url } => self.navigate(id, &url),
+            ToRenderer::Reload {
+                id,
+                url,
+                bypass_cache,
+            } => self.reload(id, &url, bypass_cache),
+            ToRenderer::FillCredentials {
+                origin,
+                username,
+                password,
+            } => self.fill_credentials(&origin, &username, &password),
+            ToRenderer::FillGeneratedPassword { origin, password } => {
+                self.fill_generated(&origin, &password);
+            }
+            ToRenderer::NavigateHtml { id, url, html } => {
+                self.internal_html = Some(html);
+                self.navigate(id, &url);
+                self.internal_html = None;
+            }
             ToRenderer::NavigatePost {
                 id,
                 url,
@@ -878,6 +972,12 @@ impl Renderer {
                 return;
             }
         }
+        if button == MouseButton::Primary
+            && !modifiers.command
+            && self.link_download(target, &url, modifiers)
+        {
+            return;
+        }
         let disposition = match (button, modifiers.command, modifiers.shift) {
             (MouseButton::Middle, _, shift) | (MouseButton::Primary, true, shift) => {
                 if shift {
@@ -903,6 +1003,9 @@ impl Renderer {
         repeat: bool,
     ) {
         self.input.modifiers = modifiers;
+        if down {
+            self.note_typing();
+        }
         if !self.has_page() {
             // Pages without scripts: form controls and links only.
             if down
@@ -1066,6 +1169,8 @@ impl Renderer {
         let Ok(url) = Url::parse(url) else {
             return;
         };
+        // The document is about to go: credentials typed into it may be saved.
+        self.capture_credentials();
         self.send(FromRenderer::LoadState {
             id,
             state: LoadState::Loading,
@@ -1098,12 +1203,16 @@ impl Renderer {
         let generation = self.new_generation();
         if url.scheme() == pages::INTERNAL_SCHEME {
             self.pending = None;
-            let html = pages::internal_page(&url).unwrap_or_else(|| {
-                pages::error_page(
-                    &url.href(),
-                    &NetError::InvalidUrl(format!("unknown page {}", url.href())),
-                )
-            });
+            let html = self
+                .internal_html
+                .take()
+                .or_else(|| pages::internal_page(&url))
+                .unwrap_or_else(|| {
+                    pages::error_page(
+                        &url.href(),
+                        &NetError::InvalidUrl(format!("unknown page {}", url.href())),
+                    )
+                });
             let ctx = self.context();
             self.commit(
                 Document::from_html(id, generation, url.clone(), &html, &ctx),
@@ -1116,8 +1225,9 @@ impl Renderer {
             url: url.clone(),
             generation,
         });
-        self.loader.fetch_document(generation, {
-            let request = FetchRequest::navigate(url.href());
+        let request = {
+            let request = FetchRequest::navigate(url.href())
+                .with_cache(self.features.next_cache.unwrap_or_default());
             match post {
                 Some((body, content_type)) => request
                     .with_method("POST")
@@ -1125,7 +1235,11 @@ impl Renderer {
                     .with_body(body),
                 None => request,
             }
-        });
+        };
+        // A service worker controlling the URL answers the navigation.
+        if !crate::workers::intercept_navigation(generation, &request) {
+            self.loader.fetch_document(generation, request);
+        }
     }
 
     fn commit(&mut self, doc: Document, error: bool) {
@@ -1139,6 +1253,7 @@ impl Renderer {
             self.send(FromRenderer::Hover(None));
         }
         self.input = InputState::default();
+        self.features_new_document();
         // Web fonts belong to the previous document.
         self.doc = None;
         self.fonts.borrow_mut().clear_web_fonts();
@@ -1199,6 +1314,16 @@ impl Renderer {
             } else {
                 BodyKind::Ignore
             };
+        // An attachment, or a type we cannot show (except images): a
+        // download, which the browser decides on and carries out.
+        let attachment = head
+            .headers
+            .get("content-disposition")
+            .is_some_and(|d| features::is_attachment(&d));
+        if attachment || (kind == BodyKind::Ignore && !essence.starts_with("image/")) {
+            self.request_download_of_response(p.id, &url);
+            return;
+        }
         let ctx = self.context();
         if kind == BodyKind::Ignore {
             // Not displayable as a document: show an internal page and
@@ -1361,6 +1486,8 @@ impl Renderer {
                         disposition: Disposition::NewForegroundTab,
                     }),
                     NavigationRequest::UrlChanged { url, replace } => {
+                        // A script-driven sign-in often ends with a URL change.
+                        self.capture_credentials();
                         if let Some(doc) = self.doc.as_mut()
                             && let Ok(u) = Url::parse(&url)
                         {
@@ -1445,7 +1572,14 @@ impl Renderer {
             self.discover();
         }
         let Some(doc) = self.doc.as_mut() else { return };
-        if !doc.dirty {
+        // CSS and script animations (only frames that change something
+        // are rendered; an idle timeline schedules none).
+        if doc.first_paint_done && doc.animation_due().is_some_and(|t| t <= now) {
+            doc.tick_animations(now);
+            self.discover();
+        }
+        let Some(doc) = self.doc.as_mut() else { return };
+        if !doc.dirty && !doc.anim_dirty {
             return;
         }
         let started = Instant::now();
@@ -1454,6 +1588,9 @@ impl Renderer {
             return;
         };
         let cost = started.elapsed();
+        // Events of transitions and animations the restyle started or
+        // cancelled (`transitionrun`, `animationcancel`, ...).
+        doc.dispatch_animation_events();
         let generation = doc.generation;
         for r in doc.discover_css_images() {
             self.loader
@@ -1529,6 +1666,7 @@ impl Renderer {
                 id: navigation,
                 state: LoadState::Complete,
             });
+            self.report_login_forms();
         } else if doc.parse_done() && !doc.interactive_sent {
             doc.interactive_sent = true;
             self.send(FromRenderer::LoadState {

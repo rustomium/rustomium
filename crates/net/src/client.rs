@@ -17,6 +17,7 @@ use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use rustomium_ipc::os::{LinkEnd, Transferer};
 use rustomium_ipc::{
@@ -98,12 +99,17 @@ impl Response {
     }
 }
 
+/// How long [`NetClient::script_cookies`] waits for the service.
+pub const SCRIPT_COOKIE_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// Where events of running fetches go; `closed` once the connection ended
 /// (later fetches fail at once instead of waiting for events that cannot
 /// come: over an OS pipe a send can succeed after the service is gone).
 #[derive(Default)]
 struct Routes {
     map: HashMap<RequestId, mpsc::UnboundedSender<FetchEvent>>,
+    /// Pending [`NetClient::script_cookies`] calls.
+    cookie_waiters: HashMap<RequestId, std::sync::mpsc::Sender<Vec<crate::cookies::ScriptCookie>>>,
     closed: bool,
 }
 
@@ -119,7 +125,76 @@ struct Connections {
     next: u64,
     closed: HashMap<ConnectionId, Option<String>>,
     watchers: HashMap<ConnectionId, ConnectionWatcher>,
+    /// Receives cookie snapshots (see [`NetClient::load_cookies`]).
+    cookie_sink: Option<CookieSink>,
+    /// Serves the HTTP cache's persistent tier (see
+    /// [`NetClient::enable_http_cache`]).
+    http_cache: Option<CacheWorkers>,
 }
+
+/// The browser's persistent HTTP cache store, behind the network service's
+/// memory tier (see [`crate::http_cache`]). Called on helper threads of
+/// the client; entries come from the (sandboxed) service, so stores
+/// validate them.
+pub trait HttpCacheStore: Send + Sync {
+    /// The entry stored under `key`.
+    fn get(&self, key: &str) -> Option<crate::http_cache::CachedResponse>;
+    /// Stores (or replaces) the entry under `key`.
+    fn put(&self, key: &str, entry: crate::http_cache::CachedResponse);
+    /// Removes the entry under `key`.
+    fn remove(&self, key: &str);
+}
+
+/// Jobs for the cache store threads: lookups and writes run on separate
+/// threads so a large write never delays a page's lookups.
+struct CacheWorkers {
+    lookups: std::sync::mpsc::Sender<(crate::protocol::CacheLookupId, String)>,
+    writes: std::sync::mpsc::Sender<CacheWrite>,
+    /// Writes queued but not done yet.
+    pending_writes: Arc<AtomicU64>,
+}
+
+enum CacheWrite {
+    Put(String, Box<crate::http_cache::CachedResponse>),
+    Remove(String),
+}
+
+/// Routes a cache message from the service to the store threads (or
+/// answers a lookup with "not stored" when there is no store).
+fn dispatch_cache(msg: FromNetwork, connections: &SharedConnections, schemes: &Arc<Schemes>) {
+    let c = connections.lock().unwrap_or_else(PoisonError::into_inner);
+    match (msg, c.http_cache.as_ref()) {
+        (FromNetwork::HttpCacheLookup { id, key }, Some(w)) => {
+            if w.lookups.send((id, key)).is_err() {
+                let _ = schemes
+                    .sender
+                    .send(ToNetwork::HttpCacheEntry { id, entry: None });
+            }
+        }
+        (FromNetwork::HttpCacheLookup { id, .. }, None) => {
+            let _ = schemes
+                .sender
+                .send(ToNetwork::HttpCacheEntry { id, entry: None });
+        }
+        (FromNetwork::HttpCacheStore { key, entry }, Some(w)) => {
+            w.pending_writes.fetch_add(1, Ordering::AcqRel);
+            if w.writes.send(CacheWrite::Put(key, entry)).is_err() {
+                w.pending_writes.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+        (FromNetwork::HttpCacheRemove { key }, Some(w)) => {
+            w.pending_writes.fetch_add(1, Ordering::AcqRel);
+            if w.writes.send(CacheWrite::Remove(key)).is_err() {
+                w.pending_writes.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Receives snapshots of the persistent cookies (on the client's
+/// dispatcher thread) after the jar changed.
+pub type CookieSink = Arc<dyn Fn(Vec<crate::cookies::PersistentCookie>) + Send + Sync>;
 
 type SharedConnections = Arc<Mutex<Connections>>;
 
@@ -230,6 +305,43 @@ fn dispatch(
                 continue;
             }
             if msg.validate().is_ok()
+                && let FromNetwork::ScriptCookies { id, cookies } = msg
+            {
+                let waiter = pending
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .cookie_waiters
+                    .remove(&id);
+                if let Some(tx) = waiter {
+                    let _ = tx.send(cookies);
+                }
+                continue;
+            }
+            if matches!(
+                msg,
+                FromNetwork::HttpCacheLookup { .. }
+                    | FromNetwork::HttpCacheStore { .. }
+                    | FromNetwork::HttpCacheRemove { .. }
+            ) {
+                if msg.validate().is_ok() {
+                    dispatch_cache(msg, connections, schemes);
+                }
+                continue;
+            }
+            if msg.validate().is_ok()
+                && let FromNetwork::Cookies(list) = msg
+            {
+                let sink = connections
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .cookie_sink
+                    .clone();
+                if let Some(sink) = sink {
+                    sink(list);
+                }
+                continue;
+            }
+            if msg.validate().is_ok()
                 && let FromNetwork::ConnectionClosed {
                     connection,
                     violation,
@@ -255,7 +367,13 @@ fn dispatch(
                 FromNetwork::Body { chunk, .. } => FetchEvent::Body(chunk),
                 FromNetwork::Done { .. } => FetchEvent::Done,
                 FromNetwork::Failed { error, .. } => FetchEvent::Failed(error),
-                FromNetwork::ConnectionClosed { .. } | FromNetwork::SchemeRequest { .. } => {
+                FromNetwork::ConnectionClosed { .. }
+                | FromNetwork::SchemeRequest { .. }
+                | FromNetwork::Cookies(_)
+                | FromNetwork::ScriptCookies { .. }
+                | FromNetwork::HttpCacheLookup { .. }
+                | FromNetwork::HttpCacheStore { .. }
+                | FromNetwork::HttpCacheRemove { .. } => {
                     continue;
                 }
             },
@@ -271,6 +389,7 @@ fn dispatch(
     }
     let mut routes = pending.lock().unwrap_or_else(PoisonError::into_inner);
     routes.closed = true;
+    routes.cookie_waiters.clear();
     for (_, tx) in routes.map.drain() {
         let _ = tx.send(FetchEvent::Failed(NetError::ServiceUnavailable));
     }
@@ -355,6 +474,110 @@ impl NetClient {
             .handler
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = handler;
+    }
+
+    /// Loads stored persistent cookies into the service's jar and turns on
+    /// snapshots: `sink` receives the persistent cookies after every change
+    /// (control connection only; private sessions never call this).
+    pub fn load_cookies(&self, cookies: Vec<crate::cookies::PersistentCookie>, sink: CookieSink) {
+        self.inner
+            .connections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .cookie_sink = Some(sink);
+        let _ = self.inner.sender.send(ToNetwork::LoadCookies(cookies));
+    }
+
+    /// Deletes cookies created at or after `since_ms` (ms since the epoch;
+    /// `None`: all cookies).
+    pub fn clear_cookies(&self, since_ms: Option<i64>) {
+        let _ = self.inner.sender.send(ToNetwork::ClearCookies { since_ms });
+    }
+
+    /// Asks for a snapshot now if the jar changed (before shutting down).
+    pub fn flush_cookies(&self) {
+        let _ = self.inner.sender.send(ToNetwork::FlushCookies);
+    }
+
+    /// Turns the service's HTTP cache on (control connection only): a
+    /// memory tier of `memory_bytes`, backed by `store` (the profile's disk
+    /// cache) if given; private sessions pass `None` and keep everything in
+    /// the service's memory.
+    pub fn enable_http_cache(&self, store: Option<Arc<dyn HttpCacheStore>>, memory_bytes: u64) {
+        let persistent = store.is_some();
+        if let Some(store) = store {
+            let (lookups, lookup_rx) =
+                std::sync::mpsc::channel::<(crate::protocol::CacheLookupId, String)>();
+            let (writes, write_rx) = std::sync::mpsc::channel::<CacheWrite>();
+            let pending_writes = Arc::new(AtomicU64::new(0));
+            let pending = pending_writes.clone();
+            let reader = store.clone();
+            let answers = self.inner.sender.clone();
+            let _ = std::thread::Builder::new()
+                .name("rustomium-http-cache-read".into())
+                .spawn(move || {
+                    for (id, key) in lookup_rx {
+                        let entry = reader.get(&key).filter(|e| e.is_sane()).map(Box::new);
+                        if answers
+                            .send(ToNetwork::HttpCacheEntry { id, entry })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                });
+            let _ = std::thread::Builder::new()
+                .name("rustomium-http-cache-write".into())
+                .spawn(move || {
+                    for job in write_rx {
+                        match job {
+                            CacheWrite::Put(key, entry) => store.put(&key, *entry),
+                            CacheWrite::Remove(key) => store.remove(&key),
+                        }
+                        pending.fetch_sub(1, Ordering::AcqRel);
+                    }
+                });
+            self.inner
+                .connections
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .http_cache = Some(CacheWorkers {
+                lookups,
+                writes,
+                pending_writes,
+            });
+        }
+        let _ = self.inner.sender.send(ToNetwork::EnableHttpCache {
+            persistent,
+            memory_bytes,
+        });
+    }
+
+    /// Waits (at most `timeout`) until the cache writes received so far are
+    /// in the store, before the browser exits.
+    pub fn flush_http_cache(&self, timeout: Duration) {
+        let pending = self
+            .inner
+            .connections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .http_cache
+            .as_ref()
+            .map(|w| w.pending_writes.clone());
+        let Some(pending) = pending else { return };
+        let deadline = std::time::Instant::now() + timeout;
+        while pending.load(Ordering::Acquire) > 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Clears the service's memory tier of cached responses stored at or
+    /// after `since_ms` (`None`: all); the browser clears its store itself.
+    pub fn clear_http_cache(&self, since_ms: Option<i64>) {
+        let _ = self
+            .inner
+            .sender
+            .send(ToNetwork::ClearHttpCache { since_ms });
     }
 
     /// Whether the connection is up (the service has not exited or crashed).
@@ -484,6 +707,57 @@ impl NetClient {
             events: rx,
             client: self.clone(),
             finished: false,
+        }
+    }
+
+    /// The cookies a script of a document at `url` may see
+    /// (`document.cookie`, `cookieStore`), from the service's jar. Blocks
+    /// for the round trip (at most [`SCRIPT_COOKIE_TIMEOUT`]; an empty list
+    /// if the service does not answer). On a renderer connection the
+    /// service only answers for URLs of the connection's site.
+    pub fn script_cookies(&self, url: &str) -> Vec<crate::cookies::ScriptCookie> {
+        let id = RequestId(self.inner.next_id.fetch_add(1, Ordering::Relaxed));
+        let (tx, rx) = std::sync::mpsc::channel();
+        {
+            let mut routes = self
+                .inner
+                .pending
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if routes.closed {
+                return Vec::new();
+            }
+            routes.cookie_waiters.insert(id, tx);
+        }
+        let msg = ToNetwork::GetScriptCookies {
+            id,
+            url: url.to_owned(),
+        };
+        let sent = msg.validate().is_ok() && self.inner.sender.send(msg).is_ok();
+        let result = if sent {
+            rx.recv_timeout(SCRIPT_COOKIE_TIMEOUT).ok()
+        } else {
+            None
+        };
+        self.inner
+            .pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .cookie_waiters
+            .remove(&id);
+        result.unwrap_or_default()
+    }
+
+    /// Stores a cookie written by a script of a document at `url`
+    /// (`document.cookie = cookie`). Does not wait: later calls on this
+    /// client (cookie reads, fetches) are handled after it.
+    pub fn set_script_cookie(&self, url: &str, cookie: &str) {
+        let msg = ToNetwork::SetScriptCookie {
+            url: url.to_owned(),
+            cookie: cookie.to_owned(),
+        };
+        if msg.validate().is_ok() {
+            let _ = self.inner.sender.send(msg);
         }
     }
 

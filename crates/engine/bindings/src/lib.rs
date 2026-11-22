@@ -22,6 +22,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod compat;
+pub mod cookies;
 pub mod crypto;
 pub mod dom;
 pub mod editing;
@@ -30,7 +32,10 @@ pub mod frames;
 pub mod host_bridge;
 pub mod rt;
 pub mod state;
+pub mod storage;
+pub mod streams;
 pub mod view;
+pub mod workers;
 
 use std::rc::Rc;
 
@@ -40,7 +45,8 @@ use rustomium_dom::{Dom, NodeId};
 pub use host_bridge::HostCall;
 pub use state::{ConsoleMessage, Env, FrameLoad, Sandbox, ScriptHooks, Timer};
 pub use view::{
-    ElementMetrics, NavigationRequest, NetRequest, NetResponse, RectF, ViewHost, ViewportInfo,
+    CookieInfo, ElementMetrics, NavigationRequest, NetRequest, NetResponse, RectF, ViewHost,
+    ViewportInfo,
 };
 
 /// The generated glue.
@@ -86,6 +92,9 @@ pub fn install(vm: &mut Vm, dom: Dom, url: &str) -> Rc<Env> {
     });
     vm.embedder = Some(env.clone());
     vm.gc_hooks = Some(Box::new(rt::gc::DomGc::new(&env)));
+    // Unhandled rejections are reported after microtask checkpoints
+    // (`dom::events::report_unhandled_rejections`).
+    vm.track_rejections = true;
     let realm = vm.realm;
     let global = frames::setup_window_realm(vm, realm);
     env.global.set(Some(global));

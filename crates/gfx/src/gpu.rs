@@ -1,4 +1,5 @@
-//! GPU rendering with Vello on `wgpu`, presenting to window surfaces.
+//! GPU rendering with Vello on `wgpu`: the scene encoder backend and
+//! [`TextureRenderer`] (window presentation is in `window.rs`).
 
 use std::fmt;
 use std::num::NonZeroUsize;
@@ -8,7 +9,6 @@ use vello::peniko::{
     self, BlendMode, Color as PColor, Compose, Extend, Fill, ImageBrush, ImageQuality,
     ImageSampler, Mix,
 };
-use vello::util::{RenderContext, RenderSurface};
 use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions, Scene};
 
 use crate::GfxError;
@@ -16,186 +16,6 @@ use crate::display_list::{DisplayList, GlyphRun, ImageSmoothing};
 use crate::encode::{self, Backend, to_color};
 use crate::geom::Color;
 use crate::image::Image;
-
-/// A window surface created by [`GpuRenderer::create_surface`].
-pub struct WindowSurface {
-    inner: RenderSurface<'static>,
-}
-
-impl fmt::Debug for WindowSurface {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("WindowSurface")
-            .field("width", &self.inner.config.width)
-            .field("height", &self.inner.config.height)
-            .field("format", &self.inner.format)
-            .finish()
-    }
-}
-
-impl WindowSurface {
-    /// Current size in device pixels.
-    pub fn size(&self) -> (u32, u32) {
-        (self.inner.config.width, self.inner.config.height)
-    }
-}
-
-/// Owns the `wgpu` instance/devices and one Vello renderer per device.
-pub struct GpuRenderer {
-    context: RenderContext,
-    renderers: Vec<Option<Renderer>>,
-    scene: Scene,
-}
-
-impl fmt::Debug for GpuRenderer {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("GpuRenderer")
-            .field("devices", &self.context.devices.len())
-            .finish_non_exhaustive()
-    }
-}
-
-impl Default for GpuRenderer {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl GpuRenderer {
-    /// Creates the `wgpu` instance. Devices are created lazily per surface.
-    pub fn new() -> Self {
-        Self {
-            context: RenderContext::new(),
-            renderers: Vec::new(),
-            scene: Scene::new(),
-        }
-    }
-
-    /// Creates a surface for a window (anything implementing the raw window
-    /// handle traits, e.g. `Arc<winit::window::Window>`), picking a compatible
-    /// adapter. Blocks until the device is ready.
-    pub fn create_surface(
-        &mut self,
-        window: impl Into<wgpu::SurfaceTarget<'static>>,
-        width: u32,
-        height: u32,
-    ) -> Result<WindowSurface, GfxError> {
-        let surface = pollster::block_on(self.context.create_surface(
-            window,
-            width.max(1),
-            height.max(1),
-            wgpu::PresentMode::AutoVsync,
-        ))
-        .map_err(|e| GfxError::Gpu(e.to_string()))?;
-        let id = surface.dev_id;
-        if self.renderers.len() <= id {
-            self.renderers.resize_with(id + 1, || None);
-        }
-        if self.renderers[id].is_none() {
-            let device = &self.context.devices[id].device;
-            let renderer = Renderer::new(
-                device,
-                RendererOptions {
-                    use_cpu: false,
-                    antialiasing_support: AaSupport::area_only(),
-                    num_init_threads: NonZeroUsize::new(
-                        std::thread::available_parallelism().map_or(1, |n| n.get().min(4)),
-                    ),
-                    pipeline_cache: None,
-                },
-            )
-            .map_err(|e| GfxError::Gpu(e.to_string()))?;
-            self.renderers[id] = Some(renderer);
-        }
-        Ok(WindowSurface { inner: surface })
-    }
-
-    /// Human-readable description of the adapter used by `surface`.
-    pub fn adapter_info(&self, surface: &WindowSurface) -> String {
-        let info = self.context.devices[surface.inner.dev_id]
-            .adapter()
-            .get_info();
-        format!("{} ({:?})", info.name, info.backend)
-    }
-
-    /// Resizes the surface (device pixels). Zero sizes are ignored.
-    pub fn resize_surface(&mut self, surface: &mut WindowSurface, width: u32, height: u32) {
-        if width == 0 || height == 0 || surface.size() == (width, height) {
-            return;
-        }
-        self.context
-            .resize_surface(&mut surface.inner, width, height);
-    }
-
-    /// Renders `list` to the surface and presents it.
-    pub fn render(
-        &mut self,
-        surface: &mut WindowSurface,
-        list: &DisplayList,
-        scale: f32,
-        background: Color,
-    ) -> Result<(), GfxError> {
-        let (width, height) = surface.size();
-        self.scene.reset();
-        {
-            let mut backend = GpuBackend {
-                scene: &mut self.scene,
-            };
-            encode::encode(
-                list,
-                kurbo::Affine::scale(f64::from(scale)),
-                (width, height),
-                &mut backend,
-            );
-        }
-        let surface_texture = match surface.inner.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(t)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                return Ok(());
-            }
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                self.context.configure_surface(&surface.inner);
-                return Ok(());
-            }
-            other => return Err(GfxError::Gpu(format!("surface error: {other:?}"))),
-        };
-        let handle = &self.context.devices[surface.inner.dev_id];
-        let renderer = self.renderers[surface.inner.dev_id]
-            .as_mut()
-            .ok_or_else(|| GfxError::Gpu("renderer not initialized".into()))?;
-        renderer
-            .render_to_texture(
-                &handle.device,
-                &handle.queue,
-                &self.scene,
-                &surface.inner.target_view,
-                &RenderParams {
-                    base_color: to_color(background),
-                    width,
-                    height,
-                    antialiasing_method: AaConfig::Area,
-                },
-            )
-            .map_err(|e| GfxError::Gpu(e.to_string()))?;
-        let mut encoder = handle
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("rustomium present"),
-            });
-        let view = surface_texture
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-        surface.inner.blitter.copy(
-            &handle.device,
-            &mut encoder,
-            &surface.inner.target_view,
-            &view,
-        );
-        handle.queue.submit([encoder.finish()]);
-        handle.queue.present(surface_texture);
-        Ok(())
-    }
-}
 
 /// Renders display lists into textures of a `wgpu` device owned by the
 /// embedder (e.g. a game engine or a UI toolkit that composes the page
@@ -226,18 +46,7 @@ impl TextureRenderer {
     /// Creates the Vello pipelines on `device` (compiles shaders; takes a
     /// moment).
     pub fn new(device: &wgpu::Device) -> Result<TextureRenderer, GfxError> {
-        let renderer = Renderer::new(
-            device,
-            RendererOptions {
-                use_cpu: false,
-                antialiasing_support: AaSupport::area_only(),
-                num_init_threads: NonZeroUsize::new(
-                    std::thread::available_parallelism().map_or(1, |n| n.get().min(4)),
-                ),
-                pipeline_cache: None,
-            },
-        )
-        .map_err(|e| GfxError::Gpu(e.to_string()))?;
+        let renderer = new_vello_renderer(device)?;
         Ok(TextureRenderer {
             device: device.clone(),
             renderer,
@@ -359,6 +168,34 @@ impl TextureRenderer {
         queue.submit([encoder.finish()]);
         Ok(())
     }
+}
+
+/// Creates Vello's GPU pipelines on `device` (compiles the shaders).
+pub(crate) fn new_vello_renderer(device: &wgpu::Device) -> Result<Renderer, GfxError> {
+    Renderer::new(
+        device,
+        RendererOptions {
+            use_cpu: false,
+            antialiasing_support: AaSupport::area_only(),
+            num_init_threads: NonZeroUsize::new(
+                std::thread::available_parallelism().map_or(1, |n| n.get().min(4)),
+            ),
+            pipeline_cache: None,
+        },
+    )
+    .map_err(|e| GfxError::Gpu(e.to_string()))
+}
+
+/// Encodes `list` into `scene` (cleared first) for a `width` × `height` target.
+pub(crate) fn encode_scene(scene: &mut Scene, list: &DisplayList, scale: f32, size: (u32, u32)) {
+    scene.reset();
+    let mut backend = GpuBackend { scene };
+    encode::encode(
+        list,
+        kurbo::Affine::scale(f64::from(scale)),
+        size,
+        &mut backend,
+    );
 }
 
 struct GpuBackend<'a> {

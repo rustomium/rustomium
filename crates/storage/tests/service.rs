@@ -1,0 +1,130 @@
+//! The storage service end to end: site-lock enforcement on renderer
+//! connections, and crash safety when a writing process is killed.
+
+use std::sync::mpsc;
+use std::time::Duration;
+
+use rustomium_net::SiteLock;
+use rustomium_storage::protocol::{Area, Call, Reply, StorageOp};
+use rustomium_storage::{Config, LocalBackend, StorageBackend, StorageHandle};
+
+fn set(origin: &str, key: &str, value: &str) -> Call {
+    Call::Storage {
+        origin: origin.into(),
+        area: Area::Local,
+        op: StorageOp::Set(key.into(), value.into()),
+        url: format!("{origin}/"),
+        source: 1,
+    }
+}
+
+#[test]
+fn renderer_breaking_its_site_lock_is_cut_off() {
+    let handle = StorageHandle::launch_in_process(Config::new(None)).expect("service");
+    let (id, client) = handle
+        .connect(SiteLock::Site("https://example.com".into()), 7)
+        .expect("connect");
+    let (tx, rx) = mpsc::channel();
+    handle.watch_connection(
+        id,
+        Box::new(move |violation| {
+            let _ = tx.send(violation);
+        }),
+    );
+    // Its own site works.
+    assert_eq!(
+        client.call(set("https://www.example.com", "k", "v")),
+        Reply::Ok
+    );
+    // Another site's storage: refused, and the connection is closed with a
+    // violation (the browser then terminates the renderer).
+    let reply = client.call(set("https://bank.test", "k", "v"));
+    assert!(
+        matches!(reply, Reply::Error(ref n, _) if n == "SecurityError"),
+        "{reply:?}"
+    );
+    let violation = rx.recv_timeout(Duration::from_secs(10)).expect("closed");
+    assert!(violation.is_some_and(|v| v.contains("bank.test")));
+    // Nothing more is served on that connection.
+    assert!(matches!(
+        client.call(set("https://example.com", "a", "b")),
+        Reply::Error(..)
+    ));
+    handle.shutdown();
+}
+
+/// Child half of `killed_writer_leaves_a_consistent_database`.
+#[test]
+#[ignore = "run by killed_writer_leaves_a_consistent_database"]
+fn crash_writer_child() {
+    let Some(dir) = std::env::var_os("RUSTOMIUM_CRASH_DIR") else {
+        return;
+    };
+    let backend = LocalBackend::new(Config::new(Some(dir.into())));
+    let big = "x".repeat(2000);
+    for i in 0u64.. {
+        let reply = backend.call(set(
+            "https://example.com",
+            &format!("k{}", i % 500),
+            &format!("{i}{big}"),
+        ));
+        assert_eq!(reply, Reply::Ok);
+        let reply = backend.call(set("https://example.com", "counter", &i.to_string()));
+        assert_eq!(reply, Reply::Ok);
+    }
+}
+
+#[test]
+fn killed_writer_leaves_a_consistent_database() {
+    let dir = std::env::temp_dir().join(format!("rustomium-crash-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let exe = std::env::current_exe().expect("exe");
+    let mut child = std::process::Command::new(exe)
+        .args(["crash_writer_child", "--exact", "--ignored", "--nocapture"])
+        .env("RUSTOMIUM_CRASH_DIR", &dir)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn writer");
+    // Let it write for a while, then kill it mid-write.
+    std::thread::sleep(Duration::from_millis(1500));
+    child.kill().expect("kill");
+    let _ = child.wait();
+    // The database opens, is intact, and holds a committed counter.
+    let backend = LocalBackend::new(Config::new(Some(dir.clone())));
+    let reply = backend.call(Call::Storage {
+        origin: "https://example.com".into(),
+        area: Area::Local,
+        op: StorageOp::Get("counter".into()),
+        url: String::new(),
+        source: 0,
+    });
+    let Reply::Value(Some(counter)) = reply else {
+        panic!("no committed data after the crash: {reply:?}");
+    };
+    assert!(counter.parse::<u64>().is_ok(), "{counter}");
+    let length = backend.call(Call::Storage {
+        origin: "https://example.com".into(),
+        area: Area::Local,
+        op: StorageOp::Length,
+        url: String::new(),
+        source: 0,
+    });
+    assert!(matches!(length, Reply::Count(n) if n >= 2), "{length:?}");
+    drop(backend);
+    let site = std::fs::read_dir(&dir)
+        .expect("dir")
+        .flatten()
+        .find(|e| e.path().is_dir())
+        .expect("origin dir")
+        .path()
+        .join("site.sqlite");
+    let conn = rustomium_storage::db::rusqlite::Connection::open(site).expect("open");
+    let check: String = conn
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .expect("integrity");
+    assert_eq!(check, "ok");
+    drop(conn);
+    let _ = std::fs::remove_dir_all(&dir);
+}

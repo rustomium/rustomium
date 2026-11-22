@@ -459,3 +459,41 @@ fn feature_globals() {
         assert_eq!(s, "1234.5,12,-1,I,string");
     }
 }
+
+#[test]
+fn sampling_profiler_records_stacks_without_halting() {
+    use std::sync::atomic::Ordering;
+    let mut rt = Runtime::new();
+    let request = rt.vm_mut().enable_profiler();
+    let interrupt = rt.interrupt_handle();
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let d = done.clone();
+    let sampler = std::thread::spawn(move || {
+        while !d.load(Ordering::Relaxed) {
+            request.store(true, Ordering::Relaxed);
+            interrupt.store(true, Ordering::Relaxed);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    });
+    let r = rt.eval_as::<f64>(
+        "function hot(n) { let s = 0; for (let i = 0; i < n; i++) s += i % 7; return s; }
+         let t = 0; for (let k = 0; k < 40; k++) { t += hot(100000); try { throw new Error('x'); } catch {} } t",
+    );
+    done.store(true, Ordering::Relaxed);
+    sampler.join().unwrap();
+    // A sample request left pending at the end is not a halt either.
+    rt.interrupt_handle().store(false, Ordering::Relaxed);
+    assert!(r.is_ok(), "{r:?}");
+    let (samples, _) = rt.vm_mut().take_profile();
+    assert!(
+        samples.iter().any(|(stack, _)| stack.contains("hot@")),
+        "{samples:?}"
+    );
+    let throws = rt.vm_mut().take_profile_throws();
+    assert!(
+        throws
+            .iter()
+            .any(|(t, n)| t.starts_with("Error: x") && *n == 40),
+        "{throws:?}"
+    );
+}

@@ -49,12 +49,16 @@ edition = "2024"
 rust-version = "1.99"
 license = "MIT OR Apache-2.0"
 authors = ["The rustOmium contributors"]
+repository = "https://github.com/rustomium/rustomium"
+homepage = "https://github.com/rustomium/rustomium"
 
 [workspace.dependencies]
 # External
 postcard = { version = "1.1.3", default-features = false, features = ["use-std"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+# Profile and site storage (storage, features): SQLite, bundled (public domain; rusqlite is MIT).
+rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
 # Graphics, text and windowing (gfx, text, ui, browser).
 fontique = { version = "0.13.0", default-features = false, features = ["std", "system", "fontconfig-dlopen"] }
 harfrust = { version = "0.15.0", default-features = false, features = ["std"] }
@@ -67,6 +71,10 @@ vello = { version = "0.12.0", default-features = false }
 vello_cpu = { version = "0.4.0", default-features = false, features = ["std", "text", "u8_pipeline"] }
 wgpu = { version = "30.0.2", default-features = false, features = ["std", "parking_lot", "dx12", "metal", "vulkan", "wgsl"] }
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+# CPU presentation fallback for windows without a usable GPU (gfx); raw-window-handle
+# is the handle interface shared by wgpu, softbuffer and winit.
+raw-window-handle = "0.6.2"
+softbuffer = { version = "0.4.8", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
 # System clipboard (browser process only).
 arboard = { version = "3.7.0", default-features = false }
 # URL and networking (url, net). TLS uses the ring provider (aws-lc-rs needs CMake/NASM on Windows).
@@ -98,14 +106,14 @@ zune-jpeg = { version = "0.5.15", default-features = false, features = ["std", "
 
 # OS process model (ipc, sandbox): pipes, shared memory, handle passing, child
 # processes and the OS sandboxes. All permissive (MIT/Apache; seccompiler Apache-2.0 OR BSD-3-Clause).
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Isolation", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_SystemServices", "Win32_System_Threading"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Security_Isolation", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "mm", "net", "shm", "stdio"] }
 libc = "0.2.191"
 landlock = "0.4.8"
 seccompiler = "0.5.0"
 
 # Internal
-rustomium-base = { path = "crates/base", version = "0.0.0" }
+rustomium-base = { path = "crates/base", version = "0.1.0-alpha.2" }
 rustomium-ipc = { path = "crates/ipc", version = "0.0.0" }
 rustomium-sandbox = { path = "crates/sandbox", version = "0.0.0" }
 rustomium-url = { path = "crates/url", version = "0.0.0" }
@@ -160,3 +168,9 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 1
+
+# The regex validator bounds its native stack use; unoptimized frames are
+# several times larger, which would reject legitimately deep patterns
+# (test262 S15.10.2.8_A3_T15/T16 nest 200+ groups) in debug builds.
+[profile.dev.package.oxide-js-regexp]
+opt-level = 2

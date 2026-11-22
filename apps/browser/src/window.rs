@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use rustomium_gfx::{GpuRenderer, Point, Size, Vec2, WindowSurface};
+use rustomium_gfx::{Point, RenderPath, Size, Vec2, WindowRenderer, WindowSurface};
 use rustomium_net::{NetClient, NetConfig};
 use rustomium_renderer::protocol::EditCommand;
 use rustomium_renderer::{
@@ -29,6 +29,12 @@ use winit::window::{CursorIcon, ResizeDirection, Window, WindowId};
 use crate::clipboard::SystemClipboard;
 use crate::fixup;
 use crate::tab::{NavAction, Tab, TabUpdate};
+
+mod features;
+mod manager;
+mod session;
+
+use manager::{NewWindow, TabMove};
 
 /// Pixels scrolled per wheel "line".
 const WHEEL_LINE: f32 = 48.0;
@@ -52,6 +58,8 @@ pub(crate) struct WindowOptions {
     pub(crate) search_template: String,
     /// Options for every renderer (JavaScript, logging).
     pub(crate) renderer: RendererOptions,
+    /// Allowed presentation paths (`--disable-gpu`, `RUSTOMIUM_GPU`).
+    pub(crate) render_path: RenderPath,
 }
 
 /// Wakes the event loop when a renderer sent something.
@@ -59,6 +67,7 @@ pub(crate) struct WindowOptions {
 struct WakeUp;
 
 struct WindowState {
+    id: WindowId,
     window: Arc<Window>,
     surface: WindowSurface,
     shell: BrowserShell,
@@ -75,8 +84,14 @@ struct WindowState {
 
 struct App {
     options: WindowOptions,
-    gpu: GpuRenderer,
-    state: Option<WindowState>,
+    gpu: WindowRenderer,
+    /// The open windows (UI-004: tabs move between them).
+    windows: Vec<WindowState>,
+    /// Index of the window being handled (events, commands); out of range
+    /// after that window closed.
+    current: usize,
+    /// A tab being dragged between windows.
+    tab_move: Option<TabMove>,
     opened_at: Option<Instant>,
     error: Option<String>,
     net: Option<NetClient>,
@@ -107,10 +122,14 @@ pub(crate) fn run(options: WindowOptions) -> ExitCode {
                 .send_event(WakeUp);
         }
     });
+    // Download progress wakes the event loop too.
+    crate::downloads::manager().set_waker(waker.clone());
     let mut app = App {
+        gpu: crate::crash::window_renderer(options.render_path),
         options,
-        gpu: GpuRenderer::new(),
-        state: None,
+        windows: Vec::new(),
+        current: 0,
+        tab_move: None,
         opened_at: None,
         error: None,
         net: None,
@@ -122,7 +141,8 @@ pub(crate) fn run(options: WindowOptions) -> ExitCode {
         eprintln!("rustomium: event loop error: {e}");
         return ExitCode::FAILURE;
     }
-    if let Some(state) = app.state.take() {
+    app.save_session();
+    for state in app.windows.drain(..) {
         for tab in state.tabs {
             tab.close();
         }
@@ -137,13 +157,23 @@ pub(crate) fn run(options: WindowOptions) -> ExitCode {
 }
 
 impl App {
-    fn create_window(&mut self, event_loop: &ActiveEventLoop) -> Result<WindowState, String> {
-        let attributes = Window::default_attributes()
+    fn create_window(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        init: NewWindow,
+    ) -> Result<WindowState, String> {
+        let mut attributes = Window::default_attributes()
             .with_title("rustOmium")
             .with_inner_size(LogicalSize::new(1280.0, 800.0))
             .with_min_inner_size(LogicalSize::new(480.0, 320.0))
             .with_decorations(!self.options.custom_frame)
             .with_visible(false);
+        if let Some(size) = init.size {
+            attributes = attributes.with_inner_size(size);
+        }
+        if let Some(position) = init.position {
+            attributes = attributes.with_position(position);
+        }
         let window = Arc::new(
             event_loop
                 .create_window(attributes)
@@ -155,8 +185,11 @@ impl App {
         let surface = self
             .gpu
             .create_surface(window.clone(), size.width, size.height)
-            .map_err(|e| format!("cannot initialize GPU rendering: {e}"))?;
-        trace(&self.options, "GPU surface and renderer ready");
+            .map_err(|e| format!("cannot initialize rendering: {e}"))?;
+        for reason in surface.fallback_reasons() {
+            eprintln!("rustomium: not using {reason}");
+        }
+        trace(&self.options, "surface and renderer ready");
         let mut shell = BrowserShell::new(ShellOptions {
             theme: self.options.theme.clone(),
             custom_frame: self.options.custom_frame,
@@ -167,13 +200,18 @@ impl App {
             (f64::from(size.width) / scale) as f32,
             (f64::from(size.height) / scale) as f32,
         ));
-        let first = match &self.options.url {
-            Some(url) => TabInfo::with_url(url, url),
-            None => TabInfo::new_tab(),
-        };
-        shell.set_tabs(vec![first], 0);
-        if self.options.url.is_none() {
-            shell.focus_omnibox();
+        if init.tabs.is_empty() {
+            let first = match &self.options.url {
+                Some(url) => TabInfo::with_url(url, url),
+                None => TabInfo::new_tab(),
+            };
+            shell.set_tabs(vec![first], 0);
+            if self.options.url.is_none() {
+                shell.focus_omnibox();
+            }
+        } else {
+            // A torn-off tab: its renderer moves along (see `manager`).
+            shell.replace_tabs(init.tabs, 0);
         }
         trace(&self.options, "shell built");
         eprintln!(
@@ -183,6 +221,7 @@ impl App {
             self.gpu.adapter_info(&surface)
         );
         Ok(WindowState {
+            id: window.id(),
             window,
             surface,
             shell,
@@ -207,7 +246,7 @@ impl App {
     }
 
     fn redraw(&mut self) {
-        let Some(state) = self.state.as_mut() else {
+        let Some(state) = self.windows.get_mut(self.current) else {
             return;
         };
         state
@@ -237,6 +276,8 @@ impl App {
         state.frames += 1;
         if state.frames == 1 {
             state.window.set_visible(true);
+        }
+        if state.frames == 1 && self.windows.len() == 1 {
             eprintln!(
                 "rustomium: first frame presented {} ms after start",
                 self.options.start.elapsed().as_millis()
@@ -247,7 +288,7 @@ impl App {
     /// The viewport for renderers: the content area.
     fn viewport(&mut self) -> Viewport {
         let dark = self.options.theme.mode == ThemeMode::Dark;
-        let Some(state) = self.state.as_mut() else {
+        let Some(state) = self.windows.get_mut(self.current) else {
             return Viewport::default();
         };
         let rect = state.shell.content_rect();
@@ -268,7 +309,7 @@ impl App {
         let net = self.net();
         let waker = Some(self.waker.clone());
         let initial_url = self.options.url.take();
-        let Some(state) = self.state.as_mut() else {
+        let Some(state) = self.windows.get_mut(self.current) else {
             return;
         };
         let Some(net) = net else { return };
@@ -279,6 +320,7 @@ impl App {
             .partition(|t| ids.contains(&t.id));
         state.tabs = keep;
         for t in gone {
+            crate::passwords::tab_closed(t.id);
             t.close();
         }
         // Start renderers for new tabs.
@@ -326,6 +368,14 @@ impl App {
             None => (false, false, String::new()),
         };
         state.shell.set_navigation_state(back, forward);
+        let url = state
+            .tabs
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| t.url.clone());
+        state
+            .shell
+            .set_bookmarked(url.is_some_and(|u| crate::profile::is_bookmarked(&u)));
         let title = if title.is_empty() || title == NEW_TAB_URL {
             "rustOmium".to_owned()
         } else {
@@ -338,25 +388,40 @@ impl App {
     }
 
     /// Drains every tab's renderer messages into the shell.
-    fn poll_renderers(&mut self) {
+    /// Drains the renderers of every window's tabs.
+    fn poll_all(&mut self) {
         self.wake_pending.store(false, Ordering::Release);
+        let current = self.current;
+        for i in 0..self.windows.len() {
+            self.current = i;
+            self.poll_renderers();
+        }
+        self.current = current;
+        self.save_session();
+        self.refresh_downloads(false);
+    }
+
+    /// Drains the current window's tabs' renderer messages into its shell.
+    fn poll_renderers(&mut self) {
         let renderer_options = self.options.renderer;
         let viewport = self.viewport();
         let net = self.net();
         let waker = Some(self.waker.clone());
         let start = self.options.start;
-        let Some(state) = self.state.as_mut() else {
+        let Some(state) = self.windows.get_mut(self.current) else {
             return;
         };
         let mut opens = Vec::new();
         let mut page_navs: Vec<(u64, Option<String>, bool, i32)> = Vec::new();
         let mut first_frame = false;
         let mut clipboard_reads: Vec<(u64, u64)> = Vec::new();
+        let mut downloads: Vec<(String, Option<String>, Option<String>)> = Vec::new();
         for tab in &mut state.tabs {
             let id = tab.id;
             for update in tab.poll() {
                 match update {
                     TabUpdate::Url(url) => {
+                        state.shell.hide_autofill_for(id);
                         let shown = if url == NEW_TAB_URL {
                             String::new()
                         } else {
@@ -392,6 +457,15 @@ impl App {
                         state.shell.scroll_page_to(id, Vec2::new(x, y), false);
                     }
                     TabUpdate::Hover(link) => state.shell.set_link_status(id, link),
+                    TabUpdate::SlowScript(running) => {
+                        state.shell.set_page_notice(
+                            id,
+                            running.then(|| {
+                                "This page is slow: a script is still running.                                  Press Esc or Stop to stop it."
+                                    .to_owned()
+                            }),
+                        );
+                    }
                     TabUpdate::Cursor(c) => {
                         state.shell.set_page_cursor(id, page_cursor(c));
                         let cursor = state.shell.cursor();
@@ -418,6 +492,12 @@ impl App {
                         state.clipboard.write(&text, html.as_deref());
                     }
                     TabUpdate::ReadClipboard(request) => clipboard_reads.push((id, request)),
+                    TabUpdate::Download {
+                        url,
+                        suggested_name,
+                        referrer,
+                    } => downloads.push((url, suggested_name, referrer)),
+                    TabUpdate::Login(event) => features::login_event(&mut state.shell, tab, event),
                 }
             }
         }
@@ -479,6 +559,9 @@ impl App {
                     let info = TabInfo::with_url(&url, &url);
                     let activate = disposition == Disposition::NewForegroundTab;
                     let id = state.shell.insert_tab(index, info, activate);
+                    // A page-opened tab starts with a copy of the opener's
+                    // session storage.
+                    crate::profile::clone_session(from, id);
                     let mut tab = Tab::new(id, net, waker.clone(), renderer_options, viewport);
                     tab.navigate(&url, NavAction::Push, 0.0);
                     state.tabs.push(tab);
@@ -489,11 +572,19 @@ impl App {
         if state.shell.needs_redraw() {
             state.window.request_redraw();
         }
+        for (url, name, referrer) in downloads {
+            self.page_download(&url, name, referrer);
+        }
     }
 
     fn execute(&mut self, event_loop: &ActiveEventLoop, command: ShellCommand) {
-        let search = self.options.search_template.clone();
-        let Some(state) = self.state.as_mut() else {
+        // Downloads, passwords, the app menu (window/features.rs).
+        if self.feature_command(event_loop, &command) {
+            return;
+        }
+        // The profile's choice can change in rustomium://settings.
+        let search = crate::profile::search_template(&self.options.search_template);
+        let Some(state) = self.windows.get_mut(self.current) else {
             return;
         };
         let window = &state.window;
@@ -504,7 +595,15 @@ impl App {
         match command {
             ShellCommand::Minimize => window.set_minimized(true),
             ShellCommand::ToggleMaximize => window.set_maximized(!window.is_maximized()),
-            ShellCommand::Close => event_loop.exit(),
+            ShellCommand::Close => {
+                let index = self.current;
+                self.close_window(event_loop, index);
+            }
+            ShellCommand::NewWindow => {
+                self.open_window(event_loop, NewWindow::default(), Vec::new());
+            }
+            ShellCommand::DetachTab { tab, grab } => self.begin_tab_move(event_loop, tab, grab),
+            ShellCommand::TabsReordered => self.save_session(),
             ShellCommand::DragWindow => {
                 let _ = window.drag_window();
             }
@@ -634,12 +733,33 @@ impl App {
                     t.wheel(pos.x, pos.y, delta.x, delta.y, content_modifiers(mods));
                 }
             }
-            ShellCommand::OpenMenu => {}
+            // Until the app menu exists, it opens the settings page (search
+            // engine, clear browsing data).
+            ShellCommand::OpenMenu => {
+                if let Some(t) = tab {
+                    t.navigate("rustomium://settings/", NavAction::Push, scroll);
+                }
+            }
+            ShellCommand::ToggleBookmark => {
+                if let Some(t) = tab
+                    && !t.url.is_empty()
+                    && !t.url.starts_with("rustomium:")
+                {
+                    let on = crate::profile::toggle_bookmark(&t.url, &t.title);
+                    state.shell.set_bookmarked(on);
+                }
+            }
+            // Handled by `feature_command` above.
+            ShellCommand::Download(_)
+            | ShellCommand::PasswordPrompt(_)
+            | ShellCommand::AutofillPick { .. }
+            | ShellCommand::Menu(_)
+            | ShellCommand::HardReload => {}
         }
     }
 
     fn input(&mut self, event_loop: &ActiveEventLoop, event: InputEvent) {
-        let Some(state) = self.state.as_mut() else {
+        let Some(state) = self.windows.get_mut(self.current) else {
             return;
         };
         state
@@ -652,7 +772,7 @@ impl App {
         for command in commands {
             self.execute(event_loop, command);
         }
-        if let Some(state) = self.state.as_mut() {
+        if let Some(state) = self.windows.get_mut(self.current) {
             Self::update_chrome(state);
             let cursor = state.shell.cursor();
             if cursor != state.cursor_icon {
@@ -666,7 +786,10 @@ impl App {
     }
 
     fn logical(&self, pos: PhysicalPosition<f64>) -> Point {
-        let scale = self.state.as_ref().map_or(1.0, |s| s.window.scale_factor());
+        let scale = self
+            .windows
+            .get(self.current)
+            .map_or(1.0, |s| s.window.scale_factor());
         Point::new((pos.x / scale) as f32, (pos.y / scale) as f32)
     }
 }
@@ -855,13 +978,23 @@ fn translate_key(event: &winit::event::KeyEvent, mods: Modifiers) -> Option<KeyE
 
 impl ApplicationHandler<WakeUp> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.state.is_some() {
+        if !self.windows.is_empty() {
             return;
         }
-        match self.create_window(event_loop) {
+        // Reopen the previous session unless a URL was given.
+        if self.options.url.is_none()
+            && let Some(previous) = crate::profile::take_previous_session()
+            && !previous.state.is_empty()
+            && self.restore_session(event_loop, previous.state)
+        {
+            self.opened_at = Some(Instant::now());
+            return;
+        }
+        match self.create_window(event_loop, NewWindow::default()) {
             Ok(state) => {
                 state.window.request_redraw();
-                self.state = Some(state);
+                self.windows.push(state);
+                self.current = 0;
                 self.opened_at = Some(Instant::now());
                 // Present the first frame right away so the window appears,
                 // then start the first tab's renderer.
@@ -877,14 +1010,22 @@ impl ApplicationHandler<WakeUp> for App {
     }
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: WakeUp) {
-        self.poll_renderers();
+        self.poll_all();
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        // A tab dragged between windows takes the pointer.
+        if self.tab_move_event(event_loop, id, &event) {
+            return;
+        }
+        let Some(index) = self.windows.iter().position(|w| w.id == id) else {
+            return;
+        };
+        self.current = index;
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => self.close_window(event_loop, index),
             WindowEvent::Resized(size) => {
-                if let Some(state) = self.state.as_mut() {
+                if let Some(state) = self.windows.get_mut(self.current) {
                     self.gpu
                         .resize_surface(&mut state.surface, size.width, size.height);
                     let scale = state.window.scale_factor();
@@ -900,7 +1041,7 @@ impl ApplicationHandler<WakeUp> for App {
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 // A `Resized` event with the new physical size follows; update
                 // the logical size now so layout uses the new factor.
-                if let Some(state) = self.state.as_mut() {
+                if let Some(state) = self.windows.get_mut(self.current) {
                     let size = state.window.inner_size();
                     state.shell.set_size(Size::new(
                         (f64::from(size.width) / scale_factor) as f32,
@@ -911,7 +1052,7 @@ impl ApplicationHandler<WakeUp> for App {
             }
             WindowEvent::RedrawRequested => self.redraw(),
             WindowEvent::CursorMoved { position, .. } => {
-                if let Some(state) = self.state.as_mut() {
+                if let Some(state) = self.windows.get_mut(self.current) {
                     state.cursor = position;
                 }
                 let pos = self.logical(position);
@@ -919,7 +1060,7 @@ impl ApplicationHandler<WakeUp> for App {
             }
             WindowEvent::CursorLeft { .. } => self.input(event_loop, InputEvent::PointerLeave),
             WindowEvent::MouseInput { state, button, .. } => {
-                let Some(ws) = self.state.as_ref() else {
+                let Some(ws) = self.windows.get(self.current) else {
                     return;
                 };
                 let pos = self.logical(ws.cursor);
@@ -936,7 +1077,7 @@ impl ApplicationHandler<WakeUp> for App {
                 self.input(event_loop, event);
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let Some(ws) = self.state.as_ref() else {
+                let Some(ws) = self.windows.get(self.current) else {
                     return;
                 };
                 let pos = self.logical(ws.cursor);
@@ -964,8 +1105,8 @@ impl ApplicationHandler<WakeUp> for App {
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 let mods = self
-                    .state
-                    .as_mut()
+                    .windows
+                    .get_mut(self.current)
                     .map(|s| s.shell.ui().modifiers())
                     .unwrap_or_default();
                 if let Some(key) = translate_key(&event, mods) {
@@ -979,7 +1120,7 @@ impl ApplicationHandler<WakeUp> for App {
             }
             WindowEvent::Ime(Ime::Commit(text)) => self.input(event_loop, InputEvent::Text(text)),
             WindowEvent::Focused(focused) => {
-                if let Some(state) = self.state.as_mut() {
+                if let Some(state) = self.windows.get_mut(self.current) {
                     state.focused = focused;
                 }
                 self.input(event_loop, InputEvent::WindowFocus(focused));
@@ -991,45 +1132,42 @@ impl ApplicationHandler<WakeUp> for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         // Renderers may have sent messages while we were busy.
         if self.wake_pending.load(Ordering::Acquire) {
-            self.poll_renderers();
+            self.poll_all();
         }
-        let Some(state) = self.state.as_mut() else {
+        if self.windows.is_empty() {
             return;
-        };
-        state
-            .shell
-            .set_time(self.options.start.elapsed().as_secs_f64());
+        }
+        let now = self.options.start.elapsed().as_secs_f64();
+        let mut wake: Option<Instant> = None;
         if let (Some(ms), Some(opened)) = (self.options.exit_after_ms, self.opened_at) {
             let deadline = opened + Duration::from_millis(ms);
             if Instant::now() >= deadline {
                 self.options.exit_after_ms = None;
-                eprintln!(
-                    "rustomium: --exit-after elapsed, {} frames rendered",
-                    state.frames
-                );
+                let frames: u64 = self.windows.iter().map(|w| w.frames).sum();
+                eprintln!("rustomium: --exit-after elapsed, {frames} frames rendered");
                 event_loop.exit();
                 return;
             }
-            event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+            wake = Some(deadline);
         }
-        if state.shell.needs_redraw() {
-            state.window.request_redraw();
-        }
-        if let Some(t) = state.shell.next_frame() {
-            let now = self.options.start.elapsed().as_secs_f64();
-            let wake = Instant::now() + Duration::from_secs_f64((t - now).max(0.0));
-            let wake = match event_loop.control_flow() {
-                ControlFlow::WaitUntil(d) if d < wake => d,
-                _ => wake,
-            };
-            event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
-            // Animations ask for "the next frame" relative to now; draw when
-            // one is due within about a frame.
-            if t <= now + 1.0 / 60.0 {
+        for state in &mut self.windows {
+            state.shell.set_time(now);
+            if state.shell.needs_redraw() {
                 state.window.request_redraw();
             }
-        } else if self.options.exit_after_ms.is_none() {
-            event_loop.set_control_flow(ControlFlow::Wait);
+            if let Some(t) = state.shell.next_frame() {
+                let at = Instant::now() + Duration::from_secs_f64((t - now).max(0.0));
+                wake = Some(wake.map_or(at, |w| w.min(at)));
+                // Animations ask for "the next frame" relative to now; draw
+                // when one is due within about a frame.
+                if t <= now + 1.0 / 60.0 {
+                    state.window.request_redraw();
+                }
+            }
         }
+        event_loop.set_control_flow(match wake {
+            Some(at) => ControlFlow::WaitUntil(at),
+            None => ControlFlow::Wait,
+        });
     }
 }

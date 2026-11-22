@@ -43,11 +43,26 @@ impl DomGc {
     }
 }
 
+impl DomGc {
+    /// Whether this collection may reclaim DOM nodes.
+    fn quiescent(&self, env: &Env, state: &crate::state::LoopState) -> bool {
+        env.quiescent.get() && state.parsing == 0
+    }
+}
+
 impl GcHooks for DomGc {
     fn can_collect(&self) -> bool {
-        self.env
-            .upgrade()
-            .is_some_and(|e| e.dom.try_borrow_mut().is_ok() && e.state.try_borrow_mut().is_ok())
+        // The roots are read from these cells: a collection while one is
+        // mutably borrowed would miss them.
+        self.env.upgrade().is_some_and(|e| {
+            e.dom.try_borrow_mut().is_ok()
+                && e.state.try_borrow_mut().is_ok()
+                && e.custom.try_borrow().is_ok()
+                && e.windows.try_borrow().is_ok()
+                && e.hooks
+                    .try_borrow()
+                    .is_ok_and(|h| h.as_ref().is_none_or(|h| !h.gc_blocked()))
+        })
     }
 
     fn roots(&mut self, marker: &mut GcMarker<'_>) {
@@ -56,6 +71,9 @@ impl GcHooks for DomGc {
         };
         env.gc_marks.borrow_mut().clear();
         crate::dom::custom_elements::trace_roots(&env, marker);
+        if let Some(hooks) = env.hooks() {
+            hooks.trace_nodes(&mut |n| marker.external(n.to_bits()));
+        }
         let state = env.state.borrow();
         for t in &state.timers {
             marker.mark(&t.callback);
@@ -78,12 +96,19 @@ impl GcHooks for DomGc {
         if let Some(f) = state.focused {
             marker.external(f.to_bits());
         }
-        for v in state
-            .pending_mutation_observers
-            .iter()
-            .chain(&state.mutation_observers)
-        {
+        // Mutation observers with records to deliver stay alive; the others
+        // live while a node they observe does (`trace_external`). Outside
+        // quiescent points native code may hold unreachable nodes, so every
+        // observer that observes something is kept.
+        for v in &state.pending_mutation_observers {
             marker.mark(v);
+        }
+        if !self.quiescent(&env, &state) {
+            for (v, targets) in &state.mutation_observers {
+                if !targets.is_empty() {
+                    marker.mark(v);
+                }
+            }
         }
         for n in &state.pinned {
             marker.external(n.to_bits());
@@ -145,15 +170,26 @@ impl GcHooks for DomGc {
                 }
             });
         }
+        // A node's registered observers are reachable from the node.
+        let state = env.state.borrow();
+        for (v, targets) in &state.mutation_observers {
+            if targets.iter().any(|t| marks.contains(t)) {
+                marker.mark(v);
+            }
+        }
     }
 
     fn after_collection(&mut self, is_live: &dyn Fn(ObjRef) -> bool) {
         let Some(env) = self.env.upgrade() else {
             return;
         };
+        env.state
+            .borrow_mut()
+            .mutation_observers
+            .retain(|(v, _)| v.as_object().is_some_and(is_live));
         let mut dom = env.dom.borrow_mut();
         let marks = env.gc_marks.borrow();
-        let quiescent = env.quiescent.get() && env.state.borrow().parsing == 0;
+        let quiescent = self.quiescent(&env, &env.state.borrow());
         // Clear reflector slots whose wrapper was collected.
         let stale: Vec<NodeId> = dom
             .all_nodes()

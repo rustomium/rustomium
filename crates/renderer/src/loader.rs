@@ -61,6 +61,8 @@ pub(crate) enum Payload {
 #[derive(Debug)]
 pub(crate) enum Event {
     Browser(ToRenderer),
+    /// The storage service sent events (see `rustomium_bindings::storage::pump`).
+    Storage,
     BrowserGone,
     Doc {
         generation: u64,
@@ -177,9 +179,13 @@ impl Loader {
         let net = self.net.clone();
         let events = self.events.clone();
         let cancel = self.generation.subscribe();
+        // A controlled page's requests go through its service worker.
+        let sw = crate::workers::interception();
         self.runtime.spawn(async move {
             let work = async {
-                let response = net.fetch_async(request).await.ok()?;
+                let response = crate::workers::fetch(&net, sw.as_deref(), generation, request)
+                    .await
+                    .ok()?;
                 if !response.ok() {
                     return None;
                 }
@@ -272,12 +278,39 @@ impl Loader {
         let net = self.net.clone();
         let events = self.events.clone();
         let cancel = self.generation.subscribe();
+        let sw = crate::workers::interception();
         self.runtime.spawn(async move {
+            let trace = std::env::var_os("RUSTOMIUM_TRACE_RENDERER").is_some();
             let work = async {
-                match net.fetch_async(prepared.request.clone()).await {
+                let started = std::time::Instant::now();
+                let request = &prepared.request;
+                if trace {
+                    eprintln!(
+                        "rustomium-renderer: fetch #{id} {} {} (mode {:?}, credentials {:?})",
+                        request.method, request.url, request.mode, request.credentials
+                    );
+                }
+                let fetched =
+                    crate::workers::fetch(&net, sw.as_deref(), generation, request.clone()).await;
+                let result = match fetched {
                     Ok(r) => crate::netapi::finish(&prepared, r),
                     Err(e) => Err(e.to_string()),
+                };
+                if trace {
+                    let ms = started.elapsed().as_millis();
+                    match &result {
+                        Ok(r) => eprintln!(
+                            "rustomium-renderer: fetch #{id} -> {} {} ({} bytes, {ms} ms)",
+                            r.status,
+                            r.kind,
+                            r.body.len()
+                        ),
+                        Err(e) => {
+                            eprintln!("rustomium-renderer: fetch #{id} failed: {e} ({ms} ms)")
+                        }
+                    }
                 }
+                result
             };
             let result = tokio::select! {
                 r = work => r,
@@ -303,13 +336,15 @@ impl Loader {
         let events = self.events.clone();
         let cancel = self.generation.subscribe();
         let permits = self.permits.clone();
+        let sw = crate::workers::interception();
         self.runtime.spawn(async move {
             let work = async {
                 let _permit = permits.acquire().await;
-                let response = match net.fetch_async(request).await {
-                    Ok(r) => r,
-                    Err(e) => return Payload::Failed(e.to_string()),
-                };
+                let response =
+                    match crate::workers::fetch(&net, sw.as_deref(), generation, request).await {
+                        Ok(r) => r,
+                        Err(e) => return Payload::Failed(e.to_string()),
+                    };
                 if !response.ok() {
                     return Payload::Failed(format!("HTTP {}", response.status));
                 }

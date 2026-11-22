@@ -291,7 +291,9 @@ impl Exact {
         let bitlen = top as u32 * 64 + (64 - mag[top].leading_zeros());
         let bit = |i: u32| -> bool { (mag[(i / 64) as usize] >> (i % 64)) & 1 == 1 };
         let v = if bitlen <= 53 {
-            (mag[0] as f64) * 2f64.powi(-1074)
+            // Exact: m * 2^-1074 with m < 2^53. (`2f64.powi(-1074)` is
+            // 0 on targets whose powi computes 1 / 2^1074.)
+            (mag[0] as f64) * f64::from_bits(1)
         } else {
             let s = bitlen - 53;
             let mut mant = 0u64;

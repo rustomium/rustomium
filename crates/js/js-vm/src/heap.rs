@@ -151,15 +151,16 @@ impl Trace for Cell {
                             t.mark(a.env.0);
                         }
                     }
-                    ObjectKind::Map(m)
-                    | ObjectKind::Set(m)
-                    | ObjectKind::WeakMap(m)
-                    | ObjectKind::WeakSet(m) => {
+                    ObjectKind::Map(m) | ObjectKind::Set(m) => {
                         for (k, v) in m.entries.iter().flatten() {
                             trace_value(k, t);
                             trace_value(v, t);
                         }
                     }
+                    // Ephemeron tables: an entry's value is reachable only
+                    // while its key is (`Vm::collect_garbage` marks live
+                    // entries to a fix-point and drops dead ones).
+                    ObjectKind::WeakMap(_) | ObjectKind::WeakSet(_) => t.weak_container(),
                     ObjectKind::WeakRef(v) => trace_value(v, t),
                     ObjectKind::FinalizationRegistry(cb, cells) => {
                         trace_value(cb, t);

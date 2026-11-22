@@ -1,13 +1,16 @@
 //! `rustomium --screenshot out.png [options] <url>`: loads a page headlessly
 //! and renders it with the CPU rasterizer.
 
+use std::io::Write as _;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rustomium_gfx::{CpuRenderer, DisplayList, Size};
 use rustomium_net::{NetConfig, SiteLock};
-use rustomium_renderer::{NavigationId, RendererOptions, Viewport, load_blocking};
+use rustomium_renderer::{
+    NavigationId, RendererOptions, Viewport, load_blocking, settle_after_load,
+};
 use rustomium_text::FontContext;
 use rustomium_ui::{
     BrowserShell, PageView, ScreenshotOptions, ShellOptions, TabInfo, Theme, render_shell,
@@ -27,10 +30,36 @@ pub(crate) struct UrlScreenshot {
     pub(crate) custom_frame: bool,
     pub(crate) timeout: Duration,
     pub(crate) renderer: RendererOptions,
+    pub(crate) bench: BenchHooks,
+    /// `--disk-cache-dir`: use (and fill) an HTTP disk cache there.
+    pub(crate) disk_cache: Option<std::path::PathBuf>,
+}
+
+/// Opt-in hooks for `cargo xtask bench` (`--bench-json`, `--bench-tab`,
+/// `--bench-hold`). They only add output and waiting; rendering is unchanged.
+#[derive(Debug, Default)]
+pub(crate) struct BenchHooks {
+    /// Print timings as one JSON line on stdout.
+    pub(crate) json: bool,
+    /// More URLs to load, each in its own renderer, after the main one.
+    pub(crate) tabs: Vec<String>,
+    /// Keep every process alive this long after loading (memory snapshots).
+    pub(crate) hold: Option<Duration>,
+}
+
+/// Microseconds since the Unix epoch (comparable across processes).
+fn unix_us(t: SystemTime) -> u128 {
+    t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_micros())
 }
 
 /// Tallest full-page screenshot, in CSS px.
 const MAX_FULL_PAGE_HEIGHT: f32 = 16_000.0;
+
+/// A screenshot is taken once the page produced no frame for this long
+/// after `load`...
+const SETTLE_QUIET: Duration = Duration::from_millis(1500);
+/// ...or at most this long after `load` (pages that animate forever).
+const SETTLE_MAX: Duration = Duration::from_secs(5);
 
 pub(crate) fn screenshot_url(o: &UrlScreenshot) -> ExitCode {
     let start = Instant::now();
@@ -41,6 +70,15 @@ pub(crate) fn screenshot_url(o: &UrlScreenshot) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Some(dir) = &o.disk_cache {
+        match rustomium_storage::http_cache_store::SharedHttpCache::open_default(dir) {
+            Ok(cache) => net.enable_http_cache(
+                Some(Arc::new(cache)),
+                rustomium_net::http_cache::DEFAULT_MEMORY_CACHE_BYTES,
+            ),
+            Err(e) => eprintln!("rustomium: no disk cache in {}: {e}", dir.display()),
+        }
+    }
     let lock = SiteLock::for_url_str(&o.url);
     let renderer = match crate::process::spawn_renderer(&net, lock, o.renderer, None) {
         Ok(r) => r,
@@ -82,7 +120,24 @@ pub(crate) fn screenshot_url(o: &UrlScreenshot) -> ExitCode {
         },
     }
     .sanitized();
-    let outcome = load_blocking(&renderer, NavigationId(1), &o.url, viewport, o.timeout);
+    let nav_start = SystemTime::now();
+    let mut outcome = load_blocking(&renderer, NavigationId(1), &o.url, viewport, o.timeout);
+    // (time waited, whether the frames went quiet before the limit)
+    let mut settle = (Duration::ZERO, false);
+    if outcome.complete {
+        // Pages keep rendering after `load` (data fetched by scripts, such
+        // as GitHub's file list): wait until the frames stop changing.
+        let left = o.timeout.saturating_sub(start.elapsed());
+        let limit = left.min(SETTLE_MAX);
+        let waited = settle_after_load(
+            &renderer,
+            NavigationId(1),
+            &mut outcome,
+            SETTLE_QUIET,
+            limit,
+        );
+        settle = (waited, waited < limit);
+    }
     eprintln!(
         "rustomium: {} {:?} — first frame {}, load {}{}",
         if outcome.url.is_empty() {
@@ -110,7 +165,33 @@ pub(crate) fn screenshot_url(o: &UrlScreenshot) -> ExitCode {
             renderer.frame_stats()
         );
     }
+    let mut tabs_complete = 0usize;
+    let mut extra = Vec::new();
+    for url in &o.bench.tabs {
+        match crate::process::spawn_renderer(&net, SiteLock::for_url_str(url), o.renderer, None) {
+            Ok(r) => {
+                tabs_complete += usize::from(
+                    load_blocking(&r, NavigationId(1), url, viewport, o.timeout).complete,
+                );
+                extra.push(r);
+            }
+            Err(e) => eprintln!("rustomium: cannot start a renderer for {url}: {e}"),
+        }
+    }
+    if let Some(hold) = o.bench.hold {
+        println!(
+            "{{\"bench_hold\":true,\"tabs\":{},\"tabs_complete\":{tabs_complete}}}",
+            extra.len()
+        );
+        let _ = std::io::stdout().flush();
+        std::thread::sleep(hold);
+    }
+    for r in extra {
+        let _ = r.shutdown();
+    }
     let _ = renderer.shutdown();
+    // Cached responses received so far reach the disk before the exit.
+    net.flush_http_cache(Duration::from_secs(5));
     let Some(frame) = outcome.frame else {
         eprintln!("rustomium: no frame was rendered for {}", o.url);
         return ExitCode::FAILURE;
@@ -160,6 +241,29 @@ pub(crate) fn screenshot_url(o: &UrlScreenshot) -> ExitCode {
             )
         }
     };
+    if o.bench.json {
+        let nav = unix_us(nav_start);
+        let ms = |d: Option<Duration>| {
+            d.map_or("null".into(), |d| format!("{:.3}", d.as_secs_f64() * 1e3))
+        };
+        let at =
+            |d: Option<Duration>| d.map_or("null".into(), |d| (nav + d.as_micros()).to_string());
+        println!(
+            "{{\"bench\":1,\"nav_start_unix_us\":{nav},\"first_frame_ms\":{},\"load_ms\":{},\"first_frame_unix_us\":{},\"load_unix_us\":{},\"pixels_unix_us\":{},\"complete\":{},\"error_page\":{},\"width\":{},\"height\":{},\"settle_wait_ms\":{:.3},\"settle_quiet_ms\":{},\"settled\":{}}}",
+            ms(outcome.first_frame),
+            ms(outcome.load_time),
+            at(outcome.first_frame),
+            at(outcome.load_time),
+            unix_us(SystemTime::now()),
+            outcome.complete,
+            outcome.error,
+            image.width,
+            image.height,
+            settle.0.as_secs_f64() * 1e3,
+            SETTLE_QUIET.as_millis(),
+            settle.1
+        );
+    }
     match image.save_png(&o.output) {
         Ok(()) => {
             println!(

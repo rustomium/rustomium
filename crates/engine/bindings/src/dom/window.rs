@@ -804,7 +804,8 @@ fn set_location_part(vm: &mut Vm, f: impl FnOnce(&mut rustomium_url::Url)) {
 
 impl NavigatorMethods for Imp {
     fn user_agent(_vm: &mut Vm, _this: ObjRef) -> JsResult<String> {
-        Ok("Mozilla/5.0 (rustOmium)".into())
+        // The same string as the `User-Agent` request header.
+        Ok(rustomium_base::user_agent())
     }
     fn app_code_name(_vm: &mut Vm, _this: ObjRef) -> JsResult<String> {
         Ok("Mozilla".into())
@@ -813,10 +814,12 @@ impl NavigatorMethods for Imp {
         Ok("Netscape".into())
     }
     fn app_version(_vm: &mut Vm, _this: ObjRef) -> JsResult<String> {
-        Ok("5.0 (rustOmium)".into())
+        // The user agent without its leading `Mozilla/`, as browsers report it.
+        let ua = rustomium_base::user_agent();
+        Ok(ua.strip_prefix("Mozilla/").unwrap_or(&ua).to_owned())
     }
     fn platform(_vm: &mut Vm, _this: ObjRef) -> JsResult<String> {
-        Ok(String::new())
+        Ok(rustomium_base::navigator_platform().into())
     }
     fn product(_vm: &mut Vm, _this: ObjRef) -> JsResult<String> {
         Ok("Gecko".into())
@@ -839,11 +842,27 @@ impl NavigatorMethods for Imp {
     fn on_line(_vm: &mut Vm, _this: ObjRef) -> JsResult<bool> {
         Ok(true)
     }
+    // https://html.spec.whatwg.org/multipage/system-state.html#dom-navigator-cookieenabled
+    // (cookies are on; third-party contexts get none, like their requests).
     fn cookie_enabled(_vm: &mut Vm, _this: ObjRef) -> JsResult<bool> {
-        Ok(false)
+        Ok(true)
     }
     fn hardware_concurrency(_vm: &mut Vm, _this: ObjRef) -> JsResult<u64> {
         Ok(1)
+    }
+    // https://w3c.github.io/pointerevents/#dom-navigator-maxtouchpoints
+    // (no touch input is supported).
+    fn max_touch_points(_vm: &mut Vm, _this: ObjRef) -> JsResult<i32> {
+        Ok(0)
+    }
+    fn pdf_viewer_enabled(_vm: &mut Vm, _this: ObjRef) -> JsResult<bool> {
+        Ok(false)
+    }
+    fn java_enabled(_vm: &mut Vm, _this: ObjRef) -> JsResult<bool> {
+        Ok(false)
+    }
+    fn taint_enabled(_vm: &mut Vm, _this: ObjRef) -> JsResult<bool> {
+        Ok(false)
     }
 }
 

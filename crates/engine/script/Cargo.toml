@@ -19,5 +19,6 @@ rustomium-url.workspace = true
 oxide-js.workspace = true
 
 [dev-dependencies]
+rustomium-storage.workspace = true
 # Tests run pages with the full standard library, like the browser.
 oxide-js = { workspace = true, features = ["intl", "temporal"] }

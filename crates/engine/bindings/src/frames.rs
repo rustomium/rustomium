@@ -48,6 +48,7 @@ pub(crate) fn setup_window_realm(vm: &mut Vm, realm: RealmId) -> ObjRef {
     vm.realm = realm;
     let global = vm.current_realm().global;
     crate::rt::install::install_all(vm, global, crate::generated::INTERFACES);
+    crate::rt::install::install_all(vm, global, crate::dom::svg::INTERFACES);
     let proto = crate::rt::interface_proto(vm, &crate::generated::WINDOW_SPEC);
     let mut hd = HostData::new(&crate::generated::WINDOW_CLASS);
     hd.payload = Some(Box::new(crate::dom::events::EventTargetData::default()));

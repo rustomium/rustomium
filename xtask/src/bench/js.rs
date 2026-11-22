@@ -1,0 +1,336 @@
+//! JavaScript benchmark suites (Speedometer 3.1, JetStream 2.2,
+//! MotionMark 1.3.2): where they come from, and the scripts that start them
+//! and read their results, shared by the Chrome (CDP `Runtime.evaluate`)
+//! and rustOmium (`rustomium-webview` `evaluate_js`) drivers.
+
+use std::path::Path;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+/// A benchmark suite.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Suite {
+    pub(crate) id: &'static str,
+    pub(crate) name: &'static str,
+    /// Official upstream repository and branch.
+    pub(crate) repo: &'static str,
+    pub(crate) branch: &'static str,
+    pub(crate) license: &'static str,
+    /// Page under `suites/<id>/`.
+    pub(crate) path: &'static str,
+    /// Truthy once the suite's page is ready to start.
+    pub(crate) ready: &'static str,
+    /// Starts the run (must return promptly).
+    pub(crate) start: &'static str,
+    /// Returns `{state: "running"|"done"|"error", score?, progress?, message?}`.
+    pub(crate) poll: &'static str,
+    /// Unit of the score.
+    pub(crate) unit: &'static str,
+}
+
+pub(crate) const SUITES: &[Suite] = &[
+    Suite {
+        id: "speedometer3",
+        name: "Speedometer 3.1",
+        repo: "https://github.com/WebKit/Speedometer.git",
+        branch: "release/3.1",
+        license: "BSD-2-Clause (see LICENSE in the checkout)",
+        path: "index.html?startAutomatically=true",
+        ready: "!!globalThis.benchmarkClient",
+        start: "'auto-started'",
+        poll: r#"(() => { const c = globalThis.benchmarkClient;
+            if (!c) return {state: 'error', message: 'benchmarkClient missing'};
+            if (!c._hasResults) return {state: 'running', progress: `${c._finishedTestCount ?? 0}/${c.stepCount ?? '?'}`};
+            const s = c._metrics && c._metrics.Score;
+            if (!s) return {state: 'error', message: 'run failed (no Score metric)'};
+            return {state: 'done', score: s.mean, delta: s.delta};
+        })()"#,
+        unit: "runs/min",
+    },
+    Suite {
+        id: "jetstream2",
+        name: "JetStream 2.2",
+        repo: "https://github.com/WebKit/JetStream.git",
+        branch: "JetStream2.2",
+        license: "BSD-2-Clause and per-benchmark licences (see the checkout)",
+        path: "index.html",
+        ready: r#"(() => { const s = document.getElementById('status');
+            return !!s && (s.classList.contains('error') || !!s.querySelector('a') || /start/i.test(s.textContent)); })()"#,
+        start: r#"(() => { const s = document.getElementById('status');
+            if (s.classList.contains('error')) throw new Error(s.textContent.trim() + ` (typeof WebAssembly: ${typeof WebAssembly})`);
+            JetStream.start(); return 'started'; })()"#,
+        poll: r#"(() => { const r = document.getElementById('result-summary');
+            const s = document.getElementById('status');
+            if (s && s.classList.contains('error')) return {state: 'error', message: s.textContent.trim().slice(0, 300)};
+            if (r && r.classList.contains('done')) { const e = r.querySelector('.score');
+                return {state: 'done', score: parseFloat(e ? e.textContent : r.textContent)}; }
+            const done = (JetStream.benchmarks || []).filter(b => b.endTime || b._endTime || (b.results && b.results.length)).length;
+            return {state: 'running', progress: `${done}/${(JetStream.benchmarks || []).length}`, message: s ? s.textContent.trim().slice(0, 120) : ''};
+        })()"#,
+        unit: "score",
+    },
+    Suite {
+        id: "motionmark",
+        name: "MotionMark 1.3.2",
+        repo: "https://github.com/WebKit/MotionMark.git",
+        branch: "motionmark-release-1.3.2",
+        license: "BSD-2-Clause (see LICENSE in the checkout)",
+        path: "MotionMark/index.html",
+        ready: "typeof benchmarkController !== 'undefined' && typeof Suites !== 'undefined' && typeof benchmarkRunnerClient !== 'undefined'",
+        start: r#"(() => { window.__mmDone = false;
+            const orig = benchmarkRunnerClient.didFinishLastIteration;
+            benchmarkRunnerClient.didFinishLastIteration = function () { window.__mmDone = true;
+                try { orig.call(this); } catch (e) { window.__mmErr = String(e); } };
+            benchmarkController.startBenchmark(); return 'started'; })()"#,
+        poll: r#"(() => { if (window.__mmDone) { const r = benchmarkRunnerClient.results;
+                return {state: 'done', score: r ? r.score : null, message: window.__mmErr || ''}; }
+            return {state: 'running', progress: document.body.className}; })()"#,
+        unit: "score",
+    },
+];
+
+/// Clones the suites that are missing into `dir` (shallow, official
+/// upstream branches). Returns one message per suite.
+pub(crate) fn fetch_suites(dir: &Path) -> Vec<(String, Result<(), String>)> {
+    let _ = std::fs::create_dir_all(dir);
+    SUITES
+        .iter()
+        .map(|s| {
+            let target = dir.join(s.id);
+            if target
+                .join(s.path.split('?').next().unwrap_or(s.path))
+                .is_file()
+            {
+                return (s.id.to_owned(), Ok(()));
+            }
+            eprintln!(
+                "xtask bench: downloading {} from {} (branch {})",
+                s.name, s.repo, s.branch
+            );
+            let _ = std::fs::remove_dir_all(&target);
+            let ok = Command::new("git")
+                .args([
+                    "clone", "--quiet", "--depth", "1", "--branch", s.branch, s.repo,
+                ])
+                .arg(&target)
+                .status()
+                .map_err(|e| format!("cannot run git: {e}"))
+                .and_then(|st| {
+                    if st.success() {
+                        Ok(())
+                    } else {
+                        Err(format!("git clone failed ({st})"))
+                    }
+                });
+            (s.id.to_owned(), ok)
+        })
+        .collect()
+}
+
+/// One suite run's outcome.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SuiteResult {
+    pub(crate) completed: bool,
+    pub(crate) score: Option<f64>,
+    pub(crate) seconds: f64,
+    pub(crate) message: String,
+    pub(crate) progress: String,
+}
+
+impl SuiteResult {
+    pub(crate) fn to_json(&self) -> Value {
+        json!({
+            "completed": self.completed,
+            "score": self.score,
+            "seconds": (self.seconds * 10.0).round() / 10.0,
+            "message": self.message,
+            "last_progress": self.progress,
+        })
+    }
+
+    pub(crate) fn failed(message: impl Into<String>, seconds: f64) -> SuiteResult {
+        SuiteResult {
+            completed: false,
+            score: None,
+            seconds,
+            message: message.into(),
+            progress: String::new(),
+        }
+    }
+}
+
+/// Drives a suite through `eval` (a JS evaluation function with a timeout)
+/// once its page has loaded: waits for `ready`, runs `start`, polls `poll`.
+pub(crate) fn drive(
+    suite: &Suite,
+    timeout: Duration,
+    interval: Duration,
+    eval: &mut dyn FnMut(&str, Duration) -> Result<Value, String>,
+) -> SuiteResult {
+    let start = Instant::now();
+    let deadline = start + timeout;
+    let secs = || start.elapsed().as_secs_f64();
+    // Ready.
+    loop {
+        match eval(suite.ready, Duration::from_secs(30)) {
+            Ok(v) if truthy(&v) => break,
+            Ok(_) => {}
+            Err(e) if Instant::now() > deadline => {
+                return SuiteResult::failed(format!("not ready: {e}"), secs());
+            }
+            Err(_) => {}
+        }
+        if Instant::now() > deadline {
+            return SuiteResult::failed(
+                "timed out waiting for the suite page to become ready",
+                secs(),
+            );
+        }
+        std::thread::sleep(interval / 4);
+    }
+    if let Err(e) = eval(suite.start, Duration::from_secs(60)) {
+        return SuiteResult::failed(format!("start failed: {e}"), secs());
+    }
+    let mut progress = String::new();
+    let mut last_report = Instant::now();
+    loop {
+        std::thread::sleep(interval);
+        match eval(suite.poll, Duration::from_secs(120)) {
+            Ok(v) => {
+                if let Some(p) = v.get("progress").and_then(Value::as_str) {
+                    progress = p.to_owned();
+                }
+                match v.get("state").and_then(Value::as_str) {
+                    Some("done") => {
+                        let score = v
+                            .get("score")
+                            .and_then(Value::as_f64)
+                            .filter(|s| s.is_finite() && *s > 0.0);
+                        return SuiteResult {
+                            completed: score.is_some(),
+                            score,
+                            seconds: secs(),
+                            message: match score {
+                                Some(_) => v
+                                    .get("message")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_owned(),
+                                None => format!("finished without a valid score: {v}"),
+                            },
+                            progress,
+                        };
+                    }
+                    Some("error") => {
+                        let mut r = SuiteResult::failed(
+                            v.get("message")
+                                .and_then(Value::as_str)
+                                .unwrap_or("error")
+                                .to_owned(),
+                            secs(),
+                        );
+                        r.progress = progress;
+                        return r;
+                    }
+                    _ => {}
+                }
+            }
+            Err(e) => {
+                if Instant::now() > deadline {
+                    let mut r = SuiteResult::failed(format!("poll failed: {e}"), secs());
+                    r.progress = progress;
+                    return r;
+                }
+            }
+        }
+        if last_report.elapsed() > Duration::from_secs(30) {
+            eprintln!(
+                "xtask bench:   {} running {:.0}s, progress {progress}",
+                suite.id,
+                secs()
+            );
+            last_report = Instant::now();
+        }
+        if Instant::now() > deadline {
+            let mut r =
+                SuiteResult::failed(format!("timed out after {}s", timeout.as_secs()), secs());
+            r.progress = progress;
+            return r;
+        }
+    }
+}
+
+fn truthy(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
+        Value::String(s) => !s.is_empty(),
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drive_reads_scores_and_errors() {
+        let suite = &SUITES[0];
+        let mut polls = 0;
+        let r = drive(
+            suite,
+            Duration::from_secs(30),
+            Duration::from_millis(1),
+            &mut |script, _| {
+                if script == suite.ready {
+                    return Ok(json!(true));
+                }
+                if script == suite.start {
+                    return Ok(json!("ok"));
+                }
+                polls += 1;
+                Ok(if polls < 2 {
+                    json!({"state": "running", "progress": "1/2"})
+                } else {
+                    json!({"state": "done", "score": 12.5})
+                })
+            },
+        );
+        assert!(r.completed);
+        assert_eq!(r.score, Some(12.5));
+        assert_eq!(r.progress, "1/2");
+
+        let r = drive(
+            suite,
+            Duration::from_secs(30),
+            Duration::from_millis(1),
+            &mut |script, _| {
+                if script == suite.poll {
+                    Ok(json!({"state": "error", "message": "no WebAssembly"}))
+                } else {
+                    Ok(json!(1))
+                }
+            },
+        );
+        assert!(!r.completed);
+        assert_eq!(r.message, "no WebAssembly");
+
+        let r = drive(
+            suite,
+            Duration::from_secs(30),
+            Duration::from_millis(1),
+            &mut |script, _| {
+                if script == suite.start {
+                    Err("ReferenceError: JetStream is not defined".into())
+                } else {
+                    Ok(json!(true))
+                }
+            },
+        );
+        assert!(r.message.starts_with("start failed"));
+        assert!(truthy(&json!("x")) && !truthy(&json!(0)) && !truthy(&Value::Null));
+    }
+}

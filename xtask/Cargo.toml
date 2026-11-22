@@ -25,8 +25,12 @@ rustomium-net = { workspace = true, features = ["http"] }
 rustomium-paint.workspace = true
 rustomium-renderer.workspace = true
 rustomium-script.workspace = true
+rustomium-bindings.workspace = true
+rustomium-storage.workspace = true
 rustomium-style.workspace = true
 rustomium-svg.workspace = true
 rustomium-text.workspace = true
 rustomium-url.workspace = true
+# `cargo xtask bench`: drives the JS suites through the embeddable web view (CPU only).
+rustomium-webview = { workspace = true, default-features = false, features = ["network", "intl", "temporal"] }
 serde_json = "1.0.154"

@@ -64,7 +64,7 @@ pub enum LengthUnit {
     Lh,
     /// `rlh`
     Rlh,
-    /// `vw` (and `svw`, `lvw`, `dvw`, `cqw`)
+    /// `vw` (and `svw`, `lvw`, `dvw`)
     Vw,
     /// `vh` (and variants)
     Vh,
@@ -76,6 +76,18 @@ pub enum LengthUnit {
     Vi,
     /// `vb` (and variants)
     Vb,
+    /// `cqw` (container query width; CSS Conditional 5 §9)
+    Cqw,
+    /// `cqh`
+    Cqh,
+    /// `cqi`
+    Cqi,
+    /// `cqb`
+    Cqb,
+    /// `cqmin`
+    Cqmin,
+    /// `cqmax`
+    Cqmax,
 }
 
 impl LengthUnit {
@@ -102,11 +114,16 @@ impl LengthUnit {
             "ric" => return Some(LengthUnit::Ric),
             "lh" => return Some(LengthUnit::Lh),
             "rlh" => return Some(LengthUnit::Rlh),
+            "cqw" => return Some(LengthUnit::Cqw),
+            "cqh" => return Some(LengthUnit::Cqh),
+            "cqi" => return Some(LengthUnit::Cqi),
+            "cqb" => return Some(LengthUnit::Cqb),
+            "cqmin" => return Some(LengthUnit::Cqmin),
+            "cqmax" => return Some(LengthUnit::Cqmax),
             s => s
                 .strip_prefix("sv")
                 .or_else(|| s.strip_prefix("lv"))
                 .or_else(|| s.strip_prefix("dv"))
-                .or_else(|| s.strip_prefix("cq"))
                 .or_else(|| s.strip_prefix('v'))?,
         };
         Some(match base {
@@ -153,6 +170,11 @@ pub struct Context {
     pub viewport_width: Px,
     /// Viewport height.
     pub viewport_height: Px,
+    /// Content-box width of the nearest container with inline-size (or
+    /// size) containment (`cqw`, `cqi`); `None`: the small viewport.
+    pub container_width: Option<Px>,
+    /// Content-box height of the nearest size container (`cqh`, `cqb`).
+    pub container_height: Option<Px>,
 }
 
 impl Default for Context {
@@ -164,6 +186,8 @@ impl Default for Context {
             root_line_height: 19.2,
             viewport_width: 800.0,
             viewport_height: 600.0,
+            container_width: None,
+            container_height: None,
         }
     }
 }
@@ -192,6 +216,21 @@ impl Length {
             LengthUnit::Vh | LengthUnit::Vb => v * ctx.viewport_height / 100.0,
             LengthUnit::Vmin => v * ctx.viewport_width.min(ctx.viewport_height) / 100.0,
             LengthUnit::Vmax => v * ctx.viewport_width.max(ctx.viewport_height) / 100.0,
+            LengthUnit::Cqw | LengthUnit::Cqi => {
+                v * ctx.container_width.unwrap_or(ctx.viewport_width) / 100.0
+            }
+            LengthUnit::Cqh | LengthUnit::Cqb => {
+                v * ctx.container_height.unwrap_or(ctx.viewport_height) / 100.0
+            }
+            LengthUnit::Cqmin | LengthUnit::Cqmax => {
+                let w = ctx.container_width.unwrap_or(ctx.viewport_width);
+                let h = ctx.container_height.unwrap_or(ctx.viewport_height);
+                v * if self.unit == LengthUnit::Cqmin {
+                    w.min(h)
+                } else {
+                    w.max(h)
+                } / 100.0
+            }
         };
         if px.is_finite() {
             px

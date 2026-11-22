@@ -114,6 +114,11 @@ pub(crate) fn intrinsic_sizes(ctx: &mut LayoutContext<'_>, id: BoxId) -> Intrins
 pub(crate) fn content_sizes(ctx: &mut LayoutContext<'_>, id: BoxId) -> IntrinsicSizes {
     let b = ctx.tree.get(id);
     let style = b.style.clone();
+    // Size and inline-size containment (`container-type`): the inline
+    // size is determined as if the box were empty (CSS Containment 2 §3).
+    if style.container.ty.is_container() && !matches!(b.kind, BoxKind::Replaced(_)) {
+        return IntrinsicSizes { min: 0.0, max: 0.0 };
+    }
     match &b.kind {
         BoxKind::Replaced(r) => {
             let at = |width: f32| {

@@ -173,6 +173,8 @@ pub struct Vm {
     /// Remaining steps before [`Halt::StepLimit`] (`u64::MAX` = unlimited).
     pub steps_left: u64,
     pub(crate) interrupt: Arc<AtomicBool>,
+    /// The opt-in sampling profiler (see [`Vm::enable_profiler`]).
+    pub(crate) profiler: Option<Box<crate::stack::Profiler>>,
     pub(crate) stack_base: usize,
     /// Maximum native stack (bytes) used by nested calls before a
     /// RangeError.
@@ -203,6 +205,11 @@ pub struct Vm {
     /// thrown by a `throw` statement (for hosts reporting uncaught
     /// exceptions).
     pub last_throw_stack: Option<Box<crate::stack::ErrorStack>>,
+    /// Whether promises rejected without a handler are recorded (see
+    /// [`Vm::take_unhandled_rejections`]). Off by default.
+    pub track_rejections: bool,
+    /// Rejected promises without a handler, not yet taken by the host.
+    pub(crate) unhandled_rejections: Vec<Value>,
 }
 
 impl std::fmt::Debug for Vm {
@@ -247,6 +254,7 @@ impl Vm {
             printed: Vec::new(),
             steps_left: u64::MAX,
             interrupt: Arc::new(AtomicBool::new(false)),
+            profiler: None,
             stack_base: stack_position(),
             stack_limit: 4 * 1024 * 1024,
             max_frames: 20_000,
@@ -261,6 +269,8 @@ impl Vm {
             gc_hooks: None,
             embedder: None,
             last_throw_stack: None,
+            track_rejections: false,
+            unhandled_rejections: Vec::new(),
         }
     }
 
@@ -456,6 +466,7 @@ impl Vm {
             jobs,
             modules,
             host_data,
+            unhandled_rejections,
             ..
         } = self;
         let mut collection = heap.begin_collection(|t| {
@@ -474,7 +485,7 @@ impl Vm {
             for v in persistent.iter() {
                 trace_value(v, t);
             }
-            for v in host_data.values() {
+            for v in host_data.values().chain(unhandled_rejections.iter()) {
                 trace_value(v, t);
             }
             for j in jobs.iter() {
@@ -511,19 +522,51 @@ impl Vm {
                 m.trace(t);
             }
         });
+        // Fix-point over the embedder's external references and the
+        // ephemeron tables (WeakMap / WeakSet): a weak entry's value is
+        // marked once its key is found reachable.
+        let mut weak = Vec::new();
+        let mut to_mark = Vec::new();
         loop {
+            let mut progress = false;
             let ids = collection.take_externals();
-            if ids.is_empty() {
-                break;
-            }
-            match hooks.as_mut() {
-                Some(h) => collection.with_tracer(|t| {
+            if !ids.is_empty()
+                && let Some(h) = hooks.as_mut()
+            {
+                collection.with_tracer(|t| {
                     h.trace_external(&ids, &mut GcMarker { tracer: t });
-                }),
-                None => break,
+                });
+                progress = true;
+            }
+            weak.extend(collection.take_weak_containers());
+            for &w in &weak {
+                if let Some(Cell::Object(o)) = collection.heap().try_get(w)
+                    && let ObjectKind::WeakMap(m) = &o.kind
+                {
+                    for (k, v) in m.entries.iter().flatten() {
+                        let key_live = match k {
+                            Value::Object(k) => collection.is_marked(k.0),
+                            // Symbols are not heap cells.
+                            _ => true,
+                        };
+                        if key_live
+                            && let Value::Object(v) = v
+                            && !collection.is_marked(v.0)
+                        {
+                            to_mark.push(v.0);
+                        }
+                    }
+                }
+            }
+            for h in to_mark.drain(..) {
+                progress |= collection.mark(h);
+            }
+            if !progress {
+                break;
             }
         }
         collection.finish();
+        self.sweep_weak_containers(&weak);
         if let Some(h) = hooks.as_mut() {
             let heap = &self.heap;
             h.after_collection(&|o: ObjRef| matches!(heap.try_get(o.0), Some(Cell::Object(_))));
@@ -532,16 +575,73 @@ impl Vm {
         self.gc_count += 1;
     }
 
+    /// Removes the entries of the (live) ephemeron tables `weak` whose key
+    /// was just collected, compacting tables with many tombstones (weak
+    /// collections are not iterable, so entry positions may change).
+    fn sweep_weak_containers(&mut self, weak: &[oxide_js_gc::Handle]) {
+        for &w in weak {
+            let dead: Vec<usize> = match self.heap.try_get(w) {
+                Some(Cell::Object(o)) => match &o.kind {
+                    ObjectKind::WeakMap(m) | ObjectKind::WeakSet(m) => m
+                        .entries
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, e)| match e {
+                            Some((Value::Object(k), _)) if !self.heap.contains(k.0) => Some(i),
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            let Cell::Object(o) = self.heap.get_mut(w) else {
+                continue;
+            };
+            let (ObjectKind::WeakMap(m) | ObjectKind::WeakSet(m)) = &mut o.kind else {
+                continue;
+            };
+            for i in dead {
+                if let Some((k, _)) = m.entries[i].take() {
+                    m.index.remove(&crate::object::MapKey::from_value(&k));
+                    m.size -= 1;
+                }
+            }
+            if m.entries.len() > 16 && m.entries.len() > 2 * m.size {
+                m.entries.retain(Option::is_some);
+                m.index.clear();
+                for (i, e) in m.entries.iter().enumerate() {
+                    if let Some((k, _)) = e {
+                        m.index.insert(crate::object::MapKey::from_value(k), i);
+                    }
+                }
+            }
+        }
+    }
+
     /// Safepoint: collects if the heap asks for it.
     pub(crate) fn maybe_gc(&mut self) {
         if self.heap.should_collect() {
-            self.collect_garbage();
+            if self.profiler.is_some() {
+                let t = std::time::Instant::now();
+                self.collect_garbage();
+                if let Some(p) = &mut self.profiler {
+                    p.gc_count += 1;
+                    p.gc_nanos += t.elapsed().as_nanos() as u64;
+                }
+            } else {
+                self.collect_garbage();
+            }
         }
     }
 
     /// Checks the step budget and interrupt flag.
     pub(crate) fn check_halt(&mut self) -> JsResult<()> {
         if self.interrupt.load(Ordering::Relaxed) {
+            if self.profiler.is_some() && self.take_profile_sample() {
+                self.interrupt.store(false, Ordering::Relaxed);
+                return Ok(());
+            }
             return Err(Throw::Halt(Halt::Interrupted));
         }
         Ok(())
@@ -556,10 +656,7 @@ impl Vm {
             }
             self.steps_left -= n;
         }
-        if self.interrupt.load(Ordering::Relaxed) {
-            return Err(Throw::Halt(Halt::Interrupted));
-        }
-        Ok(())
+        self.check_halt()
     }
 
     /// Native stack guard: RangeError when nested too deeply.
@@ -662,7 +759,11 @@ impl Vm {
 
     /// Creates and returns a throw completion of a new error.
     pub fn throw_error(&mut self, ty: ErrorType, msg: &str) -> Throw {
-        Throw::Value(self.make_error(ty, msg))
+        let e = self.make_error(ty, msg);
+        if self.profiler.is_some() {
+            self.profile_throw(&e);
+        }
+        Throw::Value(e)
     }
 
     /// `throw new TypeError(msg)`.

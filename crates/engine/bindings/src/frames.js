@@ -28,7 +28,10 @@
       return ['p', value];
     }
     if (t === 'symbol') throw fail('Symbol values cannot be cloned.', 'DataCloneError');
-    if (memory.has(value)) return ['ref', memory.get(value)];
+    if (memory.has(value)) {
+      const m = memory.get(value);
+      return Array.isArray(m) ? m : ['ref', m];
+    }
     const id = memory.size;
     memory.set(value, id);
     if (t === 'function') throw fail('A function could not be cloned.', 'DataCloneError');
@@ -86,6 +89,7 @@
   function deserialize(rec, memory) {
     const kind = rec[0];
     if (kind === 'p') return rec[1];
+    if (kind === 'xport') return memory.get('ports')[rec[1]];
     if (kind === 'ref') return memory.get(rec[1]);
     const id = rec[1];
     let out;
@@ -193,35 +197,72 @@
 
   // ------------------------------------------------------------ postMessage
 
-  function postMessageTo(win, message, options) {
+  // postMessage(message, targetOrigin, transfer) and
+  // postMessage(message, { targetOrigin, transfer }). Windows of a page share
+  // one agent, so transferred MessagePorts are handed over as they are;
+  // transferred ArrayBuffers are detached.
+  function postMessageTo(win, message, options, transferArg) {
     let targetOrigin = '/';
+    let transfer = transferArg;
     if (typeof options === 'string') targetOrigin = options;
-    else if (options && typeof options === 'object' && options.targetOrigin !== undefined) targetOrigin = String(options.targetOrigin);
-    else if (options !== undefined && options !== null && typeof options !== 'object') targetOrigin = String(options);
-    const payload = serialize(message, new Map());
-    N.post(win, payload, targetOrigin);
+    else if (options && typeof options === 'object') {
+      if (options.targetOrigin !== undefined) targetOrigin = String(options.targetOrigin);
+      if (options.transfer !== undefined) transfer = options.transfer;
+    } else if (options !== undefined && options !== null) targetOrigin = String(options);
+    const ports = [];
+    const buffers = [];
+    if (transfer !== undefined && transfer !== null) {
+      if (typeof transfer !== 'object' || typeof transfer[Symbol.iterator] !== 'function') {
+        throw new TypeError("Failed to execute 'postMessage' on 'Window': The provided value cannot be converted to a sequence.");
+      }
+      for (const t of transfer) {
+        // Ports of any realm of the page (an iframe's postMessage gets the
+        // parent's ports).
+        if (toStr.call(t) === '[object MessagePort]') {
+          if (ports.includes(t)) throw fail('Message port is a duplicate of an earlier port.', 'DataCloneError');
+          ports.push(t);
+        } else if (toStr.call(t) === '[object ArrayBuffer]') {
+          if (buffers.includes(t)) throw fail('ArrayBuffer is a duplicate of an earlier ArrayBuffer.', 'DataCloneError');
+          buffers.push(t);
+        } else {
+          throw fail('Value does not have a transferable type.', 'DataCloneError');
+        }
+      }
+    }
+    const memory = new Map();
+    ports.forEach((p, i) => memory.set(p, ['xport', i]));
+    const record = serialize(message, memory);
+    for (const b of buffers) { try { b.transfer(); } catch (e) { /* already detached */ } }
+    N.post(win, ports.length ? { record, ports } : record, targetOrigin);
   }
 
   // Window is a [Global] interface: its operations live on the global.
   def(G, 'postMessage', {
-    value: function postMessage(message, options) {
+    value: function postMessage(message, options, transfer) {
       if (arguments.length < 1) throw new TypeError("Failed to execute 'postMessage' on 'Window': 1 argument required");
-      postMessageTo(this, message, options);
+      postMessageTo(this, message, options, transfer);
     },
     writable: true,
   });
 
   N.registerRealmHook('receiveMessage', (payload, origin, source) => {
     let data;
+    let ports = [];
     try {
-      data = deserialize(payload, new Map());
+      const memory = new Map();
+      if (!Array.isArray(payload)) {
+        ports = payload.ports;
+        memory.set('ports', ports);
+        payload = payload.record;
+      }
+      data = deserialize(payload, memory);
     } catch (e) {
       const err = new MessageEvent('messageerror', { origin, source: N.wrap(source) });
       N.trusted(err);
       N.dispatch(G, err);
       return;
     }
-    const ev = new MessageEvent('message', { data, origin, source: N.wrap(source) });
+    const ev = new MessageEvent('message', { data, origin, source: N.wrap(source), ports });
     N.trusted(ev);
     N.dispatch(G, ev);
   });
@@ -268,9 +309,9 @@
     if (p) return p;
     const loc = locationWrapper(win);
     const fns = {
-      postMessage: function postMessage(message, options) {
+      postMessage: function postMessage(message, options, transfer) {
         if (arguments.length < 1) throw new TypeError("Failed to execute 'postMessage' on 'Window': 1 argument required");
-        postMessageTo(win, message, options);
+        postMessageTo(win, message, options, transfer);
       },
       close() {},
       focus() {},

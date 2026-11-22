@@ -1,18 +1,28 @@
 //! The rustOmium web browser.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
+// allowed only in `console` (Win32 calls)
+// No console window on Windows; command-line modes attach to the terminal
+// that started them (see `console`).
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod clipboard;
+mod console;
+mod crash;
+mod downloads;
 mod fixup;
 mod headless;
 mod history;
+mod passwords;
 mod process;
+mod profile;
 mod tab;
 mod window;
 
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use rustomium_gfx::RenderPath;
 use rustomium_ui::{ScreenshotOptions, Theme, render_screenshot};
 
 const USAGE: &str = "\
@@ -33,16 +43,35 @@ options:
   --height <px>          screenshot height in logical pixels (default 800)
   --scale <factor>       screenshot device scale factor (default 1)
   --dark                 use the dark theme (and prefers-color-scheme: dark)
-  --search-url <tmpl>    search provider URL with %s for the query
-                         (default https://duckduckgo.com/?q=%s; env RUSTOMIUM_SEARCH_URL)
+  --search-url <tmpl>    search provider URL with %s for the query, for this run
+                         (env RUSTOMIUM_SEARCH_URL; overrides the profile's choice)
+  --search-engine <name> choose and save the search engine: google, duckduckgo, bing,
+                         brave, startpage, ecosia, or an https:// template with %s
+  --profile <dir>        use (and lock) this profile directory instead of the default
+                         (portable mode: a `portable` file next to the executable
+                         keeps the profile in <exe dir>/Data)
+  --incognito            private session: nothing is written to disk
+  --disk-cache-dir <dir> with --screenshot <url>: use (and fill) an HTTP disk cache in <dir>
+                         (windows use the profile's cache)
   --disable-javascript   do not run page scripts (<noscript> content shows)
   --enable-logging       print page console messages and script errors to stderr
+  --script-timeout <ms>  stop a page script task after <ms> (default 30000 in windows,
+                         where a page-is-slow notice shows after 5 s; 15000 headless;
+                         env RUSTOMIUM_SCRIPT_TIMEOUT_MS / RUSTOMIUM_SCRIPT_SLOW_MS override)
   --single-process       run renderers and the network service on threads of the
                          browser process (debugging; no sandbox, no process isolation)
   --no-sandbox           separate processes without the OS sandbox (debugging)
   --native-frame         use the platform title bar instead of tabs in the title bar
   --custom-frame         draw tabs in the title bar (default on Windows and Linux)
-  --exit-after <ms>      close the window after <ms> milliseconds (for testing)";
+  --exit-after <ms>      close the window after <ms> milliseconds (for testing)
+  --disable-gpu          render the window on the CPU (also RUSTOMIUM_GPU=cpu; RUSTOMIUM_GPU=
+                         gpu|warp|auto restricts the GPU adapters tried before the CPU)
+  --bench-json           with --screenshot <url>: print load timings as one JSON line
+                         on stdout (used by `cargo xtask bench`)
+  --bench-tab <url>      with --screenshot <url>: also load <url> in another renderer
+                         (repeatable; memory benchmarks)
+  --bench-hold <ms>      with --screenshot <url>: keep all processes alive for <ms>
+                         after loading, before shutting down (memory benchmarks)";
 
 /// Parsed command line.
 #[derive(Debug, Default)]
@@ -64,6 +93,15 @@ struct Args {
     single_process: bool,
     no_sandbox: bool,
     enable_logging: bool,
+    disable_gpu: bool,
+    bench_json: bool,
+    bench_tabs: Vec<String>,
+    bench_hold_ms: Option<u64>,
+    profile: Option<String>,
+    incognito: bool,
+    search_engine: Option<String>,
+    script_timeout_ms: Option<u64>,
+    disk_cache_dir: Option<String>,
     url: Option<String>,
 }
 
@@ -97,10 +135,21 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "--full-page" => out.full_page = true,
             "--timeout" => out.timeout_ms = parse_num(&value(arg)?, arg)?,
             "--search-url" => out.search_url = Some(value(arg)?),
+            "--search-engine" => out.search_engine = Some(value(arg)?),
+            "--profile" => out.profile = Some(value(arg)?),
+            "--incognito" | "--private" => out.incognito = true,
+            "--disk-cache-dir" => out.disk_cache_dir = Some(value(arg)?),
             "--disable-javascript" => out.disable_javascript = true,
             "--enable-logging" => out.enable_logging = true,
+            "--script-timeout" => {
+                out.script_timeout_ms = Some(parse_num::<u64>(&value(arg)?, arg)?.max(1));
+            }
+            "--disable-gpu" => out.disable_gpu = true,
             "--single-process" => out.single_process = true,
             "--no-sandbox" => out.no_sandbox = true,
+            "--bench-json" => out.bench_json = true,
+            "--bench-tab" => out.bench_tabs.push(value(arg)?),
+            "--bench-hold" => out.bench_hold_ms = Some(parse_num(&value(arg)?, arg)?),
             s if s.starts_with('-') => return Err(format!("unknown option {s}")),
             s => out.url = Some(s.to_owned()),
         }
@@ -112,6 +161,13 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         return Err("scale must be between 0.25 and 8".into());
     }
     Ok(out)
+}
+
+impl Args {
+    /// A command-line mode, whose output belongs in the terminal.
+    fn is_cli(&self) -> bool {
+        self.version || self.help || self.screenshot.is_some() || self.enable_logging
+    }
 }
 
 fn parse_num<T: std::str::FromStr>(s: &str, name: &str) -> Result<T, String> {
@@ -127,33 +183,85 @@ fn main() -> ExitCode {
     if let Some(code) = process::child_main(&raw) {
         return code;
     }
-    let args = match parse_args(&raw) {
+    let parsed = parse_args(&raw);
+    crash::init(parsed.as_ref().map_or(true, Args::is_cli));
+    crash::run(|| browser_main(start, parsed))
+}
+
+fn browser_main(start: Instant, parsed: Result<Args, String>) -> ExitCode {
+    let args = match parsed {
         Ok(a) => a,
         Err(e) => {
             eprintln!("rustomium: {e}\n\n{USAGE}");
+            crash::notify(&format!("rustomium: {e}\n\n{USAGE}"), true);
             return ExitCode::FAILURE;
         }
     };
     if args.version {
-        println!("{}", rustomium_base::product_token());
+        let version = format!(
+            "{}/{}",
+            rustomium_base::PRODUCT_NAME,
+            env!("CARGO_PKG_VERSION")
+        );
+        println!("{version}");
+        crash::notify(&version, false);
         return ExitCode::SUCCESS;
     }
     if args.help {
         println!("{USAGE}");
+        crash::notify(USAGE, false);
         return ExitCode::SUCCESS;
     }
-    process::init(args.single_process, !args.no_sandbox);
+    let mut limits = if args.screenshot.is_some() {
+        rustomium_renderer::ScriptLimits::HEADLESS
+    } else {
+        rustomium_renderer::ScriptLimits::INTERACTIVE
+    };
+    if let Some(ms) = args.script_timeout_ms {
+        limits.hard = Duration::from_millis(ms);
+    }
+    rustomium_renderer::set_script_limits(limits);
+    process::init(
+        args.single_process,
+        !args.no_sandbox,
+        args.enable_logging,
+        limits,
+    );
     let theme = if args.dark {
         Theme::dark()
     } else {
         Theme::light()
     };
-    let search_template = args
+    let search_override = args
         .search_url
         .clone()
         .or_else(|| std::env::var("RUSTOMIUM_SEARCH_URL").ok())
-        .filter(|t| !t.trim().is_empty())
-        .unwrap_or_else(|| fixup::DEFAULT_SEARCH_TEMPLATE.to_owned());
+        .filter(|t| !t.trim().is_empty());
+    if args.screenshot.is_none() {
+        // The windowed browser runs on a profile (locked for this process).
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+        let chosen = rustomium_features::profile::resolve(
+            args.profile.as_ref().map(std::path::PathBuf::from),
+            args.incognito,
+            exe_dir.as_deref(),
+        );
+        if let Err(e) = profile::init(
+            chosen,
+            args.search_engine.as_deref(),
+            search_override.clone(),
+        ) {
+            eprintln!("rustomium: {e}");
+            crash::notify(&format!("rustomium: {e}"), true);
+            return ExitCode::FAILURE;
+        }
+    }
+    let search_template = profile::search_template(
+        search_override
+            .as_deref()
+            .unwrap_or(fixup::DEFAULT_SEARCH_TEMPLATE),
+    );
     let renderer = rustomium_renderer::RendererOptions {
         system_fonts: true,
         javascript: !args.disable_javascript,
@@ -177,6 +285,12 @@ fn main() -> ExitCode {
             custom_frame: args.custom_frame.unwrap_or(true),
             timeout: Duration::from_millis(args.timeout_ms.max(1)),
             renderer,
+            bench: headless::BenchHooks {
+                json: args.bench_json,
+                tabs: args.bench_tabs.clone(),
+                hold: args.bench_hold_ms.map(Duration::from_millis),
+            },
+            disk_cache: args.disk_cache_dir.as_ref().map(std::path::PathBuf::from),
         });
     }
     if let Some(path) = &args.screenshot {
@@ -201,10 +315,21 @@ fn main() -> ExitCode {
             }
         };
     }
+    // First run of a profile: the search engine choice screen.
+    let url = url.or_else(|| profile::wants_welcome().then(|| "rustomium://welcome/".to_owned()));
     let custom_frame = args
         .custom_frame
         .unwrap_or(cfg!(any(target_os = "windows", target_os = "linux")));
-    window::run(window::WindowOptions {
+    let render_path = if args.disable_gpu {
+        RenderPath::Cpu
+    } else {
+        let env = std::env::var("RUSTOMIUM_GPU").unwrap_or_default();
+        RenderPath::parse(&env).unwrap_or_else(|| {
+            eprintln!("rustomium: ignoring RUSTOMIUM_GPU={env:?} (use auto, gpu, warp or cpu)");
+            RenderPath::Auto
+        })
+    };
+    let code = window::run(window::WindowOptions {
         start,
         theme,
         custom_frame,
@@ -212,7 +337,10 @@ fn main() -> ExitCode {
         url,
         search_template,
         renderer,
-    })
+        render_path,
+    });
+    profile::shutdown();
+    crash::window_exit(code)
 }
 
 #[cfg(test)]
@@ -281,6 +409,25 @@ mod tests {
         assert!(a.single_process && a.no_sandbox);
         let a = args(&[]).expect("valid");
         assert!(!a.single_process && !a.no_sandbox);
+    }
+
+    #[test]
+    fn bench_options() {
+        let a = args(&[
+            "--bench-json",
+            "--bench-tab",
+            "a.html",
+            "--bench-tab",
+            "b.html",
+            "--bench-hold",
+            "500",
+            "x.html",
+        ])
+        .expect("valid");
+        assert!(a.bench_json);
+        assert_eq!(a.bench_tabs, ["a.html", "b.html"]);
+        assert_eq!(a.bench_hold_ms, Some(500));
+        assert!(args(&["--bench-hold", "soon"]).is_err());
     }
 
     #[test]

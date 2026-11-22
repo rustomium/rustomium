@@ -30,8 +30,10 @@
 // Without HTTP, the cookie jar, CORS helpers and the HTTP client slot are unused.
 #![cfg_attr(not(feature = "http"), allow(dead_code))]
 
+mod cache_service;
 mod client;
 pub mod config;
+mod cookie_sync;
 pub mod cookies;
 pub mod cors;
 pub mod data_url;
@@ -46,6 +48,7 @@ mod http;
 #[cfg(not(feature = "http"))]
 #[path = "http_stub.rs"]
 mod http;
+pub mod http_cache;
 pub mod mime;
 pub mod protocol;
 mod scheme;
@@ -53,12 +56,15 @@ mod service;
 pub mod site_lock;
 
 pub use client::{
-    ConnectionWatcher, FetchEvent, FetchHandle, NetClient, Response, SchemeHandler, fetch,
+    ConnectionWatcher, CookieSink, FetchEvent, FetchHandle, HttpCacheStore, NetClient, Response,
+    SCRIPT_COOKIE_TIMEOUT, SchemeHandler, fetch,
 };
 pub use config::{NetConfig, default_user_agent};
+pub use cookies::ScriptCookie;
 pub use error::NetError;
 pub use fetch::MAX_REDIRECTS;
 pub use headers::Headers;
+pub use http_cache::{CacheMode, CachedResponse};
 pub use mime::MimeType;
 pub use protocol::{
     ConnectionId, CredentialsMode, Destination, FetchRequest, FromNetwork, RedirectMode, RequestId,

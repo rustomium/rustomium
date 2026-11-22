@@ -50,6 +50,9 @@ pub(crate) struct PageState {
     duration: f64,
     pub(crate) status: Option<String>,
     pub(crate) link: bool,
+    /// A non-blocking notice shown over the page (see
+    /// `BrowserShell::set_page_notice`).
+    pub(crate) notice: Option<String>,
     /// The cursor requested by the page (CSS `cursor`).
     pub(crate) cursor: CursorKind,
     /// The page's focused element uses the arrow keys and Space (a form
@@ -198,6 +201,24 @@ impl Widget for ContentView {
                 cx.list
                     .fill_rounded_rect(thumb, thumb.width() / 2.0, base.with_alpha(alpha));
             }
+        }
+        if let Some(notice) = &state.notice {
+            let style = cx.theme.text_style(13.0, FontWeight::NORMAL);
+            let max = (rect.width() - 48.0).max(80.0);
+            let shaped = cx.fonts.shape_truncated(notice, &style, max);
+            let h = 32.0;
+            let w = shaped.width.ceil() + 28.0;
+            let x0 = (rect.x0 + (rect.width() - w) / 2.0).max(rect.x0);
+            let y1 = rect.y1 - 16.0;
+            let r = Rect::new(x0, y1 - h, x0 + w, y1);
+            let p = &cx.theme.palette;
+            cx.list.fill(
+                Shape::RoundedRect(r, rustomium_gfx::CornerRadii::uniform(8.0)),
+                p.toolbar,
+            );
+            let baseline = baseline_in(r, &shaped);
+            cx.list
+                .text(&shaped, Point::new(r.x0 + 14.0, baseline), p.text);
         }
         if let Some(status) = &state.status {
             let style = cx.theme.text_style(12.0, FontWeight::NORMAL);

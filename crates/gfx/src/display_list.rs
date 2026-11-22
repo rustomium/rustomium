@@ -2,7 +2,7 @@
 //!
 //! The future paint crate (walking the fragment tree in CSS painting order)
 //! and the browser UI both emit a [`DisplayList`]. It is rendered by
-//! [`crate::CpuRenderer`] (headless/CI) or [`crate::GpuRenderer`] (windows),
+//! [`crate::CpuRenderer`] (headless/CI) or the window renderer,
 //! which share one encoder so both paths produce the same picture.
 //!
 //! Coordinates are logical pixels; the renderer applies the device scale factor.

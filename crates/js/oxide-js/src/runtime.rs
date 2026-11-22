@@ -12,7 +12,7 @@ use oxide_js_vm::vm::HostHooks;
 use oxide_js_vm::{ObjectKind, RealmId, Throw, Value as RawValue, Vm};
 
 use crate::context::sealed::Sealed;
-use crate::context::{CallContext, Context, Fail, enter, enter_keep_roots, throw_to_error};
+use crate::context::{CallContext, Context, Fail, enter, throw_to_error};
 use crate::error::JsError;
 use crate::handle::Registry;
 use crate::module::{ModuleLoader, into_vm_loader};
@@ -155,8 +155,11 @@ impl RuntimeBuilder {
             init_realm,
             print: Some(print_hook),
         });
+        let mark = vm.root_stack_mark();
         let realm = vm.create_realm();
         vm.realm = realm;
+        // The intrinsics are traced through the realm record.
+        vm.truncate_roots(mark);
         let mut rt = Runtime {
             vm,
             realm,
@@ -285,12 +288,13 @@ impl Runtime {
     /// Parses and evaluates a classic script, discarding the completion
     /// value. `file_name` is the referrer for dynamic `import()`.
     ///
-    /// Note: unlike [`Runtime::eval`], this keeps the evaluation's temporary
-    /// GC roots alive for the runtime's lifetime (the behaviour existing
-    /// embedders rely on); long-running embedders should prefer `eval`.
+    /// Like [`Runtime::eval`], the evaluation's temporary GC roots are
+    /// dropped when it returns: values the embedder keeps afterwards must be
+    /// held in handles ([`Value`], [`Object`]) or be reachable from the
+    /// global object.
     pub fn eval_script(&mut self, source: &str, file_name: &str) -> Result<(), JsError> {
         self.vm.script_path = file_name.to_owned();
-        enter_keep_roots(self, |vm, _| {
+        enter(self, |vm, _| {
             let realm = vm.realm;
             match vm.eval_script_in(source, realm) {
                 Ok(_) => Ok(()),
@@ -304,7 +308,7 @@ impl Runtime {
     /// formatted for a REPL (strings quoted).
     pub fn eval_to_string(&mut self, source: &str, file_name: &str) -> Result<String, JsError> {
         self.vm.script_path = file_name.to_owned();
-        enter_keep_roots(self, |vm, _| {
+        enter(self, |vm, _| {
             let realm = vm.realm;
             let v = match vm.eval_script_in(source, realm) {
                 Ok(v) => v,
@@ -373,7 +377,7 @@ impl Runtime {
     pub fn eval_module(&mut self, path: &Path, source: &str) -> Result<(), JsError> {
         crate::parse_module(source)?;
         let name = path.to_string_lossy().into_owned();
-        enter_keep_roots(self, |vm, _| {
+        enter(self, |vm, _| {
             let promise = vm.run_module(name, source)?;
             vm.run_jobs()?;
             if let RawValue::Object(p) = promise
@@ -389,9 +393,10 @@ impl Runtime {
     // ------------------------------------------------------------- jobs
 
     /// Runs pending promise jobs until the job queue is empty. Like
-    /// [`Runtime::eval_script`], temporaries created by the jobs stay rooted.
+    /// [`Runtime::eval_script`], temporaries created by the jobs are
+    /// unrooted when it returns.
     pub fn run_jobs(&mut self) -> Result<(), JsError> {
-        enter_keep_roots(self, |vm, _| Ok(vm.run_jobs()?))
+        enter(self, |vm, _| Ok(vm.run_jobs()?))
     }
 
     /// Runs jobs until `promise` settles; returns its value or its rejection

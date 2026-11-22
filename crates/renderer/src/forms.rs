@@ -386,6 +386,9 @@ pub(crate) fn paint_overlays(
     if let Some(f) = ui.focused.filter(|&f| dom.contains(f))
         && ui.focus_visible
         && let Some((b, abs)) = find_box(tree, f)
+        // `outline: none` (or any non-auto outline, painted with the box)
+        // replaces the focus ring.
+        && b.style.outline.style == rustomium_style::outline::OutlineStyle::Auto
     {
         let pal = widget::palette(&b.style, prefers_dark);
         let ring = if pal.dark {

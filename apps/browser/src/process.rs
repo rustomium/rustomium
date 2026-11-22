@@ -31,13 +31,47 @@ static MODEL: OnceLock<Model> = OnceLock::new();
 /// Stack of a child process's main thread.
 const CHILD_STACK_SIZE: usize = 8 * 1024 * 1024;
 
-/// Chooses the process model (once, at startup).
-pub(crate) fn init(single_process: bool, sandbox: bool) {
+/// The switch that makes child processes log (forwarded from the browser).
+const LOGGING_SWITCH: &str = "--enable-logging";
+
+/// The switch that passes the script time limits to renderer processes:
+/// `--script-limits=<hard ms>,<notice ms or 0>`.
+const SCRIPT_LIMITS_SWITCH: &str = "--script-limits=";
+
+/// Parses [`SCRIPT_LIMITS_SWITCH`]'s value.
+fn parse_script_limits(value: &str) -> Option<rustomium_renderer::ScriptLimits> {
+    let (hard, slow) = value.split_once(',')?;
+    let hard: u64 = hard.parse().ok()?;
+    let slow: u64 = slow.parse().ok()?;
+    Some(rustomium_renderer::ScriptLimits {
+        hard: std::time::Duration::from_millis(hard.max(1)),
+        slow_notice: (slow > 0).then(|| std::time::Duration::from_millis(slow)),
+    })
+}
+
+/// Chooses the process model (once, at startup). With `logging`, children
+/// report what they set up (such as the sandbox layers in force) on stderr.
+///
+/// `limits` are the renderers' script time limits, forwarded to renderer
+/// processes with [`SCRIPT_LIMITS_SWITCH`].
+pub(crate) fn init(
+    single_process: bool,
+    sandbox: bool,
+    logging: bool,
+    limits: rustomium_renderer::ScriptLimits,
+) {
     let model = if single_process {
         Model::SingleProcess
     } else {
         match OsProcessLauncher::current_exe() {
-            Ok(l) => Model::MultiProcess(l.sandboxed(sandbox)),
+            Ok(l) => {
+                let l = l.sandboxed(sandbox).arg(format!(
+                    "{SCRIPT_LIMITS_SWITCH}{},{}",
+                    limits.hard.as_millis(),
+                    limits.slow_notice.map_or(0, |d| d.as_millis())
+                ));
+                Model::MultiProcess(if logging { l.arg(LOGGING_SWITCH) } else { l })
+            }
             Err(e) => {
                 eprintln!(
                     "rustomium: cannot find the browser executable ({e}); single-process mode"
@@ -56,10 +90,13 @@ fn model() -> &'static Model {
 
 /// Starts the network service.
 pub(crate) fn launch_network(config: NetConfig) -> Result<NetClient, LaunchError> {
-    match model() {
+    let net = match model() {
         Model::SingleProcess => NetClient::launch(&ThreadLauncher::default(), config),
         Model::MultiProcess(launcher) => NetClient::launch(launcher, config),
-    }
+    }?;
+    // The profile's stored cookies (none for private profiles).
+    crate::profile::attach_network(&net);
+    Ok(net)
 }
 
 /// The network service to use instead of `current`: `current` while it
@@ -109,6 +146,33 @@ pub(crate) fn spawn_renderer(
     }
 }
 
+/// Starts a renderer for a tab: like [`spawn_renderer`], plus a connection
+/// to the storage service bound to the same site lock, with the tab's
+/// session storage namespace (`session`, the tab id).
+pub(crate) fn spawn_tab_renderer(
+    net: &NetClient,
+    lock: SiteLock,
+    options: RendererOptions,
+    waker: Option<Waker>,
+    session: u64,
+) -> Result<RendererHandle, LaunchError> {
+    let storage = crate::profile::storage();
+    let storage = storage.as_ref().map(|s| (s, session));
+    match model() {
+        Model::SingleProcess => rustomium_renderer::spawn_site_renderer_with_storage(
+            &ThreadLauncher::default(),
+            net,
+            storage,
+            lock,
+            options,
+            waker,
+        ),
+        Model::MultiProcess(launcher) => rustomium_renderer::spawn_site_renderer_with_storage(
+            launcher, net, storage, lock, options, waker,
+        ),
+    }
+}
+
 /// If this process was started as a child (`--process-type=...`), runs it
 /// and returns its exit code. Must run before anything else in `main`: the
 /// sandbox is entered before any thread starts.
@@ -122,8 +186,32 @@ pub(crate) fn child_main(args: &[String]) -> Option<ExitCode> {
         Ok(l) => l,
         Err(e) => return fail("no IPC channel", &e),
     };
-    if sandboxed && let Err(e) = rustomium_sandbox::lockdown(kind) {
-        return fail("cannot enter the sandbox", &e);
+    let logging = args.iter().any(|a| a == LOGGING_SWITCH);
+    if let Some(limits) = args
+        .iter()
+        .find_map(|a| a.strip_prefix(SCRIPT_LIMITS_SWITCH))
+        .and_then(parse_script_limits)
+    {
+        rustomium_renderer::set_script_limits(limits);
+    }
+    if sandboxed {
+        // Layers the kernel does not offer (Landlock, user namespaces) are
+        // skipped; the report says which ones are in force.
+        match rustomium_sandbox::lockdown(kind) {
+            Ok(report) if logging => eprintln!(
+                "rustomium {} process: sandbox {:?}: {}",
+                kind.switch_value(),
+                report.level,
+                report.applied.join(", ")
+            ),
+            Ok(_) => {}
+            Err(e) => return fail("cannot enter the sandbox", &e),
+        }
+    } else if logging {
+        eprintln!(
+            "rustomium {} process: sandbox disabled",
+            kind.switch_value()
+        );
     }
     // The entry functions run on a thread with a large stack, as they do in
     // single-process mode (the main thread of a Windows program has 1 MiB).
@@ -150,4 +238,22 @@ pub(crate) fn child_main(args: &[String]) -> Option<ExitCode> {
         Err(e) => return fail("cannot start", &e),
     }
     Some(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::parse_script_limits;
+
+    #[test]
+    fn script_limits_switch() {
+        let l = parse_script_limits("30000,5000").expect("valid");
+        assert_eq!(l.hard, Duration::from_secs(30));
+        assert_eq!(l.slow_notice, Some(Duration::from_secs(5)));
+        let l = parse_script_limits("5000,0").expect("valid");
+        assert_eq!(l.slow_notice, None);
+        assert!(parse_script_limits("x,1").is_none());
+        assert!(parse_script_limits("100").is_none());
+    }
 }

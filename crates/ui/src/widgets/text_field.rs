@@ -23,6 +23,9 @@ pub struct TextField {
     pub leading_icon: Option<Icon>,
     /// Icon drawn at the end of the field.
     pub trailing_icon: Option<Icon>,
+    /// The trailing icon is "on" (drawn in the accent colour, e.g. a
+    /// bookmarked page's star). Clicking the icon emits a click action.
+    pub trailing_active: bool,
     /// Font size.
     pub size: f32,
     committed: String,
@@ -43,6 +46,7 @@ impl TextField {
             placeholder: String::new(),
             leading_icon: None,
             trailing_icon: None,
+            trailing_active: false,
             size: 14.0,
             committed: String::new(),
             scroll: 0.0,
@@ -309,7 +313,11 @@ impl Widget for TextField {
                 cx.list,
                 icon,
                 Rect::new(c.x - 9.0, c.y - 9.0, c.x + 9.0, c.y + 9.0),
-                p.icon,
+                if self.trailing_active {
+                    p.accent
+                } else {
+                    p.icon
+                },
             );
         }
 
@@ -388,6 +396,11 @@ impl Widget for TextField {
             } => {
                 self.activity = cx.time;
                 cx.request_redraw();
+                if self.trailing_icon.is_some() && pos.x >= cx.rect.x1 - 40.0 {
+                    // The trailing icon is a button (the omnibox star).
+                    cx.emit(ActionKind::Click);
+                    return true;
+                }
                 if self.focus_click {
                     // First click into an unfocused omnibox selects everything.
                     self.focus_click = false;

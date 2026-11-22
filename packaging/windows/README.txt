@@ -6,13 +6,22 @@ rendering engine and its own JavaScript engine. This is an early, unsigned
 development build: expect missing features and bugs. Windows SmartScreen may
 warn that the publisher is unknown ("More info" > "Run anyway").
 
-Requirements: Windows 10 (22H2) or Windows 11, x64, a GPU with Direct3D 12 or
-Vulkan support for the window (headless screenshots use the CPU).
+Requirements: Windows 10 (22H2) or Windows 11, x64. Nothing else: the Visual
+C++ runtime is built in. The window is drawn with the GPU (Direct3D 12 or
+Vulkan); without a usable GPU or driver (virtual machines, Remote Desktop,
+Windows Sandbox) rustOmium uses WARP, the software Direct3D 12 renderer of
+Windows, or else draws on the CPU. --disable-gpu forces the CPU.
 
 Running
 -------
 Portable ZIP: extract the folder anywhere and run rustomium.exe. Nothing needs
 to be installed. Installer: use the Start-menu shortcut "rustOmium".
+
+Your data (history, bookmarks, cookies, site data, open tabs) is kept in
+%LOCALAPPDATA%\rustOmium\User Data\Default. Portable mode: if a file named
+"portable" (empty is fine) is next to rustomium.exe, the data is kept in a
+"Data" folder next to it instead. --profile <dir> picks another folder;
+--incognito keeps nothing on disk.
 
     rustomium.exe [options] [url]
 
@@ -25,17 +34,33 @@ Useful options (rustomium.exe --help prints all):
                             <url>, or the browser UI without a URL); also
                             --width, --height, --scale, --dark, --content-only,
                             --full-page, --timeout <ms>
-  --search-url <template>   omnibox search provider, %s is the query
-                            (default https://duckduckgo.com/?q=%s)
+  --search-engine <name>    choose the omnibox search engine (google, bing,
+                            duckduckgo, brave, startpage, ecosia, or an
+                            https:// address with %s); also in
+                            rustomium://settings
+  --search-url <template>   search provider for this run only, %s is the query
   --disable-javascript      do not run page scripts
   --enable-logging          print page console messages and errors to stderr
   --single-process          run renderers and the network service as threads
                             (debugging: no sandbox, no process isolation)
   --no-sandbox              separate processes without the OS sandbox
   --native-frame            use the Windows title bar instead of tabs in it
+  --disable-gpu             draw the window on the CPU (if the GPU driver
+                            misbehaves); RUSTOMIUM_GPU=warp tries only WARP
 
 Example:
-    rustomium.exe --screenshot page.png --content-only C:\path\to\page.html
+    rustomium-cli.exe --screenshot page.png --content-only C:\path\to\page.html
+
+Command line: rustomium.exe is a windowed program, so cmd.exe and PowerShell
+do not wait for it (its output still appears in the terminal, after the
+prompt). For scripts and command-line use, run rustomium-cli.exe with the
+same options instead: it waits for rustomium.exe and returns its exit code,
+and its output can be captured or redirected in PowerShell (that of
+rustomium.exe cannot). Git Bash waits for either.
+
+Problems: if rustOmium cannot start or crashes, a message box names the log
+file it wrote, in %LOCALAPPDATA%\rustOmium\logs (the last 10 runs started
+without a terminal are kept). Please attach it to bug reports.
 
 Process model and sandbox
 -------------------------
@@ -55,6 +80,9 @@ settings live in memory and are discarded when the browser exits. Nothing is
 written next to rustomium.exe or in your user profile, apart from the Windows
 AppContainer profile "rustomium.sandbox.strict" that the sandbox registers
 (removed by the uninstaller). The portable build is therefore fully portable.
+Diagnostic logs (error messages, which may include page addresses) of runs
+started without a terminal are written to %LOCALAPPDATA%\rustOmium\logs;
+the uninstaller removes them.
 
 Licence
 -------

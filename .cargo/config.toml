@@ -1,2 +1,16 @@
 [alias]
 xtask = "run --quiet --package xtask --"
+
+# Link the C runtime statically on Windows/MSVC, so `rustomium.exe` does not
+# need the Visual C++ Redistributable (VCRUNTIME140.dll) on the user's
+# machine. The `cc` crate (ring etc.) sees `crt-static` and compiles C code
+# with /MT to match. Note: this also applies to the oxide-js C API libraries
+# built from this workspace (they then use the static CRT as well; their API
+# never passes CRT objects across the boundary, so C programs built with /MD
+# can still link the DLL). `packaging/windows/package.ps1` checks the
+# imports of the packaged executable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

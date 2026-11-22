@@ -128,6 +128,8 @@ impl SiteLock {
         if matches!(self, SiteLock::File | SiteLock::Opaque) {
             request.credentials = CredentialsMode::Omit;
         }
+        // Unlimited downloads are for the browser's own connection.
+        request.download = false;
         Ok(())
     }
 

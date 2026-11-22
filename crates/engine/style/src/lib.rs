@@ -17,19 +17,25 @@
 
 #![forbid(unsafe_code)]
 
+pub mod animation;
 pub mod background;
 mod cascade;
 pub mod color;
 pub mod computed;
+pub mod container;
+pub mod easing;
 pub mod grid;
 pub mod input;
+pub mod interpolate;
 pub mod matching;
 pub mod media;
+pub mod outline;
 pub mod properties;
 pub mod selectors;
 pub mod stylesheet;
 mod stylist;
 pub mod svg;
+pub mod timeline;
 pub mod transform;
 pub mod ui;
 pub mod values;

@@ -95,6 +95,9 @@ pub(crate) struct ComputeInputs<'a> {
     pub dom: &'a Dom,
     pub element: NodeId,
     pub pseudo: Option<PseudoElement>,
+    /// Content-box width/height of the nearest query containers (`cq*`
+    /// units).
+    pub container: (Option<Px>, Option<Px>),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -217,6 +220,8 @@ pub(crate) fn compute(
             root_line_height: inputs.root_line_height,
             viewport_width: inputs.device.viewport_width,
             viewport_height: inputs.device.viewport_height,
+            container_width: inputs.container.0,
+            container_height: inputs.container.1,
         },
         scheme: inputs.device.color_scheme,
     };
@@ -940,6 +945,9 @@ impl Computer<'_, '_> {
             (L::WebkitBoxAlign, V::Alignment(a)) => cv.webkit_box_align = Some(*a),
             (_, V::Grid(g)) => crate::grid::apply(id, g, &ctx, cv),
             (_, V::Transform(t)) => crate::transform::apply(id, t, &ctx, cv),
+            (_, V::Animation(a)) => crate::animation::apply(id, a, cv),
+            (_, V::Outline(o)) => crate::outline::apply(id, o, &ctx, self.scheme, cv),
+            (_, V::Container(c)) => crate::container::apply(c, cv),
             (_, V::Svg(v)) => crate::svg::apply(id, v, &ctx, self.scheme, cv),
             _ => {}
         }
@@ -987,7 +995,7 @@ impl Computer<'_, '_> {
 }
 
 /// Copies one longhand's computed value from `src` to `dst`.
-fn copy_field(id: LonghandId, src: &ComputedValues, dst: &mut ComputedValues) {
+pub(crate) fn copy_field(id: LonghandId, src: &ComputedValues, dst: &mut ComputedValues) {
     use LonghandId as L;
     match id {
         L::Display => dst.display = src.display,
@@ -1087,6 +1095,9 @@ fn copy_field(id: LonghandId, src: &ComputedValues, dst: &mut ComputedValues) {
             let _ = crate::background::copy_field(id, src, dst)
                 || crate::grid::copy_field(id, src, dst)
                 || crate::transform::copy_field(id, src, dst)
+                || crate::animation::copy_field(id, src, dst)
+                || crate::outline::copy_field(id, src, dst)
+                || crate::container::copy_field(id, src, dst)
                 || crate::svg::copy_field(id, src, dst);
         }
     }

@@ -3,7 +3,7 @@
 use std::any::Any;
 use std::fmt::Debug;
 
-use rustomium_gfx::{DisplayList, Insets, Point, Rect, Size};
+use rustomium_gfx::{DisplayList, Insets, Point, Rect, Size, Vec2};
 use rustomium_text::FontContext;
 
 use crate::event::{CursorKind, KeyEvent, Modifiers, PointerButton};
@@ -90,6 +90,11 @@ pub struct Style {
     pub clip: bool,
     /// Hidden nodes take no space and are not painted or hit.
     pub visible: bool,
+    /// Moves the node and its subtree after layout without affecting its
+    /// siblings (like CSS `position: relative`); used for drag animations.
+    pub offset: Vec2,
+    /// Painted above (and hit before) its non-raised siblings.
+    pub raised: bool,
 }
 
 impl Default for Style {
@@ -108,6 +113,8 @@ impl Default for Style {
             justify: Justify::Start,
             clip: false,
             visible: true,
+            offset: Vec2::ZERO,
+            raised: false,
         }
     }
 }

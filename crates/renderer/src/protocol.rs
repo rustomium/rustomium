@@ -204,6 +204,16 @@ pub enum ToRenderer {
         /// The URL.
         url: String,
     },
+    /// Show an internal page (`rustomium:` URL) whose markup the browser
+    /// generated (history, bookmarks, settings).
+    NavigateHtml {
+        /// Id echoed in replies.
+        id: NavigationId,
+        /// The internal URL.
+        url: String,
+        /// The document's markup.
+        html: String,
+    },
     /// Load `url` with a POST request (a form submission the renderer asked
     /// for with [`FromRenderer::NavigatePost`]).
     NavigatePost {
@@ -343,6 +353,63 @@ pub enum ToRenderer {
         /// The message, as JSON.
         data: String,
     },
+    /// Fill a saved sign-in into the top-level document's sign-in form
+    /// (the one with the focused field, else the first). The browser only
+    /// sends credentials of origins of the renderer's site, after checking
+    /// `origin` against the committed URL; the renderer fills only if its
+    /// document still has that origin.
+    FillCredentials {
+        /// The origin the credentials are for (the document's origin).
+        origin: String,
+        /// The username.
+        username: String,
+        /// The password.
+        password: String,
+    },
+    /// Fill a generated password into the focused new-password field and
+    /// its confirmation field.
+    FillGeneratedPassword {
+        /// The document's origin.
+        origin: String,
+        /// The password.
+        password: String,
+    },
+    /// Load `url` as a reload of the current entry: the main resource is
+    /// revalidated with the HTTP cache (`bypass_cache`: fetched from the
+    /// network, Ctrl+Shift+R).
+    Reload {
+        /// Id echoed in replies.
+        id: NavigationId,
+        /// The URL.
+        url: String,
+        /// Skip the HTTP cache.
+        bypass_cache: bool,
+    },
+}
+
+/// What a focused sign-in field is (see [`FromRenderer::LoginFieldFocused`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LoginFieldKind {
+    /// The username field of a sign-in form.
+    Username,
+    /// The password of an existing account.
+    CurrentPassword,
+    /// A new password (`autocomplete="new-password"`): the generator is offered.
+    NewPassword,
+}
+
+/// A focused sign-in field.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LoginField {
+    /// What it is.
+    pub kind: LoginFieldKind,
+    /// Its border box in document coordinates (x, y, width, height), to
+    /// anchor the browser's dropdown.
+    pub rect: (f32, f32, f32, f32),
+    /// `minlength`, for generated passwords.
+    pub min_length: Option<u32>,
+    /// `maxlength`, for generated passwords.
+    pub max_length: Option<u32>,
 }
 
 /// Loading progress of the current document.
@@ -498,7 +565,59 @@ pub enum FromRenderer {
         /// The text.
         message: String,
     },
+    /// A script task of the page has been running for a long time
+    /// (`running: true`; the renderer is busy, and the browser may show a
+    /// non-blocking "page is slow" notice whose Stop sends
+    /// [`ToRenderer::Stop`], which also stops the task), or that task
+    /// ended (`running: false`). Sent from a helper thread of the renderer.
+    SlowScript {
+        /// Whether the slow task is still running.
+        running: bool,
+    },
+    /// The page asks for `url` to be downloaded (a navigation response that
+    /// is an attachment or cannot be displayed, `<a download>`, Alt+click).
+    /// The renderer cannot write files: the browser decides, fetches the
+    /// URL itself and chooses (and sanitizes) the file name.
+    Download {
+        /// Absolute `http(s)` or `data:` URL.
+        url: String,
+        /// The `download` attribute or `Content-Disposition` file name.
+        suggested_name: Option<String>,
+        /// The page that asked.
+        referrer: Option<String>,
+    },
+    /// The top-level document at `url` has a visible sign-in form: the
+    /// browser may fill saved credentials of exactly this origin.
+    LoginFormsFound {
+        /// The document's URL.
+        url: String,
+    },
+    /// A sign-in field of the top-level document at `url` got the focus
+    /// (`None`: the focus left it): the browser shows its dropdown of
+    /// saved sign-ins or the password generator.
+    LoginFieldFocused {
+        /// The document's URL.
+        url: String,
+        /// The field.
+        field: Option<LoginField>,
+    },
+    /// The user submitted credentials in the top-level document at `url`
+    /// (a form submission or a navigation away from a filled sign-in
+    /// form): the browser may offer to save them.
+    CredentialsSubmitted {
+        /// The document's URL.
+        url: String,
+        /// The username.
+        username: String,
+        /// The password.
+        password: String,
+        /// A new password (sign-up or change form).
+        new_password: bool,
+    },
 }
+
+/// Longest username or password accepted from a renderer.
+pub const MAX_CREDENTIAL_LEN: usize = 4096;
 
 /// The mouse cursor requested by the page (CSS UI 4 `cursor`, mapped to
 /// the shapes the browser can show).
@@ -636,6 +755,44 @@ impl Validate for FromRenderer {
                 }
                 Ok(())
             }
+            FromRenderer::Download {
+                url,
+                suggested_name,
+                referrer,
+            } => {
+                check_url(url)?;
+                let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase();
+                if !matches!(scheme.as_str(), "http" | "https" | "data") {
+                    return Err(ValidationError::new("download of a non-HTTP URL"));
+                }
+                if suggested_name.as_ref().is_some_and(|n| n.len() > 1024) {
+                    return Err(ValidationError::new("file name too long"));
+                }
+                referrer.as_deref().map_or(Ok(()), check_url)
+            }
+            FromRenderer::LoginFormsFound { url } => check_url(url),
+            FromRenderer::LoginFieldFocused { url, field } => {
+                check_url(url)?;
+                if let Some(f) = field {
+                    let (x, y, w, h) = f.rect;
+                    if ![x, y, w, h].iter().all(|v| v.is_finite()) {
+                        return Err(ValidationError::new("non-finite field rectangle"));
+                    }
+                }
+                Ok(())
+            }
+            FromRenderer::CredentialsSubmitted {
+                url,
+                username,
+                password,
+                ..
+            } => {
+                check_url(url)?;
+                if username.len() > MAX_CREDENTIAL_LEN || password.len() > MAX_CREDENTIAL_LEN {
+                    return Err(ValidationError::new("credential too long"));
+                }
+                Ok(())
+            }
             _ => Ok(()),
         }
     }
@@ -645,6 +802,13 @@ impl Validate for ToRenderer {
     fn validate(&self) -> Result<(), ValidationError> {
         match self {
             ToRenderer::Navigate { url, .. } => check_url(url),
+            ToRenderer::NavigateHtml { url, html, .. } => {
+                check_url(url)?;
+                if !url.starts_with("rustomium:") || html.len() > 64 * 1024 * 1024 {
+                    return Err(ValidationError::new("bad internal page"));
+                }
+                Ok(())
+            }
             ToRenderer::NavigatePost {
                 url,
                 body,
@@ -691,6 +855,17 @@ impl Validate for ToRenderer {
                 Ok(())
             }
             ToRenderer::EvaluateJs { script, .. } => check_bridge(script.len()),
+            ToRenderer::Reload { url, .. } => check_url(url),
+            ToRenderer::FillCredentials {
+                username, password, ..
+            } if username.len() > MAX_CREDENTIAL_LEN || password.len() > MAX_CREDENTIAL_LEN => {
+                Err(ValidationError::new("credential too long"))
+            }
+            ToRenderer::FillGeneratedPassword { password, .. }
+                if password.len() > MAX_CREDENTIAL_LEN =>
+            {
+                Err(ValidationError::new("credential too long"))
+            }
             ToRenderer::HostReply { result, .. } => {
                 check_bridge(result.as_ref().map_or_else(String::len, String::len))
             }

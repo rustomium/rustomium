@@ -257,12 +257,16 @@ impl FontContext {
             let idx = if let Some(idx) = stack.iter().position(|f| f.covers(c)) {
                 idx
             } else {
-                let fallback = self.fallback_fonts(scripts[i], style.language.as_deref(), style);
-                match fallback.iter().find(|f| f.covers(c)) {
-                    Some(f) => match fonts.iter().position(|g| g == f) {
+                // A font already chosen for this text keeps runs together.
+                let found = match fonts[stack.len()..].iter().position(|f| f.covers(c)) {
+                    Some(i) => Some(fonts[stack.len() + i].clone()),
+                    None => self.fallback_for_char(c, scripts[i], style.language.as_deref(), style),
+                };
+                match found {
+                    Some(f) => match fonts.iter().position(|g| *g == f) {
                         Some(idx) => idx,
                         None => {
-                            fonts.push(f.clone());
+                            fonts.push(f);
                             fonts.len() - 1
                         }
                     },

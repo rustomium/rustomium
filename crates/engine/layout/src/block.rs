@@ -133,7 +133,10 @@ pub(crate) fn offset_pending(pending: &mut [PendingAbs], dx: f32, dy: f32) {
 /// CSS 2 §9.4.1 and CSS Display 3 §3 (`flow-root`). Degraded table/flex/grid
 /// containers also do.
 pub(crate) fn establishes_bfc(style: &ComputedValues) -> bool {
-    if style.overflow_x != Overflow::Visible || style.overflow_y != Overflow::Visible {
+    // `overflow: clip` does not make a scroll container, so it does not
+    // establish a BFC either (CSS Overflow 3 §3.1).
+    let no_bfc = |o: Overflow| matches!(o, Overflow::Visible | Overflow::Clip);
+    if !no_bfc(style.overflow_x) || !no_bfc(style.overflow_y) {
         return true;
     }
     if style.float != rustomium_style::computed::Float::None

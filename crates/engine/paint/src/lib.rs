@@ -885,6 +885,53 @@ impl Painter<'_, '_> {
         if !b.borders_collapsed {
             self.borders(b, abs, rad);
         }
+        self.outline(b, abs, rad);
+    }
+
+    /// The outline (CSS UI 4 §5.1): a border-style line around the border
+    /// box, outset by `outline-offset`. `outline-style: auto` is the focus
+    /// ring, drawn by the embedder.
+    fn outline(&mut self, b: &BoxFragment, abs: Rect, rad: CornerRadii) {
+        let o = b.style.outline;
+        let rustomium_style::outline::OutlineStyle::Border(st) = o.style else {
+            return;
+        };
+        let w = o.used_width();
+        if w <= 0.0 || b.kind == BoxFragmentKind::Inline && abs.is_empty() {
+            return;
+        }
+        let c = color(o.color.unwrap_or(b.style.color));
+        let grow = o.offset + w / 2.0;
+        let r = grect(abs).inflate(grow, grow);
+        if r.width() <= 0.0 || r.height() <= 0.0 {
+            return;
+        }
+        let g = grow.max(0.0);
+        let radii = CornerRadii {
+            top_left: rad.top_left + g,
+            top_right: rad.top_right + g,
+            bottom_right: rad.bottom_right + g,
+            bottom_left: rad.bottom_left + g,
+        };
+        let mut stroke = StrokeStyle::new(w);
+        match st {
+            BorderStyle::Dotted => {
+                stroke.cap = LineCap::Round;
+                stroke.dashes = vec![w * 0.01, w * 2.0];
+            }
+            BorderStyle::Dashed => stroke.dashes = vec![w * 3.0, w * 3.0],
+            _ => {}
+        }
+        let has_radius = rad.top_left > 0.0
+            || rad.top_right > 0.0
+            || rad.bottom_right > 0.0
+            || rad.bottom_left > 0.0;
+        let shape = if has_radius {
+            Shape::RoundedRect(r, radii)
+        } else {
+            Shape::Rect(r)
+        };
+        self.list.stroke(shape, c, stroke);
     }
 
     fn borders(&mut self, b: &BoxFragment, abs: Rect, rad: CornerRadii) {

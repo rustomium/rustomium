@@ -1,0 +1,210 @@
+//! Web-compatibility additions: small Web APIs that real sites assume
+//! exist (`new Image()`, `Blob`, `performance.timing`, `element.animate()`,
+//! SVG element members, `<img>` load state, ...). The API is written in
+//! JavaScript ([`COMPAT_PRELUDE`]); the natives here expose embedder state
+//! it needs.
+
+use oxide_js::vm::{CallCtx, JsResult, Value, Vm};
+use rustomium_dom::NodeId;
+
+/// The script-facing implementation, in JavaScript.
+pub const COMPAT_PRELUDE: &str = include_str!("compat.js");
+
+/// `N.imageStatus(img)`: `undefined` while the image of an `<img>` has no
+/// resource or is loading, else `[loaded, naturalWidth, naturalHeight]`
+/// (see [`crate::ViewHost::image_status`]).
+fn n_image_status(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(node) = crate::rt::wrap::node_of_value(vm, &c.arg(0)) else {
+        return Ok(Value::Undefined);
+    };
+    let Some(host) = crate::view::host_of(vm) else {
+        return Ok(Value::Undefined);
+    };
+    Ok(match host.image_status(node) {
+        None => Value::Undefined,
+        Some((loaded, w, h)) => Value::Object(vm.new_array(vec![
+            Value::Bool(loaded),
+            Value::Number(w),
+            Value::Number(h),
+        ])),
+    })
+}
+
+/// `N.setCssom(style, base, text)`: records the CSSOM text of a `<style>`
+/// element's sheet (created from text content `base`); `text === null`
+/// clears it.
+fn n_set_cssom(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(node) = crate::rt::wrap::node_of_value(vm, &c.arg(0)) else {
+        return Ok(Value::Undefined);
+    };
+    let value = match c.arg(2) {
+        Value::Null | Value::Undefined => None,
+        t => {
+            let base = vm.to_string(&c.arg(1))?.to_rust_string();
+            let text = vm.to_string(&t)?.to_rust_string();
+            Some((base, text))
+        }
+    };
+    crate::dom::node::with_dom_mut(vm, |d| {
+        if d.contains(node) {
+            d.set_style_cssom_text(node, value);
+        }
+    });
+    Ok(Value::Undefined)
+}
+
+/// `N.domVersion()`: the DOM version (changes with every mutation), for
+/// caches in the compat layer.
+fn n_dom_version(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+    let v = crate::state::env(vm).dom.borrow().version();
+    Ok(Value::Number((v % (1 << 52)) as f64))
+}
+
+/// An `element.animate()` animation handed to the embedder's document
+/// timeline (see [`crate::ViewHost::set_script_animation`]). Times are in
+/// ms on the page clock (`performance.now()`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScriptAnimationSpec {
+    /// Script-side identity.
+    pub id: u64,
+    /// The target element.
+    pub target: NodeId,
+    /// `"::before"`, `"::after"` or empty.
+    pub pseudo: String,
+    /// Keyframes: (computed offset, easing text, declarations text).
+    pub keyframes: Vec<(f64, String, String)>,
+    /// `delay`.
+    pub delay: f64,
+    /// `endDelay`.
+    pub end_delay: f64,
+    /// `duration`.
+    pub duration: f64,
+    /// `iterations` (may be infinite).
+    pub iterations: f64,
+    /// `iterationStart`.
+    pub iteration_start: f64,
+    /// `direction` keyword.
+    pub direction: String,
+    /// `fill` keyword.
+    pub fill: String,
+    /// The effect's easing text.
+    pub easing: String,
+    /// Start time, or `None` while held.
+    pub start: Option<f64>,
+    /// Held current time (paused / finished).
+    pub hold: Option<f64>,
+    /// Playback rate.
+    pub rate: f64,
+}
+
+fn num_arg(vm: &mut Vm, v: &Value) -> JsResult<f64> {
+    vm.to_number(v)
+}
+
+fn opt_num(vm: &mut Vm, v: &Value) -> JsResult<Option<f64>> {
+    Ok(match v {
+        Value::Null | Value::Undefined => None,
+        v => Some(vm.to_number(v)?),
+    })
+}
+
+fn str_arg(vm: &mut Vm, v: &Value) -> JsResult<String> {
+    Ok(vm.to_string(v)?.to_rust_string())
+}
+
+/// Reads element `i` of a JS array.
+fn index(vm: &mut Vm, arr: &Value, i: u32) -> JsResult<Value> {
+    match arr {
+        Value::Object(o) => vm.get(*o, &oxide_js::vm::PropertyKey::from(i), arr),
+        _ => Ok(Value::Undefined),
+    }
+}
+
+/// `N.setAnimation(id, target, pseudo, frames, timing, start, hold, rate)`:
+/// `frames` is `[[offset, easing, cssText], …]`, `timing` is `[delay,
+/// endDelay, duration, iterations, iterationStart, direction, fill,
+/// easing]`.
+fn n_set_animation(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(target) = crate::rt::wrap::node_of_value(vm, &c.arg(1)) else {
+        return Ok(Value::Undefined);
+    };
+    let Some(host) = crate::view::host_of(vm) else {
+        return Ok(Value::Undefined);
+    };
+    let id = num_arg(vm, &c.arg(0))?;
+    let pseudo = str_arg(vm, &c.arg(2))?;
+    let frames = c.arg(3);
+    let len = match &frames {
+        Value::Object(o) => {
+            let l = vm.get(
+                *o,
+                &oxide_js::vm::PropertyKey::from_static("length"),
+                &frames,
+            )?;
+            vm.to_number(&l)?.clamp(0.0, 1000.0) as u32
+        }
+        _ => 0,
+    };
+    let mut keyframes = Vec::new();
+    for i in 0..len {
+        let f = index(vm, &frames, i)?;
+        let o = index(vm, &f, 0)?;
+        let e = index(vm, &f, 1)?;
+        let t = index(vm, &f, 2)?;
+        let offset = num_arg(vm, &o)?;
+        let easing = str_arg(vm, &e)?;
+        let text = str_arg(vm, &t)?;
+        if text.len() > 64 * 1024 {
+            continue;
+        }
+        keyframes.push((offset, easing, text));
+    }
+    let timing = c.arg(4);
+    let mut tv = Vec::new();
+    for i in 0..8 {
+        tv.push(index(vm, &timing, i)?);
+    }
+    let spec = ScriptAnimationSpec {
+        id: id as u64,
+        target,
+        pseudo,
+        keyframes,
+        delay: num_arg(vm, &tv[0])?,
+        end_delay: num_arg(vm, &tv[1])?,
+        duration: num_arg(vm, &tv[2])?,
+        iterations: num_arg(vm, &tv[3])?,
+        iteration_start: num_arg(vm, &tv[4])?,
+        direction: str_arg(vm, &tv[5])?,
+        fill: str_arg(vm, &tv[6])?,
+        easing: str_arg(vm, &tv[7])?,
+        start: opt_num(vm, &c.arg(5))?,
+        hold: opt_num(vm, &c.arg(6))?,
+        rate: num_arg(vm, &c.arg(7))?,
+    };
+    host.set_script_animation(spec);
+    Ok(Value::Undefined)
+}
+
+/// `N.removeAnimation(id)`.
+fn n_remove_animation(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let id = num_arg(vm, &c.arg(0))?;
+    if let Some(host) = crate::view::host_of(vm) {
+        host.remove_script_animation(id as u64);
+    }
+    Ok(Value::Undefined)
+}
+
+const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
+    ("imageStatus", 1, n_image_status),
+    ("setCssom", 3, n_set_cssom),
+    ("domVersion", 0, n_dom_version),
+    ("setAnimation", 8, n_set_animation),
+    ("removeAnimation", 1, n_remove_animation),
+    ("setHook", 2, crate::view::n_set_hook),
+    ("dispatch", 2, crate::view::n_dispatch),
+];
+
+/// Runs [`COMPAT_PRELUDE`] in the current realm.
+pub(crate) fn install_compat_prelude(vm: &mut Vm) {
+    crate::view::run_prelude_module(vm, "rustomium:compat", COMPAT_PRELUDE, NATIVES);
+}

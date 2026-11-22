@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+mod bench;
 mod css;
 mod deps;
 mod html5lib;
@@ -36,6 +37,8 @@ commands:
   wpt [filter] [opts]        run WPT testharness tests headlessly (dom/nodes, dom/events)
   reftest [filter] [opts]    run WPT CSS reftests through layout and paint (800x600, Ahem);
                              with -v, failing test/ref/diff PNGs go to target/reftest-failures/
+  bench <cmd> [opts]         compare rustOmium with Chrome (startup, pageload, js, memory,
+                             render, all); release build; results in target/bench/
 
 runner options:
   --update-expectations      record currently passing tests in tests/expectations/
@@ -62,6 +65,7 @@ fn main() -> ExitCode {
         Some("url") => url::run(rest),
         Some("wpt") => wpt::run(rest),
         Some("reftest") => reftest::run(rest),
+        Some("bench") => bench::run(rest),
         _ => {
             eprint!("{HELP}");
             ExitCode::FAILURE

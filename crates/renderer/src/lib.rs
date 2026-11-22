@@ -56,6 +56,7 @@
 
 #![forbid(unsafe_code)]
 
+mod animations;
 mod css_images;
 mod document;
 mod element_state;
@@ -76,6 +77,7 @@ pub mod srcset;
 pub mod svg;
 mod view;
 mod webfonts;
+mod workers;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -87,7 +89,7 @@ use rustomium_ipc::os::SharedMemory;
 use rustomium_ipc::{ChildExit, ChildProcess, LaunchError, ProcessKind, ProcessLauncher};
 use rustomium_net::{NetClient, SiteLock};
 
-pub use headless::{LoadOutcome, load_blocking};
+pub use headless::{LoadOutcome, load_blocking, settle_after_load};
 pub use protocol::{
     ClickModifiers, Disposition, EmbedderSettings, FromRenderer, LoadState, MouseButton,
     NavigationId, PageCursor, RendererOptions, ToRenderer, Viewport,
@@ -144,6 +146,67 @@ impl FrameSlot {
 /// loop can wake up and read them.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
+/// Time limits of page script tasks (see [`set_script_limits`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScriptLimits {
+    /// A task running longer is stopped (runaway loops); after a few
+    /// stopped tasks the page's scripts are disabled.
+    pub hard: std::time::Duration,
+    /// A task running longer than this (and shorter than `hard`) shows a
+    /// non-blocking "page is slow" notice ([`FromRenderer::SlowScript`]);
+    /// `None`: no notice.
+    pub slow_notice: Option<std::time::Duration>,
+}
+
+impl ScriptLimits {
+    /// Interactive browsing: a notice after 5 s, stopped after 30 s.
+    pub const INTERACTIVE: ScriptLimits = ScriptLimits {
+        hard: std::time::Duration::from_secs(30),
+        slow_notice: Some(std::time::Duration::from_secs(5)),
+    };
+    /// Headless loads (screenshots, tests, embedders): stopped after 15 s,
+    /// no notice (nobody could act on it, and a bounded load time matters).
+    /// Long legitimate start-up tasks on the interpreter (microsoft.com
+    /// runs one of about 15 s) still complete.
+    pub const HEADLESS: ScriptLimits = ScriptLimits {
+        hard: std::time::Duration::from_secs(15),
+        slow_notice: None,
+    };
+
+    /// The limits in force: those set with [`set_script_limits`] (else
+    /// [`ScriptLimits::HEADLESS`]), overridden by the environment
+    /// variables `RUSTOMIUM_SCRIPT_TIMEOUT_MS` (hard limit) and
+    /// `RUSTOMIUM_SCRIPT_SLOW_MS` (notice; `0` disables it).
+    pub fn current() -> ScriptLimits {
+        let mut l = SCRIPT_LIMITS
+            .get()
+            .copied()
+            .unwrap_or(ScriptLimits::HEADLESS);
+        let ms = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+        };
+        if let Some(v) = ms("RUSTOMIUM_SCRIPT_TIMEOUT_MS") {
+            l.hard = std::time::Duration::from_millis(v.max(1));
+        }
+        if let Some(v) = ms("RUSTOMIUM_SCRIPT_SLOW_MS") {
+            l.slow_notice = (v > 0).then(|| std::time::Duration::from_millis(v));
+        }
+        l
+    }
+}
+
+static SCRIPT_LIMITS: std::sync::OnceLock<ScriptLimits> = std::sync::OnceLock::new();
+
+/// Sets the script time limits of the renderers of this process (once, at
+/// startup; later calls are ignored). Without a call, renderers use
+/// [`ScriptLimits::HEADLESS`]. The browser forwards its choice to renderer
+/// processes on their command line.
+pub fn set_script_limits(limits: ScriptLimits) {
+    let _ = SCRIPT_LIMITS.set(limits);
+}
+
 /// Where a renderer puts its frames.
 #[derive(Clone)]
 pub(crate) enum FrameSink {
@@ -176,6 +239,7 @@ pub(crate) struct Resources {
     pub(crate) net: NetClient,
     pub(crate) frames: FrameSink,
     pub(crate) waker: Option<Waker>,
+    pub(crate) storage: Option<rustomium_storage::StorageClient>,
 }
 
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
@@ -357,6 +421,7 @@ pub fn spawn_renderer(
         net,
         frames: FrameSink::Slot(frames.clone()),
         waker,
+        storage: None,
     });
     if child
         .endpoint
@@ -391,6 +456,21 @@ pub fn spawn_site_renderer(
     options: RendererOptions,
     waker: Option<Waker>,
 ) -> Result<RendererHandle, LaunchError> {
+    spawn_site_renderer_with_storage(launcher, net, None, lock, options, waker)
+}
+
+/// [`spawn_site_renderer`] with a storage service connection: `storage`
+/// is the browser's [`rustomium_storage::StorageHandle`] and the tab's
+/// session storage namespace. The connection is bound to the same site
+/// lock; a renderer that breaks it is terminated like for the network.
+pub fn spawn_site_renderer_with_storage(
+    launcher: &impl ProcessLauncher,
+    net: &NetClient,
+    storage: Option<(&rustomium_storage::StorageHandle, u64)>,
+    lock: SiteLock,
+    options: RendererOptions,
+    waker: Option<Waker>,
+) -> Result<RendererHandle, LaunchError> {
     let err = |e: std::io::Error| LaunchError::new(e.to_string());
     let mut child =
         launcher.launch::<ToRenderer, FromRenderer>(ProcessKind::Renderer, renderer_main)?;
@@ -410,14 +490,36 @@ pub fn spawn_site_renderer(
             }),
         );
     };
+    let watch_storage = |connection, handle: &rustomium_storage::StorageHandle| {
+        let (broken, killer) = (broken.clone(), killer.clone());
+        handle.watch_connection(
+            connection,
+            Box::new(move |violation| {
+                if let Some(v) = violation {
+                    eprintln!("rustomium: renderer terminated: {v}");
+                    broken.store(true, Ordering::Release);
+                    killer.kill();
+                }
+            }),
+        );
+    };
     let local = if child.is_out_of_process() {
         let (connection, link) = net.connect_link(lock.clone()).map_err(err)?;
         watch(connection);
         let transferer = child.transferer().clone();
         let shm = SharedMemory::create(remote::FRAME_BUFFER_SIZE).map_err(err)?;
+        let storage = match storage {
+            Some((handle, session)) => {
+                let (connection, link) = handle.connect_link(lock.clone(), session).map_err(err)?;
+                watch_storage(connection, handle);
+                Some((transferer.link(link).map_err(err)?, lock.clone()))
+            }
+            None => None,
+        };
         let remote = remote::RemoteResources {
             net: transferer.link(link).map_err(err)?,
             frames: transferer.shared_memory(&shm).map_err(err)?,
+            storage,
         };
         let (tx, rx) = mpsc::channel();
         let (_, dummy) = rustomium_ipc::channel(rustomium_ipc::Transport::InProcess);
@@ -452,10 +554,19 @@ pub fn spawn_site_renderer(
     } else {
         let (connection, client) = net.connect(lock.clone()).map_err(err)?;
         watch(connection);
+        let storage = match storage {
+            Some((handle, session)) => {
+                let (connection, client) = handle.connect(lock.clone(), session).map_err(err)?;
+                watch_storage(connection, handle);
+                Some(client)
+            }
+            None => None,
+        };
         let token = register(Resources {
             net: client,
             frames: FrameSink::Slot(frames.clone()),
             waker,
+            storage,
         });
         if child
             .endpoint

@@ -20,6 +20,18 @@ pub struct MediaContext {
     pub scripting: bool,
 }
 
+static REDUCED_MOTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Sets the user's `prefers-reduced-motion` preference (process-wide).
+pub fn set_prefers_reduced_motion(reduce: bool) {
+    REDUCED_MOTION.store(reduce, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the user prefers reduced motion (`prefers-reduced-motion: reduce`).
+pub fn prefers_reduced_motion() -> bool {
+    REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A media type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MediaType {
@@ -233,6 +245,11 @@ fn parse_query(values: &[ComponentValue]) -> Option<MediaQuery> {
     })
 }
 
+/// Parses a `<media-condition>` (also the size queries of `@container`).
+pub fn parse_media_condition(input: &mut Input<'_>) -> Option<MediaCondition> {
+    parse_condition(input, true)
+}
+
 /// `<media-condition>` (with `or` allowed when `allow_or`).
 fn parse_condition(input: &mut Input<'_>, allow_or: bool) -> Option<MediaCondition> {
     if input.expect_ident("not") {
@@ -434,10 +451,14 @@ impl MediaFeature {
             "hover" | "any-hover" => ident("hover"),
             "pointer" | "any-pointer" => ident("fine"),
             "scripting" => ident(if ctx.scripting { "enabled" } else { "none" }),
-            "prefers-reduced-motion"
-            | "prefers-reduced-transparency"
-            | "prefers-reduced-data"
-            | "prefers-contrast" => ident("no-preference"),
+            "prefers-reduced-motion" => ident(if prefers_reduced_motion() {
+                "reduce"
+            } else {
+                "no-preference"
+            }),
+            "prefers-reduced-transparency" | "prefers-reduced-data" | "prefers-contrast" => {
+                ident("no-preference")
+            }
             "forced-colors" | "inverted-colors" => ident("none"),
             "display-mode" => ident("browser"),
             "update" => ident("fast"),

@@ -84,8 +84,32 @@ fn observers(vm: &Vm) -> Vec<ObjRef> {
         .borrow()
         .mutation_observers
         .iter()
-        .filter_map(Value::as_object)
+        .filter_map(|(o, _)| o.as_object())
         .collect()
+}
+
+/// Mirrors the targets of `o`'s (non-transient) registrations into the
+/// binding state, where the GC hooks find them: an observer stays alive
+/// while a node it observes does (see `rt::gc`).
+fn sync_targets(vm: &Vm, o: ObjRef) {
+    let targets: Vec<NodeId> = data(vm, o)
+        .map(|d| {
+            d.registrations
+                .iter()
+                .filter(|r| r.transient_source.is_none())
+                .map(|r| r.target)
+                .collect()
+        })
+        .unwrap_or_default();
+    let env = env(vm);
+    let mut st = env.state.borrow_mut();
+    if let Some(e) = st
+        .mutation_observers
+        .iter_mut()
+        .find(|(v, _)| v.as_object() == Some(o))
+    {
+        e.1 = targets;
+    }
 }
 
 fn data(vm: &Vm, o: ObjRef) -> Option<&ObserverData> {
@@ -346,7 +370,7 @@ impl MutationObserverMethods for Imp {
             .state
             .borrow_mut()
             .mutation_observers
-            .push(Value::Object(o));
+            .push((Value::Object(o), Vec::new()));
         Ok(o)
     }
 
@@ -413,6 +437,7 @@ impl MutationObserverMethods for Imp {
                 });
             }
         }
+        sync_targets(vm, this);
         Ok(())
     }
 
@@ -421,6 +446,7 @@ impl MutationObserverMethods for Imp {
             d.registrations.clear();
             d.records.clear();
         }
+        sync_targets(vm, this);
         Ok(())
     }
 

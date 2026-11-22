@@ -728,6 +728,10 @@ fn laid_content_extent(it: &Item) -> f32 {
     let Some(l) = &it.laid else {
         return 0.0;
     };
+    // Size containment: no content-based block size.
+    if it.style.container.ty == rustomium_style::container::ContainerType::Size {
+        return 0.0;
+    }
     if it.replaced.is_some() {
         return laid_content_height(it);
     }
@@ -1405,7 +1409,14 @@ pub(crate) fn intrinsic_flex_sizes(ctx: &mut LayoutContext<'_>, id: BoxId) -> In
             continue;
         }
         let mh = crate::intrinsic::margin_horizontal(&b.style);
-        let s = intrinsic_sizes(ctx, c);
+        let mut s = intrinsic_sizes(ctx, c);
+        // A replaced item with an aspect ratio and a percentage height
+        // in a row container of definite height: its width follows from
+        // the resolved height (e.g. a `height: 100%` logo in a fixed-height
+        // header).
+        if row && let Some(w) = ratio_width_from_container_height(&style, ctx.tree.get(c)) {
+            s = IntrinsicSizes { min: w, max: w };
+        }
         let mut min = s.min + mh;
         let max = s.max + mh;
         // An item that cannot shrink below its basis contributes it.
@@ -1434,6 +1445,54 @@ pub(crate) fn intrinsic_flex_sizes(ctx: &mut LayoutContext<'_>, id: BoxId) -> In
             max: max_max,
         }
     }
+}
+
+/// The border-box width of a replaced flex item with a natural aspect ratio
+/// and an `auto` width whose percentage height resolves against the
+/// container's fixed content height.
+fn ratio_width_from_container_height(
+    container: &ComputedValues,
+    item: &crate::box_tree::LayoutBox,
+) -> Option<f32> {
+    let crate::box_tree::BoxKind::Replaced(r) = &item.kind else {
+        return None;
+    };
+    let ratio = r.natural_ratio.or_else(|| {
+        r.intrinsic
+            .filter(|s| s.height > 0.0)
+            .map(|s| s.width / s.height)
+    })?;
+    if !(ratio.is_finite() && ratio > 0.0) || !matches!(item.style.width, Size::Auto) {
+        return None;
+    }
+    let Size::LengthPercentage(ch) = container.height else {
+        return None;
+    };
+    if ch.has_percentage() {
+        return None;
+    }
+    let bp_v = |st: &ComputedValues| {
+        st.padding.top.px + st.padding.bottom.px + st.border.top.width + st.border.bottom.width
+    };
+    let container_content = match container.box_sizing {
+        rustomium_style::computed::BoxSizing::ContentBox => ch.px,
+        rustomium_style::computed::BoxSizing::BorderBox => (ch.px - bp_v(container)).max(0.0),
+    };
+    let Size::LengthPercentage(h) = item.style.height else {
+        return None;
+    };
+    if !h.has_percentage() {
+        return None;
+    }
+    let mut height = h.resolve(container_content);
+    if item.style.box_sizing == rustomium_style::computed::BoxSizing::BorderBox {
+        height = (height - bp_v(&item.style)).max(0.0);
+    }
+    if let rustomium_style::computed::MaxSize::LengthPercentage(m) = item.style.max_height {
+        height = height.min(m.resolve(container_content));
+    }
+    let w = height * ratio + crate::intrinsic::bp_horizontal(&item.style);
+    w.is_finite().then_some(w.max(0.0))
 }
 
 /// Whether laying out `id` with a definite height instead of an auto one

@@ -1,12 +1,16 @@
 [package]
 name = "rustomium"
 description = "The rustOmium web browser."
-version.workspace = true
+# The app has its own version (the library crates stay at the workspace version).
+# Releases are tagged `rustomium-v<version>` (packaging/README.md).
+version = "0.1.0-alpha.2"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 publish = false
+# `rustomium-cli` (src/bin) is the console front end for Windows.
+default-run = "rustomium"
 
 [lints]
 workspace = true
@@ -18,7 +22,7 @@ rustomium-sandbox.workspace = true
 rustomium-net = { workspace = true, features = ["http"] }
 rustomium-storage.workspace = true
 rustomium-renderer.workspace = true
-rustomium-gfx = { workspace = true, features = ["gpu"] }
+rustomium-gfx = { workspace = true, features = ["window"] }
 rustomium-ui.workspace = true
 rustomium-text.workspace = true
 rustomium-features.workspace = true
@@ -27,5 +31,12 @@ rustomium-devtools.workspace = true
 winit.workspace = true
 arboard.workspace = true
 rustomium-url.workspace = true
+# Download workers (a small runtime per download) and the password generator.
+ring.workspace = true
+tokio.workspace = true
 # Page JavaScript gets `Intl` and `Temporal` (the engine crates enable none).
 oxide-js = { workspace = true, features = ["intl", "temporal"] }
+
+[target.'cfg(windows)'.dependencies]
+# Console attachment and message boxes for the GUI-subsystem executable (src/console.rs).
+windows-sys.workspace = true

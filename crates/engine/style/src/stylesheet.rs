@@ -4,7 +4,7 @@
 //! `@layer` (block and statement), `@import` (recorded, with its layer,
 //! `supports()` and media list; the embedder fetches it and attaches the
 //! result with [`Stylesheet::set_import`]), `@font-face` (recorded for the
-//! embedder), `@namespace`. Other at-rules (`@keyframes`, `@page`,
+//! embedder), `@namespace`, `@keyframes`. Other at-rules (`@page`,
 //! `@container`, `@property`, `@counter-style`, …) are ignored.
 //!
 //! <https://www.w3.org/TR/css-cascade-5/>, <https://www.w3.org/TR/css-nesting-1/>,
@@ -103,6 +103,37 @@ pub struct FontFaceRule {
     pub descriptors: Vec<(Arc<str>, Vec<ComponentValue>)>,
 }
 
+/// One keyframe of a `@keyframes` rule.
+#[derive(Debug, Clone)]
+pub struct Keyframe {
+    /// Keyframe selectors as offsets in `0.0..=1.0` (`from` = 0, `to` = 1).
+    pub offsets: Vec<f32>,
+    /// The declarations (`!important` ones are ignored, as specified).
+    pub block: Arc<DeclarationBlock>,
+}
+
+/// A `@keyframes` rule.
+///
+/// <https://drafts.csswg.org/css-animations-1/#keyframes>
+#[derive(Debug, Clone)]
+pub struct KeyframesRule {
+    /// The keyframes name.
+    pub name: Arc<str>,
+    /// The keyframes, in source order.
+    pub keyframes: Vec<Keyframe>,
+}
+
+impl KeyframesRule {
+    /// The declaration blocks of the keyframes at `offset`, in source order
+    /// (later blocks win for the same property).
+    pub fn blocks_at(&self, offset: f32) -> impl Iterator<Item = &Arc<DeclarationBlock>> {
+        self.keyframes
+            .iter()
+            .filter(move |k| k.offsets.iter().any(|o| (o - offset).abs() < 1e-6))
+            .map(|k| &k.block)
+    }
+}
+
 /// A rule.
 #[derive(Debug, Clone)]
 pub enum CssRule {
@@ -110,6 +141,8 @@ pub enum CssRule {
     Style(StyleRule),
     /// `@media`
     Media(MediaQueryList, Vec<CssRule>),
+    /// `@container` (evaluated per element at style resolution).
+    Container(Arc<crate::container::ContainerCondition>, Vec<CssRule>),
     /// `@supports` (the condition was evaluated at parse time).
     Supports(bool, Vec<CssRule>),
     /// `@layer name { … }` / `@layer { … }`.
@@ -120,6 +153,8 @@ pub enum CssRule {
     Import(usize),
     /// `@font-face` (index into [`Stylesheet::font_faces`]).
     FontFace(usize),
+    /// `@keyframes`.
+    Keyframes(Arc<KeyframesRule>),
 }
 
 /// A parsed stylesheet.
@@ -235,6 +270,7 @@ fn resolve_rule_urls(rules: &mut [CssRule], base: &rustomium_url::Url, depth: u3
                 resolve_rule_urls(&mut r.children, base, depth + 1);
             }
             CssRule::Media(_, children)
+            | CssRule::Container(_, children)
             | CssRule::Supports(_, children)
             | CssRule::LayerBlock(_, children) => resolve_rule_urls(children, base, depth + 1),
             _ => {}
@@ -417,6 +453,69 @@ fn parse_font_face(block: Vec<ComponentValue>) -> FontFaceRule {
         rule.descriptors.push((name, d.value));
     }
     rule
+}
+
+/// Parses a `@keyframes` rule (prelude: `<keyframes-name>`).
+fn parse_keyframes(
+    prelude: &[ComponentValue],
+    block: Vec<ComponentValue>,
+) -> Option<KeyframesRule> {
+    let mut input = Input::new(prelude);
+    let name: Arc<str> = match input.next()? {
+        ComponentValue::Token(Token::Ident(id), _) => {
+            let lower = id.to_ascii_lowercase();
+            if matches!(
+                lower.as_str(),
+                "none" | "initial" | "inherit" | "unset" | "revert" | "revert-layer" | "default"
+            ) {
+                return None;
+            }
+            Arc::from(&**id)
+        }
+        ComponentValue::Token(Token::String(s), _) => Arc::from(&**s),
+        _ => return None,
+    };
+    if !input.is_exhausted() {
+        return None;
+    }
+    let mut keyframes = Vec::new();
+    for rule in parse_rule_list_from(block).into_iter().flatten() {
+        let Rule::Qualified(q) = rule else { continue };
+        let mut offsets = Vec::new();
+        let mut valid = true;
+        for part in split_commas(&q.prelude) {
+            let mut i = Input::new(part);
+            let o = match i.next() {
+                Some(v) if v.is_ident("from") => Some(0.0),
+                Some(v) if v.is_ident("to") => Some(1.0),
+                Some(ComponentValue::Token(Token::Percentage(n), _)) => {
+                    let p = n.f32() / 100.0;
+                    (0.0..=1.0).contains(&p).then_some(p)
+                }
+                _ => None,
+            };
+            match o {
+                Some(o) if i.is_exhausted() => offsets.push(o),
+                _ => valid = false,
+            }
+        }
+        if !valid || offsets.is_empty() {
+            continue;
+        }
+        let mut decls = DeclarationBlock::default();
+        for item in parse_block_contents_from(q.block) {
+            if let BlockItem::Declaration(d) = item
+                && !d.important
+            {
+                decls.push_parsed(&d.name, &d.value, false);
+            }
+        }
+        keyframes.push(Keyframe {
+            offsets,
+            block: Arc::new(decls),
+        });
+    }
+    Some(KeyframesRule { name, keyframes })
 }
 
 /// `@supports` condition evaluation.
@@ -634,6 +733,15 @@ fn convert_at_rule(
             let rules = convert_group_body(block, state, parent);
             out.push(CssRule::Media(mq, rules));
         }
+        "container" => {
+            let Some(block) = at.block else { return };
+            let Some(cond) = crate::container::parse_container_prelude(&at.prelude) else {
+                state.errors += 1;
+                return;
+            };
+            let rules = convert_group_body(block, state, parent);
+            out.push(CssRule::Container(Arc::new(cond), rules));
+        }
         "supports" => {
             let Some(block) = at.block else { return };
             let mut input = Input::new(&at.prelude);
@@ -683,6 +791,15 @@ fn convert_at_rule(
             let Some(block) = at.block else { return };
             state.font_faces.push(parse_font_face(block));
             out.push(CssRule::FontFace(state.font_faces.len() - 1));
+        }
+        "keyframes" | "-webkit-keyframes" | "-moz-keyframes" | "-o-keyframes"
+            if parent.is_none() =>
+        {
+            let Some(block) = at.block else { return };
+            match parse_keyframes(&at.prelude, block) {
+                Some(k) => out.push(CssRule::Keyframes(Arc::new(k))),
+                None => state.errors += 1,
+            }
         }
         // Ignored at-rules (valid, but not implemented).
         _ => {}

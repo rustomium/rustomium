@@ -27,7 +27,9 @@ use crate::matching::{
 use crate::media::{MediaContext, MediaQueryList};
 use crate::properties::DeclarationBlock;
 use crate::selectors::{Component, PseudoElement, Selector};
-use crate::stylesheet::{CssRule, FontFaceRule, ImportRule, LayerName, Origin, Stylesheet};
+use crate::stylesheet::{
+    CssRule, FontFaceRule, ImportRule, KeyframesRule, LayerName, Origin, Stylesheet,
+};
 
 /// The HTML Standard's rendering defaults (`resources/css/ua.css`).
 pub const UA_STYLESHEET: &str = include_str!("../../../../resources/css/ua.css");
@@ -46,6 +48,41 @@ pub struct ComputedStyles {
 }
 
 impl ComputedStyles {
+    /// Replaces the style of an element or one of its pseudo-elements
+    /// (animation sampling between resolves). Returns whether the element
+    /// had styles.
+    pub fn set_style(
+        &mut self,
+        id: NodeId,
+        pseudo: Option<PseudoElement>,
+        style: Arc<ComputedValues>,
+    ) -> bool {
+        let Some(Some((generation, s))) = self.styles.get_mut(id.index() as usize) else {
+            return false;
+        };
+        if *generation != id.generation() {
+            return false;
+        }
+        let slot = match pseudo {
+            None => {
+                s.primary = style;
+                return true;
+            }
+            Some(PseudoElement::Before) => &mut s.before,
+            Some(PseudoElement::After) => &mut s.after,
+            Some(PseudoElement::Marker) => &mut s.marker,
+            Some(PseudoElement::Backdrop) => &mut s.backdrop,
+            _ => return false,
+        };
+        match slot {
+            Some(v) => {
+                *v = style;
+                true
+            }
+            None => false,
+        }
+    }
+
     fn insert(&mut self, id: NodeId, styles: ElementStyles) {
         let i = id.index() as usize;
         if self.styles.len() <= i {
@@ -109,6 +146,8 @@ struct RuleEntry {
     /// Index into the layer registry of its origin.
     layer: usize,
     order: u32,
+    /// Enclosing `@container` conditions (all must hold).
+    containers: Option<Arc<[Arc<crate::container::ContainerCondition>]>>,
 }
 
 impl RuleEntry {
@@ -124,7 +163,45 @@ struct RuleMap {
     by_id: HashMap<Box<str>, Vec<usize>>,
     by_class: HashMap<Box<str>, Vec<usize>>,
     by_tag: HashMap<Box<str>, Vec<usize>>,
+    /// Rules keyed on an attribute name (lowercase) of the subject.
+    by_attr: HashMap<Box<str>, Vec<usize>>,
+    /// `:root` rules.
+    root: Vec<usize>,
     universal: Vec<usize>,
+}
+
+/// The most selective bucket key of a compound: (rank, name) with rank 0
+/// id, 1 class, 2 attribute name, 3 tag, 4 `:root`. Looks inside `:is()` /
+/// `:where()` with a single compound argument.
+fn bucket_key(compound: &[Component], fold: &dyn Fn(&str) -> Box<str>) -> Option<(u8, Box<str>)> {
+    let mut key: Option<(u8, Box<str>)> = None;
+    let mut consider = |k: (u8, Box<str>)| {
+        if key.as_ref().is_none_or(|old| k.0 < old.0) {
+            key = Some(k);
+        }
+    };
+    for c in compound {
+        match c {
+            Component::Id(id) => consider((0, fold(id))),
+            Component::Class(c) => consider((1, fold(c))),
+            Component::Attribute(a) => consider((2, a.lower_name.to_ascii_lowercase().into())),
+            Component::LocalName { lower, .. } => consider((3, lower.clone())),
+            Component::Root => consider((4, "".into())),
+            Component::Is(list) | Component::Where(list) if list.len() == 1 => {
+                let inner = &list[0];
+                if !inner
+                    .components
+                    .iter()
+                    .any(|c| matches!(c, Component::Combinator(_)))
+                    && let Some(k) = bucket_key(&inner.components, fold)
+                {
+                    consider(k);
+                }
+            }
+            _ => {}
+        }
+    }
+    key
 }
 
 impl RuleMap {
@@ -138,33 +215,19 @@ impl RuleMap {
         };
         let compound = entry.selector().rightmost_compound();
         let idx = self.entries.len();
-        let mut key: Option<(u8, Box<str>)> = None;
-        for c in compound {
-            match c {
-                Component::Id(id) => {
-                    key = Some((0, fold(id)));
-                    break;
-                }
-                Component::Class(c) if key.as_ref().is_none_or(|k| k.0 > 1) => {
-                    key = Some((1, fold(c)));
-                }
-                Component::LocalName { lower, .. } if key.is_none() => {
-                    key = Some((2, lower.clone()));
-                }
-                _ => {}
-            }
-        }
-        match key {
+        match bucket_key(compound, &fold) {
             Some((0, k)) => self.by_id.entry(k).or_default().push(idx),
             Some((1, k)) => self.by_class.entry(k).or_default().push(idx),
-            Some((_, k)) => self.by_tag.entry(k).or_default().push(idx),
+            Some((2, k)) => self.by_attr.entry(k).or_default().push(idx),
+            Some((3, k)) => self.by_tag.entry(k).or_default().push(idx),
+            Some(_) => self.root.push(idx),
             None => self.universal.push(idx),
         }
         self.entries.push(entry);
     }
 
     /// Candidate rule indices for an element.
-    fn candidates(&self, e: &ElementData, quirks: bool, out: &mut Vec<usize>) {
+    fn candidates(&self, e: &ElementData, quirks: bool, is_root: bool, out: &mut Vec<usize>) {
         let fold = |s: &str| -> String {
             if quirks {
                 s.to_ascii_lowercase()
@@ -199,6 +262,27 @@ impl RuleMap {
         };
         if let Some(v) = self.by_tag.get(&*tag) {
             out.extend_from_slice(v);
+        }
+        if !self.by_attr.is_empty() {
+            let mut seen: Vec<&str> = Vec::new();
+            for a in &e.attributes {
+                let name = &*a.local_name;
+                if seen.contains(&name) {
+                    continue;
+                }
+                seen.push(name);
+                let v = if name.bytes().any(|b| b.is_ascii_uppercase()) {
+                    self.by_attr.get(name.to_ascii_lowercase().as_str())
+                } else {
+                    self.by_attr.get(name)
+                };
+                if let Some(v) = v {
+                    out.extend_from_slice(v);
+                }
+            }
+        }
+        if is_root {
+            out.extend_from_slice(&self.root);
         }
         out.extend_from_slice(&self.universal);
     }
@@ -272,6 +356,11 @@ struct CascadeData {
     backdrop: RuleMap,
     layers: [LayerRegistry; 3],
     font_faces: Vec<FontFaceRule>,
+    /// `@keyframes` rules by name (the last one defined wins; author
+    /// sheets are collected after user and UA sheets).
+    keyframes: HashMap<Arc<str>, Arc<KeyframesRule>>,
+    /// Whether any `@container` rule was collected.
+    has_container_rules: bool,
 }
 
 fn origin_index(o: Origin) -> usize {
@@ -287,6 +376,8 @@ struct Collector<'a> {
     media: &'a MediaContext,
     quirks: bool,
     order: u32,
+    /// The `@container` rules enclosing the rules being added.
+    containers: Vec<Arc<crate::container::ContainerCondition>>,
 }
 
 impl Collector<'_> {
@@ -328,6 +419,8 @@ impl Collector<'_> {
                                     origin,
                                     layer,
                                     order: self.order,
+                                    containers: (!self.containers.is_empty())
+                                        .then(|| self.containers.clone().into()),
                                 },
                                 self.quirks,
                             );
@@ -339,6 +432,12 @@ impl Collector<'_> {
                     if mq.evaluate(self.media) {
                         self.add_rules(rules, sheet, origin, layer, depth);
                     }
+                }
+                CssRule::Container(cond, rules) => {
+                    self.data.has_container_rules = true;
+                    self.containers.push(cond.clone());
+                    self.add_rules(rules, sheet, origin, layer, depth);
+                    self.containers.pop();
                 }
                 CssRule::Supports(ok, rules) => {
                     if *ok {
@@ -364,6 +463,9 @@ impl Collector<'_> {
                     if let Some(f) = sheet.font_faces.get(*i) {
                         self.data.font_faces.push(f.clone());
                     }
+                }
+                CssRule::Keyframes(k) => {
+                    self.data.keyframes.insert(k.name.clone(), k.clone());
                 }
             }
         }
@@ -391,6 +493,12 @@ pub struct ResolveOptions<'a> {
     /// Whether scripting is enabled (`@media (scripting)`); defaults to
     /// the document's scripting flag.
     pub scripting: Option<bool>,
+    /// The document timeline running CSS animations and transitions. Without
+    /// one, finished fill-forwards animations apply their final keyframe.
+    pub timeline: Option<&'a std::cell::RefCell<crate::timeline::Timeline>>,
+    /// Content-box sizes (width, height) of the size containers from the
+    /// last layout, for `@container` queries and `cq*` units.
+    pub container_sizes: Option<&'a HashMap<NodeId, (f32, f32)>>,
 }
 
 impl Default for ResolveOptions<'_> {
@@ -398,6 +506,8 @@ impl Default for ResolveOptions<'_> {
         ResolveOptions {
             state: &NoElementState,
             scripting: None,
+            timeline: None,
+            container_sizes: None,
         }
     }
 }
@@ -514,7 +624,11 @@ impl Stylist {
                                     .filter(|_| matches!(dom.data(c), NodeData::Text(_)))
                             })
                             .collect();
-                        let sheet = self.style_sheet_for_text(&text);
+                        // A sheet modified through the CSSOM (`insertRule`).
+                        let sheet = match dom.style_cssom_text(n, &text) {
+                            Some(cssom) => self.style_sheet_for_text(cssom),
+                            None => self.style_sheet_for_text(&text),
+                        };
                         out.push(DocumentStylesheet { owner: n, sheet });
                     }
                     "link" => {
@@ -565,6 +679,7 @@ impl Stylist {
             media,
             quirks,
             order: 0,
+            containers: Vec::new(),
         };
         let ua = self.ua.clone();
         c.add_sheet(&ua, Origin::UserAgent, 0, 0);
@@ -622,6 +737,7 @@ impl Stylist {
             media,
             quirks,
             order: 0,
+            containers: Vec::new(),
         };
         for ds in self.document_stylesheets(dom, root) {
             if let Some(m) = dom
@@ -713,15 +829,24 @@ impl Stylist {
             filter: AncestorFilter::new(),
             share: HashMap::new(),
             candidates: Vec::new(),
+            timeline: options.timeline,
+            container_sizes: options.container_sizes,
+            containers: Vec::new(),
         };
+        if let Some(t) = options.timeline {
+            t.borrow_mut().begin_resolve();
+        }
         resolver.run(root, &mut out);
         out.distinct_styles = resolver.share.len();
+        if let Some(t) = options.timeline {
+            t.borrow_mut().end_resolve();
+        }
         out
     }
 }
 
 /// Sharing key: parent style, root flag, custom properties and matched blocks.
-type ShareKey = (usize, bool, usize, Vec<(usize, bool, CascadeKey)>);
+type ShareKey = (usize, usize, bool, usize, Vec<(usize, bool, CascadeKey)>);
 
 struct Resolver<'a, 'd> {
     stylist: &'a mut Stylist,
@@ -733,6 +858,11 @@ struct Resolver<'a, 'd> {
     filter: AncestorFilter,
     share: HashMap<ShareKey, (Arc<ComputedValues>, Arc<CustomProperties>)>,
     candidates: Vec<usize>,
+    timeline: Option<&'a std::cell::RefCell<crate::timeline::Timeline>>,
+    container_sizes: Option<&'a HashMap<NodeId, (f32, f32)>>,
+    /// The size containers enclosing the element being styled, outermost
+    /// first.
+    containers: Vec<crate::container::ContainerInfo>,
 }
 
 /// Per-element traversal frame.
@@ -814,13 +944,22 @@ impl<'a> Resolver<'a, '_> {
             true
         };
         let (rs, rc) = root_styles;
-        push(&mut stack, &mut self.filter, root, &rs, rc);
+        if push(&mut stack, &mut self.filter, root, &rs, rc) {
+            self.enter_container(root, &rs.primary);
+        }
         out.insert(root, rs);
         while let Some((frame, kids)) = stack.last_mut() {
             let Some(child) = kids.next(dom) else {
                 let (frame, _) = stack.pop().expect("non-empty");
                 if let Some(e) = dom.element(frame.element) {
                     self.filter.pop(e);
+                }
+                if self
+                    .containers
+                    .last()
+                    .is_some_and(|c| c.element == frame.element)
+                {
+                    self.containers.pop();
                 }
                 continue;
             };
@@ -829,7 +968,16 @@ impl<'a> Resolver<'a, '_> {
             }
             let parent_style = frame.style.clone();
             let parent_custom = frame.custom.clone();
-            let parent_display = Some(parent_style.display);
+            // Blockification of flex/grid items looks through
+            // `display: contents` ancestors to the parent box.
+            let parent_display = Some(
+                stack
+                    .iter()
+                    .rev()
+                    .map(|(f, _)| f.style.display)
+                    .find(|d| *d != Display::Contents)
+                    .unwrap_or(parent_style.display),
+            );
             let (styles, custom) = self.style_element(
                 child,
                 &parent_style,
@@ -839,9 +987,42 @@ impl<'a> Resolver<'a, '_> {
                 ctx_root.0,
                 ctx_root.1,
             );
-            push(&mut stack, &mut self.filter, child, &styles, custom);
+            if push(&mut stack, &mut self.filter, child, &styles, custom) {
+                self.enter_container(child, &styles.primary);
+            }
             out.insert(child, styles);
         }
+    }
+
+    /// Records `element` as a query container for its descendants.
+    fn enter_container(&mut self, element: NodeId, style: &ComputedValues) {
+        if !style.container.ty.is_container() {
+            return;
+        }
+        let size = self.container_sizes.and_then(|m| m.get(&element).copied());
+        self.containers.push(crate::container::ContainerInfo {
+            element,
+            names: style.container.names.clone(),
+            ty: style.container.ty,
+            size,
+        });
+    }
+
+    /// Sizes for `cq*` units: the nearest inline-size and block-size
+    /// containers' content boxes.
+    fn container_units(&self) -> (Option<f32>, Option<f32>) {
+        let w = self
+            .containers
+            .iter()
+            .rev()
+            .find_map(|c| c.size.map(|s| s.0));
+        let h = self
+            .containers
+            .iter()
+            .rev()
+            .filter(|c| c.ty == crate::container::ContainerType::Size)
+            .find_map(|c| c.size.map(|s| s.1));
+        (w, h)
     }
 
     /// Collects matching blocks from `map` (rules of a tree `depth` levels
@@ -857,7 +1038,8 @@ impl<'a> Resolver<'a, '_> {
         depth: u8,
     ) {
         self.candidates.clear();
-        map.candidates(e, self.mctx.quirks, &mut self.candidates);
+        let is_root = self.mctx.dom.parent_element(element).is_none();
+        map.candidates(e, self.mctx.quirks, is_root, &mut self.candidates);
         for &i in &self.candidates {
             let entry = &map.entries[i];
             if ua_user_only && entry.origin == Origin::Author {
@@ -867,6 +1049,11 @@ impl<'a> Resolver<'a, '_> {
                 continue;
             }
             if !self.mctx.matches(entry.selector(), element) {
+                continue;
+            }
+            if let Some(cs) = &entry.containers
+                && !cs.iter().all(|c| c.matches(&self.containers))
+            {
                 continue;
             }
             let layers = &self.data.layers[origin_index(entry.origin)];
@@ -1012,6 +1199,86 @@ impl<'a> Resolver<'a, '_> {
         }
     }
 
+    /// The `@keyframes` rule `name` as seen from `element` (its shadow
+    /// tree's rules first).
+    fn keyframes_rule(&self, element: NodeId, name: &str) -> Option<Arc<KeyframesRule>> {
+        let data: &CascadeData = self.data;
+        self.mctx
+            .dom
+            .containing_shadow_root(element)
+            .and_then(|r| self.shadow.get(&r))
+            .and_then(|d| d.keyframes.get(name))
+            .or_else(|| data.keyframes.get(name))
+            .cloned()
+    }
+
+    /// Runs the element's animations on the timeline: `blocks` and
+    /// `inputs` are its cascade (for computing keyframes).
+    fn animate(
+        &self,
+        key: crate::timeline::AnimKey,
+        base: Arc<ComputedValues>,
+        blocks: &[ApplicableBlock<'_>],
+        inputs: &ComputeInputs<'_>,
+    ) -> Arc<ComputedValues> {
+        let Some(tl) = self.timeline else {
+            return base;
+        };
+        let mut tl = tl.borrow_mut();
+        if !tl.wants(key, &base) {
+            return base;
+        }
+        let lookup = |name: &str| self.keyframes_rule(key.0, name);
+        let mut compute_kf = |extra: &[&DeclarationBlock]| -> Arc<ComputedValues> {
+            let mut b: Vec<ApplicableBlock<'_>> = blocks.to_vec();
+            let n = extra.len() as u32;
+            for (i, x) in extra.iter().enumerate() {
+                b.push(ApplicableBlock {
+                    key: CascadeKey {
+                        level: 2,
+                        context: 255,
+                        attached: true,
+                        layer: u32::MAX,
+                        specificity: u32::MAX,
+                        order: u32::MAX - n + i as u32,
+                    },
+                    block: x,
+                    important: false,
+                });
+            }
+            b.sort_by_key(|b| b.key);
+            Arc::new(compute(&b, inputs).0)
+        };
+        tl.resolve_element(key, &base, &lookup, &mut compute_kf)
+    }
+
+    /// The keyframe blocks that the element's finished animations leave
+    /// applied (see [`crate::animation::Animation::final_offset`]), in
+    /// increasing priority.
+    fn animation_end_blocks(
+        &self,
+        element: NodeId,
+        style: &ComputedValues,
+    ) -> Vec<&'a DeclarationBlock> {
+        let mut out = Vec::new();
+        let data: &'a CascadeData = self.data;
+        let shadow: &'a HashMap<NodeId, CascadeData> = self.shadow;
+        let shadow_root = self.mctx.dom.containing_shadow_root(element);
+        for anim in style.animations.animations() {
+            let Some(offset) = anim.final_offset() else {
+                continue;
+            };
+            let rule = shadow_root
+                .and_then(|r| shadow.get(&r))
+                .and_then(|d| d.keyframes.get(&anim.name))
+                .or_else(|| data.keyframes.get(&anim.name));
+            if let Some(rule) = rule {
+                out.extend(rule.blocks_at(offset).map(|b| &**b));
+            }
+        }
+        out
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn style_element(
         &mut self,
@@ -1104,6 +1371,9 @@ impl<'a> Resolver<'a, '_> {
         blocks.sort_by_key(|b| b.key);
         let key: ShareKey = (
             Arc::as_ptr(parent) as usize,
+            self.containers
+                .last()
+                .map_or(0, |c| c.element.index() as usize + 1),
             is_root,
             Arc::as_ptr(parent_custom) as *const () as usize,
             blocks
@@ -1128,8 +1398,9 @@ impl<'a> Resolver<'a, '_> {
             dom,
             element,
             pseudo: None,
+            container: self.container_units(),
         };
-        let (primary, custom) = if let Some(hit) = self.share.get(&key) {
+        let (mut primary, mut custom) = if let Some(hit) = self.share.get(&key) {
             hit.clone()
         } else {
             let (cv, custom) = compute(&blocks, &inputs);
@@ -1137,6 +1408,36 @@ impl<'a> Resolver<'a, '_> {
             self.share.insert(key, v.clone());
             v
         };
+        // CSS Animations and Transitions on the document timeline.
+        if self.timeline.is_some() {
+            primary = self.animate((element, None), primary, &blocks, &inputs);
+        } else if primary.animations.has_names() {
+            // Without a timeline, keyframes that persist after their
+            // animation ends apply in the animation origin (above all
+            // normal declarations).
+            let extra = self.animation_end_blocks(element, &primary);
+            if !extra.is_empty() {
+                let n = extra.len() as u32;
+                for (i, b) in extra.iter().enumerate() {
+                    blocks.push(ApplicableBlock {
+                        key: CascadeKey {
+                            level: 2,
+                            context: 255,
+                            attached: true,
+                            layer: u32::MAX,
+                            specificity: u32::MAX,
+                            order: u32::MAX - n + i as u32,
+                        },
+                        block: b,
+                        important: false,
+                    });
+                }
+                blocks.sort_by_key(|b| b.key);
+                let (cv, c) = compute(&blocks, &inputs);
+                primary = Arc::new(cv);
+                custom = c;
+            }
+        }
         drop(blocks);
 
         // Pseudo-elements.
@@ -1160,7 +1461,12 @@ impl<'a> Resolver<'a, '_> {
                 ..inputs
             };
             let (cv, _) = compute(&pb, &inputs);
-            Some(Arc::new(cv))
+            let cv = Arc::new(cv);
+            if me.timeline.is_some() && matches!(kind, PseudoElement::Before | PseudoElement::After)
+            {
+                return Some(me.animate((element, Some(kind)), cv, &pb, &inputs));
+            }
+            Some(cv)
         };
         let gen_box = |s: Option<Arc<ComputedValues>>| {
             s.filter(|s| {

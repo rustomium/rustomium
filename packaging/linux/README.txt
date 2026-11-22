@@ -39,8 +39,14 @@ kernel allows it (best effort).
 
 Data and privacy
 ----------------
-At this stage rustOmium keeps no profile on disk: history, cookies, cache and
-settings live in memory and are discarded when the browser exits.
+rustOmium keeps your profile (history, bookmarks, cookies, site data, open
+tabs, settings) in $XDG_DATA_HOME/rustomium/default (usually
+~/.local/share/rustomium/default). --profile <dir> uses another directory;
+--incognito keeps nothing on disk. Stored cookie values are encrypted; on
+Linux the key is kept in a file readable only by you (Cookies.key, mode 0600).
+Portable mode (a file named "portable" next to the executable, profile in
+"Data" next to it) is meant for the Windows ZIP; for the AppImage use
+--profile.
 
 Licence
 -------

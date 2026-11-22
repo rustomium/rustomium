@@ -46,10 +46,39 @@ pub(crate) fn raw_link_pair() -> io::Result<(RawLink, RawLink)> {
 }
 
 impl RawLink {
-    pub(crate) fn split(self) -> io::Result<(UnixStream, UnixStream)> {
+    pub(crate) fn split(self) -> io::Result<(UnixStream, LinkWriter)> {
         let read = UnixStream::from(self.sock);
         let write = read.try_clone()?;
-        Ok((read, write))
+        Ok((read, LinkWriter(write)))
+    }
+}
+
+/// The write half of a link. Both halves are descriptors of one socket, and
+/// this end's reader thread keeps its descriptor open while it waits for
+/// data, so closing the writer alone would not tell the peer anything:
+/// dropping it shuts the socket's sending direction down (the peer reads
+/// what is queued, then end-of-file), like closing the write pipe on
+/// Windows.
+#[derive(Debug)]
+pub(crate) struct LinkWriter(UnixStream);
+
+impl io::Write for LinkWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+
+    fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+        self.0.write_vectored(bufs)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl Drop for LinkWriter {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(std::net::Shutdown::Write);
     }
 }
 

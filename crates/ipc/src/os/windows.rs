@@ -30,8 +30,8 @@ use windows_sys::Win32::System::Memory::{
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
-    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, CreateProcessW,
-    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW,
+    CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
     GetExitCodeProcess, GetProcessId, INFINITE, InitializeProcThreadAttributeList,
     LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION,
     ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, TerminateProcess,
@@ -340,6 +340,32 @@ fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
     s.encode_wide().chain(std::iter::once(0)).collect()
 }
 
+/// The write end of a pipe whose output is read and discarded by a
+/// background thread (which ends when every writer has closed it).
+fn discard_pipe() -> io::Result<OwnedHandle> {
+    let (read, write) = pipe()?;
+    std::thread::Builder::new()
+        .name("child-stderr-discard".into())
+        .spawn(move || {
+            let mut r = std::fs::File::from(read);
+            let _ = io::copy(&mut r, &mut io::sink());
+        })?;
+    Ok(write)
+}
+
+/// Whether `h` is the `NUL` device: a character device that is not a
+/// console (consoles answer `GetConsoleMode`).
+fn is_nul_device(h: HANDLE) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_CHAR, GetFileType};
+    use windows_sys::Win32::System::Console::GetConsoleMode;
+    // SAFETY: GetFileType accepts any handle value (FILE_TYPE_UNKNOWN for
+    // invalid ones); GetConsoleMode only writes the mode to a valid local.
+    unsafe {
+        let mut mode = 0u32;
+        GetFileType(h) == FILE_TYPE_CHAR && GetConsoleMode(h, &mut mode) == 0
+    }
+}
+
 /// Spawns `program` suspended with only the listed handles inherited,
 /// applies the job, and resumes it.
 pub(crate) fn spawn(
@@ -363,8 +389,14 @@ pub(crate) fn spawn(
     // SAFETY: GetStdHandle has no preconditions; the returned handle is
     // borrowed (not owned) and only duplicated.
     let stderr = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
-    let stderr = if stderr.is_null() || stderr == INVALID_HANDLE_VALUE {
-        None
+    let stderr = if stderr.is_null() || stderr == INVALID_HANDLE_VALUE || is_nul_device(stderr) {
+        // No usable standard error: missing, or a redirect to `NUL`
+        // (`2>NUL`, `Stdio::null()`). A sandboxed (AppContainer) child can't
+        // write to an inherited NUL device, and a child without any standard
+        // error fails too, so give it a pipe whose output is discarded.
+        discard_pipe()
+            .and_then(|w| dup_inheritable(w.as_handle()))
+            .ok()
     } else {
         // SAFETY: a valid standard handle stays open for this call.
         dup_inheritable(unsafe { BorrowedHandle::borrow_raw(stderr as RawHandle) }).ok()
@@ -484,7 +516,13 @@ pub(crate) fn spawn(
     si.lpAttributeList = list;
     // SAFETY: as above.
     let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
-    let flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT;
+    // CREATE_NO_WINDOW: a console-subsystem child never opens a console
+    // window (the browser executable is GUI-subsystem on Windows, so this
+    // only matters for other programs); output goes to the handles above.
+    let flags = CREATE_SUSPENDED
+        | CREATE_UNICODE_ENVIRONMENT
+        | EXTENDED_STARTUPINFO_PRESENT
+        | CREATE_NO_WINDOW;
     let ok = match &options.token {
         // SAFETY: all string buffers are NUL-terminated and live across the
         // call; `cmdline` is mutable as required; `si` is a fully initialized

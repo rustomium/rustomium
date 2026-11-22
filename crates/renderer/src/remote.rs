@@ -37,12 +37,14 @@ use crate::{Frame, FrameSlot, Resources, Waker};
 pub const FRAME_BUFFER_SIZE: usize = 32 * 1024 * 1024;
 
 /// Resources of a renderer process (see the module documentation).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteResources {
     /// The renderer's site-locked network connection.
     pub net: TransferToken,
     /// The shared frame buffer.
     pub frames: TransferToken,
+    /// The renderer's site-locked storage connection and its lock.
+    pub storage: Option<(TransferToken, rustomium_net::SiteLock)>,
 }
 
 /// How a frame's bytes travel.
@@ -140,6 +142,13 @@ impl RemoteFrames {
 pub(crate) fn claim(r: RemoteResources, out: Sender<FromRenderer>) -> std::io::Result<Resources> {
     let net = NetClient::from_endpoint(LinkEnd::claim(r.net)?.into_endpoint()?)?;
     let shm = SharedMemory::claim(r.frames)?;
+    let storage = match r.storage {
+        Some((token, lock)) => Some(rustomium_storage::StorageClient::from_endpoint(
+            LinkEnd::claim(token)?.into_endpoint()?,
+            lock,
+        )?),
+        None => None,
+    };
     Ok(Resources {
         net,
         frames: crate::FrameSink::Remote(Arc::new(RemoteFrames {
@@ -150,6 +159,7 @@ pub(crate) fn claim(r: RemoteResources, out: Sender<FromRenderer>) -> std::io::R
             acked: Arc::new(AtomicU64::new(0)),
         })),
         waker: None,
+        storage,
     })
 }
 

@@ -29,7 +29,7 @@ TRIPLE=x86_64-unknown-linux-gnu
 
 INSTALL_PREREQS=0
 SKIP_BUILD=0
-GLIBC=""
+GLIBC="2.31"  # default target glibc (wide compatibility); "--glibc native" uses the build distro's
 VERSION=""
 NOTICES=""
 while [[ $# -gt 0 ]]; do
@@ -44,6 +44,7 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+[[ "$GLIBC" == native ]] && GLIBC=""
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TOOLS="$REPO/target/tools"

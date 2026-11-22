@@ -144,7 +144,50 @@ pub(crate) struct RendererView {
     pub(crate) document: Url,
 }
 
+impl RendererView {
+    /// Whether scripts of a document at `url` (in this page) may use
+    /// cookies: only documents of the top-level document's site; third-party
+    /// frames get none, as their requests carry none (NET-004). The network
+    /// service enforces the renderer's site lock on its side regardless.
+    fn cookies_allowed(&self, url: &str) -> bool {
+        let Ok(u) = Url::parse(url) else {
+            return false;
+        };
+        matches!(u.scheme(), "http" | "https")
+            && u.origin().site().is_some()
+            && u.origin().site() == self.document.origin().site()
+    }
+}
+
 impl ViewHost for RendererView {
+    // `document.cookie` reads are synchronous calls to the network service
+    // (which owns the jar and enforces the site lock); writes are posted
+    // and ordered before any later read or fetch on the same connection.
+    fn cookies(&self, url: &str) -> Vec<rustomium_script::CookieInfo> {
+        if !self.cookies_allowed(url) {
+            return Vec::new();
+        }
+        self.net
+            .script_cookies(url)
+            .into_iter()
+            .map(|c| rustomium_script::CookieInfo {
+                name: c.name,
+                value: c.value,
+                domain: c.domain,
+                path: c.path,
+                expires_ms: c.expires_ms,
+                secure: c.secure,
+                same_site: c.same_site,
+            })
+            .collect()
+    }
+
+    fn set_cookie(&self, url: &str, cookie: &str) {
+        if self.cookies_allowed(url) {
+            self.net.set_script_cookie(url, cookie);
+        }
+    }
+
     fn host_call(&self, call: rustomium_script::HostCall) -> bool {
         // The renderer forwards; the embedder decides (by the document's
         // origin) and answers later.
@@ -181,6 +224,33 @@ impl ViewHost for RendererView {
         (f64::from(s.width), f64::from(s.height))
     }
 
+    fn set_script_animation(&self, spec: rustomium_bindings::compat::ScriptAnimationSpec) {
+        let anim = crate::animations::script_animation(&spec);
+        if let Ok(engine) = self.engine.try_borrow() {
+            engine.timeline.borrow_mut().set_script_animation(anim);
+        }
+    }
+
+    fn remove_script_animation(&self, id: u64) {
+        if let Ok(engine) = self.engine.try_borrow() {
+            engine.timeline.borrow_mut().remove_script_animation(id);
+        }
+    }
+
+    fn image_status(&self, node: NodeId) -> Option<(bool, f64, f64)> {
+        let engine = self.engine.borrow();
+        if let Some((_, size)) = engine.images.get(&node) {
+            return Some((true, f64::from(size.width), f64::from(size.height)));
+        }
+        if engine.ratio_only.contains_key(&node) {
+            return Some((true, 0.0, 0.0));
+        }
+        engine
+            .broken_images
+            .contains(&node)
+            .then_some((false, 0.0, 0.0))
+    }
+
     fn element_metrics(&self, dom: &Dom, document: NodeId, node: NodeId) -> Option<ElementMetrics> {
         self.engine.borrow_mut().metrics(dom, document, node)
     }
@@ -201,6 +271,18 @@ impl ViewHost for RendererView {
         self.engine
             .borrow_mut()
             .computed_style(dom, document, node, pseudo)
+    }
+
+    fn computed_style_without_layout(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+        pseudo: Option<&str>,
+    ) -> Vec<(String, String)> {
+        self.engine
+            .borrow_mut()
+            .computed_style_with(dom, document, node, pseudo, false)
     }
 
     fn navigate(&self, request: NavigationRequest) {

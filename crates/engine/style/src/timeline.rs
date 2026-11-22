@@ -1,0 +1,1345 @@
+//! The document timeline: CSS Animations, CSS Transitions and script
+//! (`element.animate()`) animations, sampled at the timeline's current
+//! time.
+//!
+//! - <https://drafts.csswg.org/web-animations-1/>
+//! - <https://drafts.csswg.org/css-animations-1/>
+//! - <https://drafts.csswg.org/css-transitions-1/>
+//!
+//! The embedder owns a [`Timeline`], advances its clock once per frame
+//! ([`Timeline::set_time`] + [`Timeline::update`]) and hands it to style
+//! resolution ([`crate::ResolveOptions::timeline`]). During a resolve,
+//! every element's *base* style (the cascade without animations) is given
+//! to the timeline, which starts, updates and cancels the element's CSS
+//! animations from its `animation-*` values, starts transitions when a
+//! transitionable property changed since the previous resolve, and
+//! returns the animated style (transitions, then CSS animations, then
+//! script animations, each overriding the previous).
+//!
+//! Between resolves the embedder can re-sample the animated elements
+//! alone ([`Timeline::sample`]): [`Timeline::update`] reports whether that
+//! is enough (only non-inherited, paint-only properties change and no
+//! effect started or ended), whether a restyle without relayout is enough
+//! (inherited paint-only properties such as `color`), or whether the next
+//! frame needs a full restyle and relayout. When nothing is running, the
+//! timeline asks for no frames.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use rustomium_dom::NodeId;
+
+use crate::animation::{AnimationDirection, AnimationFillMode, AnimationPlayState, EasingFunction};
+use crate::computed::ComputedValues;
+use crate::interpolate;
+use crate::properties::{DeclarationBlock, LonghandId, PropertyDeclaration};
+use crate::selectors::PseudoElement;
+use crate::stylesheet::KeyframesRule;
+
+/// An animated element or pseudo-element.
+pub type AnimKey = (NodeId, Option<PseudoElement>);
+
+/// The phase of an animation effect (Web Animations 1 §4.6.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// Not yet sampled (or no longer associated).
+    Idle,
+    /// Before the active interval (in the start delay).
+    Before,
+    /// In the active interval.
+    Active,
+    /// After the active interval.
+    After,
+}
+
+/// Timing of an animation effect (Web Animations 1 §4.6), in ms.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Timing {
+    /// Start delay.
+    pub delay: f64,
+    /// End delay.
+    pub end_delay: f64,
+    /// Iteration duration.
+    pub duration: f64,
+    /// Iteration count (may be infinite).
+    pub iterations: f64,
+    /// Iteration start.
+    pub iteration_start: f64,
+    /// Playback direction.
+    pub direction: AnimationDirection,
+    /// Fill mode.
+    pub fill: AnimationFillMode,
+    /// The effect's easing (CSS animations use `linear` here and ease each
+    /// keyframe interval instead).
+    pub easing: EasingFunction,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Timing {
+            delay: 0.0,
+            end_delay: 0.0,
+            duration: 0.0,
+            iterations: 1.0,
+            iteration_start: 0.0,
+            direction: AnimationDirection::Normal,
+            fill: AnimationFillMode::None,
+            easing: EasingFunction::Linear,
+        }
+    }
+}
+
+/// The result of sampling a [`Timing`] at a local time.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sample {
+    /// The phase.
+    pub phase: Phase,
+    /// The transformed (eased, directed) iteration progress, if the effect
+    /// is in effect.
+    pub progress: Option<f64>,
+    /// The current iteration (0-based; may be infinite).
+    pub iteration: f64,
+    /// Whether the effect is in its before phase (for step easing).
+    pub before_flag: bool,
+}
+
+impl Timing {
+    /// The active duration (Web Animations 1 §4.6.4).
+    pub fn active_duration(&self) -> f64 {
+        if self.duration <= 0.0 || self.iterations <= 0.0 {
+            0.0
+        } else {
+            self.duration * self.iterations
+        }
+    }
+
+    /// The end time.
+    pub fn end_time(&self) -> f64 {
+        (self.delay + self.active_duration() + self.end_delay).max(0.0)
+    }
+
+    /// Samples the effect at `local` ms (`rate_negative`: played backwards).
+    ///
+    /// <https://drafts.csswg.org/web-animations-1/#calculating-the-transformed-progress>
+    pub fn sample(&self, local: f64, rate_negative: bool) -> Sample {
+        let ad = self.active_duration();
+        let end = self.end_time();
+        let before_boundary = self.delay.min(end).max(0.0);
+        let after_boundary = (self.delay + ad).min(end).max(0.0);
+        let phase = if local < before_boundary || (rate_negative && local == before_boundary) {
+            Phase::Before
+        } else if local > after_boundary || (!rate_negative && local == after_boundary) {
+            Phase::After
+        } else {
+            Phase::Active
+        };
+        let fill_back = matches!(
+            self.fill,
+            AnimationFillMode::Backwards | AnimationFillMode::Both
+        );
+        let fill_fwd = matches!(
+            self.fill,
+            AnimationFillMode::Forwards | AnimationFillMode::Both
+        );
+        let active_time = match phase {
+            Phase::Before if fill_back => Some((local - self.delay).max(0.0)),
+            Phase::Active => Some(local - self.delay),
+            Phase::After if fill_fwd => Some((local - self.delay).min(ad).max(0.0)),
+            _ => None,
+        };
+        let before_flag = phase == Phase::Before;
+        let Some(active_time) = active_time else {
+            return Sample {
+                phase,
+                progress: None,
+                iteration: 0.0,
+                before_flag,
+            };
+        };
+        let overall = if self.duration <= 0.0 {
+            if phase == Phase::Before {
+                self.iteration_start
+            } else {
+                self.iteration_start + self.iterations.max(0.0)
+            }
+        } else {
+            self.iteration_start + active_time / self.duration
+        };
+        let mut simple = if overall.is_infinite() {
+            self.iteration_start % 1.0
+        } else {
+            overall % 1.0
+        };
+        if simple == 0.0
+            && matches!(phase, Phase::Active | Phase::After)
+            && (active_time - ad).abs() < 1e-9
+            && self.iterations != 0.0
+            && overall != 0.0
+        {
+            simple = 1.0;
+        }
+        let iteration = if phase == Phase::After && self.iterations.is_infinite() {
+            f64::INFINITY
+        } else if simple == 1.0 {
+            overall.floor() - 1.0
+        } else {
+            overall.floor()
+        };
+        let forwards = match self.direction {
+            AnimationDirection::Normal => true,
+            AnimationDirection::Reverse => false,
+            AnimationDirection::Alternate => {
+                iteration.is_infinite() || (iteration as i64).rem_euclid(2) == 0
+            }
+            AnimationDirection::AlternateReverse => {
+                !(iteration.is_infinite() || (iteration as i64).rem_euclid(2) == 0)
+            }
+        };
+        let directed = if forwards { simple } else { 1.0 - simple };
+        Sample {
+            phase,
+            progress: Some(self.easing.evaluate(directed, before_flag)),
+            iteration,
+            before_flag,
+        }
+    }
+}
+
+/// One keyframe, computed in the element's context.
+#[derive(Debug, Clone)]
+struct Keyframe {
+    offset: f64,
+    style: Arc<ComputedValues>,
+    /// The (physical) properties this keyframe specifies.
+    props: Vec<LonghandId>,
+    easing: EasingFunction,
+}
+
+/// Keyframes computed for one base style.
+#[derive(Debug, Clone, Default)]
+struct KeyframeSet {
+    base: Option<Arc<ComputedValues>>,
+    frames: Vec<Keyframe>,
+    /// Every property animated by some keyframe.
+    props: Vec<LonghandId>,
+}
+
+#[derive(Debug, Clone)]
+struct CssAnimation {
+    name: Arc<str>,
+    rule: Arc<KeyframesRule>,
+    /// Timeline time the animation started at.
+    start: f64,
+    /// Local time held while paused.
+    paused_local: Option<f64>,
+    timing: Timing,
+    easing: EasingFunction,
+    keyframes: KeyframeSet,
+    last_phase: Phase,
+    last_iteration: f64,
+}
+
+impl CssAnimation {
+    fn local(&self, now: f64) -> f64 {
+        self.paused_local.unwrap_or(now - self.start)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Transition {
+    prop: LonghandId,
+    from: Arc<ComputedValues>,
+    to: Arc<ComputedValues>,
+    start: f64,
+    timing: Timing,
+    reversing_adjusted_start: Arc<ComputedValues>,
+    reversing_factor: f64,
+    last_phase: Phase,
+}
+
+/// A keyframe of a script animation.
+#[derive(Debug, Clone)]
+pub struct ScriptKeyframe {
+    /// Offset in 0..=1 (computed by the caller).
+    pub offset: f64,
+    /// Easing to the next keyframe.
+    pub easing: EasingFunction,
+    /// The declarations.
+    pub block: Arc<DeclarationBlock>,
+}
+
+/// An animation created by `element.animate()` (or the `Animation`
+/// constructor), driven by the timeline.
+#[derive(Debug, Clone)]
+pub struct ScriptAnimation {
+    /// The script-side identity.
+    pub id: u64,
+    /// The target.
+    pub target: AnimKey,
+    /// Keyframes, sorted by offset.
+    pub keyframes: Vec<ScriptKeyframe>,
+    /// Timing.
+    pub timing: Timing,
+    /// Timeline time of the start (`None` while held).
+    pub start: Option<f64>,
+    /// Held current time (paused or finished), in ms.
+    pub hold: Option<f64>,
+    /// Playback rate.
+    pub rate: f64,
+}
+
+impl ScriptAnimation {
+    fn local(&self, now: f64) -> Option<f64> {
+        if let Some(h) = self.hold {
+            return Some(h);
+        }
+        self.start.map(|s| (now - s) * self.rate)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct ScriptState {
+    anim: Option<ScriptAnimation>,
+    keyframes: KeyframeSet,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ElementAnimations {
+    seen: u64,
+    /// The base style of the last resolve.
+    base: Option<Arc<ComputedValues>>,
+    css: Vec<CssAnimation>,
+    transitions: Vec<Transition>,
+}
+
+impl ElementAnimations {
+    fn is_empty(&self) -> bool {
+        self.css.is_empty() && self.transitions.is_empty()
+    }
+}
+
+/// The kind of an animation event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnimationEventKind {
+    /// `animationstart`.
+    AnimationStart,
+    /// `animationiteration`.
+    AnimationIteration,
+    /// `animationend`.
+    AnimationEnd,
+    /// `animationcancel`.
+    AnimationCancel,
+    /// `transitionrun`.
+    TransitionRun,
+    /// `transitionstart`.
+    TransitionStart,
+    /// `transitionend`.
+    TransitionEnd,
+    /// `transitioncancel`.
+    TransitionCancel,
+}
+
+impl AnimationEventKind {
+    /// The event type.
+    pub fn event_type(self) -> &'static str {
+        match self {
+            AnimationEventKind::AnimationStart => "animationstart",
+            AnimationEventKind::AnimationIteration => "animationiteration",
+            AnimationEventKind::AnimationEnd => "animationend",
+            AnimationEventKind::AnimationCancel => "animationcancel",
+            AnimationEventKind::TransitionRun => "transitionrun",
+            AnimationEventKind::TransitionStart => "transitionstart",
+            AnimationEventKind::TransitionEnd => "transitionend",
+            AnimationEventKind::TransitionCancel => "transitioncancel",
+        }
+    }
+
+    /// Whether this is a transition event (`propertyName`) rather than an
+    /// animation event (`animationName`).
+    pub fn is_transition(self) -> bool {
+        matches!(
+            self,
+            AnimationEventKind::TransitionRun
+                | AnimationEventKind::TransitionStart
+                | AnimationEventKind::TransitionEnd
+                | AnimationEventKind::TransitionCancel
+        )
+    }
+}
+
+/// An animation event to dispatch.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnimationEvent {
+    /// The target (the originating element for pseudo-elements).
+    pub target: AnimKey,
+    /// The kind.
+    pub kind: AnimationEventKind,
+    /// `animationName` or `propertyName`.
+    pub name: String,
+    /// `elapsedTime` in seconds.
+    pub elapsed: f64,
+}
+
+/// What the next frame needs after [`Timeline::update`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Update {
+    /// An effect started or stopped applying (or the keyframes changed):
+    /// restyle and relayout.
+    pub structure_changed: bool,
+    /// A running effect animates a property that affects layout.
+    pub layout: bool,
+    /// A running effect animates an inherited (paint-only) property:
+    /// descendants must be restyled.
+    pub inherited: bool,
+    /// The elements whose animated values change (for re-sampling).
+    pub changing: Vec<AnimKey>,
+}
+
+/// The document timeline and every running animation of a document.
+#[derive(Debug, Default, Clone)]
+pub struct Timeline {
+    now: f64,
+    generation: u64,
+    elements: HashMap<AnimKey, ElementAnimations>,
+    script: Vec<ScriptState>,
+    events: Vec<AnimationEvent>,
+    /// Keys whose effects had an effect at the last update (structure).
+    effective: HashSet<AnimKey>,
+    structure_dirty: bool,
+}
+
+/// The longhands a keyframe block declares (physical, animatable).
+fn declared(block: &DeclarationBlock, base: &ComputedValues) -> Vec<LonghandId> {
+    let mut out = Vec::new();
+    for d in &block.declarations {
+        if let PropertyDeclaration::Longhand(id, _) = &d.decl {
+            let id = interpolate::physical(*id, base);
+            if interpolate::is_animatable(id) && !out.contains(&id) {
+                out.push(id);
+            }
+        }
+    }
+    out
+}
+
+fn same_style(a: &Option<Arc<ComputedValues>>, b: &Arc<ComputedValues>) -> bool {
+    match a {
+        Some(a) => Arc::ptr_eq(a, b) || **a == **b,
+        None => false,
+    }
+}
+
+/// Every animatable physical longhand (for `transition-property: all`).
+fn all_transitionable() -> &'static [LonghandId] {
+    static ALL: std::sync::LazyLock<Vec<LonghandId>> = std::sync::LazyLock::new(|| {
+        LonghandId::ALL
+            .iter()
+            .copied()
+            .filter(|l| !l.is_logical() && interpolate::is_animatable(*l))
+            .collect()
+    });
+    &ALL
+}
+
+/// Applies a keyframe set at iteration progress `p` onto `out`.
+fn apply_keyframes(
+    set: &KeyframeSet,
+    base: &Arc<ComputedValues>,
+    p: f64,
+    before_flag: bool,
+    out: &mut ComputedValues,
+) {
+    for &prop in &set.props {
+        // The keyframes specifying `prop`, with implicit 0% / 100% frames
+        // taking the base value.
+        let mut prev: (f64, &ComputedValues, Option<&EasingFunction>) = (0.0, base, None);
+        let mut next: Option<(f64, &ComputedValues)> = None;
+        let mut found_prev_explicit_at_zero = false;
+        for k in &set.frames {
+            if !k.props.contains(&prop) {
+                continue;
+            }
+            if k.offset <= p {
+                // Several keyframes at the same offset: the last one wins
+                // when moving forward; the first after p bounds the
+                // interval.
+                if k.offset == 0.0 {
+                    found_prev_explicit_at_zero = true;
+                }
+                prev = (k.offset, &k.style, Some(&k.easing));
+            } else {
+                next = Some((k.offset, &k.style));
+                break;
+            }
+        }
+        let _ = found_prev_explicit_at_zero;
+        let (o1, s1) = next.unwrap_or((1.0, base));
+        let (o0, s0, easing) = prev;
+        if p >= 1.0 && next.is_none() && o0 >= 1.0 {
+            interpolate::copy_value(prop, s0, out);
+            continue;
+        }
+        let span = o1 - o0;
+        let local = if span <= 0.0 { 1.0 } else { (p - o0) / span };
+        let eased = match easing {
+            Some(e) => e.evaluate(local, before_flag),
+            None => set
+                .frames
+                .first()
+                .map_or(local, |k| k.easing.evaluate(local, before_flag)),
+        };
+        interpolate::interpolate(prop, s0, s1, eased, out);
+    }
+}
+
+impl Timeline {
+    /// A new timeline at time 0.
+    pub fn new() -> Self {
+        Timeline::default()
+    }
+
+    /// The current time in ms.
+    pub fn now(&self) -> f64 {
+        self.now
+    }
+
+    /// Sets the current time (ms; the document's time origin is 0).
+    pub fn set_time(&mut self, now: f64) {
+        if now.is_finite() && now >= self.now {
+            self.now = now;
+        }
+    }
+
+    /// Takes the events generated since the last call.
+    pub fn take_events(&mut self) -> Vec<AnimationEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// Whether anything animates (or may start animating) at all.
+    pub fn is_empty(&self) -> bool {
+        self.elements.values().all(ElementAnimations::is_empty)
+            && self.script.iter().all(|s| s.anim.is_none())
+    }
+
+    // ----- script animations -----
+
+    /// Adds or replaces a script animation (by id).
+    pub fn set_script_animation(&mut self, anim: ScriptAnimation) {
+        self.structure_dirty = true;
+        if let Some(s) = self
+            .script
+            .iter_mut()
+            .find(|s| s.anim.as_ref().is_some_and(|a| a.id == anim.id))
+        {
+            let same_frames = s.anim.as_ref().is_some_and(|a| {
+                a.target == anim.target
+                    && a.keyframes.len() == anim.keyframes.len()
+                    && a.keyframes
+                        .iter()
+                        .zip(&anim.keyframes)
+                        .all(|(x, y)| x.offset == y.offset && Arc::ptr_eq(&x.block, &y.block))
+            });
+            if !same_frames {
+                s.keyframes = KeyframeSet::default();
+            }
+            s.anim = Some(anim);
+            return;
+        }
+        self.script.push(ScriptState {
+            anim: Some(anim),
+            keyframes: KeyframeSet::default(),
+        });
+    }
+
+    /// Removes a script animation.
+    pub fn remove_script_animation(&mut self, id: u64) {
+        let before = self.script.len();
+        self.script
+            .retain(|s| s.anim.as_ref().is_none_or(|a| a.id != id));
+        if self.script.len() != before {
+            self.structure_dirty = true;
+        }
+    }
+
+    /// Whether `key` is the target of a script animation.
+    fn has_script_for(&self, key: AnimKey) -> bool {
+        self.script
+            .iter()
+            .any(|s| s.anim.as_ref().is_some_and(|a| a.target == key))
+    }
+
+    // ----- resolution -----
+
+    /// Starts a style resolve (see [`Timeline::end_resolve`]).
+    pub fn begin_resolve(&mut self) {
+        self.generation += 1;
+    }
+
+    /// Ends a style resolve: the animations and transitions of elements
+    /// that were not styled (removed or `display: none`) are cancelled.
+    pub fn end_resolve(&mut self) {
+        let generation = self.generation;
+        let now = self.now;
+        let mut events = Vec::new();
+        self.elements.retain(|key, e| {
+            if e.seen == generation {
+                return true;
+            }
+            for a in &e.css {
+                if matches!(a.last_phase, Phase::Before | Phase::Active) {
+                    events.push(AnimationEvent {
+                        target: *key,
+                        kind: AnimationEventKind::AnimationCancel,
+                        name: a.name.to_string(),
+                        elapsed: cancel_elapsed(&a.timing, a.local(now)),
+                    });
+                }
+            }
+            for t in &e.transitions {
+                if matches!(t.last_phase, Phase::Before | Phase::Active) {
+                    events.push(AnimationEvent {
+                        target: *key,
+                        kind: AnimationEventKind::TransitionCancel,
+                        name: t.prop.name().to_owned(),
+                        elapsed: cancel_elapsed(&t.timing, now - t.start),
+                    });
+                }
+            }
+            false
+        });
+        if !events.is_empty() {
+            self.structure_dirty = true;
+        }
+        self.events.extend(events);
+    }
+
+    /// Whether [`Timeline::resolve_element`] has anything to do for `key`
+    /// with this base style.
+    pub fn wants(&self, key: AnimKey, base: &ComputedValues) -> bool {
+        base.animations.has_names()
+            || base.animations.has_transitions()
+            || self.elements.contains_key(&key)
+            || self.has_script_for(key)
+    }
+
+    /// Updates `key`'s animations from its base style and returns its
+    /// animated style. `keyframes` looks up `@keyframes` rules by name;
+    /// `compute` computes the element's style with extra declaration
+    /// blocks applied on top of its cascade (for keyframes).
+    pub fn resolve_element(
+        &mut self,
+        key: AnimKey,
+        base: &Arc<ComputedValues>,
+        keyframes: &dyn Fn(&str) -> Option<Arc<KeyframesRule>>,
+        compute: &mut dyn FnMut(&[&DeclarationBlock]) -> Arc<ComputedValues>,
+    ) -> Arc<ComputedValues> {
+        if !self.wants(key, base) {
+            return base.clone();
+        }
+        let now = self.now;
+        let generation = self.generation;
+        let mut structure = false;
+        let mut events = Vec::new();
+        let entry = self.elements.entry(key).or_default();
+        entry.seen = generation;
+
+        // CSS animations.
+        let desired = base.animations.animations();
+        let mut old = std::mem::take(&mut entry.css);
+        let mut css = Vec::with_capacity(desired.len());
+        for d in desired {
+            let Some(rule) = keyframes(&d.name) else {
+                continue;
+            };
+            let timing = Timing {
+                delay: d.delay as f64 * 1000.0,
+                end_delay: 0.0,
+                duration: d.duration as f64 * 1000.0,
+                iterations: d.iteration_count as f64,
+                iteration_start: 0.0,
+                direction: d.direction,
+                fill: d.fill_mode,
+                easing: EasingFunction::Linear,
+            };
+            let mut a = if let Some(i) = old.iter().position(|a| a.name == d.name) {
+                let mut a = old.remove(i);
+                if !Arc::ptr_eq(&a.rule, &rule) {
+                    a.rule = rule;
+                    a.keyframes = KeyframeSet::default();
+                    structure = true;
+                }
+                if a.timing != timing {
+                    structure = true;
+                }
+                a.timing = timing;
+                a.easing = d.timing_function.clone();
+                a
+            } else {
+                structure = true;
+                CssAnimation {
+                    name: d.name.clone(),
+                    rule,
+                    start: now,
+                    paused_local: None,
+                    timing,
+                    easing: d.timing_function.clone(),
+                    keyframes: KeyframeSet::default(),
+                    last_phase: Phase::Idle,
+                    last_iteration: 0.0,
+                }
+            };
+            match (d.play_state, a.paused_local) {
+                (AnimationPlayState::Paused, None) => a.paused_local = Some(now - a.start),
+                (AnimationPlayState::Running, Some(l)) => {
+                    a.start = now - l;
+                    a.paused_local = None;
+                }
+                _ => {}
+            }
+            if !same_style(&a.keyframes.base, base) {
+                a.keyframes = build_css_keyframes(&a.rule, base, &a.easing, compute);
+            }
+            css.push(a);
+        }
+        for a in old {
+            structure = true;
+            if matches!(a.last_phase, Phase::Before | Phase::Active) {
+                events.push(AnimationEvent {
+                    target: key,
+                    kind: AnimationEventKind::AnimationCancel,
+                    name: a.name.to_string(),
+                    elapsed: cancel_elapsed(&a.timing, a.local(now)),
+                });
+            }
+        }
+        entry.css = css;
+
+        // Transitions.
+        let prev_base = entry.base.replace(base.clone());
+        if let Some(prev) = prev_base.filter(|p| !Arc::ptr_eq(p, base) && **p != **base)
+            && (base.animations.has_transitions() || !entry.transitions.is_empty())
+        {
+            let anims = &base.animations;
+            let candidates: Vec<LonghandId> = if anims.transitions_all() {
+                all_transitionable().to_vec()
+            } else {
+                let mut v: Vec<LonghandId> = anims
+                    .transition_longhands()
+                    .into_iter()
+                    .map(|l| interpolate::physical(l, base))
+                    .filter(|l| interpolate::is_animatable(*l))
+                    .collect();
+                v.sort();
+                v.dedup();
+                for t in &entry.transitions {
+                    if !v.contains(&t.prop) {
+                        v.push(t.prop);
+                    }
+                }
+                v
+            };
+            for prop in candidates {
+                let running = entry.transitions.iter().position(|t| t.prop == prop);
+                let params = anims.transition_for(prop);
+                if let Some(i) = running {
+                    let t = &entry.transitions[i];
+                    let keep = params.is_some() && interpolate::values_equal(prop, &t.to, base);
+                    if keep {
+                        continue;
+                    }
+                    // The end value changed (or transitions were turned
+                    // off): cancel, and maybe start from the current value.
+                    let t = entry.transitions.remove(i);
+                    structure = true;
+                    if matches!(t.last_phase, Phase::Before | Phase::Active | Phase::Idle) {
+                        events.push(AnimationEvent {
+                            target: key,
+                            kind: AnimationEventKind::TransitionCancel,
+                            name: prop.name().to_owned(),
+                            elapsed: cancel_elapsed(&t.timing, now - t.start),
+                        });
+                    }
+                    let Some((duration, delay, easing, discrete)) = params else {
+                        continue;
+                    };
+                    if duration + delay <= 0.0 {
+                        continue;
+                    }
+                    let s = t.timing.sample(now - t.start, false);
+                    let mut current = (**base).clone();
+                    if let Some(p) = s.progress {
+                        interpolate::interpolate(prop, &t.from, &t.to, p, &mut current);
+                    } else {
+                        interpolate::copy_value(prop, &t.from, &mut current);
+                    }
+                    let current = Arc::new(current);
+                    if !discrete && !interpolate::interpolates_smoothly(prop, &current, base) {
+                        continue;
+                    }
+                    // Reversing a transition shortens it (CSS Transitions 1
+                    // §3.4.1).
+                    let (factor, adjusted_start) =
+                        if interpolate::values_equal(prop, &t.reversing_adjusted_start, base) {
+                            let portion = s.progress.unwrap_or(0.0).clamp(0.0, 1.0);
+                            (
+                                (portion * t.reversing_factor + (1.0 - t.reversing_factor))
+                                    .clamp(0.0, 1.0),
+                                t.to.clone(),
+                            )
+                        } else {
+                            (1.0, current.clone())
+                        };
+                    let d = duration as f64 * 1000.0 * factor;
+                    let dl = if delay < 0.0 {
+                        delay as f64 * 1000.0 * factor
+                    } else {
+                        delay as f64 * 1000.0
+                    };
+                    entry.transitions.push(new_transition(
+                        prop,
+                        current,
+                        base.clone(),
+                        now,
+                        d,
+                        dl,
+                        easing,
+                        adjusted_start,
+                        factor,
+                    ));
+                    continue;
+                }
+                let Some((duration, delay, easing, discrete)) = params else {
+                    continue;
+                };
+                if duration + delay <= 0.0 || interpolate::values_equal(prop, &prev, base) {
+                    continue;
+                }
+                if !discrete && !interpolate::interpolates_smoothly(prop, &prev, base) {
+                    continue;
+                }
+                structure = true;
+                entry.transitions.push(new_transition(
+                    prop,
+                    prev.clone(),
+                    base.clone(),
+                    now,
+                    duration as f64 * 1000.0,
+                    delay as f64 * 1000.0,
+                    easing,
+                    prev.clone(),
+                    1.0,
+                ));
+            }
+        }
+        if structure {
+            self.structure_dirty = true;
+        }
+        self.events.extend(events);
+
+        // Script animation keyframes.
+        for s in &mut self.script {
+            let Some(a) = &s.anim else { continue };
+            if a.target != key || same_style(&s.keyframes.base, base) {
+                continue;
+            }
+            s.keyframes = build_script_keyframes(&a.keyframes, base, compute);
+        }
+        let out = self.sample(key, base);
+        let entry = self.elements.get(&key);
+        if entry.is_some_and(|e| e.is_empty() && !base.animations.has_transitions())
+            && !self.has_script_for(key)
+        {
+            self.elements.remove(&key);
+        }
+        out
+    }
+
+    /// The animated style of `key` at the current time, given its base
+    /// style.
+    pub fn sample(&self, key: AnimKey, base: &Arc<ComputedValues>) -> Arc<ComputedValues> {
+        let now = self.now;
+        let mut out: Option<ComputedValues> = None;
+        if let Some(e) = self.elements.get(&key) {
+            for t in &e.transitions {
+                let s = t.timing.sample(now - t.start, false);
+                if let Some(p) = s.progress {
+                    let o = out.get_or_insert_with(|| (**base).clone());
+                    interpolate::interpolate(t.prop, &t.from, &t.to, p, o);
+                }
+            }
+            for a in &e.css {
+                let s = a.timing.sample(a.local(now), false);
+                if let Some(p) = s.progress
+                    && !a.keyframes.props.is_empty()
+                {
+                    let o = out.get_or_insert_with(|| (**base).clone());
+                    apply_keyframes(&a.keyframes, base, p, s.before_flag, o);
+                }
+            }
+        }
+        for s in &self.script {
+            let Some(a) = &s.anim else { continue };
+            if a.target != key || s.keyframes.props.is_empty() {
+                continue;
+            }
+            let Some(local) = a.local(now) else { continue };
+            let smp = a.timing.sample(local, a.rate < 0.0);
+            if let Some(p) = smp.progress {
+                let o = out.get_or_insert_with(|| (**base).clone());
+                apply_keyframes(&s.keyframes, base, p, smp.before_flag, o);
+            }
+        }
+        match out {
+            Some(o) => Arc::new(o),
+            None => base.clone(),
+        }
+    }
+
+    /// The base style `key` had at the last resolve.
+    pub fn base_of(&self, key: AnimKey) -> Option<&Arc<ComputedValues>> {
+        self.elements.get(&key).and_then(|e| e.base.as_ref())
+    }
+
+    /// Advances the effects to the current time: generates events, drops
+    /// finished transitions, and reports what the next frame must redo.
+    pub fn update(&mut self) -> Update {
+        let now = self.now;
+        let mut out = Update {
+            structure_changed: std::mem::take(&mut self.structure_dirty),
+            ..Update::default()
+        };
+        let mut effective = HashSet::new();
+        let mut events = Vec::new();
+        let note = |out: &mut Update, props: &mut dyn Iterator<Item = LonghandId>| {
+            for p in props {
+                if !interpolate::is_paint_only(p) {
+                    out.layout = true;
+                } else if p.is_inherited() {
+                    out.inherited = true;
+                }
+            }
+        };
+        for (key, e) in &mut self.elements {
+            let mut changing = false;
+            let mut has_effect = false;
+            for a in &mut e.css {
+                let local = a.local(now);
+                let s = a.timing.sample(local, false);
+                css_events(*key, a, &s, local, &mut events);
+                a.last_phase = s.phase;
+                a.last_iteration = s.iteration;
+                if s.progress.is_some() && !a.keyframes.props.is_empty() {
+                    has_effect = true;
+                    if s.phase == Phase::Active && a.paused_local.is_none() {
+                        changing = true;
+                        note(&mut out, &mut a.keyframes.props.iter().copied());
+                    }
+                }
+            }
+            e.transitions.retain_mut(|t| {
+                let s = t.timing.sample(now - t.start, false);
+                transition_events(*key, t, &s, now, &mut events);
+                t.last_phase = s.phase;
+                if s.phase == Phase::After {
+                    return false;
+                }
+                has_effect = true;
+                if s.phase == Phase::Active {
+                    changing = true;
+                    note(&mut out, &mut std::iter::once(t.prop));
+                }
+                true
+            });
+            if has_effect {
+                effective.insert(*key);
+            }
+            if changing {
+                out.changing.push(*key);
+            }
+        }
+        for s in &self.script {
+            let Some(a) = &s.anim else { continue };
+            let Some(local) = a.local(now) else { continue };
+            let smp = a.timing.sample(local, a.rate < 0.0);
+            if smp.progress.is_some() && !s.keyframes.props.is_empty() {
+                effective.insert(a.target);
+                if smp.phase == Phase::Active && a.hold.is_none() && a.rate != 0.0 {
+                    if !out.changing.contains(&a.target) {
+                        out.changing.push(a.target);
+                    }
+                    note(&mut out, &mut s.keyframes.props.iter().copied());
+                }
+            }
+        }
+        if effective != self.effective {
+            out.structure_changed = true;
+            self.effective = effective;
+        }
+        self.events.extend(events);
+        out
+    }
+
+    /// When the next frame is needed: `Some(now)` (or earlier) while
+    /// something animates, the start of the next delayed effect, or `None`
+    /// when nothing will change by itself.
+    pub fn next_frame_time(&self) -> Option<f64> {
+        let now = self.now;
+        let mut next: Option<f64> = None;
+        let mut at = |t: f64| next = Some(next.map_or(t, |n: f64| n.min(t)));
+        let check = |timing: &Timing, local: f64, at: &mut dyn FnMut(f64), offset: f64| {
+            let s = timing.sample(local, false);
+            match s.phase {
+                Phase::Active => at(now),
+                Phase::Before | Phase::Idle => at(offset + timing.delay.max(0.0)),
+                Phase::After => {}
+            }
+        };
+        for e in self.elements.values() {
+            for a in &e.css {
+                if a.paused_local.is_some() {
+                    continue;
+                }
+                check(&a.timing, a.local(now), &mut at, a.start);
+            }
+            for t in &e.transitions {
+                let s = t.timing.sample(now - t.start, false);
+                // Transitions also need the frame that ends them.
+                match s.phase {
+                    Phase::After => at(now),
+                    _ => check(&t.timing, now - t.start, &mut at, t.start),
+                }
+            }
+        }
+        for s in &self.script {
+            let Some(a) = &s.anim else { continue };
+            if a.hold.is_some() || a.rate == 0.0 {
+                continue;
+            }
+            let Some(start) = a.start else { continue };
+            let local = (now - start) * a.rate;
+            let smp = a.timing.sample(local, a.rate < 0.0);
+            match smp.phase {
+                Phase::Active => at(now),
+                Phase::Before | Phase::Idle if a.rate > 0.0 => {
+                    at(start + a.timing.delay / a.rate);
+                }
+                _ => {}
+            }
+        }
+        // Effects whose last sampled phase differs from the current one
+        // need a frame for their events.
+        if self.elements.values().any(|e| {
+            e.css
+                .iter()
+                .any(|a| a.timing.sample(a.local(now), false).phase != a.last_phase)
+        }) {
+            at(now);
+        }
+        next
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn new_transition(
+    prop: LonghandId,
+    from: Arc<ComputedValues>,
+    to: Arc<ComputedValues>,
+    now: f64,
+    duration: f64,
+    delay: f64,
+    easing: EasingFunction,
+    reversing_adjusted_start: Arc<ComputedValues>,
+    reversing_factor: f64,
+) -> Transition {
+    Transition {
+        prop,
+        from,
+        to,
+        start: now,
+        timing: Timing {
+            delay,
+            end_delay: 0.0,
+            duration,
+            iterations: 1.0,
+            iteration_start: 0.0,
+            direction: AnimationDirection::Normal,
+            // Transitions fill backwards (the start value during the delay).
+            fill: AnimationFillMode::Backwards,
+            easing,
+        },
+        reversing_adjusted_start,
+        reversing_factor,
+        last_phase: Phase::Idle,
+    }
+}
+
+/// `elapsedTime` for a cancel event.
+fn cancel_elapsed(t: &Timing, local: f64) -> f64 {
+    ((local - t.delay).clamp(0.0, t.active_duration().min(1e15))) / 1000.0
+}
+
+fn css_events(
+    key: AnimKey,
+    a: &CssAnimation,
+    s: &Sample,
+    _local: f64,
+    out: &mut Vec<AnimationEvent>,
+) {
+    let t = &a.timing;
+    let ad = t.active_duration();
+    let start_elapsed = ((-t.delay).max(0.0).min(ad)) / 1000.0;
+    let end_elapsed = ad.min(1e15) / 1000.0;
+    let ev = |kind, elapsed| AnimationEvent {
+        target: key,
+        kind,
+        name: a.name.to_string(),
+        elapsed,
+    };
+    use AnimationEventKind as K;
+    match (a.last_phase, s.phase) {
+        (Phase::Idle | Phase::Before, Phase::Active) => {
+            out.push(ev(K::AnimationStart, start_elapsed))
+        }
+        (Phase::Idle | Phase::Before, Phase::After) => {
+            out.push(ev(K::AnimationStart, start_elapsed));
+            out.push(ev(K::AnimationEnd, end_elapsed));
+        }
+        (Phase::Active, Phase::Active)
+            if s.iteration != a.last_iteration && s.iteration.is_finite() =>
+        {
+            out.push(ev(
+                K::AnimationIteration,
+                ((s.iteration - t.iteration_start) * t.duration).max(0.0) / 1000.0,
+            ));
+        }
+        (Phase::Active, Phase::After) => out.push(ev(K::AnimationEnd, end_elapsed)),
+        _ => {}
+    }
+}
+
+fn transition_events(
+    key: AnimKey,
+    t: &Transition,
+    s: &Sample,
+    _now: f64,
+    out: &mut Vec<AnimationEvent>,
+) {
+    let ad = t.timing.active_duration();
+    let start_elapsed = ((-t.timing.delay).max(0.0).min(ad)) / 1000.0;
+    let ev = |kind, elapsed| AnimationEvent {
+        target: key,
+        kind,
+        name: t.prop.name().to_owned(),
+        elapsed,
+    };
+    use AnimationEventKind as K;
+    match (t.last_phase, s.phase) {
+        (Phase::Idle, Phase::Before) => out.push(ev(K::TransitionRun, start_elapsed)),
+        (Phase::Idle, Phase::Active) => {
+            out.push(ev(K::TransitionRun, start_elapsed));
+            out.push(ev(K::TransitionStart, start_elapsed));
+        }
+        (Phase::Idle, Phase::After) => {
+            out.push(ev(K::TransitionRun, start_elapsed));
+            out.push(ev(K::TransitionStart, start_elapsed));
+            out.push(ev(K::TransitionEnd, ad / 1000.0));
+        }
+        (Phase::Before, Phase::Active) => out.push(ev(K::TransitionStart, start_elapsed)),
+        (Phase::Before, Phase::After) => {
+            out.push(ev(K::TransitionStart, start_elapsed));
+            out.push(ev(K::TransitionEnd, ad / 1000.0));
+        }
+        (Phase::Active, Phase::After) => out.push(ev(K::TransitionEnd, ad / 1000.0)),
+        _ => {}
+    }
+}
+
+fn build_css_keyframes(
+    rule: &KeyframesRule,
+    base: &Arc<ComputedValues>,
+    default_easing: &EasingFunction,
+    compute: &mut dyn FnMut(&[&DeclarationBlock]) -> Arc<ComputedValues>,
+) -> KeyframeSet {
+    let mut offsets: Vec<f32> = rule
+        .keyframes
+        .iter()
+        .flat_map(|k| k.offsets.iter().copied())
+        .collect();
+    offsets.sort_by(f32::total_cmp);
+    offsets.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+    let mut set = KeyframeSet {
+        base: Some(base.clone()),
+        ..KeyframeSet::default()
+    };
+    for o in offsets {
+        let blocks: Vec<&DeclarationBlock> = rule.blocks_at(o).map(|b| &**b).collect();
+        let mut props = Vec::new();
+        let mut easing_declared = false;
+        for b in &blocks {
+            for p in declared(b, base) {
+                if p == LonghandId::AnimationTimingFunction {
+                    continue;
+                }
+                if !props.contains(&p) {
+                    props.push(p);
+                }
+            }
+            easing_declared |= b.declarations.iter().any(|d| {
+                matches!(
+                    &d.decl,
+                    PropertyDeclaration::Longhand(LonghandId::AnimationTimingFunction, _)
+                )
+            });
+        }
+        // `animation-timing-function` itself is not animatable, so
+        // `declared` filtered it; check the block directly.
+        let style = compute(&blocks);
+        let easing = if easing_declared {
+            style
+                .animations
+                .timing_functions
+                .first()
+                .cloned()
+                .unwrap_or(EasingFunction::EASE)
+        } else {
+            default_easing.clone()
+        };
+        for p in &props {
+            if !set.props.contains(p) {
+                set.props.push(*p);
+            }
+        }
+        set.frames.push(Keyframe {
+            offset: o as f64,
+            style,
+            props,
+            easing,
+        });
+    }
+    // Properties without a 0% / 100% keyframe use the element's base
+    // value there with the animation's easing: add explicit frames so
+    // the easing of the implicit interval is right.
+    if !set.frames.iter().any(|k| k.offset == 0.0) {
+        set.frames.insert(
+            0,
+            Keyframe {
+                offset: 0.0,
+                style: base.clone(),
+                props: set.props.clone(),
+                easing: default_easing.clone(),
+            },
+        );
+    } else if let Some(first) = set.frames.first_mut() {
+        let missing: Vec<LonghandId> = set
+            .props
+            .iter()
+            .copied()
+            .filter(|p| !first.props.contains(p))
+            .collect();
+        if !missing.is_empty() {
+            // Keep the frame's own style for its properties; the implicit
+            // base value for the others is the base style, which the
+            // keyframe style equals for undeclared properties.
+            first.props.extend(missing);
+        }
+    }
+    if !set.frames.iter().any(|k| k.offset == 1.0) {
+        set.frames.push(Keyframe {
+            offset: 1.0,
+            style: base.clone(),
+            props: set.props.clone(),
+            easing: default_easing.clone(),
+        });
+    } else if let Some(last) = set.frames.last_mut() {
+        let missing: Vec<LonghandId> = set
+            .props
+            .iter()
+            .copied()
+            .filter(|p| !last.props.contains(p))
+            .collect();
+        last.props.extend(missing);
+    }
+    set
+}
+
+fn build_script_keyframes(
+    frames: &[ScriptKeyframe],
+    base: &Arc<ComputedValues>,
+    compute: &mut dyn FnMut(&[&DeclarationBlock]) -> Arc<ComputedValues>,
+) -> KeyframeSet {
+    let mut set = KeyframeSet {
+        base: Some(base.clone()),
+        ..KeyframeSet::default()
+    };
+    for f in frames {
+        let props = declared(&f.block, base);
+        let style = compute(&[&f.block]);
+        for p in &props {
+            if !set.props.contains(p) {
+                set.props.push(*p);
+            }
+        }
+        set.frames.push(Keyframe {
+            offset: f.offset.clamp(0.0, 1.0),
+            style,
+            props,
+            easing: f.easing.clone(),
+        });
+    }
+    set.frames.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+    if !set.frames.iter().any(|k| k.offset == 0.0) {
+        set.frames.insert(
+            0,
+            Keyframe {
+                offset: 0.0,
+                style: base.clone(),
+                props: set.props.clone(),
+                easing: EasingFunction::Linear,
+            },
+        );
+    }
+    if !set.frames.iter().any(|k| k.offset == 1.0) {
+        set.frames.push(Keyframe {
+            offset: 1.0,
+            style: base.clone(),
+            props: set.props.clone(),
+            easing: EasingFunction::Linear,
+        });
+    }
+    set
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timing_phases() {
+        let t = Timing {
+            delay: 100.0,
+            duration: 1000.0,
+            iterations: 2.0,
+            direction: AnimationDirection::Alternate,
+            fill: AnimationFillMode::Both,
+            ..Timing::default()
+        };
+        let s = t.sample(50.0, false);
+        assert_eq!(s.phase, Phase::Before);
+        assert_eq!(s.progress, Some(0.0));
+        let s = t.sample(600.0, false);
+        assert_eq!(s.phase, Phase::Active);
+        assert!((s.progress.unwrap() - 0.5).abs() < 1e-9);
+        let s = t.sample(1350.0, false);
+        assert_eq!(s.iteration, 1.0);
+        assert!((s.progress.unwrap() - 0.75).abs() < 1e-9);
+        let s = t.sample(5000.0, false);
+        assert_eq!(s.phase, Phase::After);
+        // Two alternate iterations end on progress 0.
+        assert_eq!(s.progress, Some(0.0));
+        let t = Timing {
+            duration: 1000.0,
+            ..Timing::default()
+        };
+        assert_eq!(t.sample(2000.0, false).progress, None);
+    }
+}

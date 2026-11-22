@@ -60,6 +60,7 @@
 
 mod forms;
 mod loader;
+pub mod workers;
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -71,8 +72,8 @@ use oxide_js::vm::{Halt, JsResult, PropertyKey, Throw, Value, Vm};
 use rustomium_bindings::Env;
 pub use rustomium_bindings::fonts::FontDescriptors;
 pub use rustomium_bindings::{
-    ElementMetrics, HostCall, NavigationRequest, NetRequest, NetResponse, RectF, ViewHost,
-    ViewportInfo,
+    CookieInfo, ElementMetrics, HostCall, NavigationRequest, NetRequest, NetResponse, RectF,
+    ViewHost, ViewportInfo,
 };
 use rustomium_dom::{Dom, NodeId};
 
@@ -190,30 +191,108 @@ pub enum InitValue {
     Node(Option<NodeId>),
 }
 
+/// Called (from the watchdog thread) with `true` when a task has been
+/// running longer than the slow-script threshold, and (from the page's
+/// thread) with `false` when that task ends.
+pub type SlowScriptCallback = Arc<dyn Fn(bool) + Send + Sync>;
+
+/// The slow-script notice ([`Page::set_slow_script_notice`]).
+#[derive(Clone)]
+pub struct SlowScriptNotice {
+    /// A task running longer than this is reported (`callback(true)`).
+    pub after: Duration,
+    /// Reports the slow task (see [`SlowScriptCallback`]).
+    pub callback: SlowScriptCallback,
+    /// Set from any thread (the user chose to stop the script) to stop the
+    /// running task like the time budget would; cleared when a task
+    /// starts.
+    pub stop: Arc<AtomicBool>,
+}
+
+impl std::fmt::Debug for SlowScriptNotice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SlowScriptNotice")
+            .field("after", &self.after)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Stops tasks that run longer than the budget by setting the VM's
-/// interrupt flag from a helper thread.
-#[derive(Debug)]
+/// interrupt flag from a helper thread; also reports slow tasks and takes
+/// profiler samples (see [`Page::set_time_budget`]).
 struct Watchdog {
     budget: Duration,
+    slow: Option<Duration>,
+    stop_request: Option<Arc<AtomicBool>>,
     epoch: Instant,
     /// Deadline in ms since `epoch` (0 = no task running).
     deadline: Arc<AtomicU64>,
+    /// Slow-script notice due time in ms since `epoch` (0 = none).
+    slow_due: Arc<AtomicU64>,
+    /// The running task was reported slow.
+    slow_reported: Arc<AtomicBool>,
+    on_slow: Option<SlowScriptCallback>,
     stop: Arc<AtomicBool>,
 }
 
+impl std::fmt::Debug for Watchdog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Watchdog")
+            .field("budget", &self.budget)
+            .field("slow", &self.slow)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Watchdog {
-    fn start(budget: Duration, interrupt: Arc<AtomicBool>) -> Option<Watchdog> {
+    fn start(
+        budget: Duration,
+        notice: Option<SlowScriptNotice>,
+        interrupt: Arc<AtomicBool>,
+        sample: Option<Arc<AtomicBool>>,
+    ) -> Option<Watchdog> {
+        let slow = notice.as_ref().map(|n| n.after);
+        let on_slow = notice.as_ref().map(|n| n.callback.clone());
+        let stop_request = notice.map(|n| n.stop);
+        let user_stop = stop_request.clone();
         let epoch = Instant::now();
         let deadline = Arc::new(AtomicU64::new(0));
+        let slow_due = Arc::new(AtomicU64::new(0));
+        let slow_reported = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
-        let (d, st) = (deadline.clone(), stop.clone());
+        let (d, sd, sr, st, cb) = (
+            deadline.clone(),
+            slow_due.clone(),
+            slow_reported.clone(),
+            stop.clone(),
+            on_slow.clone(),
+        );
+        let tick = Duration::from_millis(if sample.is_some() { 1 } else { 25 });
         std::thread::Builder::new()
             .name("rustomium-script-watchdog".into())
             .spawn(move || {
                 while !st.load(Ordering::Relaxed) {
-                    std::thread::sleep(Duration::from_millis(25));
+                    std::thread::sleep(tick);
                     let due = d.load(Ordering::Relaxed);
-                    if due != 0 && epoch.elapsed().as_millis() as u64 > due {
+                    if due == 0 {
+                        continue;
+                    }
+                    let now = epoch.elapsed().as_millis() as u64;
+                    let slow = sd.load(Ordering::Relaxed);
+                    if slow != 0
+                        && now > slow
+                        && !sr.swap(true, Ordering::AcqRel)
+                        && let Some(cb) = &cb
+                    {
+                        cb(true);
+                    }
+                    let stopped = user_stop
+                        .as_ref()
+                        .is_some_and(|s| s.swap(false, Ordering::AcqRel));
+                    if now > due || stopped {
+                        interrupt.store(true, Ordering::Relaxed);
+                    } else if let Some(s) = &sample {
+                        s.store(true, Ordering::Relaxed);
                         interrupt.store(true, Ordering::Relaxed);
                     }
                 }
@@ -221,19 +300,38 @@ impl Watchdog {
             .ok()?;
         Some(Watchdog {
             budget,
+            slow,
+            stop_request,
             epoch,
             deadline,
+            slow_due,
+            slow_reported,
+            on_slow,
             stop,
         })
     }
 
     fn arm(&self) {
-        let due = (self.epoch.elapsed() + self.budget).as_millis().max(1) as u64;
+        if let Some(s) = &self.stop_request {
+            s.store(false, Ordering::Relaxed);
+        }
+        let now = self.epoch.elapsed();
+        if let Some(slow) = self.slow.filter(|s| *s < self.budget) {
+            let due = (now + slow).as_millis().max(1) as u64;
+            self.slow_due.store(due, Ordering::Relaxed);
+        }
+        let due = (now + self.budget).as_millis().max(1) as u64;
         self.deadline.store(due, Ordering::Relaxed);
     }
 
     fn disarm(&self) {
         self.deadline.store(0, Ordering::Relaxed);
+        self.slow_due.store(0, Ordering::Relaxed);
+        if self.slow_reported.swap(false, Ordering::AcqRel)
+            && let Some(cb) = &self.on_slow
+        {
+            cb(false);
+        }
     }
 }
 
@@ -243,9 +341,45 @@ impl Drop for Watchdog {
     }
 }
 
+/// Opt-in task tracing and JS profiling from the environment:
+/// `RUSTOMIUM_TRACE_TASKS=<ms>` reports every task that runs longer than
+/// `<ms>` (default 100) to stderr; `RUSTOMIUM_PROFILE_JS=1` also samples
+/// the JS stack every millisecond and prints the hottest stacks and the
+/// garbage collection time of each reported task (`=full`: every folded
+/// stack, for flame graphs).
+#[derive(Debug, Clone, Copy)]
+struct TaskTrace {
+    threshold: Duration,
+    profile: bool,
+    /// `RUSTOMIUM_PROFILE_JS=full`: print every folded stack.
+    full: bool,
+}
+
+impl TaskTrace {
+    fn from_env() -> Option<TaskTrace> {
+        let profile_var = std::env::var("RUSTOMIUM_PROFILE_JS").ok();
+        let profile = profile_var.is_some();
+        let full = profile_var.as_deref() == Some("full");
+        let trace = std::env::var("RUSTOMIUM_TRACE_TASKS").ok();
+        if !profile && trace.is_none() {
+            return None;
+        }
+        let ms = trace.and_then(|v| v.parse::<u64>().ok()).unwrap_or(100);
+        Some(TaskTrace {
+            threshold: Duration::from_millis(ms),
+            profile,
+            full,
+        })
+    }
+}
+
 /// Tasks stopped by the time budget before the page's scripts are halted
 /// for good.
 const MAX_ABORTED_TASKS: u32 = 8;
+/// Budgets at least this long count as long ([`MAX_ABORTED_LONG_TASKS`]).
+const LONG_BUDGET: Duration = Duration::from_secs(10);
+/// Tasks stopped by a long time budget before scripts are halted.
+const MAX_ABORTED_LONG_TASKS: u32 = 2;
 
 /// A document with its window, JS runtime, parser and event loop.
 #[derive(Debug)]
@@ -258,6 +392,13 @@ pub struct Page {
     watchdog: Option<Watchdog>,
     task_steps: Option<u64>,
     aborted_tasks: u32,
+    trace: Option<TaskTrace>,
+    slow: Option<SlowScriptNotice>,
+    /// Workers and message channels of this page (see [`workers`]).
+    agent: Rc<rustomium_bindings::workers::AgentContext>,
+    /// Real time this page may still wait for its workers while running on
+    /// virtual time ([`Page::run_virtual`]).
+    agent_wait: Duration,
 }
 
 impl Page {
@@ -270,8 +411,12 @@ impl Page {
             d.url = Some(options.url.as_str().into());
             d.scripting_enabled = options.scripting;
         }
+        let mark = rt.vm_mut().root_stack_mark();
         let env = rustomium_bindings::install(rt.vm_mut(), dom, &options.url);
         rustomium_bindings::set_document(rt.vm_mut(), &env, document);
+        // The installed interfaces, preludes and hooks are reachable from
+        // the realm and the GC hooks; drop the install's temporaries.
+        rt.vm_mut().truncate_roots(mark);
         env.state.borrow_mut().console_to_stderr = options.console_to_stderr;
         rustomium_bindings::view::set_view_host(&env, options.view.clone());
         let shared = Shared::new(env.clone(), document, options);
@@ -285,7 +430,11 @@ impl Page {
         let hooks: Rc<dyn rustomium_bindings::ScriptHooks> =
             Rc::new(loader::PageHooks::new(&shared));
         *env.hooks.borrow_mut() = Some(hooks);
+        let agent = rustomium_bindings::workers::attach(&env);
+        agent.set_spawner(Some(workers::spawner()));
         Page {
+            agent,
+            agent_wait: workers::VIRTUAL_TIME_AGENT_WAIT,
             rt,
             env,
             shared,
@@ -294,6 +443,8 @@ impl Page {
             watchdog: None,
             task_steps: None,
             aborted_tasks: 0,
+            trace: TaskTrace::from_env(),
+            slow: None,
         }
     }
 
@@ -341,8 +492,34 @@ impl Page {
     /// event, …) to `budget` of wall-clock time. A task over budget is
     /// stopped and reported to the console; the page keeps running (after
     /// repeated overruns its scripts are halted). `None` disables it.
+    ///
+    /// A budget also enables the slow-script notice set with
+    /// [`Page::set_slow_script_notice`].
     pub fn set_time_budget(&mut self, budget: Option<Duration>) {
-        self.watchdog = budget.and_then(|b| Watchdog::start(b, self.rt.interrupt_handle()));
+        // Profiling samples through the watchdog; without a budget it gets
+        // an effectively unlimited one.
+        let budget = budget.or_else(|| {
+            self.trace
+                .is_some_and(|t| t.profile)
+                .then_some(Duration::from_secs(365 * 24 * 3600))
+        });
+        let sample = self
+            .trace
+            .filter(|t| t.profile)
+            .map(|_| self.rt.vm_mut().enable_profiler());
+        let notice = self.slow.clone();
+        self.watchdog =
+            budget.and_then(|b| Watchdog::start(b, notice, self.rt.interrupt_handle(), sample));
+    }
+
+    /// Reports tasks that run longer than the notice's `after` (but within
+    /// the time budget) through its callback: `true` from a helper thread
+    /// while the task still runs (the page's thread is busy), `false` when
+    /// it ends; the embedder shows a non-blocking "page is slow" notice and
+    /// may stop the task with the `stop` flag. Takes effect with the next
+    /// [`Page::set_time_budget`].
+    pub fn set_slow_script_notice(&mut self, notice: Option<SlowScriptNotice>) {
+        self.slow = notice;
     }
 
     /// Bounds every task to `steps` interpreter steps, with the same
@@ -373,9 +550,19 @@ impl Page {
         }
         let vm = self.rt.vm_mut();
         vm.reset_stack_base();
+        // Every value the bindings keep past this call is traced by the GC
+        // hooks (`rustomium_bindings::rt::gc::DomGc`) or held in the VM's
+        // persistent roots, so the temporaries `f` created are dropped here;
+        // otherwise they would stay rooted for the page's lifetime.
+        let mark = vm.root_stack_mark();
+        let started = self.trace.map(|_| Instant::now());
         let r = f(vm, &self.shared);
+        vm.truncate_roots(mark);
         if let Some(w) = &self.watchdog {
             w.disarm();
+        }
+        if let (Some(trace), Some(started)) = (self.trace, started) {
+            self.report_task(trace, started.elapsed());
         }
         let Err(Throw::Halt(halt)) = r else {
             return;
@@ -384,7 +571,18 @@ impl Page {
         match halt {
             Halt::StepLimit | Halt::Interrupted if self.recoverable() => {
                 self.aborted_tasks += 1;
-                let text = if self.aborted_tasks >= MAX_ABORTED_TASKS {
+                // Long budgets (the slow-script notice is shown meanwhile)
+                // give up sooner: every overrun froze the page that long.
+                let max = if self
+                    .watchdog
+                    .as_ref()
+                    .is_some_and(|w| w.budget >= LONG_BUDGET)
+                {
+                    MAX_ABORTED_LONG_TASKS
+                } else {
+                    MAX_ABORTED_TASKS
+                };
+                let text = if self.aborted_tasks >= max {
                     self.shared.set_halted();
                     "A script ran too long and was stopped; scripts on this page are now disabled."
                 } else {
@@ -397,6 +595,65 @@ impl Page {
                 self.console_error("The page ran out of script memory; scripts are now disabled.");
             }
             _ => self.shared.set_halted(),
+        }
+    }
+
+    /// Prints a long task (and its profile) for [`TaskTrace`].
+    fn report_task(&mut self, trace: TaskTrace, took: Duration) {
+        let (mut samples, (gc_count, gc_nanos)) = if trace.profile {
+            self.rt.vm_mut().take_profile()
+        } else {
+            Default::default()
+        };
+        let mut throws = if trace.profile {
+            self.rt.vm_mut().take_profile_throws()
+        } else {
+            Vec::new()
+        };
+        if took < trace.threshold {
+            return;
+        }
+        throws.sort_by_key(|t| std::cmp::Reverse(t.1));
+        for (t, n) in throws.iter().take(10) {
+            eprintln!("rustomium-script:   threw {n}x {t}");
+        }
+        eprintln!(
+            "rustomium-script: task took {} ms ({} GCs, {} ms GC)",
+            took.as_millis(),
+            gc_count,
+            gc_nanos / 1_000_000
+        );
+        if samples.is_empty() {
+            return;
+        }
+        let total: u64 = samples.iter().map(|s| s.1).sum();
+        // Self time by innermost frame, then the hottest whole stacks.
+        let mut leaf: std::collections::HashMap<&str, u64> = std::collections::HashMap::new();
+        for (stack, n) in &samples {
+            let top = stack.rsplit(';').next().unwrap_or("");
+            *leaf.entry(top).or_insert(0) += n;
+        }
+        let mut leaf: Vec<_> = leaf.into_iter().collect();
+        leaf.sort_by_key(|t| std::cmp::Reverse(t.1));
+        for (f, n) in leaf.iter().take(15) {
+            eprintln!(
+                "rustomium-script:   self {:5.1}% {f}",
+                *n as f64 * 100.0 / total as f64
+            );
+        }
+        samples.sort_by_key(|t| std::cmp::Reverse(t.1));
+        if trace.full {
+            for (stack, n) in &samples {
+                eprintln!("rustomium-script:   folded {n} {stack}");
+            }
+        }
+        for (stack, n) in samples.iter().take(8) {
+            let tail: Vec<&str> = stack.rsplit(';').take(8).collect();
+            eprintln!(
+                "rustomium-script:   stack {:5.1}% {}",
+                *n as f64 * 100.0 / total as f64,
+                tail.join(" <- ")
+            );
         }
     }
 
@@ -480,7 +737,7 @@ impl Page {
 
     /// Whether tasks are queued (not counting timers).
     pub fn has_tasks(&self) -> bool {
-        self.shared.has_tasks()
+        self.shared.has_tasks() || self.agent.inbox.has_messages()
     }
 
     /// Runs queued tasks and due timers (with a microtask checkpoint after
@@ -514,6 +771,11 @@ impl Page {
             if self.shared.halted() {
                 return;
             }
+            // Workers run on real threads: wait for them before the
+            // virtual clock moves on.
+            if self.wait_for_agents() {
+                continue;
+            }
             match self.next_timer_due() {
                 Some(t) if t <= max_ms => self.set_time(t),
                 _ => return,
@@ -540,6 +802,9 @@ impl Page {
     }
 
     /// Calls a JS function value with arguments (e.g. from the embedder).
+    /// `f` must be kept alive by the caller (rooted, or reachable from the
+    /// page). The result is not rooted: use it before the next call into
+    /// the page.
     pub fn call(&mut self, f: &Value, args: &[Value]) -> Option<Value> {
         let mut out = None;
         self.guard(|vm, s| {
@@ -778,6 +1043,18 @@ impl Page {
             loader::microtask_checkpoint(vm, s)
         });
         result
+    }
+
+    /// Fires a trusted, non-cancelable event named `type_` at `node` (for
+    /// example `load` / `error` on an `<img>` whose resource finished
+    /// loading: HTML "fire an event", which does not bubble).
+    pub fn dispatch_simple_event(&mut self, node: NodeId, type_: &str, bubbles: bool) {
+        let ty = type_.to_owned();
+        self.guard(|vm, s| {
+            let w = rustomium_bindings::rt::wrap_node(vm, node);
+            rustomium_bindings::dom::events::fire_event(vm, w, &ty, bubbles, false)?;
+            loader::microtask_checkpoint(vm, s)
+        });
     }
 
     /// Runs `f` with the VM (advanced embedders, test harnesses).

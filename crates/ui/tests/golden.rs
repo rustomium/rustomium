@@ -172,3 +172,75 @@ fn shell_find_bar() {
     shell.set_find_result(tab, 12, 3);
     check("shell-find-bar", &render_shell(&mut shell, &options));
 }
+
+fn plain_shell(width: f32, height: f32) -> BrowserShell {
+    let mut shell = BrowserShell::new(ShellOptions {
+        theme: Theme::light(),
+        custom_frame: true,
+        fonts: FontContext::bundled_only(),
+    });
+    shell.set_size(rustomium_gfx::Size::new(width, height));
+    shell
+}
+
+#[test]
+fn shell_downloads_bubble() {
+    use rustomium_ui::{DownloadItemState, DownloadItemView};
+    // The toolbar button with its progress ring and the bubble listing a
+    // running, a finished and a dangerous download.
+    let mut shell = plain_shell(900.0, 420.0);
+    shell.set_downloads(vec![
+        DownloadItemView {
+            id: 3,
+            name: "rustomium-setup.exe".into(),
+            status: "This type of file can harm your computer".into(),
+            progress: None,
+            state: DownloadItemState::Dangerous,
+        },
+        DownloadItemView {
+            id: 2,
+            name: "dataset.zip".into(),
+            status: "12 MB of 30 MB".into(),
+            progress: Some(0.4),
+            state: DownloadItemState::InProgress,
+        },
+        DownloadItemView {
+            id: 1,
+            name: "report.pdf".into(),
+            status: "Done, 1.2 MB".into(),
+            progress: Some(1.0),
+            state: DownloadItemState::Complete,
+        },
+    ]);
+    assert!(
+        shell.downloads_bubble_open(),
+        "a new download opens the bubble"
+    );
+    let options = ScreenshotOptions {
+        width: 900,
+        height: 420,
+        ..ScreenshotOptions::default()
+    };
+    check(
+        "shell-downloads-bubble",
+        &render_shell(&mut shell, &options),
+    );
+}
+
+#[test]
+fn shell_password_bubble() {
+    use rustomium_ui::PasswordPromptView;
+    // "Save password?" anchored under the omnibox.
+    let mut shell = plain_shell(900.0, 320.0);
+    shell.show_password_prompt(Some(PasswordPromptView {
+        username: "ann@example.com".into(),
+        update: false,
+        origin: "https://accounts.example.com".into(),
+    }));
+    let options = ScreenshotOptions {
+        width: 900,
+        height: 320,
+        ..ScreenshotOptions::default()
+    };
+    check("shell-password-bubble", &render_shell(&mut shell, &options));
+}

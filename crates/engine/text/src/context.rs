@@ -29,6 +29,114 @@ const ALL_GENERICS: [GenericFamily; 5] = [
     GenericFamily::UiSansSerif,
 ];
 
+/// Installed families with broad coverage, tried for characters that no
+/// script fallback covers (Windows, macOS, then common Linux families).
+const LAST_RESORT_FAMILIES: &[&str] = &[
+    "Microsoft YaHei",
+    "Microsoft JhengHei",
+    "Yu Gothic",
+    "Malgun Gothic",
+    "SimSun",
+    "SimSun-ExtB",
+    "Segoe UI Emoji",
+    "Segoe UI Symbol",
+    "Segoe UI Historic",
+    "Nirmala UI",
+    "Ebrima",
+    "Gadugi",
+    "Leelawadee UI",
+    "Arial Unicode MS",
+    "PingFang SC",
+    "Hiragino Sans",
+    "Apple SD Gothic Neo",
+    "Apple Color Emoji",
+    "Apple Symbols",
+    "Noto Sans CJK SC",
+    "Noto Sans CJK TC",
+    "Noto Sans CJK JP",
+    "Noto Sans CJK KR",
+    "Noto Serif CJK SC",
+    "WenQuanYi Micro Hei",
+    "Droid Sans Fallback",
+    "Noto Color Emoji",
+    "Noto Emoji",
+    "Noto Sans Symbols",
+    "Noto Sans Symbols2",
+    "Noto Sans",
+    "DejaVu Sans",
+    "FreeSans",
+];
+
+/// The CJK writing system of a (lower-case) BCP 47 tag: `zh-hans`,
+/// `zh-hant`, `zh-hk`, `ja` or `ko`.
+fn cjk_language(lang: &str) -> Option<&'static str> {
+    let mut parts = lang.split(['-', '_']);
+    match parts.next()? {
+        "ja" => Some("ja"),
+        "ko" => Some("ko"),
+        "zh" | "cmn" | "yue" | "wuu" | "hak" | "nan" => {
+            let rest: Vec<&str> = parts.collect();
+            if rest.contains(&"hant") || rest.contains(&"tw") || rest.contains(&"mo") {
+                Some("zh-hant")
+            } else if rest.contains(&"hk") || lang.starts_with("yue") {
+                Some("zh-hk")
+            } else {
+                Some("zh-hans")
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Installed families for a CJK writing system (Windows, macOS, Linux).
+fn cjk_families(lang: &str) -> &'static [&'static str] {
+    match lang {
+        "zh-hant" => &[
+            "Microsoft JhengHei UI",
+            "Microsoft JhengHei",
+            "PingFang TC",
+            "Noto Sans CJK TC",
+            "Noto Sans TC",
+            "Source Han Sans TC",
+        ],
+        "zh-hk" => &[
+            "Microsoft JhengHei UI",
+            "Microsoft JhengHei",
+            "PingFang HK",
+            "Noto Sans CJK HK",
+            "Noto Sans HK",
+            "Noto Sans CJK TC",
+        ],
+        "ja" => &[
+            "Yu Gothic UI",
+            "Yu Gothic",
+            "Meiryo",
+            "Hiragino Sans",
+            "Noto Sans CJK JP",
+            "Noto Sans JP",
+            "Source Han Sans JP",
+        ],
+        "ko" => &[
+            "Malgun Gothic",
+            "Apple SD Gothic Neo",
+            "Noto Sans CJK KR",
+            "Noto Sans KR",
+            "Source Han Sans KR",
+            "NanumGothic",
+        ],
+        _ => &[
+            "Microsoft YaHei UI",
+            "Microsoft YaHei",
+            "PingFang SC",
+            "Noto Sans CJK SC",
+            "Noto Sans SC",
+            "Source Han Sans SC",
+            "WenQuanYi Micro Hei",
+            "Droid Sans Fallback",
+        ],
+    }
+}
+
 /// Where fonts come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FontSource {
@@ -87,6 +195,10 @@ impl AttrKey {
     }
 }
 
+/// Cache key of [`FontContext::fallback_for_char`]: character, resolved
+/// script, language, attributes.
+type CharFallbackKey = (char, [u8; 4], Option<String>, AttrKey);
+
 /// Cache key of a loaded face: blob id, index, variation settings, embolden, skew.
 type FaceKey = (u64, u32, Vec<(u32, u32)>, bool, Option<i8>);
 
@@ -101,6 +213,8 @@ pub struct FontContext {
     faces: HashMap<FaceKey, Font>,
     stacks: HashMap<(Vec<FontFamily>, AttrKey), Vec<Font>>,
     fallbacks: HashMap<([u8; 4], Option<String>, AttrKey), Vec<Font>>,
+    /// Per-character results of [`FontContext::fallback_for_char`].
+    char_fallbacks: HashMap<CharFallbackKey, Option<Font>>,
     next_id: u64,
     web: WebFonts,
 }
@@ -160,6 +274,7 @@ impl FontContext {
             faces: HashMap::new(),
             stacks: HashMap::new(),
             fallbacks: HashMap::new(),
+            char_fallbacks: HashMap::new(),
             next_id: 1,
             web: WebFonts::default(),
         }
@@ -261,6 +376,7 @@ impl FontContext {
         // Resolved stacks may now match differently.
         self.stacks.clear();
         self.fallbacks.clear();
+        self.char_fallbacks.clear();
         Ok(names)
     }
 
@@ -388,6 +504,7 @@ impl FontContext {
         }
         self.stacks.clear();
         self.fallbacks.clear();
+        self.char_fallbacks.clear();
         Ok(())
     }
 
@@ -401,6 +518,7 @@ impl FontContext {
         self.web.scope = web.scope + 1;
         self.stacks.clear();
         self.fallbacks.clear();
+        self.char_fallbacks.clear();
     }
 
     /// Whether a web font is registered for the CSS family `family`.
@@ -509,6 +627,119 @@ impl FontContext {
         }
         self.fallbacks.insert(key, fonts.clone());
         fonts
+    }
+
+    /// A fallback face with a glyph for `c`, which the font stack does not
+    /// cover. Tries, in order: the fallbacks of `script` (the script `c`
+    /// was resolved to, e.g. Latin for punctuation after Latin text) and
+    /// `language`; those of `c`'s own script; for Han characters, the
+    /// fallbacks of each CJK language (the default Han fallback may be a
+    /// Japanese font without Simplified Chinese forms, or the reverse);
+    /// the emoji fallbacks; then a few families with broad coverage.
+    /// Results are cached per character.
+    pub fn fallback_for_char(
+        &mut self,
+        c: char,
+        script: [u8; 4],
+        language: Option<&str>,
+        style: &TextStyle,
+    ) -> Option<Font> {
+        if self.source != FontSource::System {
+            return None;
+        }
+        let attrs = AttrKey::new(style);
+        let key = (c, script, language.map(str::to_owned), attrs);
+        if let Some(f) = self.char_fallbacks.get(&key) {
+            return f.clone();
+        }
+        let found = self.find_fallback_for_char(c, script, language, style);
+        self.char_fallbacks.insert(key, found.clone());
+        found
+    }
+
+    fn find_fallback_for_char(
+        &mut self,
+        c: char,
+        script: [u8; 4],
+        language: Option<&str>,
+        style: &TextStyle,
+    ) -> Option<Font> {
+        let own = harfrust::unicode::script(c as u32).tag().to_be_bytes();
+        let cjk = matches!(&own, b"Hani" | b"Bopo" | b"Hira" | b"Kana" | b"Hang")
+            || matches!(&script, b"Hani" | b"Hira" | b"Kana" | b"Hang" | b"Bopo");
+        if cjk {
+            // The platform fallbacks do not always know the language (on
+            // Windows the Han fallback is a Japanese font even for `zh`,
+            // without Simplified Chinese forms): prefer the families made
+            // for it, Simplified Chinese first when it is unknown.
+            let lang = language.map(str::to_ascii_lowercase).unwrap_or_default();
+            let mut order: Vec<&[&str]> = Vec::new();
+            match cjk_language(&lang) {
+                Some(l) => order.push(cjk_families(l)),
+                None if matches!(&own, b"Hira" | b"Kana") => order.push(cjk_families("ja")),
+                None if own == *b"Hang" => order.push(cjk_families("ko")),
+                None => {}
+            }
+            for l in ["zh-hans", "zh-hant", "zh-hk", "ja", "ko"] {
+                order.push(cjk_families(l));
+            }
+            // Keep the platform's choice first when it covers `c` and the
+            // language is unknown (it follows the user's locale).
+            if cjk_language(&lang).is_none()
+                && let Some(f) = self
+                    .fallback_fonts(script, language, style)
+                    .into_iter()
+                    .find(|f| f.covers(c))
+            {
+                return Some(f);
+            }
+            for families in order {
+                if let Some(f) = families
+                    .iter()
+                    .find_map(|name| self.named_face_covering(name, c, style))
+                {
+                    return Some(f);
+                }
+            }
+        }
+        let mut keys: Vec<([u8; 4], Option<&str>)> = vec![(script, language)];
+        if own != script && !matches!(&own, b"Zyyy" | b"Zinh" | b"Zzzz") {
+            keys.push((own, language));
+        }
+        let han = matches!(&own, b"Hani" | b"Bopo")
+            || matches!(&script, b"Hani" | b"Hira" | b"Kana" | b"Hang" | b"Bopo");
+        if han || matches!(&own, b"Hira" | b"Kana" | b"Hang") {
+            for lang in ["zh-Hans", "zh-Hant", "zh-HK", "ja", "ko"] {
+                keys.push((*b"Hani", Some(lang)));
+            }
+            keys.push((*b"Hira", Some("ja")));
+            keys.push((*b"Hang", Some("ko")));
+        }
+        keys.push((*b"Zsye", None));
+        keys.push((*b"Zsym", None));
+        for (script, lang) in keys {
+            let fonts = self.fallback_fonts(script, lang, style);
+            if let Some(f) = fonts.into_iter().find(|f| f.covers(c)) {
+                return Some(f);
+            }
+        }
+        LAST_RESORT_FAMILIES
+            .iter()
+            .find_map(|name| self.named_face_covering(name, c, style))
+    }
+
+    /// The face of the installed family `name` for `style`, if it covers
+    /// `c`.
+    fn named_face_covering(&mut self, name: &str, c: char, style: &TextStyle) -> Option<Font> {
+        let fonts = self.resolve(&TextStyle {
+            families: vec![FontFamily::named(name)],
+            ..style.clone()
+        });
+        // `resolve` always appends the bundled font: only take the named
+        // family's face.
+        fonts
+            .into_iter()
+            .find(|f| f.family_name().eq_ignore_ascii_case(name) && f.covers(c))
     }
 
     /// The bundled font at the weight/style of `style`.

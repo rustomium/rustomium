@@ -956,6 +956,9 @@ impl Vm {
             Insn::Return => return Ok(Flow::Return(self.acc(fi))),
             Insn::Throw => {
                 let v = self.acc(fi);
+                if self.profiler.is_some() {
+                    self.profile_throw(&v);
+                }
                 if !matches!(&v, Value::Object(o) if matches!(self.obj(*o).kind, ObjectKind::Error(_)))
                 {
                     self.last_throw_stack = self.capture_stack(None);

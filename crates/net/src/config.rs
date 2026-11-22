@@ -34,27 +34,11 @@ pub struct NetConfig {
     pub scheme_handlers: bool,
 }
 
-/// Platform part of the user-agent string, as other browsers report it.
-fn platform() -> &'static str {
-    if cfg!(target_os = "windows") {
-        "Windows NT 10.0; Win64; x64"
-    } else if cfg!(target_os = "macos") {
-        "Macintosh; Intel Mac OS X 10_15_7"
-    } else if cfg!(target_os = "android") {
-        "Linux; Android 10; K"
-    } else {
-        "X11; Linux x86_64"
-    }
-}
-
-/// `Mozilla/5.0 (<platform>) rustOmium/<version>`, built from
-/// [`rustomium_base::product_token`].
+/// The browser's user-agent string ([`rustomium_base::user_agent`]:
+/// Chrome-compatible tokens plus the `rustOmium/<version>` product token,
+/// overridable with the `RUSTOMIUM_USER_AGENT` environment variable).
 pub fn default_user_agent() -> String {
-    format!(
-        "Mozilla/5.0 ({}) {}",
-        platform(),
-        rustomium_base::product_token()
-    )
+    rustomium_base::user_agent()
 }
 
 impl Default for NetConfig {
@@ -111,7 +95,7 @@ mod tests {
     fn user_agent_has_product_token() {
         let ua = default_user_agent();
         assert!(ua.starts_with("Mozilla/5.0 ("));
-        assert!(ua.ends_with(&rustomium_base::product_token()));
+        assert!(ua.contains(&rustomium_base::product_token()));
         assert!(NetConfig::default().validate().is_ok());
         let bad = NetConfig {
             user_agent: "x\r\ny".into(),

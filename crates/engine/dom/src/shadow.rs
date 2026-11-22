@@ -118,6 +118,9 @@ pub(crate) struct ShadowStates {
     assigned: HashMap<NodeId, Vec<NodeId>>,
     /// `adoptedStyleSheets` texts of documents and shadow roots.
     adopted: HashMap<NodeId, Vec<String>>,
+    /// CSSOM-modified sheets of `<style>` elements: (text content the
+    /// sheet was created from, current sheet text).
+    cssom: HashMap<NodeId, (String, String)>,
 }
 
 impl ShadowStates {
@@ -126,6 +129,7 @@ impl ShadowStates {
             self.host_root.remove(&r.host);
         }
         self.custom.remove(&id);
+        self.cssom.remove(&id);
         self.manual.remove(&id);
         self.assigned.remove(&id);
         self.adopted.remove(&id);
@@ -633,6 +637,27 @@ impl Dom {
     /// root, in order.
     pub fn adopted_style_sheets(&self, root: NodeId) -> &[String] {
         self.shadow.adopted.get(&root).map_or(&[], Vec::as_slice)
+    }
+
+    /// The CSSOM text of a `<style>` element whose sheet was modified with
+    /// `insertRule()` / `deleteRule()`, valid while the element's text
+    /// content is still `base` (replacing the text replaces the sheet).
+    pub fn style_cssom_text(&self, style: NodeId, base: &str) -> Option<&str> {
+        self.shadow
+            .cssom
+            .get(&style)
+            .filter(|(b, _)| b == base)
+            .map(|(_, t)| t.as_str())
+    }
+
+    /// Records (or clears) the CSSOM text of a `<style>` element's sheet
+    /// (see [`Dom::style_cssom_text`]).
+    pub fn set_style_cssom_text(&mut self, style: NodeId, sheet: Option<(String, String)>) {
+        match sheet {
+            Some(v) => self.shadow.cssom.insert(style, v),
+            None => self.shadow.cssom.remove(&style),
+        };
+        self.bump_version();
     }
 
     /// Sets the `adoptedStyleSheets` texts of a document or shadow root.

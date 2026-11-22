@@ -20,6 +20,15 @@ use crate::widget::{
 };
 use crate::widgets::{Button, ButtonShape, IconView, Label, Panel, TextField};
 
+mod drag;
+mod overlays;
+
+pub use drag::DetachedTab;
+pub use overlays::{
+    AutofillItem, DownloadCommand, DownloadItemState, DownloadItemView, DownloadsButton,
+    MenuCommand, PasswordPromptCommand, PasswordPromptView, TextButton,
+};
+
 /// Edge or corner of the window used for interactive resizing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResizeEdge {
@@ -140,6 +149,38 @@ pub enum ShellCommand {
         /// Modifiers held.
         mods: Modifiers,
     },
+    /// Open a new browser window (Ctrl+N).
+    NewWindow,
+    /// A tab was dragged out of the strip (or a window's only tab was
+    /// dragged): move it into a window of its own that follows the
+    /// pointer (UI-004). `grab` is the pointer position relative to the
+    /// tab's top-left corner (logical px).
+    DetachTab {
+        /// The tab.
+        tab: u64,
+        /// Where the tab is held.
+        grab: Vec2,
+    },
+    /// The tab order changed (drag or Ctrl+Shift+PageUp/PageDown).
+    TabsReordered,
+    /// The omnibox star (or Ctrl+D): bookmark the active page or remove
+    /// its bookmark (FEA-002).
+    ToggleBookmark,
+    /// An action in the downloads bubble (FEA-004).
+    Download(DownloadCommand),
+    /// The answer to the "Save password?" bubble (FEA-007).
+    PasswordPrompt(PasswordPromptCommand),
+    /// Entry `index` of the sign-in dropdown shown for tab `tab` was picked.
+    AutofillPick {
+        /// The tab.
+        tab: u64,
+        /// The entry.
+        index: usize,
+    },
+    /// An app menu entry (or its shortcut: Ctrl+H, Ctrl+J, Ctrl+S).
+    Menu(MenuCommand),
+    /// Reload bypassing the cache (Ctrl+Shift+R, Shift+F5).
+    HardReload,
 }
 
 static NEXT_TAB_ID: AtomicU64 = AtomicU64::new(1);
@@ -364,6 +405,11 @@ pub struct BrowserShell {
     thumb_drag: Option<(f32, f32)>,
     /// The find bar.
     find: FindBar,
+    /// Tab dragging (UI-004).
+    drag: drag::DragState,
+    /// Downloads button and bubble, password bubble, sign-in dropdown,
+    /// app menu.
+    overlays: overlays::Overlays,
 }
 
 /// Widgets and state of the find bar (UI-046).
@@ -535,6 +581,8 @@ impl BrowserShell {
             st.visible = false;
         }
         let content = ui.add(root, ContentView::default(), Style::column());
+        let drag = drag::DragState::new(&mut ui, strip);
+        let overlays = overlays::Overlays::new(&mut ui, toolbar, content, m.button_size);
 
         let mut shell = Self {
             ui,
@@ -575,6 +623,8 @@ impl BrowserShell {
                 tab: None,
                 query: String::new(),
             },
+            drag,
+            overlays,
         };
         shell.rebuild_tabs();
         shell.sync_omnibox();
@@ -669,6 +719,9 @@ impl BrowserShell {
         {
             want(now + 1.0 / 120.0);
         }
+        if self.drag_animating(now) {
+            want(now + 1.0 / 120.0);
+        }
         next
     }
 
@@ -679,6 +732,8 @@ impl BrowserShell {
 
     /// Paints the shell.
     pub fn paint(&mut self) -> DisplayList {
+        self.apply_drag_offsets();
+        self.position_overlays();
         self.ui.paint()
     }
 
@@ -737,6 +792,10 @@ impl BrowserShell {
 
     /// Handles an input event.
     pub fn handle_input(&mut self, event: &InputEvent) {
+        if self.drag_input(event) {
+            self.ui.request_redraw();
+            return;
+        }
         match event {
             InputEvent::PointerDown {
                 pos,
@@ -763,6 +822,10 @@ impl BrowserShell {
                 }
                 WindowRegion::Client => {}
             },
+            InputEvent::Key(key) if self.overlay_key(key) => {
+                self.ui.request_redraw();
+                return;
+            }
             InputEvent::Key(key) if self.find_key(key) => {
                 self.ui.request_redraw();
                 return;
@@ -827,6 +890,7 @@ impl BrowserShell {
             }
             _ => {}
         }
+        self.overlay_pointer_down(event);
         if self.content_pointer(event) {
             return;
         }
@@ -925,7 +989,7 @@ impl BrowserShell {
                     self.scroll_active_to(Vec2::new(x, scroll0 + (pos.y - y0) * ratio), false);
                     return true;
                 }
-                let inside = rect.contains(*pos);
+                let inside = rect.contains(*pos) && !self.pointer_over_overlay(*pos);
                 let over_bar = inside
                     && pos.x >= rect.x1 - 14.0
                     && self
@@ -1129,9 +1193,12 @@ impl BrowserShell {
     /// Current scroll offset of tab `id`'s page.
     pub fn page_scroll(&mut self, id: u64) -> Vec2 {
         let time = self.ui.time();
-        self.content_view()
-            .states
-            .get(&id)
+        // Read-only: `content_view()` would invalidate the tree, and the
+        // browser calls this after every paint (an idle window would then
+        // repaint continuously).
+        self.ui
+            .widget::<ContentView>(self.content)
+            .and_then(|v| v.states.get(&id))
             .map_or(Vec2::ZERO, |s| s.scroll(time))
     }
 
@@ -1159,8 +1226,33 @@ impl BrowserShell {
         }
     }
 
+    /// Shows a non-blocking notice over the bottom of tab `id`'s page
+    /// (such as "this page is slow"), or hides it (`None`).
+    pub fn set_page_notice(&mut self, id: u64, notice: Option<String>) {
+        let state = self.content_view().states.entry(id).or_default();
+        if state.notice != notice {
+            state.notice = notice;
+            self.ui.request_redraw();
+        }
+    }
+
     fn shortcut(&mut self, key: &KeyEvent) -> bool {
         let mods = key.mods;
+        // Esc stops a slow script while its notice is shown.
+        if let Key::Named(NamedKey::Escape) = key.key
+            && !mods.command()
+            && !mods.shift
+            && !mods.alt
+            && let Some(id) = self.tabs.get(self.active).map(|t| t.id)
+            && self
+                .content_view()
+                .states
+                .get(&id)
+                .is_some_and(|s| s.notice.is_some())
+        {
+            self.commands.push(ShellCommand::Stop);
+            return true;
+        }
         if mods.command() && key.is_char('f') && !mods.shift && !mods.alt {
             self.open_find();
             return true;
@@ -1173,9 +1265,50 @@ impl BrowserShell {
             }
             return true;
         }
+        if mods.ctrl && mods.shift && !mods.alt {
+            match key.key {
+                Key::Named(NamedKey::PageUp) => {
+                    self.move_active_tab(-1);
+                    return true;
+                }
+                Key::Named(NamedKey::PageDown) => {
+                    self.move_active_tab(1);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if mods.command() && !mods.alt {
+            let menu = if key.is_char('j') && !mods.shift {
+                Some(MenuCommand::Downloads)
+            } else if key.is_char('h') && !mods.shift {
+                Some(MenuCommand::History)
+            } else if key.is_char('s') && !mods.shift {
+                Some(MenuCommand::SavePage)
+            } else {
+                None
+            };
+            if let Some(m) = menu {
+                self.close_popups();
+                self.commands.push(ShellCommand::Menu(m));
+                return true;
+            }
+            if key.is_char('r') && mods.shift {
+                self.commands.push(ShellCommand::HardReload);
+                return true;
+            }
+        }
         if mods.command() {
             if key.is_char('t') && !mods.shift {
                 self.add_tab();
+                return true;
+            }
+            if key.is_char('n') && !mods.shift {
+                self.commands.push(ShellCommand::NewWindow);
+                return true;
+            }
+            if key.is_char('d') && !mods.shift {
+                self.commands.push(ShellCommand::ToggleBookmark);
                 return true;
             }
             if key.is_char('w') {
@@ -1220,6 +1353,10 @@ impl BrowserShell {
                 self.focus_omnibox();
                 true
             }
+            Key::Named(NamedKey::F5) if mods.shift || mods.ctrl => {
+                self.commands.push(ShellCommand::HardReload);
+                true
+            }
             Key::Named(NamedKey::F5) => {
                 self.commands.push(ShellCommand::Reload);
                 true
@@ -1244,6 +1381,7 @@ impl BrowserShell {
         for action in self.ui.take_actions() {
             let source = action.source;
             match action.kind {
+                ActionKind::Click if self.overlay_click(source) => {}
                 ActionKind::Click => {
                     if source == self.new_tab {
                         self.add_tab();
@@ -1271,6 +1409,8 @@ impl BrowserShell {
                         self.close_find();
                     } else if source == self.menu {
                         self.commands.push(ShellCommand::OpenMenu);
+                    } else if source == self.omnibox {
+                        self.commands.push(ShellCommand::ToggleBookmark);
                     } else if let Some(i) = self.tab_nodes.iter().position(|n| n.close == source) {
                         self.close_tab(i);
                     } else if let Some(i) = self.tab_nodes.iter().position(|n| n.tab == source) {
@@ -1433,6 +1573,16 @@ impl BrowserShell {
         }
     }
 
+    /// Shows whether the active page is bookmarked (the omnibox star).
+    pub fn set_bookmarked(&mut self, on: bool) {
+        if let Some(field) = self.ui.widget_mut::<TextField>(self.omnibox)
+            && field.trailing_active != on
+        {
+            field.trailing_active = on;
+            self.ui.request_redraw();
+        }
+    }
+
     /// Focuses the omnibox and selects its text.
     pub fn focus_omnibox(&mut self) {
         self.ui.focus(self.omnibox);
@@ -1477,6 +1627,9 @@ impl BrowserShell {
             return;
         }
         self.close_find();
+        self.hide_autofill();
+        // The prompt belongs to the page it came from.
+        self.show_password_prompt(None);
         self.active = index;
         self.rebuild_tabs();
         self.sync_omnibox();
@@ -1484,7 +1637,9 @@ impl BrowserShell {
     }
 
     fn sync_omnibox(&mut self) {
-        let text = self.tabs[self.active].omnibox.clone();
+        let Some(text) = self.tabs.get(self.active).map(|t| t.omnibox.clone()) else {
+            return;
+        };
         if let Some(field) = self.ui.widget_mut::<TextField>(self.omnibox) {
             field.set_text(text);
         }

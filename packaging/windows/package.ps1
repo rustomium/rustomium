@@ -3,20 +3,29 @@
     Builds the rustOmium Windows packages: a portable ZIP and an Inno Setup installer.
 
 .DESCRIPTION
-    1. cargo build --release -p rustomium --locked   (unless -SkipBuild)
-    2. Stages rustomium.exe, LICENSE-MIT, LICENSE-APACHE, THIRD-PARTY-NOTICES.txt
-       (cargo xtask notices) and README.txt into
-       target\package\windows\rustomium-<ver>-windows-x64\
-    3. -Portable:  target\package\rustomium-<ver>-windows-x64-portable.zip
-    4. -Installer: target\package\rustomium-<ver>-windows-x64-setup.exe (Inno Setup 6.3+ or 7)
+    1. cargo build --release -p rustomium --bins --locked   (unless -SkipBuild)
+    2. Checks that the executables import only DLLs that ship with Windows 10/11
+       (no Visual C++ runtime: the CRT is linked statically, see .cargo/config.toml)
+    3. Stages rustomium.exe, rustomium-cli.exe, LICENSE-MIT, LICENSE-APACHE,
+       THIRD-PARTY-NOTICES.txt (cargo xtask notices) and README.txt into
+       target\package\windows\rustomium-<ver>-windows-x64\ and smoke-tests them
+       (--version, a headless screenshot)
+    4. -Portable:  target\package\rustomium-<ver>-windows-x64-portable.zip
+       (with -PortableMarker it also contains an empty `portable` file next to
+       rustomium.exe: the browser then keeps its profile in <folder>\Data)
+    5. -Installer: target\package\rustomium-<ver>-windows-x64-setup.exe (Inno Setup 6.3+ or 7)
     Without -Portable or -Installer, both are built. Windows PowerShell 5.1 compatible.
 
 .PARAMETER Version
     Package version. Default: the version of the `rustomium` package (cargo metadata).
 .PARAMETER SkipBuild
-    Use the existing target\release\rustomium.exe.
+    Use the existing target\release\rustomium.exe and rustomium-cli.exe.
 .PARAMETER Portable
     Build the portable ZIP.
+.PARAMETER PortableMarker
+    Put a `portable` marker file into the portable ZIP, so the extracted browser
+    stores its profile (history, cookies, site data, ...) in a `Data` folder next
+    to rustomium.exe instead of %LOCALAPPDATA%\rustOmium\User Data\Default.
 .PARAMETER Installer
     Build the installer.
 .PARAMETER Iscc
@@ -33,6 +42,7 @@ param(
     [string]$Version,
     [switch]$SkipBuild,
     [switch]$Portable,
+    [switch]$PortableMarker,
     [switch]$Installer,
     [string]$Iscc
 )
@@ -117,20 +127,26 @@ $PackageDir = Join-Path $Repo 'target\package'
 $Name = "rustomium-$Version-windows-x64"
 $Stage = Join-Path $PackageDir "windows\$Name"
 $Exe = Join-Path $Repo 'target\release\rustomium.exe'
+$CliExe = Join-Path $Repo 'target\release\rustomium-cli.exe'
 Write-Step "rustOmium $Version ($Target)"
 
 if (-not $SkipBuild) {
     Write-Step 'Building release binary'
     Push-Location $Repo
-    try { Invoke-Native 'cargo' @('build', '--release', '-p', 'rustomium', '--locked') }
+    try { Invoke-Native 'cargo' @('build', '--release', '-p', 'rustomium', '--bins', '--locked') }
     finally { Pop-Location }
 }
-if (-not (Test-Path -LiteralPath $Exe)) { throw "$Exe not found (build first or drop -SkipBuild)" }
+foreach ($e in $Exe, $CliExe) {
+    if (-not (Test-Path -LiteralPath $e)) { throw "$e not found (build first or drop -SkipBuild)" }
+}
+
+Write-Step 'Checking DLL imports (only DLLs that ship with Windows are allowed)'
+& (Join-Path $PSScriptRoot 'check-imports.ps1') $Exe $CliExe
 
 Write-Step "Staging $Stage"
 if (Test-Path -LiteralPath $Stage) { Remove-Item -LiteralPath $Stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $Stage | Out-Null
-Copy-Item -LiteralPath $Exe -Destination $Stage
+Copy-Item -LiteralPath $Exe, $CliExe -Destination $Stage
 foreach ($f in 'LICENSE-MIT', 'LICENSE-APACHE') { Copy-Item -LiteralPath (Join-Path $Repo $f) -Destination $Stage }
 Push-Location $Repo
 try {
@@ -141,9 +157,24 @@ $readme = (Get-Content -Raw (Join-Path $PSScriptRoot 'README.txt')).Replace('@VE
 $readme = $readme -replace "`r?`n", "`r`n"
 [System.IO.File]::WriteAllText((Join-Path $Stage 'README.txt'), $readme, (New-Object System.Text.UTF8Encoding $false))
 
-$staged = & (Join-Path $Stage 'rustomium.exe') --version
-if ($LASTEXITCODE -ne 0) { throw 'staged rustomium.exe --version failed' }
-Write-Host "    $staged"
+Write-Step 'Smoke test'
+# rustomium.exe is a GUI-subsystem program: PowerShell neither waits for it
+# nor captures its output (`& exe` / `> file`), so it is run with
+# Start-Process; rustomium-cli.exe behaves like a console program.
+$versionFile = Join-Path $PackageDir 'windows\smoke-version.txt'
+$p = Start-Process -FilePath (Join-Path $Stage 'rustomium.exe') -ArgumentList '--version' -Wait -PassThru -NoNewWindow -RedirectStandardOutput $versionFile
+$staged = (Get-Content -Raw -LiteralPath $versionFile).Trim()
+Remove-Item -LiteralPath $versionFile -Force
+if ($p.ExitCode -ne 0) { throw 'staged rustomium.exe --version failed' }
+Write-Host "    rustomium.exe --version: $staged"
+if ($staged -ne "rustOmium/$Version") { throw "rustomium.exe reports '$staged' but the package version is $Version" }
+$cliVersion = & (Join-Path $Stage 'rustomium-cli.exe') --version
+if ($LASTEXITCODE -ne 0 -or "$cliVersion".Trim() -ne $staged) { throw "rustomium-cli.exe --version failed: $cliVersion" }
+$smoke = Join-Path $PackageDir 'windows\smoke-ui.png'
+$out = & (Join-Path $Stage 'rustomium-cli.exe') --screenshot $smoke --width 640 --height 400
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $smoke)) { throw "staged rustomium-cli.exe --screenshot failed: $out" }
+Write-Host "    rustomium-cli.exe --screenshot: $out"
+Remove-Item -LiteralPath $smoke -Force
 
 $artifacts = @()
 if ($Portable) {
@@ -161,6 +192,10 @@ if ($Portable) {
                 $rel = $file.FullName.Substring($Stage.Length).TrimStart('\') -replace '\\', '/'
                 [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
                     $archive, $file.FullName, "$Name/$rel", [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
+            }
+            if ($PortableMarker) {
+                # An empty `portable` file next to the executable: profile in <folder>\Data.
+                $archive.CreateEntry("$Name/portable") | Out-Null
             }
         } finally { $archive.Dispose() }
     } finally { $fs.Dispose() }

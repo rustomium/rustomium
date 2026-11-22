@@ -255,6 +255,27 @@ longhands! {
     X = "x", inherited: false;
     Y = "y", inherited: false;
     D = "d", inherited: false;
+    AnimationName = "animation-name", inherited: false;
+    AnimationDuration = "animation-duration", inherited: false;
+    AnimationTimingFunction = "animation-timing-function", inherited: false;
+    AnimationDelay = "animation-delay", inherited: false;
+    AnimationIterationCount = "animation-iteration-count", inherited: false;
+    AnimationDirection = "animation-direction", inherited: false;
+    AnimationFillMode = "animation-fill-mode", inherited: false;
+    AnimationPlayState = "animation-play-state", inherited: false;
+    AnimationComposition = "animation-composition", inherited: false;
+    AnimationTimeline = "animation-timeline", inherited: false;
+    TransitionProperty = "transition-property", inherited: false;
+    TransitionDuration = "transition-duration", inherited: false;
+    TransitionTimingFunction = "transition-timing-function", inherited: false;
+    TransitionDelay = "transition-delay", inherited: false;
+    TransitionBehavior = "transition-behavior", inherited: false;
+    OutlineStyle = "outline-style", inherited: false;
+    OutlineWidth = "outline-width", inherited: false;
+    OutlineColor = "outline-color", inherited: false;
+    OutlineOffset = "outline-offset", inherited: false;
+    ContainerType = "container-type", inherited: false;
+    ContainerName = "container-name", inherited: false;
 }
 
 /// Sides in the order top, right, bottom, left (physical) or block-start,
@@ -599,6 +620,12 @@ pub enum SpecifiedValue {
     Transform(Box<crate::transform::TransformValue>),
     /// SVG painting, markers, stops and geometry (see [`crate::svg`]).
     Svg(Box<crate::svg::SvgValue>),
+    /// Animation and transition longhands (see [`crate::animation`]).
+    Animation(Box<crate::animation::AnimValue>),
+    /// Outline longhands (see [`crate::outline`]).
+    Outline(Box<crate::outline::OutlineValue>),
+    /// `container-type` / `container-name` (see [`crate::container`]).
+    Container(Box<crate::container::ContainerValue>),
 }
 
 /// Specified `flex-basis`.
@@ -768,6 +795,10 @@ shorthands! {
     GridColumn = "grid-column";
     GridArea = "grid-area";
     Marker = "marker";
+    Animation = "animation";
+    Transition = "transition";
+    Outline = "outline";
+    Container = "container";
     All = "all";
 }
 
@@ -891,6 +922,10 @@ impl ShorthandId {
                 L::GridColumnEnd,
             ],
             S::Marker => vec![L::MarkerStart, L::MarkerMid, L::MarkerEnd],
+            S::Animation => crate::animation::ANIMATION_LONGHANDS.to_vec(),
+            S::Transition => crate::animation::TRANSITION_LONGHANDS.to_vec(),
+            S::Outline => crate::outline::OUTLINE_LONGHANDS.to_vec(),
+            S::Container => crate::container::CONTAINER_LONGHANDS.to_vec(),
             S::All => LonghandId::ALL
                 .iter()
                 .copied()
@@ -948,6 +983,20 @@ fn alias(name: &str) -> &str {
         "-webkit-background-size" => "background-size",
         "-webkit-background-origin" => "background-origin",
         "-webkit-box-decoration-break" => "box-decoration-break",
+        "-webkit-animation" | "-moz-animation" => "animation",
+        "-webkit-animation-name" => "animation-name",
+        "-webkit-animation-duration" => "animation-duration",
+        "-webkit-animation-timing-function" => "animation-timing-function",
+        "-webkit-animation-delay" => "animation-delay",
+        "-webkit-animation-iteration-count" => "animation-iteration-count",
+        "-webkit-animation-direction" => "animation-direction",
+        "-webkit-animation-fill-mode" => "animation-fill-mode",
+        "-webkit-animation-play-state" => "animation-play-state",
+        "-webkit-transition" | "-moz-transition" | "-o-transition" => "transition",
+        "-webkit-transition-property" => "transition-property",
+        "-webkit-transition-duration" => "transition-duration",
+        "-webkit-transition-timing-function" => "transition-timing-function",
+        "-webkit-transition-delay" => "transition-delay",
         other => other,
     }
 }
@@ -1034,6 +1083,18 @@ pub fn parse_property_declaration(
 
 /// Parses a complete longhand value.
 pub fn parse_longhand_value(id: LonghandId, value: &[ComponentValue]) -> Option<SpecifiedValue> {
+    if crate::container::is_container_longhand(id) {
+        return crate::container::parse_longhand(id, value)
+            .map(|v| SpecifiedValue::Container(Box::new(v)));
+    }
+    if crate::outline::is_outline_longhand(id) {
+        return crate::outline::parse_longhand(id, value)
+            .map(|v| SpecifiedValue::Outline(Box::new(v)));
+    }
+    if crate::animation::is_animation_longhand(id) {
+        return crate::animation::parse_longhand(id, value)
+            .map(|v| SpecifiedValue::Animation(Box::new(v)));
+    }
     if is_background_longhand(id) {
         return crate::background::parse_longhand(id, value)
             .map(|v| SpecifiedValue::Background(Box::new(v)));
@@ -1980,6 +2041,35 @@ fn parse_longhand(id: LonghandId, input: &mut Input<'_>) -> Option<SpecifiedValu
         | L::X
         | L::Y
         | L::D => crate::svg::value(crate::svg::parse_longhand(id, input)?),
+        L::AnimationName
+        | L::AnimationDuration
+        | L::AnimationTimingFunction
+        | L::AnimationDelay
+        | L::AnimationIterationCount
+        | L::AnimationDirection
+        | L::AnimationFillMode
+        | L::AnimationPlayState
+        | L::AnimationComposition
+        | L::AnimationTimeline
+        | L::TransitionProperty
+        | L::TransitionDuration
+        | L::TransitionTimingFunction
+        | L::TransitionDelay
+        | L::TransitionBehavior => {
+            let v = crate::animation::parse_longhand(id, input.rest())?;
+            while input.next_raw().is_some() {}
+            V::Animation(Box::new(v))
+        }
+        L::OutlineStyle | L::OutlineWidth | L::OutlineColor | L::OutlineOffset => {
+            let v = crate::outline::parse_longhand(id, input.rest())?;
+            while input.next_raw().is_some() {}
+            V::Outline(Box::new(v))
+        }
+        L::ContainerType | L::ContainerName => {
+            let v = crate::container::parse_longhand(id, input.rest())?;
+            while input.next_raw().is_some() {}
+            V::Container(Box::new(v))
+        }
     })
 }
 
@@ -2777,6 +2867,10 @@ pub fn parse_shorthand(id: ShorthandId, value: &[ComponentValue]) -> Option<Pars
                 (L::MarkerEnd, v),
             ]
         }
+        S::Animation => return crate::animation::parse_animation_shorthand(value),
+        S::Transition => return crate::animation::parse_transition_shorthand(value),
+        S::Outline => return crate::outline::parse_shorthand(value),
+        S::Container => return crate::container::parse_shorthand(value),
         S::All => return None,
     })
 }

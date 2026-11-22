@@ -1,0 +1,258 @@
+//! Window glue for downloads, passwords and the app menu: shell commands
+//! from the downloads bubble, the password bubble, the sign-in dropdown
+//! and the menu; renderer reports routed to `downloads.rs` and
+//! `passwords.rs`; the downloads list shown in every window.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use rustomium_ui::{BrowserShell, DownloadCommand, MenuCommand, ShellCommand, TabInfo};
+use winit::event_loop::ActiveEventLoop;
+
+use super::{App, NEW_TAB_URL};
+use crate::passwords::{self, Outcome};
+use crate::tab::{LoginEvent, NavAction, Tab};
+
+/// Downloads list version last shown in the windows.
+static SHOWN_VERSION: AtomicU64 = AtomicU64::new(0);
+/// Download entries in the bubble.
+const BUBBLE_ITEMS: usize = 5;
+
+/// Applies a password manager outcome to `tab` (in `shell`).
+pub(super) fn apply_password_outcome(shell: &mut BrowserShell, tab: &mut Tab, outcome: Outcome) {
+    let id = tab.id;
+    let active = shell.tabs().get(shell.active_tab()).map(|t| t.id) == Some(id);
+    match outcome {
+        Outcome::None => {}
+        Outcome::Fill {
+            origin,
+            username,
+            password,
+        } => tab.fill_credentials(origin, username, password),
+        Outcome::FillGenerated { origin, password } => tab.fill_generated(origin, password),
+        Outcome::Prompt(view) => {
+            if active {
+                shell.show_password_prompt(Some(view));
+            }
+        }
+        Outcome::Dropdown(rect, items) => {
+            if active {
+                shell.show_autofill(id, rect, items);
+            }
+        }
+        Outcome::HideDropdown => shell.hide_autofill(),
+        Outcome::Kill(reason) => {
+            tab.kill_renderer(&reason);
+            shell.hide_autofill();
+            shell.set_page(id, None);
+            shell.set_tab_loading(id, false);
+            shell.set_tab_title(id, "Aw, Snap!");
+        }
+    }
+}
+
+/// A password manager report from `tab`'s renderer.
+pub(super) fn login_event(shell: &mut BrowserShell, tab: &mut Tab, event: LoginEvent) {
+    let lock = tab.renderer_lock();
+    let committed = tab.url.clone();
+    let id = tab.id;
+    let outcome = match event {
+        LoginEvent::FormsFound(url) => passwords::forms_found(lock.as_ref(), &committed, &url),
+        LoginEvent::FieldFocused(url, field) => {
+            passwords::field_focused(id, lock.as_ref(), &committed, &url, field)
+        }
+        LoginEvent::Submitted(url, username, password) => {
+            passwords::submitted(id, lock.as_ref(), &committed, &url, &username, &password)
+        }
+    };
+    apply_password_outcome(shell, tab, outcome);
+}
+
+impl App {
+    /// Handles the shell commands of these features; `false` if `command`
+    /// is not one of them.
+    pub(super) fn feature_command(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        command: &ShellCommand,
+    ) -> bool {
+        match command {
+            ShellCommand::Download(cmd) => self.download_command(cmd),
+            ShellCommand::PasswordPrompt(answer) => {
+                if let Some(state) = self.windows.get(self.current)
+                    && let Some(id) = state
+                        .shell
+                        .tabs()
+                        .get(state.shell.active_tab())
+                        .map(|t| t.id)
+                {
+                    passwords::answer(id, *answer);
+                }
+            }
+            ShellCommand::AutofillPick { tab, index } => {
+                let Some(state) = self.windows.get_mut(self.current) else {
+                    return true;
+                };
+                let shell = &mut state.shell;
+                if let Some(t) = state.tabs.iter_mut().find(|t| t.id == *tab) {
+                    let lock = t.renderer_lock();
+                    let committed = t.url.clone();
+                    let outcome = passwords::pick(*tab, *index, lock.as_ref(), &committed);
+                    apply_password_outcome(shell, t, outcome);
+                }
+            }
+            ShellCommand::Menu(cmd) => self.menu_command(event_loop, *cmd),
+            ShellCommand::HardReload => {
+                let Some(state) = self.windows.get_mut(self.current) else {
+                    return true;
+                };
+                if let Some(id) = state
+                    .shell
+                    .tabs()
+                    .get(state.shell.active_tab())
+                    .map(|t| t.id)
+                {
+                    let scroll = state.shell.page_scroll(id).y;
+                    if let Some(t) = state.tabs.iter_mut().find(|t| t.id == id) {
+                        t.hard_reload(scroll);
+                    }
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn download_command(&mut self, cmd: &DownloadCommand) {
+        let m = crate::downloads::manager();
+        let net = self.net();
+        match cmd {
+            DownloadCommand::Open(id) => m.open(*id),
+            DownloadCommand::Keep(id) => m.keep(*id),
+            DownloadCommand::Discard(id) => m.discard(*id),
+            DownloadCommand::Cancel(id) => m.cancel(*id),
+            DownloadCommand::Pause(id) => m.pause(*id),
+            DownloadCommand::Resume(id) => {
+                if let Some(net) = net {
+                    m.resume(&net, *id);
+                }
+            }
+            DownloadCommand::Retry(id) => {
+                if let Some(net) = net {
+                    m.retry(&net, *id);
+                }
+            }
+            DownloadCommand::ShowAll => self.open_page("rustomium://downloads/"),
+        }
+    }
+
+    fn menu_command(&mut self, event_loop: &ActiveEventLoop, cmd: MenuCommand) {
+        match cmd {
+            MenuCommand::NewTab => {
+                if let Some(state) = self.windows.get_mut(self.current) {
+                    state.shell.add_tab();
+                }
+                self.sync_tabs();
+            }
+            MenuCommand::NewWindow => {
+                self.open_window(event_loop, super::NewWindow::default(), Vec::new());
+            }
+            MenuCommand::History => self.open_page("rustomium://history/"),
+            MenuCommand::Downloads => self.open_page("rustomium://downloads/"),
+            MenuCommand::Bookmarks => self.open_page("rustomium://bookmarks/"),
+            MenuCommand::Passwords => self.open_page("rustomium://passwords/"),
+            MenuCommand::Settings => self.open_page("rustomium://settings/"),
+            MenuCommand::SavePage => self.save_page(),
+        }
+    }
+
+    /// Opens an internal page: in the active tab if it shows the new tab
+    /// page, else in a new tab after it (as other browsers do).
+    pub(super) fn open_page(&mut self, url: &str) {
+        let Some(state) = self.windows.get_mut(self.current) else {
+            return;
+        };
+        let active = state.shell.active_tab();
+        let current = state
+            .shell
+            .tabs()
+            .get(active)
+            .map(|t| (t.id, t.url.clone()));
+        match current {
+            Some((id, u)) if u.is_empty() || u == NEW_TAB_URL => {
+                let scroll = state.shell.page_scroll(id).y;
+                if let Some(t) = state.tabs.iter_mut().find(|t| t.id == id) {
+                    t.navigate(url, NavAction::Push, scroll);
+                }
+                state.shell.set_tab_url(id, url);
+            }
+            _ => {
+                state
+                    .shell
+                    .insert_tab(active + 1, TabInfo::with_url(url, url), true);
+                self.sync_tabs();
+            }
+        }
+    }
+
+    /// Ctrl+S: downloads the active page.
+    fn save_page(&mut self) {
+        let Some(state) = self.windows.get(self.current) else {
+            return;
+        };
+        let Some(url) = state
+            .shell
+            .tabs()
+            .get(state.shell.active_tab())
+            .map(|t| t.url.clone())
+            .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+        else {
+            return;
+        };
+        if let Some(net) = self.net() {
+            let id = crate::downloads::manager().start(&net, &url, None, None);
+            self.after_download_started(id);
+        }
+    }
+
+    /// A page asked for a download.
+    pub(super) fn page_download(
+        &mut self,
+        url: &str,
+        suggested_name: Option<String>,
+        referrer: Option<String>,
+    ) {
+        if let Some(net) = self.net() {
+            let id = crate::downloads::manager().start(&net, url, suggested_name, referrer);
+            self.after_download_started(id);
+        }
+    }
+
+    fn after_download_started(&mut self, id: i64) {
+        // This window shows the new download (and opens its bubble).
+        self.refresh_downloads(true);
+        if crate::profile::ask_where_to_save() {
+            self.open_page(&format!("rustomium://downloads/saveas?id={id}"));
+        }
+    }
+
+    /// Shows the newest downloads in every window when they changed;
+    /// `started_here`: the current window opens its bubble for a new one.
+    pub(super) fn refresh_downloads(&mut self, started_here: bool) {
+        let m = crate::downloads::manager();
+        let version = m.version();
+        if !started_here && SHOWN_VERSION.swap(version, Ordering::AcqRel) == version {
+            return;
+        }
+        SHOWN_VERSION.store(version, Ordering::Release);
+        let views = crate::downloads::views(BUBBLE_ITEMS);
+        let current = self.current;
+        for (i, state) in self.windows.iter_mut().enumerate() {
+            state
+                .shell
+                .set_downloads_with(views.clone(), started_here && i == current);
+            if state.shell.needs_redraw() {
+                state.window.request_redraw();
+            }
+        }
+    }
+}

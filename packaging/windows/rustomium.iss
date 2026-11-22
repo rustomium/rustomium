@@ -73,6 +73,11 @@ Name: "registerbrowser"; Description: "Register {#AppName} as a web browser (it 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+[UninstallDelete]
+; Diagnostic logs of the uninstalling user (apps/browser/src/crash.rs).
+Type: filesandordirs; Name: "{localappdata}\rustOmium\logs"
+Type: dirifempty; Name: "{localappdata}\rustOmium"
+
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon

@@ -6,9 +6,10 @@
 //! (<https://fetch.spec.whatwg.org/#http-redirect-fetch>), default request
 //! headers, cookies, content decoding, size limits and timeouts, and the
 //! request modes with the CORS protocol (preflights, the preflight cache,
-//! CORS checks on every hop, response filtering; see [`crate::cors`]). The
-//! HTTP cache, CSP, mixed content and the other policy checks (NET-003,
-//! NET-007) come later; they live partly in the renderer-facing layer.
+//! CORS checks on every hop, response filtering; see [`crate::cors`]), and
+//! the HTTP cache with the request's cache mode (NET-003, see
+//! [`crate::http_cache`]). CSP, mixed content and the other policy checks
+//! (NET-007) come later; they live partly in the renderer-facing layer.
 
 use std::sync::Mutex;
 #[cfg(feature = "http")]
@@ -35,6 +36,8 @@ use crate::http::HttpClient;
 #[cfg(feature = "http")]
 use crate::http::{classify, request_uri};
 #[cfg(feature = "http")]
+use crate::http_cache::{self, CacheMode};
+#[cfg(feature = "http")]
 use crate::protocol::{CredentialsMode, RedirectMode};
 use crate::protocol::{
     Destination, FetchRequest, MAX_CHUNK, RequestMode, ResponseHead, ResponseType,
@@ -54,6 +57,8 @@ pub(crate) struct FetchContext {
     pub(crate) preflight: Mutex<PreflightCache>,
     /// Requests for custom schemes waiting for the client's answer.
     pub(crate) schemes: crate::scheme::SchemeBridge,
+    /// The HTTP cache (memory tier and broker to the browser's store).
+    pub(crate) http_cache: crate::cache_service::CacheService,
 }
 
 impl std::fmt::Debug for FetchContext {
@@ -322,7 +327,89 @@ async fn preflight(
 }
 
 #[cfg(feature = "http")]
-/// HTTP(S) fetch with redirects.
+/// The value a request will carry for header `name` (the author's, or the
+/// default the service adds), for `Vary` matching.
+fn effective_request_header(
+    ctx: &FetchContext,
+    request: &FetchRequest,
+    name: &str,
+) -> Option<String> {
+    if let Some(v) = request.headers.get_combined(name) {
+        return Some(v);
+    }
+    match name {
+        "user-agent" => Some(ctx.config.user_agent.clone()),
+        "accept" => Some(default_accept(request.destination).to_owned()),
+        "accept-language" => Some(ctx.config.accept_language.clone()),
+        "accept-encoding" => Some(ACCEPT_ENCODING.to_owned()),
+        _ => None,
+    }
+}
+
+#[cfg(feature = "http")]
+/// The cache mode after the request's own directives
+/// (<https://fetch.spec.whatwg.org/#http-network-or-cache-fetch> step 8).
+fn effective_cache_mode(request: &FetchRequest) -> CacheMode {
+    let mut mode = request.cache;
+    if request.method != "GET" || request.headers.contains("range") {
+        // Only GET responses are reused; partial requests bypass the cache.
+        return match mode {
+            CacheMode::OnlyIfCached => CacheMode::OnlyIfCached,
+            _ => CacheMode::NoStore,
+        };
+    }
+    if mode == CacheMode::Default && http_cache::has_conditional_headers(&request.headers) {
+        mode = CacheMode::NoStore;
+    }
+    let cc = http_cache::CacheControl::parse(&request.headers);
+    if mode == CacheMode::Default {
+        if cc.no_store {
+            mode = CacheMode::NoStore;
+        } else if cc.only_if_cached {
+            mode = CacheMode::OnlyIfCached;
+        } else if cc.no_cache
+            || (!request.headers.contains("cache-control")
+                && request
+                    .headers
+                    .get("pragma")
+                    .is_some_and(|p| p.to_ascii_lowercase().contains("no-cache")))
+        {
+            mode = CacheMode::NoCache;
+        }
+    }
+    mode
+}
+
+#[cfg(feature = "http")]
+/// Where the body of the final response comes from.
+enum BodySource {
+    Network(hyper::body::Incoming),
+    Cached(Vec<u8>),
+}
+
+#[cfg(feature = "http")]
+/// The final response of an HTTP fetch, before filtering and delivery.
+struct FinalResponse {
+    url_list: Vec<Url>,
+    status: u16,
+    status_text: String,
+    /// The real headers (CORS filtering happens on delivery).
+    headers: Headers,
+    http_version: String,
+    taint: Tainting,
+    body: BodySource,
+}
+
+#[cfg(feature = "http")]
+/// How to store the response being delivered.
+struct StorePlan {
+    key: String,
+    request_time_ms: i64,
+    vary: Vec<(String, Option<String>)>,
+}
+
+#[cfg(feature = "http")]
+/// HTTP(S) fetch with redirects and the HTTP cache.
 async fn http_fetch(
     ctx: &FetchContext,
     mut request: FetchRequest,
@@ -334,6 +421,73 @@ async fn http_fetch(
     let head_timeout =
         Duration::from_millis(request.timeout_ms.unwrap_or(ctx.config.request_timeout_ms));
     let deadline = tokio::time::Instant::now() + head_timeout;
+
+    // The HTTP cache (https://fetch.spec.whatwg.org/#http-network-or-cache-fetch).
+    let cache_key = ctx.http_cache.key_for(&request, &url, lock);
+    let mode = effective_cache_mode(&request);
+    let first_taint = cors::tainting(&request, &url, false);
+    let cache_usable = cache_key.is_some()
+        && mode != CacheMode::NoStore
+        && !(first_taint == Tainting::Cors && cors::needs_preflight(&request))
+        && !(request.mode == RequestMode::SameOrigin && first_taint != Tainting::Basic);
+    let mut stored = None;
+    if let Some(key) = cache_key.as_deref()
+        && cache_usable
+        && mode != CacheMode::Reload
+    {
+        stored = ctx.http_cache.lookup(key).await.filter(|e| {
+            e.url == url.without_fragment().href()
+                && http_cache::vary_matches(e, &|n| effective_request_header(ctx, &request, n))
+        });
+    }
+    let now = http_cache::now_ms();
+    let serve = match (&stored, mode) {
+        (None, CacheMode::OnlyIfCached) => {
+            return Err(NetError::Http(
+                "the response is not in the cache (only-if-cached)".into(),
+            ));
+        }
+        (Some(_), CacheMode::OnlyIfCached | CacheMode::ForceCache) => true,
+        (Some(e), CacheMode::Default) => http_cache::is_fresh(e, &request.headers, now),
+        _ => false,
+    };
+    if serve && let Some(e) = stored.take() {
+        if first_taint == Tainting::Cors
+            && let Some(origin) = &request.origin
+        {
+            cors::cors_check(&e.headers, origin, cors::include_credentials(&request))
+                .map_err(NetError::Cors)?;
+        }
+        let response = FinalResponse {
+            url_list: vec![url],
+            status: e.status,
+            status_text: e.status_text,
+            headers: e.headers,
+            http_version: e.http_version,
+            taint: first_taint,
+            body: BodySource::Cached(e.body),
+        };
+        return deliver(ctx, &request, response, None, emit).await;
+    }
+    // A stale (or no-cache) stored response with a validator: ask the
+    // server whether it changed. Not for CORS requests (a 304 may lack the
+    // CORS headers the stored response had).
+    let validating = match &stored {
+        Some(e)
+            if matches!(mode, CacheMode::Default | CacheMode::NoCache)
+                && first_taint != Tainting::Cors
+                && http_cache::has_validator(e) =>
+        {
+            for (name, value) in http_cache::conditional_headers(e) {
+                request.headers.set(name, value.into_bytes());
+            }
+            true
+        }
+        _ => false,
+    };
+    let mut validating_hop = validating;
+    let request_time_ms = http_cache::now_ms();
+
     let mut url_list = vec![url];
     // https://fetch.spec.whatwg.org/#concept-request-tainted-origin
     let mut origin_tainted = false;
@@ -454,6 +608,12 @@ async fn http_fetch(
         if location_url.origin() != current.origin() || current.origin().is_opaque() {
             request.headers.remove("authorization");
         }
+        // The validators were for the stored response of the first URL.
+        if validating_hop {
+            request.headers.remove("if-none-match");
+            request.headers.remove("if-modified-since");
+            validating_hop = false;
+        }
         url_list.push(location_url);
     };
 
@@ -462,8 +622,106 @@ async fn http_fetch(
     for (name, value) in response.headers() {
         headers.append(name.as_str(), value.as_bytes());
     }
+    let status_text = response
+        .extensions()
+        .get::<hyper::ext::ReasonPhrase>()
+        .map(|r| String::from_utf8_lossy(r.as_bytes()).into_owned())
+        .unwrap_or_else(|| status.canonical_reason().unwrap_or("").to_owned());
+    let http_version = version_string(response.version()).to_owned();
+    let response_time_ms = http_cache::now_ms();
+    let status = status.as_u16();
+
+    // A 304 for our validation: the stored response is still good.
+    if validating_hop
+        && status == 304
+        && let Some(mut e) = stored.take()
+    {
+        drop(response);
+        http_cache::merge_not_modified(&mut e, &headers, request_time_ms, response_time_ms);
+        if let Some(key) = cache_key.as_deref() {
+            ctx.http_cache.store(key, e.clone());
+        }
+        let response = FinalResponse {
+            url_list,
+            status: e.status,
+            status_text: e.status_text,
+            headers: e.headers,
+            http_version: e.http_version,
+            taint,
+            body: BodySource::Cached(e.body),
+        };
+        return deliver(ctx, &request, response, None, emit).await;
+    }
+
+    // Unsafe methods invalidate stored responses for the URL.
+    if http_cache::invalidates(&request.method, status)
+        && let Some(key) = cache_key.as_deref()
+    {
+        ctx.http_cache.remove(key);
+    }
+    // Store the final response (under its own URL's key) when allowed.
+    let final_url = url_list.last().cloned().ok_or(NetError::Cancelled)?;
+    let store = if cache_usable
+        && http_cache::is_storable(&request.method, &request.headers, status, &headers)
+    {
+        let key = if url_list.len() == 1 {
+            cache_key.clone()
+        } else {
+            ctx.http_cache.key_for(&request, &final_url, lock)
+        };
+        key.map(|key| StorePlan {
+            key,
+            request_time_ms,
+            vary: http_cache::vary_names(&headers)
+                .into_iter()
+                .map(|n| {
+                    let v = effective_request_header(ctx, &request, &n);
+                    (n, v)
+                })
+                .collect(),
+        })
+    } else {
+        None
+    };
+    let final_response = FinalResponse {
+        url_list,
+        status,
+        status_text,
+        headers,
+        http_version,
+        taint,
+        body: BodySource::Network(response.into_body()),
+    };
+    deliver(ctx, &request, final_response, store, emit).await
+}
+
+#[cfg(feature = "http")]
+/// Filters the final response for the requester (CORS, opaque responses),
+/// emits it and streams its body, storing it in the cache per `store`.
+async fn deliver(
+    ctx: &FetchContext,
+    request: &FetchRequest,
+    response: FinalResponse,
+    store: Option<StorePlan>,
+    emit: &mut Emit<'_>,
+) -> Result<(), NetError> {
+    let FinalResponse {
+        url_list,
+        status,
+        status_text,
+        headers: raw_headers,
+        http_version,
+        taint,
+        body,
+    } = response;
+    let mut headers = raw_headers.clone();
+    let cached = matches!(body, BodySource::Cached(_));
     // Decoding uses the real headers (CORS filtering may hide them).
-    let content_encoding = headers.get_combined("content-encoding");
+    let content_encoding = if cached {
+        None
+    } else {
+        headers.get_combined("content-encoding")
+    };
     let content_length = headers
         .get("content-length")
         .and_then(|l| l.trim().parse::<u64>().ok());
@@ -471,7 +729,7 @@ async fn http_fetch(
     let mut withhold = false;
     match taint {
         Tainting::Cors => {
-            headers = cors::cors_filter_headers(&headers, cors::include_credentials(&request));
+            headers = cors::cors_filter_headers(&headers, cors::include_credentials(request));
         }
         Tainting::Opaque if cors::withhold_opaque_body(request.destination, &headers) => {
             withhold = true;
@@ -481,74 +739,109 @@ async fn http_fetch(
     let manual_redirect = request.redirect == RedirectMode::Manual
         && request.origin.is_some()
         && request.destination == Destination::Other
-        && matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308)
+        && matches!(status, 301 | 302 | 303 | 307 | 308)
         && headers.contains("location");
     if manual_redirect {
         response_type = ResponseType::OpaqueRedirect;
         withhold = true;
     }
-    let status_text = response
-        .extensions()
-        .get::<hyper::ext::ReasonPhrase>()
-        .map(|r| String::from_utf8_lossy(r.as_bytes()).into_owned())
-        .unwrap_or_else(|| status.canonical_reason().unwrap_or("").to_owned());
     let head = if withhold {
         ResponseHead {
             url_list: url_list.iter().map(Url::href).collect(),
             status: 0,
             status_text: String::new(),
             headers: Headers::new(),
-            http_version: version_string(response.version()).into(),
+            http_version: http_version.clone(),
             response_type,
         }
     } else {
         ResponseHead {
             url_list: url_list.iter().map(Url::href).collect(),
-            status: status.as_u16(),
-            status_text,
+            status,
+            status_text: status_text.clone(),
             headers,
-            http_version: version_string(response.version()).into(),
+            http_version: http_version.clone(),
             response_type,
         }
     };
-    let max = ctx.config.max_body_size;
-    if content_length.is_some_and(|l| l > max) {
+    // Downloads (browser connection only) are not limited.
+    let max = if request.download {
+        u64::MAX
+    } else {
+        ctx.config.max_body_size
+    };
+    if !cached && content_length.is_some_and(|l| l > max) {
         return Err(NetError::BodyTooLarge);
     }
     let mut decoder = content_encoding.and_then(|enc| ContentDecoder::new(&enc, max));
-    let has_body =
-        !withhold && request.method != "HEAD" && !matches!(status.as_u16(), 204 | 205 | 304);
+    let has_body = !withhold && request.method != "HEAD" && !matches!(status, 204 | 205 | 304);
     if !emit(Event::Head(head)) {
         return Err(NetError::Cancelled);
     }
-    if !has_body {
-        return Ok(());
-    }
-
-    let idle = Duration::from_millis(ctx.config.body_idle_timeout_ms);
-    let mut body = response.into_body();
-    let mut received: u64 = 0;
-    loop {
-        let frame = tokio::time::timeout(idle, body.frame())
-            .await
-            .map_err(|_| NetError::Timeout)?;
-        let Some(frame) = frame else { break };
-        let frame = frame.map_err(|e| NetError::Http(e.to_string()))?;
-        let Ok(data) = frame.into_data() else {
-            continue; // trailers
-        };
-        received += data.len() as u64;
-        if received > max {
-            return Err(NetError::BodyTooLarge);
+    let mut keep: Option<Vec<u8>> = store.as_ref().map(|_| Vec::new());
+    if has_body {
+        match body {
+            BodySource::Cached(bytes) => emit_body(emit, bytes)?,
+            BodySource::Network(mut body) => {
+                let idle = Duration::from_millis(ctx.config.body_idle_timeout_ms);
+                let mut received: u64 = 0;
+                loop {
+                    let frame = tokio::time::timeout(idle, body.frame())
+                        .await
+                        .map_err(|_| NetError::Timeout)?;
+                    let Some(frame) = frame else { break };
+                    let frame = frame.map_err(|e| NetError::Http(e.to_string()))?;
+                    let Ok(data) = frame.into_data() else {
+                        continue; // trailers
+                    };
+                    received += data.len() as u64;
+                    if received > max {
+                        return Err(NetError::BodyTooLarge);
+                    }
+                    let out = match decoder.as_mut() {
+                        Some(d) => d.push(&data)?,
+                        None => data.to_vec(),
+                    };
+                    keep_bytes(&mut keep, &out);
+                    emit_body(emit, out)?;
+                }
+                if let Some(d) = decoder.as_mut() {
+                    let out = d.finish()?;
+                    keep_bytes(&mut keep, &out);
+                    emit_body(emit, out)?;
+                }
+            }
         }
-        let out = match decoder.as_mut() {
-            Some(d) => d.push(&data)?,
-            None => data.to_vec(),
-        };
-        emit_body(emit, out)?;
     }
-    if let Some(d) = decoder.as_mut() {
-        emit_body(emit, d.finish()?)?;
+    if let (Some(plan), Some(body)) = (store, keep) {
+        let url = url_list
+            .last()
+            .map(|u| u.without_fragment().href())
+            .unwrap_or_default();
+        let entry = http_cache::CachedResponse {
+            url,
+            status,
+            status_text,
+            headers: http_cache::storable_headers(&raw_headers, body.len()),
+            http_version,
+            body,
+            request_time_ms: plan.request_time_ms,
+            response_time_ms: http_cache::now_ms(),
+            vary: plan.vary,
+        };
+        ctx.http_cache.store(&plan.key, entry);
     }
     Ok(())
+}
+
+#[cfg(feature = "http")]
+/// Accumulates body bytes for the cache, giving up past the entry limit.
+fn keep_bytes(keep: &mut Option<Vec<u8>>, data: &[u8]) {
+    if let Some(buf) = keep {
+        if buf.len() + data.len() > http_cache::MAX_ENTRY_BODY {
+            *keep = None;
+        } else {
+            buf.extend_from_slice(data);
+        }
+    }
 }
