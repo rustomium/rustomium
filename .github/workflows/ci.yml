@@ -36,7 +36,16 @@ jobs:
         # Tier 1: Windows, Linux. Tier 2: macOS (PLT-001..003).
         os: [windows-latest, ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # Full debug info for ~100 test binaries fills the runner's disk (the
+      # Linux linker then dies with SIGBUS); line tables keep backtraces.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
+      - name: Free disk space (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
       - uses: actions/checkout@v4
       - name: Install pinned toolchain
         run: rustup toolchain install
@@ -130,7 +139,7 @@ jobs:
           arguments: --all-features
 
   # Release packages (packaging/README.md). Not on PRs: release builds are slow.
-  # The AppImage is built on Ubuntu 22.04 so it runs with glibc >= 2.35.
+  # The AppImage targets glibc 2.31 (cargo-zigbuild; build-appimage.sh default).
   package-linux:
     name: package (AppImage, ubuntu-22.04)
     if: github.event_name != 'pull_request'
@@ -142,7 +151,7 @@ jobs:
       - name: Install pinned toolchain
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - run: bash packaging/linux/build-appimage.sh
+      - run: bash packaging/linux/build-appimage.sh --install-prereqs
       - name: Smoke test
         run: ./target/package/rustOmium-*-x86_64.AppImage --appimage-extract-and-run --version
       - uses: actions/upload-artifact@v4

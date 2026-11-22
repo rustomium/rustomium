@@ -61,7 +61,7 @@ jobs:
             target/package/*-setup.exe
 
   linux:
-    name: Linux AppImage (ubuntu-22.04, glibc >= 2.35)
+    name: Linux AppImage (glibc >= 2.31)
     needs: version
     runs-on: ubuntu-22.04
     env:
@@ -72,7 +72,7 @@ jobs:
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - name: Build AppImage
-        run: bash packaging/linux/build-appimage.sh --version ${{ needs.version.outputs.version }}
+        run: bash packaging/linux/build-appimage.sh --install-prereqs --version ${{ needs.version.outputs.version }}
       - name: Smoke test
         run: ./target/package/rustOmium-*-x86_64.AppImage --appimage-extract-and-run --version
       - uses: actions/upload-artifact@v4
@@ -112,7 +112,7 @@ jobs:
           rustOmium $VERSION (development build, unsigned).
 
           - Windows x64: \`rustomium-$VERSION-windows-x64-setup.exe\` (installer, per-user by default) or \`rustomium-$VERSION-windows-x64-portable.zip\`. Windows 10 22H2 / 11; no runtime to install.
-          - Linux x86_64: \`rustOmium-$VERSION-x86_64.AppImage\` (glibc 2.35 or newer; \`chmod +x\` and run).
+          - Linux x86_64: \`rustOmium-$VERSION-x86_64.AppImage\` (glibc 2.31 or newer; \`chmod +x\` and run).
 
           Verify downloads with \`SHA256SUMS.txt\` (\`sha256sum -c SHA256SUMS.txt --ignore-missing\`). SmartScreen warns about the unknown publisher until the builds are signed.
           EOF
