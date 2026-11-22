@@ -20,13 +20,14 @@
 //! complete are recorded as such; they never abort the run.
 
 mod cdp;
-mod chrome;
+pub(crate) mod chrome;
 mod corpus;
-mod imgdiff;
+pub(crate) mod imgdiff;
 mod js;
-mod proc;
+pub(crate) mod jsbench;
+pub(crate) mod proc;
 mod server;
-mod stats;
+pub(crate) mod stats;
 mod webview;
 
 use std::fmt::Write as _;
@@ -50,6 +51,8 @@ commands:
   js          Speedometer 3.1, JetStream 2.2, MotionMark 1.3.2 (downloaded into target/bench/suites)
   memory      working set of the process tree: empty browser and 10 pages
   render      screenshots in both browsers, pixel diff + SSIM, gallery, WPT reftest subset
+  jsspeed     JS suites that complete on an interpreter (SunSpider 1.0.2, JetStream 2.2 subtests,
+              our microbenchmarks), test by test: oxjs (engine only), rustOmium (web view), Chrome
   cache       rustOmium only: cold vs warm (HTTP disk cache) loads of the page corpus, served
               with cacheable headers (fresh: max-age=3600; revalidate: max-age=0 + ETag → 304)
   all         everything; writes target/bench/results.json and report.md
@@ -64,6 +67,8 @@ options:
   --js-timeout <s>    js: time limit per suite and browser (default 900)
   --skip-reftest      render: do not run `cargo xtask reftest` or the Chrome reftest subset
   --reftest-sample <n> render: reftests in the Chrome subset (default 150)
+  --quick             fewer pages (no stress pages), fewer JS iterations, no heavy JS tests
+  --js-filter <s>     jsspeed: only tests whose id (suite/name) contains <s>; repeatable
   --no-build          do not build; use the existing target/release binaries
 ";
 
@@ -80,6 +85,8 @@ struct Opts {
     js_timeout: u64,
     skip_reftest: bool,
     reftest_sample: usize,
+    quick: bool,
+    js_filter: Vec<String>,
 }
 
 fn parse_opts(args: &[String]) -> Result<Opts, String> {
@@ -97,6 +104,8 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
         js_timeout: 900,
         skip_reftest: false,
         reftest_sample: 150,
+        quick: false,
+        js_filter: Vec::new(),
     };
     while let Some(a) = it.next() {
         let mut value = || {
@@ -119,6 +128,8 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
             "--js-timeout" => o.js_timeout = num(value()?)?.max(10),
             "--skip-reftest" => o.skip_reftest = true,
             "--reftest-sample" => o.reftest_sample = num(value()?)? as usize,
+            "--quick" => o.quick = true,
+            "--js-filter" => o.js_filter.push(value()?),
             other => return Err(format!("unknown option {other}")),
         }
     }
@@ -129,10 +140,13 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     if args.first().map(String::as_str) == Some("__js") {
         return webview::run_js_child(&args[1..]);
     }
+    if args.first().map(String::as_str) == Some("__jspage") {
+        return webview::run_jspage_child(&args[1..]);
+    }
     let opts = match parse_opts(args) {
         Ok(o)
             if [
-                "startup", "pageload", "js", "memory", "render", "cache", "all",
+                "startup", "pageload", "js", "jsspeed", "memory", "render", "cache", "all",
             ]
             .contains(&o.command.as_str()) =>
         {
@@ -168,47 +182,15 @@ fn exe(name: &str) -> String {
 /// Builds the release binaries. From a debug build of xtask, re-runs the
 /// release xtask with the same arguments (returns its exit code).
 fn build_and_reexec(args: &[String]) -> Option<ExitCode> {
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let debug = cfg!(debug_assertions);
-    let mut cmd = Command::new(&cargo);
-    cmd.args(["build", "--release", "-p", "rustomium"]);
-    if debug {
-        cmd.args(["-p", "xtask"]);
-    }
-    eprintln!(
-        "xtask bench: building release binaries ({})",
-        if debug {
-            "rustomium, xtask"
-        } else {
-            "rustomium"
-        }
-    );
-    if !cmd.status().is_ok_and(|s| s.success()) {
-        eprintln!("xtask bench: release build failed");
-        return Some(ExitCode::FAILURE);
-    }
-    if !debug {
-        return None;
-    }
-    let release = workspace_root()
-        .join("target")
-        .join("release")
-        .join(exe("xtask"));
-    let status = Command::new(release)
-        .arg("bench")
-        .args(args)
-        .arg("--no-build")
-        .status();
-    Some(match status {
-        Ok(s) if s.success() => ExitCode::SUCCESS,
-        _ => ExitCode::FAILURE,
-    })
+    build_release("bench", args)
 }
 
 struct Bench {
     opts: Opts,
     dir: PathBuf,
     rustomium: PathBuf,
+    /// The oxjs shell (frozen copy), if built.
+    oxjs: Option<PathBuf>,
     chrome: Option<ChromeInfo>,
     chrome_error: Option<String>,
     server: server::Server,
@@ -274,6 +256,17 @@ impl Bench {
             Ok(_) => frozen,
             Err(_) => rustomium,
         };
+        let oxjs = workspace_root()
+            .join("target")
+            .join("release")
+            .join(exe("oxjs"));
+        let oxjs = oxjs.is_file().then(|| {
+            let frozen = dir.join("bin").join(exe("oxjs"));
+            match std::fs::copy(&oxjs, &frozen) {
+                Ok(_) => frozen,
+                Err(_) => oxjs,
+            }
+        });
         let (chrome, chrome_error) = if opts.no_chrome {
             (None, Some("skipped (--no-chrome)".to_owned()))
         } else {
@@ -304,6 +297,7 @@ impl Bench {
             opts,
             dir,
             rustomium,
+            oxjs,
             chrome,
             chrome_error,
             server,
@@ -335,6 +329,10 @@ impl Bench {
         if all || cmd == "js" {
             let v = self.js();
             self.save("js", v);
+        }
+        if cmd == "jsspeed" {
+            let v = self.jsspeed();
+            self.save("jsspeed", v);
         }
         if cmd == "cache" {
             let v = self.cache();
@@ -687,7 +685,7 @@ impl Bench {
 
     fn pageload(&mut self) -> Value {
         eprintln!("xtask bench: pageload");
-        let (pages, recording) = self.corpus(true);
+        let (pages, recording) = self.corpus(!self.opts.quick);
         let runs = self.opts.runs;
         let shots = self.dir.join("shots");
         for b in ["rustomium", "chrome"] {
@@ -997,7 +995,7 @@ impl Bench {
 
     fn render(&mut self) -> Value {
         eprintln!("xtask bench: render");
-        let (mut pages, _) = self.corpus(true);
+        let (mut pages, _) = self.corpus(!self.opts.quick);
         for p in corpus::CSS_PAGES {
             pages.push((
                 p.id.to_owned(),
@@ -1217,6 +1215,150 @@ impl Bench {
         out
     }
 
+    // ------------------------------------------------------------ jsspeed
+
+    /// Suites that complete on an interpreter, test by test, in oxjs,
+    /// rustOmium (web view) and Chrome (see [`jsbench`]).
+    fn jsspeed(&mut self) -> Value {
+        eprintln!("xtask bench: jsspeed");
+        let suites_dir = self.dir.join("suites");
+        let mut errors = Vec::new();
+        let sunspider = jsbench::fetch_sunspider(&suites_dir)
+            .map_err(|e| errors.push(format!("SunSpider: {e}")))
+            .ok();
+        let jetstream = jsbench::fetch_jetstream(&suites_dir)
+            .map_err(|e| errors.push(format!("JetStream: {e}")))
+            .ok();
+        let sources: Vec<Value> = jsbench::SOURCES
+            .iter()
+            .map(|src| {
+                let available = match src.id {
+                    "sunspider" => sunspider.is_some(),
+                    "jetstream" => jetstream.is_some(),
+                    _ => true,
+                };
+                json!({ "id": src.id, "name": src.name, "url": src.url, "commit": src.commit, "license": src.license, "available": available })
+            })
+            .collect();
+        let served = jetstream.as_ref().map(|d| format!("suites/{d}"));
+        let jet_dir = jetstream.as_ref().map(|d| suites_dir.join(d));
+        let mut tests = jsbench::tests(
+            sunspider.as_deref(),
+            jet_dir.as_deref().zip(served.as_deref()),
+            self.opts.quick,
+        );
+        if !self.opts.js_filter.is_empty() {
+            tests.retain(|t| {
+                self.opts
+                    .js_filter
+                    .iter()
+                    .any(|f| t.id().contains(f.as_str()))
+            });
+        }
+        let pages = match jsbench::write_pages(&self.dir, &tests) {
+            Ok(p) => p,
+            Err(e) => return json!({ "error": e }),
+        };
+        let quick = self.opts.quick;
+        let (slow, fast) = (
+            jsbench::Iters::interpreter(quick),
+            jsbench::Iters::jit(quick),
+        );
+        let timeout = Duration::from_secs(if quick { 60 } else { 150 });
+        let me = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("xtask"));
+        let scripts = self.dir.join("jsbench").join("oxjs");
+        let _ = std::fs::create_dir_all(&scripts);
+        let mut chrome: Option<Browser> = None;
+        let mut rows = Vec::new();
+        for (t, page) in tests.iter().zip(&pages) {
+            eprintln!("xtask bench:   {}", t.id());
+            // oxjs: the engine alone.
+            let oxjs = match &self.oxjs {
+                None => json!({ "ok": false, "error": "oxjs not built" }),
+                Some(bin) => {
+                    let script = scripts.join(format!("{}-{}.js", t.suite, t.name));
+                    match jsbench::shell_script(&self.dir, t, slow)
+                        .and_then(|s| std::fs::write(&script, s).map_err(|e| e.to_string()))
+                    {
+                        Ok(()) => jsbench::run_oxjs(bin, &script, timeout),
+                        Err(e) => json!({ "ok": false, "error": e }),
+                    }
+                }
+            };
+            // rustOmium: the browser engine (web view).
+            let url = format!("{}?{}", self.url(page), slow.query());
+            let ours = jsbench::run_webview(&me, &url, timeout);
+            // Chrome.
+            let theirs = if self.chrome.is_none() {
+                json!({ "ok": false, "skipped": self.chrome_error })
+            } else {
+                if chrome.is_none() {
+                    chrome = self.launch_chrome(true, "jsspeed", true, None).ok();
+                }
+                match chrome.as_mut() {
+                    None => json!({ "ok": false, "error": "Chrome failed to start" }),
+                    Some(b) => {
+                        let url = format!("{}?{}", self.url(page), fast.query());
+                        match jsbench::run_chrome(b, &url, Duration::from_secs(120)) {
+                            Ok(v) => v,
+                            Err(e) => {
+                                // A fresh browser for the next test.
+                                if let Some(b) = chrome.take() {
+                                    b.close();
+                                }
+                                json!({ "ok": false, "error": e })
+                            }
+                        }
+                    }
+                }
+            };
+            let short = |v: &Value| {
+                if v["ok"] == true {
+                    format!("{} ms", f(&v["median_ms"]))
+                } else {
+                    format!(
+                        "failed ({})",
+                        v["error"]
+                            .as_str()
+                            .unwrap_or("?")
+                            .chars()
+                            .take(80)
+                            .collect::<String>()
+                    )
+                }
+            };
+            eprintln!(
+                "xtask bench:     oxjs {}, rustOmium {}, Chrome {}",
+                short(&oxjs),
+                short(&ours),
+                short(&theirs)
+            );
+            rows.push(json!({
+                "suite": t.suite, "name": t.name, "group": t.group, "heavy": t.heavy,
+                "oxjs": oxjs, "rustomium": ours, "chrome": theirs,
+            }));
+        }
+        if let Some(b) = chrome {
+            b.close();
+        }
+        let _ = std::fs::remove_dir_all(self.dir.join("profiles").join("jsspeed"));
+        let summary = jsbench::suite_summary(&rows);
+        let oxjs_version = self
+            .oxjs
+            .as_ref()
+            .and_then(|b| Command::new(b).arg("--version").output().ok())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
+        json!({
+            "method": format!("Every test runs through the same harness (xtask/src/bench/jsharness.js): timed iterations of one run() function; the median time per iteration is reported (lower is better). oxjs: target/release/oxjs, one process per test, the test's files concatenated into one script. rustOmium: rustomium-webview (release build) in a child process, loading the test page from the loopback server, one iteration per task. Both use the interpreter policy {slow:?}. Chrome: headless, the same page over CDP, policy {fast:?}. Per-test timeout {} s. Suites at pinned commits under target/bench/suites. Geometric means are over completed tests; ratios are geometric means of per-test time ratios over the tests both engines completed.", timeout.as_secs()),
+            "quick": quick,
+            "sources": sources,
+            "errors": errors,
+            "oxjs_version": oxjs_version,
+            "tests": rows,
+            "summary": summary,
+        })
+    }
+
     fn rustomium_js(&self, suite: &js::Suite, url: &str, timeout: Duration) -> Value {
         let me = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("xtask"));
         let mut cmd = Command::new(me);
@@ -1255,6 +1397,81 @@ impl Bench {
             },
         }
     }
+}
+
+/// Runs bench sections for `cargo xtask testbench` (in this process, which
+/// must be a release build with up-to-date binaries) and returns the
+/// updated results.json content.
+pub(crate) fn run_sections(args: &[String], sections: &[&str]) -> Result<Value, String> {
+    let mut a = vec!["testbench".to_owned()];
+    a.extend_from_slice(args);
+    let opts = parse_opts(&a)?;
+    let mut b = Bench::new(opts)?;
+    let env = b.environment();
+    b.results.insert("environment".into(), env);
+    for s in sections {
+        let v = match *s {
+            "pageload" => b.pageload(),
+            "render" => b.render(),
+            "jsspeed" => b.jsspeed(),
+            other => return Err(format!("unknown section {other}")),
+        };
+        b.save(s, v);
+    }
+    Ok(Value::Object(b.results.clone()))
+}
+
+/// Machine information (CPU, cores, RAM, OS, GPU) for reports.
+pub(crate) fn machine_info() -> Value {
+    system_info()
+}
+
+/// Current total CPU load in percent (Windows only).
+pub(crate) fn cpu_load() -> Option<f64> {
+    cpu_load_percent()
+}
+
+/// Today's date (UTC), `YYYY-MM-DD`.
+pub(crate) fn date_today() -> String {
+    today()
+}
+
+/// The release build of `name` (with the platform's executable suffix).
+pub(crate) fn release_exe(name: &str) -> PathBuf {
+    workspace_root()
+        .join("target")
+        .join("release")
+        .join(exe(name))
+}
+
+/// Builds the release binaries (rustomium, oxjs; also xtask when running a
+/// debug build) and, from a debug build, re-runs the release xtask as
+/// `xtask <command> <args> --no-build`. `None`: continue in this process.
+pub(crate) fn build_release(command: &str, args: &[String]) -> Option<ExitCode> {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let debug = cfg!(debug_assertions);
+    let mut cmd = Command::new(&cargo);
+    cmd.args(["build", "--release", "-p", "rustomium", "-p", "oxjs"]);
+    if debug {
+        cmd.args(["-p", "xtask"]);
+    }
+    eprintln!("xtask {command}: building release binaries");
+    if !cmd.status().is_ok_and(|s| s.success()) {
+        eprintln!("xtask {command}: release build failed");
+        return Some(ExitCode::FAILURE);
+    }
+    if !debug {
+        return None;
+    }
+    let status = Command::new(release_exe("xtask"))
+        .arg(command)
+        .args(args)
+        .arg("--no-build")
+        .status();
+    Some(match status {
+        Ok(s) if s.success() => ExitCode::SUCCESS,
+        _ => ExitCode::FAILURE,
+    })
 }
 
 fn mem_json(snap: Result<proc::MemSnapshot, String>, extra: Option<Value>) -> Value {

@@ -85,3 +85,88 @@ pub(crate) fn run_js_child(args: &[String]) -> ExitCode {
     println!("{out}");
     ExitCode::SUCCESS
 }
+
+/// `xtask bench __jspage <url> <timeout-s>`: loads a test bench JS page
+/// (see `jsbench.rs`) in a web view and prints `{"result": ...}` once the
+/// page's harness has left its result in `__tbResult`.
+pub(crate) fn run_jspage_child(args: &[String]) -> ExitCode {
+    let (Some(url), Some(timeout)) = (args.first(), args.get(1)) else {
+        eprintln!("usage: xtask bench __jspage <url> <timeout-s>");
+        return ExitCode::FAILURE;
+    };
+    let timeout = Duration::from_secs(timeout.parse().unwrap_or(120));
+    let report = |result: serde_json::Value, error: Option<String>, errors: &VecDeque<String>| {
+        println!(
+            "{}",
+            json!({ "result": result, "error": error, "console_errors": errors })
+        );
+        ExitCode::SUCCESS
+    };
+    let mut errors: VecDeque<String> = VecDeque::new();
+    let mut view = match WebView::new(WebViewOptions {
+        size: (1280.0, 800.0),
+        forward_console: true,
+        ..WebViewOptions::default()
+    }) {
+        Ok(v) => v,
+        Err(e) => {
+            return report(
+                json!(null),
+                Some(format!("cannot start the engine: {e}")),
+                &errors,
+            );
+        }
+    };
+    let collect = |view: &mut WebView, errors: &mut VecDeque<String>| {
+        for event in view.poll_events() {
+            match event {
+                WebViewEvent::Console {
+                    level: ConsoleLevel::Error,
+                    message,
+                } => {
+                    if errors.len() == KEEP_ERRORS {
+                        errors.pop_front();
+                    }
+                    errors.push_back(message.chars().take(300).collect());
+                }
+                WebViewEvent::Crashed => errors.push_back("renderer crashed".into()),
+                _ => {}
+            }
+        }
+    };
+    if let Err(e) = view.load_url(url) {
+        return report(
+            json!(null),
+            Some(format!("cannot load {url}: {e}")),
+            &errors,
+        );
+    }
+    let start = Instant::now();
+    let _ = view.wait_until_loaded(Duration::from_secs(60));
+    collect(&mut view, &mut errors);
+    loop {
+        let left = timeout.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            let first = errors.front().cloned().unwrap_or_default();
+            return report(
+                json!(null),
+                Some(format!("timed out ({} s) {first}", timeout.as_secs())),
+                &errors,
+            );
+        }
+        let r =
+            view.evaluate_js_blocking("globalThis.__tbResult", left.min(Duration::from_secs(30)));
+        collect(&mut view, &mut errors);
+        match r {
+            Ok(serde_json::Value::String(s)) => {
+                let v = serde_json::from_str(&s).unwrap_or(json!(null));
+                return report(v, None, &errors);
+            }
+            Ok(_) => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) if errors.iter().any(|m| m == "renderer crashed") => {
+                return report(json!(null), Some(format!("renderer crashed: {e}")), &errors);
+            }
+            Err(_) => {}
+        }
+    }
+}

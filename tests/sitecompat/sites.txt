@@ -1,0 +1,25 @@
+# Sites captured by `cargo xtask sitecompat` (and summarized by `cargo xtask testbench`).
+# Format: <name> <url>, one site per line; names are file-name safe and unique.
+# Live sites: results depend on the day, the location and bot checks.
+ddg https://duckduckgo.com/
+ddg-q https://duckduckgo.com/?q=rust
+ddg-html https://html.duckduckgo.com/html/?q=rust
+gh https://github.com/
+gh-repo https://github.com/rust-lang/rust
+gh-issue https://github.com/rust-lang/rust/issues/1
+google https://www.google.com/
+bing https://www.bing.com/
+youtube https://www.youtube.com/
+reddit https://www.reddit.com/
+so https://stackoverflow.com/questions/11227809/why-is-processing-a-sorted-array-faster-than-processing-an-unsorted-array
+amazon https://www.amazon.com/
+bbc https://www.bbc.com/news
+nyt https://www.nytimes.com/
+wiki https://en.wikipedia.org/wiki/Main_Page
+wiki-art https://en.wikipedia.org/wiki/Rust_(programming_language)
+mdn https://developer.mozilla.org/en-US/
+apple https://www.apple.com/
+ms https://www.microsoft.com/en-us/
+ti https://www.ti.com/
+ansa https://www.ansa.it/
+html5test https://html5test.com/

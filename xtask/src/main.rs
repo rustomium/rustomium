@@ -11,8 +11,10 @@ mod notices;
 mod reftest;
 mod release;
 mod report;
+mod sitecompat;
 mod suites;
 mod test262;
+mod testbench;
 mod url;
 mod wpt;
 
@@ -38,7 +40,11 @@ commands:
   reftest [filter] [opts]    run WPT CSS reftests through layout and paint (800x600, Ahem);
                              with -v, failing test/ref/diff PNGs go to target/reftest-failures/
   bench <cmd> [opts]         compare rustOmium with Chrome (startup, pageload, js, memory,
-                             render, all); release build; results in target/bench/
+                             render, jsspeed, all); release build; results in target/bench/
+  testbench [opts]           short report: compliance, page display and JS speed vs Chrome,
+                             site compatibility; target/testbench/report.{md,html,json}
+  sitecompat [opts]          capture the sites of tests/sitecompat/sites.txt in rustOmium and
+                             Chrome; gallery and status in target/sitecompat/<date>/
 
 runner options:
   --update-expectations      record currently passing tests in tests/expectations/
@@ -66,6 +72,8 @@ fn main() -> ExitCode {
         Some("wpt") => wpt::run(rest),
         Some("reftest") => reftest::run(rest),
         Some("bench") => bench::run(rest),
+        Some("testbench") => testbench::run(rest),
+        Some("sitecompat") => sitecompat::run(rest),
         _ => {
             eprint!("{HELP}");
             ExitCode::FAILURE

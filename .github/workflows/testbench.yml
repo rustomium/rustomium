@@ -1,0 +1,55 @@
+# Manual test bench run (not part of normal CI): compliance, page display and
+# JavaScript speed of rustOmium, without Chrome. The report is uploaded as an
+# artifact. The full run with Chrome and site compatibility is a local
+# command: `cargo xtask testbench` (see README.md, "Testbench").
+name: Testbench
+
+on:
+  workflow_dispatch:
+    inputs:
+      conformance:
+        description: "Fetch and run the conformance suites first (adds about an hour)"
+        type: boolean
+        default: false
+      os:
+        description: "Runner"
+        type: choice
+        options: [ubuntu-latest, windows-latest]
+        default: ubuntu-latest
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  testbench:
+    name: testbench (${{ inputs.os }}, --no-chrome --quick)
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Fetch conformance suites
+        if: inputs.conformance
+        run: cargo xtask fetch
+      - name: Test bench
+        shell: bash
+        run: |
+          args="--no-chrome --quick"
+          if [ "${{ inputs.conformance }}" = "true" ]; then args="$args --run-conformance"; fi
+          cargo xtask testbench $args
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: testbench-report-${{ inputs.os }}
+          path: |
+            target/testbench/
+            target/bench/results.json
+            target/bench/render/
+          if-no-files-found: warn
