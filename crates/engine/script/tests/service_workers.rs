@@ -482,7 +482,9 @@ self.onfetch = (e) => {
         r#"<script>
         navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).then((reg) => {
           const check = () => reg.navigationPreload.getState().then((s) => {
-            if (!s.enabled) { setTimeout(check, 20); return; }
+            // `ready` resolves when activation starts: the activate handler
+            // enables preload, then sets the header, while this polls.
+            if (!s.enabled || s.headerValue === 'true') { setTimeout(check, 20); return; }
             console.log('state ' + s.enabled + ' ' + s.headerValue);
             return reg.navigationPreload.setHeaderValue('a\nb').catch((e) => console.log('bad header ' + e.name))
               .then(() => console.log('DONE'));

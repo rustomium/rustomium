@@ -146,6 +146,14 @@ pub struct RegSnapshot {
     pub active: Option<WorkerSnapshot>,
 }
 
+/// What a Register job asks for.
+#[derive(Debug)]
+struct JobParams {
+    script_url: String,
+    module: bool,
+    update_via_cache: String,
+}
+
 /// A service worker version.
 #[derive(Debug)]
 pub struct Version {
@@ -153,6 +161,9 @@ pub struct Version {
     registration: u64,
     script_url: String,
     module: bool,
+    /// The job's `updateViaCache`: the registration takes it (and the
+    /// script URL and type) when this version starts installing.
+    update_via_cache: String,
     state: SwState,
     script: Option<ScriptResponse>,
     imported: Vec<ScriptResponse>,
@@ -561,6 +572,7 @@ impl ServiceWorkers {
                     registration: reg_id,
                     script_url: r.script_url.clone(),
                     module: r.module,
+                    update_via_cache: r.update_via_cache.clone(),
                     state: SwState::Activated,
                     script: Some(ScriptResponse {
                         url: r.script.0,
@@ -660,16 +672,38 @@ impl ServiceWorkers {
     /// Starts an Update job for registration `reg` (a new version fetched by
     /// its own thread). `job`: the token and client inbox to answer.
     fn start_update(&self, st: &mut Registry, reg_id: u64, job: Option<(u64, Option<Arc<Inbox>>)>) {
+        let Some(reg) = st.reg(reg_id) else { return };
+        let params = JobParams {
+            script_url: reg.script_url.clone(),
+            module: reg.module,
+            update_via_cache: reg.update_via_cache.clone(),
+        };
+        self.start_job(st, reg_id, job, params);
+    }
+
+    /// Starts an update of `reg_id` with a job's script URL, type and
+    /// `updateViaCache` (the registration keeps its own until the new
+    /// version installs: a job that fails changes nothing).
+    fn start_job(
+        &self,
+        st: &mut Registry,
+        reg_id: u64,
+        job: Option<(u64, Option<Arc<Inbox>>)>,
+        params: JobParams,
+    ) {
         let Some(cluster) = self.cluster.upgrade() else {
             return;
         };
-        let Some(reg) = st.reg(reg_id) else { return };
+        if st.reg(reg_id).is_none() {
+            return;
+        }
         let id = cluster.next_id();
         let version = Version {
             id,
             registration: reg_id,
-            script_url: reg.script_url.clone(),
-            module: reg.module,
+            script_url: params.script_url,
+            module: params.module,
+            update_via_cache: params.update_via_cache,
             state: SwState::Parsed,
             script: None,
             imported: Vec::new(),
@@ -1211,11 +1245,17 @@ pub fn script_evaluated(vm: &mut Vm) {
     }
     v.has_fetch = has_fetch;
     let reg_id = v.registration;
-    if let Some(r) = st.reg_mut(reg_id)
-        && let Some(old) = r.installing.replace(version)
-        && old != version
-    {
-        st.make_redundant(old);
+    let (script_url, module, update_via_cache) =
+        (v.script_url.clone(), v.module, v.update_via_cache.clone());
+    if let Some(r) = st.reg_mut(reg_id) {
+        r.script_url = script_url;
+        r.module = module;
+        r.update_via_cache = update_via_cache;
+        if let Some(old) = r.installing.replace(version)
+            && old != version
+        {
+            st.make_redundant(old);
+        }
     }
     st.set_state(version, SwState::Installing);
     sw.finish_job(&mut st, version, Ok(true));
@@ -1568,12 +1608,21 @@ pub(crate) fn n_register(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
                     }));
                 return Ok(Value::Number(token as f64));
             }
-            if let Some(r) = st.reg_mut(id) {
-                r.script_url = script_href.clone();
-                r.module = module;
-                r.update_via_cache = update_via_cache;
-            }
-            id
+            // The registration takes the job's values only when the new
+            // version installs (HTML SW "Install", step "update via cache
+            // mode"): a job that fails leaves it unchanged.
+            let params = JobParams {
+                script_url: script_href,
+                module,
+                update_via_cache,
+            };
+            sw.start_job(
+                &mut st,
+                id,
+                Some((token, Some(agent.inbox.clone()))),
+                params,
+            );
+            return Ok(Value::Number(token as f64));
         }
         None => {
             let id = cluster.next_id();

@@ -931,6 +931,37 @@ pub fn register_script_realm(env: &Env, path: &str, realm: RealmId) {
     st.script_realms.push((path.to_owned(), realm));
 }
 
+/// The script path that makes code compiled for `doc` (event handler
+/// content attributes) count as that document's window in
+/// `incumbent_window`, if one does: the document's URL when scripts at that
+/// URL are recorded for its window, or when it is the top-level document
+/// and the URL is not recorded for another window (unknown paths mean the
+/// top-level window). `None` when the URL is ambiguous (e.g. several
+/// `about:blank` frames).
+pub(crate) fn script_path_for_document(vm: &Vm, doc: NodeId) -> Option<String> {
+    let env = env(vm);
+    let window = window_for_document(&env, doc)?;
+    let url = crate::dom::document::document_url(vm, doc);
+    let recorded = env
+        .state
+        .borrow()
+        .script_realms
+        .iter()
+        .rev()
+        .find(|(p, _)| *p == url)
+        .map(|(_, r)| *r);
+    let top = env
+        .windows
+        .borrow()
+        .first()
+        .is_some_and(|w| w.realm == window.realm);
+    match recorded {
+        Some(r) if r == window.realm => Some(url),
+        None if top => Some(url),
+        _ => None,
+    }
+}
+
 /// The window of the script that called into the current native function
 /// (the "incumbent"): found from the innermost non-prelude stack frame's
 /// script URL; the top-level window's scripts are not registered, so

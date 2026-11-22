@@ -485,15 +485,27 @@ fn compile_handler(
         "(function(__d, __f) {{ with (__d) with (__f) with (this) return function on{event}({params}) {{\n{source}\n}}; }})"
     );
     let realm = vm.realm;
+    // The handler is a script of the element's document, not of whatever
+    // script ran last (handlers compile lazily, e.g. when an iframe's
+    // `load` fires right after the frame's own scripts ran). The path
+    // tells `postMessage` its incumbent window.
+    let doc = crate::dom::node::with_dom(vm, |d| d.node_document(el));
     let saved_path = vm.script_path.clone();
+    if let Some(path) = crate::frames::script_path_for_document(vm, doc) {
+        vm.script_path = path;
+    }
     let f = match vm.eval_script_in(&wrapper, realm) {
         Ok(f) => f,
         Err(oxide_js::vm::eval::ScriptError::Syntax(msg)) => {
+            vm.script_path = saved_path;
             let e = vm.make_error(oxide_js::vm::ErrorType::Syntax, &msg);
             let _ = report_exception(vm, Throw::Value(e));
             return Value::Null;
         }
-        Err(oxide_js::vm::eval::ScriptError::Throw(_)) => return Value::Null,
+        Err(oxide_js::vm::eval::ScriptError::Throw(_)) => {
+            vm.script_path = saved_path;
+            return Value::Null;
+        }
     };
     vm.script_path = saved_path;
     vm.root(&f);

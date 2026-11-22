@@ -204,6 +204,10 @@ pub struct LoopState {
     pub reported_errors: Vec<String>,
     /// Script elements whose "already started" flag is set.
     pub started_scripts: HashSet<NodeId>,
+    /// Forms whose "firing submission events" flag is set (the `invalid`
+    /// and `submit` events of a submission are being fired; a re-entrant
+    /// submission of the same form does nothing).
+    pub firing_submission_events: HashSet<NodeId>,
     /// Last network request id (`fetch()` / XHR).
     pub next_net_id: u64,
     /// Callbacks of pending network requests.

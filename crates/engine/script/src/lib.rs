@@ -502,6 +502,13 @@ impl Page {
         self.shared.halted()
     }
 
+    /// A flag that stops the page for good when set (from any thread): the
+    /// running script halts at its next safepoint, as for an exhausted step
+    /// budget. Tools use it to bound a page's wall-clock time.
+    pub fn interrupt_handle(&self) -> Arc<AtomicBool> {
+        self.rt.interrupt_handle()
+    }
+
     /// Bounds every task (each entry point: parsing a chunk, a timer, an
     /// event, …) to `budget` of wall-clock time. A task over budget is
     /// stopped and reported to the console; the page keeps running (after
@@ -777,6 +784,11 @@ impl Page {
                 return;
             }
             if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                return;
+            }
+            // A worker that called `close()` runs no further tasks (HTML
+            // "close a worker": its queued tasks are discarded).
+            if self.agent.is_closing() {
                 return;
             }
             let mut ran = false;

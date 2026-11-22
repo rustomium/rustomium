@@ -458,6 +458,11 @@ fn run_worker_inner(start: &WorkerStart, busy: &mut Busy<'_>) {
     if kind == AgentKind::Service {
         w::service::worker_stopped(&agent);
     }
+    // Release the worker's storage now (its open connections close and
+    // pending upgrades abort, so other runtimes' requests go on) rather
+    // than when the thread exits: a parent on virtual time stops waiting
+    // once this worker is no longer busy.
+    rustomium_bindings::storage::set_backend(&page.env, None);
     // Stop running script for good, then drop the runtime (and the agent:
     // its ports close, its subscriptions end, nested workers terminate).
     agent.terminate_workers();
@@ -543,8 +548,12 @@ impl Page {
         let arrived = cluster.wait_for_activity(&self.agent.inbox, slice);
         self.agent_wait = self.agent_wait.saturating_sub(now.elapsed());
         // Still busy without a message: keep waiting on the next round
-        // (the caller loops) unless the budget is gone.
-        let again = arrived || (cluster.is_busy() && !self.agent_wait.is_zero());
+        // (the caller loops; it returns early once nothing is busy) unless
+        // the budget is gone.
+        // A worker that just stopped (it was busy when the wait began) may
+        // have left results behind (storage events, released locks): run
+        // the event loop once more before the clock moves on.
+        let again = arrived || !self.agent_wait.is_zero();
         if again {
             self.agent.set_wait_mark();
         }

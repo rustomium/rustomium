@@ -15,8 +15,6 @@ IndexedDB/file_support.sub.html#Composed slices of a file can be stored and retr
 IndexedDB/file_support.sub.html#Saves and loads back File objects from IndexedDB
 IndexedDB/file_support.sub.html#Sliced file can be stored and retrieved from IndexedDB
 IndexedDB/get-databases.any.html#Ensure that databases() doesn't pick up changes that haven't commited.
-IndexedDB/idb-binary-key-detached.any.html#Detached ArrayBuffers must throw DataError when used as a key
-IndexedDB/idb-binary-key-detached.any.html#Detached TypedArrays must throw DataError when used as a key
 IndexedDB/idb-explicit-commit-throw.any.html#Any errors in callbacks that run after an explicit commit will not stop the commit from being processed.
 IndexedDB/idb-explicit-commit.any.html
 IndexedDB/idb-partitioned-basic.sub.html
@@ -40,11 +38,8 @@ IndexedDB/idbindex-cross-realm-methods.html#Cross-realm IDBIndex::openCursor() m
 IndexedDB/idbindex-cross-realm-methods.html#Cross-realm IDBIndex::openKeyCursor() method from detached <iframe> works as expected
 IndexedDB/idbindex-multientry.any.html
 IndexedDB/idbindex-rename-abort.any.html#IndexedDB index rename in aborted transaction
-IndexedDB/idbindex_getAll-options.any.html#Get all values with invalid query keys
 IndexedDB/idbindex_getAll.any.html#Get all values with invalid query keys
-IndexedDB/idbindex_getAllKeys-options.any.html#Get all keys with invalid query keys
 IndexedDB/idbindex_getAllKeys.any.html#Get all keys with invalid query keys
-IndexedDB/idbindex_getAllRecords.any.html#Get all records with invalid query keys
 IndexedDB/idbindex_keyPath.any.html#IDBIndex's keyPath attribute returns the same object.
 IndexedDB/idbobjectstore-cross-realm-methods.html#Cross-realm IDBObjectStore::add() method from detached <iframe> works as expected
 IndexedDB/idbobjectstore-cross-realm-methods.html#Cross-realm IDBObjectStore::clear() method from detached <iframe> works as expected
@@ -58,11 +53,8 @@ IndexedDB/idbobjectstore-cross-realm-methods.html#Cross-realm IDBObjectStore::op
 IndexedDB/idbobjectstore-cross-realm-methods.html#Cross-realm IDBObjectStore::openKeyCursor() method from detached <iframe> works as expected
 IndexedDB/idbobjectstore-cross-realm-methods.html#Cross-realm IDBObjectStore::put() method from detached <iframe> works as expected
 IndexedDB/idbobjectstore-rename-abort.any.html#IndexedDB object store creation and rename in an aborted transaction
-IndexedDB/idbobjectstore_getAll-options.any.html#Get all values with invalid query keys
 IndexedDB/idbobjectstore_getAll.any.html#Get all values with invalid query keys
-IndexedDB/idbobjectstore_getAllKeys-options.any.html#Get all keys with invalid query keys
 IndexedDB/idbobjectstore_getAllKeys.any.html#Get all keys with invalid query keys
-IndexedDB/idbobjectstore_getAllRecords.any.html#Get all records with invalid query keys
 IndexedDB/idbobjectstore_keyPath.any.html#IDBObjectStore's keyPath attribute returns the same object.
 IndexedDB/idbtransaction_objectStoreNames.any.html#IDBTransaction.objectStoreNames - unusual names
 IndexedDB/idlharness.any.html#idl_test setup
@@ -110,7 +102,6 @@ IndexedDB/value-not-exposed-in-worker.tentative.html#Reading the IDBCursorWithVa
 IndexedDB/value-not-exposed-in-worker.tentative.html#Reading the get() result in a worker where RTCCertificate is not exposed throws a DataCloneError
 IndexedDB/value-not-exposed-in-worker.tentative.html#Reading the getAll() result in a worker where RTCCertificate is not exposed throws a DataCloneError
 IndexedDB/value-not-exposed-in-worker.tentative.html#Reading the getAllRecords() IDBRecord value in a worker where RTCCertificate is not exposed throws a DataCloneError
-IndexedDB/worker-termination-aborts-upgrade.window.html#Worker Termination Aborts a Pending Upgrade
 WebCryptoAPI/algorithm-discards-context.https.window.html
 WebCryptoAPI/algorithm-discards-context.https.window.html#Context is discarded in sign
 WebCryptoAPI/algorithm-discards-context.https.window.html#Context is discarded in verify
@@ -42591,7 +42582,6 @@ html/infrastructure/safe-passing-of-structured-data/structured-cloning-error-sta
 html/infrastructure/safe-passing-of-structured-data/structured-cloning-error-stack.window.html#structuredClone() preserves .stack on URIError
 html/infrastructure/safe-passing-of-structured-data/structured-cloning-error-stack.window.html#structuredClone() preserves .stack on a thrown DOMException
 html/infrastructure/safe-passing-of-structured-data/structured-cloning-error-stack.window.html#structuredClone() preserves .stack via [[Stack]] internal slot, not as own property
-html/infrastructure/safe-passing-of-structured-data/structuredclone_0.html
 html/infrastructure/safe-passing-of-structured-data/structuredclone_0.html#ImageData expandos are not cloned
 html/infrastructure/safe-passing-of-structured-data/structuredclone_0.html#ImageData object can be cloned
 html/infrastructure/safe-passing-of-structured-data/structuredclone_0.html#QuotaExceededError objects can be cloned
@@ -42751,7 +42741,6 @@ html/semantics/forms/form-submission-0/form-submission-algorithm.html#Cannot nav
 html/semantics/forms/form-submission-0/form-submission-algorithm.html#Cannot navigate when formdata event listener detaches the submitting iframe
 html/semantics/forms/form-submission-0/form-submission-algorithm.html#If constructing entry list flag of form is true, then return
 html/semantics/forms/form-submission-0/form-submission-algorithm.html#If firing submission events flag of form is true, then return
-html/semantics/forms/form-submission-0/form-submission-algorithm.html#If form's firing submission events is true, then return; 'invalid' event
 html/semantics/forms/form-submission-0/form-submission-algorithm.html#Submission URL should always have a non-null query part
 html/semantics/forms/form-submission-0/form-submission-algorithm.html#firing an event named submit; clicking a submit button
 html/semantics/forms/form-submission-0/form-submission-algorithm.html#firing an event named submit; clicking an image button
@@ -42767,7 +42756,6 @@ html/semantics/forms/form-submission-0/implicit-submission.optional.html#Submit 
 html/semantics/forms/form-submission-0/implicit-submission.optional.html#Submit event with no submit button
 html/semantics/forms/form-submission-0/jsurl-form-submit.tentative.html
 html/semantics/forms/form-submission-0/jsurl-form-submit.tentative.html#Verifies that form submissions scheduled inside javascript: urls take precedence over the javascript: url's return value.
-html/semantics/forms/form-submission-0/multipart-formdata.window.html
 html/semantics/forms/form-submission-0/multipart-formdata.window.html#multipart/form-data: 0x00 in filename (formdata event)
 html/semantics/forms/form-submission-0/multipart-formdata.window.html#multipart/form-data: 0x00 in filename (normal form)
 html/semantics/forms/form-submission-0/multipart-formdata.window.html#multipart/form-data: 0x00 in name (formdata event)
@@ -42852,7 +42840,6 @@ html/semantics/forms/form-submission-0/submit-entity-body.html#form submission f
 html/semantics/forms/form-submission-0/submit-entity-body.html#form submission from submit input should contain submit button value
 html/semantics/forms/form-submission-0/submit-event-shadow-host.html#A composed SubmitEvent can target the submitter's own shadow host
 html/semantics/forms/form-submission-0/submit-file.sub.html#Posting a File
-html/semantics/forms/form-submission-0/text-plain.window.html
 html/semantics/forms/form-submission-0/text-plain.window.html#text/plain: 0x00 in filename (formdata event)
 html/semantics/forms/form-submission-0/text-plain.window.html#text/plain: 0x00 in filename (normal form)
 html/semantics/forms/form-submission-0/text-plain.window.html#text/plain: 0x00 in name (formdata event)
@@ -42915,7 +42902,6 @@ html/semantics/forms/form-submission-0/text-plain.window.html#text/plain: single
 html/semantics/forms/form-submission-0/text-plain.window.html#text/plain: single quote in name (normal form)
 html/semantics/forms/form-submission-0/text-plain.window.html#text/plain: single quote in value (formdata event)
 html/semantics/forms/form-submission-0/text-plain.window.html#text/plain: single quote in value (normal form)
-html/semantics/forms/form-submission-0/urlencoded2.window.html
 html/semantics/forms/form-submission-0/urlencoded2.window.html#application/x-www-form-urlencoded: 0x00 in filename (formdata event)
 html/semantics/forms/form-submission-0/urlencoded2.window.html#application/x-www-form-urlencoded: 0x00 in filename (normal form)
 html/semantics/forms/form-submission-0/urlencoded2.window.html#application/x-www-form-urlencoded: 0x00 in name (formdata event)
@@ -44336,9 +44322,6 @@ html/semantics/forms/the-select-element/inserted-or-removed.html#If an OPTION sa
 html/semantics/forms/the-select-element/option-selectedness-script-mutation.html#multi-select keeps multiple selected options when selected attribute changes from script
 html/semantics/forms/the-select-element/option-selectedness-script-mutation.html#single-select responds to removing selected attribute from script
 html/semantics/forms/the-select-element/option-selectedness-script-mutation.html#single-select responds to setting selected attribute from script
-html/semantics/forms/the-select-element/options-length-too-large.html#select options.length too large
-html/semantics/forms/the-select-element/options-length-too-large.html#select options.length too large 1
-html/semantics/forms/the-select-element/options-length-too-large.html#select options.length too large 2
 html/semantics/forms/the-select-element/select-attribute-change-reset.html#Removing a select's multiple attribute keeps the first selected option.
 html/semantics/forms/the-select-element/select-insertion-inherited-style.html
 html/semantics/forms/the-select-element/select-insertion-inherited-style.html#Custom property changed on the root element
@@ -45830,7 +45813,6 @@ service-workers/service-worker/claim-shared-worker-fetch.https.html#fetch() in S
 service-workers/service-worker/claim-using-registration.https.html#Test for the waiting worker claims a client which is using the same registration
 service-workers/service-worker/claim-with-redirect.https.html
 service-workers/service-worker/claim-with-redirect.https.html#Claim works after redirection to another origin
-service-workers/service-worker/claim-worker-fetch.https.html
 service-workers/service-worker/claim-worker-fetch.https.html#fetch() in Worker should be intercepted after the client is claimed.
 service-workers/service-worker/claim-worker-fetch.https.html#fetch() in blob URL Worker should be intercepted after the client is claimed.
 service-workers/service-worker/claim-worker-fetch.https.html#fetch() in nested Worker created from a blob URL Worker should be intercepted after the client is claimed.
@@ -45844,7 +45826,6 @@ service-workers/service-worker/client-navigate.https.html#Frame location should 
 service-workers/service-worker/client-navigate.https.html#Frame location should not update on failed about:blank navigation
 service-workers/service-worker/client-navigate.https.html#Frame location should not update on failed mixed-content navigation
 service-workers/service-worker/client-navigate.https.html#Frame location should update on successful navigation
-service-workers/service-worker/client-url-creation-url.https.html
 service-workers/service-worker/client-url-creation-url.https.html#Going back over pushstate to creation URL
 service-workers/service-worker/client-url-creation-url.https.html#Going back to new document changes creation URL
 service-workers/service-worker/client-url-creation-url.https.html#Query navigation changes creation URL
@@ -46148,7 +46129,6 @@ service-workers/service-worker/fetch-event-referrer-policy.https.html#Service Wo
 service-workers/service-worker/fetch-event-referrer-policy.https.html#Service Worker should respond to fetch with the default referrer policy
 service-workers/service-worker/fetch-event-respond-with-argument.https.html#respondWith() takes either a Response or a promise that resolves with a Response. Other values should raise a network error.
 service-workers/service-worker/fetch-event-respond-with-body-loaded-in-chunk.https.html#Respond by chunks with a Response being loaded
-service-workers/service-worker/fetch-event-respond-with-custom-response.https.html
 service-workers/service-worker/fetch-event-respond-with-custom-response.https.html#Navigation resource built from a blob
 service-workers/service-worker/fetch-event-respond-with-custom-response.https.html#Navigation resource built from a buffer
 service-workers/service-worker/fetch-event-respond-with-custom-response.https.html#Navigation resource built from a buffer-view
@@ -46162,7 +46142,6 @@ service-workers/service-worker/fetch-event-respond-with-custom-response.https.ht
 service-workers/service-worker/fetch-event-respond-with-custom-response.https.html#Subresource built from search-params
 service-workers/service-worker/fetch-event-respond-with-partial-stream.https.html#respondWith() streams data to an intercepted fetch()
 service-workers/service-worker/fetch-event-respond-with-readable-stream-chunk.https.html#Respond by chunks with a Response built from a ReadableStream
-service-workers/service-worker/fetch-event-respond-with-readable-stream.https.html
 service-workers/service-worker/fetch-event-respond-with-readable-stream.https.html#Abort in the page should be observable in the service worker with empty stream
 service-workers/service-worker/fetch-event-respond-with-readable-stream.https.html#Abort in the page should be observable in the service worker with nonempty stream
 service-workers/service-worker/fetch-event-respond-with-readable-stream.https.html#Cancellation in the page should be observable in the service worker with empty stream
@@ -46224,7 +46203,6 @@ service-workers/service-worker/fetch-event.https.html#Service Worker should inte
 service-workers/service-worker/fetch-event.https.html#XHR upload progress events for network fallback
 service-workers/service-worker/fetch-event.https.html#XHR upload progress events for response coming from SW
 service-workers/service-worker/fetch-event.https.html#restore global state
-service-workers/service-worker/fetch-frame-resource.https.html
 service-workers/service-worker/fetch-frame-resource.https.html#Basic type response could be loaded in the iframe.
 service-workers/service-worker/fetch-frame-resource.https.html#Basic type response could be loaded in the new window.
 service-workers/service-worker/fetch-frame-resource.https.html#CORS type response could be loaded in the iframe.
@@ -46422,7 +46400,6 @@ service-workers/service-worker/fetch-waits-for-activate.https.html
 service-workers/service-worker/fetch-waits-for-activate.https.html#Navigation fetch events should wait for the activate event to complete.
 service-workers/service-worker/fetch-waits-for-activate.https.html#Subresource fetch events should wait for the activate event to complete.
 service-workers/service-worker/fetch-with-body.https.html#Validate body is preserved
-service-workers/service-worker/getregistrations.https.html
 service-workers/service-worker/global-serviceworker.https.any.serviceworker.html#Can post message to self during startup
 service-workers/service-worker/http-to-https-redirect-and-register.https.html
 service-workers/service-worker/http-to-https-redirect-and-register.https.html#register on a non-secure page after redirect from an non-secure url
@@ -46567,7 +46544,6 @@ service-workers/service-worker/navigation-redirect-resolution.https.html#test re
 service-workers/service-worker/navigation-redirect-resolution.https.html#test relative opaqueredirect with clone
 service-workers/service-worker/navigation-redirect-to-http.https.html
 service-workers/service-worker/navigation-redirect-to-http.https.html#Verify Service Worker can receive HTTP opaqueredirect response.
-service-workers/service-worker/navigation-redirect.https.html
 service-workers/service-worker/navigation-redirect.https.html#No location redirect response via Cache.
 service-workers/service-worker/navigation-redirect.https.html#No location redirect response.
 service-workers/service-worker/navigation-redirect.https.html#Normal redirect to other-origin scope.
@@ -46614,7 +46590,6 @@ service-workers/service-worker/navigation-timing-sizes.https.html#Body sizes in 
 service-workers/service-worker/navigation-timing-sizes.https.html#Body sizes in a regular pass-through with gzip
 service-workers/service-worker/navigation-timing.https.html#Service worker controlled navigation timing
 service-workers/service-worker/navigation-timing.https.html#Service worker controlled navigation timing network fallback
-service-workers/service-worker/nested-blob-url-workers.https.html
 service-workers/service-worker/nested-blob-url-workers.https.html#Nested blob URL worker created from a worker should be intercepted by a service worker.
 service-workers/service-worker/nested-blob-url-workers.https.html#Nested blob URL workers should be intercepted by a service worker.
 service-workers/service-worker/nested-blob-url-workers.https.html#Nested worker created from a blob URL worker should be intercepted by a service worker.
@@ -46654,7 +46629,6 @@ service-workers/service-worker/postmessage.https.html#postMessage a transferable
 service-workers/service-worker/postmessage.https.html#postMessage a transferable ArrayBuffer between ServiceWorker and Client over MessagePort
 service-workers/service-worker/postmessage.https.html#postMessage to a redundant worker
 service-workers/service-worker/postmessage.https.html#postMessage with dictionary a transferable ArrayBuffer between ServiceWorker and Client
-service-workers/service-worker/ready.https.window.html
 service-workers/service-worker/redirected-response.https.html#Fetch should follow the redirect response 20 times
 service-workers/service-worker/redirected-response.https.html#Fetch should not follow the redirect response 21 times.
 service-workers/service-worker/redirected-response.https.html#The URL for the service worker redirected request should be propagated to response.
@@ -46692,7 +46666,6 @@ service-workers/service-worker/register-same-scope-different-script-url.https.ht
 service-workers/service-worker/register-same-scope-different-script-url.https.html#Register then register new script URL
 service-workers/service-worker/register-same-scope-different-script-url.https.html#Register then register new script that does not install
 service-workers/service-worker/register-wait-forever-in-install-worker.https.html#register worker that calls waitUntil with a promise that never resolves in oninstall
-service-workers/service-worker/registration-mime-types.https.html
 service-workers/service-worker/registration-mime-types.https.html#Registering script that imports script with good MIME type application/ecmascript
 service-workers/service-worker/registration-mime-types.https.html#Registering script that imports script with good MIME type application/javascript
 service-workers/service-worker/registration-mime-types.https.html#Registering script that imports script with good MIME type application/x-ecmascript
@@ -46735,14 +46708,11 @@ service-workers/service-worker/registration-schedule-job.https.html#different ty
 service-workers/service-worker/registration-schedule-job.https.html#different updateViaCache
 service-workers/service-worker/registration-scope-module-static-import.https.html
 service-workers/service-worker/registration-scope-module-static-import.https.html#static imports redirecting to outside path restriction should be allowed
-service-workers/service-worker/registration-script-module.https.html
 service-workers/service-worker/registration-script-module.https.html#Registering script including caught exception
-service-workers/service-worker/registration-script.https.html
 service-workers/service-worker/registration-script.https.html#Registering script including caught exception
 service-workers/service-worker/registration-security-error.https.html#Registering redirected script
 service-workers/service-worker/registration-service-worker-attributes.https.html
 service-workers/service-worker/registration-service-worker-attributes.https.html#installing/waiting/active after registration
-service-workers/service-worker/registration-updateviacache.https.html
 service-workers/service-worker/registration-updateviacache.https.html#access-updateViaCache-after-unregister-all
 service-workers/service-worker/registration-updateviacache.https.html#access-updateViaCache-after-unregister-imports
 service-workers/service-worker/registration-updateviacache.https.html#access-updateViaCache-after-unregister-none
@@ -46992,7 +46962,6 @@ service-workers/service-worker/static-router-request-method.https.html#Subresour
 service-workers/service-worker/static-router-request-method.https.html#Subresource load matched with the requestMethod GET condition
 service-workers/service-worker/static-router-request-method.https.html#Subresource load matched with the requestMethod POST condition
 service-workers/service-worker/static-router-request-method.https.html#Subresource load matched with the requestMethod PUT condition
-service-workers/service-worker/static-router-subresource.https.html
 service-workers/service-worker/static-router-subresource.https.html#Subresource cross origin load matched with URLPattern condition via constructed object
 service-workers/service-worker/static-router-subresource.https.html#Subresource cross origin load not matched with URLPattern condition via URLPatternCompatible
 service-workers/service-worker/static-router-subresource.https.html#Subresource cross origin load not matched with URLPattern condition via string
@@ -47307,27 +47276,15 @@ shadow-dom/untriaged/events/event-dispatch/test-002.html#A_05_05_02_T01
 shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/dom-tree-accessors-001.html#Elements in a shadow tree should not be accessible from owner document's "all" attribute.
 shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/window-named-properties-001.html#An iframe element in a shadow tree should not be accessible from window's named properties with its "name" attribute value.
 shadow-dom/wheel-event-related-target.html#wheel relatedTarget should be retargeted to shadow host when entering shadow DOM
-webmessaging/Channel_postMessage_Blob.any.html
-webmessaging/Channel_postMessage_clone_port.any.html
-webmessaging/Channel_postMessage_event_properties.any.html
-webmessaging/Channel_postMessage_ports_readonly_array.any.html
-webmessaging/Channel_postMessage_target_source.any.html
 webmessaging/MessageEvent.any.html#initMessageEvent with no arguments
 webmessaging/MessageEvent.any.worker.html#initMessageEvent with no arguments
-webmessaging/Transferred_objects_unusable.sub.htm
 webmessaging/Transferred_objects_unusable.sub.htm#Test Description: Objects listed in transfer are transferred, not just cloned, meaning that they are no longer usable on the sending side.
-webmessaging/event.data.sub.htm
 webmessaging/event.origin.sub.htm
-webmessaging/event.ports.sub.htm
 webmessaging/global-postMessage.html
 webmessaging/global-postMessage.html#Using the global postMessage() to post a message to oneself
 webmessaging/postMessage-to-target-not-fully-active-on-reload.html#postMessage() to a target whose document is no longer fully active (after a reload) is not delivered
 webmessaging/postMessage_CryptoKey_insecure.sub.html
 webmessaging/postMessage_CryptoKey_insecure.sub.html#insecure context should not receive an object for secure contexts only
-webmessaging/postMessage_MessagePorts_sorigin.htm
-webmessaging/postMessage_MessagePorts_xorigin.sub.htm
-webmessaging/postMessage_MessagePorts_xsite.sub.window.html
-webmessaging/postMessage_asterisk_xorigin.sub.htm
 webmessaging/postMessage_cross_domain_image_transfer_2d.sub.htm
 webmessaging/worker_postMessage_user_activation.tentative.html#Post Message from a worker
 webstorage/event_basic.html#localStorage mutations fire StorageEvents that are caught by the event listener set via window.onstorage.
@@ -47517,10 +47474,8 @@ workers/interfaces/WorkerUtils/importScripts/report-error-setTimeout-same-origin
 workers/interfaces/WorkerUtils/importScripts/report-error-setTimeout-same-origin.sub.any.sharedworker.html#WorkerGlobalScope error event: lineno
 workers/interfaces/WorkerUtils/importScripts/report-error-setTimeout-same-origin.sub.any.worker.html#WorkerGlobalScope error event: filename
 workers/interfaces/WorkerUtils/importScripts/report-error-setTimeout-same-origin.sub.any.worker.html#WorkerGlobalScope error event: lineno
-workers/modules/dedicated-worker-import-blob-url.any.html
 workers/modules/dedicated-worker-import-blob-url.any.html#Static import (cross-origin).
 workers/modules/dedicated-worker-import-blob-url.any.html#Static import (redirect).
-workers/modules/dedicated-worker-import-blob-url.any.worker.html
 workers/modules/dedicated-worker-import-blob-url.any.worker.html#Static import (cross-origin).
 workers/modules/dedicated-worker-import-blob-url.any.worker.html#Static import (redirect).
 workers/modules/dedicated-worker-import-csp.html
@@ -47536,10 +47491,8 @@ workers/modules/dedicated-worker-import-csp.html#worker-src 'self' directive sho
 workers/modules/dedicated-worker-import-csp.html#worker-src * directive should allow cross origin static import.
 workers/modules/dedicated-worker-import-csp.html#worker-src * directive should override script-src 'self' directive and allow cross origin static import.
 workers/modules/dedicated-worker-import-data-url-cross-origin.html#dynamic import script from data: URL should be blocked.
-workers/modules/dedicated-worker-import-data-url.any.html
 workers/modules/dedicated-worker-import-data-url.any.html#Static import (cross-origin).
 workers/modules/dedicated-worker-import-data-url.any.html#Static import (redirect).
-workers/modules/dedicated-worker-import-data-url.any.worker.html
 workers/modules/dedicated-worker-import-data-url.any.worker.html#Static import (cross-origin).
 workers/modules/dedicated-worker-import-data-url.any.worker.html#Static import (redirect).
 workers/modules/dedicated-worker-import-failure.html#Worker construction for a file URL should fail
@@ -47559,10 +47512,8 @@ workers/modules/dedicated-worker-import-referrer.html#Same-origin static import 
 workers/modules/dedicated-worker-import-referrer.html#Same-origin top-level module script loading with "no-referrer" referrer policy
 workers/modules/dedicated-worker-import-referrer.html#Same-origin top-level module script loading with "origin" referrer policy
 workers/modules/dedicated-worker-import-referrer.html#Same-origin top-level module script loading with "same-origin" referrer policy
-workers/modules/dedicated-worker-import.any.html
 workers/modules/dedicated-worker-import.any.html#Static import (cross-origin).
 workers/modules/dedicated-worker-import.any.html#Static import (redirect).
-workers/modules/dedicated-worker-import.any.worker.html
 workers/modules/dedicated-worker-import.any.worker.html#Static import (cross-origin).
 workers/modules/dedicated-worker-import.any.worker.html#Static import (redirect).
 workers/modules/dedicated-worker-options-credentials.html

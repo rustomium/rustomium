@@ -3,7 +3,7 @@
 //! request (by request, connection and transaction id), `storage` events to
 //! all. Used by the renderer and the conformance runner.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rustomium_storage::StorageBackend;
@@ -28,6 +28,9 @@ struct RouterState {
     owners: HashMap<Owned, u64>,
     queues: HashMap<u64, VecDeque<StorageEvent>>,
     wakers: HashMap<u64, ConsumerWaker>,
+    /// Open/delete requests of runtimes that are gone: a connection they
+    /// still open is closed (and its upgrade aborted) as soon as it opens.
+    orphans: HashSet<u64>,
     next: u64,
 }
 
@@ -67,11 +70,51 @@ impl StorageRouter {
         }
     }
 
+    /// Forgets a runtime that is gone (a terminated worker, a closed page)
+    /// and releases what it still holds in the backend: its transactions
+    /// are aborted and its connections closed, as when the global is
+    /// destroyed. Otherwise an upgrade it started would block every later
+    /// `open()` of the database forever.
     fn remove(&self, id: u64) {
-        let mut st = lock(&self.state);
-        st.queues.remove(&id);
-        st.wakers.remove(&id);
-        st.owners.retain(|_, c| *c != id);
+        let mut cleanup = Vec::new();
+        {
+            let mut st = lock(&self.state);
+            st.queues.remove(&id);
+            st.wakers.remove(&id);
+            let mut txns = Vec::new();
+            let mut conns = Vec::new();
+            let mut requests = Vec::new();
+            st.owners.retain(|k, c| {
+                if *c != id {
+                    return true;
+                }
+                match *k {
+                    Owned::Txn(t) => txns.push(t),
+                    Owned::Conn(c) => conns.push(c),
+                    Owned::Request(r) => requests.push(r),
+                }
+                false
+            });
+            // Requests still unanswered (answered ones were forgotten).
+            st.orphans.extend(requests);
+            txns.sort_unstable();
+            conns.sort_unstable();
+            cleanup.extend(txns.into_iter().map(|txn| Post::Abort { txn }));
+            cleanup.extend(conns.into_iter().map(|conn| Post::Close { conn }));
+        }
+        self.post_cleanup(cleanup);
+    }
+
+    /// Sends the releases of a gone runtime (their events have no owner
+    /// and are dropped by [`StorageRouter::distribute`]).
+    fn post_cleanup(&self, posts: Vec<Post>) {
+        if posts.is_empty() {
+            return;
+        }
+        for post in posts {
+            self.client.post(post);
+        }
+        self.distribute();
     }
 
     fn own(&self, consumer: u64, what: Owned) {
@@ -82,6 +125,7 @@ impl StorageRouter {
     /// wakes those runtimes.
     pub fn distribute(&self) {
         let mut wake: Vec<ConsumerWaker> = Vec::new();
+        let mut cleanup = Vec::new();
         {
             let mut st = lock(&self.state);
             while let Some(ev) = self.client.poll_event() {
@@ -94,7 +138,14 @@ impl StorageRouter {
                         upgrade,
                         ..
                     } => {
-                        let o = owner(&st, Owned::Request(*request));
+                        if st.orphans.remove(request) {
+                            // Opened for a runtime that is gone.
+                            cleanup.extend(upgrade.map(|txn| Post::Abort { txn }));
+                            cleanup.push(Post::Close { conn: *conn });
+                            continue;
+                        }
+                        // Answered: the request id is not used again.
+                        let o = st.owners.remove(&Owned::Request(*request));
                         if let Some(o) = o {
                             st.owners.insert(Owned::Conn(*conn), o);
                             if let Some(t) = upgrade {
@@ -104,8 +155,14 @@ impl StorageRouter {
                         o.into_iter().collect()
                     }
                     StorageEvent::RequestFailed { request, .. }
-                    | StorageEvent::Blocked { request, .. }
                     | StorageEvent::Deleted { request, .. } => {
+                        st.orphans.remove(request);
+                        st.owners
+                            .remove(&Owned::Request(*request))
+                            .into_iter()
+                            .collect()
+                    }
+                    StorageEvent::Blocked { request, .. } => {
                         owner(&st, Owned::Request(*request)).into_iter().collect()
                     }
                     StorageEvent::VersionChange { conn, .. }
@@ -113,7 +170,11 @@ impl StorageRouter {
                         owner(&st, Owned::Conn(*conn)).into_iter().collect()
                     }
                     StorageEvent::Result { txn, request, .. } => {
-                        owner(&st, Owned::Request(*request))
+                        // Answered (a cursor's next step posts the request
+                        // id again, which records its owner again).
+                        st.orphans.remove(request);
+                        st.owners
+                            .remove(&Owned::Request(*request))
                             .or_else(|| owner(&st, Owned::Txn(*txn)))
                             .into_iter()
                             .collect()
@@ -137,6 +198,7 @@ impl StorageRouter {
         for w in wake {
             w();
         }
+        self.post_cleanup(cleanup);
     }
 }
 

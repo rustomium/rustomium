@@ -265,6 +265,38 @@ fn set_custom_validity(vm: &mut Vm, el: NodeId, msg: &str) {
 
 // ------------------------------------------------------------ submission
 
+/// Interactive validation (`invalid` events) and the `submit` event of a
+/// submission; `true` if the submission goes on.
+fn fire_submission_events(vm: &mut Vm, form: NodeId, submitter: Option<NodeId>) -> JsResult<bool> {
+    let novalidate = dom_r(vm, |d| submit::no_validate(d, form, submitter));
+    if !novalidate {
+        let invalid = dom_r(vm, |d| validity::invalid_controls(d, form));
+        if !invalid.is_empty() {
+            let mut report = None;
+            for &el in &invalid {
+                let w = rt::wrap_node(vm, el);
+                let shown = crate::dom::events::fire_event(vm, w, "invalid", false, true)?;
+                if shown && report.is_none() {
+                    report = Some(el);
+                }
+            }
+            if let Some(el) = report {
+                report_to_user(vm, el)?;
+            }
+            return Ok(false);
+        }
+    }
+    let w = rt::wrap_node(vm, form);
+    let e = crate::dom::events::new_trusted_event(vm, "submit", true, true);
+    let submitter_value = match submitter {
+        Some(s) => crate::wrap(vm, s),
+        None => Value::Null,
+    };
+    rt::define_data(vm, e, "submitter", submitter_value);
+    let go = crate::dom::events::dispatch(vm, w, e)?;
+    Ok(go && dom_r(vm, |d| d.is_connected(form)))
+}
+
 /// The form submission algorithm (HTML §4.10.21.3). `from_submit` is set
 /// for `form.submit()` (no validation, no `submit` event).
 pub fn submit_form(
@@ -277,33 +309,20 @@ pub fn submit_form(
         return Ok(());
     }
     if !from_submit {
-        let novalidate = dom_r(vm, |d| submit::no_validate(d, form, submitter));
-        if !novalidate {
-            let invalid = dom_r(vm, |d| validity::invalid_controls(d, form));
-            if !invalid.is_empty() {
-                let mut report = None;
-                for &el in &invalid {
-                    let w = rt::wrap_node(vm, el);
-                    let shown = crate::dom::events::fire_event(vm, w, "invalid", false, true)?;
-                    if shown && report.is_none() {
-                        report = Some(el);
-                    }
-                }
-                if let Some(el) = report {
-                    report_to_user(vm, el)?;
-                }
-                return Ok(());
-            }
+        // The form's "firing submission events" flag: a submission started
+        // from one of these events' listeners does nothing (otherwise, e.g.,
+        // an `invalid` listener that clicks a submit button recurses until
+        // the stack overflows).
+        let env = crate::state::env(vm);
+        if !env.state.borrow_mut().firing_submission_events.insert(form) {
+            return Ok(());
         }
-        let w = rt::wrap_node(vm, form);
-        let e = crate::dom::events::new_trusted_event(vm, "submit", true, true);
-        let submitter_value = match submitter {
-            Some(s) => crate::wrap(vm, s),
-            None => Value::Null,
-        };
-        rt::define_data(vm, e, "submitter", submitter_value);
-        let go = crate::dom::events::dispatch(vm, w, e)?;
-        if !go || !dom_r(vm, |d| d.is_connected(form)) {
+        let go = fire_submission_events(vm, form, submitter);
+        env.state
+            .borrow_mut()
+            .firing_submission_events
+            .remove(&form);
+        if !go? {
             return Ok(());
         }
     }
@@ -991,9 +1010,11 @@ fn set_options_length(vm: &mut Vm, select: NodeId, len: u32) -> JsResult<()> {
                 crate::dom::mutation::remove(vm, o);
             }
         }
-    } else {
+    } else if len <= 100_000 {
+        // Growing past 100,000 options does nothing (HTML: the
+        // `HTMLOptionsCollection` length setter).
         let doc = dom_r(vm, |d| d.node_document(select));
-        for _ in cur..len.min(cur + 100_000) {
+        for _ in cur..len {
             let o = dom_w(vm, |d| d.create_html_element(doc, "option"));
             crate::dom::mutation::append(vm, o, select)?;
         }
