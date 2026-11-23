@@ -1,5 +1,6 @@
 //! Behaviour behind the script-cost fixes found profiling long tasks on
-//! real sites: `getContext()` failing softly, CSSOM rule lists that are
+//! real sites: `getContext()` failing softly (null for unsupported context
+//! types such as WebGL), CSSOM rule lists that are
 //! not rebuilt on every access, and style writes that change nothing not
 //! mutating the DOM.
 
@@ -33,7 +34,7 @@ fn run(js: &str) -> Vec<String> {
 const LOG: &str = "const log = (...a) => console.log(a.join(' '));\n";
 
 #[test]
-fn canvas_get_context_returns_null() {
+fn canvas_get_context_fails_softly_for_unsupported_contexts() {
     let out = run(&format!(
         "{LOG}
         const c = document.createElement('canvas');
@@ -41,7 +42,10 @@ fn canvas_get_context_returns_null() {
         try {{ c.getContext(); }} catch (e) {{ log(e instanceof TypeError); }}
         "
     ));
-    assert_eq!(out, ["function null null", "true"]);
+    assert_eq!(
+        out,
+        ["function null [object CanvasRenderingContext2D]", "true"]
+    );
 }
 
 #[test]

@@ -1,0 +1,19 @@
+[package]
+name = "rustomium-canvas"
+description = "The Canvas 2D rendering context: state, paths, text and the bitmap."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+rustomium-gfx.workspace = true
+rustomium-style.workspace = true
+rustomium-svg.workspace = true
+rustomium-text.workspace = true
+skrifa.workspace = true

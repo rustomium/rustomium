@@ -2677,9 +2677,10 @@ impl<'a> Resolver<'a, '_> {
         };
         if matches!(
             name,
+            // Not `canvas`: its width and height give the bitmap (natural)
+            // size, not CSS dimensions (HTML §15.4.3).
             "img"
                 | "video"
-                | "canvas"
                 | "iframe"
                 | "embed"
                 | "object"

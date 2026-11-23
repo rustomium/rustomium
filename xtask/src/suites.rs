@@ -105,6 +105,8 @@ pub(crate) const WPT: Suite = Suite {
         "/svg/",
         // WebAssembly JS API and Web API (`cargo xtask wpt wasm/`).
         "/wasm/",
+        // Canvas 2D (`<canvas>` and OffscreenCanvas).
+        "/html/canvas/",
     ],
 };
 

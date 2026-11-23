@@ -190,19 +190,9 @@
     }, function (v) { this.setAttribute(name, String(Number(v) >>> 0)); });
     dim('width', 300);
     dim('height', 150);
-    // https://html.spec.whatwg.org/multipage/canvas.html#dom-canvas-getcontext
-    // There are no canvas rendering contexts yet: every context type is
-    // unsupported, for which the method returns null. Feature checks such
-    // as `canvas.getContext('webgl') || …` then fail softly instead of
-    // throwing (a throw inside a React render retried the render for
-    // seconds on github.com).
-    if (!('getContext' in HTMLCanvasElement.prototype)) {
-      method(HTMLCanvasElement.prototype, 'getContext', function getContext(contextId) {
-        if (arguments.length < 1) throw new TypeError("Failed to execute 'getContext' on 'HTMLCanvasElement': 1 argument required, but only 0 present.");
-        String(contextId);
-        return null;
-      });
-    }
+    // `getContext()`, `toDataURL()`, `toBlob()` and the bitmap-aware
+    // dimension setters come with the canvas prelude (canvas.js, loaded
+    // on first use).
   }
 
   // ------------------------------------------------------------ <img> state

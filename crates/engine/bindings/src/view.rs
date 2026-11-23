@@ -302,6 +302,17 @@ pub trait ViewHost: std::fmt::Debug {
     fn image_status(&self, _node: NodeId) -> Option<(bool, f64, f64)> {
         None
     }
+    /// The decoded image of the `<img>` element `node` (device pixels),
+    /// for drawing it into a canvas (`drawImage()`, patterns,
+    /// `createImageBitmap()`).
+    fn image_data(&self, _node: NodeId) -> Option<rustomium_canvas::Image> {
+        None
+    }
+    /// The document's fonts (system and web fonts), for canvas text. Without
+    /// one, canvases use the bundled font.
+    fn font_context(&self) -> Option<Rc<std::cell::RefCell<rustomium_text::FontContext>>> {
+        None
+    }
     /// A call through the host bridge ([`crate::host_bridge`]); returns
     /// whether the embedder accepted it (the default refuses everything).
     fn host_call(&self, _call: crate::host_bridge::HostCall) -> bool {
@@ -1253,6 +1264,7 @@ pub(crate) fn install_prelude(vm: &mut Vm) {
     crate::streams::install_streams_prelude(vm);
     crate::storage::install_storage_prelude(vm);
     crate::workers::install_workers_prelude(vm);
+    crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Canvas);
 }
 
 /// Runs [`PRELUDE`] alone in the current realm (worker realms run it with

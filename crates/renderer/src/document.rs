@@ -598,6 +598,13 @@ impl Document {
         if changed || self.selection_changed() {
             self.dirty = true;
         }
+        // Canvas drawing changes pixels without touching the DOM.
+        if self
+            .with_page(|p| rustomium_bindings::canvas::take_canvas_changes(p.env()))
+            .unwrap_or(false)
+        {
+            self.dirty = true;
+        }
         if std::mem::take(&mut self.outbox.borrow_mut().fonts_changed) {
             self.dirty = true;
             self.with_page(|p| p.invalidate_layout());
@@ -1623,6 +1630,7 @@ impl Document {
     /// Runs style, layout (if anything changed) and paint.
     pub(crate) fn render(&mut self, viewport: Viewport) -> Option<Rendered> {
         self.sync_frames();
+        self.sync_canvases();
         let rendered = {
             let (dom, document) = self.dom()?;
             let mut engine = self.engine.borrow_mut();
@@ -1635,6 +1643,29 @@ impl Document {
         self.dirty = false;
         self.anim_dirty = false;
         Some(rendered)
+    }
+
+    /// Takes the current pictures of the page's `<canvas>` elements for
+    /// painting (snapshots are cached per bitmap version).
+    fn sync_canvases(&mut self) {
+        let Tree::Scripted(page) = &self.tree else {
+            return;
+        };
+        let env = page.env().clone();
+        let engine = self.engine.borrow();
+        let mut images = engine.canvas_images.borrow_mut();
+        let nodes = rustomium_bindings::canvas::canvas_nodes(&env);
+        images.retain(|n, _| nodes.contains(n));
+        for node in nodes {
+            match rustomium_bindings::canvas::canvas_image(&env, node) {
+                Some(image) => {
+                    images.insert(node, image);
+                }
+                None => {
+                    images.remove(&node);
+                }
+            }
+        }
     }
 
     /// The element at a document position (forces layout).

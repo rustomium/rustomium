@@ -1,0 +1,1864 @@
+//! Immediate-mode raster surfaces for the Canvas 2D API (`<canvas>`,
+//! `OffscreenCanvas`).
+//!
+//! A [`CanvasSurface`] owns a premultiplied RGBA8 bitmap. Drawing commands
+//! are rasterized into it with Vello CPU:
+//!
+//! - `source-over` drawing without a shadow (nearly all drawing) is queued
+//!   in a Vello CPU render context and rasterized onto the bitmap in one
+//!   pass when the pixels are next needed (read back, painted, drawn
+//!   elsewhere or composited in another mode). Clipping uses clip layers.
+//! - Every other composite operation and shadows rasterize the source
+//!   (the shape with its paint) into a transparent layer, which is then
+//!   composited onto the bitmap pixel by pixel with the Porter-Duff /
+//!   blend formulas of Compositing and Blending 1, across the whole clip
+//!   region as the canvas specification requires, with the clip as an
+//!   anti-aliased coverage mask.
+//!
+//! Geometry is given as plain data ([`CanvasPath`], [`Matrix`]); the
+//! state machine of the 2D context (paths, styles, text layout) lives in
+//! the engine's canvas crate.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use vello::kurbo::{self, BezPath, Cap, Join, Shape as _, Stroke};
+use vello::peniko::{
+    self, Color as PColor, ColorStop, Extend, Fill, ImageAlphaType, ImageBrush, ImageQuality,
+    ImageSampler, InterpolationAlphaSpace,
+};
+use vello_cpu::{
+    ImageSource, Level, PixelMetadata, Pixmap, RasterizerSettings, RenderContext, RenderSettings,
+    Resources, TargetInit,
+};
+
+use crate::display_list::{FillRule, GlyphRun, LineCap, LineJoin};
+use crate::image::{Image, RgbaImage};
+
+/// A 2D affine matrix `[a, b, c, d, e, f]` (the canvas `transform()` order):
+/// `x' = a·x + c·y + e`, `y' = b·x + d·y + f`.
+pub type Matrix = [f64; 6];
+
+/// The identity matrix.
+pub const IDENTITY: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+
+/// Largest width or height of a canvas bitmap.
+pub const MAX_SIDE: u32 = 32_767;
+
+/// Largest number of pixels of a canvas bitmap (256 MiB of RGBA).
+pub const MAX_AREA: u64 = 64 * 1024 * 1024;
+
+/// `a · b` (apply `b` first).
+pub fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
+    [
+        a[0] * b[0] + a[2] * b[1],
+        a[1] * b[0] + a[3] * b[1],
+        a[0] * b[2] + a[2] * b[3],
+        a[1] * b[2] + a[3] * b[3],
+        a[0] * b[4] + a[2] * b[5] + a[4],
+        a[1] * b[4] + a[3] * b[5] + a[5],
+    ]
+}
+
+/// The inverse of `m`, if it is invertible.
+pub fn invert(m: &Matrix) -> Option<Matrix> {
+    let det = m[0] * m[3] - m[1] * m[2];
+    if det == 0.0 || !det.is_finite() {
+        return None;
+    }
+    let inv = [
+        m[3] / det,
+        -m[1] / det,
+        -m[2] / det,
+        m[0] / det,
+        (m[2] * m[5] - m[3] * m[4]) / det,
+        (m[1] * m[4] - m[0] * m[5]) / det,
+    ];
+    inv.iter().all(|v| v.is_finite()).then_some(inv)
+}
+
+/// Applies `m` to a point.
+pub fn apply(m: &Matrix, x: f64, y: f64) -> (f64, f64) {
+    (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
+}
+
+fn affine(m: &Matrix) -> kurbo::Affine {
+    kurbo::Affine::new(*m)
+}
+
+/// A path element (absolute coordinates).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PathEl {
+    /// Starts a subpath.
+    MoveTo(f64, f64),
+    /// A straight line.
+    LineTo(f64, f64),
+    /// A quadratic Bézier curve (control point, end point).
+    QuadTo(f64, f64, f64, f64),
+    /// A cubic Bézier curve (two control points, end point).
+    CubicTo(f64, f64, f64, f64, f64, f64),
+    /// Closes the current subpath.
+    Close,
+}
+
+/// A path: a list of subpaths.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CanvasPath {
+    /// The elements.
+    pub els: Vec<PathEl>,
+}
+
+impl CanvasPath {
+    /// An empty path.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether the path has no elements.
+    pub fn is_empty(&self) -> bool {
+        self.els.is_empty()
+    }
+
+    /// The path with every point mapped by `m`.
+    pub fn transformed(&self, m: &Matrix) -> CanvasPath {
+        let p = |x: f64, y: f64| apply(m, x, y);
+        let els = self
+            .els
+            .iter()
+            .map(|el| match *el {
+                PathEl::MoveTo(x, y) => {
+                    let (x, y) = p(x, y);
+                    PathEl::MoveTo(x, y)
+                }
+                PathEl::LineTo(x, y) => {
+                    let (x, y) = p(x, y);
+                    PathEl::LineTo(x, y)
+                }
+                PathEl::QuadTo(x1, y1, x, y) => {
+                    let (x1, y1) = p(x1, y1);
+                    let (x, y) = p(x, y);
+                    PathEl::QuadTo(x1, y1, x, y)
+                }
+                PathEl::CubicTo(x1, y1, x2, y2, x, y) => {
+                    let (x1, y1) = p(x1, y1);
+                    let (x2, y2) = p(x2, y2);
+                    let (x, y) = p(x, y);
+                    PathEl::CubicTo(x1, y1, x2, y2, x, y)
+                }
+                PathEl::Close => PathEl::Close,
+            })
+            .collect();
+        CanvasPath { els }
+    }
+
+    fn to_bez(&self) -> BezPath {
+        let mut b = BezPath::new();
+        let mut open = false;
+        for el in &self.els {
+            match *el {
+                PathEl::MoveTo(x, y) => {
+                    b.move_to((x, y));
+                    open = true;
+                }
+                PathEl::LineTo(x, y) if open => b.line_to((x, y)),
+                PathEl::QuadTo(x1, y1, x, y) if open => b.quad_to((x1, y1), (x, y)),
+                PathEl::CubicTo(x1, y1, x2, y2, x, y) if open => {
+                    b.curve_to((x1, y1), (x2, y2), (x, y));
+                }
+                PathEl::Close if open => b.close_path(),
+                _ => {}
+            }
+        }
+        b
+    }
+
+    /// The path with every subpath closed (as filling treats it).
+    fn to_closed_bez(&self) -> BezPath {
+        let mut b = BezPath::new();
+        let mut open = false;
+        for el in &self.els {
+            match *el {
+                PathEl::MoveTo(x, y) => {
+                    if open {
+                        b.close_path();
+                    }
+                    b.move_to((x, y));
+                    open = true;
+                }
+                PathEl::LineTo(x, y) if open => b.line_to((x, y)),
+                PathEl::QuadTo(x1, y1, x, y) if open => b.quad_to((x1, y1), (x, y)),
+                PathEl::CubicTo(x1, y1, x2, y2, x, y) if open => {
+                    b.curve_to((x1, y1), (x2, y2), (x, y));
+                }
+                PathEl::Close if open => {
+                    b.close_path();
+                    open = false;
+                }
+                _ => {}
+            }
+        }
+        if open {
+            b.close_path();
+        }
+        b
+    }
+
+    /// Whether `(x, y)` is inside the path filled with `rule`.
+    pub fn contains(&self, x: f64, y: f64, rule: FillRule) -> bool {
+        if !x.is_finite() || !y.is_finite() {
+            return false;
+        }
+        let b = self.to_closed_bez();
+        let w = b.winding(kurbo::Point::new(x, y));
+        let inside = match rule {
+            FillRule::NonZero => w != 0,
+            FillRule::EvenOdd => w % 2 != 0,
+        };
+        // Points exactly on an edge count as inside (the winding test
+        // alone is ambiguous there).
+        inside || on_outline(&b, x, y)
+    }
+
+    /// Whether `(x, y)` is inside the stroke of the path drawn with `style`
+    /// (all in the same coordinate space).
+    pub fn stroke_contains(&self, x: f64, y: f64, style: &StrokeParams) -> bool {
+        if !x.is_finite() || !y.is_finite() || style.width.is_nan() || style.width <= 0.0 {
+            return false;
+        }
+        let outline = kurbo::stroke(
+            self.to_bez(),
+            &style.to_kurbo(),
+            &kurbo::StrokeOpts::default(),
+            0.01,
+        );
+        let p = kurbo::Point::new(x, y);
+        outline.winding(p) != 0 || on_outline(&outline, x, y)
+    }
+
+    /// The bounding box `(x0, y0, x1, y1)` of the control points.
+    pub fn bounds(&self) -> Option<(f64, f64, f64, f64)> {
+        let b = self.to_bez();
+        if b.elements().is_empty() {
+            return None;
+        }
+        let r = b.bounding_box();
+        Some((r.x0, r.y0, r.x1, r.y1))
+    }
+}
+
+fn on_outline(b: &BezPath, x: f64, y: f64) -> bool {
+    use kurbo::ParamCurveNearest as _;
+    let p = kurbo::Point::new(x, y);
+    b.segments().any(|s| s.nearest(p, 1e-9).distance_sq < 1e-12)
+}
+
+/// Stroke parameters of the 2D context.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StrokeParams {
+    /// `lineWidth`.
+    pub width: f64,
+    /// `lineCap`.
+    pub cap: LineCap,
+    /// `lineJoin`.
+    pub join: LineJoin,
+    /// `miterLimit`.
+    pub miter_limit: f64,
+    /// The dash list (already doubled to an even length), empty for solid.
+    pub dashes: Vec<f64>,
+    /// `lineDashOffset`.
+    pub dash_offset: f64,
+}
+
+impl Default for StrokeParams {
+    fn default() -> Self {
+        Self {
+            width: 1.0,
+            cap: LineCap::Butt,
+            join: LineJoin::Miter,
+            miter_limit: 10.0,
+            dashes: Vec::new(),
+            dash_offset: 0.0,
+        }
+    }
+}
+
+impl StrokeParams {
+    fn to_kurbo(&self) -> Stroke {
+        let mut s = Stroke::new(self.width)
+            .with_caps(match self.cap {
+                LineCap::Butt => Cap::Butt,
+                LineCap::Round => Cap::Round,
+                LineCap::Square => Cap::Square,
+            })
+            .with_join(match self.join {
+                LineJoin::Miter => Join::Miter,
+                LineJoin::Round => Join::Round,
+                LineJoin::Bevel => Join::Bevel,
+            })
+            .with_miter_limit(self.miter_limit);
+        if !self.dashes.is_empty() && self.dashes.iter().any(|&d| d > 0.0) {
+            s = s.with_dashes(self.dash_offset, self.dashes.iter().copied());
+        }
+        s
+    }
+}
+
+/// A colour: non-premultiplied sRGB components and alpha in 0–1.
+pub type Rgba = [f32; 4];
+
+/// The geometry of a [`CanvasGradient`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GradientGeometry {
+    /// `createLinearGradient(x0, y0, x1, y1)`.
+    Linear {
+        /// Start x.
+        x0: f64,
+        /// Start y.
+        y0: f64,
+        /// End x.
+        x1: f64,
+        /// End y.
+        y1: f64,
+    },
+    /// `createRadialGradient(x0, y0, r0, x1, y1, r1)`.
+    Radial {
+        /// Start circle centre x.
+        x0: f64,
+        /// Start circle centre y.
+        y0: f64,
+        /// Start radius.
+        r0: f64,
+        /// End circle centre x.
+        x1: f64,
+        /// End circle centre y.
+        y1: f64,
+        /// End radius.
+        r1: f64,
+    },
+    /// `createConicGradient(angle, x, y)`.
+    Conic {
+        /// Start angle in radians (clockwise from the positive x axis).
+        angle: f64,
+        /// Centre x.
+        x: f64,
+        /// Centre y.
+        y: f64,
+    },
+}
+
+/// A gradient: geometry and colour stops in insertion order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CanvasGradient {
+    /// Geometry.
+    pub geometry: GradientGeometry,
+    /// `(offset, colour)` stops, sorted by offset (stable).
+    pub stops: Vec<(f32, Rgba)>,
+}
+
+/// A pattern: an image repeated in user space.
+#[derive(Clone, Debug)]
+pub struct CanvasPattern {
+    /// The image.
+    pub image: CanvasImage,
+    /// Repeat horizontally.
+    pub repeat_x: bool,
+    /// Repeat vertically.
+    pub repeat_y: bool,
+    /// The pattern matrix (`setTransform()`).
+    pub transform: Matrix,
+}
+
+/// How shapes are painted.
+#[derive(Clone, Debug)]
+pub enum CanvasPaint {
+    /// A solid colour.
+    Solid(Rgba),
+    /// A gradient.
+    Gradient(Arc<CanvasGradient>),
+    /// A pattern.
+    Pattern(Arc<CanvasPattern>),
+}
+
+/// An image that can be drawn into a canvas (decoded images, other
+/// canvases, `ImageBitmap`s). Cheap to clone.
+#[derive(Clone)]
+pub struct CanvasImage {
+    source: ImageSource,
+    width: u32,
+    height: u32,
+}
+
+impl std::fmt::Debug for CanvasImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CanvasImage")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish_non_exhaustive()
+    }
+}
+
+thread_local! {
+    /// Decoded images converted for drawing, by [`Image::id`].
+    static IMAGE_CACHE: RefCell<HashMap<u64, CanvasImage>> = RefCell::new(HashMap::new());
+}
+
+impl CanvasImage {
+    /// The canvas form of a decoded image (converted once per image).
+    pub fn from_image(image: &Image) -> Option<CanvasImage> {
+        let (w, h) = (image.width(), image.height());
+        if w == 0 || h == 0 || w > u32::from(u16::MAX) || h > u32::from(u16::MAX) {
+            return None;
+        }
+        let id = image.id();
+        if let Some(c) = IMAGE_CACHE.with(|c| c.borrow().get(&id).cloned()) {
+            return Some(c);
+        }
+        let c = CanvasImage {
+            source: ImageSource::from_peniko_image_data(&image.data),
+            width: w,
+            height: h,
+        };
+        IMAGE_CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            if cache.len() >= 64 {
+                cache.clear();
+            }
+            cache.insert(id, c.clone());
+        });
+        Some(c)
+    }
+
+    /// An image from premultiplied RGBA8 pixels.
+    pub fn from_premultiplied(width: u32, height: u32, data: Vec<u8>) -> Option<CanvasImage> {
+        let (w, h) = (u16::try_from(width).ok()?, u16::try_from(height).ok()?);
+        if w == 0 || h == 0 || data.len() != width as usize * height as usize * 4 {
+            return None;
+        }
+        let pixmap = Pixmap::from_parts(
+            data,
+            w,
+            h,
+            PixelMetadata {
+                may_have_transparency: true,
+                alpha_type: ImageAlphaType::AlphaPremultiplied,
+            },
+        );
+        Some(CanvasImage {
+            source: ImageSource::Pixmap(Arc::new(pixmap)),
+            width,
+            height,
+        })
+    }
+
+    /// Width in pixels.
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Height in pixels.
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// The premultiplied RGBA8 pixels (`None` for sources without CPU
+    /// pixels).
+    pub fn premultiplied_pixels(&self) -> Option<&[u8]> {
+        match &self.source {
+            ImageSource::Pixmap(p) => Some(p.data_as_u8_slice()),
+            _ => None,
+        }
+    }
+}
+
+/// Composite operations (`globalCompositeOperation`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[allow(missing_docs)]
+pub enum CompositeOp {
+    #[default]
+    SourceOver,
+    Clear,
+    SourceIn,
+    SourceOut,
+    SourceAtop,
+    DestinationOver,
+    DestinationIn,
+    DestinationOut,
+    DestinationAtop,
+    Lighter,
+    Copy,
+    Xor,
+    Multiply,
+    Screen,
+    Overlay,
+    Darken,
+    Lighten,
+    ColorDodge,
+    ColorBurn,
+    HardLight,
+    SoftLight,
+    Difference,
+    Exclusion,
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
+}
+
+impl CompositeOp {
+    /// Parses a `globalCompositeOperation` keyword.
+    pub fn parse(s: &str) -> Option<CompositeOp> {
+        use CompositeOp as C;
+        Some(match s {
+            "source-over" => C::SourceOver,
+            "clear" => C::Clear,
+            "source-in" => C::SourceIn,
+            "source-out" => C::SourceOut,
+            "source-atop" => C::SourceAtop,
+            "destination-over" => C::DestinationOver,
+            "destination-in" => C::DestinationIn,
+            "destination-out" => C::DestinationOut,
+            "destination-atop" => C::DestinationAtop,
+            "lighter" => C::Lighter,
+            "copy" => C::Copy,
+            "xor" => C::Xor,
+            "multiply" => C::Multiply,
+            "screen" => C::Screen,
+            "overlay" => C::Overlay,
+            "darken" => C::Darken,
+            "lighten" => C::Lighten,
+            "color-dodge" => C::ColorDodge,
+            "color-burn" => C::ColorBurn,
+            "hard-light" => C::HardLight,
+            "soft-light" => C::SoftLight,
+            "difference" => C::Difference,
+            "exclusion" => C::Exclusion,
+            "hue" => C::Hue,
+            "saturation" => C::Saturation,
+            "color" => C::Color,
+            "luminosity" => C::Luminosity,
+            _ => return None,
+        })
+    }
+
+    /// The keyword.
+    pub fn name(self) -> &'static str {
+        use CompositeOp as C;
+        match self {
+            C::SourceOver => "source-over",
+            C::Clear => "clear",
+            C::SourceIn => "source-in",
+            C::SourceOut => "source-out",
+            C::SourceAtop => "source-atop",
+            C::DestinationOver => "destination-over",
+            C::DestinationIn => "destination-in",
+            C::DestinationOut => "destination-out",
+            C::DestinationAtop => "destination-atop",
+            C::Lighter => "lighter",
+            C::Copy => "copy",
+            C::Xor => "xor",
+            C::Multiply => "multiply",
+            C::Screen => "screen",
+            C::Overlay => "overlay",
+            C::Darken => "darken",
+            C::Lighten => "lighten",
+            C::ColorDodge => "color-dodge",
+            C::ColorBurn => "color-burn",
+            C::HardLight => "hard-light",
+            C::SoftLight => "soft-light",
+            C::Difference => "difference",
+            C::Exclusion => "exclusion",
+            C::Hue => "hue",
+            C::Saturation => "saturation",
+            C::Color => "color",
+            C::Luminosity => "luminosity",
+        }
+    }
+
+    /// Whether the operation changes destination pixels where the source
+    /// is transparent (so it applies to the whole clip region).
+    fn unbounded(self) -> bool {
+        matches!(
+            self,
+            CompositeOp::Clear
+                | CompositeOp::SourceIn
+                | CompositeOp::SourceOut
+                | CompositeOp::DestinationIn
+                | CompositeOp::DestinationAtop
+                | CompositeOp::Copy
+        )
+    }
+}
+
+/// A shadow (`shadowColor`, `shadowOffsetX/Y`, `shadowBlur`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shadow {
+    /// Colour.
+    pub color: Rgba,
+    /// Horizontal offset in device pixels.
+    pub offset_x: f64,
+    /// Vertical offset in device pixels.
+    pub offset_y: f64,
+    /// Blur radius (`shadowBlur`).
+    pub blur: f64,
+}
+
+impl Shadow {
+    /// Whether shadows are drawn (canvas spec: a non-transparent colour
+    /// and a blur or offset).
+    pub fn visible(&self) -> bool {
+        self.color[3] > 0.0 && (self.blur > 0.0 || self.offset_x != 0.0 || self.offset_y != 0.0)
+    }
+}
+
+/// Image sampling (`imageSmoothingEnabled` / `imageSmoothingQuality`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Smoothing {
+    /// Nearest neighbour.
+    Off,
+    /// Bilinear (`low`, `medium`).
+    #[default]
+    Bilinear,
+    /// Bicubic (`high`).
+    Bicubic,
+}
+
+impl Smoothing {
+    fn quality(self) -> ImageQuality {
+        match self {
+            Smoothing::Off => ImageQuality::Low,
+            Smoothing::Bilinear => ImageQuality::Medium,
+            Smoothing::Bicubic => ImageQuality::High,
+        }
+    }
+}
+
+/// One clip path, in device space.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClipPath {
+    /// The path.
+    pub path: CanvasPath,
+    /// The fill rule.
+    pub rule: FillRule,
+}
+
+/// The clipping region: the intersection of its paths. `id` identifies the
+/// list (equal ids must mean equal paths; 0 is the empty list).
+#[derive(Clone, Debug, Default)]
+pub struct Clip {
+    /// Identity of this clip list.
+    pub id: u64,
+    /// The paths.
+    pub paths: Arc<Vec<ClipPath>>,
+}
+
+/// The drawing state a command uses.
+#[derive(Clone, Debug)]
+pub struct DrawState<'a> {
+    /// Current transformation matrix.
+    pub transform: Matrix,
+    /// `globalAlpha`.
+    pub alpha: f32,
+    /// `globalCompositeOperation`.
+    pub op: CompositeOp,
+    /// The clipping region.
+    pub clip: &'a Clip,
+    /// The shadow, if any.
+    pub shadow: Option<Shadow>,
+    /// Image sampling.
+    pub smoothing: Smoothing,
+}
+
+/// What a command draws.
+enum Cmd<'a> {
+    /// Fill a device-space path.
+    Fill(&'a BezPath, Fill),
+    /// Stroke a user-space path.
+    Stroke(&'a BezPath, &'a Stroke),
+    /// Glyph runs placed by `text` (a user-space matrix), filled or
+    /// stroked.
+    Glyphs(&'a [GlyphRun], &'a Matrix, Option<&'a Stroke>),
+    /// An image: source rectangle mapped onto a user-space destination.
+    Image(&'a CanvasImage, kurbo::Rect, kurbo::Rect),
+}
+
+/// A canvas bitmap with its pending drawing.
+pub struct CanvasSurface {
+    width: u32,
+    height: u32,
+    pixmap: Pixmap,
+    batch: Option<RenderContext>,
+    pending: bool,
+    resources: Resources,
+    level: Level,
+    version: u64,
+    snapshot: Option<(u64, Image)>,
+    shared: Option<(u64, CanvasImage)>,
+    clip_mask: Option<(u64, Vec<u8>)>,
+}
+
+impl std::fmt::Debug for CanvasSurface {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CanvasSurface")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("version", &self.version)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Whether a bitmap of `width` × `height` can be allocated.
+pub fn size_ok(width: u32, height: u32) -> bool {
+    width <= MAX_SIDE && height <= MAX_SIDE && u64::from(width) * u64::from(height) <= MAX_AREA
+}
+
+impl CanvasSurface {
+    /// A transparent black bitmap, or `None` if the size is too large
+    /// (zero sizes are allowed: nothing is drawn).
+    pub fn new(width: u32, height: u32) -> Option<CanvasSurface> {
+        if !size_ok(width, height) {
+            return None;
+        }
+        Some(CanvasSurface {
+            width,
+            height,
+            pixmap: Pixmap::new(width as u16, height as u16),
+            batch: None,
+            pending: false,
+            resources: Resources::new(),
+            level: Level::try_detect().unwrap_or(Level::baseline()),
+            version: 0,
+            snapshot: None,
+            shared: None,
+            clip_mask: None,
+        })
+    }
+
+    /// Width in pixels.
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Height in pixels.
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// Changes with every modification of the pixels.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    fn is_empty(&self) -> bool {
+        self.width == 0 || self.height == 0
+    }
+
+    fn touch(&mut self) {
+        self.version += 1;
+    }
+
+    /// Clears to transparent black (dropping pending drawing).
+    pub fn clear(&mut self) {
+        if let Some(b) = self.batch.as_mut() {
+            b.reset();
+        }
+        self.pending = false;
+        self.pixmap.data_as_u8_slice_mut().fill(0);
+        self.pixmap.set_may_have_transparency(true);
+        self.touch();
+    }
+
+    fn batch(&mut self) -> &mut RenderContext {
+        let (w, h, level) = (self.width as u16, self.height as u16, self.level);
+        self.batch.get_or_insert_with(|| {
+            RenderContext::new_with(
+                w,
+                h,
+                RenderSettings {
+                    level,
+                    num_threads: 0,
+                },
+            )
+        })
+    }
+
+    /// Rasterizes pending drawing into the bitmap.
+    pub fn flush(&mut self) {
+        if !self.pending {
+            return;
+        }
+        self.pending = false;
+        let Some(ctx) = self.batch.as_mut() else {
+            return;
+        };
+        ctx.flush();
+        ctx.render_with(
+            &mut self.pixmap,
+            &mut self.resources,
+            RasterizerSettings {
+                target_init: TargetInit::SrcOver,
+                ..RasterizerSettings::default()
+            },
+        );
+        ctx.reset();
+        self.pixmap.set_may_have_transparency(true);
+    }
+
+    /// Fills a device-space path.
+    pub fn fill_path(
+        &mut self,
+        path: &CanvasPath,
+        rule: FillRule,
+        paint: &CanvasPaint,
+        st: &DrawState<'_>,
+    ) {
+        let b = path.to_bez();
+        if b.elements().is_empty() {
+            return;
+        }
+        self.draw(&Cmd::Fill(&b, fill_rule(rule)), paint, st);
+    }
+
+    /// Strokes a user-space path (drawn through `st.transform`).
+    pub fn stroke_path(
+        &mut self,
+        path: &CanvasPath,
+        style: &StrokeParams,
+        paint: &CanvasPaint,
+        st: &DrawState<'_>,
+    ) {
+        if style.width.is_nan() || style.width <= 0.0 || !style.width.is_finite() {
+            return;
+        }
+        let b = path.to_bez();
+        if b.elements().is_empty() {
+            return;
+        }
+        let stroke = style.to_kurbo();
+        self.draw(&Cmd::Stroke(&b, &stroke), paint, st);
+    }
+
+    /// Draws glyph runs (positioned in user space by `text`, then
+    /// `st.transform`), filled or, with `stroke`, stroked.
+    pub fn draw_glyphs(
+        &mut self,
+        runs: &[GlyphRun],
+        text: &Matrix,
+        stroke: Option<&StrokeParams>,
+        paint: &CanvasPaint,
+        st: &DrawState<'_>,
+    ) {
+        if runs.iter().all(|r| r.glyphs.is_empty()) {
+            return;
+        }
+        match stroke {
+            Some(s) => {
+                if s.width.is_nan() || s.width <= 0.0 {
+                    return;
+                }
+                let k = s.to_kurbo();
+                self.draw(&Cmd::Glyphs(runs, text, Some(&k)), paint, st);
+            }
+            None => self.draw(&Cmd::Glyphs(runs, text, None), paint, st),
+        }
+    }
+
+    /// Draws the `src` rectangle `(x, y, w, h)` of `image` into the
+    /// user-space `dst` rectangle.
+    pub fn draw_image(
+        &mut self,
+        image: &CanvasImage,
+        src: [f64; 4],
+        dst: [f64; 4],
+        st: &DrawState<'_>,
+    ) {
+        let s = kurbo::Rect::new(src[0], src[1], src[0] + src[2], src[1] + src[3]);
+        let d = kurbo::Rect::new(dst[0], dst[1], dst[0] + dst[2], dst[1] + dst[3]);
+        if s.width() == 0.0 || s.height() == 0.0 || d.width() == 0.0 || d.height() == 0.0 {
+            return;
+        }
+        // Drawn with an opaque white paint whose alpha is replaced by the
+        // image (see `emit`).
+        self.draw(&Cmd::Image(image, s, d), &CanvasPaint::Solid([1.0; 4]), st);
+    }
+
+    /// `clearRect()`: clears a user-space rectangle (within the clip).
+    pub fn clear_rect(&mut self, x: f64, y: f64, w: f64, h: f64, transform: &Matrix, clip: &Clip) {
+        if self.is_empty() {
+            return;
+        }
+        let rect = CanvasPath {
+            els: vec![
+                PathEl::MoveTo(x, y),
+                PathEl::LineTo(x + w, y),
+                PathEl::LineTo(x + w, y + h),
+                PathEl::LineTo(x, y + h),
+                PathEl::Close,
+            ],
+        }
+        .transformed(transform);
+        let st = DrawState {
+            transform: *transform,
+            alpha: 1.0,
+            op: CompositeOp::DestinationOut,
+            clip,
+            shadow: None,
+            smoothing: Smoothing::Bilinear,
+        };
+        // The whole bitmap: drop everything.
+        if clip.paths.is_empty() && covers_all(&rect, self.width, self.height) {
+            self.clear();
+            return;
+        }
+        self.fill_path(
+            &rect,
+            FillRule::NonZero,
+            &CanvasPaint::Solid([0.0, 0.0, 0.0, 1.0]),
+            &st,
+        );
+    }
+
+    fn draw(&mut self, cmd: &Cmd<'_>, paint: &CanvasPaint, st: &DrawState<'_>) {
+        if self.is_empty() || st.alpha.is_nan() || st.alpha <= 0.0 {
+            return;
+        }
+        if !st.transform.iter().all(|v| v.is_finite()) || invert(&st.transform).is_none() {
+            return;
+        }
+        let shadow = st.shadow.filter(Shadow::visible);
+        if st.op == CompositeOp::SourceOver && shadow.is_none() {
+            let clip = st.clip.paths.clone();
+            let mut resources = std::mem::take(&mut self.resources);
+            let ctx = self.batch();
+            for c in clip.iter() {
+                ctx.set_transform(kurbo::Affine::IDENTITY);
+                ctx.set_fill_rule(fill_rule(c.rule));
+                ctx.push_clip_layer(&c.path.to_bez());
+            }
+            emit(ctx, &mut resources, cmd, paint, st, kurbo::Affine::IDENTITY);
+            for _ in clip.iter() {
+                ctx.pop_layer();
+            }
+            self.resources = resources;
+            self.pending = true;
+            self.touch();
+            return;
+        }
+        self.flush();
+        let (w, h) = (self.width, self.height);
+        let layer = self.render_layer(w, h, |ctx, res| {
+            emit(ctx, res, cmd, paint, st, kurbo::Affine::IDENTITY);
+        });
+        let mask = self.clip_coverage(st.clip);
+        if let Some(sh) = shadow {
+            // The shadow is rendered offset, with room for the blur, so
+            // shapes outside the bitmap still cast it.
+            let sigma = sh.blur / 2.0;
+            let pad = ((sigma * 3.0).ceil() as u32 + 1).min(4096);
+            let (pw, ph) = (w + 2 * pad, h + 2 * pad);
+            if pw <= u32::from(u16::MAX) && ph <= u32::from(u16::MAX) {
+                let (ox, oy) = (sh.offset_x.round(), sh.offset_y.round());
+                let device = kurbo::Affine::translate((f64::from(pad) + ox, f64::from(pad) + oy));
+                let padded = self.render_layer(pw, ph, |ctx, res| {
+                    emit(ctx, res, cmd, paint, st, device);
+                });
+                let s = shadow_layer(&padded, pw, ph, pad, w, h, &sh);
+                composite(&mut self.pixmap, &s, st.op, mask.as_deref());
+            }
+        }
+        composite(&mut self.pixmap, &layer, st.op, mask.as_deref());
+        self.pixmap.set_may_have_transparency(true);
+        self.touch();
+    }
+
+    /// Renders into a fresh transparent layer of `w` × `h`.
+    fn render_layer(
+        &mut self,
+        w: u32,
+        h: u32,
+        f: impl FnOnce(&mut RenderContext, &mut Resources),
+    ) -> Vec<u8> {
+        let (w, h) = (w as u16, h as u16);
+        let mut ctx = RenderContext::new_with(
+            w,
+            h,
+            RenderSettings {
+                level: self.level,
+                num_threads: 0,
+            },
+        );
+        f(&mut ctx, &mut self.resources);
+        ctx.flush();
+        let mut pixmap = Pixmap::new(w, h);
+        ctx.render_with(
+            &mut pixmap,
+            &mut self.resources,
+            RasterizerSettings {
+                target_init: TargetInit::Clear(PColor::TRANSPARENT),
+                ..RasterizerSettings::default()
+            },
+        );
+        pixmap.data_as_u8_slice().to_vec()
+    }
+
+    /// The anti-aliased coverage (0–255 per pixel) of the clip region, or
+    /// `None` when nothing is clipped.
+    fn clip_coverage(&mut self, clip: &Clip) -> Option<Vec<u8>> {
+        if clip.paths.is_empty() {
+            return None;
+        }
+        if let Some((id, m)) = &self.clip_mask
+            && *id == clip.id
+        {
+            return Some(m.clone());
+        }
+        let mut mask: Option<Vec<u8>> = None;
+        for c in clip.paths.iter() {
+            let b = c.path.to_bez();
+            let (w, h) = (self.width, self.height);
+            let layer = self.render_layer(w, h, |ctx, _| {
+                ctx.set_fill_rule(fill_rule(c.rule));
+                ctx.set_paint(PColor::WHITE);
+                ctx.fill_path(&b);
+            });
+            let cov: Vec<u8> = layer.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
+            mask = Some(match mask {
+                None => cov,
+                Some(m) => m.iter().zip(&cov).map(|(&a, &b)| mul255(a, b)).collect(),
+            });
+        }
+        let mask = mask.unwrap_or_default();
+        self.clip_mask = Some((clip.id, mask.clone()));
+        Some(mask)
+    }
+
+    /// `getImageData()`: the non-premultiplied RGBA pixels of a rectangle
+    /// (pixels outside the bitmap are transparent black).
+    pub fn get_image_data(&mut self, x: i64, y: i64, w: u32, h: u32) -> Vec<u8> {
+        self.flush();
+        let mut out = vec![0u8; w as usize * h as usize * 4];
+        let data = self.pixmap.data_as_u8_slice();
+        let (bw, bh) = (i64::from(self.width), i64::from(self.height));
+        for row in 0..i64::from(h) {
+            let sy = y + row;
+            if sy < 0 || sy >= bh {
+                continue;
+            }
+            let x0 = x.max(0);
+            let x1 = (x + i64::from(w)).min(bw);
+            for sx in x0..x1 {
+                let si = ((sy * bw + sx) * 4) as usize;
+                let di = ((row * i64::from(w) + (sx - x)) * 4) as usize;
+                let px = unpremultiply([data[si], data[si + 1], data[si + 2], data[si + 3]]);
+                out[di..di + 4].copy_from_slice(&px);
+            }
+        }
+        out
+    }
+
+    /// `putImageData()`: writes non-premultiplied RGBA `data` (`w` × `h`)
+    /// with its origin at `(dx, dy)`, limited to the dirty rectangle
+    /// `(x, y, w, h)` in data coordinates.
+    #[allow(clippy::too_many_arguments)]
+    pub fn put_image_data(
+        &mut self,
+        data: &[u8],
+        w: u32,
+        h: u32,
+        dx: i64,
+        dy: i64,
+        dirty: (i64, i64, i64, i64),
+    ) {
+        if data.len() < w as usize * h as usize * 4 {
+            return;
+        }
+        self.flush();
+        let (mut x0, mut y0, mut dw, mut dh) = dirty;
+        if dw < 0 {
+            x0 += dw;
+            dw = -dw;
+        }
+        if dh < 0 {
+            y0 += dh;
+            dh = -dh;
+        }
+        let x1 = (x0 + dw).min(i64::from(w));
+        let y1 = (y0 + dh).min(i64::from(h));
+        let x0 = x0.max(0);
+        let y0 = y0.max(0);
+        let (bw, bh) = (i64::from(self.width), i64::from(self.height));
+        let px = self.pixmap.data_as_u8_slice_mut();
+        let mut any = false;
+        for sy in y0..y1 {
+            let ty = dy + sy;
+            if ty < 0 || ty >= bh {
+                continue;
+            }
+            for sx in x0..x1 {
+                let tx = dx + sx;
+                if tx < 0 || tx >= bw {
+                    continue;
+                }
+                let si = ((sy * i64::from(w) + sx) * 4) as usize;
+                let di = ((ty * bw + tx) * 4) as usize;
+                let p = premultiply([data[si], data[si + 1], data[si + 2], data[si + 3]]);
+                px[di..di + 4].copy_from_slice(&p);
+                any = true;
+            }
+        }
+        if any {
+            self.pixmap.set_may_have_transparency(true);
+            self.touch();
+        }
+    }
+
+    /// The pixels as an image for display (non-premultiplied, cached per
+    /// version).
+    pub fn snapshot(&mut self) -> Option<Image> {
+        if self.is_empty() {
+            return None;
+        }
+        self.flush();
+        if let Some((v, i)) = &self.snapshot
+            && *v == self.version
+        {
+            return Some(i.clone());
+        }
+        let data = self.unpremultiplied();
+        let image = Image::from_rgba(RgbaImage {
+            width: self.width,
+            height: self.height,
+            data,
+        });
+        self.snapshot = Some((self.version, image.clone()));
+        Some(image)
+    }
+
+    /// The pixels as a drawable image (premultiplied, cached per version).
+    pub fn as_canvas_image(&mut self) -> Option<CanvasImage> {
+        if self.is_empty() {
+            return None;
+        }
+        self.flush();
+        if let Some((v, i)) = &self.shared
+            && *v == self.version
+        {
+            return Some(i.clone());
+        }
+        let image = CanvasImage::from_premultiplied(
+            self.width,
+            self.height,
+            self.pixmap.data_as_u8_slice().to_vec(),
+        )?;
+        self.shared = Some((self.version, image.clone()));
+        Some(image)
+    }
+
+    /// The non-premultiplied RGBA pixels.
+    pub fn unpremultiplied(&mut self) -> Vec<u8> {
+        self.flush();
+        self.pixmap
+            .data_as_u8_slice()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|&p| unpremultiply(p))
+            .collect()
+    }
+
+    /// Replaces the pixels with premultiplied RGBA8 `data` of the same size
+    /// (`transferFromImageBitmap()`, copies between canvases).
+    pub fn set_premultiplied(&mut self, data: &[u8]) {
+        if data.len() != self.width as usize * self.height as usize * 4 {
+            return;
+        }
+        if let Some(b) = self.batch.as_mut() {
+            b.reset();
+        }
+        self.pending = false;
+        self.pixmap.data_as_u8_slice_mut().copy_from_slice(data);
+        self.pixmap.set_may_have_transparency(true);
+        self.touch();
+    }
+
+    /// Encodes the pixels as PNG.
+    pub fn to_png(&mut self) -> Option<Vec<u8>> {
+        if self.is_empty() {
+            return None;
+        }
+        let data = self.unpremultiplied();
+        RgbaImage {
+            width: self.width,
+            height: self.height,
+            data,
+        }
+        .to_png()
+        .ok()
+    }
+}
+
+fn covers_all(rect: &CanvasPath, w: u32, h: u32) -> bool {
+    // An axis-aligned rectangle containing the whole bitmap.
+    let pts: Vec<(f64, f64)> = rect
+        .els
+        .iter()
+        .filter_map(|e| match *e {
+            PathEl::MoveTo(x, y) | PathEl::LineTo(x, y) => Some((x, y)),
+            _ => None,
+        })
+        .collect();
+    if pts.len() != 4 {
+        return false;
+    }
+    let axis = (pts[0].1 == pts[1].1
+        && pts[1].0 == pts[2].0
+        && pts[2].1 == pts[3].1
+        && pts[3].0 == pts[0].0)
+        || (pts[0].0 == pts[1].0
+            && pts[1].1 == pts[2].1
+            && pts[2].0 == pts[3].0
+            && pts[3].1 == pts[0].1);
+    if !axis {
+        return false;
+    }
+    let xs = pts.iter().map(|p| p.0);
+    let ys = pts.iter().map(|p| p.1);
+    let x0 = xs.clone().fold(f64::INFINITY, f64::min);
+    let x1 = xs.fold(f64::NEG_INFINITY, f64::max);
+    let y0 = ys.clone().fold(f64::INFINITY, f64::min);
+    let y1 = ys.fold(f64::NEG_INFINITY, f64::max);
+    x0 <= 0.0 && y0 <= 0.0 && x1 >= f64::from(w) && y1 >= f64::from(h)
+}
+
+fn fill_rule(r: FillRule) -> Fill {
+    match r {
+        FillRule::NonZero => Fill::NonZero,
+        FillRule::EvenOdd => Fill::EvenOdd,
+    }
+}
+
+fn pcolor(c: Rgba, alpha: f32) -> PColor {
+    PColor::new([c[0], c[1], c[2], (c[3] * alpha).clamp(0.0, 1.0)])
+}
+
+/// Sets the paint (defined in user space mapped by `paint_tf`), or returns
+/// false when nothing is painted. Patterns that do not repeat on an axis
+/// push a clip layer (returned true in the second element; pop it after
+/// drawing).
+fn set_paint(
+    ctx: &mut RenderContext,
+    paint: &CanvasPaint,
+    alpha: f32,
+    paint_tf: kurbo::Affine,
+    geom_tf: kurbo::Affine,
+    smoothing: Smoothing,
+) -> Option<bool> {
+    match paint {
+        CanvasPaint::Solid(c) => {
+            ctx.set_paint(pcolor(*c, alpha));
+            ctx.reset_paint_transform();
+            Some(false)
+        }
+        CanvasPaint::Gradient(g) => {
+            if g.stops.is_empty() {
+                return None;
+            }
+            let mut grad = match g.geometry {
+                GradientGeometry::Linear { x0, y0, x1, y1 } => {
+                    if x0 == x1 && y0 == y1 {
+                        return None;
+                    }
+                    peniko::Gradient::new_linear((x0, y0), (x1, y1))
+                }
+                GradientGeometry::Radial {
+                    x0,
+                    y0,
+                    r0,
+                    x1,
+                    y1,
+                    r1,
+                } => {
+                    if x0 == x1 && y0 == y1 && r0 == r1 {
+                        return None;
+                    }
+                    peniko::Gradient::new_two_point_radial((x0, y0), r0 as f32, (x1, y1), r1 as f32)
+                }
+                GradientGeometry::Conic { .. } => {
+                    peniko::Gradient::new_sweep((0.0, 0.0), 0.0, std::f32::consts::TAU)
+                }
+            };
+            grad.extend = Extend::Pad;
+            grad.interpolation_alpha_space = InterpolationAlphaSpace::Unpremultiplied;
+            let mut stops: Vec<ColorStop> = Vec::with_capacity(g.stops.len().max(2));
+            for &(o, c) in &g.stops {
+                stops.push(ColorStop::from((o.clamp(0.0, 1.0), pcolor(c, alpha))));
+            }
+            if stops.len() == 1 {
+                stops.push(stops[0]);
+            }
+            grad.stops = stops.as_slice().into();
+            ctx.set_paint(grad);
+            let tf = match g.geometry {
+                GradientGeometry::Conic { angle, x, y } => {
+                    paint_tf
+                        * kurbo::Affine::translate((x, y))
+                        * kurbo::Affine::rotate(angle.rem_euclid(std::f64::consts::TAU))
+                }
+                _ => paint_tf,
+            };
+            ctx.set_paint_transform(tf);
+            Some(false)
+        }
+        CanvasPaint::Pattern(p) => {
+            let extend = |r: bool| if r { Extend::Repeat } else { Extend::Pad };
+            let brush = ImageBrush {
+                image: p.image.source.clone(),
+                sampler: ImageSampler {
+                    x_extend: extend(p.repeat_x),
+                    y_extend: extend(p.repeat_y),
+                    quality: smoothing.quality(),
+                    alpha: alpha.clamp(0.0, 1.0),
+                },
+            };
+            let ptf = paint_tf * affine(&p.transform);
+            let clipped = !(p.repeat_x && p.repeat_y);
+            if clipped {
+                // `no-repeat` axes paint nothing outside the image.
+                const FAR: f64 = 1e7;
+                let (w, h) = (f64::from(p.image.width), f64::from(p.image.height));
+                let (x0, x1) = if p.repeat_x { (-FAR, FAR) } else { (0.0, w) };
+                let (y0, y1) = if p.repeat_y { (-FAR, FAR) } else { (0.0, h) };
+                ctx.set_transform(geom_tf * ptf);
+                ctx.set_fill_rule(Fill::NonZero);
+                ctx.push_clip_layer(&kurbo::Rect::new(x0, y0, x1, y1).to_path(0.1));
+                ctx.set_transform(geom_tf);
+            }
+            ctx.set_paint(brush);
+            ctx.set_paint_transform(ptf);
+            Some(clipped)
+        }
+    }
+}
+
+fn emit(
+    ctx: &mut RenderContext,
+    resources: &mut Resources,
+    cmd: &Cmd<'_>,
+    paint: &CanvasPaint,
+    st: &DrawState<'_>,
+    device: kurbo::Affine,
+) {
+    let ctm = affine(&st.transform);
+    let geom_tf = match cmd {
+        Cmd::Fill(..) => kurbo::Affine::IDENTITY,
+        Cmd::Stroke(..) | Cmd::Image(..) => ctm,
+        Cmd::Glyphs(_, text, _) => ctm * affine(text),
+    };
+    // The paint is in user space: geometry space → user space.
+    let paint_tf = geom_tf.inverse() * ctm;
+    let geom_tf = device * geom_tf;
+    ctx.set_transform(geom_tf);
+    if let Cmd::Image(image, s, d) = cmd {
+        let brush = ImageBrush {
+            image: image.source.clone(),
+            sampler: ImageSampler {
+                x_extend: Extend::Pad,
+                y_extend: Extend::Pad,
+                quality: st.smoothing.quality(),
+                alpha: st.alpha.clamp(0.0, 1.0),
+            },
+        };
+        let map = kurbo::Affine::translate((d.x0, d.y0))
+            * kurbo::Affine::scale_non_uniform(d.width() / s.width(), d.height() / s.height())
+            * kurbo::Affine::translate((-s.x0, -s.y0));
+        // Only the part of the source rectangle inside the image is drawn.
+        let (iw, ih) = (f64::from(image.width), f64::from(image.height));
+        let visible = s.intersect(kurbo::Rect::new(0.0, 0.0, iw, ih));
+        if visible.width() <= 0.0 || visible.height() <= 0.0 {
+            return;
+        }
+        let area = map.transform_rect_bbox(visible);
+        ctx.set_fill_rule(Fill::NonZero);
+        ctx.set_paint(brush);
+        ctx.set_paint_transform(map);
+        ctx.fill_rect(&area);
+        ctx.reset_paint_transform();
+        return;
+    }
+    let Some(pushed) = set_paint(ctx, paint, st.alpha, paint_tf, geom_tf, st.smoothing) else {
+        return;
+    };
+    match cmd {
+        Cmd::Fill(path, rule) => {
+            ctx.set_fill_rule(*rule);
+            ctx.fill_path(path);
+        }
+        Cmd::Stroke(path, stroke) => {
+            ctx.set_stroke((*stroke).clone());
+            ctx.stroke_path(path);
+        }
+        Cmd::Glyphs(runs, _, stroke) => {
+            ctx.set_fill_rule(Fill::NonZero);
+            if let Some(s) = stroke {
+                ctx.set_stroke((*s).clone());
+            }
+            for run in runs.iter() {
+                if run.glyphs.is_empty() {
+                    continue;
+                }
+                let font = peniko::FontData::new(run.font.blob().clone(), run.font.index());
+                let (ox, oy) = (run.origin.x, run.origin.y);
+                let glyphs = run.glyphs.iter().map(move |g| vello_cpu::Glyph {
+                    id: g.id,
+                    x: g.x + ox,
+                    y: g.y + oy,
+                });
+                let builder = ctx
+                    .glyph_run(resources, &font)
+                    .font_size(run.size)
+                    .normalized_coords(run.font.normalized_coords())
+                    .hint(false);
+                // Rendering errors only affect individual glyphs.
+                let _ = if stroke.is_some() {
+                    builder.stroke_glyphs(glyphs)
+                } else {
+                    builder.fill_glyphs(glyphs)
+                };
+            }
+        }
+        Cmd::Image(..) => {}
+    }
+    if pushed {
+        ctx.pop_layer();
+    }
+    ctx.reset_paint_transform();
+}
+
+fn mul255(a: u8, b: u8) -> u8 {
+    let t = u32::from(a) * u32::from(b) + 128;
+    (((t >> 8) + t) >> 8) as u8
+}
+
+/// Premultiplies one non-premultiplied pixel.
+pub fn premultiply(p: [u8; 4]) -> [u8; 4] {
+    let a = p[3];
+    match a {
+        255 => p,
+        0 => [0, 0, 0, 0],
+        _ => [mul255(p[0], a), mul255(p[1], a), mul255(p[2], a), a],
+    }
+}
+
+/// Unpremultiplies one premultiplied pixel.
+pub fn unpremultiply(p: [u8; 4]) -> [u8; 4] {
+    let a = u32::from(p[3]);
+    match a {
+        255 => p,
+        0 => [0, 0, 0, 0],
+        _ => {
+            let f = |c: u8| ((u32::from(c) * 255 + a / 2) / a).min(255) as u8;
+            [f(p[0]), f(p[1]), f(p[2]), p[3]]
+        }
+    }
+}
+
+/// The shadow of a layer: its alpha, blurred, offset and coloured.
+fn shadow_layer(layer: &[u8], pw: u32, ph: u32, pad: u32, w: u32, h: u32, sh: &Shadow) -> Vec<u8> {
+    let (pw, ph) = (pw as usize, ph as usize);
+    let mut alpha: Vec<f32> = layer
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| f32::from(p[3]) / 255.0)
+        .collect();
+    // Canvas spec: a Gaussian with standard deviation shadowBlur / 2.
+    let sigma = (sh.blur / 2.0) as f32;
+    if sigma > 0.0 {
+        alpha = blur(&alpha, pw, ph, sigma);
+    }
+    let [r, g, b, a] = sh.color;
+    let (w, h, pad) = (w as usize, h as usize, pad as usize);
+    let mut out = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let k = alpha[(y + pad) * pw + x + pad] * a;
+            if k <= 0.0 {
+                continue;
+            }
+            let i = (y * w + x) * 4;
+            let q = |c: f32| (c * k * 255.0).round().clamp(0.0, 255.0) as u8;
+            out[i] = q(r);
+            out[i + 1] = q(g);
+            out[i + 2] = q(b);
+            out[i + 3] = (k * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    out
+}
+
+/// A separable Gaussian blur of a coverage map.
+fn blur(src: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
+    let radius = (sigma * 3.0).ceil() as usize;
+    let radius = radius.min(w.max(h));
+    let kernel: Vec<f32> = (0..=2 * radius)
+        .map(|i| {
+            let d = i as f32 - radius as f32;
+            (-d * d / (2.0 * sigma * sigma)).exp()
+        })
+        .collect();
+    let sum: f32 = kernel.iter().sum();
+    let kernel: Vec<f32> = kernel.iter().map(|k| k / sum).collect();
+    let mut tmp = vec![0f32; w * h];
+    for y in 0..h {
+        let row = &src[y * w..(y + 1) * w];
+        for x in 0..w {
+            let mut acc = 0.0;
+            for (k, &kv) in kernel.iter().enumerate() {
+                let sx = x as i64 + k as i64 - radius as i64;
+                if sx >= 0 && (sx as usize) < w {
+                    acc += row[sx as usize] * kv;
+                }
+            }
+            tmp[y * w + x] = acc;
+        }
+    }
+    let mut out = vec![0f32; w * h];
+    for x in 0..w {
+        for y in 0..h {
+            let mut acc = 0.0;
+            for (k, &kv) in kernel.iter().enumerate() {
+                let sy = y as i64 + k as i64 - radius as i64;
+                if sy >= 0 && (sy as usize) < h {
+                    acc += tmp[sy as usize * w + x] * kv;
+                }
+            }
+            out[y * w + x] = acc;
+        }
+    }
+    out
+}
+
+/// Composites a premultiplied `src` layer onto `dst` with `op`, limited to
+/// the clip coverage `mask` (both the size of `dst`).
+fn composite(dst: &mut Pixmap, src: &[u8], op: CompositeOp, mask: Option<&[u8]>) {
+    let unbounded = op.unbounded();
+    let d = dst.data_as_u8_slice_mut();
+    for (i, (dp, sp)) in d
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(src.as_chunks::<4>().0)
+        .enumerate()
+    {
+        let cov = mask.map_or(255, |m| m[i]);
+        if cov == 0 || (!unbounded && sp[3] == 0) {
+            continue;
+        }
+        let s = [
+            f32::from(sp[0]) / 255.0,
+            f32::from(sp[1]) / 255.0,
+            f32::from(sp[2]) / 255.0,
+            f32::from(sp[3]) / 255.0,
+        ];
+        let b = [
+            f32::from(dp[0]) / 255.0,
+            f32::from(dp[1]) / 255.0,
+            f32::from(dp[2]) / 255.0,
+            f32::from(dp[3]) / 255.0,
+        ];
+        let mut r = composite_px(s, b, op);
+        if cov < 255 {
+            let k = f32::from(cov) / 255.0;
+            for c in 0..4 {
+                r[c] = b[c] + (r[c] - b[c]) * k;
+            }
+        }
+        for c in 0..4 {
+            dp[c] = (r[c] * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+        // Keep the premultiplied invariant.
+        let a = dp[3];
+        for v in &mut dp[..3] {
+            *v = (*v).min(a);
+        }
+    }
+}
+
+/// One premultiplied pixel `s` composited onto `b`.
+fn composite_px(s: [f32; 4], b: [f32; 4], op: CompositeOp) -> [f32; 4] {
+    use CompositeOp as C;
+    let (sa, ba) = (s[3], b[3]);
+    let pd = |fa: f32, fb: f32| {
+        [
+            s[0] * fa + b[0] * fb,
+            s[1] * fa + b[1] * fb,
+            s[2] * fa + b[2] * fb,
+            sa * fa + ba * fb,
+        ]
+    };
+    match op {
+        C::SourceOver => pd(1.0, 1.0 - sa),
+        C::Clear => [0.0; 4],
+        C::SourceIn => pd(ba, 0.0),
+        C::SourceOut => pd(1.0 - ba, 0.0),
+        C::SourceAtop => pd(ba, 1.0 - sa),
+        C::DestinationOver => pd(1.0 - ba, 1.0),
+        C::DestinationIn => pd(0.0, sa),
+        C::DestinationOut => pd(0.0, 1.0 - sa),
+        C::DestinationAtop => pd(1.0 - ba, sa),
+        C::Copy => s,
+        C::Xor => pd(1.0 - ba, 1.0 - sa),
+        C::Lighter => {
+            let r = pd(1.0, 1.0);
+            [r[0].min(1.0), r[1].min(1.0), r[2].min(1.0), r[3].min(1.0)]
+        }
+        _ => {
+            // Blending (Compositing and Blending 1 §5.8, source-over).
+            let un = |p: [f32; 4]| {
+                if p[3] > 0.0 {
+                    [p[0] / p[3], p[1] / p[3], p[2] / p[3]]
+                } else {
+                    [0.0; 3]
+                }
+            };
+            let cs = un(s);
+            let cb = un(b);
+            let mixed = blend(op, cb, cs);
+            let ao = sa + ba * (1.0 - sa);
+            let mut out = [0.0; 4];
+            for c in 0..3 {
+                out[c] = s[c] * (1.0 - ba) + b[c] * (1.0 - sa) + sa * ba * mixed[c].clamp(0.0, 1.0);
+            }
+            out[3] = ao;
+            out
+        }
+    }
+}
+
+fn lum(c: [f32; 3]) -> f32 {
+    0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]
+}
+
+fn clip_color(c: [f32; 3]) -> [f32; 3] {
+    let l = lum(c);
+    let n = c[0].min(c[1]).min(c[2]);
+    let x = c[0].max(c[1]).max(c[2]);
+    let mut c = c;
+    if n < 0.0 {
+        for v in &mut c {
+            *v = l + (*v - l) * l / (l - n);
+        }
+    }
+    if x > 1.0 {
+        for v in &mut c {
+            *v = l + (*v - l) * (1.0 - l) / (x - l);
+        }
+    }
+    c
+}
+
+fn set_lum(c: [f32; 3], l: f32) -> [f32; 3] {
+    let d = l - lum(c);
+    clip_color([c[0] + d, c[1] + d, c[2] + d])
+}
+
+fn sat(c: [f32; 3]) -> f32 {
+    c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2])
+}
+
+fn set_sat(c: [f32; 3], s: f32) -> [f32; 3] {
+    let mut idx = [0usize, 1, 2];
+    idx.sort_by(|&a, &b| c[a].total_cmp(&c[b]));
+    let (mn, md, mx) = (idx[0], idx[1], idx[2]);
+    let mut out = [0.0; 3];
+    if c[mx] > c[mn] {
+        out[md] = (c[md] - c[mn]) * s / (c[mx] - c[mn]);
+        out[mx] = s;
+    }
+    out[mn] = 0.0;
+    out
+}
+
+fn blend(op: CompositeOp, cb: [f32; 3], cs: [f32; 3]) -> [f32; 3] {
+    use CompositeOp as C;
+    let sep = |f: &dyn Fn(f32, f32) -> f32| [f(cb[0], cs[0]), f(cb[1], cs[1]), f(cb[2], cs[2])];
+    let hard_light = |b: f32, s: f32| {
+        if s <= 0.5 {
+            b * 2.0 * s
+        } else {
+            let s2 = 2.0 * s - 1.0;
+            b + s2 - b * s2
+        }
+    };
+    match op {
+        C::Multiply => sep(&|b, s| b * s),
+        C::Screen => sep(&|b, s| b + s - b * s),
+        C::Overlay => sep(&|b, s| hard_light(s, b)),
+        C::Darken => sep(&|b, s| b.min(s)),
+        C::Lighten => sep(&|b, s| b.max(s)),
+        C::ColorDodge => sep(&|b, s| {
+            if b == 0.0 {
+                0.0
+            } else if s >= 1.0 {
+                1.0
+            } else {
+                (b / (1.0 - s)).min(1.0)
+            }
+        }),
+        C::ColorBurn => sep(&|b, s| {
+            if b >= 1.0 {
+                1.0
+            } else if s <= 0.0 {
+                0.0
+            } else {
+                1.0 - ((1.0 - b) / s).min(1.0)
+            }
+        }),
+        C::HardLight => sep(&hard_light),
+        C::SoftLight => sep(&|b, s| {
+            if s <= 0.5 {
+                b - (1.0 - 2.0 * s) * b * (1.0 - b)
+            } else {
+                let d = if b <= 0.25 {
+                    ((16.0 * b - 12.0) * b + 4.0) * b
+                } else {
+                    b.sqrt()
+                };
+                b + (2.0 * s - 1.0) * (d - b)
+            }
+        }),
+        C::Difference => sep(&|b, s| (b - s).abs()),
+        C::Exclusion => sep(&|b, s| b + s - 2.0 * b * s),
+        C::Hue => set_lum(set_sat(cs, sat(cb)), lum(cb)),
+        C::Saturation => set_lum(set_sat(cb, sat(cs)), lum(cb)),
+        C::Color => set_lum(cs, lum(cb)),
+        C::Luminosity => set_lum(cb, lum(cs)),
+        _ => cs,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn st(clip: &Clip) -> DrawState<'_> {
+        DrawState {
+            transform: IDENTITY,
+            alpha: 1.0,
+            op: CompositeOp::SourceOver,
+            clip,
+            shadow: None,
+            smoothing: Smoothing::Bilinear,
+        }
+    }
+
+    fn rect(x: f64, y: f64, w: f64, h: f64) -> CanvasPath {
+        CanvasPath {
+            els: vec![
+                PathEl::MoveTo(x, y),
+                PathEl::LineTo(x + w, y),
+                PathEl::LineTo(x + w, y + h),
+                PathEl::LineTo(x, y + h),
+                PathEl::Close,
+            ],
+        }
+    }
+
+    fn px(s: &mut CanvasSurface, x: i64, y: i64) -> [u8; 4] {
+        let d = s.get_image_data(x, y, 1, 1);
+        [d[0], d[1], d[2], d[3]]
+    }
+
+    #[test]
+    fn fill_and_read_back() {
+        let mut s = CanvasSurface::new(100, 50).unwrap();
+        let clip = Clip::default();
+        s.fill_path(
+            &rect(0.0, 0.0, 50.0, 50.0),
+            FillRule::NonZero,
+            &CanvasPaint::Solid([0.0, 1.0, 0.0, 1.0]),
+            &st(&clip),
+        );
+        assert_eq!(px(&mut s, 25, 25), [0, 255, 0, 255]);
+        assert_eq!(px(&mut s, 75, 25), [0, 0, 0, 0]);
+        assert_eq!(px(&mut s, -5, 25), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn composite_copy_clears_outside_the_shape() {
+        let mut s = CanvasSurface::new(100, 50).unwrap();
+        let clip = Clip::default();
+        let all = rect(0.0, 0.0, 100.0, 50.0);
+        s.fill_path(
+            &all,
+            FillRule::NonZero,
+            &CanvasPaint::Solid([1.0, 0.0, 0.0, 1.0]),
+            &st(&clip),
+        );
+        let mut copy = st(&clip);
+        copy.op = CompositeOp::Copy;
+        s.fill_path(
+            &rect(0.0, 0.0, 50.0, 50.0),
+            FillRule::NonZero,
+            &CanvasPaint::Solid([0.0, 1.0, 0.0, 1.0]),
+            &copy,
+        );
+        assert_eq!(px(&mut s, 25, 25), [0, 255, 0, 255]);
+        assert_eq!(px(&mut s, 75, 25), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn clip_limits_drawing() {
+        let mut s = CanvasSurface::new(100, 50).unwrap();
+        let clip = Clip {
+            id: 1,
+            paths: Arc::new(vec![ClipPath {
+                path: rect(0.0, 0.0, 50.0, 50.0),
+                rule: FillRule::NonZero,
+            }]),
+        };
+        s.fill_path(
+            &rect(0.0, 0.0, 100.0, 50.0),
+            FillRule::NonZero,
+            &CanvasPaint::Solid([0.0, 1.0, 0.0, 1.0]),
+            &st(&clip),
+        );
+        assert_eq!(px(&mut s, 25, 25), [0, 255, 0, 255]);
+        assert_eq!(px(&mut s, 75, 25), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn put_get_round_trip() {
+        let mut s = CanvasSurface::new(4, 4).unwrap();
+        let data = [10u8, 20, 30, 255].repeat(4);
+        s.put_image_data(&data, 2, 2, 1, 1, (0, 0, 2, 2));
+        assert_eq!(px(&mut s, 1, 1), [10, 20, 30, 255]);
+        assert_eq!(px(&mut s, 0, 0), [0, 0, 0, 0]);
+        let png = s.to_png().unwrap();
+        let back = RgbaImage::from_png(&png).unwrap();
+        assert_eq!(back.pixel(2, 2), [10, 20, 30, 255]);
+    }
+
+    #[test]
+    fn contains_and_stroke_contains() {
+        let r = rect(10.0, 10.0, 20.0, 20.0);
+        assert!(r.contains(15.0, 15.0, FillRule::NonZero));
+        assert!(!r.contains(5.0, 15.0, FillRule::NonZero));
+        let style = StrokeParams {
+            width: 4.0,
+            ..StrokeParams::default()
+        };
+        assert!(r.stroke_contains(11.0, 20.0, &style));
+        assert!(!r.stroke_contains(20.0, 20.0, &style));
+    }
+
+    #[test]
+    fn blend_multiply() {
+        let r = composite_px(
+            [0.5, 0.5, 0.5, 1.0],
+            [1.0, 0.0, 0.0, 1.0],
+            CompositeOp::Multiply,
+        );
+        assert!((r[0] - 0.5).abs() < 1e-6 && r[1] == 0.0 && r[3] == 1.0);
+    }
+}

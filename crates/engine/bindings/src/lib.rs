@@ -22,6 +22,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod canvas;
 pub mod compat;
 pub mod cookies;
 pub mod crypto;
@@ -106,6 +107,8 @@ fn install_with(
         view: std::cell::RefCell::new(None),
         custom: std::cell::RefCell::new(Default::default()),
         undo: std::cell::RefCell::new(Default::default()),
+        canvases: std::cell::RefCell::new(Default::default()),
+        canvas_dirty: std::cell::Cell::new(false),
     });
     vm.embedder = Some(env.clone());
     vm.gc_hooks = Some(Box::new(rt::gc::DomGc::new(&env)));

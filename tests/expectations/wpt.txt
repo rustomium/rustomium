@@ -85,6 +85,8 @@ IndexedDB/structured-clone.any.html#DOMPointReadOnly: [object Object]
 IndexedDB/structured-clone.any.html#DOMRect: [object Object]
 IndexedDB/structured-clone.any.html#DOMRectReadOnly: [object Object]
 IndexedDB/structured-clone.any.html#Float16Array: -Infinity,-1.5,-1,-0.5,0,0.5,1,1.5,Infinity,NaN
+IndexedDB/structured-clone.any.html#ImageData: [object ImageData]
+IndexedDB/structured-clone.any.html#object: null (2)
 IndexedDB/transaction-abort-index-metadata-revert.any.html#Created indexes get marked as deleted after their transaction aborts
 IndexedDB/transaction-abort-index-metadata-revert.any.html#Created stores get their indexes marked as deleted after the transaction that created them aborts
 IndexedDB/transaction-abort-multiple-metadata-revert.any.html#Deleted indexes in newly created stores are still marked as deleted after the transaction aborts
@@ -42557,6 +42559,1083 @@ html/browsers/windows/targeting-cross-origin-nested-browsing-contexts.html
 html/browsers/windows/targeting-cross-origin-nested-browsing-contexts.html#Targeting nested browsing contexts
 html/browsers/windows/targeting-with-embedded-null-in-target.html
 html/browsers/windows/targeting-with-embedded-null-in-target.html#Targeting with embedded null in target
+html/canvas/element/2d.text-root-font-relative-units.html#font: em still resolves against the canvas element
+html/canvas/element/2d.text-root-font-relative-units.html#font: rcap resolves against the root element
+html/canvas/element/2d.text-root-font-relative-units.html#font: rch resolves against the root element
+html/canvas/element/2d.text-root-font-relative-units.html#font: re-setting the same rem font string picks up the new root font-size
+html/canvas/element/2d.text-root-font-relative-units.html#font: rem is unaffected by the canvas element font-size
+html/canvas/element/2d.text-root-font-relative-units.html#font: rem picks up a pending root font-size change
+html/canvas/element/2d.text-root-font-relative-units.html#font: rem resolves against the root element, not the canvas element
+html/canvas/element/2d.text-root-font-relative-units.html#font: rem tracks a change to the root font-size
+html/canvas/element/2d.text-root-font-relative-units.html#font: rex resolves against the root element
+html/canvas/element/2d.text-root-font-relative-units.html#font: ric resolves against the root element
+html/canvas/element/2d.text-root-font-relative-units.html#font: save and restore keep the root-resolved font of each saved state
+html/canvas/element/canvas-host/2d.canvas.host.size.attributes.parse.decimal.html#Parsing of non-negative integers
+html/canvas/element/canvas-host/2d.canvas.host.size.attributes.parse.em.html#Parsing of non-negative integers
+html/canvas/element/canvas-host/2d.canvas.host.size.attributes.parse.exp.html#Parsing of non-negative integers
+html/canvas/element/canvas-host/2d.canvas.host.size.attributes.parse.hex.html#Parsing of non-negative integers
+html/canvas/element/canvas-host/2d.canvas.host.size.attributes.parse.octal.html#Parsing of non-negative integers
+html/canvas/element/canvas-host/2d.canvas.host.size.attributes.parse.percent.html#Parsing of non-negative integers
+html/canvas/element/canvas-host/2d.canvas.host.size.attributes.parse.plus.html#Parsing of non-negative integers
+html/canvas/element/canvas-host/2d.canvas.host.size.attributes.parse.space.html#Parsing of non-negative integers
+html/canvas/element/canvas-host/2d.canvas.host.size.attributes.parse.trailingjunk.html#Parsing of non-negative integers
+html/canvas/element/canvas-host/2d.canvas.host.size.attributes.parse.whitespace.html#Parsing of non-negative integers
+html/canvas/element/canvas-host/2d.canvas.host.size.attributes.parse.zero.html#Parsing of non-negative integers
+html/canvas/element/canvas-host/2d.canvas.host.size.attributes.setAttribute.decimal.html#Parsing of non-negative integers in setAttribute
+html/canvas/element/canvas-host/2d.canvas.host.size.attributes.setAttribute.em.html#Parsing of non-negative integers in setAttribute
+html/canvas/element/canvas-host/2d.canvas.host.size.attributes.setAttribute.exp.html#Parsing of non-negative integers in setAttribute
+html/canvas/element/canvas-host/2d.canvas.host.size.attributes.setAttribute.hex.html#Parsing of non-negative integers in setAttribute
+html/canvas/element/canvas-host/2d.canvas.host.size.attributes.setAttribute.octal.html#Parsing of non-negative integers in setAttribute
+html/canvas/element/canvas-host/2d.canvas.host.size.attributes.setAttribute.percent.html#Parsing of non-negative integers in setAttribute
+html/canvas/element/canvas-host/2d.canvas.host.size.attributes.setAttribute.plus.html#Parsing of non-negative integers in setAttribute
+html/canvas/element/canvas-host/2d.canvas.host.size.attributes.setAttribute.space.html#Parsing of non-negative integers in setAttribute
+html/canvas/element/canvas-host/2d.canvas.host.size.attributes.setAttribute.trailingjunk.html#Parsing of non-negative integers in setAttribute
+html/canvas/element/canvas-host/2d.canvas.host.size.attributes.setAttribute.whitespace.html#Parsing of non-negative integers in setAttribute
+html/canvas/element/canvas-host/2d.canvas.host.size.attributes.setAttribute.zero.html#Parsing of non-negative integers in setAttribute
+html/canvas/element/color-type/2d.color.type.u8p3.to.u8srgb.to.u8p3.html#test srgb unorm8 canvas storing 8-bit display-p3 data accurately
+html/canvas/element/color-type/2d.color.type.u8srgb.to.u8p3.to.u8srgb.html#test display-p3 unorm8 canvas not storing 8-bit srgb data accurately
+html/canvas/element/compositing/2d.composite.canvas.clear.html#Canvas test: 2d.composite.canvas.clear
+html/canvas/element/compositing/2d.composite.canvas.copy.html#Canvas test: 2d.composite.canvas.copy
+html/canvas/element/compositing/2d.composite.canvas.destination-atop.html#Canvas test: 2d.composite.canvas.destination-atop
+html/canvas/element/compositing/2d.composite.canvas.destination-in.html#Canvas test: 2d.composite.canvas.destination-in
+html/canvas/element/compositing/2d.composite.canvas.destination-out.html#Canvas test: 2d.composite.canvas.destination-out
+html/canvas/element/compositing/2d.composite.canvas.destination-over.html#Canvas test: 2d.composite.canvas.destination-over
+html/canvas/element/compositing/2d.composite.canvas.lighter.html#Canvas test: 2d.composite.canvas.lighter
+html/canvas/element/compositing/2d.composite.canvas.source-atop.html#Canvas test: 2d.composite.canvas.source-atop
+html/canvas/element/compositing/2d.composite.canvas.source-in.html#Canvas test: 2d.composite.canvas.source-in
+html/canvas/element/compositing/2d.composite.canvas.source-out.html#Canvas test: 2d.composite.canvas.source-out
+html/canvas/element/compositing/2d.composite.canvas.source-over.html#Canvas test: 2d.composite.canvas.source-over
+html/canvas/element/compositing/2d.composite.canvas.xor.html#Canvas test: 2d.composite.canvas.xor
+html/canvas/element/compositing/2d.composite.globalAlpha.image.html#Canvas test: 2d.composite.globalAlpha.image
+html/canvas/element/compositing/2d.composite.globalAlpha.imagepattern.html#Canvas test: 2d.composite.globalAlpha.imagepattern
+html/canvas/element/compositing/2d.composite.image.clear.html#Canvas test: 2d.composite.image.clear
+html/canvas/element/compositing/2d.composite.image.copy.html#Canvas test: 2d.composite.image.copy
+html/canvas/element/compositing/2d.composite.image.destination-atop.html#Canvas test: 2d.composite.image.destination-atop
+html/canvas/element/compositing/2d.composite.image.destination-in.html#Canvas test: 2d.composite.image.destination-in
+html/canvas/element/compositing/2d.composite.image.destination-out.html#Canvas test: 2d.composite.image.destination-out
+html/canvas/element/compositing/2d.composite.image.destination-over.html#Canvas test: 2d.composite.image.destination-over
+html/canvas/element/compositing/2d.composite.image.lighter.html#Canvas test: 2d.composite.image.lighter
+html/canvas/element/compositing/2d.composite.image.source-atop.html#Canvas test: 2d.composite.image.source-atop
+html/canvas/element/compositing/2d.composite.image.source-in.html#Canvas test: 2d.composite.image.source-in
+html/canvas/element/compositing/2d.composite.image.source-out.html#Canvas test: 2d.composite.image.source-out
+html/canvas/element/compositing/2d.composite.image.source-over.html#Canvas test: 2d.composite.image.source-over
+html/canvas/element/compositing/2d.composite.image.xor.html#Canvas test: 2d.composite.image.xor
+html/canvas/element/compositing/2d.composite.uncovered.image.copy.html#drawImage() draws pixels not covered by the source object as (0,0,0,0), and does not leave the pixels unchanged.
+html/canvas/element/compositing/2d.composite.uncovered.image.destination-atop.html#drawImage() draws pixels not covered by the source object as (0,0,0,0), and does not leave the pixels unchanged.
+html/canvas/element/compositing/2d.composite.uncovered.image.destination-in.html#drawImage() draws pixels not covered by the source object as (0,0,0,0), and does not leave the pixels unchanged.
+html/canvas/element/compositing/2d.composite.uncovered.image.source-in.html#drawImage() draws pixels not covered by the source object as (0,0,0,0), and does not leave the pixels unchanged.
+html/canvas/element/compositing/2d.composite.uncovered.image.source-out.html#drawImage() draws pixels not covered by the source object as (0,0,0,0), and does not leave the pixels unchanged.
+html/canvas/element/compositing/2d.composite.uncovered.pattern.copy.html#Pattern fill() draws pixels not covered by the source object as (0,0,0,0), and does not leave the pixels unchanged.
+html/canvas/element/compositing/2d.composite.uncovered.pattern.destination-atop.html#Pattern fill() draws pixels not covered by the source object as (0,0,0,0), and does not leave the pixels unchanged.
+html/canvas/element/compositing/2d.composite.uncovered.pattern.destination-in.html#Pattern fill() draws pixels not covered by the source object as (0,0,0,0), and does not leave the pixels unchanged.
+html/canvas/element/compositing/2d.composite.uncovered.pattern.source-in.html#Pattern fill() draws pixels not covered by the source object as (0,0,0,0), and does not leave the pixels unchanged.
+html/canvas/element/compositing/2d.composite.uncovered.pattern.source-out.html#Pattern fill() draws pixels not covered by the source object as (0,0,0,0), and does not leave the pixels unchanged.
+html/canvas/element/drawing-images-to-the-canvas/2d.drawImage.3arg.html#Canvas test: 2d.drawImage.3arg
+html/canvas/element/drawing-images-to-the-canvas/2d.drawImage.5arg.html#Canvas test: 2d.drawImage.5arg
+html/canvas/element/drawing-images-to-the-canvas/2d.drawImage.9arg.basic.html#Canvas test: 2d.drawImage.9arg.basic
+html/canvas/element/drawing-images-to-the-canvas/2d.drawImage.9arg.destpos.html#Canvas test: 2d.drawImage.9arg.destpos
+html/canvas/element/drawing-images-to-the-canvas/2d.drawImage.9arg.destsize.html#Canvas test: 2d.drawImage.9arg.destsize
+html/canvas/element/drawing-images-to-the-canvas/2d.drawImage.9arg.sourcepos.html#Canvas test: 2d.drawImage.9arg.sourcepos
+html/canvas/element/drawing-images-to-the-canvas/2d.drawImage.9arg.sourcesize.html#Canvas test: 2d.drawImage.9arg.sourcesize
+html/canvas/element/drawing-images-to-the-canvas/2d.drawImage.alpha.html#Canvas test: 2d.drawImage.alpha
+html/canvas/element/drawing-images-to-the-canvas/2d.drawImage.animated.gif.html#drawImage() of an animated GIF draws the first frame
+html/canvas/element/drawing-images-to-the-canvas/2d.drawImage.broken.html#Canvas test: 2d.drawImage.broken
+html/canvas/element/drawing-images-to-the-canvas/2d.drawImage.clip.html#Canvas test: 2d.drawImage.clip
+html/canvas/element/drawing-images-to-the-canvas/2d.drawImage.composite.html#Canvas test: 2d.drawImage.composite
+html/canvas/element/drawing-images-to-the-canvas/2d.drawImage.detachedcanvas.html#drawImage with detached OffscreenCanvas as the source should throw exception
+html/canvas/element/drawing-images-to-the-canvas/2d.drawImage.floatsource.html#Canvas test: 2d.drawImage.floatsource
+html/canvas/element/drawing-images-to-the-canvas/2d.drawImage.negativedest.html#Negative destination width/height represents the correct rectangle
+html/canvas/element/drawing-images-to-the-canvas/2d.drawImage.negativedir.html#Negative dimensions do not affect the direction of the image
+html/canvas/element/drawing-images-to-the-canvas/2d.drawImage.negativesource.html#Negative source width/height represents the correct rectangle
+html/canvas/element/drawing-images-to-the-canvas/2d.drawImage.nonexistent.html#Canvas test: 2d.drawImage.nonexistent
+html/canvas/element/drawing-images-to-the-canvas/2d.drawImage.nonfinite.html#drawImage() with Infinity/NaN is ignored
+html/canvas/element/drawing-images-to-the-canvas/2d.drawImage.nowrap.html#Stretched images do not get pixels wrapping around the edges
+html/canvas/element/drawing-images-to-the-canvas/2d.drawImage.path.html#Canvas test: 2d.drawImage.path
+html/canvas/element/drawing-images-to-the-canvas/2d.drawImage.svg.html
+html/canvas/element/drawing-images-to-the-canvas/2d.drawImage.svg.html#drawImage() of an SVG image
+html/canvas/element/drawing-images-to-the-canvas/2d.drawImage.transform.html#Canvas test: 2d.drawImage.transform
+html/canvas/element/drawing-images-to-the-canvas/2d.drawImage.zerosource.html#drawImage with zero-sized source rectangle draws nothing without exception
+html/canvas/element/drawing-images-to-the-canvas/2d.drawImage.zerosource.image.html
+html/canvas/element/drawing-images-to-the-canvas/2d.drawImage.zerosource.image.html#drawImage with zero-sized source rectangle from image draws nothing without exception
+html/canvas/element/fill-and-stroke-styles/2d.fillStyle.CSSHSL.html#CSSHSL works as color input
+html/canvas/element/fill-and-stroke-styles/2d.fillStyle.CSSRGB.html#CSSRGB works as color input
+html/canvas/element/fill-and-stroke-styles/2d.fillStyle.colorObject.html#ctx.fillStyle works with color objects
+html/canvas/element/fill-and-stroke-styles/2d.fillStyle.colorObject.transparency.html#ctx.fillStyle with color objects has transparency
+html/canvas/element/fill-and-stroke-styles/2d.fillStyle.colormix.currentcolor.html#color-mix works as color input with currentcolor
+html/canvas/element/fill-and-stroke-styles/2d.fillStyle.colormix.html#color-mix works as color input
+html/canvas/element/fill-and-stroke-styles/2d.fillStyle.parse.current.basic.html#currentColor is computed from the canvas element
+html/canvas/element/fill-and-stroke-styles/2d.fillStyle.parse.current.changed.html#currentColor is computed when the attribute is set, not when it is painted
+html/canvas/element/fill-and-stroke-styles/2d.fillStyle.parse.current.inherited.html#currentColor should take into account color inherited from ancestor elements
+html/canvas/element/fill-and-stroke-styles/2d.fillStyle.parse.current.notcached.html#Setting fillStyle to currentColor always re-computes it
+html/canvas/element/fill-and-stroke-styles/2d.fillStyle.parse.current.stylesheet.html#currentColor should take into account color set by CSS stylesheet
+html/canvas/element/fill-and-stroke-styles/2d.fillStyle.relativecolor.currentcolor.html#Relative color works as color input with currentcolor
+html/canvas/element/fill-and-stroke-styles/2d.fillStyle.relativecolor.html#Relative color works as color input
+html/canvas/element/fill-and-stroke-styles/2d.gradient.colormix.html#color-mix works as CanvasGradient color input
+html/canvas/element/fill-and-stroke-styles/2d.gradient.relativecolor.html#Relative color works as CanvasGradient color input
+html/canvas/element/fill-and-stroke-styles/2d.pattern.animated.gif.html#createPattern() of an animated GIF draws the first frame
+html/canvas/element/fill-and-stroke-styles/2d.pattern.basic.image.html#Canvas test: 2d.pattern.basic.image
+html/canvas/element/fill-and-stroke-styles/2d.pattern.basic.type.html#Canvas test: 2d.pattern.basic.type
+html/canvas/element/fill-and-stroke-styles/2d.pattern.crosscanvas.html#Canvas test: 2d.pattern.crosscanvas
+html/canvas/element/fill-and-stroke-styles/2d.pattern.image.broken.html#Canvas test: 2d.pattern.image.broken
+html/canvas/element/fill-and-stroke-styles/2d.pattern.image.nonexistent.html#Canvas test: 2d.pattern.image.nonexistent
+html/canvas/element/fill-and-stroke-styles/2d.pattern.modify.image1.html
+html/canvas/element/fill-and-stroke-styles/2d.pattern.modify.image1.html#Canvas test: 2d.pattern.modify.image1
+html/canvas/element/fill-and-stroke-styles/2d.pattern.modify.image2.html
+html/canvas/element/fill-and-stroke-styles/2d.pattern.modify.image2.html#Canvas test: 2d.pattern.modify.image2
+html/canvas/element/fill-and-stroke-styles/2d.pattern.paint.norepeat.basic.html#Canvas test: 2d.pattern.paint.norepeat.basic
+html/canvas/element/fill-and-stroke-styles/2d.pattern.paint.norepeat.coord1.html#Canvas test: 2d.pattern.paint.norepeat.coord1
+html/canvas/element/fill-and-stroke-styles/2d.pattern.paint.norepeat.coord2.html#Canvas test: 2d.pattern.paint.norepeat.coord2
+html/canvas/element/fill-and-stroke-styles/2d.pattern.paint.orientation.image.html#Image patterns do not get flipped when painted
+html/canvas/element/fill-and-stroke-styles/2d.pattern.paint.repeat.basic.html#Canvas test: 2d.pattern.paint.repeat.basic
+html/canvas/element/fill-and-stroke-styles/2d.pattern.paint.repeat.coord1.html#Canvas test: 2d.pattern.paint.repeat.coord1
+html/canvas/element/fill-and-stroke-styles/2d.pattern.paint.repeat.coord2.html#Canvas test: 2d.pattern.paint.repeat.coord2
+html/canvas/element/fill-and-stroke-styles/2d.pattern.paint.repeat.coord3.html#Canvas test: 2d.pattern.paint.repeat.coord3
+html/canvas/element/fill-and-stroke-styles/2d.pattern.paint.repeat.outside.html#Canvas test: 2d.pattern.paint.repeat.outside
+html/canvas/element/fill-and-stroke-styles/2d.pattern.paint.repeatx.basic.html#Canvas test: 2d.pattern.paint.repeatx.basic
+html/canvas/element/fill-and-stroke-styles/2d.pattern.paint.repeaty.basic.html#Canvas test: 2d.pattern.paint.repeaty.basic
+html/canvas/element/fill-and-stroke-styles/2d.pattern.repeat.empty.html#Canvas test: 2d.pattern.repeat.empty
+html/canvas/element/fill-and-stroke-styles/2d.pattern.svgimage.nonexistent.html#Canvas test: 2d.pattern.svgimage.nonexistent
+html/canvas/element/fill-and-stroke-styles/2d.strokeStyle.colorObject.html#ctx.strokeStyle works with color objects
+html/canvas/element/fill-and-stroke-styles/2d.strokeStyle.colorObject.transparency.html#ctx.strokeStyle with color objects has transparency
+html/canvas/element/fill-and-stroke-styles/2d.strokeStyle.colormix.html#color-mix works as color input
+html/canvas/element/fill-and-stroke-styles/2d.strokeStyle.parse.current.notcached.html#Setting strokeStyle to currentColor always re-computes it
+html/canvas/element/fill-and-stroke-styles/2d.strokeStyle.relativecolor.html#Relative color works as color input
+html/canvas/element/filters/2d.filter.canvasFilterObject.blur.exceptions.tentative.html#Test exceptions on gaussianBlur filter
+html/canvas/element/filters/2d.filter.canvasFilterObject.colorMatrix.tentative.html#Test the functionality of ColorMatrix filters
+html/canvas/element/filters/2d.filter.canvasFilterObject.convolveMatrix.exceptions.tentative.html#Test exceptions on CanvasFilter() convolveMatrix
+html/canvas/element/filters/2d.filter.canvasFilterObject.dropShadow.exceptions.tentative.html#Test exceptions on CanvasFilter() dropShadow object
+html/canvas/element/filters/2d.filter.canvasFilterObject.tentative.html#Test CanvasFilter() object
+html/canvas/element/filters/2d.filter.canvasFilterObject.turbulence.inputTypes.tentative.html#Test exceptions on CanvasFilter() turbulence object
+html/canvas/element/filters/2d.filter.layers.colorMatrix.tentative.html#Test the functionality of ColorMatrix filters
+html/canvas/element/filters/2d.filter.layers.convolveMatrix.exceptions.tentative.html#Test exceptions on CanvasFilter() convolveMatrix
+html/canvas/element/filters/2d.filter.layers.dropShadow.exceptions.tentative.html#Test exceptions on CanvasFilter() dropShadow object
+html/canvas/element/filters/2d.filter.layers.turbulence.inputTypes.tentative.html#Test exceptions on CanvasFilter() turbulence object
+html/canvas/element/filters/2d.filter.value.html#test if ctx.filter works correctly
+html/canvas/element/layers/2d.layer.beginLayer-options.tentative.html#Checks beginLayer works for different option parameter values
+html/canvas/element/layers/2d.layer.ctm.getTransform.html#Tests getTransform inside layers.
+html/canvas/element/layers/2d.layer.exceptions-are-no-op.tentative.html#Checks that the context state is left unchanged if beginLayer throws.
+html/canvas/element/layers/2d.layer.invalid-calls.beginLayer-reset-endLayer.html#Raises exception on beginLayer() + reset() + endLayer().
+html/canvas/element/layers/2d.layer.invalid-calls.beginLayer-restore.html#Raises exception on beginLayer() + restore().
+html/canvas/element/layers/2d.layer.invalid-calls.beginLayer-save-endLayer.html#Raises exception on beginLayer() + save() + endLayer().
+html/canvas/element/layers/2d.layer.invalid-calls.endLayer.html#Raises exception on lone endLayer calls.
+html/canvas/element/layers/2d.layer.invalid-calls.save-beginLayer-restore.html#Raises exception on save() + beginLayer() + restore().
+html/canvas/element/layers/2d.layer.invalid-calls.save-endLayer.html#Raises exception on save() + endLayer().
+html/canvas/element/layers/2d.layer.layer-rendering-state-reset-in-layer.html#Tests that rendering states are reset in layers and restored after.
+html/canvas/element/layers/2d.layer.malformed-operations-with-promises.html#Throws if createImageBitmap is called while layers are open.
+html/canvas/element/layers/2d.layer.malformed-operations-with-promises.html#Throws if toBlob is called while layers are open.
+html/canvas/element/layers/2d.layer.malformed-operations.html#Throws if createPattern is called while layers are open.
+html/canvas/element/layers/2d.layer.malformed-operations.html#Throws if drawImage is called while layers are open.
+html/canvas/element/layers/2d.layer.malformed-operations.html#Throws if getImageData is called while layers are open.
+html/canvas/element/layers/2d.layer.malformed-operations.html#Throws if putImageData is called while layers are open.
+html/canvas/element/layers/2d.layer.malformed-operations.html#Throws if toDataURL is called while layers are open.
+html/canvas/element/layers/2d.layer.valid-calls.beginLayer-endLayer.html#No exception raised on beginLayer() + endLayer().
+html/canvas/element/layers/2d.layer.valid-calls.beginLayer-save.html#No exception raised on beginLayer() + save().
+html/canvas/element/layers/2d.layer.valid-calls.beginLayer.html#No exception raised on lone beginLayer() calls.
+html/canvas/element/layers/2d.layer.valid-calls.save-beginLayer.html#No exception raised on save() + beginLayer().
+html/canvas/element/line-styles/2d.line.cross.html#Canvas test: 2d.line.cross
+html/canvas/element/path-objects/2d.path.isPointInPath.basic.html#Verify the winding rule in isPointInPath works for for rect path.
+html/canvas/element/path-objects/2d.path.roundrect.negative.html#Canvas test: 2d.path.roundrect.negative
+html/canvas/element/path-objects/2d.path.roundrect.winding.html#Canvas test: 2d.path.roundrect.winding
+html/canvas/element/pixel-manipulation/2d.imageData.createImageBitmap.srgb.rgba.float16.html#Verify round-trip of 16-bit float sRGB data ImageData through ImageBitmap
+html/canvas/element/pixel-manipulation/2d.imageData.object.ctor.basics.html#Testing different type of ImageData constructor
+html/canvas/element/pixel-manipulation/2d.imageData.object.ctor.pixelFormat.html#Testing ImageData constructor pixelFormat behaviors
+html/canvas/element/pixel-manipulation/2d.imageData.put.basic.rgba.float16.html#putImageData() puts 16-bit floating point image data from getImageData() onto the canvas
+html/canvas/element/shadows/2d.shadow.attributes.shadowColor.current.basic.html#currentColor is computed from the canvas element
+html/canvas/element/shadows/2d.shadow.attributes.shadowColor.current.changed.html#currentColor is computed when the attribute is set, not when it is painted
+html/canvas/element/shadows/2d.shadow.image.alpha.html#Shadows are drawn correctly for partially-transparent images
+html/canvas/element/shadows/2d.shadow.image.basic.html#Shadows are drawn for images
+html/canvas/element/shadows/2d.shadow.image.scale.html#Shadows are drawn correctly for scaled images
+html/canvas/element/shadows/2d.shadow.image.transparent.2.html#Shadows are not drawn for transparent parts of images
+html/canvas/element/shadows/2d.shadow.pattern.alpha.html#Shadows are drawn correctly for partially-transparent fill patterns
+html/canvas/element/shadows/2d.shadow.pattern.transparent.1.html#Shadows are not drawn for transparent fill patterns
+html/canvas/element/text/2d.text.draw.align.center.complex-shaping.html#fillText with textAlign=right right-aligns complex-shaped text on the requested x
+html/canvas/element/text/2d.text.draw.align.center.html#textAlign center is the center of the em squares (not the bounding box)
+html/canvas/element/text/2d.text.draw.align.end.ltr.html#textAlign end with ltr is the right edge
+html/canvas/element/text/2d.text.draw.align.end.rtl.html#textAlign end with rtl is the left edge
+html/canvas/element/text/2d.text.draw.align.left.html#textAlign left is the left of the first em square (not the bounding box)
+html/canvas/element/text/2d.text.draw.align.right.html#textAlign right is the right of the last em square (not the bounding box)
+html/canvas/element/text/2d.text.draw.align.start.ltr.html#textAlign start with ltr is the left edge
+html/canvas/element/text/2d.text.draw.align.start.rtl.html#textAlign start with rtl is the right edge
+html/canvas/element/text/2d.text.draw.baseline.alphabetic.html#Canvas test: 2d.text.draw.baseline.alphabetic
+html/canvas/element/text/2d.text.draw.baseline.bottom.html#textBaseline bottom is the bottom of the em square (not the bounding box)
+html/canvas/element/text/2d.text.draw.baseline.hanging.html#Canvas test: 2d.text.draw.baseline.hanging
+html/canvas/element/text/2d.text.draw.baseline.ideographic.html#Canvas test: 2d.text.draw.baseline.ideographic
+html/canvas/element/text/2d.text.draw.baseline.middle.html#textBaseline middle is the middle of the em square (not the bounding box)
+html/canvas/element/text/2d.text.draw.baseline.top.html#textBaseline top is the top of the em square (not the bounding box)
+html/canvas/element/text/2d.text.draw.fill.maxWidth.bound.html#fillText handles maxWidth based on line size, not bounding box size
+html/canvas/element/text/2d.text.draw.fontface.html#Canvas test: 2d.text.draw.fontface
+html/canvas/element/text/2d.text.draw.fontface.notinpage.html#@font-face fonts should work even if they are not used in the page
+html/canvas/element/text/2d.text.draw.fontface.repeat.html#Draw with the font immediately, then wait a bit until and draw again. (This crashes some version of WebKit.)
+html/canvas/element/text/2d.text.draw.space.basic.html#U+0020 is rendered the correct size (1em wide)
+html/canvas/element/text/2d.text.draw.space.collapse.end.html#Space characters at the end of a line are NOT collapsed
+html/canvas/element/text/2d.text.draw.space.collapse.nonspace.html#Non-space characters are not converted to U+0020 and collapsed
+html/canvas/element/text/2d.text.draw.space.collapse.other.html#Space characters are converted to U+0020, and are NOT collapsed
+html/canvas/element/text/2d.text.draw.space.collapse.space.html#Space characters are converted to U+0020, and are NOT collapsed
+html/canvas/element/text/2d.text.draw.space.collapse.start.html#Space characters at the start of a line are NOT collapsed
+html/canvas/element/text/2d.text.drawing.style.font-relative.spacing.html#Testing letter spacing and word spacing with font-relative length
+html/canvas/element/text/2d.text.drawing.style.fontKerning.html#Testing basic functionalities of fontKerning for canvas
+html/canvas/element/text/2d.text.drawing.style.wordSpacing.change.font.html#Set word spacing and word spacing to font dependent value and verify it works after font change.
+html/canvas/element/text/2d.text.drawing.style.wordSpacing.measure.html#Testing word spacing with different length units
+html/canvas/element/text/2d.text.font.parse.size.percentage.html#Canvas test: 2d.text.font.parse.size.percentage
+html/canvas/element/text/2d.text.fontVariantCaps2.html#Testing small caps setting in fontVariant
+html/canvas/element/text/2d.text.measure.actualBoundingBox.combining-mark-offset.html#measureText() bounding box ascent and descent include the offset of combining marks
+html/canvas/element/text/2d.text.measure.actualBoundingBox.html#Testing actualBoundingBox
+html/canvas/element/text/2d.text.measure.actualBoundingBox.small-font.html#Testing that actualBoundingBox metrics are precise at small font sizes
+html/canvas/element/text/2d.text.measure.actualBoundingBox.whitespace.html#Testing actualBoundingBox with leading/trailing whitespace
+html/canvas/element/text/2d.text.measure.baselines.html#Testing baselines
+html/canvas/element/text/2d.text.measure.emHeights-low-ascent.html#Testing emHeights with reduced ascent metric
+html/canvas/element/text/2d.text.measure.emHeights-zero-descent.html#Testing emHeights with zero descent metric
+html/canvas/element/text/2d.text.measure.emHeights.html#Testing emHeights
+html/canvas/element/text/2d.text.measure.fillTextCluster-options.tentative.html#Test that fillTextCluster() correctly applies the options passed as a dictionary.
+html/canvas/element/text/2d.text.measure.fillTextCluster-range.tentative.html#Test that getTextClusters() and fillTextCluster() correctly render different ranges of the input text.
+html/canvas/element/text/2d.text.measure.fontBoundingBox-reduced-ascent.html#Testing fontBoundingBox for OffscreenCanvas with reduced ascent metric
+html/canvas/element/text/2d.text.measure.fontBoundingBox-zero-descent.html#Testing fontBoundingBox for OffscreenCanvas with zero descent metric
+html/canvas/element/text/2d.text.measure.fontBoundingBox.ahem.html#Testing fontBoundingBox for font ahem
+html/canvas/element/text/2d.text.measure.fontBoundingBox.html#Testing fontBoundingBox measurements
+html/canvas/element/text/2d.text.measure.getActualBoundingBox-exceptions.tentative.html#Check that TextMetrics::getActualBoundingBox() throws when using invalid indexes.
+html/canvas/element/text/2d.text.measure.getActualBoundingBox-full-text.tentative.html#Test TextMetrics::getActualBoundingBox() for the full length of the string for some edge cases, with direction ltr and directional-override
+html/canvas/element/text/2d.text.measure.getActualBoundingBox-full-text.tentative.html#Test TextMetrics::getActualBoundingBox() for the full length of the string for some edge cases, with direction ltr and no-directional-override
+html/canvas/element/text/2d.text.measure.getActualBoundingBox-full-text.tentative.html#Test TextMetrics::getActualBoundingBox() for the full length of the string for some edge cases, with direction rtl and directional-override
+html/canvas/element/text/2d.text.measure.getActualBoundingBox-full-text.tentative.html#Test TextMetrics::getActualBoundingBox() for the full length of the string for some edge cases, with direction rtl and no-directional-override
+html/canvas/element/text/2d.text.measure.getActualBoundingBox.tentative.html#Test TextMetrics::getActualBoundingBox(), with text align center , and 0px letter spacing.
+html/canvas/element/text/2d.text.measure.getActualBoundingBox.tentative.html#Test TextMetrics::getActualBoundingBox(), with text align center , and 10px letter spacing.
+html/canvas/element/text/2d.text.measure.getActualBoundingBox.tentative.html#Test TextMetrics::getActualBoundingBox(), with text align left , and 0px letter spacing.
+html/canvas/element/text/2d.text.measure.getActualBoundingBox.tentative.html#Test TextMetrics::getActualBoundingBox(), with text align left , and 10px letter spacing.
+html/canvas/element/text/2d.text.measure.getActualBoundingBox.tentative.html#Test TextMetrics::getActualBoundingBox(), with text align right , and 0px letter spacing.
+html/canvas/element/text/2d.text.measure.getActualBoundingBox.tentative.html#Test TextMetrics::getActualBoundingBox(), with text align right , and 10px letter spacing.
+html/canvas/element/text/2d.text.measure.index-from-offset-edge-cases.tentative.html#Test the edge cases for getIndexFromOffset, where the point is at the edge of glyph and at the midpoint.
+html/canvas/element/text/2d.text.measure.index-from-offset-edges.tentative.html#Check that TextMetrics::getIndexFromOffset() gives correct edges when the requested point is outside the range, with direction ltr and text align center.
+html/canvas/element/text/2d.text.measure.index-from-offset-edges.tentative.html#Check that TextMetrics::getIndexFromOffset() gives correct edges when the requested point is outside the range, with direction ltr and text align end.
+html/canvas/element/text/2d.text.measure.index-from-offset-edges.tentative.html#Check that TextMetrics::getIndexFromOffset() gives correct edges when the requested point is outside the range, with direction ltr and text align left.
+html/canvas/element/text/2d.text.measure.index-from-offset-edges.tentative.html#Check that TextMetrics::getIndexFromOffset() gives correct edges when the requested point is outside the range, with direction ltr and text align right.
+html/canvas/element/text/2d.text.measure.index-from-offset-edges.tentative.html#Check that TextMetrics::getIndexFromOffset() gives correct edges when the requested point is outside the range, with direction ltr and text align start.
+html/canvas/element/text/2d.text.measure.index-from-offset-edges.tentative.html#Check that TextMetrics::getIndexFromOffset() gives correct edges when the requested point is outside the range, with direction rtl and text align center.
+html/canvas/element/text/2d.text.measure.index-from-offset-edges.tentative.html#Check that TextMetrics::getIndexFromOffset() gives correct edges when the requested point is outside the range, with direction rtl and text align end.
+html/canvas/element/text/2d.text.measure.index-from-offset-edges.tentative.html#Check that TextMetrics::getIndexFromOffset() gives correct edges when the requested point is outside the range, with direction rtl and text align left.
+html/canvas/element/text/2d.text.measure.index-from-offset-edges.tentative.html#Check that TextMetrics::getIndexFromOffset() gives correct edges when the requested point is outside the range, with direction rtl and text align right.
+html/canvas/element/text/2d.text.measure.index-from-offset-edges.tentative.html#Check that TextMetrics::getIndexFromOffset() gives correct edges when the requested point is outside the range, with direction rtl and text align start.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align center, 0px letter spacing and directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align center, 0px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align center, 10px letter spacing and directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align center, 10px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align end, 0px letter spacing and directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align end, 0px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align end, 10px letter spacing and directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align end, 10px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align left, 0px letter spacing and directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align left, 0px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align left, 10px letter spacing and directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align left, 10px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align right, 0px letter spacing and directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align right, 0px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align right, 10px letter spacing and directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align right, 10px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align start, 0px letter spacing and directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align start, 0px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align start, 10px letter spacing and directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align start, 10px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align center, 0px letter spacing and directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align center, 0px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align center, 10px letter spacing and directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align center, 10px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align end, 0px letter spacing and directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align end, 0px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align end, 10px letter spacing and directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align end, 10px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align left, 0px letter spacing and directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align left, 0px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align left, 10px letter spacing and directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align left, 10px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align right, 0px letter spacing and directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align right, 0px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align right, 10px letter spacing and directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align right, 10px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align start, 0px letter spacing and directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align start, 0px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align start, 10px letter spacing and directional-override.
+html/canvas/element/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align start, 10px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.measure.lang.html#Testing the lang attribute
+html/canvas/element/text/2d.text.measure.lang.inherit.html#Testing the lang attribute
+html/canvas/element/text/2d.text.measure.selection-rects-baselines.tentative.html#Check that TextMetrics::getSelectionRects() works correctly with textBaseline.
+html/canvas/element/text/2d.text.measure.selection-rects-exceptions.tentative.html#Check that TextMetrics::getSelectionRects() throws when using invalid indexes.
+html/canvas/element/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction ltr, text align center, 0px letter spacing, and directional-override.
+html/canvas/element/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction ltr, text align center, 0px letter spacing, and no-directional-override.
+html/canvas/element/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction ltr, text align center, 10px letter spacing, and directional-override.
+html/canvas/element/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction ltr, text align center, 10px letter spacing, and no-directional-override.
+html/canvas/element/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction ltr, text align left, 0px letter spacing, and directional-override.
+html/canvas/element/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction ltr, text align left, 0px letter spacing, and no-directional-override.
+html/canvas/element/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction ltr, text align left, 10px letter spacing, and directional-override.
+html/canvas/element/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction ltr, text align left, 10px letter spacing, and no-directional-override.
+html/canvas/element/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction ltr, text align right, 0px letter spacing, and directional-override.
+html/canvas/element/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction ltr, text align right, 0px letter spacing, and no-directional-override.
+html/canvas/element/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction ltr, text align right, 10px letter spacing, and directional-override.
+html/canvas/element/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction ltr, text align right, 10px letter spacing, and no-directional-override.
+html/canvas/element/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction rtl, text align center, 0px letter spacing, and directional-override.
+html/canvas/element/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction rtl, text align center, 0px letter spacing, and no-directional-override.
+html/canvas/element/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction rtl, text align center, 10px letter spacing, and directional-override.
+html/canvas/element/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction rtl, text align center, 10px letter spacing, and no-directional-override.
+html/canvas/element/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction rtl, text align left, 0px letter spacing, and directional-override.
+html/canvas/element/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction rtl, text align left, 0px letter spacing, and no-directional-override.
+html/canvas/element/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction rtl, text align left, 10px letter spacing, and directional-override.
+html/canvas/element/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction rtl, text align left, 10px letter spacing, and no-directional-override.
+html/canvas/element/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction rtl, text align right, 0px letter spacing, and directional-override.
+html/canvas/element/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction rtl, text align right, 0px letter spacing, and no-directional-override.
+html/canvas/element/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction rtl, text align right, 10px letter spacing, and directional-override.
+html/canvas/element/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction rtl, text align right, 10px letter spacing, and no-directional-override.
+html/canvas/element/text/2d.text.measure.strokeTextCluster-options.tentative.html#Test that strokeTextCluster() correctly applies the options passed as a dictionary.
+html/canvas/element/text/2d.text.measure.strokeTextCluster-range.tentative.html#Test that getTextClusters() and strokeTextCluster() correctly render different ranges of the input text.
+html/canvas/element/text/2d.text.measure.text-clusters-exceptions.tentative.html#Check that TextMetrics::getTextClusters() throws when using invalid indexes.
+html/canvas/element/text/2d.text.measure.text-clusters-position.tentative.html#Test that TextMetrics::getTextClusters() returns clusters that are positioned according to the target align and baseline passed as options.
+html/canvas/element/text/2d.text.measure.text-clusters-split.tentative.html#Test that getTextClusters() splits the input correctly into the minimal clusters, keeping emojis together.
+html/canvas/element/text/2d.text.measure.width.basic.html#The width of character is same as font used
+html/canvas/element/text/2d.text.measure.width.nullCharacter.html#Null character does not take up space
+html/canvas/element/text/2d.text.measure.width.space.html#Space characters are converted to U+0020 and NOT collapsed
+html/canvas/element/text/2d.text.shape.actualBoundingBox-exceptions.tentative.html#Check that ShapedText::actualBoundingBox() throws when using invalid indexes.
+html/canvas/element/text/2d.text.shape.actualBoundingBox-full-text.tentative.html#Test ShapedText::actualBoundingBox() for the full length of the string for some edge cases, with direction ltr and directional-override
+html/canvas/element/text/2d.text.shape.actualBoundingBox-full-text.tentative.html#Test ShapedText::actualBoundingBox() for the full length of the string for some edge cases, with direction ltr and no-directional-override
+html/canvas/element/text/2d.text.shape.actualBoundingBox-full-text.tentative.html#Test ShapedText::actualBoundingBox() for the full length of the string for some edge cases, with direction rtl and directional-override
+html/canvas/element/text/2d.text.shape.actualBoundingBox-full-text.tentative.html#Test ShapedText::actualBoundingBox() for the full length of the string for some edge cases, with direction rtl and no-directional-override
+html/canvas/element/text/2d.text.shape.actualBoundingBox.tentative.html#Test ShapedText::actualBoundingBox(), with text align center , and 0px letter spacing.
+html/canvas/element/text/2d.text.shape.actualBoundingBox.tentative.html#Test ShapedText::actualBoundingBox(), with text align center , and 10px letter spacing.
+html/canvas/element/text/2d.text.shape.actualBoundingBox.tentative.html#Test ShapedText::actualBoundingBox(), with text align left , and 0px letter spacing.
+html/canvas/element/text/2d.text.shape.actualBoundingBox.tentative.html#Test ShapedText::actualBoundingBox(), with text align left , and 10px letter spacing.
+html/canvas/element/text/2d.text.shape.actualBoundingBox.tentative.html#Test ShapedText::actualBoundingBox(), with text align right , and 0px letter spacing.
+html/canvas/element/text/2d.text.shape.actualBoundingBox.tentative.html#Test ShapedText::actualBoundingBox(), with text align right , and 10px letter spacing.
+html/canvas/element/text/2d.text.shape.advance-to-position-edge-cases.tentative.html#Test the edge cases for advanceToPosition, where the point is at the edge of glyph and at the midpoint.
+html/canvas/element/text/2d.text.shape.advance-to-position-edges.tentative.html#Check that ShapedText::advanceToPosition() gives correct edges when the requested point is outside the range, with direction ltr and text align center.
+html/canvas/element/text/2d.text.shape.advance-to-position-edges.tentative.html#Check that ShapedText::advanceToPosition() gives correct edges when the requested point is outside the range, with direction ltr and text align end.
+html/canvas/element/text/2d.text.shape.advance-to-position-edges.tentative.html#Check that ShapedText::advanceToPosition() gives correct edges when the requested point is outside the range, with direction ltr and text align left.
+html/canvas/element/text/2d.text.shape.advance-to-position-edges.tentative.html#Check that ShapedText::advanceToPosition() gives correct edges when the requested point is outside the range, with direction ltr and text align right.
+html/canvas/element/text/2d.text.shape.advance-to-position-edges.tentative.html#Check that ShapedText::advanceToPosition() gives correct edges when the requested point is outside the range, with direction ltr and text align start.
+html/canvas/element/text/2d.text.shape.advance-to-position-edges.tentative.html#Check that ShapedText::advanceToPosition() gives correct edges when the requested point is outside the range, with direction rtl and text align center.
+html/canvas/element/text/2d.text.shape.advance-to-position-edges.tentative.html#Check that ShapedText::advanceToPosition() gives correct edges when the requested point is outside the range, with direction rtl and text align end.
+html/canvas/element/text/2d.text.shape.advance-to-position-edges.tentative.html#Check that ShapedText::advanceToPosition() gives correct edges when the requested point is outside the range, with direction rtl and text align left.
+html/canvas/element/text/2d.text.shape.advance-to-position-edges.tentative.html#Check that ShapedText::advanceToPosition() gives correct edges when the requested point is outside the range, with direction rtl and text align right.
+html/canvas/element/text/2d.text.shape.advance-to-position-edges.tentative.html#Check that ShapedText::advanceToPosition() gives correct edges when the requested point is outside the range, with direction rtl and text align start.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align center, 0px letter spacing and directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align center, 0px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align center, 10px letter spacing and directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align center, 10px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align end, 0px letter spacing and directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align end, 0px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align end, 10px letter spacing and directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align end, 10px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align left, 0px letter spacing and directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align left, 0px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align left, 10px letter spacing and directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align left, 10px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align right, 0px letter spacing and directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align right, 0px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align right, 10px letter spacing and directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align right, 10px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align start, 0px letter spacing and directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align start, 0px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align start, 10px letter spacing and directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align start, 10px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align center, 0px letter spacing and directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align center, 0px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align center, 10px letter spacing and directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align center, 10px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align end, 0px letter spacing and directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align end, 0px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align end, 10px letter spacing and directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align end, 10px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align left, 0px letter spacing and directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align left, 0px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align left, 10px letter spacing and directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align left, 10px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align right, 0px letter spacing and directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align right, 0px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align right, 10px letter spacing and directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align right, 10px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align start, 0px letter spacing and directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align start, 0px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align start, 10px letter spacing and directional-override.
+html/canvas/element/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align start, 10px letter spacing and no-directional-override.
+html/canvas/element/text/2d.text.shape.fillGlyphRun-range.tentative.html#Test that glyphClusters(start, end) and fillGlyphRuns() correctly render different ranges of the input text.
+html/canvas/element/text/2d.text.shape.glyph-clusters-exceptions.tentative.html#Check that ShapedText::glyphClusters() throws when using invalid indexes.
+html/canvas/element/text/2d.text.shape.glyph-clusters-position.tentative.html#Test that ShapedText::glyphClusters() and ShapedText::glyphRuns() return GlyphRun objects positioned according to the context textAlign and textBaseline at shapeText() time, and expose per-run TextMetrics.
+html/canvas/element/text/2d.text.shape.glyph-clusters-split.tentative.html#Test that glyphClusters() splits the input correctly into the minimal clusters, keeping emojis together.
+html/canvas/element/text/2d.text.shape.position-to-advance.tentative.html#Test ShapedText::positionToAdvance() and its symmetry with advanceToPosition() and glyphClusters().
+html/canvas/element/text/2d.text.shape.selection-rects-baselines.tentative.html#Check that ShapedText::selectionRects() works correctly with textBaseline.
+html/canvas/element/text/2d.text.shape.selection-rects-exceptions.tentative.html#Check that ShapedText::selectionRects() throws when using invalid indexes.
+html/canvas/element/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction ltr, text align center, 0px letter spacing, and directional-override.
+html/canvas/element/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction ltr, text align center, 0px letter spacing, and no-directional-override.
+html/canvas/element/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction ltr, text align center, 10px letter spacing, and directional-override.
+html/canvas/element/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction ltr, text align center, 10px letter spacing, and no-directional-override.
+html/canvas/element/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction ltr, text align left, 0px letter spacing, and directional-override.
+html/canvas/element/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction ltr, text align left, 0px letter spacing, and no-directional-override.
+html/canvas/element/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction ltr, text align left, 10px letter spacing, and directional-override.
+html/canvas/element/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction ltr, text align left, 10px letter spacing, and no-directional-override.
+html/canvas/element/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction ltr, text align right, 0px letter spacing, and directional-override.
+html/canvas/element/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction ltr, text align right, 0px letter spacing, and no-directional-override.
+html/canvas/element/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction ltr, text align right, 10px letter spacing, and directional-override.
+html/canvas/element/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction ltr, text align right, 10px letter spacing, and no-directional-override.
+html/canvas/element/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction rtl, text align center, 0px letter spacing, and directional-override.
+html/canvas/element/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction rtl, text align center, 0px letter spacing, and no-directional-override.
+html/canvas/element/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction rtl, text align center, 10px letter spacing, and directional-override.
+html/canvas/element/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction rtl, text align center, 10px letter spacing, and no-directional-override.
+html/canvas/element/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction rtl, text align left, 0px letter spacing, and directional-override.
+html/canvas/element/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction rtl, text align left, 0px letter spacing, and no-directional-override.
+html/canvas/element/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction rtl, text align left, 10px letter spacing, and directional-override.
+html/canvas/element/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction rtl, text align left, 10px letter spacing, and no-directional-override.
+html/canvas/element/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction rtl, text align right, 0px letter spacing, and directional-override.
+html/canvas/element/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction rtl, text align right, 0px letter spacing, and no-directional-override.
+html/canvas/element/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction rtl, text align right, 10px letter spacing, and directional-override.
+html/canvas/element/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction rtl, text align right, 10px letter spacing, and no-directional-override.
+html/canvas/element/text/2d.text.shape.strokeGlyphRun-range.tentative.html#Test that glyphClusters(start, end) and strokeGlyphRuns() correctly render different ranges of the input text.
+html/canvas/element/text/2d.text.variationSelectors.html#Variation selectors (VS15/VS16) affect text width
+html/canvas/element/text/parent-style-relative-units.html#Font-size based on canvas element font-size
+html/canvas/element/text/parent-style-relative-units.html#Font-size based on canvas element line-height
+html/canvas/element/wide-gamut-canvas/2d.color.space.getImageData.convert.html#Test getImageData color conversions from a display-p3 canvas
+html/canvas/element/wide-gamut-canvas/2d.color.space.getImageData.convert.html#Test getImageData color conversions from a display-p3-linear canvas
+html/canvas/element/wide-gamut-canvas/2d.color.space.getImageData.convert.html#Test getImageData color conversions from a srgb canvas
+html/canvas/element/wide-gamut-canvas/2d.color.space.getImageData.convert.html#Test getImageData color conversions from a srgb-linear canvas
+html/canvas/element/wide-gamut-canvas/2d.color.space.p3.fillText.html
+html/canvas/element/wide-gamut-canvas/2d.color.space.p3.fillText.html#Test if fillText can be used with a solid display-p3 color
+html/canvas/element/wide-gamut-canvas/2d.color.space.p3.fillText.shadow.html
+html/canvas/element/wide-gamut-canvas/2d.color.space.p3.fillText.shadow.html#Test if fillText can be used with a display-p3 shadow color
+html/canvas/element/wide-gamut-canvas/2d.color.space.p3.strokeText.html
+html/canvas/element/wide-gamut-canvas/2d.color.space.p3.strokeText.html#Test if strokeText can be used with a solid display-p3 color
+html/canvas/element/wide-gamut-canvas/2d.color.space.toBlob.convert.html#Test toBlob color space preservation and conversion from a display-p3 canvas
+html/canvas/element/wide-gamut-canvas/2d.color.space.toBlob.convert.html#Test toBlob color space preservation and conversion from a display-p3-linear canvas
+html/canvas/element/wide-gamut-canvas/2d.color.space.toBlob.convert.html#Test toBlob color space preservation and conversion from a srgb canvas
+html/canvas/element/wide-gamut-canvas/2d.color.space.toBlob.convert.html#Test toBlob color space preservation and conversion from a srgb-linear canvas
+html/canvas/element/wide-gamut-canvas/2d.color.space.toBlob.toDataURL.jpeg.linear.float.html#Test toBlob creates a jpeg image using an appropriate encoding to not lose precision from a display-p3-linear float16 canvas
+html/canvas/element/wide-gamut-canvas/2d.color.space.toBlob.toDataURL.jpeg.linear.float.html#Test toBlob creates a jpeg image using an appropriate encoding to not lose precision from a srgb-linear float16 canvas
+html/canvas/element/wide-gamut-canvas/2d.color.space.toBlob.toDataURL.jpeg.linear.float.html#Test toDataURL creates a jpeg image using an appropriate encoding to not lose precision from a display-p3-linear float16 canvas
+html/canvas/element/wide-gamut-canvas/2d.color.space.toBlob.toDataURL.jpeg.linear.float.html#Test toDataURL creates a jpeg image using an appropriate encoding to not lose precision from a srgb-linear float16 canvas
+html/canvas/element/wide-gamut-canvas/2d.color.space.toBlob.toDataURL.png.linear.float.html#Test toBlob creates a png image using an appropriate encoding to not lose precision from a display-p3-linear float16 canvas
+html/canvas/element/wide-gamut-canvas/2d.color.space.toBlob.toDataURL.png.linear.float.html#Test toBlob creates a png image using an appropriate encoding to not lose precision from a srgb-linear float16 canvas
+html/canvas/element/wide-gamut-canvas/2d.color.space.toBlob.toDataURL.png.linear.float.html#Test toDataURL creates a png image using an appropriate encoding to not lose precision from a display-p3-linear float16 canvas
+html/canvas/element/wide-gamut-canvas/2d.color.space.toBlob.toDataURL.png.linear.float.html#Test toDataURL creates a png image using an appropriate encoding to not lose precision from a srgb-linear float16 canvas
+html/canvas/element/wide-gamut-canvas/2d.color.space.toDataURL.convert.html
+html/canvas/element/wide-gamut-canvas/2d.color.space.toDataURL.convert.html#Test toDataURL color space preservation and conversion from a display-p3 canvas
+html/canvas/element/wide-gamut-canvas/2d.color.space.toDataURL.convert.html#Test toDataURL color space preservation and conversion from a display-p3-linear canvas
+html/canvas/element/wide-gamut-canvas/2d.color.space.toDataURL.convert.html#Test toDataURL color space preservation and conversion from a srgb canvas
+html/canvas/element/wide-gamut-canvas/2d.color.space.toDataURL.convert.html#Test toDataURL color space preservation and conversion from a srgb-linear canvas
+html/canvas/offscreen/canvas-context/2d.getContext.options.any.html#2d
+html/canvas/offscreen/canvas-context/2d.getContext.options.any.worker.html#2d
+html/canvas/offscreen/color-type/2d.color.type.u8p3.to.u8srgb.to.u8p3.html#test srgb unorm8 canvas storing 8-bit display-p3 data accurately
+html/canvas/offscreen/color-type/2d.color.type.u8p3.to.u8srgb.to.u8p3.worker.html#test srgb unorm8 canvas storing 8-bit display-p3 data accurately
+html/canvas/offscreen/color-type/2d.color.type.u8srgb.to.u8p3.to.u8srgb.html#test display-p3 unorm8 canvas not storing 8-bit srgb data accurately
+html/canvas/offscreen/color-type/2d.color.type.u8srgb.to.u8p3.to.u8srgb.worker.html#test display-p3 unorm8 canvas not storing 8-bit srgb data accurately
+html/canvas/offscreen/compositing/2d.composite.canvas.clear.html#OffscreenCanvas test: 2d.composite.canvas.clear
+html/canvas/offscreen/compositing/2d.composite.canvas.clear.worker.html#2d
+html/canvas/offscreen/compositing/2d.composite.canvas.copy.html#OffscreenCanvas test: 2d.composite.canvas.copy
+html/canvas/offscreen/compositing/2d.composite.canvas.copy.worker.html#2d
+html/canvas/offscreen/compositing/2d.composite.canvas.destination-atop.html#OffscreenCanvas test: 2d.composite.canvas.destination-atop
+html/canvas/offscreen/compositing/2d.composite.canvas.destination-atop.worker.html#2d
+html/canvas/offscreen/compositing/2d.composite.canvas.destination-in.html#OffscreenCanvas test: 2d.composite.canvas.destination-in
+html/canvas/offscreen/compositing/2d.composite.canvas.destination-in.worker.html#2d
+html/canvas/offscreen/compositing/2d.composite.canvas.destination-out.html#OffscreenCanvas test: 2d.composite.canvas.destination-out
+html/canvas/offscreen/compositing/2d.composite.canvas.destination-out.worker.html#2d
+html/canvas/offscreen/compositing/2d.composite.canvas.destination-over.html#OffscreenCanvas test: 2d.composite.canvas.destination-over
+html/canvas/offscreen/compositing/2d.composite.canvas.destination-over.worker.html#2d
+html/canvas/offscreen/compositing/2d.composite.canvas.lighter.html#OffscreenCanvas test: 2d.composite.canvas.lighter
+html/canvas/offscreen/compositing/2d.composite.canvas.lighter.worker.html#2d
+html/canvas/offscreen/compositing/2d.composite.canvas.source-atop.html#OffscreenCanvas test: 2d.composite.canvas.source-atop
+html/canvas/offscreen/compositing/2d.composite.canvas.source-atop.worker.html#2d
+html/canvas/offscreen/compositing/2d.composite.canvas.source-in.html#OffscreenCanvas test: 2d.composite.canvas.source-in
+html/canvas/offscreen/compositing/2d.composite.canvas.source-in.worker.html#2d
+html/canvas/offscreen/compositing/2d.composite.canvas.source-out.html#OffscreenCanvas test: 2d.composite.canvas.source-out
+html/canvas/offscreen/compositing/2d.composite.canvas.source-out.worker.html#2d
+html/canvas/offscreen/compositing/2d.composite.canvas.source-over.html#OffscreenCanvas test: 2d.composite.canvas.source-over
+html/canvas/offscreen/compositing/2d.composite.canvas.source-over.worker.html#2d
+html/canvas/offscreen/compositing/2d.composite.canvas.xor.html#OffscreenCanvas test: 2d.composite.canvas.xor
+html/canvas/offscreen/compositing/2d.composite.canvas.xor.worker.html#2d
+html/canvas/offscreen/compositing/2d.composite.globalAlpha.image.html#OffscreenCanvas test: 2d.composite.globalAlpha.image
+html/canvas/offscreen/compositing/2d.composite.globalAlpha.image.worker.html#2d
+html/canvas/offscreen/compositing/2d.composite.globalAlpha.imagepattern.html#OffscreenCanvas test: 2d.composite.globalAlpha.imagepattern
+html/canvas/offscreen/compositing/2d.composite.globalAlpha.imagepattern.worker.html#2d
+html/canvas/offscreen/compositing/2d.composite.image.clear.html#OffscreenCanvas test: 2d.composite.image.clear
+html/canvas/offscreen/compositing/2d.composite.image.clear.worker.html#2d
+html/canvas/offscreen/compositing/2d.composite.image.copy.html#OffscreenCanvas test: 2d.composite.image.copy
+html/canvas/offscreen/compositing/2d.composite.image.copy.worker.html#2d
+html/canvas/offscreen/compositing/2d.composite.image.destination-atop.html#OffscreenCanvas test: 2d.composite.image.destination-atop
+html/canvas/offscreen/compositing/2d.composite.image.destination-atop.worker.html#2d
+html/canvas/offscreen/compositing/2d.composite.image.destination-in.html#OffscreenCanvas test: 2d.composite.image.destination-in
+html/canvas/offscreen/compositing/2d.composite.image.destination-in.worker.html#2d
+html/canvas/offscreen/compositing/2d.composite.image.destination-out.html#OffscreenCanvas test: 2d.composite.image.destination-out
+html/canvas/offscreen/compositing/2d.composite.image.destination-out.worker.html#2d
+html/canvas/offscreen/compositing/2d.composite.image.destination-over.html#OffscreenCanvas test: 2d.composite.image.destination-over
+html/canvas/offscreen/compositing/2d.composite.image.destination-over.worker.html#2d
+html/canvas/offscreen/compositing/2d.composite.image.lighter.html#OffscreenCanvas test: 2d.composite.image.lighter
+html/canvas/offscreen/compositing/2d.composite.image.lighter.worker.html#2d
+html/canvas/offscreen/compositing/2d.composite.image.source-atop.html#OffscreenCanvas test: 2d.composite.image.source-atop
+html/canvas/offscreen/compositing/2d.composite.image.source-atop.worker.html#2d
+html/canvas/offscreen/compositing/2d.composite.image.source-in.html#OffscreenCanvas test: 2d.composite.image.source-in
+html/canvas/offscreen/compositing/2d.composite.image.source-in.worker.html#2d
+html/canvas/offscreen/compositing/2d.composite.image.source-out.html#OffscreenCanvas test: 2d.composite.image.source-out
+html/canvas/offscreen/compositing/2d.composite.image.source-out.worker.html#2d
+html/canvas/offscreen/compositing/2d.composite.image.source-over.html#OffscreenCanvas test: 2d.composite.image.source-over
+html/canvas/offscreen/compositing/2d.composite.image.source-over.worker.html#2d
+html/canvas/offscreen/compositing/2d.composite.image.xor.html#OffscreenCanvas test: 2d.composite.image.xor
+html/canvas/offscreen/compositing/2d.composite.image.xor.worker.html#2d
+html/canvas/offscreen/compositing/2d.composite.uncovered.image.copy.html#drawImage() draws pixels not covered by the source object as (0,0,0,0), and does not leave the pixels unchanged.
+html/canvas/offscreen/compositing/2d.composite.uncovered.image.copy.worker.html#drawImage() draws pixels not covered by the source object as (0,0,0,0), and does not leave the pixels unchanged.
+html/canvas/offscreen/compositing/2d.composite.uncovered.image.destination-atop.html#drawImage() draws pixels not covered by the source object as (0,0,0,0), and does not leave the pixels unchanged.
+html/canvas/offscreen/compositing/2d.composite.uncovered.image.destination-atop.worker.html#drawImage() draws pixels not covered by the source object as (0,0,0,0), and does not leave the pixels unchanged.
+html/canvas/offscreen/compositing/2d.composite.uncovered.image.destination-in.html#drawImage() draws pixels not covered by the source object as (0,0,0,0), and does not leave the pixels unchanged.
+html/canvas/offscreen/compositing/2d.composite.uncovered.image.destination-in.worker.html#drawImage() draws pixels not covered by the source object as (0,0,0,0), and does not leave the pixels unchanged.
+html/canvas/offscreen/compositing/2d.composite.uncovered.image.source-in.html#drawImage() draws pixels not covered by the source object as (0,0,0,0), and does not leave the pixels unchanged.
+html/canvas/offscreen/compositing/2d.composite.uncovered.image.source-in.worker.html#drawImage() draws pixels not covered by the source object as (0,0,0,0), and does not leave the pixels unchanged.
+html/canvas/offscreen/compositing/2d.composite.uncovered.image.source-out.html#drawImage() draws pixels not covered by the source object as (0,0,0,0), and does not leave the pixels unchanged.
+html/canvas/offscreen/compositing/2d.composite.uncovered.image.source-out.worker.html#drawImage() draws pixels not covered by the source object as (0,0,0,0), and does not leave the pixels unchanged.
+html/canvas/offscreen/compositing/2d.composite.uncovered.pattern.copy.html#Pattern fill() draws pixels not covered by the source object as (0,0,0,0), and does not leave the pixels unchanged.
+html/canvas/offscreen/compositing/2d.composite.uncovered.pattern.copy.worker.html#Pattern fill() draws pixels not covered by the source object as (0,0,0,0), and does not leave the pixels unchanged.
+html/canvas/offscreen/compositing/2d.composite.uncovered.pattern.destination-atop.html#Pattern fill() draws pixels not covered by the source object as (0,0,0,0), and does not leave the pixels unchanged.
+html/canvas/offscreen/compositing/2d.composite.uncovered.pattern.destination-atop.worker.html#Pattern fill() draws pixels not covered by the source object as (0,0,0,0), and does not leave the pixels unchanged.
+html/canvas/offscreen/compositing/2d.composite.uncovered.pattern.destination-in.html#Pattern fill() draws pixels not covered by the source object as (0,0,0,0), and does not leave the pixels unchanged.
+html/canvas/offscreen/compositing/2d.composite.uncovered.pattern.destination-in.worker.html#Pattern fill() draws pixels not covered by the source object as (0,0,0,0), and does not leave the pixels unchanged.
+html/canvas/offscreen/compositing/2d.composite.uncovered.pattern.source-in.html#Pattern fill() draws pixels not covered by the source object as (0,0,0,0), and does not leave the pixels unchanged.
+html/canvas/offscreen/compositing/2d.composite.uncovered.pattern.source-in.worker.html#Pattern fill() draws pixels not covered by the source object as (0,0,0,0), and does not leave the pixels unchanged.
+html/canvas/offscreen/compositing/2d.composite.uncovered.pattern.source-out.html#Pattern fill() draws pixels not covered by the source object as (0,0,0,0), and does not leave the pixels unchanged.
+html/canvas/offscreen/compositing/2d.composite.uncovered.pattern.source-out.worker.html#Pattern fill() draws pixels not covered by the source object as (0,0,0,0), and does not leave the pixels unchanged.
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.3arg.html#OffscreenCanvas test: 2d.drawImage.3arg
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.3arg.worker.html#2d
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.5arg.html#OffscreenCanvas test: 2d.drawImage.5arg
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.5arg.worker.html#2d
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.9arg.basic.html#OffscreenCanvas test: 2d.drawImage.9arg.basic
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.9arg.basic.worker.html#2d
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.9arg.destpos.html#OffscreenCanvas test: 2d.drawImage.9arg.destpos
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.9arg.destpos.worker.html#2d
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.9arg.destsize.html#OffscreenCanvas test: 2d.drawImage.9arg.destsize
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.9arg.destsize.worker.html#2d
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.9arg.sourcepos.html#OffscreenCanvas test: 2d.drawImage.9arg.sourcepos
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.9arg.sourcepos.worker.html#2d
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.9arg.sourcesize.html#OffscreenCanvas test: 2d.drawImage.9arg.sourcesize
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.9arg.sourcesize.worker.html#2d
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.alpha.html#OffscreenCanvas test: 2d.drawImage.alpha
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.alpha.worker.html#2d
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.broken.html#OffscreenCanvas test: 2d.drawImage.broken
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.broken.worker.html#2d
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.clip.html#OffscreenCanvas test: 2d.drawImage.clip
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.clip.worker.html#2d
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.composite.html#OffscreenCanvas test: 2d.drawImage.composite
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.composite.worker.html#2d
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.floatsource.html#OffscreenCanvas test: 2d.drawImage.floatsource
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.floatsource.worker.html#2d
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.negativedest.html#Negative destination width/height represents the correct rectangle
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.negativedest.worker.html#Negative destination width/height represents the correct rectangle
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.negativedir.html#Negative dimensions do not affect the direction of the image
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.negativedir.worker.html#Negative dimensions do not affect the direction of the image
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.negativesource.html#Negative source width/height represents the correct rectangle
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.negativesource.worker.html#Negative source width/height represents the correct rectangle
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.nonfinite.html#drawImage() with Infinity/NaN is ignored
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.nonfinite.worker.html#drawImage() with Infinity/NaN is ignored
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.nowrap.html#Stretched images do not get pixels wrapping around the edges
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.nowrap.worker.html#Stretched images do not get pixels wrapping around the edges
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.path.html#OffscreenCanvas test: 2d.drawImage.path
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.path.worker.html#2d
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.svg.html
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.svg.html#drawImage() of an SVG image
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.transform.html#OffscreenCanvas test: 2d.drawImage.transform
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.transform.worker.html#2d
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.zerosource.html#drawImage with zero-sized source rectangle draws nothing without exception
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.zerosource.image.html
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.zerosource.image.html#drawImage with zero-sized source rectangle from image draws nothing without exception
+html/canvas/offscreen/drawing-images-to-the-canvas/2d.drawImage.zerosource.worker.html#drawImage with zero-sized source rectangle draws nothing without exception
+html/canvas/offscreen/fill-and-stroke-styles/2d.fillStyle.CSSHSL.html#CSSHSL works as color input
+html/canvas/offscreen/fill-and-stroke-styles/2d.fillStyle.CSSRGB.html#CSSRGB works as color input
+html/canvas/offscreen/fill-and-stroke-styles/2d.fillStyle.colormix.html#color-mix works as color input
+html/canvas/offscreen/fill-and-stroke-styles/2d.fillStyle.colormix.worker.html#color-mix works as color input
+html/canvas/offscreen/fill-and-stroke-styles/2d.fillStyle.relativecolor.html#Relative color works as color input
+html/canvas/offscreen/fill-and-stroke-styles/2d.fillStyle.relativecolor.worker.html#Relative color works as color input
+html/canvas/offscreen/fill-and-stroke-styles/2d.gradient.relativecolor.html#Relative color works as CanvasGradient color input
+html/canvas/offscreen/fill-and-stroke-styles/2d.gradient.relativecolor.worker.html#Relative color works as CanvasGradient color input
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.basic.image.html#OffscreenCanvas test: 2d.pattern.basic.image
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.basic.image.worker.html#2d
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.basic.type.html#OffscreenCanvas test: 2d.pattern.basic.type
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.basic.type.worker.html#2d
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.crosscanvas.html#OffscreenCanvas test: 2d.pattern.crosscanvas
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.crosscanvas.worker.html#2d
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.norepeat.basic.html#OffscreenCanvas test: 2d.pattern.paint.norepeat.basic
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.norepeat.basic.worker.html#2d
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.norepeat.coord1.html#OffscreenCanvas test: 2d.pattern.paint.norepeat.coord1
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.norepeat.coord1.worker.html#2d
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.norepeat.coord2.html#OffscreenCanvas test: 2d.pattern.paint.norepeat.coord2
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.norepeat.coord2.worker.html#2d
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.norepeat.coord3.html#OffscreenCanvas test: 2d.pattern.paint.norepeat.coord3
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.norepeat.coord3.worker.html#2d
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.norepeat.outside.html#OffscreenCanvas test: 2d.pattern.paint.norepeat.outside
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.norepeat.outside.worker.html#2d
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.norepeat.outside_arc.html#OffscreenCanvas test: 2d.pattern.paint.norepeat.outside_arc
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.norepeat.outside_arc.worker.html#2d
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.orientation.image.html#Image patterns do not get flipped when painted
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.orientation.image.worker.html#Image patterns do not get flipped when painted
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.repeat.basic.html#OffscreenCanvas test: 2d.pattern.paint.repeat.basic
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.repeat.basic.worker.html#2d
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.repeat.coord1.html#OffscreenCanvas test: 2d.pattern.paint.repeat.coord1
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.repeat.coord1.worker.html#2d
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.repeat.coord2.html#OffscreenCanvas test: 2d.pattern.paint.repeat.coord2
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.repeat.coord2.worker.html#2d
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.repeat.coord3.html#OffscreenCanvas test: 2d.pattern.paint.repeat.coord3
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.repeat.coord3.worker.html#2d
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.repeat.outside.html#OffscreenCanvas test: 2d.pattern.paint.repeat.outside
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.repeat.outside.worker.html#2d
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.repeatx.basic.html#OffscreenCanvas test: 2d.pattern.paint.repeatx.basic
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.repeatx.basic.worker.html#2d
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.repeatx.coord1.html#OffscreenCanvas test: 2d.pattern.paint.repeatx.coord1
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.repeatx.coord1.worker.html#2d
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.repeatx.outside.html#OffscreenCanvas test: 2d.pattern.paint.repeatx.outside
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.repeatx.outside.worker.html#2d
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.repeaty.basic.html#OffscreenCanvas test: 2d.pattern.paint.repeaty.basic
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.repeaty.basic.worker.html#2d
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.repeaty.coord1.html#OffscreenCanvas test: 2d.pattern.paint.repeaty.coord1
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.repeaty.coord1.worker.html#2d
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.repeaty.outside.html#OffscreenCanvas test: 2d.pattern.paint.repeaty.outside
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.paint.repeaty.outside.worker.html#2d
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.repeat.empty.html#OffscreenCanvas test: 2d.pattern.repeat.empty
+html/canvas/offscreen/fill-and-stroke-styles/2d.pattern.repeat.empty.worker.html#2d
+html/canvas/offscreen/fill-and-stroke-styles/2d.strokeStyle.colormix.html#color-mix works as color input
+html/canvas/offscreen/fill-and-stroke-styles/2d.strokeStyle.relativecolor.html#Relative color works as color input
+html/canvas/offscreen/fill-and-stroke-styles/2d.strokeStyle.relativecolor.worker.html#Relative color works as color input
+html/canvas/offscreen/filters/2d.filter.canvasFilterObject.blur.exceptions.tentative.html#Test exceptions on gaussianBlur filter
+html/canvas/offscreen/filters/2d.filter.canvasFilterObject.blur.exceptions.tentative.worker.html#Test exceptions on gaussianBlur filter
+html/canvas/offscreen/filters/2d.filter.canvasFilterObject.colorMatrix.tentative.html#Test the functionality of ColorMatrix filters
+html/canvas/offscreen/filters/2d.filter.canvasFilterObject.colorMatrix.tentative.worker.html#Test the functionality of ColorMatrix filters
+html/canvas/offscreen/filters/2d.filter.canvasFilterObject.convolveMatrix.exceptions.tentative.html#Test exceptions on CanvasFilter() convolveMatrix
+html/canvas/offscreen/filters/2d.filter.canvasFilterObject.convolveMatrix.exceptions.tentative.worker.html#Test exceptions on CanvasFilter() convolveMatrix
+html/canvas/offscreen/filters/2d.filter.canvasFilterObject.dropShadow.exceptions.tentative.html#Test exceptions on CanvasFilter() dropShadow object
+html/canvas/offscreen/filters/2d.filter.canvasFilterObject.dropShadow.exceptions.tentative.worker.html#Test exceptions on CanvasFilter() dropShadow object
+html/canvas/offscreen/filters/2d.filter.canvasFilterObject.tentative.html#Test CanvasFilter() object
+html/canvas/offscreen/filters/2d.filter.canvasFilterObject.tentative.worker.html#Test CanvasFilter() object
+html/canvas/offscreen/filters/2d.filter.canvasFilterObject.turbulence.inputTypes.tentative.html#Test exceptions on CanvasFilter() turbulence object
+html/canvas/offscreen/filters/2d.filter.canvasFilterObject.turbulence.inputTypes.tentative.worker.html#Test exceptions on CanvasFilter() turbulence object
+html/canvas/offscreen/filters/2d.filter.layers.colorMatrix.tentative.html#Test the functionality of ColorMatrix filters
+html/canvas/offscreen/filters/2d.filter.layers.colorMatrix.tentative.worker.html#Test the functionality of ColorMatrix filters
+html/canvas/offscreen/filters/2d.filter.layers.convolveMatrix.exceptions.tentative.html#Test exceptions on CanvasFilter() convolveMatrix
+html/canvas/offscreen/filters/2d.filter.layers.convolveMatrix.exceptions.tentative.worker.html#Test exceptions on CanvasFilter() convolveMatrix
+html/canvas/offscreen/filters/2d.filter.layers.dropShadow.exceptions.tentative.html#Test exceptions on CanvasFilter() dropShadow object
+html/canvas/offscreen/filters/2d.filter.layers.dropShadow.exceptions.tentative.worker.html#Test exceptions on CanvasFilter() dropShadow object
+html/canvas/offscreen/filters/2d.filter.layers.turbulence.inputTypes.tentative.html#Test exceptions on CanvasFilter() turbulence object
+html/canvas/offscreen/filters/2d.filter.layers.turbulence.inputTypes.tentative.worker.html#Test exceptions on CanvasFilter() turbulence object
+html/canvas/offscreen/filters/2d.filter.value.html#test if ctx.filter works correctly
+html/canvas/offscreen/filters/2d.filter.value.worker.html#test if ctx.filter works correctly
+html/canvas/offscreen/layers/2d.layer.beginLayer-options.tentative.html#Checks beginLayer works for different option parameter values
+html/canvas/offscreen/layers/2d.layer.beginLayer-options.tentative.worker.html#Checks beginLayer works for different option parameter values
+html/canvas/offscreen/layers/2d.layer.ctm.getTransform.html#Tests getTransform inside layers.
+html/canvas/offscreen/layers/2d.layer.ctm.getTransform.worker.html#Tests getTransform inside layers.
+html/canvas/offscreen/layers/2d.layer.exceptions-are-no-op.tentative.html#Checks that the context state is left unchanged if beginLayer throws.
+html/canvas/offscreen/layers/2d.layer.exceptions-are-no-op.tentative.worker.html#Checks that the context state is left unchanged if beginLayer throws.
+html/canvas/offscreen/layers/2d.layer.invalid-calls.beginLayer-reset-endLayer.html#Raises exception on beginLayer() + reset() + endLayer().
+html/canvas/offscreen/layers/2d.layer.invalid-calls.beginLayer-reset-endLayer.worker.html#Raises exception on beginLayer() + reset() + endLayer().
+html/canvas/offscreen/layers/2d.layer.invalid-calls.beginLayer-restore.html#Raises exception on beginLayer() + restore().
+html/canvas/offscreen/layers/2d.layer.invalid-calls.beginLayer-restore.worker.html#Raises exception on beginLayer() + restore().
+html/canvas/offscreen/layers/2d.layer.invalid-calls.beginLayer-save-endLayer.html#Raises exception on beginLayer() + save() + endLayer().
+html/canvas/offscreen/layers/2d.layer.invalid-calls.beginLayer-save-endLayer.worker.html#Raises exception on beginLayer() + save() + endLayer().
+html/canvas/offscreen/layers/2d.layer.invalid-calls.endLayer.html#Raises exception on lone endLayer calls.
+html/canvas/offscreen/layers/2d.layer.invalid-calls.endLayer.worker.html#Raises exception on lone endLayer calls.
+html/canvas/offscreen/layers/2d.layer.invalid-calls.save-beginLayer-restore.html#Raises exception on save() + beginLayer() + restore().
+html/canvas/offscreen/layers/2d.layer.invalid-calls.save-beginLayer-restore.worker.html#Raises exception on save() + beginLayer() + restore().
+html/canvas/offscreen/layers/2d.layer.invalid-calls.save-endLayer.html#Raises exception on save() + endLayer().
+html/canvas/offscreen/layers/2d.layer.invalid-calls.save-endLayer.worker.html#Raises exception on save() + endLayer().
+html/canvas/offscreen/layers/2d.layer.layer-rendering-state-reset-in-layer.html#Tests that rendering states are reset in layers and restored after.
+html/canvas/offscreen/layers/2d.layer.layer-rendering-state-reset-in-layer.worker.html#Tests that rendering states are reset in layers and restored after.
+html/canvas/offscreen/layers/2d.layer.malformed-operations-with-promises.html#Throws if convertToBlob is called while layers are open.
+html/canvas/offscreen/layers/2d.layer.malformed-operations-with-promises.html#Throws if createImageBitmap is called while layers are open.
+html/canvas/offscreen/layers/2d.layer.malformed-operations-with-promises.worker.html#Throws if convertToBlob is called while layers are open.
+html/canvas/offscreen/layers/2d.layer.malformed-operations-with-promises.worker.html#Throws if createImageBitmap is called while layers are open.
+html/canvas/offscreen/layers/2d.layer.malformed-operations.html#Throws if createPattern is called while layers are open.
+html/canvas/offscreen/layers/2d.layer.malformed-operations.html#Throws if drawImage is called while layers are open.
+html/canvas/offscreen/layers/2d.layer.malformed-operations.html#Throws if getImageData is called while layers are open.
+html/canvas/offscreen/layers/2d.layer.malformed-operations.html#Throws if putImageData is called while layers are open.
+html/canvas/offscreen/layers/2d.layer.malformed-operations.html#Throws if transferToImageBitmap is called while layers are open.
+html/canvas/offscreen/layers/2d.layer.malformed-operations.worker.html#Throws if createPattern is called while layers are open.
+html/canvas/offscreen/layers/2d.layer.malformed-operations.worker.html#Throws if drawImage is called while layers are open.
+html/canvas/offscreen/layers/2d.layer.malformed-operations.worker.html#Throws if getImageData is called while layers are open.
+html/canvas/offscreen/layers/2d.layer.malformed-operations.worker.html#Throws if putImageData is called while layers are open.
+html/canvas/offscreen/layers/2d.layer.malformed-operations.worker.html#Throws if transferToImageBitmap is called while layers are open.
+html/canvas/offscreen/layers/2d.layer.valid-calls.beginLayer-endLayer.html#No exception raised on beginLayer() + endLayer().
+html/canvas/offscreen/layers/2d.layer.valid-calls.beginLayer-endLayer.worker.html#No exception raised on beginLayer() + endLayer().
+html/canvas/offscreen/layers/2d.layer.valid-calls.beginLayer-save.html#No exception raised on beginLayer() + save().
+html/canvas/offscreen/layers/2d.layer.valid-calls.beginLayer-save.worker.html#No exception raised on beginLayer() + save().
+html/canvas/offscreen/layers/2d.layer.valid-calls.beginLayer.html#No exception raised on lone beginLayer() calls.
+html/canvas/offscreen/layers/2d.layer.valid-calls.beginLayer.worker.html#No exception raised on lone beginLayer() calls.
+html/canvas/offscreen/layers/2d.layer.valid-calls.save-beginLayer.html#No exception raised on save() + beginLayer().
+html/canvas/offscreen/layers/2d.layer.valid-calls.save-beginLayer.worker.html#No exception raised on save() + beginLayer().
+html/canvas/offscreen/line-styles/2d.line.cross.html#OffscreenCanvas test: 2d.line.cross
+html/canvas/offscreen/line-styles/2d.line.cross.worker.html#2d
+html/canvas/offscreen/path-objects/2d.path.isPointInPath.basic.html#Verify the winding rule in isPointInPath works for for rect path.
+html/canvas/offscreen/path-objects/2d.path.isPointInPath.basic.worker.html#Verify the winding rule in isPointInPath works for for rect path.
+html/canvas/offscreen/path-objects/2d.path.roundrect.negative.html#OffscreenCanvas test: 2d.path.roundrect.negative
+html/canvas/offscreen/path-objects/2d.path.roundrect.negative.worker.html#2d
+html/canvas/offscreen/path-objects/2d.path.roundrect.winding.html#OffscreenCanvas test: 2d.path.roundrect.winding
+html/canvas/offscreen/path-objects/2d.path.roundrect.winding.worker.html#2d
+html/canvas/offscreen/pixel-manipulation/2d.imageData.createImageBitmap.srgb.rgba.float16.html#Verify round-trip of 16-bit float sRGB data ImageData through ImageBitmap
+html/canvas/offscreen/pixel-manipulation/2d.imageData.createImageBitmap.srgb.rgba.float16.worker.html#Verify round-trip of 16-bit float sRGB data ImageData through ImageBitmap
+html/canvas/offscreen/pixel-manipulation/2d.imageData.put.basic.rgba.float16.html#putImageData() puts 16-bit floating point image data from getImageData() onto the canvas
+html/canvas/offscreen/pixel-manipulation/2d.imageData.put.basic.rgba.float16.worker.html#putImageData() puts 16-bit floating point image data from getImageData() onto the canvas
+html/canvas/offscreen/shadows/2d.shadow.image.alpha.html#Shadows are drawn correctly for partially-transparent images
+html/canvas/offscreen/shadows/2d.shadow.image.alpha.worker.html#Shadows are drawn correctly for partially-transparent images
+html/canvas/offscreen/shadows/2d.shadow.image.basic.html#Shadows are drawn for images
+html/canvas/offscreen/shadows/2d.shadow.image.basic.worker.html#Shadows are drawn for images
+html/canvas/offscreen/shadows/2d.shadow.image.scale.html#Shadows are drawn correctly for scaled images
+html/canvas/offscreen/shadows/2d.shadow.image.scale.worker.html#Shadows are drawn correctly for scaled images
+html/canvas/offscreen/shadows/2d.shadow.image.section.html#Shadows are not drawn for areas outside image source rectangles
+html/canvas/offscreen/shadows/2d.shadow.image.section.worker.html#Shadows are not drawn for areas outside image source rectangles
+html/canvas/offscreen/shadows/2d.shadow.image.transparent.1.html#Shadows are not drawn for transparent images
+html/canvas/offscreen/shadows/2d.shadow.image.transparent.1.worker.html#Shadows are not drawn for transparent images
+html/canvas/offscreen/shadows/2d.shadow.image.transparent.2.html#Shadows are not drawn for transparent parts of images
+html/canvas/offscreen/shadows/2d.shadow.image.transparent.2.worker.html#Shadows are not drawn for transparent parts of images
+html/canvas/offscreen/shadows/2d.shadow.pattern.alpha.html#Shadows are drawn correctly for partially-transparent fill patterns
+html/canvas/offscreen/shadows/2d.shadow.pattern.alpha.worker.html#Shadows are drawn correctly for partially-transparent fill patterns
+html/canvas/offscreen/shadows/2d.shadow.pattern.basic.html#Shadows are drawn for fill patterns
+html/canvas/offscreen/shadows/2d.shadow.pattern.basic.worker.html#Shadows are drawn for fill patterns
+html/canvas/offscreen/shadows/2d.shadow.pattern.transparent.1.html#Shadows are not drawn for transparent fill patterns
+html/canvas/offscreen/shadows/2d.shadow.pattern.transparent.1.worker.html#Shadows are not drawn for transparent fill patterns
+html/canvas/offscreen/shadows/2d.shadow.pattern.transparent.2.html#Shadows are not drawn for transparent parts of fill patterns
+html/canvas/offscreen/shadows/2d.shadow.pattern.transparent.2.worker.html#Shadows are not drawn for transparent parts of fill patterns
+html/canvas/offscreen/text/2d.text.draw.align.center.html#textAlign center is the center of the em squares (not the bounding box)
+html/canvas/offscreen/text/2d.text.draw.align.center.worker.html#textAlign center is the center of the em squares (not the bounding box)
+html/canvas/offscreen/text/2d.text.draw.align.end.ltr.html#textAlign end with ltr is the right edge
+html/canvas/offscreen/text/2d.text.draw.align.end.ltr.worker.html#textAlign end with ltr is the right edge
+html/canvas/offscreen/text/2d.text.draw.align.end.rtl.html#textAlign end with rtl is the left edge
+html/canvas/offscreen/text/2d.text.draw.align.end.rtl.worker.html#textAlign end with rtl is the left edge
+html/canvas/offscreen/text/2d.text.draw.align.left.html#textAlign left is the left of the first em square (not the bounding box)
+html/canvas/offscreen/text/2d.text.draw.align.left.worker.html#textAlign left is the left of the first em square (not the bounding box)
+html/canvas/offscreen/text/2d.text.draw.align.right.html#textAlign right is the right of the last em square (not the bounding box)
+html/canvas/offscreen/text/2d.text.draw.align.right.worker.html#textAlign right is the right of the last em square (not the bounding box)
+html/canvas/offscreen/text/2d.text.draw.align.start.ltr.html#textAlign start with ltr is the left edge
+html/canvas/offscreen/text/2d.text.draw.align.start.ltr.worker.html#textAlign start with ltr is the left edge
+html/canvas/offscreen/text/2d.text.draw.align.start.rtl.html#textAlign start with rtl is the right edge
+html/canvas/offscreen/text/2d.text.draw.align.start.rtl.worker.html#textAlign start with rtl is the right edge
+html/canvas/offscreen/text/2d.text.draw.baseline.alphabetic.html#OffscreenCanvas test: 2d.text.draw.baseline.alphabetic
+html/canvas/offscreen/text/2d.text.draw.baseline.alphabetic.worker.html#2d
+html/canvas/offscreen/text/2d.text.draw.baseline.bottom.html#textBaseline bottom is the bottom of the em square (not the bounding box)
+html/canvas/offscreen/text/2d.text.draw.baseline.bottom.worker.html#textBaseline bottom is the bottom of the em square (not the bounding box)
+html/canvas/offscreen/text/2d.text.draw.baseline.hanging.html#OffscreenCanvas test: 2d.text.draw.baseline.hanging
+html/canvas/offscreen/text/2d.text.draw.baseline.hanging.worker.html#2d
+html/canvas/offscreen/text/2d.text.draw.baseline.ideographic.html#OffscreenCanvas test: 2d.text.draw.baseline.ideographic
+html/canvas/offscreen/text/2d.text.draw.baseline.ideographic.worker.html#2d
+html/canvas/offscreen/text/2d.text.draw.baseline.middle.html#textBaseline middle is the middle of the em square (not the bounding box)
+html/canvas/offscreen/text/2d.text.draw.baseline.middle.worker.html#textBaseline middle is the middle of the em square (not the bounding box)
+html/canvas/offscreen/text/2d.text.draw.baseline.top.html#textBaseline top is the top of the em square (not the bounding box)
+html/canvas/offscreen/text/2d.text.draw.baseline.top.worker.html#textBaseline top is the top of the em square (not the bounding box)
+html/canvas/offscreen/text/2d.text.draw.fill.maxWidth.bound.html#fillText handles maxWidth based on line size, not bounding box size
+html/canvas/offscreen/text/2d.text.draw.fill.maxWidth.bound.worker.html#fillText handles maxWidth based on line size, not bounding box size
+html/canvas/offscreen/text/2d.text.draw.fontface.html#OffscreenCanvas test: 2d.text.draw.fontface
+html/canvas/offscreen/text/2d.text.draw.fontface.notinpage.html#@font-face fonts should work even if they are not used in the page
+html/canvas/offscreen/text/2d.text.draw.fontface.notinpage.worker.html#@font-face fonts should work even if they are not used in the page
+html/canvas/offscreen/text/2d.text.draw.fontface.repeat.html#Draw with the font immediately, then wait a bit until and draw again. (This crashes some version of WebKit.)
+html/canvas/offscreen/text/2d.text.draw.fontface.repeat.worker.html#Draw with the font immediately, then wait a bit until and draw again. (This crashes some version of WebKit.)
+html/canvas/offscreen/text/2d.text.draw.fontface.worker.html#2d
+html/canvas/offscreen/text/2d.text.draw.space.basic.html#U+0020 is rendered the correct size (1em wide)
+html/canvas/offscreen/text/2d.text.draw.space.basic.worker.html#U+0020 is rendered the correct size (1em wide)
+html/canvas/offscreen/text/2d.text.draw.space.collapse.end.html#Space characters at the end of a line are NOT collapsed
+html/canvas/offscreen/text/2d.text.draw.space.collapse.end.worker.html#Space characters at the end of a line are NOT collapsed
+html/canvas/offscreen/text/2d.text.draw.space.collapse.nonspace.html#Non-space characters are not converted to U+0020 and collapsed
+html/canvas/offscreen/text/2d.text.draw.space.collapse.nonspace.worker.html#Non-space characters are not converted to U+0020 and collapsed
+html/canvas/offscreen/text/2d.text.draw.space.collapse.other.html#Space characters are converted to U+0020, and are NOT collapsed
+html/canvas/offscreen/text/2d.text.draw.space.collapse.other.worker.html#Space characters are converted to U+0020, and are NOT collapsed
+html/canvas/offscreen/text/2d.text.draw.space.collapse.space.html#Space characters are converted to U+0020, and are NOT collapsed
+html/canvas/offscreen/text/2d.text.draw.space.collapse.space.worker.html#Space characters are converted to U+0020, and are NOT collapsed
+html/canvas/offscreen/text/2d.text.draw.space.collapse.start.html#Space characters at the start of a line are NOT collapsed
+html/canvas/offscreen/text/2d.text.draw.space.collapse.start.worker.html#Space characters at the start of a line are NOT collapsed
+html/canvas/offscreen/text/2d.text.drawing.style.font-relative.spacing.html#Testing letter spacing and word spacing with font-relative length
+html/canvas/offscreen/text/2d.text.drawing.style.font-relative.spacing.worker.html#Testing letter spacing and word spacing with font-relative length
+html/canvas/offscreen/text/2d.text.drawing.style.fontKerning.html#Testing basic functionalities of fontKerning for canvas
+html/canvas/offscreen/text/2d.text.drawing.style.fontKerning.worker.html#Testing basic functionalities of fontKerning for canvas
+html/canvas/offscreen/text/2d.text.drawing.style.wordSpacing.change.font.html#Set word spacing and word spacing to font dependent value and verify it works after font change.
+html/canvas/offscreen/text/2d.text.drawing.style.wordSpacing.change.font.worker.html#Set word spacing and word spacing to font dependent value and verify it works after font change.
+html/canvas/offscreen/text/2d.text.drawing.style.wordSpacing.measure.html#Testing word spacing with different length units
+html/canvas/offscreen/text/2d.text.drawing.style.wordSpacing.measure.worker.html#Testing word spacing with different length units
+html/canvas/offscreen/text/2d.text.fontVariantCaps2.html#Testing small caps setting in fontVariant
+html/canvas/offscreen/text/2d.text.fontVariantCaps2.worker.html#Testing small caps setting in fontVariant
+html/canvas/offscreen/text/2d.text.measure.actualBoundingBox.html#Testing actualBoundingBox
+html/canvas/offscreen/text/2d.text.measure.actualBoundingBox.small-font.html#Testing that actualBoundingBox metrics are precise at small font sizes
+html/canvas/offscreen/text/2d.text.measure.actualBoundingBox.small-font.worker.html#Testing that actualBoundingBox metrics are precise at small font sizes
+html/canvas/offscreen/text/2d.text.measure.actualBoundingBox.whitespace.html#Testing actualBoundingBox with leading/trailing whitespace
+html/canvas/offscreen/text/2d.text.measure.actualBoundingBox.whitespace.worker.html#Testing actualBoundingBox with leading/trailing whitespace
+html/canvas/offscreen/text/2d.text.measure.actualBoundingBox.worker.html#Testing actualBoundingBox
+html/canvas/offscreen/text/2d.text.measure.baselines.html#Testing baselines
+html/canvas/offscreen/text/2d.text.measure.baselines.worker.html#Testing baselines
+html/canvas/offscreen/text/2d.text.measure.emHeights-low-ascent.html#Testing emHeights with reduced ascent metric
+html/canvas/offscreen/text/2d.text.measure.emHeights-low-ascent.worker.html#Testing emHeights with reduced ascent metric
+html/canvas/offscreen/text/2d.text.measure.emHeights-zero-descent.html#Testing emHeights with zero descent metric
+html/canvas/offscreen/text/2d.text.measure.emHeights-zero-descent.worker.html#Testing emHeights with zero descent metric
+html/canvas/offscreen/text/2d.text.measure.emHeights.html#Testing emHeights
+html/canvas/offscreen/text/2d.text.measure.emHeights.worker.html#Testing emHeights
+html/canvas/offscreen/text/2d.text.measure.fillTextCluster-options.tentative.html#Test that fillTextCluster() correctly applies the options passed as a dictionary.
+html/canvas/offscreen/text/2d.text.measure.fillTextCluster-options.tentative.worker.html#Test that fillTextCluster() correctly applies the options passed as a dictionary.
+html/canvas/offscreen/text/2d.text.measure.fillTextCluster-range.tentative.html#Test that getTextClusters() and fillTextCluster() correctly render different ranges of the input text.
+html/canvas/offscreen/text/2d.text.measure.fillTextCluster-range.tentative.worker.html#Test that getTextClusters() and fillTextCluster() correctly render different ranges of the input text.
+html/canvas/offscreen/text/2d.text.measure.fontBoundingBox-reduced-ascent.html#Testing fontBoundingBox for OffscreenCanvas with reduced ascent metric
+html/canvas/offscreen/text/2d.text.measure.fontBoundingBox-reduced-ascent.worker.html#Testing fontBoundingBox for OffscreenCanvas with reduced ascent metric
+html/canvas/offscreen/text/2d.text.measure.fontBoundingBox-zero-descent.html#Testing fontBoundingBox for OffscreenCanvas with zero descent metric
+html/canvas/offscreen/text/2d.text.measure.fontBoundingBox-zero-descent.worker.html#Testing fontBoundingBox for OffscreenCanvas with zero descent metric
+html/canvas/offscreen/text/2d.text.measure.fontBoundingBox.ahem.html#Testing fontBoundingBox for font ahem
+html/canvas/offscreen/text/2d.text.measure.fontBoundingBox.ahem.worker.html#Testing fontBoundingBox for font ahem
+html/canvas/offscreen/text/2d.text.measure.fontBoundingBox.html#Testing fontBoundingBox measurements
+html/canvas/offscreen/text/2d.text.measure.fontBoundingBox.worker.html#Testing fontBoundingBox measurements
+html/canvas/offscreen/text/2d.text.measure.getActualBoundingBox-exceptions.tentative.html#Check that TextMetrics::getActualBoundingBox() throws when using invalid indexes.
+html/canvas/offscreen/text/2d.text.measure.getActualBoundingBox-exceptions.tentative.worker.html#Check that TextMetrics::getActualBoundingBox() throws when using invalid indexes.
+html/canvas/offscreen/text/2d.text.measure.getActualBoundingBox-full-text.tentative.html#Test TextMetrics::getActualBoundingBox() for the full length of the string for some edge cases, with direction ltr and directional-override
+html/canvas/offscreen/text/2d.text.measure.getActualBoundingBox-full-text.tentative.html#Test TextMetrics::getActualBoundingBox() for the full length of the string for some edge cases, with direction ltr and no-directional-override
+html/canvas/offscreen/text/2d.text.measure.getActualBoundingBox-full-text.tentative.html#Test TextMetrics::getActualBoundingBox() for the full length of the string for some edge cases, with direction rtl and directional-override
+html/canvas/offscreen/text/2d.text.measure.getActualBoundingBox-full-text.tentative.html#Test TextMetrics::getActualBoundingBox() for the full length of the string for some edge cases, with direction rtl and no-directional-override
+html/canvas/offscreen/text/2d.text.measure.getActualBoundingBox-full-text.tentative.worker.html#Test TextMetrics::getActualBoundingBox() for the full length of the string for some edge cases, with direction ltr and directional-override
+html/canvas/offscreen/text/2d.text.measure.getActualBoundingBox-full-text.tentative.worker.html#Test TextMetrics::getActualBoundingBox() for the full length of the string for some edge cases, with direction ltr and no-directional-override
+html/canvas/offscreen/text/2d.text.measure.getActualBoundingBox-full-text.tentative.worker.html#Test TextMetrics::getActualBoundingBox() for the full length of the string for some edge cases, with direction rtl and directional-override
+html/canvas/offscreen/text/2d.text.measure.getActualBoundingBox-full-text.tentative.worker.html#Test TextMetrics::getActualBoundingBox() for the full length of the string for some edge cases, with direction rtl and no-directional-override
+html/canvas/offscreen/text/2d.text.measure.getActualBoundingBox.tentative.html#Test TextMetrics::getActualBoundingBox(), with text align center , and 0px letter spacing.
+html/canvas/offscreen/text/2d.text.measure.getActualBoundingBox.tentative.html#Test TextMetrics::getActualBoundingBox(), with text align center , and 10px letter spacing.
+html/canvas/offscreen/text/2d.text.measure.getActualBoundingBox.tentative.html#Test TextMetrics::getActualBoundingBox(), with text align left , and 0px letter spacing.
+html/canvas/offscreen/text/2d.text.measure.getActualBoundingBox.tentative.html#Test TextMetrics::getActualBoundingBox(), with text align left , and 10px letter spacing.
+html/canvas/offscreen/text/2d.text.measure.getActualBoundingBox.tentative.html#Test TextMetrics::getActualBoundingBox(), with text align right , and 0px letter spacing.
+html/canvas/offscreen/text/2d.text.measure.getActualBoundingBox.tentative.html#Test TextMetrics::getActualBoundingBox(), with text align right , and 10px letter spacing.
+html/canvas/offscreen/text/2d.text.measure.getActualBoundingBox.tentative.worker.html#Test TextMetrics::getActualBoundingBox(), with text align center , and 0px letter spacing.
+html/canvas/offscreen/text/2d.text.measure.getActualBoundingBox.tentative.worker.html#Test TextMetrics::getActualBoundingBox(), with text align center , and 10px letter spacing.
+html/canvas/offscreen/text/2d.text.measure.getActualBoundingBox.tentative.worker.html#Test TextMetrics::getActualBoundingBox(), with text align left , and 0px letter spacing.
+html/canvas/offscreen/text/2d.text.measure.getActualBoundingBox.tentative.worker.html#Test TextMetrics::getActualBoundingBox(), with text align left , and 10px letter spacing.
+html/canvas/offscreen/text/2d.text.measure.getActualBoundingBox.tentative.worker.html#Test TextMetrics::getActualBoundingBox(), with text align right , and 0px letter spacing.
+html/canvas/offscreen/text/2d.text.measure.getActualBoundingBox.tentative.worker.html#Test TextMetrics::getActualBoundingBox(), with text align right , and 10px letter spacing.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset-edge-cases.tentative.html#Test the edge cases for getIndexFromOffset, where the point is at the edge of glyph and at the midpoint.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset-edge-cases.tentative.worker.html#Test the edge cases for getIndexFromOffset, where the point is at the edge of glyph and at the midpoint.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset-edges.tentative.html#Check that TextMetrics::getIndexFromOffset() gives correct edges when the requested point is outside the range, with direction ltr and text align center.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset-edges.tentative.html#Check that TextMetrics::getIndexFromOffset() gives correct edges when the requested point is outside the range, with direction ltr and text align end.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset-edges.tentative.html#Check that TextMetrics::getIndexFromOffset() gives correct edges when the requested point is outside the range, with direction ltr and text align left.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset-edges.tentative.html#Check that TextMetrics::getIndexFromOffset() gives correct edges when the requested point is outside the range, with direction ltr and text align right.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset-edges.tentative.html#Check that TextMetrics::getIndexFromOffset() gives correct edges when the requested point is outside the range, with direction ltr and text align start.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset-edges.tentative.html#Check that TextMetrics::getIndexFromOffset() gives correct edges when the requested point is outside the range, with direction rtl and text align center.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset-edges.tentative.html#Check that TextMetrics::getIndexFromOffset() gives correct edges when the requested point is outside the range, with direction rtl and text align end.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset-edges.tentative.html#Check that TextMetrics::getIndexFromOffset() gives correct edges when the requested point is outside the range, with direction rtl and text align left.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset-edges.tentative.html#Check that TextMetrics::getIndexFromOffset() gives correct edges when the requested point is outside the range, with direction rtl and text align right.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset-edges.tentative.html#Check that TextMetrics::getIndexFromOffset() gives correct edges when the requested point is outside the range, with direction rtl and text align start.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset-edges.tentative.worker.html#Check that TextMetrics::getIndexFromOffset() gives correct edges when the requested point is outside the range, with direction ltr and text align center.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset-edges.tentative.worker.html#Check that TextMetrics::getIndexFromOffset() gives correct edges when the requested point is outside the range, with direction ltr and text align end.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset-edges.tentative.worker.html#Check that TextMetrics::getIndexFromOffset() gives correct edges when the requested point is outside the range, with direction ltr and text align left.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset-edges.tentative.worker.html#Check that TextMetrics::getIndexFromOffset() gives correct edges when the requested point is outside the range, with direction ltr and text align right.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset-edges.tentative.worker.html#Check that TextMetrics::getIndexFromOffset() gives correct edges when the requested point is outside the range, with direction ltr and text align start.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset-edges.tentative.worker.html#Check that TextMetrics::getIndexFromOffset() gives correct edges when the requested point is outside the range, with direction rtl and text align center.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset-edges.tentative.worker.html#Check that TextMetrics::getIndexFromOffset() gives correct edges when the requested point is outside the range, with direction rtl and text align end.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset-edges.tentative.worker.html#Check that TextMetrics::getIndexFromOffset() gives correct edges when the requested point is outside the range, with direction rtl and text align left.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset-edges.tentative.worker.html#Check that TextMetrics::getIndexFromOffset() gives correct edges when the requested point is outside the range, with direction rtl and text align right.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset-edges.tentative.worker.html#Check that TextMetrics::getIndexFromOffset() gives correct edges when the requested point is outside the range, with direction rtl and text align start.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align center, 0px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align center, 0px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align center, 10px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align center, 10px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align end, 0px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align end, 0px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align end, 10px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align end, 10px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align left, 0px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align left, 0px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align left, 10px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align left, 10px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align right, 0px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align right, 0px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align right, 10px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align right, 10px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align start, 0px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align start, 0px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align start, 10px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction ltr, text align start, 10px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align center, 0px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align center, 0px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align center, 10px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align center, 10px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align end, 0px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align end, 0px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align end, 10px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align end, 10px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align left, 0px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align left, 0px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align left, 10px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align left, 10px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align right, 0px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align right, 0px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align right, 10px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align right, 10px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align start, 0px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align start, 0px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align start, 10px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.measure.index-from-offset.tentative.html#Check that TextMetrics::getIndexFromOffset() matches its DOM equivalent, where possible, with direction rtl, text align start, 10px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.measure.lang.html#Testing the lang attribute
+html/canvas/offscreen/text/2d.text.measure.lang.inherit.html#Testing the lang attribute
+html/canvas/offscreen/text/2d.text.measure.lang.worker.html#Testing the lang attribute
+html/canvas/offscreen/text/2d.text.measure.selection-rects-baselines.tentative.html#Check that TextMetrics::getSelectionRects() works correctly with textBaseline.
+html/canvas/offscreen/text/2d.text.measure.selection-rects-baselines.tentative.worker.html#Check that TextMetrics::getSelectionRects() works correctly with textBaseline.
+html/canvas/offscreen/text/2d.text.measure.selection-rects-exceptions.tentative.html#Check that TextMetrics::getSelectionRects() throws when using invalid indexes.
+html/canvas/offscreen/text/2d.text.measure.selection-rects-exceptions.tentative.worker.html#Check that TextMetrics::getSelectionRects() throws when using invalid indexes.
+html/canvas/offscreen/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction ltr, text align center, 0px letter spacing, and directional-override.
+html/canvas/offscreen/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction ltr, text align center, 0px letter spacing, and no-directional-override.
+html/canvas/offscreen/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction ltr, text align center, 10px letter spacing, and directional-override.
+html/canvas/offscreen/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction ltr, text align center, 10px letter spacing, and no-directional-override.
+html/canvas/offscreen/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction ltr, text align left, 0px letter spacing, and directional-override.
+html/canvas/offscreen/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction ltr, text align left, 0px letter spacing, and no-directional-override.
+html/canvas/offscreen/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction ltr, text align left, 10px letter spacing, and directional-override.
+html/canvas/offscreen/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction ltr, text align left, 10px letter spacing, and no-directional-override.
+html/canvas/offscreen/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction ltr, text align right, 0px letter spacing, and directional-override.
+html/canvas/offscreen/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction ltr, text align right, 0px letter spacing, and no-directional-override.
+html/canvas/offscreen/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction ltr, text align right, 10px letter spacing, and directional-override.
+html/canvas/offscreen/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction ltr, text align right, 10px letter spacing, and no-directional-override.
+html/canvas/offscreen/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction rtl, text align center, 0px letter spacing, and directional-override.
+html/canvas/offscreen/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction rtl, text align center, 0px letter spacing, and no-directional-override.
+html/canvas/offscreen/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction rtl, text align center, 10px letter spacing, and directional-override.
+html/canvas/offscreen/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction rtl, text align center, 10px letter spacing, and no-directional-override.
+html/canvas/offscreen/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction rtl, text align left, 0px letter spacing, and directional-override.
+html/canvas/offscreen/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction rtl, text align left, 0px letter spacing, and no-directional-override.
+html/canvas/offscreen/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction rtl, text align left, 10px letter spacing, and directional-override.
+html/canvas/offscreen/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction rtl, text align left, 10px letter spacing, and no-directional-override.
+html/canvas/offscreen/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction rtl, text align right, 0px letter spacing, and directional-override.
+html/canvas/offscreen/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction rtl, text align right, 0px letter spacing, and no-directional-override.
+html/canvas/offscreen/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction rtl, text align right, 10px letter spacing, and directional-override.
+html/canvas/offscreen/text/2d.text.measure.selection-rects.tentative.html#Check that TextMetrics::getSelectionRects() matches its DOM equivalent, with direction rtl, text align right, 10px letter spacing, and no-directional-override.
+html/canvas/offscreen/text/2d.text.measure.strokeTextCluster-options.tentative.html#Test that strokeTextCluster() correctly applies the options passed as a dictionary.
+html/canvas/offscreen/text/2d.text.measure.strokeTextCluster-options.tentative.worker.html#Test that strokeTextCluster() correctly applies the options passed as a dictionary.
+html/canvas/offscreen/text/2d.text.measure.strokeTextCluster-range.tentative.html#Test that getTextClusters() and strokeTextCluster() correctly render different ranges of the input text.
+html/canvas/offscreen/text/2d.text.measure.strokeTextCluster-range.tentative.worker.html#Test that getTextClusters() and strokeTextCluster() correctly render different ranges of the input text.
+html/canvas/offscreen/text/2d.text.measure.text-clusters-exceptions.tentative.html#Check that TextMetrics::getTextClusters() throws when using invalid indexes.
+html/canvas/offscreen/text/2d.text.measure.text-clusters-exceptions.tentative.worker.html#Check that TextMetrics::getTextClusters() throws when using invalid indexes.
+html/canvas/offscreen/text/2d.text.measure.text-clusters-position.tentative.html#Test that TextMetrics::getTextClusters() returns clusters that are positioned according to the target align and baseline passed as options.
+html/canvas/offscreen/text/2d.text.measure.text-clusters-position.tentative.worker.html#Test that TextMetrics::getTextClusters() returns clusters that are positioned according to the target align and baseline passed as options.
+html/canvas/offscreen/text/2d.text.measure.text-clusters-split.tentative.html#Test that getTextClusters() splits the input correctly into the minimal clusters, keeping emojis together.
+html/canvas/offscreen/text/2d.text.measure.text-clusters-split.tentative.worker.html#Test that getTextClusters() splits the input correctly into the minimal clusters, keeping emojis together.
+html/canvas/offscreen/text/2d.text.measure.width.basic.html#The width of character is same as font used
+html/canvas/offscreen/text/2d.text.measure.width.basic.worker.html#The width of character is same as font used
+html/canvas/offscreen/text/2d.text.measure.width.nullCharacter.html#Null character does not take up space
+html/canvas/offscreen/text/2d.text.measure.width.nullCharacter.worker.html#Null character does not take up space
+html/canvas/offscreen/text/2d.text.measure.width.space.html#Space characters are converted to U+0020 and NOT collapsed
+html/canvas/offscreen/text/2d.text.measure.width.space.worker.html#Space characters are converted to U+0020 and NOT collapsed
+html/canvas/offscreen/text/2d.text.shape.actualBoundingBox-exceptions.tentative.html#Check that ShapedText::actualBoundingBox() throws when using invalid indexes.
+html/canvas/offscreen/text/2d.text.shape.actualBoundingBox-exceptions.tentative.worker.html#Check that ShapedText::actualBoundingBox() throws when using invalid indexes.
+html/canvas/offscreen/text/2d.text.shape.actualBoundingBox-full-text.tentative.html#Test ShapedText::actualBoundingBox() for the full length of the string for some edge cases, with direction ltr and directional-override
+html/canvas/offscreen/text/2d.text.shape.actualBoundingBox-full-text.tentative.html#Test ShapedText::actualBoundingBox() for the full length of the string for some edge cases, with direction ltr and no-directional-override
+html/canvas/offscreen/text/2d.text.shape.actualBoundingBox-full-text.tentative.html#Test ShapedText::actualBoundingBox() for the full length of the string for some edge cases, with direction rtl and directional-override
+html/canvas/offscreen/text/2d.text.shape.actualBoundingBox-full-text.tentative.html#Test ShapedText::actualBoundingBox() for the full length of the string for some edge cases, with direction rtl and no-directional-override
+html/canvas/offscreen/text/2d.text.shape.actualBoundingBox-full-text.tentative.worker.html#Test ShapedText::actualBoundingBox() for the full length of the string for some edge cases, with direction ltr and directional-override
+html/canvas/offscreen/text/2d.text.shape.actualBoundingBox-full-text.tentative.worker.html#Test ShapedText::actualBoundingBox() for the full length of the string for some edge cases, with direction ltr and no-directional-override
+html/canvas/offscreen/text/2d.text.shape.actualBoundingBox-full-text.tentative.worker.html#Test ShapedText::actualBoundingBox() for the full length of the string for some edge cases, with direction rtl and directional-override
+html/canvas/offscreen/text/2d.text.shape.actualBoundingBox-full-text.tentative.worker.html#Test ShapedText::actualBoundingBox() for the full length of the string for some edge cases, with direction rtl and no-directional-override
+html/canvas/offscreen/text/2d.text.shape.actualBoundingBox.tentative.html#Test ShapedText::actualBoundingBox(), with text align center , and 0px letter spacing.
+html/canvas/offscreen/text/2d.text.shape.actualBoundingBox.tentative.html#Test ShapedText::actualBoundingBox(), with text align center , and 10px letter spacing.
+html/canvas/offscreen/text/2d.text.shape.actualBoundingBox.tentative.html#Test ShapedText::actualBoundingBox(), with text align left , and 0px letter spacing.
+html/canvas/offscreen/text/2d.text.shape.actualBoundingBox.tentative.html#Test ShapedText::actualBoundingBox(), with text align left , and 10px letter spacing.
+html/canvas/offscreen/text/2d.text.shape.actualBoundingBox.tentative.html#Test ShapedText::actualBoundingBox(), with text align right , and 0px letter spacing.
+html/canvas/offscreen/text/2d.text.shape.actualBoundingBox.tentative.html#Test ShapedText::actualBoundingBox(), with text align right , and 10px letter spacing.
+html/canvas/offscreen/text/2d.text.shape.actualBoundingBox.tentative.worker.html#Test ShapedText::actualBoundingBox(), with text align center , and 0px letter spacing.
+html/canvas/offscreen/text/2d.text.shape.actualBoundingBox.tentative.worker.html#Test ShapedText::actualBoundingBox(), with text align center , and 10px letter spacing.
+html/canvas/offscreen/text/2d.text.shape.actualBoundingBox.tentative.worker.html#Test ShapedText::actualBoundingBox(), with text align left , and 0px letter spacing.
+html/canvas/offscreen/text/2d.text.shape.actualBoundingBox.tentative.worker.html#Test ShapedText::actualBoundingBox(), with text align left , and 10px letter spacing.
+html/canvas/offscreen/text/2d.text.shape.actualBoundingBox.tentative.worker.html#Test ShapedText::actualBoundingBox(), with text align right , and 0px letter spacing.
+html/canvas/offscreen/text/2d.text.shape.actualBoundingBox.tentative.worker.html#Test ShapedText::actualBoundingBox(), with text align right , and 10px letter spacing.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position-edge-cases.tentative.html#Test the edge cases for advanceToPosition, where the point is at the edge of glyph and at the midpoint.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position-edge-cases.tentative.worker.html#Test the edge cases for advanceToPosition, where the point is at the edge of glyph and at the midpoint.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position-edges.tentative.html#Check that ShapedText::advanceToPosition() gives correct edges when the requested point is outside the range, with direction ltr and text align center.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position-edges.tentative.html#Check that ShapedText::advanceToPosition() gives correct edges when the requested point is outside the range, with direction ltr and text align end.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position-edges.tentative.html#Check that ShapedText::advanceToPosition() gives correct edges when the requested point is outside the range, with direction ltr and text align left.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position-edges.tentative.html#Check that ShapedText::advanceToPosition() gives correct edges when the requested point is outside the range, with direction ltr and text align right.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position-edges.tentative.html#Check that ShapedText::advanceToPosition() gives correct edges when the requested point is outside the range, with direction ltr and text align start.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position-edges.tentative.html#Check that ShapedText::advanceToPosition() gives correct edges when the requested point is outside the range, with direction rtl and text align center.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position-edges.tentative.html#Check that ShapedText::advanceToPosition() gives correct edges when the requested point is outside the range, with direction rtl and text align end.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position-edges.tentative.html#Check that ShapedText::advanceToPosition() gives correct edges when the requested point is outside the range, with direction rtl and text align left.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position-edges.tentative.html#Check that ShapedText::advanceToPosition() gives correct edges when the requested point is outside the range, with direction rtl and text align right.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position-edges.tentative.html#Check that ShapedText::advanceToPosition() gives correct edges when the requested point is outside the range, with direction rtl and text align start.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position-edges.tentative.worker.html#Check that ShapedText::advanceToPosition() gives correct edges when the requested point is outside the range, with direction ltr and text align center.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position-edges.tentative.worker.html#Check that ShapedText::advanceToPosition() gives correct edges when the requested point is outside the range, with direction ltr and text align end.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position-edges.tentative.worker.html#Check that ShapedText::advanceToPosition() gives correct edges when the requested point is outside the range, with direction ltr and text align left.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position-edges.tentative.worker.html#Check that ShapedText::advanceToPosition() gives correct edges when the requested point is outside the range, with direction ltr and text align right.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position-edges.tentative.worker.html#Check that ShapedText::advanceToPosition() gives correct edges when the requested point is outside the range, with direction ltr and text align start.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position-edges.tentative.worker.html#Check that ShapedText::advanceToPosition() gives correct edges when the requested point is outside the range, with direction rtl and text align center.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position-edges.tentative.worker.html#Check that ShapedText::advanceToPosition() gives correct edges when the requested point is outside the range, with direction rtl and text align end.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position-edges.tentative.worker.html#Check that ShapedText::advanceToPosition() gives correct edges when the requested point is outside the range, with direction rtl and text align left.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position-edges.tentative.worker.html#Check that ShapedText::advanceToPosition() gives correct edges when the requested point is outside the range, with direction rtl and text align right.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position-edges.tentative.worker.html#Check that ShapedText::advanceToPosition() gives correct edges when the requested point is outside the range, with direction rtl and text align start.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align center, 0px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align center, 0px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align center, 10px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align center, 10px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align end, 0px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align end, 0px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align end, 10px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align end, 10px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align left, 0px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align left, 0px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align left, 10px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align left, 10px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align right, 0px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align right, 0px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align right, 10px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align right, 10px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align start, 0px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align start, 0px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align start, 10px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction ltr, text align start, 10px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align center, 0px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align center, 0px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align center, 10px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align center, 10px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align end, 0px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align end, 0px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align end, 10px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align end, 10px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align left, 0px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align left, 0px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align left, 10px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align left, 10px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align right, 0px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align right, 0px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align right, 10px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align right, 10px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align start, 0px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align start, 0px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align start, 10px letter spacing and directional-override.
+html/canvas/offscreen/text/2d.text.shape.advance-to-position.tentative.html#Check that ShapedText::advanceToPosition() matches its DOM equivalent, where possible, with direction rtl, text align start, 10px letter spacing and no-directional-override.
+html/canvas/offscreen/text/2d.text.shape.fillGlyphRun-range.tentative.html#Test that glyphClusters(start, end) and fillGlyphRuns() correctly render different ranges of the input text.
+html/canvas/offscreen/text/2d.text.shape.fillGlyphRun-range.tentative.worker.html#Test that glyphClusters(start, end) and fillGlyphRuns() correctly render different ranges of the input text.
+html/canvas/offscreen/text/2d.text.shape.glyph-clusters-exceptions.tentative.html#Check that ShapedText::glyphClusters() throws when using invalid indexes.
+html/canvas/offscreen/text/2d.text.shape.glyph-clusters-exceptions.tentative.worker.html#Check that ShapedText::glyphClusters() throws when using invalid indexes.
+html/canvas/offscreen/text/2d.text.shape.glyph-clusters-position.tentative.html#Test that ShapedText::glyphClusters() and ShapedText::glyphRuns() return GlyphRun objects positioned according to the context textAlign and textBaseline at shapeText() time, and expose per-run TextMetrics.
+html/canvas/offscreen/text/2d.text.shape.glyph-clusters-position.tentative.worker.html#Test that ShapedText::glyphClusters() and ShapedText::glyphRuns() return GlyphRun objects positioned according to the context textAlign and textBaseline at shapeText() time, and expose per-run TextMetrics.
+html/canvas/offscreen/text/2d.text.shape.glyph-clusters-split.tentative.html#Test that glyphClusters() splits the input correctly into the minimal clusters, keeping emojis together.
+html/canvas/offscreen/text/2d.text.shape.glyph-clusters-split.tentative.worker.html#Test that glyphClusters() splits the input correctly into the minimal clusters, keeping emojis together.
+html/canvas/offscreen/text/2d.text.shape.position-to-advance.tentative.html#Test ShapedText::positionToAdvance() and its symmetry with advanceToPosition() and glyphClusters().
+html/canvas/offscreen/text/2d.text.shape.position-to-advance.tentative.worker.html#Test ShapedText::positionToAdvance() and its symmetry with advanceToPosition() and glyphClusters().
+html/canvas/offscreen/text/2d.text.shape.selection-rects-baselines.tentative.html#Check that ShapedText::selectionRects() works correctly with textBaseline.
+html/canvas/offscreen/text/2d.text.shape.selection-rects-baselines.tentative.worker.html#Check that ShapedText::selectionRects() works correctly with textBaseline.
+html/canvas/offscreen/text/2d.text.shape.selection-rects-exceptions.tentative.html#Check that ShapedText::selectionRects() throws when using invalid indexes.
+html/canvas/offscreen/text/2d.text.shape.selection-rects-exceptions.tentative.worker.html#Check that ShapedText::selectionRects() throws when using invalid indexes.
+html/canvas/offscreen/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction ltr, text align center, 0px letter spacing, and directional-override.
+html/canvas/offscreen/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction ltr, text align center, 0px letter spacing, and no-directional-override.
+html/canvas/offscreen/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction ltr, text align center, 10px letter spacing, and directional-override.
+html/canvas/offscreen/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction ltr, text align center, 10px letter spacing, and no-directional-override.
+html/canvas/offscreen/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction ltr, text align left, 0px letter spacing, and directional-override.
+html/canvas/offscreen/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction ltr, text align left, 0px letter spacing, and no-directional-override.
+html/canvas/offscreen/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction ltr, text align left, 10px letter spacing, and directional-override.
+html/canvas/offscreen/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction ltr, text align left, 10px letter spacing, and no-directional-override.
+html/canvas/offscreen/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction ltr, text align right, 0px letter spacing, and directional-override.
+html/canvas/offscreen/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction ltr, text align right, 0px letter spacing, and no-directional-override.
+html/canvas/offscreen/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction ltr, text align right, 10px letter spacing, and directional-override.
+html/canvas/offscreen/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction ltr, text align right, 10px letter spacing, and no-directional-override.
+html/canvas/offscreen/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction rtl, text align center, 0px letter spacing, and directional-override.
+html/canvas/offscreen/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction rtl, text align center, 0px letter spacing, and no-directional-override.
+html/canvas/offscreen/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction rtl, text align center, 10px letter spacing, and directional-override.
+html/canvas/offscreen/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction rtl, text align center, 10px letter spacing, and no-directional-override.
+html/canvas/offscreen/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction rtl, text align left, 0px letter spacing, and directional-override.
+html/canvas/offscreen/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction rtl, text align left, 0px letter spacing, and no-directional-override.
+html/canvas/offscreen/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction rtl, text align left, 10px letter spacing, and directional-override.
+html/canvas/offscreen/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction rtl, text align left, 10px letter spacing, and no-directional-override.
+html/canvas/offscreen/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction rtl, text align right, 0px letter spacing, and directional-override.
+html/canvas/offscreen/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction rtl, text align right, 0px letter spacing, and no-directional-override.
+html/canvas/offscreen/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction rtl, text align right, 10px letter spacing, and directional-override.
+html/canvas/offscreen/text/2d.text.shape.selection-rects.tentative.html#Check that ShapedText::selectionRects() matches its DOM equivalent, with direction rtl, text align right, 10px letter spacing, and no-directional-override.
+html/canvas/offscreen/text/2d.text.shape.strokeGlyphRun-range.tentative.html#Test that glyphClusters(start, end) and strokeGlyphRuns() correctly render different ranges of the input text.
+html/canvas/offscreen/text/2d.text.shape.strokeGlyphRun-range.tentative.worker.html#Test that glyphClusters(start, end) and strokeGlyphRuns() correctly render different ranges of the input text.
+html/canvas/offscreen/wide-gamut-canvas/2d.color.space.getImageData.convert.html#Test getImageData color conversions from a display-p3 canvas
+html/canvas/offscreen/wide-gamut-canvas/2d.color.space.getImageData.convert.html#Test getImageData color conversions from a display-p3-linear canvas
+html/canvas/offscreen/wide-gamut-canvas/2d.color.space.getImageData.convert.html#Test getImageData color conversions from a srgb canvas
+html/canvas/offscreen/wide-gamut-canvas/2d.color.space.getImageData.convert.html#Test getImageData color conversions from a srgb-linear canvas
+html/canvas/offscreen/wide-gamut-canvas/2d.color.space.getImageData.convert.worker.html#Test getImageData color conversions from a display-p3 canvas
+html/canvas/offscreen/wide-gamut-canvas/2d.color.space.getImageData.convert.worker.html#Test getImageData color conversions from a display-p3-linear canvas
+html/canvas/offscreen/wide-gamut-canvas/2d.color.space.getImageData.convert.worker.html#Test getImageData color conversions from a srgb canvas
+html/canvas/offscreen/wide-gamut-canvas/2d.color.space.getImageData.convert.worker.html#Test getImageData color conversions from a srgb-linear canvas
+html/canvas/offscreen/wide-gamut-canvas/2d.color.space.toBlob.toDataURL.jpeg.linear.float.html#Test convertToBlob creates a jpeg image using an appropriate encoding to not lose precision from a display-p3-linear float16 canvas
+html/canvas/offscreen/wide-gamut-canvas/2d.color.space.toBlob.toDataURL.jpeg.linear.float.html#Test convertToBlob creates a jpeg image using an appropriate encoding to not lose precision from a srgb-linear float16 canvas
+html/canvas/offscreen/wide-gamut-canvas/2d.color.space.toBlob.toDataURL.png.linear.float.html#Test convertToBlob creates a png image using an appropriate encoding to not lose precision from a display-p3-linear float16 canvas
+html/canvas/offscreen/wide-gamut-canvas/2d.color.space.toBlob.toDataURL.png.linear.float.html#Test convertToBlob creates a png image using an appropriate encoding to not lose precision from a srgb-linear float16 canvas
 html/infrastructure/safe-passing-of-structured-data/cross-origin-transfer-resizable-arraybuffer.html#postMessaging resizable ArrayBuffer to OOPIF
 html/infrastructure/safe-passing-of-structured-data/messagechannel.any.html
 html/infrastructure/safe-passing-of-structured-data/structured-cloning-error-extra.html#Throwing name getter fails serialization
@@ -42591,8 +43670,6 @@ html/infrastructure/safe-passing-of-structured-data/transfer-errors.window.html#
 html/infrastructure/safe-passing-of-structured-data/transfer-errors.window.html#Cannot transfer ImageBitmap detached while the message was serialized
 html/infrastructure/safe-passing-of-structured-data/transfer-errors.window.html#Cannot transfer MessagePort detached while the message was serialized
 html/infrastructure/safe-passing-of-structured-data/transfer-errors.window.html#Cannot transfer OffscreenCanvas detached while the message was serialized
-html/infrastructure/safe-passing-of-structured-data/transfer-errors.window.html#Cannot transfer the same ImageBitmap twice
-html/infrastructure/safe-passing-of-structured-data/transfer-errors.window.html#Cannot transfer the same OffscreenCanvas twice
 html/infrastructure/safe-passing-of-structured-data/transfer-errors.window.html#Serialize should make the ArrayBuffer detached, so it cannot be transferred again
 html/infrastructure/safe-passing-of-structured-data/transfer-errors.window.html#Serialize should make the ImageBitmap detached, so it cannot be transferred again
 html/infrastructure/safe-passing-of-structured-data/transfer-errors.window.html#Serialize should make the MessagePort detached, so it cannot be transferred again
@@ -47494,7 +48571,9 @@ webmessaging/global-postMessage.html#Using the global postMessage() to post a me
 webmessaging/postMessage-to-target-not-fully-active-on-reload.html#postMessage() to a target whose document is no longer fully active (after a reload) is not delivered
 webmessaging/postMessage_CryptoKey_insecure.sub.html
 webmessaging/postMessage_CryptoKey_insecure.sub.html#insecure context should not receive an object for secure contexts only
-webmessaging/postMessage_cross_domain_image_transfer_2d.sub.htm
+webmessaging/postMessage_cross_domain_image_transfer_2d.sub.htm#sending 2D canvas ImageBitmap to http://not-web-platform.test:8000
+webmessaging/postMessage_cross_domain_image_transfer_2d.sub.htm#sending 2D canvas ImageBitmap to http://web-platform.test:8000
+webmessaging/postMessage_cross_domain_image_transfer_2d.sub.htm#sending 2D canvas ImageBitmap to http://www1.web-platform.test:8000
 webmessaging/worker_postMessage_user_activation.tentative.html#Post Message from a worker
 webstorage/event_basic.html#localStorage mutations fire StorageEvents that are caught by the event listener set via window.onstorage.
 webstorage/event_basic.html#sessionStorage mutations fire StorageEvents that are caught by the event listener set via window.onstorage.
@@ -47873,26 +48952,15 @@ workers/same-origin-check.sub.html#Worker: same-origin-to-cross-origin-to-same-o
 workers/same-origin-check.sub.html#Worker: same-origin-to-cross-origin-to-same-origin-redirect (module)
 workers/semantics/encodings/003.html#URL encoding, dedicated worker
 workers/semantics/encodings/004.html#URL encoding, shared worker
-workers/semantics/interface-objects/001.worker.html#The CanvasGradient interface object should be exposed.
-workers/semantics/interface-objects/001.worker.html#The CanvasPattern interface object should be exposed.
 workers/semantics/interface-objects/001.worker.html#The CloseEvent interface object should be exposed.
 workers/semantics/interface-objects/001.worker.html#The EventSource interface object should be exposed.
 workers/semantics/interface-objects/001.worker.html#The FileList interface object should be exposed.
 workers/semantics/interface-objects/001.worker.html#The FileReaderSync interface object should be exposed.
-workers/semantics/interface-objects/001.worker.html#The ImageBitmap interface object should be exposed.
-workers/semantics/interface-objects/001.worker.html#The ImageData interface object should be exposed.
-workers/semantics/interface-objects/001.worker.html#The Path2D interface object should be exposed.
-workers/semantics/interface-objects/001.worker.html#The TextMetrics interface object should be exposed.
 workers/semantics/interface-objects/001.worker.html#The WebSocket interface object should be exposed.
-workers/semantics/interface-objects/003.any.sharedworker.html#The CanvasGradient interface object should be exposed
-workers/semantics/interface-objects/003.any.sharedworker.html#The CanvasPattern interface object should be exposed
 workers/semantics/interface-objects/003.any.sharedworker.html#The CloseEvent interface object should be exposed
 workers/semantics/interface-objects/003.any.sharedworker.html#The EventSource interface object should be exposed
 workers/semantics/interface-objects/003.any.sharedworker.html#The FileList interface object should be exposed
 workers/semantics/interface-objects/003.any.sharedworker.html#The FileReaderSync interface object should be exposed
-workers/semantics/interface-objects/003.any.sharedworker.html#The ImageBitmap interface object should be exposed
-workers/semantics/interface-objects/003.any.sharedworker.html#The ImageData interface object should be exposed
-workers/semantics/interface-objects/003.any.sharedworker.html#The Path2D interface object should be exposed
 workers/semantics/interface-objects/003.any.sharedworker.html#The WebSocket interface object should be exposed
 workers/semantics/multiple-workers/exposure.any.html#SharedWorker exposure
 workers/semantics/navigation/001.html
@@ -47907,7 +48975,6 @@ workers/shared-worker-from-blob-url.window.html#Connecting to a shared worker on
 workers/shared-worker-in-data-url-context.window.html
 workers/shared-worker-in-data-url-context.window.html#Create a data url shared worker in a data url frame
 workers/shared-worker-in-data-url-context.window.html#Create a shared worker in a data url frame
-workers/shared-worker-options-mismatch.html
 workers/shared-worker-options-mismatch.html#Connecting to shared worker with different options should be blocked: classic to module
 workers/shared-worker-options-mismatch.html#Connecting to shared worker with different options should be blocked: default to extended in classic
 workers/shared-worker-options-mismatch.html#Connecting to shared worker with different options should be blocked: default to extended in module

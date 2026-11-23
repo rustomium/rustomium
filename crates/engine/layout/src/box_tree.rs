@@ -595,6 +595,23 @@ fn parse_html_uint(v: &str) -> Option<u32> {
     )
 }
 
+/// The natural size of a `<canvas>` without a bitmap: its `width` and
+/// `height` attributes (rules for parsing non-negative integers), 300×150
+/// by default (HTML §4.12.5).
+fn canvas_natural(el: &rustomium_dom::ElementData) -> NaturalDimensions {
+    let dim = |name: &str, default: f32| {
+        el.attribute(name)
+            .and_then(|v| {
+                let t = v.trim_start_matches(|c: char| c.is_ascii_whitespace());
+                let t = t.strip_prefix('+').unwrap_or(t);
+                let end = t.find(|c: char| !c.is_ascii_digit()).unwrap_or(t.len());
+                t[..end].parse::<u32>().ok().filter(|&n| n <= 0x7fff_ffff)
+            })
+            .map_or(default, |n| n as f32)
+    };
+    NaturalDimensions::from_size(Size::new(dim("width", 300.0), dim("height", 150.0)))
+}
+
 /// The natural dimensions of an inline `<svg>` root (SVG 2 §8.2): its
 /// `width`/`height` attributes when they are absolute lengths, and the
 /// ratio of both, else of the `viewBox`.
@@ -996,11 +1013,14 @@ impl Builder<'_> {
                 None => self
                     .intrinsic
                     .and_then(|p| p.natural_dimensions(node))
-                    .or_else(|| (kind == ReplacedKind::Svg).then(|| svg_natural(el))),
+                    .or_else(|| (kind == ReplacedKind::Svg).then(|| svg_natural(el)))
+                    .or_else(|| (kind == ReplacedKind::Canvas).then(|| canvas_natural(el))),
             };
             // An `<svg>` root's `width`/`height` attributes are presentation
-            // attributes (CSS `width`/`height`), not HTML dimensions.
-            let html_dims = widget.is_none() && kind != ReplacedKind::Svg;
+            // attributes (CSS `width`/`height`), not HTML dimensions; a
+            // `<canvas>`'s give its bitmap (natural) size.
+            let html_dims =
+                widget.is_none() && kind != ReplacedKind::Svg && kind != ReplacedKind::Canvas;
             let (intrinsic, natural_ratio) = match natural {
                 Some(NaturalDimensions {
                     width: Some(w),

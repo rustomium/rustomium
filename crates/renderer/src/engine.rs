@@ -105,6 +105,10 @@ impl LayoutKey {
 pub(crate) struct Engine {
     pub(crate) stylist: Stylist,
     pub(crate) images: HashMap<NodeId, (Image, Size)>,
+    /// The current pictures of `<canvas>` elements with a bitmap (shared
+    /// with the engines of nested documents; see
+    /// `Document::sync_canvases`).
+    pub(crate) canvas_images: Rc<RefCell<HashMap<NodeId, Image>>>,
     /// Images with a natural aspect ratio but no natural size (SVG with
     /// only a `viewBox`).
     pub(crate) ratio_only: HashMap<NodeId, f32>,
@@ -190,6 +194,7 @@ impl Engine {
         Engine {
             stylist: Stylist::new(),
             images: HashMap::new(),
+            canvas_images: Rc::default(),
             ratio_only: HashMap::new(),
             broken_images: std::collections::HashSet::new(),
             css_images: HashMap::new(),
@@ -835,6 +840,7 @@ impl Engine {
                 child.engine.css_images.clone_from(&self.css_images);
                 child.engine.invalidate_style();
             }
+            child.engine.canvas_images = self.canvas_images.clone();
             let r = child.engine.paint(dom, doc);
             child.document_size = (r.width, r.height);
             out.insert(
@@ -930,7 +936,9 @@ impl Engine {
         let frames = self.paint_frames(dom, document);
         let paint_started = std::time::Instant::now();
         let tree = self.layout.get_or_insert_with(|| empty_tree(self.viewport));
-        let raster = Images(&self.images, &self.css_images);
+        let canvases = self.canvas_images.clone();
+        let canvases = canvases.borrow();
+        let raster = Images(&self.images, &self.css_images, &canvases);
         // Inline `<svg>` and SVG images paint as vectors.
         let provider = crate::svg::Provider::new(
             &raster,
@@ -1697,10 +1705,14 @@ impl IntrinsicSizes for ImageSizes<'_> {
 struct Images<'a>(
     &'a HashMap<NodeId, (Image, Size)>,
     &'a HashMap<Arc<str>, Image>,
+    &'a HashMap<NodeId, Image>,
 );
 
 impl ImageProvider for Images<'_> {
     fn image(&self, node: NodeId) -> Option<Image> {
+        if let Some(i) = self.2.get(&node) {
+            return Some(i.clone());
+        }
         self.0.get(&node).map(|(i, _)| i.clone())
     }
 

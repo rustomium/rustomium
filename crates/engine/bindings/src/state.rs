@@ -271,6 +271,11 @@ pub struct Env {
     pub(crate) custom: RefCell<crate::dom::custom_elements::CeState>,
     /// The editing undo / redo stacks.
     pub(crate) undo: RefCell<crate::editing::UndoState>,
+    /// Bitmaps of `<canvas>` elements (see [`crate::canvas`]).
+    pub canvases: RefCell<crate::canvas::CanvasRegistry>,
+    /// A canvas bitmap changed since the embedder last looked
+    /// ([`crate::canvas::take_canvas_changes`]).
+    pub canvas_dirty: Cell<bool>,
 }
 
 impl Env {

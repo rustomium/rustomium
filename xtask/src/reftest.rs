@@ -94,6 +94,13 @@ const DIRS: &[&str] = &[
     "svg/geometry/reftests",
     "svg/path/reftests",
     "svg/linking/reftests",
+    // Canvas 2D reftests (drawing compared with static references).
+    "html/canvas/element",
+    "html/canvas/element/compositing",
+    "html/canvas/element/fill-and-stroke-styles",
+    "html/canvas/element/path-objects",
+    "html/canvas/element/reset",
+    "html/canvas/element/text",
 ];
 
 /// Subtrees of [`DIRS`] left out of the default run: `grid-lanes` tests

@@ -25,6 +25,8 @@ pub enum Lazy {
     Compat,
     /// `storage.js` (worker realms).
     Storage,
+    /// `canvas.js` (window and worker realms).
+    Canvas,
 }
 
 impl Lazy {
@@ -33,6 +35,7 @@ impl Lazy {
             Lazy::Workers => "workers",
             Lazy::Compat => "compat",
             Lazy::Storage => "storage",
+            Lazy::Canvas => "canvas",
         }
     }
 
@@ -41,6 +44,7 @@ impl Lazy {
             "workers" => Lazy::Workers,
             "compat" => Lazy::Compat,
             "storage" => Lazy::Storage,
+            "canvas" => Lazy::Canvas,
             _ => return None,
         })
     }
@@ -51,6 +55,7 @@ impl Lazy {
             Lazy::Workers => super::WINDOW_GLOBALS,
             Lazy::Compat => super::scope::COMPAT_GLOBALS,
             Lazy::Storage => super::scope::STORAGE_GLOBALS,
+            Lazy::Canvas => CANVAS_GLOBALS,
         }
     }
 
@@ -60,6 +65,7 @@ impl Lazy {
             Lazy::Workers => WORKERS_MEMBERS,
             Lazy::Compat => COMPAT_MEMBERS,
             Lazy::Storage => STORAGE_MEMBERS,
+            Lazy::Canvas => CANVAS_MEMBERS,
         }
     }
 
@@ -77,6 +83,7 @@ impl Lazy {
                 );
             }
             Lazy::Storage => crate::storage::install_storage_prelude(vm),
+            Lazy::Canvas => crate::canvas::install_canvas_prelude(vm),
         }
     }
 }
@@ -128,6 +135,33 @@ const COMPAT_MEMBERS: &[Member] = &[
 ];
 
 const STORAGE_MEMBERS: &[Member] = &[member("Navigator", "storage", On::Prototype, false)];
+
+/// The globals of the canvas prelude.
+const CANVAS_GLOBALS: &[&str] = &[
+    "CanvasRenderingContext2D",
+    "OffscreenCanvasRenderingContext2D",
+    "OffscreenCanvas",
+    "CanvasGradient",
+    "CanvasPattern",
+    "TextMetrics",
+    "ImageData",
+    "ImageBitmap",
+    "Path2D",
+    "createImageBitmap",
+];
+
+/// `HTMLCanvasElement` members the canvas prelude defines.
+const CANVAS_MEMBERS: &[Member] = &[
+    member("HTMLCanvasElement", "getContext", On::Prototype, false),
+    member("HTMLCanvasElement", "toDataURL", On::Prototype, false),
+    member("HTMLCanvasElement", "toBlob", On::Prototype, false),
+    member(
+        "HTMLCanvasElement",
+        "transferControlToOffscreen",
+        On::Prototype,
+        false,
+    ),
+];
 
 // Stub slots: [prelude name, property name, holder object, then (global
 // stubs) the prototype of each of the prelude's members, or undefined].

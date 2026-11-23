@@ -251,6 +251,16 @@ impl ViewHost for RendererView {
             .then_some((false, 0.0, 0.0))
     }
 
+    fn image_data(&self, node: NodeId) -> Option<rustomium_gfx::Image> {
+        let engine = self.engine.try_borrow().ok()?;
+        engine.images.get(&node).map(|(i, _)| i.clone())
+    }
+
+    fn font_context(&self) -> Option<Rc<RefCell<rustomium_text::FontContext>>> {
+        let engine = self.engine.try_borrow().ok()?;
+        Some(engine.fonts.clone())
+    }
+
     fn element_metrics(&self, dom: &Dom, document: NodeId, node: NodeId) -> Option<ElementMetrics> {
         self.engine.borrow_mut().metrics(dom, document, node)
     }

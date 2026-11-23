@@ -25,6 +25,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod canvas;
 mod cpu;
 mod display_list;
 mod encode;

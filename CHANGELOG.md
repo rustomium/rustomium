@@ -3,6 +3,20 @@
 Changes to the rustOmium browser app. The `oxide-js` and `rustomium-webview`
 libraries have their own changelogs and versions.
 
+## [Unreleased]
+
+### Added
+
+- **Canvas 2D.** `<canvas>` and `OffscreenCanvas` (also in workers) with
+  `CanvasRenderingContext2D`: transforms, solid colours, linear, radial
+  and conic gradients, patterns, all `globalCompositeOperation` modes,
+  shadows, line styles and dashes, paths and `Path2D` (including SVG path
+  data), clipping, hit testing, text with `measureText()`, `drawImage()`,
+  `ImageData` / `getImageData()` / `putImageData()`, `ImageBitmap` and
+  `createImageBitmap()`, `toDataURL()` / `toBlob()` (PNG). Drawing is
+  rasterized on the CPU with Vello CPU into a bitmap the page paints like
+  an image; it works in the sandboxed renderer and in `--single-process`.
+
 ## [0.1.0-alpha.3] - 2026-11-23
 
 ### Added

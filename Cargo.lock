@@ -3289,13 +3289,26 @@ dependencies = [
  "oxide-js",
  "ring",
  "rustomium-base",
+ "rustomium-canvas",
  "rustomium-dom",
  "rustomium-forms",
  "rustomium-storage",
  "rustomium-style",
+ "rustomium-text",
  "rustomium-url",
  "rustomium-webidl-codegen",
  "serde_json",
+]
+
+[[package]]
+name = "rustomium-canvas"
+version = "0.0.0"
+dependencies = [
+ "rustomium-gfx",
+ "rustomium-style",
+ "rustomium-svg",
+ "rustomium-text",
+ "skrifa",
 ]
 
 [[package]]

@@ -1,0 +1,665 @@
+//! The Canvas 2D rendering context (HTML §4.12.5, `CanvasRenderingContext2D`
+//! and `OffscreenCanvasRenderingContext2D`), independent of JavaScript.
+//!
+//! [`Context2d`] holds the drawing state (transform, styles, line and text
+//! settings, clipping region, state stack), the current default path and
+//! the bitmap ([`rustomium_gfx::canvas::CanvasSurface`], rasterized with
+//! Vello CPU). The bindings convert WebIDL arguments and call into it;
+//! the renderer paints [`Context2d::snapshot`] like a decoded image.
+//!
+//! - [`path`]: path building (`moveTo`, `arc`, `roundRect`, … and
+//!   `Path2D`).
+//! - [`font`]: the `font` attribute (CSS shorthand parsing).
+//! - [`color`]: colour parsing and the canvas serialization.
+//! - [`text`]: the text preparation algorithm and `TextMetrics`.
+
+#![forbid(unsafe_code)]
+
+pub mod color;
+pub mod font;
+pub mod path;
+pub mod text;
+
+use std::sync::Arc;
+
+pub use rustomium_gfx::canvas::{
+    CanvasGradient, CanvasImage, CanvasPaint, CanvasPath, CanvasPattern, CanvasSurface, Clip,
+    ClipPath, CompositeOp, DrawState, GradientGeometry, IDENTITY, Matrix, PathEl, Shadow,
+    Smoothing, StrokeParams, invert, multiply, premultiply, size_ok,
+};
+pub use rustomium_gfx::{FillRule, Image, LineCap, LineJoin};
+
+use crate::color::Rgba8;
+use crate::font::FontSpec;
+use crate::path::PathBuilder;
+use crate::text::{TextAlign, TextBaseline, TextMetrics};
+
+/// The parts of the drawing state that `save()` / `restore()` keep.
+#[derive(Clone, Debug)]
+pub struct State {
+    /// Current transformation matrix.
+    pub transform: Matrix,
+    /// `fillStyle`.
+    pub fill: CanvasPaint,
+    /// `strokeStyle`.
+    pub stroke: CanvasPaint,
+    /// `globalAlpha`.
+    pub alpha: f64,
+    /// `globalCompositeOperation`.
+    pub op: CompositeOp,
+    /// Line settings (`lineWidth`, caps, joins, dashes).
+    pub line: StrokeParams,
+    /// The dash list as set (before doubling odd lengths).
+    pub dash_list: Vec<f64>,
+    /// `shadowColor`.
+    pub shadow_color: Rgba8,
+    /// `shadowOffsetX`.
+    pub shadow_x: f64,
+    /// `shadowOffsetY`.
+    pub shadow_y: f64,
+    /// `shadowBlur`.
+    pub shadow_blur: f64,
+    /// `imageSmoothingEnabled` / `imageSmoothingQuality`.
+    pub smoothing: Smoothing,
+    /// The parsed `font`.
+    pub font: FontSpec,
+    /// `textAlign`.
+    pub align: TextAlign,
+    /// `textBaseline`.
+    pub baseline: TextBaseline,
+    /// Resolved `direction` (true: rtl).
+    pub rtl: bool,
+    /// `letterSpacing` in px.
+    pub letter_spacing: f64,
+    /// The clipping region.
+    pub clip: Clip,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        State {
+            transform: IDENTITY,
+            fill: CanvasPaint::Solid([0.0, 0.0, 0.0, 1.0]),
+            stroke: CanvasPaint::Solid([0.0, 0.0, 0.0, 1.0]),
+            alpha: 1.0,
+            op: CompositeOp::SourceOver,
+            line: StrokeParams::default(),
+            dash_list: Vec::new(),
+            shadow_color: [0, 0, 0, 0],
+            shadow_x: 0.0,
+            shadow_y: 0.0,
+            shadow_blur: 0.0,
+            smoothing: Smoothing::Bilinear,
+            font: FontSpec::default(),
+            align: TextAlign::Start,
+            baseline: TextBaseline::Alphabetic,
+            rtl: false,
+            letter_spacing: 0.0,
+            clip: Clip::default(),
+        }
+    }
+}
+
+/// Most entries of the state stack.
+const MAX_STACK: usize = 1 << 16;
+
+/// A 2D rendering context with its bitmap.
+#[derive(Debug)]
+pub struct Context2d {
+    surface: Option<CanvasSurface>,
+    width: u32,
+    height: u32,
+    /// The drawing state.
+    pub state: State,
+    stack: Vec<State>,
+    /// The current default path (device space).
+    pub path: PathBuilder,
+    next_clip: u64,
+    /// Counts bitmap replacements (see [`Context2d::version`]).
+    epoch: u64,
+}
+
+fn finite(v: &[f64]) -> bool {
+    v.iter().all(|x| x.is_finite())
+}
+
+impl Context2d {
+    /// A context with a transparent black bitmap of `width` × `height`
+    /// (no bitmap if that is too large: drawing is ignored then).
+    pub fn new(width: u32, height: u32) -> Context2d {
+        Context2d {
+            surface: CanvasSurface::new(width, height),
+            width,
+            height,
+            state: State::default(),
+            stack: Vec::new(),
+            path: PathBuilder::new(),
+            next_clip: 1,
+            epoch: 0,
+        }
+    }
+
+    /// Bitmap width.
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Bitmap height.
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// Whether the bitmap could be allocated.
+    pub fn has_bitmap(&self) -> bool {
+        self.surface.is_some()
+    }
+
+    /// A version number that changes whenever the pixels change.
+    pub fn version(&self) -> u64 {
+        (self.epoch << 40) + self.surface.as_ref().map_or(0, CanvasSurface::version)
+    }
+
+    /// Sets new dimensions (also when unchanged): the bitmap is cleared and
+    /// the context reset to its default state.
+    pub fn set_size(&mut self, width: u32, height: u32) {
+        self.width = width;
+        self.height = height;
+        self.surface = CanvasSurface::new(width, height);
+        self.epoch += 1;
+        self.reset_state();
+    }
+
+    /// `reset()`: clears the bitmap and resets all state.
+    pub fn reset(&mut self) {
+        if let Some(s) = self.surface.as_mut() {
+            s.clear();
+        }
+        self.reset_state();
+    }
+
+    fn reset_state(&mut self) {
+        self.state = State::default();
+        self.stack.clear();
+        self.path.clear();
+    }
+
+    /// `save()`.
+    pub fn save(&mut self) {
+        if self.stack.len() < MAX_STACK {
+            self.stack.push(self.state.clone());
+        }
+    }
+
+    /// `restore()`; returns whether a state was popped.
+    pub fn restore(&mut self) -> bool {
+        match self.stack.pop() {
+            Some(s) => {
+                self.state = s;
+                true
+            }
+            None => false,
+        }
+    }
+
+    // ------------------------------------------------------------ transforms
+
+    /// `transform(a, b, c, d, e, f)`.
+    pub fn transform(&mut self, m: Matrix) {
+        if finite(&m) {
+            self.state.transform = multiply(&self.state.transform, &m);
+        }
+    }
+
+    /// `setTransform(a, b, c, d, e, f)`.
+    pub fn set_transform(&mut self, m: Matrix) {
+        if finite(&m) {
+            self.state.transform = m;
+        }
+    }
+
+    /// `scale(x, y)`.
+    pub fn scale(&mut self, x: f64, y: f64) {
+        self.transform([x, 0.0, 0.0, y, 0.0, 0.0]);
+    }
+
+    /// `rotate(angle)`.
+    pub fn rotate(&mut self, a: f64) {
+        if a.is_finite() {
+            let (s, c) = a.sin_cos();
+            self.transform([c, s, -s, c, 0.0, 0.0]);
+        }
+    }
+
+    /// `translate(x, y)`.
+    pub fn translate(&mut self, x: f64, y: f64) {
+        self.transform([1.0, 0.0, 0.0, 1.0, x, y]);
+    }
+
+    // ------------------------------------------------------------ drawing
+
+    fn shadow(&self) -> Option<Shadow> {
+        let s = &self.state;
+        Some(Shadow {
+            color: color::to_f32(s.shadow_color),
+            offset_x: s.shadow_x,
+            offset_y: s.shadow_y,
+            blur: s.shadow_blur,
+        })
+        .filter(Shadow::visible)
+    }
+
+    fn draw_state(&self) -> DrawState<'_> {
+        DrawState {
+            transform: self.state.transform,
+            alpha: self.state.alpha as f32,
+            op: self.state.op,
+            clip: &self.state.clip,
+            shadow: self.shadow(),
+            smoothing: self.state.smoothing,
+        }
+    }
+
+    fn rect_path(x: f64, y: f64, w: f64, h: f64) -> CanvasPath {
+        CanvasPath {
+            els: vec![
+                PathEl::MoveTo(x, y),
+                PathEl::LineTo(x + w, y),
+                PathEl::LineTo(x + w, y + h),
+                PathEl::LineTo(x, y + h),
+                PathEl::Close,
+            ],
+        }
+    }
+
+    /// `fillRect()`.
+    pub fn fill_rect(&mut self, x: f64, y: f64, w: f64, h: f64) {
+        if !finite(&[x, y, w, h]) || w == 0.0 || h == 0.0 {
+            return;
+        }
+        let p = Self::rect_path(x, y, w, h).transformed(&self.state.transform);
+        let paint = self.state.fill.clone();
+        let st = self.draw_state();
+        let st = DrawState {
+            clip: &self.state.clip.clone(),
+            ..st
+        };
+        if let Some(s) = self.surface.as_mut() {
+            s.fill_path(&p, FillRule::NonZero, &paint, &st);
+        }
+    }
+
+    /// `strokeRect()`.
+    pub fn stroke_rect(&mut self, x: f64, y: f64, w: f64, h: f64) {
+        if !finite(&[x, y, w, h]) {
+            return;
+        }
+        if w == 0.0 && h == 0.0 {
+            return;
+        }
+        // A zero width or height gives a closed degenerate path (joins, no
+        // caps).
+        let p = Self::rect_path(x, y, w, h);
+        self.stroke_user_path(&p);
+    }
+
+    /// `clearRect()`.
+    pub fn clear_rect(&mut self, x: f64, y: f64, w: f64, h: f64) {
+        if !finite(&[x, y, w, h]) || w == 0.0 || h == 0.0 {
+            return;
+        }
+        let m = self.state.transform;
+        let clip = self.state.clip.clone();
+        if let Some(s) = self.surface.as_mut() {
+            s.clear_rect(x, y, w, h, &m, &clip);
+        }
+    }
+
+    /// `fill(fillRule)` / `fill(path, fillRule)` (`path` in user space).
+    pub fn fill(&mut self, path: Option<&CanvasPath>, rule: FillRule) {
+        let device;
+        let p = match path {
+            Some(p) => {
+                device = p.transformed(&self.state.transform);
+                &device
+            }
+            None => &self.path.path,
+        };
+        if p.is_empty() {
+            return;
+        }
+        let p = p.clone();
+        let paint = self.state.fill.clone();
+        let clip = self.state.clip.clone();
+        let st = DrawState {
+            clip: &clip,
+            ..self.draw_state()
+        };
+        if let Some(s) = self.surface.as_mut() {
+            s.fill_path(&p, rule, &paint, &st);
+        }
+    }
+
+    /// `stroke()` / `stroke(path)` (`path` in user space).
+    pub fn stroke(&mut self, path: Option<&CanvasPath>) {
+        match path {
+            Some(p) => {
+                let p = p.clone();
+                self.stroke_user_path(&p);
+            }
+            None => {
+                let Some(inv) = invert(&self.state.transform) else {
+                    return;
+                };
+                let user = self.path.path.transformed(&inv);
+                self.stroke_user_path(&user);
+            }
+        }
+    }
+
+    fn stroke_user_path(&mut self, p: &CanvasPath) {
+        if p.is_empty() {
+            return;
+        }
+        let paint = self.state.stroke.clone();
+        let line = self.state.line.clone();
+        let clip = self.state.clip.clone();
+        let st = DrawState {
+            clip: &clip,
+            ..self.draw_state()
+        };
+        if let Some(s) = self.surface.as_mut() {
+            s.stroke_path(p, &line, &paint, &st);
+        }
+    }
+
+    /// `clip(fillRule)` / `clip(path, fillRule)`.
+    pub fn clip(&mut self, path: Option<&CanvasPath>, rule: FillRule) {
+        let p = match path {
+            Some(p) => p.transformed(&self.state.transform),
+            None => self.path.path.clone(),
+        };
+        let mut paths: Vec<ClipPath> = (*self.state.clip.paths).clone();
+        paths.push(ClipPath { path: p, rule });
+        self.state.clip = Clip {
+            id: self.next_clip,
+            paths: Arc::new(paths),
+        };
+        self.next_clip += 1;
+    }
+
+    /// `isPointInPath()` (`x`, `y` in canvas pixels).
+    pub fn is_point_in_path(
+        &self,
+        path: Option<&CanvasPath>,
+        x: f64,
+        y: f64,
+        rule: FillRule,
+    ) -> bool {
+        if !finite(&[x, y]) {
+            return false;
+        }
+        match path {
+            Some(p) => p.transformed(&self.state.transform).contains(x, y, rule),
+            None => self.path.path.contains(x, y, rule),
+        }
+    }
+
+    /// `isPointInStroke()`.
+    pub fn is_point_in_stroke(&self, path: Option<&CanvasPath>, x: f64, y: f64) -> bool {
+        if !finite(&[x, y]) {
+            return false;
+        }
+        let Some(inv) = invert(&self.state.transform) else {
+            return false;
+        };
+        let (ux, uy) = rustomium_gfx::canvas::apply(&inv, x, y);
+        let user;
+        let p = match path {
+            Some(p) => p,
+            None => {
+                user = self.path.path.transformed(&inv);
+                &user
+            }
+        };
+        p.stroke_contains(ux, uy, &self.state.line)
+    }
+
+    /// `drawImage()`: `src` and `dst` are `(x, y, w, h)` (negative sizes
+    /// allowed: they are normalized here).
+    pub fn draw_image(&mut self, image: &CanvasImage, src: [f64; 4], dst: [f64; 4]) {
+        if !finite(&src) || !finite(&dst) {
+            return;
+        }
+        let norm = |r: [f64; 4]| {
+            let (mut x, mut y, mut w, mut h) = (r[0], r[1], r[2], r[3]);
+            if w < 0.0 {
+                x += w;
+                w = -w;
+            }
+            if h < 0.0 {
+                y += h;
+                h = -h;
+            }
+            [x, y, w, h]
+        };
+        let (s, d) = (norm(src), norm(dst));
+        if s[2] == 0.0 || s[3] == 0.0 || d[2] == 0.0 || d[3] == 0.0 {
+            return;
+        }
+        let clip = self.state.clip.clone();
+        let st = DrawState {
+            clip: &clip,
+            ..self.draw_state()
+        };
+        if let Some(surface) = self.surface.as_mut() {
+            surface.draw_image(image, s, d, &st);
+        }
+    }
+
+    /// Draws or measures text: lays it out with the current font and text
+    /// settings.
+    pub fn layout_text(
+        &self,
+        fonts: &mut rustomium_text::FontContext,
+        text: &str,
+    ) -> text::LaidText {
+        let s = &self.state;
+        text::layout(
+            fonts,
+            text,
+            &s.font,
+            s.align,
+            s.baseline,
+            s.rtl,
+            s.letter_spacing,
+        )
+    }
+
+    /// `fillText()` / `strokeText()`.
+    pub fn draw_text(
+        &mut self,
+        fonts: &mut rustomium_text::FontContext,
+        text: &str,
+        x: f64,
+        y: f64,
+        max_width: Option<f64>,
+        stroke: bool,
+    ) {
+        if !finite(&[x, y]) {
+            return;
+        }
+        if let Some(m) = max_width
+            && (m.is_nan() || m <= 0.0)
+        {
+            return;
+        }
+        let laid = self.layout_text(fonts, text);
+        if laid.runs.is_empty() {
+            return;
+        }
+        // Squeeze horizontally to fit `maxWidth`.
+        let sx = match max_width {
+            Some(m) if m.is_finite() && laid.width > m => m / laid.width,
+            _ => 1.0,
+        };
+        let text_m: Matrix = [sx, 0.0, 0.0, 1.0, x, y];
+        let paint = if stroke {
+            self.state.stroke.clone()
+        } else {
+            self.state.fill.clone()
+        };
+        let line = self.state.line.clone();
+        let clip = self.state.clip.clone();
+        let st = DrawState {
+            clip: &clip,
+            ..self.draw_state()
+        };
+        if let Some(s) = self.surface.as_mut() {
+            s.draw_glyphs(&laid.runs, &text_m, stroke.then_some(&line), &paint, &st);
+        }
+    }
+
+    /// `measureText()`.
+    pub fn measure_text(&self, fonts: &mut rustomium_text::FontContext, text: &str) -> TextMetrics {
+        self.layout_text(fonts, text).metrics
+    }
+
+    // ------------------------------------------------------------ pixels
+
+    /// `getImageData()` pixels (non-premultiplied RGBA), `None` without a
+    /// bitmap.
+    pub fn get_image_data(&mut self, x: i64, y: i64, w: u32, h: u32) -> Vec<u8> {
+        match self.surface.as_mut() {
+            Some(s) => s.get_image_data(x, y, w, h),
+            None => vec![0; w as usize * h as usize * 4],
+        }
+    }
+
+    /// `putImageData()`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn put_image_data(
+        &mut self,
+        data: &[u8],
+        w: u32,
+        h: u32,
+        dx: i64,
+        dy: i64,
+        dirty: (i64, i64, i64, i64),
+    ) {
+        if let Some(s) = self.surface.as_mut() {
+            s.put_image_data(data, w, h, dx, dy, dirty);
+        }
+    }
+
+    /// The bitmap as an image for display.
+    pub fn snapshot(&mut self) -> Option<Image> {
+        self.surface.as_mut()?.snapshot()
+    }
+
+    /// The bitmap as a drawable image.
+    pub fn as_canvas_image(&mut self) -> Option<CanvasImage> {
+        self.surface.as_mut()?.as_canvas_image()
+    }
+
+    /// The bitmap as PNG.
+    pub fn to_png(&mut self) -> Option<Vec<u8>> {
+        self.surface.as_mut()?.to_png()
+    }
+
+    /// Replaces the bitmap's pixels with premultiplied RGBA of the same
+    /// size.
+    pub fn set_premultiplied(&mut self, data: &[u8]) {
+        if let Some(s) = self.surface.as_mut() {
+            s.set_premultiplied(data);
+        }
+    }
+}
+
+/// Encodes non-premultiplied RGBA pixels as PNG (for blank canvases).
+pub fn encode_png(width: u32, height: u32, data: Vec<u8>) -> Option<Vec<u8>> {
+    rustomium_gfx::RgbaImage {
+        width,
+        height,
+        data,
+    }
+    .to_png()
+    .ok()
+}
+
+/// Parses SVG path data (the `Path2D(string)` constructor).
+pub fn parse_svg_path(d: &str) -> CanvasPath {
+    use rustomium_gfx::PathEl as G;
+    let p = rustomium_svg::parse_path(d);
+    let f = |v: f32| f64::from(v);
+    let els = p
+        .elements()
+        .iter()
+        .map(|e| match *e {
+            G::MoveTo(a) => PathEl::MoveTo(f(a.x), f(a.y)),
+            G::LineTo(a) => PathEl::LineTo(f(a.x), f(a.y)),
+            G::QuadTo(a, b) => PathEl::QuadTo(f(a.x), f(a.y), f(b.x), f(b.y)),
+            G::CurveTo(a, b, c) => PathEl::CubicTo(f(a.x), f(a.y), f(b.x), f(b.y), f(c.x), f(c.y)),
+            G::Close => PathEl::Close,
+        })
+        .collect();
+    CanvasPath { els }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fill_rect_and_transform() {
+        let mut c = Context2d::new(100, 50);
+        c.state.fill = CanvasPaint::Solid([0.0, 1.0, 0.0, 1.0]);
+        c.translate(50.0, 0.0);
+        c.fill_rect(0.0, 0.0, 50.0, 50.0);
+        assert_eq!(c.get_image_data(75, 25, 1, 1), vec![0, 255, 0, 255]);
+        assert_eq!(c.get_image_data(25, 25, 1, 1), vec![0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn save_restore() {
+        let mut c = Context2d::new(10, 10);
+        c.save();
+        c.state.alpha = 0.5;
+        assert!(c.restore());
+        assert_eq!(c.state.alpha, 1.0);
+        assert!(!c.restore());
+    }
+
+    #[test]
+    fn path_fill_and_hit_test() {
+        let mut c = Context2d::new(100, 50);
+        c.state.fill = CanvasPaint::Solid([0.0, 1.0, 0.0, 1.0]);
+        let m = c.state.transform;
+        c.path
+            .arc(&m, 50.0, 25.0, 20.0, 0.0, std::f64::consts::TAU, false)
+            .unwrap();
+        assert!(c.is_point_in_path(None, 50.0, 25.0, FillRule::NonZero));
+        assert!(!c.is_point_in_path(None, 5.0, 5.0, FillRule::NonZero));
+        c.fill(None, FillRule::NonZero);
+        assert_eq!(c.get_image_data(50, 25, 1, 1), vec![0, 255, 0, 255]);
+        assert_eq!(c.get_image_data(5, 5, 1, 1), vec![0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn text_draws_and_measures() {
+        let mut fonts = rustomium_text::FontContext::bundled_only();
+        let mut c = Context2d::new(200, 50);
+        c.state.font = font::parse_font("40px sans-serif", 10.0).unwrap();
+        let m = c.measure_text(&mut fonts, "Hello");
+        assert!(m.width > 50.0 && m.width < 150.0, "{}", m.width);
+        assert!(m.actual_ascent > 20.0 && m.actual_ascent < 40.0);
+        c.draw_text(&mut fonts, "Hello", 0.0, 40.0, None, false);
+        let data = c.get_image_data(0, 0, 200, 50);
+        assert!(data.chunks(4).any(|p| p[3] == 255));
+        // maxWidth squeezes the text.
+        let mut c2 = Context2d::new(200, 50);
+        c2.state.font = c.state.font.clone();
+        c2.draw_text(&mut fonts, "Hello", 0.0, 40.0, Some(20.0), false);
+        let data = c2.get_image_data(25, 0, 175, 50);
+        assert!(data.chunks(4).all(|p| p[3] == 0));
+    }
+}
