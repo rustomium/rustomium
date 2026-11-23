@@ -17,7 +17,7 @@
 //! w7  kind-specific (ADD: the shape after the transition)
 //! ```
 //!
-//! A site is monomorphic. Its guard is: the receiver is a plain object
+//! A site's head is monomorphic. Its guard is: the receiver is a plain object
 //! (see `plain_for_ic`) in shaped mode with shape `w0[0..32]`; for kinds
 //! with `depth > 0`, the receiver's prototype chain is, level by level,
 //! exactly the cached objects, each still having the cached shape. A
@@ -29,7 +29,13 @@
 //!
 //! # Polymorphic and megamorphic sites
 //!
-//! A site keeps the last resolution only. Every cacheable resolution is
+//! A site whose head is an own data property (`OWN_DATA`, which uses no
+//! other word) keeps up to [`PIC_ENTRIES`] earlier own-data resolutions
+//! for other shapes in `w1..=3` (head words, most recent first, 0 when
+//! empty; see `install` and [`pic_find`]): a polymorphic inline cache
+//! for the most common polymorphic case, checked after the head by the
+//! interpreter and by compiled code. Otherwise a site keeps the last
+//! resolution only. Every cacheable resolution is
 //! also recorded in a VM-wide, direct-mapped *megamorphic cache* of
 //! `MEGA_SIZE` entries keyed by (receiver shape, property name identity,
 //! load/store), each an [`InlineCache`] with the same layout plus the name
@@ -125,6 +131,57 @@ fn mega_index(shape: u32, proto: Option<ObjRef>, name: &crate::value::JsStr, sto
         ^ p.wrapping_mul(0x85eb_ca6b)
         ^ (usize::from(store) * 0x5bd1))
         & (MEGA_SIZE - 1)
+}
+
+/// Polymorphic own-data entries a site keeps besides its head (`w1..=3`,
+/// see the module docs).
+pub const PIC_ENTRIES: usize = 3;
+
+/// Installs the resolution in `src` into `site`. An own-data resolution
+/// replacing another one (for a different shape) keeps the old head as a
+/// polymorphic entry (`w1..=3`, most recent first); every other
+/// resolution replaces the whole site.
+pub(crate) fn install(site: &InlineCache, src: &InlineCache) {
+    let new = src.0[0].get();
+    let old = site.0[0].get();
+    if head_kind(new) != kind::OWN_DATA {
+        copy_ic(site, src);
+        return;
+    }
+    let w = &site.0;
+    if head_kind(old) == kind::OWN_DATA {
+        if head_shape(old) != head_shape(new) {
+            // Shift the entries, dropping the oldest and any entry for the
+            // new head's shape.
+            let mut keep = [old, w[1].get(), w[2].get()];
+            for e in &mut keep {
+                if head_shape(*e) == head_shape(new) {
+                    *e = 0;
+                }
+            }
+            for (i, e) in keep.into_iter().enumerate() {
+                w[1 + i].set(e);
+            }
+        }
+    } else {
+        for x in &w[1..] {
+            x.set(0);
+        }
+    }
+    w[0].set(new);
+}
+
+/// The polymorphic own-data entry of `site` for `shape`, if its head is
+/// an own-data entry and it has one (see `install`).
+#[inline]
+pub fn pic_find(site: &InlineCache, shape: u32) -> Option<u64> {
+    if head_kind(site.0[0].get()) != kind::OWN_DATA {
+        return None;
+    }
+    site.0[1..=PIC_ENTRIES]
+        .iter()
+        .map(std::cell::Cell::get)
+        .find(|&e| head_kind(e) == kind::OWN_DATA && head_shape(e) == shape)
 }
 
 /// Copies a site's words.
@@ -421,7 +478,7 @@ impl Vm {
             return None;
         }
         let hit = self.ic_load_hit(&e.ic, ob, h)?;
-        copy_ic(site, &e.ic);
+        install(site, &e.ic);
         Some(hit)
     }
 
@@ -459,7 +516,7 @@ impl Vm {
             _ => false,
         };
         if done {
-            copy_ic(site, &local);
+            install(site, &local);
         }
         done
     }

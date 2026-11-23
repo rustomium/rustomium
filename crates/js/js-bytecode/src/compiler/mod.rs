@@ -491,6 +491,7 @@ impl<'a> Compiler<'a> {
             positions: std::mem::take(&mut fs.positions).into_boxed_slice(),
             is_constructor,
             has_fields: false,
+            jit: crate::code::JitInfo::default(),
         })
     }
 

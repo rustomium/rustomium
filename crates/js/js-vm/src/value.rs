@@ -133,27 +133,80 @@ impl fmt::Debug for Symbol {
 }
 
 /// An ECMAScript value.
+///
+/// The layout is fixed (`repr(u8)`, see [`layout`]) because the baseline
+/// JIT reads and writes values in the VM's register file directly.
 #[derive(Clone, Default)]
+#[repr(u8)]
 pub enum Value {
     /// `undefined`.
     #[default]
-    Undefined,
+    Undefined = layout::TAG_UNDEFINED,
     /// `null`.
-    Null,
+    Null = layout::TAG_NULL,
     /// A Boolean.
-    Bool(bool),
+    Bool(bool) = layout::TAG_BOOL,
     /// A Number.
-    Number(f64),
+    Number(f64) = layout::TAG_NUMBER,
     /// A String.
-    String(JsStr),
+    String(JsStr) = layout::TAG_STRING,
     /// A Symbol.
-    Symbol(Symbol),
+    Symbol(Symbol) = layout::TAG_SYMBOL,
     /// A BigInt.
-    BigInt(Rc<BigInt>),
+    BigInt(Rc<BigInt>) = layout::TAG_BIGINT,
     /// An Object.
-    Object(ObjRef),
+    Object(ObjRef) = layout::TAG_OBJECT,
     /// Internal "empty" marker (TDZ, array holes). Never visible to scripts.
-    Empty,
+    Empty = layout::TAG_EMPTY,
+}
+
+/// The memory layout of [`Value`], shared with the baseline JIT.
+///
+/// `Value` is `#[repr(u8)]`, so (by the primitive-representation rules for
+/// enums with fields) it is laid out as a `repr(C)` union of `repr(C)`
+/// structs that each start with the `u8` tag: the tag is byte 0, a
+/// `Bool`'s payload is byte 1 and a `Number`'s `f64` is at byte 8. Values
+/// of the kinds `String`, `Symbol` and `BigInt` own a reference count
+/// (they have drop glue); all other kinds are plain bits and may be copied
+/// or overwritten bytewise.
+pub mod layout {
+    /// Tag of `undefined`.
+    pub const TAG_UNDEFINED: u8 = 0;
+    /// Tag of `null`.
+    pub const TAG_NULL: u8 = 1;
+    /// Tag of a Boolean.
+    pub const TAG_BOOL: u8 = 2;
+    /// Tag of a Number.
+    pub const TAG_NUMBER: u8 = 3;
+    /// Tag of a String (reference-counted).
+    pub const TAG_STRING: u8 = 4;
+    /// Tag of a Symbol (reference-counted).
+    pub const TAG_SYMBOL: u8 = 5;
+    /// Tag of a BigInt (reference-counted).
+    pub const TAG_BIGINT: u8 = 6;
+    /// Tag of an Object.
+    pub const TAG_OBJECT: u8 = 7;
+    /// Tag of the internal empty marker.
+    pub const TAG_EMPTY: u8 = 8;
+    /// The reference-counted tags are `FIRST_RC ..= LAST_RC`.
+    pub const FIRST_RC: u8 = TAG_STRING;
+    /// See [`FIRST_RC`].
+    pub const LAST_RC: u8 = TAG_BIGINT;
+    /// Size of a value in bytes.
+    pub const SIZE: usize = 16;
+    /// Offset of the tag byte.
+    pub const TAG_OFFSET: i32 = 0;
+    /// Offset of a Boolean's payload byte (0 or 1).
+    pub const BOOL_OFFSET: i32 = 1;
+    /// Offset of a Number's `f64`.
+    pub const NUMBER_OFFSET: i32 = 8;
+    /// Offset of an Object's handle: its slot index (`u32`), followed by
+    /// its generation (`u32`).
+    pub const OBJECT_OFFSET: i32 = 4;
+
+    const _: () = assert!(std::mem::size_of::<super::Value>() == SIZE);
+    const _: () = assert!(std::mem::align_of::<super::Value>() == 8);
+    const _: () = assert!(std::mem::size_of::<Option<super::Value>>() == SIZE);
 }
 
 impl fmt::Debug for Value {

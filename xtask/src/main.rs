@@ -51,6 +51,9 @@ runner options:
   --verbose, -v              print every failure
   --parse-only               test262 only: parse each test file (no harness) and check
                              early errors; results go to the test262-parse expectations
+  --jit, --no-jit            test262 only: run with the baseline JIT on / off (default:
+                             the OXJS_JIT environment variable, else off)
+  --jit-threshold <n>        test262 only: JIT tier-up threshold (0 = compile on first call)
 
 A filter is a substring of test ids, e.g. `test/built-ins/Array` or `tests1.dat`.
 ";

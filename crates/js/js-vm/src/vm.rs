@@ -252,6 +252,25 @@ pub struct Vm {
     pub track_rejections: bool,
     /// Rejected promises without a handler, not yet taken by the host.
     pub(crate) unhandled_rejections: Vec<Value>,
+    /// The baseline JIT, if installed (see [`crate::jit`]).
+    pub(crate) jit: Option<std::rc::Rc<dyn crate::jit::JitBackend>>,
+    /// Calls plus loop iterations before a code block is compiled.
+    pub(crate) jit_threshold: u32,
+    /// An exception raised while compiled code ran (see `jit::EXIT_THROW`).
+    pub(crate) jit_pending: Option<Throw>,
+    /// Root-stack mark of the interpreter activation running compiled code.
+    pub(crate) jit_roots_mark: usize,
+    /// Instructions compiled code may still run before its next safepoint
+    /// (shared by all compiled activations, see [`Vm::jit_budget`]).
+    pub(crate) jit_budget: i64,
+    /// The value of `jit_budget` at the last safepoint.
+    pub(crate) jit_quantum: i64,
+    /// Id of the backend whose compiled code is running (0: none).
+    pub(crate) jit_running: u32,
+    /// Whether an object with `[[IsHTMLDDA]]` was ever created (see
+    /// [`Vm::set_html_dda`]); while false, compiled code may treat every
+    /// object as truthy and loosely unequal to `null` / `undefined`.
+    pub(crate) html_dda_used: bool,
 }
 
 impl std::fmt::Debug for Vm {
@@ -321,6 +340,14 @@ impl Vm {
             last_throw_stack: None,
             track_rejections: false,
             unhandled_rejections: Vec::new(),
+            jit: None,
+            jit_threshold: crate::jit::DEFAULT_THRESHOLD,
+            jit_pending: None,
+            jit_roots_mark: 0,
+            html_dda_used: false,
+            jit_budget: i64::from(crate::interp::QUANTUM),
+            jit_quantum: i64::from(crate::interp::QUANTUM),
+            jit_running: 0,
         }
     }
 

@@ -85,6 +85,8 @@ pub struct RuntimeBuilder {
     heap_limit: Option<usize>,
     stack_limit: Option<usize>,
     loader: Option<Box<dyn ModuleLoader>>,
+    jit: Option<bool>,
+    jit_threshold: Option<u32>,
 }
 
 impl std::fmt::Debug for RuntimeBuilder {
@@ -96,6 +98,8 @@ impl std::fmt::Debug for RuntimeBuilder {
             .field("heap_limit", &self.heap_limit)
             .field("stack_limit", &self.stack_limit)
             .field("module_loader", &self.loader.is_some())
+            .field("jit", &self.jit)
+            .field("jit_threshold", &self.jit_threshold)
             .finish()
     }
 }
@@ -144,6 +148,23 @@ impl RuntimeBuilder {
         self
     }
 
+    /// Whether hot code is compiled to machine code by the baseline JIT
+    /// (feature `jit`; x86-64 and AArch64). Without this call the
+    /// environment decides: `OXJS_JIT=1` turns it on (default: off). Without
+    /// the `jit` feature, or on other hosts, the runtime always interprets.
+    pub fn jit(mut self, on: bool) -> Self {
+        self.jit = Some(on);
+        self
+    }
+
+    /// Calls plus loop iterations after which the JIT compiles a function
+    /// (0: on first execution). Default: `OXJS_JIT_THRESHOLD` from the
+    /// environment, else 500.
+    pub fn jit_threshold(mut self, threshold: u32) -> Self {
+        self.jit_threshold = Some(threshold);
+        self
+    }
+
     /// Creates the runtime.
     pub fn build(self) -> Runtime {
         let init_realm = match (self.test262, self.print) {
@@ -173,7 +194,41 @@ impl RuntimeBuilder {
         if let Some(loader) = self.loader {
             rt.vm.module_loader = Some(into_vm_loader(loader));
         }
+        let jit = self.jit.unwrap_or_else(|| env_flag("OXJS_JIT"));
+        if jit {
+            let threshold = self.jit_threshold.unwrap_or_else(|| {
+                std::env::var("OXJS_JIT_THRESHOLD")
+                    .ok()
+                    .and_then(|v| v.trim().parse().ok())
+                    .unwrap_or(oxide_js_vm::jit::DEFAULT_THRESHOLD)
+            });
+            rt.set_jit(true, threshold);
+        }
         rt
+    }
+}
+
+/// Whether environment variable `name` is set to a true value (`1`, `on`,
+/// `true`, `yes`).
+fn env_flag(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "on" | "true" | "yes"
+        )
+    })
+}
+
+/// Whether this build of the engine includes the baseline JIT and it
+/// supports the host machine.
+pub fn jit_available() -> bool {
+    #[cfg(feature = "jit")]
+    {
+        oxide_js_jit::supported()
+    }
+    #[cfg(not(feature = "jit"))]
+    {
+        false
     }
 }
 
@@ -258,6 +313,8 @@ impl Runtime {
             heap_limit: None,
             stack_limit: None,
             loader: None,
+            jit: None,
+            jit_threshold: None,
         }
     }
 
@@ -521,6 +578,29 @@ impl Runtime {
     /// (default: 4 MiB, which needs an 8 MiB thread stack).
     pub fn set_stack_limit(&mut self, bytes: usize) {
         self.vm.stack_limit = bytes;
+    }
+
+    /// Turns the baseline JIT on or off (see [`RuntimeBuilder::jit`]);
+    /// returns whether it is on. Code compiled so far is kept while the JIT
+    /// is on and dropped when it is turned off.
+    pub fn set_jit(&mut self, on: bool, threshold: u32) -> bool {
+        #[cfg(feature = "jit")]
+        {
+            if on && !self.vm.jit_enabled() {
+                return oxide_js_jit::install(&mut self.vm, threshold);
+            }
+            if on {
+                return true;
+            }
+        }
+        let _ = (on, threshold);
+        self.vm.set_jit(None, 0);
+        false
+    }
+
+    /// Whether the baseline JIT is on.
+    pub fn jit_enabled(&self) -> bool {
+        self.vm.jit_enabled()
     }
 
     /// A flag that stops execution with [`JsError::Halted`] when set (from

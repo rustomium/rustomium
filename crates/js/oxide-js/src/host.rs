@@ -74,7 +74,7 @@ pub(crate) fn install_262(vm: &mut Vm, realm: RealmId) {
     let g = vm.current_realm().global;
     vm.define_value(o, "global", Value::Object(g), attrs::WC);
     let dda = vm.new_native("IsHTMLDDA", 0, |_, _| Ok(Value::Null), false);
-    vm.obj_mut(dda).html_dda = true;
+    vm.set_html_dda(dda);
     vm.define_value(o, "IsHTMLDDA", Value::Object(dda), attrs::WC);
     let agent = vm.new_object();
     vm.define_value(o, "agent", Value::Object(agent), attrs::WC);

@@ -7,8 +7,9 @@
 //!   and sparse element storage and all exotic kinds;
 //! * [`props`] / [`proxy`]: the object internal methods;
 //! * [`interp`]: the register/accumulator interpreter (frame layout in its
-//!   module docs); [`ic`]: inline caches for properties and globals (their
-//!   layout is shared with the planned baseline JIT);
+//!   module docs); [`ic`]: inline caches for properties and globals;
+//!   [`jit`]: the safe hook interface to the optional baseline JIT
+//!   (`oxide-js-jit`);
 //! * [`generator`] / [`promise`]: coroutines, async functions and the job
 //!   queue; [`module`]: module linking and evaluation;
 //! * [`vm`]: the agent tying it together, including GC rooting: every heap
@@ -30,6 +31,7 @@ pub mod heap;
 pub mod ic;
 pub mod interp;
 pub mod iter;
+pub mod jit;
 pub mod module;
 pub mod object;
 pub mod promise;

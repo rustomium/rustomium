@@ -311,6 +311,15 @@ pub enum Numeric {
 }
 
 impl Vm {
+    /// Gives object `o` the `[[IsHTMLDDA]]` internal slot (Annex B
+    /// `document.all` semantics). Use this rather than setting
+    /// [`JsObject::html_dda`](crate::object::JsObject::html_dda) directly:
+    /// compiled code assumes no such object exists until this is called.
+    pub fn set_html_dda(&mut self, o: crate::value::ObjRef) {
+        self.html_dda_used = true;
+        self.obj_mut(o).html_dda = true;
+    }
+
     /// Whether the object has `[[IsHTMLDDA]]`.
     pub fn is_html_dda(&self, v: &Value) -> bool {
         matches!(v, Value::Object(o) if self.obj(*o).html_dda)

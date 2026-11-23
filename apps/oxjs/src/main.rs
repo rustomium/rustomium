@@ -2,6 +2,11 @@
 //!
 //! `oxjs file.js` runs a script (or `--module file.mjs` a module) and prints
 //! `print(...)` output to stdout; without arguments it starts a REPL.
+//!
+//! `--jit` / `--no-jit` turn the baseline JIT on or off (default: the
+//! `OXJS_JIT` environment variable, else off); `--jit-threshold <n>` sets
+//! the calls plus loop iterations before a function is compiled (0: on
+//! first execution; default `OXJS_JIT_THRESHOLD`, else 500).
 
 #![forbid(unsafe_code)]
 
@@ -29,34 +34,70 @@ fn main() -> ExitCode {
     }
 }
 
-fn new_runtime() -> Runtime {
-    // `print` writes to stdout (see `flush`); imports load files relative to
-    // the importing file (or the working directory).
-    Runtime::builder()
-        .stack_limit(STACK_SIZE / 2)
-        .module_loader(FsLoader::new("."))
-        .build()
+/// Engine options from the command line.
+#[derive(Debug, Default, Clone, Copy)]
+struct Opts {
+    jit: Option<bool>,
+    jit_threshold: Option<u32>,
 }
 
+fn new_runtime(opts: Opts) -> Runtime {
+    // `print` writes to stdout (see `flush`); imports load files relative to
+    // the importing file (or the working directory).
+    let mut b = Runtime::builder()
+        .stack_limit(STACK_SIZE / 2)
+        .module_loader(FsLoader::new("."));
+    if let Some(on) = opts.jit {
+        b = b.jit(on);
+    }
+    if let Some(t) = opts.jit_threshold {
+        b = b.jit_threshold(t);
+    }
+    b.build()
+}
+
+const USAGE: &str =
+    "usage: oxjs [--version] [--jit | --no-jit] [--jit-threshold <n>] [--module] [<script.js>]";
+
 fn run(args: &[String]) -> ExitCode {
-    match args.first().map(String::as_str) {
+    let mut opts = Opts::default();
+    let mut rest = args;
+    while let Some(a) = rest.first() {
+        match a.as_str() {
+            "--jit" => opts.jit = Some(true),
+            "--no-jit" => opts.jit = Some(false),
+            "--jit-threshold" => match rest.get(1).and_then(|v| v.parse().ok()) {
+                Some(t) => {
+                    opts.jit_threshold = Some(t);
+                    rest = &rest[1..];
+                }
+                None => {
+                    eprintln!("{USAGE}");
+                    return ExitCode::FAILURE;
+                }
+            },
+            _ => break,
+        }
+        rest = &rest[1..];
+    }
+    match rest.first().map(String::as_str) {
         Some("--version" | "-V") => {
             println!("oxjs {}", oxide_js::VERSION);
             ExitCode::SUCCESS
         }
         Some("--help" | "-h") => {
-            println!("usage: oxjs [--version] [--module] [<script.js>]");
+            println!("{USAGE}");
             ExitCode::SUCCESS
         }
-        Some("--module" | "-m") => match args.get(1) {
-            Some(path) => run_file(path, true),
+        Some("--module" | "-m") => match rest.get(1) {
+            Some(path) => run_file(path, true, opts),
             None => {
                 eprintln!("usage: oxjs --module <file>");
                 ExitCode::FAILURE
             }
         },
-        Some(path) => run_file(path, false),
-        None => repl(),
+        Some(path) => run_file(path, false, opts),
+        None => repl(opts),
     }
 }
 
@@ -66,7 +107,7 @@ fn flush(rt: &mut Runtime) {
     }
 }
 
-fn run_file(path: &str, module: bool) -> ExitCode {
+fn run_file(path: &str, module: bool, opts: Opts) -> ExitCode {
     let source = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
@@ -74,7 +115,7 @@ fn run_file(path: &str, module: bool) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let mut rt = new_runtime();
+    let mut rt = new_runtime(opts);
     let abs = std::fs::canonicalize(path)
         .map_or_else(|_| path.to_owned(), |p| p.to_string_lossy().into_owned());
     let result = if module {
@@ -93,8 +134,8 @@ fn run_file(path: &str, module: bool) -> ExitCode {
     }
 }
 
-fn repl() -> ExitCode {
-    let mut rt = new_runtime();
+fn repl(opts: Opts) -> ExitCode {
+    let mut rt = new_runtime(opts);
     let stdin = std::io::stdin();
     let mut out = std::io::stdout();
     println!("oxjs {} (Ctrl+D to exit)", oxide_js::VERSION);

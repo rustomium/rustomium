@@ -448,74 +448,79 @@ pub struct ForInData {
 
 /// Object kinds ([§10.4 exotic objects](https://tc39.es/ecma262/#sec-built-in-exotic-object-internal-methods-and-slots)
 /// and internal slots of built-ins).
+///
+/// The layout is defined (`repr(u8)`: a tag byte, then the payload) for the
+/// baseline JIT, which tests the tags in [`kind_tags`] (see
+/// [`crate::jit::JitLayout`]).
 #[derive(Debug)]
+#[repr(u8)]
 pub enum ObjectKind {
     /// Ordinary object.
-    Ordinary,
+    Ordinary = kind_tags::ORDINARY,
     /// Array exotic object.
     Array {
         /// `length`.
         length: u32,
         /// Whether `length` is writable.
         length_writable: bool,
-    },
+    } = kind_tags::ARRAY,
     /// Bytecode function.
-    Function(Box<FunctionData>),
+    Function(Box<FunctionData>) = kind_tags::FUNCTION,
     /// Built-in function.
-    Native(Box<NativeData>),
+    Native(Box<NativeData>) = kind_tags::NATIVE,
     /// Bound function.
-    Bound(Box<BoundData>),
+    Bound(Box<BoundData>) = kind_tags::BOUND,
     /// Error instance (`[[ErrorData]]`, with the stack captured at
     /// creation).
-    Error(Option<Box<crate::stack::ErrorStack>>),
+    Error(Option<Box<crate::stack::ErrorStack>>) = kind_tags::ERROR,
     /// Boolean wrapper.
-    Boolean(bool),
+    Boolean(bool) = kind_tags::BOOLEAN,
     /// Number wrapper.
-    Number(f64),
+    Number(f64) = kind_tags::NUMBER,
     /// String exotic object.
-    String(JsStr),
+    String(JsStr) = kind_tags::STRING,
     /// Symbol wrapper.
-    Symbol(Symbol),
+    Symbol(Symbol) = kind_tags::SYMBOL,
     /// BigInt wrapper.
-    BigInt(Rc<BigInt>),
+    BigInt(Rc<BigInt>) = kind_tags::BIG_INT,
     /// Date (`[[DateValue]]`).
-    Date(f64),
+    Date(f64) = kind_tags::DATE,
     /// RegExp (`[[OriginalSource]]`, `[[OriginalFlags]]`, compiled matcher).
-    RegExp(Box<RegExpData>),
+    RegExp(Box<RegExpData>) = kind_tags::REG_EXP,
     /// Arguments exotic object (mapped when `Some`).
-    Arguments(Option<Box<ArgumentsData>>),
+    Arguments(Option<Box<ArgumentsData>>) = kind_tags::ARGUMENTS,
     /// Map.
-    Map(Box<MapData>),
+    Map(Box<MapData>) = kind_tags::MAP,
     /// Set.
-    Set(Box<MapData>),
+    Set(Box<MapData>) = kind_tags::SET,
     /// WeakMap (an ephemeron table: see `Vm::collect_garbage`).
-    WeakMap(Box<MapData>),
+    WeakMap(Box<MapData>) = kind_tags::WEAK_MAP,
     /// WeakSet (keys held weakly).
-    WeakSet(Box<MapData>),
+    WeakSet(Box<MapData>) = kind_tags::WEAK_SET,
     /// WeakRef target.
-    WeakRef(Value),
+    WeakRef(Value) = kind_tags::WEAK_REF,
     /// FinalizationRegistry cleanup callback and cells.
-    FinalizationRegistry(Value, Vec<(Value, Value, Value)>),
+    FinalizationRegistry(Value, Vec<(Value, Value, Value)>) = kind_tags::FINALIZATION_REGISTRY,
     /// Promise.
-    Promise(Box<PromiseData>),
+    Promise(Box<PromiseData>) = kind_tags::PROMISE,
     /// Proxy exotic object.
-    Proxy(Box<ProxyData>),
+    Proxy(Box<ProxyData>) = kind_tags::PROXY,
     /// ArrayBuffer / SharedArrayBuffer.
-    ArrayBuffer(Box<ArrayBufferData>),
+    ArrayBuffer(Box<ArrayBufferData>) = kind_tags::ARRAY_BUFFER,
     /// Typed array.
-    TypedArray(Box<TypedArrayData>),
+    TypedArray(Box<TypedArrayData>) = kind_tags::TYPED_ARRAY,
     /// DataView.
-    DataView(Box<DataViewData>),
+    DataView(Box<DataViewData>) = kind_tags::DATA_VIEW,
     /// Generator / async function / async generator.
-    Coroutine(Box<CoroutineData>),
+    Coroutine(Box<CoroutineData>) = kind_tags::COROUTINE,
     /// for-in iterator.
-    ForIn(Box<ForInData>),
+    ForIn(Box<ForInData>) = kind_tags::FOR_IN,
     /// Module namespace.
-    Namespace(Box<NamespaceData>),
+    Namespace(Box<NamespaceData>) = kind_tags::NAMESPACE,
     /// Generic internal slots for built-ins (`tag` identifies the kind).
-    Slots(u32, Vec<Value>),
+    Slots(u32, Vec<Value>) = kind_tags::SLOTS,
     /// An embedder ("host") object, e.g. a DOM platform object.
-    Host(Box<HostData>),
+    Host(Box<HostData>) = kind_tags::HOST,
 }
 
 /// Data of an embedder-defined ("host") object: platform objects such as
@@ -645,7 +650,8 @@ pub struct JsObject {
     pub kind: ObjectKind,
     /// `[[PrivateElements]]`.
     pub privates: Vec<(Symbol, PrivateElement)>,
-    /// `[[IsHTMLDDA]]`.
+    /// `[[IsHTMLDDA]]`. Set it with [`Vm::set_html_dda`] (compiled code
+    /// relies on the VM knowing whether such objects exist).
     pub html_dda: bool,
 }
 
@@ -670,6 +676,66 @@ impl JsObject {
             _ => false,
         }
     }
+}
+
+/// Tags (`repr(u8)` discriminants) of the [`ObjectKind`]s.
+#[allow(missing_docs)]
+pub mod kind_tags {
+    pub const ORDINARY: u8 = 0;
+    pub const ARRAY: u8 = 1;
+    pub const FUNCTION: u8 = 2;
+    pub const NATIVE: u8 = 3;
+    pub const BOUND: u8 = 4;
+    pub const ERROR: u8 = 5;
+    pub const BOOLEAN: u8 = 6;
+    pub const NUMBER: u8 = 7;
+    pub const STRING: u8 = 8;
+    pub const SYMBOL: u8 = 9;
+    pub const BIG_INT: u8 = 10;
+    pub const DATE: u8 = 11;
+    pub const REG_EXP: u8 = 12;
+    pub const ARGUMENTS: u8 = 13;
+    pub const MAP: u8 = 14;
+    pub const SET: u8 = 15;
+    pub const WEAK_MAP: u8 = 16;
+    pub const WEAK_SET: u8 = 17;
+    pub const WEAK_REF: u8 = 18;
+    pub const FINALIZATION_REGISTRY: u8 = 19;
+    pub const PROMISE: u8 = 20;
+    pub const PROXY: u8 = 21;
+    pub const ARRAY_BUFFER: u8 = 22;
+    pub const TYPED_ARRAY: u8 = 23;
+    pub const DATA_VIEW: u8 = 24;
+    pub const COROUTINE: u8 = 25;
+    pub const FOR_IN: u8 = 26;
+    pub const NAMESPACE: u8 = 27;
+    pub const SLOTS: u8 = 28;
+    pub const HOST: u8 = 29;
+    /// Bit `t` is set for the tags `t` of the kinds whose named
+    /// properties are ordinary (`ic::plain_for_ic`; host objects, which
+    /// depend on their class, are not included).
+    pub const PLAIN_MASK: u64 = (1 << ORDINARY)
+        | (1 << FUNCTION)
+        | (1 << NATIVE)
+        | (1 << ARRAY)
+        | (1 << ERROR)
+        | (1 << PROMISE)
+        | (1 << MAP)
+        | (1 << SET)
+        | (1 << BOUND)
+        | (1 << BOOLEAN)
+        | (1 << NUMBER)
+        | (1 << SYMBOL)
+        | (1 << BIG_INT)
+        | (1 << DATE)
+        | (1 << REG_EXP)
+        | (1 << WEAK_MAP)
+        | (1 << WEAK_SET)
+        | (1 << WEAK_REF)
+        | (1 << ARRAY_BUFFER)
+        | (1 << DATA_VIEW)
+        | (1 << COROUTINE)
+        | (1 << SLOTS);
 }
 
 /// Tags of [`ObjectKind::Slots`] objects created by the VM. Built-ins use

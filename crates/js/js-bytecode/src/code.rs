@@ -691,6 +691,24 @@ pub enum Constant {
 #[derive(Debug, Default)]
 pub struct InlineCache(pub [Cell<u64>; 8]);
 
+/// Baseline-JIT bookkeeping of a [`CodeBlock`], owned by the VM (all
+/// fields start at 0). The VM counts calls and loop back-edges in
+/// `hotness` and records the compiled function in `state`:
+/// 0 = not compiled, [`JitInfo::FAILED`] = cannot be compiled, otherwise
+/// `backend id << 32 | function index`.
+#[derive(Debug, Default)]
+pub struct JitInfo {
+    /// Calls plus loop back-edges seen by the interpreter.
+    pub hotness: Cell<u32>,
+    /// Compilation state (see the type docs).
+    pub state: Cell<u64>,
+}
+
+impl JitInfo {
+    /// `state` of code that cannot be compiled.
+    pub const FAILED: u64 = u64::MAX;
+}
+
 /// A compiled function, script, module or eval body.
 #[derive(Debug)]
 pub struct CodeBlock {
@@ -730,6 +748,8 @@ pub struct CodeBlock {
     /// Class constructors only: the class has instance fields or private methods
     /// (informational).
     pub has_fields: bool,
+    /// Baseline-JIT counters and state (opaque to the compiler).
+    pub jit: JitInfo,
 }
 
 impl CodeBlock {

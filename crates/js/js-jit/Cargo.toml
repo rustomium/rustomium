@@ -1,9 +1,7 @@
 [package]
 name = "oxide-js-jit"
-description = "Baseline JIT for the oxide-js JavaScript engine (placeholder; not implemented yet)."
+description = "Cranelift baseline JIT for the oxide-js JavaScript engine (part of the oxide-js JavaScript engine)."
 version = "0.1.0-alpha.1"
-# Empty placeholder for the Cranelift baseline JIT (P4); not published yet.
-publish = false
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -12,7 +10,7 @@ homepage.workspace = true
 authors.workspace = true
 readme = "README.md"
 documentation = "https://docs.rs/oxide-js-jit"
-keywords = ["javascript", "jit"]
+keywords = ["javascript", "jit", "cranelift"]
 categories = ["compilers"]
 
 [lints]
@@ -21,3 +19,12 @@ workspace = true
 [dependencies]
 oxide-js-vm.workspace = true
 oxide-js-bytecode.workspace = true
+cranelift-codegen.workspace = true
+cranelift-frontend.workspace = true
+cranelift-jit.workspace = true
+cranelift-module.workspace = true
+cranelift-native.workspace = true
+
+[dev-dependencies]
+oxide-js-builtins.workspace = true
+oxide-js-parser.workspace = true

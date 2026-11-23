@@ -10,6 +10,12 @@
 //! parsing succeeds. Results are recorded under the `test262-parse` name.
 //! Tests using proposals the parser intentionally does not implement are
 //! skipped (see [`UNSUPPORTED_SYNTAX_FEATURES`]).
+//!
+//! `--jit` runs every test with the baseline JIT on, `--jit-threshold <n>`
+//! sets its tier-up threshold (`0` compiles every function on its first
+//! call, the most thorough setting for conformance). Without them the
+//! `OXJS_JIT` / `OXJS_JIT_THRESHOLD` environment variables decide (default:
+//! interpreter only). The expectations are the same for both.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -237,7 +243,14 @@ const STEP_LIMIT: u64 = 50_000_000;
 /// Live heap cells per test.
 const HEAP_LIMIT: usize = 4_000_000;
 
-fn run_job(job: &Job, tests: &[Test], harness: &HashMap<String, String>) -> Outcome {
+/// Baseline-JIT settings for the runtimes (`None`: from the environment).
+#[derive(Debug, Clone, Copy, Default)]
+struct JitOpts {
+    on: Option<bool>,
+    threshold: Option<u32>,
+}
+
+fn run_job(job: &Job, tests: &[Test], harness: &HashMap<String, String>, jit: JitOpts) -> Outcome {
     let test = &tests[job.test];
     let raw = test.meta.has_flag("raw");
     let prelude = if raw {
@@ -251,10 +264,16 @@ fn run_job(job: &Job, tests: &[Test], harness: &HashMap<String, String>) -> Outc
 
     // `$262` host object, `print` for async tests, and file-system module
     // loading relative to each test file.
-    let mut rt = Runtime::builder()
+    let mut builder = Runtime::builder()
         .test262_host(true)
-        .module_loader(FsLoader::new("."))
-        .build();
+        .module_loader(FsLoader::new("."));
+    if let Some(on) = jit.on {
+        builder = builder.jit(on);
+    }
+    if let Some(t) = jit.threshold {
+        builder = builder.jit_threshold(t);
+    }
+    let mut rt = builder.build();
     // Runner threads have 64 MiB stacks; leave headroom for the parser and
     // compiler. Infinite loops become a "timeout" failure via the step
     // budget, runaway allocation via the heap limit.
@@ -313,11 +332,29 @@ fn run_job(job: &Job, tests: &[Test], harness: &HashMap<String, String>) -> Outc
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let parse_only = args.iter().any(|a| a == "--parse-only");
-    let args: Vec<String> = args
-        .iter()
-        .filter(|a| *a != "--parse-only")
-        .cloned()
-        .collect();
+    let mut jit = JitOpts::default();
+    let mut rest = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--parse-only" => {}
+            "--jit" => jit.on = Some(true),
+            "--no-jit" => jit.on = Some(false),
+            "--jit-threshold" => match it.next().and_then(|v| v.parse().ok()) {
+                Some(t) => jit.threshold = Some(t),
+                None => {
+                    eprintln!("xtask: --jit-threshold needs a number");
+                    return ExitCode::FAILURE;
+                }
+            },
+            _ => rest.push(a.clone()),
+        }
+    }
+    let args = rest;
+    if jit.on == Some(true) && !oxide_js::jit_available() {
+        eprintln!("xtask: the baseline JIT is not available on this host");
+        return ExitCode::FAILURE;
+    }
     let opts = match Options::parse(&args) {
         Ok(o) => o,
         Err(e) => {
@@ -388,7 +425,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     let outcomes = if parse_only {
         report::run_parallel(&jobs, |job| run_parse_job(job, &tests))
     } else {
-        report::run_parallel(&jobs, |job| run_job(job, &tests, &harness))
+        report::run_parallel(&jobs, |job| run_job(job, &tests, &harness, jit))
     };
     eprintln!("xtask: ran in {:.1?}", started.elapsed());
     let run = if parse_only {

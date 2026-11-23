@@ -23,6 +23,7 @@ mod cdp;
 pub(crate) mod chrome;
 mod corpus;
 pub(crate) mod imgdiff;
+mod jitspeed;
 mod js;
 pub(crate) mod jsbench;
 mod loadtime;
@@ -54,6 +55,8 @@ commands:
   render      screenshots in both browsers, pixel diff + SSIM, gallery, WPT reftest subset
   jsspeed     JS suites that complete on an interpreter (SunSpider 1.0.2, JetStream 2.2 subtests,
               our microbenchmarks), test by test: oxjs (engine only), rustOmium (web view), Chrome
+  jitspeed    the jsspeed tests in oxjs: interpreter vs baseline JIT, interleaved (oxjs only;
+              own options, see `cargo xtask bench jitspeed --help`)
   loadtime    rustOmium only: first frame, load and the renderer's time breakdown (script, style,
               layout, paint) over the corpus plus heavier recorded sites; --compare old binaries
   cache       rustOmium only: cold vs warm (HTTP disk cache) loads of the page corpus, served
@@ -158,6 +161,9 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     }
     if args.first().map(String::as_str) == Some("__jspage") {
         return webview::run_jspage_child(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("jitspeed") {
+        return jitspeed::run(&args[1..]);
     }
     let opts = match parse_opts(args) {
         Ok(o)

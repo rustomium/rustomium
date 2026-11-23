@@ -30,13 +30,15 @@ pub mod attrs {
     pub const WC: u8 = WRITABLE | CONFIGURABLE;
 }
 
-/// A property value: data or accessor pair.
+/// A property value: data or accessor pair (layout defined for the
+/// baseline JIT, see [`crate::jit::JitLayout`]).
 #[derive(Clone, Debug)]
+#[repr(u8)]
 pub enum Slot {
     /// `[[Value]]`.
-    Data(Value),
+    Data(Value) = 0,
     /// `[[Get]]` / `[[Set]]`.
-    Accessor(Option<ObjRef>, Option<ObjRef>),
+    Accessor(Option<ObjRef>, Option<ObjRef>) = 1,
 }
 
 /// Identifies a shape.
@@ -206,19 +208,26 @@ impl Dict {
     }
 }
 
+/// Named property storage (layout defined for the baseline JIT, see
+/// [`crate::jit::JitLayout`]).
 #[derive(Debug, Clone)]
+#[repr(u8)]
 enum Named {
-    Shaped { shape: ShapeId, slots: Vec<Slot> },
-    Dict(Box<Dict>),
+    Shaped { shape: ShapeId, slots: Vec<Slot> } = 0,
+    Dict(Box<Dict>) = 1,
 }
 
 /// Integer-indexed storage.
+///
+/// The layout is defined (`repr(u8)`) for the baseline JIT (see
+/// [`crate::jit::JitLayout`]).
 #[derive(Debug, Clone)]
+#[repr(u8)]
 pub enum Elements {
     /// Plain data properties with default attributes; holes are `Value::Empty`.
-    Dense(Vec<Value>),
+    Dense(Vec<Value>) = 0,
     /// Arbitrary attributes.
-    Sparse(BTreeMap<u32, (u8, Slot)>),
+    Sparse(BTreeMap<u32, (u8, Slot)>) = 1,
 }
 
 /// Property storage of an object.
@@ -250,6 +259,37 @@ impl PropertyMap {
             elements: Elements::Dense(Vec::new()),
         }
     }
+}
+
+/// Offsets within [`PropertyMap`] for the baseline JIT (see
+/// [`crate::jit::JitLayout`]): `(named, shape, shaped slots, elements,
+/// dense elements)`, the last ones relative to their enums.
+pub(crate) fn jit_offsets() -> (usize, usize, usize, usize, usize) {
+    let named = Named::Shaped {
+        shape: 0,
+        slots: Vec::new(),
+    };
+    let (shape, slots) = match &named {
+        Named::Shaped { shape, slots } => (
+            std::ptr::from_ref(shape) as usize - std::ptr::from_ref(&named) as usize,
+            std::ptr::from_ref(slots) as usize - std::ptr::from_ref(&named) as usize,
+        ),
+        Named::Dict(_) => (0, 0),
+    };
+    let elements = Elements::Dense(Vec::new());
+    let dense = match &elements {
+        Elements::Dense(v) => {
+            std::ptr::from_ref(v) as usize - std::ptr::from_ref(&elements) as usize
+        }
+        Elements::Sparse(_) => 0,
+    };
+    (
+        std::mem::offset_of!(PropertyMap, named),
+        shape,
+        slots,
+        std::mem::offset_of!(PropertyMap, elements),
+        dense,
+    )
 }
 
 /// Maximum gap allowed when growing dense elements.

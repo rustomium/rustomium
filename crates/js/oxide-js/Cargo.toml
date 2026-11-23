@@ -24,6 +24,9 @@ intl = ["oxide-js-builtins/intl"]
 temporal = ["oxide-js-builtins/temporal"]
 # `Value::from_json` / `Value::to_json` conversions.
 serde_json = ["dep:serde_json"]
+# The Cranelift baseline JIT (`RuntimeBuilder::jit`, `OXJS_JIT=1`). Adds the
+# only `unsafe` code of the engine (in `oxide-js-jit`).
+jit = ["dep:oxide-js-jit"]
 
 [dependencies]
 oxide-js-parser.workspace = true
@@ -32,6 +35,7 @@ oxide-js-gc.workspace = true
 oxide-js-regexp.workspace = true
 oxide-js-vm.workspace = true
 oxide-js-builtins.workspace = true
+oxide-js-jit = { workspace = true, optional = true }
 serde_json = { version = "1.0.154", optional = true }
 
 [dev-dependencies]

@@ -140,7 +140,9 @@ pub(crate) enum ArgSrc<'a> {
 }
 
 /// Instructions between safepoints (GC, interrupts, step budget).
-const QUANTUM: u32 = 1024;
+pub(crate) const QUANTUM: u32 = 1024;
+
+mod jit_exec;
 
 /// Whether bytecode of this kind runs inline (pushed frame) when called.
 pub(crate) fn runs_inline(code: &CodeBlock) -> bool {
@@ -323,7 +325,7 @@ impl Vm {
         }
         let rb = self.stack.len();
         self.stack
-            .resize(rb + code.num_regs as usize, Value::Undefined);
+            .resize_with(rb + code.num_regs as usize, || Value::Undefined);
         self.realm = realm;
         self.frames.push(ActiveFrame {
             code,
@@ -400,7 +402,7 @@ impl Vm {
     /// of instructions since the last one; returns the next quantum.
     #[cold]
     #[inline(never)]
-    fn safepoint(&mut self, roots_mark: usize, used: u32) -> JsResult<u32> {
+    pub(crate) fn safepoint(&mut self, roots_mark: usize, used: u32) -> JsResult<u32> {
         self.roots_truncate(roots_mark);
         self.maybe_gc();
         self.check_halt()?;
@@ -502,6 +504,18 @@ impl Vm {
             let insns: &[Insn] = &code.insns;
             let rb = self.frames[fi].regs;
             let mut pc = self.frames[fi].pc;
+            if self.jit.is_some()
+                && let Some(r) = self.jit_frame_entry(&code, pc, roots_mark)
+            {
+                match r {
+                    crate::jit::Resume::At(p) => pc = p,
+                    crate::jit::Resume::Frames => continue 'frames,
+                    crate::jit::Resume::Throw(t) => {
+                        pending = Some(t);
+                        continue 'frames;
+                    }
+                }
+            }
             let err: Throw = loop {
                 tick -= 1;
                 if tick == 0 {
@@ -561,14 +575,26 @@ impl Vm {
                         let v = self.acc.clone();
                         self.env_slot_set(e, slot, v);
                     }
-                    Insn::Jump(t) => pc = t as usize,
+                    Insn::Jump(t) => {
+                        let t = t as usize;
+                        // A loop back-edge: count it and continue in
+                        // compiled code once the loop is hot.
+                        if t < pc && self.jit.is_some() && self.jit_backedge(&code, t) {
+                            continue 'frames;
+                        }
+                        pc = t;
+                    }
                     Insn::JumpIfTrue(t) => {
                         let b = match &self.acc {
                             Value::Bool(b) => *b,
                             v => self.truthy(v),
                         };
                         if b {
-                            pc = t as usize;
+                            let t = t as usize;
+                            if t < pc && self.jit.is_some() && self.jit_backedge(&code, t) {
+                                continue 'frames;
+                            }
+                            pc = t;
                         }
                     }
                     Insn::JumpIfFalse(t) => {
@@ -1885,6 +1911,15 @@ impl Vm {
             let mut hit = None;
             if ob.props.shape() == Some(ic::head_shape(h)) && ic::receiver_ok(h, ob) {
                 hit = self.ic_load_hit(site, ob, h);
+            } else if let Some(shape) = ob.props.shape()
+                && let Some(e) = ic::pic_find(site, shape)
+                && ic::receiver_ok(e, ob)
+            {
+                hit = ob
+                    .props
+                    .slot_value(ic::head_slot(e))
+                    .cloned()
+                    .map(LoadHit::Value);
             } else if ic::head_kind(h) == ic::kind::ARRAY_LENGTH
                 && let ObjectKind::Array { length, .. } = ob.kind
             {
@@ -1937,6 +1972,17 @@ impl Vm {
                     return Ok(());
                 }
             } else if let Some(shape) = ob.props.shape()
+                && let Some(e) = ic::pic_find(site, shape)
+                && ic::receiver_ok(e, ob)
+            {
+                if self
+                    .obj_mut(o)
+                    .props
+                    .set_slot_value(ic::head_slot(e), v.clone())
+                {
+                    return Ok(());
+                }
+            } else if let Some(shape) = ob.props.shape()
                 && let Constant::String(nm) = &self.frames[fi].code.consts[name as usize]
             {
                 let nm = nm.clone();
@@ -1964,7 +2010,7 @@ impl Vm {
             _ => self.ic_fill_prim_load(&scratch, o, &key),
         }
         if ic::head_kind(scratch.0[0].get()) != ic::kind::EMPTY {
-            ic::copy_ic(site, &scratch);
+            ic::install(site, &scratch);
             if let (Value::Object(ob), PropertyKey::String(n)) = (o, &key) {
                 let proto = self.obj(*ob).proto;
                 self.mega_put(proto, n, false, &scratch);
@@ -1995,7 +2041,7 @@ impl Vm {
             let scratch = InlineCache::default();
             self.ic_fill_store(&scratch, *obj, &key, before);
             if ic::head_kind(scratch.0[0].get()) != ic::kind::EMPTY {
-                ic::copy_ic(site, &scratch);
+                ic::install(site, &scratch);
                 if let PropertyKey::String(n) = &key {
                     let proto = self.obj(*obj).proto;
                     self.mega_put(proto, n, true, &scratch);

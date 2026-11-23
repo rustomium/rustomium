@@ -693,8 +693,21 @@ fn failed(msg: impl Into<String>) -> Value {
 
 /// Runs a test in oxjs (one process; killed after `timeout`).
 pub(crate) fn run_oxjs(oxjs: &Path, script: &Path, timeout: Duration) -> Value {
+    run_oxjs_env(oxjs, script, timeout, &[])
+}
+
+/// [`run_oxjs`] with extra environment variables.
+pub(crate) fn run_oxjs_env(
+    oxjs: &Path,
+    script: &Path,
+    timeout: Duration,
+    env: &[(&str, String)],
+) -> Value {
     let mut cmd = Command::new(oxjs);
     cmd.arg(script);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
     match proc::run(&mut cmd, timeout) {
         Err(e) => failed(e),
         Ok(r) if r.timed_out => failed(format!("timed out ({} s)", timeout.as_secs())),

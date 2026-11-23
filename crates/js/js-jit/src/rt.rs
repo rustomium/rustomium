@@ -1,0 +1,1170 @@
+//! The runtime side of compiled code: the context block compiled code
+//! works on, the entry trampoline and the helpers compiled code calls.
+//!
+//! This is the only module of the crate (and of the JavaScript engine)
+//! with `unsafe` code. Its invariants:
+//!
+//! * Compiled code is entered only through [`run`], with a context block
+//!   that lives on `run`'s stack frame for the whole call and a VM pointer
+//!   derived from the `&mut Vm` passed to `run`, which is not used
+//!   otherwise until the call returns; or, for a direct call, by
+//!   [`vm_call`] with the caller's context block (pointed at the callee's
+//!   frame), nested inside a helper of that same `run`. Helpers re-borrow the VM from that
+//!   pointer for the duration of one VM call each, so at most one `&mut Vm`
+//!   is live at a time.
+//! * The register/argument pointers in the context always point into the
+//!   VM's current value stack: every helper that calls into the VM (which
+//!   may resize the stack) refreshes them before returning, and compiled
+//!   code reloads them from the context after every helper call.
+//! * Compiled code only stores valid [`Value`] bit patterns (see
+//!   [`oxide_js_vm::value::layout`]) and never overwrites a reference-counted
+//!   value bytewise: it calls [`h_drop`] / [`h_assign`] for those.
+//! * Panics never unwind through compiled frames: helpers catch them and
+//!   `run` resumes them once compiled code has returned.
+
+#![allow(unsafe_code)]
+
+use std::any::Any;
+use std::mem::offset_of;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::ptr::null_mut;
+
+use oxide_js_bytecode::code::InlineCache;
+use oxide_js_vm::Vm;
+use oxide_js_vm::ic::{self, FLAG_LENGTH};
+use oxide_js_vm::jit::{
+    CELL_OBJECT, ELEMENTS_DENSE, ENTER_BASE, JitLayout, NAMED_SHAPED, SLOT_DATA,
+};
+use oxide_js_vm::object::kind_tags;
+use oxide_js_vm::shape::Slot;
+
+use crate::Jit;
+use oxide_js_vm::value::{JsStr, ObjRef, Value, layout};
+
+/// Exit code of a helper that caught a panic (see the module docs).
+pub(crate) const EXIT_PANIC: i64 = -3;
+
+/// The context block compiled code receives (its first parameter).
+#[repr(C)]
+pub(crate) struct Ctx {
+    /// Register 0 of the frame.
+    regs: *mut Value,
+    /// Argument 0 of the frame.
+    args: *mut Value,
+    /// Number of arguments passed.
+    argc: u64,
+    /// The VM's accumulator.
+    acc: *mut Value,
+    /// The frame's `this` value.
+    this: *mut Value,
+    /// Instructions left until the next safepoint.
+    budget: i64,
+    /// The budget at the last safepoint.
+    quantum: i64,
+    vm: *mut Vm,
+    /// The backend running this code (to find callees' compiled code).
+    jit: *const Jit,
+    panic: Option<Box<dyn Any + Send>>,
+}
+
+/// Field offsets for the code generator.
+pub(crate) const OFF_REGS: i32 = offset_of!(Ctx, regs) as i32;
+pub(crate) const OFF_ARGS: i32 = offset_of!(Ctx, args) as i32;
+pub(crate) const OFF_ARGC: i32 = offset_of!(Ctx, argc) as i32;
+pub(crate) const OFF_ACC: i32 = offset_of!(Ctx, acc) as i32;
+pub(crate) const OFF_BUDGET: i32 = offset_of!(Ctx, budget) as i32;
+pub(crate) const OFF_THIS: i32 = offset_of!(Ctx, this) as i32;
+pub(crate) const OFF_VM: i32 = offset_of!(Ctx, vm) as i32;
+
+/// Signature of compiled code: `(ctx, pc) -> exit code`.
+type Entry = unsafe extern "C" fn(*mut Ctx, u32) -> i64;
+
+/// Addresses of the helpers, embedded in compiled code.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Helpers {
+    /// [`h_exec`]: `(ctx, pc) -> next pc or exit code`.
+    pub(crate) exec: i64,
+    /// [`h_exec_light`]: as `exec`, for some instructions.
+    pub(crate) exec_light: i64,
+    /// [`h_call`]: as `exec`, for `Call`.
+    pub(crate) call: i64,
+    /// [`h_safepoint`]: `(ctx, pc) -> 0 or exit code`.
+    pub(crate) safepoint: i64,
+    /// [`h_truthy`]: `(ctx) -> 0 / 1`.
+    pub(crate) truthy: i64,
+    /// [`h_drop`]: `(value ptr)`.
+    pub(crate) drop: i64,
+    /// [`h_assign`]: `(dst ptr, src ptr)`.
+    pub(crate) assign: i64,
+    /// [`h_strict_eq`]: `(ptr, ptr) -> 0 / 1`.
+    pub(crate) strict_eq: i64,
+    /// [`h_get_named_fast`], [`h_set_named_fast`], [`h_get_keyed_fast`],
+    /// [`h_set_keyed_fast`]: `(ctx, object ptr, site or key ptr, layout)
+    /// -> 1 if done / 0`.
+    pub(crate) get_named_fast: i64,
+    pub(crate) set_named_fast: i64,
+    pub(crate) get_keyed_fast: i64,
+    pub(crate) set_keyed_fast: i64,
+    /// [`h_lda_global_fast`], [`h_sta_global_fast`]: the same signature,
+    /// with the site in place of the object.
+    pub(crate) lda_global_fast: i64,
+    pub(crate) sta_global_fast: i64,
+    /// [`h_binary_fast`]: the same signature, with the pc in place of the
+    /// object.
+    pub(crate) binary_fast: i64,
+    /// [`h_get_named`], [`h_set_named`], [`h_lda_global`],
+    /// [`h_sta_global`]: `(ctx, operand, name, site ptr, pc) -> next pc or
+    /// exit code`.
+    pub(crate) get_named: i64,
+    pub(crate) set_named: i64,
+    pub(crate) lda_global: i64,
+    pub(crate) sta_global: i64,
+    /// [`h_get_keyed`], [`h_set_keyed`], [`h_lda_env`], [`h_sta_env`]:
+    /// the same signature (the site is unused).
+    pub(crate) get_keyed: i64,
+    pub(crate) set_keyed: i64,
+    pub(crate) lda_env: i64,
+    pub(crate) sta_env: i64,
+}
+
+impl Helpers {
+    pub(crate) fn new() -> Helpers {
+        Helpers {
+            exec: h_exec as *const () as i64,
+            exec_light: h_exec_light as *const () as i64,
+            call: h_call as *const () as i64,
+            safepoint: h_safepoint as *const () as i64,
+            truthy: h_truthy as *const () as i64,
+            drop: h_drop as *const () as i64,
+            assign: h_assign as *const () as i64,
+            strict_eq: h_strict_eq as *const () as i64,
+            get_named_fast: h_get_named_fast as *const () as i64,
+            set_named_fast: h_set_named_fast as *const () as i64,
+            get_keyed_fast: h_get_keyed_fast as *const () as i64,
+            set_keyed_fast: h_set_keyed_fast as *const () as i64,
+            lda_global_fast: h_lda_global_fast as *const () as i64,
+            sta_global_fast: h_sta_global_fast as *const () as i64,
+            binary_fast: h_binary_fast as *const () as i64,
+            get_named: h_get_named as *const () as i64,
+            set_named: h_set_named as *const () as i64,
+            lda_global: h_lda_global as *const () as i64,
+            sta_global: h_sta_global as *const () as i64,
+            get_keyed: h_get_keyed as *const () as i64,
+            set_keyed: h_set_keyed as *const () as i64,
+            lda_env: h_lda_env as *const () as i64,
+            sta_env: h_sta_env as *const () as i64,
+        }
+    }
+}
+
+/// Points the context at the VM's top frame.
+fn refresh(ctx: &mut Ctx, vm: &mut Vm) {
+    let f = vm.jit_frame();
+    ctx.regs = f.regs;
+    ctx.args = f.args;
+    ctx.this = f.this;
+    ctx.argc = u64::from(f.argc);
+}
+
+/// Runs compiled function `code` for `vm`'s top frame from `pc`.
+pub(crate) fn run(jit: &Jit, code: *const u8, vm: &mut Vm, pc: u32) -> i64 {
+    let (budget, quantum) = vm.jit_budget();
+    let mut ctx = Ctx {
+        regs: null_mut(),
+        args: null_mut(),
+        argc: 0,
+        acc: null_mut(),
+        this: null_mut(),
+        budget,
+        quantum,
+        vm: null_mut(),
+        jit,
+        panic: None,
+    };
+    refresh(&mut ctx, vm);
+    let vmp: *mut Vm = &raw mut *vm;
+    ctx.vm = vmp;
+    ctx.acc = vmp
+        .cast::<u8>()
+        .wrapping_add(Vm::jit_acc_offset())
+        .cast::<Value>();
+    // SAFETY: `code` is the entry of a function finalized by our
+    // `JITModule` (still alive: the backend owns it and frees it only on
+    // drop, which cannot happen while `enter` borrows it), generated by
+    // `codegen::translate` for exactly the `Entry` signature in the host's
+    // default calling convention, which is `extern "C"`.
+    let entry = unsafe { std::mem::transmute::<*const u8, Entry>(code) };
+    // SAFETY: see the module docs: `ctx` outlives the call, its pointers
+    // are valid for the top frame, and the VM is reached only through
+    // `ctx.vm` until the call returns.
+    let r = unsafe { entry(&mut ctx, pc) };
+    if let Some(p) = ctx.panic.take() {
+        resume_unwind(p);
+    }
+    // `vmp` is no longer used: the borrow `vm` it came from is usable again.
+    vm.set_jit_budget(ctx.budget, ctx.quantum);
+    r
+}
+
+/// Runs `f` with the VM of `ctx`, refreshing the frame pointers after it
+/// and converting a panic into [`EXIT_PANIC`].
+///
+/// # Safety
+///
+/// `ctx` must be the context block of a live [`run`] call.
+unsafe fn with_vm(ctx: *mut Ctx, f: impl FnOnce(&mut Vm) -> i64) -> i64 {
+    // SAFETY: the caller guarantees `ctx` is live; compiled code holds no
+    // reference to it while a helper runs.
+    let ctx = unsafe { &mut *ctx };
+    // SAFETY: `ctx.vm` comes from the `&mut Vm` given to `run`, which is not
+    // used while compiled code runs; this is the only live borrow.
+    let vm = unsafe { &mut *ctx.vm };
+    // The budget lives in the context while compiled code runs and in the
+    // VM while the VM runs (nested compiled code continues it).
+    vm.set_jit_budget(ctx.budget, ctx.quantum);
+    match catch_unwind(AssertUnwindSafe(|| f(vm))) {
+        Ok(r) => {
+            refresh(ctx, vm);
+            (ctx.budget, ctx.quantum) = vm.jit_budget();
+            r
+        }
+        Err(p) => {
+            ctx.panic = Some(p);
+            EXIT_PANIC
+        }
+    }
+}
+
+/// [`with_vm`] for helpers that never call into JavaScript, allocate or
+/// resize the VM's stacks (the frame pointers and the step budget stay
+/// valid, so neither is synchronized).
+///
+/// # Safety
+///
+/// As for [`with_vm`].
+unsafe fn with_vm_light(ctx: *mut Ctx, f: impl FnOnce(&mut Vm) -> i64) -> i64 {
+    // SAFETY: as for `with_vm`.
+    let ctx = unsafe { &mut *ctx };
+    // SAFETY: as for `with_vm`.
+    let vm = unsafe { &mut *ctx.vm };
+    match catch_unwind(AssertUnwindSafe(|| f(vm))) {
+        Ok(r) => r,
+        Err(p) => {
+            ctx.panic = Some(p);
+            EXIT_PANIC
+        }
+    }
+}
+
+/// [`with_vm`] for a helper of instruction `pc` that may push a frame:
+/// when the VM asks for it ([`ENTER_BASE`]), runs the callee's compiled
+/// code directly with the same context block (the budget continues) and
+/// finishes the call with [`Vm::jit_return`].
+///
+/// # Safety
+///
+/// As for [`with_vm`].
+unsafe fn vm_call(ctx: *mut Ctx, pc: u32, f: impl FnOnce(&mut Vm) -> i64) -> i64 {
+    // SAFETY: forwarded from the caller.
+    let r = unsafe { with_vm(ctx, f) };
+    if r > ENTER_BASE {
+        return r;
+    }
+    let func = (ENTER_BASE - r) as u32;
+    // SAFETY: the context block is live (see above) and no reference into
+    // it or to the VM is held while these short borrows exist.
+    let (jit, depth) = unsafe { (&*(*ctx).jit, (*(*ctx).vm).jit_depth()) };
+    let Some(code) = jit.entry(func) else {
+        // Not reachable (the VM only names functions of the running
+        // backend); the interpreter can run the callee anyway.
+        return oxide_js_vm::jit::EXIT_FRAMES;
+    };
+    // SAFETY: `code` is a finalized entry of the running backend, compiled
+    // from the code of the frame just pushed (the top frame, which the
+    // context block points at after `with_vm`); see `run`.
+    let r = unsafe {
+        let entry = std::mem::transmute::<*const u8, Entry>(code);
+        entry(ctx, 0)
+    };
+    if r == EXIT_PANIC {
+        return r;
+    }
+    // SAFETY: as for `with_vm`.
+    unsafe { with_vm(ctx, |vm| vm.jit_return(depth, pc, r)) }
+}
+
+/// Executes instruction `pc` in the VM ([`Vm::jit_exec`]).
+extern "C" fn h_exec(ctx: *mut Ctx, pc: u32) -> i64 {
+    // SAFETY: only called by compiled code, with its context block.
+    unsafe { vm_call(ctx, pc, |vm| vm.jit_exec(pc)) }
+}
+
+/// [`h_exec`] for instructions that never call into JavaScript, push a
+/// frame or resize the VM's stacks (see `codegen::light`).
+extern "C" fn h_exec_light(ctx: *mut Ctx, pc: u32) -> i64 {
+    // SAFETY: only called by compiled code, with its context block, for
+    // such instructions.
+    unsafe { with_vm_light(ctx, |vm| vm.jit_exec(pc)) }
+}
+
+/// The inline-cache site compiled code passes to a property helper.
+///
+/// # Safety
+///
+/// `site` must be the address of an inline-cache site of the code block
+/// the compiled code was generated from (`codegen` embeds `&code.ics[i]`).
+/// That code block is the running frame's code, which the frame keeps
+/// alive while compiled code (and so the helper) runs.
+unsafe fn site<'a>(site: *const InlineCache) -> &'a InlineCache {
+    // SAFETY: see the function docs.
+    unsafe { &*site }
+}
+
+/// `GetNamed` ([`Vm::jit_get_named`]).
+extern "C" fn h_get_named(
+    ctx: *mut Ctx,
+    obj: u32,
+    name: u32,
+    ic: *const InlineCache,
+    pc: u32,
+) -> i64 {
+    // SAFETY: only called by compiled code, with its context block and
+    // one of its code block's sites.
+    unsafe {
+        let ic = site(ic);
+        vm_call(ctx, pc, |vm| vm.jit_get_named(pc, obj, name, ic))
+    }
+}
+
+/// `SetNamed` ([`Vm::jit_set_named`]).
+extern "C" fn h_set_named(
+    ctx: *mut Ctx,
+    obj: u32,
+    name: u32,
+    ic: *const InlineCache,
+    pc: u32,
+) -> i64 {
+    // SAFETY: as for `h_get_named`.
+    unsafe {
+        let ic = site(ic);
+        vm_call(ctx, pc, |vm| vm.jit_set_named(pc, obj, name, ic))
+    }
+}
+
+/// `LdaGlobal` ([`Vm::jit_lda_global`]).
+extern "C" fn h_lda_global(
+    ctx: *mut Ctx,
+    _unused: u32,
+    name: u32,
+    ic: *const InlineCache,
+    pc: u32,
+) -> i64 {
+    // SAFETY: as for `h_get_named`.
+    unsafe {
+        let ic = site(ic);
+        vm_call(ctx, pc, |vm| vm.jit_lda_global(pc, name, ic))
+    }
+}
+
+/// `StaGlobal` ([`Vm::jit_sta_global`]).
+extern "C" fn h_sta_global(
+    ctx: *mut Ctx,
+    _unused: u32,
+    name: u32,
+    ic: *const InlineCache,
+    pc: u32,
+) -> i64 {
+    // SAFETY: as for `h_get_named`.
+    unsafe {
+        let ic = site(ic);
+        vm_call(ctx, pc, |vm| vm.jit_sta_global(pc, name, ic))
+    }
+}
+
+/// `GetKeyed` ([`Vm::jit_get_keyed`]).
+extern "C" fn h_get_keyed(
+    ctx: *mut Ctx,
+    obj: u32,
+    _key: u32,
+    _ic: *const InlineCache,
+    pc: u32,
+) -> i64 {
+    // SAFETY: only called by compiled code, with its context block.
+    unsafe { vm_call(ctx, pc, |vm| vm.jit_get_keyed(pc, obj)) }
+}
+
+/// `SetKeyed` ([`Vm::jit_set_keyed`]).
+extern "C" fn h_set_keyed(
+    ctx: *mut Ctx,
+    obj: u32,
+    key: u32,
+    _ic: *const InlineCache,
+    pc: u32,
+) -> i64 {
+    // SAFETY: only called by compiled code, with its context block.
+    unsafe { vm_call(ctx, pc, |vm| vm.jit_set_keyed(pc, obj, key)) }
+}
+
+/// `LdaEnv` ([`Vm::jit_lda_env`]); returns `pc + 1`.
+extern "C" fn h_lda_env(
+    ctx: *mut Ctx,
+    depth: u32,
+    slot: u32,
+    _ic: *const InlineCache,
+    pc: u32,
+) -> i64 {
+    // SAFETY: only called by compiled code, with its context block.
+    unsafe {
+        with_vm_light(ctx, |vm| {
+            vm.jit_lda_env(depth, slot);
+            i64::from(pc) + 1
+        })
+    }
+}
+
+/// `StaEnv` ([`Vm::jit_sta_env`]); returns `pc + 1`.
+extern "C" fn h_sta_env(
+    ctx: *mut Ctx,
+    depth: u32,
+    slot: u32,
+    _ic: *const InlineCache,
+    pc: u32,
+) -> i64 {
+    // SAFETY: only called by compiled code, with its context block.
+    unsafe {
+        with_vm_light(ctx, |vm| {
+            vm.jit_sta_env(depth, slot);
+            i64::from(pc) + 1
+        })
+    }
+}
+
+/// `Call` ([`Vm::jit_call`]): may run the callee's compiled code nested.
+extern "C" fn h_call(ctx: *mut Ctx, pc: u32) -> i64 {
+    // SAFETY: only called by compiled code, with its context block.
+    unsafe { vm_call(ctx, pc, |vm| vm.jit_call(pc)) }
+}
+
+/// A safepoint at a loop back-edge to `pc` ([`Vm::jit_safepoint`]):
+/// returns 0 or an exit code.
+extern "C" fn h_safepoint(ctx: *mut Ctx, pc: u32) -> i64 {
+    // SAFETY: only called by compiled code, with its context block (the
+    // budget is synchronized with the VM by `with_vm`).
+    unsafe { with_vm(ctx, |vm| vm.jit_safepoint(pc)) }
+}
+
+/// ToBoolean of the accumulator (1 or 0).
+extern "C" fn h_truthy(ctx: *mut Ctx) -> u32 {
+    // SAFETY: only called by compiled code, with its context block; the
+    // VM is only read.
+    let vm = unsafe { &*(*ctx).vm };
+    u32::from(vm.jit_truthy_acc())
+}
+
+/// Drops the value at `p` (a register or the accumulator) and leaves
+/// `undefined` there, so compiled code can overwrite it bytewise.
+extern "C" fn h_drop(p: *mut Value) {
+    // SAFETY: compiled code passes a pointer to a valid value in the value
+    // stack or the accumulator (see the module docs); nothing else
+    // references it during the call.
+    unsafe { *p = Value::Undefined };
+}
+
+/// Strict equality of two values (1 or 0); compiled code uses it for
+/// strings, symbols and BigInts.
+extern "C" fn h_strict_eq(a: *const Value, b: *const Value) -> u32 {
+    // SAFETY: compiled code passes pointers to valid values in the value
+    // stack, the accumulator or a constant pool; they are only read.
+    let (a, b) = unsafe { (&*a, &*b) };
+    u32::from(oxide_js_vm::conv::strict_equals(a, b))
+}
+
+/// `*dst = (*src).clone()` (for reference-counted values).
+extern "C" fn h_assign(dst: *mut Value, src: *const Value) {
+    // SAFETY: as for `h_drop`; `src` may equal `dst`, so the value is
+    // cloned before the assignment drops the old one.
+    unsafe {
+        let v = (*src).clone();
+        *dst = v;
+    }
+}
+
+/// Checks the [`Value`] layout the code generator assumes (it is fixed by
+/// `repr(u8)`; this guards against an accidental change).
+pub(crate) fn layout_ok() -> bool {
+    fn bytes(v: &Value) -> (u8, u8, u64) {
+        let p = std::ptr::from_ref(v).cast::<u8>();
+        // SAFETY: `p` points to a 16-byte value; the tag byte is always
+        // initialized, and the callers below only interpret byte 1 of a
+        // Bool and bytes 8..16 of a Number, which those variants initialize.
+        unsafe {
+            (
+                p.read(),
+                p.add(layout::BOOL_OFFSET as usize).read(),
+                p.add(layout::NUMBER_OFFSET as usize)
+                    .cast::<u64>()
+                    .read_unaligned(),
+            )
+        }
+    }
+    let obj = Value::Object(ObjRef::from_bits(0x1234_5678_9abc_def0));
+    let p = std::ptr::from_ref(&obj).cast::<u8>();
+    // SAFETY: `p` points to an Object value: its tag byte and its handle
+    // (two `u32`s at `layout::OBJECT_OFFSET`) are initialized (checked against `ObjRef`'s
+    // bits, see `ObjRef::to_bits`: index low, generation high).
+    let handle = unsafe {
+        (
+            p.read(),
+            p.add(layout::OBJECT_OFFSET as usize)
+                .cast::<u32>()
+                .read_unaligned(),
+            p.add(layout::OBJECT_OFFSET as usize + 4)
+                .cast::<u32>()
+                .read_unaligned(),
+        )
+    };
+    let n = bytes(&Value::Number(1.5));
+    let t = bytes(&Value::Bool(true));
+    let f = bytes(&Value::Bool(false));
+    std::mem::size_of::<Value>() == layout::SIZE
+        && n.0 == layout::TAG_NUMBER
+        && n.2 == 1.5f64.to_bits()
+        && t.0 == layout::TAG_BOOL
+        && t.1 == 1
+        && f.1 == 0
+        && handle == (layout::TAG_OBJECT, 0x9abc_def0, 0x1234_5678)
+        && bytes(&Value::Undefined).0 == layout::TAG_UNDEFINED
+        && bytes(&Value::Null).0 == layout::TAG_NULL
+        && bytes(&Value::Empty).0 == layout::TAG_EMPTY
+        && bytes(&Value::String(JsStr::from(
+            "a string that is not stored inline",
+        )))
+        .0 == layout::TAG_STRING
+}
+
+/// Everything compiled code needs to read objects in place: the VM's
+/// [`JitLayout`] plus the layouts of `Vec` and `Option<ObjRef>`, which
+/// Rust does not define and [`probe`] measures.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ObjLayout {
+    pub(crate) l: JitLayout,
+    /// Offset of a `Vec`'s buffer pointer.
+    pub(crate) vec_ptr: i32,
+    /// Offset of a `Vec`'s length.
+    pub(crate) vec_len: i32,
+    /// Offset of the discriminant byte of an `Option<ObjRef>`.
+    pub(crate) opt_tag: i32,
+    /// That byte for `Some`.
+    pub(crate) opt_some: u8,
+    /// Offsets of a `Some`'s handle index and generation (`u32`s).
+    pub(crate) opt_index: i32,
+    pub(crate) opt_generation: i32,
+}
+
+/// The `usize`-sized words of `v`.
+fn words<T>(v: &T) -> Vec<usize> {
+    let n = std::mem::size_of::<T>() / std::mem::size_of::<usize>();
+    let p = std::ptr::from_ref(v).cast::<usize>();
+    // SAFETY: only called below on `Vec`s, which consist of initialized,
+    // pointer-aligned `usize`-sized fields (pointer, capacity, length) and
+    // have no padding: `n` words are in bounds and initialized.
+    (0..n).map(|i| unsafe { p.add(i).read() }).collect()
+}
+
+/// Finds the pointer and length words of a `Vec` with three elements and
+/// a capacity of 7.
+fn vec_offsets<T>(v: &Vec<T>) -> Option<(i32, i32)> {
+    if std::mem::size_of::<Vec<T>>() != 3 * std::mem::size_of::<usize>()
+        || v.len() != 3
+        || v.capacity() == 3
+    {
+        return None;
+    }
+    let w = words(v);
+    let ptr = w.iter().position(|&x| x == v.as_ptr() as usize)?;
+    let len = w.iter().position(|&x| x == 3)?;
+    let size = std::mem::size_of::<usize>();
+    Some(((ptr * size) as i32, (len * size) as i32))
+}
+
+/// Measures the layouts compiled code relies on and checks them against
+/// `vm` (reading its global object in place); `None` if anything does not
+/// match, and compiled code then accesses objects only through the VM.
+pub(crate) fn probe(vm: &Vm) -> Option<ObjLayout> {
+    let l = vm.jit_layout()?;
+    // `Vec`: measured on the two element types compiled code reads.
+    let mut a: Vec<Value> = Vec::with_capacity(7);
+    a.extend([Value::Undefined, Value::Null, Value::Undefined]);
+    let mut b: Vec<Slot> = Vec::with_capacity(7);
+    b.extend((0..3).map(|_| Slot::Data(Value::Undefined)));
+    let (vec_ptr, vec_len) = vec_offsets(&a)?;
+    if vec_offsets(&b)? != (vec_ptr, vec_len) {
+        return None;
+    }
+    // `Option<ObjRef>`: three `u32`s, the handle's index and generation
+    // and a discriminant word.
+    if std::mem::size_of::<Option<ObjRef>>() != 12 {
+        return None;
+    }
+    let some = Some(ObjRef::from_bits(0x1111_2222_3333_4444));
+    let none: Option<ObjRef> = None;
+    let sp = std::ptr::from_ref(&some).cast::<u32>();
+    // SAFETY: a `Some(ObjRef)` of 12 bytes is three initialized `u32`s
+    // (the handle's two and the discriminant, no padding), 4-aligned.
+    let sw: Vec<u32> = (0..3).map(|i| unsafe { sp.add(i).read() }).collect();
+    let index = sw.iter().position(|&x| x == 0x3333_4444)?;
+    let generation = sw.iter().position(|&x| x == 0x1111_2222)?;
+    let tag = (0..3).find(|i| *i != index && *i != generation)?;
+    let tag_byte = |o: &Option<ObjRef>| {
+        // SAFETY: the discriminant is initialized in every value; its first
+        // byte is at the start of the word that is not the handle.
+        unsafe { std::ptr::from_ref(o).cast::<u8>().add(tag * 4).read() }
+    };
+    let (opt_some, opt_none) = (tag_byte(&some), tag_byte(&none));
+    if opt_some == opt_none {
+        return None;
+    }
+    let layout = ObjLayout {
+        l,
+        vec_ptr,
+        vec_len,
+        opt_tag: (tag * 4) as i32,
+        opt_some,
+        opt_index: (index * 4) as i32,
+        opt_generation: (generation * 4) as i32,
+    };
+    check(vm, &layout).then_some(layout)
+}
+
+/// Reads the global object's prototype in place, the way compiled code
+/// does, and compares it with the VM's answer.
+fn check(vm: &Vm, o: &ObjLayout) -> bool {
+    let Some(global) = vm.jit_global() else {
+        return false;
+    };
+    let l = &o.l;
+    let vm_addr = std::ptr::from_ref(vm).cast::<u8>();
+    // SAFETY: `heap_base` is the offset of a `usize` field of `Vm` (from
+    // `offset_of!`), read while `vm` is borrowed.
+    let base = unsafe { vm_addr.add(l.heap_base).cast::<usize>().read() };
+    if base != vm.jit_heap_base() {
+        return false;
+    }
+    let bits = global.to_bits();
+    let (index, generation) = (bits as u32 as usize, (bits >> 32) as u32);
+    let slot = (base + index * l.stride) as *const u8;
+    // SAFETY: `global` is a live object, so cell `index` exists in the
+    // cell array at `base` (measured by the VM on a live cell), and the
+    // offsets come from the VM's measurements of the same types; the cell
+    // is not mutated while `vm` is borrowed.
+    unsafe {
+        let tag = slot.add(l.slot_tag).cast::<u32>().read();
+        let g = slot.add(l.slot_generation).cast::<u32>().read();
+        let cell = slot.add(l.cell);
+        if tag != l.slot_occupied || g != generation || cell.read() != CELL_OBJECT {
+            return false;
+        }
+        let obj = cell.add(l.object);
+        let proto = obj.add(l.proto);
+        let is_some = proto.add(o.opt_tag as usize).read() == o.opt_some;
+        let found = is_some.then(|| {
+            let i = proto.add(o.opt_index as usize).cast::<u32>().read();
+            let g = proto.add(o.opt_generation as usize).cast::<u32>().read();
+            ObjRef::from_bits((u64::from(g) << 32) | u64::from(i))
+        });
+        found == vm.jit_proto_of(global)
+    }
+}
+
+/// A view of the VM's heap for the property and element fast paths: the
+/// helpers below read objects in place like compiled code does (see
+/// [`ObjLayout`]) and leave everything else to the VM.
+struct Raw<'a> {
+    o: &'a ObjLayout,
+    base: *const u8,
+}
+
+impl Raw<'_> {
+    /// # Safety
+    ///
+    /// `ctx` must be the context block of a live [`run`] and `o` the
+    /// checked layout of its VM (see [`probe`]); the view must not outlive
+    /// the helper call (the cell array moves when the heap grows).
+    unsafe fn new(ctx: *mut Ctx, o: &ObjLayout) -> Raw<'_> {
+        // SAFETY: see the function docs: `heap_base` is the offset of the
+        // cell array's address within the VM.
+        let base = unsafe {
+            (*ctx)
+                .vm
+                .cast::<u8>()
+                .add(o.l.heap_base)
+                .cast::<*const u8>()
+                .read()
+        };
+        Raw { o, base }
+    }
+
+    /// The object of handle `(index, generation)` if the handle is live.
+    ///
+    /// # Safety
+    ///
+    /// `index` must be below the number of cells (it is for any handle the
+    /// VM handed out: cells are never removed).
+    unsafe fn object(&self, index: u32, generation: u32) -> Option<*mut u8> {
+        let l = &self.o.l;
+        // SAFETY: cell `index` exists (see above); offsets as measured.
+        unsafe {
+            let slot = self.base.add(index as usize * l.stride).cast_mut();
+            let live = slot.add(l.slot_tag).cast::<u32>().read() == l.slot_occupied
+                && slot.add(l.slot_generation).cast::<u32>().read() == generation
+                && slot.add(l.cell).read() == CELL_OBJECT;
+            live.then(|| slot.add(l.cell + l.object))
+        }
+    }
+
+    /// The object referenced by the value at `v`, if it is an object.
+    ///
+    /// # Safety
+    ///
+    /// `v` must point to a valid value.
+    unsafe fn value_object(&self, v: *const Value) -> Option<*mut u8> {
+        // SAFETY: as documented.
+        match unsafe { &*v } {
+            Value::Object(r) => {
+                let bits = r.to_bits();
+                // SAFETY: a value holds a handle the VM handed out.
+                unsafe { self.object(bits as u32, (bits >> 32) as u32) }
+            }
+            _ => None,
+        }
+    }
+
+    /// The kind tag of object `obj`.
+    ///
+    /// # Safety
+    ///
+    /// `obj` must come from [`Raw::object`] in this helper call.
+    unsafe fn kind(&self, obj: *mut u8) -> u8 {
+        // SAFETY: as documented.
+        unsafe { obj.add(self.o.l.kind).read() }
+    }
+
+    /// The shape of object `obj`, if its named properties are shaped.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Raw::kind`].
+    unsafe fn shape(&self, obj: *mut u8) -> Option<u32> {
+        let l = &self.o.l;
+        // SAFETY: as documented; the shape is read only in shaped mode.
+        unsafe {
+            let named = obj.add(l.named);
+            (named.read() == NAMED_SHAPED).then(|| named.add(l.named_shape).cast::<u32>().read())
+        }
+    }
+
+    /// The buffer and length of the `Vec` at `v`.
+    ///
+    /// # Safety
+    ///
+    /// `v` must point to a live `Vec<T>`.
+    unsafe fn vec<T>(&self, v: *mut u8) -> (*mut T, usize) {
+        // SAFETY: as documented; offsets measured by `probe`.
+        unsafe {
+            (
+                v.add(self.o.vec_ptr as usize).cast::<*mut T>().read(),
+                v.add(self.o.vec_len as usize).cast::<usize>().read(),
+            )
+        }
+    }
+
+    /// The value of data slot `slot` of shaped object `obj`.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Raw::kind`], and `obj` must be in shaped mode.
+    unsafe fn data_slot(&self, obj: *mut u8, slot: usize) -> Option<*mut Value> {
+        let l = &self.o.l;
+        // SAFETY: as documented; the slot is in bounds of the vector.
+        unsafe {
+            let (ptr, len) = self.vec::<u8>(obj.add(l.named + l.named_slots));
+            if slot >= len {
+                return None;
+            }
+            let sp = ptr.add(slot * l.slot_size);
+            (sp.read() == SLOT_DATA).then(|| sp.add(l.slot_value).cast::<Value>())
+        }
+    }
+
+    /// Level `i` of a site's prototype chain guard (see `ic` in the VM):
+    /// the prototype of `obj` if it is the site's object for that level
+    /// with the site's shape.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Raw::kind`].
+    unsafe fn proto_step(
+        &self,
+        obj: *mut u8,
+        w: &[std::cell::Cell<u64>; 8],
+        i: usize,
+    ) -> Option<*mut u8> {
+        let o = self.o;
+        // SAFETY: as documented; the handle is read only for `Some`.
+        unsafe {
+            let p = obj.add(o.l.proto);
+            if p.add(o.opt_tag as usize).read() != o.opt_some {
+                return None;
+            }
+            let index = p.add(o.opt_index as usize).cast::<u32>().read();
+            let generation = p.add(o.opt_generation as usize).cast::<u32>().read();
+            if (u64::from(generation) << 32) | u64::from(index) != w[1 + i].get() {
+                return None;
+            }
+            let po = self.object(index, generation)?;
+            let shapes = w[5 + i / 2].get();
+            let want = if i.is_multiple_of(2) {
+                shapes as u32
+            } else {
+                (shapes >> 32) as u32
+            };
+            (self.shape(po)? == want).then_some(po)
+        }
+    }
+
+    /// Whether object `obj` has no prototype.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Raw::kind`].
+    unsafe fn proto_is_none(&self, obj: *mut u8) -> bool {
+        let o = self.o;
+        // SAFETY: as documented; the discriminant byte is always set.
+        unsafe { obj.add(o.l.proto + o.opt_tag as usize).read() != o.opt_some }
+    }
+
+    /// A site's `ADD` store (see `Vm::ic_store_add`): adds the
+    /// accumulator as a new data property of `obj` by the cached shape
+    /// transition, if the site's guards hold. Returns whether it did.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Raw::kind`]; `ctx` is the helper's context block.
+    unsafe fn add_property(
+        &self,
+        ctx: *mut Ctx,
+        obj: *mut u8,
+        w: &[std::cell::Cell<u64>; 8],
+        h: u64,
+    ) -> bool {
+        let l = &self.o.l;
+        // SAFETY: as documented. The slot vector is the `Vec<Slot>` of the
+        // object's shaped storage (checked by `shape`), borrowed mutably
+        // only for the push; no other reference to it exists.
+        unsafe {
+            if self.shape(obj) != Some(ic::head_shape(h))
+                || !receiver_ok(self.kind(obj), h)
+                || obj.add(l.extensible).read() == 0
+            {
+                return false;
+            }
+            let mut cur = obj;
+            for i in 0..ic::head_depth(h) {
+                match self.proto_step(cur, w, i) {
+                    Some(p) => cur = p,
+                    None => return false,
+                }
+            }
+            if !self.proto_is_none(cur) {
+                return false;
+            }
+            let named = obj.add(l.named);
+            let slots = &mut *named.add(l.named_slots).cast::<Vec<Slot>>();
+            slots.push(Slot::Data((*(*ctx).acc).clone()));
+            named
+                .add(l.named_shape)
+                .cast::<u32>()
+                .write(w[7].get() as u32);
+            true
+        }
+    }
+
+    /// The dense elements of object `obj`: buffer and length.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Raw::kind`].
+    unsafe fn dense(&self, obj: *mut u8) -> Option<(*mut Value, usize)> {
+        let l = &self.o.l;
+        // SAFETY: as documented.
+        unsafe {
+            let e = obj.add(l.elements);
+            (e.read() == ELEMENTS_DENSE).then(|| self.vec::<Value>(e.add(l.dense)))
+        }
+    }
+
+    /// An Array's `length`.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Raw::kind`], and `obj` must be an Array.
+    unsafe fn array_length(&self, obj: *mut u8) -> u32 {
+        // SAFETY: as documented.
+        unsafe {
+            obj.add(self.o.l.kind + self.o.l.array_length)
+                .cast::<u32>()
+                .read()
+        }
+    }
+}
+
+/// Whether an object of kind tag `k` passes a site's receiver check
+/// (`ic::receiver_ok`, except for host objects, which are left to the VM).
+fn receiver_ok(k: u8, head: u64) -> bool {
+    k < 64
+        && kind_tags::PLAIN_MASK & (1 << k) != 0
+        && (k != kind_tags::ARRAY || head & FLAG_LENGTH == 0)
+}
+
+/// The array index held by `v`, if it is a Number holding one.
+fn index_of(v: &Value) -> Option<usize> {
+    match *v {
+        Value::Number(n) => {
+            let i = n as usize;
+            (i as f64 == n).then_some(i)
+        }
+        _ => None,
+    }
+}
+
+/// `GetNamed` fast path through the instruction's site (own data
+/// properties, including the polymorphic entries, prototype data
+/// properties, Array `length`, primitive receivers): returns 1 with the value
+/// in the accumulator, or 0 (the VM helper then runs the instruction).
+extern "C" fn h_get_named_fast(
+    ctx: *mut Ctx,
+    obj: *const Value,
+    site: *const InlineCache,
+    layout: *const ObjLayout,
+) -> u32 {
+    // SAFETY: only called by compiled code, with its context block, a
+    // register of the frame, a site of its code block (see `site`) and the
+    // backend's checked layout, which outlives compiled code. No
+    // reference to the VM exists while compiled code runs; the value is
+    // cloned out of the heap before the accumulator is overwritten.
+    unsafe {
+        let raw = Raw::new(ctx, &*layout);
+        let Some(ob) = raw.value_object(obj) else {
+            // A primitive receiver: the VM's site check, without a lookup
+            // and without a JavaScript call.
+            let recv = (*obj).clone();
+            let site = self::site(site);
+            let hit = with_vm_light(ctx, |vm| i64::from(vm.jit_prim_hit(site, &recv)));
+            return u32::from(hit == 1);
+        };
+        let w = &(*site).0;
+        let h = w[0].get();
+        let k = raw.kind(ob);
+        let v = if ic::head_kind(h) == ic::kind::ARRAY_LENGTH && k == kind_tags::ARRAY {
+            Value::Number(f64::from(raw.array_length(ob)))
+        } else {
+            // The head, or a polymorphic own-data entry for the shape.
+            let h = match raw.shape(ob) {
+                Some(s) if s == ic::head_shape(h) => h,
+                Some(s) => match ic::pic_find(&*site, s) {
+                    Some(e) => e,
+                    None => return 0,
+                },
+                None => return 0,
+            };
+            if !receiver_ok(k, h) {
+                return 0;
+            }
+            let holder = match ic::head_kind(h) {
+                ic::kind::OWN_DATA => ob,
+                ic::kind::PROTO_DATA => {
+                    let mut cur = ob;
+                    for i in 0..ic::head_depth(h) {
+                        match raw.proto_step(cur, w, i) {
+                            Some(p) => cur = p,
+                            None => return 0,
+                        }
+                    }
+                    cur
+                }
+                _ => return 0,
+            };
+            match raw.data_slot(holder, ic::head_slot(h) as usize) {
+                Some(p) => (*p).clone(),
+                None => return 0,
+            }
+        };
+        *(*ctx).acc = v;
+        1
+    }
+}
+
+/// `SetNamed` fast path: an existing own data property, through the
+/// site's head or a polymorphic entry, or the addition of a property by
+/// a cached shape transition (1 if done).
+extern "C" fn h_set_named_fast(
+    ctx: *mut Ctx,
+    obj: *const Value,
+    site: *const InlineCache,
+    layout: *const ObjLayout,
+) -> u32 {
+    // SAFETY: as for `h_get_named_fast`; the new value is cloned from the
+    // accumulator before the old property value is dropped.
+    unsafe {
+        let raw = Raw::new(ctx, &*layout);
+        let Some(ob) = raw.value_object(obj) else {
+            return 0;
+        };
+        let w = &(*site).0;
+        let h = w[0].get();
+        if ic::head_kind(h) == ic::kind::ADD {
+            return u32::from(raw.add_property(ctx, ob, w, h));
+        }
+        let h = match raw.shape(ob) {
+            Some(s) if s == ic::head_shape(h) => h,
+            Some(s) => match ic::pic_find(&*site, s) {
+                Some(e) => e,
+                None => return 0,
+            },
+            None => return 0,
+        };
+        if ic::head_kind(h) != ic::kind::OWN_DATA || !receiver_ok(raw.kind(ob), h) {
+            return 0;
+        }
+        match raw.data_slot(ob, ic::head_slot(h) as usize) {
+            Some(p) => {
+                *p = (*(*ctx).acc).clone();
+                1
+            }
+            None => 0,
+        }
+    }
+}
+
+/// `LdaGlobal` fast path: a hit of the instruction's site (1 if done).
+/// Panics are not expected here; one is recorded and reported as a miss,
+/// and compiled code then leaves through the VM helper's exit.
+extern "C" fn h_lda_global_fast(
+    ctx: *mut Ctx,
+    site: *const InlineCache,
+    _unused: *const Value,
+    _layout: *const ObjLayout,
+) -> u32 {
+    // SAFETY: only called by compiled code, with its context block and a
+    // site of its code block (see `site`).
+    unsafe {
+        let site = self::site(site);
+        u32::from(with_vm_light(ctx, |vm| i64::from(vm.jit_lda_global_hit(site))) == 1)
+    }
+}
+
+/// A binary operator instruction at `pc` on primitive operands
+/// ([`Vm::jit_binary_prim`]; 1 if done).
+extern "C" fn h_binary_fast(
+    ctx: *mut Ctx,
+    pc: usize,
+    _unused: *const Value,
+    _layout: *const ObjLayout,
+) -> u32 {
+    // SAFETY: only called by compiled code, with its context block; the VM
+    // call runs no JavaScript and does not resize the stacks.
+    unsafe { u32::from(with_vm_light(ctx, |vm| i64::from(vm.jit_binary_prim(pc as u32))) == 1) }
+}
+
+/// `StaGlobal` fast path (see [`h_lda_global_fast`]).
+extern "C" fn h_sta_global_fast(
+    ctx: *mut Ctx,
+    site: *const InlineCache,
+    _unused: *const Value,
+    _layout: *const ObjLayout,
+) -> u32 {
+    // SAFETY: as for `h_lda_global_fast`.
+    unsafe {
+        let site = self::site(site);
+        u32::from(with_vm_light(ctx, |vm| i64::from(vm.jit_sta_global_hit(site))) == 1)
+    }
+}
+
+/// `GetKeyed` fast path: an existing dense element of an ordinary object
+/// or Array, with a Number key in the accumulator (1 if done).
+extern "C" fn h_get_keyed_fast(
+    ctx: *mut Ctx,
+    obj: *const Value,
+    _key: *const Value,
+    layout: *const ObjLayout,
+) -> u32 {
+    // SAFETY: as for `h_get_named_fast`.
+    unsafe {
+        let raw = Raw::new(ctx, &*layout);
+        let Some(ob) = raw.value_object(obj) else {
+            return 0;
+        };
+        let k = raw.kind(ob);
+        if k != kind_tags::ORDINARY && k != kind_tags::ARRAY {
+            return 0;
+        }
+        let acc = (*ctx).acc;
+        let Some(i) = index_of(&*acc) else {
+            return 0;
+        };
+        let Some((ptr, len)) = raw.dense(ob) else {
+            return 0;
+        };
+        if i >= len {
+            return 0;
+        }
+        let e = &*ptr.add(i);
+        if matches!(e, Value::Empty) {
+            return 0;
+        }
+        *acc = e.clone();
+        1
+    }
+}
+
+/// `SetKeyed` fast path: overwrites an existing dense element below
+/// `length` of an extensible Array (1 if done).
+extern "C" fn h_set_keyed_fast(
+    ctx: *mut Ctx,
+    obj: *const Value,
+    key: *const Value,
+    layout: *const ObjLayout,
+) -> u32 {
+    // SAFETY: as for `h_set_named_fast`.
+    unsafe {
+        let raw = Raw::new(ctx, &*layout);
+        let Some(ob) = raw.value_object(obj) else {
+            return 0;
+        };
+        if raw.kind(ob) != kind_tags::ARRAY || ob.add(raw.o.l.extensible).read() == 0 {
+            return 0;
+        }
+        let Some(i) = index_of(&*key) else {
+            return 0;
+        };
+        if i >= raw.array_length(ob) as usize {
+            return 0;
+        }
+        let Some((ptr, len)) = raw.dense(ob) else {
+            return 0;
+        };
+        if i >= len || matches!(*ptr.add(i), Value::Empty) {
+            return 0;
+        }
+        *ptr.add(i) = (*(*ctx).acc).clone();
+        1
+    }
+}
+
+/// Releases the executable memory of a module.
+pub(crate) fn free(module: cranelift_jit::JITModule) {
+    // SAFETY: called when the backend is dropped: no compiled code is
+    // running (running it borrows the backend) and no function pointer of
+    // the module is used afterwards (they are owned by the backend).
+    unsafe { module.free_memory() };
+}

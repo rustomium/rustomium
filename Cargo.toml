@@ -104,6 +104,13 @@ gif = { version = "0.14.2", default-features = false, features = ["std"] }
 image-webp = { version = "0.2.4", default-features = false }
 zune-jpeg = { version = "0.5.15", default-features = false, features = ["std", "x86", "neon"] }
 
+# Baseline JIT (oxide-js-jit, decision D-07): Cranelift, Apache-2.0 WITH LLVM-exception.
+cranelift-codegen = { version = "0.138.0", default-features = false, features = ["std", "host-arch"] }
+cranelift-frontend = { version = "0.138.0", default-features = false, features = ["std"] }
+cranelift-jit = { version = "0.138.0", default-features = false }
+cranelift-module = { version = "0.138.0", default-features = false, features = ["std"] }
+cranelift-native = { version = "0.138.0", default-features = false, features = ["std"] }
+
 # OS process model (ipc, sandbox): pipes, shared memory, handle passing, child
 # processes and the OS sandboxes. All permissive (MIT/Apache; seccompiler Apache-2.0 OR BSD-3-Clause).
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Security_Isolation", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

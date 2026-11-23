@@ -196,6 +196,16 @@ impl Vm {
         ctor: ObjRef,
         default: fn(&Intrinsics) -> ObjRef,
     ) -> JsResult<ObjRef> {
+        // Fast path: a closure still with the shape it was created with
+        // keeps its data property `prototype` in slot 2.
+        if let Some((_, ctor_shape, _)) = self.closure_shapes {
+            let ob = self.obj(ctor);
+            if ob.props.shape() == Some(ctor_shape)
+                && let Some(Value::Object(p)) = ob.props.slot_value(2)
+            {
+                return Ok(*p);
+            }
+        }
         let key = self.keys.prototype.clone();
         let p = self.get(ctor, &key, &Value::Object(ctor))?;
         if let Value::Object(p) = p {

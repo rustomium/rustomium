@@ -103,6 +103,9 @@
 //!   `toLocale*` methods fall back to their locale-independent forms.
 //! * `temporal` (default): the `Temporal` global.
 //! * `serde_json`: `Value::from_json` / `Value::to_json` (`serde_json::Value` conversions).
+//! * `jit`: the Cranelift baseline JIT (`oxide-js-jit`, x86-64 and AArch64),
+//!   off unless enabled with [`RuntimeBuilder::jit`] or `OXJS_JIT=1`. It is
+//!   the only part of the engine with `unsafe` code.
 //!
 //! Without both `intl` and `temporal` there is no IANA time zone database:
 //! `Date` uses UTC (or an offset zone set with [`set_default_time_zone`]).
@@ -137,7 +140,7 @@ pub use module::{FsLoader, MemoryLoader, ModuleLoader};
 pub use object::{
     Array, Function, Object, Promise, PromiseState, Property, PropertyKey, Resolvers,
 };
-pub use runtime::{Runtime, RuntimeBuilder};
+pub use runtime::{Runtime, RuntimeBuilder, jit_available};
 pub use value::{BigInt, FromJs, IntoJs, JsString, Symbol, Value};
 
 pub(crate) use context::error_value;

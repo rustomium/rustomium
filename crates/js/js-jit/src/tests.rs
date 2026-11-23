@@ -1,0 +1,515 @@
+//! Differential tests: every script runs in the interpreter and with the
+//! JIT (compiling on first execution and after a few iterations), and the
+//! results must agree.
+
+use std::rc::Rc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use oxide_js_vm::eval::ScriptError;
+use oxide_js_vm::vm::HostHooks;
+use oxide_js_vm::{Halt, Throw, Value, Vm};
+
+use crate::{Jit, JitBackend, JitStats};
+
+fn new_vm() -> Vm {
+    let mut vm = Vm::new(HostHooks {
+        init_realm: oxide_js_builtins::init_realm,
+        print: None,
+    });
+    let realm = vm.create_realm();
+    vm.realm = realm;
+    vm
+}
+
+/// A VM with a JIT compiling after `threshold` calls / iterations.
+fn jit_vm(threshold: u32) -> (Vm, Rc<Jit>) {
+    let mut vm = new_vm();
+    let jit = Rc::new(Jit::new().expect("JIT supported on this host"));
+    assert!(
+        jit.enable_inline_objects(&vm),
+        "object layout checks failed"
+    );
+    vm.set_jit(Some(jit.clone() as Rc<dyn JitBackend>), threshold);
+    (vm, jit)
+}
+
+/// The script's completion value as a comparable string.
+fn show(vm: &mut Vm, r: Result<Value, ScriptError>) -> String {
+    match r {
+        Ok(Value::String(s)) => format!("string {s}"),
+        Ok(Value::Object(o)) => {
+            let v = Value::Object(o);
+            match vm.to_string(&v) {
+                Ok(s) => format!("object {s}"),
+                Err(_) => "object".to_owned(),
+            }
+        }
+        Ok(v) => format!("{v:?}"),
+        Err(ScriptError::Syntax(m)) => format!("syntax error {m}"),
+        Err(ScriptError::Throw(Throw::Halt(h))) => format!("halt {h:?}"),
+        Err(ScriptError::Throw(Throw::Value(v))) => match vm.to_string(&v) {
+            Ok(s) => format!("throw {s}"),
+            Err(_) => "throw".to_owned(),
+        },
+    }
+}
+
+fn eval(vm: &mut Vm, src: &str) -> String {
+    let realm = vm.realm;
+    let r = vm.eval_script_in(src, realm);
+    show(vm, r)
+}
+
+/// Runs `src` interpreted and with the JIT at several thresholds; returns
+/// the (common) result and the JIT statistics of the eager run.
+fn check(src: &str) -> (String, JitStats) {
+    let expected = eval(&mut new_vm(), src);
+    let mut stats = JitStats::default();
+    for threshold in [0, 3] {
+        let (mut vm, jit) = jit_vm(threshold);
+        let got = eval(&mut vm, src);
+        assert_eq!(got, expected, "threshold {threshold}, script:\n{src}");
+        if threshold == 0 {
+            stats = jit.stats();
+        }
+    }
+    (expected, stats)
+}
+
+fn check_compiled(src: &str) -> String {
+    let (r, stats) = check(src);
+    assert!(stats.functions > 0, "nothing was compiled:\n{src}");
+    r
+}
+
+#[test]
+fn layout_matches() {
+    assert!(crate::rt::layout_ok());
+    assert!(crate::supported());
+}
+
+#[test]
+fn moves_constants_and_arguments() {
+    let r = check_compiled(
+        "function f(a, b, c) { var x = a; var y = x; var s = 'str'; var u; \
+         var n = null; var t = true, g = false; var big = 1e300; \
+         return [x, y, b, c, s, u, n, t, g, big, 12, -3].join(); } \
+         f(1, 'two') + '|' + f({toString() { return 'o'; }}, 2, 3, 4)",
+    );
+    assert_eq!(
+        r,
+        "string 1,1,two,,str,,,true,false,1e+300,12,-3|o,o,2,3,str,,,true,false,1e+300,12,-3"
+    );
+}
+
+#[test]
+fn number_arithmetic() {
+    let r = check_compiled(
+        "function f(a, b) { return [a + b, a - b, a * b, a / b, a % b, -a, +a, a ** 2]; } \
+         var out = []; \
+         var vals = [0, -0, 1, -1, 2.5, -7, 7, 3, 1e10, -1e10, NaN, Infinity, -Infinity, 2147483647, -2147483648, 4294967296]; \
+         for (var x of vals) for (var y of vals) out.push(f(x, y).map(v => Object.is(v, -0) ? '-0' : String(v)).join(' ')); \
+         out.join(';').length + ':' + out[17] + ':' + out[200]",
+    );
+    assert!(r.starts_with("string "), "{r}");
+}
+
+#[test]
+fn remainder_edge_cases() {
+    check_compiled(
+        "function rem(a, b) { return a % b; } var r = []; \
+         for (var p of [[7, 3], [-7, 3], [7, -3], [-6, 3], [-0, 5], [0, 5], [5, 0], [6.5, 2], [2147483647, 2], [1, 2147483647], [4294967297, 7]]) { \
+           var v = rem(p[0], p[1]); r.push(Object.is(v, -0) ? '-0' : String(v)); } r.join()",
+    );
+}
+
+#[test]
+fn bitwise_and_shifts() {
+    let r = check_compiled(
+        "function f(a, b) { return [a & b, a | b, a ^ b, a << b, a >> b, a >>> b, ~a, a | 0, a >>> 0, a & 255, a << 33]; } \
+         var vals = [0, -0, 1, -1, 31, 32, 33, 2.9, -2.9, 2147483647, 2147483648, -2147483649, 4294967295, 4294967296, 1e20, -1e20, 9.3e18, NaN, Infinity, -Infinity]; \
+         var out = []; for (var x of vals) for (var y of vals) out.push(f(x, y).join(' ')); \
+         out.join(';')",
+    );
+    assert!(r.contains("-2147483648"), "{r}");
+}
+
+#[test]
+fn comparisons_and_fused_jumps() {
+    check_compiled(
+        "function c(a, b) { var r = ''; \
+           if (a < b) r += 'lt '; if (a > b) r += 'gt '; if (a <= b) r += 'le '; if (a >= b) r += 'ge '; \
+           if (a == b) r += 'eq '; if (a != b) r += 'ne '; if (a === b) r += 'seq '; if (a !== b) r += 'sne '; \
+           r += (a < b) + ' ' + (a === b); return r; } \
+         var vals = [0, -0, 1, -1, NaN, Infinity, '1', 'a', null, undefined, true]; var out = []; \
+         for (var x of vals) for (var y of vals) out.push(c(x, y)); out.join(';')",
+    );
+}
+
+#[test]
+fn loops_and_truthiness() {
+    check_compiled(
+        "function count(n) { var s = 0; for (var i = 0; i < n; i++) { s += i; } return s; } \
+         function dw(n) { var i = 0; do { i += 2; } while (i < n); return i; } \
+         function wt(v) { var k = 0; while (v) { k++; v = v > 1 ? v - 1 : 0; } return k; } \
+         function truthy(v) { return v ? 1 : 0; } \
+         var t = [0, -0, NaN, 1, '', 'x', null, undefined, {}, [], true, false, 0n, 1n, Symbol()].map(truthy).join(''); \
+         count(10000) + ' ' + dw(101) + ' ' + wt(50) + ' ' + t + ' ' + (function () { var x = 5; if (!x) return 'no'; return !!x; })()",
+    );
+}
+
+#[test]
+fn unary_operators() {
+    check_compiled(
+        "function u(a) { var b = a; b++; var c = a; c--; return [b, c, -a, +a, ~a, !a, typeof a]; } \
+         [0, -0, 1.5, -1, NaN, 2147483648, 1e20, '3', 'x', null, undefined, true, 10n] \
+           .map(v => u(v).map(String).join(' ')).join(';')",
+    );
+}
+
+#[test]
+fn strings_and_generic_paths() {
+    check_compiled(
+        "function f(n) { var s = ''; for (var i = 0; i < n; i++) { s = s + i + ','; } return s; } \
+         function g(a, b) { return a + b; } \
+         f(20) + g('a', 1) + g(1, 'b') + g(1n, 2n) + g([1], {})",
+    );
+}
+
+#[test]
+fn properties_and_shape_changes() {
+    // The property sites see one shape, then others (a guard failure in
+    // compiled code), then a dictionary-mode object.
+    check_compiled(
+        "function getx(o) { return o.x; } function setx(o, v) { o.x = v; return o; } \
+         var s = 0; var a = {x: 1}; \
+         for (var i = 0; i < 50; i++) s += getx(a); \
+         a.y = 2; for (var i = 0; i < 50; i++) s += getx(a); \
+         var b = {y: 1, x: 10}; for (var i = 0; i < 50; i++) s += getx(b); \
+         delete a.y; for (var i = 0; i < 50; i++) s += getx(a); \
+         var p = Object.create({x: 100}); s += getx(p); \
+         var d = {}; for (var i = 0; i < 2000; i++) d['k' + i] = i; d.x = 1000; s += getx(d); \
+         for (var i = 0; i < 20; i++) setx(a, i); s += a.x; \
+         var arr = []; for (var i = 0; i < 100; i++) arr[i] = i * 2; var t = 0; \
+         for (var i = 0; i < arr.length; i++) t += arr[i]; \
+         s + ' ' + t + ' ' + getx('str') + ' ' + getx([1, 2, 3])",
+    );
+}
+
+#[test]
+fn getters_setters_and_calls() {
+    check_compiled(
+        "var o = { get v() { return this._v * 2; }, set v(x) { this._v = x; }, _v: 1 }; \
+         function run() { var s = 0; for (var i = 0; i < 100; i++) { o.v = i; s += o.v; s += Math.max(i, 50); } return s; } \
+         function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); } \
+         run() + ' ' + fib(20) + ' ' + [3, 1, 2].sort((a, b) => a - b).join() + ' ' + \
+         [1, 2, 3].map(function (x) { return x * this.k; }, {k: 3}).join()",
+    );
+}
+
+#[test]
+fn closures_and_globals() {
+    check_compiled(
+        "var g = 0; let lex = 1; function make() { var c = 0; return function () { c++; g++; lex++; return c; }; } \
+         var f = make(); for (var i = 0; i < 100; i++) f(); \
+         f() + ' ' + g + ' ' + lex",
+    );
+}
+
+#[test]
+fn exceptions_from_helpers() {
+    check_compiled(
+        "function bad(o) { return o.x.y; } \
+         function inner(n) { var r = 0; for (var i = 0; i < n; i++) { try { r += bad(i % 3 ? {x: {y: i}} : null); } catch (e) { r += 1000; } } return r; } \
+         function outer() { try { bad(undefined); } catch (e) { return e instanceof TypeError; } } \
+         function fin() { var log = ''; for (var i = 0; i < 3; i++) { try { if (i == 1) throw new Error('x' + i); log += 'a'; } catch (e) { log += e.message; } finally { log += 'f'; } } return log; } \
+         function thrower(v) { if (v > 5) throw v; return v; } \
+         function uncaught() { var s = 0; for (var i = 0; i < 10; i++) s += thrower(i); return s; } \
+         var u; try { uncaught(); } catch (e) { u = e; } \
+         inner(30) + ' ' + outer() + ' ' + fin() + ' ' + u",
+    );
+}
+
+#[test]
+fn uncaught_exception_and_errors() {
+    let (r, _) =
+        check("function f(a) { return a.b.c; } for (var i = 0; i < 10; i++) f({b: {c: 1}}); f({})");
+    assert!(r.starts_with("throw TypeError"), "{r}");
+    let (r, _) = check("'use strict'; function f() { undeclared = 1; } f()");
+    assert!(r.starts_with("throw ReferenceError"), "{r}");
+}
+
+#[test]
+fn recursion_depth() {
+    let (r, _) = check(
+        "function down(n) { return n == 0 ? 0 : 1 + down(n - 1); } \
+         function inf(n) { return inf(n + 1) + 1; } \
+         var e; try { inf(0); } catch (x) { e = x instanceof RangeError; } down(5000) + ' ' + e",
+    );
+    assert_eq!(r, "string 5000 true");
+}
+
+#[test]
+fn generators_and_async_stay_interpreted() {
+    let (r, stats) = check(
+        "function* gen(n) { for (var i = 0; i < n; i++) yield i; } \
+         var s = 0; for (var v of gen(100)) s += v; \
+         async function af(x) { return x; } af(1); \
+         s",
+    );
+    assert_eq!(r, "4950");
+    // The script body and the loop compiled; the generator did not.
+    assert!(stats.functions >= 1);
+}
+
+#[test]
+fn gc_during_jit_execution() {
+    let src = "function build(n) { var head = null; for (var i = 0; i < n; i++) { head = {v: i, next: head, s: 'k' + i}; } return head; } \
+               function sum(l) { var s = 0; while (l) { s += l.v; l = l.next; } return s; } \
+               var keep = build(300); var junk = 0; \
+               for (var r = 0; r < 20; r++) { junk += sum(build(50)); } \
+               sum(keep) + ' ' + junk + ' ' + keep.next.next.s";
+    let expected = eval(&mut new_vm(), src);
+    let (mut vm, jit) = jit_vm(0);
+    vm.set_gc_stress(true);
+    let got = eval(&mut vm, src);
+    assert_eq!(got, expected);
+    assert!(jit.stats().functions > 0);
+}
+
+#[test]
+fn interrupt_stops_a_compiled_loop() {
+    let (mut vm, jit) = jit_vm(0);
+    let flag = vm.interrupt_handle();
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        flag.store(true, Ordering::Relaxed);
+    });
+    let r = eval(
+        &mut vm,
+        "function spin() { var i = 0; for (;;) { i = (i + 1) | 0; } } spin()",
+    );
+    t.join().expect("timer thread");
+    assert_eq!(r, format!("halt {:?}", Halt::Interrupted));
+    assert!(jit.stats().functions > 0);
+    // The VM stays usable.
+    vm.interrupt_handle().store(false, Ordering::Relaxed);
+    assert_eq!(eval(&mut vm, "1 + 1"), "2");
+}
+
+#[test]
+fn interrupt_stops_compiled_recursion() {
+    // No loops: only the per-call safepoint can notice the interrupt.
+    let (mut vm, jit) = jit_vm(0);
+    let flag = vm.interrupt_handle();
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        flag.store(true, Ordering::Relaxed);
+    });
+    let r = eval(
+        &mut vm,
+        "function t(n) { return n < 1 ? 1 : t(n - 1) + t(n - 2); } t(60)",
+    );
+    t.join().expect("timer thread");
+    assert_eq!(r, format!("halt {:?}", Halt::Interrupted));
+    assert!(jit.stats().functions > 0);
+}
+
+#[test]
+fn gc_during_compiled_recursion() {
+    let src = "function tree(d) { return d == 0 ? {v: 1} : {l: tree(d - 1), r: tree(d - 1), s: 'n' + d}; }                function count(t) { return t.v ? 1 : count(t.l) + count(t.r); }                var keep = tree(8); var n = 0; for (var i = 0; i < 5; i++) n += count(tree(6));                count(keep) + ' ' + n + ' ' + keep.l.s";
+    let expected = eval(&mut new_vm(), src);
+    let (mut vm, _) = jit_vm(0);
+    vm.set_gc_stress(true);
+    assert_eq!(eval(&mut vm, src), expected);
+}
+
+#[test]
+fn step_limit_applies_to_compiled_loops() {
+    let (mut vm, _) = jit_vm(0);
+    vm.steps_left = 100_000;
+    let r = eval(&mut vm, "var i = 0; while (true) { i++; }");
+    assert_eq!(r, format!("halt {:?}", Halt::StepLimit));
+}
+
+#[test]
+fn compiled_code_survives_many_functions() {
+    // Many distinct compiled functions (executable memory management).
+    let mut src = String::new();
+    for i in 0..200 {
+        src.push_str(&format!("function f{i}(x) {{ return x + {i}; }}\n"));
+    }
+    src.push_str("var s = 0; ");
+    for i in 0..200 {
+        src.push_str(&format!("s += f{i}(1); "));
+    }
+    src.push('s');
+    let (r, stats) = check(&src);
+    assert_eq!(r, (200 + (0..200).sum::<i32>()).to_string());
+    assert!(stats.functions > 200);
+}
+
+#[test]
+fn inline_property_paths_follow_shape_and_prototype_changes() {
+    check_compiled(
+        "function P(x) { this.x = x; } P.prototype.get = function () { return this.x; }; \
+         P.prototype.k = 5; \
+         function use(o) { return o.x + o.k + o.get(); } \
+         var s = 0, p = new P(1); \
+         for (var i = 0; i < 60; i++) s += use(p); \
+         P.prototype.k = 7; for (var i = 0; i < 60; i++) s += use(p); \
+         p.k = 100; for (var i = 0; i < 60; i++) s += use(p); \
+         delete p.k; for (var i = 0; i < 60; i++) s += use(p); \
+         Object.setPrototypeOf(p, {k: 1, get: function () { return -1; }}); \
+         for (var i = 0; i < 60; i++) s += use(p); \
+         Object.defineProperty(P.prototype, 'k', {get: function () { return 1000; }}); \
+         var q = new P(2); for (var i = 0; i < 60; i++) s += use(q); \
+         Object.freeze(q); for (var i = 0; i < 60; i++) { q.x = 9; s += q.x; } \
+         s",
+    );
+}
+
+#[test]
+fn polymorphic_property_sites() {
+    check_compiled(
+        "function getx(o) { return o.x; } function setx(o, v) { o.x = v; } \
+         var objs = [{x: 1}, {a: 0, x: 2}, {b: 0, c: 0, x: 3}, {d: 0, e: 0, f: 0, x: 4}, \
+                     {g: 0, x: 5}, Object.create({x: 6}), [7], function () {}]; \
+         objs[6].x = 7; objs[7].x = 8; var s = 0; \
+         for (var r = 0; r < 40; r++) for (var i = 0; i < objs.length; i++) { \
+           setx(objs[i], getx(objs[i]) + 1); s += getx(objs[i]); } \
+         s + ' ' + objs.map(getx).join()",
+    );
+}
+
+#[test]
+fn dense_array_fast_paths() {
+    check_compiled(
+        "function sum(a) { var s = 0; for (var i = 0; i < a.length + 2; i++) { var v = a[i]; s += v === undefined ? 100 : v; } return s; } \
+         function fill(a, n) { for (var i = 0; i < n; i++) a[i] = i; return a; } \
+         var a = fill([], 50); var t = sum(a); \
+         a[70] = 1; t += sum(a); \
+         delete a[3]; t += sum(a); \
+         a.length = 10; t += sum(a); \
+         var h = [1, , 3]; t += sum(h); \
+         Array.prototype[1] = 50; t += sum(h); delete Array.prototype[1]; \
+         var f = Object.freeze([1, 2, 3]); fill(f, 3); t += sum(f); \
+         var o = {0: 1, 1: 2, length: 2}; t += sum(o); \
+         var ta = new Int32Array(8); fill(ta, 8); t += sum(ta); \
+         var g = [1, 2, 3]; Object.defineProperty(g, 1, {get: function () { return 40; }}); t += sum(g); \
+         t += sum('abc'.split('')) ; t",
+    );
+}
+
+#[test]
+fn constructors_and_direct_calls() {
+    check_compiled(
+        "function A(x) { this.x = x; } \
+         function B(x) { this.x = x; return {x: x * 10}; } \
+         function C(x) { this.x = x; return 5; } \
+         function T() { return new.target === T; } \
+         class Base { constructor(v) { this.v = v; } get dbl() { return this.v * 2; } } \
+         class Derived extends Base { constructor(v) { super(v + 1); this.w = v; } sum() { return this.v + this.w + this.dbl; } } \
+         var s = 0; for (var i = 0; i < 80; i++) { \
+           s += new A(i).x + new B(i).x + new C(i).x + (new T() ? 1 : 0) + (T() ? 1 : 0); \
+           s += new Derived(i).sum(); } \
+         var thrown = 0; for (var i = 0; i < 20; i++) { try { Derived(i); } catch (e) { thrown++; } } \
+         s + ' ' + thrown",
+    );
+}
+
+#[test]
+fn equality_typeof_and_truthiness_inline() {
+    check_compiled(
+        "var vals = [0, -0, 1, NaN, '', 'a', 'ab', null, undefined, true, false, {}, [], Symbol.iterator, 10n, 'a' + 'b']; \
+         var o = vals[11]; var out = []; \
+         for (var r = 0; r < 3; r++) for (var i = 0; i < vals.length; i++) for (var j = 0; j < vals.length; j++) { \
+           var a = vals[i], b = vals[j]; \
+           out.push((a == b ? 1 : 0) + (a === b ? 2 : 0) + (a != b ? 4 : 0) + (a !== b ? 8 : 0) + (!a ? 16 : 0)); \
+           if (r == 0 && j == 0) out.push(typeof a); } \
+         out.join() + (o == o) + (o === vals[11])",
+    );
+}
+
+#[test]
+fn html_dda_objects_keep_their_semantics() {
+    // An [[IsHTMLDDA]] object made after code was compiled.
+    let src = "function f(x) { return [x == null, x == undefined, !x, typeof x, x ? 1 : 2].join(); } \
+               var r = ''; for (var i = 0; i < 50; i++) r = f({}); r";
+    let (mut vm, jit) = jit_vm(0);
+    assert_eq!(eval(&mut vm, src), "string false,false,false,object,1");
+    let dda = vm.new_object();
+    vm.set_html_dda(dda);
+    let g = vm.realms[vm.realm as usize].global;
+    vm.define_value(g, "dda", Value::Object(dda), oxide_js_vm::shape::attrs::WC);
+    assert_eq!(
+        eval(&mut vm, "f(dda) + ' ' + f({})"),
+        "string true,true,true,undefined,2 false,false,false,object,1"
+    );
+    assert!(jit.stats().functions > 0);
+}
+
+#[test]
+fn gc_stress_with_constructors_and_property_paths() {
+    let src = "function N(v, next) { this.v = v; this.next = next; this.s = 's' + v; } \
+               N.prototype.val = function () { return this.v; }; \
+               function build(n) { var h = null; for (var i = 0; i < n; i++) h = new N(i, h); return h; } \
+               function walk(l) { var t = 0; while (l) { t += l.val(); l = l.next; } return t; } \
+               var keep = build(100), junk = 0; \
+               for (var r = 0; r < 10; r++) { var a = []; for (var i = 0; i < 30; i++) a[i] = build(5); junk += walk(a[r]); } \
+               walk(keep) + ' ' + junk + ' ' + keep.next.s";
+    let expected = eval(&mut new_vm(), src);
+    let (mut vm, jit) = jit_vm(0);
+    vm.set_gc_stress(true);
+    assert_eq!(eval(&mut vm, src), expected);
+    assert!(jit.stats().functions > 0);
+}
+
+#[test]
+fn step_counting_matches_the_interpreter() {
+    // Compiled code charges every instruction it runs, nested calls
+    // included, so a step limit stops it about when the interpreter
+    // stops (within a safepoint quantum).
+    let src = "function g(x) { return x + 1; } function f() { var s = 0; for (var i = 0; i < 1e9; i++) s = g(s); return s; } f()";
+    let run = |vm: &mut Vm| {
+        vm.steps_left = 2_000_000;
+        let r = eval(vm, src);
+        assert_eq!(r, format!("halt {:?}", Halt::StepLimit));
+    };
+    run(&mut new_vm());
+    let (mut vm, jit) = jit_vm(0);
+    run(&mut vm);
+    assert!(jit.stats().functions > 0);
+    // Without a limit, a short script needs about as many steps either way.
+    let count = |vm: &mut Vm| {
+        vm.steps_left = 10_000_000;
+        let r = eval(
+            vm,
+            "function g(x) { return x + 1; } var s = 0; for (var i = 0; i < 20000; i++) s = g(s); s",
+        );
+        assert_eq!(r, "20000");
+        10_000_000 - vm.steps_left
+    };
+    let interp = count(&mut new_vm());
+    let (mut vm, _) = jit_vm(0);
+    let jit_steps = count(&mut vm);
+    assert!(
+        jit_steps * 20 >= interp * 19 && jit_steps * 20 <= interp * 21,
+        "interpreter {interp} steps, JIT {jit_steps}"
+    );
+}
+
+#[test]
+fn property_paths_on_builtin_receivers() {
+    // Receivers of other ordinary-property kinds (Map, Date, RegExp,
+    // errors, boxed primitives, bound functions) through the same sites.
+    check_compiled(
+        "function m(o) { o.tag = (o.tag || 0) + 1; return o.tag + (o.size === undefined ? 0 : o.size); } \
+         var rs = [new Map([[1, 2]]), new Set(), new Date(0), /x/g, new Error('e'), new Number(1), \
+                   Object(Symbol()), function () {}.bind(null), Promise.resolve(1), new WeakMap(), [1, 2]]; \
+         var s = 0; for (var r = 0; r < 30; r++) for (var i = 0; i < rs.length; i++) s += m(rs[i]); \
+         var mp = new Map(); for (var i = 0; i < 100; i++) { mp.set(i, i * 2); s += mp.get(i) + mp.size; } \
+         s + ' ' + /x/g.lastIndex + ' ' + rs[3].lastIndex + ' ' + rs[10].length",
+    );
+}

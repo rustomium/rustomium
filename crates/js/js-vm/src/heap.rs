@@ -52,12 +52,16 @@ pub struct Env {
 }
 
 /// A heap cell.
+///
+/// The layout is defined (`repr(u8)`: a tag byte, then the payload) for the
+/// baseline JIT, which reads objects in place (see [`crate::jit::JitLayout`]).
 #[derive(Debug)]
+#[repr(u8)]
 pub enum Cell {
     /// An object.
-    Object(JsObject),
+    Object(JsObject) = 0,
     /// An environment.
-    Env(Env),
+    Env(Env) = 1,
 }
 
 pub(crate) fn trace_value(v: &Value, t: &mut Tracer) {

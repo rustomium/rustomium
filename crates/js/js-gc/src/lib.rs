@@ -169,9 +169,36 @@ impl Tracer {
     }
 }
 
+/// A heap slot. The layout is defined (`repr(C, u32)`: a `u32` tag at
+/// offset 0, then the variant's fields), so that code generated at run
+/// time can read cells (see [`Heap::raw_layout`]).
+#[repr(C, u32)]
 enum Slot<T> {
-    Occupied { generation: u32, value: T },
-    Free { generation: u32 },
+    Occupied { generation: u32, value: T } = 0,
+    Free { generation: u32 } = 1,
+}
+
+/// Where a [`Heap`]'s cells are in memory, for code that reads them
+/// directly (the oxide-js baseline JIT). Cell `i` starts at
+/// `base + i * stride`, where `base` is the `usize` stored at offset
+/// `base_offset` of the heap (it changes when the heap grows, so it must
+/// be re-read after anything that may allocate). A cell is live with
+/// generation `g` iff its `u32` at `tag_offset` is `occupied` and its
+/// `u32` at `generation_offset` is `g`; its value is at `value_offset`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RawLayout {
+    /// Offset of the cell array's address (a `usize`) within the heap.
+    pub base_offset: usize,
+    /// Size of a cell slot in bytes.
+    pub stride: usize,
+    /// Offset of a slot's tag (`u32`).
+    pub tag_offset: usize,
+    /// The tag of an occupied slot.
+    pub occupied: u32,
+    /// Offset of a slot's generation (`u32`).
+    pub generation_offset: usize,
+    /// Offset of an occupied slot's value.
+    pub value_offset: usize,
 }
 
 /// Statistics about the heap.
@@ -190,6 +217,8 @@ pub struct HeapStats {
 /// A garbage-collected heap of `T` cells.
 pub struct Heap<T> {
     slots: Vec<Slot<T>>,
+    /// The address of `slots`' buffer (see [`RawLayout`]).
+    base: usize,
     free: Vec<u32>,
     stats: HeapStats,
     threshold: usize,
@@ -231,8 +260,10 @@ const INITIAL_THRESHOLD: usize = 64 * 1024;
 impl<T: Trace> Heap<T> {
     /// Creates an empty heap.
     pub fn new() -> Self {
+        let slots = Vec::new();
         Heap {
-            slots: Vec::new(),
+            base: slots.as_ptr() as usize,
+            slots,
             free: Vec::new(),
             stats: HeapStats::default(),
             threshold: INITIAL_THRESHOLD,
@@ -290,6 +321,7 @@ impl<T: Trace> Heap<T> {
             generation: 0,
             value,
         });
+        self.base = self.slots.as_ptr() as usize;
         Handle {
             index,
             generation: 0,
@@ -303,6 +335,32 @@ impl<T: Trace> Heap<T> {
             return Err(HeapLimitExceeded);
         }
         Ok(self.alloc(value))
+    }
+
+    /// The memory layout of the cells (see [`RawLayout`]), measured on a
+    /// live cell (`None` while the heap has none).
+    pub fn raw_layout(&self) -> Option<RawLayout> {
+        let (slot, generation, value) = self.slots.iter().find_map(|s| match s {
+            Slot::Occupied { generation, value } => Some((
+                std::ptr::from_ref(s) as usize,
+                std::ptr::from_ref(generation) as usize,
+                std::ptr::from_ref(value) as usize,
+            )),
+            Slot::Free { .. } => None,
+        })?;
+        Some(RawLayout {
+            base_offset: std::mem::offset_of!(Self, base),
+            stride: std::mem::size_of::<Slot<T>>(),
+            tag_offset: 0,
+            occupied: 0,
+            generation_offset: generation - slot,
+            value_offset: value - slot,
+        })
+    }
+
+    /// The address of the cell array (see [`RawLayout`]).
+    pub fn raw_base(&self) -> usize {
+        self.base
     }
 
     /// Whether `handle` refers to a live cell.
