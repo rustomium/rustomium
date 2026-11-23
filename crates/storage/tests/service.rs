@@ -36,15 +36,15 @@ fn renderer_breaking_its_site_lock_is_cut_off() {
         client.call(set("https://www.example.com", "k", "v")),
         Reply::Ok
     );
-    // Another site's storage: refused, and the connection is closed with a
+    // A cross-site iframe's storage (iframes run in their parent's
+    // renderer): served from a partition of example.com, no violation.
+    assert_eq!(client.call(set("https://bank.test", "k", "v")), Reply::Ok);
+    // A browser-only call: refused, and the connection is closed with a
     // violation (the browser then terminates the renderer).
-    let reply = client.call(set("https://bank.test", "k", "v"));
-    assert!(
-        matches!(reply, Reply::Error(ref n, _) if n == "SecurityError"),
-        "{reply:?}"
-    );
+    let reply = client.call(Call::Usage);
+    assert!(matches!(reply, Reply::Error(..)), "{reply:?}");
     let violation = rx.recv_timeout(Duration::from_secs(10)).expect("closed");
-    assert!(violation.is_some_and(|v| v.contains("bank.test")));
+    assert!(violation.is_some_and(|v| v.contains("Usage")));
     // Nothing more is served on that connection.
     assert!(matches!(
         client.call(set("https://example.com", "a", "b")),

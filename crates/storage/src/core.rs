@@ -33,6 +33,32 @@ use crate::protocol::{
 };
 use crate::site;
 
+/// Separates the origin from the top-level site in a partitioned storage
+/// key (`<origin>^<site>`, see `Core::check_origin`); `^` never occurs in a
+/// serialized origin.
+const PARTITION_SEP: char = '^';
+
+/// The origin and, for a partitioned key, the top-level site of a storage
+/// key.
+fn split_key(key: &str) -> (&str, Option<&str>) {
+    match key.split_once(PARTITION_SEP) {
+        Some((origin, site)) => (origin, Some(site)),
+        None => (key, None),
+    }
+}
+
+/// Whether clearing the data of `origin` covers the storage key `key`: the
+/// origin's own data, its data partitioned under other sites, and the
+/// third-party data partitioned under the origin's site.
+fn key_matches(key: &str, origin: &str) -> bool {
+    match split_key(key) {
+        (o, None) => o == origin,
+        (o, Some(site)) => {
+            o == origin || SiteLock::for_url_str(origin) == SiteLock::Site(site.to_owned())
+        }
+    }
+}
+
 /// Where events for a client go.
 pub type Sink = Arc<dyn Fn(Event) + Send + Sync>;
 
@@ -253,24 +279,28 @@ impl Core {
         }
     }
 
-    /// Checks that `client` may act for `origin`.
-    fn check_origin(&self, client: u64, origin: &str) -> Result<bool, Violation> {
+    /// The storage key under which `client` may act for `origin`: the
+    /// origin itself for the renderer's own site, or a key partitioned by
+    /// that site (`<origin>^<site>`) for a cross-site frame running in the
+    /// renderer (iframes are not out of process yet; this mirrors the
+    /// third-party storage partitioning of current browsers). A locked
+    /// renderer therefore only ever reaches data created under its own
+    /// site. `None`: no storage for this origin (opaque or not a tuple
+    /// origin); the caller answers with `SecurityError`.
+    fn check_origin(&self, client: u64, origin: &str) -> Result<Option<String>, Violation> {
         let Some(c) = self.clients.get(&client) else {
             return Err(Violation("unknown client".into()));
         };
-        if origin == "null" {
-            // Opaque origins have no storage (the caller answers with
-            // SecurityError), whatever the lock.
-            return Ok(false);
+        if origin == "null" || !tuple_origin(origin) {
+            return Ok(None);
         }
-        let tuple = tuple_origin(origin);
-        match &c.lock {
-            None => Ok(tuple),
-            Some(lock) if tuple && lock.allows_origin(origin) => Ok(true),
-            Some(lock) => Err(Violation(format!(
-                "storage for {origin} requested by a renderer locked to {lock}"
-            ))),
-        }
+        Ok(match &c.lock {
+            None => Some(origin.to_owned()),
+            Some(lock) if lock.allows_origin(origin) => Some(origin.to_owned()),
+            Some(SiteLock::Site(site)) => Some(format!("{origin}{PARTITION_SEP}{site}")),
+            // `file:` and opaque documents have no site to partition by.
+            Some(_) => None,
+        })
     }
 
     fn is_browser(&self, client: u64) -> bool {
@@ -337,18 +367,18 @@ impl Core {
                 url,
                 source,
             } => {
-                if !self.check_origin(client, &origin)? {
+                let Some(origin) = self.check_origin(client, &origin)? else {
                     return Ok(err(
                         "SecurityError",
                         "Storage is not available for opaque origins.",
                     ));
-                }
+                };
                 Ok(self.storage(client, origin, area, op, url, source))
             }
             Call::Cache { origin, op } => {
-                if !self.check_origin(client, &origin)? {
+                let Some(origin) = self.check_origin(client, &origin)? else {
                     return Ok(err("SecurityError", "The Cache API is not available here."));
-                }
+                };
                 let quota = self.config.quota;
                 let o = match self.origin(&origin) {
                     Ok(o) => o,
@@ -371,9 +401,9 @@ impl Core {
                 Ok(reply)
             }
             Call::Databases { origin } => {
-                if !self.check_origin(client, &origin)? {
+                let Some(origin) = self.check_origin(client, &origin)? else {
                     return Ok(err("SecurityError", "IndexedDB is not available here."));
-                }
+                };
                 let o = match self.origin(&origin) {
                     Ok(o) => o,
                     Err(r) => return Ok(r),
@@ -386,9 +416,9 @@ impl Core {
                 })
             }
             Call::Estimate { origin } => {
-                if !self.check_origin(client, &origin)? {
+                let Some(origin) = self.check_origin(client, &origin)? else {
                     return Ok(err("SecurityError", "Storage is not available here."));
-                }
+                };
                 let quota = self.config.quota;
                 let o = match self.origin(&origin) {
                     Ok(o) => o,
@@ -400,9 +430,9 @@ impl Core {
                 })
             }
             Call::Persist { origin, request } => {
-                if !self.check_origin(client, &origin)? {
+                let Some(origin) = self.check_origin(client, &origin)? else {
                     return Ok(err("SecurityError", "Storage is not available here."));
-                }
+                };
                 let persistent = self.config.dir.is_some();
                 let o = match self.origin(&origin) {
                     Ok(o) => o,
@@ -442,12 +472,18 @@ impl Core {
                 Ok(Reply::Ok)
             }
             Call::ServiceWorkers { origin, op } => {
-                if !self.check_origin(client, &origin)? {
+                // Service workers are first-party only: navigations find
+                // registrations by origin, so a partitioned one would never
+                // be used.
+                let Some(origin) = self
+                    .check_origin(client, &origin)?
+                    .filter(|k| split_key(k).1.is_none())
+                else {
                     return Ok(err(
                         "SecurityError",
                         "Service workers are not available here.",
                     ));
-                }
+                };
                 let o = match self.origin(&origin) {
                     Ok(o) => o,
                     Err(r) => return Ok(r),
@@ -598,7 +634,7 @@ impl Core {
                 name,
                 version,
             } => {
-                if !self.check_origin(client, &origin)? {
+                let Some(origin) = self.check_origin(client, &origin)? else {
                     self.send(
                         client,
                         Event::RequestFailed {
@@ -608,7 +644,7 @@ impl Core {
                         },
                     );
                     return Ok(());
-                }
+                };
                 self.enqueue(client, request, origin, name, Some(version));
             }
             Post::DeleteDatabase {
@@ -616,7 +652,7 @@ impl Core {
                 origin,
                 name,
             } => {
-                if !self.check_origin(client, &origin)? {
+                let Some(origin) = self.check_origin(client, &origin)? else {
                     self.send(
                         client,
                         Event::RequestFailed {
@@ -626,7 +662,7 @@ impl Core {
                         },
                     );
                     return Ok(());
-                }
+                };
                 self.enqueue(client, request, origin, name, None);
             }
             Post::Close { conn } => {
@@ -1405,7 +1441,7 @@ impl Core {
             }
         }
         for origin in all {
-            if only.is_some_and(|l| !l.contains(&origin)) {
+            if only.is_some_and(|l| !l.iter().any(|o| key_matches(&origin, o))) {
                 continue;
             }
             if let Some(since) = since {
@@ -1501,28 +1537,6 @@ mod tests {
             Some(SiteLock::Site("https://example.com".into())),
         );
         assert_eq!(set(&mut core, 1, "a", "b").unwrap(), Reply::Ok);
-        // Another site's storage: a violation.
-        let r = core.call(
-            1,
-            Call::Storage {
-                origin: "https://bank.test".into(),
-                area: Area::Local,
-                op: StorageOp::Get("x".into()),
-                url: String::new(),
-                source: 0,
-            },
-        );
-        assert!(r.is_err());
-        let r = core.post(
-            1,
-            Post::Open {
-                request: 1,
-                origin: "https://bank.test".into(),
-                name: "db".into(),
-                version: None,
-            },
-        );
-        assert!(r.is_err());
         // Browser-only calls are violations from renderers.
         assert!(
             core.call(
@@ -1548,6 +1562,101 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(r, Reply::Error(n, _) if n == "SecurityError"));
+    }
+
+    fn local(core: &mut Core, c: u64, origin: &str, op: StorageOp) -> Result<Reply, Violation> {
+        core.call(
+            c,
+            Call::Storage {
+                origin: origin.into(),
+                area: Area::Local,
+                op,
+                url: format!("{origin}/"),
+                source: 0,
+            },
+        )
+    }
+
+    /// A cross-site iframe in a locked renderer (iframes run in their
+    /// parent's renderer) gets storage partitioned by the renderer's site,
+    /// not a violation: the renderer is not terminated, and it never
+    /// reaches the other site's first-party data.
+    #[test]
+    fn cross_site_frames_get_partitioned_storage() {
+        let mut core = Core::new(Config::new(None));
+        client(
+            &mut core,
+            1,
+            Some(SiteLock::Site("https://example.com".into())),
+        );
+        client(
+            &mut core,
+            2,
+            Some(SiteLock::Site("https://cdn.test".into())),
+        );
+        client(
+            &mut core,
+            3,
+            Some(SiteLock::Site("https://other.test".into())),
+        );
+        let third = "https://cdn.test";
+        // The cdn's own (first-party) data.
+        let set = |k: &str, v: &str| StorageOp::Set(k.into(), v.into());
+        assert_eq!(
+            local(&mut core, 2, third, set("k", "first")).unwrap(),
+            Reply::Ok
+        );
+        // An iframe of cdn.test inside example.com: no violation, its own partition.
+        assert_eq!(
+            local(&mut core, 1, third, set("k", "under-example")).unwrap(),
+            Reply::Ok
+        );
+        let get = || StorageOp::Get("k".into());
+        assert_eq!(
+            local(&mut core, 1, third, get()).unwrap(),
+            Reply::Value(Some("under-example".into()))
+        );
+        assert_eq!(
+            local(&mut core, 2, third, get()).unwrap(),
+            Reply::Value(Some("first".into()))
+        );
+        // Another embedding site sees neither.
+        assert_eq!(
+            local(&mut core, 3, third, get()).unwrap(),
+            Reply::Value(None)
+        );
+        // IndexedDB opens too (no violation).
+        let r = core.post(
+            1,
+            Post::Open {
+                request: 1,
+                origin: third.into(),
+                name: "db".into(),
+                version: None,
+            },
+        );
+        assert!(r.is_ok());
+        // Service workers stay first-party: SecurityError, not a violation.
+        let r = core
+            .call(
+                1,
+                Call::ServiceWorkers {
+                    origin: third.into(),
+                    op: crate::service_workers::SwOp::List,
+                },
+            )
+            .unwrap();
+        assert!(matches!(r, Reply::Error(n, _) if n == "SecurityError"));
+        // Clearing cdn.test's data also clears its partitions.
+        core.clear(None, Some(&[third.to_owned()]));
+        assert_eq!(
+            local(&mut core, 1, third, get()).unwrap(),
+            Reply::Value(None)
+        );
+        assert_eq!(
+            local(&mut core, 2, third, get()).unwrap(),
+            Reply::Value(None)
+        );
     }
 
     #[test]
