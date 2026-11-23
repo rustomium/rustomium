@@ -313,10 +313,13 @@ impl Vm {
         let ObjectKind::Function(fd) = &self.obj(func).kind else {
             return Err(self.type_error("not a bytecode function"));
         };
-        let code = fd.code.clone();
+        let mut code = fd.code.clone();
         let env = fd.env;
         let realm = fd.realm;
         let sm = fd.script_or_module;
+        if code.lazy.is_some() {
+            code = self.compile_lazy(func, &code)?;
+        }
         let this = self.bind_this(&code, realm, this, construct)?;
         let base = self.stack.len();
         match args {

@@ -688,6 +688,72 @@ fn n_form_serialize(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::str(&s))
 }
 
+/// The `base` element with an `href` that sets a document's base URL, by
+/// document, with the DOM version it was found at.
+struct BaseCache {
+    document: NodeId,
+    version: u64,
+    base: Option<NodeId>,
+}
+
+thread_local! {
+    static BASE_CACHE: std::cell::RefCell<Option<BaseCache>> = const { std::cell::RefCell::new(None) };
+}
+
+fn is_base(dom: &rustomium_dom::Dom, n: NodeId) -> bool {
+    dom.contains(n) && dom.is_html_element(n, "base") && dom.has_attribute(n, "href")
+}
+
+/// The first `base` element with an `href` in `doc` (scripts resolve URLs
+/// all the time; finding it walks the whole document). The answer is kept
+/// across DOM changes that cannot change it: no inserted subtree holds a
+/// `base` element and no `base` element changed; a removed `base` element
+/// is noticed when the cached answer is checked.
+fn base_element(dom: &rustomium_dom::Dom, doc: NodeId) -> Option<NodeId> {
+    let find = || {
+        dom.descendants(doc)
+            .find(|&n| dom.is_html_element(n, "base") && dom.has_attribute(n, "href"))
+    };
+    BASE_CACHE.with_borrow_mut(|cache| {
+        let version = dom.version();
+        let reuse = cache.as_ref().is_some_and(|c| {
+            if c.document != doc {
+                return false;
+            }
+            if c.version != version {
+                let Some(changes) = dom.changes_since(c.version) else {
+                    return false;
+                };
+                let base_tag = |n: NodeId| dom.contains(n) && dom.is_html_element(n, "base");
+                let unaffected = changes.len() <= 1024
+                    && changes.iter().all(|(_, ch)| match *ch {
+                        rustomium_dom::DomChange::Data(n) => c.base != Some(n) && !base_tag(n),
+                        rustomium_dom::DomChange::Children(_) => true,
+                        rustomium_dom::DomChange::Inserted(n) => {
+                            !dom.contains(n) || !dom.descendants(n).any(&base_tag)
+                        }
+                    });
+                if !unaffected {
+                    return false;
+                }
+            }
+            c.base.is_none_or(|b| is_base(dom, b) && dom.root(b) == doc)
+        });
+        if reuse {
+            let c = cache.as_mut()?;
+            c.version = version;
+            return c.base;
+        }
+        let base = find();
+        *cache = Some(BaseCache {
+            document: doc,
+            version,
+            base,
+        });
+        base
+    })
+}
+
 /// The document's base URL (`<base href>` aware).
 pub(crate) fn document_base(vm: &Vm) -> String {
     let env = env(vm);
@@ -699,10 +765,8 @@ pub(crate) fn document_base(vm: &Vm) -> String {
     if !dom.contains(doc) {
         return url;
     }
-    let base = dom
-        .descendants(doc)
-        .find(|&n| dom.is_html_element(n, "base") && dom.has_attribute(n, "href"))
-        .and_then(|n| dom.get_attribute(n, "href").map(str::to_owned));
+    let base =
+        base_element(&dom, doc).and_then(|n| dom.get_attribute(n, "href").map(str::to_owned));
     match base {
         Some(b) => rustomium_url::Url::parse(&url)
             .ok()

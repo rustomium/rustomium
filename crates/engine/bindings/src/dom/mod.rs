@@ -11,6 +11,7 @@ pub mod events;
 pub mod exception;
 pub mod forms;
 pub mod html;
+pub(crate) mod idmap;
 pub mod mutation;
 pub mod mutation_observer;
 pub mod names;

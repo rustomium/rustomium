@@ -282,7 +282,7 @@ impl<'s> Parser<'s> {
             lx: Lexer::new(source, module),
             tok: dummy,
             prev_end: 0,
-            ast: Ast::default(),
+            ast: Ast::with_capacity_for(source.len()),
             goal,
             ctx: Ctx {
                 strict: module,

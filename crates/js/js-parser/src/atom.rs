@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::hash::{BuildHasherDefault, Hasher};
+use std::rc::Rc;
 
 /// An interned string. Compare atoms from the same [`Interner`] by value.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -101,10 +102,11 @@ impl Hasher for FxHasher {
     }
 }
 
-/// String table owning the contents of all [`Atom`]s of one parse.
+/// String table owning the contents of all [`Atom`]s of one parse (each
+/// string is allocated once and shared by the map and the list).
 pub struct Interner {
-    map: HashMap<Box<[u16]>, Atom, BuildHasherDefault<FxHasher>>,
-    strings: Vec<Box<[u16]>>,
+    map: HashMap<Rc<[u16]>, Atom, BuildHasherDefault<FxHasher>>,
+    strings: Vec<Rc<[u16]>>,
 }
 
 impl fmt::Debug for Interner {
@@ -143,9 +145,9 @@ impl Interner {
             return a;
         }
         let atom = Atom(u32::try_from(self.strings.len()).expect("fewer than 2^32 atoms"));
-        let boxed: Box<[u16]> = units.into();
-        self.strings.push(boxed.clone());
-        self.map.insert(boxed, atom);
+        let shared: Rc<[u16]> = units.into();
+        self.strings.push(shared.clone());
+        self.map.insert(shared, atom);
         atom
     }
 

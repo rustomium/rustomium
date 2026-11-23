@@ -375,3 +375,47 @@ fn pending_script_elements_outlive_collections() {
         assert_eq!(log, ["late ran", "late loaded"], "stress {stress}");
     }
 }
+
+/// The periodic collection between tasks (the one that reclaims DOM nodes)
+/// is skipped while scripts allocate little, runs once they allocated as
+/// much as the live heap, and runs anyway after enough tasks.
+#[test]
+fn periodic_collections_follow_allocation() {
+    let mut page = Page::new(PageOptions {
+        url: "https://site.test/".into(),
+        ..PageOptions::default()
+    });
+    page.feed(
+        "<!doctype html><script>\
+         window.queue = function (n, cells) {\
+           for (let i = 0; i < n; i++) setTimeout(function () {\
+             let a = []; for (let j = 0; j < cells; j++) a.push({ j });\
+           }, 0);\
+         };</script>",
+    );
+    page.finish();
+    page.run_virtual(10.0);
+    page.collect_garbage();
+    let gcs = |page: &mut Page| page.with_vm(|vm| vm.heap_collections());
+    let live = page.with_vm(|vm| vm.heap_live());
+
+    // 200 tasks that allocate almost nothing: no collection.
+    let g0 = gcs(&mut page);
+    page.eval("queue(200, 0)").unwrap();
+    page.run_virtual(20.0);
+    assert_eq!(gcs(&mut page), g0, "idle tasks do not collect");
+
+    // About 1.25 times the live heap over 100 tasks (below the VM's own
+    // threshold of twice the live heap): the periodic collection runs.
+    let per_task = live * 5 / 4 / 100 + 1;
+    page.eval(&format!("queue(100, {per_task})")).unwrap();
+    page.run_virtual(30.0);
+    assert!(gcs(&mut page) > g0, "allocating tasks collect");
+
+    // Many idle tasks still collect eventually.
+    page.collect_garbage();
+    let g1 = gcs(&mut page);
+    page.eval("queue(1100, 0)").unwrap();
+    page.run_virtual(40.0);
+    assert!(gcs(&mut page) > g1, "a collection runs after 1024 tasks");
+}

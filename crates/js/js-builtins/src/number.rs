@@ -358,6 +358,97 @@ fn digit_char(d: u32) -> char {
 /// the fraction with the shortest digit sequence that identifies `x`
 /// within half an ulp (exact big-integer arithmetic).
 fn number_to_radix(x: f64, radix: u32) -> String {
+    if let Some(s) = number_to_radix_small(x, radix) {
+        return s;
+    }
+    number_to_radix_big(x, radix)
+}
+
+/// [`number_to_radix`] in 128-bit fixed point: the same digits as
+/// [`number_to_radix_big`] (every quantity of that algorithm is divided by
+/// the same power of two, so the arithmetic stays exact) for integer parts
+/// below 2^64 and fractions that are not tiny, without big integers
+/// (`Math.random().toString(36)` is a common way to make ids).
+fn number_to_radix_small(x: f64, radix: u32) -> Option<String> {
+    if x == 0.0 {
+        return Some("0".into());
+    }
+    let neg = x < 0.0;
+    let x = x.abs();
+    let ip = x.trunc();
+    if ip >= 18_446_744_073_709_551_616.0 {
+        return None;
+    }
+    let mut int = ip as u128;
+    let frac = x - ip;
+    let mut fdigits: Vec<u32> = Vec::new();
+    if frac > 0.0 {
+        const K: i32 = 1076;
+        let (m, e2) = decompose(frac);
+        let be = ((x.to_bits() >> 52) & 0x7ff) as i32;
+        // f = m Â· 2^fe, delta = 2^de, one = 2^K; all divided by 2^s.
+        let fe = e2 + K;
+        let de = be.max(2);
+        let s = fe.min(de);
+        let ke = K - s;
+        if ke > 120 || de - s > 120 {
+            return None;
+        }
+        let r = u128::from(radix);
+        let one: u128 = 1 << ke;
+        let mask = one - 1;
+        let mut f: u128 = u128::from(m) << (fe - s);
+        let mut delta: u128 = 1 << (de - s);
+        loop {
+            f *= r;
+            delta *= r;
+            let d = (f >> ke) as u32;
+            f &= mask;
+            fdigits.push(d);
+            let twice = f << 1;
+            if (twice > one || (twice == one && d & 1 == 1)) && f + delta > one {
+                loop {
+                    match fdigits.pop() {
+                        None => {
+                            int += 1;
+                            break;
+                        }
+                        Some(d) if d + 1 < radix => {
+                            fdigits.push(d + 1);
+                            break;
+                        }
+                        Some(_) => {}
+                    }
+                }
+                break;
+            }
+            if f < delta || fdigits.len() > 1100 {
+                break;
+            }
+        }
+    }
+    let mut digits = Vec::new();
+    loop {
+        digits.push(digit_char((int % u128::from(radix)) as u32));
+        int /= u128::from(radix);
+        if int == 0 {
+            break;
+        }
+    }
+    let mut out = String::with_capacity(digits.len() + fdigits.len() + 2);
+    if neg {
+        out.push('-');
+    }
+    out.extend(digits.iter().rev());
+    if !fdigits.is_empty() {
+        out.push('.');
+        out.extend(fdigits.iter().map(|&d| digit_char(d)));
+    }
+    Some(out)
+}
+
+/// [`number_to_radix`] with exact big-integer arithmetic.
+fn number_to_radix_big(x: f64, radix: u32) -> String {
     if x == 0.0 {
         return "0".into();
     }
@@ -423,6 +514,56 @@ fn number_to_radix(x: f64, radix: u32) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// The fixed-point radix conversion gives the big-integer one's digits.
+    #[test]
+    fn radix_fast_path_matches_exact_algorithm() {
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut values = vec![
+            0.5,
+            0.1,
+            1.0 / 3.0,
+            255.0,
+            255.5,
+            1e-10,
+            1e-20,
+            123_456.789,
+            2f64.powi(53) - 1.0,
+            2f64.powi(60) + 2048.0,
+            0.999_999_999_999_999_9,
+            5e-324,
+            1e300,
+            4.35,
+            -17.25,
+        ];
+        for _ in 0..3000 {
+            let v = f64::from_bits(next());
+            if v.is_finite() {
+                values.push(v);
+            }
+            // Math.random()-like values and mixed magnitudes.
+            values.push((next() >> 11) as f64 / (1u64 << 53) as f64);
+            values.push((next() >> 30) as f64 + (next() >> 11) as f64 / (1u64 << 53) as f64);
+        }
+        for v in values {
+            for radix in [2, 3, 7, 8, 16, 32, 36] {
+                if let Some(fast) = super::number_to_radix_small(v, radix) {
+                    assert_eq!(
+                        fast,
+                        super::number_to_radix_big(v, radix),
+                        "{v} radix {radix}"
+                    );
+                }
+            }
+        }
+        assert!(super::number_to_radix_small(0.123, 36).is_some());
+        assert!(super::number_to_radix_small(1e30, 16).is_none());
+    }
     use super::*;
 
     #[test]

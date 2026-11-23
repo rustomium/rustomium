@@ -63,6 +63,53 @@ struct Cache {
     items: Vec<NodeId>,
 }
 
+impl Cache {
+    /// Brings the items up to date with `dom`. Lists whose membership
+    /// depends only on the tree (`structural`: children, tag names) keep
+    /// their items across changes of node data (attributes, text): scripts
+    /// often walk a live collection and set an attribute or class of every
+    /// item, which would otherwise recompute the whole list at every step.
+    fn refresh(&mut self, dom: &Dom, structural: bool, compute: impl FnOnce() -> Vec<NodeId>) {
+        let version = dom.version();
+        if self.version == Some(version) {
+            return;
+        }
+        if structural
+            && let Some(old) = self.version
+            && dom.changes_since(old).is_some_and(|changes| {
+                changes
+                    .iter()
+                    .all(|(_, c)| matches!(c, rustomium_dom::DomChange::Data(_)))
+            })
+        {
+            self.version = Some(version);
+            return;
+        }
+        self.items = compute();
+        self.version = Some(version);
+    }
+}
+
+impl ListKind {
+    /// Whether membership depends only on the tree (see [`Cache::refresh`]).
+    fn structural(&self) -> bool {
+        matches!(self, ListKind::ChildNodes(_))
+    }
+}
+
+impl CollectionKind {
+    /// Whether membership depends only on the tree (see [`Cache::refresh`]).
+    fn structural(&self) -> bool {
+        matches!(
+            self,
+            CollectionKind::Children(_)
+                | CollectionKind::TagName(..)
+                | CollectionKind::TagNameNs(..)
+                | CollectionKind::Html(_, _, None)
+        )
+    }
+}
+
 /// Payload of `NodeList` objects.
 #[derive(Debug)]
 pub struct NodeListData {
@@ -226,24 +273,19 @@ fn items(vm: &Vm, o: ObjRef) -> Option<Vec<NodeId>> {
     let h = vm.host_data(o)?;
     let env = crate::state::env(vm);
     let dom = env.dom.borrow();
-    let version = dom.version();
     if let Some(l) = h.payload::<NodeListData>() {
         if let ListKind::Static(v) = &l.kind {
             return Some(v.clone());
         }
         let mut c = l.cache.borrow_mut();
-        if c.version != Some(version) {
-            c.items = list_items(&dom, &l.kind);
-            c.version = Some(version);
-        }
+        c.refresh(&dom, l.kind.structural(), || list_items(&dom, &l.kind));
         return Some(c.items.clone());
     }
     if let Some(l) = h.payload::<CollectionData>() {
         let mut c = l.cache.borrow_mut();
-        if c.version != Some(version) {
-            c.items = collection_items(&dom, &l.kind);
-            c.version = Some(version);
-        }
+        c.refresh(&dom, l.kind.structural(), || {
+            collection_items(&dom, &l.kind)
+        });
         return Some(c.items.clone());
     }
     None
@@ -256,25 +298,18 @@ fn item_and_len(vm: &Vm, o: ObjRef, i: Option<u32>) -> (Option<NodeId>, u32) {
     };
     let env = crate::state::env(vm);
     let dom = env.dom.borrow();
-    let version = dom.version();
     let cache = if let Some(l) = h.payload::<NodeListData>() {
         if let ListKind::Static(v) = &l.kind {
             return (i.and_then(|i| v.get(i as usize).copied()), v.len() as u32);
         }
-        let mut c = l.cache.borrow_mut();
-        if c.version != Some(version) {
-            c.items = list_items(&dom, &l.kind);
-            c.version = Some(version);
-        }
-        drop(c);
+        l.cache
+            .borrow_mut()
+            .refresh(&dom, l.kind.structural(), || list_items(&dom, &l.kind));
         &l.cache
     } else if let Some(l) = h.payload::<CollectionData>() {
-        let mut c = l.cache.borrow_mut();
-        if c.version != Some(version) {
-            c.items = collection_items(&dom, &l.kind);
-            c.version = Some(version);
-        }
-        drop(c);
+        l.cache.borrow_mut().refresh(&dom, l.kind.structural(), || {
+            collection_items(&dom, &l.kind)
+        });
         &l.cache
     } else {
         return (None, 0);

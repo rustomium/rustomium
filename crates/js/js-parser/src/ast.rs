@@ -72,6 +72,19 @@ fn id(len: usize) -> u32 {
 }
 
 impl Ast {
+    /// Empty arenas sized for about `source_len` bytes of source (minified
+    /// code has about one expression per 7 bytes), so large scripts do not
+    /// copy their arenas while they grow.
+    pub(crate) fn with_capacity_for(source_len: usize) -> Ast {
+        Ast {
+            exprs: Vec::with_capacity(source_len / 8),
+            stmts: Vec::with_capacity(source_len / 128),
+            pats: Vec::with_capacity(source_len / 64),
+            functions: Vec::with_capacity(source_len / 1024),
+            classes: Vec::new(),
+        }
+    }
+
     pub(crate) fn expr(&mut self, span: Span, kind: ExprKind) -> ExprId {
         let i = ExprId(id(self.exprs.len()));
         self.exprs.push(Expr { span, kind });

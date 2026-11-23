@@ -210,7 +210,7 @@ impl Vm {
             Ok(p) => p,
             Err(e) => return Err(self.throw_error(ErrorType::Syntax, &e.describe(source))),
         };
-        let (code, info) = match oxide_js_bytecode::compile_module(&program, Rc::from(source)) {
+        let (code, info) = match oxide_js_bytecode::compile_module_lazy(program, Rc::from(source)) {
             Ok(r) => r,
             Err(e) => return Err(self.throw_error(ErrorType::Syntax, &e.message)),
         };

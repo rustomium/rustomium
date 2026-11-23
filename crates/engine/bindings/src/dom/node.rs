@@ -298,24 +298,10 @@ pub fn get_element_by_id(vm: &Vm, this: NodeId, id: &str) -> Option<NodeId> {
             .skip(1)
             .find(|&n| dom.element(n).is_some() && dom.get_attribute(n, "id") == Some(id));
     }
-    // Documents: an id map rebuilt only when the DOM changed, so repeated
-    // lookups are not quadratic.
-    let version = dom.version();
+    // Documents: an id map kept across DOM changes that cannot affect it,
+    // so repeated lookups are not quadratic.
     let mut cache = env.id_cache.borrow_mut();
-    let valid = matches!(&*cache, Some((v, root, _)) if *v == version && *root == this);
-    if !valid {
-        let mut map = std::collections::HashMap::new();
-        for n in dom.descendants(this) {
-            if let Some(e) = dom.element(n)
-                && let Some(v) = e.attribute("id")
-                && !v.is_empty()
-            {
-                map.entry(v.to_owned()).or_insert(n);
-            }
-        }
-        *cache = Some((version, this, map));
-    }
-    cache.as_ref().and_then(|(_, _, m)| m.get(id).copied())
+    crate::dom::idmap::lookup(&mut cache, &dom, this, crate::dom::idmap::id_keys, id)
 }
 
 fn is_equal_node(dom: &Dom, a: NodeId, b: NodeId) -> bool {

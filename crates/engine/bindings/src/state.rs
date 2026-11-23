@@ -2,7 +2,7 @@
 //! through [`oxide_js::vm::Vm::embedder`].
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use oxide_js::vm::{JsResult, Value, Vm};
@@ -237,8 +237,8 @@ pub struct LoopState {
     pub script_realms: Vec<(String, oxide_js::vm::RealmId)>,
 }
 
-/// The `getElementById` cache: (DOM version, root, id → first element).
-pub(crate) type IdCache = Option<(u64, NodeId, HashMap<String, NodeId>)>;
+/// The `getElementById` cache (see [`crate::dom::idmap`]).
+pub(crate) type IdCache = Option<crate::dom::idmap::IdMap>;
 
 /// The binding state of one JS runtime: the DOM arena, the windows and
 /// event-loop data.

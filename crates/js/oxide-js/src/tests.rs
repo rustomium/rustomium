@@ -512,3 +512,176 @@ RegExp.input = "zz"; print(RegExp.$_, RegExp.lastMatch);
         assert_eq!(run(src), *expected, "case {name}");
     }
 }
+
+/// Function bodies are compiled on their first call (`LazyCode`): the
+/// behaviour must be that of eager compilation, for every kind of function.
+#[test]
+fn lazily_compiled_functions() {
+    assert_eq!(
+        run(r#"
+function unused() { return undefinedVariable.x; }
+function add(a, b = 2) { return a + b; }
+var made = [1, 2, 3].map(function (i) { return function () { return i * 10; }; });
+class A { constructor(x) { this.x = x; } get twice() { return this.x * 2; } static s() { return 's'; } *g() { yield this.x; } }
+class B extends A { constructor() { super(7); } m() { return super.twice; } }
+async function af() { return 'af'; }
+const arrow = (x) => () => x + 1;
+print(add.length, add.name, add(1), add.toString());
+print(made.map(f => f()).join(), made[0] !== made[1]);
+let b = new B(); print(b.x, b.twice, b.m(), A.s(), [...b.g()].join());
+af().then(v => print(v));
+print(arrow(1)(), typeof unused, unused.length);
+function rec(n) { return n ? rec(n - 1) + 1 : 0 } print(rec(50));
+var o = { get p() { return 'getter'; }, set p(v) { this.q = v; }, ['c' + 1]() { return 'computed'; } };
+o.p = 5; print(o.p, o.q, o.c1(), o.c1.name);
+function outer() { var hidden = 'closure'; return { get: () => hidden, set: (v) => { hidden = v; } }; }
+var acc = outer(); acc.set('changed'); print(acc.get());
+print(new Function('a', 'return function inner() { return a * 3; }')(5)());
+print(eval('(function () { return function () { return "from eval"; }; })')()());
+"#),
+        [
+            "1 add 3 function add(a, b = 2) { return a + b; }",
+            "10,20,30 true",
+            "7 14 14 s 7",
+            "2 function 0",
+            "50",
+            "getter 5 computed c1",
+            "changed",
+            "15",
+            "from eval",
+            "af",
+        ]
+    );
+}
+
+/// Scripts, `eval` code and dynamic functions with the same source reuse
+/// their compiled code, without observable differences.
+#[test]
+fn code_cache_reuses_code_without_observable_sharing() {
+    let mut rt = Runtime::new();
+    let hits = |rt: &Runtime| rt.vm().code_cache_hits();
+    let h0 = hits(&rt);
+    rt.eval_script("var n = (typeof n === 'number' ? n : 0) + 1;", "a.js")
+        .unwrap();
+    rt.eval_script("var n = (typeof n === 'number' ? n : 0) + 1;", "b.js")
+        .unwrap();
+    assert_eq!(hits(&rt), h0, "code is cached when compiled a second time");
+    rt.eval_script("var n = (typeof n === 'number' ? n : 0) + 1;", "c.js")
+        .unwrap();
+    assert_eq!(rt.eval_as::<f64>("n").unwrap(), 3.0);
+    assert_eq!(hits(&rt), h0 + 1, "the third run reuses the code");
+
+    // Same eval source: fresh functions each time, same code.
+    let h1 = hits(&rt);
+    assert_eq!(
+        rt.eval_to_string(
+            "var src = '(function (x) { return x + 1; })'; var fs = [];\
+             for (var i = 0; i < 3; i++) fs.push(eval(src));\
+             String([fs[0] !== fs[2], fs[0](1), fs[2](2)])",
+            "c.js"
+        )
+        .unwrap(),
+        "\"true,2,3\""
+    );
+    assert!(hits(&rt) > h1);
+
+    // Private names visible to a direct eval belong to its class.
+    assert_eq!(
+        rt.eval_to_string(
+            "class P { #x = 'p'; m(s) { return eval(s); } }\
+             class Q { #x = 'q'; m(s) { return eval(s); } }\
+             var r = [new P().m('this.#x'), new Q().m('this.#x'), new P().m('this.#x')];\
+             try { new P().m.call(new Q(), 'this.#x'); r.push('no error'); } catch (e) { r.push(e.name); }\
+             String(r)",
+            "p.js"
+        )
+        .unwrap(),
+        "\"p,q,p,TypeError\""
+    );
+
+    // Direct evals of the same text in strict and sloppy code differ.
+    assert_eq!(
+        rt.eval_to_string(
+            "var s = 'typeof this';\
+             function sloppy() { return eval(s); }\
+             function strict() { 'use strict'; return eval(s); }\
+             [sloppy(), strict(), sloppy(), strict()].join()",
+            "d.js"
+        )
+        .unwrap(),
+        "\"object,undefined,object,undefined\""
+    );
+
+    // Tagged templates have a template object per site: never shared.
+    assert_eq!(
+        rt.eval_to_string(
+            "var last; function tag(t) { last = t; } var d = [], ind = [];\
+             for (var i = 0; i < 3; i++) { eval('tag`x`'); d.push(last); (0, eval)('tag`y`'); ind.push(last); }\
+             String([d[0] !== d[1] && d[1] !== d[2] && ind[1] !== ind[2], d[2] !== ind[2]])",
+            "e.js"
+        )
+        .unwrap(),
+        "\"true,true\""
+    );
+
+    // Template objects of dynamic functions are not shared either.
+    assert_eq!(
+        rt.eval_to_string(
+            "var ts = []; for (var i = 0; i < 3; i++) ts.push(Function('return ((t) => t)`z`')());\
+             String(ts[0] !== ts[1] && ts[1] !== ts[2])",
+            "t.js"
+        )
+        .unwrap(),
+        "\"true\""
+    );
+
+    // Dynamic functions: the parameter/body split is part of the key, so an
+    // invalid split never reuses a valid one's code.
+    assert_eq!(
+        rt.eval_to_string(
+            "var gs = []; for (var i = 0; i < 3; i++) gs.push(Function('a', 'return a'));\
+             var r = [gs[1] !== gs[2], gs[1](4), gs[2](5)];\
+             try { Function('a) { return a; } (function (', ''); r.push('no error'); } catch (e) { r.push(e.name); }\
+             try { Function('/*', '*/){'); r.push('no error'); } catch (e) { r.push(e.name); }\
+             String(r)",
+            "f.js"
+        )
+        .unwrap(),
+        "\"true,4,5,SyntaxError,SyntaxError\""
+    );
+
+    // Disabled: nothing is reused.
+    rt.vm_mut().set_code_cache(false);
+    let h2 = hits(&rt);
+    rt.eval_script("var m = 1;", "g.js").unwrap();
+    rt.eval_script("var m = 1;", "h.js").unwrap();
+    assert_eq!(hits(&rt), h2);
+}
+
+/// RegExp objects with the same source and flags share the compiled
+/// pattern; their state (`lastIndex`, realm, legacy statics) stays separate.
+#[test]
+fn regexp_pattern_cache() {
+    assert_eq!(
+        run(r#"
+var a = new RegExp('(?<w>[a-z]+)([0-9])', 'gi'), b = new RegExp('(?<w>[a-z]+)([0-9])', 'gi');
+print(a !== b, a.exec('xx AB1 cd2').groups.w, a.lastIndex, b.lastIndex, b.exec('Zz9')[2]);
+print(new RegExp('a', 'i').test('A'), new RegExp('a').test('A'), new RegExp('a', 'i').test('A'));
+var c = /q/; c.compile('[0-9]+', 'g'); print(c.source, c.flags, 'x12y3'.match(c).join());
+for (var i = 0; i < 3; i++) print(new RegExp('^' + i + '$').test(String(i)));
+try { new RegExp('('); } catch (e) { print(e.name); } try { new RegExp('('); } catch (e) { print(e.name); }
+print(/[K]/i.test('k'), /[K]/ui.test('k'), /[^a-z]/i.test('K'), /[à-ÿ]/i.test('À'));
+"#),
+        [
+            "true AB 6 0 9",
+            "true false true",
+            "[0-9]+ g 12,3",
+            "true",
+            "true",
+            "true",
+            "SyntaxError",
+            "SyntaxError",
+            "false true false true",
+        ]
+    );
+}

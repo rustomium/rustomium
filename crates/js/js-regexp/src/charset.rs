@@ -181,24 +181,29 @@ pub(crate) fn canonicalize(c: u32, unicode: bool) -> u32 {
     }
 }
 
-fn canon_table(unicode: bool) -> impl Iterator<Item = (u32, u32)> {
-    let a = unicode.then(|| CASE_FOLD.iter().copied());
-    let b = (!unicode).then(|| {
-        UPPER_CANON
-            .iter()
-            .map(|&(f, t)| (u32::from(f), u32::from(t)))
-    });
-    a.into_iter().flatten().chain(b.into_iter().flatten())
-}
-
 /// `{ Canonicalize(a) | a ∈ set } ∪ set`: testing `Canonicalize(ch)` for
 /// membership in this set answers "is there a member `a` with
 /// `Canonicalize(a) = Canonicalize(ch)`" (the mapping is idempotent).
 pub(crate) fn close_over_case(set: &CharSet, unicode: bool) -> CharSet {
+    // Both tables are sorted by source code point: visit only the entries
+    // inside the set's ranges (a scan of the whole table per class made
+    // case-insensitive patterns with many classes slow to compile).
     let mut extra = Vec::new();
-    for (f, t) in canon_table(unicode) {
-        if set.contains(f) {
-            extra.push((t, t));
+    for &(a, b) in set.ranges() {
+        if unicode {
+            let i = CASE_FOLD.partition_point(|&(f, _)| f < a);
+            for &(f, t) in CASE_FOLD[i..].iter().take_while(|&&(f, _)| f <= b) {
+                debug_assert!(set.contains(f));
+                extra.push((t, t));
+            }
+        } else {
+            let i = UPPER_CANON.partition_point(|&(f, _)| u32::from(f) < a);
+            for &(_, t) in UPPER_CANON[i..]
+                .iter()
+                .take_while(|&&(f, _)| u32::from(f) <= b)
+            {
+                extra.push((u32::from(t), u32::from(t)));
+            }
         }
     }
     if extra.is_empty() {
@@ -321,6 +326,43 @@ pub(crate) fn property(name: &str, value: Option<&str>) -> Property {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `close_over_case` visits only the table entries inside the set; it
+    /// must agree with a scan of the whole table.
+    #[test]
+    fn close_over_case_matches_full_scan() {
+        let sets = [
+            CharSet::range(0x61, 0x7A),
+            CharSet::from_ranges(vec![(0x30, 0x39), (0x41, 0x5A), (0xC0, 0x24F)]),
+            CharSet::from_ranges(vec![(0x0, 0x40), (0x3A0, 0x3FF), (0x10400, 0x1044F)]),
+            CharSet::range(0, MAX_CP),
+            CharSet::from_ranges(vec![(0x212A, 0x212A), (0x17F, 0x17F)]),
+        ];
+        for unicode in [false, true] {
+            for set in &sets {
+                let mut extra = Vec::new();
+                let table: Vec<(u32, u32)> = if unicode {
+                    CASE_FOLD.to_vec()
+                } else {
+                    UPPER_CANON
+                        .iter()
+                        .map(|&(f, t)| (u32::from(f), u32::from(t)))
+                        .collect()
+                };
+                for (f, t) in table {
+                    if set.contains(f) {
+                        extra.push((t, t));
+                    }
+                }
+                let expected = set.union(&CharSet::from_ranges(extra));
+                assert_eq!(
+                    close_over_case(set, unicode).ranges(),
+                    expected.ranges(),
+                    "unicode {unicode}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn set_ops() {

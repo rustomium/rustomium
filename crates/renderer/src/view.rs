@@ -282,7 +282,7 @@ impl ViewHost for RendererView {
     ) -> Vec<(String, String)> {
         self.engine
             .borrow_mut()
-            .computed_style_with(dom, document, node, pseudo, false)
+            .computed_style_with(dom, document, node, pseudo, false, true)
     }
 
     fn computed_style_property(

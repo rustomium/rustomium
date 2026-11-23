@@ -20,7 +20,9 @@ pub mod string;
 
 pub use code::{CodeBlock, Constant, Insn};
 pub use compiler::{
-    CompileError, ModuleExport, ModuleImport, ModuleInfo, ModuleRequest, bigint_literal_to_decimal,
-    compile_eval, compile_function_body, compile_module, compile_script, number_to_string,
+    CompileError, LazyCode, ModuleExport, ModuleImport, ModuleInfo, ModuleRequest,
+    bigint_literal_to_decimal, compile_eval, compile_eval_lazy, compile_function_body,
+    compile_function_body_lazy, compile_module, compile_module_lazy, compile_script,
+    compile_script_lazy, number_to_string,
 };
 pub use string::JsStr;

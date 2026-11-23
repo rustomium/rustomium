@@ -53,6 +53,44 @@ iteration; see the README's testbench section for the comparison with Chrome).
 - GC: collections start when the allocations since the last one reach twice the live cell count
   (was once), halving collection work for programs with large live heaps.
 
+### Page-load script time
+
+Real pages run mostly run-once code, so the JIT did not shorten their script time; a sampling
+profile of page loads (ansa.it, microsoft.com, github.com, Wikipedia, apple.com) showed where it
+went instead: parsing and bytecode compilation (a quarter of ansa.it's script time, almost all
+of github.com's), garbage collection, `new RegExp`, and DOM queries that walk the document.
+`cargo xtask bench loadtime` (recorded corpus, medians of 3 interleaved runs against the
+previous build, together with the browser-side changes of the same round: fewer collections
+between tasks and DOM indexes kept across unrelated changes) measures script time 2056 → 1532 ms
+on ansa.it, 1474 → 857 ms on microsoft.com, 168 → 71 ms on github.com's home page, 118 → 55 ms
+on a GitHub repository page, 196 → 133 ms on BBC News, 151 → 81 ms on ti.com, 39 → 20 ms on
+MDN, 167 → 143 ms on Wikipedia and 199 → 149 ms on apple.com; on the live sites (3 runs) ansa.it
+4.2 → 3.4 s and github.com 1.32 → 1.08 s. The peak memory of a page load grows by up to 15 %
+(syntax trees kept for lazy compilation, cached code, fewer collections).
+
+- Lazy compilation: scripts, modules, `eval` code and dynamic functions are compiled with stubs
+  for their nested functions (`oxide_js_bytecode::LazyCode`); a body is compiled on its first
+  call from the syntax tree and scope analysis kept for the program, and shared by every
+  closure of that function. Functions that never run (most of a bundle during page load) are
+  never compiled. `OXJS_LAZY_COMPILE=0` compiles eagerly.
+- Code cache: scripts, `eval` code (per call-site context) and `Function` bodies whose source
+  text is compiled a second time are cached in the agent and reused from then on (16 MB of
+  source at most; `Vm::set_code_cache`, `OXJS_CODE_CACHE=0`). Iframe realms reuse the
+  embedder's preludes, and code rebuilt from the same string keeps its JIT code. Code with
+  tagged templates is not cached (template objects belong to their site).
+- Compiler: scopes with many bindings (minified bundles declare thousands of names in one
+  function) find names through a hash index instead of a linear scan, and the compiler's and
+  resolver's tables use the fast hasher (compiling github.com's 2.3 MB bundle: 75 → 46 ms
+  eagerly, 16 ms lazily).
+- Parser: arenas are sized from the source length and each atom is allocated once.
+- `RegExp`: compiled patterns are shared by every RegExp object with the same source and flags
+  (up to 512 per thread; `new RegExp` in a loop or a helper compiled the same pattern again
+  each time), and case-insensitive classes are closed over case from the table entries in the
+  class's ranges only (a scan of the whole case table per class made such patterns slow to
+  compile: 29% of microsoft.com's script time).
+- `Number.prototype.toString(radix)` uses 128-bit fixed point instead of big integers when the
+  value allows (`Math.random().toString(36)`), with the same digits.
+
 ### Baseline JIT (on by default)
 
 The Cranelift baseline JIT (decision D-07) in the new crate `oxide-js-jit`, the default
@@ -157,3 +195,14 @@ add 76 ms of script time to the Wikipedia article.
   interpreter recognize the built-in array iterator.
 - `JsStr::addr`, `JsStr::from_unit`, `Shapes::transition_to` / `lookup_transition`,
   `PropertyMap::from_shape` / `push_shaped` / `slot` / dictionary accessors are new.
+- Lazy compilation: `oxide_js_bytecode::compile_script_lazy`, `compile_eval_lazy`,
+  `compile_function_body_lazy` and `compile_module_lazy` take the `Program` by value;
+  `CodeBlock::lazy` marks a stub (no instructions, `JitInfo::FAILED`) and holds its
+  `LazyCode`. The VM compiles stubs where it pushes a function's frame
+  (`Vm::compile_lazy`). The eager `compile_*` functions are unchanged.
+- `scope::Resolution` uses the fast hasher for its maps; `Scope::find` uses an index for scopes
+  with more than 12 bindings (bindings are only added through the resolver).
+- `oxide_js_parser::atom::Interner` stores each string once as `Rc<[u16]>`, so `Program` is no
+  longer `Send`.
+- `Vm::set_code_cache`, `Vm::code_cache_hits`, `Vm::heap_allocated_since_gc` and
+  `Vm::heap_collections` are new.

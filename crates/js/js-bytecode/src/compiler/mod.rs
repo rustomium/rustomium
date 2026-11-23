@@ -11,11 +11,12 @@
 mod class;
 mod expr;
 mod func;
+mod lazy;
 mod module;
 mod pattern;
 mod stmt;
 
-use std::collections::HashMap;
+use crate::hash::FastHashMap as HashMap;
 use std::rc::Rc;
 
 use oxide_js_parser::Program;
@@ -28,6 +29,7 @@ use crate::code::{
 use crate::scope::{BindName, Resolution, ScopeType, TopLevel, resolve};
 use crate::string::JsStr;
 
+pub use lazy::LazyCode;
 pub use module::{
     ModuleExport, ModuleImport, ModuleInfo, ModuleRequest, bigint_literal_to_decimal,
     number_to_string,
@@ -163,8 +165,8 @@ impl FuncState {
             is_generator: false,
             insns: Vec::new(),
             consts: Vec::new(),
-            string_consts: HashMap::new(),
-            number_consts: HashMap::new(),
+            string_consts: HashMap::default(),
+            number_consts: HashMap::default(),
             handlers: Vec::new(),
             labels: Vec::new(),
             fixups: Vec::new(),
@@ -172,7 +174,7 @@ impl FuncState {
             max_reg: 0,
             ics: 0,
             scope,
-            binding_regs: HashMap::new(),
+            binding_regs: HashMap::default(),
             env_depth: 0,
             control: Vec::new(),
             completion: None,
@@ -204,7 +206,10 @@ static NEXT_SITE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 pub(crate) struct Compiler<'a> {
     ast: &'a Ast,
     atoms: &'a Interner,
-    res: Resolution,
+    res: &'a Resolution,
+    /// The program kept for lazily compiled functions (`None`: nested
+    /// functions are compiled with their parent).
+    unit: Option<Rc<lazy::Unit>>,
     source: Rc<str>,
     fs: FuncState,
     top: TopLevel,
@@ -222,7 +227,8 @@ fn err(msg: impl Into<String>) -> CompileError {
     }
 }
 
-/// Compiles a classic script.
+/// Compiles a classic script (every function body with it; see
+/// [`compile_script_lazy`]).
 pub fn compile_script(program: &Program, source: Rc<str>) -> CResult<Rc<CodeBlock>> {
     let res = resolve(
         &program.ast,
@@ -231,9 +237,31 @@ pub fn compile_script(program: &Program, source: Rc<str>) -> CResult<Rc<CodeBloc
         program.strict,
         &[],
     );
-    let mut c = Compiler::new(program, res, source, TopLevel::Script, CodeKind::Script);
+    let mut c = Compiler::new(program, &res, source, TopLevel::Script, CodeKind::Script);
     c.script_body(&program.body)?;
     Ok(c.finish_function(JsStr::empty(), 0, (0, program.span.end), false))
+}
+
+/// Compiles a classic script; nested function bodies are compiled on their
+/// first call (see [`LazyCode`]).
+pub fn compile_script_lazy(program: Program, source: Rc<str>) -> CResult<Rc<CodeBlock>> {
+    let res = resolve(
+        &program.ast,
+        &program.body,
+        TopLevel::Script,
+        program.strict,
+        &[],
+    );
+    let unit = Rc::new(lazy::Unit {
+        program,
+        res,
+        source,
+        top: TopLevel::Script,
+        eval_ctx: Rc::default(),
+    });
+    let mut c = Compiler::for_unit(&unit, CodeKind::Script);
+    c.script_body(&unit.program.body)?;
+    Ok(c.finish_function(JsStr::empty(), 0, (0, unit.program.span.end), false))
 }
 
 /// Compiles direct or indirect eval code. `strict` is the strictness of the
@@ -253,7 +281,7 @@ pub fn compile_eval(
     );
     let mut c = Compiler::new(
         program,
-        res,
+        &res,
         source,
         TopLevel::Eval { strict },
         CodeKind::Eval,
@@ -264,6 +292,33 @@ pub fn compile_eval(
     Ok(c.finish_function(JsStr::empty(), 0, (0, program.span.end), false))
 }
 
+/// [`compile_eval`] with lazily compiled nested functions.
+pub fn compile_eval_lazy(
+    program: Program,
+    source: Rc<str>,
+    strict: bool,
+    ctx: Rc<crate::code::EvalInfo>,
+) -> CResult<Rc<CodeBlock>> {
+    let res = resolve(
+        &program.ast,
+        &program.body,
+        TopLevel::Eval { strict },
+        strict,
+        &[],
+    );
+    let unit = Rc::new(lazy::Unit {
+        program,
+        res,
+        source,
+        top: TopLevel::Eval { strict },
+        eval_ctx: ctx,
+    });
+    let mut c = Compiler::for_unit(&unit, CodeKind::Eval);
+    c.fs.strict = strict;
+    c.eval_body(&unit.program.body, strict)?;
+    Ok(c.finish_function(JsStr::empty(), 0, (0, unit.program.span.end), false))
+}
+
 /// Compiles the single function expression of a program produced for
 /// `new Function(…)` / `GeneratorFunction(…)` etc. Returns the function's code.
 pub fn compile_function_body(
@@ -272,25 +327,63 @@ pub fn compile_function_body(
     func: FuncId,
 ) -> CResult<Rc<CodeBlock>> {
     let res = resolve(&program.ast, &[], TopLevel::Script, false, &[func]);
-    let mut c = Compiler::new(program, res, source, TopLevel::Script, CodeKind::Script);
-    c.compile_function(func, Some(JsStr::from("anonymous")))
+    let mut c = Compiler::new(program, &res, source, TopLevel::Script, CodeKind::Script);
+    c.compile_function_now(func, Some(JsStr::from("anonymous")), None)
+}
+
+/// [`compile_function_body`] with lazily compiled nested functions.
+pub fn compile_function_body_lazy(
+    program: Program,
+    source: Rc<str>,
+    func: FuncId,
+) -> CResult<Rc<CodeBlock>> {
+    let res = resolve(&program.ast, &[], TopLevel::Script, false, &[func]);
+    let unit = Rc::new(lazy::Unit {
+        program,
+        res,
+        source,
+        top: TopLevel::Script,
+        eval_ctx: Rc::default(),
+    });
+    let mut c = Compiler::for_unit(&unit, CodeKind::Script);
+    c.compile_function_now(func, Some(JsStr::from("anonymous")), None)
 }
 
 /// Compiles a module. Returns the body code and the module's static
 /// import/export information.
 pub fn compile_module(program: &Program, source: Rc<str>) -> CResult<(Rc<CodeBlock>, ModuleInfo)> {
     let res = resolve(&program.ast, &program.body, TopLevel::Module, true, &[]);
-    let mut c = Compiler::new(program, res, source, TopLevel::Module, CodeKind::Module);
+    let mut c = Compiler::new(program, &res, source, TopLevel::Module, CodeKind::Module);
     c.fs.strict = true;
     let info = c.module_body(&program.body)?;
     let code = c.finish_function(JsStr::empty(), 0, (0, program.span.end), false);
     Ok((code, info))
 }
 
+/// [`compile_module`] with lazily compiled nested functions.
+pub fn compile_module_lazy(
+    program: Program,
+    source: Rc<str>,
+) -> CResult<(Rc<CodeBlock>, ModuleInfo)> {
+    let res = resolve(&program.ast, &program.body, TopLevel::Module, true, &[]);
+    let unit = Rc::new(lazy::Unit {
+        program,
+        res,
+        source,
+        top: TopLevel::Module,
+        eval_ctx: Rc::default(),
+    });
+    let mut c = Compiler::for_unit(&unit, CodeKind::Module);
+    c.fs.strict = true;
+    let info = c.module_body(&unit.program.body)?;
+    let code = c.finish_function(JsStr::empty(), 0, (0, unit.program.span.end), false);
+    Ok((code, info))
+}
+
 impl<'a> Compiler<'a> {
     fn new(
         program: &'a Program,
-        res: Resolution,
+        res: &'a Resolution,
         source: Rc<str>,
         top: TopLevel,
         kind: CodeKind,
@@ -300,6 +393,7 @@ impl<'a> Compiler<'a> {
             ast: &program.ast,
             atoms: &program.atoms,
             res,
+            unit: None,
             source,
             fs: FuncState::new(kind, strict, 0),
             top,
@@ -308,6 +402,23 @@ impl<'a> Compiler<'a> {
             lexical_init: false,
             eval_ctx: Rc::default(),
         }
+    }
+
+    /// A compiler for `unit` whose nested functions are compiled lazily
+    /// (unless `OXJS_LAZY_COMPILE=0`).
+    fn for_unit(unit: &'a Rc<lazy::Unit>, kind: CodeKind) -> Self {
+        let mut c = Compiler::new(
+            &unit.program,
+            &unit.res,
+            unit.source.clone(),
+            unit.top,
+            kind,
+        );
+        if lazy::enabled() {
+            c.unit = Some(unit.clone());
+        }
+        c.eval_ctx = unit.eval_ctx.clone();
+        c
     }
 
     fn check_stack(&self) -> CResult<()> {
@@ -492,6 +603,7 @@ impl<'a> Compiler<'a> {
             is_constructor,
             has_fields: false,
             jit: crate::code::JitInfo::default(),
+            lazy: None,
         })
     }
 

@@ -23,7 +23,89 @@ impl Compiler<'_> {
         self.compile_function_span(fid, name, None)
     }
 
+    /// Compiles a function, or makes a stub that compiles it on its first
+    /// call when this compiler keeps its program (see [`super::lazy`]).
     pub(super) fn compile_function_span(
+        &mut self,
+        fid: FuncId,
+        name: Option<JsStr>,
+        span_override: Option<(u32, u32)>,
+    ) -> CResult<Rc<CodeBlock>> {
+        match &self.unit {
+            Some(unit) => {
+                let lazy = super::LazyCode::new(unit.clone(), fid, name.clone(), span_override);
+                Ok(self.function_stub(fid, name, span_override, lazy))
+            }
+            None => self.compile_function_now(fid, name, span_override),
+        }
+    }
+
+    /// The name, `length`, kind and `[[Construct]]`-ness of function `fid`.
+    fn function_header(&self, fid: FuncId, name: Option<JsStr>) -> (JsStr, u32, CodeKind, bool) {
+        let ast = self.ast;
+        let f = &ast[fid];
+        let kind = match f.kind {
+            FunctionKind::Normal => CodeKind::Normal,
+            FunctionKind::Arrow => CodeKind::Arrow,
+            FunctionKind::Method => CodeKind::Method,
+            FunctionKind::Getter => CodeKind::Getter,
+            FunctionKind::Setter => CodeKind::Setter,
+            FunctionKind::ClassConstructor => CodeKind::ClassConstructor,
+            FunctionKind::DerivedConstructor => CodeKind::DerivedConstructor,
+        };
+        let name = name
+            .or_else(|| f.name.map(|n| self.atom_str(n.name)))
+            .unwrap_or_else(JsStr::empty);
+        let length = f
+            .params
+            .iter()
+            .take_while(|&&p| !matches!(ast[p].kind, PatKind::Assign { .. }))
+            .count() as u32;
+        let is_constructor = match f.kind {
+            FunctionKind::Normal => !f.is_async && !f.is_generator,
+            FunctionKind::ClassConstructor | FunctionKind::DerivedConstructor => true,
+            _ => false,
+        };
+        (name, length, kind, is_constructor)
+    }
+
+    /// A code block without instructions for function `fid`, compiled by
+    /// the VM through `lazy` on its first call.
+    fn function_stub(
+        &self,
+        fid: FuncId,
+        name: Option<JsStr>,
+        span_override: Option<(u32, u32)>,
+        lazy: super::LazyCode,
+    ) -> Rc<CodeBlock> {
+        let f = &self.ast[fid];
+        let (name, length, kind, is_constructor) = self.function_header(fid, name);
+        let jit = crate::code::JitInfo::default();
+        jit.state.set(crate::code::JitInfo::FAILED);
+        Rc::new(CodeBlock {
+            name,
+            kind,
+            strict: f.strict,
+            is_async: f.is_async,
+            is_generator: f.is_generator,
+            length,
+            insns: Vec::new(),
+            consts: Vec::new(),
+            handlers: Vec::new(),
+            num_regs: 0,
+            ics: Box::default(),
+            source: self.source.clone(),
+            span: span_override.unwrap_or((f.span.start, f.span.end)),
+            positions: Box::default(),
+            is_constructor,
+            has_fields: false,
+            jit,
+            lazy: Some(Box::new(lazy)),
+        })
+    }
+
+    /// Compiles function `fid` now.
+    pub(super) fn compile_function_now(
         &mut self,
         fid: FuncId,
         name: Option<JsStr>,
@@ -50,19 +132,7 @@ impl Compiler<'_> {
         self.fs.is_generator = f.is_generator;
         self.fs.func = Some(fid);
         let result = self.function_body(fid, ps);
-        let name = name
-            .or_else(|| f.name.map(|n| self.atom_str(n.name)))
-            .unwrap_or_else(JsStr::empty);
-        let length = f
-            .params
-            .iter()
-            .take_while(|&&p| !matches!(ast[p].kind, PatKind::Assign { .. }))
-            .count() as u32;
-        let is_constructor = match f.kind {
-            FunctionKind::Normal => !f.is_async && !f.is_generator,
-            FunctionKind::ClassConstructor | FunctionKind::DerivedConstructor => true,
-            _ => false,
-        };
+        let (name, length, _, is_constructor) = self.function_header(fid, name);
         let span = span_override.unwrap_or((f.span.start, f.span.end));
         let code = match result {
             Ok(()) => Ok(self.finish_function(name, length, span, is_constructor)),

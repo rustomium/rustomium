@@ -23,6 +23,7 @@
 
 pub mod bigint;
 mod call;
+mod codecache;
 pub mod conv;
 mod envops;
 pub mod eval;

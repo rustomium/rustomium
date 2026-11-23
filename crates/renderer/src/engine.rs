@@ -163,8 +163,14 @@ pub(crate) struct Engine {
 #[derive(Default)]
 struct ComputedCache {
     key: Option<LayoutKey>,
-    entries: HashMap<(NodeId, u8, bool), HashMap<String, String>>,
+    /// Serialized values by (node, pseudo, laid out), and whether they
+    /// include the custom properties (serialized only once a `--*` name is
+    /// asked for: design systems define hundreds).
+    entries: HashMap<(NodeId, u8, bool), ComputedEntry>,
 }
+
+/// Serialized computed values and whether custom properties are included.
+type ComputedEntry = (HashMap<String, String>, bool);
 
 /// Most style + layout passes per layout for container queries.
 const MAX_CONTAINER_PASSES: u32 = 4;
@@ -1188,7 +1194,7 @@ impl Engine {
         node: NodeId,
         pseudo: Option<&str>,
     ) -> Vec<(String, String)> {
-        self.computed_style_with(dom, document, node, pseudo, true)
+        self.computed_style_with(dom, document, node, pseudo, true, true)
     }
 
     /// One value of [`Engine::computed_style_with`], from a cache of the
@@ -1213,13 +1219,15 @@ impl Engine {
         // Without `layout`, a current layout still gives used sizes.
         let laid_out = layout || (self.layout.is_some() && self.key == Some(key));
         let slot = (node, pseudo_slot, laid_out);
+        let custom = name.starts_with("--");
         if self.computed_cache.key == Some(key)
-            && let Some(map) = self.computed_cache.entries.get(&slot)
+            && let Some((map, with_custom)) = self.computed_cache.entries.get(&slot)
+            && (*with_custom || !custom)
         {
             return map.get(name).cloned();
         }
         let map: HashMap<String, String> = self
-            .computed_style_with(dom, document, node, pseudo, laid_out)
+            .computed_style_with(dom, document, node, pseudo, laid_out, custom)
             .into_iter()
             .collect();
         let value = map.get(name).cloned();
@@ -1227,14 +1235,15 @@ impl Engine {
             self.computed_cache.key = Some(key);
             self.computed_cache.entries.clear();
         }
-        self.computed_cache.entries.insert(slot, map);
+        self.computed_cache.entries.insert(slot, (map, custom));
         value
     }
 
     /// [`Engine::computed_style`]; without `layout` (the caller reads no
     /// layout-dependent value: `width`, `height`), a stale layout is not
     /// redone, only the styles, and `width` / `height` are the computed
-    /// values unless the layout is current anyway.
+    /// values unless the layout is current anyway. Custom properties are
+    /// included with `custom`.
     pub(crate) fn computed_style_with(
         &mut self,
         dom: &Dom,
@@ -1242,6 +1251,7 @@ impl Engine {
         node: NodeId,
         pseudo: Option<&str>,
         layout: bool,
+        custom: bool,
     ) -> Vec<(String, String)> {
         let laid_out = layout || (self.layout.is_some() && self.key == Some(self.key(dom)));
         let styles = if laid_out {
@@ -1253,7 +1263,7 @@ impl Engine {
         let Some(all) = styles else {
             return Vec::new();
         };
-        let custom = if pseudo.is_none() {
+        let custom = if pseudo.is_none() && custom {
             all.custom_properties(node)
         } else {
             Vec::new()

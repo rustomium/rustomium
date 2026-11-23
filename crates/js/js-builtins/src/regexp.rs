@@ -34,15 +34,39 @@ const LEGACY_SUBJECT: usize = 14;
 /// Per-exec backtracking budget of the matcher.
 const MATCH_BUDGET: u64 = 50_000_000;
 
-/// A compiled pattern plus derived data cached for `exec`.
+/// A compiled pattern plus derived data cached for `exec` (shared by
+/// every RegExp object with the same source and flags, see
+/// [`PATTERN_CACHE`]).
 #[derive(Debug)]
-struct Compiled {
+struct Pattern {
     re: Regex,
     /// Group name for each capture index (index 0 unused).
     names: Vec<Option<JsStr>>,
     has_groups: bool,
+}
+
+/// The matcher of a RegExp object.
+#[derive(Debug)]
+struct Compiled {
+    pat: Rc<Pattern>,
     /// `[[Realm]]` of the RegExp object (legacy features).
     realm: RealmId,
+}
+
+/// Patterns kept by [`PATTERN_CACHE`] (it is emptied when full).
+const PATTERN_CACHE_MAX: usize = 512;
+/// Patterns longer than this (UTF-16 units) are not cached.
+const PATTERN_CACHE_MAX_LEN: usize = 16 * 1024;
+
+thread_local! {
+    /// Compiled patterns by (source, flags): pages build the same RegExp
+    /// in loops (`new RegExp("(^|\s)" + cls + "(\s|$)")`) or in every
+    /// call of a helper; compiling a case-insensitive or Unicode pattern
+    /// is far more expensive than a lookup. The matcher is immutable, so
+    /// sharing it is unobservable.
+    static PATTERN_CACHE: std::cell::RefCell<
+        std::collections::HashMap<(JsStr, JsStr), Rc<Pattern>>,
+    > = std::cell::RefCell::default();
 }
 
 pub(crate) fn init(vm: &mut Vm) {
@@ -215,6 +239,16 @@ fn compile_pattern(vm: &mut Vm, pattern: &JsStr, flags: &JsStr) -> JsResult<Comp
             ));
         }
     };
+    let cacheable = pattern.len() <= PATTERN_CACHE_MAX_LEN;
+    if cacheable
+        && let Some(pat) =
+            PATTERN_CACHE.with(|c| c.borrow().get(&(pattern.clone(), flags.clone())).cloned())
+    {
+        return Ok(Compiled {
+            pat,
+            realm: vm.realm,
+        });
+    }
     vm.tick(pattern.len() as u64 / 8)?;
     let re = match Regex::new(pattern.units(), fl) {
         Ok(r) => r,
@@ -239,10 +273,22 @@ fn compile_pattern(vm: &mut Vm, pattern: &JsStr, flags: &JsStr) -> JsResult<Comp
             }
         }
     }
-    Ok(Compiled {
+    let pat = Rc::new(Pattern {
         re,
         names,
         has_groups,
+    });
+    if cacheable {
+        PATTERN_CACHE.with(|c| {
+            let mut c = c.borrow_mut();
+            if c.len() >= PATTERN_CACHE_MAX {
+                c.clear();
+            }
+            c.insert((pattern.clone(), flags.clone()), pat.clone());
+        });
+    }
+    Ok(Compiled {
+        pat,
         realm: vm.realm,
     })
 }
@@ -417,10 +463,12 @@ fn builtin_exec(vm: &mut Vm, r: ObjRef, s: &JsStr) -> JsResult<Value> {
     }
     let mut budget = MATCH_BUDGET;
     let res = if sticky {
-        comp.re
+        comp.pat
+            .re
             .match_at(s.units(), last_index as usize, &mut budget)
     } else {
-        comp.re
+        comp.pat
+            .re
             .find_from(s.units(), last_index as usize, &mut budget)
     };
     vm.tick((MATCH_BUDGET - budget) / 32)?;
@@ -442,7 +490,7 @@ fn builtin_exec(vm: &mut Vm, r: ObjRef, s: &JsStr) -> JsResult<Value> {
     if global || sticky {
         vm.set_prop(r, "lastIndex", Value::Number(end as f64), true)?;
     }
-    let n = comp.re.capture_count();
+    let n = comp.pat.re.capture_count();
     let mut values = Vec::with_capacity(n + 1);
     values.push(Value::String(s.slice(start, end)));
     for i in 1..=n {
@@ -457,9 +505,9 @@ fn builtin_exec(vm: &mut Vm, r: ObjRef, s: &JsStr) -> JsResult<Value> {
     let a = vm.new_array(values.clone());
     vm.define_value(a, "index", Value::Number(start as f64), attrs::WEC);
     vm.define_value(a, "input", Value::String(s.clone()), attrs::WEC);
-    let groups = if comp.has_groups {
+    let groups = if comp.pat.has_groups {
         let g = vm.new_object_with(None, ObjectKind::Ordinary);
-        fill_groups(vm, g, &comp.names, &values);
+        fill_groups(vm, g, &comp.pat.names, &values);
         Value::Object(g)
     } else {
         Value::Undefined
@@ -476,9 +524,9 @@ fn builtin_exec(vm: &mut Vm, r: ObjRef, s: &JsStr) -> JsResult<Value> {
             });
         }
         let ind = vm.new_array(pairs.clone());
-        let igroups = if comp.has_groups {
+        let igroups = if comp.pat.has_groups {
             let g = vm.new_object_with(None, ObjectKind::Ordinary);
-            fill_groups(vm, g, &comp.names, &pairs);
+            fill_groups(vm, g, &comp.pat.names, &pairs);
             Value::Object(g)
         } else {
             Value::Undefined

@@ -271,6 +271,9 @@ pub struct Vm {
     /// [`Vm::set_html_dda`]); while false, compiled code may treat every
     /// object as truthy and loosely unequal to `null` / `undefined`.
     pub(crate) html_dda_used: bool,
+    /// Compiled scripts, eval code and dynamic functions by source text
+    /// (see [`crate::codecache`]).
+    pub(crate) code_cache: crate::codecache::CodeCache,
 }
 
 impl std::fmt::Debug for Vm {
@@ -345,6 +348,7 @@ impl Vm {
             jit_pending: None,
             jit_roots_mark: 0,
             html_dda_used: false,
+            code_cache: crate::codecache::CodeCache::new(),
             jit_budget: i64::from(crate::interp::QUANTUM),
             jit_quantum: i64::from(crate::interp::QUANTUM),
             jit_running: 0,
@@ -414,6 +418,30 @@ impl Vm {
     /// Number of live heap cells.
     pub fn heap_live(&self) -> usize {
         self.heap.stats().live
+    }
+
+    /// Turns the cache of compiled code (scripts, `eval` code and dynamic
+    /// functions with the same source text reuse their bytecode) on or
+    /// off; it is on unless the environment variable `OXJS_CODE_CACHE` is
+    /// `0`.
+    pub fn set_code_cache(&mut self, on: bool) {
+        self.code_cache.set_enabled(on);
+    }
+
+    /// How many scripts, `eval` calls and dynamic functions reused cached
+    /// code (see [`Vm::set_code_cache`]).
+    pub fn code_cache_hits(&self) -> u64 {
+        self.code_cache.hits()
+    }
+
+    /// Number of garbage collections so far.
+    pub fn heap_collections(&self) -> usize {
+        self.heap.stats().collections
+    }
+
+    /// Number of heap cells allocated since the last collection.
+    pub fn heap_allocated_since_gc(&self) -> usize {
+        self.heap.stats().allocated_since_gc
     }
 
     // ------------------------------------------------------------ heap

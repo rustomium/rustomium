@@ -750,6 +750,10 @@ pub struct CodeBlock {
     pub has_fields: bool,
     /// Baseline-JIT counters and state (opaque to the compiler).
     pub jit: JitInfo,
+    /// A stub of a lazily compiled function: no instructions yet; the VM
+    /// runs [`crate::LazyCode::compile`]'s result instead (see
+    /// `compiler::lazy`).
+    pub lazy: Option<Box<crate::compiler::LazyCode>>,
 }
 
 impl CodeBlock {

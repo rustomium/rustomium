@@ -40,13 +40,24 @@ impl Vm {
     /// Parses, compiles and runs a classic script in `realm`. Returns the
     /// completion value.
     pub fn eval_script_in(&mut self, source: &str, realm: RealmId) -> Result<Value, ScriptError> {
-        let program = match oxide_js_parser::parse_script(source) {
-            Ok(p) => p,
-            Err(e) => return Err(ScriptError::Syntax(e.describe(source))),
-        };
-        let code = match oxide_js_bytecode::compile_script(&program, Rc::from(source)) {
-            Ok(c) => c,
-            Err(e) => return Err(ScriptError::Syntax(e.message)),
+        let code = match self.code_cache.script(source) {
+            Some(c) => c,
+            None => {
+                let program = match oxide_js_parser::parse_script(source) {
+                    Ok(p) => p,
+                    Err(e) => return Err(ScriptError::Syntax(e.describe(source))),
+                };
+                let text: Rc<str> = Rc::from(source);
+                let cacheable = crate::codecache::cacheable(&program);
+                let code = match oxide_js_bytecode::compile_script_lazy(program, text.clone()) {
+                    Ok(c) => c,
+                    Err(e) => return Err(ScriptError::Syntax(e.message)),
+                };
+                if cacheable {
+                    self.code_cache.insert_script(text, &code);
+                }
+                code
+            }
         };
         let script_id = self.scripts.len() as u32;
         let path: Rc<str> = match self.scripts.last() {
@@ -94,36 +105,11 @@ impl Vm {
         let Value::String(s) = src else {
             return Ok(src);
         };
-        let text = s.to_rust_string();
-        let opts = ParseOptions {
-            eval: Some(EvalContext {
-                strict: info.strict,
-                new_target: info.new_target,
-                super_prop: info.super_prop,
-                super_call: info.super_call,
-                in_field_init: info.in_field_init,
-                private_names: info
-                    .private_names
-                    .iter()
-                    .map(|n| n.to_rust_string().trim_start_matches('#').to_owned())
-                    .collect(),
-            }),
-            ..ParseOptions::default()
-        };
         self.check_stack()?;
-        let program = match oxide_js_parser::parse(&text, Goal::Script, &opts) {
-            Ok(p) => p,
-            Err(e) => return Err(self.syntax_error_value(&e.describe(&text))),
-        };
-        let strict = program.strict;
-        let code = match oxide_js_bytecode::compile_eval(
-            &program,
-            Rc::from(text.as_str()),
-            strict,
-            info.clone(),
-        ) {
-            Ok(c) => c,
-            Err(e) => return Err(self.syntax_error_value(&e.message)),
+        let site = crate::codecache::eval_site(Some(info));
+        let code = match self.code_cache.eval(&s, site) {
+            Some(c) => c,
+            None => self.compile_direct_eval(&s, info)?,
         };
         let f = &self.frames[fi];
         let n = code.num_regs as usize;
@@ -149,26 +135,81 @@ impl Vm {
         }
     }
 
+    /// Parses and compiles direct eval code for the call site `info` (and
+    /// caches it).
+    fn compile_direct_eval(
+        &mut self,
+        s: &JsStr,
+        info: &Rc<EvalInfo>,
+    ) -> JsResult<Rc<oxide_js_bytecode::CodeBlock>> {
+        let text = s.to_rust_string();
+        let opts = ParseOptions {
+            eval: Some(EvalContext {
+                strict: info.strict,
+                new_target: info.new_target,
+                super_prop: info.super_prop,
+                super_call: info.super_call,
+                in_field_init: info.in_field_init,
+                private_names: info
+                    .private_names
+                    .iter()
+                    .map(|n| n.to_rust_string().trim_start_matches('#').to_owned())
+                    .collect(),
+            }),
+            ..ParseOptions::default()
+        };
+        let program = match oxide_js_parser::parse(&text, Goal::Script, &opts) {
+            Ok(p) => p,
+            Err(e) => return Err(self.syntax_error_value(&e.describe(&text))),
+        };
+        let strict = program.strict;
+        let cacheable = crate::codecache::cacheable(&program);
+        let code = match oxide_js_bytecode::compile_eval_lazy(
+            program,
+            Rc::from(text.as_str()),
+            strict,
+            info.clone(),
+        ) {
+            Ok(c) => c,
+            Err(e) => return Err(self.syntax_error_value(&e.message)),
+        };
+        if cacheable {
+            self.code_cache
+                .insert_eval(s.clone(), Some(info.clone()), &code);
+        }
+        Ok(code)
+    }
+
     /// PerformEval for an indirect eval (`%eval%` called normally).
     pub fn indirect_eval(&mut self, src: &Value) -> JsResult<Value> {
         let Value::String(s) = src else {
             return Ok(src.clone());
         };
-        let text = s.to_rust_string();
         self.check_stack()?;
-        let program = match oxide_js_parser::parse_script(&text) {
-            Ok(p) => p,
-            Err(e) => return Err(self.syntax_error_value(&e.describe(&text))),
-        };
-        let strict = program.strict;
-        let code = match oxide_js_bytecode::compile_eval(
-            &program,
-            Rc::from(text.as_str()),
-            strict,
-            Rc::new(EvalInfo::default()),
-        ) {
-            Ok(c) => c,
-            Err(e) => return Err(self.syntax_error_value(&e.message)),
+        let code = match self.code_cache.eval(s, 0) {
+            Some(c) => c,
+            None => {
+                let text = s.to_rust_string();
+                let program = match oxide_js_parser::parse_script(&text) {
+                    Ok(p) => p,
+                    Err(e) => return Err(self.syntax_error_value(&e.describe(&text))),
+                };
+                let strict = program.strict;
+                let cacheable = crate::codecache::cacheable(&program);
+                let code = match oxide_js_bytecode::compile_eval_lazy(
+                    program,
+                    Rc::from(text.as_str()),
+                    strict,
+                    Rc::new(EvalInfo::default()),
+                ) {
+                    Ok(c) => c,
+                    Err(e) => return Err(self.syntax_error_value(&e.message)),
+                };
+                if cacheable {
+                    self.code_cache.insert_eval(s.clone(), None, &code);
+                }
+                code
+            }
         };
         let realm = self.realm;
         let r = &self.realms[realm as usize];
@@ -218,6 +259,43 @@ impl Vm {
             DynamicFunctionKind::Async => "async function",
             DynamicFunctionKind::AsyncGenerator => "async function*",
         };
+        // The parameters and body (not just the joined source: the checks
+        // below depend on how it splits) identify the code.
+        let key = format!("{prefix}:{}:{p}{body}", p.len());
+        let code = match self.code_cache.function(&key) {
+            Some(c) => c,
+            None => {
+                let (code, cacheable) = self.compile_dynamic_function(prefix, &p, &body)?;
+                if cacheable {
+                    self.code_cache.insert_function(Rc::from(key), &code);
+                }
+                code
+            }
+        };
+        let env = self.current_realm().global_env;
+        let f = self.create_closure(code, env, None);
+        if let Some(nt) = new_target {
+            let fallback: fn(&crate::realm::Intrinsics) -> ObjRef = match kind {
+                DynamicFunctionKind::Normal => |i| i.function_prototype,
+                DynamicFunctionKind::Generator => |i| i.generator_function_prototype,
+                DynamicFunctionKind::Async => |i| i.async_function_prototype,
+                DynamicFunctionKind::AsyncGenerator => |i| i.async_generator_function_prototype,
+            };
+            let proto = self.get_prototype_from_constructor(nt, fallback)?;
+            self.obj_mut(f).proto = Some(proto);
+        }
+        let _ = ObjectKind::Ordinary;
+        Ok(Value::Object(f))
+    }
+
+    /// Parses and compiles the source of a dynamic function; also returns
+    /// whether the code may be cached.
+    fn compile_dynamic_function(
+        &mut self,
+        prefix: &str,
+        p: &str,
+        body: &str,
+    ) -> JsResult<(Rc<oxide_js_bytecode::CodeBlock>, bool)> {
         // Parameters and body must each be valid on their own (prevents
         // injection through comments or unbalanced braces).
         let check_params = format!("({prefix} anonymous({p}\n) {{}})");
@@ -247,27 +325,11 @@ impl Vm {
         let Some(fid) = fid else {
             return Err(self.syntax_error_value("invalid function source"));
         };
-        let code = match oxide_js_bytecode::compile_function_body(
-            &program,
-            Rc::from(source.as_str()),
-            fid,
-        ) {
-            Ok(c) => c,
-            Err(e) => return Err(self.syntax_error_value(&e.message)),
-        };
-        let env = self.current_realm().global_env;
-        let f = self.create_closure(code, env, None);
-        if let Some(nt) = new_target {
-            let fallback: fn(&crate::realm::Intrinsics) -> ObjRef = match kind {
-                DynamicFunctionKind::Normal => |i| i.function_prototype,
-                DynamicFunctionKind::Generator => |i| i.generator_function_prototype,
-                DynamicFunctionKind::Async => |i| i.async_function_prototype,
-                DynamicFunctionKind::AsyncGenerator => |i| i.async_generator_function_prototype,
-            };
-            let proto = self.get_prototype_from_constructor(nt, fallback)?;
-            self.obj_mut(f).proto = Some(proto);
+        let cacheable = crate::codecache::cacheable(&program);
+        match oxide_js_bytecode::compile_function_body_lazy(program, Rc::from(source.as_str()), fid)
+        {
+            Ok(c) => Ok((c, cacheable)),
+            Err(e) => Err(self.syntax_error_value(&e.message)),
         }
-        let _ = ObjectKind::Ordinary;
-        Ok(Value::Object(f))
     }
 }

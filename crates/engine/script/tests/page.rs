@@ -359,3 +359,113 @@ fn current_script_is_visible_to_the_scripts_microtasks() {
     );
     assert_eq!(log(&mut p), ["micro s", "next anon", "timer null"]);
 }
+
+/// Named access on the window keeps its cache across DOM changes that
+/// cannot affect it and notices the ones that do.
+#[test]
+fn window_named_properties_follow_dom_changes() {
+    let mut p = page_with(&[]);
+    p.load(
+        "<div id=a>x</div><img name=pic><p id=dup class=first></p><p id=dup></p><script>\
+         const show = (...v) => console.log(v.map(x => x === undefined ? 'undefined' : x && x.tagName ? x.tagName + (x.className ? '.' + x.className : '') : String(x)).join(' '));\
+         show(window.a, window.pic, window.dup, typeof window.missing);\
+         a.className = 'k'; a.firstChild.data = 'y'; show(window.a);\
+         const b = document.createElement('span'); b.id = 'later'; document.body.append(b); show(window.later);\
+         b.id = 'renamed'; show(typeof window.later, window.renamed);\
+         a.remove(); show(typeof window.a);\
+         document.querySelector('.first').remove(); show(window.dup);\
+         const c = document.createElement('em'); c.className = 'front'; c.id = 'dup'; document.body.prepend(c); show(window.dup);\
+         document.body.insertAdjacentHTML('beforeend', '<i><b id=deep></b></i>'); show(window.deep);\
+         document.querySelector('img').name = 'pic2'; show(typeof window.pic, window.pic2);\
+         b.textContent = 'text'; b.setAttribute('data-x', '1'); show(window.renamed, typeof window.missing);\
+         </script>",
+        1000.0,
+    );
+    assert_eq!(
+        log(&mut p),
+        [
+            "DIV IMG P.first undefined",
+            "DIV.k",
+            "SPAN",
+            "undefined SPAN",
+            "undefined",
+            "P",
+            "EM.front",
+            "B",
+            "undefined IMG",
+            "SPAN undefined",
+        ]
+    );
+}
+
+/// The document base URL follows `base` elements as they are added,
+/// changed and removed (it is cached across unrelated DOM changes).
+#[test]
+fn base_url_follows_base_elements() {
+    let mut p = page_with(&[]);
+    p.load(
+        "<head></head><body><a id=l href='x.html'></a><script>\
+         const l = document.getElementById('l'); const out = [];\
+         out.push(l.href);\
+         const b = document.createElement('base'); b.href = 'http://other/p/'; document.head.append(b); out.push(l.href);\
+         b.href = 'http://third/'; out.push(l.href);\
+         l.className = 'c'; document.body.append(document.createElement('div')); out.push(l.href);\
+         b.remove(); out.push(l.href);\
+         const b2 = document.createElement('base'); document.head.append(b2); out.push(l.href);\
+         b2.setAttribute('href', 'http://fourth/'); out.push(l.href);\
+         const wrap = document.createElement('div'); wrap.innerHTML = '<base href=\"http://fifth/\">'; document.head.prepend(wrap); out.push(l.href);\
+         console.log(out.join(' '));\
+         </script></body>",
+        1000.0,
+    );
+    assert_eq!(
+        log(&mut p),
+        [
+            "http://test/dir/x.html http://other/p/x.html http://third/x.html http://third/x.html \
+          http://test/dir/x.html http://test/dir/x.html http://fourth/x.html http://fifth/x.html"
+        ]
+    );
+}
+
+/// Live collections over tag names keep their items across attribute
+/// changes of their elements and still see insertions and removals.
+#[test]
+fn live_collections_survive_attribute_changes() {
+    let mut p = page_with(&[]);
+    p.load(
+        "<p>a</p><p>b</p><p class=x>c</p><script>\
+         const ps = document.getElementsByTagName('p'); const xs = document.getElementsByClassName('x');\
+         const kids = document.body.children; const out = [];\
+         for (let i = 0; i < ps.length; i++) { ps[i].className = 'x'; ps[i].setAttribute('data-i', i); }\
+         out.push(ps.length, xs.length, kids.length);\
+         ps[0].remove(); out.push(ps.length, xs.length, ps[0].textContent);\
+         document.body.append(document.createElement('p')); out.push(ps.length, kids.length);\
+         ps[1].className = ''; out.push(xs.length, ps.length);\
+         console.log(out.join(' '));\
+         </script>",
+        1000.0,
+    );
+    assert_eq!(log(&mut p), ["3 3 4 2 2 b 3 4 1 3"]);
+}
+
+/// `getElementById` keeps its index across unrelated DOM changes and
+/// notices id changes, insertions before the current match and removals.
+#[test]
+fn get_element_by_id_follows_dom_changes() {
+    let mut p = page_with(&[]);
+    p.load(
+        "<div id=a class=one></div><div id=a class=two></div><script>\
+         const g = (id) => { const e = document.getElementById(id); return e ? e.className || e.tagName : 'null'; };\
+         const out = [g('a')];\
+         document.getElementById('a').title = 't'; out.push(g('a'));\
+         document.querySelector('.one').remove(); out.push(g('a'));\
+         const s = document.createElement('span'); s.className = 'front'; s.id = 'a'; document.body.prepend(s); out.push(g('a'));\
+         s.id = 'b'; out.push(g('a'), g('b'));\
+         const t = document.createElement('i'); t.innerHTML = '<b id=c class=deep></b>'; out.push(g('c')); document.body.append(t); out.push(g('c'));\
+         t.textContent = 'x'; out.push(g('c'));\
+         console.log(out.join(' '));\
+         </script>",
+        1000.0,
+    );
+    assert_eq!(log(&mut p), ["one one two front two front null deep null"]);
+}

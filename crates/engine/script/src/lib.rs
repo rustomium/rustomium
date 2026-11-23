@@ -392,6 +392,11 @@ impl TaskTrace {
     }
 }
 
+/// Tasks between periodic garbage collections (see `Page::periodic_gc_due`).
+const GC_TASKS: u32 = 64;
+/// Tasks after which the periodic collection runs regardless of allocation.
+const GC_TASKS_MAX: u32 = 1024;
+
 /// Tasks stopped by the time budget before the page's scripts are halted
 /// for good.
 const MAX_ABORTED_TASKS: u32 = 8;
@@ -828,7 +833,7 @@ impl Page {
                 break;
             }
             self.tasks_since_gc += 1;
-            if self.tasks_since_gc >= 64 {
+            if self.tasks_since_gc >= GC_TASKS && self.periodic_gc_due() {
                 self.collect_garbage();
             }
         }
@@ -1101,6 +1106,23 @@ impl Page {
     /// Takes the console output so far.
     pub fn take_console(&mut self) -> Vec<rustomium_bindings::ConsoleMessage> {
         std::mem::take(&mut self.env.state.borrow_mut().console)
+    }
+
+    /// Whether the periodic collection between tasks (the only one that
+    /// reclaims DOM nodes) is worth its cost: a full collection marks the
+    /// whole heap (the bindings' preludes alone are a few hundred thousand
+    /// cells), so after [`GC_TASKS`] tasks it runs only once scripts have
+    /// allocated as many cells as the live heap holds (half of what makes
+    /// the VM collect by itself), or after [`GC_TASKS_MAX`] tasks in any
+    /// case (nodes removed without any JS allocation).
+    fn periodic_gc_due(&mut self) -> bool {
+        if self.tasks_since_gc >= GC_TASKS_MAX {
+            return true;
+        }
+        // The live count includes the cells allocated since the last
+        // collection: this compares them with the cells that survived it.
+        let vm = self.rt.vm_mut();
+        vm.heap_allocated_since_gc() * 2 >= vm.heap_live()
     }
 
     /// Runs a garbage collection that may also reclaim DOM nodes.

@@ -16,7 +16,7 @@
 //! The compiler queries the result by [`ScopeKey`] while it walks the AST
 //! again, so both passes agree on which nodes create scopes.
 
-use std::collections::{HashMap, HashSet};
+use crate::hash::{FastHashMap as HashMap, FastHashSet as HashSet};
 
 use oxide_js_parser::ast::{
     ArrayElement, Ast, ClassElement, ClassId, ExportDecl, ExprId, ExprKind, ForHead, ForInit,
@@ -152,12 +152,43 @@ pub struct Scope {
     args_blocked: bool,
     /// Simple parameter list (function scopes).
     simple_params: bool,
+    /// Binding index by name, kept once a scope has more than
+    /// [`INDEX_MIN_BINDINGS`] bindings (minified bundles declare thousands
+    /// of names in one function scope, and every reference walks the scope
+    /// chain).
+    index: HashMap<BindName, u32>,
 }
+
+/// Bindings a scope holds before [`Scope::find`] uses a hash index.
+const INDEX_MIN_BINDINGS: usize = 12;
 
 impl Scope {
     /// Index of the binding named `name`.
     pub fn find(&self, name: BindName) -> Option<usize> {
+        if self.bindings.len() > INDEX_MIN_BINDINGS {
+            return self.index.get(&name).map(|&i| i as usize);
+        }
         self.bindings.iter().position(|b| b.name == name)
+    }
+
+    /// Appends a binding (the only way bindings are added, so the index
+    /// stays in sync).
+    fn push_binding(&mut self, b: Binding) -> usize {
+        let i = self.bindings.len();
+        self.bindings.push(b);
+        if self.bindings.len() > INDEX_MIN_BINDINGS {
+            if self.index.is_empty() {
+                self.index = self
+                    .bindings
+                    .iter()
+                    .enumerate()
+                    .map(|(i, b)| (b.name, i as u32))
+                    .collect();
+            } else {
+                self.index.insert(self.bindings[i].name, i as u32);
+            }
+        }
+        i
     }
 
     /// Number of environment slots.
@@ -701,6 +732,7 @@ impl Resolver<'_> {
             has_eval: false,
             args_blocked: false,
             simple_params: true,
+            index: HashMap::default(),
         });
         self.res.by_key.insert(key, id);
         self.current = id;
@@ -739,13 +771,12 @@ impl Resolver<'_> {
             }
             return i;
         }
-        s.bindings.push(Binding {
+        s.push_binding(Binding {
             name,
             kind,
             captured: false,
             slot: u32::MAX,
-        });
-        s.bindings.len() - 1
+        })
     }
 
     /// Resolves an identifier reference from the current scope.

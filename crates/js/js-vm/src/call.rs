@@ -27,10 +27,13 @@ impl Vm {
         let ObjectKind::Function(fd) = &self.obj(func).kind else {
             return Err(self.type_error("not a bytecode function"));
         };
-        let code = fd.code.clone();
+        let mut code = fd.code.clone();
         let env = fd.env;
         let realm = fd.realm;
         let sm = fd.script_or_module;
+        if code.lazy.is_some() {
+            code = self.compile_lazy(func, &code)?;
+        }
         let this = if code.kind == CodeKind::Arrow || code.strict || construct {
             this
         } else {
@@ -65,6 +68,29 @@ impl Vm {
             resume_return: false,
             script_or_module: sm,
         })
+    }
+
+    /// The compiled code of lazily compiled function `func` (whose code is
+    /// the stub `stub`): compiles it on the first call and stores it in the
+    /// function object (see `oxide_js_bytecode::LazyCode`).
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn compile_lazy(
+        &mut self,
+        func: ObjRef,
+        stub: &Rc<CodeBlock>,
+    ) -> JsResult<Rc<CodeBlock>> {
+        let Some(lazy) = &stub.lazy else {
+            return Ok(stub.clone());
+        };
+        let code = match lazy.compile() {
+            Ok(c) => c,
+            Err(e) => return Err(self.throw_error(crate::vm::ErrorType::Syntax, &e.message)),
+        };
+        if let ObjectKind::Function(fd) = &mut self.obj_mut(func).kind {
+            fd.code = code.clone();
+        }
+        Ok(code)
     }
 
     /// Call(F, V, argumentsList).
