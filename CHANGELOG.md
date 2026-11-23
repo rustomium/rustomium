@@ -3,10 +3,17 @@
 Changes to the rustOmium browser app. The `oxide-js` and `rustomium-webview`
 libraries have their own changelogs and versions.
 
-## [Unreleased]
+## [0.1.0-alpha.4] - 2026-11-23
 
 ### Added
 
+- **WebAssembly.** The whole `WebAssembly` JavaScript API in pages and
+  workers, including `instantiateStreaming` and sending modules with
+  `postMessage`. Modules are compiled to machine code with Cranelift when
+  they are created (an interpreter runs them where that is not possible,
+  or with `--no-jit`). Supported: the MVP, multi-value, bulk memory,
+  reference types, multiple memories, SIMD (interpreted). Not supported
+  yet: threads, exception handling, tail calls, 64-bit memories, GC types.
 - **Canvas 2D.** `<canvas>` and `OffscreenCanvas` (also in workers) with
   `CanvasRenderingContext2D`: transforms, solid colours, linear, radial
   and conic gradients, patterns, all `globalCompositeOperation` modes,
@@ -16,6 +23,28 @@ libraries have their own changelogs and versions.
   `createImageBitmap()`, `toDataURL()` / `toBlob()` (PNG). Drawing is
   rasterized on the CPU with Vello CPU into a bitmap the page paints like
   an image; it works in the sandboxed renderer and in `--single-process`.
+
+### Changed
+
+- **Faster scripts on real pages.** Functions are compiled on their first
+  call, compiled code is reused for repeated scripts, `eval` and iframes,
+  regular expressions compile faster and are shared, common `RegExp` and
+  `String` methods take fast paths, the parser is about 20% faster, and
+  garbage collection between tasks runs less often. Script time during
+  page loads fell by 25–60% on the measured sites (for example ansa.it
+  2.1 s → 1.6 s, microsoft.com 1.5 s → 0.84 s, github.com 168 → 58 ms).
+- `getElementById`, named access on `window`, base URL resolution and live
+  collections keep their indexes across unrelated DOM changes.
+- A canvas's `width` and `height` attributes no longer act as CSS sizes
+  (they set the bitmap size, as the HTML spec requires).
+
+### Known issues
+
+- Peak memory of a page load is up to 15% higher (syntax trees kept for
+  lazy compilation, cached code).
+- Canvas 2D has no `filter`, layers, wide-gamut canvases, JPEG/WebP export
+  or GPU acceleration; WebGL is not implemented.
+- The JIT and WebAssembly compiler have been tested on Windows only.
 
 ## [0.1.0-alpha.3] - 2026-11-23
 
