@@ -640,3 +640,51 @@ fn worker_cost_report() {
         delta / N as f64
     );
 }
+
+#[test]
+fn canvas_objects_cross_threads_and_offscreen_presents_in_the_page() {
+    let (mut page, _env) = page_with(&[(
+        "w.js",
+        r#"
+        onmessage = (e) => {
+          const [data, bitmap, oc] = e.data;
+          const ctx = oc.getContext('2d');
+          ctx.drawImage(bitmap, 0, 0);
+          ctx.putImageData(data, 4, 0);
+          const px = (x) => Array.from(ctx.getImageData(x, 0, 1, 1).data).join(',');
+          // The frame reaches the placeholder after this task.
+          setTimeout(() => postMessage([px(0), px(4), bitmap.width, oc.width].join(' ')), 50);
+        };
+        "#,
+    )]);
+    let out = run(
+        &mut page,
+        r#"<canvas id=c width=8 height=4></canvas><script>
+        const src = new OffscreenCanvas(4, 4);
+        const s = src.getContext('2d'); s.fillStyle = '#00f'; s.fillRect(0, 0, 4, 4);
+        const bitmap = src.transferToImageBitmap();
+        const data = new ImageData(new Uint8ClampedArray([255, 0, 0, 255]), 1);
+        const oc = document.getElementById('c').transferControlToOffscreen();
+        const w = new Worker('w.js');
+        w.onmessage = (e) => { console.log(e.data); console.log(bitmap.width + ' ' + oc.width); console.log('DONE'); };
+        w.postMessage([data, bitmap, oc], [bitmap, oc]);
+        </script>"#,
+    );
+    assert!(
+        out.contains(&"0,0,255,255 255,0,0,255 4 8".to_owned()),
+        "{}",
+        lines(&out)
+    );
+    assert!(out.contains(&"0 0".to_owned()), "{}", lines(&out));
+    // The page's <canvas> shows the worker's drawing.
+    let node = page.with_dom(|dom, _| {
+        dom.all_nodes().find(|&n| {
+            dom.element(n)
+                .is_some_and(|e| e.attribute("id") == Some("c"))
+        })
+    });
+    let node = node.expect("canvas element");
+    let image = rustomium_bindings::canvas::canvas_image(page.env(), node).expect("a frame");
+    assert_eq!((image.width(), image.height()), (8, 4));
+    assert!(rustomium_bindings::canvas::canvas_nodes(page.env()).contains(&node));
+}

@@ -238,6 +238,7 @@ mod tests {
             mode: mode.into(),
             credentials: "same-origin".into(),
             cache: String::new(),
+            client: String::new(),
         }
     }
 

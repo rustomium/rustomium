@@ -18,6 +18,7 @@ mod testbench;
 mod url;
 mod wasm_spec;
 mod wpt;
+mod wpt_serve;
 
 use std::process::{Command, ExitCode};
 

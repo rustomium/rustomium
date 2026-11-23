@@ -1053,6 +1053,11 @@
       if (kind === 'json') return Promise.resolve(JSON.parse(st.text !== undefined ? st.text : bodyText(st.body)));
       if (kind === 'arrayBuffer') return Promise.resolve(st.buffer !== undefined ? st.buffer.slice(0) : bodyBuffer(st.body));
       if (kind === 'bytes') return Promise.resolve(new Uint8Array(st.buffer !== undefined ? st.buffer.slice(0) : bodyBuffer(st.body)));
+      if (kind === 'blob' && typeof G.Blob === 'function') {
+        const bytes = st.buffer !== undefined ? st.buffer.slice(0) : bodyBuffer(st.body);
+        const type = (st.headers && st.headers.get('content-type')) || '';
+        return Promise.resolve(new G.Blob([bytes], { type }));
+      }
     } catch (e) {
       return Promise.reject(e);
     }
@@ -1345,6 +1350,14 @@
           return st.readyState === 4 && !st.error ? st.buffer : null;
         case 'document':
           return this.responseXML;
+        case 'blob': {
+          if (st.readyState !== 4 || st.error || typeof G.Blob !== 'function') return null;
+          if (st.blob === undefined) {
+            const h = st.responseHeaders.find((p) => p[0].toLowerCase() === 'content-type');
+            st.blob = new G.Blob([st.buffer || new ArrayBuffer(0)], { type: h ? h[1] : '' });
+          }
+          return st.blob;
+        }
         default:
           return null;
       }
@@ -1360,7 +1373,7 @@
       Object.assign(st, {
         method: METHODS.includes(method.toUpperCase()) ? method.toUpperCase() : method,
         url: resolved, async: !!async, headers: [], sent: false, status: 0, statusText: '',
-        responseHeaders: [], text: '', buffer: null, responseURL: '', error: false, id: 0, json: undefined,
+        responseHeaders: [], text: '', buffer: null, responseURL: '', error: false, id: 0, json: undefined, blob: undefined,
       });
       this._state(1);
     }

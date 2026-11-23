@@ -161,6 +161,10 @@ const DIRS: &[&str] = &[
     "html/canvas/element/transformations",
     "html/canvas/element/video",
     "html/canvas/element/wide-gamut-canvas",
+    // Structured clone / transfer of ImageBitmap, cross-origin tainting.
+    "html/canvas/element/manual/drawing-images-to-the-canvas",
+    "html/canvas/element/manual/fill-and-stroke-styles",
+    "html/canvas/element/manual/imagebitmap",
     "html/canvas/offscreen",
     "html/canvas/offscreen/canvas-context",
     "html/canvas/offscreen/canvas-host",
@@ -250,12 +254,12 @@ const REPORTER: &str = r#"
 "#;
 
 #[derive(Debug)]
-struct WptHost {
-    root: PathBuf,
+pub(crate) struct WptHost {
+    pub(crate) root: PathBuf,
 }
 
 impl WptHost {
-    fn path_for(&self, url: &str) -> Option<PathBuf> {
+    pub(crate) fn path_for(&self, url: &str) -> Option<PathBuf> {
         // Every `*.web-platform.test` origin (other subdomains and ports
         // stand in for cross-origin servers) serves the checkout.
         let after_scheme = url
@@ -307,7 +311,7 @@ impl Host for WptHost {
 }
 
 /// wptserve's `.sub.` template substitution (the subset tests here use).
-fn substitute(source: &str, url: &str) -> String {
+pub(crate) fn substitute(source: &str, url: &str) -> String {
     let https = url.starts_with("https:");
     let (scheme, port) = if https {
         ("https", "8443")
@@ -333,6 +337,15 @@ fn substitute(source: &str, url: &str) -> String {
             "www.not-web-platform.test".to_owned(),
         ),
         ("{{hosts[alt][]}}", "not-web-platform.test".to_owned()),
+        (
+            "{{hosts[alt][www1]}}",
+            "www1.not-web-platform.test".to_owned(),
+        ),
+        ("{{hosts[][www]}}", "www.web-platform.test".to_owned()),
+        ("{{hosts[][www1]}}", "www1.web-platform.test".to_owned()),
+        ("{{hosts[][www2]}}", "www2.web-platform.test".to_owned()),
+        ("{{hosts[][]}}", "web-platform.test".to_owned()),
+        ("{{domains[]}}", "web-platform.test".to_owned()),
         ("{{ports[http][0]}}", "8000".to_owned()),
         ("{{ports[https][0]}}", "8443".to_owned()),
     ];
@@ -356,6 +369,7 @@ struct Job {
 fn wrapper_for_js(rel: &str, source: &str) -> Option<String> {
     let mut scripts = Vec::new();
     let mut title = None;
+    let mut long = false;
     for line in source.lines() {
         let Some(meta) = line.trim().strip_prefix("// META:") else {
             if line.trim().is_empty() || line.trim_start().starts_with("//") {
@@ -368,6 +382,11 @@ fn wrapper_for_js(rel: &str, source: &str) -> Option<String> {
             scripts.push(s.trim().to_owned());
         } else if let Some(t) = meta.strip_prefix("title=") {
             title = Some(t.trim().to_owned());
+        } else if meta
+            .strip_prefix("timeout=")
+            .is_some_and(|t| t.trim() == "long")
+        {
+            long = true;
         } else if let Some(g) = meta.strip_prefix("global=")
             && rel.ends_with(".any.js")
         {
@@ -385,6 +404,11 @@ fn wrapper_for_js(rel: &str, source: &str) -> Option<String> {
     if let Some(t) = title {
         html.push_str(&format!("<title>{t}</title>\n"));
     }
+    if long {
+        html.push_str("<meta name=timeout content=long>\n");
+    }
+    // As wptserve generates it.
+    html.push_str("<script>\nself.GLOBAL = { isWindow: function() { return true; }, isWorker: function() { return false; }, isShadowRealm: function() { return false; } };\n</script>\n");
     html.push_str("<script src=\"/resources/testharness.js\"></script>\n");
     html.push_str("<script src=\"/resources/testharnessreport.js\"></script>\n");
     for s in scripts {
@@ -488,7 +512,7 @@ fn worker_jobs(dir: &str, name: &str, source: &str) -> Vec<(String, String)> {
 }
 
 /// wptserve's generated worker script for `<base>.any.worker.js`.
-fn any_worker_script(root: &Path, url_path: &str) -> Option<String> {
+pub(crate) fn any_worker_script(root: &Path, url_path: &str) -> Option<String> {
     let test_path = url_path.strip_suffix(".any.worker.js")?.to_owned() + ".any.js";
     let file = root.join(test_path.trim_start_matches('/'));
     let source = std::fs::read_to_string(file).ok()?;
@@ -548,75 +572,9 @@ struct WptWorkerEnv {
 impl WptWorkerEnv {
     /// (final URL, content type, body) of a URL, or `None` (404).
     fn load(&self, url: &str) -> Option<(String, String, Vec<u8>)> {
-        if let Some((ct, body)) = rustomium_bindings::workers::decode_data_url(url) {
-            return Some((url.to_owned(), ct, body));
-        }
-        let host = WptHost {
-            root: self.root.clone(),
-        };
-        let path_only = url.split(['?', '#']).next().unwrap_or(url);
-        let after = path_only.split_once("://").map_or("", |(_, r)| r);
-        let url_path = after.find('/').map_or("/", |i| &after[i..]);
-        let mut content_type = match url_path.rsplit('.').next().unwrap_or("") {
-            "js" | "mjs" => "text/javascript",
-            "json" => "application/json",
-            "html" | "htm" => "text/html",
-            "xml" => "application/xml",
-            "css" => "text/css",
-            "txt" => "text/plain",
-            "png" => "image/png",
-            "wasm" => "application/wasm",
-            "py" => return None,
-            _ => "application/octet-stream",
-        }
-        .to_owned();
-        let body = if url_path.ends_with(".any.worker.js") {
-            any_worker_script(&self.root, url_path)?.into_bytes()
-        } else {
-            let file = host.path_for(url)?;
-            if let Ok(h) = std::fs::read_to_string(format!("{}.headers", file.display())) {
-                for line in h.lines() {
-                    if let Some((k, v)) = line.split_once(':')
-                        && k.trim().eq_ignore_ascii_case("content-type")
-                    {
-                        content_type = v.trim().to_owned();
-                    }
-                }
-            }
-            let bytes = std::fs::read(&file).ok()?;
-            if path_only.contains(".sub.") {
-                substitute(&String::from_utf8_lossy(&bytes), path_only).into_bytes()
-            } else {
-                bytes
-            }
-        };
-        // wptserve pipes: `?pipe=header(Content-Type,...)`.
-        if let Some(q) = url
-            .split_once('?')
-            .map(|(_, q)| q.split('#').next().unwrap_or(q))
-        {
-            for part in q.split('&') {
-                let Some(p) = part.strip_prefix("pipe=") else {
-                    continue;
-                };
-                let p = p
-                    .replace("%20", " ")
-                    .replace("%2C", ",")
-                    .replace("%2F", "/")
-                    .replace("%7C", "|");
-                for pipe in p.split('|') {
-                    if let Some(args) = pipe
-                        .strip_prefix("header(")
-                        .and_then(|a| a.strip_suffix(')'))
-                        && let Some((k, v)) = args.split_once(',')
-                        && k.trim().eq_ignore_ascii_case("content-type")
-                    {
-                        content_type = v.trim().to_owned();
-                    }
-                }
-            }
-        }
-        Some((path_only.to_owned(), content_type, body))
+        let served = crate::wpt_serve::serve(&self.root, url)?;
+        let ct = served.content_type();
+        Some((served.url, ct, served.body))
     }
 }
 
@@ -644,27 +602,10 @@ impl rustomium_bindings::workers::WorkerEnvironment for WptWorkerEnv {
 
     fn net(
         &self,
-        _client_url: &str,
+        client_url: &str,
         request: rustomium_script::NetRequest,
     ) -> Result<rustomium_script::NetResponse, String> {
-        Ok(match self.load(&request.url) {
-            Some((url, content_type, body)) => rustomium_script::NetResponse {
-                status: 200,
-                status_text: "OK".into(),
-                url,
-                headers: vec![("content-type".into(), content_type)],
-                kind: "basic".into(),
-                body,
-                ..rustomium_script::NetResponse::default()
-            },
-            None => rustomium_script::NetResponse {
-                status: 404,
-                status_text: "Not Found".into(),
-                url: request.url,
-                kind: "basic".into(),
-                ..rustomium_script::NetResponse::default()
-            },
-        })
+        crate::wpt_serve::as_result(crate::wpt_serve::respond(&self.root, client_url, &request))
     }
 
     fn storage(&self) -> Option<std::rc::Rc<dyn rustomium_storage::StorageBackend>> {
@@ -781,6 +722,13 @@ fn run_test(root: &Path, job: &Job) -> Vec<(String, Outcome)> {
     } else {
         ORIGIN
     };
+    rustomium_bindings::canvas::set_image_decoder(
+        rustomium_renderer::image_decode::decode_for_script,
+    );
+    let page_url = format!("{origin}/{}", job.id);
+    let view = std::rc::Rc::new(crate::wpt_serve::WptView::new(root, &page_url));
+    view.preload_font_faces(&job.html);
+    let view_host: std::rc::Rc<dyn rustomium_script::ViewHost> = view.clone();
     let mut page = Page::new(PageOptions {
         url: format!("{origin}/{}", job.id),
         scripting: true,
@@ -788,10 +736,23 @@ fn run_test(root: &Path, job: &Job) -> Vec<(String, Outcome)> {
             root: root.to_path_buf(),
         }),
         console_to_stderr: std::env::var_os("WPT_LOG").is_some(),
-        view: None,
+        view: Some(view_host),
     });
-    page.set_step_limit(Some(STEP_BUDGET));
-    let limit = file_timeout();
+    // `<meta name=timeout content=long>` (WPT's long timeout: 6x).
+    let long = {
+        let h = job.html.to_ascii_lowercase();
+        h.contains("name=timeout content=long")
+            || h.contains("name=\"timeout\" content=\"long\"")
+            || h.contains("name='timeout' content='long'")
+    };
+    page.set_step_limit(Some(if long { STEP_BUDGET * 6 } else { STEP_BUDGET }));
+    // The wall-clock limit scales with the step budget, or long tests that
+    // are slow but finite run out of time before their steps.
+    let limit = if long {
+        file_timeout() * 6
+    } else {
+        file_timeout()
+    };
     let started = std::time::Instant::now();
     let _watchdog = watchdog(page.interrupt_handle(), limit);
     // Worker threads load from the checkout too; bound the real time the
@@ -827,10 +788,16 @@ fn run_test(root: &Path, job: &Job) -> Vec<(String, Outcome)> {
     } else {
         job.html.clone()
     };
+    // `load` waits for the images found once parsing is done.
+    page.set_load_delayed(true);
     match ct {
-        Some(ct) => page.load_xml(&html, ct, 120_000.0),
-        None => page.load(&html, 120_000.0),
+        Some(ct) => page.load_xml(&html, ct, page.time()),
+        None => {
+            page.feed(&html);
+            page.finish();
+        }
     }
+    drive(&mut page, &view, 120_000.0);
     let console = page.take_console();
     rustomium_bindings::storage::set_backend(page.env(), None);
     let results = console
@@ -1051,4 +1018,38 @@ fn retry_regressions(
         }
     }
     eprintln!("xtask: retries: {recovered} recovered, {still} still failing");
+}
+
+/// Runs a loaded page's event loop on virtual time (as
+/// [`Page::run_virtual`] does), delivering the view host's network
+/// responses and image events whenever the page is idle; the window `load`
+/// event is released after the first round (the images found at parse
+/// time have loaded by then).
+fn drive(page: &mut Page, view: &crate::wpt_serve::WptView, max_ms: f64) {
+    let mut released = false;
+    loop {
+        let now = page.time();
+        page.run_virtual(now);
+        if page.is_halted() {
+            return;
+        }
+        let delivered = view.pump(page);
+        if !released {
+            released = true;
+            page.set_load_delayed(false);
+            continue;
+        }
+        if delivered {
+            continue;
+        }
+        // A service worker is answering a request (on its thread).
+        if view.waiting() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            continue;
+        }
+        match page.next_timer_due() {
+            Some(t) if t <= max_ms => page.set_time(t),
+            _ => return,
+        }
+    }
 }

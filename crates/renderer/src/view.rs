@@ -256,6 +256,12 @@ impl ViewHost for RendererView {
         engine.images.get(&node).map(|(i, _)| i.clone())
     }
 
+    fn image_origin_clean(&self, node: NodeId) -> bool {
+        self.engine
+            .try_borrow()
+            .map_or(true, |e| !e.unclean_images.contains(&node))
+    }
+
     fn font_context(&self) -> Option<Rc<RefCell<rustomium_text::FontContext>>> {
         let engine = self.engine.try_borrow().ok()?;
         Some(engine.fonts.clone())

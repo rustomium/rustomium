@@ -132,8 +132,14 @@
 
   // Re-sends a gradient or pattern style whose object changed since it
   // was set (gradients are live objects).
-  function sync(c) {
+  function sync(c, used) {
     const s = c.s;
+    // Drawing with a pattern made from cross-origin content taints.
+    const style = used && s[used];
+    if (style && typeof style === 'object') {
+      const p = PATTERNS.get(style);
+      if (p && !p.clean) c.tainted = true;
+    }
     const f = s.fillStyle;
     if (typeof f === 'object') {
       const g = GRADS.get(f) || PATTERNS.get(f);
@@ -154,26 +160,31 @@
     throw new TypeError(`Failed to execute '${method}' on '${iface}': The provided value '${s}' is not a valid enum value of type CanvasFillRule.`);
   };
 
-  // An image source: [nativeSource, width, height] or null when nothing is
-  // drawn; throws for unusable sources.
+  // Whether the bitmap of a canvas record (element or OffscreenCanvas) is
+  // origin-clean: a context that drew cross-origin content taints it.
+  const recordClean = (r) => !(r && r.ctx && CTX.get(r.ctx).tainted);
+  const securityError = () => domError('SecurityError', 'The canvas has been tainted by cross-origin data.');
+
+  // An image source: [nativeSource, width, height, originClean] or null
+  // when nothing is drawn; throws for unusable sources.
   function imageSource(image, method, iface) {
     if (G.HTMLCanvasElement && image instanceof G.HTMLCanvasElement) {
       const r = elementRecord(image);
       if (r.offscreen) throw domError('InvalidStateError', 'The canvas has been transferred to an OffscreenCanvas.');
       const [w, h] = elementSize(image);
       if (w === 0 || h === 0) throw domError('InvalidStateError', 'The source canvas has no pixels.');
-      return [elementBitmap(image).h, w, h];
+      return [elementBitmap(image).h, w, h, recordClean(r)];
     }
     if (G.OffscreenCanvas && image instanceof OffscreenCanvas) {
       const r = OFFSCREEN.get(image);
       if (r.detached) throw domError('InvalidStateError', 'The OffscreenCanvas is detached.');
       if (r.w === 0 || r.hgt === 0) throw domError('InvalidStateError', 'The source canvas has no pixels.');
-      return [offscreenBitmap(image).h, r.w, r.hgt];
+      return [offscreenBitmap(image).h, r.w, r.hgt, recordClean(r)];
     }
     if (image instanceof ImageBitmap) {
       const b = BITMAPS.get(image);
       if (!b || b.closed) throw domError('InvalidStateError', 'The ImageBitmap is closed.');
-      return [b.h, b.w, b.hgt];
+      return [b.h, b.w, b.hgt, b.clean !== false];
     }
     const isImg = (G.HTMLImageElement && image instanceof G.HTMLImageElement) ||
       (G.SVGImageElement && image instanceof G.SVGImageElement);
@@ -181,7 +192,7 @@
       const info = N.sourceInfo(image);
       if (info[0] === 2) throw domError('InvalidStateError', 'The image is in a broken state.');
       if (info[0] === 0) return null;
-      return [image, info[1], info[2]];
+      return [image, info[1], info[2], info[3] !== false];
     }
     if ((G.HTMLVideoElement && image instanceof G.HTMLVideoElement) || (G.VideoFrame && image instanceof G.VideoFrame)) {
       return null;
@@ -210,9 +221,9 @@
   finish(CanvasGradient, 'CanvasGradient');
 
   class CanvasPattern {
-    constructor(key, h) {
+    constructor(key, h, clean) {
       if (key !== KEY) illegal();
-      PATTERNS.set(this, { h, ver: 1 });
+      PATTERNS.set(this, { h, ver: 1, clean: clean !== false });
     }
     setTransform(transform = {}) {
       const p = PATTERNS.get(this);
@@ -247,6 +258,152 @@
     }
     return m;
   }
+
+  // ------------------------------------------------------------ CanvasFilter
+  // https://github.com/whatwg/html/issues/5621 (tentative): filter
+  // primitives given as dictionaries, normalized here into the list
+  // `N.set(h, 'filterObject', list)` takes (see canvas.rs).
+  const FILTERS = new WeakMap(); // CanvasFilter -> normalized list
+  const filterError = (msg) => new TypeError(`Failed to construct 'CanvasFilter': ${msg}`);
+  // A member present with any value must convert to a finite number.
+  const fnum = (o, k, dflt) => {
+    if (!(k in o)) return dflt;
+    const n = Number(o[k]);
+    if (!Number.isFinite(n)) throw filterError(`The '${k}' member is not a finite number.`);
+    return n;
+  };
+  // A number or a list of one or two numbers -> [x, y].
+  const fpair = (o, k, dflt, nonNegative) => {
+    if (!(k in o)) {
+      if (dflt === undefined) throw filterError(`The '${k}' member is required.`);
+      return dflt;
+    }
+    const v = o[k];
+    let pair;
+    if (Array.isArray(v)) {
+      if (v.length < 1 || v.length > 2) throw filterError(`The '${k}' member must have one or two values.`);
+      pair = v.map(Number);
+      if (pair.length === 1) pair.push(pair[0]);
+    } else {
+      const n = Number(v);
+      pair = [n, n];
+    }
+    if (!pair.every(Number.isFinite)) throw filterError(`The '${k}' member is not a finite number.`);
+    if (nonNegative && pair.some((n) => n < 0)) throw filterError(`The '${k}' member is negative.`);
+    return pair;
+  };
+  const fenum = (o, k, values, dflt) => {
+    if (!(k in o)) return dflt;
+    const s = typeof o[k] === 'string' ? o[k] : null;
+    if (s === null || !values.includes(s)) throw filterError(`The '${k}' member is not one of ${values.join(', ')}.`);
+    return s;
+  };
+  const fcolor = (o, k, dflt) => {
+    if (!(k in o)) return dflt;
+    const v = o[k];
+    if (typeof v !== 'string') throw filterError(`The '${k}' member is not a color.`);
+    const s = N.parseColor(v);
+    if (s === null) throw filterError(`The '${k}' member is not a color.`);
+    return colorComponents(s);
+  };
+  // A serialized canvas colour -> [r, g, b, a] (0-1).
+  function colorComponents(s) {
+    if (s[0] === '#') return [parseInt(s.slice(1, 3), 16) / 255, parseInt(s.slice(3, 5), 16) / 255, parseInt(s.slice(5, 7), 16) / 255, 1];
+    const m = /\(([^)]*)\)/.exec(s);
+    const p = m ? m[1].split(/[ ,/]+/).filter(Boolean).map(Number) : [0, 0, 0, 1];
+    return [p[0] / 255, p[1] / 255, p[2] / 255, p.length > 3 ? p[3] : 1];
+  }
+  const transferFn = (f) => {
+    if (f === undefined || f === null) return ['identity'];
+    if (typeof f !== 'object') throw filterError('A transfer function must be an object.');
+    const type = fenum(f, 'type', ['identity', 'table', 'discrete', 'linear', 'gamma'], 'identity');
+    const list = (k) => {
+      if (!(k in f)) return [];
+      const v = f[k];
+      if (!Array.isArray(v)) throw filterError(`The '${k}' member must be a list.`);
+      const out = v.map(Number);
+      if (!out.every(Number.isFinite)) throw filterError(`The '${k}' member is not a list of finite numbers.`);
+      return out;
+    };
+    switch (type) {
+      case 'table': case 'discrete': return [type, ...list('tableValues')];
+      case 'linear': return ['linear', fnum(f, 'slope', 1), fnum(f, 'intercept', 0)];
+      case 'gamma': return ['gamma', fnum(f, 'amplitude', 1), fnum(f, 'exponent', 1), fnum(f, 'offset', 0)];
+      default: return ['identity'];
+    }
+  };
+  function normalizeFilter(o) {
+    if (o === null || typeof o !== 'object') throw filterError('A filter primitive must be an object.');
+    const name = String(o.name);
+    switch (name) {
+      case 'gaussianBlur': return ['blur', ...fpair(o, 'stdDeviation', undefined, false).map((v) => Math.max(0, v))];
+      case 'dropShadow': {
+        const dx = fnum(o, 'dx', 2), dy = fnum(o, 'dy', 2);
+        const sd = fpair(o, 'stdDeviation', [2, 2], false).map((v) => Math.max(0, v));
+        const color = fcolor(o, 'floodColor', [0, 0, 0, 1]);
+        const opacity = Math.min(1, Math.max(0, fnum(o, 'floodOpacity', 1)));
+        return ['shadow', dx, dy, sd[0], sd[1], color[0], color[1], color[2], color[3] * opacity];
+      }
+      case 'colorMatrix': {
+        const type = fenum(o, 'type', ['matrix', 'saturate', 'hueRotate', 'luminanceToAlpha'], 'matrix');
+        if (type === 'luminanceToAlpha') return ['l2a'];
+        if (type === 'matrix') {
+          const v = o.values;
+          if (!Array.isArray(v) || v.length !== 20) throw filterError("The 'values' member must be a list of 20 numbers.");
+          const m = v.map(Number);
+          if (!m.every(Number.isFinite)) throw filterError("The 'values' member is not a list of finite numbers.");
+          return ['matrix', ...m];
+        }
+        const a = fnum(o, 'values', type === 'saturate' ? 1 : 0);
+        const rad = a * Math.PI / 180, c = Math.cos(rad), s = Math.sin(rad);
+        const m = type === 'saturate'
+          ? [0.213 + 0.787 * a, 0.715 - 0.715 * a, 0.072 - 0.072 * a, 0, 0, 0.213 - 0.213 * a, 0.715 + 0.285 * a, 0.072 - 0.072 * a, 0, 0,
+            0.213 - 0.213 * a, 0.715 - 0.715 * a, 0.072 + 0.928 * a, 0, 0, 0, 0, 0, 1, 0]
+          : [0.213 + c * 0.787 - s * 0.213, 0.715 - c * 0.715 - s * 0.715, 0.072 - c * 0.072 + s * 0.928, 0, 0,
+            0.213 - c * 0.213 + s * 0.143, 0.715 + c * 0.285 + s * 0.140, 0.072 - c * 0.072 - s * 0.283, 0, 0,
+            0.213 - c * 0.213 - s * 0.787, 0.715 - c * 0.715 + s * 0.715, 0.072 + c * 0.928 + s * 0.072, 0, 0, 0, 0, 0, 1, 0];
+        return ['matrix', ...m];
+      }
+      case 'componentTransfer':
+        return ['transfer', transferFn(o.funcR), transferFn(o.funcG), transferFn(o.funcB), transferFn(o.funcA)];
+      case 'convolveMatrix': {
+        const k = o.kernelMatrix;
+        if (!Array.isArray(k) || k.length === 0) throw filterError("The 'kernelMatrix' member must be a list of rows.");
+        const rows = k.map((row) => {
+          if (!Array.isArray(row)) throw filterError("The 'kernelMatrix' rows must be lists.");
+          const r2 = row.map(Number);
+          if (!r2.every(Number.isFinite)) throw filterError("The 'kernelMatrix' values must be finite numbers.");
+          return r2;
+        });
+        const w = rows[0].length;
+        if (rows.some((row) => row.length !== w) || (w === 0 && rows.length > 1)) throw filterError("The 'kernelMatrix' rows must have the same, non-zero length.");
+        const flat = rows.flat();
+        const sum = flat.reduce((a, b) => a + b, 0);
+        const divisor = fnum(o, 'divisor', sum === 0 ? 1 : sum) || 1;
+        const preserve = 'preserveAlpha' in o ? !!o.preserveAlpha : false;
+        return ['convolve', w, rows.length, divisor, fnum(o, 'bias', 0), preserve ? 1 : 0, ...flat];
+      }
+      case 'turbulence': {
+        fpair(o, 'baseFrequency', [0, 0], true);
+        const oct = fnum(o, 'numOctaves', 1);
+        if (oct < 0) throw filterError("The 'numOctaves' member is negative.");
+        fnum(o, 'seed', 0);
+        fenum(o, 'stitchTiles', ['stitch', 'noStitch'], 'noStitch');
+        fenum(o, 'type', ['fractalNoise', 'turbulence'], 'turbulence');
+        // Not rendered (no noise generator yet).
+        return ['none'];
+      }
+      default:
+        return ['none'];
+    }
+  }
+  class CanvasFilter {
+    constructor(init) {
+      const list = init === undefined || init === null ? [] : Array.isArray(init) ? init : [init];
+      FILTERS.set(this, list.map(normalizeFilter));
+    }
+  }
+  finish(CanvasFilter, 'CanvasFilter');
 
   // ------------------------------------------------------------ TextMetrics
   const METRIC_NAMES = ['width', 'actualBoundingBoxLeft', 'actualBoundingBoxRight', 'fontBoundingBoxAscent',
@@ -332,9 +489,9 @@
 
   // ------------------------------------------------------------ ImageBitmap
   class ImageBitmap {
-    constructor(key, h, w, hgt) {
+    constructor(key, h, w, hgt, clean) {
       if (key !== KEY) illegal();
-      BITMAPS.set(this, { h, w, hgt, closed: false });
+      BITMAPS.set(this, { h, w, hgt, closed: false, clean: clean !== false });
     }
     get width() { const b = BITMAPS.get(this); if (!b) throw new TypeError('Illegal invocation'); return b.closed ? 0 : b.w; }
     get height() { const b = BITMAPS.get(this); if (!b) throw new TypeError('Illegal invocation'); return b.closed ? 0 : b.hgt; }
@@ -364,7 +521,20 @@
         if (r.data.buffer.detached) throw domError('InvalidStateError', 'The ImageData has been detached.');
         src = [N.bitmapFromData(r.data.buffer, r.data.byteOffset, r.w, r.h), r.w, r.h];
       } else if (G.Blob && image instanceof G.Blob) {
-        reject(domError('InvalidStateError', 'Decoding images from a Blob is not supported.'));
+        // https://html.spec.whatwg.org/multipage/imagebitmap-and-animations.html#dom-createimagebitmap
+        // (Blob: read the bytes, decode; an undecodable image rejects with
+        // InvalidStateError).
+        image.arrayBuffer().then((buf) => {
+          const d = N.decodeBitmap(buf);
+          if (!d) throw domError('InvalidStateError', 'The source image could not be decoded.');
+          let [sx, sy, sw, sh] = crop || [0, 0, d[1], d[2]];
+          if (sw < 0) { sx += sw; sw = -sw; }
+          if (sh < 0) { sy += sh; sh = -sh; }
+          if (!crop) return new ImageBitmap(KEY, d[0], d[1], d[2]);
+          const h = N.newImageBitmap(d[0], sx, sy, sw, sh);
+          if (!h) throw domError('InvalidStateError', 'The ImageBitmap could not be allocated.');
+          return new ImageBitmap(KEY, h, sw, sh);
+        }).then(resolve, reject);
         return;
       } else {
         src = imageSource(image, 'createImageBitmap', 'Window');
@@ -376,7 +546,7 @@
       if (sh < 0) { sy += sh; sh = -sh; }
       const h = N.newImageBitmap(src[0], sx, sy, sw, sh);
       if (!h) throw domError('InvalidStateError', 'The ImageBitmap could not be allocated.');
-      resolve(new ImageBitmap(KEY, h, sw, sh));
+      resolve(new ImageBitmap(KEY, h, sw, sh, src[3] !== false));
     });
   }
 
@@ -485,12 +655,12 @@
 
   // A CSS <length> for letterSpacing / wordSpacing -> [serialized, px] or null.
   function parseSpacing(v, fontPx) {
-    const m = /^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(px|em|rem|pt|pc|in|cm|mm|q|ex|ch)?\s*$/i.exec(v);
+    const m = /^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(px|em|rem|pt|pc|in|cm|mm|q|ex|ch|ic)?\s*$/i.exec(v);
     if (!m) return null;
     const n = +m[1];
     const u = (m[2] || '').toLowerCase();
     if (!u && n !== 0) return null;
-    const k = { '': 1, px: 1, em: fontPx, rem: 10, pt: 4 / 3, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6, ex: fontPx / 2, ch: fontPx / 2 }[u];
+    const k = { '': 1, px: 1, em: fontPx, rem: 10, pt: 4 / 3, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6, ex: fontPx / 2, ch: fontPx / 2, ic: fontPx }[u];
     return [`${n}${u || 'px'}`, n * k];
   }
   const fontPx = (font) => { const m = /([\d.]+)px/.exec(font); return m ? +m[1] : 10; };
@@ -530,8 +700,43 @@
     m('restore', function restore() {
       const c = r(this);
       if (!c.stack.length) return;
+      if (c.stack[c.stack.length - 1].layer) {
+        throw domError('InvalidStateError', 'restore() cannot close a layer: call endLayer() first.');
+      }
       c.s = c.stack.pop();
       N.restore(c.h);
+    });
+    // https://github.com/whatwg/html/pull/9537 (canvas layers)
+    m('beginLayer', function beginLayer(options) {
+      const c = r(this);
+      if (options !== undefined && options !== null && typeof options !== 'object' && typeof options !== 'function') {
+        throw new TypeError(`Failed to execute 'beginLayer' on '${iface}': The provided value is not of type 'BeginLayerOptions'.`);
+      }
+      let kind = 0, filter = null;
+      const f = options === undefined || options === null ? undefined : options.filter;
+      if (f !== undefined && f !== null) {
+        if (f instanceof CanvasFilter) { kind = 2; filter = FILTERS.get(f); }
+        else if (typeof f === 'object' || typeof f === 'function') {
+          // A CanvasFilterInput (dictionary or list), validated first.
+          const list = Array.isArray(f) ? f : [f];
+          kind = 2; filter = list.map(normalizeFilter);
+        } else { kind = 1; filter = String(f); }
+      }
+      const saved = Object.assign({}, c.s, { dash: c.s.dash.slice() });
+      saved.layer = true;
+      c.stack.push(saved);
+      Object.assign(c.s, { globalAlpha: 1, globalCompositeOperation: 'source-over', shadowOffsetX: 0, shadowOffsetY: 0,
+        shadowBlur: 0, shadowColor: 'rgba(0, 0, 0, 0)', filter: 'none' });
+      N.beginLayer(c.h, kind, filter);
+    });
+    m('endLayer', function endLayer() {
+      const c = r(this);
+      const top = c.stack[c.stack.length - 1];
+      if (!top || !top.layer) throw domError('InvalidStateError', 'endLayer() must match a beginLayer() (with no unmatched save()).');
+      c.stack.pop();
+      delete top.layer;
+      c.s = top;
+      N.endLayer(c.h);
     });
     m('reset', function reset() {
       const c = r(this);
@@ -629,7 +834,7 @@
       if (!src) return null;
       if (src[1] === 0 || src[2] === 0) throw domError('InvalidStateError', 'The source image has no pixels.');
       const h = N.newPattern(src[0], rep === 'repeat' || rep === 'repeat-x', rep === 'repeat' || rep === 'repeat-y');
-      return h ? new CanvasPattern(KEY, h) : null;
+      return h ? new CanvasPattern(KEY, h, src[3]) : null;
     });
 
     // shadows
@@ -645,10 +850,18 @@
       const out = N.set(c.h, 'shadowColor', s, mentionsCurrent(s) ? currentColorOf(c) : null);
       if (out !== null) c.s.shadowColor = out;
     });
+    // https://html.spec.whatwg.org/multipage/canvas.html#filters
     attr('filter', function () { return r(this).s.filter; }, function (v) {
-      const c = r(this); const s = String(v).trim();
-      if (s === '' || /[;{}]/.test(s)) return;
-      c.s.filter = s;
+      const c = r(this);
+      if (v instanceof CanvasFilter) {
+        c.s.filter = v;
+        N.set(c.h, 'filterObject', FILTERS.get(v));
+        return;
+      }
+      const s = String(v);
+      if (s.trim() === '' || /[;{}]/.test(s)) return;
+      const out = N.set(c.h, 'filter', s, mentionsCurrent(s) ? currentColorOf(c) : null);
+      if (out !== null) c.s.filter = s;
     });
 
     // rectangles
@@ -656,7 +869,7 @@
       m(name, {
         [name](x, y, w, h) {
           const c = r(this); need(arguments, 4, name, iface);
-          if (op !== 2) sync(c);
+          if (op !== 2) sync(c, op === 0 ? 'fillStyle' : 'strokeStyle');
           N.rect(c.h, op, +x, +y, +w, +h);
         },
       }[name]);
@@ -670,12 +883,12 @@
       if (args.length >= 2) pathHandle(args[0], method, iface);
       return [null, fillRuleOf(args[0], method, iface)];
     };
-    m('fill', function fill(a, b) { const c = r(this); const [p, eo] = pathArgs(arguments, 'fill'); sync(c); N.draw(c.h, 0, p, eo); });
+    m('fill', function fill(a, b) { const c = r(this); const [p, eo] = pathArgs(arguments, 'fill'); sync(c, 'fillStyle'); N.draw(c.h, 0, p, eo); });
     m('stroke', function stroke(path) {
       const c = r(this);
       let p = null;
       if (arguments.length > 0) p = pathHandle(path, 'stroke', iface);
-      sync(c);
+      sync(c, 'strokeStyle');
       N.draw(c.h, 1, p, false);
     });
     m('clip', function clip(a, b) { const c = r(this); const [p, eo] = pathArgs(arguments, 'clip'); N.draw(c.h, 2, p, eo); });
@@ -711,13 +924,13 @@
     // text
     m('fillText', function fillText(text, x, y, maxWidth) {
       const c = r(this); need(arguments, 3, 'fillText', iface);
-      sync(c);
+      sync(c, 'fillStyle');
       N.set(c.h, 'rtl', resolvedRtl(c));
       N.text(c.h, String(text), +x, +y, arguments.length > 3 && maxWidth !== undefined ? +maxWidth : undefined, false);
     });
     m('strokeText', function strokeText(text, x, y, maxWidth) {
       const c = r(this); need(arguments, 3, 'strokeText', iface);
-      sync(c);
+      sync(c, 'strokeStyle');
       N.set(c.h, 'rtl', resolvedRtl(c));
       N.text(c.h, String(text), +x, +y, arguments.length > 3 && maxWidth !== undefined ? +maxWidth : undefined, true);
     });
@@ -732,11 +945,18 @@
       if (/(em|%|larger|smaller|ex|ch)\b|%/i.test(s) && c.element && c.canvas.isConnected && typeof G.getComputedStyle === 'function') {
         try { base = parseFloat(G.getComputedStyle(c.canvas).fontSize) || 10; } catch (e) { /* default */ }
       }
-      const out = N.set(c.h, 'font', s, base);
+      // rem / rex / rch: the root element's font size (HTML: the canvas
+      // element's document; 10px for OffscreenCanvas).
+      let root = 10;
+      if (/r(em|ex|ch)\b/i.test(s) && c.element && typeof G.getComputedStyle === 'function') {
+        const de = c.canvas.ownerDocument && c.canvas.ownerDocument.documentElement;
+        try { root = (de && parseFloat(G.getComputedStyle(de).fontSize)) || 10; } catch (e) { /* default */ }
+      }
+      const out = N.set(c.h, 'font', s, base, root);
       if (out !== null) {
         c.s.font = out;
         // Relative spacings follow the font size.
-        for (const k of ['letterSpacing']) {
+        for (const k of ['letterSpacing', 'wordSpacing']) {
           const p = parseSpacing(c.s[k], fontPx(out));
           if (p) N.set(c.h, k, p[1]);
         }
@@ -758,7 +978,7 @@
         const p = parseSpacing(String(v), fontPx(c.s.font));
         if (!p) return;
         c.s[name] = p[0];
-        if (name === 'letterSpacing') N.set(c.h, 'letterSpacing', p[1]);
+        N.set(c.h, name, p[1]);
       });
     }
 
@@ -816,6 +1036,7 @@
       else if (n === 5) { [dx, dy, dw, dh] = args; }
       else { [sx, sy, sw, sh, dx, dy, dw, dh] = args; }
       if (sw === 0 || sh === 0) return;
+      if (!src[3]) c.tainted = true;
       N.drawImage(c.h, src[0], sx, sy, sw, sh, dx, dy, dw, dh);
     });
     m('createImageData', function createImageData(a, b, settings) {
@@ -836,6 +1057,7 @@
       let x = enforce(sx, 'sx', false), y = enforce(sy, 'sy', false);
       let w = enforce(sw, 'The source width', false), h = enforce(sh, 'The source height', false);
       if (w === 0 || h === 0) throw domError('IndexSizeError', `The source ${w === 0 ? 'width' : 'height'} is 0.`);
+      if (c.tainted) throw securityError();
       if (w < 0) { x += w; w = -w; }
       if (h < 0) { y += h; h = -h; }
       if (w * h * 4 > 2147483647) throw new RangeError('Out of memory at ImageData creation.');
@@ -901,6 +1123,9 @@
     if (!r.h) {
       r.h = N.newBitmap(r.w, r.hgt);
       if (r.placeholder) N.bind(r.h, r.placeholder);
+      // Transferred from a placeholder <canvas> of another thread: its
+      // frames are presented there.
+      if (r.link) N.attachLink(r.h, r.link);
     }
     return r;
   }
@@ -952,7 +1177,7 @@
       if (r.w === 0 || r.hgt === 0) throw domError('InvalidStateError', 'The OffscreenCanvas has no pixels.');
       const h = N.transferToBitmap(r.h);
       resetJsState(CTX.get(r.ctx));
-      return new ImageBitmap(KEY, h, r.w, r.hgt);
+      return new ImageBitmap(KEY, h, r.w, r.hgt, recordClean(r));
     }
     convertToBlob(options) {
       const r = OFFSCREEN.get(this);
@@ -960,9 +1185,15 @@
         if (!r) throw new TypeError('Illegal invocation');
         if (r.detached) throw domError('InvalidStateError', 'The OffscreenCanvas is detached.');
         if (r.w === 0 || r.hgt === 0) throw domError('IndexSizeError', 'The OffscreenCanvas has no pixels.');
-        const buf = N.png(r.h, r.w, r.hgt);
-        if (!buf) throw domError('EncodingError', 'The canvas could not be encoded.');
-        resolve(new G.Blob([buf], { type: 'image/png' }));
+        if (!recordClean(r)) throw securityError();
+        let type = 'image/png', quality;
+        if (options !== undefined && options !== null && typeof options === 'object') {
+          if (options.type !== undefined) type = String(options.type).toLowerCase();
+          if (options.quality !== undefined) quality = +options.quality;
+        }
+        const enc = N.encode(r.h, r.w, r.hgt, type, quality);
+        if (!enc) throw domError('EncodingError', 'The canvas could not be encoded.');
+        resolve(new G.Blob([enc[0]], { type: enc[1] }));
       });
     }
   }
@@ -1028,9 +1259,11 @@
       value: function toDataURL(type, quality) {
         const e = el(this);
         const r = elementRecord(e);
+        if (!recordClean(r)) throw securityError();
         const [w, h] = elementSize(e);
         if (w === 0 || h === 0) return 'data:,';
-        return N.dataUrl(r.h ? elementBitmap(e).h : null, w, h);
+        const t = type === undefined ? 'image/png' : String(type).toLowerCase();
+        return N.dataUrl(r.h ? elementBitmap(e).h : null, w, h, t, typeof quality === 'number' ? quality : undefined);
       },
     });
     def(CP, 'toBlob', {
@@ -1040,9 +1273,11 @@
         if (arguments.length < 1) throw new TypeError("Failed to execute 'toBlob' on 'HTMLCanvasElement': 1 argument required, but only 0 present.");
         if (typeof callback !== 'function') throw new TypeError("Failed to execute 'toBlob' on 'HTMLCanvasElement': The callback provided as parameter 1 is not a function.");
         const r = elementRecord(e);
+        if (!recordClean(r)) throw securityError();
         const [w, h] = elementSize(e);
-        const buf = w === 0 || h === 0 ? null : N.png(r.h ? elementBitmap(e).h : null, w, h);
-        const blob = buf ? new G.Blob([buf], { type: 'image/png' }) : null;
+        const t = type === undefined ? 'image/png' : String(type).toLowerCase();
+        const enc = w === 0 || h === 0 ? null : N.encode(r.h ? elementBitmap(e).h : null, w, h, t, typeof quality === 'number' ? quality : undefined);
+        const blob = enc ? new G.Blob([enc[0]], { type: enc[1] }) : null;
         setTimeout(() => callback.call(undefined, blob), 0);
       },
     });
@@ -1062,6 +1297,78 @@
     });
   }
 
+  // ------------------------------------------------------------ structured clone
+  // https://html.spec.whatwg.org/multipage/structured-data.html (ImageData
+  // and ImageBitmap are serializable; ImageBitmap and OffscreenCanvas are
+  // transferable). The serializers of the other preludes (workers.js,
+  // frames.js, storage.js) call this hook for canvas objects; records are
+  // `[tag, ...fields]` (see workers/clone.rs).
+  const cloneError = (msg) => domError('DataCloneError', msg);
+  const canvasClone = {
+    // Fields of a serialized canvas object, or null if `v` is none.
+    serialize(v, transferred) {
+      if (v instanceof ImageData) {
+        const d = IMAGEDATA.get(v);
+        if (d.data.buffer.detached) throw cloneError('An ImageData with a detached buffer could not be cloned.');
+        const bytes = d.data.buffer.slice(d.data.byteOffset, d.data.byteOffset + d.data.byteLength);
+        return ['imgdata', d.w, d.h, d.colorSpace, bytes];
+      }
+      if (v instanceof ImageBitmap) {
+        const b = BITMAPS.get(v);
+        if (b.closed) throw cloneError('An ImageBitmap is detached and could not be cloned.');
+        if (b.clean === false) throw cloneError('An ImageBitmap with cross-origin data could not be cloned.');
+        return ['imgbmp', b.w, b.hgt, N.bitmapPixels(b.h)];
+      }
+      if (v instanceof OffscreenCanvas) {
+        const r = OFFSCREEN.get(v);
+        if (!transferred) throw cloneError('An OffscreenCanvas could not be cloned because it was not transferred.');
+        const link = r.placeholder ? N.placeholderLink(r.placeholder) : (r.link || 0);
+        return ['offscreen', r.w, r.hgt, link];
+      }
+      return null;
+    },
+    transferable(v) { return v instanceof ImageBitmap || v instanceof OffscreenCanvas; },
+    // Checks an entry of a transfer list (before anything is serialized).
+    checkTransfer(v) {
+      if (v instanceof ImageBitmap) {
+        if (BITMAPS.get(v).closed) throw cloneError('An ImageBitmap is detached and could not be transferred.');
+      } else if (v instanceof OffscreenCanvas) {
+        const r = OFFSCREEN.get(v);
+        if (r.detached) throw cloneError('An OffscreenCanvas is detached and could not be transferred.');
+        if (r.ctx) throw domError('InvalidStateError', 'An OffscreenCanvas with a rendering context could not be transferred.');
+      }
+    },
+    // Detaches a transferred object in the sending realm.
+    detach(v) {
+      if (v instanceof ImageBitmap) {
+        const b = BITMAPS.get(v);
+        b.closed = true;
+        N.closeBitmap(b.h);
+      } else if (v instanceof OffscreenCanvas) {
+        const r = OFFSCREEN.get(v);
+        r.detached = true;
+        r.w = 0; r.hgt = 0;
+      }
+    },
+    deserialize(tag, f) {
+      switch (tag) {
+        case 'imgdata': return makeImageData(f[0], f[1], f[3], f[2]);
+        case 'imgbmp': {
+          const h = N.bitmapFromPixels(f[2], f[0], f[1]);
+          if (!h) throw cloneError('The ImageBitmap could not be allocated.');
+          return new ImageBitmap(KEY, h, f[0], f[1]);
+        }
+        case 'offscreen': {
+          const oc = new OffscreenCanvas(f[0], f[1]);
+          OFFSCREEN.get(oc).link = f[2] || 0;
+          return oc;
+        }
+        default: throw cloneError('Invalid serialized data.');
+      }
+    },
+  };
+  Object.defineProperty(G, '__rustomiumCanvasClone', { value: canvasClone, configurable: true, enumerable: false, writable: false });
+
   global('CanvasRenderingContext2D', CanvasRenderingContext2D);
   global('OffscreenCanvasRenderingContext2D', OffscreenCanvasRenderingContext2D);
   global('OffscreenCanvas', OffscreenCanvas);
@@ -1071,5 +1378,6 @@
   global('ImageData', ImageData);
   global('ImageBitmap', ImageBitmap);
   global('Path2D', Path2D);
+  global('CanvasFilter', CanvasFilter);
   Object.defineProperty(G, 'createImageBitmap', { value: createImageBitmap, writable: true, configurable: true, enumerable: true });
 })

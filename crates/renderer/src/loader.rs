@@ -50,8 +50,9 @@ pub(crate) enum Payload {
         url: String,
     },
     /// A decoded image, with the natural aspect ratio of an SVG image that
-    /// has no natural size.
-    Image(Image, Option<f32>),
+    /// has no natural size, and whether it is CORS-same-origin (not an
+    /// opaque response): a canvas it is drawn into stays origin-clean.
+    Image(Image, Option<f32>, bool),
     /// A decoded web font (OpenType data).
     Font(std::sync::Arc<Vec<u8>>),
     Failed(String),
@@ -471,12 +472,13 @@ impl Loader {
                         }
                     }
                     ResourceKind::Image => {
+                        let clean = response.response_type != rustomium_net::ResponseType::Opaque;
                         let body = response.body;
                         let decoded =
                             tokio::task::spawn_blocking(move || image_decode::decode_image(&body))
                                 .await;
                         match decoded {
-                            Ok(Ok((img, ratio))) => Payload::Image(img, ratio),
+                            Ok(Ok((img, ratio))) => Payload::Image(img, ratio, clean),
                             Ok(Err(e)) => Payload::Failed(e.to_string()),
                             Err(_) => Payload::Failed("image decoder crashed".into()),
                         }

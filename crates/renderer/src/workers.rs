@@ -398,6 +398,7 @@ fn net_request(request: &FetchRequest) -> NetRequest {
         mode: mode_name(request.mode).to_owned(),
         credentials: credentials_name(request.credentials).to_owned(),
         cache: cache_name(request.cache).to_owned(),
+        client: String::new(),
     }
 }
 

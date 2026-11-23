@@ -122,6 +122,10 @@ pub struct NetRequest {
     /// Cache mode (Fetch `RequestCache`): `default`, `no-store`, `reload`,
     /// `no-cache`, `force-cache` or `only-if-cached` (empty: `default`).
     pub cache: String,
+    /// The URL of the document whose realm made the request (empty when
+    /// unknown): the request client, for service worker interception of
+    /// nested documents.
+    pub client: String,
 }
 
 /// A response to a [`NetRequest`].
@@ -307,6 +311,20 @@ pub trait ViewHost: std::fmt::Debug {
     /// `createImageBitmap()`).
     fn image_data(&self, _node: NodeId) -> Option<rustomium_canvas::Image> {
         None
+    }
+    /// The `src` (or, without one, `srcset`) attribute value the image of
+    /// the `<img>` element `node` was loaded for, if the host tracks it.
+    /// When the element's attribute no longer matches, its image is
+    /// treated as unavailable until the host reloads it (HTML "update the
+    /// image data" resets the image right away). `None`: not tracked.
+    fn image_source(&self, _node: NodeId) -> Option<String> {
+        None
+    }
+    /// Whether the image of the `<img>` element `node` is CORS-same-origin
+    /// (a cross-origin image fetched without CORS taints a canvas it is
+    /// drawn into: its origin-clean flag becomes false).
+    fn image_origin_clean(&self, _node: NodeId) -> bool {
+        true
     }
     /// The document's fonts (system and web fonts), for canvas text. Without
     /// one, canvases use the bundled font.
@@ -840,6 +858,16 @@ fn net_request_from_args(vm: &mut Vm, c: &CallCtx<'_>, cache_arg: usize) -> JsRe
         Value::String(s) => s.to_rust_string(),
         _ => "default".into(),
     };
+    let client = crate::frames::current_window(vm)
+        .and_then(|w| w.document.get())
+        .and_then(|d| {
+            env(vm)
+                .dom
+                .borrow()
+                .document_data(d)
+                .and_then(|dd| dd.url.as_ref().map(|u| u.to_string()))
+        })
+        .unwrap_or_default();
     Ok(NetRequest {
         method,
         url,
@@ -848,6 +876,7 @@ fn net_request_from_args(vm: &mut Vm, c: &CallCtx<'_>, cache_arg: usize) -> JsRe
         mode,
         credentials,
         cache,
+        client,
     })
 }
 
@@ -1340,4 +1369,50 @@ pub(crate) fn run_prelude_module(
     if let Some(msg) = failure {
         crate::dom::window::console_message(vm, "error", &format!("{path} failed: {msg}"));
     }
+}
+
+/// The source attribute an `<img>` element's image is selected from: `src`,
+/// else the first candidate of `srcset` (see [`ViewHost::image_source`]).
+fn image_source_attribute(vm: &Vm, node: NodeId) -> Option<String> {
+    let env = env(vm);
+    let dom = env.dom.borrow();
+    let e = dom.element(node)?;
+    if let Some(src) = e.attribute("src") {
+        return Some(src.to_owned());
+    }
+    e.attribute("srcset")?
+        .split(',')
+        .next()?
+        .split_whitespace()
+        .next()
+        .map(str::to_owned)
+}
+
+/// [`ViewHost::image_status`] of an `<img>` element, `None` while its
+/// source attribute changed since the image was loaded (or there is none).
+pub(crate) fn image_status_now(
+    vm: &Vm,
+    host: &dyn ViewHost,
+    node: NodeId,
+) -> Option<(bool, f64, f64)> {
+    if let Some(loaded) = host.image_source(node) {
+        let current = image_source_attribute(vm, node);
+        if current
+            .as_deref()
+            .is_none_or(|c| c.trim().is_empty() || c != loaded)
+        {
+            return None;
+        }
+    }
+    host.image_status(node)
+}
+
+/// [`ViewHost::image_data`] with the check of [`image_status_now`].
+pub(crate) fn image_data_now(
+    vm: &Vm,
+    host: &dyn ViewHost,
+    node: NodeId,
+) -> Option<rustomium_canvas::Image> {
+    image_status_now(vm, host, node)?;
+    host.image_data(node)
 }

@@ -147,6 +147,7 @@ const CANVAS_GLOBALS: &[&str] = &[
     "ImageData",
     "ImageBitmap",
     "Path2D",
+    "CanvasFilter",
     "createImageBitmap",
 ];
 

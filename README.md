@@ -38,17 +38,17 @@ Measured against the standard test suites. The test runners are part of this rep
 | [css-parsing-tests](https://github.com/SimonSapin/css-parsing-tests) | **100%**: 8,366 / 8,366 |
 | WPT CSS and SVG reftests (layout and rendering) | **73.9%**: 6,496 / 8,790 |
 | WPT `dom/nodes` · `dom/events` · `dom/ranges` · `selection` | 93.2% · 86.6% · 99.97% · 99.3% |
-| WPT `shadow-dom` · `custom-elements` · `html/semantics/forms` · popovers | 98.1% · 66.4% · 67.3% · 80.9% |
+| WPT `shadow-dom` · `custom-elements` · `html/semantics/forms` · popovers | 98.1% · 68.6% · 67.3% · 80.9% |
 | [WebAssembly spec tests](https://github.com/WebAssembly/testsuite) (Wasm 3.0 `.wast`), interpreter · compiled tier | **94.7%** · **94.7%**: 60,632 / 64,011 each (the rest: unsupported proposals) |
-| WPT `wasm/jsapi` · `wasm/webapi` | 93.5% · 95.6% |
-| WPT `html/canvas/element` · `html/canvas/offscreen` (Canvas 2D) | 67.1% · 74.0% |
+| WPT `wasm/jsapi` · `wasm/webapi` | 93.5% · 98.6% |
+| WPT `html/canvas/element` · `html/canvas/offscreen` (Canvas 2D) | 77.9% · 86.2% |
 
 ### Known gaps
 
 - On Wayland, a torn-off tab's window cannot follow the pointer (the compositor places it) and tabs cannot be dropped into another window; Ctrl+Shift+PageUp/PageDown still reorder.
 - Profiles persist history, bookmarks (basic), cookies (encrypted), `localStorage`, IndexedDB, the Cache API, the session, an HTTP disk cache (kept by the browser for the sandboxed network service), saved passwords (encrypted) and the download history. Downloads of `POST` responses and `blob:` URLs are not supported yet (the browser downloads with a fresh `GET`), the password manager fills only the top-level document, and "Ask where to save" uses a page instead of a native file dialog.
 - Workers: dedicated, shared and service workers run on their own threads in the site's renderer (service worker registrations persist in the profile, so a PWA reloads offline). `BroadcastChannel`, shared workers and message ports reach the site's other tabs through the browser's broker; a shared worker lives in the renderer of the tab that started it and ends with that renderer, and channels of cross-site iframes stay within their tab. Object URLs are `data:` URLs (workers created from them keep their creator's origin).
-- No audio/video, WebRTC or WebGL/WebGPU. Canvas 2D is drawn on the CPU (no GPU acceleration); `filter`, canvas layers and wide-gamut (`display-p3`) canvases are not implemented, and `toDataURL()` / `toBlob()` encode PNG only. CSS animations, transitions and `element.animate()` run on a document timeline, but `animation-composition`, scroll-driven animations, CSS style container queries and `getAnimations()` for CSS animations are not implemented.
+- No audio/video, WebRTC or WebGL/WebGPU. Canvas 2D is drawn on the CPU (no GPU acceleration); wide-gamut (`display-p3`) canvases, SVG `url()` filters, the `bitmaprenderer` context and `createImageBitmap()` resize options are not implemented, and WebP is encoded lossless only. CSS animations, transitions and `element.animate()` run on a document timeline, but `animation-composition`, scroll-driven animations, CSS style container queries and `getAnimations()` for CSS animations are not implemented.
 - WebAssembly: no threads or shared memories, exception handling, tail calls, typed function references or GC types, 64-bit memories or relaxed SIMD; functions using references or SIMD run in the interpreter; modules are compiled when created (in parallel, but on the creating thread); there is no CSP (so no `wasm-unsafe-eval` either).
 - The Linux sandbox has been tested in WSL only; the macOS sandbox is untested.
 - Some sites still break: Stack Overflow's Cloudflare check does not finish (it also probes WebGL and WebRTC, which we don't have). Very script-heavy pages are slow (oxide-js has a baseline JIT, but no optimizing tier): after 5 s the browser shows a "page is slow" notice, and scripts are stopped after 30 s (15 s in headless mode; `--script-timeout` changes it). A renderer that stops answering for 5 s for any other reason gets a "page is not responding" notice, whose Stop (or Esc) terminates it; the browser window itself never waits for a renderer.

@@ -36,6 +36,8 @@ use vello_cpu::{
 use crate::display_list::{FillRule, GlyphRun, LineCap, LineJoin};
 use crate::image::{Image, RgbaImage};
 
+pub use crate::canvas_filter::{FilterOp, TransferFn};
+
 /// A 2D affine matrix `[a, b, c, d, e, f]` (the canvas `transform()` order):
 /// `x' = a·x + c·y + e`, `y' = b·x + d·y + f`.
 pub type Matrix = [f64; 6];
@@ -667,6 +669,8 @@ pub struct DrawState<'a> {
     pub shadow: Option<Shadow>,
     /// Image sampling.
     pub smoothing: Smoothing,
+    /// The filter (`ctx.filter`), applied before the shadow.
+    pub filter: &'a [FilterOp],
 }
 
 /// What a command draws.
@@ -904,6 +908,7 @@ impl CanvasSurface {
             clip,
             shadow: None,
             smoothing: Smoothing::Bilinear,
+            filter: &[],
         };
         // The whole bitmap: drop everything.
         if clip.paths.is_empty() && covers_all(&rect, self.width, self.height) {
@@ -926,7 +931,7 @@ impl CanvasSurface {
             return;
         }
         let shadow = st.shadow.filter(Shadow::visible);
-        if st.op == CompositeOp::SourceOver && shadow.is_none() {
+        if st.op == CompositeOp::SourceOver && shadow.is_none() && st.filter.is_empty() {
             let clip = st.clip.paths.clone();
             let mut resources = std::mem::take(&mut self.resources);
             let ctx = self.batch();
@@ -946,10 +951,14 @@ impl CanvasSurface {
         }
         self.flush();
         let (w, h) = (self.width, self.height);
+        let mask = self.clip_coverage(st.clip);
+        if !st.filter.is_empty() {
+            self.draw_filtered(cmd, paint, st, shadow, mask.as_deref());
+            return;
+        }
         let layer = self.render_layer(w, h, |ctx, res| {
             emit(ctx, res, cmd, paint, st, kurbo::Affine::IDENTITY);
         });
-        let mask = self.clip_coverage(st.clip);
         if let Some(sh) = shadow {
             // The shadow is rendered offset, with room for the blur, so
             // shapes outside the bitmap still cast it.
@@ -962,11 +971,66 @@ impl CanvasSurface {
                 let padded = self.render_layer(pw, ph, |ctx, res| {
                     emit(ctx, res, cmd, paint, st, device);
                 });
-                let s = shadow_layer(&padded, pw, ph, pad, w, h, &sh);
+                let s = shadow_layer(&padded, pw, ph, pad, w, h, &sh, (0, 0));
                 composite(&mut self.pixmap, &s, st.op, mask.as_deref());
             }
         }
         composite(&mut self.pixmap, &layer, st.op, mask.as_deref());
+        self.pixmap.set_may_have_transparency(true);
+        self.touch();
+    }
+
+    /// Draws with a filter (HTML canvas drawing model): the shape is
+    /// rendered with room around the bitmap for what the filter pulls in,
+    /// filtered, multiplied by `globalAlpha`, shadowed and composited.
+    fn draw_filtered(
+        &mut self,
+        cmd: &Cmd<'_>,
+        paint: &CanvasPaint,
+        st: &DrawState<'_>,
+        shadow: Option<Shadow>,
+        mask: Option<&[u8]>,
+    ) {
+        let (w, h) = (self.width, self.height);
+        let mut pad = crate::canvas_filter::filter_extent(st.filter);
+        if let Some(sh) = &shadow {
+            let s = (sh.blur / 2.0 * 3.0).ceil() + sh.offset_x.abs().max(sh.offset_y.abs());
+            pad += if s.is_finite() {
+                (s as u32).min(1024)
+            } else {
+                1024
+            };
+        }
+        if w + 2 * pad > u32::from(u16::MAX) || h + 2 * pad > u32::from(u16::MAX) {
+            pad = 0;
+        }
+        let (pw, ph) = (w + 2 * pad, h + 2 * pad);
+        let opaque = DrawState {
+            alpha: 1.0,
+            ..st.clone()
+        };
+        let device = kurbo::Affine::translate((f64::from(pad), f64::from(pad)));
+        let mut padded = self.render_layer(pw, ph, |ctx, res| {
+            emit(ctx, res, cmd, paint, &opaque, device);
+        });
+        crate::canvas_filter::apply_filters(&mut padded, pw, ph, st.filter);
+        if st.alpha < 1.0 {
+            for v in &mut padded {
+                *v = (f32::from(*v) * st.alpha).round() as u8;
+            }
+        }
+        if let Some(sh) = shadow {
+            let offset = (sh.offset_x.round() as i64, sh.offset_y.round() as i64);
+            let s = shadow_layer(&padded, pw, ph, pad, w, h, &sh, offset);
+            composite(&mut self.pixmap, &s, st.op, mask);
+        }
+        let (pw, pad) = (pw as usize, pad as usize);
+        let mut layer = Vec::with_capacity(w as usize * h as usize * 4);
+        for y in 0..h as usize {
+            let start = ((y + pad) * pw + pad) * 4;
+            layer.extend_from_slice(&padded[start..start + w as usize * 4]);
+        }
+        composite(&mut self.pixmap, &layer, st.op, mask);
         self.pixmap.set_may_have_transparency(true);
         self.touch();
     }
@@ -1463,7 +1527,18 @@ pub fn unpremultiply(p: [u8; 4]) -> [u8; 4] {
 }
 
 /// The shadow of a layer: its alpha, blurred, offset and coloured.
-fn shadow_layer(layer: &[u8], pw: u32, ph: u32, pad: u32, w: u32, h: u32, sh: &Shadow) -> Vec<u8> {
+/// `offset` shifts the layer (when it was not rendered offset).
+#[allow(clippy::too_many_arguments)]
+fn shadow_layer(
+    layer: &[u8],
+    pw: u32,
+    ph: u32,
+    pad: u32,
+    w: u32,
+    h: u32,
+    sh: &Shadow,
+    offset: (i64, i64),
+) -> Vec<u8> {
     let (pw, ph) = (pw as usize, ph as usize);
     let mut alpha: Vec<f32> = layer
         .as_chunks::<4>()
@@ -1481,7 +1556,12 @@ fn shadow_layer(layer: &[u8], pw: u32, ph: u32, pad: u32, w: u32, h: u32, sh: &S
     let mut out = vec![0u8; w * h * 4];
     for y in 0..h {
         for x in 0..w {
-            let k = alpha[(y + pad) * pw + x + pad] * a;
+            let sx = (x + pad) as i64 - offset.0;
+            let sy = (y + pad) as i64 - offset.1;
+            if sx < 0 || sy < 0 || sx as usize >= pw || sy as usize >= ph {
+                continue;
+            }
+            let k = alpha[sy as usize * pw + sx as usize] * a;
             if k <= 0.0 {
                 continue;
             }
@@ -1749,6 +1829,7 @@ mod tests {
             clip,
             shadow: None,
             smoothing: Smoothing::Bilinear,
+            filter: &[],
         }
     }
 

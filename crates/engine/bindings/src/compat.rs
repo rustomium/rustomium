@@ -20,7 +20,7 @@ fn n_image_status(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let Some(host) = crate::view::host_of(vm) else {
         return Ok(Value::Undefined);
     };
-    Ok(match host.image_status(node) {
+    Ok(match crate::view::image_status_now(vm, &*host, node) {
         None => Value::Undefined,
         Some((loaded, w, h)) => Value::Object(vm.new_array(vec![
             Value::Bool(loaded),

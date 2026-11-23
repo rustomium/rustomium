@@ -380,6 +380,19 @@
       w.str(String(v.message));
       return w.str(String(v.name));
     }
+    // ImageData / ImageBitmap (the canvas.js clone hook, once loaded).
+    const cd = Object.getOwnPropertyDescriptor(G, 'ImageData');
+    const canvas = cd && !cd.get ? G.__rustomiumCanvasClone : undefined;
+    const cf = canvas && canvas.serialize(v, false);
+    if (cf) {
+      remember();
+      if (cf[0] === 'imgdata') {
+        w.u8(0x21); w.u32(cf[1]); w.u32(cf[2]); w.str(cf[3]);
+        return w.bytes(new Uint8Array(cf[4]));
+      }
+      w.u8(0x22); w.u32(cf[1]); w.u32(cf[2]);
+      return w.bytes(new Uint8Array(cf[3]));
+    }
     if (isBlob(v)) {
       remember();
       if (isFile(v)) {
@@ -564,6 +577,15 @@
       }
       case 0x1F: out = Object(BigInt(r.str())); break;
       case 0x20: { const msg = r.str(); const name = r.str(); out = new DOMException(msg, name); break; }
+      case 0x21: case 0x22: {
+        const cw = r.u32(); const ch = r.u32();
+        const cs = t === 0x21 ? r.str() : null;
+        const b = r.bytes();
+        void G.ImageData;
+        out = t === 0x21 ? G.__rustomiumCanvasClone.deserialize('imgdata', [cw, ch, cs, b.buffer])
+          : G.__rustomiumCanvasClone.deserialize('imgbmp', [cw, ch, b.buffer]);
+        break;
+      }
       default: throw fail('DataCloneError', 'Invalid serialized data.');
     }
     r.memory[id] = out;

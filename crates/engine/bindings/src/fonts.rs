@@ -47,9 +47,13 @@ fn n_register(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     };
     let result = match crate::view::host_of(vm) {
         Some(h) => h.register_font(&family, &data, &descriptors),
-        // Without an embedder (headless conformance runs) only validate.
+        // Without an embedder (workers, headless runs) only validate; the
+        // face is also made available to canvas text.
         None => match data.get(..4) {
-            Some(b"wOFF" | b"wOF2" | b"OTTO" | b"true" | b"ttcf" | [0, 1, 0, 0]) => Ok(()),
+            Some(b"wOFF" | b"wOF2" | b"OTTO" | b"true" | b"ttcf" | [0, 1, 0, 0]) => {
+                let _ = crate::canvas::register_worker_font(&family, &data);
+                Ok(())
+            }
             _ => Err("The font data could not be decoded".into()),
         },
     };

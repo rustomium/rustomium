@@ -17,3 +17,9 @@ rustomium-style.workspace = true
 rustomium-svg.workspace = true
 rustomium-text.workspace = true
 skrifa.workspace = true
+# `toDataURL("image/webp")`: the lossless WebP encoder (already used to
+# decode WebP images in the renderer).
+image-webp.workspace = true
+
+[dev-dependencies]
+zune-jpeg.workspace = true

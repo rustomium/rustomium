@@ -182,3 +182,211 @@ fn text_metrics_and_offscreen() {
         ]
     );
 }
+
+#[test]
+fn filters_canvas_filter_and_layers() {
+    let out = run(&format!(
+        "{PRE}
+        log(ctx.filter);
+        ctx.filter = 'blur(10)'; log(ctx.filter);
+        ctx.filter = 'invert(100%)'; log(ctx.filter);
+        ctx.fillStyle = '#f00'; ctx.fillRect(0, 0, 10, 10);
+        log(px(5, 5));
+        ctx.filter = new CanvasFilter({{name: 'colorMatrix', type: 'hueRotate', values: 90}});
+        log(String(ctx.filter));
+        ctx.fillRect(20, 0, 10, 10);
+        log(px(25, 5));
+        try {{ new CanvasFilter({{name: 'gaussianBlur'}}); }} catch (e) {{ log(e.name); }}
+        ctx.filter = 'none';
+        ctx.globalAlpha = 0.5;
+        ctx.beginLayer();
+        log(ctx.globalAlpha);
+        ctx.fillStyle = '#00f'; ctx.fillRect(40, 0, 10, 10);
+        log(px(45, 5));
+        try {{ ctx.restore(); }} catch (e) {{ log(e.name); }}
+        ctx.endLayer();
+        log(ctx.globalAlpha, px(45, 5));
+        try {{ ctx.endLayer(); }} catch (e) {{ log(e.name); }}
+        try {{ ctx.beginLayer({{filter: {{name: 'colorMatrix', values: 'foo'}}}}); }} catch (e) {{ log(e.name); }}
+        try {{ ctx.endLayer(); }} catch (e) {{ log(e.name); }}
+        "
+    ));
+    assert_eq!(
+        out,
+        [
+            "none",
+            "none",
+            "invert(100%)",
+            "0,255,255,255",
+            "[object CanvasFilter]",
+            "0,91,0,255",
+            "TypeError",
+            "1",
+            "0,0,0,0",
+            "InvalidStateError",
+            "0.5 0,0,255,128",
+            "InvalidStateError",
+            "TypeError",
+            "InvalidStateError",
+        ]
+    );
+}
+
+#[test]
+fn jpeg_and_webp_encoding() {
+    let out = run(&format!(
+        "{PRE}
+        ctx.fillStyle = '#0f0'; ctx.fillRect(0, 0, 100, 50);
+        log(c.toDataURL('image/jpeg').slice(0, 23), c.toDataURL('image/webp', 0.5).slice(0, 23));
+        log(c.toDataURL('IMAGE/JPEG', 0.1).length < c.toDataURL('image/jpeg', 1).length);
+        log(c.toDataURL('image/gif').slice(0, 22));
+        const oc = new OffscreenCanvas(4, 4); oc.getContext('2d');
+        oc.convertToBlob({{type: 'image/jpeg', quality: 0.8}}).then((b) => log(b.type, b.size > 100));
+        "
+    ));
+    assert_eq!(
+        out,
+        [
+            "data:image/jpeg;base64, data:image/webp;base64,",
+            "true",
+            "data:image/png;base64,",
+            "image/jpeg true",
+        ]
+    );
+}
+
+#[test]
+fn structured_clone_of_image_data_and_bitmaps() {
+    let out = run(&format!(
+        "{PRE}
+        const d = new ImageData(new Uint8ClampedArray([1, 2, 3, 4, 5, 6, 7, 8]), 2);
+        const d2 = structuredClone(d);
+        log(d2 instanceof ImageData, d2 !== d, d2.width, d2.height, Array.from(d2.data).join(','), d2.colorSpace);
+        ctx.fillStyle = '#0f0'; ctx.fillRect(0, 0, 4, 4);
+        createImageBitmap(c, 0, 0, 4, 4).then((b) => {{
+          const copy = structuredClone(b);
+          log(copy instanceof ImageBitmap, copy.width, copy.height, b.width);
+          const moved = structuredClone(b, {{transfer: [b]}});
+          log(moved.width, b.width);
+          try {{ structuredClone(b, {{transfer: [b]}}); }} catch (e) {{ log(e.name); }}
+          const o = new OffscreenCanvas(5, 5);
+          try {{ structuredClone(o); }} catch (e) {{ log(e.name); }}
+          const o2 = structuredClone(o, {{transfer: [o]}});
+          log(o2 instanceof OffscreenCanvas, o2.width, o.width);
+          const t = new OffscreenCanvas(5, 5); t.getContext('2d');
+          try {{ structuredClone(t, {{transfer: [t]}}); }} catch (e) {{ log(e.name); }}
+        }});
+        "
+    ));
+    assert_eq!(
+        out,
+        [
+            "true true 2 1 1,2,3,4,5,6,7,8 srgb",
+            "true 4 4 4",
+            "4 0",
+            "DataCloneError",
+            "DataCloneError",
+            "true 5 0",
+            "InvalidStateError",
+        ]
+    );
+}
+
+/// A view host with one decoded `<img>` of a given origin-cleanliness.
+#[derive(Debug)]
+struct ImageHost {
+    clean: bool,
+}
+
+impl rustomium_bindings::ViewHost for ImageHost {
+    fn image_status(&self, _node: rustomium_dom::NodeId) -> Option<(bool, f64, f64)> {
+        Some((true, 2.0, 2.0))
+    }
+    fn image_data(&self, _node: rustomium_dom::NodeId) -> Option<rustomium_canvas::Image> {
+        Some(rustomium_canvas::Image::from_rgba(
+            rustomium_gfx::RgbaImage {
+                width: 2,
+                height: 2,
+                data: vec![255; 16],
+            },
+        ))
+    }
+    fn image_origin_clean(&self, _node: rustomium_dom::NodeId) -> bool {
+        self.clean
+    }
+}
+
+fn run_with_image(clean: bool, js: &str) -> Vec<String> {
+    let mut rt = Runtime::new_bare();
+    let mut dom = Dom::new();
+    let doc = parse_document(
+        &mut dom,
+        "<!doctype html><body><canvas id=c width=100 height=50></canvas><img id=i src=x.png>",
+        ParseOptions::default(),
+    );
+    let env = rustomium_bindings::install(rt.vm_mut(), dom, "https://example.test/");
+    rustomium_bindings::set_document(rt.vm_mut(), &env, doc);
+    rustomium_bindings::view::set_view_host(&env, Some(std::rc::Rc::new(ImageHost { clean })));
+    if let Err(e) = rt.eval_script(js, "test.js") {
+        return vec![format!("ERROR: {e}")];
+    }
+    let _ = rt.run_jobs();
+    env.state
+        .borrow()
+        .console
+        .iter()
+        .map(|m| m.text.clone())
+        .collect()
+}
+
+#[test]
+fn cross_origin_images_taint_the_canvas() {
+    let js = format!(
+        "{PRE}
+        const img = document.getElementById('i');
+        const pat = ctx.createPattern(img, 'repeat');
+        const other = document.createElement('canvas').getContext('2d');
+        other.fillStyle = pat;
+        other.fillRect(0, 0, 4, 4);
+        try {{ other.getImageData(0, 0, 1, 1); log('pattern used: clean'); }} catch (e) {{ log(e.name); }}
+        ctx.drawImage(img, 0, 0);
+        log(px(1, 1));
+        "
+    );
+    // A same-origin image leaves the canvases readable.
+    assert_eq!(
+        run_with_image(true, &js),
+        ["pattern used: clean", "255,255,255,255"]
+    );
+    let js = format!(
+        "{PRE}
+        const img = document.getElementById('i');
+        const pat = ctx.createPattern(img, 'repeat');
+        const other = document.createElement('canvas').getContext('2d');
+        other.fillStyle = pat;
+        try {{ other.getImageData(0, 0, 1, 1); log('clean'); }} catch (e) {{ log(e.name); }}
+        other.fillRect(0, 0, 4, 4);
+        try {{ other.getImageData(0, 0, 1, 1); }} catch (e) {{ log(e.name); }}
+        try {{ other.canvas.toDataURL(); }} catch (e) {{ log(e.name); }}
+        ctx.drawImage(img, 0, 0);
+        try {{ c.toBlob(() => {{}}); }} catch (e) {{ log(e.name); }}
+        const third = document.createElement('canvas').getContext('2d');
+        third.drawImage(c, 0, 0);
+        try {{ third.getImageData(0, 0, 1, 1); }} catch (e) {{ log('via canvas', e.name); }}
+        createImageBitmap(img).then((b) => {{
+          try {{ structuredClone(b); }} catch (e) {{ log('bitmap', e.name); }}
+        }});
+        "
+    );
+    assert_eq!(
+        run_with_image(false, &js),
+        [
+            "clean",
+            "SecurityError",
+            "SecurityError",
+            "SecurityError",
+            "via canvas SecurityError",
+            "bitmap DataCloneError",
+        ]
+    );
+}

@@ -79,9 +79,15 @@
         for (const k of Object.keys(value)) out.push([k, serialize(value[k], memory)]);
         return ['o', id, out];
       }
-      default:
+      default: {
         if (value instanceof DOMException) return ['x', id, value.message, value.name];
+        // ImageData / ImageBitmap (the canvas.js clone hook, once loaded).
+        const d = Object.getOwnPropertyDescriptor(G, 'ImageData');
+        const canvas = d && !d.get ? G.__rustomiumCanvasClone : undefined;
+        const f = canvas && canvas.serialize(value, false);
+        if (f) return [f[0], id, ...f.slice(1)];
         throw fail(tag.slice(8, -1) + ' object could not be cloned.', 'DataCloneError');
+      }
     }
   }
 
@@ -128,6 +134,11 @@
       case 'x':
         out = new DOMException(rec[2], rec[3]);
         break;
+      case 'imgdata':
+      case 'imgbmp':
+        void G.ImageData;
+        out = G.__rustomiumCanvasClone.deserialize(kind, rec.slice(2));
+        break;
       case 'm':
         out = new Map();
         memory.set(id, out);
@@ -155,8 +166,14 @@
     return out;
   }
 
-  global('structuredClone', function structuredClone(value) {
+  global('structuredClone', function structuredClone(value, options) {
     if (arguments.length < 1) throw new TypeError("Failed to execute 'structuredClone': 1 argument required");
+    // A transfer list needs the messaging prelude (workers.js, loaded on
+    // first use of its globals), which wraps this function.
+    if (options !== undefined && options !== null && typeof options === 'object' && options.transfer !== undefined) {
+      void G.MessageChannel;
+      if (G.structuredClone !== structuredClone) return G.structuredClone(value, options);
+    }
     return deserialize(serialize(value, new Map()), new Map());
   });
 

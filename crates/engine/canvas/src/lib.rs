@@ -16,7 +16,9 @@
 #![forbid(unsafe_code)]
 
 pub mod color;
+pub mod filter;
 pub mod font;
+pub mod jpeg;
 pub mod path;
 pub mod text;
 
@@ -24,8 +26,8 @@ use std::sync::Arc;
 
 pub use rustomium_gfx::canvas::{
     CanvasGradient, CanvasImage, CanvasPaint, CanvasPath, CanvasPattern, CanvasSurface, Clip,
-    ClipPath, CompositeOp, DrawState, GradientGeometry, IDENTITY, Matrix, PathEl, Shadow,
-    Smoothing, StrokeParams, invert, multiply, premultiply, size_ok,
+    ClipPath, CompositeOp, DrawState, FilterOp, GradientGeometry, IDENTITY, Matrix, PathEl, Shadow,
+    Smoothing, StrokeParams, TransferFn, invert, multiply, premultiply, size_ok,
 };
 pub use rustomium_gfx::{FillRule, Image, LineCap, LineJoin};
 
@@ -71,8 +73,12 @@ pub struct State {
     pub rtl: bool,
     /// `letterSpacing` in px.
     pub letter_spacing: f64,
+    /// `wordSpacing` in px.
+    pub word_spacing: f64,
     /// The clipping region.
     pub clip: Clip,
+    /// `filter` (empty: `none`).
+    pub filter: Arc<Vec<FilterOp>>,
 }
 
 impl Default for State {
@@ -95,7 +101,9 @@ impl Default for State {
             baseline: TextBaseline::Alphabetic,
             rtl: false,
             letter_spacing: 0.0,
+            word_spacing: 0.0,
             clip: Clip::default(),
+            filter: Arc::default(),
         }
     }
 }
@@ -117,6 +125,17 @@ pub struct Context2d {
     next_clip: u64,
     /// Counts bitmap replacements (see [`Context2d::version`]).
     epoch: u64,
+    /// Open layers (`beginLayer()`), innermost last.
+    layers: Vec<OpenLayer>,
+}
+
+/// A layer opened by `beginLayer()`: the bitmap it draws over and the
+/// state it is composited with.
+#[derive(Debug)]
+struct OpenLayer {
+    parent: Option<CanvasSurface>,
+    state: State,
+    filter: Arc<Vec<FilterOp>>,
 }
 
 fn finite(v: &[f64]) -> bool {
@@ -136,6 +155,7 @@ impl Context2d {
             path: PathBuilder::new(),
             next_clip: 1,
             epoch: 0,
+            layers: Vec::new(),
         }
     }
 
@@ -156,7 +176,11 @@ impl Context2d {
 
     /// A version number that changes whenever the pixels change.
     pub fn version(&self) -> u64 {
-        (self.epoch << 40) + self.surface.as_ref().map_or(0, CanvasSurface::version)
+        let root = match self.layers.first() {
+            Some(l) => l.parent.as_ref(),
+            None => self.surface.as_ref(),
+        };
+        (self.epoch << 40) + root.map_or(0, CanvasSurface::version)
     }
 
     /// Sets new dimensions (also when unchanged): the bitmap is cleared and
@@ -164,6 +188,7 @@ impl Context2d {
     pub fn set_size(&mut self, width: u32, height: u32) {
         self.width = width;
         self.height = height;
+        self.layers.clear();
         self.surface = CanvasSurface::new(width, height);
         self.epoch += 1;
         self.reset_state();
@@ -171,6 +196,10 @@ impl Context2d {
 
     /// `reset()`: clears the bitmap and resets all state.
     pub fn reset(&mut self) {
+        if !self.layers.is_empty() {
+            self.surface = self.layers.swap_remove(0).parent;
+            self.layers.clear();
+        }
         if let Some(s) = self.surface.as_mut() {
             s.clear();
         }
@@ -181,6 +210,79 @@ impl Context2d {
         self.state = State::default();
         self.stack.clear();
         self.path.clear();
+    }
+
+    /// The bitmap under all open layers (what the canvas shows and what
+    /// pixel reads see).
+    fn root(&mut self) -> Option<&mut CanvasSurface> {
+        match self.layers.first_mut() {
+            Some(l) => l.parent.as_mut(),
+            None => self.surface.as_mut(),
+        }
+    }
+
+    /// Number of open layers.
+    pub fn layer_depth(&self) -> usize {
+        self.layers.len()
+    }
+
+    /// `beginLayer()`: saves the state and starts drawing into a fresh
+    /// transparent layer; inside it `globalAlpha`, the composite operation,
+    /// the shadow and `filter` are reset (they apply when the layer ends,
+    /// with `filter` — the layer's own filter).
+    pub fn begin_layer(&mut self, filter: Vec<FilterOp>) {
+        let saved = self.state.clone();
+        self.stack.push(saved.clone());
+        let fresh = CanvasSurface::new(self.width, self.height);
+        let parent = std::mem::replace(&mut self.surface, fresh);
+        self.layers.push(OpenLayer {
+            parent,
+            state: saved,
+            filter: Arc::new(filter),
+        });
+        let s = &mut self.state;
+        s.alpha = 1.0;
+        s.op = CompositeOp::SourceOver;
+        s.shadow_color = [0, 0, 0, 0];
+        s.shadow_x = 0.0;
+        s.shadow_y = 0.0;
+        s.shadow_blur = 0.0;
+        s.filter = Arc::default();
+    }
+
+    /// `endLayer()`: composites the innermost layer onto the bitmap below
+    /// with the state saved by `beginLayer()` (which is restored). Returns
+    /// `false` without an open layer.
+    pub fn end_layer(&mut self) -> bool {
+        let Some(layer) = self.layers.pop() else {
+            return false;
+        };
+        let image = self
+            .surface
+            .as_mut()
+            .and_then(CanvasSurface::as_canvas_image);
+        self.surface = layer.parent;
+        // Drop states saved inside the layer, then its own entry.
+        self.stack.pop();
+        self.state = layer.state;
+        let Some(image) = image else {
+            return true;
+        };
+        let mut filter = (*layer.filter).clone();
+        filter.extend(self.state.filter.iter().cloned());
+        let clip = self.state.clip.clone();
+        let (w, h) = (f64::from(self.width), f64::from(self.height));
+        let st = DrawState {
+            transform: IDENTITY,
+            clip: &clip,
+            filter: &filter,
+            smoothing: Smoothing::Off,
+            ..self.draw_state()
+        };
+        if let Some(s) = self.surface.as_mut() {
+            s.draw_image(&image, [0.0, 0.0, w, h], [0.0, 0.0, w, h], &st);
+        }
+        true
     }
 
     /// `save()`.
@@ -254,6 +356,7 @@ impl Context2d {
             alpha: self.state.alpha as f32,
             op: self.state.op,
             clip: &self.state.clip,
+            filter: &self.state.filter,
             shadow: self.shadow(),
             smoothing: self.state.smoothing,
         }
@@ -281,6 +384,7 @@ impl Context2d {
         let st = self.draw_state();
         let st = DrawState {
             clip: &self.state.clip.clone(),
+            filter: &self.state.filter.clone(),
             ..st
         };
         if let Some(s) = self.surface.as_mut() {
@@ -330,8 +434,10 @@ impl Context2d {
         let p = p.clone();
         let paint = self.state.fill.clone();
         let clip = self.state.clip.clone();
+        let filter = self.state.filter.clone();
         let st = DrawState {
             clip: &clip,
+            filter: &filter,
             ..self.draw_state()
         };
         if let Some(s) = self.surface.as_mut() {
@@ -363,8 +469,10 @@ impl Context2d {
         let paint = self.state.stroke.clone();
         let line = self.state.line.clone();
         let clip = self.state.clip.clone();
+        let filter = self.state.filter.clone();
         let st = DrawState {
             clip: &clip,
+            filter: &filter,
             ..self.draw_state()
         };
         if let Some(s) = self.surface.as_mut() {
@@ -442,13 +550,44 @@ impl Context2d {
             }
             [x, y, w, h]
         };
-        let (s, d) = (norm(src), norm(dst));
+        let (mut s, mut d) = (norm(src), norm(dst));
         if s[2] == 0.0 || s[3] == 0.0 || d[2] == 0.0 || d[3] == 0.0 {
             return;
         }
+        // HTML: a source rectangle reaching outside the image is clipped to
+        // it, and the destination rectangle by the same proportion.
+        let (iw, ih) = (f64::from(image.width()), f64::from(image.height()));
+        let (kx, ky) = (d[2] / s[2], d[3] / s[3]);
+        if s[0] < 0.0 {
+            d[0] -= s[0] * kx;
+            d[2] += s[0] * kx;
+            s[2] += s[0];
+            s[0] = 0.0;
+        }
+        if s[1] < 0.0 {
+            d[1] -= s[1] * ky;
+            d[3] += s[1] * ky;
+            s[3] += s[1];
+            s[1] = 0.0;
+        }
+        if s[0] + s[2] > iw {
+            let over = s[0] + s[2] - iw;
+            s[2] -= over;
+            d[2] -= over * kx;
+        }
+        if s[1] + s[3] > ih {
+            let over = s[1] + s[3] - ih;
+            s[3] -= over;
+            d[3] -= over * ky;
+        }
+        if s[2] <= 0.0 || s[3] <= 0.0 || d[2] <= 0.0 || d[3] <= 0.0 {
+            return;
+        }
         let clip = self.state.clip.clone();
+        let filter = self.state.filter.clone();
         let st = DrawState {
             clip: &clip,
+            filter: &filter,
             ..self.draw_state()
         };
         if let Some(surface) = self.surface.as_mut() {
@@ -472,6 +611,7 @@ impl Context2d {
             s.baseline,
             s.rtl,
             s.letter_spacing,
+            s.word_spacing,
         )
     }
 
@@ -510,8 +650,10 @@ impl Context2d {
         };
         let line = self.state.line.clone();
         let clip = self.state.clip.clone();
+        let filter = self.state.filter.clone();
         let st = DrawState {
             clip: &clip,
+            filter: &filter,
             ..self.draw_state()
         };
         if let Some(s) = self.surface.as_mut() {
@@ -529,7 +671,7 @@ impl Context2d {
     /// `getImageData()` pixels (non-premultiplied RGBA), `None` without a
     /// bitmap.
     pub fn get_image_data(&mut self, x: i64, y: i64, w: u32, h: u32) -> Vec<u8> {
-        match self.surface.as_mut() {
+        match self.root() {
             Some(s) => s.get_image_data(x, y, w, h),
             None => vec![0; w as usize * h as usize * 4],
         }
@@ -546,30 +688,40 @@ impl Context2d {
         dy: i64,
         dirty: (i64, i64, i64, i64),
     ) {
-        if let Some(s) = self.surface.as_mut() {
+        if let Some(s) = self.root() {
             s.put_image_data(data, w, h, dx, dy, dirty);
         }
     }
 
     /// The bitmap as an image for display.
     pub fn snapshot(&mut self) -> Option<Image> {
-        self.surface.as_mut()?.snapshot()
+        self.root()?.snapshot()
     }
 
     /// The bitmap as a drawable image.
     pub fn as_canvas_image(&mut self) -> Option<CanvasImage> {
-        self.surface.as_mut()?.as_canvas_image()
+        self.root()?.as_canvas_image()
     }
 
+    /// The bitmap encoded as `mime` (see [`encode_image`]).
+    pub fn encode(&mut self, mime: &str, quality: Option<f64>) -> Option<(Vec<u8>, &'static str)> {
+        let (w, h) = (self.width, self.height);
+        let s = self.root()?;
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let data = s.unpremultiplied();
+        encode_image(w, h, data, mime, quality)
+    }
     /// The bitmap as PNG.
     pub fn to_png(&mut self) -> Option<Vec<u8>> {
-        self.surface.as_mut()?.to_png()
+        self.root()?.to_png()
     }
 
     /// Replaces the bitmap's pixels with premultiplied RGBA of the same
     /// size.
     pub fn set_premultiplied(&mut self, data: &[u8]) {
-        if let Some(s) = self.surface.as_mut() {
+        if let Some(s) = self.root() {
             s.set_premultiplied(data);
         }
     }
@@ -586,6 +738,31 @@ pub fn encode_png(width: u32, height: u32, data: Vec<u8>) -> Option<Vec<u8>> {
     .ok()
 }
 
+/// Encodes non-premultiplied RGBA pixels for `toDataURL()` / `toBlob()` /
+/// `convertToBlob()`: `image/jpeg` (quality 0–1, default 0.92) and
+/// `image/webp` (lossless) are supported, any other type gives PNG.
+/// Returns the bytes and the MIME type used.
+pub fn encode_image(
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+    mime: &str,
+    quality: Option<f64>,
+) -> Option<(Vec<u8>, &'static str)> {
+    let quality = quality.filter(|q| (0.0..=1.0).contains(q));
+    match mime.to_ascii_lowercase().as_str() {
+        "image/jpeg" => jpeg::encode_jpeg(width, height, &rgba, quality.unwrap_or(0.92))
+            .map(|b| (b, "image/jpeg")),
+        "image/webp" => {
+            let mut out = Vec::new();
+            image_webp::WebPEncoder::new(&mut out)
+                .encode(&rgba, width, height, image_webp::ColorType::Rgba8)
+                .ok()?;
+            Some((out, "image/webp"))
+        }
+        _ => encode_png(width, height, rgba).map(|b| (b, "image/png")),
+    }
+}
 /// Parses SVG path data (the `Path2D(string)` constructor).
 pub fn parse_svg_path(d: &str) -> CanvasPath {
     use rustomium_gfx::PathEl as G;
@@ -661,5 +838,62 @@ mod tests {
         c2.draw_text(&mut fonts, "Hello", 0.0, 40.0, Some(20.0), false);
         let data = c2.get_image_data(25, 0, 175, 50);
         assert!(data.chunks(4).all(|p| p[3] == 0));
+    }
+
+    #[test]
+    fn encodes_jpeg_and_webp_that_decode() {
+        let mut c = Context2d::new(16, 8);
+        c.state.fill = CanvasPaint::Solid([0.0, 1.0, 0.0, 1.0]);
+        c.fill_rect(0.0, 0.0, 16.0, 8.0);
+        let (jpeg, mime) = c.encode("image/jpeg", Some(0.9)).unwrap();
+        assert_eq!(mime, "image/jpeg");
+        let mut d = zune_jpeg::JpegDecoder::new(std::io::Cursor::new(&jpeg));
+        let px = d.decode().unwrap();
+        let info = d.info().unwrap();
+        assert_eq!((info.width, info.height), (16, 8));
+        // Green survives (RGB output).
+        assert!(px[1] > 240 && px[0] < 15 && px[2] < 15, "{:?}", &px[..3]);
+        let (webp, mime) = c.encode("image/webp", None).unwrap();
+        assert_eq!(mime, "image/webp");
+        let mut w = image_webp::WebPDecoder::new(std::io::Cursor::new(&webp)).unwrap();
+        assert_eq!(w.dimensions(), (16, 8));
+        let mut buf = vec![0; w.output_buffer_size().unwrap()];
+        w.read_image(&mut buf).unwrap();
+        assert_eq!(&buf[..4], &[0, 255, 0, 255]);
+        // Unknown types fall back to PNG.
+        assert_eq!(c.encode("image/bogus", None).unwrap().1, "image/png");
+    }
+
+    #[test]
+    fn layers_composite_with_saved_state() {
+        let mut c = Context2d::new(10, 10);
+        c.state.alpha = 0.5;
+        c.begin_layer(Vec::new());
+        assert_eq!(c.state.alpha, 1.0);
+        c.state.fill = CanvasPaint::Solid([1.0, 0.0, 0.0, 1.0]);
+        c.fill_rect(0.0, 0.0, 10.0, 10.0);
+        // Nothing reaches the canvas before endLayer().
+        assert_eq!(c.get_image_data(5, 5, 1, 1), vec![0, 0, 0, 0]);
+        assert!(c.end_layer());
+        assert_eq!(c.state.alpha, 0.5);
+        let p = c.get_image_data(5, 5, 1, 1);
+        assert_eq!(p[0], 255);
+        assert!((i32::from(p[3]) - 128).abs() <= 1, "{p:?}");
+        assert!(!c.end_layer());
+    }
+
+    #[test]
+    fn filter_blurs_and_recolors() {
+        let mut c = Context2d::new(20, 20);
+        c.state.filter = Arc::new(filter::parse_filter("invert(1)", 10.0, [0, 0, 0, 255]).unwrap());
+        c.state.fill = CanvasPaint::Solid([1.0, 0.0, 0.0, 1.0]);
+        c.fill_rect(0.0, 0.0, 20.0, 20.0);
+        assert_eq!(c.get_image_data(10, 10, 1, 1), vec![0, 255, 255, 255]);
+        let mut b = Context2d::new(20, 20);
+        b.state.filter = Arc::new(vec![FilterOp::Blur(2.0, 2.0)]);
+        b.fill_rect(5.0, 5.0, 10.0, 10.0);
+        // The edge is soft, the outside picks up some of the shape.
+        assert!(b.get_image_data(4, 10, 1, 1)[3] > 0);
+        assert!(b.get_image_data(10, 10, 1, 1)[3] > 200);
     }
 }

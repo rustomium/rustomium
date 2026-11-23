@@ -922,6 +922,24 @@ impl ServiceWorkers {
             .map(|c| c.id.clone())
     }
 
+    /// The client id of the realm of the agent with `inbox_id` whose
+    /// document is at `url` (a nested document's realm, say), and its
+    /// controller if that has a fetch handler.
+    pub fn client_of_agent_url(&self, inbox_id: u64, url: &str) -> Option<(String, Option<u64>)> {
+        let st = lock(&self.state);
+        let c = st
+            .clients
+            .iter()
+            .filter(|c| c.inbox_id == inbox_id && c.url == url)
+            .max_by_key(|c| c.seq)?;
+        let controller = c
+            .controller
+            .and_then(|v| st.versions.get(&v))
+            .filter(|v| v.has_fetch && v.state != SwState::Redundant)
+            .map(|v| v.id);
+        Some((c.id.clone(), controller))
+    }
+
     /// Dispatches a `fetch` event to `version`; `callback` gets the answer
     /// (on another thread). Starts the worker if needed; falls back to the
     /// network (`None`) when it cannot run.

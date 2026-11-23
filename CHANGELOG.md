@@ -3,6 +3,40 @@
 Changes to the rustOmium browser app. The `oxide-js` and `rustomium-webview`
 libraries have their own changelogs and versions.
 
+## [Unreleased]
+
+### Added
+
+- **Canvas 2D, round 2.** `ctx.filter` with the CSS filter functions
+  (`blur`, `brightness`, `contrast`, `drop-shadow`, `grayscale`,
+  `hue-rotate`, `invert`, `opacity`, `saturate`, `sepia`) and
+  `CanvasFilter` objects (Gaussian blur, colour matrix, component
+  transfer, convolution, drop shadow); canvas layers (`beginLayer()` /
+  `endLayer()`); `wordSpacing`; `rem` / `rex` / `rch` font sizes from the
+  root element; `toDataURL()` / `toBlob()` / `convertToBlob()` encode JPEG
+  (with `quality`) and lossless WebP besides PNG.
+- **Canvas in workers.** `ImageData` and `ImageBitmap` can be sent with
+  `postMessage` (and stored in IndexedDB); `ImageBitmap` and
+  `OffscreenCanvas` can be transferred, so a worker can draw into a page's
+  `<canvas>` after `transferControlToOffscreen()`. `createImageBitmap()`
+  decodes `Blob`s, and `FontFace` fonts work for canvas text in workers.
+- **Canvas security.** Drawing a cross-origin image fetched without CORS
+  (directly, through a pattern, another canvas or an `ImageBitmap`) taints
+  the canvas: reading it back (`getImageData()`, `toDataURL()`,
+  `toBlob()`, `convertToBlob()`) throws `SecurityError`.
+- WPT: `html/canvas/element` 77.9% (was 67.1%), `html/canvas/offscreen`
+  86.2% (was 74.0%). `cargo xtask wpt` now serves `fetch()` / XHR, images
+  and test fonts to window tests (with `.headers` files, the `header` /
+  `status` / `sub` pipes and CORS between the test origins).
+
+### Fixed
+
+- `Response.blob()` and `XMLHttpRequest` with `responseType = "blob"` work.
+- `structuredClone(value, { transfer })` transfers in pages that had not
+  used workers or message channels yet.
+- `drawImage()` with a source rectangle reaching outside the image clips
+  it, and the destination rectangle in proportion, as HTML specifies.
+
 ## [0.1.0-alpha.4] - 2026-11-23
 
 ### Added

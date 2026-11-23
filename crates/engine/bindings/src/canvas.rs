@@ -18,6 +18,8 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use oxide_js::vm::object::{ArrayBufferData, HostClass, HostData, HostPayload, ObjectKind};
 use oxide_js::vm::{CallCtx, JsResult, Value, Vm};
@@ -39,6 +41,12 @@ pub struct CanvasRegistry {
     canvases: HashMap<NodeId, Weak<RefCell<Context2d>>>,
     /// Last painted version per element.
     painted: HashMap<NodeId, u64>,
+    /// Placeholder `<canvas>` elements of transferred `OffscreenCanvas`es:
+    /// link id and slot.
+    placeholders: HashMap<NodeId, (u64, Arc<PlaceholderSlot>)>,
+    /// Bitmaps of this realm presented by a placeholder of another
+    /// thread, with the last pushed version.
+    linked: Vec<(Weak<RefCell<Context2d>>, Arc<PlaceholderSlot>, u64)>,
 }
 
 static CTX_CLASS: HostClass = HostClass {
@@ -250,6 +258,34 @@ fn n_reset(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Undefined)
 }
 
+/// `N.beginLayer(handle, kind, filter)`: kind 0 no filter, 1 a CSS filter
+/// string, 2 a normalized `CanvasFilter` list.
+fn n_begin_layer(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(ctx) = ctx_of(vm, &c.arg(0)) else {
+        return Ok(Value::Undefined);
+    };
+    let kind = num(vm, c, 1)? as u32;
+    let filter = match kind {
+        1 => {
+            let text = string(vm, &c.arg(2))?;
+            let size = ctx.borrow().state.font.size;
+            rustomium_canvas::filter::parse_filter(&text, size, [0, 0, 0, 255]).unwrap_or_default()
+        }
+        2 => filter_object(vm, &c.arg(2))?,
+        _ => Vec::new(),
+    };
+    ctx.borrow_mut().begin_layer(filter);
+    Ok(Value::Undefined)
+}
+
+/// `N.endLayer(handle)`.
+fn n_end_layer(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    if let Some(ctx) = ctx_of(vm, &c.arg(0)) {
+        ctx.borrow_mut().end_layer();
+        mark_changed(vm);
+    }
+    Ok(Value::Undefined)
+}
 /// `N.save(handle)` / `N.restore(handle)`.
 fn n_save(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     if let Some(ctx) = ctx_of(vm, &c.arg(0)) {
@@ -349,6 +385,7 @@ fn n_set(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         }
         "rtl" => s.rtl = v.to_boolean(),
         "letterSpacing" => s.letter_spacing = vm.to_number(&v)?,
+        "wordSpacing" => s.word_spacing = vm.to_number(&v)?,
         "font" => {
             let text = string(vm, &v)?;
             let base = vm.to_number(&c.arg(3))?;
@@ -357,14 +394,22 @@ fn n_set(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             } else {
                 10.0
             };
-            return Ok(match rustomium_canvas::font::parse_font(&text, base) {
-                Some(f) => {
-                    let out = f.serialize();
-                    s.font = f;
-                    Value::str(&out)
-                }
-                None => Value::Null,
-            });
+            let root = vm.to_number(&c.arg(4))?;
+            let root = if root.is_finite() && root > 0.0 {
+                root
+            } else {
+                10.0
+            };
+            return Ok(
+                match rustomium_canvas::font::parse_font_with(&text, base, root) {
+                    Some(f) => {
+                        let out = f.serialize();
+                        s.font = f;
+                        Value::str(&out)
+                    }
+                    None => Value::Null,
+                },
+            );
         }
         "fillColor" | "strokeColor" | "shadowColor" => {
             let text = string(vm, &v)?;
@@ -379,6 +424,20 @@ fn n_set(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
                 _ => s.shadow_color = col,
             }
             return Ok(Value::str(&rustomium_canvas::color::serialize_color(col)));
+        }
+        "filter" => {
+            let text = string(vm, &v)?;
+            let current = current_color(vm, &c.arg(3))?;
+            match rustomium_canvas::filter::parse_filter(&text, s.font.size, current) {
+                Some(ops) => s.filter = std::sync::Arc::new(ops),
+                None => return Ok(Value::Null),
+            }
+        }
+        "filterObject" => {
+            drop(cx);
+            let ops = filter_object(vm, &v)?;
+            ctx.borrow_mut().state.filter = std::sync::Arc::new(ops);
+            return Ok(Value::Bool(true));
         }
         "fillPaint" | "strokePaint" => {
             let paint = if let Some(g) = gradient_of(vm, &v) {
@@ -399,6 +458,112 @@ fn n_set(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Bool(true))
 }
 
+/// Reads element `i` of a JS array as a number.
+fn index_num(vm: &mut Vm, arr: &Value, i: u32) -> JsResult<f64> {
+    let Value::Object(o) = arr else {
+        return Ok(0.0);
+    };
+    let x = vm.get(*o, &oxide_js::vm::PropertyKey::from(i), arr)?;
+    vm.to_number(&x)
+}
+
+fn index_val(vm: &mut Vm, arr: &Value, i: u32) -> JsResult<Value> {
+    let Value::Object(o) = arr else {
+        return Ok(Value::Undefined);
+    };
+    vm.get(*o, &oxide_js::vm::PropertyKey::from(i), arr)
+}
+
+fn array_len(vm: &mut Vm, arr: &Value) -> JsResult<u32> {
+    let Value::Object(o) = arr else {
+        return Ok(0);
+    };
+    let l = vm.get(*o, &oxide_js::vm::PropertyKey::from_static("length"), arr)?;
+    Ok(vm.to_number(&l)?.clamp(0.0, 65536.0) as u32)
+}
+
+/// A `CanvasFilter` as normalized by the prelude: a list of
+/// `['blur', sx, sy]`, `['matrix', ...20]`, `['l2a']`,
+/// `['transfer', fr, fg, fb, fa]` (each `[type, ...params]`),
+/// `['shadow', dx, dy, sx, sy, r, g, b, a]`,
+/// `['convolve', ox, oy, divisor, bias, preserveAlpha, ...kernel]`;
+/// other entries are skipped.
+fn filter_object(vm: &mut Vm, list: &Value) -> JsResult<Vec<rustomium_canvas::FilterOp>> {
+    use rustomium_canvas::{FilterOp, TransferFn};
+    let mut ops = Vec::new();
+    for i in 0..array_len(vm, list)? {
+        let e = index_val(vm, list, i)?;
+        let kind = index_val(vm, &e, 0)?;
+        let kind = string(vm, &kind)?;
+        let n = array_len(vm, &e)?;
+        let mut nums = Vec::with_capacity(n as usize);
+        if kind != "transfer" {
+            for k in 1..n {
+                nums.push(index_num(vm, &e, k)?);
+            }
+        }
+        match kind.as_str() {
+            "blur" if nums.len() >= 2 => ops.push(FilterOp::Blur(nums[0], nums[1])),
+            "matrix" if nums.len() >= 20 => {
+                let mut m = [0f32; 20];
+                for (d, s) in m.iter_mut().zip(&nums) {
+                    *d = *s as f32;
+                }
+                ops.push(FilterOp::ColorMatrix(m));
+            }
+            "l2a" => ops.push(FilterOp::LuminanceToAlpha),
+            "shadow" if nums.len() >= 8 => ops.push(FilterOp::DropShadow {
+                dx: nums[0],
+                dy: nums[1],
+                sigma: (nums[2], nums[3]),
+                color: [
+                    nums[4] as f32,
+                    nums[5] as f32,
+                    nums[6] as f32,
+                    nums[7] as f32,
+                ],
+            }),
+            "convolve" if nums.len() >= 5 => {
+                let (ox, oy) = (nums[0].max(0.0) as usize, nums[1].max(0.0) as usize);
+                let kernel: Vec<f32> = nums[5..].iter().map(|&v| v as f32).collect();
+                if ox * oy == kernel.len() && ox > 0 {
+                    ops.push(FilterOp::Convolve {
+                        order_x: ox,
+                        order_y: oy,
+                        kernel,
+                        divisor: nums[2] as f32,
+                        bias: nums[3] as f32,
+                        preserve_alpha: nums[4] != 0.0,
+                    });
+                }
+            }
+            "transfer" => {
+                let mut fns: [TransferFn; 4] = std::array::from_fn(|_| TransferFn::Identity);
+                for (k, slot) in fns.iter_mut().enumerate() {
+                    let f = index_val(vm, &e, k as u32 + 1)?;
+                    let t = index_val(vm, &f, 0)?;
+                    let t = string(vm, &t)?;
+                    let m = array_len(vm, &f)?;
+                    let mut p = Vec::new();
+                    for j in 1..m {
+                        p.push(index_num(vm, &f, j)? as f32);
+                    }
+                    let at = |i: usize, d: f32| p.get(i).copied().unwrap_or(d);
+                    *slot = match t.as_str() {
+                        "table" => TransferFn::Table(p.clone()),
+                        "discrete" => TransferFn::Discrete(p.clone()),
+                        "linear" => TransferFn::Linear(at(0, 1.0), at(1, 0.0)),
+                        "gamma" => TransferFn::Gamma(at(0, 1.0), at(1, 1.0), at(2, 0.0)),
+                        _ => TransferFn::Identity,
+                    };
+                }
+                ops.push(FilterOp::Transfer(Box::new(fns)));
+            }
+            _ => {}
+        }
+    }
+    Ok(ops)
+}
 /// `currentcolor` for colour parsing: an `[r, g, b, a]` array (0–255) or
 /// opaque black.
 fn current_color(vm: &mut Vm, v: &Value) -> JsResult<[u8; 4]> {
@@ -692,13 +857,14 @@ fn source_image(vm: &Vm, v: &Value) -> Option<CanvasImage> {
     }
     let node = crate::rt::wrap::node_of_value(vm, v)?;
     let host = crate::view::host_of(vm)?;
-    let image = host.image_data(node)?;
+    let image = crate::view::image_data_now(vm, &*host, node)?;
     CanvasImage::from_image(&image)
 }
 
 /// `N.sourceInfo(source)` → `[state, width, height]`: state 0 not ready
 /// (nothing is drawn), 1 usable, 2 broken (`InvalidStateError`), for
-/// `<img>` elements, bitmaps and canvas handles.
+/// `<img>` elements, bitmaps and canvas handles; a fourth element tells
+/// whether an image is origin-clean (CORS-same-origin).
 fn n_source_info(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let v = c.arg(0);
     let (state, w, h) = if let Some(ctx) = ctx_of(vm, &v) {
@@ -711,8 +877,8 @@ fn n_source_info(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         }
     } else if let Some(node) = crate::rt::wrap::node_of_value(vm, &v) {
         match crate::view::host_of(vm).and_then(|h| {
-            let status = h.image_status(node);
-            let image = h.image_data(node);
+            let status = crate::view::image_status_now(vm, &*h, node);
+            let image = crate::view::image_data_now(vm, &*h, node);
             status.map(|s| (s, image))
         }) {
             None => (0.0, 0.0, 0.0),
@@ -724,10 +890,15 @@ fn n_source_info(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     } else {
         (0.0, 0.0, 0.0)
     };
+    let clean = match crate::rt::wrap::node_of_value(vm, &v) {
+        Some(node) => crate::view::host_of(vm).is_none_or(|h| h.image_origin_clean(node)),
+        None => true,
+    };
     let arr = vm.new_array(vec![
         Value::Number(state),
         Value::Number(w),
         Value::Number(h),
+        Value::Bool(clean),
     ]);
     Ok(Value::Object(arr))
 }
@@ -786,38 +957,51 @@ fn n_put_image_data(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Undefined)
 }
 
-/// `N.png(handle, w, h)` → ArrayBuffer of PNG bytes (a blank canvas of
-/// `w` × `h` without a handle).
-fn n_png(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
-    let bytes = match ctx_of(vm, &c.arg(0)) {
-        Some(ctx) => ctx.borrow_mut().to_png(),
+/// The encoded bitmap of `N.encode` / `N.dataUrl` arguments `(handle, w,
+/// h, type, quality)` (a blank canvas of `w` × `h` without a handle).
+fn encoded(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Option<(Vec<u8>, &'static str)>> {
+    let mime = match c.arg(3) {
+        Value::Undefined | Value::Null => String::from("image/png"),
+        v => string(vm, &v)?,
+    };
+    let quality = match c.arg(4) {
+        Value::Number(n) => Some(n),
+        _ => None,
+    };
+    Ok(match ctx_of(vm, &c.arg(0)) {
+        Some(ctx) => ctx.borrow_mut().encode(&mime, quality),
         None => {
             let w = dim(num(vm, c, 1)?);
             let h = dim(num(vm, c, 2)?);
             if rustomium_canvas::size_ok(w, h) && w > 0 && h > 0 {
-                rustomium_canvas::encode_png(w, h, vec![0; w as usize * h as usize * 4])
+                let data = vec![0; w as usize * h as usize * 4];
+                rustomium_canvas::encode_image(w, h, data, &mime, quality)
             } else {
                 None
             }
         }
-    };
-    Ok(match bytes {
-        Some(b) => array_buffer(vm, b),
+    })
+}
+
+/// `N.encode(handle, w, h, type, quality)` → `[ArrayBuffer, mime]` or
+/// `null` (PNG, JPEG or WebP; other types give PNG).
+fn n_encode(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    Ok(match encoded(vm, c)? {
+        Some((bytes, mime)) => {
+            let b = array_buffer(vm, bytes);
+            Value::Object(vm.new_array(vec![b, Value::str(mime)]))
+        }
         None => Value::Null,
     })
 }
 
-/// `N.dataUrl(handle, w, h)` → `data:image/png;base64,…` (or `data:,`).
+/// `N.dataUrl(handle, w, h, type, quality)` → `data:<mime>;base64,…` (or
+/// `data:,`).
 fn n_data_url(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
-    let png = n_png(vm, c)?;
-    let bytes = match &png {
-        Value::Object(o) => match &vm.obj(*o).kind {
-            ObjectKind::ArrayBuffer(b) => b.bytes.clone().unwrap_or_default(),
-            _ => Vec::new(),
-        },
-        _ => return Ok(Value::str("data:,")),
+    let Some((bytes, mime)) = encoded(vm, c)? else {
+        return Ok(Value::str("data:,"));
     };
-    let mut s = String::from("data:image/png;base64,");
+    let mut s = format!("data:{mime};base64,");
     base64(&bytes, &mut s);
     Ok(Value::str(&s))
 }
@@ -1049,6 +1233,186 @@ fn n_show_bitmap(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Undefined)
 }
 
+// ------------------------------------------------------------ cloning, placeholders
+
+/// `N.bitmapPixels(bitmap)` → ArrayBuffer of the premultiplied RGBA8
+/// pixels (structured serialization of an `ImageBitmap`).
+fn n_bitmap_pixels(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let bytes = bitmap_of(vm, &c.arg(0))
+        .flatten()
+        .and_then(|i| i.premultiplied_pixels().map(<[u8]>::to_vec))
+        .unwrap_or_default();
+    Ok(array_buffer(vm, bytes))
+}
+
+/// `N.bitmapFromPixels(buffer, w, h)` → bitmap handle or `null`.
+fn n_bitmap_from_pixels(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let w = dim(num(vm, c, 1)?);
+    let h = dim(num(vm, c, 2)?);
+    let Some(data) = buffer_bytes(vm, &c.arg(0), 0, w as usize * h as usize * 4) else {
+        return Ok(Value::Null);
+    };
+    let Some(image) = CanvasImage::from_premultiplied(w, h, data) else {
+        return Ok(Value::Null);
+    };
+    Ok(new_handle(
+        vm,
+        &BITMAP_CLASS,
+        Box::new(BitmapPayload(RefCell::new(Some(image)))),
+    ))
+}
+
+/// The frames of an `OffscreenCanvas` transferred to another thread
+/// (`transferControlToOffscreen()` + `postMessage`), presented by its
+/// placeholder `<canvas>`: the worker pushes a snapshot after each task
+/// that changed the bitmap ([`commit_placeholders`]); the page paints the
+/// latest one.
+#[derive(Debug, Default)]
+pub struct PlaceholderSlot {
+    frame: Mutex<Option<rustomium_canvas::Image>>,
+    dirty: AtomicBool,
+    /// The page's inbox, notified when a frame arrives (wakes its loop).
+    inbox: Mutex<Option<Arc<crate::workers::Inbox>>>,
+}
+
+static LINKS: Mutex<Vec<(u64, std::sync::Weak<PlaceholderSlot>)>> = Mutex::new(Vec::new());
+static NEXT_LINK: AtomicU64 = AtomicU64::new(1);
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The placeholder slot with link id `link`, if its canvas is alive.
+pub fn placeholder_slot(link: u64) -> Option<Arc<PlaceholderSlot>> {
+    let mut links = lock(&LINKS);
+    links.retain(|(_, w)| w.strong_count() > 0);
+    links
+        .iter()
+        .find(|(id, _)| *id == link)
+        .and_then(|(_, w)| w.upgrade())
+}
+
+/// `N.placeholderLink(canvasElement)` → link id: the element presents the
+/// frames of its transferred `OffscreenCanvas` from now on.
+fn n_placeholder_link(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(node) = crate::rt::wrap::node_of_value(vm, &c.arg(0)) else {
+        return Ok(Value::Number(0.0));
+    };
+    let env = crate::state::env(vm);
+    let mut reg = env.canvases.borrow_mut();
+    if let Some((id, _)) = reg.placeholders.get(&node) {
+        return Ok(Value::Number(*id as f64));
+    }
+    let slot = Arc::new(PlaceholderSlot::default());
+    *lock(&slot.inbox) = crate::workers::agent(vm).map(|a| a.inbox.clone());
+    let id = NEXT_LINK.fetch_add(1, Ordering::Relaxed);
+    lock(&LINKS).push((id, Arc::downgrade(&slot)));
+    reg.placeholders.insert(node, (id, slot));
+    Ok(Value::Number(id as f64))
+}
+
+/// `N.attachLink(handle, link)`: the bitmap's frames go to the placeholder
+/// slot `link` (in the realm that received the transferred canvas).
+fn n_attach_link(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(ctx) = ctx_of(vm, &c.arg(0)) else {
+        return Ok(Value::Undefined);
+    };
+    let link = num(vm, c, 1)? as u64;
+    if let Some(slot) = placeholder_slot(link) {
+        crate::state::env(vm).canvases.borrow_mut().linked.push((
+            Rc::downgrade(&ctx),
+            slot,
+            u64::MAX,
+        ));
+    }
+    Ok(Value::Undefined)
+}
+
+/// Pushes the bitmaps of transferred `OffscreenCanvas`es that changed to
+/// their placeholders (call after each task of a worker's event loop:
+/// HTML "update the rendering" of the placeholder).
+pub fn commit_placeholders(env: &crate::Env) {
+    let mut reg = env.canvases.borrow_mut();
+    if reg.linked.is_empty() {
+        return;
+    }
+    reg.linked.retain(|(w, _, _)| w.strong_count() > 0);
+    for (ctx, slot, last) in &mut reg.linked {
+        let Some(ctx) = ctx.upgrade() else { continue };
+        let mut ctx = ctx.borrow_mut();
+        let v = ctx.version();
+        if v == *last {
+            continue;
+        }
+        *last = v;
+        *lock(&slot.frame) = ctx.snapshot();
+        slot.dirty.store(true, Ordering::Release);
+        if let Some(inbox) = lock(&slot.inbox).as_ref() {
+            inbox.notify();
+        }
+    }
+}
+// ------------------------------------------------------------ image decoding
+
+/// Decodes encoded image bytes (PNG, JPEG, GIF, WebP, SVG) into an image,
+/// for `createImageBitmap(blob)`; installed by the embedder (the codecs
+/// live in the renderer) with [`set_image_decoder`].
+pub type ImageDecoder = fn(&[u8]) -> Option<rustomium_canvas::Image>;
+
+static DECODER: std::sync::OnceLock<ImageDecoder> = std::sync::OnceLock::new();
+
+/// Installs the process-wide image decoder (the first call wins; window
+/// and worker realms of every thread use it).
+pub fn set_image_decoder(decoder: ImageDecoder) {
+    let _ = DECODER.set(decoder);
+}
+
+/// `N.decodeBitmap(buffer)` → bitmap handle, or `null` if the bytes are not
+/// a decodable image (or no decoder is installed).
+fn n_decode_bitmap(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(decode) = DECODER.get() else {
+        return Ok(Value::Null);
+    };
+    let bytes = match c.arg(0) {
+        Value::Object(o) => match &vm.obj(o).kind {
+            ObjectKind::ArrayBuffer(b) => b.bytes.clone().unwrap_or_default(),
+            _ => return Ok(Value::Null),
+        },
+        _ => return Ok(Value::Null),
+    };
+    let Some(image) = decode(&bytes).and_then(|i| CanvasImage::from_image(&i)) else {
+        return Ok(Value::Null);
+    };
+    let (w, h) = (image.width(), image.height());
+    let handle = new_handle(
+        vm,
+        &BITMAP_CLASS,
+        Box::new(BitmapPayload(RefCell::new(Some(image)))),
+    );
+    Ok(Value::Object(vm.new_array(vec![
+        handle,
+        Value::Number(f64::from(w)),
+        Value::Number(f64::from(h)),
+    ])))
+}
+
+/// Registers a script-created font (`FontFace`) for the canvases of a
+/// thread without an embedder font context (workers): canvas text in this
+/// thread's realms can use it.
+///
+/// # Errors
+///
+/// The font data cannot be decoded.
+pub fn register_worker_font(family: &str, data: &[u8]) -> Result<(), String> {
+    FALLBACK_FONTS.with(|cell| {
+        let mut cell = cell.borrow_mut();
+        let fonts = cell.get_or_insert_with(FontContext::bundled_only);
+        fonts
+            .register_web_font(data, &rustomium_text::WebFontFace::new(family))
+            .map_err(|e| e.to_string())
+    })
+}
+
 const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("newBitmap", 2, n_new_bitmap),
     ("bind", 2, n_bind),
@@ -1056,9 +1420,11 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("reset", 1, n_reset),
     ("save", 1, n_save),
     ("restore", 1, n_restore),
+    ("beginLayer", 3, n_begin_layer),
+    ("endLayer", 1, n_end_layer),
     ("xform", 8, n_xform),
     ("getTransform", 1, n_get_transform),
-    ("set", 4, n_set),
+    ("set", 5, n_set),
     ("parseColor", 1, n_parse_color),
     ("setDash", 2, n_set_dash),
     ("path", 10, n_path),
@@ -1074,8 +1440,8 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("drawImage", 10, n_draw_image),
     ("getImageData", 5, n_get_image_data),
     ("putImageData", 11, n_put_image_data),
-    ("png", 3, n_png),
-    ("dataUrl", 3, n_data_url),
+    ("encode", 5, n_encode),
+    ("dataUrl", 5, n_data_url),
     ("newGradient", 7, n_new_gradient),
     ("addStop", 4, n_add_stop),
     ("newPattern", 3, n_new_pattern),
@@ -1085,6 +1451,11 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("closeBitmap", 1, n_close_bitmap),
     ("transferToBitmap", 1, n_transfer_to_bitmap),
     ("showBitmap", 2, n_show_bitmap),
+    ("decodeBitmap", 1, n_decode_bitmap),
+    ("bitmapPixels", 1, n_bitmap_pixels),
+    ("bitmapFromPixels", 3, n_bitmap_from_pixels),
+    ("placeholderLink", 1, n_placeholder_link),
+    ("attachLink", 2, n_attach_link),
 ];
 
 /// Runs [`CANVAS_PRELUDE`] in the current realm.
@@ -1095,6 +1466,9 @@ pub(crate) fn install_canvas_prelude(vm: &mut Vm) {
 /// The current picture of the `<canvas>` element `node`, if it has a
 /// bitmap (for painting it like an image).
 pub fn canvas_image(env: &crate::Env, node: NodeId) -> Option<rustomium_canvas::Image> {
+    if let Some((_, slot)) = env.canvases.borrow().placeholders.get(&node) {
+        return lock(&slot.frame).clone();
+    }
     let ctx = env.canvases.borrow().canvases.get(&node)?.upgrade()?;
     let mut ctx = ctx.borrow_mut();
     let v = ctx.version();
@@ -1107,7 +1481,8 @@ pub fn canvas_image(env: &crate::Env, node: NodeId) -> Option<rustomium_canvas::
 pub fn canvas_nodes(env: &crate::Env) -> Vec<NodeId> {
     let mut reg = env.canvases.borrow_mut();
     reg.canvases.retain(|_, w| w.strong_count() > 0);
-    let live: Vec<NodeId> = reg.canvases.keys().copied().collect();
+    let mut live: Vec<NodeId> = reg.canvases.keys().copied().collect();
+    live.extend(reg.placeholders.keys().copied());
     reg.painted.retain(|n, _| live.contains(n));
     live
 }
@@ -1115,5 +1490,9 @@ pub fn canvas_nodes(env: &crate::Env) -> Vec<NodeId> {
 /// Whether any canvas changed since the last call (the page needs a new
 /// frame).
 pub fn take_canvas_changes(env: &crate::Env) -> bool {
-    env.canvas_dirty.replace(false)
+    let mut changed = env.canvas_dirty.replace(false);
+    for (_, slot) in env.canvases.borrow().placeholders.values() {
+        changed |= slot.dirty.swap(false, Ordering::AcqRel);
+    }
+    changed
 }

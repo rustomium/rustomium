@@ -3292,6 +3292,7 @@ dependencies = [
  "rustomium-canvas",
  "rustomium-dom",
  "rustomium-forms",
+ "rustomium-gfx",
  "rustomium-storage",
  "rustomium-style",
  "rustomium-text",
@@ -3304,11 +3305,13 @@ dependencies = [
 name = "rustomium-canvas"
 version = "0.0.0"
 dependencies = [
+ "image-webp",
  "rustomium-gfx",
  "rustomium-style",
  "rustomium-svg",
  "rustomium-text",
  "skrifa",
+ "zune-jpeg",
 ]
 
 [[package]]

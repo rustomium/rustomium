@@ -30,6 +30,7 @@ serde_json.workspace = true
 [dev-dependencies]
 # Tests run pages with the full standard library, like the browser.
 oxide-js = { workspace = true, features = ["intl", "temporal"] }
+rustomium-gfx.workspace = true
 
 [build-dependencies]
 rustomium-webidl-codegen.workspace = true

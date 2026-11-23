@@ -154,6 +154,7 @@ fn fetch_via(
             mode: "navigate".into(),
             credentials: "include".into(),
             cache: String::new(),
+            client: String::new(),
         },
         String::new(),
         true,

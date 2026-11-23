@@ -109,11 +109,19 @@
     throw fail('Blob object could not be cloned.', 'DataCloneError');
   };
 
-  // Validates a transfer list; returns { ports, buffers }.
+  // The canvas prelude's clone hook (canvas.js), once it is loaded (no
+  // canvas objects exist before).
+  const canvasHook = () => (loadedGlobal('ImageData') ? G.__rustomiumCanvasClone : undefined);
+  // The hook, loading the canvas prelude (to rebuild canvas objects).
+  const canvasLoad = () => { void G.ImageData; return G.__rustomiumCanvasClone; };
+
+  // Validates a transfer list; returns { ports, buffers, others } (others:
+  // transferable canvas objects).
   function transferList(transfer, source) {
     const ports = [];
     const buffers = [];
-    if (transfer === undefined || transfer === null) return { ports, buffers };
+    const others = [];
+    if (transfer === undefined || transfer === null) return { ports, buffers, others };
     if (typeof transfer !== 'object' || typeof transfer[Symbol.iterator] !== 'function') {
       throw new TypeError("Failed to execute 'postMessage': The provided value cannot be converted to a sequence.");
     }
@@ -128,6 +136,10 @@
         if (buffers.includes(t)) throw fail(`ArrayBuffer at index ${i} is a duplicate of an earlier ArrayBuffer.`, 'DataCloneError');
         if (isDetached(t)) throw fail(`ArrayBuffer at index ${i} is already detached.`, 'DataCloneError');
         buffers.push(t);
+      } else if (canvasHook() && canvasHook().transferable(t)) {
+        if (others.includes(t)) throw fail(`Value at index ${i} is a duplicate of an earlier value.`, 'DataCloneError');
+        canvasHook().checkTransfer(t);
+        others.push(t);
       } else if (t === null || (typeof t !== 'object' && typeof t !== 'function')) {
         throw new TypeError(`Failed to execute 'postMessage': Value at index ${i} is not an object.`);
       } else {
@@ -135,14 +147,14 @@
       }
       i++;
     }
-    return { ports, buffers };
+    return { ports, buffers, others };
   }
 
   // The structured serialization algorithm: returns a record (nested arrays,
   // see clone.rs) and the transferred ports. Transferred ArrayBuffers are
   // detached here.
   function serialize(value, transfer, source) {
-    const { ports, buffers } = transferList(transfer, source);
+    const { ports, buffers, others } = transferList(transfer, source);
     const memory = new Map();
     const abRecords = new Map();
     function ser(v) {
@@ -215,6 +227,11 @@
       if (typeof G.DOMException === 'function' && v instanceof G.DOMException) {
         return ['x', id, String(v.message), String(v.name)];
       }
+      const canvas = canvasHook();
+      if (canvas) {
+        const f = canvas.serialize(v, others.includes(v));
+        if (f) return [f[0], id, ...f.slice(1)];
+      }
       if (isBlob(v)) {
         if (isFile(v)) return ['file', id, String(v.name), String(v.type), Number(v.lastModified), blobBuffer(v)];
         return ['blob', id, String(v.type), blobBuffer(v)];
@@ -231,6 +248,7 @@
       return ['o', id, out];
     }
     const record = ser(value);
+    for (const o of others) canvasHook().detach(o);
     // Transfer: detach the buffers in this realm; their contents travel.
     for (const b of buffers) {
       const moved = abTransfer.call(b);
@@ -280,6 +298,9 @@
         case 'wasm':
           if (typeof G.WebAssembly !== 'object') throw fail('WebAssembly.Module could not be cloned.', 'DataCloneError');
           out = new G.WebAssembly.Module(rec[2]);
+          break;
+        case 'imgdata': case 'imgbmp': case 'offscreen':
+          out = canvasLoad().deserialize(kind, rec.slice(2));
           break;
         case 'blob':
           out = typeof G.Blob === 'function' ? new G.Blob([rec[3]], { type: rec[2] }) : rec[3];

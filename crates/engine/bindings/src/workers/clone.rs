@@ -145,6 +145,37 @@ pub enum SerializedValue {
     WasmModule(Arc<[u8]>),
     /// A transferred `MessagePort`: index into [`SerializedMessage::ports`].
     Port(u32),
+    /// An `ImageData` (non-premultiplied RGBA8).
+    ImageData {
+        /// Width.
+        width: u32,
+        /// Height.
+        height: u32,
+        /// `srgb` or `display-p3`.
+        color_space: String,
+        /// The pixels.
+        data: Arc<[u8]>,
+    },
+    /// An `ImageBitmap` (premultiplied RGBA8).
+    ImageBitmap {
+        /// Width.
+        width: u32,
+        /// Height.
+        height: u32,
+        /// The pixels.
+        data: Arc<[u8]>,
+    },
+    /// A transferred `OffscreenCanvas`: its size and the placeholder
+    /// `<canvas>` it presents to (`link`, see
+    /// [`crate::canvas::placeholder_slot`]; 0 for none).
+    OffscreenCanvas {
+        /// Width.
+        width: u32,
+        /// Height.
+        height: u32,
+        /// The placeholder link.
+        link: u64,
+    },
 }
 
 /// A message: a serialized value with its transferred ports.
@@ -213,6 +244,7 @@ impl SerializedValue {
             S::Blob { bytes, .. } | S::File { bytes, .. } | S::WasmModule(bytes) => {
                 32 + bytes.len()
             }
+            S::ImageData { data, .. } | S::ImageBitmap { data, .. } => 48 + data.len(),
             _ => 16,
         }
     }
@@ -476,6 +508,40 @@ impl Reader {
                     bytes: buffer_bytes(vm, &b)?.into(),
                 }
             }
+            "imgdata" | "imgbmp" | "offscreen" => {
+                let w = a(vm, 2)?;
+                let width = num(vm, &w)? as u32;
+                let h = a(vm, 3)?;
+                let height = num(vm, &h)? as u32;
+                match kind.as_str() {
+                    "imgdata" => {
+                        let cs = a(vm, 4)?;
+                        let b = a(vm, 5)?;
+                        S::ImageData {
+                            width,
+                            height,
+                            color_space: rstr(vm, &cs)?,
+                            data: buffer_bytes(vm, &b)?.into(),
+                        }
+                    }
+                    "imgbmp" => {
+                        let b = a(vm, 4)?;
+                        S::ImageBitmap {
+                            width,
+                            height,
+                            data: buffer_bytes(vm, &b)?.into(),
+                        }
+                    }
+                    _ => {
+                        let l = a(vm, 4)?;
+                        S::OffscreenCanvas {
+                            width,
+                            height,
+                            link: num(vm, &l)? as u64,
+                        }
+                    }
+                }
+            }
             "file" => {
                 let name = a(vm, 2)?;
                 let mime = a(vm, 3)?;
@@ -660,6 +726,47 @@ impl Writer {
                     ab,
                 ]
             }
+            S::ImageData {
+                width,
+                height,
+                color_space,
+                data,
+            } => {
+                let ab = new_array_buffer(vm, data.to_vec());
+                vec![
+                    tag("imgdata"),
+                    id,
+                    Value::Number(f64::from(*width)),
+                    Value::Number(f64::from(*height)),
+                    Value::str(color_space),
+                    ab,
+                ]
+            }
+            S::ImageBitmap {
+                width,
+                height,
+                data,
+            } => {
+                let ab = new_array_buffer(vm, data.to_vec());
+                vec![
+                    tag("imgbmp"),
+                    id,
+                    Value::Number(f64::from(*width)),
+                    Value::Number(f64::from(*height)),
+                    ab,
+                ]
+            }
+            S::OffscreenCanvas {
+                width,
+                height,
+                link,
+            } => vec![
+                tag("offscreen"),
+                id,
+                Value::Number(f64::from(*width)),
+                Value::Number(f64::from(*height)),
+                Value::Number(*link as f64),
+            ],
             S::Undefined
             | S::Null
             | S::Bool(_)
@@ -887,6 +994,38 @@ fn put_value(out: &mut Vec<u8>, v: &SerializedValue, depth: usize) {
             out.push(27);
             put_bytes(out, bytes);
         }
+        S::ImageData {
+            width,
+            height,
+            color_space,
+            data,
+        } => {
+            out.push(28);
+            put_u64(out, u64::from(*width));
+            put_u64(out, u64::from(*height));
+            put_bytes(out, color_space.as_bytes());
+            put_bytes(out, data);
+        }
+        S::ImageBitmap {
+            width,
+            height,
+            data,
+        } => {
+            out.push(29);
+            put_u64(out, u64::from(*width));
+            put_u64(out, u64::from(*height));
+            put_bytes(out, data);
+        }
+        S::OffscreenCanvas {
+            width,
+            height,
+            link,
+        } => {
+            out.push(30);
+            put_u64(out, u64::from(*width));
+            put_u64(out, u64::from(*height));
+            put_u64(out, *link);
+        }
     }
 }
 
@@ -1076,6 +1215,35 @@ impl WireReader<'_> {
             }
             26 => S::Port(self.u32()?),
             27 => S::WasmModule(Arc::from(self.bytes()?)),
+            28 => {
+                let width = self.u32()?;
+                let height = self.u32()?;
+                let color_space = self.text()?;
+                S::ImageData {
+                    width,
+                    height,
+                    color_space,
+                    data: Arc::from(self.bytes()?),
+                }
+            }
+            29 => {
+                let width = self.u32()?;
+                let height = self.u32()?;
+                S::ImageBitmap {
+                    width,
+                    height,
+                    data: Arc::from(self.bytes()?),
+                }
+            }
+            30 => {
+                let width = self.u32()?;
+                let height = self.u32()?;
+                S::OffscreenCanvas {
+                    width,
+                    height,
+                    link: self.u64()?,
+                }
+            }
             _ => return None,
         })
     }

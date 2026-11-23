@@ -136,6 +136,12 @@ pub fn decode_image(bytes: &[u8]) -> Result<(Image, Option<f32>), ImageError> {
     decode(bytes).map(|i| (Image::from_rgba(i), None))
 }
 
+/// [`decode_image`] for scripts (`createImageBitmap(blob)`), the decoder the
+/// renderer installs with `rustomium_bindings::canvas::set_image_decoder`.
+pub fn decode_for_script(bytes: &[u8]) -> Option<Image> {
+    decode_image(bytes).ok().map(|(i, _)| i)
+}
+
 /// Decodes an image to non-premultiplied RGBA8.
 pub fn decode(bytes: &[u8]) -> Result<RgbaImage, ImageError> {
     let Some(format) = sniff(bytes) else {

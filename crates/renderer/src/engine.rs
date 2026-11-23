@@ -115,6 +115,9 @@ pub(crate) struct Engine {
     /// `<img>` elements whose image failed to load or decode (for
     /// `complete` / `error` events; see [`crate::view`]).
     pub(crate) broken_images: std::collections::HashSet<NodeId>,
+    /// `<img>` elements whose image is not CORS-same-origin (they taint
+    /// canvases; see [`crate::view`]).
+    pub(crate) unclean_images: std::collections::HashSet<NodeId>,
     /// Decoded CSS images by computed URL (see [`crate::css_images`]).
     pub(crate) css_images: HashMap<Arc<str>, Image>,
     /// CSS image URLs used by the last layout.
@@ -197,6 +200,7 @@ impl Engine {
             canvas_images: Rc::default(),
             ratio_only: HashMap::new(),
             broken_images: std::collections::HashSet::new(),
+            unclean_images: std::collections::HashSet::new(),
             css_images: HashMap::new(),
             wanted_css_images: Vec::new(),
             element_state: ElementState::default(),

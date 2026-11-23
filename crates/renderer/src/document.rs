@@ -190,6 +190,8 @@ pub(crate) struct Document {
     decoded: HashMap<u64, Image>,
     /// Image resources that failed to load or decode.
     failed_images: HashSet<u64>,
+    /// Image resources from opaque (cross-origin, no CORS) responses.
+    unclean: HashSet<u64>,
     /// Natural aspect ratios of decoded SVG images without a natural size.
     ratio_only: HashMap<u64, f32>,
     /// CSS image fetches (backgrounds, masks).
@@ -313,6 +315,7 @@ impl Document {
                 net: ctx.net.clone(),
                 document: url.clone(),
             };
+            rustomium_bindings::canvas::set_image_decoder(crate::image_decode::decode_for_script);
             let mut page = Page::new(PageOptions {
                 url: url.href(),
                 scripting: true,
@@ -370,6 +373,7 @@ impl Document {
             image_keys: HashMap::new(),
             decoded: HashMap::new(),
             failed_images: HashSet::new(),
+            unclean: HashSet::new(),
             ratio_only: HashMap::new(),
             css: crate::css_images::CssImageLoader::default(),
             sheet_count: 0,
@@ -1209,6 +1213,11 @@ impl Document {
                             let mut engine = self.engine.borrow_mut();
                             engine.images.insert(node, (image, size));
                             engine.broken_images.remove(&node);
+                            if self.unclean.contains(&key) {
+                                engine.unclean_images.insert(node);
+                            } else {
+                                engine.unclean_images.remove(&node);
+                            }
                             if let Some(&r) = self.ratio_only.get(&key) {
                                 engine.ratio_only.insert(node, r);
                             }
@@ -1424,7 +1433,7 @@ impl Document {
                 }
                 self.dirty = true;
             }
-            Payload::Image(image, _) if self.css.owns(key) => {
+            Payload::Image(image, _, _) if self.css.owns(key) => {
                 let mut engine = self.engine.borrow_mut();
                 for url in self.css.targets(key) {
                     engine.css_images.insert(url.clone(), image.clone());
@@ -1433,9 +1442,12 @@ impl Document {
                 self.decoded.insert(key, image);
                 self.dirty = true;
             }
-            Payload::Image(image, ratio) => {
+            Payload::Image(image, ratio, clean) => {
                 if let Some(r) = ratio {
                     self.ratio_only.insert(key, r);
+                }
+                if !clean {
+                    self.unclean.insert(key);
                 }
                 if let Some(Resource::Image { targets }) = self.resources.get(&key) {
                     let mut engine = self.engine.borrow_mut();
@@ -1445,6 +1457,11 @@ impl Document {
                         let size = Size::new(image.width() as f32 / d, image.height() as f32 / d);
                         engine.images.insert(node, (image.clone(), size));
                         engine.broken_images.remove(&node);
+                        if clean {
+                            engine.unclean_images.remove(&node);
+                        } else {
+                            engine.unclean_images.insert(node);
+                        }
                         match ratio {
                             Some(r) => engine.ratio_only.insert(node, r),
                             None => engine.ratio_only.remove(&node),

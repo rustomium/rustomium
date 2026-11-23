@@ -104,7 +104,9 @@ fn prepare(text: &str) -> String {
 }
 
 /// Lays out `text` with `font`, aligned by `align` / `baseline` in
-/// direction `rtl`, with `letter_spacing` px between characters.
+/// direction `rtl`, with `letter_spacing` px between characters and
+/// `word_spacing` px added to each space.
+#[allow(clippy::too_many_arguments)]
 pub fn layout(
     fonts: &mut FontContext,
     text: &str,
@@ -113,8 +115,12 @@ pub fn layout(
     baseline: TextBaseline,
     rtl: bool,
     letter_spacing: f64,
+    word_spacing: f64,
 ) -> LaidText {
     let text = prepare(text);
+    // Word spacing needs glyphs that map one-to-one onto characters (the
+    // common case); other text is laid out without it.
+    let spaces: Vec<bool> = text.chars().map(|c| c == ' ').collect();
     let style = font.text_style();
     let shaped = fonts.shape_with_direction(
         &text,
@@ -146,15 +152,25 @@ pub fn layout(
     let hanging = ascent * 0.8;
     let ideographic = -descent;
 
+    let glyph_count: usize = shaped.runs.iter().map(|r| r.glyphs.len()).sum();
+    let word_spacing = if glyph_count == spaces.len() && !rtl {
+        word_spacing
+    } else {
+        0.0
+    };
     let mut runs = Vec::new();
     let mut n = 0usize;
+    let mut extra = 0.0f64;
     let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
     let (mut max_up, mut max_down) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
     for run in &shaped.runs {
         let mut glyphs = Vec::with_capacity(run.glyphs.len());
         let bounds = GlyphBounds::new(&run.font, run.size);
         for (id, x, y) in run.positioned_glyphs() {
-            let x = f64::from(x) + letter_spacing * n as f64;
+            let x = f64::from(x) + letter_spacing * n as f64 + extra;
+            if spaces.get(n).copied().unwrap_or(false) {
+                extra += word_spacing;
+            }
             n += 1;
             glyphs.push(Glyph { id, x: x as f32, y });
             if let Some((x0, y0, x1, y1)) = bounds.as_ref().and_then(|b| b.bounds(id)) {
@@ -172,7 +188,7 @@ pub fn layout(
             brush: rustomium_gfx::Brush::Solid(rustomium_gfx::Color::BLACK),
         });
     }
-    let width = f64::from(shaped.width) + letter_spacing * n as f64;
+    let width = f64::from(shaped.width) + letter_spacing * n as f64 + extra;
     let dx = match (align, rtl) {
         (TextAlign::Left, _) | (TextAlign::Start, false) | (TextAlign::End, true) => 0.0,
         (TextAlign::Right, _) | (TextAlign::End, false) | (TextAlign::Start, true) => -width,

@@ -127,6 +127,17 @@ impl ViewHost for WorkerView {
     fn net_request_sync(&self, request: NetRequest) -> Result<NetResponse, String> {
         self.environment.net(&self.url, request)
     }
+
+    fn register_font(
+        &self,
+        family: &str,
+        data: &[u8],
+        _descriptors: &rustomium_bindings::fonts::FontDescriptors,
+    ) -> Result<(), String> {
+        // Workers have no layout: the face serves canvas text
+        // (`OffscreenCanvas`) in this worker.
+        rustomium_bindings::canvas::register_worker_font(family, data)
+    }
 }
 
 /// Module imports of a module worker (fetched synchronously).
@@ -423,6 +434,8 @@ fn run_worker_inner(start: &WorkerStart, busy: &mut Busy<'_>) {
         }
         page.set_time(clock());
         page.run_until_idle();
+        // Transferred OffscreenCanvases present their new frames.
+        rustomium_bindings::canvas::commit_placeholders(&page.env);
         forward_console(&mut page, &agent, &label, start.console_to_stderr);
         if start.control.is_terminated() || page.is_halted() || agent.is_closing() {
             break;

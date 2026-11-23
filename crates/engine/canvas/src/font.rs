@@ -299,8 +299,9 @@ fn number_unit(w: &str) -> Option<(f64, String)> {
     Some((n, w[i..].to_ascii_lowercase()))
 }
 
-/// Parses a `<font-size>` word given the parent size `base` (px).
-fn parse_size(w: &str, base: f64) -> Option<f64> {
+/// Parses a `<font-size>` word given the parent size `base` and the root
+/// element's font size `root` (px).
+fn parse_size(w: &str, base: f64, root: f64) -> Option<f64> {
     let l = w.to_ascii_lowercase();
     let kw = match l.as_str() {
         "xx-small" => Some(9.0),
@@ -331,7 +332,8 @@ fn parse_size(w: &str, base: f64) -> Option<f64> {
         "mm" => n * 96.0 / 25.4,
         "q" => n * 96.0 / 101.6,
         "em" => n * base,
-        "rem" => n * 10.0,
+        "rem" => n * root,
+        "rex" | "rch" => n * root * 0.5,
         "ex" => n * base * 0.5,
         "ch" => n * base * 0.5,
         "%" => n * base / 100.0,
@@ -358,6 +360,8 @@ fn is_line_height(t: &Tok) -> bool {
                                 | "q"
                                 | "em"
                                 | "rem"
+                                | "rex"
+                                | "rch"
                                 | "ex"
                                 | "ch"
                                 | "%"
@@ -387,8 +391,15 @@ fn is_ident(w: &str) -> bool {
 }
 
 /// Parses a `font` value; `base` is the parent font size for relative
-/// sizes. `None` for invalid values (and CSS-wide keywords).
+/// sizes (`rem` and friends use 10px). `None` for invalid values (and
+/// CSS-wide keywords).
 pub fn parse_font(s: &str, base: f64) -> Option<FontSpec> {
+    parse_font_with(s, base, 10.0)
+}
+
+/// [`parse_font`] with the root element's font size `root` for `rem`,
+/// `rex` and `rch` (canvas elements: their document's root element).
+pub fn parse_font_with(s: &str, base: f64, root: f64) -> Option<FontSpec> {
     let toks = tokenize(s)?;
     if toks.is_empty() {
         return None;
@@ -468,7 +479,7 @@ pub fn parse_font(s: &str, base: f64) -> Option<FontSpec> {
             i += 1;
             continue;
         }
-        if let Some(px) = parse_size(w, base) {
+        if let Some(px) = parse_size(w, base, root) {
             size = Some(px);
             i += 1;
         }
