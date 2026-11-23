@@ -639,3 +639,79 @@ fn lazy_closure_prototypes_keep_their_semantics() {
          [\"length\",\"name\",\"prototype\"];true;\"TypeError\";25260"
     );
 }
+
+/// Installs `fullGC()`, `minorGC()` and `needsBarrier(o)` on the global
+/// object and turns GC verification on.
+fn gc_test_vm() -> (Vm, Rc<Jit>) {
+    use oxide_js_vm::vm::CollectionKind;
+    let (mut vm, jit) = jit_vm(0);
+    vm.set_gc_verify(true);
+    let g = vm.current_realm().global;
+    vm.define_method(g, "fullGC", 0, |vm, _| {
+        vm.collect_garbage();
+        Ok(Value::Undefined)
+    });
+    vm.define_method(g, "minorGC", 0, |vm, _| {
+        vm.collect_garbage_of(CollectionKind::Minor);
+        Ok(Value::Undefined)
+    });
+    vm.define_method(g, "needsBarrier", 1, |vm, c| match c.arg(0) {
+        Value::Object(o) => Ok(Value::Bool(vm.jit_needs_barrier(o))),
+        _ => Ok(Value::Undefined),
+    });
+    (vm, jit)
+}
+
+#[test]
+fn compiled_stores_honor_the_write_barrier() {
+    // Each store path of compiled code (inline own data property, the
+    // polymorphic and add-property fast helper, dense elements) stores a
+    // young object into an old one; the barrier must record the old object
+    // so that the minor collection keeps the young one (GC verification
+    // would panic otherwise, and reading it back would hit a stale handle).
+    let (mut vm, jit) = gc_test_vm();
+    assert!(vm.gc_generational());
+    let src = "function setA(o, v) { o.a = v; } \
+         function setP(o, v) { o.p = v; } \
+         function add(o, v) { o.n = v; } \
+         function setK(a, i, v) { a[i] = v; } \
+         var h1 = {a: 0}, h2 = {q: 1, p: 0}, h3 = {p: 0}, arr = [0, 0, 0]; \
+         for (var i = 0; i < 5; i++) { setA(h1, i); setP(h2, i); setP(h3, i); setK(arr, 1, i); add({}, i); } \
+         var h4 = {}; 0";
+    eval(&mut vm, src);
+    // Separate scripts: objects a script allocated stay rooted (on the
+    // VM's root stack) until its next safepoint or its end.
+    let src = "fullGC(); \
+         var before = [needsBarrier(h1), needsBarrier(h2), needsBarrier(h4), needsBarrier(arr)]; \
+         setA(h1, {x: 1}); setP(h2, {x: 2}); add(h4, {x: 3}); setK(arr, 1, {x: 4}); \
+         [before, [needsBarrier(h1), needsBarrier(h2), needsBarrier(h4), needsBarrier(arr)]].join(';')";
+    assert_eq!(
+        eval(&mut vm, src),
+        "string true,true,true,true;false,false,false,false"
+    );
+    let src = "minorGC(); [h1.a.x, h2.p.x, h4.n.x, arr[1].x].join(';')";
+    assert_eq!(eval(&mut vm, src), "string 1;2;3;4");
+    let s = jit.stats();
+    assert!(s.functions >= 4, "{s:?}");
+    // The same stores into objects that are already remembered or young.
+    let src = "for (var j = 0; j < 50; j++) { setA(h1, {x: j}); setK(arr, 2, {y: j}); minorGC(); } \
+               h1.a.x + arr[2].y";
+    assert_eq!(eval(&mut vm, src), "98");
+}
+
+#[test]
+fn compiled_code_under_generational_stress() {
+    // Linked structures rebuilt by compiled loops while collections (three
+    // minor ones for each full one) run at every safepoint, verified.
+    let src = "function Node(v, next) { this.v = v; this.next = next; } \
+         var keep = []; for (var i = 0; i < 40; i++) keep.push(new Node(i, null)); \
+         function churn(n) { for (var i = 0; i < n; i++) { var k = keep[i % keep.length]; \
+           k.next = new Node(i, k.next && k.next.next); k['x' + (i % 3)] = [i, {i: i}]; } } \
+         churn(400); \
+         var s = 0; for (var k of keep) { var c = k.next; while (c) { s += c.v; c = c.next; } s += k.x0 ? k.x0[1].i : 0; } s";
+    let expected = eval(&mut new_vm(), src);
+    let (mut vm, _) = gc_test_vm();
+    vm.set_gc_stress(true);
+    assert_eq!(eval(&mut vm, src), expected);
+    assert!(vm.heap_stats().minor_collections > 10);
+}

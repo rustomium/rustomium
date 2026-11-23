@@ -509,7 +509,7 @@ impl Vm {
         copy_ic(&local, &e.ic);
         let done = match head_kind(h) {
             kind::OWN_DATA => self
-                .obj_mut(o)
+                .obj_mut_storing(o, v)
                 .props
                 .set_slot_value(head_slot(h), v.clone()),
             kind::ADD => self.ic_store_add(&local, o, h, v),
@@ -641,9 +641,11 @@ impl Vm {
             return false;
         }
         let new_shape = ic.0[7].get() as u32;
-        self.obj_mut(o)
-            .props
-            .push_shaped(head_shape(h), new_shape, Slot::Data(v.clone()))
+        self.obj_mut_storing(o, v).props.push_shaped(
+            head_shape(h),
+            new_shape,
+            Slot::Data(v.clone()),
+        )
     }
 
     /// Records how a store of `key` on `recv` resolved. `before` is the
@@ -784,7 +786,7 @@ impl Vm {
                 }
                 let g = self.realms[realm as usize].global;
                 let epoch = ic.0[3].get() as u32;
-                let go = self.obj_mut(g);
+                let go = self.obj_mut_storing(g, v);
                 go.props.dict_epoch() == Some(epoch) && go.props.dict_set_writable(i, v.clone())
             }
             kind::GLOBAL_SHAPED => {
@@ -793,7 +795,7 @@ impl Vm {
                 }
                 let g = self.realms[realm as usize].global;
                 let shape = ic.0[3].get() as u32;
-                let go = self.obj_mut(g);
+                let go = self.obj_mut_storing(g, v);
                 go.props.shape() == Some(shape) && go.props.set_slot_value(i as u32, v.clone())
             }
             _ => false,

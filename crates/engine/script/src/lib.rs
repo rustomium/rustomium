@@ -1111,17 +1111,24 @@ impl Page {
     /// Whether the periodic collection between tasks (the only one that
     /// reclaims DOM nodes) is worth its cost: a full collection marks the
     /// whole heap (the bindings' preludes alone are a few hundred thousand
-    /// cells), so after [`GC_TASKS`] tasks it runs only once scripts have
-    /// allocated as many cells as the live heap holds (half of what makes
-    /// the VM collect by itself), or after [`GC_TASKS_MAX`] tasks in any
-    /// case (nodes removed without any JS allocation).
+    /// cells), so after [`GC_TASKS`] tasks it runs only once the heap grew
+    /// by half of what makes the VM run a full collection by itself, or
+    /// after [`GC_TASKS_MAX`] tasks in any case (nodes removed without any
+    /// JS allocation).
     fn periodic_gc_due(&mut self) -> bool {
         if self.tasks_since_gc >= GC_TASKS_MAX {
             return true;
         }
+        let vm = self.rt.vm_mut();
+        if vm.gc_generational() {
+            // Short-lived objects die in the VM's minor collections: count
+            // only the survivors promoted since the last full collection
+            // (the VM collects fully once they match the heap it left).
+            let s = vm.heap_stats();
+            return s.old.saturating_sub(s.live_after_full) * 2 >= s.live_after_full;
+        }
         // The live count includes the cells allocated since the last
         // collection: this compares them with the cells that survived it.
-        let vm = self.rt.vm_mut();
         vm.heap_allocated_since_gc() * 2 >= vm.heap_live()
     }
 

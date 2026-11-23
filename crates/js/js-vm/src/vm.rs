@@ -4,7 +4,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use oxide_js_gc::{Heap, PersistentRoots, RootStack};
+pub use oxide_js_gc::{CollectionKind, HeapStats};
+use oxide_js_gc::{Handle, Heap, PersistentRoots, RootStack, Tracer};
 
 use crate::heap::{Cell, DeclEnv, Env, EnvKind, trace_active_frame, trace_value};
 use crate::interp::ActiveFrame;
@@ -112,6 +113,15 @@ impl std::fmt::Debug for GcMarker<'_> {
 }
 
 impl GcMarker<'_> {
+    /// Whether this is a minor collection: only objects allocated since the
+    /// previous collection are traced (and may be freed); older ones count
+    /// as reachable. Host objects with an external id
+    /// ([`crate::object::HostData::external`]) allocated since then are
+    /// kept alive by minor collections whatever refers to them.
+    pub fn is_minor(&self) -> bool {
+        self.tracer.is_minor()
+    }
+
     /// Marks a value as reachable.
     pub fn mark(&mut self, v: &Value) {
         trace_value(v, self.tracer);
@@ -135,6 +145,15 @@ impl GcMarker<'_> {
 /// repeatedly hands the external ids reported by marked host objects
 /// ([`crate::HostData::external`]) to [`GcHooks::trace_external`] until no new
 /// ones appear, sweeps, and finally calls [`GcHooks::after_collection`].
+///
+/// Minor collections ([`GcMarker::is_minor`], run at the VM's own
+/// safepoints, never by [`Vm::collect_garbage`]) do the same but trace only
+/// young objects: objects that survived a collection count as reachable
+/// and their external ids are not reported again. They also keep every
+/// young host object with an external id. An embedder whose external
+/// objects keep JS values alive must therefore hold those values either in
+/// such host objects (wrappers) or in objects reachable from
+/// [`GcHooks::roots`] during minor collections.
 pub trait GcHooks: std::fmt::Debug {
     /// Whether a collection may run now. Returning false skips it (the next
     /// safepoint tries again).
@@ -236,6 +255,10 @@ pub struct Vm {
     /// Module loader: maps (referrer path, specifier) to source text.
     pub module_loader: Option<crate::module::ModuleLoader>,
     pub(crate) gc_count: usize,
+    /// Collection pause times.
+    pub(crate) gc_pauses: GcPauseStats,
+    /// Whether minor collections are verified (see [`Vm::set_gc_verify`]).
+    pub(crate) gc_verify: bool,
     /// Arbitrary host data keyed by name (e.g. the test262 `$262` agent).
     pub host_data: HashMap<&'static str, Value>,
     /// Path used as the referrer for `import()` in scripts.
@@ -308,6 +331,23 @@ impl Default for Vm {
 impl Vm {
     /// Creates an agent with no realms.
     pub fn new(hooks: HostHooks) -> Vm {
+        let mut vm = Vm::new_inner(hooks);
+        if env_flag("OXJS_GC_GENERATIONAL") == Some(false) {
+            vm.set_gc_generational(false);
+        }
+        if env_flag("OXJS_GC_VERIFY") == Some(true) {
+            vm.set_gc_verify(true);
+        }
+        if let Some(n) = std::env::var("OXJS_GC_NURSERY")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+        {
+            vm.set_gc_nursery(Some(n));
+        }
+        vm
+    }
+
+    fn new_inner(hooks: HostHooks) -> Vm {
         Vm {
             heap: Heap::new(),
             shapes: Shapes::default(),
@@ -340,6 +380,8 @@ impl Vm {
             scripts: Vec::new(),
             module_loader: None,
             gc_count: 0,
+            gc_pauses: GcPauseStats::default(),
+            gc_verify: false,
             host_data: HashMap::new(),
             script_path: String::new(),
             heap_limit: None,
@@ -449,6 +491,45 @@ impl Vm {
         self.heap.stats().allocated_since_gc
     }
 
+    /// Heap statistics (live cells, collections, allocation counts).
+    pub fn heap_stats(&self) -> HeapStats {
+        self.heap.stats()
+    }
+
+    /// Enables or disables generational collection (on unless the
+    /// environment variable `OXJS_GC_GENERATIONAL` is `0`). Disabled, every
+    /// collection marks and sweeps the whole heap.
+    pub fn set_gc_generational(&mut self, on: bool) {
+        self.heap.set_generational(on);
+    }
+
+    /// Whether generational collection is enabled.
+    pub fn gc_generational(&self) -> bool {
+        self.heap.generational()
+    }
+
+    /// Enables or disables GC verification (on if the environment variable
+    /// `OXJS_GC_VERIFY` is `1`): after every minor collection a full
+    /// marking pass checks that no reachable object was freed, and panics
+    /// otherwise. Slow; for tests.
+    pub fn set_gc_verify(&mut self, on: bool) {
+        self.gc_verify = on;
+        self.heap.set_verify(on);
+    }
+
+    /// Fixes the number of objects allocated between minor collections
+    /// (`None`: adaptive, the default; the environment variable
+    /// `OXJS_GC_NURSERY` sets it). Small values make minor collections
+    /// frequent, for tests.
+    pub fn set_gc_nursery(&mut self, cells: Option<usize>) {
+        self.heap.set_nursery(cells);
+    }
+
+    /// Pause times of the collections so far.
+    pub fn gc_pause_stats(&self) -> GcPauseStats {
+        self.gc_pauses
+    }
+
     // ------------------------------------------------------------ heap
 
     /// Allocates an object. In native code the new object is rooted until
@@ -477,6 +558,32 @@ impl Vm {
         match self.heap.get_mut(r.0) {
             Cell::Object(o) => o,
             Cell::Env(_) => unreachable!("object handle refers to an environment"),
+        }
+    }
+
+    /// Mutably borrows an object to store `v` into it (and no other
+    /// object): the write barrier only records `o` if `v` is a young object
+    /// (see `Heap::get_mut_storing`).
+    pub(crate) fn obj_mut_storing(&mut self, r: ObjRef, v: &Value) -> &mut JsObject {
+        let stored = match v {
+            Value::Object(s) => Some(s.0),
+            _ => None,
+        };
+        match self.heap.get_mut_storing(r.0, stored) {
+            Cell::Object(o) => o,
+            Cell::Env(_) => unreachable!("object handle refers to an environment"),
+        }
+    }
+
+    /// [`Vm::obj_mut_storing`] for environments.
+    pub(crate) fn env_mut_storing(&mut self, r: EnvRef, v: &Value) -> &mut Env {
+        let stored = match v {
+            Value::Object(s) => Some(s.0),
+            _ => None,
+        };
+        match self.heap.get_mut_storing(r.0, stored) {
+            Cell::Env(e) => e,
+            Cell::Object(_) => unreachable!("environment handle refers to an object"),
         }
     }
 
@@ -559,14 +666,52 @@ impl Vm {
         self.roots.truncate(mark);
     }
 
-    /// Runs a garbage collection now. Only call at a safepoint (no unrooted
-    /// handles in Rust locals).
+    /// Runs a full garbage collection now. Only call at a safepoint (no
+    /// unrooted handles in Rust locals).
     pub fn collect_garbage(&mut self) {
+        self.collect_garbage_of(CollectionKind::Full);
+    }
+
+    /// Runs a garbage collection of the given kind now (a minor one is full
+    /// when generational collection is off). Only call at a safepoint.
+    pub fn collect_garbage_of(&mut self, kind: CollectionKind) {
         let mut hooks = self.gc_hooks.take();
         if hooks.as_ref().is_some_and(|h| !h.can_collect()) {
             self.gc_hooks = hooks;
             return;
         }
+        let start = std::time::Instant::now();
+        let (kind, _) = self.gc_pass(&mut hooks, Some(kind));
+        if let Some(h) = hooks.as_mut() {
+            let heap = &self.heap;
+            h.after_collection(&|o: ObjRef| matches!(heap.try_get(o.0), Some(Cell::Object(_))));
+        }
+        let ns = start.elapsed().as_nanos() as u64;
+        match kind {
+            CollectionKind::Minor => self.gc_pauses.minor.add(ns),
+            CollectionKind::Full => self.gc_pauses.full.add(ns),
+        }
+        if self.gc_verify && kind == CollectionKind::Minor {
+            let (_, bad) = self.gc_pass(&mut hooks, None);
+            assert!(
+                bad.is_empty(),
+                "oxide-js-gc verification: a minor collection freed {} reachable cells: {:?}",
+                bad.len(),
+                &bad[..bad.len().min(16)]
+            );
+        }
+        self.gc_hooks = hooks;
+        self.gc_count += 1;
+    }
+
+    /// Marks from every root and sweeps (`kind`), or with `None` runs a
+    /// verification pass (see [`Heap::begin_verification`]) and returns the
+    /// reachable cells the last minor collection freed.
+    fn gc_pass(
+        &mut self,
+        hooks: &mut Option<Box<dyn GcHooks>>,
+        kind: Option<CollectionKind>,
+    ) -> (CollectionKind, Vec<Handle>) {
         let Vm {
             heap,
             realms,
@@ -581,7 +726,7 @@ impl Vm {
             unhandled_rejections,
             ..
         } = self;
-        let mut collection = heap.begin_collection(|t| {
+        let mark_roots = |t: &mut Tracer| {
             if let Some(h) = hooks.as_mut() {
                 h.roots(&mut GcMarker { tracer: t });
             }
@@ -637,7 +782,16 @@ impl Vm {
             for m in modules.iter() {
                 m.trace(t);
             }
-        });
+        };
+        let verify = kind.is_none();
+        let trace = gc_trace();
+        let t0 = std::time::Instant::now();
+        let stats0 = heap.stats();
+        let mut collection = match kind {
+            Some(k) => heap.begin_collection_of(k, mark_roots),
+            None => heap.begin_verification(mark_roots),
+        };
+        let kind = collection.kind();
         // Fix-point over the embedder's external references and the
         // ephemeron tables (WeakMap / WeakSet): a weak entry's value is
         // marked once its key is found reachable.
@@ -681,14 +835,29 @@ impl Vm {
                 break;
             }
         }
-        collection.finish();
-        self.sweep_weak_containers(&weak);
-        if let Some(h) = hooks.as_mut() {
-            let heap = &self.heap;
-            h.after_collection(&|o: ObjRef| matches!(heap.try_get(o.0), Some(Cell::Object(_))));
+        if verify {
+            return (kind, collection.finish_verification());
         }
-        self.gc_hooks = hooks;
-        self.gc_count += 1;
+        let t1 = std::time::Instant::now();
+        collection.finish();
+        let t2 = std::time::Instant::now();
+        self.sweep_weak_containers(&weak);
+        if trace {
+            let s = self.heap.stats();
+            eprintln!(
+                "oxjs-gc {:?}: mark {:.2} ms, sweep {:.2} ms, weak {:.2} ms; young {} remembered {} -> freed {} promoted {}, live {}",
+                kind,
+                (t1 - t0).as_secs_f64() * 1e3,
+                (t2 - t1).as_secs_f64() * 1e3,
+                t2.elapsed().as_secs_f64() * 1e3,
+                stats0.allocated_since_gc,
+                stats0.remembered,
+                s.last_freed,
+                s.last_promoted,
+                s.live
+            );
+        }
+        (kind, Vec::new())
     }
 
     /// Removes the entries of the (live) ephemeron tables `weak` whose key
@@ -737,16 +906,16 @@ impl Vm {
 
     /// Safepoint: collects if the heap asks for it.
     pub(crate) fn maybe_gc(&mut self) {
-        if self.heap.should_collect() {
+        if let Some(kind) = self.heap.collection_due() {
             if self.profiler.is_some() {
                 let t = std::time::Instant::now();
-                self.collect_garbage();
+                self.collect_garbage_of(kind);
                 if let Some(p) = &mut self.profiler {
                     p.gc_count += 1;
                     p.gc_nanos += t.elapsed().as_nanos() as u64;
                 }
             } else {
-                self.collect_garbage();
+                self.collect_garbage_of(kind);
             }
         }
     }
@@ -1220,6 +1389,76 @@ impl Vm {
             Some(p) => p(self, s),
             None => self.printed.push(s.to_owned()),
         }
+    }
+}
+
+/// Pause statistics of one kind of collection.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PauseStats {
+    /// Number of collections.
+    pub count: u64,
+    /// Total pause time (nanoseconds).
+    pub total_ns: u64,
+    /// Longest pause (nanoseconds).
+    pub max_ns: u64,
+}
+
+impl PauseStats {
+    fn add(&mut self, ns: u64) {
+        self.count += 1;
+        self.total_ns += ns;
+        self.max_ns = self.max_ns.max(ns);
+    }
+}
+
+/// Garbage collection pause times (see [`Vm::gc_pause_stats`]). With the
+/// environment variable `OXJS_GC_STATS=1`, a VM prints them to stderr when
+/// dropped, as one line `oxjs-gc-stats {json}`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GcPauseStats {
+    /// Minor (young-generation) collections.
+    pub minor: PauseStats,
+    /// Full collections.
+    pub full: PauseStats,
+}
+
+impl GcPauseStats {
+    /// The statistics as a JSON object (times in milliseconds).
+    pub fn to_json(&self) -> String {
+        let ms = |ns: u64| ns as f64 / 1e6;
+        format!(
+            "{{\"minor\":{},\"minor_ms\":{:.3},\"minor_max_ms\":{:.3},\"full\":{},\"full_ms\":{:.3},\"full_max_ms\":{:.3}}}",
+            self.minor.count,
+            ms(self.minor.total_ns),
+            ms(self.minor.max_ns),
+            self.full.count,
+            ms(self.full.total_ns),
+            ms(self.full.max_ns)
+        )
+    }
+}
+
+impl Drop for Vm {
+    fn drop(&mut self) {
+        if self.gc_count > 0 && env_flag("OXJS_GC_STATS") == Some(true) {
+            eprintln!("oxjs-gc-stats {}", self.gc_pauses.to_json());
+        }
+    }
+}
+
+/// Whether `OXJS_GC_TRACE=1` (one stderr line per collection).
+fn gc_trace() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| env_flag("OXJS_GC_TRACE") == Some(true))
+}
+
+/// An environment variable read as a switch: `Some(true)` for `1`,
+/// `Some(false)` for `0`, `None` otherwise.
+fn env_flag(name: &str) -> Option<bool> {
+    match std::env::var(name).ok()?.trim() {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
     }
 }
 

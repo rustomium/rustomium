@@ -377,45 +377,78 @@ fn pending_script_elements_outlive_collections() {
 }
 
 /// The periodic collection between tasks (the one that reclaims DOM nodes)
-/// is skipped while scripts allocate little, runs once they allocated as
-/// much as the live heap, and runs anyway after enough tasks.
+/// is skipped while scripts allocate little; it runs once minor
+/// collections promoted (scripts kept) half as many cells as the last full
+/// collection left, while short-lived garbage is left to them; and it runs
+/// anyway after enough tasks. Without generational collection it runs once
+/// scripts allocated as much as the live heap.
 #[test]
 fn periodic_collections_follow_allocation() {
-    let mut page = Page::new(PageOptions {
-        url: "https://site.test/".into(),
-        ..PageOptions::default()
-    });
-    page.feed(
-        "<!doctype html><script>\
-         window.queue = function (n, cells) {\
-           for (let i = 0; i < n; i++) setTimeout(function () {\
-             let a = []; for (let j = 0; j < cells; j++) a.push({ j });\
-           }, 0);\
-         };</script>",
-    );
-    page.finish();
-    page.run_virtual(10.0);
-    page.collect_garbage();
-    let gcs = |page: &mut Page| page.with_vm(|vm| vm.heap_collections());
-    let live = page.with_vm(|vm| vm.heap_live());
+    for generational in [true, false] {
+        let mut page = Page::new(PageOptions {
+            url: "https://site.test/".into(),
+            ..PageOptions::default()
+        });
+        page.with_vm(|vm| vm.set_gc_generational(generational));
+        page.feed(
+            "<!doctype html><script>\
+             window.kept = [];\
+             window.queue = function (n, cells, keep) {\
+               for (let i = 0; i < n; i++) setTimeout(function () {\
+                 let a = []; for (let j = 0; j < cells; j++) a.push({ j });\
+                 if (keep) kept.push(a);\
+               }, 0);\
+             };</script>",
+        );
+        page.finish();
+        if generational {
+            // A large heap (as on real pages), so that the nursery is a
+            // small part of it.
+            page.eval("queue(1, 300000, true)").unwrap();
+        }
+        page.run_virtual(10.0);
+        page.collect_garbage();
+        let fulls = |page: &mut Page| page.with_vm(|vm| vm.heap_stats().full_collections);
+        let live = page.with_vm(|vm| vm.heap_live());
 
-    // 200 tasks that allocate almost nothing: no collection.
-    let g0 = gcs(&mut page);
-    page.eval("queue(200, 0)").unwrap();
-    page.run_virtual(20.0);
-    assert_eq!(gcs(&mut page), g0, "idle tasks do not collect");
+        // 200 tasks that allocate almost nothing: no collection.
+        let g0 = fulls(&mut page);
+        let all0 = page.with_vm(|vm| vm.heap_collections());
+        page.eval("queue(200, 0, false)").unwrap();
+        page.run_virtual(20.0);
+        assert_eq!(fulls(&mut page), g0, "idle tasks do not collect");
+        assert_eq!(page.with_vm(|vm| vm.heap_collections()), all0);
 
-    // About 1.25 times the live heap over 100 tasks (below the VM's own
-    // threshold of twice the live heap): the periodic collection runs.
-    let per_task = live * 5 / 4 / 100 + 1;
-    page.eval(&format!("queue(100, {per_task})")).unwrap();
-    page.run_virtual(30.0);
-    assert!(gcs(&mut page) > g0, "allocating tasks collect");
+        let per_task = live * 5 / 4 / 100 + 1;
+        if generational {
+            // About 1.25 times the live heap of garbage over 100 tasks: the
+            // VM's minor collections reclaim it, no full collection runs.
+            page.eval(&format!("queue(100, {per_task}, false)"))
+                .unwrap();
+            page.run_virtual(30.0);
+            assert_eq!(fulls(&mut page), g0, "garbage is left to minor collections");
+            let s = page.with_vm(|vm| vm.heap_stats());
+            assert!(s.minor_collections > 0, "{s:?}");
+            // The same amount kept: minor collections promote it and the
+            // periodic collection runs.
+            page.eval(&format!("queue(100, {per_task}, true)")).unwrap();
+            page.run_virtual(40.0);
+            assert!(fulls(&mut page) > g0, "promoted cells collect");
+        } else {
+            // About 1.25 times the live heap over 100 tasks (below the VM's
+            // own threshold of twice the live heap): the periodic
+            // collection runs.
+            page.eval(&format!("queue(100, {per_task}, false)"))
+                .unwrap();
+            page.run_virtual(30.0);
+            assert!(fulls(&mut page) > g0, "allocating tasks collect");
+        }
 
-    // Many idle tasks still collect eventually.
-    page.collect_garbage();
-    let g1 = gcs(&mut page);
-    page.eval("queue(1100, 0)").unwrap();
-    page.run_virtual(40.0);
-    assert!(gcs(&mut page) > g1, "a collection runs after 1024 tasks");
+        // Many idle tasks still collect eventually.
+        page.collect_garbage();
+        let g1 = fulls(&mut page);
+        page.eval("queue(1100, 0, false)").unwrap();
+        page.run_virtual(50.0);
+        assert!(fulls(&mut page) > g1, "a collection runs after 1024 tasks");
+    }
 }

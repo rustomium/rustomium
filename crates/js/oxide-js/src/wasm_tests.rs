@@ -374,3 +374,52 @@ fn compiled_tier_follows_the_jit_setting() {
     let rt = Runtime::builder().jit(false).build();
     assert!(oxide_js_wasm::backend(rt.vm()).is_none());
 }
+
+const TABLES_GLOBALS: &str = r#"(module
+  (table (export "t") 4 externref)
+  (global (export "g") (mut externref) (ref.null extern))
+  (func (export "tset") (param i32 externref) local.get 0 local.get 1 table.set 0)
+  (func (export "tget") (param i32) (result externref) local.get 0 table.get 0)
+  (func (export "gset") (param externref) local.get 0 global.set 0)
+  (func (export "gget") (result externref) global.get 0)
+)"#;
+
+#[test]
+fn table_and_global_stores_survive_minor_collections() {
+    // Wasm tables and globals change behind shared cells (from JS, the
+    // interpreter and compiled code), which the write barrier does not
+    // see: their objects are rescanned by every minor collection. Each
+    // round stores fresh objects (in a separate script, so nothing else
+    // refers to them) into old tables and globals, runs a verified minor
+    // collection and reads them back.
+    use crate::vm::vm::CollectionKind;
+    for (tier, mut rt) in tiers() {
+        rt.vm_mut().set_gc_verify(true);
+        rt.eval(&format!(
+            "var e = new WebAssembly.Instance(new WebAssembly.Module({})).exports;
+             var t2 = new WebAssembly.Table({{ element: 'externref', initial: 2 }});
+             var g2 = new WebAssembly.Global({{ value: 'externref', mutable: true }}, null);
+             var put = i => {{
+               e.tset(i % 4, {{ v: i }}); e.gset({{ v: i + 1 }});
+               t2.set(i % 2, {{ v: i + 2 }}); g2.value = {{ v: i + 3 }};
+               e.t.set((i + 1) % 4, {{ v: i + 4 }}); t2.grow(1, {{ v: i + 5 }});
+             }};
+             var check = i => e.tget(i % 4).v === i && e.gget().v === i + 1 && t2.get(i % 2).v === i + 2
+               && g2.value.v === i + 3 && e.t.get((i + 1) % 4).v === i + 4 && t2.get(t2.length - 1).v === i + 5;
+             0",
+            bytes(TABLES_GLOBALS)
+        ))
+        .unwrap_or_else(|e| panic!("tier {tier}: {e}"));
+        rt.vm_mut().collect_garbage();
+        for i in 0..4 {
+            rt.eval(&format!("put({i}); 0"))
+                .unwrap_or_else(|e| panic!("tier {tier}: {e}"));
+            rt.vm_mut().collect_garbage_of(CollectionKind::Minor);
+            let ok = rt
+                .eval(&format!("check({i})"))
+                .unwrap_or_else(|e| panic!("tier {tier}: {e}"));
+            assert_eq!(ok.as_bool(), Some(true), "tier {tier}, round {i}");
+        }
+        assert!(rt.vm().heap_stats().minor_collections >= 4, "tier {tier}");
+    }
+}

@@ -576,6 +576,15 @@ pub trait HostPayload: std::any::Any + std::fmt::Debug {
     /// Reports every external id held by the payload (see
     /// [`HostData::external`]).
     fn externals(&self, _report: &mut dyn FnMut(u64)) {}
+    /// Whether the values [`HostPayload::trace`] reports can change without
+    /// a mutable borrow of the host object (for example because they sit
+    /// behind an `Rc<RefCell<…>>` shared with other Rust code). The
+    /// generational collector's write barrier only sees changes made
+    /// through `&mut` access to the object, so such objects are rescanned
+    /// at every minor collection instead. Default: false.
+    fn rescan_always(&self) -> bool {
+        false
+    }
 }
 
 /// A class of host objects. Usually a `static` generated from WebIDL.

@@ -155,6 +155,128 @@ fn gc_stress_promises() {
     assert_eq!(rt.take_printed(), ["v 1", "42,x", "f 7"]);
 }
 
+/// Every way a script can store a reference into an existing object,
+/// environment or collection, while collections run at every safepoint
+/// (three minor ones for each full one) and each minor collection is
+/// verified by a full marking pass: a store the write barrier missed would
+/// free a reachable object (a verification panic, or a stale handle).
+#[test]
+fn gc_generational_store_paths() {
+    let src = r#"
+        var out = [];
+        function churn() { for (var i = 0; i < 30; i++) { var t = [i, {i: i}]; } }
+        function young(v) { return { v: v, pad: [v, v + 1] }; }
+        // Holders created first: they are old by the time they are written.
+        var o = { a: null }, arr = [0, 1, 2], holey = [], sparse = [];
+        sparse[100000] = 0;
+        var map = new Map(), set = new Set(), wm = new WeakMap(), ws = new WeakSet();
+        var oldKey = {}, keys = [];
+        let lex = null; var gvar = null;
+        var closure = (function () { var x = null; return { set(v) { x = v; }, get() { return x; } }; })();
+        class P { #f = null; static s = null; setF(v) { this.#f = v; } getF() { return this.#f; } }
+        var priv = new P();
+        function* gen() { var keep = []; while (true) { var v = yield keep.length; keep.push(v); if (v === 'end') return keep; } }
+        var it = gen(); it.next();
+        var pending; var prom = new Promise(r => { pending = r; });
+        var results = [];
+        function mapped(a) { arguments[0] = young('arg'); return () => a; }
+        var getA = mapped(0);
+        var withObj = { w: null };
+        var frozenProto = {};
+        var dataView = new DataView(new ArrayBuffer(8));
+        churn(); churn();
+        for (var i = 0; i < 40; i++) {
+            o.a = young(i); o['k' + (i % 5)] = young(i); o[Symbol.for('s')] = young(i);
+            Object.defineProperty(o, 'd', { value: young(i), configurable: true, writable: true });
+            Object.defineProperty(o, 'acc', { get: (function (v) { return () => v; })(young(i)), configurable: true });
+            arr[1] = young(i); arr.push(young(i)); holey[i * 2] = young(i); sparse[i * 7] = young(i);
+            arr.splice(0, 0, young(i)); arr.length = 50; arr.sort(function () { return 0; });
+            map.set('k' + (i % 3), young(i)); map.set(young(i), i); set.add(young(i));
+            var k = young(i); keys.push(k); wm.set(k, young(i)); wm.set(oldKey, young(i)); ws.add(k);
+            lex = young(i); gvar = young(i); globalThis.gprop = young(i);
+            closure.set(young(i));
+            priv.setF(young(i)); P.s = young(i);
+            it.next(young(i));
+            prom.then(v => results.push(v.v));
+            getA = mapped(young(i));
+            with (withObj) { w = young(i); }
+            Object.setPrototypeOf(frozenProto, young(i));
+            Object.assign(o, { as: young(i) });
+            churn();
+        }
+        pending(young('resolved'));
+        churn();
+        out.push(o.a.v, o.k4.v, o[Symbol.for('s')].v, o.d.v, o.acc.v, o.as.v);
+        out.push(arr[0].v, arr.length, holey[78].v, sparse[273].v, sparse.length);
+        out.push(map.get('k0').v, map.size, set.size, wm.get(keys[39]).v, wm.get(oldKey).v, ws.has(keys[0]));
+        out.push(lex.v, gvar.v, gprop.v, closure.get().v, priv.getF().v, P.s.v);
+        out.push(it.next('end').value.length, getA().v, withObj.w.v, Object.getPrototypeOf(frozenProto).v);
+        print(out.join(','));
+    "#;
+    let expected = run(src);
+    let mut rt = Runtime::builder().jit(false).build();
+    rt.vm_mut().set_gc_verify(true);
+    rt.set_gc_stress(true);
+    rt.eval_script(src, "t.js")
+        .unwrap_or_else(|e| panic!("{e}"));
+    rt.run_jobs().unwrap();
+    assert_eq!(rt.take_printed(), expected);
+    let s = rt.vm().heap_stats();
+    assert!(
+        s.minor_collections > 100 && s.full_collections > 30,
+        "{s:?}"
+    );
+    let out = rt.eval("results.length + ':' + results[39]");
+    assert_eq!(
+        out.unwrap().as_string().map(|s| s.to_string()).as_deref(),
+        Some("40:resolved")
+    );
+}
+
+/// Weak collections across minor collections: entries whose key dies
+/// young are removed, entries of live keys keep their values.
+#[test]
+fn gc_generational_weak_collections() {
+    let mut rt = Runtime::builder().jit(false).build();
+    rt.vm_mut().set_gc_verify(true);
+    rt.eval_script(
+        "var wm = new WeakMap(), live = [];
+         for (var i = 0; i < 2000; i++) { var k = {i: i}; wm.set(k, {v: i}); if (i % 10 == 0) live.push(k); }",
+        "t.js",
+    )
+    .unwrap();
+    use crate::vm::vm::CollectionKind;
+    let minors = rt.vm().heap_stats().minor_collections;
+    rt.vm_mut().collect_garbage_of(CollectionKind::Minor);
+    assert_eq!(rt.vm().heap_stats().minor_collections, minors + 1);
+    let r = rt.eval(
+        "var ok = live.every(k => wm.get(k).v === k.i); \
+         var k2 = {}; wm.set(k2, {late: 1}); ok",
+    );
+    assert_eq!(r.unwrap().as_bool(), Some(true));
+    rt.vm_mut().collect_garbage_of(CollectionKind::Minor);
+    let r = rt.eval("wm.get(k2).late + live.length");
+    assert_eq!(r.unwrap().as_number(), Some(201.0));
+}
+
+/// `OXJS_GC_GENERATIONAL=0` falls back to full collections only.
+#[test]
+fn gc_non_generational_fallback() {
+    let mut rt = Runtime::new();
+    rt.vm_mut().set_gc_generational(false);
+    let s0 = rt.vm().heap_stats();
+    rt.set_gc_stress(true);
+    rt.eval_script(
+        "var keep = []; for (var i = 0; i < 50; i++) { keep.push({ i: i }); var g = [i]; } print(keep[49].i);",
+        "t.js",
+    )
+    .unwrap();
+    assert_eq!(rt.take_printed(), ["49"]);
+    let s = rt.vm().heap_stats();
+    assert_eq!(s.minor_collections, s0.minor_collections);
+    assert!(s.full_collections > s0.full_collections + 10);
+}
+
 #[cfg(feature = "intl")]
 fn run_utc(src: &str) -> Vec<String> {
     set_default_time_zone(Some("UTC"));

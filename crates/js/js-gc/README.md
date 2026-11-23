@@ -10,6 +10,10 @@ instead.
 A mark-and-sweep heap of typed cells addressed by generational `Handle`s
 (stale handles are detected, never dangling), with a tracing API, root
 stacks, persistent roots and support for external (embedder-owned) edges.
+Collection is generational without moving cells: minor collections trace
+only young cells from the roots and a remembered set kept by a write
+barrier in `Heap::get_mut`, and promote the survivors; full collections
+mark and sweep everything.
 It contains no `unsafe` code.
 
 ## License

@@ -37,7 +37,7 @@ impl Vm {
     }
 
     pub(crate) fn env_slot_set(&mut self, e: EnvRef, slot: u32, v: Value) {
-        if let EnvKind::Decl(d) = &mut self.env_mut(e).kind
+        if let EnvKind::Decl(d) = &mut self.env_mut_storing(e, &v).kind
             && let Some(s) = d.slots.get_mut(slot as usize)
         {
             *s = v;

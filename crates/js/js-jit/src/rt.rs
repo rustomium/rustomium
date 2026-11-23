@@ -650,6 +650,11 @@ fn check(vm: &Vm, o: &ObjLayout) -> bool {
     if base != vm.jit_heap_base() {
         return false;
     }
+    // SAFETY: as above, for the flag array's address.
+    let flags = unsafe { vm_addr.add(l.heap_flags).cast::<usize>().read() };
+    if flags != vm.jit_heap_flags() {
+        return false;
+    }
     let bits = global.to_bits();
     let (index, generation) = (bits as u32 as usize, (bits >> 32) as u32);
     let slot = (base + index * l.stride) as *const u8;
@@ -673,6 +678,46 @@ fn check(vm: &Vm, o: &ObjLayout) -> bool {
             ObjRef::from_bits((u64::from(g) << 32) | u64::from(i))
         });
         found == vm.jit_proto_of(global)
+    }
+}
+
+/// The GC write barrier for an in-place store of the accumulator into the
+/// object referenced by the value at `obj`, if it is one (see
+/// [`JitLayout`]): if the object is old and not remembered and the
+/// accumulator is a young object, tells the VM.
+///
+/// # Safety
+///
+/// `ctx` must be the context block of a live [`run`] and `o` the checked
+/// layout of its VM; `obj` must point to a valid value. No pointer into
+/// the heap may be held across the call (derive them afterwards).
+unsafe fn write_barrier(ctx: *mut Ctx, o: &ObjLayout, obj: *const Value) {
+    // SAFETY: as documented. A handle the VM handed out has an index below
+    // the cell count, which is the length of the flag array.
+    unsafe {
+        let Value::Object(r) = &*obj else {
+            return;
+        };
+        let r = *r;
+        let flags = (*ctx)
+            .vm
+            .cast::<u8>()
+            .add(o.l.heap_flags)
+            .cast::<*const u8>()
+            .read();
+        let f = flags.add(r.to_bits() as u32 as usize).read();
+        if f & o.l.barrier_mask != o.l.barrier_value {
+            return;
+        }
+        let Value::Object(v) = &*(*ctx).acc else {
+            return;
+        };
+        if flags.add(v.to_bits() as u32 as usize).read() & o.l.old_flag == 0 {
+            with_vm_light(ctx, |vm| {
+                vm.jit_write_barrier(r);
+                0
+            });
+        }
     }
 }
 
@@ -1014,8 +1059,10 @@ extern "C" fn h_set_named_fast(
     layout: *const ObjLayout,
 ) -> u32 {
     // SAFETY: as for `h_get_named_fast`; the new value is cloned from the
-    // accumulator before the old property value is dropped.
+    // accumulator before the old property value is dropped. The barrier
+    // runs before any pointer into the heap is derived.
     unsafe {
+        write_barrier(ctx, &*layout, obj);
         let raw = Raw::new(ctx, &*layout);
         let Some(ob) = raw.value_object(obj) else {
             return 0;
@@ -1137,6 +1184,7 @@ extern "C" fn h_set_keyed_fast(
 ) -> u32 {
     // SAFETY: as for `h_set_named_fast`.
     unsafe {
+        write_barrier(ctx, &*layout, obj);
         let raw = Raw::new(ctx, &*layout);
         let Some(ob) = raw.value_object(obj) else {
             return 0;

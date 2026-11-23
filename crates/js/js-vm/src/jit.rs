@@ -124,10 +124,23 @@ pub struct JitFrame {
 ///   dense elements) with the `Vec<Value>` at `dense`.
 ///
 /// `Vec`'s own layout is not defined either; the backend measures it.
+///
+/// **Write barrier.** The heap is generational (see `oxide_js_gc`): before
+/// compiled code stores a value into object `(i, g)` in place, it must
+/// read the cell's flag byte at `flags + i`, where `flags` is the `usize`
+/// at offset `heap_flags` of the `Vm` (re-read like `heap_base`), and if
+/// `flag & barrier_mask == barrier_value` and the stored value is a young
+/// object (its own flag byte has no `old_flag` bit) call
+/// [`Vm::jit_write_barrier`] for the object (or leave the store to the
+/// VM).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(missing_docs)]
 pub struct JitLayout {
     pub heap_base: usize,
+    pub heap_flags: usize,
+    pub barrier_mask: u8,
+    pub barrier_value: u8,
+    pub old_flag: u8,
     pub stride: usize,
     pub slot_tag: usize,
     pub slot_occupied: u32,
@@ -213,6 +226,10 @@ impl Vm {
         let props = std::mem::offset_of!(JsObject, props);
         Some(JitLayout {
             heap_base: std::mem::offset_of!(Vm, heap) + heap.base_offset,
+            heap_flags: std::mem::offset_of!(Vm, heap) + heap.flags_offset,
+            barrier_mask: heap.barrier_mask,
+            barrier_value: heap.barrier_value,
+            old_flag: heap.old_flag,
             stride: heap.stride,
             slot_tag: heap.tag_offset,
             slot_occupied: heap.occupied,
@@ -249,6 +266,25 @@ impl Vm {
     /// view of [`JitLayout::heap_base`]).
     pub fn jit_heap_base(&self) -> usize {
         self.heap.raw_base()
+    }
+
+    /// The address of the GC heap's cell flag array (for checking the
+    /// backend's view of [`JitLayout::heap_flags`]).
+    pub fn jit_heap_flags(&self) -> usize {
+        self.heap.raw_flags()
+    }
+
+    /// The write barrier for compiled code that stores into object `o` in
+    /// place (see [`JitLayout`]): records that `o` may now refer to young
+    /// objects. Allocates nothing and runs no JavaScript.
+    pub fn jit_write_barrier(&mut self, o: crate::value::ObjRef) {
+        self.heap.remember(o.0);
+    }
+
+    /// Whether the write barrier would record object `o` (it survived a
+    /// collection and was not recorded since); for tests.
+    pub fn jit_needs_barrier(&self, o: crate::value::ObjRef) -> bool {
+        self.heap.is_old(o.0) && !self.heap.is_remembered(o.0)
     }
 
     /// Whether a JIT backend is installed.

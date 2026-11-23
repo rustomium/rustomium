@@ -1102,6 +1102,13 @@ impl<T: 'static> HostPayload for Traced<T> {
     fn trace(&self, mark: &mut dyn FnMut(&Value)) {
         (self.1)(&self.0, mark);
     }
+
+    // Tables, globals, instances and function instances are shared `Rc`s
+    // whose references change through `Cell`/`RefCell` (from JS, the
+    // interpreter and compiled code), out of the write barrier's sight.
+    fn rescan_always(&self) -> bool {
+        true
+    }
 }
 
 impl From<Trap> for InstantiateError {

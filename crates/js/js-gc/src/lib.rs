@@ -1,6 +1,6 @@
 //! oxide-js: precise tracing garbage collector with a moving-ready handle/rooting API.
 //!
-//! # Design (decision D-05)
+//! # Design (decisions D-05, D-23)
 //!
 //! * **Handles, not pointers.** Every heap cell is addressed by a [`Handle`]:
 //!   a 32-bit slot index plus a 32-bit generation. Rust code never holds a raw
@@ -22,18 +22,38 @@
 //!   instead of silently aliasing a newer cell. In [`Heap::set_stress`]
 //!   mode freed slots are never reused and the owner is told to collect at
 //!   every safepoint, which flushes out missing roots in tests.
-//! * **Mark-sweep first.** The phase-1 collector is non-moving mark-sweep
-//!   over the slot table with a free list. Weak containers (ephemerons) are
-//!   supported by splitting a collection into [`Heap::begin_collection`],
-//!   [`Collection::is_marked`]/[`Collection::mark`] fix-point iterations by
-//!   the owner, and [`Collection::finish`].
+//! * **Non-moving mark-sweep** over the slot table with a free list. Weak
+//!   containers (ephemerons) are supported by splitting a collection into
+//!   [`Heap::begin_collection`], [`Collection::is_marked`]/[`Collection::mark`]
+//!   fix-point iterations by the owner, and [`Collection::finish`].
+//! * **Generational, without moving** (D-23). Every cell has a flag byte.
+//!   Cells allocated since the last collection are *young*; a cell that
+//!   survives a collection becomes *old* (sticky mark bit). A *minor*
+//!   collection ([`CollectionKind::Minor`]) marks only young cells, from the
+//!   roots plus the *remembered set*, and sweeps only the young cells (a
+//!   list of their indices): its cost is proportional to the roots, the
+//!   remembered cells and the young cells, not to the heap. A *full*
+//!   collection marks and sweeps everything. The remembered set is kept by
+//!   a write barrier in [`Heap::get_mut`], the only way to change a cell:
+//!   the first mutable borrow of an old cell after a collection records it
+//!   (a flag test and, once per cell and cycle, a push). Code that writes
+//!   cells without `get_mut` (the JIT, through [`RawLayout`]) calls
+//!   [`Heap::remember`] first. Cells whose handles can change behind a
+//!   shared reference ([`Trace::rescan_always`]) are rescanned by every
+//!   minor collection instead. Every survivor is promoted, so after any
+//!   collection no young cell exists and the remembered set starts empty.
+//!   Weak containers stay correct: in a minor collection old cells count as
+//!   marked, and a weak container holding young keys was either allocated
+//!   or mutated since the last collection, so it is traced (and reported).
 //! * **External references.** Cells can report embedder-defined ids (for
 //!   example DOM nodes that live outside this heap) with
 //!   [`Tracer::external`]. The owner drains them with
 //!   [`Collection::take_externals`], marks the cells those external objects
 //!   keep alive with [`Collection::with_tracer`], and repeats until no new
 //!   externals appear. This is how JS wrappers and DOM nodes share one
-//!   lifetime model without reference counting.
+//!   lifetime model without reference counting. Minor collections do not
+//!   trace old cells, so they keep every young cell that answers
+//!   [`Trace::minor_root`] (such as wrappers of external objects).
 //!
 //! The crate contains no `unsafe` code.
 
@@ -78,6 +98,31 @@ impl fmt::Debug for Handle {
 pub trait Trace {
     /// Calls [`Tracer::mark`] for each handle this value refers to.
     fn trace(&self, tracer: &mut Tracer);
+
+    /// Whether the handles this value reports can change without a mutable
+    /// borrow of its cell ([`Heap::get_mut`]), for example because they sit
+    /// behind an `Rc<RefCell<…>>` shared with code outside the heap. The
+    /// write barrier cannot see such stores, so an old cell answering true
+    /// is rescanned by every minor collection. Default: false.
+    fn rescan_always(&self) -> bool {
+        false
+    }
+
+    /// Whether a minor collection must keep this (young) cell alive whatever
+    /// refers to it: cells whose reachability depends on references that
+    /// minor collections do not trace, such as the wrapper of an external
+    /// object that the external object refers to (see the crate docs).
+    /// Default: false.
+    fn minor_root(&self) -> bool {
+        false
+    }
+
+    /// Whether this value, just allocated, may later answer
+    /// [`Trace::minor_root`] (checked once, at allocation; minor
+    /// collections only ask candidates). Default: false.
+    fn minor_root_candidate(&self) -> bool {
+        false
+    }
 }
 
 impl Trace for Handle {
@@ -110,17 +155,63 @@ impl<T: Trace> Trace for [T] {
     }
 }
 
+/// Cell flag: the cell survived a collection.
+const OLD: u8 = 1;
+/// Cell flag: the (old) cell is in the remembered set.
+const REMEMBERED: u8 = 2;
+/// Cell flag: marked by the collection in progress.
+const MARK: u8 = 4;
+/// Cell flag: the (old) cell is rescanned by every minor collection.
+const STICKY: u8 = 8;
+
+/// [`Tracer::current`] while roots are traced.
+const NO_CELL: Handle = Handle {
+    index: u32::MAX,
+    generation: 0,
+};
+
+/// The kind of a collection (see the crate docs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CollectionKind {
+    /// Young cells only: roots plus the remembered set are traced, young
+    /// cells are swept, survivors become old.
+    Minor,
+    /// The whole heap.
+    Full,
+}
+
 /// Collects marked handles during a collection.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Tracer {
-    gray: Vec<u32>,
-    marks: Vec<u64>,
-    generations: Vec<u32>,
+    /// Marked cells not traced yet. The handle's generation is checked when
+    /// the cell is traced (the cell is read then anyway).
+    gray: Vec<Handle>,
+    /// The heap's cell flags (moved here for the collection).
+    flags: Vec<u8>,
+    /// A cell with any of these flags counts as marked: `MARK`, plus `OLD`
+    /// in a minor collection.
+    done: u8,
     externals: Vec<u64>,
-    /// The cell whose [`Trace::trace`] is running (`u32::MAX` while roots
-    /// are traced).
-    current: u32,
+    /// The cell whose [`Trace::trace`] is running (index `u32::MAX` while
+    /// roots are traced).
+    current: Handle,
     weak: Vec<Handle>,
+    /// Verification passes: stale handles that were marked.
+    stale: Option<Vec<Handle>>,
+}
+
+impl Default for Tracer {
+    fn default() -> Self {
+        Tracer {
+            gray: Vec::new(),
+            flags: Vec::new(),
+            done: MARK,
+            externals: Vec::new(),
+            current: NO_CELL,
+            weak: Vec::new(),
+            stale: None,
+        }
+    }
 }
 
 impl Tracer {
@@ -139,33 +230,34 @@ impl Tracer {
     /// entries once the collection is finished. Only meaningful from a
     /// cell's [`Trace::trace`]; ignored while roots are traced.
     pub fn weak_container(&mut self) {
-        let i = self.current;
-        if let Some(&generation) = self.generations.get(i as usize) {
-            self.weak.push(Handle {
-                index: i,
-                generation,
-            });
+        if self.current.index != u32::MAX {
+            self.weak.push(self.current);
         }
     }
 
-    /// Marks `handle` as reachable. Stale handles are ignored.
+    /// Whether this is a minor collection (old cells are not traced).
+    pub fn is_minor(&self) -> bool {
+        self.done & OLD != 0
+    }
+
+    /// Marks `handle` as reachable. Stale handles are ignored (a stale
+    /// handle whose slot holds a newer cell keeps that cell alive for this
+    /// collection: a precise collector never sees one unless a cell kept a
+    /// handle it should have dropped).
+    #[inline]
     pub fn mark(&mut self, handle: Handle) {
-        let i = handle.index as usize;
-        if self.generations.get(i) != Some(&handle.generation) {
-            return;
-        }
-        let (word, bit) = (i / 64, 1u64 << (i % 64));
-        if self.marks[word] & bit == 0 {
-            self.marks[word] |= bit;
-            self.gray.push(handle.index);
+        if let Some(f) = self.flags.get_mut(handle.index as usize)
+            && *f & self.done == 0
+        {
+            *f |= MARK;
+            self.gray.push(handle);
         }
     }
 
     fn is_marked(&self, index: u32) -> bool {
-        let i = index as usize;
-        self.marks
-            .get(i / 64)
-            .is_some_and(|w| w & (1u64 << (i % 64)) != 0)
+        self.flags
+            .get(index as usize)
+            .is_some_and(|f| f & self.done != 0)
     }
 }
 
@@ -185,6 +277,13 @@ enum Slot<T> {
 /// be re-read after anything that may allocate). A cell is live with
 /// generation `g` iff its `u32` at `tag_offset` is `occupied` and its
 /// `u32` at `generation_offset` is `g`; its value is at `value_offset`.
+///
+/// Code that stores into a cell directly must honor the write barrier:
+/// the flag byte of cell `i` is at `flags + i`, where `flags` is the
+/// `usize` at offset `flags_offset` of the heap (re-read like `base`), and
+/// if `flag & barrier_mask == barrier_value` and the stored handle is young
+/// (its flag lacks `old_flag`), the cell must be passed to
+/// [`Heap::remember`] before (or instead of) the store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RawLayout {
     /// Offset of the cell array's address (a `usize`) within the heap.
@@ -199,6 +298,15 @@ pub struct RawLayout {
     pub generation_offset: usize,
     /// Offset of an occupied slot's value.
     pub value_offset: usize,
+    /// Offset of the flag array's address (a `usize`) within the heap.
+    pub flags_offset: usize,
+    /// Mask of the flag bits the write barrier tests.
+    pub barrier_mask: u8,
+    /// The masked flag value of a cell that needs the write barrier.
+    pub barrier_value: u8,
+    /// The flag bit of old cells: storing a cell with this bit never needs
+    /// the barrier.
+    pub old_flag: u8,
 }
 
 /// Statistics about the heap.
@@ -208,10 +316,25 @@ pub struct HeapStats {
     pub live: usize,
     /// Cells allocated since the last collection.
     pub allocated_since_gc: usize,
-    /// Number of completed collections.
+    /// Cells allocated since the last full collection.
+    pub allocated_since_full: usize,
+    /// Number of completed collections (minor and full).
     pub collections: usize,
+    /// Number of completed minor collections.
+    pub minor_collections: usize,
+    /// Number of completed full collections.
+    pub full_collections: usize,
     /// Cells freed by the last collection.
     pub last_freed: usize,
+    /// Cells promoted (young survivors) by the last collection.
+    pub last_promoted: usize,
+    /// Old cells in the remembered set now.
+    pub remembered: usize,
+    /// Old cells (survivors of a collection) now; with generational
+    /// collection off, the cells that survived the last collection.
+    pub old: usize,
+    /// Live cells after the last full collection.
+    pub live_after_full: usize,
 }
 
 /// A garbage-collected heap of `T` cells.
@@ -219,11 +342,36 @@ pub struct Heap<T> {
     slots: Vec<Slot<T>>,
     /// The address of `slots`' buffer (see [`RawLayout`]).
     base: usize,
+    /// One flag byte per slot (`OLD`, `REMEMBERED`, `MARK`, `STICKY`).
+    flags: Vec<u8>,
+    /// The address of `flags`' buffer (see [`RawLayout`]).
+    flags_base: usize,
     free: Vec<u32>,
+    /// Indices of the cells allocated since the last collection.
+    young: Vec<u32>,
+    /// Old cells mutably borrowed since the last collection.
+    remembered: Vec<u32>,
+    /// Young cells that may be minor roots ([`Trace::minor_root_candidate`]).
+    young_roots: Vec<u32>,
+    /// Old cells rescanned by every minor collection.
+    sticky: Vec<u32>,
     stats: HeapStats,
+    /// Non-generational: allocations that trigger a collection.
     threshold: usize,
+    /// Generational: young cells that trigger a minor collection.
+    nursery: usize,
+    /// A fixed nursery size (see [`Heap::set_nursery`]).
+    fixed_nursery: Option<usize>,
+    /// Generational: old cells that make the next collection a full one.
+    old_limit: usize,
+    /// Generational: the last collection promoted most young cells, so the
+    /// next one is full (see [`Collection::finish`]).
+    full_pacing: bool,
+    generational: bool,
     stress: bool,
     limit: Option<usize>,
+    /// Verification mode: the cells freed by the last minor collection.
+    minor_freed: Option<Vec<Handle>>,
 }
 
 impl<T> fmt::Debug for Heap<T> {
@@ -231,6 +379,7 @@ impl<T> fmt::Debug for Heap<T> {
         f.debug_struct("Heap")
             .field("slots", &self.slots.len())
             .field("stats", &self.stats)
+            .field("generational", &self.generational)
             .field("stress", &self.stress)
             .finish()
     }
@@ -255,26 +404,86 @@ impl fmt::Display for HeapLimitExceeded {
 
 impl std::error::Error for HeapLimitExceeded {}
 
+/// Allocations before the first collection; minimum of every threshold.
 const INITIAL_THRESHOLD: usize = 64 * 1024;
+/// Bounds of the nursery (young cells that trigger a minor collection).
+const NURSERY_MIN: usize = 64 * 1024;
+const NURSERY_MAX: usize = 256 * 1024;
+/// Old cells below which no full collection is started by the heap (old
+/// garbage up to this much is left for later, as the full collector left
+/// up to twice the live heap).
+const OLD_LIMIT_MIN: usize = 256 * 1024;
 
 impl<T: Trace> Heap<T> {
-    /// Creates an empty heap.
+    /// Creates an empty heap (generational; see [`Heap::set_generational`]).
     pub fn new() -> Self {
         let slots = Vec::new();
+        let flags = Vec::new();
         Heap {
             base: slots.as_ptr() as usize,
             slots,
+            flags_base: flags.as_ptr() as usize,
+            flags,
             free: Vec::new(),
+            young: Vec::new(),
+            remembered: Vec::new(),
+            young_roots: Vec::new(),
+            sticky: Vec::new(),
             stats: HeapStats::default(),
             threshold: INITIAL_THRESHOLD,
+            nursery: NURSERY_MIN,
+            fixed_nursery: None,
+            old_limit: OLD_LIMIT_MIN,
+            full_pacing: false,
+            generational: true,
             stress: false,
             limit: None,
+            minor_freed: None,
         }
+    }
+
+    /// Enables or disables generational collection. Disabled, every
+    /// collection is full and the write barrier never records anything
+    /// (the classic mark-sweep collector).
+    pub fn set_generational(&mut self, on: bool) {
+        if on == self.generational {
+            return;
+        }
+        self.generational = on;
+        self.young.clear();
+        self.remembered.clear();
+        self.young_roots.clear();
+        self.sticky.clear();
+        for (f, slot) in self.flags.iter_mut().zip(&self.slots) {
+            // Enabling: the existing cells count as old (a full collection
+            // reclaims the dead ones). Disabling: no cell is old.
+            *f = match slot {
+                Slot::Occupied { .. } if on => OLD,
+                _ => 0,
+            };
+        }
+        if on {
+            // Old cells holding hidden handles must be found again.
+            for (i, slot) in self.slots.iter().enumerate() {
+                if let Slot::Occupied { value, .. } = slot
+                    && value.rescan_always()
+                {
+                    self.flags[i] |= STICKY;
+                    self.sticky.push(i as u32);
+                }
+            }
+        }
+    }
+
+    /// Whether generational collection is enabled.
+    pub fn generational(&self) -> bool {
+        self.generational
     }
 
     /// Enables or disables stress mode: freed slots are never reused (so a
     /// stale handle is always detected) and [`Heap::should_collect`] is
-    /// always true.
+    /// always true (generational heaps alternate three minor collections
+    /// and a full one).
     pub fn set_stress(&mut self, stress: bool) {
         self.stress = stress;
     }
@@ -284,6 +493,22 @@ impl<T: Trace> Heap<T> {
         self.stress
     }
 
+    /// Fixes the number of young cells that triggers a minor collection
+    /// (`None`: adaptive; about the live heap, between 64 Ki and 256 Ki
+    /// cells, or twice the live heap while most young cells survive).
+    /// Small nurseries make minor collections frequent, for tests.
+    pub fn set_nursery(&mut self, cells: Option<usize>) {
+        self.fixed_nursery = cells.map(|n| n.max(1));
+        self.nursery = self.fixed_nursery.unwrap_or(NURSERY_MIN);
+    }
+
+    /// Enables or disables verification: minor collections record the
+    /// cells they free, so that [`Heap::begin_verification`] can tell
+    /// whether one of them was still reachable.
+    pub fn set_verify(&mut self, on: bool) {
+        self.minor_freed = on.then(Vec::new);
+    }
+
     /// Sets a maximum number of live cells (`None` = unlimited).
     pub fn set_limit(&mut self, limit: Option<usize>) {
         self.limit = limit;
@@ -291,13 +516,46 @@ impl<T: Trace> Heap<T> {
 
     /// Heap statistics.
     pub fn stats(&self) -> HeapStats {
-        self.stats
+        HeapStats {
+            remembered: self.remembered.len(),
+            old: if self.generational {
+                self.stats.live - self.young.len()
+            } else {
+                self.stats.live - self.stats.allocated_since_gc
+            },
+            ..self.stats
+        }
     }
 
     /// Whether enough has been allocated since the last collection that the
     /// owner should collect at its next safepoint.
     pub fn should_collect(&self) -> bool {
-        self.stress || self.stats.allocated_since_gc >= self.threshold
+        self.collection_due().is_some()
+    }
+
+    /// The collection the owner should run at its next safepoint, if any.
+    pub fn collection_due(&self) -> Option<CollectionKind> {
+        if self.stress {
+            return Some(if !self.generational || self.stats.collections % 4 == 3 {
+                CollectionKind::Full
+            } else {
+                CollectionKind::Minor
+            });
+        }
+        if !self.generational {
+            return (self.stats.allocated_since_gc >= self.threshold)
+                .then_some(CollectionKind::Full);
+        }
+        if self.young.len() < self.nursery {
+            return None;
+        }
+        Some(
+            if self.full_pacing || self.stats.live - self.young.len() >= self.old_limit {
+                CollectionKind::Full
+            } else {
+                CollectionKind::Minor
+            },
+        )
     }
 
     /// Allocates a cell. Never collects (collections only happen when the
@@ -305,7 +563,9 @@ impl<T: Trace> Heap<T> {
     pub fn alloc(&mut self, value: T) -> Handle {
         self.stats.live += 1;
         self.stats.allocated_since_gc += 1;
-        if !self.stress
+        self.stats.allocated_since_full += 1;
+        let candidate = self.generational && value.minor_root_candidate();
+        let handle = if !self.stress
             && let Some(index) = self.free.pop()
         {
             let slot = &mut self.slots[index as usize];
@@ -314,18 +574,30 @@ impl<T: Trace> Heap<T> {
                 Slot::Occupied { .. } => unreachable!("free list holds an occupied slot"),
             };
             *slot = Slot::Occupied { generation, value };
-            return Handle { index, generation };
+            // A stale handle may have marked the free slot.
+            self.flags[index as usize] = 0;
+            Handle { index, generation }
+        } else {
+            let index = u32::try_from(self.slots.len()).unwrap_or(u32::MAX);
+            self.slots.push(Slot::Occupied {
+                generation: 0,
+                value,
+            });
+            self.flags.push(0);
+            self.base = self.slots.as_ptr() as usize;
+            self.flags_base = self.flags.as_ptr() as usize;
+            Handle {
+                index,
+                generation: 0,
+            }
+        };
+        if self.generational {
+            self.young.push(handle.index);
+            if candidate {
+                self.young_roots.push(handle.index);
+            }
         }
-        let index = u32::try_from(self.slots.len()).unwrap_or(u32::MAX);
-        self.slots.push(Slot::Occupied {
-            generation: 0,
-            value,
-        });
-        self.base = self.slots.as_ptr() as usize;
-        Handle {
-            index,
-            generation: 0,
-        }
+        handle
     }
 
     /// Like [`Heap::alloc`], but fails when the live cell count would exceed
@@ -355,6 +627,10 @@ impl<T: Trace> Heap<T> {
             occupied: 0,
             generation_offset: generation - slot,
             value_offset: value - slot,
+            flags_offset: std::mem::offset_of!(Self, flags_base),
+            barrier_mask: OLD | REMEMBERED,
+            barrier_value: OLD,
+            old_flag: OLD,
         })
     }
 
@@ -363,10 +639,34 @@ impl<T: Trace> Heap<T> {
         self.base
     }
 
+    /// The address of the cell flag array (see [`RawLayout`]).
+    pub fn raw_flags(&self) -> usize {
+        self.flags_base
+    }
+
     /// Whether `handle` refers to a live cell.
     pub fn contains(&self, handle: Handle) -> bool {
         matches!(self.slots.get(handle.index as usize),
             Some(Slot::Occupied { generation, .. }) if *generation == handle.generation)
+    }
+
+    /// Whether `handle` refers to a live old cell (one that survived a
+    /// collection).
+    pub fn is_old(&self, handle: Handle) -> bool {
+        self.contains(handle)
+            && self
+                .flags
+                .get(handle.index as usize)
+                .is_some_and(|f| f & OLD != 0)
+    }
+
+    /// Whether `handle` refers to a live cell in the remembered set.
+    pub fn is_remembered(&self, handle: Handle) -> bool {
+        self.contains(handle)
+            && self
+                .flags
+                .get(handle.index as usize)
+                .is_some_and(|f| f & REMEMBERED != 0)
     }
 
     /// Borrows a cell.
@@ -374,6 +674,7 @@ impl<T: Trace> Heap<T> {
     /// # Panics
     /// If the handle is stale (its cell was collected). That is a rooting
     /// bug in the owner.
+    #[inline]
     pub fn get(&self, handle: Handle) -> &T {
         match self.slots.get(handle.index as usize) {
             Some(Slot::Occupied { generation, value }) if *generation == handle.generation => value,
@@ -382,14 +683,73 @@ impl<T: Trace> Heap<T> {
     }
 
     /// Mutably borrows a cell. Panics like [`Heap::get`].
+    ///
+    /// This is the write barrier: the first mutable borrow of an old cell
+    /// after a collection adds it to the remembered set, since the caller
+    /// may store handles of young cells into it.
+    #[inline]
     pub fn get_mut(&mut self, handle: Handle) -> &mut T {
-        match self.slots.get_mut(handle.index as usize) {
-            Some(Slot::Occupied { generation, value }) if *generation == handle.generation => value,
+        let i = handle.index as usize;
+        match self.slots.get_mut(i) {
+            Some(Slot::Occupied { generation, value }) if *generation == handle.generation => {
+                if let Some(f) = self.flags.get_mut(i)
+                    && *f & (OLD | REMEMBERED) == OLD
+                {
+                    *f |= REMEMBERED;
+                    self.remembered.push(handle.index);
+                }
+                value
+            }
             _ => stale(handle),
         }
     }
 
+    /// Mutably borrows a cell to store at most one handle, `stored`, into
+    /// it (`None`: no handle at all). The precise form of the write
+    /// barrier of [`Heap::get_mut`]: the cell is only recorded if it is old
+    /// and `stored` is young, so old objects that only receive numbers,
+    /// strings or old objects never enter the remembered set. Storing any
+    /// other handle during this borrow is a bug (that `OXJS_GC_VERIFY`-style
+    /// verification finds); panics like [`Heap::get`].
+    #[inline]
+    pub fn get_mut_storing(&mut self, handle: Handle, stored: Option<Handle>) -> &mut T {
+        let i = handle.index as usize;
+        match self.slots.get_mut(i) {
+            Some(Slot::Occupied { generation, value }) if *generation == handle.generation => {
+                if let Some(s) = stored
+                    && self
+                        .flags
+                        .get(i)
+                        .is_some_and(|f| f & (OLD | REMEMBERED) == OLD)
+                    && self
+                        .flags
+                        .get(s.index as usize)
+                        .is_some_and(|f| f & OLD == 0)
+                {
+                    self.flags[i] |= REMEMBERED;
+                    self.remembered.push(handle.index);
+                }
+                value
+            }
+            _ => stale(handle),
+        }
+    }
+
+    /// The write barrier for stores that bypass [`Heap::get_mut`]: records
+    /// that the cell of `handle` may now refer to young cells. Stale handles
+    /// are ignored.
+    pub fn remember(&mut self, handle: Handle) {
+        if self.contains(handle)
+            && let Some(f) = self.flags.get_mut(handle.index as usize)
+            && *f & (OLD | REMEMBERED) == OLD
+        {
+            *f |= REMEMBERED;
+            self.remembered.push(handle.index);
+        }
+    }
+
     /// Borrows a cell, or `None` if the handle is stale.
+    #[inline]
     pub fn try_get(&self, handle: Handle) -> Option<&T> {
         match self.slots.get(handle.index as usize) {
             Some(Slot::Occupied { generation, value }) if *generation == handle.generation => {
@@ -399,29 +759,83 @@ impl<T: Trace> Heap<T> {
         }
     }
 
-    /// Starts a collection: `roots` must mark every root. Returns a
+    /// Starts a full collection: `roots` must mark every root. Returns a
     /// [`Collection`] on which the owner may process weak containers before
     /// calling [`Collection::finish`].
     pub fn begin_collection(&mut self, roots: impl FnOnce(&mut Tracer)) -> Collection<'_, T> {
-        let n = self.slots.len();
+        self.begin(CollectionKind::Full, false, roots)
+    }
+
+    /// Starts a collection of the given kind (a minor one is full when the
+    /// heap is not generational); see [`Heap::begin_collection`].
+    pub fn begin_collection_of(
+        &mut self,
+        kind: CollectionKind,
+        roots: impl FnOnce(&mut Tracer),
+    ) -> Collection<'_, T> {
+        self.begin(kind, false, roots)
+    }
+
+    /// Starts a verification pass (see [`Heap::set_verify`]): marks like a
+    /// full collection, but [`Collection::finish_verification`] frees
+    /// nothing and reports the marked handles of cells freed by the last
+    /// minor collection — reachable cells it should have kept.
+    pub fn begin_verification(&mut self, roots: impl FnOnce(&mut Tracer)) -> Collection<'_, T> {
+        self.begin(CollectionKind::Full, true, roots)
+    }
+
+    fn begin(
+        &mut self,
+        kind: CollectionKind,
+        verify: bool,
+        roots: impl FnOnce(&mut Tracer),
+    ) -> Collection<'_, T> {
+        let kind = if self.generational {
+            kind
+        } else {
+            CollectionKind::Full
+        };
+        let minor = kind == CollectionKind::Minor;
         let mut tracer = Tracer {
             gray: Vec::new(),
-            marks: vec![0; n.div_ceil(64)],
+            flags: std::mem::take(&mut self.flags),
+            done: if minor { MARK | OLD } else { MARK },
             externals: Vec::new(),
-            current: u32::MAX,
+            current: NO_CELL,
             weak: Vec::new(),
-            generations: self
-                .slots
-                .iter()
-                .map(|s| match s {
-                    Slot::Occupied { generation, .. } => *generation,
-                    // Free slots never match a handle generation.
-                    Slot::Free { generation } => generation.wrapping_add(1) | 0x8000_0000,
-                })
-                .collect(),
+            stale: verify.then(Vec::new),
         };
         roots(&mut tracer);
-        let mut c = Collection { heap: self, tracer };
+        if minor {
+            for &i in &self.young_roots {
+                if let Slot::Occupied { value, generation } = &self.slots[i as usize]
+                    && value.minor_root()
+                {
+                    tracer.mark(Handle {
+                        index: i,
+                        generation: *generation,
+                    });
+                }
+            }
+            // Old cells that may refer to young ones.
+            for &i in self.remembered.iter().chain(&self.sticky) {
+                if let Slot::Occupied { value, generation } = &self.slots[i as usize] {
+                    tracer.current = Handle {
+                        index: i,
+                        generation: *generation,
+                    };
+                    value.trace(&mut tracer);
+                }
+            }
+            tracer.current = NO_CELL;
+        }
+        let mut c = Collection {
+            heap: self,
+            tracer,
+            kind,
+            verify,
+            restored: false,
+        };
         c.drain();
         c
     }
@@ -429,6 +843,12 @@ impl<T: Trace> Heap<T> {
     /// Runs a full collection with no weak-container processing.
     pub fn collect(&mut self, roots: impl FnOnce(&mut Tracer)) -> usize {
         self.begin_collection(roots).finish()
+    }
+
+    /// Runs a minor collection with no weak-container processing.
+    pub fn collect_minor(&mut self, roots: impl FnOnce(&mut Tracer)) -> usize {
+        self.begin_collection_of(CollectionKind::Minor, roots)
+            .finish()
     }
 }
 
@@ -442,28 +862,83 @@ fn stale(handle: Handle) -> ! {
 pub struct Collection<'h, T> {
     heap: &'h mut Heap<T>,
     tracer: Tracer,
+    kind: CollectionKind,
+    verify: bool,
+    /// Whether the flags are back in the heap.
+    restored: bool,
 }
 
 impl<T> fmt::Debug for Collection<'_, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Collection")
+            .field("kind", &self.kind)
             .field("gray", &self.tracer.gray.len())
             .finish()
     }
 }
 
-impl<T: Trace> Collection<'_, T> {
-    fn drain(&mut self) {
-        while let Some(i) = self.tracer.gray.pop() {
-            if let Slot::Occupied { value, .. } = &self.heap.slots[i as usize] {
-                self.tracer.current = i;
-                value.trace(&mut self.tracer);
+impl<T> Collection<'_, T> {
+    /// Gives the flags back to the heap (clearing the mark
+    /// bits if the collection is abandoned).
+    fn restore(&mut self, clear_marks: bool) {
+        if self.restored {
+            return;
+        }
+        self.restored = true;
+        let mut flags = std::mem::take(&mut self.tracer.flags);
+        if clear_marks {
+            for f in &mut flags {
+                *f &= !MARK;
             }
         }
-        self.tracer.current = u32::MAX;
+        self.heap.flags = flags;
+        self.heap.flags_base = self.heap.flags.as_ptr() as usize;
+    }
+}
+
+impl<T> Drop for Collection<'_, T> {
+    fn drop(&mut self) {
+        // Only reached without `finish` (for example while unwinding).
+        self.restore(true);
+    }
+}
+
+impl<T: Trace> Collection<'_, T> {
+    fn drain(&mut self) {
+        while let Some(h) = self.tracer.gray.pop() {
+            match &self.heap.slots[h.index as usize] {
+                Slot::Occupied { value, generation } => {
+                    if *generation != h.generation
+                        && let Some(s) = &mut self.tracer.stale
+                    {
+                        s.push(h);
+                    }
+                    // A stale handle's mark may have hidden a real one to
+                    // the same (newer) cell: trace it either way.
+                    self.tracer.current = Handle {
+                        index: h.index,
+                        generation: *generation,
+                    };
+                    value.trace(&mut self.tracer);
+                }
+                Slot::Free { .. } => {
+                    if let Some(s) = &mut self.tracer.stale {
+                        s.push(h);
+                    }
+                    self.tracer.flags[h.index as usize] &= !MARK;
+                }
+            }
+        }
+        self.tracer.current = NO_CELL;
     }
 
-    /// Whether `handle` has been found reachable so far.
+    /// The kind of this collection.
+    pub fn kind(&self) -> CollectionKind {
+        self.kind
+    }
+
+    /// Whether `handle` has been found reachable so far (in a minor
+    /// collection, old cells always are).
     pub fn is_marked(&self, handle: Handle) -> bool {
         self.heap.contains(handle) && self.tracer.is_marked(handle.index)
     }
@@ -509,28 +984,183 @@ impl<T: Trace> Collection<'_, T> {
         self.heap
     }
 
-    /// Frees every unmarked cell. Returns the number of cells freed.
-    pub fn finish(self) -> usize {
-        let Collection { heap, tracer } = self;
-        let mut freed = 0;
-        for (i, slot) in heap.slots.iter_mut().enumerate() {
-            if let Slot::Occupied { generation, .. } = slot
-                && !tracer.is_marked(i as u32)
-            {
-                let generation = generation.wrapping_add(1);
-                *slot = Slot::Free { generation };
-                if !heap.stress {
-                    heap.free.push(i as u32);
-                }
-                freed += 1;
-            }
+    /// Ends a verification pass ([`Heap::begin_verification`]) without
+    /// freeing anything: returns the reachable handles whose cells the last
+    /// minor collection freed (empty unless the collector has a bug).
+    pub fn finish_verification(mut self) -> Vec<Handle> {
+        let stale = self.tracer.stale.take().unwrap_or_default();
+        self.restore(true);
+        let mut freed = self.heap.minor_freed.clone().unwrap_or_default();
+        freed.sort_unstable();
+        let mut bad: Vec<Handle> = stale
+            .into_iter()
+            .filter(|h| freed.binary_search(h).is_ok())
+            .collect();
+        bad.sort_unstable();
+        bad.dedup();
+        bad
+    }
+
+    /// Frees every unmarked cell (in a minor collection: every unmarked
+    /// young cell) and promotes the survivors. Returns the number of cells
+    /// freed.
+    pub fn finish(mut self) -> usize {
+        if self.verify {
+            self.restore(true);
+            return 0;
         }
-        heap.stats.live -= freed;
-        heap.stats.allocated_since_gc = 0;
-        heap.stats.collections += 1;
-        heap.stats.last_freed = freed;
-        heap.threshold = INITIAL_THRESHOLD.max(heap.stats.live * 2);
+        let kind = self.kind;
+        let freed = {
+            let heap = &mut *self.heap;
+            let old = if heap.generational { OLD } else { 0 };
+            let young = std::mem::take(&mut heap.young);
+            let remembered = std::mem::take(&mut heap.remembered);
+            let mut promoted = 0;
+            let log = match (&mut heap.minor_freed, kind) {
+                (Some(v), k) => {
+                    v.clear();
+                    (k == CollectionKind::Minor).then_some(v)
+                }
+                (None, _) => None,
+            };
+            let mut sw = Sweep {
+                flags: &mut self.tracer.flags,
+                free: &mut heap.free,
+                stress: heap.stress,
+                log,
+                freed: 0,
+            };
+            match kind {
+                CollectionKind::Minor => {
+                    for &i in &young {
+                        let iu = i as usize;
+                        let slot = &mut heap.slots[iu];
+                        let Slot::Occupied { generation, value } = slot else {
+                            continue;
+                        };
+                        if sw.flags[iu] & MARK != 0 {
+                            sw.flags[iu] = OLD;
+                            promoted += 1;
+                            if value.rescan_always() {
+                                sw.flags[iu] |= STICKY;
+                                heap.sticky.push(i);
+                            }
+                        } else {
+                            let g = *generation;
+                            sw.free(slot, iu, g);
+                        }
+                    }
+                    for &i in &remembered {
+                        let iu = i as usize;
+                        sw.flags[iu] &= !REMEMBERED;
+                        if sw.flags[iu] & STICKY == 0
+                            && let Slot::Occupied { value, .. } = &heap.slots[iu]
+                            && value.rescan_always()
+                        {
+                            sw.flags[iu] |= STICKY;
+                            heap.sticky.push(i);
+                        }
+                    }
+                }
+                CollectionKind::Full => {
+                    for (iu, slot) in heap.slots.iter_mut().enumerate() {
+                        let Slot::Occupied { generation, .. } = slot else {
+                            continue;
+                        };
+                        let f = sw.flags[iu];
+                        if f & MARK == 0 {
+                            let g = *generation;
+                            sw.free(slot, iu, g);
+                        } else {
+                            sw.flags[iu] = old | (f & STICKY);
+                        }
+                    }
+                    for &i in &young {
+                        promoted += usize::from(sw.flags[i as usize] & OLD != 0);
+                    }
+                    // Freed cells lost their flags.
+                    heap.sticky.retain(|&i| sw.flags[i as usize] & STICKY != 0);
+                    for &i in young.iter().chain(&remembered) {
+                        let iu = i as usize;
+                        if old != 0
+                            && sw.flags[iu] & (OLD | STICKY) == OLD
+                            && let Slot::Occupied { value, .. } = &heap.slots[iu]
+                            && value.rescan_always()
+                        {
+                            sw.flags[iu] |= STICKY;
+                            heap.sticky.push(i);
+                        }
+                    }
+                }
+            }
+            let freed = sw.freed;
+            let young_len = young.len();
+            heap.young_roots.clear();
+            heap.young = young;
+            heap.young.clear();
+            heap.remembered = remembered;
+            heap.remembered.clear();
+            let s = &mut heap.stats;
+            s.live -= freed;
+            s.allocated_since_gc = 0;
+            s.collections += 1;
+            s.last_freed = freed;
+            s.last_promoted = promoted;
+            match kind {
+                CollectionKind::Minor => s.minor_collections += 1,
+                CollectionKind::Full => {
+                    s.full_collections += 1;
+                    s.allocated_since_full = 0;
+                    s.live_after_full = s.live;
+                    heap.old_limit = OLD_LIMIT_MIN.max(s.live * 2);
+                }
+            }
+            heap.threshold = INITIAL_THRESHOLD.max(s.live * 2);
+            // Most young cells survived (a program building a large
+            // structure): minor collections would only mark them once more
+            // before a full collection does, so collect like the
+            // single-generation collector until that changes (the next
+            // collection is full, once twice the live heap is allocated).
+            heap.full_pacing = heap.fixed_nursery.is_none() && promoted * 4 > young_len * 3;
+            heap.nursery = match heap.fixed_nursery {
+                Some(n) => n,
+                None if heap.full_pacing => (s.live * 2).max(NURSERY_MIN),
+                // About the live heap: no more garbage between collections
+                // than the single-generation collector allowed.
+                None => s.live.clamp(NURSERY_MIN, NURSERY_MAX),
+            };
+            freed
+        };
+        self.restore(false);
         freed
+    }
+}
+
+/// Sweeping state: frees slots.
+struct Sweep<'a> {
+    flags: &'a mut [u8],
+    free: &'a mut Vec<u32>,
+    stress: bool,
+    log: Option<&'a mut Vec<Handle>>,
+    freed: usize,
+}
+
+impl Sweep<'_> {
+    /// Frees slot `i`, which holds a cell of generation `generation`.
+    fn free<T>(&mut self, slot: &mut Slot<T>, i: usize, generation: u32) {
+        let next = generation.wrapping_add(1);
+        *slot = Slot::Free { generation: next };
+        self.flags[i] = 0;
+        if !self.stress {
+            self.free.push(i as u32);
+        }
+        if let Some(log) = &mut self.log {
+            log.push(Handle {
+                index: i as u32,
+                generation,
+            });
+        }
+        self.freed += 1;
     }
 }
 
@@ -787,5 +1417,284 @@ mod tests {
         assert_eq!(p.get(id), Some(&5));
         assert_eq!(p.remove(id), Some(5));
         assert_eq!(p.iter().count(), 0);
+    }
+
+    /// A node whose edges may also sit behind a shared cell (like the
+    /// oxide-js wasm runtime objects), and which may be a minor root.
+    struct Gen {
+        edges: Vec<Handle>,
+        shared: Option<std::rc::Rc<std::cell::RefCell<Vec<Handle>>>>,
+        root: bool,
+    }
+
+    impl Trace for Gen {
+        fn trace(&self, t: &mut Tracer) {
+            self.edges.trace(t);
+            if let Some(s) = &self.shared {
+                s.borrow().trace(t);
+            }
+        }
+        fn rescan_always(&self) -> bool {
+            self.shared.is_some()
+        }
+        fn minor_root(&self) -> bool {
+            self.root
+        }
+        fn minor_root_candidate(&self) -> bool {
+            self.root
+        }
+    }
+
+    fn gen_node(heap: &mut Heap<Gen>, edges: Vec<Handle>) -> Handle {
+        heap.alloc(Gen {
+            edges,
+            shared: None,
+            root: false,
+        })
+    }
+
+    #[test]
+    fn minor_collections_free_young_garbage_and_promote_survivors() {
+        let mut heap: Heap<Gen> = Heap::new();
+        let old = gen_node(&mut heap, vec![]);
+        let old_garbage = gen_node(&mut heap, vec![]);
+        // Both survive the first minor collection (old_garbage through a
+        // root that is then dropped) and become old.
+        let freed = heap.collect_minor(|t| {
+            t.mark(old);
+            t.mark(old_garbage);
+        });
+        assert_eq!(freed, 0);
+        assert!(heap.is_old(old) && heap.is_old(old_garbage));
+        assert_eq!(heap.stats().last_promoted, 2);
+        let young_live = gen_node(&mut heap, vec![]);
+        let young_dead = gen_node(&mut heap, vec![]);
+        assert!(!heap.is_old(young_live));
+        // A minor collection never frees old cells, even unreachable ones.
+        assert_eq!(heap.collect_minor(|t| t.mark(young_live)), 1);
+        assert!(heap.contains(old_garbage) && heap.contains(young_live));
+        assert!(!heap.contains(young_dead));
+        assert!(heap.is_old(young_live));
+        let s = heap.stats();
+        assert_eq!((s.minor_collections, s.full_collections, s.live), (2, 0, 3));
+        // A full collection does.
+        assert_eq!(heap.collect(|t| t.mark(old)), 2);
+        assert!(heap.contains(old) && !heap.contains(old_garbage));
+        assert_eq!(heap.stats().live_after_full, 1);
+    }
+
+    #[test]
+    fn write_barrier_keeps_young_cells_stored_into_old_ones() {
+        let mut heap: Heap<Gen> = Heap::new();
+        let old = gen_node(&mut heap, vec![]);
+        heap.collect_minor(|t| t.mark(old));
+        assert!(heap.is_old(old) && !heap.is_remembered(old));
+        let young = gen_node(&mut heap, vec![]);
+        // The store goes through `get_mut`: `old` is remembered.
+        heap.get_mut(old).edges.push(young);
+        assert!(heap.is_remembered(old));
+        assert_eq!(heap.stats().remembered, 1);
+        // Only `old` is a root: `young` is found through the remembered set.
+        assert_eq!(heap.collect_minor(|t| t.mark(old)), 0);
+        assert!(heap.contains(young) && heap.is_old(young));
+        assert!(!heap.is_remembered(old));
+        assert_eq!(heap.stats().remembered, 0);
+        // A young child of a young cell stored into an old one.
+        let a = gen_node(&mut heap, vec![]);
+        let b = gen_node(&mut heap, vec![a]);
+        heap.get_mut(young).edges.push(b);
+        assert_eq!(heap.collect_minor(|_| {}), 0);
+        assert!(heap.contains(a) && heap.contains(b));
+        // Stores that bypass `get_mut` call `remember` first.
+        let c = gen_node(&mut heap, vec![]);
+        heap.remember(b);
+        assert!(heap.is_remembered(b));
+        heap.get_mut(b).edges.push(c);
+        assert_eq!(heap.collect_minor(|_| {}), 0);
+        assert!(heap.contains(c));
+        // Without a reference a young cell dies.
+        let d = gen_node(&mut heap, vec![]);
+        assert_eq!(heap.collect_minor(|_| {}), 1);
+        assert!(!heap.contains(d));
+    }
+
+    #[test]
+    fn precise_barrier_records_only_old_to_young_stores() {
+        let mut heap: Heap<Gen> = Heap::new();
+        let old = gen_node(&mut heap, vec![]);
+        let old2 = gen_node(&mut heap, vec![]);
+        heap.collect_minor(|t| {
+            t.mark(old);
+            t.mark(old2);
+        });
+        // No handle, or an old one: not recorded.
+        heap.get_mut_storing(old, None);
+        heap.get_mut_storing(old, Some(old2)).edges.push(old2);
+        assert!(!heap.is_remembered(old));
+        // A young one: recorded, and kept by the next minor collection.
+        let young = gen_node(&mut heap, vec![]);
+        heap.get_mut_storing(old, Some(young)).edges.push(young);
+        assert!(heap.is_remembered(old));
+        assert_eq!(heap.collect_minor(|t| t.mark(old)), 0);
+        assert!(heap.contains(young));
+        // Young targets never need it.
+        let y2 = gen_node(&mut heap, vec![]);
+        let y3 = gen_node(&mut heap, vec![]);
+        heap.get_mut_storing(y2, Some(y3)).edges.push(y3);
+        assert!(!heap.is_remembered(y2));
+    }
+
+    #[test]
+    fn interior_mutable_cells_are_rescanned_and_minor_roots_kept() {
+        let mut heap: Heap<Gen> = Heap::new();
+        let shared = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let holder = heap.alloc(Gen {
+            edges: vec![],
+            shared: Some(shared.clone()),
+            root: false,
+        });
+        heap.collect_minor(|t| t.mark(holder));
+        // A store the barrier cannot see.
+        let young = gen_node(&mut heap, vec![]);
+        shared.borrow_mut().push(young);
+        assert!(!heap.is_remembered(holder));
+        assert_eq!(heap.collect_minor(|t| t.mark(holder)), 0);
+        assert!(heap.contains(young));
+        // Still rescanned after a full collection.
+        heap.collect(|t| t.mark(holder));
+        let young2 = gen_node(&mut heap, vec![]);
+        shared.borrow_mut().push(young2);
+        assert_eq!(heap.collect_minor(|_| {}), 0);
+        assert!(heap.contains(young2));
+        // Minor roots survive minor collections, not full ones.
+        let wrapper = heap.alloc(Gen {
+            edges: vec![],
+            shared: None,
+            root: true,
+        });
+        assert_eq!(heap.collect_minor(|_| {}), 0);
+        assert!(heap.contains(wrapper));
+        heap.collect(|t| t.mark(holder));
+        assert!(!heap.contains(wrapper));
+    }
+
+    #[test]
+    fn ephemerons_across_minor_collections() {
+        let mut heap: Heap<Gen> = Heap::new();
+        let table = gen_node(&mut heap, vec![]);
+        let old_key = gen_node(&mut heap, vec![]);
+        heap.collect_minor(|t| {
+            t.mark(table);
+            t.mark(old_key);
+        });
+        let young_key = gen_node(&mut heap, vec![]);
+        let v1 = gen_node(&mut heap, vec![]);
+        let v2 = gen_node(&mut heap, vec![]);
+        let dead_key = gen_node(&mut heap, vec![]);
+        let v3 = gen_node(&mut heap, vec![]);
+        // The table's entries (kept outside the cells here).
+        let entries = [(old_key, v1), (young_key, v2), (dead_key, v3)];
+        let mut c = heap.begin_collection_of(CollectionKind::Minor, |t| {
+            t.mark(table);
+            t.mark(young_key);
+        });
+        assert_eq!(c.kind(), CollectionKind::Minor);
+        // Old cells count as marked.
+        assert!(c.is_marked(old_key) && c.is_marked(table));
+        loop {
+            let mut changed = false;
+            for &(k, v) in &entries {
+                if c.is_marked(k) && !c.is_marked(v) {
+                    changed |= c.mark(v);
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        assert_eq!(c.finish(), 2);
+        assert!(heap.contains(v1) && heap.contains(v2));
+        assert!(!heap.contains(dead_key) && !heap.contains(v3));
+    }
+
+    #[test]
+    fn verification_reports_reachable_cells_freed_by_a_minor_collection() {
+        let mut heap: Heap<Gen> = Heap::new();
+        heap.set_verify(true);
+        let old = gen_node(&mut heap, vec![]);
+        heap.collect_minor(|t| t.mark(old));
+        let young = gen_node(&mut heap, vec![]);
+        heap.get_mut(old).edges.push(young);
+        heap.collect_minor(|t| t.mark(old));
+        let bad = heap
+            .begin_verification(|t| t.mark(old))
+            .finish_verification();
+        assert!(bad.is_empty());
+        // A missing barrier: the edge is hidden from the minor collection.
+        let lost = gen_node(&mut heap, vec![]);
+        let mut hidden = vec![lost];
+        heap.collect_minor(|t| t.mark(old));
+        assert!(!heap.contains(lost));
+        // The verification pass marks from the real graph.
+        std::mem::swap(&mut heap.get_mut(old).edges, &mut hidden);
+        let bad = heap
+            .begin_verification(|t| t.mark(old))
+            .finish_verification();
+        assert_eq!(bad, [lost]);
+        // Verification leaves no marks behind.
+        assert_eq!(heap.collect_minor(|t| t.mark(old)), 0);
+    }
+
+    #[test]
+    fn non_generational_heaps_always_collect_fully() {
+        let mut heap: Heap<Gen> = Heap::new();
+        heap.set_generational(false);
+        let a = gen_node(&mut heap, vec![]);
+        heap.collect_minor(|t| t.mark(a));
+        assert!(!heap.is_old(a));
+        let s = heap.stats();
+        assert_eq!((s.minor_collections, s.full_collections), (0, 1));
+        heap.get_mut(a);
+        assert_eq!(heap.stats().remembered, 0);
+        assert_eq!(heap.collect_minor(|_| {}), 1);
+        // Turning it on makes the existing cells old.
+        let b = gen_node(&mut heap, vec![]);
+        heap.set_generational(true);
+        assert!(heap.is_old(b));
+        assert_eq!(heap.collect_minor(|_| {}), 0);
+        assert_eq!(heap.collect(|_| {}), 1);
+    }
+
+    #[test]
+    fn collection_policy() {
+        let mut heap: Heap<Gen> = Heap::new();
+        assert_eq!(heap.collection_due(), None);
+        let keep: Vec<Handle> = (0..NURSERY_MIN)
+            .map(|_| gen_node(&mut heap, vec![]))
+            .collect();
+        assert_eq!(heap.collection_due(), Some(CollectionKind::Minor));
+        heap.collect_minor(|t| keep.iter().for_each(|&h| t.mark(h)));
+        assert_eq!(heap.collection_due(), None);
+        // Promotions past the old-generation limit make the next one full.
+        let more: Vec<Handle> = (0..OLD_LIMIT_MIN)
+            .map(|_| gen_node(&mut heap, vec![]))
+            .collect();
+        heap.collect_minor(|t| keep.iter().chain(&more).for_each(|&h| t.mark(h)));
+        for _ in 0..heap.nursery {
+            gen_node(&mut heap, vec![]);
+        }
+        assert_eq!(heap.collection_due(), Some(CollectionKind::Full));
+        // (Also because everything survived: full collections until most
+        // young cells die again.)
+        assert!(heap.full_pacing);
+        heap.collect(|t| keep.iter().chain(&more).for_each(|&h| t.mark(h)));
+        assert!(!heap.full_pacing);
+        assert!(heap.old_limit > heap.stats().live);
+        for _ in 0..heap.nursery {
+            gen_node(&mut heap, vec![]);
+        }
+        assert_eq!(heap.collection_due(), Some(CollectionKind::Minor));
+        heap.set_stress(true);
+        assert!(heap.should_collect());
     }
 }

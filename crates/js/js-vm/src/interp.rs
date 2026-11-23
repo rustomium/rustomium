@@ -790,7 +790,11 @@ impl Vm {
                                 && ic::receiver_ok(h, ob)
                             {
                                 let v = self.acc.clone();
-                                if self.obj_mut(o).props.set_slot_value(ic::head_slot(h), v) {
+                                if self
+                                    .obj_mut_storing(o, &v)
+                                    .props
+                                    .set_slot_value(ic::head_slot(h), v)
+                                {
                                     continue;
                                 }
                             }
@@ -879,7 +883,7 @@ impl Vm {
                                     continue;
                                 }
                                 let v = self.acc.clone();
-                                let ob = self.obj_mut(o);
+                                let ob = self.obj_mut_storing(o, &v);
                                 if let ObjectKind::Array { length, .. } = ob.kind
                                     && i < length as usize
                                     && ob.extensible
@@ -1979,7 +1983,7 @@ impl Vm {
                 && ic::receiver_ok(e, ob)
             {
                 if self
-                    .obj_mut(o)
+                    .obj_mut_storing(o, &v)
                     .props
                     .set_slot_value(ic::head_slot(e), v.clone())
                 {
@@ -2096,7 +2100,7 @@ impl Vm {
         {
             let i = *n as u32;
             let obj = *obj;
-            let ob = self.obj_mut(obj);
+            let ob = self.obj_mut_storing(obj, &v);
             if let ObjectKind::Array { length, .. } = ob.kind
                 && i < length
                 && ob.extensible

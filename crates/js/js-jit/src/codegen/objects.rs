@@ -44,7 +44,12 @@ impl Tx<'_, '_> {
 
     /// The address of the object referenced by the value at `a`, or a
     /// jump to `slow` if it is not an object (or its handle is not live).
-    fn value_object(&mut self, o: &ObjLayout, a: V, slow: Block) -> V {
+    /// With `stored` (the address of a value about to be stored into the
+    /// object), also jumps to `slow` if that store needs the GC's write
+    /// barrier (see [`oxide_js_vm::jit::JitLayout`]): the object is old and
+    /// not remembered, and the value is a young object. The slower tiers
+    /// apply the barrier.
+    fn value_object(&mut self, o: &ObjLayout, a: V, slow: Block, stored: Option<V>) -> V {
         let l = &o.l;
         let is_obj = self.tag_is(a, L::TAG_OBJECT);
         self.guard(is_obj, slow);
@@ -74,7 +79,32 @@ impl Tx<'_, '_> {
             .ins()
             .icmp_imm_s(IntCC::Equal, cell, i64::from(CELL_OBJECT));
         let ab = self.b.ins().band(a, b);
-        let ok = self.b.ins().band(ab, c);
+        let mut ok = self.b.ins().band(ab, c);
+        if let Some(sv) = stored {
+            // Handle indices are below the cell count, and so below the
+            // length of the flag array (index 0 stands in for non-objects).
+            let flags = self.b.ins().load(PTR, mem(), vm, off(l.heap_flags));
+            let fa = self.b.ins().iadd(flags, i);
+            let f = self.b.ins().uload8(types::I32, mem(), fa, 0);
+            let f = self.b.ins().band_imm_s(f, i64::from(l.barrier_mask));
+            let needs = self
+                .b
+                .ins()
+                .icmp_imm_s(IntCC::Equal, f, i64::from(l.barrier_value));
+            let is_obj = self.tag_is(sv, L::TAG_OBJECT);
+            let si = self.b.ins().load(types::I32, mem(), sv, L::OBJECT_OFFSET);
+            let si = self.b.ins().uextend(types::I64, si);
+            let zero = self.b.ins().iconst(types::I64, 0);
+            let si = self.b.ins().select(is_obj, si, zero);
+            let sa = self.b.ins().iadd(flags, si);
+            let sf = self.b.ins().uload8(types::I32, mem(), sa, 0);
+            let sf = self.b.ins().band_imm_s(sf, i64::from(l.old_flag));
+            let young = self.b.ins().icmp_imm_s(IntCC::Equal, sf, 0);
+            let young_obj = self.b.ins().band(is_obj, young);
+            let dirty = self.b.ins().band(needs, young_obj);
+            let clean = self.b.ins().icmp_imm_s(IntCC::Equal, dirty, 0);
+            ok = self.b.ins().band(ok, clean);
+        }
         self.guard(ok, slow);
         self.b.ins().iadd_imm_s(slot, (l.cell + l.object) as i64)
     }
@@ -82,9 +112,16 @@ impl Tx<'_, '_> {
     /// Inline monomorphic own-data-property access through the site at
     /// `site`: the address of the property's value in the receiver (the
     /// value at register address `ra`), or a jump to `slow`.
-    fn own_data_slot(&mut self, o: &ObjLayout, ra: V, site: V, slow: Block) -> V {
+    fn own_data_slot(
+        &mut self,
+        o: &ObjLayout,
+        ra: V,
+        site: V,
+        slow: Block,
+        stored: Option<V>,
+    ) -> V {
         let l = &o.l;
-        let ob = self.value_object(o, ra, slow);
+        let ob = self.value_object(o, ra, slow, stored);
         let head = self.b.ins().load(types::I64, mem(), site, 0);
         // Shaped storage with the site's shape (the shape word is only
         // meaningful in shaped mode, but reading it is harmless).
@@ -191,7 +228,8 @@ impl Tx<'_, '_> {
             let site = self.b.ins().iconst(PTR, site_addr);
             let fast = self.cold_block();
             let ra = self.reg_addr(obj);
-            let va = self.own_data_slot(&o, ra, site, fast);
+            let stored = store.then(|| self.acc_addr());
+            let va = self.own_data_slot(&o, ra, site, fast, stored);
             let acc = self.acc_addr();
             if store {
                 self.copy(va, acc);

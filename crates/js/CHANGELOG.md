@@ -91,6 +91,72 @@ MDN, 167 → 143 ms on Wikipedia and 199 → 149 ms on apple.com; on the live si
 - `Number.prototype.toString(radix)` uses 128-bit fixed point instead of big integers when the
   value allows (`Math.random().toString(36)`), with the same digits.
 
+### Generational garbage collector
+
+`oxide-js-gc` is now generational, without moving cells (handles stay indices; decision D-23).
+Every slot has a flag byte; cells allocated since the last collection are young, and every
+survivor of a collection is promoted, so a *minor* collection marks only young cells — from the
+roots, a remembered set and the few cells it must always rescan — and sweeps only the list of
+young cells, leaving the old generation alone. Full collections run when the old generation has
+doubled since the last one (and holds at least 256 Ki cells), when the embedder asks
+(`Vm::collect_garbage`, the page's collections between tasks), or always with the generational
+collector off.
+
+Measured against the previous build (`OXJS_GC_STATS=1` for GC times). Live heavy sites (3
+interleaved page loads each, medians): GC time per load 579 → 366 ms on microsoft.com (18.8 % →
+12.4 % of its script time), 307 → 287 ms on ansa.it and 161 → 153 ms on github.com; the longest
+pause 56 → 35 ms, 88 → 37 ms and 36 → 27 ms. Recorded corpus (`cargo xtask bench loadtime`,
+medians of 3 interleaved runs): ansa.it GC 121 → 86 ms (longest pause 34 → 17 ms), script time
+1501 → 1457 ms; microsoft.com unchanged at 46 ms of GC (pause 14.6 → 12.8 ms); the other pages
+collect at most once and do not change. Peak memory (`cargo xtask bench memory`, ten pages in
+tabs) is unchanged within noise (1287–1305 MB before, 1306–1317 MB after). oxjs
+(`cargo xtask bench jitspeed --quick` / `jsspeed --quick`): geometric means within 2.5 %;
+raytrace 517 → 497 ms (GC 61 → 50 ms, 5 interleaved runs), splay unchanged (its young objects
+mostly survive, so it runs at the single-generation pace). The collector does the same sweeping
+work as before (dropping dead objects is now most of the GC time); it saves marking the old
+generation again and again, which is what heap-heavy pages pay for.
+
+- Write barrier: `Heap::get_mut`, the only way to change a cell from safe Rust, records the first
+  mutable borrow of an old cell per cycle, so every store path is covered (properties, elements,
+  environments and closures, `Map`/`Set`, weak collections, promises, generators, host payloads).
+  The hot store paths of the interpreter and the inline caches (named and keyed stores, property
+  additions, global and environment stores) use `Heap::get_mut_storing`, which records the cell
+  only when the stored value is a young object: old objects that only receive numbers, strings
+  or old objects stay out of the remembered set (ai-astar: 195k remembered cells per collection
+  → none).
+- JIT: the inline own-property store reads the target's and the stored value's flag bytes (the
+  flag array's address is part of the `JitLayout` verified at install) and leaves the rare
+  stores that need the barrier to the fast helpers, which call `Vm::jit_write_barrier`; all JIT
+  `unsafe` stays in `rt.rs`.
+- WebAssembly tables, globals, instances and function instances change behind shared cells (from
+  JS, the interpreter and compiled code): their host objects answer
+  `HostPayload::rescan_always` and are rescanned by every minor collection.
+- Weak collections: in a minor collection old cells count as marked, and a WeakMap/WeakSet that
+  holds a young key was allocated or mutated since the last collection, so its ephemerons are
+  processed as before. Young host objects with an external id (DOM wrappers) are kept by minor
+  collections, which do not decide external (DOM) liveness (`GcHooks` documents the contract;
+  `GcMarker::is_minor`); DOM nodes are still only reclaimed by the quiescent full collections
+  between tasks.
+- Pacing: a minor collection once about the live heap has been allocated (64–256 Ki cells, so
+  never more garbage between collections than before); when a collection finds that more than
+  three quarters of the young cells survived (a program building a large structure, such as
+  splay), collections follow the single-generation collector's pace (full, after allocating
+  twice the live heap) until that changes. The page's collection between tasks runs once minor
+  collections promoted half as many cells as the last full collection left (previously: once
+  scripts allocated half the live heap).
+- Marking is cheaper in both modes: the tracer no longer copies every slot's generation and
+  allocates a mark bitmap per collection, and checks a handle's generation when it reads the
+  cell anyway (one random memory access less per edge). Young host objects are found from a
+  candidate list kept at allocation.
+- Switches: `OXJS_GC_GENERATIONAL=0` / `Vm::set_gc_generational(false)` restores the
+  single-generation collector; `OXJS_GC_VERIFY=1` / `Vm::set_gc_verify` checks every minor
+  collection with a full marking pass and panics if a reachable cell was freed;
+  `OXJS_GC_NURSERY=<cells>` / `Vm::set_gc_nursery` fixes the nursery (small values make minor
+  collections frequent, for tests); `OXJS_GC_STATS=1` prints `oxjs-gc-stats {json}` (count,
+  total and longest pause of minor and full collections) when a VM is dropped, and
+  `OXJS_GC_TRACE=1` one line per collection (mark and sweep times, young, remembered, freed and
+  promoted cells). New API: `Vm::collect_garbage_of`, `Vm::heap_stats`, `Vm::gc_pause_stats`.
+
 ### RegExp fast paths, lazy function prototypes, faster parser
 
 Measured against the previous build (oxjs, `cargo xtask bench jitspeed --quick`, median of 3

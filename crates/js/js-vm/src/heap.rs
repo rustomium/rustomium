@@ -98,6 +98,31 @@ pub(crate) fn trace_frame(f: &Frame, t: &mut Tracer) {
 }
 
 impl Trace for Cell {
+    fn rescan_always(&self) -> bool {
+        match self {
+            Cell::Object(o) => match &o.kind {
+                ObjectKind::Host(h) => h.payload.as_ref().is_some_and(|p| p.rescan_always()),
+                _ => false,
+            },
+            Cell::Env(_) => false,
+        }
+    }
+
+    fn minor_root(&self) -> bool {
+        // A wrapper of an embedder object (e.g. a DOM node) stays alive as
+        // long as that object is reachable, which only a full collection
+        // decides (`GcHooks::trace_external`).
+        match self {
+            Cell::Object(o) => matches!(&o.kind, ObjectKind::Host(h) if h.external.is_some()),
+            Cell::Env(_) => false,
+        }
+    }
+
+    fn minor_root_candidate(&self) -> bool {
+        // Host objects get their external id after allocation.
+        matches!(self, Cell::Object(o) if matches!(o.kind, ObjectKind::Host(_)))
+    }
+
     fn trace(&self, t: &mut Tracer) {
         match self {
             Cell::Env(e) => {
