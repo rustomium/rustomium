@@ -25,6 +25,10 @@ pub(crate) struct FloatContext {
     /// Rule 6/7 helpers: lowest bottom per side.
     left_bottom: f32,
     right_bottom: f32,
+    /// The smallest y at which the floats were queried since the last
+    /// [`FloatContext::take_queries`] (see `incremental`: a layout that
+    /// only queried below every float was not affected by them).
+    queried: std::cell::Cell<Option<f32>>,
 }
 
 impl FloatContext {
@@ -32,9 +36,26 @@ impl FloatContext {
         self.floats.is_empty()
     }
 
+    /// Number of floats placed.
+    pub(crate) fn len(&self) -> usize {
+        self.floats.len()
+    }
+
+    /// Notes a query of the floats at `y`.
+    pub(crate) fn note_query(&self, y: f32) {
+        let q = self.queried.get().map_or(y, |q| q.min(y));
+        self.queried.set(Some(q));
+    }
+
+    /// The smallest y queried since the last call (and starts over).
+    pub(crate) fn take_queries(&self) -> Option<f32> {
+        self.queried.take()
+    }
+
     /// Left and right limits of the space available between `left` and
     /// `right` for the band `[top, bottom)` (`bottom > top`).
     pub(crate) fn available(&self, top: f32, bottom: f32, left: f32, right: f32) -> (f32, f32) {
+        self.note_query(top);
         let bottom = bottom.max(top + 0.01);
         let (mut l, mut r) = (left, right);
         if top >= self.left_bottom.max(self.right_bottom) {

@@ -1416,7 +1416,7 @@ fn emit_line(
     let line = LineFragment {
         rect: Rect::new(st.content_x, y, st.cb.width, line_h),
         baseline: baseline_y,
-        children,
+        children: children.into(),
     };
     st.last_baseline = Some(y + baseline_y);
     st.out.push(Fragment::Line(line));
@@ -1786,7 +1786,7 @@ fn build_fragments(
                 border,
                 padding,
                 margin: Edges::new(m.top, mr, m.bottom, ml),
-                children,
+                children: children.into(),
                 baseline: Some(base - top),
                 is_float: false,
                 is_abspos: false,

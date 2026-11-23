@@ -72,6 +72,8 @@ mod forms;
 mod frames;
 mod headless;
 pub mod image_decode;
+#[cfg(test)]
+mod incremental_tests;
 mod layout_reuse;
 mod loader;
 mod netapi;

@@ -1304,7 +1304,7 @@ pub(crate) fn layout_table(
         },
         (0.0, 0.0),
     );
-    table_frag.children = table_children;
+    table_frag.children = table_children.into();
     table_frag.baseline = baseline;
     if d.collapse {
         table_frag.borders_collapsed = true;
@@ -1391,7 +1391,7 @@ pub(crate) fn layout_table(
         border: Edges::ZERO,
         padding: Edges::ZERO,
         margin: Edges::new(margins.top, h.margin_right, margins.bottom, h.margin_left),
-        children,
+        children: children.into(),
         baseline: table_baseline,
         is_float: ctx.tree.get(id).is_float(),
         is_abspos: ctx.tree.get(id).is_absolutely_positioned(),
@@ -1449,7 +1449,7 @@ fn anon_fragment(parent: &ComputedValues, rect: Rect) -> BoxFragment {
         border: Edges::ZERO,
         padding: Edges::ZERO,
         margin: Edges::ZERO,
-        children: Vec::new(),
+        children: crate::fragment::FragmentList::new(),
         baseline: None,
         is_float: false,
         is_abspos: false,

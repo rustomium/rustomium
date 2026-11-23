@@ -399,6 +399,44 @@ pub(crate) fn compare_styles(
     Ok(diff)
 }
 
+/// Points `new`'s computed values at `old`'s shared ones wherever they are
+/// equal in different allocations (after a full restyle, or elements that
+/// were restyled to the same values), so the box tree of an incremental
+/// relayout finds unchanged boxes by pointer and the fragments of kept
+/// subtrees hold the same values as the styles.
+pub(crate) fn adopt_equal_values(
+    dom: &Dom,
+    document: NodeId,
+    old: &ComputedStyles,
+    new: &mut ComputedStyles,
+) {
+    let nodes: Box<dyn Iterator<Item = NodeId>> = if dom.has_shadow_roots() {
+        Box::new(dom.shadow_including_descendants(document).into_iter())
+    } else {
+        Box::new(dom.descendants(document))
+    };
+    let mut equal = Vec::new();
+    for n in nodes {
+        if dom.element(n).is_none() {
+            continue;
+        }
+        let (Some(a), Some(b)) = (old.element_styles(n), new.element_styles(n)) else {
+            continue;
+        };
+        for ((pseudo, x), (_, y)) in pseudos(a).into_iter().zip(pseudos(b)) {
+            if let (Some(x), Some(y)) = (x, y)
+                && !Arc::ptr_eq(x, y)
+                && **x == **y
+            {
+                equal.push((n, pseudo, x.clone()));
+            }
+        }
+    }
+    for (n, pseudo, style) in equal {
+        new.set_style(n, pseudo, style);
+    }
+}
+
 /// If every element of `document` has the same computed styles in `new`
 /// as in `old` (elements without boxes aside), points `new` at `old`'s
 /// shared values where they are equal (fragments hold those) and returns

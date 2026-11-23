@@ -25,7 +25,7 @@ use rustomium_style::computed::{
 use crate::box_tree::{BoxId, BoxKind};
 use crate::context::{IntrinsicSizes, LayoutContext};
 use crate::float::FloatContext;
-use crate::fragment::{BoxFragment, BoxFragmentKind, Fragment};
+use crate::fragment::{BoxFragment, BoxFragmentKind, Fragment, FragmentList};
 use crate::geom::{Edges, Point, Rect};
 use crate::inline;
 use crate::intrinsic::intrinsic_sizes;
@@ -57,6 +57,12 @@ impl Strut {
     pub(crate) fn resolve(self) -> f32 {
         self.pos + self.neg
     }
+
+    /// Collapses `other`'s margins into these.
+    pub(crate) fn merge(&mut self, other: Strut) {
+        self.pos = self.pos.max(other.pos);
+        self.neg = self.neg.min(other.neg);
+    }
 }
 
 /// The in-flow position inside a block container.
@@ -69,9 +75,22 @@ pub(crate) struct Flow {
     /// Where pending margins were first resolved inside this container
     /// (`Some` from the start for containers with top border/padding).
     pub(crate) resolved_at: Option<f32>,
+    /// The margins pushed inside this container before `resolved_at`
+    /// (they collapse with the container's top margin): with the incoming
+    /// margins they place the container's top border edge, which lets a
+    /// kept layout of the container be placed again (see `incremental`).
+    pub(crate) leading: Strut,
 }
 
 impl Flow {
+    /// Adds a margin to the pending ones.
+    pub(crate) fn push_margin(&mut self, m: f32) {
+        self.strut.push(m);
+        if self.resolved_at.is_none() {
+            self.leading.push(m);
+        }
+    }
+
     /// Resolves the pending margins at the current position.
     pub(crate) fn resolve(&mut self) -> f32 {
         self.cursor_y += self.strut.resolve();
@@ -204,7 +223,7 @@ pub(crate) fn new_box_fragment(
         border: h.border,
         padding: h.padding,
         margin: Edges::new(margin_v.0, h.margin_right, margin_v.1, h.margin_left),
-        children: Vec::new(),
+        children: FragmentList::new(),
         baseline: None,
         is_float: b.is_float(),
         is_abspos: b.is_absolutely_positioned(),
@@ -302,6 +321,33 @@ pub(crate) fn layout_bfc_root(
     forced_height: Option<f32>,
     forced_definite: bool,
 ) -> (BoxFragment, Vec<PendingAbs>) {
+    // An independent formatting context's layout depends only on its
+    // subtree and these inputs: keep it if neither changed.
+    let inputs = crate::incremental::FcInputs {
+        h: *h,
+        cb,
+        forced_height,
+        forced_definite,
+    };
+    let cacheable = ctx.cacheable(id);
+    if cacheable && let Some(kept) = ctx.kept_fc(id, &inputs) {
+        return kept;
+    }
+    let r = layout_bfc_root_uncached(ctx, id, h, cb, forced_height, forced_definite);
+    if cacheable {
+        ctx.record_fc(id, inputs, &r);
+    }
+    r
+}
+
+fn layout_bfc_root_uncached(
+    ctx: &mut LayoutContext<'_>,
+    id: BoxId,
+    h: &Horizontal,
+    cb: Cb,
+    forced_height: Option<f32>,
+    forced_definite: bool,
+) -> (BoxFragment, Vec<PendingAbs>) {
     // Boxed results (one temporary for all kinds) keep this frame small:
     // it is on the recursion path of every nested formatting context.
     if let Some(r) = layout_container_boxed(ctx, id, h, cb, forced_height, forced_definite) {
@@ -331,6 +377,7 @@ pub(crate) fn layout_bfc_root(
         cursor_y: content_top,
         strut: Strut::default(),
         resolved_at: Some(content_top),
+        leading: Strut::default(),
     };
     let mut children = Vec::new();
     let mut pending = Vec::new();
@@ -380,7 +427,7 @@ pub(crate) fn layout_bfc_root(
         h,
         (margins.top, margins.bottom),
     );
-    frag.children = children;
+    frag.children = children.into();
     frag.baseline = baseline;
     if let Some(legend) = ctx.tree.get(id).rendered_legend
         && forced_height.is_none()
@@ -608,6 +655,7 @@ pub(crate) fn layout_atomic(
 /// Applies clearance (CSS 2 §9.5.2): moves the flow below relevant floats.
 /// Returns whether clearance was introduced.
 fn apply_clearance(style: &ComputedValues, bfc: &Bfc, flow: &mut Flow) -> bool {
+    bfc.floats.note_query(flow.hypothetical_y());
     if let Some(clear_y) = bfc.floats.clearance_y(style.clear)
         && flow.hypothetical_y() < clear_y
     {
@@ -636,6 +684,15 @@ pub(crate) fn layout_in_flow_block(
     if is_in_flow_bfc_root(ctx, id) {
         return layout_in_flow_bfc_root(ctx, id, bfc, flow, cb_x, cb);
     }
+    // Unaffected by floats, a block's layout relative to its border box
+    // depends only on its subtree and containing block: keep it if neither
+    // changed (and it is still below every float).
+    if let Some((e, pending)) = ctx.kept_block(id, cb)
+        && let Some(r) = place_kept_block(&e, &style, pending, bfc, flow, cb_x)
+    {
+        return r;
+    }
+    let floats_before = bfc.floats.len();
 
     let h = widths(ctx, id, cb.width, cb.rtl, AutoWidth::Fill);
     let mt = sizing::lpa(style.margin.top, cb.width).unwrap_or(0.0);
@@ -645,10 +702,12 @@ pub(crate) fn layout_in_flow_block(
     let bp_h = border.horizontal() + padding.horizontal();
     let definite = sizing::definite_height_or_ratio(&style, cb.height, bp_v, h.content_width, bp_h);
 
-    flow.strut.push(mt);
+    flow.push_margin(mt);
     let cleared =
         style.clear != rustomium_style::computed::Clear::None && apply_clearance(&style, bfc, flow);
     let top_separated = border.top + padding.top > 0.0 || cleared;
+    // Float queries of the contents (relative to the border box below).
+    let outer_queries = bfc.floats.take_queries();
 
     let mut inner = if top_separated {
         let y = flow.resolve();
@@ -656,12 +715,14 @@ pub(crate) fn layout_in_flow_block(
             cursor_y: y + border.top + padding.top,
             strut: Strut::default(),
             resolved_at: Some(y + border.top + padding.top),
+            leading: Strut::default(),
         }
     } else {
         Flow {
             cursor_y: flow.cursor_y,
             strut: std::mem::take(&mut flow.strut),
             resolved_at: None,
+            leading: Strut::default(),
         }
     };
     let border_x = cb_x + h.margin_left;
@@ -703,13 +764,17 @@ pub(crate) fn layout_in_flow_block(
         && min_h <= 0.0;
 
     let (border_top_y, content_h);
+    let mut trailing = Strut::default();
     if collapse_through {
         // Top and bottom margins adjoin (CSS 2 §8.3.1): the box sits where
         // its top border edge would be; all margins carry on.
         border_top_y = inner.hypothetical_y();
         content_h = 0.0;
         flow.strut = inner.strut;
-        flow.strut.push(mb);
+        if flow.resolved_at.is_none() {
+            flow.leading.merge(inner.leading);
+        }
+        flow.push_margin(mb);
     } else {
         border_top_y = if top_separated {
             inner.resolved_at.unwrap_or(inner.cursor_y) - border.top - padding.top
@@ -724,6 +789,9 @@ pub(crate) fn layout_in_flow_block(
             y
         };
         if flow.resolved_at.is_none() {
+            if !top_separated {
+                flow.leading.merge(inner.leading);
+            }
             flow.resolved_at = Some(border_top_y);
         }
         let content_top = border_top_y + border.top + padding.top;
@@ -743,12 +811,13 @@ pub(crate) fn layout_in_flow_block(
         let carries =
             definite.is_none() && !bottom_separated && content_h <= auto_h.max(0.0) + 0.001;
         flow.cursor_y = content_top + content_h + border.bottom + padding.bottom;
-        flow.strut = if carries {
+        trailing = if carries {
             inner.strut
         } else {
             Strut::default()
         };
-        flow.strut.push(mb);
+        flow.strut = trailing;
+        flow.push_margin(mb);
     }
 
     let rect = Rect::new(
@@ -761,14 +830,99 @@ pub(crate) fn layout_in_flow_block(
     for c in &mut children {
         c.translate(-rect.x, -rect.y);
     }
-    frag.children = children;
+    frag.children = children.into();
     frag.baseline = baseline.map(|b| b - rect.y);
     offset_pending(&mut pending, -rect.x, -rect.y);
     let mut pending = positioned::resolve_pending(ctx, &mut frag, pending);
     let (dx, dy) = relative_offset(&style, cb);
     frag.translate(dx, dy);
+    let queries = bfc.floats.take_queries();
+    if let Some(q) = outer_queries.into_iter().chain(queries).reduce(f32::min) {
+        bfc.floats.note_query(q);
+    }
+    let unaffected = match (bfc.floats.max_bottom(), queries) {
+        (Some(fb), Some(q)) => fb <= q,
+        _ => true,
+    };
+    if bfc.floats.len() == floats_before && unaffected && !collapse_through && !cleared {
+        ctx.record_block(
+            id,
+            crate::incremental::BlockEntry {
+                cb,
+                frag: frag.clone(),
+                offset: (frag.rect.x - border_x, frag.rect.y - border_top_y),
+                margin_left: h.margin_left,
+                mt,
+                mb,
+                top_separated,
+                leading: inner.leading,
+                trailing,
+                queries: queries.map(|q| q - border_top_y),
+                pending: pending.clone(),
+            },
+        );
+    }
     offset_pending(&mut pending, frag.rect.x, frag.rect.y);
     (frag, pending)
+}
+
+/// Places a kept layout of in-flow block `e` (laid out with the same
+/// containing block, in a block formatting context without floats, as
+/// now) at the current position of `flow`: the margin collapsing and flow
+/// updates of [`layout_in_flow_block`], without laying out the contents.
+/// `pending` is relative to the block's border box.
+fn place_kept_block(
+    e: &crate::incremental::BlockEntry,
+    style: &ComputedValues,
+    mut pending: Vec<PendingAbs>,
+    bfc: &Bfc,
+    flow: &mut Flow,
+    cb_x: f32,
+) -> Option<(BoxFragment, Vec<PendingAbs>)> {
+    if let Some(fb) = bfc.floats.max_bottom() {
+        // Still below every float: the block's own clearance and the
+        // contents' float queries (as when it was laid out) see none.
+        let mut s = flow.strut;
+        s.push(e.mt);
+        let hypothetical = flow.cursor_y + s.resolve();
+        if !e.top_separated {
+            s.merge(e.leading);
+        }
+        let top = flow.cursor_y + s.resolve();
+        if (style.clear != rustomium_style::computed::Clear::None && hypothetical < fb)
+            || e.queries.is_some_and(|q| top + q < fb)
+        {
+            return None;
+        }
+        if style.clear != rustomium_style::computed::Clear::None {
+            bfc.floats.note_query(hypothetical);
+        }
+        if let Some(q) = e.queries {
+            bfc.floats.note_query(top + q);
+        }
+    }
+    flow.push_margin(e.mt);
+    let border_top_y = if e.top_separated {
+        flow.resolve()
+    } else {
+        let mut s = std::mem::take(&mut flow.strut);
+        s.merge(e.leading);
+        if flow.resolved_at.is_none() {
+            flow.leading.merge(e.leading);
+        }
+        flow.cursor_y + s.resolve()
+    };
+    if flow.resolved_at.is_none() {
+        flow.resolved_at = Some(border_top_y);
+    }
+    flow.cursor_y = border_top_y + e.frag.rect.height;
+    flow.strut = e.trailing;
+    flow.push_margin(e.mb);
+    let mut frag = e.frag.clone();
+    frag.rect.x = cb_x + e.margin_left + e.offset.0;
+    frag.rect.y = border_top_y + e.offset.1;
+    offset_pending(&mut pending, frag.rect.x, frag.rect.y);
+    Some((frag, pending))
 }
 
 /// Whether in-flow block-level `id` is laid out as an independent
@@ -799,11 +953,13 @@ fn layout_in_flow_bfc_root(
     };
     let mt = sizing::lpa(style.margin.top, cb.width).unwrap_or(0.0);
     let mb = sizing::lpa(style.margin.bottom, cb.width).unwrap_or(0.0);
-    flow.strut.push(mt);
+    flow.push_margin(mt);
     if style.clear != rustomium_style::computed::Clear::None {
         apply_clearance(&style, bfc, flow);
     }
     let mut y = flow.resolve();
+    // (Placed beside floats; see `incremental` for why queries are noted.)
+    bfc.floats.note_query(y);
 
     let compute_h = |ctx: &mut LayoutContext<'_>, width: f32| -> Horizontal {
         match &replaced {
@@ -875,7 +1031,7 @@ fn layout_in_flow_bfc_root(
     frag.translate(bx, y);
     flow.cursor_y = y + frag.rect.height;
     flow.strut = Strut::default();
-    flow.strut.push(mb);
+    flow.push_margin(mb);
     if style.overflow_x != Overflow::Visible || style.overflow_y != Overflow::Visible {
         frag.baseline = None;
     }

@@ -80,6 +80,7 @@ options:
                       <exe>@NAME=VALUE sets environment variables (empty <exe>: the current one)
   --latency <ms>      loadtime: delay every response of the local server by this much
   --page <id>         loadtime: only this corpus page; repeatable
+  --log-dir <dir>     loadtime: keep each run's stderr in <dir>/<page>-<binary>-<run>.log
 ";
 
 #[derive(Debug, Clone)]
@@ -100,6 +101,7 @@ struct Opts {
     compare: Vec<String>,
     latency_ms: u64,
     pages: Vec<String>,
+    log_dir: Option<String>,
 }
 
 fn parse_opts(args: &[String]) -> Result<Opts, String> {
@@ -122,6 +124,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
         compare: Vec::new(),
         latency_ms: 0,
         pages: Vec::new(),
+        log_dir: None,
     };
     while let Some(a) = it.next() {
         let mut value = || {
@@ -140,6 +143,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
             "--no-window" => o.no_window = true,
             "--no-build" => o.no_build = true,
             "--rerecord" => o.rerecord = true,
+            "--log-dir" => o.log_dir = Some(value()?),
             "--suite" => o.suites.push(value()?),
             "--js-timeout" => o.js_timeout = num(value()?)?.max(10),
             "--skip-reftest" => o.skip_reftest = true,

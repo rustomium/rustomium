@@ -61,14 +61,16 @@ fn verify_styles() -> bool {
     *VERIFY
 }
 
-/// `RUSTOMIUM_FULL_LAYOUT=1` relays out after every DOM change (debugging).
+/// `RUSTOMIUM_FULL_LAYOUT=1` relays out everything after every DOM change
+/// (debugging): no kept layouts, no incremental relayout.
 fn reuse_layouts() -> bool {
     static ON: std::sync::LazyLock<bool> =
         std::sync::LazyLock::new(|| std::env::var_os("RUSTOMIUM_FULL_LAYOUT").is_none());
     *ON
 }
 
-/// `RUSTOMIUM_VERIFY_LAYOUT=1`: a kept layout is compared with a full one.
+/// `RUSTOMIUM_VERIFY_LAYOUT=1`: kept and incremental layouts are compared
+/// with full ones.
 fn verify_layouts() -> bool {
     static VERIFY: std::sync::LazyLock<bool> =
         std::sync::LazyLock::new(|| std::env::var_os("RUSTOMIUM_VERIFY_LAYOUT").is_some());
@@ -145,6 +147,9 @@ pub(crate) struct Engine {
     /// Content-box sizes of the size containers in the last layout (for
     /// `@container` queries).
     container_sizes: HashMap<NodeId, (f32, f32)>,
+    /// Layouts of unchanged subtrees kept for the next layout (incremental
+    /// relayout, see [`rustomium_layout::layout_incremental`]).
+    layout_cache: RefCell<rustomium_layout::LayoutCache>,
     /// Serialized computed values for `getComputedStyle()` property reads,
     /// valid for one set of layout inputs (see
     /// [`Engine::computed_style_property`]).
@@ -200,6 +205,7 @@ impl Engine {
             selection: crate::selection::EngineSelection::default(),
             timeline: RefCell::new(rustomium_style::timeline::Timeline::new()),
             container_sizes: HashMap::new(),
+            layout_cache: RefCell::new(rustomium_layout::LayoutCache::new()),
             computed_cache: ComputedCache::default(),
             painting: false,
         }
@@ -236,6 +242,12 @@ impl Engine {
     /// The styles of the last layout.
     pub(crate) fn styles(&self) -> Option<&ComputedStyles> {
         self.styles.as_ref()
+    }
+
+    /// Counters of the last incremental layout pass.
+    #[cfg(test)]
+    pub(crate) fn layout_stats(&self) -> rustomium_layout::IncrementalStats {
+        self.layout_cache.borrow().stats
     }
 
     /// The last layout, possibly stale (for hover / link lookups).
@@ -292,6 +304,39 @@ impl Engine {
             }
         }
         (self.resolve_all_styles(dom, document), false)
+    }
+
+    /// Restyles inside the size containers `changed` (their sizes changed
+    /// in the last layout), starting from `previous` (see
+    /// [`Stylist::restyle_containers`]).
+    fn restyle_containers(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        previous: &ComputedStyles,
+        changed: &[NodeId],
+    ) -> Option<ComputedStyles> {
+        if !incremental_styles() {
+            return None;
+        }
+        let device = crate::document::device(self.viewport);
+        self.stylist.restyle_containers(
+            dom,
+            document,
+            &device,
+            ResolveOptions {
+                state: &crate::forms::FormElementState {
+                    base: &self.element_state,
+                    dom,
+                    ui: &self.forms,
+                },
+                timeline: Some(&self.timeline),
+                container_sizes: Some(&self.container_sizes),
+                ..ResolveOptions::default()
+            },
+            previous,
+            changed,
+        )
     }
 
     /// Resolves every element's styles.
@@ -451,6 +496,9 @@ impl Engine {
             // a pass with stale container sizes).
             let snapshot = (!self.container_sizes.is_empty() || self.layout_count == 0)
                 .then(|| self.timeline.borrow().clone());
+            if let Some(old) = &self.styles {
+                crate::layout_reuse::adopt_equal_values(dom, document, old, &mut styles);
+            }
             let tree = loop {
                 let tree = self.layout_pass(dom, document, &styles);
                 passes += 1;
@@ -471,14 +519,35 @@ impl Engine {
                     self.container_sizes = measured;
                     break tree;
                 }
+                // Restyle inside the containers whose size changed.
+                let changed: Vec<NodeId> = measured
+                    .iter()
+                    .filter(|(k, v)| self.container_sizes.get(k) != Some(v))
+                    .map(|(k, _)| *k)
+                    .chain(
+                        self.container_sizes
+                            .keys()
+                            .filter(|k| !measured.contains_key(k))
+                            .copied(),
+                    )
+                    .collect();
                 self.container_sizes = measured;
                 if let Some(t) = &snapshot {
                     *self.timeline.borrow_mut() = t.clone();
                 }
                 let t = std::time::Instant::now();
-                styles = self.resolve_all_styles(dom, document);
+                let (mut restyled, incremental) =
+                    match self.restyle_containers(dom, document, &styles, &changed) {
+                        Some(s) => (s, true),
+                        None => (self.resolve_all_styles(dom, document), false),
+                    };
+                if incremental && verify_styles() {
+                    self.verify_incremental(dom, document, &restyled);
+                }
+                crate::layout_reuse::adopt_equal_values(dom, document, &styles, &mut restyled);
+                styles = restyled;
                 crate::stats::add(crate::stats::Kind::Style, t.elapsed());
-                crate::stats::count_restyle(false);
+                crate::stats::count_restyle(incremental);
             };
             if let (Some(t), Some(styled)) = (traced, styled) {
                 eprintln!(
@@ -585,7 +654,7 @@ impl Engine {
             styles.set_style(n, pseudo, style);
         }
         if verify_layouts() {
-            let mut full = self.layout_pass(dom, document, styles);
+            let mut full = self.full_layout_pass(dom, document, styles);
             let fragment_styles = |tree: &mut FragmentTree| {
                 let mut out: Vec<(NodeId, Arc<ComputedValues>)> = Vec::new();
                 rustomium_layout::restyle_fragments(tree, dom, &mut |node, _, _, current| {
@@ -606,21 +675,9 @@ impl Engine {
                     kept_styles[i].0
                 );
             }
-            let kept = self.layout.as_ref().expect("checked").dump(dom);
-            let fresh = full.dump(dom);
-            if kept != fresh {
-                let line = kept
-                    .lines()
-                    .zip(fresh.lines())
-                    .position(|(a, b)| a != b)
-                    .unwrap_or(0);
-                eprintln!(
-                    "rustomium-renderer: kept layout differs from a full layout (line {line}):
-  kept:  {}
-  fresh: {}",
-                    kept.lines().nth(line).unwrap_or_default(),
-                    fresh.lines().nth(line).unwrap_or_default()
-                );
+            let kept = self.layout.as_ref().expect("checked");
+            if let Some(d) = rustomium_layout::first_difference(kept, &full, dom) {
+                eprintln!("rustomium-renderer: kept layout differs from a full layout: {d}");
             }
         }
         self.styles = Some(std::mem::take(styles));
@@ -629,12 +686,51 @@ impl Engine {
         true
     }
 
-    /// Builds the box tree and lays it out with `styles`.
+    /// Builds the box tree and lays it out with `styles`, keeping the
+    /// layouts of unchanged subtrees of the previous pass (unless
+    /// `RUSTOMIUM_FULL_LAYOUT` is set). `RUSTOMIUM_VERIFY_LAYOUT=1`
+    /// compares the result with a full layout.
     fn layout_pass(&self, dom: &Dom, document: NodeId, styles: &ComputedStyles) -> FragmentTree {
         let t = std::time::Instant::now();
-        let tree = self.layout_pass_inner(dom, document, styles);
+        let incremental = reuse_layouts();
+        let tree = self.layout_pass_inner(dom, document, styles, incremental);
         crate::stats::add(crate::stats::Kind::Layout, t.elapsed());
+        if incremental {
+            let stats = self.layout_cache.borrow().stats;
+            crate::stats::count_incremental_layout(&stats);
+            if trace_enabled() {
+                eprintln!(
+                    "rustomium-renderer: incremental layout: {} boxes, {} clean, {} kept ({} blocks), {} laid out; box tree {:.1} ms, match {:.1} ms, layout {:.1} ms",
+                    stats.boxes,
+                    stats.clean,
+                    stats.kept_contexts + stats.kept_blocks,
+                    stats.kept_blocks,
+                    stats.laid_out,
+                    stats.build_us as f64 / 1e3,
+                    stats.match_us as f64 / 1e3,
+                    stats.layout_us as f64 / 1e3
+                );
+            }
+            if verify_layouts() && stats.incremental {
+                let full = self.layout_pass_inner(dom, document, styles, false);
+                if let Some(d) = rustomium_layout::first_difference(&tree, &full, dom) {
+                    eprintln!(
+                        "rustomium-renderer: incremental layout differs from a full layout: {d}"
+                    );
+                }
+            }
+        }
         tree
+    }
+
+    /// A full layout (no kept subtrees), for verification.
+    fn full_layout_pass(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        styles: &ComputedStyles,
+    ) -> FragmentTree {
+        self.layout_pass_inner(dom, document, styles, false)
     }
 
     fn layout_pass_inner(
@@ -642,6 +738,7 @@ impl Engine {
         dom: &Dom,
         document: NodeId,
         styles: &ComputedStyles,
+        incremental: bool,
     ) -> FragmentTree {
         let sizes = ImageSizes(&self.images, &self.ratio_only);
         let mut fonts = self.fonts.borrow_mut();
@@ -650,16 +747,22 @@ impl Engine {
             base: &sizes,
             widgets: &widgets,
         };
-        rustomium_layout::layout_with_options(
-            dom,
-            document,
-            styles,
-            &mut fonts,
-            LayoutOptions {
-                viewport: Size::new(self.viewport.width, self.viewport.height),
-                intrinsic_sizes: Some(&hooks),
-            },
-        )
+        let options = LayoutOptions {
+            viewport: Size::new(self.viewport.width, self.viewport.height),
+            intrinsic_sizes: Some(&hooks),
+        };
+        if incremental {
+            rustomium_layout::layout_incremental(
+                dom,
+                document,
+                styles,
+                &mut fonts,
+                options,
+                &mut self.layout_cache.borrow_mut(),
+            )
+        } else {
+            rustomium_layout::layout_with_options(dom, document, styles, &mut fonts, options)
+        }
     }
 
     /// Lays out and paints the frames whose element is in `document` (each

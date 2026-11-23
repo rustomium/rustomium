@@ -53,7 +53,7 @@ pub struct BoxFragment {
     /// Used margins.
     pub margin: Edges,
     /// Child fragments in tree order.
-    pub children: Vec<Fragment>,
+    pub children: FragmentList,
     /// Last baseline relative to the border-box top (inline-block alignment).
     pub baseline: Option<f32>,
     /// Floated.
@@ -156,7 +156,7 @@ pub struct LineFragment {
     /// Baseline position relative to the line's top.
     pub baseline: f32,
     /// Inline-level fragments on this line (in visual order).
-    pub children: Vec<Fragment>,
+    pub children: FragmentList,
 }
 
 /// A glyph positioned relative to its [`TextFragment`].
@@ -279,6 +279,74 @@ impl TextOffsets {
             }
         }
         best.1 as usize
+    }
+}
+
+/// The children of a box or line fragment: a shared, copy-on-write list.
+///
+/// Layouts kept for incremental relayout share the child lists of
+/// unchanged subtrees with the fragment trees built from them, so cloning a
+/// fragment is cheap; mutable access (`DerefMut`) copies the list first if
+/// it is shared (one level: the children's own lists stay shared).
+#[derive(Clone, Default)]
+pub struct FragmentList(Arc<Vec<Fragment>>);
+
+impl FragmentList {
+    /// An empty list.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether both lists are the same allocation.
+    pub fn ptr_eq(a: &FragmentList, b: &FragmentList) -> bool {
+        Arc::ptr_eq(&a.0, &b.0)
+    }
+}
+
+impl std::fmt::Debug for FragmentList {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::ops::Deref for FragmentList {
+    type Target = Vec<Fragment>;
+    fn deref(&self) -> &Vec<Fragment> {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for FragmentList {
+    fn deref_mut(&mut self) -> &mut Vec<Fragment> {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl From<Vec<Fragment>> for FragmentList {
+    fn from(v: Vec<Fragment>) -> Self {
+        FragmentList(Arc::new(v))
+    }
+}
+
+impl FromIterator<Fragment> for FragmentList {
+    fn from_iter<I: IntoIterator<Item = Fragment>>(iter: I) -> Self {
+        FragmentList(Arc::new(iter.into_iter().collect()))
+    }
+}
+
+impl<'a> IntoIterator for &'a FragmentList {
+    type Item = &'a Fragment;
+    type IntoIter = std::slice::Iter<'a, Fragment>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut FragmentList {
+    type Item = &'a mut Fragment;
+    type IntoIter = std::slice::IterMut<'a, Fragment>;
+    fn into_iter(self) -> Self::IntoIter {
+        Arc::make_mut(&mut self.0).iter_mut()
     }
 }
 

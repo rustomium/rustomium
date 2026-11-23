@@ -47,6 +47,8 @@ pub(crate) struct LayoutContext<'a> {
     pub(crate) subgrid: HashMap<BoxId, [Option<Rc<crate::grid::SubgridAxis>>; 2]>,
     /// Fieldset legend gaps (see `FragmentTree::legend_gaps`).
     pub(crate) legend_gaps: HashMap<rustomium_dom::NodeId, crate::fragment::LegendGap>,
+    /// Kept layouts (incremental relayout; see `incremental`).
+    pub(crate) incremental: Option<crate::incremental::PassState<'a>>,
 }
 
 impl<'a> LayoutContext<'a> {
@@ -62,6 +64,7 @@ impl<'a> LayoutContext<'a> {
             height_dependency: HashMap::new(),
             subgrid: HashMap::new(),
             legend_gaps: HashMap::new(),
+            incremental: None,
         }
     }
 

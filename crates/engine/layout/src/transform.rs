@@ -258,33 +258,28 @@ pub(crate) fn is_transformed(style: &ComputedValues) -> bool {
 
 /// Sets [`BoxFragment::transform`] on every transformable box of the tree
 /// (block-level and atomic inline-level boxes; CSS Transforms 1 §3).
-pub(crate) fn assign(f: &mut BoxFragment, depth: usize) {
-    if depth > crate::box_tree::MAX_DEPTH * 4 {
-        return;
-    }
-    if f.kind != BoxFragmentKind::Inline
-        && f.kind != BoxFragmentKind::Viewport
-        && f.style.transforms.is_transformed()
-    {
-        let content = f.content_rect().translate(-f.rect.x, -f.rect.y);
-        f.transform = box_matrix(&f.style, f.rect.width, f.rect.height, content).map(Box::new);
-    }
-    for c in &mut f.children {
-        assign_fragment(c, depth + 1);
-    }
-}
-
-fn assign_fragment(f: &mut Fragment, depth: usize) {
-    match f {
-        Fragment::Box(b) => assign(b, depth),
-        Fragment::Line(l) => {
-            if depth > crate::box_tree::MAX_DEPTH * 4 {
-                return;
+pub(crate) fn assign(f: &mut BoxFragment) {
+    // Fragments of kept layouts may hold stale matrices (or none): only
+    // boxes whose matrix differs are updated (see `update_fragments`).
+    crate::update_fragments(
+        f,
+        &mut |f: &Fragment| {
+            let Fragment::Box(b) = f else { return None };
+            if b.kind == BoxFragmentKind::Inline || b.kind == BoxFragmentKind::Viewport {
+                return None;
             }
-            for c in &mut l.children {
-                assign_fragment(c, depth + 1);
+            let m = if b.style.transforms.is_transformed() {
+                let content = b.content_rect().translate(-b.rect.x, -b.rect.y);
+                box_matrix(&b.style, b.rect.width, b.rect.height, content)
+            } else {
+                None
+            };
+            (m.as_ref() != b.transform.as_deref()).then_some(m)
+        },
+        &mut |f: &mut Fragment, m: Option<[f32; 6]>| {
+            if let Fragment::Box(b) = f {
+                b.transform = m.map(Box::new);
             }
-        }
-        Fragment::Text(_) => {}
-    }
+        },
+    );
 }

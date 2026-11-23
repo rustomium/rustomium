@@ -1,0 +1,426 @@
+//! Incremental relayout and restyle compared with full ones over many
+//! kinds of DOM mutations.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use rustomium_dom::{Dom, Namespace, NodeId};
+use rustomium_text::FontContext;
+
+use crate::engine::Engine;
+use crate::protocol::Viewport;
+
+fn viewport(width: f32) -> Viewport {
+    Viewport {
+        width,
+        height: 600.0,
+        scale: 1.0,
+        dark: false,
+    }
+}
+
+struct Page {
+    engine: Engine,
+    dom: Dom,
+    document: NodeId,
+    fonts: Rc<RefCell<FontContext>>,
+}
+
+impl Page {
+    fn new(html: &str) -> Page {
+        Page::with_shadow(html, None)
+    }
+
+    /// A page whose element `#host` gets a shadow tree parsed from `shadow`.
+    fn with_shadow(html: &str, shadow: Option<&str>) -> Page {
+        let mut dom = Dom::new();
+        let document =
+            rustomium_dom::parse_document(&mut dom, html, rustomium_dom::ParseOptions::default());
+        if let Some(shadow) = shadow {
+            let host = dom
+                .descendants(document)
+                .find(|&n| {
+                    dom.element(n)
+                        .is_some_and(|e| e.attribute("id") == Some("host"))
+                })
+                .expect("#host");
+            let root = dom.attach_shadow_root(
+                host,
+                rustomium_dom::ShadowRootData::new(host, rustomium_dom::ShadowRootMode::Open),
+            );
+            let frag = rustomium_dom::parse_fragment(&mut dom, host, shadow);
+            let kids: Vec<NodeId> = dom.children(frag).collect();
+            for k in kids {
+                dom.append_child(root, k).expect("append");
+            }
+        }
+        let fonts = Rc::new(RefCell::new(FontContext::bundled_only()));
+        let mut engine = Engine::new(fonts.clone(), viewport(800.0));
+        engine.ensure_layout(&dom, document);
+        Page {
+            engine,
+            dom,
+            document,
+            fonts,
+        }
+    }
+
+    fn id(&self, id: &str) -> NodeId {
+        self.dom
+            .shadow_including_descendants(self.document)
+            .into_iter()
+            .find(|&n| {
+                self.dom
+                    .element(n)
+                    .is_some_and(|e| e.attribute("id") == Some(id))
+            })
+            .unwrap_or_else(|| panic!("no #{id}"))
+    }
+
+    fn text_of(&self, id: &str) -> NodeId {
+        let e = self.id(id);
+        self.dom
+            .children(e)
+            .find(|&c| self.dom.element(c).is_none())
+            .expect("text child")
+    }
+
+    fn element(&mut self, tag: &str, text: &str) -> NodeId {
+        let e =
+            self.dom
+                .create_element(self.document, Some(Namespace::Html), None, tag, Vec::new());
+        if !text.is_empty() {
+            let t = self.dom.create_text(self.document, text);
+            self.dom.append_child(e, t).expect("append");
+        }
+        e
+    }
+
+    /// Lays out incrementally and compares with a full layout (styles and
+    /// geometry); returns how many formatting-context / block layouts were
+    /// kept.
+    fn check(&mut self, what: &str) -> usize {
+        let incremental = self.engine.ensure_layout(&self.dom, self.document).clone();
+        let stats = self.engine.layout_stats();
+        let mut fresh = Engine::new(self.fonts.clone(), self.engine.viewport);
+        let full = fresh.ensure_layout(&self.dom, self.document);
+        if let Some(d) = rustomium_layout::first_difference(&incremental, full, &self.dom) {
+            panic!(
+                "{what}: incremental layout differs from a full one: {d}\nincremental:\n{}\nfull:\n{}",
+                incremental.dump(&self.dom),
+                full.dump(&self.dom)
+            );
+        }
+        // Element boxes hold the engine's shared values (animations and
+        // paint-only changes patch fragments by pointer).
+        let styles = self.engine.styles().expect("styles");
+        let mut stack: Vec<&rustomium_layout::Fragment> =
+            incremental.root.children.iter().collect();
+        while let Some(f) = stack.pop() {
+            if let rustomium_layout::Fragment::Box(b) = f
+                && let Some(n) = b.node
+                && b.pseudo.is_none()
+                && self.dom.element(n).is_some_and(|e| !e.is_html("table"))
+            {
+                use rustomium_style::computed::StyleLookup;
+                if let Some(s) = styles.element_styles(n) {
+                    assert!(
+                        std::sync::Arc::ptr_eq(&s.primary, &b.style),
+                        "{what}: the fragment of {n:?} <{}> holds another allocation (equal: {})",
+                        self.dom
+                            .element(n)
+                            .map(|e| e.local_name.to_string())
+                            .unwrap_or_default(),
+                        *s.primary == *b.style
+                    );
+                }
+            }
+            stack.extend(f.children());
+        }
+        // Styles too (a fresh engine resolves everything).
+        let a = self.engine.styles().expect("styles");
+        let b = fresh.styles().expect("styles");
+        for n in self.dom.shadow_including_descendants(self.document) {
+            if self.dom.element(n).is_some() {
+                use rustomium_style::computed::StyleLookup;
+                assert!(
+                    a.element_styles(n) == b.element_styles(n),
+                    "{what}: styles of {n:?} differ"
+                );
+            }
+        }
+        stats.kept_contexts + stats.kept_blocks
+    }
+}
+
+const ARTICLE: &str = "<!doctype html><style>
+body { margin: 8px; font: 16px sans-serif }
+.box { border: 1px solid; padding: 4px; margin: 10px 0 }
+.flex { display: flex; gap: 4px }
+.flex > div { flex: 1 1 auto; border: 1px solid }
+.grid { display: grid; grid-template-columns: 100px 1fr auto }
+.fl { float: left; width: 120px }
+.abs { position: absolute; top: 5px; right: 5px; width: 50px }
+.rel { position: relative; top: 3px }
+.fixed { position: fixed; bottom: 0; left: 0 }
+.ib { display: inline-block; padding: 2px }
+.wide { width: 300px }
+.narrow { width: 100px }
+.hidden { display: none }
+.big { font-size: 24px }
+.m { margin: 20px 0 30px }
+.cq { container-type: inline-size; width: 400px }
+@container (min-width: 300px) { .cqi { color: red; padding-left: 10px } }
+</style>
+<body>
+<header id=h class=box>Header <a href=#>link</a></header>
+<div id=main>
+  <p id=p1>First paragraph with some text that is long enough to wrap onto a second line when the viewport is narrow enough for that.</p>
+  <p id=p2>Second paragraph <span id=s1>with a span</span> and more text.</p>
+  <div id=empty></div>
+  <div id=nest class=m><div id=nest2><p id=p3 class=m>Nested margins</p></div></div>
+  <div id=flex class=flex><div id=f1>One</div><div id=f2>Two two</div><div id=f3>Three</div></div>
+  <div id=grid class=grid><div id=g1>A</div><div id=g2>B b b</div><div id=g3>C</div><div id=g4>D</div></div>
+  <div id=floats><div id=fl class=fl>Float text</div><p id=beside>Text beside the float that flows around it for a while.</p></div>
+  <div id=posbox class=rel>Relative <div id=abs class=abs>Abs</div></div>
+  <ul id=list><li id=li1>One</li><li id=li2>Two</li></ul>
+  <table id=table border=1><tr><td id=c1>Cell one</td><td id=c2>Cell two</td></tr><tr><td id=c3>Three</td><td>Four</td></tr></table>
+  <p id=inl>Inline <span id=ib class=ib>block</span> content</p>
+  <div id=cq class=cq><div id=cqi class=cqi>Container child</div></div>
+</div>
+<div id=fx class=fixed>Fixed footer</div>
+</body>";
+
+#[test]
+fn text_edits_keep_the_rest() {
+    let mut p = Page::new(ARTICLE);
+    let t = p.text_of("p2");
+    p.dom.replace_data(t, 0, 6, "Changed");
+    let kept = p.check("text edit");
+    assert!(kept > 5, "unchanged subtrees kept ({kept})");
+    let t = p.text_of("p1");
+    p.dom
+        .replace_data(t, 0, 5, "A much longer replacement making more lines");
+    p.check("text edit that adds a line");
+    let t = p.text_of("f2");
+    p.dom.replace_data(t, 0, 3, "Flex item grows quite a lot");
+    p.check("flex item text");
+    let t = p.text_of("g2");
+    p.dom.replace_data(t, 0, 1, "Grid item text");
+    p.check("grid item text");
+    let t = p.text_of("c1");
+    p.dom.replace_data(t, 0, 4, "Table cell with longer text");
+    p.check("table cell text");
+    let t = p.text_of("fl");
+    p.dom
+        .replace_data(t, 0, 5, "Taller float with more text inside it");
+    p.check("float text");
+    let t = p.text_of("beside");
+    p.dom.replace_data(t, 0, 4, "Words");
+    p.check("text beside a float");
+    let t = p.text_of("abs");
+    p.dom.replace_data(t, 0, 3, "Abspos text");
+    p.check("abspos text");
+    let t = p.text_of("fx");
+    p.dom.replace_data(t, 0, 5, "Still fixed");
+    p.check("fixed text");
+}
+
+#[test]
+fn insertions_and_removals() {
+    let mut p = Page::new(ARTICLE);
+    let p2 = p.id("p2");
+    let span = p.element("span", " inserted span ");
+    let s1 = p.id("s1");
+    p.dom.insert_before(p2, span, Some(s1)).expect("insert");
+    p.check("span inserted in a paragraph");
+    let main = p.id("main");
+    let para = p.element("p", "A new paragraph");
+    let nest = p.id("nest");
+    p.dom.insert_before(main, para, Some(nest)).expect("insert");
+    p.check("paragraph inserted");
+    p.dom.remove(para);
+    p.check("paragraph removed");
+    let list = p.id("list");
+    let li = p.element("li", "Zero");
+    let li1 = p.id("li1");
+    p.dom.insert_before(list, li, Some(li1)).expect("insert");
+    p.check("list item inserted (markers renumber)");
+    let flex = p.id("flex");
+    let item = p.element("div", "Four");
+    p.dom.append_child(flex, item).expect("append");
+    p.check("flex item appended");
+    let grid = p.id("grid");
+    let g = p.element("div", "E");
+    p.dom.append_child(grid, g).expect("append");
+    p.check("grid item appended");
+    let empty = p.id("empty");
+    let t = p.dom.create_text(p.document, "now has text");
+    p.dom.append_child(empty, t).expect("append");
+    p.check("empty block gets text");
+    p.dom.remove(t);
+    p.check("block empty again");
+    let fl = p.id("fl");
+    p.dom.remove(fl);
+    p.check("float removed");
+    let abs = p.id("abs");
+    p.dom.remove(abs);
+    p.check("abspos removed");
+}
+
+#[test]
+fn style_changes() {
+    let mut p = Page::new(ARTICLE);
+    let cases: &[(&str, &str, &str)] = &[
+        ("p1", "class", "wide"),
+        ("p1", "class", "narrow big"),
+        ("nest", "class", ""),
+        ("nest2", "class", "m"),
+        ("p3", "class", ""),
+        ("empty", "class", "box"),
+        ("f1", "class", "wide"),
+        ("g1", "class", "big"),
+        ("fl", "class", "fl big"),
+        ("posbox", "class", ""),
+        ("abs", "style", "top:50px"),
+        ("ib", "class", "ib wide"),
+        ("s1", "class", "big"),
+        ("s1", "class", "hidden"),
+        ("li2", "class", "hidden"),
+        ("c2", "class", "wide"),
+        ("cq", "style", "width: 200px"),
+        ("cq", "style", "width: 500px"),
+        ("main", "style", "padding-top: 1px"),
+        ("h", "class", "box fixed"),
+        ("fx", "class", ""),
+    ];
+    for &(id, attr, value) in cases {
+        let e = p.id(id);
+        p.dom.set_attribute(e, attr, value);
+        p.check(&format!("#{id} {attr}={value:?}"));
+    }
+}
+
+#[test]
+fn viewport_changes_keep_fixed_size_subtrees() {
+    let mut p = Page::new(ARTICLE);
+    p.engine.viewport = viewport(500.0);
+    p.engine.invalidate_style();
+    let kept = p.check("narrower viewport");
+    eprintln!("viewport stats {:?}", p.engine.layout_stats());
+    assert!(kept > 0, "fixed-width subtrees are kept ({kept})");
+    p.engine.viewport = viewport(1200.0);
+    p.engine.invalidate_style();
+    p.check("wider viewport");
+}
+
+#[test]
+fn unchanged_relayout_keeps_everything() {
+    let mut p = Page::new(ARTICLE);
+    p.engine.invalidate_layout();
+    p.check("nothing changed");
+    let stats = p.engine.layout_stats();
+    assert_eq!(stats.laid_out, 0, "{stats:?}");
+}
+
+#[test]
+fn margin_collapsing_through_kept_blocks() {
+    let mut p = Page::new(
+        "<!doctype html><style>div{margin:10px 0} .t{margin-top:40px} .n{margin-top:-15px} .b{border-top:1px solid}</style>
+        <body><div id=a><div id=b><div id=c><p id=p>x</p></div></div><div id=e></div><div id=f>tail</div></div><div id=g>after</div></body>",
+    );
+    for (id, class) in [
+        ("c", "t"),
+        ("b", "n"),
+        ("a", "b"),
+        ("e", "t"),
+        ("p", "n"),
+        ("f", "t b"),
+        ("c", ""),
+        ("e", "b"),
+    ] {
+        let e = p.id(id);
+        p.dom.set_attribute(e, "class", class);
+        p.check(&format!("#{id}.{class}"));
+        let g = p.id("g");
+        let t = p.dom.first_child(g).expect("text");
+        p.dom.replace_data(t, 0, 1, "A");
+        p.check(&format!("after #{id}.{class}: text edit elsewhere"));
+    }
+}
+
+#[test]
+fn shadow_dom_slots() {
+    let mut p = Page::with_shadow(
+        "<!doctype html><body><div id=host><span id=l1 slot=a>light one</span><span id=l2>light two</span></div><p id=after>after</p></body>",
+        Some(
+            "<style>slot{display:block;border:1px solid} ::slotted(span){color:red} :host(.big){font-size:30px}</style><p id=sp>Shadow</p><slot name=a id=sa></slot><slot id=sd>fallback</slot>",
+        ),
+    );
+    let l2 = p.id("l2");
+    p.dom.set_attribute(l2, "slot", "a");
+    p.check("light child moved to another slot");
+    let host = p.id("host");
+    p.dom.set_attribute(host, "class", "big");
+    p.check(":host class");
+    let span = p.element("span", "new light");
+    p.dom.append_child(host, span).expect("append");
+    p.check("light child added");
+    let t = p.text_of("sp");
+    p.dom.replace_data(t, 0, 6, "Shadow text changed");
+    p.check("shadow text");
+    let sa = p.id("sa");
+    p.dom.set_attribute(sa, "name", "b");
+    p.check("slot renamed");
+    let t = p.text_of("after");
+    p.dom.replace_data(t, 0, 5, "outside");
+    p.check("text outside the host");
+}
+
+#[test]
+fn container_size_changes() {
+    let mut p = Page::new(
+        "<!doctype html><style>.c{container-type:inline-size} .w{width:250px} @container (min-width:300px){.i{padding:20px;color:green}} @container (max-width:299px){.i{font-size:30px}}</style><body><div id=c class=c><div id=i class=i>Child</div></div><div id=o class=c><div class=i>Other</div></div></body>",
+    );
+    let c = p.id("c");
+    p.dom.set_attribute(c, "class", "c w");
+    p.check("container narrowed");
+    p.dom.set_attribute(c, "class", "c");
+    p.check("container widened");
+    let i = p.id("i");
+    let t = p.dom.first_child(i).expect("text");
+    p.dom.replace_data(t, 0, 5, "Changed child");
+    p.check("text in a container");
+}
+
+#[test]
+fn floats_growing_into_kept_blocks() {
+    let mut p = Page::new(
+        "<!doctype html><style>#fl{float:left;width:100px;height:20px} .tall{height:200px!important} .none{display:none}</style><body><div id=w><div id=fl></div><p id=p0>first</p><div id=a><div id=bfc style=overflow:hidden>BFC beside</div></div><div id=b><p id=p1>text that wraps around the float when it is tall enough to reach here</p><div id=cl style=clear:left>cleared</div></div></div></body>",
+    );
+    let fl = p.id("fl");
+    for class in ["tall", "", "none", "tall", ""] {
+        p.dom.set_attribute(fl, "class", class);
+        p.check(&format!("float .{class}"));
+        let t = p.text_of("p0");
+        p.dom.replace_data(t, 0, 1, "F");
+        p.check(&format!("float .{class}, then a text edit above"));
+    }
+}
+
+#[test]
+fn kept_fragments_hold_the_current_values() {
+    let mut p = Page::new(ARTICLE);
+    let p2 = p.id("p2");
+    // Paint-only: the layout is kept and its fragments patched.
+    p.dom.set_attribute(p2, "style", "background-color: yellow");
+    p.check("paint-only change");
+    // Back, with a relayout elsewhere: #p2 is unchanged since the last
+    // full layout, in a new allocation.
+    p.dom.remove_attribute(p2, "style");
+    let t = p.text_of("p1");
+    p.dom.replace_data(t, 0, 1, "Q");
+    p.check("value restored, text edit elsewhere");
+    p.engine.invalidate_style();
+    p.check("full restyle");
+}

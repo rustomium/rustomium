@@ -579,7 +579,7 @@ pub(crate) fn layout_flex(
         h,
         (margins.top, margins.bottom),
     );
-    frag.children = frag_children;
+    frag.children = frag_children.into();
     frag.baseline = baseline;
     let pending = positioned::resolve_pending(ctx, &mut frag, pending);
     (frag, pending)

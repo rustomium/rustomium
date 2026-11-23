@@ -92,7 +92,13 @@ fn compare_spec(spec: &str, i: usize, current: &Path) -> Binary {
     (name, path, env)
 }
 
-fn run_one(exe: &Path, env: &[(String, String)], url: &str, out: &Path) -> Result<Sample, String> {
+fn run_one(
+    exe: &Path,
+    env: &[(String, String)],
+    url: &str,
+    out: &Path,
+    log: Option<&Path>,
+) -> Result<Sample, String> {
     let mut cmd = Command::new(exe);
     cmd.envs(env.iter().map(|(k, v)| (k, v)));
     cmd.env("RUSTOMIUM_LOAD_STATS", "1")
@@ -110,6 +116,9 @@ fn run_one(exe: &Path, env: &[(String, String)], url: &str, out: &Path) -> Resul
         ])
         .arg(url);
     let r = proc::run(&mut cmd, Duration::from_secs(90))?;
+    if let Some(log) = log {
+        let _ = std::fs::write(log, &r.stderr);
+    }
     if r.timed_out {
         return Err("timed out (90 s)".into());
     }
@@ -186,7 +195,15 @@ impl Bench {
             for (pi, page) in pages.iter().enumerate() {
                 let url = format!("{origin}/corpus/{}/index.html", page.id);
                 for (bi, (name, exe, env)) in bins.iter().enumerate() {
-                    match run_one(exe, env, &url, &shot) {
+                    let log = self.opts.log_dir.as_ref().map(|d| {
+                        let _ = std::fs::create_dir_all(d);
+                        let safe: String = name
+                            .chars()
+                            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                            .collect();
+                        Path::new(d).join(format!("{}-{safe}-{}.log", page.id, run + 1))
+                    });
+                    match run_one(exe, env, &url, &shot, log.as_deref()) {
                         Ok(s) => {
                             eprintln!(
                                 "xtask bench:   run {} {} {name}: first frame {:.0} ms, load {:.0} ms",

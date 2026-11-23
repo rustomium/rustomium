@@ -217,6 +217,9 @@ fn capture_rustomium(exe: &Path, url: &str, out: &Path, timeout: Duration) -> Ca
             };
         }
     };
+    // The renderer's diagnostics (`RUSTOMIUM_VERIFY_*`, traces) next to
+    // the capture.
+    let _ = std::fs::write(out.with_extension("log"), &r.stderr);
     let bench = r
         .stdout
         .lines()

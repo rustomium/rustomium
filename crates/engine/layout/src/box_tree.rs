@@ -38,6 +38,10 @@ impl BoxId {
     pub fn index(self) -> usize {
         self.0 as usize
     }
+
+    pub(crate) fn from_index(i: usize) -> BoxId {
+        BoxId(u32::try_from(i).unwrap_or(u32::MAX))
+    }
 }
 
 /// Which generated pseudo-element a box belongs to.
@@ -372,6 +376,10 @@ impl BoxTree {
     /// The box with id `id`.
     pub fn get(&self, id: BoxId) -> &LayoutBox {
         &self.boxes[id.index()]
+    }
+
+    pub(crate) fn get_mut(&mut self, id: BoxId) -> &mut LayoutBox {
+        &mut self.boxes[id.index()]
     }
 
     /// Number of boxes.

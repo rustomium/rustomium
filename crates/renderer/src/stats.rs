@@ -41,6 +41,11 @@ struct Stats {
     forced_layouts: u64,
     /// Layouts kept after DOM changes that could not affect them.
     kept_layouts: u64,
+    /// Layouts that reused the previous layout of unchanged subtrees.
+    incremental_layouts: u64,
+    /// Formatting-context and block layouts kept / computed in them.
+    layout_reused: u64,
+    layout_computed: u64,
     /// Speculative fetches started by the preload scanner, and used.
     preloads: u64,
     preloads_used: u64,
@@ -124,6 +129,15 @@ pub(crate) fn count_preload(used: bool) {
     });
 }
 
+/// A layout pass with incremental relayout (see `rustomium_layout::layout_incremental`).
+pub(crate) fn count_incremental_layout(stats: &rustomium_layout::IncrementalStats) {
+    STATS.with_borrow_mut(|s| {
+        s.incremental_layouts += u64::from(stats.incremental);
+        s.layout_reused += (stats.kept_contexts + stats.kept_blocks) as u64;
+        s.layout_computed += stats.laid_out as u64;
+    });
+}
+
 pub(crate) fn count_layout_kept() {
     STATS.with_borrow_mut(|s| s.kept_layouts += 1);
 }
@@ -161,7 +175,7 @@ fn json(s: &Stats, when: &str) -> String {
     let ms = |d: Duration| (d.as_secs_f64() * 1e4).round() / 10.0;
     let opt = |d: Option<Duration>| d.map_or("null".to_owned(), |d| ms(d).to_string());
     format!(
-        "{{\"when\":\"{when}\",\"elapsed_ms\":{},\"busy_ms\":{},\"style_ms\":{},\"layout_ms\":{},\"paint_ms\":{},\"script_ms\":{},\"restyles\":{},\"incremental_restyles\":{},\"layouts\":{},\"forced_layouts\":{},\"kept_layouts\":{},\"preloads\":{},\"preloads_used\":{},\"frames\":{},\"first_frame_ms\":{},\"parse_done_ms\":{},\"load_event_ms\":{}}}",
+        "{{\"when\":\"{when}\",\"elapsed_ms\":{},\"busy_ms\":{},\"style_ms\":{},\"layout_ms\":{},\"paint_ms\":{},\"script_ms\":{},\"restyles\":{},\"incremental_restyles\":{},\"layouts\":{},\"forced_layouts\":{},\"kept_layouts\":{},\"incremental_layouts\":{},\"layout_reused\":{},\"layout_computed\":{},\"preloads\":{},\"preloads_used\":{},\"frames\":{},\"first_frame_ms\":{},\"parse_done_ms\":{},\"load_event_ms\":{}}}",
         opt(since_start(s)),
         ms(s.busy),
         ms(s.style),
@@ -173,6 +187,9 @@ fn json(s: &Stats, when: &str) -> String {
         s.layouts,
         s.forced_layouts,
         s.kept_layouts,
+        s.incremental_layouts,
+        s.layout_reused,
+        s.layout_computed,
         s.preloads,
         s.preloads_used,
         s.frames,

@@ -10,6 +10,10 @@
 //! 2. [`layout`] lays the tree out against the viewport and returns an
 //!    immutable [`FragmentTree`]: box fragments with border/padding/margin
 //!    edges, line boxes and shaped text fragments carrying glyph runs.
+//!    [`layout_incremental`] keeps the layouts of unchanged subtrees
+//!    between passes in a [`LayoutCache`] (incremental relayout; see the
+//!    `incremental` module), with the same result as a full layout
+//!    ([`first_difference`] compares two layouts).
 //! 3. [`FragmentTree`] answers queries: [`FragmentTree::hit_test`],
 //!    [`FragmentTree::border_boxes`] / [`FragmentTree::bounding_box`], the
 //!    scrollable [`FragmentTree::document_size`], and a text
@@ -38,8 +42,7 @@
 //! Not yet: subgrid (laid out as `none`), 3D rendering of transforms
 //! (flattened to 2D), `writing-mode`,
 //! scrolling of inner boxes, `position: sticky` offsets, inline boxes as
-//! containing blocks for absolutely positioned descendants, fragmentation,
-//! incremental relayout.
+//! containing blocks for absolutely positioned descendants, fragmentation.
 //!
 //! Robustness: layout never panics on malformed input, box nesting is
 //! bounded by [`MAX_DEPTH`] (deeper content is flattened into inline text),
@@ -49,6 +52,7 @@
 
 mod block;
 mod box_tree;
+mod compare;
 mod context;
 mod flex;
 mod float;
@@ -56,6 +60,7 @@ mod fonts;
 mod fragment;
 mod geom;
 mod grid;
+mod incremental;
 mod inline;
 mod intrinsic;
 mod positioned;
@@ -75,12 +80,14 @@ pub use box_tree::{
     BoxId, BoxKind, BoxTree, IntrinsicSizes, LayoutBox, MAX_DEPTH, NaturalDimensions,
     PseudoElement, Replaced, ReplacedKind, TextDecoration, WidgetSize,
 };
+pub use compare::first_difference;
 pub use fonts::text_style;
 pub use fragment::{
-    BoxFragment, BoxFragmentKind, CollapsedBorderSegment, Fragment, FragmentTree, HitTestResult,
-    LegendGap, LineFragment, PositionedGlyph, TextFragment, TextOffsets, TextRun,
+    BoxFragment, BoxFragmentKind, CollapsedBorderSegment, Fragment, FragmentList, FragmentTree,
+    HitTestResult, LegendGap, LineFragment, PositionedGlyph, TextFragment, TextOffsets, TextRun,
 };
 pub use geom::{Edges, Point, Rect, Size};
+pub use incremental::{IncrementalStats, LayoutCache};
 pub use replaced::IMAGE_PLACEHOLDER;
 
 use block::{Cb, offset_pending};
@@ -145,6 +152,44 @@ fn sanitize(v: f32) -> f32 {
     }
 }
 
+/// [`layout_with_options`] keeping the layouts of unchanged subtrees
+/// between calls in `cache` (incremental relayout, see the
+/// `incremental` module): the result is the same as a full layout's.
+/// `font_generation` must change whenever fonts were added to `fonts`
+/// (the cache is dropped then).
+pub fn layout_incremental(
+    dom: &Dom,
+    document: NodeId,
+    styles: &dyn StyleLookup,
+    fonts: &mut FontContext,
+    options: LayoutOptions<'_>,
+    cache: &mut LayoutCache,
+) -> FragmentTree {
+    let t0 = std::time::Instant::now();
+    let mut tree = BoxTree::build(dom, document, styles, options.intrinsic_sizes);
+    let t1 = std::time::Instant::now();
+    let font_generation = fonts.generation();
+    let prev = cache.take_previous(font_generation);
+    let mut pass = incremental::PassState::new(prev.as_ref(), &mut tree);
+    let t2 = std::time::Instant::now();
+    pass.stats.build_us = (t1 - t0).as_micros() as u64;
+    pass.stats.match_us = (t2 - t1).as_micros() as u64;
+    let (fragments, rec, mut stats) = {
+        let mut ctx = LayoutContext::new(&tree, fonts);
+        ctx.incremental = Some(pass);
+        let fragments = layout_with_context(&mut ctx, dom, options.viewport);
+        let mut pass = ctx.incremental.take().expect("set above");
+        pass.rec.intrinsic = std::mem::take(&mut ctx.intrinsic_cache);
+        pass.carry_intrinsic();
+        (fragments, pass.rec, pass.stats)
+    };
+    drop(prev);
+    stats.layout_us = t2.elapsed().as_micros() as u64;
+    cache.stats = stats;
+    cache.store(tree, font_generation, rec);
+    fragments
+}
+
 /// Lays out an already built box tree.
 pub fn layout_box_tree(
     tree: &BoxTree,
@@ -152,8 +197,13 @@ pub fn layout_box_tree(
     fonts: &mut FontContext,
     viewport: Size,
 ) -> FragmentTree {
-    let viewport = Size::new(sanitize(viewport.width), sanitize(viewport.height));
     let mut ctx = LayoutContext::new(tree, fonts);
+    layout_with_context(&mut ctx, dom, viewport)
+}
+
+fn layout_with_context(ctx: &mut LayoutContext<'_>, dom: &Dom, viewport: Size) -> FragmentTree {
+    let viewport = Size::new(sanitize(viewport.width), sanitize(viewport.height));
+    let tree = ctx.tree;
     let mut vp = BoxFragment {
         node: None,
         pseudo: None,
@@ -163,7 +213,7 @@ pub fn layout_box_tree(
         border: Edges::ZERO,
         padding: Edges::ZERO,
         margin: Edges::ZERO,
-        children: Vec::new(),
+        children: FragmentList::new(),
         baseline: None,
         is_float: false,
         is_abspos: false,
@@ -185,12 +235,12 @@ pub fn layout_box_tree(
         };
         let style = root_box.style.clone();
         let (mut frag, mut pending) = if root_box.is_formatting_root_kind() {
-            let h = block::widths(&mut ctx, root, viewport.width, cb.rtl, AutoWidth::Fill);
-            let (mut f, p) = block::layout_bfc_root(&mut ctx, root, &h, cb, None, true);
+            let h = block::widths(ctx, root, viewport.width, cb.rtl, AutoWidth::Fill);
+            let (mut f, p) = block::layout_bfc_root(ctx, root, &h, cb, None, true);
             f.translate(h.margin_left, f.margin.top);
             (f, p)
         } else {
-            let (mut f, p) = block::layout_atomic(&mut ctx, root, cb);
+            let (mut f, p) = block::layout_atomic(ctx, root, cb);
             f.translate(f.margin.left, f.margin.top);
             (f, p)
         };
@@ -221,13 +271,13 @@ pub fn layout_box_tree(
         }
         vp.children.push(Fragment::Box(frag));
         positioned::resolve_all(
-            &mut ctx,
+            ctx,
             &mut vp,
             pending,
             Rect::new(0.0, 0.0, viewport.width, viewport.height),
         );
     }
-    transform::assign(&mut vp, 0);
+    transform::assign(&mut vp);
     let mut extent = (viewport.width, viewport.height);
     for c in &vp.children {
         scroll_extent(c, Point::ZERO, &transform::IDENTITY, &mut extent, 0);
@@ -317,17 +367,14 @@ pub type RestyleLookup<'a> = dyn FnMut(NodeId, Option<PseudoElement>, bool, &Arc
 /// text node's parent element) whose current style is `old`, or `None` to
 /// keep it. Transform matrices are recomputed for restyled boxes.
 pub fn restyle_fragments(tree: &mut FragmentTree, dom: &Dom, lookup: &mut RestyleLookup<'_>) {
-    fn visit(f: &mut Fragment, dom: &Dom, lookup: &mut RestyleLookup<'_>, depth: usize) {
-        if depth > box_tree::MAX_DEPTH * 4 {
-            return;
-        }
-        match f {
-            Fragment::Box(b) => visit_box(b, dom, lookup, depth),
-            Fragment::Line(l) => {
-                for c in &mut l.children {
-                    visit(c, dom, lookup, depth + 1);
-                }
+    update_fragments(
+        &mut tree.root,
+        &mut |f: &Fragment| match f {
+            Fragment::Box(b) => {
+                let n = b.node?;
+                lookup(n, b.pseudo, false, &b.style)
             }
+            Fragment::Line(_) => None,
             Fragment::Text(t) => {
                 let owner = match (t.node, t.pseudo) {
                     (Some(n), Some(_)) => Some(n),
@@ -340,30 +387,120 @@ pub fn restyle_fragments(tree: &mut FragmentTree, dom: &Dom, lookup: &mut Restyl
                     }
                     _ => None,
                 };
-                if let Some(n) = owner
-                    && let Some(s) = lookup(n, t.pseudo, true, &t.style)
-                {
-                    t.style = s;
+                lookup(owner?, t.pseudo, true, &t.style)
+            }
+        },
+        &mut |f: &mut Fragment, s: Arc<ComputedValues>| match f {
+            Fragment::Box(b) => {
+                b.style = s;
+                if b.kind != BoxFragmentKind::Inline && b.kind != BoxFragmentKind::Viewport {
+                    let content = b.content_rect().translate(-b.rect.x, -b.rect.y);
+                    b.transform =
+                        transform::box_matrix(&b.style, b.rect.width, b.rect.height, content)
+                            .map(Box::new);
                 }
             }
-        }
+            Fragment::Text(t) => t.style = s,
+            Fragment::Line(_) => {}
+        },
+    );
+}
+
+/// Updates the fragments below `root` (not `root` itself) for which
+/// `compute` returns a value, with `apply`. `compute` runs first over the
+/// whole tree without modifying it; then only the child lists on the paths
+/// to updated fragments are made mutable, so lists shared with kept
+/// layouts (see [`FragmentList`]) are copied only where something changes.
+pub(crate) fn update_fragments<T>(
+    root: &mut BoxFragment,
+    compute: &mut dyn FnMut(&Fragment) -> Option<T>,
+    apply: &mut dyn FnMut(&mut Fragment, T),
+) {
+    const LIMIT: usize = box_tree::MAX_DEPTH * 4;
+    struct Plan<T> {
+        value: Vec<Option<T>>,
+        /// The subtree (inclusive) has a value.
+        any: Vec<bool>,
+        /// Fragments in the subtree (inclusive), in preorder.
+        size: Vec<u32>,
     }
-    fn visit_box(b: &mut BoxFragment, dom: &Dom, lookup: &mut RestyleLookup<'_>, depth: usize) {
-        if let Some(n) = b.node
-            && let Some(s) = lookup(n, b.pseudo, false, &b.style)
-        {
-            b.style = s;
-            if b.kind != BoxFragmentKind::Inline && b.kind != BoxFragmentKind::Viewport {
-                let content = b.content_rect().translate(-b.rect.x, -b.rect.y);
-                b.transform = transform::box_matrix(&b.style, b.rect.width, b.rect.height, content)
-                    .map(Box::new);
+    fn scan<T>(
+        f: &Fragment,
+        depth: usize,
+        compute: &mut dyn FnMut(&Fragment) -> Option<T>,
+        plan: &mut Plan<T>,
+    ) -> bool {
+        let i = plan.value.len();
+        let v = if depth > LIMIT { None } else { compute(f) };
+        let mut any = v.is_some();
+        plan.value.push(v);
+        plan.any.push(false);
+        plan.size.push(1);
+        if depth <= LIMIT {
+            for c in f.children() {
+                any |= scan(c, depth + 1, compute, plan);
             }
         }
-        for c in &mut b.children {
-            visit(c, dom, lookup, depth + 1);
+        plan.any[i] = any;
+        plan.size[i] = (plan.value.len() - i) as u32;
+        any
+    }
+    fn children_at<T>(f: &Fragment, i: usize, plan: &Plan<T>) -> Vec<usize> {
+        let mut j = i + 1;
+        let mut out = Vec::with_capacity(f.children().len());
+        for _ in f.children() {
+            out.push(j);
+            j += plan.size[j] as usize;
+        }
+        out
+    }
+    fn update_list<T>(
+        list: &mut FragmentList,
+        at: &[usize],
+        depth: usize,
+        plan: &mut Plan<T>,
+        apply: &mut dyn FnMut(&mut Fragment, T),
+    ) {
+        if !at.iter().any(|&k| plan.any[k]) {
+            return;
+        }
+        for (c, &k) in list.iter_mut().zip(at) {
+            if plan.any[k] {
+                update(c, k, depth, plan, apply);
+            }
         }
     }
-    visit_box(&mut tree.root, dom, lookup, 0);
+    fn update<T>(
+        f: &mut Fragment,
+        i: usize,
+        depth: usize,
+        plan: &mut Plan<T>,
+        apply: &mut dyn FnMut(&mut Fragment, T),
+    ) {
+        if let Some(v) = plan.value[i].take() {
+            apply(f, v);
+        }
+        if depth > LIMIT {
+            return;
+        }
+        let at = children_at(f, i, plan);
+        match f {
+            Fragment::Box(b) => update_list(&mut b.children, &at, depth + 1, plan, apply),
+            Fragment::Line(l) => update_list(&mut l.children, &at, depth + 1, plan, apply),
+            Fragment::Text(_) => {}
+        }
+    }
+    let mut plan = Plan {
+        value: Vec::new(),
+        any: Vec::new(),
+        size: Vec::new(),
+    };
+    let mut at = Vec::with_capacity(root.children.len());
+    for c in &root.children {
+        at.push(plan.value.len());
+        scan(c, 1, compute, &mut plan);
+    }
+    update_list(&mut root.children, &at, 1, &mut plan, apply);
 }
 
 /// Content-box sizes of the size containers (`container-type: size |

@@ -2032,7 +2032,7 @@ pub(crate) fn layout_grid(
         h,
         (margins.top, margins.bottom),
     );
-    frag.children = frag_children;
+    frag.children = frag_children.into();
     frag.baseline = container_baseline;
 
     // ----- absolutely positioned children (§9) -----

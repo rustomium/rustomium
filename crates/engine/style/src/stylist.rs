@@ -8,10 +8,12 @@
 //! blocks and the same custom properties reuse one `Arc<ComputedValues>`.
 //!
 //! **Incremental restyle (ENG-022).** [`Stylist::resolve`] restyles the whole
-//! document. The intended hook is [`Stylist::restyle`]: given the previous
-//! result and the set of dirty elements, it will recompute only those
-//! subtrees (and siblings affected by sibling combinators/`:has()`); for
-//! now it performs a full resolve.
+//! document. [`Stylist::resolve_incremental`] restyles only the subtrees the
+//! DOM changes since a previous resolve can affect (siblings for sibling
+//! combinators, `:has()` subjects, `:empty`, `:dir()`, form validity,
+//! shadow hosts whose slot assignment may change), and
+//! [`Stylist::restyle_containers`] what is inside size containers whose
+//! size changed after a layout.
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -47,6 +49,8 @@ pub struct ComputedStyles {
     cascade: Option<Arc<CascadeData>>,
     /// The `:has()` compounds matched when the styles were resolved.
     has_matches: Arc<HasMatches>,
+    /// The rule maps of the shadow trees the styles were resolved with.
+    shadow: Arc<ShadowCascades>,
     root: Option<NodeId>,
     /// Number of distinct `ComputedValues` allocated for primary styles.
     pub distinct_styles: usize,
@@ -182,7 +186,12 @@ pub struct Stylist {
     /// every rule of every sheet; scripts that force a style flush after
     /// each DOM change would pay that each time).
     cascade_cache: Option<CachedCascade>,
+    /// The rule maps of each shadow tree, reused like `cascade_cache`.
+    shadow_cache: HashMap<NodeId, CachedCascade>,
 }
+
+/// Rule maps of the shadow trees of a document, by shadow root.
+type ShadowCascades = HashMap<NodeId, Arc<CascadeData>>;
 
 /// Rule maps built from `sheets` (by identity) for `media` and `quirks`.
 #[derive(Debug)]
@@ -880,6 +889,7 @@ impl Stylist {
             attr_cache: HashMap::new(),
             hint_cache: HashMap::new(),
             cascade_cache: None,
+            shadow_cache: HashMap::new(),
         }
     }
 
@@ -1086,14 +1096,37 @@ impl Stylist {
     }
 
     /// The author rules of shadow tree `root`: its `<style>` elements (and
-    /// `<link>` sheets set by the embedder), in tree order.
+    /// `<link>` sheets set by the embedder), in tree order, then its
+    /// adopted sheets. Cached per shadow root while the same sheets apply.
     fn collect_shadow(
         &mut self,
         dom: &Dom,
         root: NodeId,
         media: &MediaContext,
         quirks: bool,
-    ) -> CascadeData {
+    ) -> Arc<CascadeData> {
+        let mut sheets = Vec::new();
+        for ds in self.document_stylesheets(dom, root) {
+            if let Some(m) = dom
+                .element(ds.owner)
+                .and_then(|e| e.attribute_ns(None, "media"))
+                && !MediaQueryList::parse_str(m).evaluate(media)
+            {
+                continue;
+            }
+            sheets.push(ds.sheet);
+        }
+        for text in dom.adopted_style_sheets(root) {
+            sheets.push(self.style_sheet_for_text(text));
+        }
+        if let Some(c) = self.shadow_cache.get(&root)
+            && c.media == *media
+            && c.quirks == quirks
+            && c.sheets.len() == sheets.len()
+            && c.sheets.iter().zip(&sheets).all(|(a, b)| Arc::ptr_eq(a, b))
+        {
+            return c.data.clone();
+        }
         let mut c = Collector {
             data: CascadeData {
                 layers: [
@@ -1108,25 +1141,50 @@ impl Stylist {
             order: 0,
             containers: Vec::new(),
         };
-        for ds in self.document_stylesheets(dom, root) {
-            if let Some(m) = dom
-                .element(ds.owner)
-                .and_then(|e| e.attribute_ns(None, "media"))
-                && !MediaQueryList::parse_str(m).evaluate(media)
-            {
-                continue;
-            }
-            c.add_sheet(&ds.sheet, Origin::Author, 0, 0);
-        }
-        for text in dom.adopted_style_sheets(root) {
-            let sheet = self.style_sheet_for_text(text);
-            c.add_sheet(&sheet, Origin::Author, 0, 0);
+        for sheet in &sheets {
+            c.add_sheet(sheet, Origin::Author, 0, 0);
         }
         for l in &mut c.data.layers {
             l.compute_ranks();
         }
         c.data.features = SelectorFeatures::of(&c.data);
-        c.data
+        let data = Arc::new(c.data);
+        self.shadow_cache.insert(
+            root,
+            CachedCascade {
+                sheets,
+                media: *media,
+                quirks,
+                data: data.clone(),
+            },
+        );
+        data
+    }
+
+    /// The rule maps of every shadow tree in `document`.
+    fn shadow_cascades(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        media: &MediaContext,
+        quirks: bool,
+    ) -> Arc<ShadowCascades> {
+        let mut shadow = ShadowCascades::new();
+        if dom.has_shadow_roots() {
+            for n in dom.shadow_including_descendants(document) {
+                if dom.is_shadow_root(n) {
+                    let d = self.collect_shadow(dom, n, media, quirks);
+                    shadow.insert(n, d);
+                }
+            }
+        }
+        if self.shadow_cache.len() > shadow.len() {
+            // Shadow trees of other documents may share the stylist (frames
+            // do not), so only drop roots that no longer exist.
+            self.shadow_cache
+                .retain(|r, _| dom.contains(*r) && dom.is_shadow_root(*r));
+        }
+        Arc::new(shadow)
     }
 
     /// Resolves styles for the whole document with no dynamic state.
@@ -1183,15 +1241,8 @@ impl Stylist {
         };
         out.root = Some(root);
         // Shadow trees in the document get their own rule maps.
-        let mut shadow: HashMap<NodeId, CascadeData> = HashMap::new();
-        if dom.has_shadow_roots() {
-            for n in dom.shadow_including_descendants(document) {
-                if dom.is_shadow_root(n) {
-                    let d = self.collect_shadow(dom, n, &media, quirks);
-                    shadow.insert(n, d);
-                }
-            }
-        }
+        let shadow = self.shadow_cascades(dom, document, &media, quirks);
+        out.shadow = shadow.clone();
         let mctx = MatchingContext::new(dom, quirks, options.state);
         let mut resolver = Resolver {
             stylist: self,
@@ -1240,9 +1291,19 @@ impl Stylist {
     /// DOM version `since` (with the same device, stylesheets and options),
     /// and only the elements the DOM changes since then can affect are
     /// restyled. Answers `None` when that cannot be done exactly (the
-    /// change log does not reach back, shadow trees, container queries,
-    /// the root element changed, ...): the caller then resolves
-    /// everything with [`Stylist::resolve_with`].
+    /// change log does not reach back, the root element changed, `:has()`
+    /// in a shadow tree, ...): the caller then resolves everything with
+    /// [`Stylist::resolve_with`].
+    ///
+    /// Shadow trees: a change inside one restyles that subtree (in the
+    /// flat tree, so slotted elements inherit from their slots); changes
+    /// that can move light-DOM children between slots (a host's children
+    /// or their `slot` attributes, slots coming, going or renamed) and
+    /// changed rule maps of a shadow tree restyle the whole host.
+    /// Container queries: elements are restyled with the size containers
+    /// of their ancestors (sizes of the last layout); when sizes change
+    /// after a layout, [`Stylist::restyle_containers`] restyles what is
+    /// inside the containers that changed.
     pub fn resolve_incremental(
         &mut self,
         dom: &Dom,
@@ -1255,41 +1316,31 @@ impl Stylist {
         let Some(changes) = dom.changes_since(since) else {
             return fallback("the change log does not reach back");
         };
-        if changes.len() > MAX_INCREMENTAL_CHANGES
-            || !dom.contains(document)
-            || !matches!(dom.data(document), NodeData::Document(_))
-        {
+        if changes.len() > MAX_INCREMENTAL_CHANGES {
             return fallback("too many changes or not a document");
         }
-        if dom.has_shadow_roots() {
-            return fallback("shadow roots");
-        }
-        let root = dom.document_element(document)?;
-        if previous.root != Some(root) {
-            return fallback("new root element");
-        }
-        let quirks = dom.document_mode(document) == DocumentMode::Quirks;
-        let scripting = options
-            .scripting
-            .unwrap_or_else(|| dom.scripting_enabled(document));
-        let media = MediaContext {
-            device: *device,
-            scripting,
-        };
-        let data = self.collect(dom, document, &media, quirks);
-        if !previous
-            .cascade
-            .as_ref()
-            .is_some_and(|c| Arc::ptr_eq(c, &data))
-        {
-            return fallback("rule maps changed");
-        }
-        if data.has_container_rules {
-            return fallback("container rules");
-        }
-        let features = &data.features;
+        let env = self.incremental_env(dom, document, device, &options, previous)?;
+        let IncrementalEnv {
+            root,
+            data,
+            shadow,
+            features,
+            has_hosts,
+            ..
+        } = &env;
         let in_document =
             |n: NodeId| dom.contains(n) && dom.node_document(n) == document && dom.is_connected(n);
+        // A host whose light-DOM children may be distributed differently.
+        let host_of_slottable = |n: NodeId| dom.parent(n).filter(|&p| dom.shadow_root(p).is_some());
+        // The host of the shadow tree of slot `n`.
+        let host_of_slot = |n: NodeId| {
+            if dom.is_slot(n) {
+                dom.containing_shadow_root(n)
+                    .and_then(|r| dom.shadow_host(r))
+            } else {
+                None
+            }
+        };
         // The elements whose subtrees are restyled.
         let mut roots: Vec<NodeId> = Vec::new();
         let add_children = |p: NodeId, roots: &mut Vec<NodeId>| {
@@ -1300,6 +1351,9 @@ impl Stylist {
                 DomChange::Data(n) | DomChange::Inserted(n) => {
                     if !in_document(n) {
                         continue;
+                    }
+                    if let Some(h) = host_of_slottable(n).or_else(|| host_of_slot(n)) {
+                        roots.push(h);
                     }
                     if dom.element(n).is_some() {
                         roots.push(n);
@@ -1315,7 +1369,25 @@ impl Stylist {
                     }
                 }
                 DomChange::Children(p) => {
-                    if !in_document(p) || dom.element(p).is_none() {
+                    if !in_document(p) {
+                        continue;
+                    }
+                    if dom.shadow_root(p).is_some() {
+                        // Light-DOM children came or went.
+                        roots.push(p);
+                    } else if let Some(sr) = dom.containing_shadow_root(p)
+                        && let Some(h) = dom.shadow_host(sr)
+                        && dom.first_child(h).is_some()
+                    {
+                        // A slot may have been removed from the shadow tree.
+                        roots.push(h);
+                    } else if dom.is_shadow_root(p)
+                        && let Some(h) = dom.shadow_host(p)
+                    {
+                        // The shadow root's own children changed.
+                        roots.push(h);
+                    }
+                    if dom.element(p).is_none() {
                         continue;
                     }
                     if features.siblings {
@@ -1354,13 +1426,14 @@ impl Stylist {
             }
             roots.extend(extra);
         }
+        let quirks = dom.document_mode(document) == DocumentMode::Quirks;
         let mctx = MatchingContext::new(dom, quirks, options.state);
         let mut has_matches = previous.has_matches.clone();
-        if !features.has.is_empty() {
+        if !data.features.has.is_empty() {
             // The elements a `:has()` compound may match whose descendants
             // (or later siblings) changed: restyled where a compound's
             // match changed.
-            let has = &features.has;
+            let has = &data.features.has;
             let mut candidates = Vec::new();
             for &(_, change) in changes {
                 let (DomChange::Data(n) | DomChange::Inserted(n) | DomChange::Children(n)) = change;
@@ -1429,21 +1502,200 @@ impl Stylist {
                 .collect();
             roots.extend(extra);
         }
+        // Shadow trees whose rule maps changed (or that are new: attaching
+        // a shadow root is not in the change log).
+        for (sr, d) in shadow.iter() {
+            if previous.shadow.get(sr).is_none_or(|p| !Arc::ptr_eq(p, d))
+                && let Some(h) = dom.shadow_host(*sr)
+                && in_document(h)
+            {
+                roots.push(h);
+            }
+        }
+        if !has_hosts.is_empty() {
+            // `:has()` in shadow trees: the hosts around each change.
+            for &(_, change) in changes {
+                let (DomChange::Data(n) | DomChange::Inserted(n) | DomChange::Children(n)) = change;
+                if !in_document(n) {
+                    continue;
+                }
+                let mut at = Some(n);
+                for _ in 0..100_000 {
+                    let Some(a) = at else { break };
+                    if has_hosts.contains(&a) {
+                        roots.push(a);
+                    }
+                    at = dom.parent(a).or_else(|| dom.shadow_host(a));
+                }
+            }
+        }
+        if roots.contains(root) {
+            return fallback("the root element changed");
+        }
+        self.restyle_roots(dom, device, options, previous, env, has_matches, roots)
+    }
+
+    /// Restyles what is inside the size containers `containers` (whose
+    /// sizes changed since `previous` was resolved; `options` carry the new
+    /// sizes): their flat-tree descendants, whose `@container` rules and
+    /// `cq*` units may now resolve differently. `None` when this cannot be
+    /// done exactly (the caller resolves everything).
+    pub fn restyle_containers(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        device: &Device,
+        options: ResolveOptions<'_>,
+        previous: &ComputedStyles,
+        containers: &[NodeId],
+    ) -> Option<ComputedStyles> {
+        let env = self.incremental_env(dom, document, device, &options, previous)?;
+        if env.shadow.len() != previous.shadow.len()
+            || env
+                .shadow
+                .iter()
+                .any(|(r, d)| previous.shadow.get(r).is_none_or(|p| !Arc::ptr_eq(p, d)))
+        {
+            return fallback("shadow rule maps changed");
+        }
+        // (A container's own style does not depend on its size.)
+        let mut roots = Vec::new();
+        for &c in containers {
+            if !dom.contains(c) || !dom.is_connected(c) || previous.element_styles(c).is_none() {
+                continue;
+            }
+            roots.extend(
+                dom.flat_tree_children(c)
+                    .into_iter()
+                    .filter(|&k| dom.element(k).is_some()),
+            );
+        }
+        let has_matches = previous.has_matches.clone();
+        self.restyle_roots(dom, device, options, previous, env, has_matches, roots)
+    }
+
+    /// The checks and rule maps of an incremental restyle.
+    fn incremental_env(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        device: &Device,
+        options: &ResolveOptions<'_>,
+        previous: &ComputedStyles,
+    ) -> Option<IncrementalEnv> {
+        if !dom.contains(document) || !matches!(dom.data(document), NodeData::Document(_)) {
+            return fallback("too many changes or not a document");
+        }
+        let root = dom.document_element(document)?;
+        if previous.root != Some(root) {
+            return fallback("new root element");
+        }
+        let quirks = dom.document_mode(document) == DocumentMode::Quirks;
+        let scripting = options
+            .scripting
+            .unwrap_or_else(|| dom.scripting_enabled(document));
+        let media = MediaContext {
+            device: *device,
+            scripting,
+        };
+        let data = self.collect(dom, document, &media, quirks);
+        if !previous
+            .cascade
+            .as_ref()
+            .is_some_and(|c| Arc::ptr_eq(c, &data))
+        {
+            return fallback("rule maps changed");
+        }
+        let shadow = self.shadow_cascades(dom, document, &media, quirks);
+        let mut features = data.features.clone();
+        let mut has_hosts = std::collections::HashSet::new();
+        for (r, d) in shadow.iter() {
+            if !d.features.has.is_empty()
+                && let Some(h) = dom.shadow_host(*r)
+            {
+                has_hosts.insert(h);
+            }
+            features.siblings |= d.features.siblings;
+            features.empty |= d.features.empty;
+            features.dir |= d.features.dir;
+            features.validity |= d.features.validity;
+        }
+        Some(IncrementalEnv {
+            root,
+            quirks,
+            data,
+            shadow,
+            features,
+            has_hosts,
+        })
+    }
+
+    /// Restyles the subtrees (in the flat tree) of `roots`, starting from
+    /// `previous`.
+    #[allow(clippy::too_many_arguments)]
+    fn restyle_roots(
+        &mut self,
+        dom: &Dom,
+        device: &Device,
+        options: ResolveOptions<'_>,
+        previous: &ComputedStyles,
+        env: IncrementalEnv,
+        has_matches: Arc<HasMatches>,
+        mut roots: Vec<NodeId>,
+    ) -> Option<ComputedStyles> {
+        let IncrementalEnv {
+            root,
+            quirks,
+            data,
+            shadow,
+            ..
+        } = env;
+        if dom.has_shadow_roots() {
+            // A subtree of a shadow tree with slots of that tree: elements
+            // assigned to them are outside the subtree in the DOM, and must
+            // lose their styles if they leave it. Restyle the host instead.
+            for r in &mut roots {
+                for _ in 0..64 {
+                    let Some(h) = dom
+                        .containing_shadow_root(*r)
+                        .and_then(|sr| dom.shadow_host(sr))
+                    else {
+                        break;
+                    };
+                    if dom.descendants(*r).any(|d| dom.is_slot(d)) || dom.is_slot(*r) {
+                        *r = h;
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
         if roots.contains(&root) {
             return fallback("the root element changed");
         }
+        // Flat-tree ancestors (`None`: not in the flat tree).
+        let mut seen = std::collections::HashSet::new();
+        roots.retain(|&r| seen.insert(r));
+        let ancestry: Vec<(NodeId, Option<Vec<NodeId>>)> =
+            roots.iter().map(|&r| (r, flat_ancestors(dom, r))).collect();
         // Outermost roots only.
         let set: std::collections::HashSet<NodeId> = roots.iter().copied().collect();
-        let mut seen = std::collections::HashSet::new();
-        roots.retain(|&r| seen.insert(r) && !dom.ancestors(r).any(|a| set.contains(&a)));
+        let ancestry: Vec<(NodeId, Option<Vec<NodeId>>)> = ancestry
+            .into_iter()
+            .filter(|(_, a)| {
+                a.as_ref()
+                    .is_none_or(|a| !a.iter().any(|x| set.contains(x)))
+            })
+            .collect();
 
+        let mctx = MatchingContext::new(dom, quirks, options.state);
         let mut out = previous.clone();
         out.cascade = Some(data.clone());
         out.has_matches = has_matches;
+        out.shadow = shadow.clone();
         let root_style = out.element_styles(root)?.primary.clone();
         let root_font = root_style.font.size;
         let ctx_root = (root_font, root_style.line_height_px(root_font * 1.2));
-        let shadow: HashMap<NodeId, CascadeData> = HashMap::new();
         let mut resolver = Resolver {
             stylist: self,
             shadow: &shadow,
@@ -1457,19 +1709,32 @@ impl Stylist {
             container_sizes: options.container_sizes,
             containers: Vec::new(),
         };
+        let remove_subtree = |out: &mut ComputedStyles, r: NodeId| {
+            if dom.has_shadow_roots() {
+                for d in dom.shadow_including_descendants(r) {
+                    out.remove(d);
+                }
+            } else {
+                for d in dom.descendants(r) {
+                    out.remove(d);
+                }
+                out.remove(r);
+            }
+        };
         // Check every root before changing anything.
         let mut work: Vec<(NodeId, Vec<NodeId>)> = Vec::new();
-        for r in roots {
-            let ancestors: Vec<NodeId> = dom
-                .ancestors(r)
-                .filter(|&a| dom.element(a).is_some())
-                .collect();
+        for (r, ancestors) in ancestry {
+            let Some(ancestors) = ancestors else {
+                // Not in the flat tree (an unassigned light-DOM child): no
+                // styles.
+                remove_subtree(&mut out, r);
+                continue;
+            };
             let mut hidden = false;
             for &a in &ancestors {
-                let styles = out.element_styles(a)?;
-                if styles.primary.container.ty.is_container() {
-                    return fallback("inside a size container");
-                }
+                let Some(styles) = out.element_styles(a) else {
+                    return fallback("an ancestor without styles");
+                };
                 if styles.primary.display == Display::None {
                     hidden = true;
                 }
@@ -1482,10 +1747,7 @@ impl Stylist {
                 if svg(r) || dom.descendants(r).any(svg) {
                     return fallback("SVG in a hidden subtree");
                 }
-                for d in dom.descendants(r) {
-                    out.remove(d);
-                }
-                out.remove(r);
+                remove_subtree(&mut out, r);
                 continue;
             }
             work.push((r, ancestors));
@@ -1494,6 +1756,14 @@ impl Stylist {
             t.borrow_mut().begin_resolve();
         }
         for (r, ancestors) in work {
+            // The size containers around the subtree, outermost first.
+            resolver.containers.clear();
+            for &a in ancestors.iter().rev() {
+                if let Some(s) = out.element_styles(a) {
+                    let style = s.primary.clone();
+                    resolver.enter_container(a, &style);
+                }
+            }
             resolver.restyle_subtree(r, &ancestors, &mut out, ctx_root);
         }
         out.distinct_styles = out.distinct_styles.max(resolver.share.len());
@@ -1507,6 +1777,41 @@ impl Stylist {
     }
 }
 
+/// What [`Stylist::incremental_env`] found.
+struct IncrementalEnv {
+    root: NodeId,
+    quirks: bool,
+    data: Arc<CascadeData>,
+    shadow: Arc<ShadowCascades>,
+    /// The document's and the shadow trees' selector features together
+    /// (`has` is the document's; see `has_hosts`).
+    features: SelectorFeatures,
+    /// Hosts whose shadow tree has `:has()` rules: any change inside them
+    /// (shadow tree or light DOM) restyles the whole host.
+    has_hosts: std::collections::HashSet<NodeId>,
+}
+
+/// The flat-tree ancestor elements of `n`, nearest first (the parents its
+/// styles inherit from), or `None` if `n` is not in the flat tree of its
+/// document (an unassigned light-DOM child, fallback content of a slot
+/// with assigned nodes, or a disconnected node).
+fn flat_ancestors(dom: &Dom, n: NodeId) -> Option<Vec<NodeId>> {
+    let mut out = Vec::new();
+    let mut cur = n;
+    for _ in 0..100_000 {
+        match dom.flat_tree_parent(cur) {
+            Some(p) => {
+                if dom.element(p).is_some() {
+                    out.push(p);
+                }
+                cur = p;
+            }
+            None => return matches!(dom.data(cur), NodeData::Document(_)).then_some(out),
+        }
+    }
+    None
+}
+
 /// Sharing key: parent style, root flag, custom properties and matched blocks.
 type ShareKey = (usize, usize, bool, usize, Vec<(usize, bool, CascadeKey)>);
 
@@ -1514,7 +1819,7 @@ struct Resolver<'a, 'd> {
     stylist: &'a mut Stylist,
     data: &'a CascadeData,
     /// Rule maps of the shadow trees, by shadow root.
-    shadow: &'a HashMap<NodeId, CascadeData>,
+    shadow: &'a ShadowCascades,
     mctx: &'a MatchingContext<'d>,
     device: &'a Device,
     filter: AncestorFilter,
@@ -1693,10 +1998,16 @@ impl<'a> Resolver<'a, '_> {
         }
         // The old styles of the subtree go: elements that are no longer
         // rendered must not keep them.
-        for d in dom.descendants(start) {
-            out.remove(d);
+        if dom.has_shadow_roots() {
+            for d in dom.shadow_including_descendants(start) {
+                out.remove(d);
+            }
+        } else {
+            for d in dom.descendants(start) {
+                out.remove(d);
+            }
+            out.remove(start);
         }
-        out.remove(start);
         let mut stack: Vec<(NodeId, Arc<ComputedValues>, Arc<CustomProperties>, Kids)> = Vec::new();
         let mut pending = Some((start, parent_style, parent_custom));
         loop {
@@ -1711,6 +2022,9 @@ impl<'a> Resolver<'a, '_> {
                         displays.pop();
                         if let Some(e) = dom.element(element) {
                             self.filter.pop(e);
+                        }
+                        if self.containers.last().is_some_and(|c| c.element == element) {
+                            self.containers.pop();
                         }
                         continue;
                     };
@@ -1750,6 +2064,7 @@ impl<'a> Resolver<'a, '_> {
                     custom.clone(),
                     Kids::of(dom, child),
                 ));
+                self.enter_container(child, &styles.primary);
             }
             out.insert(child, styles, custom);
         }
@@ -1873,7 +2188,7 @@ impl<'a> Resolver<'a, '_> {
         'a: 'm,
     {
         let data: &'a CascadeData = self.data;
-        let shadow: &'a HashMap<NodeId, CascadeData> = self.shadow;
+        let shadow: &'a ShadowCascades = self.shadow;
         let dom = self.mctx.dom;
         if shadow.is_empty() {
             self.collect_scoped(&data.primary, element, e, out, false, 0);
@@ -1930,7 +2245,7 @@ impl<'a> Resolver<'a, '_> {
     ) where
         'a: 'm,
     {
-        let shadow: &'a HashMap<NodeId, CascadeData> = self.shadow;
+        let shadow: &'a ShadowCascades = self.shadow;
         if shadow.is_empty() {
             self.collect_scoped(doc_map, element, e, out, false, 0);
             return;
@@ -2028,7 +2343,7 @@ impl<'a> Resolver<'a, '_> {
     ) -> Vec<&'a DeclarationBlock> {
         let mut out = Vec::new();
         let data: &'a CascadeData = self.data;
-        let shadow: &'a HashMap<NodeId, CascadeData> = self.shadow;
+        let shadow: &'a ShadowCascades = self.shadow;
         let shadow_root = self.mctx.dom.containing_shadow_root(element);
         for anim in style.animations.animations() {
             let Some(offset) = anim.final_offset() else {

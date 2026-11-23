@@ -1869,3 +1869,239 @@ fn custom_properties_share_their_base() {
     names.sort_unstable();
     assert!(names.contains(&"--new") && !names.contains(&"--v2"));
 }
+
+/// A document whose `#host` gets a shadow tree parsed from `shadow`.
+fn shadow_doc(html: &str, shadow: &str) -> (Dom, NodeId) {
+    let (mut dom, d) = doc(html);
+    let host = by_id(&dom, d, "host");
+    let root = dom.attach_shadow_root(
+        host,
+        rustomium_dom::ShadowRootData::new(host, rustomium_dom::ShadowRootMode::Open),
+    );
+    let frag = rustomium_dom::parse_fragment(&mut dom, host, shadow);
+    let kids: Vec<NodeId> = dom.children(frag).collect();
+    for k in kids {
+        dom.append_child(root, k).unwrap();
+    }
+    (dom, d)
+}
+
+fn shadow_id(dom: &Dom, d: NodeId, id: &str) -> NodeId {
+    dom.shadow_including_descendants(d)
+        .into_iter()
+        .find(|&n| dom.element(n).and_then(|e| e.attribute("id")) == Some(id))
+        .unwrap_or_else(|| panic!("no #{id}"))
+}
+
+/// Like [`check_incremental`] for documents with shadow trees (and
+/// container sizes): compares every element of the flat tree.
+fn check_incremental_with(
+    (mut dom, d): (Dom, NodeId),
+    sizes: &HashMap<NodeId, (f32, f32)>,
+    change: impl FnOnce(&mut Dom, NodeId),
+    what: &str,
+) {
+    let opts = || ResolveOptions {
+        container_sizes: Some(sizes),
+        ..ResolveOptions::default()
+    };
+    let mut stylist = Stylist::new();
+    let before = stylist.resolve_with(&dom, d, &DEVICE, opts());
+    let since = dom.version();
+    change(&mut dom, d);
+    let incremental = stylist
+        .resolve_incremental(&dom, d, &DEVICE, opts(), &before, since)
+        .unwrap_or_else(|| panic!("not incremental: {what}"));
+    let full = Stylist::new().resolve_with(&dom, d, &DEVICE, opts());
+    for n in dom.shadow_including_descendants(d) {
+        if let Some(e) = dom.element(n) {
+            assert!(
+                incremental.element_styles(n) == full.element_styles(n),
+                "{what}: <{}> {:?} differs (incremental {}, full {})",
+                e.local_name,
+                e.attribute("id"),
+                incremental.element_styles(n).is_some(),
+                full.element_styles(n).is_some()
+            );
+        }
+    }
+}
+
+use std::collections::HashMap;
+
+const HOST: &str = "<style>.big { font-size: 30px } #host { color: rgb(1, 2, 3) }</style><div id=host><span id=l1 slot=a>one</span><span id=l2>two</span><b id=l3 slot=nowhere>x</b></div><p id=after>after</p>";
+const SHADOW: &str = "<style>:host(.on) { margin-left: 7px } ::slotted(span) { color: red } ::slotted([slot=a]) { font-weight: bold } slot { display: block } .x { padding-left: 3px } p + p { color: blue }</style><p id=sp>shadow</p><slot name=a id=sa></slot><div id=wrap><slot id=sd><i id=fb>fallback</i></slot></div>";
+
+#[test]
+fn incremental_restyles_in_shadow_trees() {
+    let none = HashMap::new();
+    {
+        // The shadow tree's rules apply (so the cases below test something).
+        let (dom, d) = shadow_doc(HOST, SHADOW);
+        let s = Stylist::new().resolve(&dom, d, &DEVICE);
+        let l1 = by_id(&dom, d, "l1");
+        assert!(close(
+            s.element_styles(l1).unwrap().primary.color,
+            rgb(255, 0, 0)
+        ));
+        let fb = shadow_id(&dom, d, "fb");
+        assert!(
+            s.element_styles(fb).is_none(),
+            "fallback of a slot with assigned nodes"
+        );
+        let l3 = by_id(&dom, d, "l3");
+        assert!(s.element_styles(l3).is_none(), "unassigned light child");
+    }
+    type Change = Box<dyn FnOnce(&mut Dom, NodeId)>;
+    let cases: Vec<(&str, Change)> = vec![
+        (
+            "attribute in a shadow tree",
+            Box::new(|dom, d| {
+                let sp = shadow_id(dom, d, "sp");
+                dom.set_attribute(sp, "class", "x");
+            }),
+        ),
+        (
+            ":host() class",
+            Box::new(|dom, d| {
+                let h = by_id(dom, d, "host");
+                dom.set_attribute(h, "class", "on big");
+            }),
+        ),
+        (
+            "light child moved to another slot",
+            Box::new(|dom, d| {
+                let l2 = by_id(dom, d, "l2");
+                dom.set_attribute(l2, "slot", "a");
+            }),
+        ),
+        (
+            "light child assigned from nowhere",
+            Box::new(|dom, d| {
+                let l3 = by_id(dom, d, "l3");
+                dom.remove_attribute(l3, "slot");
+            }),
+        ),
+        (
+            "light children removed (fallback shows)",
+            Box::new(|dom, d| {
+                let l2 = by_id(dom, d, "l2");
+                dom.remove(l2);
+                let l3 = by_id(dom, d, "l3");
+                dom.remove(l3);
+            }),
+        ),
+        (
+            "light child inserted",
+            Box::new(|dom, d| {
+                let h = by_id(dom, d, "host");
+                let s = element(dom, d, "span", &[("slot", "a"), ("class", "x")]);
+                dom.append_child(h, s).unwrap();
+            }),
+        ),
+        (
+            "slot renamed",
+            Box::new(|dom, d| {
+                let sa = shadow_id(dom, d, "sa");
+                dom.set_attribute(sa, "name", "b");
+            }),
+        ),
+        (
+            "slot removed",
+            Box::new(|dom, d| {
+                let sa = shadow_id(dom, d, "sa");
+                dom.remove(sa);
+            }),
+        ),
+        (
+            "element inserted in a shadow tree (sibling selector)",
+            Box::new(|dom, d| {
+                let sp = shadow_id(dom, d, "sp");
+                let root = dom.parent(sp).unwrap();
+                let p = element(dom, d, "p", &[]);
+                dom.insert_before(root, p, dom.next_sibling(sp)).unwrap();
+            }),
+        ),
+        (
+            "outside the host",
+            Box::new(|dom, d| {
+                let a = by_id(dom, d, "after");
+                dom.set_attribute(a, "class", "big");
+            }),
+        ),
+    ];
+    for (what, change) in cases {
+        check_incremental_with(shadow_doc(HOST, SHADOW), &none, change, what);
+    }
+}
+
+#[test]
+fn incremental_restyles_with_container_queries() {
+    let html = "<style>.c { container-type: inline-size } @container (min-width: 300px) { .i { color: red; padding-left: 4px } } .i { width: 50cqw } .x .i { margin-left: 2px }</style><div id=c class=c><p id=i class=i>x</p><div id=n class=c><p id=j class=i>y</p></div></div><p id=o class=i>o</p>";
+    let (dom, d) = doc(html);
+    let mut sizes = HashMap::new();
+    sizes.insert(by_id(&dom, d, "c"), (400.0, 0.0));
+    sizes.insert(by_id(&dom, d, "n"), (200.0, 0.0));
+    check_incremental_with(
+        doc(html),
+        &sizes,
+        |dom, d| {
+            let c = by_id(dom, d, "c");
+            dom.set_attribute(c, "class", "c x");
+            let j = by_id(dom, d, "j");
+            dom.set_attribute(j, "class", "i x");
+        },
+        "changes inside size containers",
+    );
+    // Container sizes change after a layout: only inside those containers.
+    let (dom, d) = doc(html);
+    let mut stylist = Stylist::new();
+    let opts = |s| ResolveOptions {
+        container_sizes: Some(s),
+        ..ResolveOptions::default()
+    };
+    let before = stylist.resolve_with(&dom, d, &DEVICE, opts(&sizes));
+    let mut resized = sizes.clone();
+    let n = by_id(&dom, d, "n");
+    resized.insert(n, (350.0, 0.0));
+    let restyled = stylist
+        .restyle_containers(&dom, d, &DEVICE, opts(&resized), &before, &[n])
+        .expect("incremental");
+    let full = Stylist::new().resolve_with(&dom, d, &DEVICE, opts(&resized));
+    for id in ["c", "i", "n", "j", "o"] {
+        let e = by_id(&dom, d, id);
+        assert!(
+            restyled.element_styles(e) == full.element_styles(e),
+            "#{id}"
+        );
+    }
+    let j = by_id(&dom, d, "j");
+    assert_ne!(
+        before.element_styles(j).unwrap().primary.padding.left.px,
+        restyled.element_styles(j).unwrap().primary.padding.left.px
+    );
+}
+
+#[test]
+fn incremental_restyles_with_has_in_shadow_trees() {
+    let none = HashMap::new();
+    let shadow = "<style>#wrap:has(.x) { color: green } :host(:has(.on)) { margin-left: 5px } slot { display: block }</style><div id=wrap><p id=sp>s</p></div><slot></slot>";
+    check_incremental_with(
+        shadow_doc(HOST, shadow),
+        &none,
+        |dom, d| {
+            let sp = shadow_id(dom, d, "sp");
+            dom.set_attribute(sp, "class", "x");
+        },
+        ":has() inside a shadow tree",
+    );
+    check_incremental_with(
+        shadow_doc(HOST, shadow),
+        &none,
+        |dom, d| {
+            let l1 = by_id(dom, d, "l1");
+            dom.set_attribute(l1, "class", "on");
+        },
+        ":host(:has()) and a light-DOM change",
+    );
+}

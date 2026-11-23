@@ -217,6 +217,8 @@ pub struct FontContext {
     char_fallbacks: HashMap<CharFallbackKey, Option<Font>>,
     next_id: u64,
     web: WebFonts,
+    /// Bumped whenever the available fonts change (see [`FontContext::generation`]).
+    generation: u64,
 }
 
 /// Web fonts registered for the current document (see
@@ -277,6 +279,7 @@ impl FontContext {
             char_fallbacks: HashMap::new(),
             next_id: 1,
             web: WebFonts::default(),
+            generation: 0,
         }
     }
 
@@ -293,6 +296,12 @@ impl FontContext {
     /// Where this context gets fonts from.
     pub fn source(&self) -> FontSource {
         self.source
+    }
+
+    /// A counter that changes whenever fonts are registered or removed, so
+    /// text shaped before may shape differently now (layout caches compare it).
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// Registers the faces in `data` (a TrueType/OpenType font or
@@ -377,6 +386,7 @@ impl FontContext {
         self.stacks.clear();
         self.fallbacks.clear();
         self.char_fallbacks.clear();
+        self.generation += 1;
         Ok(names)
     }
 
@@ -505,6 +515,7 @@ impl FontContext {
         self.stacks.clear();
         self.fallbacks.clear();
         self.char_fallbacks.clear();
+        self.generation += 1;
         Ok(())
     }
 
@@ -519,6 +530,7 @@ impl FontContext {
         self.stacks.clear();
         self.fallbacks.clear();
         self.char_fallbacks.clear();
+        self.generation += 1;
     }
 
     /// Whether a web font is registered for the CSS family `family`.
