@@ -11,11 +11,12 @@
 //! Tests using proposals the parser intentionally does not implement are
 //! skipped (see [`UNSUPPORTED_SYNTAX_FEATURES`]).
 //!
-//! `--jit` runs every test with the baseline JIT on, `--jit-threshold <n>`
-//! sets its tier-up threshold (`0` compiles every function on its first
-//! call, the most thorough setting for conformance). Without them the
-//! `OXJS_JIT` / `OXJS_JIT_THRESHOLD` environment variables decide (default:
-//! interpreter only). The expectations are the same for both.
+//! `--jit` runs every test with the baseline JIT on, `--no-jit` with the
+//! interpreter only, `--jit-threshold <n>` sets the JIT's tier-up threshold
+//! (`0` compiles every function on its first call, synchronously, the most
+//! thorough setting for conformance). Without them the `OXJS_JIT` /
+//! `OXJS_JIT_THRESHOLD` environment variables decide (default: JIT on, as
+//! in oxide-js). The expectations are the same for all.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

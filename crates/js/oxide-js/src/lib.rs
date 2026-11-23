@@ -103,9 +103,13 @@
 //!   `toLocale*` methods fall back to their locale-independent forms.
 //! * `temporal` (default): the `Temporal` global.
 //! * `serde_json`: `Value::from_json` / `Value::to_json` (`serde_json::Value` conversions).
-//! * `jit`: the Cranelift baseline JIT (`oxide-js-jit`, x86-64 and AArch64),
-//!   off unless enabled with [`RuntimeBuilder::jit`] or `OXJS_JIT=1`. It is
-//!   the only part of the engine with `unsafe` code.
+//! * `jit` (default): the Cranelift baseline JIT (`oxide-js-jit`, x86-64
+//!   and AArch64). Hot functions are compiled on a background thread and
+//!   then run as machine code. On unless turned off with
+//!   [`RuntimeBuilder::jit`]`(false)`, [`Runtime::set_jit`] or `OXJS_JIT=0`
+//!   (other hosts, and processes that may not create executable memory,
+//!   always interpret). It is the only part of the engine with `unsafe`
+//!   code.
 //!
 //! Without both `intl` and `temporal` there is no IANA time zone database:
 //! `Date` uses UTC (or an offset zone set with [`set_default_time_zone`]).

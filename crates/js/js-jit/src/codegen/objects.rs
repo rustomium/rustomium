@@ -159,61 +159,70 @@ impl Tx<'_, '_> {
     }
 
     /// `GetNamed`: inline own data property, then the fast helper, then
-    /// the VM. Returns false if compiled code cannot read objects.
+    /// the VM. Returns false if compiled code cannot read objects (or the
+    /// site only ever reaches the VM).
     pub(super) fn get_named_inline(&mut self, pc: usize, obj: u32, name: u32, ic: u32) -> bool {
-        let (Some(o), Some(site)) = (self.obj, self.code.ics.get(ic as usize)) else {
-            return false;
-        };
-        let site_addr = std::ptr::from_ref(site) as i64;
-        let site = self.b.ins().iconst(PTR, site_addr);
-        let fast = self.cold_block();
-        let ra = self.reg_addr(obj);
-        let va = self.own_data_slot(&o, ra, site, fast);
-        let acc = self.acc_addr();
-        self.copy(acc, va);
-        self.next(pc);
-        self.b.switch_to_block(fast);
-        let vm_path = self.cold_block();
-        let ra = self.reg_addr(obj);
-        let site = self.b.ins().iconst(PTR, site_addr);
-        self.fast_helper(pc, self.helpers.get_named_fast, ra, site, vm_path);
-        self.b.switch_to_block(vm_path);
-        self.prop(pc, self.helpers.get_named, obj, name, ic);
-        true
+        self.named_tiers(pc, obj, name, ic, false)
     }
 
     /// `SetNamed`: inline own data property, then the fast helper, then
     /// the VM.
     pub(super) fn set_named_inline(&mut self, pc: usize, obj: u32, name: u32, ic: u32) -> bool {
-        let (Some(o), Some(site)) = (self.obj, self.code.ics.get(ic as usize)) else {
+        self.named_tiers(pc, obj, name, ic, true)
+    }
+
+    /// The tiers of a named property access, chosen by what the site
+    /// cached while the code was interpreted (the interpreter has run it
+    /// hundreds of times by then): the inline path only for own data
+    /// properties (or a site not reached yet), the fast helper unless the
+    /// site resolves to an accessor or a missing property (the VM handles
+    /// those either way, so the other tiers would only cost time and code
+    /// size). The site may change later; every tier stays correct, only
+    /// slower than it could be.
+    fn named_tiers(&mut self, pc: usize, obj: u32, name: u32, ic: u32, store: bool) -> bool {
+        let (Some(o), Some(site_addr)) = (self.obj, self.code.ic_addr(ic)) else {
             return false;
         };
-        let site_addr = std::ptr::from_ref(site) as i64;
-        let site = self.b.ins().iconst(PTR, site_addr);
-        let fast = self.cold_block();
-        let ra = self.reg_addr(obj);
-        let va = self.own_data_slot(&o, ra, site, fast);
-        let acc = self.acc_addr();
-        self.copy(va, acc);
-        self.next(pc);
-        self.b.switch_to_block(fast);
+        let k = self.code.ic_kind(ic);
+        if matches!(k, kind::OWN_ACCESSOR | kind::PROTO_ACCESSOR | kind::MISSING) {
+            return false;
+        }
+        if matches!(k, kind::OWN_DATA | kind::EMPTY) {
+            let site = self.b.ins().iconst(PTR, site_addr);
+            let fast = self.cold_block();
+            let ra = self.reg_addr(obj);
+            let va = self.own_data_slot(&o, ra, site, fast);
+            let acc = self.acc_addr();
+            if store {
+                self.copy(va, acc);
+            } else {
+                self.copy(acc, va);
+            }
+            self.next(pc);
+            self.b.switch_to_block(fast);
+        }
         let vm_path = self.cold_block();
         let ra = self.reg_addr(obj);
         let site = self.b.ins().iconst(PTR, site_addr);
-        self.fast_helper(pc, self.helpers.set_named_fast, ra, site, vm_path);
+        let (fast, slow) = if store {
+            (self.helpers.set_named_fast, self.helpers.set_named)
+        } else {
+            (self.helpers.get_named_fast, self.helpers.get_named)
+        };
+        self.fast_helper(pc, fast, ra, site, vm_path);
         self.b.switch_to_block(vm_path);
-        self.prop(pc, self.helpers.set_named, obj, name, ic);
+        self.prop(pc, slow, obj, name, ic);
         true
     }
 
     /// `LdaGlobal` / `StaGlobal`: a site hit through fast helper `addr`;
     /// the code emitted after this (the VM helper) runs on a miss.
     pub(super) fn global_fast(&mut self, pc: usize, addr: i64, ic: u32) {
-        let Some(site) = self.code.ics.get(ic as usize) else {
+        let Some(site) = self.code.ic_addr(ic) else {
             return;
         };
         let vm_path = self.cold_block();
-        let site = self.b.ins().iconst(PTR, std::ptr::from_ref(site) as i64);
+        let site = self.b.ins().iconst(PTR, site);
         let none = self.b.ins().iconst(PTR, 0);
         self.fast_helper(pc, addr, site, none, vm_path);
         self.b.switch_to_block(vm_path);

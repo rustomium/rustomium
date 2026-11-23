@@ -80,6 +80,25 @@ use rustomium_dom::{Dom, NodeId};
 pub use loader::FetchId;
 use loader::Shared;
 
+/// Set when the baseline JIT is turned off for this process (see
+/// [`set_jit_enabled`]).
+static JIT_OFF: AtomicBool = AtomicBool::new(false);
+
+/// Turns oxide-js's baseline JIT on (the default) or off for the page and
+/// worker runtimes created from now on (`--no-jit`, the `javascript_jit`
+/// preference). With it on, the engine still honours `OXJS_JIT=0` from
+/// the environment, and interprets where the JIT is unavailable (other
+/// CPUs, or a process that may not create executable memory).
+pub fn set_jit_enabled(on: bool) {
+    JIT_OFF.store(!on, Ordering::Relaxed);
+}
+
+/// Whether new page runtimes may use the baseline JIT (see
+/// [`set_jit_enabled`]).
+pub fn jit_enabled() -> bool {
+    !JIT_OFF.load(Ordering::Relaxed)
+}
+
 /// The result of a fetch request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FetchResponse {
@@ -414,7 +433,11 @@ impl Page {
     }
 
     fn new_with(options: PageOptions, worker: bool) -> Page {
-        let mut rt = Runtime::new_bare();
+        let mut builder = Runtime::builder().print(false);
+        if !jit_enabled() {
+            builder = builder.jit(false);
+        }
+        let mut rt = builder.build();
         let mut dom = Dom::new();
         let document = dom.create_document();
         if let Some(d) = dom.document_data_mut(document) {
@@ -507,6 +530,11 @@ impl Page {
     /// budget. Tools use it to bound a page's wall-clock time.
     pub fn interrupt_handle(&self) -> Arc<AtomicBool> {
         self.rt.interrupt_handle()
+    }
+
+    /// Whether this page's scripts may be compiled by the baseline JIT.
+    pub fn jit_enabled(&self) -> bool {
+        self.rt.jit_enabled()
     }
 
     /// Bounds every task (each entry point: parsing a chunk, a timer, an

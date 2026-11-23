@@ -25,3 +25,6 @@ seccompiler.workspace = true
 
 [dev-dependencies]
 serde.workspace = true
+# The escape tests check that sandboxed renderers can still run the
+# JavaScript JIT's generated code (executable memory).
+oxide-js-jit.workspace = true

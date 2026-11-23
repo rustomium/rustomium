@@ -34,6 +34,13 @@
 //!   a throw. The interpreter then performs the frame change or the
 //!   unwinding and re-enters compiled code (of the callee, the caller or
 //!   the handler) at the right pc.
+//! * **Background compilation.** With [`Jit::set_background`] (what
+//!   [`install`] does for a non-zero threshold), a hot code block is
+//!   copied into a `Send` snapshot and translated and compiled on worker
+//!   threads shared by the process (the `worker` module); the interpreter
+//!   keeps running it until [`JitBackend::ready`] says the machine code is
+//!   installed. Calls from compiled code to code that is not compiled run
+//!   in a nested interpreter loop, so the caller stays compiled.
 //! * **Safepoints and steps.** Compiled code charges the step budget for
 //!   every instruction it runs (once per straight-line run), the budget is
 //!   shared by all compiled activations, and when it runs out at a loop
@@ -53,19 +60,27 @@
 
 mod codegen;
 mod rt;
+mod worker;
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc;
 
 use cranelift_codegen::isa::{CallConv, OwnedTargetIsa};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::FunctionBuilderContext;
 use cranelift_jit::{JITBuilder, JITModule};
-use cranelift_module::Module;
+use cranelift_module::{FuncId, Module};
 use oxide_js_bytecode::code::CodeBlock;
 use oxide_js_vm::Vm;
 pub use oxide_js_vm::jit::{DEFAULT_THRESHOLD, JitBackend};
+
+/// The code generator of a [`Jit`] and its calling convention.
+struct Module_ {
+    module: JITModule,
+    call_conv: CallConv,
+}
 
 /// The next backend id (0 and `u32::MAX` are reserved).
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
@@ -80,13 +95,27 @@ pub struct Jit {
 }
 
 struct Inner {
-    module: JITModule,
+    /// The code generator and executable memory, created by the first
+    /// compilation (most runtimes never compile anything); `Err` if that
+    /// failed (the process may not run generated code).
+    module: Option<Result<Module_, ()>>,
     ctx: cranelift_codegen::Context,
     fctx: FunctionBuilderContext,
-    call_conv: CallConv,
     helpers: rt::Helpers,
-    /// Entry points of the compiled functions.
+    /// Entry points of the compiled functions (null while a function is
+    /// being compiled in the background, or if that failed).
     funcs: Vec<*const u8>,
+    /// Module ids of the functions (to define background results).
+    ids: Vec<FuncId>,
+    /// Compile in the background (see [`Jit::set_background`]).
+    background: bool,
+    /// Functions submitted to the background compiler and not back yet.
+    pending: usize,
+    /// Functions whose background compilation failed.
+    failed: Vec<bool>,
+    /// Results of background compilations.
+    done_tx: mpsc::Sender<worker::Done>,
+    done_rx: mpsc::Receiver<worker::Done>,
     /// How compiled code reads objects in place (see [`rt::probe`]).
     layout: Option<Box<rt::ObjLayout>>,
     /// Constant pools of the compiled functions (compiled code embeds
@@ -113,6 +142,10 @@ pub struct JitStats {
     pub functions: usize,
     /// Bytecode instructions compiled.
     pub instructions: usize,
+    /// Code blocks whose machine code is installed (fewer than
+    /// `functions` while background compilations are outstanding or if
+    /// some failed).
+    pub ready: usize,
 }
 
 fn host_isa() -> Option<OwnedTargetIsa> {
@@ -137,28 +170,71 @@ fn host_isa() -> Option<OwnedTargetIsa> {
     isa.finish(settings::Flags::new(flags)).ok()
 }
 
+/// Whether this process may create and run machine code (checked once by
+/// compiling and running a tiny function). A sandbox or code-signing
+/// policy can forbid executable memory (Windows "arbitrary code guard",
+/// macOS hardened runtime without the JIT entitlement, SELinux
+/// `execmem`); the engine then interprets.
+fn exec_memory_works() -> bool {
+    static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OK.get_or_init(|| {
+        std::panic::catch_unwind(probe_exec_memory)
+            .ok()
+            .flatten()
+            .unwrap_or(false)
+    })
+}
+
+fn probe_exec_memory() -> Option<bool> {
+    use cranelift_codegen::ir::{AbiParam, InstBuilder, Signature, types};
+    let isa = host_isa()?;
+    let mut sig = Signature::new(isa.default_call_conv());
+    sig.returns.push(AbiParam::new(types::I64));
+    let mut module = JITModule::new(JITBuilder::with_isa(
+        isa,
+        cranelift_module::default_libcall_names(),
+    ));
+    let id = module.declare_anonymous_function(&sig).ok()?;
+    let mut ctx = module.make_context();
+    ctx.func.signature = sig;
+    let config = module.target_config();
+    let mut fctx = FunctionBuilderContext::new();
+    let mut b = cranelift_frontend::FunctionBuilder::new(&mut ctx.func, &mut fctx);
+    let block = b.create_block();
+    b.switch_to_block(block);
+    b.seal_block(block);
+    let v = b.ins().iconst(types::I64, 42);
+    b.ins().return_(&[v]);
+    b.finalize(config);
+    let defined =
+        module.define_function(id, &mut ctx).is_ok() && module.finalize_definitions().is_ok();
+    let ok = defined && rt::run_probe(module.get_finalized_function(id)) == 42;
+    rt::free(module);
+    Some(ok)
+}
+
 impl Jit {
-    /// A JIT for the host machine, or `None` if the host is not supported.
+    /// A JIT for the host machine, or `None` if the host is not supported
+    /// (or the process may not run generated code).
     pub fn new() -> Option<Jit> {
-        if !rt::layout_ok() {
+        if !cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) || !rt::layout_ok() {
             return None;
         }
-        let isa = host_isa()?;
-        let call_conv = isa.default_call_conv();
-        let module = JITModule::new(JITBuilder::with_isa(
-            isa,
-            cranelift_module::default_libcall_names(),
-        ));
-        let ctx = module.make_context();
+        let (done_tx, done_rx) = mpsc::channel();
         Some(Jit {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             inner: RefCell::new(Some(Inner {
-                module,
-                ctx,
+                module: None,
+                ctx: cranelift_codegen::Context::new(),
                 fctx: FunctionBuilderContext::new(),
-                call_conv,
                 helpers: rt::Helpers::new(),
                 funcs: Vec::new(),
+                ids: Vec::new(),
+                background: false,
+                pending: 0,
+                failed: Vec::new(),
+                done_tx,
+                done_rx,
                 pools: Vec::new(),
                 layout: None,
                 insns: 0,
@@ -181,12 +257,25 @@ impl Jit {
         i.layout.is_some()
     }
 
+    /// Whether hot code is compiled on a background thread (the default of
+    /// [`install`] with a non-zero threshold): the interpreter keeps
+    /// running the code until its machine code is ready, so compilation
+    /// never stalls the thread running JavaScript. Off by default for a
+    /// [`Jit::new`] (code runs compiled as soon as it is hot, as tests
+    /// expect).
+    pub fn set_background(&self, on: bool) {
+        if let Some(i) = self.inner.borrow_mut().as_mut() {
+            i.background = on;
+        }
+    }
+
     /// The entry point of compiled function `func`.
     fn entry(&self, func: u32) -> Option<*const u8> {
         self.inner
             .borrow()
             .as_ref()
             .and_then(|i| i.funcs.get(func as usize).copied())
+            .filter(|p| !p.is_null())
     }
 
     /// What this JIT compiled so far.
@@ -197,41 +286,144 @@ impl Jit {
             .map_or_else(JitStats::default, |i| JitStats {
                 functions: i.funcs.len(),
                 instructions: i.insns,
+                ready: i.funcs.iter().filter(|p| !p.is_null()).count(),
             })
     }
 }
 
 impl Inner {
+    /// The code generator, created on first use.
+    fn module(&mut self) -> Option<&mut Module_> {
+        let m = self.module.get_or_insert_with(|| {
+            if !exec_memory_works() {
+                return Err(());
+            }
+            let isa = host_isa().ok_or(())?;
+            let call_conv = isa.default_call_conv();
+            let module = JITModule::new(JITBuilder::with_isa(
+                isa,
+                cranelift_module::default_libcall_names(),
+            ));
+            Ok(Module_ { module, call_conv })
+        });
+        m.as_mut().ok()
+    }
+
     fn compile(&mut self, code: &CodeBlock) -> Option<u32> {
-        let sig = codegen::entry_signature(self.call_conv);
-        let id = self.module.declare_anonymous_function(&sig).ok()?;
-        self.ctx.func.signature = sig;
-        let config = self.module.target_config();
+        let src = codegen::Source::new(code);
+        if !src.compilable() {
+            return None;
+        }
+        let m = self.module()?;
+        let call_conv = m.call_conv;
+        let sig = codegen::entry_signature(call_conv);
+        let id = m.module.declare_anonymous_function(&sig).ok()?;
+        let config = m.module.target_config();
         let pool = codegen::pool(code);
-        let ok = codegen::translate(
-            &mut self.ctx.func,
-            &mut self.fctx,
-            code,
-            codegen::Data {
-                pool: &pool,
-                obj: self.layout.as_deref(),
-            },
-            &self.helpers,
-            self.call_conv,
+        let data = codegen::Data {
+            pool: pool.as_ptr() as usize,
+            obj: self
+                .layout
+                .as_deref()
+                .map(|o| (*o, std::ptr::from_ref(o) as usize)),
+        };
+        let index = u32::try_from(self.funcs.len()).ok()?;
+        let mut job = Box::new(worker::Job {
+            src,
+            sig,
+            data,
+            helpers: self.helpers,
+            call_conv,
             config,
-        )
-        .is_some()
-            && self.module.define_function(id, &mut self.ctx).is_ok();
-        self.module.clear_context(&mut self.ctx);
+            index,
+            reply: self.done_tx.clone(),
+        });
+        if self.background {
+            // Translation and Cranelift's compilation run on a worker
+            // thread; the result is installed by `poll`.
+            match worker::submit(job) {
+                Ok(()) => {
+                    self.funcs.push(std::ptr::null());
+                    self.ids.push(id);
+                    self.failed.push(false);
+                    self.pools.push(pool);
+                    self.pending += 1;
+                    self.insns += code.insns.len();
+                    return Some(index);
+                }
+                Err(j) => {
+                    // No worker thread: compile here from now on.
+                    self.background = false;
+                    job = j;
+                }
+            }
+        }
+        let func = job.translate(&mut self.fctx)?;
+        self.ctx.func = func;
+        let Some(Ok(m)) = self.module.as_mut() else {
+            return None;
+        };
+        let ok = m.module.define_function(id, &mut self.ctx).is_ok();
+        m.module.clear_context(&mut self.ctx);
         if !ok {
             return None;
         }
-        self.module.finalize_definitions().ok()?;
-        let index = u32::try_from(self.funcs.len()).ok()?;
-        self.funcs.push(self.module.get_finalized_function(id));
+        m.module.finalize_definitions().ok()?;
+        self.funcs.push(m.module.get_finalized_function(id));
+        self.ids.push(id);
+        self.failed.push(false);
         self.pools.push(pool);
         self.insns += code.insns.len();
         Some(index)
+    }
+
+    /// Installs the background compilations that finished.
+    fn poll(&mut self) {
+        let Some(Ok(m)) = self.module.as_mut() else {
+            return;
+        };
+        let mut defined = Vec::new();
+        while let Ok(done) = self.done_rx.try_recv() {
+            self.pending = self.pending.saturating_sub(1);
+            let i = done.index as usize;
+            let ok = done.code.is_some_and(|(bytes, align)| {
+                m.module
+                    .define_function_bytes(self.ids[i], align, &bytes, &[])
+                    .is_ok()
+            });
+            if ok {
+                defined.push(i);
+            } else {
+                self.failed[i] = true;
+            }
+        }
+        if defined.is_empty() {
+            return;
+        }
+        if m.module.finalize_definitions().is_err() {
+            for i in defined {
+                self.failed[i] = true;
+            }
+            return;
+        }
+        for i in defined {
+            self.funcs[i] = m.module.get_finalized_function(self.ids[i]);
+        }
+    }
+
+    /// See [`JitBackend::ready`].
+    fn ready(&mut self, func: u32) -> Option<bool> {
+        let i = func as usize;
+        if self.funcs.get(i)?.is_null() && self.pending > 0 {
+            self.poll();
+        }
+        if !self.funcs[i].is_null() {
+            Some(true)
+        } else if self.failed[i] {
+            None
+        } else {
+            Some(false)
+        }
     }
 }
 
@@ -242,6 +434,10 @@ impl JitBackend for Jit {
 
     fn compile(&self, code: &CodeBlock) -> Option<u32> {
         self.inner.borrow_mut().as_mut()?.compile(code)
+    }
+
+    fn ready(&self, func: u32) -> Option<bool> {
+        self.inner.borrow_mut().as_mut()?.ready(func)
     }
 
     fn enter(&self, vm: &mut Vm, func: u32, pc: u32) -> i64 {
@@ -256,15 +452,17 @@ impl JitBackend for Jit {
 
 impl Drop for Jit {
     fn drop(&mut self) {
-        if let Some(inner) = self.inner.get_mut().take() {
-            rt::free(inner.module);
+        if let Some(Some(Ok(m))) = self.inner.get_mut().take().map(|i| i.module) {
+            rt::free(m.module);
         }
     }
 }
 
 /// Whether the JIT supports the host machine.
 pub fn supported() -> bool {
-    cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) && rt::layout_ok()
+    cfg!(any(target_arch = "x86_64", target_arch = "aarch64"))
+        && rt::layout_ok()
+        && exec_memory_works()
 }
 
 /// Installs a new [`Jit`] in `vm` that compiles code blocks after
@@ -276,6 +474,7 @@ pub fn install(vm: &mut Vm, threshold: u32) -> bool {
             if std::env::var_os("OXJS_JIT_NO_INLINE_OBJECTS").is_none() {
                 jit.enable_inline_objects(vm);
             }
+            jit.set_background(threshold > 0 && std::env::var_os("OXJS_JIT_SYNC").is_none());
             vm.set_jit(Some(Rc::new(jit)), threshold);
             true
         }

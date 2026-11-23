@@ -31,7 +31,7 @@ use cranelift_codegen::ir::{
 };
 use cranelift_codegen::isa::{CallConv, TargetFrontendConfig};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
-use oxide_js_bytecode::code::{BinOp, CodeBlock, Constant, Insn, UnOp};
+use oxide_js_bytecode::code::{BinOp, CodeBlock, Constant, Handler, InlineCache, Insn, UnOp};
 use oxide_js_vm::value::{Value, layout as L};
 
 use crate::rt::{self, Helpers, ObjLayout};
@@ -68,9 +68,82 @@ enum Rhs {
     Imm(i32),
 }
 
+/// What translation needs of a code block, copied out of it so that it
+/// can be translated on a worker thread ([`CodeBlock`] is not `Send`):
+/// the instructions, exception handlers and register count, the kind of
+/// each constant, and the address of the inline-cache sites (the code
+/// block, which owns them, outlives its compiled code: compiled code runs
+/// only for frames of that code block).
+pub(crate) struct Source {
+    pub(crate) insns: Vec<Insn>,
+    pub(crate) handlers: Vec<Handler>,
+    pub(crate) num_regs: u32,
+    pub(crate) consts: Vec<ConstKind>,
+    ics: usize,
+    /// The kind of each inline-cache site's head (`oxide_js_vm::ic::kind`)
+    /// when the code was submitted for compilation.
+    ic_kinds: Vec<u8>,
+}
+
+/// The kind of a constant, for `LdaConst`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ConstKind {
+    Number(f64),
+    /// A string, copied from the constant pool (see [`pool`]).
+    String,
+    Other,
+}
+
+impl Source {
+    pub(crate) fn new(code: &CodeBlock) -> Source {
+        Source {
+            insns: code.insns.clone(),
+            handlers: code.handlers.clone(),
+            num_regs: code.num_regs,
+            consts: code
+                .consts
+                .iter()
+                .map(|c| match c {
+                    Constant::Number(n) => ConstKind::Number(*n),
+                    Constant::String(_) => ConstKind::String,
+                    _ => ConstKind::Other,
+                })
+                .collect(),
+            ics: code.ics.as_ptr() as usize,
+            ic_kinds: code
+                .ics
+                .iter()
+                .map(|s| oxide_js_vm::ic::head_kind(s.0[0].get()))
+                .collect(),
+        }
+    }
+
+    /// The kind of site `i`'s head when the code was submitted.
+    fn ic_kind(&self, i: u32) -> u8 {
+        self.ic_kinds
+            .get(i as usize)
+            .copied()
+            .unwrap_or(oxide_js_vm::ic::kind::EMPTY)
+    }
+
+    /// The address of inline-cache site `i`.
+    fn ic_addr(&self, i: u32) -> Option<i64> {
+        let i = i as usize;
+        (i < self.ic_kinds.len())
+            .then(|| (self.ics + i * std::mem::size_of::<InlineCache>()) as i64)
+    }
+
+    /// Whether the code can be compiled at all (see [`dynamic_scope`]).
+    pub(crate) fn compilable(&self) -> bool {
+        self.insns.len() < i32::MAX as usize
+            && (self.num_regs as usize) < (i32::MAX as usize) / L::SIZE
+            && !self.insns.iter().any(dynamic_scope)
+    }
+}
+
 struct Tx<'a, 'b> {
     b: FunctionBuilder<'b>,
-    code: &'a CodeBlock,
+    code: &'a Source,
     helpers: &'a Helpers,
     /// The context block pointer (the function's first parameter).
     ctx: V,
@@ -189,7 +262,7 @@ fn straight(insn: &Insn) -> bool {
 /// call or an exit. Returns the run's cost at each leader (its length,
 /// less the instructions the interpreter fuses with the previous one), 0
 /// elsewhere.
-fn run_lengths(code: &CodeBlock) -> Vec<u32> {
+fn run_lengths(code: &Source) -> Vec<u32> {
     let n = code.insns.len();
     let mut lead = vec![false; n + 1];
     lead[0] = true;
@@ -314,12 +387,13 @@ fn is_comparison(op: BinOp) -> bool {
 }
 
 /// Run-time data compiled code refers to (by address, so it must outlive
-/// the code): the code block's constant pool (made by [`pool`]) and, if
-/// compiled code may read objects in place, their layout.
+/// the code): the address of the code block's constant pool (made by
+/// [`pool`]) and, if compiled code may read objects in place, their layout
+/// and its address.
 #[derive(Clone, Copy)]
-pub(crate) struct Data<'a> {
-    pub(crate) pool: &'a [Value],
-    pub(crate) obj: Option<&'a ObjLayout>,
+pub(crate) struct Data {
+    pub(crate) pool: usize,
+    pub(crate) obj: Option<(ObjLayout, usize)>,
 }
 
 /// Translates `code` into `func` (whose signature is already set), with
@@ -327,17 +401,14 @@ pub(crate) struct Data<'a> {
 pub(crate) fn translate(
     func: &mut Function,
     fctx: &mut FunctionBuilderContext,
-    code: &CodeBlock,
-    data: Data<'_>,
+    code: &Source,
+    data: Data,
     helpers: &Helpers,
     cc: CallConv,
     config: TargetFrontendConfig,
 ) -> Option<()> {
     let n = code.insns.len();
-    if n >= i32::MAX as usize
-        || code.num_regs as usize >= (i32::MAX as usize) / L::SIZE
-        || code.insns.iter().any(dynamic_scope)
-    {
+    if !code.compilable() {
         return None;
     }
     let mut b = FunctionBuilder::new(func, fctx);
@@ -384,9 +455,9 @@ pub(crate) fn translate(
         sig_prop,
         sig_strict_eq,
         runs: run_lengths(code),
-        pool: data.pool.as_ptr() as i64,
-        obj: data.obj.copied(),
-        obj_addr: data.obj.map_or(0, |o| std::ptr::from_ref(o) as i64),
+        pool: data.pool as i64,
+        obj: data.obj.map(|(o, _)| o),
+        obj_addr: data.obj.map_or(0, |(_, a)| a as i64),
         sig_fast,
         pending_edges: Vec::new(),
     };
@@ -668,11 +739,11 @@ impl Tx<'_, '_> {
     /// A property or global instruction through its helper (`addr`), with
     /// the instruction's inline-cache site.
     fn prop(&mut self, pc: usize, addr: i64, a: u32, name: u32, ic: u32) {
-        let Some(site) = self.code.ics.get(ic as usize) else {
+        let Some(site) = self.code.ic_addr(ic) else {
             self.exec(pc);
             return;
         };
-        self.operand_call(pc, addr, a, name, std::ptr::from_ref(site) as i64);
+        self.operand_call(pc, addr, a, name, site);
     }
 
     /// An instruction through a helper with the property-helper signature
@@ -964,8 +1035,8 @@ impl Tx<'_, '_> {
             }
             Insn::LdaInt(i) => self.load_number(pc, f64::from(i)),
             Insn::LdaConst(c) => match self.code.consts.get(c as usize) {
-                Some(Constant::Number(n)) => self.load_number(pc, *n),
-                Some(Constant::String(_)) => {
+                Some(ConstKind::Number(n)) => self.load_number(pc, *n),
+                Some(ConstKind::String) => {
                     let src = self.pool_addr(c as usize);
                     let dst = self.acc_addr();
                     self.copy(dst, src);

@@ -1161,6 +1161,16 @@ extern "C" fn h_set_keyed_fast(
     }
 }
 
+/// Runs the start-up probe function (see `exec_memory_works`): compiled
+/// code `() -> i64` returning 42.
+pub(crate) fn run_probe(code: *const u8) -> i64 {
+    // SAFETY: `code` is the finalized entry of a function the caller just
+    // compiled with exactly this signature in the host's default calling
+    // convention (`extern "C"`); its module is alive during the call.
+    let f = unsafe { std::mem::transmute::<*const u8, extern "C" fn() -> i64>(code) };
+    f()
+}
+
 /// Releases the executable memory of a module.
 pub(crate) fn free(module: cranelift_jit::JITModule) {
     // SAFETY: called when the backend is dropped: no compiled code is

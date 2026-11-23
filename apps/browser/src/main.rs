@@ -55,6 +55,9 @@ options:
   --disk-cache-dir <dir> with --screenshot <url>: use (and fill) an HTTP disk cache in <dir>
                          (windows use the profile's cache)
   --disable-javascript   do not run page scripts (<noscript> content shows)
+  --no-jit, --jit        turn the JavaScript baseline JIT off or on for this run (default:
+                         the profile's `javascript_jit` preference, else on; env OXJS_JIT=0
+                         also turns it off)
   --enable-logging       print page console messages and script errors to stderr
   --script-timeout <ms>  stop a page script task after <ms> (default 30000 in windows,
                          where a page-is-slow notice shows after 5 s; 15000 headless;
@@ -91,6 +94,7 @@ struct Args {
     timeout_ms: u64,
     search_url: Option<String>,
     disable_javascript: bool,
+    jit: Option<bool>,
     single_process: bool,
     no_sandbox: bool,
     enable_logging: bool,
@@ -141,6 +145,8 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "--incognito" | "--private" => out.incognito = true,
             "--disk-cache-dir" => out.disk_cache_dir = Some(value(arg)?),
             "--disable-javascript" => out.disable_javascript = true,
+            "--no-jit" => out.jit = Some(false),
+            "--jit" => out.jit = Some(true),
             "--enable-logging" => out.enable_logging = true,
             "--script-timeout" => {
                 out.script_timeout_ms = Some(parse_num::<u64>(&value(arg)?, arg)?.max(1));
@@ -222,6 +228,9 @@ fn browser_main(start: Instant, parsed: Result<Args, String>) -> ExitCode {
         limits.hard = Duration::from_millis(ms);
     }
     rustomium_renderer::set_script_limits(limits);
+    if let Some(on) = args.jit {
+        process::set_jit(on);
+    }
     process::init(
         args.single_process,
         !args.no_sandbox,
@@ -256,6 +265,12 @@ fn browser_main(start: Instant, parsed: Result<Args, String>) -> ExitCode {
             eprintln!("rustomium: {e}");
             crash::notify(&format!("rustomium: {e}"), true);
             return ExitCode::FAILURE;
+        }
+        // The command line wins over the profile's preference.
+        if args.jit.is_none()
+            && let Some(on) = profile::javascript_jit_pref()
+        {
+            process::set_jit(on);
         }
     }
     let search_template = profile::search_template(

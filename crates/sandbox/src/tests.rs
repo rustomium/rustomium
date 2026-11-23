@@ -13,6 +13,9 @@ use super::*;
 
 const ROLE_ENV: &str = "RUSTOMIUM_SANDBOX_TEST_ROLE";
 
+/// The attempt that must succeed in the sandbox too.
+const JIT_ATTEMPT: &str = "run JIT-generated code";
+
 #[derive(Debug, Serialize, Deserialize)]
 struct Probe {
     /// A file in the user's profile (or home) the child must not read.
@@ -56,7 +59,14 @@ fn attempts(p: &Probe) -> Vec<(String, bool)> {
             let _ = c.wait();
         })
         .is_ok();
+    // Renderers run JavaScript JIT code: generating and running machine
+    // code must keep working inside the sandbox (no "arbitrary code
+    // guard" / dynamic-code policy, mmap/mprotect with PROT_EXEC allowed by
+    // seccomp, no hardened-runtime restriction).
+    let jit =
+        oxide_js_jit::supported() || !cfg!(any(target_arch = "x86_64", target_arch = "aarch64"));
     vec![
+        (JIT_ATTEMPT.into(), jit),
         ("read profile file".into(), read_file),
         ("list profile directory".into(), list_profile),
         ("write file".into(), write),
@@ -170,6 +180,10 @@ fn sandboxed_renderer_cannot_escape() {
     let (results, applied) = run_probe(true);
     eprintln!("sandbox layers: {applied:?}");
     for (name, ok) in &results {
+        if name == JIT_ATTEMPT {
+            assert!(*ok, "sandboxed child cannot {name} (layers {applied:?})");
+            continue;
+        }
         // On Linux kernels without Landlock the file checks cannot be
         // enforced (seccomp still blocks sockets and exec).
         let file_check = name.contains("profile") || name.contains("write");

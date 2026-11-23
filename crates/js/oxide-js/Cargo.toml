@@ -17,15 +17,15 @@ categories = ["compilers", "web-programming", "development-tools"]
 workspace = true
 
 [features]
-default = ["intl", "temporal"]
+default = ["intl", "temporal", "jit"]
 # ECMA-402 `Intl` and locale-aware `toLocale*` methods (ICU4X compiled data; most of the binary size).
 intl = ["oxide-js-builtins/intl"]
 # The `Temporal` global.
 temporal = ["oxide-js-builtins/temporal"]
 # `Value::from_json` / `Value::to_json` conversions.
 serde_json = ["dep:serde_json"]
-# The Cranelift baseline JIT (`RuntimeBuilder::jit`, `OXJS_JIT=1`). Adds the
-# only `unsafe` code of the engine (in `oxide-js-jit`).
+# The Cranelift baseline JIT (on at run time unless `RuntimeBuilder::jit(false)`
+# or `OXJS_JIT=0`). Adds the only `unsafe` code of the engine (in `oxide-js-jit`).
 jit = ["dep:oxide-js-jit"]
 
 [dependencies]

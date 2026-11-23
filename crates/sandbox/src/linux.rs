@@ -144,6 +144,8 @@ fn base_syscalls() -> Vec<i64> {
         libc::SYS_getcwd,
         libc::SYS_ftruncate,
         libc::SYS_memfd_create,
+        // Unfiltered: oxide-js's JIT maps its code PROT_EXEC (mmap, then
+        // mprotect from read-write to read-execute).
         libc::SYS_mmap,
         libc::SYS_mprotect,
         libc::SYS_munmap,

@@ -74,6 +74,15 @@ pub trait JitBackend {
     /// the block `func` was compiled from) from instruction `pc`. Returns
     /// an exit code (see the module docs).
     fn enter(&self, vm: &mut Vm, func: u32, pc: u32) -> i64;
+
+    /// Whether compiled function `func` can run: `Some(true)` if it can,
+    /// `Some(false)` while it is still being compiled (in the background;
+    /// the interpreter keeps running the code meanwhile), `None` if its
+    /// compilation failed (the code then stays interpreted).
+    fn ready(&self, func: u32) -> Option<bool> {
+        let _ = func;
+        Some(true)
+    }
 }
 
 /// Pointers into the VM for the top frame, valid until the value stack or
@@ -376,12 +385,26 @@ impl Vm {
             }
             let backend = backend.clone();
             let f = self.jit_compile(&backend, code)?;
-            return Some((backend, f));
+            return Self::jit_ready(&backend, code, f).then_some((backend, f));
         }
         if (state >> 32) as u32 != backend.id() {
             return None;
         }
-        Some((backend.clone(), state as u32))
+        let f = state as u32;
+        Self::jit_ready(backend, code, f).then(|| (backend.clone(), f))
+    }
+
+    /// Whether compiled function `f` of `code` can run (see
+    /// [`JitBackend::ready`]); marks the code as not compilable if its
+    /// compilation failed.
+    pub(crate) fn jit_ready(backend: &Rc<dyn JitBackend>, code: &CodeBlock, f: u32) -> bool {
+        match backend.ready(f) {
+            Some(r) => r,
+            None => {
+                code.jit.state.set(JitInfo::FAILED);
+                false
+            }
+        }
     }
 
     /// Called by the interpreter when it starts (or resumes) running the

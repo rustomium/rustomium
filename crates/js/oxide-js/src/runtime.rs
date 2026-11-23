@@ -149,9 +149,11 @@ impl RuntimeBuilder {
     }
 
     /// Whether hot code is compiled to machine code by the baseline JIT
-    /// (feature `jit`; x86-64 and AArch64). Without this call the
-    /// environment decides: `OXJS_JIT=1` turns it on (default: off). Without
-    /// the `jit` feature, or on other hosts, the runtime always interprets.
+    /// (feature `jit`, on by default; x86-64 and AArch64). Without this
+    /// call the environment decides: `OXJS_JIT=0` turns it off (default:
+    /// on). Without the `jit` feature, on other hosts, or where the
+    /// operating system does not allow executable memory, the runtime
+    /// always interprets.
     pub fn jit(mut self, on: bool) -> Self {
         self.jit = Some(on);
         self
@@ -194,7 +196,7 @@ impl RuntimeBuilder {
         if let Some(loader) = self.loader {
             rt.vm.module_loader = Some(into_vm_loader(loader));
         }
-        let jit = self.jit.unwrap_or_else(|| env_flag("OXJS_JIT"));
+        let jit = self.jit.unwrap_or_else(|| !env_off("OXJS_JIT"));
         if jit {
             let threshold = self.jit_threshold.unwrap_or_else(|| {
                 std::env::var("OXJS_JIT_THRESHOLD")
@@ -208,13 +210,13 @@ impl RuntimeBuilder {
     }
 }
 
-/// Whether environment variable `name` is set to a true value (`1`, `on`,
-/// `true`, `yes`).
-fn env_flag(name: &str) -> bool {
+/// Whether environment variable `name` is set to a false value (`0`,
+/// `off`, `false`, `no`).
+fn env_off(name: &str) -> bool {
     std::env::var(name).is_ok_and(|v| {
         matches!(
             v.trim().to_ascii_lowercase().as_str(),
-            "1" | "on" | "true" | "yes"
+            "0" | "off" | "false" | "no"
         )
     })
 }

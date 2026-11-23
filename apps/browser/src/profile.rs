@@ -90,6 +90,11 @@ pub(crate) fn download_dir_pref() -> Option<String> {
     })
 }
 
+/// The `javascript_jit` preference (`None` without a profile).
+pub(crate) fn javascript_jit_pref() -> Option<bool> {
+    data().map(|d| lock(&d.prefs).values.javascript_jit())
+}
+
 /// "Ask where to save each file".
 pub(crate) fn ask_where_to_save() -> bool {
     data().is_some_and(|d| lock(&d.prefs).values.ask_where_to_save)

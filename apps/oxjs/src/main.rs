@@ -3,8 +3,8 @@
 //! `oxjs file.js` runs a script (or `--module file.mjs` a module) and prints
 //! `print(...)` output to stdout; without arguments it starts a REPL.
 //!
-//! `--jit` / `--no-jit` turn the baseline JIT on or off (default: the
-//! `OXJS_JIT` environment variable, else off); `--jit-threshold <n>` sets
+//! `--jit` / `--no-jit` turn the baseline JIT on or off (default: on,
+//! unless the `OXJS_JIT` environment variable is `0`); `--jit-threshold <n>` sets
 //! the calls plus loop iterations before a function is compiled (0: on
 //! first execution; default `OXJS_JIT_THRESHOLD`, else 500).
 

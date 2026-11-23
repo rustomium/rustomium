@@ -7,7 +7,7 @@
 
 use oxide_js_bytecode::code::{BinOp, InlineCache, Insn};
 
-use super::{Flow, number_binary};
+use super::{Flow, Outcome, number_binary};
 use crate::ic;
 use crate::jit::{ENTER_BASE, EXIT_FRAMES, EXIT_THROW};
 use crate::object::ObjectKind;
@@ -223,12 +223,21 @@ impl Vm {
         // compile.
         let state = top.code.jit.state.get();
         let f = if state != 0 && (state >> 32) as u32 == self.jit_running {
-            state as u32
+            let f = state as u32;
+            let ready = match &self.jit {
+                Some(b) => Self::jit_ready(b, &top.code, f),
+                None => false,
+            };
+            if !ready {
+                return self.jit_interpret_nested(self.frames.len() - 1);
+            }
+            f
         } else {
             let code = top.code.clone();
             match self.jit_function(&code, true) {
                 Some((backend, f)) if backend.id() == self.jit_running => f,
-                _ => return EXIT_FRAMES,
+                Some(_) => return EXIT_FRAMES,
+                None => return self.jit_interpret_nested(self.frames.len() - 1),
             }
         };
         // Recursion without loops never reaches a back-edge safepoint: check
@@ -239,6 +248,39 @@ impl Vm {
             return self.jit_throw(e);
         }
         ENTER_BASE - i64::from(f)
+    }
+
+    /// Runs frame `entry` (and the frames above it) for compiled code in a
+    /// nested interpreter loop until it returns: an uncompiled callee just
+    /// pushed, or a compiled callee that left its compiled code. The caller's
+    /// compiled code continues without leaving and re-entering (callers
+    /// check the native stack first, see `jit_callee`). Returns the
+    /// caller's next pc with the result in the accumulator, or
+    /// [`EXIT_THROW`] (the callee's frames are then unwound and the
+    /// exception propagates from the caller's call instruction).
+    fn jit_interpret_nested(&mut self, entry: usize) -> i64 {
+        let roots_mark = self.roots_mark();
+        let r = self.interpret(entry, None, roots_mark);
+        self.frames.truncate(entry);
+        self.roots_truncate(roots_mark);
+        let Some(caller) = self.frames.last() else {
+            let e = self.type_error("internal error: lost JIT caller frame");
+            return self.jit_throw(e);
+        };
+        self.realm = caller.realm;
+        let next = caller.pc as i64;
+        match r {
+            Ok(Outcome::Return(v)) => {
+                self.acc = v;
+                next
+            }
+            Ok(_) => {
+                // Plain functions never suspend (`runs_inline`).
+                let e = self.type_error("internal error: suspension in a nested call");
+                self.jit_throw(e)
+            }
+            Err(t) => self.jit_throw(t),
+        }
     }
 
     /// Number of frames on the frame stack (the backend records it before
@@ -255,6 +297,11 @@ impl Vm {
     /// for the caller's compiled code ([`EXIT_FRAMES`] when the callee or
     /// a frame it pushed continues in the interpreter).
     pub fn jit_return(&mut self, depth: usize, pc: u32, r: i64) -> i64 {
+        if r == EXIT_FRAMES && self.frames.len() >= depth {
+            // The callee (or a frame it pushed) continues in the
+            // interpreter: finish it nested, the caller stays compiled.
+            return self.jit_interpret_nested(depth - 1);
+        }
         if r < 0 {
             return r;
         }
@@ -267,7 +314,7 @@ impl Vm {
         if insn.is_some_and(|i| i != Insn::Return) {
             // The callee continues in the interpreter at `p`.
             self.frames[fi].pc = p;
-            return EXIT_FRAMES;
+            return self.jit_interpret_nested(fi);
         }
         let v = if insn.is_some() {
             std::mem::take(&mut self.acc)

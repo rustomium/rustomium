@@ -218,6 +218,11 @@ pub fn set_script_limits(limits: ScriptLimits) {
     let _ = SCRIPT_LIMITS.set(limits);
 }
 
+/// Turns the JavaScript baseline JIT of this process's renderers on (the
+/// default) or off; the browser forwards `--no-jit` to renderer processes
+/// on their command line.
+pub use rustomium_script::set_jit_enabled;
+
 /// Where a renderer puts its frames.
 #[derive(Clone)]
 pub(crate) enum FrameSink {

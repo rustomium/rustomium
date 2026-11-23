@@ -36,6 +36,13 @@ fn sbpl_string(s: &str) -> String {
     out
 }
 
+/// The profiles leave dynamic code generation allowed (`(allow default)`):
+/// renderers run oxide-js's JIT, which maps memory read-write and then
+/// read-execute (no `MAP_JIT`). Builds are not signed with the hardened
+/// runtime; a signed build would need the
+/// `com.apple.security.cs.allow-unsigned-executable-memory` entitlement
+/// for renderers, else the JIT's start-up probe fails and the engine
+/// interprets.
 pub(crate) fn profile(level: Level, home: Option<&str>) -> String {
     let mut p = String::from(
         "(version 1)\n\

@@ -16,7 +16,9 @@ rustomium-dom.workspace = true
 rustomium-bindings.workspace = true
 rustomium-html-parser.workspace = true
 rustomium-url.workspace = true
-oxide-js.workspace = true
+# Page, worker and service worker runtimes compile hot code with the
+# baseline JIT (turned off with `set_jit_enabled(false)` / `OXJS_JIT=0`).
+oxide-js = { workspace = true, features = ["jit"] }
 
 [dev-dependencies]
 rustomium-storage.workspace = true

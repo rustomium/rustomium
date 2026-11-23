@@ -36,6 +36,9 @@ pub struct Values {
     pub offer_save_passwords: Option<bool>,
     /// Fill saved passwords into sign-in forms (`None`: yes).
     pub autofill_passwords: Option<bool>,
+    /// Compile hot page JavaScript to machine code with the baseline JIT
+    /// (`None`: yes). `--jit` / `--no-jit` override it for one run.
+    pub javascript_jit: Option<bool>,
 }
 
 /// Default HTTP disk cache size in MiB.
@@ -61,6 +64,11 @@ impl Values {
     /// Whether to fill saved passwords.
     pub fn autofill_passwords(&self) -> bool {
         self.autofill_passwords.unwrap_or(true)
+    }
+
+    /// Whether page JavaScript may use the baseline JIT.
+    pub fn javascript_jit(&self) -> bool {
+        self.javascript_jit.unwrap_or(true)
     }
 }
 

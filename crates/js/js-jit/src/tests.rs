@@ -513,3 +513,42 @@ fn property_paths_on_builtin_receivers() {
          s + ' ' + /x/g.lastIndex + ' ' + rs[3].lastIndex + ' ' + rs[10].length",
     );
 }
+
+#[test]
+fn background_compilation_installs_code() {
+    let src = "function f(a, b) { return a * b + 1; } var s = 0; for (var i = 0; i < 20000; i++) s = (s + f(i, 3)) | 0; s";
+    let expected = eval(&mut new_vm(), src);
+    let (mut vm, jit) = jit_vm(5);
+    jit.set_background(true);
+    assert_eq!(eval(&mut vm, src), expected);
+    // The interpreter kept running while the workers compiled; once the
+    // results are in, the VM picks them up.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        assert_eq!(eval(&mut vm, src), expected);
+        let st = jit.stats();
+        assert!(st.functions > 0);
+        if st.ready == st.functions {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "background compilation never finished"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn uncompiled_callees_run_nested() {
+    // Callees that stay interpreted (`with` makes their names dynamic) and
+    // getters, called from compiled code: results, exceptions and `this`
+    // must match the interpreter.
+    check_compiled(
+        "function dyn(o, x) { with (o) { return a + x; } }          function thrower(n) { with ({}) { if (n % 7 == 3) throw new Error('e' + n); return n; } }          var o = { a: 10, get g() { with (this) { return a * 2; } } };          function run() { var s = 0, errs = '';            for (var i = 0; i < 50; i++) {              s += dyn(o, i) + o.g;              try { s += thrower(i); } catch (e) { errs += e.message; }            } return s + ' ' + errs; }          run() + ' ' + run()",
+    );
+    // Deep recursion alternating between compiled and interpreted frames.
+    check_compiled(
+        "function a(n) { return n <= 0 ? 0 : 1 + b(n - 1); }          function b(n) { with ({}) { return n <= 0 ? 0 : 1 + a(n - 1); } }          var r; try { r = a(20000); } catch (e) { r = e instanceof RangeError; }          String(a(500)) + ' ' + typeof r",
+    );
+}

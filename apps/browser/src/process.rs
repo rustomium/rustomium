@@ -10,6 +10,7 @@
 //! the origin a renderer claims.
 
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use rustomium_ipc::{LaunchError, ProcessKind, ThreadLauncher};
@@ -37,6 +38,32 @@ const LOGGING_SWITCH: &str = "--enable-logging";
 /// The switch that passes the script time limits to renderer processes:
 /// `--script-limits=<hard ms>,<notice ms or 0>`.
 const SCRIPT_LIMITS_SWITCH: &str = "--script-limits=";
+
+/// The switch that turns the JavaScript baseline JIT off in renderer
+/// processes (forwarded from `--no-jit` or the `javascript_jit`
+/// preference).
+const NO_JIT_SWITCH: &str = "--no-jit";
+
+/// Set when the baseline JIT is off for renderers (see [`set_jit`]).
+static JIT_OFF: AtomicBool = AtomicBool::new(false);
+
+/// Turns the JavaScript baseline JIT of renderers started from now on on
+/// or off: renderer threads read it directly, renderer processes get
+/// [`NO_JIT_SWITCH`].
+pub(crate) fn set_jit(on: bool) {
+    JIT_OFF.store(!on, Ordering::Relaxed);
+    rustomium_renderer::set_jit_enabled(on);
+}
+
+/// The launcher for a renderer process, with the switches that depend on
+/// settings made after [`init`].
+fn renderer_launcher(launcher: &OsProcessLauncher) -> std::borrow::Cow<'_, OsProcessLauncher> {
+    if JIT_OFF.load(Ordering::Relaxed) {
+        std::borrow::Cow::Owned(launcher.clone().arg(NO_JIT_SWITCH))
+    } else {
+        std::borrow::Cow::Borrowed(launcher)
+    }
+}
 
 /// Parses [`SCRIPT_LIMITS_SWITCH`]'s value.
 fn parse_script_limits(value: &str) -> Option<rustomium_renderer::ScriptLimits> {
@@ -140,9 +167,13 @@ pub(crate) fn spawn_renderer(
             options,
             waker,
         ),
-        Model::MultiProcess(launcher) => {
-            rustomium_renderer::spawn_site_renderer(launcher, net, lock, options, waker)
-        }
+        Model::MultiProcess(launcher) => rustomium_renderer::spawn_site_renderer(
+            &*renderer_launcher(launcher),
+            net,
+            lock,
+            options,
+            waker,
+        ),
     }
 }
 
@@ -168,7 +199,12 @@ pub(crate) fn spawn_tab_renderer(
             waker,
         ),
         Model::MultiProcess(launcher) => rustomium_renderer::spawn_site_renderer_with_storage(
-            launcher, net, storage, lock, options, waker,
+            &*renderer_launcher(launcher),
+            net,
+            storage,
+            lock,
+            options,
+            waker,
         ),
     }
 }
@@ -193,6 +229,9 @@ pub(crate) fn child_main(args: &[String]) -> Option<ExitCode> {
         .and_then(parse_script_limits)
     {
         rustomium_renderer::set_script_limits(limits);
+    }
+    if args.iter().any(|a| a == NO_JIT_SWITCH) {
+        rustomium_renderer::set_jit_enabled(false);
     }
     if sandboxed {
         // Layers the kernel does not offer (Landlock, user namespaces) are

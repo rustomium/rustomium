@@ -53,24 +53,47 @@ iteration; see the README's testbench section for the comparison with Chrome).
 - GC: collections start when the allocations since the last one reach twice the live cell count
   (was once), halving collection work for programs with large live heaps.
 
-### Baseline JIT (experimental, off by default)
+### Baseline JIT (on by default)
 
-The Cranelift baseline JIT (decision D-07) in the new crate `oxide-js-jit`, built with the
-`oxide-js` feature `jit` and controlled with `RuntimeBuilder::jit`, `Runtime::set_jit` or
-`OXJS_JIT` (`OXJS_JIT_THRESHOLD` sets the tier-up threshold; oxjs: `--jit`, `--no-jit`,
-`--jit-threshold <n>`; `cargo xtask test262 --jit --jit-threshold 0`;
-`cargo xtask bench jitspeed` compares the interpreter with the JIT).
-It stays off by default for now: a few builtin-bound tests are still 2-6% slower with it (see
-below).
+The Cranelift baseline JIT (decision D-07) in the new crate `oxide-js-jit`, the default
+`oxide-js` feature `jit`. It is on unless turned off with `RuntimeBuilder::jit(false)`,
+`Runtime::set_jit` or `OXJS_JIT=0` (`OXJS_JIT_THRESHOLD` sets the tier-up threshold; oxjs:
+`--jit`, `--no-jit`, `--jit-threshold <n>`; `cargo xtask test262 [--jit | --no-jit]
+[--jit-threshold 0]`; `cargo xtask bench jitspeed` compares the interpreter with the JIT).
+Hosts other than x86-64 and AArch64, and processes that may not create executable memory,
+interpret.
 
 `cargo xtask bench jitspeed` (median of 3 interleaved runs, geometric means, interpreter vs JIT):
-SunSpider 1.39× (first slice: 1.18×), JetStream subset 1.31× (1.10×), our microbenchmarks
-1.20× (1.09×); for example property access 2.1×, calls 1.6×, richards 1.6×, delta-blue 1.3×,
-float-mm 2.3×. The object-heavy tests that were slower are now faster (Air 1.10×, Basic 1.01×,
-cdjs 1.27×, raytrace 1.05×, 3d-raytrace 1.36×, richards); still slightly slower:
-`date-format-xparb`, `FlightPlanner`, `regexp` (0.94-0.97×) and a few string and regexp tests at
-0.98×.
+SunSpider 1.37×, JetStream subset 1.34× (phase 2: 1.31×), our microbenchmarks 1.20×; for example
+property access 2.0×, calls 1.6×, richards 1.6×, delta-blue 1.4×, crypto 1.9×, float-mm 2.3×.
+The tests that were slower than the interpreter: `FlightPlanner` 0.96× → 1.14×, `regexp`
+0.97× → 1.00×, `date-format-xparb` 0.94× → 0.97× and `string-unpack-code` 0.98× (both within
+the 1 ms timer resolution; longer runs measure them about 2% slower: their hot code is
+`eval`-created and recompiled every iteration). Page loads (`cargo xtask bench loadtime`, 12
+recorded pages, JIT on vs `OXJS_JIT=0`): script time unchanged within noise (ansa 2035 vs 2048 ms,
+microsoft 1224 vs 1227 ms); compiling on the page's thread instead (`OXJS_JIT_SYNC=1`) would
+add 76 ms of script time to the Wikipedia article.
 
+- Background compilation: a hot code block is copied into a `Send` snapshot (instructions,
+  handlers, constant kinds, inline-cache addresses and the kind each site cached) and translated
+  and compiled on worker threads shared by every runtime of the process (one per four cores, at
+  most two); the interpreter keeps running the code until the machine code is installed (the VM
+  asks with the new `JitBackend::ready`). The JavaScript thread no longer pays for compilation
+  (about 25 µs per bytecode instruction, more than half of it in register allocation). Threshold
+  0 and `OXJS_JIT_SYNC=1` compile synchronously (tests, test262 at threshold 0).
+- Calls from compiled code to functions that are not compiled (not hot yet, or not compilable,
+  such as code in the scope of a sloppy direct `eval`), and compiled callees that drop to the
+  interpreter, run in a nested interpreter loop: the caller stays in compiled code instead of
+  leaving it and re-entering it after the call (when the native stack allows; deep recursion
+  still goes through the interpreter's own loop).
+- Property sites are compiled from what their inline caches recorded while interpreted: the
+  inline own-property path only for own data properties, the fast helper unless the site
+  resolves to an accessor or a missing property (DOM accessors go straight to the VM), which
+  makes code smaller and faster to compile.
+- The code generator is created on the first compilation (most runtimes never compile), and a
+  once-per-process probe compiles and runs a tiny function first: where the operating system
+  forbids generated code (Windows arbitrary code guard, a macOS hardened runtime without the
+  JIT entitlement, SELinux `execmem`), the engine interprets.
 - Tier-up after 500 calls plus loop back-edges per code block (generators and async functions, and
   code in a `with` statement or the scope of a sloppy direct `eval`, stay interpreted). Each
   bytecode instruction becomes Cranelift IR; only the first instruction of each straight-line run
@@ -93,9 +116,9 @@ cdjs 1.27×, raytrace 1.05×, 3d-raytrace 1.36×, richards); still slightly slow
   light helper. Only misses enter the VM.
 - Calls: when an instruction pushes a frame (a call, `new`, a getter or setter) and the callee is
   compiled, its compiled code runs directly, nested on the native stack with the caller's context
-  block, and returns to the caller's compiled code; everything unusual (uncompiled callees, native
-  stack use past 512 KiB, exceptions) leaves compiled code and the interpreter re-enters it
-  afterwards.
+  block, and returns to the caller's compiled code; uncompiled callees run in a nested
+  interpreter loop (see above); native stack use past 512 KiB and exceptions leave compiled code
+  and the interpreter re-enters it afterwards.
 - Step accounting: compiled code charges the step budget for every instruction it runs (once
   per straight-line run, counting the instruction pairs the interpreter fuses as one), and one
   budget is shared by all compiled activations, so step limits stop compiled code about where
@@ -110,6 +133,8 @@ cdjs 1.27×, raytrace 1.05×, 3d-raytrace 1.36×, richards); still slightly slow
 - `Value` is `#[repr(u8)]` with explicit tags (layout documented in `oxide_js_vm::value::layout`,
   shared with the JIT); `CodeBlock::jit` holds the JIT's hotness counter and state; `Vm::set_jit`,
   `Vm::jit_exec` and the other `jit_*` entry points form the VM side of the JIT interface.
+- `JitBackend::ready` (default: always ready) lets a backend compile in the background;
+  `oxide_js_jit::Jit::set_background` and `JitStats::ready` are new.
 - Inline caches: a site whose head is an own data property keeps up to three more own-data
   resolutions for other shapes (`ic::install`, `ic::pic_find`), checked by the interpreter and by
   compiled code before the megamorphic cache.

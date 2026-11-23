@@ -117,3 +117,67 @@ fn long_budgets_halt_after_two_overruns() {
     }
     assert!(p.is_halted());
 }
+
+/// A loop that runs as baseline-JIT machine code once it is hot (compiled
+/// in the background while the interpreter keeps running it).
+const COMPILED_LOOP: &str = "<script>function spin(n) { var s = 0; for (var i = 0; i < n; i++) { s = (s + i * 3) | 0; } return s; } var t = 0; for (;;) { t = (t + spin(1000)) | 0; }</script>";
+
+#[test]
+fn page_runtimes_use_the_jit() {
+    let p = page();
+    if oxide_js::jit_available() {
+        assert!(p.jit_enabled());
+    }
+    rustomium_script::set_jit_enabled(false);
+    let off = page();
+    rustomium_script::set_jit_enabled(true);
+    assert!(!off.jit_enabled());
+}
+
+#[test]
+fn stop_request_stops_a_compiled_loop() {
+    let mut p = page();
+    let (n, events, stop) = notice(Duration::from_millis(50));
+    p.set_slow_script_notice(Some(n));
+    p.set_time_budget(Some(Duration::from_secs(60)));
+    let s = stop.clone();
+    let stopper = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        s.store(true, Ordering::Relaxed);
+    });
+    let start = Instant::now();
+    p.feed(COMPILED_LOOP);
+    let took = start.elapsed();
+    stopper.join().unwrap();
+    assert!(took < Duration::from_secs(10), "took {took:?}");
+    assert!(errors(&p).iter().any(|e| e.contains("ran too long")));
+    assert_eq!(*events.lock().unwrap(), vec![true, false]);
+    // The page keeps working (and its compiled code with it).
+    p.feed("<script>var after = spin(10);</script>");
+    assert!(errors(&p).iter().all(|e| !e.contains("after")));
+}
+
+#[test]
+fn hard_limit_stops_a_compiled_loop() {
+    let mut p = page();
+    p.set_time_budget(Some(Duration::from_millis(400)));
+    let start = Instant::now();
+    p.feed(COMPILED_LOOP);
+    assert!(start.elapsed() < Duration::from_secs(10));
+    assert!(errors(&p).iter().any(|e| e.contains("ran too long")));
+}
+
+#[test]
+fn interrupt_handle_stops_a_compiled_loop() {
+    let mut p = page();
+    let flag = p.interrupt_handle();
+    let stopper = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        flag.store(true, Ordering::Relaxed);
+    });
+    let start = Instant::now();
+    p.feed(COMPILED_LOOP);
+    stopper.join().unwrap();
+    assert!(start.elapsed() < Duration::from_secs(10));
+    assert!(p.is_halted());
+}

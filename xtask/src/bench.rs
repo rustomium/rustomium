@@ -1187,7 +1187,7 @@ impl Bench {
         let fetched = js::fetch_suites(&suites_dir);
         let timeout = Duration::from_secs(self.opts.js_timeout);
         let mut out = json!({
-            "method": "Each suite is served from the local server. Chrome: headless, new profile, Runtime.evaluate. rustOmium: rustomium-webview (renderer and network on threads of one process, release build) via evaluate_js, in a child process. The same start/poll scripts are used for both. rustOmium's JavaScript engine is an interpreter with no JIT, so large gaps are expected. rustOmium's per-task script time budget (15 s by default for embedders) is raised to 10 min with RUSTOMIUM_SCRIPT_TIMEOUT_MS.",
+            "method": "Each suite is served from the local server. Chrome: headless, new profile, Runtime.evaluate. rustOmium: rustomium-webview (renderer and network on threads of one process, release build) via evaluate_js, in a child process. The same start/poll scripts are used for both. rustOmium's JavaScript engine has only a baseline JIT (no optimizing tier), so large gaps are expected. rustOmium's per-task script time budget (15 s by default for embedders) is raised to 10 min with RUSTOMIUM_SCRIPT_TIMEOUT_MS.",
             "timeout_s": self.opts.js_timeout,
         });
         let mut suites = Map::new();

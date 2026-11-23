@@ -24,7 +24,12 @@
 //!
 //! Not done yet (tracked in docs/03 §1): AppContainer (needs ACLs for
 //! "ALL APPLICATION PACKAGES" on the install directory), an alternate
-//! desktop, win32k lockdown and process mitigation policies.
+//! desktop, win32k lockdown and process mitigation policies. Renderers run
+//! oxide-js's baseline JIT, so their mitigations must not include the
+//! dynamic-code policy ("arbitrary code guard",
+//! `PROCESS_CREATION_MITIGATION_POLICY_PROHIBIT_DYNAMIC_CODE_ALWAYS_ON`):
+//! with it the JIT's start-up probe fails and the engine interprets (the
+//! escape tests check that JIT code runs in the sandbox).
 
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
