@@ -91,6 +91,52 @@ MDN, 167 → 143 ms on Wikipedia and 199 → 149 ms on apple.com; on the live si
 - `Number.prototype.toString(radix)` uses 128-bit fixed point instead of big integers when the
   value allows (`Math.random().toString(36)`), with the same digits.
 
+### RegExp fast paths, lazy function prototypes, faster parser
+
+Measured against the previous build (oxjs, `cargo xtask bench jitspeed --quick`, median of 3
+interleaved runs; JIT times): `string-unpack-code` 120 → 43 ms (2.8×), JetStream `regexp`
+362 → 169 ms (2.1×), `date-format-tofte` 40 → 28 ms, `string-tagcloud` 46 → 37 ms, our `regex`
+microbenchmark 44 → 17 ms and `closures` 140 → 101 ms; `cargo xtask bench jsspeed --quick`
+geometric means in oxjs: microbenchmarks 47.4 → 40.3 ms, SunSpider 25.1 → 23.7 ms, JetStream
+subset 111.8 → 106.2 ms. Front end on eight large real bundles (2.4 MB to 0.47 MB; the new
+`parsebench` example of `oxide-js-bytecode`, best of 15): parsing 73 → 89 MB/s, parsing plus
+scope analysis 56 → 67 MB/s, plus top-level compilation 51 → 60 MB/s. Page loads
+(`cargo xtask bench loadtime`, recorded corpus, medians of 3 interleaved runs) spend less time
+in scripts: ansa.it 1777 → 1557 ms, microsoft.com 907 → 838 ms, apple.com 163 → 147 ms,
+Wikipedia 139 → 128 ms, BBC News 121 → 112 ms, github.com 58 → 50 ms and its home page
+70 → 58 ms.
+
+- RegExp fast paths: `RegExp.prototype.test`, `[Symbol.replace]` (so `String.prototype.replace`
+  / `replaceAll`), `[Symbol.match]` (`match`), `[Symbol.search]` (`search`) and `[Symbol.split]`
+  (`split`) run the matcher directly when the RegExp is unmodified: no match arrays, no lookups
+  of `exec`, `flags` (and the eight flag getters), `constructor` and `@@species`, no splitter
+  object; replacement templates are expanded from the capture spans, a replacer function gets
+  the captures directly, `split` scans forward instead of retrying a sticky match at every
+  position. "Unmodified" is checked cheaply at the start of each call: the object is a RegExp
+  whose only own property is the `lastIndex` it was created with, its prototype is the realm's
+  %RegExp.prototype%, which still holds the original built-ins (a new per-realm property guard,
+  `oxide_js_vm::guard`, compares the slots of the watched keys under a cached shape; no write
+  barrier). Every effect stays exactly as specified (`lastIndex` updates, the legacy static
+  properties after the last successful match, the order of conversions that may run user
+  code); anything else takes the generic path.
+- `RegExp.prototype.exec` builds its result array with a precomputed shape, and the legacy
+  static properties (`RegExp.$1` …) store capture positions and slice the strings when read.
+- Lazy `prototype` objects: ordinary and generator functions are created without their
+  `prototype` object, under a distinct shape with only `length` and `name`; the property is
+  created with its specified value the first time anything could observe it (a lookup of
+  `prototype` on the function or through a prototype chain, `[[OwnPropertyKeys]]`, adding,
+  redefining or deleting any own property, `new`). Key order stays `length`, `name`,
+  `prototype`. Creating a function expression is 1.9× faster (1M closures: 410 → 220 ms), the
+  module pattern 15% faster.
+- Parser: lists (arguments, statements, declarators, array and object literals, sequences,
+  parenthesized expressions) are built on reusable stacks and moved out with one exact-size
+  allocation; the node arenas are sized for minified bundles and shrunk after parsing; name sets
+  hold up to eight names inline and hash with FxHash; a direct-mapped cache maps short ASCII
+  identifiers and string literals to their atoms without widening them to UTF-16 or probing
+  the interner; string literals without escapes take a fast path.
+- `date-format-xparb` (JIT 0.97× of the interpreter) was profiled: dynamic name lookups in its
+  `eval`-created functions take about 3% of its time, so it was left as is.
+
 ### Baseline JIT (on by default)
 
 The Cranelift baseline JIT (decision D-07) in the new crate `oxide-js-jit`, the default

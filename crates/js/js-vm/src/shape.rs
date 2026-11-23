@@ -173,6 +173,20 @@ impl Shapes {
         self.transition(from, key, a)
     }
 
+    /// A new shape with the properties of `from` that no transition leads
+    /// to (objects with it are told apart from those with `from`; see the
+    /// pending `prototype` of closures in `call.rs`).
+    pub fn fork(&mut self, from: ShapeId) -> ShapeId {
+        let base = &self.shapes[from as usize];
+        let sh = Shape {
+            props: base.props.clone(),
+            index: base.index.clone(),
+            transitions: HashMap::default(),
+        };
+        self.shapes.push(sh);
+        (self.shapes.len() - 1) as ShapeId
+    }
+
     /// Number of shapes created.
     pub fn len(&self) -> usize {
         self.shapes.len()

@@ -72,17 +72,30 @@ fn id(len: usize) -> u32 {
 }
 
 impl Ast {
-    /// Empty arenas sized for about `source_len` bytes of source (minified
-    /// code has about one expression per 7 bytes), so large scripts do not
-    /// copy their arenas while they grow.
+    /// Empty arenas sized for about `source_len` bytes of source, so large
+    /// scripts do not copy their arenas while they grow: minified bundles
+    /// have up to one expression per 3.5 bytes (and a statement per 50, a
+    /// pattern per 30, a function per 150). The estimates err on the large
+    /// side (pages never written to are never touched) and
+    /// [`Ast::shrink_to_fit`] returns the excess after parsing.
     pub(crate) fn with_capacity_for(source_len: usize) -> Ast {
         Ast {
-            exprs: Vec::with_capacity(source_len / 8),
-            stmts: Vec::with_capacity(source_len / 128),
-            pats: Vec::with_capacity(source_len / 64),
-            functions: Vec::with_capacity(source_len / 1024),
+            exprs: Vec::with_capacity(source_len / 3),
+            stmts: Vec::with_capacity(source_len / 32),
+            pats: Vec::with_capacity(source_len / 16),
+            functions: Vec::with_capacity(source_len / 96),
             classes: Vec::new(),
         }
+    }
+
+    /// Releases the unused capacity of the arenas (the tree of a script
+    /// lives as long as its lazily compiled functions).
+    pub(crate) fn shrink_to_fit(&mut self) {
+        self.exprs.shrink_to_fit();
+        self.stmts.shrink_to_fit();
+        self.pats.shrink_to_fit();
+        self.functions.shrink_to_fit();
+        self.classes.shrink_to_fit();
     }
 
     pub(crate) fn expr(&mut self, span: Span, kind: ExprKind) -> ExprId {

@@ -552,3 +552,90 @@ fn uncompiled_callees_run_nested() {
         "function a(n) { return n <= 0 ? 0 : 1 + b(n - 1); }          function b(n) { with ({}) { return n <= 0 ? 0 : 1 + a(n - 1); } }          var r; try { r = a(20000); } catch (e) { r = e instanceof RangeError; }          String(a(500)) + ' ' + typeof r",
     );
 }
+
+#[test]
+fn closure_prototypes_are_created_on_first_use() {
+    let mut vm = new_vm();
+    let realm = vm.realm;
+    let f = |vm: &mut Vm, src: &str| match vm.eval_script_in(src, realm) {
+        Ok(Value::Object(o)) => o,
+        r => panic!("{src}: {:?}", r.map(|_| ())),
+    };
+    for src in [
+        "(function () {})",
+        "(function* () {})",
+        "(async function* () {})",
+    ] {
+        let o = f(&mut vm, src);
+        assert!(vm.prototype_pending(o), "{src}");
+    }
+    for src in [
+        "var g = function () {}; g.prototype; g",
+        "var g = function () {}; new g(); g",
+        "var g = function () {}; ({}) instanceof g; g",
+        "var g = function () {}; Object.keys(g); g",
+        "var g = function () {}; g.x = 1; g",
+        "var g = function () {}; 'prototype' in g; g",
+        "var g = function () {}; Object.create(g).prototype; g",
+        "var g = function () {}; g.prototype = {}; g",
+    ] {
+        let o = f(&mut vm, src);
+        assert!(!vm.prototype_pending(o), "{src}");
+    }
+    // Reading `length` and `name` keeps it pending.
+    let o = f(
+        &mut vm,
+        "var g = function abc(a, b) {}; g.length + g.name; g",
+    );
+    assert!(vm.prototype_pending(o));
+}
+
+#[test]
+fn lazy_closure_prototypes_keep_their_semantics() {
+    let r = check(
+        "var out = [];
+         function t(x) { out.push(JSON.stringify(x)); }
+         function mk() { return function (a, b) {}; }
+         t(Reflect.ownKeys(mk()));
+         var f = mk(); f.x = 1; t(Reflect.ownKeys(f));
+         f = mk(); Object.defineProperty(f, 'y', { value: 1 }); t(Reflect.ownKeys(f));
+         f = mk(); delete f.name; t(Reflect.ownKeys(f));
+         f = mk(); Object.defineProperty(f, 'length', { enumerable: true }); t(Reflect.ownKeys(f));
+         f = mk(); t([f.prototype.constructor === f, Object.getPrototypeOf(f.prototype) === Object.prototype,
+                     Reflect.ownKeys(f.prototype), f.prototype === f.prototype]);
+         f = mk(); var d = Object.getOwnPropertyDescriptor(f, 'prototype');
+         t([d.writable, d.enumerable, d.configurable]);
+         f = mk(); t([f.hasOwnProperty('prototype'), 'prototype' in f, delete f.prototype]);
+         function* g() { yield 1; } t([Object.getPrototypeOf(g.prototype) === Object.getPrototypeOf(g).prototype,
+                                      Reflect.ownKeys(g.prototype), Object.getPrototypeOf(g()) === g.prototype]);
+         f = mk(); var o = new f(); t([Object.getPrototypeOf(o) === f.prototype, o instanceof f, o.constructor === f]);
+         f = mk(); var p = { a: 1 }; f.prototype = p; t([f.prototype === p, new f().a, Reflect.ownKeys(f)]);
+         f = mk(); var c = Object.create(f); c.prototype = 5; t([Reflect.ownKeys(c), typeof f.prototype]);
+         f = mk(); Object.freeze(f); t([Object.isFrozen(f), typeof f.prototype]);
+         f = mk(); Object.preventExtensions(f); t([typeof f.prototype, Reflect.ownKeys(f)]);
+         f = mk(); t(Reflect.ownKeys(new Proxy(f, {})));
+         f = mk(); class B extends f {} t(Object.getPrototypeOf(B.prototype) === f.prototype);
+         f = mk(); t((function () { 'use strict'; Object.freeze(f); try { f.prototype = 1; } catch (e) { return e.name; } })());
+         // Property access sites seeing pending and created prototypes.
+         var s = 0;
+         for (var i = 0; i < 300; i++) {
+           var h = mk();
+           if (i % 3 == 0) h.prototype.k = i;
+           if (i % 5 == 0) h.tag = i;
+           s += h.length + (h.prototype.k || 0) + (h.tag || 0) + Reflect.ownKeys(h).length;
+         }
+         t(s);
+         out.join(';')",
+    )
+    .0;
+    assert_eq!(
+        r,
+        "string [\"length\",\"name\",\"prototype\"];[\"length\",\"name\",\"prototype\",\"x\"];\
+         [\"length\",\"name\",\"prototype\",\"y\"];[\"length\",\"prototype\"];\
+         [\"length\",\"name\",\"prototype\"];[true,true,[\"constructor\"],true];\
+         [true,false,false];[true,true,false];[true,[],true];[true,true,true];\
+         [true,1,[\"length\",\"name\",\"prototype\"]];[[\"prototype\"],\"object\"];\
+         [true,\"object\"];[\"object\",[\"length\",\"name\",\"prototype\"]];\
+         [\"length\",\"name\",\"prototype\"];true;\"TypeError\";25260"
+    );
+}

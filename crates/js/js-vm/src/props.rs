@@ -208,6 +208,9 @@ impl Vm {
         o: ObjRef,
         key: &PropertyKey,
     ) -> JsResult<Option<PropertyDescriptor>> {
+        if self.proto_pending_key(o, key) {
+            self.materialize_proto(o);
+        }
         match &self.obj(o).kind {
             ObjectKind::Proxy(_) => return self.proxy_get_own_property(o, key),
             ObjectKind::TypedArray(_) => {
@@ -319,6 +322,9 @@ impl Vm {
         key: PropertyKey,
         desc: PropertyDescriptor,
     ) -> bool {
+        if self.proto_pending(o) {
+            self.materialize_proto(o);
+        }
         let current = self.ordinary_get_own(o, &key);
         let extensible = self.obj(o).extensible;
         match current {
@@ -490,6 +496,9 @@ impl Vm {
                 }
                 _ => {}
             }
+            if self.proto_pending_key(cur, key) {
+                self.materialize_proto(cur);
+            }
             if self.ordinary_get_own(cur, key).is_some() {
                 return Ok(true);
             }
@@ -540,6 +549,9 @@ impl Vm {
                     }
                 }
                 _ => {}
+            }
+            if self.proto_pending_key(cur, key) {
+                return Ok(Value::Object(self.materialize_proto(cur)));
             }
             if let Some(desc) = self.ordinary_get_own(cur, key) {
                 if let Some(v) = desc.value {
@@ -698,6 +710,17 @@ impl Vm {
                 }
                 _ => {}
             }
+            if self.proto_pending_key(cur, &key) {
+                if let Value::Object(r) = receiver
+                    && *r == cur
+                {
+                    // The pending property is a writable data property:
+                    // create it with the new value directly.
+                    self.materialize_proto_with(cur, Some(v));
+                    return Ok(true);
+                }
+                self.materialize_proto(cur);
+            }
             if let Some(desc) = self.ordinary_get_own(cur, &key) {
                 return self.set_with_own_desc(key, v, receiver, desc);
             }
@@ -848,6 +871,9 @@ impl Vm {
 
     /// OrdinaryDelete.
     pub fn ordinary_delete(&mut self, o: ObjRef, key: &PropertyKey) -> bool {
+        if self.proto_pending(o) {
+            self.materialize_proto(o);
+        }
         match self.ordinary_get_own(o, key) {
             None => true,
             Some(d) if d.configurable == Some(true) => {
@@ -871,6 +897,9 @@ impl Vm {
 
     /// `[[OwnPropertyKeys]]`.
     pub fn own_property_keys(&mut self, o: ObjRef) -> JsResult<Vec<PropertyKey>> {
+        if self.proto_pending(o) {
+            self.materialize_proto(o);
+        }
         match &self.obj(o).kind {
             ObjectKind::Proxy(_) => return self.proxy_own_keys(o),
             ObjectKind::TypedArray(_) => {

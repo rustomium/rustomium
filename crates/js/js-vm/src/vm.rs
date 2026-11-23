@@ -201,6 +201,10 @@ pub struct Vm {
     /// Shapes of fresh closures: `(length, name)`, `(length, name,
     /// prototype)` and of their prototype objects `(constructor)`.
     pub(crate) closure_shapes: Option<(ShapeId, ShapeId, ShapeId)>,
+    /// Shape of closures whose `prototype` object is not created yet: the
+    /// properties `(length, name)` like a plain closure, but a distinct
+    /// shape (see `Vm::proto_pending`). `ShapeId::MAX` until created.
+    pub(crate) lazy_proto_shape: ShapeId,
     /// Shapes of unmapped / mapped arguments objects (learned from the
     /// first one created).
     pub(crate) arguments_shapes: [Option<ShapeId>; 2],
@@ -319,6 +323,7 @@ impl Vm {
             symbols: WellKnownSymbols::default(),
             keys: CommonKeys::default(),
             closure_shapes: None,
+            lazy_proto_shape: ShapeId::MAX,
             arguments_shapes: [None; 2],
             iter_result_shape: None,
             mega: Vec::new(),
@@ -834,6 +839,7 @@ impl Vm {
             var_names: Default::default(),
             templates: HashMap::new(),
             host: Vec::new(),
+            guards: Default::default(),
         });
         let saved = self.realm;
         self.realm = id;
@@ -919,6 +925,17 @@ impl Vm {
     /// Defines (or replaces) an own data property without checks.
     pub fn define_value(&mut self, o: ObjRef, key: impl Into<PropertyKey>, v: Value, a: u8) {
         let key = key.into();
+        // A pending `prototype` (see `Vm::proto_pending`) is created first,
+        // unless this only replaces the value of `length` or `name`.
+        if self.proto_pending(o)
+            && self
+                .obj(o)
+                .props
+                .get(&self.shapes, &key)
+                .is_none_or(|(old, _)| old != a)
+        {
+            self.materialize_proto(o);
+        }
         let Vm { heap, shapes, .. } = self;
         if let Cell::Object(obj) = heap.get_mut(o.0) {
             obj.props.set(shapes, key, a, Slot::Data(v));
@@ -935,6 +952,9 @@ impl Vm {
         a: u8,
     ) {
         let key = key.into();
+        if self.proto_pending(o) {
+            self.materialize_proto(o);
+        }
         let Vm { heap, shapes, .. } = self;
         if let Cell::Object(obj) = heap.get_mut(o.0) {
             obj.props.set(

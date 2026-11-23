@@ -225,6 +225,9 @@ impl Vm {
         // Fast path: a closure still with the shape it was created with
         // keeps its data property `prototype` in slot 2.
         if let Some((_, ctor_shape, _)) = self.closure_shapes {
+            if self.proto_pending(ctor) {
+                return Ok(self.materialize_proto(ctor));
+            }
             let ob = self.obj(ctor);
             if ob.props.shape() == Some(ctor_shape)
                 && let Some(Value::Object(p)) = ob.props.slot_value(2)
@@ -301,15 +304,14 @@ impl Vm {
                 code.kind,
                 CodeKind::ClassConstructor | CodeKind::DerivedConstructor
             );
-        let (plain_shape, ctor_shape, proto_shape) = self.closure_shapes();
+        let (plain_shape, _, _) = self.closure_shapes();
+        // Functions with a `prototype` property get it on first use (see
+        // `proto_pending`): most never use it.
         let with_proto = gen_proto.is_some() || is_ctor;
-        let mut slots = vec![
+        let slots = vec![
             Slot::Data(Value::Number(f64::from(length))),
             Slot::Data(Value::String(name)),
         ];
-        if with_proto {
-            slots.push(Slot::Data(Value::Undefined));
-        }
         let mut obj = JsObject::new(
             Some(proto),
             ObjectKind::Function(Box::new(FunctionData {
@@ -322,20 +324,103 @@ impl Vm {
                 script_or_module: sm,
             })),
         );
-        obj.props =
-            PropertyMap::from_shape(if with_proto { ctor_shape } else { plain_shape }, slots);
-        let f = self.alloc(obj);
-        if let Some(gp) = gen_proto {
-            let p = self.alloc(JsObject::new(Some(gp), ObjectKind::Ordinary));
-            self.obj_mut(f).props.set_slot_value(2, Value::Object(p));
-        } else if is_ctor {
-            let op = self.intrinsics().object_prototype;
-            let mut po = JsObject::new(Some(op), ObjectKind::Ordinary);
-            po.props = PropertyMap::from_shape(proto_shape, vec![Slot::Data(Value::Object(f))]);
-            let p = self.alloc(po);
-            self.obj_mut(f).props.set_slot_value(2, Value::Object(p));
+        obj.props = PropertyMap::from_shape(
+            if with_proto {
+                self.lazy_proto_shape
+            } else {
+                plain_shape
+            },
+            slots,
+        );
+        self.alloc(obj)
+    }
+
+    /// Whether `o` is a closure whose `prototype` property is pending.
+    ///
+    /// Ordinary and generator functions are created without their
+    /// `prototype` object, with the shape `lazy_proto_shape`: `length` and
+    /// `name` like any closure, but distinct from the shape of functions
+    /// without `prototype`. The property is created ("materialized") with
+    /// the value MakeConstructor / the generator steps of
+    /// InstantiateOrdinaryFunctionObject would have given it the first time
+    /// anything could observe it: a lookup of `prototype` (`[[Get]]`,
+    /// `[[GetOwnProperty]]`, `[[HasProperty]]`, `[[Set]]`, also on a
+    /// prototype chain), any other change of the object's own properties
+    /// (so `prototype` keeps its place after `length` and `name` in
+    /// `[[OwnPropertyKeys]]` order), `[[OwnPropertyKeys]]`, `[[Delete]]`
+    /// and `[[Construct]]`. Inline caches only ever record the shape after
+    /// these paths ran, and the pending shape has no transitions (stores
+    /// that add properties materialize first), so cached accesses of other
+    /// keys on pending closures are correct as they are.
+    #[inline]
+    pub(crate) fn proto_pending(&self, o: ObjRef) -> bool {
+        self.obj(o).props.shape() == Some(self.lazy_proto_shape)
+    }
+
+    /// Whether the `prototype` object of closure `f` has not been created
+    /// yet (closures get it on first use; diagnostics and tests).
+    pub fn prototype_pending(&self, f: ObjRef) -> bool {
+        self.proto_pending(f)
+    }
+
+    /// Whether `o` is pending (see [`Vm::proto_pending`]) and `key` is
+    /// `prototype`.
+    #[inline]
+    pub(crate) fn proto_pending_key(&self, o: ObjRef, key: &PropertyKey) -> bool {
+        self.proto_pending(o) && *key == self.keys.prototype
+    }
+
+    /// Creates the pending `prototype` property of closure `f` (see
+    /// [`Vm::proto_pending`]) with `value`, or with a new prototype object.
+    /// Returns the value's object.
+    pub(crate) fn materialize_proto_with(&mut self, f: ObjRef, value: Option<Value>) -> Value {
+        let (_, ctor_shape, proto_shape) = self.closure_shapes();
+        let v = match value {
+            Some(v) => v,
+            None => {
+                let (gen_kind, realm) = match &self.obj(f).kind {
+                    ObjectKind::Function(fd) => (
+                        fd.code.is_generator.then_some(fd.code.is_async),
+                        fd.realm as usize,
+                    ),
+                    _ => (None, self.realm as usize),
+                };
+                let i = &self.realms[realm].intrinsics;
+                let p = match gen_kind {
+                    Some(is_async) => {
+                        let gp = if is_async {
+                            i.async_generator_prototype
+                        } else {
+                            i.generator_prototype
+                        };
+                        self.alloc(JsObject::new(Some(gp), ObjectKind::Ordinary))
+                    }
+                    None => {
+                        let mut po = JsObject::new(Some(i.object_prototype), ObjectKind::Ordinary);
+                        po.props = PropertyMap::from_shape(
+                            proto_shape,
+                            vec![Slot::Data(Value::Object(f))],
+                        );
+                        self.alloc(po)
+                    }
+                };
+                Value::Object(p)
+            }
+        };
+        let lazy = self.lazy_proto_shape;
+        self.obj_mut(f)
+            .props
+            .push_shaped(lazy, ctor_shape, Slot::Data(v.clone()));
+        v
+    }
+
+    /// Creates the pending `prototype` object of closure `f` (see
+    /// [`Vm::proto_pending`]) and returns it.
+    pub(crate) fn materialize_proto(&mut self, f: ObjRef) -> ObjRef {
+        match self.materialize_proto_with(f, None) {
+            Value::Object(p) => p,
+            _ => f,
         }
-        f
     }
 
     /// The shapes of fresh closures and their prototype objects (see
@@ -353,6 +438,7 @@ impl Vm {
         let proto = self.shapes.transition_to(0, &k.constructor, attrs::WC);
         let s = (plain, ctor, proto);
         self.closure_shapes = Some(s);
+        self.lazy_proto_shape = self.shapes.fork(plain);
         s
     }
 

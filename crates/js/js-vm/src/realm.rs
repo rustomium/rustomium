@@ -172,6 +172,8 @@ pub struct Realm {
     pub templates: HashMap<u64, ObjRef>,
     /// Host-defined data (e.g. `$262` object).
     pub host: Vec<Value>,
+    /// Property guards of the built-ins' fast paths (see [`crate::guard`]).
+    pub guards: [crate::guard::PropGuard; crate::guard::COUNT],
 }
 
 impl Realm {
@@ -216,6 +218,9 @@ impl Realm {
         }
         for v in &self.host {
             trace_value(v, t);
+        }
+        for g in &self.guards {
+            g.trace(t);
         }
     }
 }

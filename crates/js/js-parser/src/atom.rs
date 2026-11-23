@@ -77,8 +77,9 @@ known_atoms! {
     EMPTY => "", HASH_CONSTRUCTOR => "#constructor",
 }
 
+/// A fast non-cryptographic hasher (FxHash) for the parser's tables.
 #[derive(Default)]
-struct FxHasher(u64);
+pub(crate) struct FxHasher(u64);
 
 impl Hasher for FxHasher {
     fn write(&mut self, bytes: &[u8]) {
@@ -95,6 +96,11 @@ impl Hasher for FxHasher {
 
     fn write_usize(&mut self, n: usize) {
         self.write(&(n as u64).to_le_bytes());
+    }
+
+    fn write_u32(&mut self, n: u32) {
+        const K: u64 = 0x51_7c_c1_b7_27_22_0a_95;
+        self.0 = (self.0.rotate_left(5) ^ u64::from(n)).wrapping_mul(K);
     }
 
     fn finish(&self) -> u64 {

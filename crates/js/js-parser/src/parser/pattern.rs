@@ -485,6 +485,13 @@ impl Parser<'_> {
         kind: BindKind,
         for_of_var: bool,
     ) -> PResult<()> {
+        if let PatKind::Ident(name) = self.ast[p].kind {
+            let span = self.ast[p].span;
+            if kind == BindKind::Lexical && name == Atom::LET {
+                return self.error("'let' cannot be used as a lexically bound name", span);
+            }
+            return self.declare(name, span, kind, for_of_var);
+        }
         let mut names = Vec::new();
         self.bound_names(p, &mut names);
         for (name, span) in names {

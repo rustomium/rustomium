@@ -102,14 +102,15 @@ impl Parser<'_> {
         if self.tok.kind != T::Comma {
             return Ok(first);
         }
-        let mut items = vec![first];
+        let mark = self.bufs.exprs.len();
+        self.bufs.exprs.push(first);
         while self.eat(T::Comma)? {
-            items.push(self.parse_assign()?);
+            let e = self.parse_assign()?;
+            self.bufs.exprs.push(e);
         }
         let span = self.span_from(start);
-        Ok(self
-            .ast
-            .expr(span, ExprKind::Sequence(items.into_boxed_slice())))
+        let items = super::take_from(&mut self.bufs.exprs, mark);
+        Ok(self.ast.expr(span, ExprKind::Sequence(items)))
     }
 
     /// `AssignmentExpression` with cover errors reported immediately.
@@ -684,19 +685,20 @@ impl Parser<'_> {
     pub(crate) fn parse_arguments(&mut self) -> PResult<Box<[Argument]>> {
         self.expect(T::LParen)?;
         self.with_in(|p| {
-            let mut args = Vec::new();
+            let mark = p.bufs.args.len();
             while p.tok.kind != T::RParen {
-                if p.eat(T::Ellipsis)? {
-                    args.push(Argument::Spread(p.parse_assign()?));
+                let a = if p.eat(T::Ellipsis)? {
+                    Argument::Spread(p.parse_assign()?)
                 } else {
-                    args.push(Argument::Expr(p.parse_assign()?));
-                }
+                    Argument::Expr(p.parse_assign()?)
+                };
+                p.bufs.args.push(a);
                 if p.tok.kind != T::RParen {
                     p.expect(T::Comma)?;
                 }
             }
             p.next()?;
-            Ok(args.into_boxed_slice())
+            Ok(super::take_from(&mut p.bufs.args, mark))
         })
     }
 
@@ -1070,7 +1072,7 @@ impl Parser<'_> {
             self.await_ident_pos.take(),
         );
         let mut inner = Cover::default();
-        let mut items = Vec::new();
+        let mark = self.bufs.exprs.len();
         let mut rest = None;
         let mut trailing_comma = None;
         self.with_in(|p| {
@@ -1084,7 +1086,8 @@ impl Parser<'_> {
                     }
                     break;
                 }
-                items.push(p.parse_assign_cover(&mut inner)?);
+                let e = p.parse_assign_cover(&mut inner)?;
+                p.bufs.exprs.push(e);
                 if p.tok.kind != T::RParen {
                     let comma = p.tok.span();
                     p.expect(T::Comma)?;
@@ -1095,6 +1098,7 @@ impl Parser<'_> {
             }
             p.expect(T::RParen)
         })?;
+        let n = self.bufs.exprs.len() - mark;
         if self.tok.kind == T::Arrow && !self.tok.nl_before {
             if let Some(y) = self.yield_pos {
                 return self.error(
@@ -1108,16 +1112,18 @@ impl Parser<'_> {
                     Span::new(a, a + 5),
                 );
             }
-            let mut params = Vec::with_capacity(items.len());
-            for e in items {
+            let mut params = Vec::with_capacity(n);
+            for i in mark..mark + n {
+                let e = self.bufs.exprs[i];
                 params.push(self.binding_param_pat(e)?);
             }
+            self.bufs.exprs.truncate(mark);
             self.yield_pos = saved.0;
             self.await_pos = saved.1;
             self.await_ident_pos = saved.2.or(self.await_ident_pos);
             return self.parse_arrow_body(start, params, rest, false);
         }
-        if items.is_empty() || rest.is_some() {
+        if n == 0 || rest.is_some() {
             return self.unexpected();
         }
         if let Some(c) = trailing_comma {
@@ -1127,14 +1133,16 @@ impl Parser<'_> {
         self.yield_pos = saved.0.or(self.yield_pos);
         self.await_pos = saved.1.or(self.await_pos);
         self.await_ident_pos = saved.2.or(self.await_ident_pos);
-        let expr = if items.len() == 1 {
-            items[0]
+        let expr = if n == 1 {
+            let e = self.bufs.exprs[mark];
+            self.bufs.exprs.truncate(mark);
+            e
         } else {
+            let items = super::take_from(&mut self.bufs.exprs, mark);
             let s = self.ast[items[0]]
                 .span
                 .to(self.ast[items[items.len() - 1]].span);
-            self.ast
-                .expr(s, ExprKind::Sequence(items.into_boxed_slice()))
+            self.ast.expr(s, ExprKind::Sequence(items))
         };
         let span = self.span_from(start);
         Ok(self.ast.expr(span, ExprKind::Paren(expr)))
@@ -1161,13 +1169,13 @@ impl Parser<'_> {
     fn parse_array(&mut self, cover: &mut Cover) -> PResult<ExprId> {
         let start = self.tok.start;
         self.next()?;
-        let mut elements = Vec::new();
+        let mark = self.bufs.elems.len();
         let mut spread_trailing = false;
         self.with_in(|p| {
             while p.tok.kind != T::RBracket {
                 if p.tok.kind == T::Comma {
                     p.next()?;
-                    elements.push(ArrayElement::Hole);
+                    p.bufs.elems.push(ArrayElement::Hole);
                     continue;
                 }
                 let el = if p.eat(T::Ellipsis)? {
@@ -1175,7 +1183,7 @@ impl Parser<'_> {
                 } else {
                     ArrayElement::Expr(p.parse_assign_cover(cover)?)
                 };
-                elements.push(el);
+                p.bufs.elems.push(el);
                 if p.tok.kind != T::RBracket {
                     p.expect(T::Comma)?;
                     if matches!(el, ArrayElement::Spread(_)) && p.tok.kind == T::RBracket {
@@ -1186,9 +1194,8 @@ impl Parser<'_> {
             p.next()
         })?;
         let span = self.span_from(start);
-        let e = self
-            .ast
-            .expr(span, ExprKind::Array(elements.into_boxed_slice()));
+        let elements = super::take_from(&mut self.bufs.elems, mark);
+        let e = self.ast.expr(span, ExprKind::Array(elements));
         if spread_trailing {
             self.spread_trailing.push(e);
         }
@@ -1238,7 +1245,7 @@ impl Parser<'_> {
     fn parse_object(&mut self, cover: &mut Cover) -> PResult<ExprId> {
         let start = self.tok.start;
         self.next()?;
-        let mut members = Vec::new();
+        let mark = self.bufs.members.len();
         let mut has_proto = false;
         let mut spread_trailing = false;
         self.with_in(|p| {
@@ -1246,10 +1253,11 @@ impl Parser<'_> {
                 let is_spread = p.tok.kind == T::Ellipsis;
                 if is_spread {
                     p.next()?;
-                    members.push(ObjectMember::Spread(p.parse_assign_cover(cover)?));
+                    let m = ObjectMember::Spread(p.parse_assign_cover(cover)?);
+                    p.bufs.members.push(m);
                 } else {
                     let prop = p.parse_object_property(cover, &mut has_proto)?;
-                    members.push(ObjectMember::Property(prop));
+                    p.bufs.members.push(ObjectMember::Property(prop));
                 }
                 if p.tok.kind != T::RBrace {
                     p.expect(T::Comma)?;
@@ -1261,9 +1269,8 @@ impl Parser<'_> {
             p.next()
         })?;
         let span = self.span_from(start);
-        let e = self
-            .ast
-            .expr(span, ExprKind::Object(members.into_boxed_slice()));
+        let members = super::take_from(&mut self.bufs.members, mark);
+        let e = self.ast.expr(span, ExprKind::Object(members));
         if spread_trailing {
             self.spread_trailing.push(e);
         }

@@ -227,7 +227,7 @@ impl Parser<'_> {
             is_generator,
             params: params.into_boxed_slice(),
             rest,
-            body: FunctionBody::Block(body.into_boxed_slice()),
+            body: FunctionBody::Block(body),
             strict,
             simple_params: simple,
         }))
@@ -275,7 +275,7 @@ impl Parser<'_> {
             // Do not consume the token after `}` here: the caller decides
             // whether `/` starts a regular expression.
             self.next()?;
-            FunctionBody::Block(body.into_boxed_slice())
+            FunctionBody::Block(body)
         } else {
             self.no_in = no_in;
             FunctionBody::Expr(self.parse_assign()?)

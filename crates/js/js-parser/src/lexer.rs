@@ -228,6 +228,27 @@ impl Token {
     }
 }
 
+/// An entry of the lexer's atom cache: up to 16 bytes of text (zero
+/// padded), their length and their atom.
+#[derive(Clone, Copy)]
+struct AtomCacheEntry {
+    lo: u64,
+    hi: u64,
+    len: u8,
+    atom: Atom,
+}
+
+impl Default for AtomCacheEntry {
+    fn default() -> Self {
+        AtomCacheEntry {
+            lo: 0,
+            hi: 0,
+            len: 0,
+            atom: Atom::EMPTY,
+        }
+    }
+}
+
 pub(crate) struct Lexer<'s> {
     src: &'s str,
     b: &'s [u8],
@@ -237,6 +258,12 @@ pub(crate) struct Lexer<'s> {
     pub(crate) atoms: Interner,
     buf: Vec<u16>,
     nbuf: String,
+    /// Direct-mapped cache of the atoms of short ASCII identifiers and
+    /// string literals, by content (see [`AtomCacheEntry`]). Minified code
+    /// repeats the same short names constantly; a hit costs a hash of at
+    /// most two words and one comparison instead of widening the text to
+    /// UTF-16 and probing the interner.
+    ascii_cache: Box<[AtomCacheEntry]>,
     /// Whether a token has been produced (an HTML close comment `-->` is
     /// also allowed before the first token).
     seen_token: bool,
@@ -321,6 +348,13 @@ impl<'s> Lexer<'s> {
             atoms: Interner::new(),
             buf: Vec::with_capacity(64),
             nbuf: String::with_capacity(32),
+            // About one slot per 64 bytes of source (the initial entries
+            // are valid: the empty string's atom).
+            ascii_cache: vec![
+                AtomCacheEntry::default();
+                (src.len() / 64).clamp(64, 4096).next_power_of_two()
+            ]
+            .into_boxed_slice(),
             seen_token: false,
         };
         // Hashbang comment (§12.5).
@@ -332,6 +366,39 @@ impl<'s> Lexer<'s> {
 
     pub(crate) fn source(&self) -> &'s str {
         self.src
+    }
+
+    /// The atom of the ASCII source text `start..end` (see `ascii_cache`).
+    #[inline]
+    fn intern_source_ascii(&mut self, start: usize, end: usize) -> Atom {
+        const K: u64 = 0x51_7c_c1_b7_27_22_0a_95;
+        let bytes = &self.b[start..end];
+        if bytes.len() > 16 {
+            return self.atoms.intern_ascii(bytes, &mut self.buf);
+        }
+        let mut key = [0u8; 16];
+        key[..bytes.len()].copy_from_slice(bytes);
+        let (lo, hi) = key.split_at(8);
+        let lo = u64::from_le_bytes(lo.try_into().unwrap_or_default());
+        let hi = u64::from_le_bytes(hi.try_into().unwrap_or_default());
+        let h = ((lo ^ (bytes.len() as u64).rotate_right(8))
+            .wrapping_mul(K)
+            .rotate_left(5)
+            ^ hi)
+            .wrapping_mul(K);
+        let slot = ((h >> 40) as usize) & (self.ascii_cache.len() - 1);
+        let e = &self.ascii_cache[slot];
+        if e.lo == lo && e.hi == hi && usize::from(e.len) == bytes.len() {
+            return e.atom;
+        }
+        let atom = self.atoms.intern_ascii(bytes, &mut self.buf);
+        self.ascii_cache[slot] = AtomCacheEntry {
+            lo,
+            hi,
+            len: bytes.len() as u8,
+            atom,
+        };
+        atom
     }
 
     fn peek_char(&self) -> Option<char> {
@@ -622,9 +689,7 @@ impl<'s> Lexer<'s> {
         }
         let next = self.byte(0);
         if next != b'\\' && next < 0x80 && self.pos > start {
-            let atom = self
-                .atoms
-                .intern_ascii(&self.b[start..self.pos], &mut self.buf);
+            let atom = self.intern_source_ascii(start, self.pos);
             let kind = if atom.is_reserved_word() {
                 KEYWORDS[atom.index() as usize]
             } else {
@@ -987,6 +1052,22 @@ impl<'s> Lexer<'s> {
     }
 
     fn string(&mut self, start: usize, nl: bool, quote: u8) -> Result<Token, Box<ParseError>> {
+        // Fast path: ASCII without escapes or line terminators.
+        let body = start + 1;
+        let mut end = body;
+        while let Some(&c) = self.b.get(end) {
+            if c == quote || c == b'\\' || c == b'\n' || c == b'\r' || c >= 0x80 {
+                break;
+            }
+            end += 1;
+        }
+        if self.b.get(end) == Some(&quote) {
+            let atom = self.intern_source_ascii(body, end);
+            self.pos = end + 1;
+            let mut t = Token::new(T::String, start, self.pos, nl);
+            t.atom = atom;
+            return Ok(t);
+        }
         self.pos = start + 1;
         let mut buf = std::mem::take(&mut self.buf);
         buf.clear();
@@ -1282,6 +1363,49 @@ mod tests {
         let mut lx = Lexer::new("`\\unicode`", false);
         let t = lx.next_token().unwrap();
         assert_eq!(t.flags & FLAG_BAD_ESCAPE, FLAG_BAD_ESCAPE);
+    }
+
+    #[test]
+    fn atom_cache_agrees_with_the_interner() {
+        // Many distinct names (cache slot collisions), names longer than
+        // the cached 16 bytes, strings equal to identifiers, escapes.
+        let mut src = String::new();
+        for i in 0..3000 {
+            src.push_str(&format!("a{i} 'a{i}' "));
+        }
+        src.push_str(
+            "abcdefghijklmnopq 'abcdefghijklmnopq' abcdefghijklmnop \"x\\u0041\" 'xA' '' \"\" ",
+        );
+        let mut lx = Lexer::new(&src, false);
+        let mut toks = Vec::new();
+        loop {
+            let t = lx.next_token().unwrap();
+            if t.kind == T::Eof {
+                break;
+            }
+            toks.push(t);
+        }
+        for t in &toks {
+            let text = match t.kind {
+                T::Ident => src[t.start as usize..t.end as usize].to_owned(),
+                T::String => {
+                    let raw = &src[t.start as usize + 1..t.end as usize - 1];
+                    raw.replace("\\u0041", "A")
+                }
+                k => panic!("unexpected token {k:?}"),
+            };
+            assert_eq!(lx.atoms.to_string_lossy(t.atom), text);
+        }
+        // Equal contents, equal atoms.
+        for pair in toks.chunks(2).take(3000) {
+            assert_eq!(pair[0].atom, pair[1].atom);
+        }
+        let n = toks.len();
+        assert_eq!(toks[n - 7].atom, toks[n - 6].atom);
+        assert_ne!(toks[n - 7].atom, toks[n - 5].atom);
+        assert_eq!(toks[n - 4].atom, toks[n - 3].atom);
+        assert_eq!(toks[n - 2].atom, Atom::EMPTY);
+        assert_eq!(toks[n - 1].atom, Atom::EMPTY);
     }
 
     #[test]

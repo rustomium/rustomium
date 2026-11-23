@@ -8,8 +8,9 @@
 use std::rc::Rc;
 
 use oxide_js_regexp::{Flags, Regex};
+use oxide_js_vm::guard;
 use oxide_js_vm::object::RegExpData;
-use oxide_js_vm::shape::attrs;
+use oxide_js_vm::shape::{Elements, PropertyMap, Slot, attrs};
 use oxide_js_vm::{
     CallCtx, ErrorType, JsObject, JsResult, JsStr, ObjRef, ObjectKind, PropertyKey, RealmId, Value,
     Vm,
@@ -22,14 +23,18 @@ use crate::util::{make_ctor, species_constructor, to_string_tag};
 const REGEXP_STRING_ITER: u32 = 150;
 /// Slots tag: legacy RegExp static properties of a realm (Annex B legacy
 /// features proposal): [input, lastMatch, lastParen, leftContext,
-/// rightContext, $1..$9]; `Value::Empty` = invalidated.
+/// rightContext, $1..$9], then the match data they are computed from
+/// (see [`LEGACY_SUBJECT`]); `Value::Empty` = invalidated.
 const LEGACY_STATICS: u32 = 151;
-const LEGACY_SLOTS: usize = 17;
 
-/// Slots holding the last match's subject, start and end: `lastMatch`,
-/// `leftContext` and `rightContext` are null until read, then sliced from
-/// them (copying the contexts on every match is costly for long inputs).
+/// Slots holding the last match's subject, start and end, then the
+/// start/end pairs of `lastParen` and `$1`..`$9` (-1 = no capture). The
+/// properties other than `input` are null until read and then sliced from
+/// these (copying substrings on every match is costly, and most matches
+/// never read them).
 const LEGACY_SUBJECT: usize = 14;
+/// Number of slots of the legacy statics store.
+const LEGACY_SLOTS: usize = LEGACY_SUBJECT + 3 + 2 * 10;
 
 /// Per-exec backtracking budget of the matcher.
 const MATCH_BUDGET: u64 = 50_000_000;
@@ -153,6 +158,52 @@ pub(crate) fn init(vm: &mut Vm) {
     vm.intrinsics_mut()
         .extra
         .insert("RegExpStringIteratorPrototype", rsip);
+
+    // Guards of the fast paths (see `pristine`).
+    let syms = vm.symbols.clone();
+    let mut keys: Vec<PropertyKey> = [
+        "constructor",
+        "exec",
+        "flags",
+        "dotAll",
+        "global",
+        "hasIndices",
+        "ignoreCase",
+        "multiline",
+        "sticky",
+        "unicode",
+        "unicodeSets",
+    ]
+    .into_iter()
+    .map(key)
+    .collect();
+    keys.extend(
+        [
+            &syms.match_,
+            &syms.match_all,
+            &syms.replace,
+            &syms.search,
+            &syms.split,
+        ]
+        .map(|s| PropertyKey::Symbol(s.clone())),
+    );
+    // The shapes of a fresh RegExp object (see `regexp_alloc`) and of a
+    // match array (see `builtin_exec`).
+    let instance_shape = vm
+        .shapes
+        .transition_to(0, &key("lastIndex"), attrs::WRITABLE);
+    let mut result_shape = 0;
+    for k in ["index", "input", "groups"] {
+        result_shape = vm.shapes.transition_to(result_shape, &key(k), attrs::WEC);
+    }
+    vm.guard_install(
+        guard::REGEXP_PROTO,
+        proto,
+        keys,
+        vec![instance_shape, result_shape],
+    );
+    let species = vec![PropertyKey::Symbol(syms.species.clone())];
+    vm.guard_install(guard::REGEXP_CTOR, c, species, Vec::new());
 }
 
 // ------------------------------------------------------------------ helpers
@@ -348,6 +399,423 @@ fn get_length(vm: &mut Vm, o: ObjRef, name: &str) -> JsResult<f64> {
     vm.to_length(&v)
 }
 
+// ------------------------------------------------------------ fast paths
+//
+// The RegExp algorithms of §22.2.6 look up `exec`, `flags` (whose getter
+// reads eight flag getters), `lastIndex`, `constructor` and `@@species`
+// and build a full match array per match. For an unmodified RegExp none
+// of those lookups can run user code or observe anything, so the fast
+// paths below run the matcher directly and build only what the caller
+// needs, with exactly the spec's effects on `lastIndex` and on the legacy
+// static properties. Every precondition is checked after the steps that
+// may run user code (ToString of the arguments) and before the first step
+// that would be skipped.
+
+/// The span of a capture (`None`: the group did not participate).
+type CapSpan = Option<(usize, usize)>;
+
+/// Capture spans of a match (index 0: the whole match).
+type Spans = Vec<CapSpan>;
+
+/// The relevant facts about an unmodified RegExp (see [`pristine`]).
+struct Fast {
+    pat: Rc<Pattern>,
+    realm: RealmId,
+    legacy: bool,
+    global: bool,
+    sticky: bool,
+    /// `u` or `v` (AdvanceStringIndex's fullUnicode).
+    unicode: bool,
+}
+
+/// `rx` as a [`Fast`] if it is an unmodified RegExp: an initialized RegExp
+/// object whose only own property is `lastIndex` as created (a writable
+/// data property), whose prototype is the current realm's
+/// %RegExp.prototype%, which still has its original `exec`, `flags`, flag
+/// getters, symbol methods and `constructor` (the realm's property guard).
+fn pristine(vm: &mut Vm, rx: ObjRef) -> Option<Fast> {
+    let ob = vm.obj(rx);
+    let ObjectKind::RegExp(d) = &ob.kind else {
+        return None;
+    };
+    let shape = ob.props.shape()?;
+    if ob.proto != Some(vm.intrinsics().regexp_prototype)
+        || vm.guard(guard::REGEXP_PROTO).aux_shapes.first() != Some(&shape)
+    {
+        return None;
+    }
+    let comp = d.matcher.as_ref()?.downcast_ref::<Compiled>()?;
+    let f = Fast {
+        pat: comp.pat.clone(),
+        realm: comp.realm,
+        legacy: d.legacy,
+        global: contains_flag(&d.flags, b'g'),
+        sticky: contains_flag(&d.flags, b'y'),
+        unicode: contains_flag(&d.flags, b'u') || contains_flag(&d.flags, b'v'),
+    };
+    vm.guard_intact(guard::REGEXP_PROTO).then_some(f)
+}
+
+/// `lastIndex` of a pristine RegExp after ToLength, if it is a number
+/// (reading and converting it are then unobservable).
+fn fast_last_index(vm: &Vm, rx: ObjRef) -> Option<f64> {
+    match vm.obj(rx).props.slot_value(0) {
+        Some(Value::Number(n)) => Some(if n.is_nan() {
+            0.0
+        } else {
+            n.trunc().clamp(0.0, 9_007_199_254_740_991.0)
+        }),
+        _ => None,
+    }
+}
+
+/// Sets `lastIndex` of a pristine RegExp (a writable data property in
+/// slot 0, so Set cannot fail or call anything).
+fn fast_set_last_index(vm: &mut Vm, rx: ObjRef, v: Value) {
+    vm.obj_mut(rx).props.set_slot_value(0, v);
+}
+
+/// Runs the matcher from `from` (sticky: only at `from`); the capture
+/// spans of the match.
+fn run_matcher(
+    vm: &mut Vm,
+    pat: &Pattern,
+    s: &[u16],
+    from: usize,
+    sticky: bool,
+) -> JsResult<Option<Spans>> {
+    let mut budget = MATCH_BUDGET;
+    let res = if sticky {
+        pat.re.match_at(s, from, &mut budget)
+    } else {
+        pat.re.find_from(s, from, &mut budget)
+    };
+    vm.tick((MATCH_BUDGET - budget) / 32)?;
+    match res {
+        Ok(Some(c)) if c.first().copied().flatten().is_some() => Ok(Some(c)),
+        Ok(_) => Ok(None),
+        Err(_) => Err(vm.range_error("Maximum regular expression backtracking steps exceeded")),
+    }
+}
+
+/// RegExpBuiltinExec on a pristine RegExp whose `lastIndex` is a number,
+/// without building the match array or updating the legacy static
+/// properties (callers do it for the last successful match, see
+/// [`fast_legacy`]): the capture spans of the match.
+fn fast_exec(vm: &mut Vm, rx: ObjRef, f: &Fast, s: &JsStr) -> JsResult<Option<Spans>> {
+    let g_or_y = f.global || f.sticky;
+    let last_index = if g_or_y {
+        fast_last_index(vm, rx).unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    if last_index > s.len() as f64 {
+        if g_or_y {
+            fast_set_last_index(vm, rx, Value::Number(0.0));
+        }
+        return Ok(None);
+    }
+    let caps = run_matcher(vm, &f.pat, s.units(), last_index as usize, f.sticky)?;
+    if g_or_y {
+        let end = caps
+            .as_ref()
+            .and_then(|c| c.first().copied().flatten())
+            .map_or(0, |(_, e)| e);
+        fast_set_last_index(vm, rx, Value::Number(end as f64));
+    }
+    Ok(caps)
+}
+
+/// The legacy static properties after a successful match of a pristine
+/// RegExp (what RegExpBuiltinExec does on each success).
+fn fast_legacy(vm: &mut Vm, f: &Fast, s: &JsStr, caps: &[CapSpan]) {
+    if f.realm == vm.realm {
+        update_legacy(vm, f.legacy.then_some((s, caps)));
+    }
+}
+
+/// The substring of `s` for capture span `c`, or undefined.
+fn capture_value(s: &JsStr, c: CapSpan) -> Value {
+    match c {
+        Some((a, b)) => Value::String(s.slice(a, b)),
+        None => Value::Undefined,
+    }
+}
+
+/// The groups object of a match (a fresh null-prototype object), or
+/// undefined for patterns without named groups.
+fn groups_object(vm: &mut Vm, pat: &Pattern, s: &JsStr, caps: &[CapSpan]) -> Value {
+    if !pat.has_groups {
+        return Value::Undefined;
+    }
+    let values: Vec<Value> = caps.iter().map(|c| capture_value(s, *c)).collect();
+    let g = vm.new_object_with(None, ObjectKind::Ordinary);
+    fill_groups(vm, g, &pat.names, &values);
+    Value::Object(g)
+}
+
+/// Appends GetSubstitution(matched, s, position, captures, undefined,
+/// template) for a match given by its capture spans (`$<` is literal when
+/// there are no named groups).
+fn append_substitution(out: &mut Vec<u16>, tpl: &[u16], s: &[u16], caps: &[CapSpan]) {
+    let (start, end) = caps[0].unwrap_or((0, 0));
+    let m = caps.len() - 1;
+    let digit = |c: u16| (u16::from(b'0')..=u16::from(b'9')).contains(&c);
+    let mut i = 0;
+    while i < tpl.len() {
+        let ch = tpl[i];
+        if ch != u16::from(b'$') || i + 1 >= tpl.len() {
+            out.push(ch);
+            i += 1;
+            continue;
+        }
+        match tpl[i + 1] {
+            0x24 => {
+                out.push(ch);
+                i += 2;
+            }
+            0x60 => {
+                out.extend_from_slice(&s[..start]);
+                i += 2;
+            }
+            0x26 => {
+                out.extend_from_slice(&s[start..end]);
+                i += 2;
+            }
+            0x27 => {
+                out.extend_from_slice(&s[end.min(s.len())..]);
+                i += 2;
+            }
+            c if digit(c) => {
+                let two = tpl.get(i + 2).is_some_and(|&d| digit(d));
+                let d1 = usize::from(c - u16::from(b'0'));
+                let (mut index, mut count) = if two {
+                    (d1 * 10 + usize::from(tpl[i + 2] - u16::from(b'0')), 2)
+                } else {
+                    (d1, 1)
+                };
+                if index > m && count == 2 {
+                    index = d1;
+                    count = 1;
+                }
+                if (1..=m).contains(&index) {
+                    if let Some((a, b)) = caps[index] {
+                        out.extend_from_slice(&s[a..b]);
+                    }
+                } else {
+                    out.extend_from_slice(&tpl[i..i + 1 + count]);
+                }
+                i += 1 + count;
+            }
+            0x3C => {
+                out.extend_from_slice(&tpl[i..i + 2]);
+                i += 2;
+            }
+            _ => {
+                out.push(ch);
+                i += 1;
+            }
+        }
+    }
+}
+
+/// RegExp.prototype [ @@replace ] for a pristine RegExp from step 7 (the
+/// string and a string replacement are converted; a functional
+/// replacement is passed as is). `rx`'s `lastIndex` must be a number
+/// unless the RegExp is global.
+fn fast_replace(
+    vm: &mut Vm,
+    rx: ObjRef,
+    f: &Fast,
+    s: &JsStr,
+    replace_value: &Value,
+) -> JsResult<Value> {
+    let units = s.units();
+    if f.global {
+        fast_set_last_index(vm, rx, Value::Number(0.0));
+    }
+    // Step 11: all the matches first (a replacer function runs after them).
+    let mut matches: Vec<Spans> = Vec::new();
+    while let Some(caps) = fast_exec(vm, rx, f, s)? {
+        let (start, end) = caps[0].unwrap_or((0, 0));
+        matches.push(caps);
+        if !f.global {
+            break;
+        }
+        if start == end {
+            let next = advance_string_index(s, end as f64, f.unicode);
+            fast_set_last_index(vm, rx, Value::Number(next));
+        }
+        vm.tick(1)?;
+    }
+    let Some(last) = matches.last() else {
+        return Ok(Value::String(s.clone()));
+    };
+    let last = last.clone();
+    fast_legacy(vm, f, s, &last);
+    let template = match replace_value {
+        Value::String(t) => Some(t.clone()),
+        _ => None,
+    };
+    let dollar = template
+        .as_ref()
+        .is_some_and(|t| t.units().contains(&u16::from(b'$')));
+    let named_template = dollar
+        && f.pat.has_groups
+        && template.as_ref().is_some_and(|t| {
+            t.units()
+                .windows(2)
+                .any(|w| w == [u16::from(b'$'), u16::from(b'<')])
+        });
+    let mut acc: Vec<u16> = Vec::with_capacity(units.len());
+    let mut next_pos = 0usize;
+    for caps in &matches {
+        let (position, end) = caps[0].unwrap_or((0, 0));
+        let start_len = acc.len();
+        acc.extend_from_slice(&units[next_pos.min(position)..position]);
+        match &template {
+            Some(t) if !dollar => acc.extend_from_slice(t.units()),
+            Some(t) if !named_template => append_substitution(&mut acc, t.units(), units, caps),
+            Some(t) => {
+                let captures: Vec<Value> = caps[1..].iter().map(|c| capture_value(s, *c)).collect();
+                let named = groups_object(vm, &f.pat, s, caps);
+                vm.root(&named);
+                let r = crate::string::get_substitution(
+                    vm,
+                    &units[position..end],
+                    units,
+                    position,
+                    &captures,
+                    &named,
+                    t.units(),
+                )?;
+                acc.extend_from_slice(&r);
+            }
+            None => {
+                let mut args = Vec::with_capacity(caps.len() + 3);
+                args.push(Value::String(s.slice(position, end)));
+                args.extend(caps[1..].iter().map(|c| capture_value(s, *c)));
+                args.push(Value::Number(position as f64));
+                args.push(Value::String(s.clone()));
+                let named = groups_object(vm, &f.pat, s, caps);
+                if !named.is_undefined() {
+                    args.push(named);
+                }
+                let v = vm.call(replace_value, Value::Undefined, &args)?;
+                let r = vm.to_string(&v)?;
+                acc.extend_from_slice(r.units());
+            }
+        }
+        if position < next_pos {
+            // Not reachable for the built-in matcher (matches come in
+            // order); kept for parity with step 15.m.
+            acc.truncate(start_len);
+            continue;
+        }
+        if acc.len() > oxide_js_vm::MAX_STRING_LEN {
+            return Err(crate::string::length_error(vm));
+        }
+        next_pos = end;
+    }
+    if next_pos < units.len() {
+        acc.extend_from_slice(&units[next_pos..]);
+    }
+    make_str(vm, acc)
+}
+
+/// RegExp.prototype [ @@split ] for a pristine RegExp with the original
+/// @@species, from step 6 with `lim` already converted (only a primitive
+/// limit is converted early: it cannot run code, so converting it before
+/// constructing the splitter is unobservable). The splitter would be a
+/// sticky copy of `rx` created by %RegExp%: its only uses are running the
+/// same matcher at each position and updating the legacy statics.
+fn fast_split(vm: &mut Vm, f: &Fast, s: &JsStr, lim: usize) -> JsResult<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    if lim == 0 {
+        return Ok(Value::Object(vm.new_array(out)));
+    }
+    let units = s.units();
+    let size = units.len();
+    let splitter = Fast {
+        pat: f.pat.clone(),
+        realm: vm.realm,
+        legacy: true,
+        global: f.global,
+        sticky: true,
+        unicode: f.unicode,
+    };
+    if size == 0 {
+        match run_matcher(vm, &f.pat, units, 0, true)? {
+            Some(caps) => fast_legacy(vm, &splitter, s, &caps),
+            None => out.push(Value::String(s.clone())),
+        }
+        return Ok(Value::Object(vm.new_array(out)));
+    }
+    let mut last: Option<Spans> = None;
+    let mut p = 0usize;
+    let mut q = p;
+    let full = loop {
+        if q >= size {
+            break false;
+        }
+        // The spec tries a sticky match at q, then at the following
+        // positions; without Unicode mode a forward scan finds the same
+        // first match (positions advance one code unit at a time).
+        let caps = if f.unicode {
+            run_matcher(vm, &f.pat, units, q, true)?
+        } else {
+            match run_matcher(vm, &f.pat, units, q, false)? {
+                Some(c) => {
+                    let start = c[0].map_or(0, |(a, _)| a);
+                    if start >= size {
+                        break false;
+                    }
+                    q = start;
+                    Some(c)
+                }
+                None => break false,
+            }
+        };
+        let Some(caps) = caps else {
+            q = advance_string_index(s, q as f64, f.unicode) as usize;
+            continue;
+        };
+        let e = caps[0].map_or(0, |(_, b)| b).min(size);
+        if e == p {
+            last = Some(caps);
+            q = advance_string_index(s, q as f64, f.unicode) as usize;
+            continue;
+        }
+        out.push(Value::String(s.slice(p, q)));
+        if out.len() == lim {
+            last = Some(caps);
+            break true;
+        }
+        p = e;
+        let mut reached = false;
+        for c in &caps[1..] {
+            out.push(capture_value(s, *c));
+            if out.len() == lim {
+                reached = true;
+                break;
+            }
+        }
+        last = Some(caps);
+        if reached {
+            break true;
+        }
+        vm.tick(1)?;
+        q = p;
+    };
+    if let Some(caps) = &last {
+        fast_legacy(vm, &splitter, s, caps);
+    }
+    if !full {
+        out.push(Value::String(s.slice(p, size)));
+    }
+    Ok(Value::Object(vm.new_array(out)))
+}
+
 // ------------------------------------------------------------ constructor
 
 /// RegExp ( pattern, flags ) ([§22.2.4.1](https://tc39.es/ecma262/#sec-regexp-pattern-flags)).
@@ -500,11 +968,8 @@ fn builtin_exec(vm: &mut Vm, r: ObjRef, s: &JsStr) -> JsResult<Value> {
         });
     }
     if comp.realm == vm.realm {
-        update_legacy(vm, regexp_legacy(vm, r).then_some((s, start, end, &values)));
+        update_legacy(vm, regexp_legacy(vm, r).then_some((s, &caps[..])));
     }
-    let a = vm.new_array(values.clone());
-    vm.define_value(a, "index", Value::Number(start as f64), attrs::WEC);
-    vm.define_value(a, "input", Value::String(s.clone()), attrs::WEC);
     let groups = if comp.pat.has_groups {
         let g = vm.new_object_with(None, ObjectKind::Ordinary);
         fill_groups(vm, g, &comp.pat.names, &values);
@@ -512,7 +977,38 @@ fn builtin_exec(vm: &mut Vm, r: ObjRef, s: &JsStr) -> JsResult<Value> {
     } else {
         Value::Undefined
     };
-    vm.define_value(a, "groups", groups, attrs::WEC);
+    // The array with `index`, `input` and `groups` (steps 20-22, 34): built
+    // with the shape those definitions give, recorded by `init`.
+    let shape = vm.guard(guard::REGEXP_PROTO).aux_shapes.get(1).copied();
+    let a = match shape {
+        Some(shape) => {
+            let len = values.len() as u32;
+            let mut o = JsObject::new(
+                Some(vm.intrinsics().array_prototype),
+                ObjectKind::Array {
+                    length: len,
+                    length_writable: true,
+                },
+            );
+            o.props = PropertyMap::from_shape(
+                shape,
+                vec![
+                    Slot::Data(Value::Number(start as f64)),
+                    Slot::Data(Value::String(s.clone())),
+                    Slot::Data(groups),
+                ],
+            );
+            o.props.elements = Elements::Dense(values);
+            vm.alloc(o)
+        }
+        None => {
+            let a = vm.new_array(values);
+            vm.define_value(a, "index", Value::Number(start as f64), attrs::WEC);
+            vm.define_value(a, "input", Value::String(s.clone()), attrs::WEC);
+            vm.define_value(a, "groups", groups, attrs::WEC);
+            a
+        }
+    };
     if has_indices {
         let mut pairs = Vec::with_capacity(n + 1);
         for i in 0..=n {
@@ -600,6 +1096,15 @@ fn exec(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 fn test(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let r = this_obj(vm, c, "test")?;
     let s = vm.to_string(&c.arg(0))?;
+    if let Some(f) = pristine(vm, r)
+        && fast_last_index(vm, r).is_some()
+    {
+        let caps = fast_exec(vm, r, &f, &s)?;
+        if let Some(caps) = &caps {
+            fast_legacy(vm, &f, &s, caps);
+        }
+        return Ok(Value::Bool(caps.is_some()));
+    }
     let m = regexp_exec(vm, r, &s)?;
     Ok(Value::Bool(!matches!(m, Value::Null)))
 }
@@ -669,7 +1174,7 @@ fn init_legacy(vm: &mut Vm, c: ObjRef) {
         None,
         ObjectKind::Slots(
             LEGACY_STATICS,
-            vec![Value::String(JsStr::empty()); LEGACY_SLOTS],
+            vec![Value::String(JsStr::empty()); LEGACY_SUBJECT],
         ),
     );
     vm.intrinsics_mut()
@@ -720,42 +1225,41 @@ fn legacy_slot_index(vm: &Vm, c: &CallCtx<'_>) -> usize {
     }
 }
 
-/// UpdateLegacyRegExpStaticProperties (`Some`) /
+/// UpdateLegacyRegExpStaticProperties (`Some`: subject and capture
+/// spans of the match, index 0 the whole match) /
 /// InvalidateLegacyRegExpStaticProperties (`None`).
-fn update_legacy(vm: &mut Vm, m: Option<(&JsStr, usize, usize, &Vec<Value>)>) {
+fn update_legacy(vm: &mut Vm, m: Option<(&JsStr, &[CapSpan])>) {
     let Some(store) = vm.intrinsic("RegExpLegacyStatics") else {
         return;
     };
-    let vals: Vec<Value> = match m {
-        None => vec![Value::Empty; LEGACY_SLOTS],
-        Some((s, start, end, caps)) => {
-            let cap = |i: usize| match caps.get(i) {
-                Some(Value::String(c)) => Value::String(c.clone()),
-                _ => Value::String(JsStr::empty()),
-            };
-            let n = caps.len().saturating_sub(1);
-            let mut v = vec![
-                Value::String(s.clone()),
-                Value::Null,
-                if n > 0 {
-                    cap(n)
-                } else {
-                    Value::String(JsStr::empty())
-                },
-                Value::Null,
-                Value::Null,
-            ];
-            for i in 1..=9 {
-                v.push(cap(i));
-            }
-            v.push(Value::String(s.clone()));
-            v.push(Value::Number(start as f64));
-            v.push(Value::Number(end as f64));
-            v
+    let ObjectKind::Slots(_, sl) = &mut vm.obj_mut(store).kind else {
+        return;
+    };
+    sl.clear();
+    let Some((s, caps)) = m else {
+        sl.resize(LEGACY_SLOTS, Value::Empty);
+        return;
+    };
+    let (start, end) = caps.first().copied().flatten().unwrap_or((0, 0));
+    sl.push(Value::String(s.clone()));
+    sl.resize(LEGACY_SUBJECT, Value::Null);
+    sl.push(Value::String(s.clone()));
+    sl.push(Value::Number(start as f64));
+    sl.push(Value::Number(end as f64));
+    let n = caps.len().saturating_sub(1);
+    let mut span = |i: usize| match (i > 0).then(|| caps.get(i).copied().flatten()).flatten() {
+        Some((a, b)) => {
+            sl.push(Value::Number(a as f64));
+            sl.push(Value::Number(b as f64));
+        }
+        None => {
+            sl.push(Value::Number(-1.0));
+            sl.push(Value::Number(-1.0));
         }
     };
-    if let ObjectKind::Slots(_, sl) = &mut vm.obj_mut(store).kind {
-        *sl = vals;
+    span(n);
+    for i in 1..=9 {
+        span(i);
     }
 }
 
@@ -772,13 +1276,31 @@ fn legacy_get(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let store = legacy_check_this(vm, c)?;
     let idx = legacy_slot_index(vm, c);
     let v = match &vm.obj(store).kind {
-        ObjectKind::Slots(_, sl) => match (sl.get(idx), &sl[LEGACY_SUBJECT..]) {
-            (Some(Value::Null), [Value::String(s), Value::Number(start), Value::Number(end)]) => {
+        ObjectKind::Slots(_, sl) => match (sl.get(idx), sl.get(LEGACY_SUBJECT..)) {
+            (
+                Some(Value::Null),
+                Some(
+                    [
+                        Value::String(s),
+                        Value::Number(start),
+                        Value::Number(end),
+                        spans @ ..,
+                    ],
+                ),
+            ) => {
                 let (start, end) = (*start as usize, *end as usize);
+                let span = |i: usize| match (spans.get(2 * i), spans.get(2 * i + 1)) {
+                    (Some(Value::Number(a)), Some(Value::Number(b))) if *a >= 0.0 => {
+                        s.slice(*a as usize, *b as usize)
+                    }
+                    _ => JsStr::empty(),
+                };
                 Value::String(match idx {
                     1 => s.slice(start, end),
+                    2 => span(0),
                     3 => s.slice(0, start),
-                    _ => s.slice(end, s.len()),
+                    4 => s.slice(end, s.len()),
+                    _ => span(idx - 4),
                 })
             }
             (Some(v), _) => v.clone(),
@@ -931,6 +1453,29 @@ fn bump_last_index(vm: &mut Vm, r: ObjRef, s: &JsStr, unicode: bool) -> JsResult
 fn symbol_match(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let rx = this_obj(vm, c, "[Symbol.match]")?;
     let s = vm.to_string(&c.arg(0))?;
+    if let Some(f) = pristine(vm, rx) {
+        if !f.global {
+            return builtin_exec(vm, rx, &s);
+        }
+        fast_set_last_index(vm, rx, Value::Number(0.0));
+        let mut out = Vec::new();
+        let mut last = None;
+        while let Some(caps) = fast_exec(vm, rx, &f, &s)? {
+            let (start, end) = caps[0].unwrap_or((0, 0));
+            if start == end {
+                let next = advance_string_index(&s, end as f64, f.unicode);
+                fast_set_last_index(vm, rx, Value::Number(next));
+            }
+            out.push(Value::String(s.slice(start, end)));
+            last = Some(caps);
+            vm.tick(1)?;
+        }
+        let Some(last) = last else {
+            return Ok(Value::Null);
+        };
+        fast_legacy(vm, &f, &s, &last);
+        return Ok(Value::Object(vm.new_array(out)));
+    }
     let flags = flags_of(vm, rx)?;
     if !contains_flag(&flags, b'g') {
         return regexp_exec(vm, rx, &s);
@@ -1051,6 +1596,11 @@ fn symbol_replace(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     if !functional {
         replace_value = Value::String(vm.to_string(&replace_value)?);
     }
+    if let Some(f) = pristine(vm, rx)
+        && (f.global || fast_last_index(vm, rx).is_some())
+    {
+        return fast_replace(vm, rx, &f, &s, &replace_value);
+    }
     let flags = flags_of(vm, rx)?;
     let global = contains_flag(&flags, b'g');
     let unicode = contains_flag(&flags, b'u') || contains_flag(&flags, b'v');
@@ -1143,6 +1693,21 @@ fn symbol_replace(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 fn symbol_search(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let rx = this_obj(vm, c, "[Symbol.search]")?;
     let s = vm.to_string(&c.arg(0))?;
+    if let Some(f) = pristine(vm, rx) {
+        // lastIndex is set to 0 for the match and restored afterwards
+        // (only observable through its final value, the previous one).
+        let prev = vm.obj(rx).props.slot_value(0).cloned().unwrap_or_default();
+        fast_set_last_index(vm, rx, Value::Number(0.0));
+        let caps = fast_exec(vm, rx, &f, &s)?;
+        fast_set_last_index(vm, rx, prev);
+        return Ok(match caps {
+            Some(caps) => {
+                fast_legacy(vm, &f, &s, &caps);
+                Value::Number(caps[0].map_or(0, |(a, _)| a) as f64)
+            }
+            None => Value::Number(-1.0),
+        });
+    }
     let prev = vm.get(rx, &key("lastIndex"), &c.this)?;
     vm.root(&prev);
     let zero = Value::Number(0.0);
@@ -1164,6 +1729,18 @@ fn symbol_search(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 fn symbol_split(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let rx = this_obj(vm, c, "[Symbol.split]")?;
     let s = vm.to_string(&c.arg(0))?;
+    let limit = c.arg(1);
+    if !limit.is_object()
+        && let Some(f) = pristine(vm, rx)
+        && vm.guard_intact(guard::REGEXP_CTOR)
+    {
+        let lim = if limit.is_undefined() {
+            u32::MAX
+        } else {
+            vm.to_uint32(&limit)?
+        } as usize;
+        return fast_split(vm, &f, &s, lim);
+    }
     let default = vm.intrinsics().regexp;
     let ctor = species_constructor(vm, rx, default)?;
     let flags = flags_of(vm, rx)?;
@@ -1178,7 +1755,6 @@ fn symbol_split(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         return Err(vm.type_error("RegExp species constructor returned a non-object"));
     };
     let mut out: Vec<Value> = Vec::new();
-    let limit = c.arg(1);
     let lim = if limit.is_undefined() {
         u32::MAX
     } else {
@@ -1230,3 +1806,7 @@ fn symbol_split(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     out.push(Value::String(s.slice(p, size)));
     Ok(Value::Object(vm.new_array(out)))
 }
+
+#[cfg(test)]
+#[path = "regexp_tests.rs"]
+mod tests;

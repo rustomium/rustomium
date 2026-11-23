@@ -174,7 +174,7 @@ impl Parser<'_> {
         } else {
             BindKind::Lexical
         };
-        let mut decls = Vec::new();
+        let mark = self.bufs.decls.len();
         loop {
             let dstart = self.tok.start;
             let target = if matches!(kind, VarKind::Using | VarKind::AwaitUsing) {
@@ -192,11 +192,12 @@ impl Parser<'_> {
                 }
                 None
             };
-            decls.push(Declarator {
+            let d = Declarator {
                 span: self.span_from(dstart),
                 target,
                 init,
-            });
+            };
+            self.bufs.decls.push(d);
             if !self.eat(T::Comma)? {
                 break;
             }
@@ -204,7 +205,7 @@ impl Parser<'_> {
         Ok(VarDecl {
             span: self.span_from(start),
             kind,
-            declarations: decls.into_boxed_slice(),
+            declarations: super::take_from(&mut self.bufs.decls, mark),
         })
     }
 
@@ -397,25 +398,23 @@ impl Parser<'_> {
         self.push_scope(ScopeKind::Block);
         let body = self.parse_block_items()?;
         self.pop_scope();
-        Ok(self.ast.stmt(
-            self.span_from(start),
-            StmtKind::Block(body.into_boxed_slice()),
-        ))
+        Ok(self.ast.stmt(self.span_from(start), StmtKind::Block(body)))
     }
 
     /// Statement list items up to and including `}`.
-    fn parse_block_items(&mut self) -> PResult<Vec<StmtId>> {
+    fn parse_block_items(&mut self) -> PResult<Box<[StmtId]>> {
         let outer_case = std::mem::replace(&mut self.in_case_clause, false);
-        let mut body = Vec::new();
+        let mark = self.bufs.stmts.len();
         while self.tok.kind != T::RBrace {
             if self.tok.kind == T::Eof {
                 return self.unexpected();
             }
-            body.push(self.parse_statement_list_item()?);
+            let stmt = self.parse_statement_list_item()?;
+            self.bufs.stmts.push(stmt);
         }
         self.in_case_clause = outer_case;
         self.next()?;
-        Ok(body)
+        Ok(super::take_from(&mut self.bufs.stmts, mark))
     }
 
     fn parse_if(&mut self) -> PResult<StmtId> {
@@ -635,10 +634,9 @@ impl Parser<'_> {
                 self.expect(T::LBrace)?;
                 let items = self.parse_block_items()?;
                 self.pop_scope();
-                let body = self.ast.stmt(
-                    self.span_from(bstart),
-                    StmtKind::Block(items.into_boxed_slice()),
-                );
+                let body = self
+                    .ast
+                    .stmt(self.span_from(bstart), StmtKind::Block(items));
                 Some(CatchClause {
                     span: self.span_from(cstart),
                     param: Some(param),

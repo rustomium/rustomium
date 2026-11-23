@@ -23,8 +23,9 @@ mod pattern;
 mod stmt;
 
 use std::collections::HashSet;
+use std::hash::BuildHasherDefault;
 
-use crate::ast::{Ast, ExprId, StmtId};
+use crate::ast::{Argument, ArrayElement, Ast, Declarator, ExprId, ObjectMember, StmtId};
 use crate::atom::Atom;
 use crate::lexer::{Lexer, T, Token};
 use crate::span::Span;
@@ -114,18 +115,22 @@ impl Cover {
     }
 }
 
-/// A set of names; linear for small sets, hashed for large ones.
+/// Names a [`NameSet`] holds inline before it allocates a hash set.
+const NAMESET_INLINE: usize = 8;
+
+/// A set of names; inline and linear for small sets (most scopes declare
+/// a few names), hashed for large ones.
 #[derive(Debug, Default)]
 pub(crate) struct NameSet {
-    v: Vec<Atom>,
-    h: Option<HashSet<Atom>>,
+    small: [Option<Atom>; NAMESET_INLINE],
+    h: Option<HashSet<Atom, BuildHasherDefault<crate::atom::FxHasher>>>,
 }
 
 impl NameSet {
     pub(crate) fn contains(&self, a: Atom) -> bool {
         match &self.h {
             Some(h) => h.contains(&a),
-            None => self.v.contains(&a),
+            None => self.small.contains(&Some(a)),
         }
     }
 
@@ -134,13 +139,19 @@ impl NameSet {
             h.insert(a);
             return;
         }
-        if self.v.contains(&a) {
-            return;
+        for slot in &mut self.small {
+            match slot {
+                Some(x) if *x == a => return,
+                Some(_) => {}
+                None => {
+                    *slot = Some(a);
+                    return;
+                }
+            }
         }
-        self.v.push(a);
-        if self.v.len() > 16 {
-            self.h = Some(self.v.iter().copied().collect());
-        }
+        let mut h: HashSet<Atom, _> = self.small.iter().flatten().copied().collect();
+        h.insert(a);
+        self.h = Some(h);
     }
 }
 
@@ -203,6 +214,27 @@ pub(crate) enum BindKind {
     Function,
 }
 
+/// Stacks of the elements of lists under construction. A list is built
+/// on top of its stack (the lists nested in it above it, and gone by the
+/// time it is complete) and moved out with [`take_from`] in one exact-size
+/// allocation, instead of growing a new vector for every list. The parser
+/// never recovers from errors, so an aborted list never leaves elements
+/// below a list still being built.
+#[derive(Default)]
+pub(crate) struct Bufs {
+    pub(crate) exprs: Vec<ExprId>,
+    pub(crate) args: Vec<Argument>,
+    pub(crate) stmts: Vec<StmtId>,
+    pub(crate) decls: Vec<Declarator>,
+    pub(crate) elems: Vec<ArrayElement>,
+    pub(crate) members: Vec<ObjectMember>,
+}
+
+/// Moves the elements of `v` from `mark` on into a boxed slice.
+pub(crate) fn take_from<T>(v: &mut Vec<T>, mark: usize) -> Box<[T]> {
+    v.drain(mark..).collect()
+}
+
 pub(crate) struct Parser<'s> {
     pub(crate) lx: Lexer<'s>,
     pub(crate) tok: Token,
@@ -228,6 +260,8 @@ pub(crate) struct Parser<'s> {
     pub(crate) export_refs: Vec<(Atom, Span)>,
     /// Directly inside a `case`/`default` clause (for `using` declarations).
     pub(crate) in_case_clause: bool,
+    /// List buffers.
+    pub(crate) bufs: Bufs,
 }
 
 impl std::fmt::Debug for Parser<'_> {
@@ -305,6 +339,7 @@ impl<'s> Parser<'s> {
             exported: NameSet::default(),
             export_refs: Vec::new(),
             in_case_clause: false,
+            bufs: Bufs::default(),
         };
         if let Some(e) = &opts.eval {
             p.ctx.strict = e.strict;
@@ -341,11 +376,13 @@ impl<'s> Parser<'s> {
             body
         } else {
             self.parse_directives_and_statements(T::Eof, None)?
+                .into_vec()
         };
         while !self.private.is_empty() {
             self.pop_private()?;
         }
         let span = Span::new(0, self.lx.source().len() as u32);
+        self.ast.shrink_to_fit();
         Ok(Program {
             ast: self.ast,
             atoms: self.lx.atoms,
@@ -737,8 +774,8 @@ impl<'s> Parser<'s> {
         &mut self,
         end: T,
         simple_params: Option<bool>,
-    ) -> PResult<Vec<StmtId>> {
-        let mut body = Vec::new();
+    ) -> PResult<Box<[StmtId]>> {
+        let mark = self.bufs.stmts.len();
         let mut prologue = true;
         let mut octal: Option<Span> = None;
         while self.tok.kind != end {
@@ -751,7 +788,7 @@ impl<'s> Parser<'s> {
                 } else {
                     let t = self.tok;
                     let stmt = self.parse_statement_list_item()?;
-                    body.push(stmt);
+                    self.bufs.stmts.push(stmt);
                     let is_directive = matches!(
                         &self.ast[stmt].kind,
                         crate::ast::StmtKind::Expr(e) if self.ast[*e].span == t.span()
@@ -780,8 +817,9 @@ impl<'s> Parser<'s> {
                     continue;
                 }
             }
-            body.push(self.parse_statement_list_item()?);
+            let stmt = self.parse_statement_list_item()?;
+            self.bufs.stmts.push(stmt);
         }
-        Ok(body)
+        Ok(take_from(&mut self.bufs.stmts, mark))
     }
 }

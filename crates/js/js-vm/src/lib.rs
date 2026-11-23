@@ -28,6 +28,7 @@ pub mod conv;
 mod envops;
 pub mod eval;
 pub mod generator;
+pub mod guard;
 pub mod heap;
 pub mod ic;
 pub mod interp;
