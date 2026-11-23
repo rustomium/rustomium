@@ -1,0 +1,25 @@
+[package]
+name = "oxide-js-wasm"
+description = "WebAssembly for the oxide-js JavaScript engine: decoder, validator, interpreter and the WebAssembly JS API (part of the oxide-js JavaScript engine)."
+version = "0.1.0-alpha.1"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme = "README.md"
+documentation = "https://docs.rs/oxide-js-wasm"
+keywords = ["webassembly", "wasm", "javascript", "interpreter"]
+categories = ["wasm", "compilers"]
+
+[lints]
+workspace = true
+
+[dependencies]
+oxide-js-vm.workspace = true
+
+[dev-dependencies]
+oxide-js-builtins.workspace = true
+# Tests write their modules in the text format (Apache-2.0 WITH LLVM-exception).
+wat = "1.263.0"

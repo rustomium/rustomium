@@ -12,4 +12,4 @@ publish = false
 workspace = true
 
 [dependencies]
-oxide-js = { workspace = true, features = ["intl", "temporal", "jit"] }
+oxide-js = { workspace = true, features = ["intl", "temporal", "jit", "wasm"] }

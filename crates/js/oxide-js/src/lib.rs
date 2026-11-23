@@ -103,6 +103,10 @@
 //!   `toLocale*` methods fall back to their locale-independent forms.
 //! * `temporal` (default): the `Temporal` global.
 //! * `serde_json`: `Value::from_json` / `Value::to_json` (`serde_json::Value` conversions).
+//! * `wasm` (default): the `WebAssembly` global (`oxide-js-wasm`): MVP and
+//!   the common post-MVP features, run by an interpreter or, with `jit` on,
+//!   compiled to machine code by Cranelift when a module is created
+//!   (`OXJS_WASM_JIT=0` keeps WebAssembly interpreted).
 //! * `jit` (default): the Cranelift baseline JIT (`oxide-js-jit`, x86-64
 //!   and AArch64). Hot functions are compiled on a background thread and
 //!   then run as machine code. On unless turned off with
@@ -162,6 +166,9 @@ pub mod raw {
     pub use oxide_js_gc as gc;
     pub use oxide_js_parser as parser;
     pub use oxide_js_vm as vm;
+    /// The WebAssembly engine (feature `wasm`).
+    #[cfg(feature = "wasm")]
+    pub use oxide_js_wasm as wasm;
 }
 
 /// The VM crate (alias of [`raw::vm`], kept for existing embedders).
@@ -216,3 +223,5 @@ pub fn parse_module(source: &str) -> Result<(), JsError> {
 mod api_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, feature = "wasm"))]
+mod wasm_tests;

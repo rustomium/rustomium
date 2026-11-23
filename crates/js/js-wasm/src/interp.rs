@@ -1,0 +1,1001 @@
+//! The interpreter: runs the internal code of [`crate::ir`].
+//!
+//! One activation (`run`) runs a call from outside (JS, the compiled
+//! tier) and every WebAssembly call it makes to interpreted functions, in
+//! any instance, on its own value stack and frame list, without recursion
+//! on the native stack. Calls to JS functions and to compiled code leave
+//! the activation ("call out"): before that, the activation puts the
+//! linear memory it took out of its `ArrayBuffer` back, drops its
+//! temporary GC roots and roots the references held in its frames (from
+//! the reference maps of the pending calls), since the garbage collector
+//! may run while JS code runs.
+//!
+//! Loop back-edges and calls charge the VM's step budget every [`FUEL`]
+//! times, which also checks the interrupt flag (the browser's slow-script
+//! stop).
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use oxide_js_vm::{ObjRef, Value, Vm};
+
+use crate::ir::{BinOp, LoadKind, Op, StoreKind, UnOp};
+use crate::runtime::{
+    Exit, FUEL, FuncInst, FuncKind, InstanceRt, MemoryInst, Trap, call_func, func_from_ref,
+    memory_init, safepoint, table_init,
+};
+use crate::types::{PAGE_SIZE, ValType};
+
+/// Most frames of one activation.
+const MAX_FRAMES: usize = 30_000;
+/// Most value slots of one activation.
+const MAX_SLOTS: usize = 4 << 20;
+
+struct Frame {
+    inst: Rc<InstanceRt>,
+    /// Defined function index.
+    func: u32,
+    /// Next op (for suspended frames: after the call op).
+    pc: u32,
+    /// Slot of the frame's first parameter.
+    base: usize,
+}
+
+/// The linear memory the activation took out of its buffer.
+struct Mem {
+    owner: Option<Rc<MemoryInst>>,
+    bytes: Vec<u8>,
+}
+
+impl Mem {
+    /// Takes the memory of `inst` (putting back another one first).
+    fn switch(&mut self, vm: &mut Vm, inst: &InstanceRt) {
+        let want = inst.mems.first();
+        match (&self.owner, want) {
+            (Some(a), Some(b)) if Rc::ptr_eq(a, b) => return,
+            (None, None) => return,
+            _ => {}
+        }
+        self.release(vm);
+        if let Some(m) = want {
+            self.bytes = m.take_bytes(vm);
+            self.owner = Some(m.clone());
+        }
+    }
+
+    fn release(&mut self, vm: &mut Vm) {
+        if let Some(m) = self.owner.take() {
+            m.put_bytes(vm, std::mem::take(&mut self.bytes));
+        }
+    }
+}
+
+thread_local! {
+    /// Value stacks of finished activations, reused.
+    static POOL: RefCell<Vec<Vec<u64>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Runs defined function `func` of `inst` with the arguments in `slots`
+/// (which receive the results).
+pub(crate) fn run(
+    vm: &mut Vm,
+    inst: &Rc<InstanceRt>,
+    func: u32,
+    slots: &mut [u64],
+) -> Result<(), Exit> {
+    vm.check_stack()?;
+    let code = &inst.module.code[func as usize];
+    let mut stack = POOL
+        .with(|p| p.borrow_mut().pop())
+        .unwrap_or_else(|| Vec::with_capacity(1024));
+    let need = (code.frame_slots as usize).max(slots.len());
+    stack.clear();
+    stack.resize(need.max(256), 0);
+    let np = code.param_slots as usize;
+    stack[..np].copy_from_slice(&slots[..np]);
+    let mut frames = vec![Frame {
+        inst: inst.clone(),
+        func,
+        pc: 0,
+        base: 0,
+    }];
+    let mut mem = Mem {
+        owner: None,
+        bytes: Vec::new(),
+    };
+    mem.switch(vm, inst);
+    let mark = vm.root_stack_mark();
+    let r = execute(vm, &mut stack, &mut frames, &mut mem, mark);
+    mem.release(vm);
+    if r.is_ok() {
+        let n = slots.len().min(stack.len());
+        let nr = inst
+            .module
+            .func_type(func + inst.num_imported_funcs())
+            .result_slots() as usize;
+        slots[..nr.min(n)].copy_from_slice(&stack[..nr.min(n)]);
+    }
+    if stack.capacity() <= 1 << 16 {
+        POOL.with(|p| {
+            let mut p = p.borrow_mut();
+            if p.len() < 8 {
+                p.push(stack);
+            }
+        });
+    }
+    r
+}
+
+/// Roots the references held by the frames (at their pending calls).
+fn root_frames(vm: &mut Vm, stack: &[u64], frames: &[Frame]) {
+    for f in frames {
+        let code = &f.inst.module.code[f.func as usize];
+        if !code.uses_refs || f.pc == 0 {
+            continue;
+        }
+        let refs = match code.ops[f.pc as usize - 1] {
+            Op::Call { refs, .. } => refs,
+            Op::CallIndirect { site, .. } => code.indirect[site as usize].refs,
+            _ => 0,
+        };
+        for &s in code.refmaps[refs as usize].iter() {
+            let bits = stack[f.base + s as usize];
+            if bits != 0 {
+                vm.root(&Value::Object(ObjRef::from_bits(bits - 1)));
+            }
+        }
+    }
+}
+
+/// What a call op leads to.
+enum Callee {
+    /// Push a frame for this interpreted function.
+    Frame(Rc<InstanceRt>, u32),
+    /// Call out.
+    Out(Rc<FuncInst>),
+}
+
+fn callee_of(vm: &mut Vm, inst: &Rc<InstanceRt>, f: u32) -> Callee {
+    let n = inst.num_imported_funcs();
+    if f < n {
+        return callee_of_inst(&inst.imports[f as usize]);
+    }
+    let d = f - n;
+    if inst.module.compiled_mask[d as usize] {
+        return Callee::Out(inst.func(vm, f));
+    }
+    Callee::Frame(inst.clone(), d)
+}
+
+fn callee_of_inst(fi: &Rc<FuncInst>) -> Callee {
+    match &fi.kind {
+        FuncKind::Wasm { inst, index } => {
+            let d = index - inst.num_imported_funcs();
+            if inst.module.compiled_mask[d as usize] {
+                Callee::Out(fi.clone())
+            } else {
+                Callee::Frame(inst.clone(), d)
+            }
+        }
+        FuncKind::Host { .. } => Callee::Out(fi.clone()),
+    }
+}
+
+#[inline]
+fn f32v(x: u64) -> f32 {
+    f32::from_bits(x as u32)
+}
+
+#[inline]
+fn f64v(x: u64) -> f64 {
+    f64::from_bits(x)
+}
+
+#[inline]
+fn of32(x: f32) -> u64 {
+    u64::from(x.to_bits())
+}
+
+#[inline]
+fn of64(x: f64) -> u64 {
+    x.to_bits()
+}
+
+#[inline]
+fn b(x: bool) -> u64 {
+    u64::from(x)
+}
+
+macro_rules! fminmax {
+    ($name:ident, $t:ty, $bits:ty, $is_min:expr) => {
+        #[inline]
+        pub(crate) fn $name(a: $t, b: $t) -> $t {
+            if a.is_nan() || b.is_nan() {
+                return a + b;
+            }
+            if a == b {
+                // ±0: min prefers -0, max +0.
+                let (x, y) = (a.to_bits(), b.to_bits());
+                return <$t>::from_bits(if $is_min { x | y } else { x & y });
+            }
+            if $is_min == (a < b) { a } else { b }
+        }
+    };
+}
+
+fminmax!(fmin32, f32, u32, true);
+fminmax!(fmax32, f32, u32, false);
+fminmax!(fmin64, f64, u64, true);
+fminmax!(fmax64, f64, u64, false);
+
+/// Evaluates a binary operator.
+#[inline(always)]
+pub(crate) fn bin(op: BinOp, x: u64, y: u64) -> Result<u64, Trap> {
+    use BinOp::*;
+    let (a, c) = (x as u32, y as u32);
+    Ok(match op {
+        I32Eq => b(a == c),
+        I32Ne => b(a != c),
+        I32LtS => b((a as i32) < (c as i32)),
+        I32LtU => b(a < c),
+        I32GtS => b((a as i32) > (c as i32)),
+        I32GtU => b(a > c),
+        I32LeS => b((a as i32) <= (c as i32)),
+        I32LeU => b(a <= c),
+        I32GeS => b((a as i32) >= (c as i32)),
+        I32GeU => b(a >= c),
+        I64Eq => b(x == y),
+        I64Ne => b(x != y),
+        I64LtS => b((x as i64) < (y as i64)),
+        I64LtU => b(x < y),
+        I64GtS => b((x as i64) > (y as i64)),
+        I64GtU => b(x > y),
+        I64LeS => b((x as i64) <= (y as i64)),
+        I64LeU => b(x <= y),
+        I64GeS => b((x as i64) >= (y as i64)),
+        I64GeU => b(x >= y),
+        F32Eq => b(f32v(x) == f32v(y)),
+        F32Ne => b(f32v(x) != f32v(y)),
+        F32Lt => b(f32v(x) < f32v(y)),
+        F32Gt => b(f32v(x) > f32v(y)),
+        F32Le => b(f32v(x) <= f32v(y)),
+        F32Ge => b(f32v(x) >= f32v(y)),
+        F64Eq => b(f64v(x) == f64v(y)),
+        F64Ne => b(f64v(x) != f64v(y)),
+        F64Lt => b(f64v(x) < f64v(y)),
+        F64Gt => b(f64v(x) > f64v(y)),
+        F64Le => b(f64v(x) <= f64v(y)),
+        F64Ge => b(f64v(x) >= f64v(y)),
+        I32Add => u64::from(a.wrapping_add(c)),
+        I32Sub => u64::from(a.wrapping_sub(c)),
+        I32Mul => u64::from(a.wrapping_mul(c)),
+        I32DivS => {
+            if c == 0 {
+                return Err(Trap::DivideByZero);
+            }
+            if a as i32 == i32::MIN && c as i32 == -1 {
+                return Err(Trap::IntegerOverflow);
+            }
+            u64::from(((a as i32) / (c as i32)) as u32)
+        }
+        I32DivU => {
+            if c == 0 {
+                return Err(Trap::DivideByZero);
+            }
+            u64::from(a / c)
+        }
+        I32RemS => {
+            if c == 0 {
+                return Err(Trap::DivideByZero);
+            }
+            u64::from((a as i32).wrapping_rem(c as i32) as u32)
+        }
+        I32RemU => {
+            if c == 0 {
+                return Err(Trap::DivideByZero);
+            }
+            u64::from(a % c)
+        }
+        I32And => u64::from(a & c),
+        I32Or => u64::from(a | c),
+        I32Xor => u64::from(a ^ c),
+        I32Shl => u64::from(a.wrapping_shl(c)),
+        I32ShrS => u64::from((a as i32).wrapping_shr(c) as u32),
+        I32ShrU => u64::from(a.wrapping_shr(c)),
+        I32Rotl => u64::from(a.rotate_left(c)),
+        I32Rotr => u64::from(a.rotate_right(c)),
+        I64Add => x.wrapping_add(y),
+        I64Sub => x.wrapping_sub(y),
+        I64Mul => x.wrapping_mul(y),
+        I64DivS => {
+            if y == 0 {
+                return Err(Trap::DivideByZero);
+            }
+            if x as i64 == i64::MIN && y as i64 == -1 {
+                return Err(Trap::IntegerOverflow);
+            }
+            ((x as i64) / (y as i64)) as u64
+        }
+        I64DivU => {
+            if y == 0 {
+                return Err(Trap::DivideByZero);
+            }
+            x / y
+        }
+        I64RemS => {
+            if y == 0 {
+                return Err(Trap::DivideByZero);
+            }
+            (x as i64).wrapping_rem(y as i64) as u64
+        }
+        I64RemU => {
+            if y == 0 {
+                return Err(Trap::DivideByZero);
+            }
+            x % y
+        }
+        I64And => x & y,
+        I64Or => x | y,
+        I64Xor => x ^ y,
+        I64Shl => x.wrapping_shl(y as u32),
+        I64ShrS => (x as i64).wrapping_shr(y as u32) as u64,
+        I64ShrU => x.wrapping_shr(y as u32),
+        I64Rotl => x.rotate_left((y & 63) as u32),
+        I64Rotr => x.rotate_right((y & 63) as u32),
+        F32Add => of32(f32v(x) + f32v(y)),
+        F32Sub => of32(f32v(x) - f32v(y)),
+        F32Mul => of32(f32v(x) * f32v(y)),
+        F32Div => of32(f32v(x) / f32v(y)),
+        F32Min => of32(fmin32(f32v(x), f32v(y))),
+        F32Max => of32(fmax32(f32v(x), f32v(y))),
+        F32Copysign => u64::from((a & 0x7FFF_FFFF) | (c & 0x8000_0000)),
+        F64Add => of64(f64v(x) + f64v(y)),
+        F64Sub => of64(f64v(x) - f64v(y)),
+        F64Mul => of64(f64v(x) * f64v(y)),
+        F64Div => of64(f64v(x) / f64v(y)),
+        F64Min => of64(fmin64(f64v(x), f64v(y))),
+        F64Max => of64(fmax64(f64v(x), f64v(y))),
+        F64Copysign => (x & 0x7FFF_FFFF_FFFF_FFFF) | (y & 0x8000_0000_0000_0000),
+    })
+}
+
+/// Truncation with traps: `lo < x < hi` must hold (exclusive bounds,
+/// exactly representable as f64).
+#[inline]
+fn trunc_check(x: f64, lo: f64, hi: f64) -> Result<f64, Trap> {
+    if x.is_nan() {
+        return Err(Trap::InvalidConversion);
+    }
+    if !(x > lo && x < hi) {
+        return Err(Trap::IntegerOverflow);
+    }
+    Ok(x.trunc())
+}
+
+const I32_LO: f64 = -2147483649.0;
+const I32_HI: f64 = 2147483648.0;
+const U32_HI: f64 = 4294967296.0;
+const I64_HI: f64 = 9223372036854775808.0;
+const U64_HI: f64 = 18446744073709551616.0;
+
+/// Evaluates a unary operator.
+#[inline(always)]
+pub(crate) fn un(op: UnOp, x: u64) -> Result<u64, Trap> {
+    use UnOp::*;
+    let a = x as u32;
+    Ok(match op {
+        I32Eqz => b(a == 0),
+        I64Eqz => b(x == 0),
+        I32Clz => u64::from(a.leading_zeros()),
+        I32Ctz => u64::from(a.trailing_zeros()),
+        I32Popcnt => u64::from(a.count_ones()),
+        I64Clz => u64::from(x.leading_zeros()),
+        I64Ctz => u64::from(x.trailing_zeros()),
+        I64Popcnt => u64::from(x.count_ones()),
+        F32Abs => u64::from(a & 0x7FFF_FFFF),
+        F32Neg => u64::from(a ^ 0x8000_0000),
+        F32Ceil => of32(f32v(x).ceil()),
+        F32Floor => of32(f32v(x).floor()),
+        F32Trunc => of32(f32v(x).trunc()),
+        F32Nearest => of32(f32v(x).round_ties_even()),
+        F32Sqrt => of32(f32v(x).sqrt()),
+        F64Abs => x & 0x7FFF_FFFF_FFFF_FFFF,
+        F64Neg => x ^ 0x8000_0000_0000_0000,
+        F64Ceil => of64(f64v(x).ceil()),
+        F64Floor => of64(f64v(x).floor()),
+        F64Trunc => of64(f64v(x).trunc()),
+        F64Nearest => of64(f64v(x).round_ties_even()),
+        F64Sqrt => of64(f64v(x).sqrt()),
+        I32WrapI64 => u64::from(a),
+        I32TruncF32S => u64::from(trunc_check(f64::from(f32v(x)), I32_LO, I32_HI)? as i32 as u32),
+        I32TruncF32U => u64::from(trunc_check(f64::from(f32v(x)), -1.0, U32_HI)? as u32),
+        I32TruncF64S => u64::from(trunc_check(f64v(x), I32_LO, I32_HI)? as i32 as u32),
+        I32TruncF64U => u64::from(trunc_check(f64v(x), -1.0, U32_HI)? as u32),
+        I64ExtendI32S => a as i32 as i64 as u64,
+        I64ExtendI32U => u64::from(a),
+        I64TruncF32S => {
+            let v = f64::from(f32v(x));
+            if v.is_nan() {
+                return Err(Trap::InvalidConversion);
+            }
+            if !(-I64_HI..I64_HI).contains(&v) {
+                return Err(Trap::IntegerOverflow);
+            }
+            v as i64 as u64
+        }
+        I64TruncF32U => trunc_check(f64::from(f32v(x)), -1.0, U64_HI)? as u64,
+        I64TruncF64S => {
+            let v = f64v(x);
+            if v.is_nan() {
+                return Err(Trap::InvalidConversion);
+            }
+            if !(-I64_HI..I64_HI).contains(&v) {
+                return Err(Trap::IntegerOverflow);
+            }
+            v as i64 as u64
+        }
+        I64TruncF64U => trunc_check(f64v(x), -1.0, U64_HI)? as u64,
+        F32ConvertI32S => of32(a as i32 as f32),
+        F32ConvertI32U => of32(a as f32),
+        F32ConvertI64S => of32(x as i64 as f32),
+        F32ConvertI64U => of32(x as f32),
+        F32DemoteF64 => of32(f64v(x) as f32),
+        F64ConvertI32S => of64(f64::from(a as i32)),
+        F64ConvertI32U => of64(f64::from(a)),
+        F64ConvertI64S => of64(x as i64 as f64),
+        F64ConvertI64U => of64(x as f64),
+        F64PromoteF32 => of64(f64::from(f32v(x))),
+        I32ReinterpretF32 | F32ReinterpretI32 => u64::from(a),
+        I64ReinterpretF64 | F64ReinterpretI64 => x,
+        I32Extend8S => u64::from(a as i8 as i32 as u32),
+        I32Extend16S => u64::from(a as i16 as i32 as u32),
+        I64Extend8S => x as i8 as i64 as u64,
+        I64Extend16S => x as i16 as i64 as u64,
+        I64Extend32S => x as i32 as i64 as u64,
+        I32TruncSatF32S => u64::from(f32v(x) as i32 as u32),
+        I32TruncSatF32U => u64::from(f32v(x) as u32),
+        I32TruncSatF64S => u64::from(f64v(x) as i32 as u32),
+        I32TruncSatF64U => u64::from(f64v(x) as u32),
+        I64TruncSatF32S => f32v(x) as i64 as u64,
+        I64TruncSatF32U => f32v(x) as u64,
+        I64TruncSatF64S => f64v(x) as i64 as u64,
+        I64TruncSatF64U => f64v(x) as u64,
+    })
+}
+
+/// The effective address range of an access, or a trap.
+#[inline(always)]
+fn ea(addr: u64, off: u32, size: usize, len: usize) -> Result<usize, Trap> {
+    let e = (addr & 0xFFFF_FFFF) + u64::from(off);
+    if e + size as u64 > len as u64 {
+        return Err(Trap::MemoryOutOfBounds);
+    }
+    Ok(e as usize)
+}
+
+#[inline(always)]
+fn load(k: LoadKind, m: &[u8], addr: u64, off: u32, out: &mut [u64]) -> Result<(), Trap> {
+    let n = k.size() as usize;
+    let e = ea(addr, off, n, m.len())?;
+    let s = &m[e..e + n];
+    let mut buf = [0u8; 8];
+    if n <= 8 {
+        buf[..n].copy_from_slice(s);
+    }
+    let raw = u64::from_le_bytes(buf);
+    out[0] = match k {
+        LoadKind::I32 | LoadKind::F32 | LoadKind::I64U32 | LoadKind::I32U8 | LoadKind::I32U16 => {
+            raw
+        }
+        LoadKind::I64 | LoadKind::F64 | LoadKind::I64U8 | LoadKind::I64U16 => raw,
+        LoadKind::I32S8 => u64::from(raw as u8 as i8 as i32 as u32),
+        LoadKind::I32S16 => u64::from(raw as u16 as i16 as i32 as u32),
+        LoadKind::I64S8 => raw as u8 as i8 as i64 as u64,
+        LoadKind::I64S16 => raw as u16 as i16 as i64 as u64,
+        LoadKind::I64S32 => raw as u32 as i32 as i64 as u64,
+        LoadKind::V128 => {
+            let mut lo = [0u8; 8];
+            let mut hi = [0u8; 8];
+            lo.copy_from_slice(&s[..8]);
+            hi.copy_from_slice(&s[8..]);
+            out[1] = u64::from_le_bytes(hi);
+            u64::from_le_bytes(lo)
+        }
+    };
+    Ok(())
+}
+
+#[inline(always)]
+fn store(k: StoreKind, m: &mut [u8], addr: u64, off: u32, v: &[u64]) -> Result<(), Trap> {
+    let n = k.size() as usize;
+    let e = ea(addr, off, n, m.len())?;
+    if k == StoreKind::V128 {
+        m[e..e + 8].copy_from_slice(&v[0].to_le_bytes());
+        m[e + 8..e + 16].copy_from_slice(&v[1].to_le_bytes());
+    } else {
+        m[e..e + n].copy_from_slice(&v[0].to_le_bytes()[..n]);
+    }
+    Ok(())
+}
+
+/// Ensures the stack can hold a frame of `slots` at `base`.
+#[inline]
+fn reserve(stack: &mut Vec<u64>, base: usize, slots: usize) -> Result<(), Trap> {
+    let need = base + slots;
+    if need > stack.len() {
+        if need > MAX_SLOTS {
+            return Err(Trap::StackExhausted);
+        }
+        let n = need.max(stack.len() * 2).min(MAX_SLOTS);
+        stack.resize(n, 0);
+    }
+    Ok(())
+}
+
+fn execute(
+    vm: &mut Vm,
+    stack: &mut Vec<u64>,
+    frames: &mut Vec<Frame>,
+    mem: &mut Mem,
+    mark: usize,
+) -> Result<(), Exit> {
+    let mut fuel = FUEL;
+    'frames: loop {
+        let fr = frames.last().expect("frame");
+        let inst = fr.inst.clone();
+        let module = inst.module.clone();
+        let code = &module.code[fr.func as usize];
+        let ops = &code.ops[..];
+        let base = fr.base;
+        let mut pc = fr.pc as usize;
+        loop {
+            let op = ops[pc];
+            pc += 1;
+            match op {
+                Op::Unreachable => return Err(Trap::Unreachable.into()),
+                Op::Br { to } => {
+                    if (to as usize) < pc {
+                        fuel -= 1;
+                        if fuel <= 0 {
+                            safepoint(vm, FUEL as u64)?;
+                            fuel = FUEL;
+                        }
+                    }
+                    pc = to as usize;
+                }
+                Op::BrIf { c, to } => {
+                    if stack[base + c as usize] as u32 != 0 {
+                        if (to as usize) < pc {
+                            fuel -= 1;
+                            if fuel <= 0 {
+                                safepoint(vm, FUEL as u64)?;
+                                fuel = FUEL;
+                            }
+                        }
+                        pc = to as usize;
+                    }
+                }
+                Op::BrIfNot { c, to } => {
+                    if stack[base + c as usize] as u32 == 0 {
+                        if (to as usize) < pc {
+                            fuel -= 1;
+                            if fuel <= 0 {
+                                safepoint(vm, FUEL as u64)?;
+                                fuel = FUEL;
+                            }
+                        }
+                        pc = to as usize;
+                    }
+                }
+                Op::BrTable { i, tab } => {
+                    let t = &code.tables[tab as usize];
+                    let i = stack[base + i as usize] as u32 as usize;
+                    let to = t[i.min(t.len() - 1)] as usize;
+                    if to < pc {
+                        fuel -= 1;
+                        if fuel <= 0 {
+                            safepoint(vm, FUEL as u64)?;
+                            fuel = FUEL;
+                        }
+                    }
+                    pc = to;
+                }
+                Op::Return => {
+                    frames.pop();
+                    if frames.is_empty() {
+                        return Ok(());
+                    }
+                    let caller = frames.last().expect("frame");
+                    if !Rc::ptr_eq(&caller.inst, &inst) {
+                        mem.switch(vm, &caller.inst.clone());
+                    }
+                    continue 'frames;
+                }
+                Op::Call { f, base: b, .. } => {
+                    fuel -= 1;
+                    if fuel <= 0 {
+                        safepoint(vm, FUEL as u64)?;
+                        fuel = FUEL;
+                    }
+                    let callee = callee_of(vm, &inst, f);
+                    frames.last_mut().expect("frame").pc = pc as u32;
+                    let at = base + b as usize;
+                    match callee {
+                        Callee::Frame(ci, d) => {
+                            enter(vm, stack, frames, mem, &inst, ci, d, at)?;
+                            continue 'frames;
+                        }
+                        Callee::Out(fi) => {
+                            call_out(vm, stack, frames, mem, mark, &inst, &fi, at)?;
+                        }
+                    }
+                }
+                Op::CallIndirect { site, i, base: b } => {
+                    fuel -= 1;
+                    if fuel <= 0 {
+                        safepoint(vm, FUEL as u64)?;
+                        fuel = FUEL;
+                    }
+                    let s = code.indirect[site as usize];
+                    let idx = stack[base + i as usize] as u32 as usize;
+                    let bits = {
+                        let e = inst.tables[s.table as usize].elems.borrow();
+                        match e.get(idx) {
+                            Some(&bits) => bits,
+                            None => return Err(Trap::UndefinedElement.into()),
+                        }
+                    };
+                    if bits == 0 {
+                        return Err(Trap::UninitializedElement.into());
+                    }
+                    let Some(fi) = func_from_ref(vm, bits) else {
+                        return Err(Trap::UninitializedElement.into());
+                    };
+                    if fi.sig != module.sigs[s.ty as usize] {
+                        return Err(Trap::IndirectCallTypeMismatch.into());
+                    }
+                    frames.last_mut().expect("frame").pc = pc as u32;
+                    let at = base + b as usize;
+                    match callee_of_inst(&fi) {
+                        Callee::Frame(ci, d) => {
+                            enter(vm, stack, frames, mem, &inst, ci, d, at)?;
+                            continue 'frames;
+                        }
+                        Callee::Out(fi) => {
+                            call_out(vm, stack, frames, mem, mark, &inst, &fi, at)?;
+                        }
+                    }
+                }
+                Op::Copy { d, s, t } => {
+                    let (d, s) = (base + d as usize, base + s as usize);
+                    stack[d] = stack[s];
+                    if t == ValType::V128 {
+                        stack[d + 1] = stack[s + 1];
+                    }
+                }
+                Op::Const { d, lo, hi, .. } => {
+                    stack[base + d as usize] = u64::from(lo) | (u64::from(hi) << 32);
+                }
+                Op::ConstV128 { d, idx } => {
+                    let v = code.v128[idx as usize];
+                    stack[base + d as usize] = v as u64;
+                    stack[base + d as usize + 1] = (v >> 64) as u64;
+                }
+                Op::Select { d, a, b: bb, c, t } => {
+                    let src = if stack[base + c as usize] as u32 != 0 {
+                        a
+                    } else {
+                        bb
+                    };
+                    let (d, s) = (base + d as usize, base + src as usize);
+                    stack[d] = stack[s];
+                    if t == ValType::V128 {
+                        stack[d + 1] = stack[s + 1];
+                    }
+                }
+                Op::GlobalGet { d, g, t } => {
+                    let gl = &inst.globals[g as usize];
+                    stack[base + d as usize] = gl.lo.get();
+                    if t == ValType::V128 {
+                        stack[base + d as usize + 1] = gl.hi.get();
+                    }
+                }
+                Op::GlobalSet { s, g, t } => {
+                    let gl = &inst.globals[g as usize];
+                    gl.lo.set(stack[base + s as usize]);
+                    if t == ValType::V128 {
+                        gl.hi.set(stack[base + s as usize + 1]);
+                    }
+                }
+                Op::Load { k, d, a, off, m } => {
+                    let addr = stack[base + a as usize];
+                    let d = base + d as usize;
+                    if m == 0 {
+                        load(k, &mem.bytes, addr, off, &mut stack[d..])?;
+                    } else {
+                        with_mem(vm, &inst, mem, m, |b| {
+                            load(k, b, addr, off, &mut stack[d..])
+                        })?;
+                    }
+                }
+                Op::Store { k, a, v, off, m } => {
+                    let addr = stack[base + a as usize];
+                    let v = base + v as usize;
+                    if m == 0 {
+                        store(k, &mut mem.bytes, addr, off, &stack[v..])?;
+                    } else {
+                        with_mem(vm, &inst, mem, m, |b| store(k, b, addr, off, &stack[v..]))?;
+                    }
+                }
+                Op::MemorySize { d, m } => {
+                    let len = with_mem(vm, &inst, mem, m, |b| b.len());
+                    stack[base + d as usize] = (len / PAGE_SIZE) as u64;
+                }
+                Op::MemoryGrow { d, n, m } => {
+                    let delta = stack[base + n as usize] as u32;
+                    let mi = inst.mems[m as usize].clone();
+                    let cached = mem.owner.as_ref().is_some_and(|o| Rc::ptr_eq(o, &mi));
+                    let r = if cached {
+                        match mi.grow_bytes(&mut mem.bytes, delta) {
+                            Some(old) => {
+                                if delta > 0 {
+                                    mi.replace_buffer(vm, None);
+                                }
+                                old
+                            }
+                            None => u32::MAX,
+                        }
+                    } else {
+                        mi.grow(vm, delta, false).unwrap_or(u32::MAX)
+                    };
+                    stack[base + d as usize] = u64::from(r);
+                }
+                Op::MemoryFill { base: s, m } => {
+                    let s = base + s as usize;
+                    let (d, v, n) = (
+                        stack[s] as u32 as usize,
+                        stack[s + 1] as u8,
+                        stack[s + 2] as u32 as usize,
+                    );
+                    with_mem(vm, &inst, mem, m, |b| {
+                        if d + n > b.len() {
+                            return Err(Trap::MemoryOutOfBounds);
+                        }
+                        b[d..d + n].fill(v);
+                        Ok(())
+                    })?;
+                }
+                Op::MemoryCopy { base: s, dm, sm } => {
+                    let s = base + s as usize;
+                    let (d, src, n) = (
+                        stack[s] as u32 as usize,
+                        stack[s + 1] as u32 as usize,
+                        stack[s + 2] as u32 as usize,
+                    );
+                    memory_copy(vm, &inst, mem, dm, sm, d, src, n)?;
+                }
+                Op::MemoryInit { seg, base: s, m } => {
+                    let s = base + s as usize;
+                    let data = inst.datas.borrow()[seg as usize].clone();
+                    let (d, src, n) = (stack[s] as u32, stack[s + 1] as u32, stack[s + 2] as u32);
+                    with_mem(vm, &inst, mem, m, |b| memory_init(&data, b, d, src, n))?;
+                }
+                Op::DataDrop { seg } => {
+                    inst.datas.borrow_mut()[seg as usize] = Rc::from([]);
+                }
+                Op::TableGet { d, tab, i } => {
+                    let idx = stack[base + i as usize] as u32 as usize;
+                    let v = match inst.tables[tab as usize].elems.borrow().get(idx) {
+                        Some(&v) => v,
+                        None => return Err(Trap::TableOutOfBounds.into()),
+                    };
+                    stack[base + d as usize] = v;
+                }
+                Op::TableSet { tab, i, v } => {
+                    let idx = stack[base + i as usize] as u32 as usize;
+                    let val = stack[base + v as usize];
+                    match inst.tables[tab as usize].elems.borrow_mut().get_mut(idx) {
+                        Some(e) => *e = val,
+                        None => return Err(Trap::TableOutOfBounds.into()),
+                    }
+                }
+                Op::TableSize { d, tab } => {
+                    stack[base + d as usize] = u64::from(inst.tables[tab as usize].size());
+                }
+                Op::TableGrow { d, tab, v, n } => {
+                    let init = stack[base + v as usize];
+                    let delta = stack[base + n as usize] as u32;
+                    let r = inst.tables[tab as usize]
+                        .grow(delta, init)
+                        .unwrap_or(u32::MAX);
+                    stack[base + d as usize] = u64::from(r);
+                }
+                Op::TableFill { tab, base: s } => {
+                    let s = base + s as usize;
+                    let (i, v, n) = (
+                        stack[s] as u32 as usize,
+                        stack[s + 1],
+                        stack[s + 2] as u32 as usize,
+                    );
+                    let mut e = inst.tables[tab as usize].elems.borrow_mut();
+                    if i + n > e.len() {
+                        return Err(Trap::TableOutOfBounds.into());
+                    }
+                    e[i..i + n].fill(v);
+                }
+                Op::TableCopy { dt, st, base: s } => {
+                    let s = base + s as usize;
+                    let (d, src, n) = (
+                        stack[s] as u32 as usize,
+                        stack[s + 1] as u32 as usize,
+                        stack[s + 2] as u32 as usize,
+                    );
+                    let td = &inst.tables[dt as usize];
+                    let ts = &inst.tables[st as usize];
+                    if Rc::ptr_eq(td, ts) {
+                        let mut e = td.elems.borrow_mut();
+                        if d + n > e.len() || src + n > e.len() {
+                            return Err(Trap::TableOutOfBounds.into());
+                        }
+                        e.copy_within(src..src + n, d);
+                    } else {
+                        let mut e = td.elems.borrow_mut();
+                        let f = ts.elems.borrow();
+                        if d + n > e.len() || src + n > f.len() {
+                            return Err(Trap::TableOutOfBounds.into());
+                        }
+                        e[d..d + n].copy_from_slice(&f[src..src + n]);
+                    }
+                }
+                Op::TableInit { tab, seg, base: s } => {
+                    let s = base + s as usize;
+                    table_init(
+                        &inst,
+                        tab,
+                        seg,
+                        stack[s] as u32,
+                        stack[s + 1] as u32,
+                        stack[s + 2] as u32,
+                    )?;
+                }
+                Op::ElemDrop { seg } => {
+                    inst.elems.borrow_mut()[seg as usize] = Rc::from([]);
+                }
+                Op::RefNull { d } => stack[base + d as usize] = 0,
+                Op::RefIsNull { d, a } => {
+                    stack[base + d as usize] = u64::from(stack[base + a as usize] == 0);
+                }
+                Op::RefFunc { d, f } => {
+                    stack[base + d as usize] = inst.func_ref(vm, f);
+                }
+                Op::Un { op, d, a } => {
+                    stack[base + d as usize] = un(op, stack[base + a as usize])?;
+                }
+                Op::Bin { op, d, a, b: bb } => {
+                    stack[base + d as usize] =
+                        bin(op, stack[base + a as usize], stack[base + bb as usize])?;
+                }
+                Op::Simd { op, d, a, imm } => {
+                    let m = crate::simd::mem_index(code, imm, op);
+                    if m == 0 {
+                        crate::simd::exec(op, d, a, imm, base, stack, code, &mut mem.bytes)?;
+                    } else {
+                        with_mem(vm, &inst, mem, m, |b| {
+                            crate::simd::exec(op, d, a, imm, base, stack, code, b)
+                        })?;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Pushes a frame for defined function `d` of `ci` at slot `at`.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn enter(
+    vm: &mut Vm,
+    stack: &mut Vec<u64>,
+    frames: &mut Vec<Frame>,
+    mem: &mut Mem,
+    cur: &Rc<InstanceRt>,
+    ci: Rc<InstanceRt>,
+    d: u32,
+    at: usize,
+) -> Result<(), Exit> {
+    if frames.len() >= MAX_FRAMES {
+        return Err(Trap::StackExhausted.into());
+    }
+    let c = &ci.module.code[d as usize];
+    reserve(stack, at, c.frame_slots as usize)?;
+    stack[at + c.param_slots as usize..at + c.local_slots as usize].fill(0);
+    if !Rc::ptr_eq(cur, &ci) {
+        mem.switch(vm, &ci);
+    }
+    frames.push(Frame {
+        inst: ci,
+        func: d,
+        pc: 0,
+        base: at,
+    });
+    Ok(())
+}
+
+/// Calls `fi` (JS or compiled code) with its arguments at slot `at`.
+#[allow(clippy::too_many_arguments)]
+fn call_out(
+    vm: &mut Vm,
+    stack: &mut Vec<u64>,
+    frames: &mut [Frame],
+    mem: &mut Mem,
+    mark: usize,
+    inst: &InstanceRt,
+    fi: &Rc<FuncInst>,
+    at: usize,
+) -> Result<(), Exit> {
+    let n = fi.ty.param_slots().max(fi.ty.result_slots()) as usize;
+    reserve(stack, at, n.max(1))?;
+    mem.release(vm);
+    vm.truncate_roots(mark);
+    root_frames(vm, stack, frames);
+    let r = call_func(vm, fi, &mut stack[at..at + n]);
+    mem.switch(vm, inst);
+    r
+}
+
+/// Runs `f` on the bytes of memory `m` of `inst` (the activation holds the
+/// bytes of the memory it took; others are in their buffers).
+fn with_mem<R>(
+    vm: &mut Vm,
+    inst: &InstanceRt,
+    mem: &mut Mem,
+    m: u32,
+    f: impl FnOnce(&mut Vec<u8>) -> R,
+) -> R {
+    let mi = &inst.mems[m as usize];
+    if mem.owner.as_ref().is_some_and(|o| Rc::ptr_eq(o, mi)) {
+        return f(&mut mem.bytes);
+    }
+    let mut b = mi.take_bytes(vm);
+    let r = f(&mut b);
+    mi.put_bytes(vm, b);
+    r
+}
+
+/// `memory.copy` between memories `dm` and `sm` (possibly the same).
+#[allow(clippy::too_many_arguments)]
+fn memory_copy(
+    vm: &mut Vm,
+    inst: &InstanceRt,
+    mem: &mut Mem,
+    dm: u32,
+    sm: u32,
+    d: usize,
+    s: usize,
+    n: usize,
+) -> Result<(), Trap> {
+    let (a, b) = (&inst.mems[dm as usize], &inst.mems[sm as usize]);
+    if Rc::ptr_eq(a, b) {
+        return with_mem(vm, inst, mem, dm, |m| {
+            let len = m.len();
+            if d + n > len || s + n > len {
+                return Err(Trap::MemoryOutOfBounds);
+            }
+            m.copy_within(s..s + n, d);
+            Ok(())
+        });
+    }
+    let src = with_mem(vm, inst, mem, sm, |m| {
+        if s + n > m.len() {
+            return Err(Trap::MemoryOutOfBounds);
+        }
+        Ok(m[s..s + n].to_vec())
+    })?;
+    with_mem(vm, inst, mem, dm, |m| {
+        if d + n > m.len() {
+            return Err(Trap::MemoryOutOfBounds);
+        }
+        m[d..d + n].copy_from_slice(&src);
+        Ok(())
+    })
+}

@@ -125,12 +125,29 @@ const DIRS: &[&str] = &[
     "workers/semantics/structured-clone",
     "workers/semantics/xhr",
     "service-workers/service-worker",
+    // WebAssembly: the JS API and the Web API (streaming compilation).
+    "wasm/jsapi",
+    "wasm/jsapi/constructor",
+    "wasm/jsapi/function",
+    "wasm/jsapi/functions",
+    "wasm/jsapi/global",
+    "wasm/jsapi/instance",
+    "wasm/jsapi/memory",
+    "wasm/jsapi/module",
+    "wasm/jsapi/table",
+    "wasm/serialization/module",
+    "wasm/webapi",
 ];
 
 /// Directories whose `.any.js` tests also run in their worker globals
 /// (`.any.worker.html`, `.any.sharedworker.html`) and whose `.worker.js`
 /// tests run (`.worker.html`), as wptserve generates them.
-const WORKER_VARIANT_DIRS: &[&str] = &["workers", "webmessaging", "service-workers/service-worker"];
+const WORKER_VARIANT_DIRS: &[&str] = &[
+    "workers",
+    "webmessaging",
+    "service-workers/service-worker",
+    "wasm",
+];
 
 fn worker_variants(dir: &str) -> bool {
     WORKER_VARIANT_DIRS
@@ -503,6 +520,7 @@ impl WptWorkerEnv {
             "css" => "text/css",
             "txt" => "text/plain",
             "png" => "image/png",
+            "wasm" => "application/wasm",
             "py" => return None,
             _ => "application/octet-stream",
         }

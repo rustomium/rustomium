@@ -16,6 +16,7 @@ mod suites;
 mod test262;
 mod testbench;
 mod url;
+mod wasm_spec;
 mod wpt;
 
 use std::process::{Command, ExitCode};
@@ -31,12 +32,15 @@ commands:
   notices [--target <triple>] [--out <file>]
                              write THIRD-PARTY-NOTICES.txt for the rustomium binary (bundled
                              data licences + every linked crate with its licence texts)
-  fetch [suite]              download pinned conformance suites (test262, html5lib-tests, wpt)
+  fetch [suite]              download pinned conformance suites (test262, html5lib-tests, wpt,
+                             css-parsing-tests, wasm-testsuite)
   test262 [filter] [opts]    run test262 against oxide-js
   html5lib [filter] [opts]   run html5lib-tests against the HTML parser
   css [filter] [opts]        run css-parsing-tests against the CSS parser and colour parser
   url [filter] [opts]        run WPT URL, IDNA and data: URL tests (url, net crates)
   wpt [filter] [opts]        run WPT testharness tests headlessly (dom/nodes, dom/events)
+  wasm-spec [filter] [opts]  run the WebAssembly spec test suite (.wast) against oxide-js,
+                             interpreter and compiled tier (`--tier interp|jit|both`)
   reftest [filter] [opts]    run WPT CSS reftests through layout and paint (800x600, Ahem);
                              with -v, failing test/ref/diff PNGs go to target/reftest-failures/
   bench <cmd> [opts]         compare rustOmium with Chrome (startup, pageload, js, memory,
@@ -73,6 +77,7 @@ fn main() -> ExitCode {
         Some("css") => css::run(rest),
         Some("url") => url::run(rest),
         Some("wpt") => wpt::run(rest),
+        Some("wasm-spec") => wasm_spec::run(rest),
         Some("reftest") => reftest::run(rest),
         Some("bench") => bench::run(rest),
         Some("testbench") => testbench::run(rest),

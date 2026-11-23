@@ -18,6 +18,7 @@ members = ["."]
 libfuzzer-sys = "0.4.13"
 serde = { version = "1.0.229", features = ["derive"] }
 oxide-js = { path = "../crates/js/oxide-js" }
+oxide-js-wasm = { path = "../crates/js/js-wasm" }
 rustomium-dom = { path = "../crates/engine/dom" }
 rustomium-html-parser = { path = "../crates/engine/html-parser" }
 rustomium-ipc = { path = "../crates/ipc" }
@@ -49,6 +50,13 @@ bench = false
 [[bin]]
 name = "ipc_decode"
 path = "fuzz_targets/ipc_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wasm_validate"
+path = "fuzz_targets/wasm_validate.rs"
 test = false
 doc = false
 bench = false

@@ -31,9 +31,20 @@ A once-per-process probe checks that generated code can run (some sandboxes
 and code-signing policies forbid executable memory); if not, the engine
 interprets.
 
-This is the only crate of the engine with `unsafe` code, all of it in one
-private module (`rt`). Supported targets: x86-64 and AArch64; elsewhere the
-engine keeps interpreting.
+With the `wasm` feature it is also the compiled tier of WebAssembly
+(`oxide-js-wasm`): when a module is created, the functions the tier supports
+(number-only code; functions using references, `v128` or several memories
+stay interpreted) are translated from the validated internal code to
+Cranelift IR and compiled in parallel on scoped threads, into executable
+memory owned by the module. Compiled code reads linear memory in place with
+explicit bounds checks, charges the step budget at loop back-edges and
+function entries (so slow-script interrupts stop runaway loops), checks the
+native stack at function entry (`RangeError`), and reports traps
+(`WebAssembly.RuntimeError`) through its context block.
+
+This is the only crate of the engine with `unsafe` code, all of it in two
+private modules (`rt`, and `wasm::rt` for WebAssembly). Supported targets:
+x86-64 and AArch64; elsewhere the engine keeps interpreting.
 
 ## License
 

@@ -63,17 +63,28 @@ fn print_hook(vm: &mut Vm, line: &str) {
 
 fn init_realm_bare(vm: &mut Vm, realm: RealmId) {
     oxide_js_builtins::init_realm(vm, realm);
+    install_wasm(vm);
 }
 
 fn init_realm_print(vm: &mut Vm, realm: RealmId) {
     oxide_js_builtins::init_realm(vm, realm);
+    install_wasm(vm);
     crate::host::install_print(vm);
 }
 
 fn init_realm_test262(vm: &mut Vm, realm: RealmId) {
     oxide_js_builtins::init_realm(vm, realm);
+    install_wasm(vm);
     crate::host::install_print(vm);
     crate::host::install_262(vm, realm);
+}
+
+/// Installs the `WebAssembly` namespace (feature `wasm`).
+fn install_wasm(vm: &mut Vm) {
+    #[cfg(feature = "wasm")]
+    oxide_js_wasm::install(vm);
+    #[cfg(not(feature = "wasm"))]
+    let _ = vm;
 }
 
 /// Configures a [`Runtime`] before creating it; see [`Runtime::builder`].
@@ -589,7 +600,9 @@ impl Runtime {
         #[cfg(feature = "jit")]
         {
             if on && !self.vm.jit_enabled() {
-                return oxide_js_jit::install(&mut self.vm, threshold);
+                let ok = oxide_js_jit::install(&mut self.vm, threshold);
+                self.set_wasm_compiled(ok && !env_off("OXJS_WASM_JIT"));
+                return ok;
             }
             if on {
                 return true;
@@ -597,7 +610,33 @@ impl Runtime {
         }
         let _ = (on, threshold);
         self.vm.set_jit(None, 0);
+        self.set_wasm_compiled(false);
         false
+    }
+
+    /// Whether WebAssembly modules created from now on are compiled to
+    /// machine code (features `wasm` and `jit`; by default they are while
+    /// the JIT is on, unless `OXJS_WASM_JIT=0`) or interpreted. Returns
+    /// whether they are compiled.
+    pub fn set_wasm_compiled(&mut self, on: bool) -> bool {
+        #[cfg(all(feature = "wasm", feature = "jit"))]
+        {
+            let backend = if on {
+                oxide_js_jit::wasm::backend()
+            } else {
+                None
+            };
+            let compiled = backend.is_some();
+            let mark = self.vm.root_stack_mark();
+            oxide_js_wasm::set_backend(&mut self.vm, backend);
+            self.vm.truncate_roots(mark);
+            compiled
+        }
+        #[cfg(not(all(feature = "wasm", feature = "jit")))]
+        {
+            let _ = on;
+            false
+        }
     }
 
     /// Whether the baseline JIT is on.

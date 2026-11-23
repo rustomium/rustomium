@@ -1,0 +1,1166 @@
+//! The runtime structure of WebAssembly ([§4.2](https://webassembly.github.io/spec/core/exec/runtime.html)):
+//! modules, function, table, memory and global instances, module
+//! instances; instantiation; calls across the JS boundary and between the
+//! tiers; value conversions (`ToJSValue` / `ToWebAssemblyValue`).
+//!
+//! # Values
+//!
+//! Values are 64-bit slots (`v128`: two). A reference is `0` for null,
+//! otherwise [`ObjRef::to_bits`] + 1 of a JS object: a function reference
+//! is the function's *Exported Function* object (created on demand and
+//! cached, so identity is preserved), an `externref` is the JS object
+//! itself, or an internal box object for non-object JS values.
+//!
+//! # Garbage collection
+//!
+//! Every runtime object that holds references has a JS *anchor* object
+//! whose host payload traces it: instances (a hidden `InstanceData`
+//! object), memories, tables and globals (their `WebAssembly.Memory`,
+//! `Table` and `Global` objects, created eagerly) and functions (their
+//! Exported Function objects). Collections only happen while JS code
+//! runs, i.e. during calls out of WebAssembly; before such a call the
+//! interpreter roots the references in its frames (see
+//! [`crate::ir::Op::Call`]'s reference maps), compiled code never holds
+//! references.
+//!
+//! # Memory
+//!
+//! Linear memory is the byte vector of an `ArrayBuffer` (the memory's
+//! `buffer`), marked non-detachable for scripts. Growing moves the bytes
+//! into a new buffer object and leaves the old one detached. The
+//! interpreter takes the vector out of the buffer while it runs and puts
+//! it back before anything else runs ([`crate::interp`]).
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use oxide_js_vm::bigint::BigInt;
+use oxide_js_vm::object::{ArrayBufferData, HostClass, HostData, HostPayload, JsObject};
+use oxide_js_vm::{ErrorType, Halt, JsResult, ObjRef, ObjectKind, Throw, Value, Vm};
+
+use crate::backend::{CompiledInstance, CompiledModule};
+use crate::decode::{self, CompileError, ConstExpr, ConstOp, ElemMode, ExternKind, Module};
+use crate::ir::FuncCode;
+use crate::types::{
+    FuncType, GlobalType, MemType, PAGE_SIZE, RUNTIME_MAX_PAGES, RUNTIME_MAX_TABLE, TableType,
+    ValType,
+};
+
+/// A trap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trap {
+    /// `unreachable`
+    Unreachable,
+    /// Out-of-bounds memory access.
+    MemoryOutOfBounds,
+    /// Out-of-bounds table access.
+    TableOutOfBounds,
+    /// `call_indirect` past the end of the table.
+    UndefinedElement,
+    /// `call_indirect` of a null entry.
+    UninitializedElement,
+    /// `call_indirect` signature mismatch.
+    IndirectCallTypeMismatch,
+    /// Integer division by zero.
+    DivideByZero,
+    /// Integer overflow.
+    IntegerOverflow,
+    /// Float-to-integer conversion of NaN.
+    InvalidConversion,
+    /// Call stack exhausted (a `RangeError` in JS).
+    StackExhausted,
+}
+
+impl Trap {
+    /// The message (as in the specification's test suite).
+    pub fn message(self) -> &'static str {
+        match self {
+            Trap::Unreachable => "unreachable",
+            Trap::MemoryOutOfBounds => "out of bounds memory access",
+            Trap::TableOutOfBounds => "out of bounds table access",
+            Trap::UndefinedElement => "undefined element",
+            Trap::UninitializedElement => "uninitialized element",
+            Trap::IndirectCallTypeMismatch => "indirect call type mismatch",
+            Trap::DivideByZero => "integer divide by zero",
+            Trap::IntegerOverflow => "integer overflow",
+            Trap::InvalidConversion => "invalid conversion to integer",
+            Trap::StackExhausted => "call stack exhausted",
+        }
+    }
+
+    /// The trap of a numeric code (compiled code reports traps as codes).
+    pub fn from_code(code: u32) -> Option<Trap> {
+        Some(match code {
+            1 => Trap::Unreachable,
+            2 => Trap::MemoryOutOfBounds,
+            3 => Trap::TableOutOfBounds,
+            4 => Trap::UndefinedElement,
+            5 => Trap::UninitializedElement,
+            6 => Trap::IndirectCallTypeMismatch,
+            7 => Trap::DivideByZero,
+            8 => Trap::IntegerOverflow,
+            9 => Trap::InvalidConversion,
+            10 => Trap::StackExhausted,
+            _ => return None,
+        })
+    }
+
+    /// The numeric code (see [`Trap::from_code`]).
+    pub fn code(self) -> u32 {
+        match self {
+            Trap::Unreachable => 1,
+            Trap::MemoryOutOfBounds => 2,
+            Trap::TableOutOfBounds => 3,
+            Trap::UndefinedElement => 4,
+            Trap::UninitializedElement => 5,
+            Trap::IndirectCallTypeMismatch => 6,
+            Trap::DivideByZero => 7,
+            Trap::IntegerOverflow => 8,
+            Trap::InvalidConversion => 9,
+            Trap::StackExhausted => 10,
+        }
+    }
+}
+
+/// How WebAssembly execution ended abruptly.
+#[derive(Debug, Clone)]
+pub enum Exit {
+    /// A trap.
+    Trap(Trap),
+    /// A JS exception or a halt propagating through.
+    Throw(Throw),
+}
+
+impl From<Throw> for Exit {
+    fn from(t: Throw) -> Exit {
+        Exit::Throw(t)
+    }
+}
+
+impl From<Trap> for Exit {
+    fn from(t: Trap) -> Exit {
+        Exit::Trap(t)
+    }
+}
+
+/// Converts an [`Exit`] into a JS throw completion: traps become
+/// `WebAssembly.RuntimeError`s (stack exhaustion a `RangeError`).
+pub fn exit_to_throw(vm: &mut Vm, e: Exit) -> Throw {
+    match e {
+        Exit::Throw(t) => t,
+        Exit::Trap(Trap::StackExhausted) => {
+            vm.throw_error(ErrorType::Range, "Maximum call stack size exceeded")
+        }
+        Exit::Trap(t) => crate::jsapi::runtime_error(vm, t.message()),
+    }
+}
+
+// ----------------------------------------------------------- signatures
+
+thread_local! {
+    static SIGS: RefCell<HashMap<FuncType, u32>> = RefCell::new(HashMap::new());
+}
+
+/// A thread-wide id of a function type: equal types get equal ids.
+pub fn sig_id(t: &FuncType) -> u32 {
+    SIGS.with(|s| {
+        let mut s = s.borrow_mut();
+        let n = s.len() as u32;
+        *s.entry(t.clone()).or_insert(n)
+    })
+}
+
+// --------------------------------------------------------------- module
+
+/// A validated module, shared by its instances (and `WebAssembly.Module`
+/// objects).
+pub struct ModuleRt {
+    /// The decoded module (function bodies dropped).
+    pub module: Module,
+    /// Compiled function bodies (defined functions).
+    pub code: Vec<FuncCode>,
+    /// Signature id of each type index.
+    pub sigs: Vec<u32>,
+    /// Compiled code, if a backend compiled the module.
+    pub compiled: Option<Rc<dyn CompiledModule>>,
+    /// Whether each defined function is compiled.
+    pub compiled_mask: Vec<bool>,
+    /// The original bytes (for structured cloning).
+    pub bytes: Rc<[u8]>,
+}
+
+impl std::fmt::Debug for ModuleRt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModuleRt")
+            .field("functions", &self.code.len())
+            .field("compiled", &self.compiled.is_some())
+            .finish()
+    }
+}
+
+impl ModuleRt {
+    /// Decodes and validates `bytes` (no compiled code yet).
+    pub fn new(bytes: &[u8]) -> Result<ModuleRt, CompileError> {
+        let mut module = decode::decode(bytes)?;
+        let code = crate::validate::validate(&module)?;
+        for b in &mut module.bodies {
+            b.code = Vec::new();
+        }
+        let sigs = module.types.iter().map(sig_id).collect();
+        let n = code.len();
+        Ok(ModuleRt {
+            module,
+            code,
+            sigs,
+            compiled: None,
+            compiled_mask: vec![false; n],
+            bytes: bytes.into(),
+        })
+    }
+
+    /// Compiles the module with `backend` (keeps it interpreted if that
+    /// fails).
+    pub fn compile_with(&mut self, backend: &dyn crate::backend::Backend) {
+        if let Some(c) = backend.compile(self) {
+            self.compiled_mask = (0..self.code.len() as u32)
+                .map(|i| c.is_compiled(i))
+                .collect();
+            self.compiled = Some(c);
+        }
+    }
+
+    /// The type of function `f` (any index space position).
+    pub fn func_type(&self, f: u32) -> &FuncType {
+        &self.module.types[self.module.funcs[f as usize] as usize]
+    }
+}
+
+// --------------------------------------------------------- instances
+
+/// A function instance.
+pub struct FuncInst {
+    /// Type.
+    pub ty: FuncType,
+    /// Signature id ([`sig_id`]).
+    pub sig: u32,
+    /// What it runs.
+    pub kind: FuncKind,
+    /// The Exported Function object (created on demand).
+    pub js: Cell<Option<ObjRef>>,
+}
+
+impl std::fmt::Debug for FuncInst {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FuncInst").field("ty", &self.ty).finish()
+    }
+}
+
+/// Function instance kinds.
+#[derive(Debug)]
+pub enum FuncKind {
+    /// A WebAssembly function: function index `index` of `inst`.
+    Wasm {
+        /// The instance.
+        inst: Rc<InstanceRt>,
+        /// Function index (in the instance's function index space; never an
+        /// import).
+        index: u32,
+    },
+    /// A host (JS) function.
+    Host {
+        /// The JS callable.
+        callable: Value,
+    },
+}
+
+impl FuncInst {
+    pub(crate) fn trace(&self, mark: &mut dyn FnMut(&Value)) {
+        if let Some(o) = self.js.get() {
+            mark(&Value::Object(o));
+        }
+        match &self.kind {
+            FuncKind::Wasm { inst, .. } => {
+                if let Some(a) = inst.anchor.get() {
+                    mark(&Value::Object(a));
+                }
+            }
+            FuncKind::Host { callable } => mark(callable),
+        }
+    }
+}
+
+/// A table instance.
+#[derive(Debug)]
+pub struct TableInst {
+    /// Element type.
+    pub elem: ValType,
+    /// Maximum size.
+    pub max: Option<u32>,
+    /// Elements (references).
+    pub elems: RefCell<Vec<u64>>,
+    /// The `WebAssembly.Table` object.
+    pub obj: Cell<Option<ObjRef>>,
+}
+
+impl TableInst {
+    /// A table of `ty` filled with `init`.
+    pub fn new(ty: &TableType, init: u64) -> Option<TableInst> {
+        if ty.limits.min > RUNTIME_MAX_TABLE {
+            return None;
+        }
+        Some(TableInst {
+            elem: ty.elem,
+            max: ty.limits.max,
+            elems: RefCell::new(vec![init; ty.limits.min as usize]),
+            obj: Cell::new(None),
+        })
+    }
+
+    /// Current size.
+    pub fn size(&self) -> u32 {
+        self.elems.borrow().len() as u32
+    }
+
+    /// The current type (for import matching).
+    pub fn ty(&self) -> TableType {
+        TableType {
+            elem: self.elem,
+            limits: crate::types::Limits {
+                min: self.size(),
+                max: self.max,
+                shared: false,
+            },
+        }
+    }
+
+    /// `table.grow`: the old size, or `None` (-1).
+    pub fn grow(&self, delta: u32, init: u64) -> Option<u32> {
+        let old = self.size();
+        let new = u64::from(old) + u64::from(delta);
+        let limit = u64::from(self.max.unwrap_or(u32::MAX).min(RUNTIME_MAX_TABLE));
+        if new > limit {
+            return None;
+        }
+        let mut e = self.elems.borrow_mut();
+        if e.try_reserve(delta as usize).is_err() {
+            return None;
+        }
+        e.resize(new as usize, init);
+        Some(old)
+    }
+
+    pub(crate) fn trace(&self, mark: &mut dyn FnMut(&Value)) {
+        for &bits in self.elems.borrow().iter() {
+            if let Some(v) = ref_object(bits) {
+                mark(&v);
+            }
+        }
+    }
+}
+
+/// A memory instance.
+#[derive(Debug)]
+pub struct MemoryInst {
+    /// The current `ArrayBuffer`.
+    pub buffer: Cell<ObjRef>,
+    /// Maximum size (pages).
+    pub max: Option<u32>,
+    /// The `WebAssembly.Memory` object.
+    pub obj: Cell<Option<ObjRef>>,
+}
+
+/// `[[ArrayBufferDetachKey]]` of memory buffers (scripts may not detach
+/// them).
+pub const MEMORY_DETACH_KEY: &str = "WebAssembly.Memory";
+
+impl MemoryInst {
+    /// A memory of type `ty`, zero-filled; `None` if it cannot be
+    /// allocated.
+    pub fn new(vm: &mut Vm, ty: &MemType) -> Option<MemoryInst> {
+        if ty.limits.min > RUNTIME_MAX_PAGES {
+            return None;
+        }
+        let len = ty.limits.min as usize * PAGE_SIZE;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(len).ok()?;
+        bytes.resize(len, 0);
+        let buffer = new_buffer(vm, Some(bytes));
+        Some(MemoryInst {
+            buffer: Cell::new(buffer),
+            max: ty.limits.max,
+            obj: Cell::new(None),
+        })
+    }
+
+    /// The current size in bytes (the memory must not be taken by the
+    /// interpreter).
+    pub fn byte_len(&self, vm: &Vm) -> usize {
+        match &vm.obj(self.buffer.get()).kind {
+            ObjectKind::ArrayBuffer(d) => d.bytes.as_ref().map_or(0, Vec::len),
+            _ => 0,
+        }
+    }
+
+    /// The current size in pages.
+    pub fn pages(&self, vm: &Vm) -> u32 {
+        (self.byte_len(vm) / PAGE_SIZE) as u32
+    }
+
+    /// The current type (for import matching).
+    pub fn ty(&self, vm: &Vm) -> MemType {
+        MemType {
+            limits: crate::types::Limits {
+                min: self.pages(vm),
+                max: self.max,
+                shared: false,
+            },
+        }
+    }
+
+    /// Takes the bytes out of the buffer (the interpreter's view).
+    pub fn take_bytes(&self, vm: &mut Vm) -> Vec<u8> {
+        match &mut vm.obj_mut(self.buffer.get()).kind {
+            ObjectKind::ArrayBuffer(d) => d.bytes.take().unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Puts bytes taken with [`MemoryInst::take_bytes`] back.
+    pub fn put_bytes(&self, vm: &mut Vm, bytes: Vec<u8>) {
+        if let ObjectKind::ArrayBuffer(d) = &mut vm.obj_mut(self.buffer.get()).kind {
+            d.bytes = Some(bytes);
+        }
+    }
+
+    /// Grows `bytes` (this memory's contents, taken out of its buffer or
+    /// not) by `delta` pages; returns the old size in pages, or `None`.
+    pub fn grow_bytes(&self, bytes: &mut Vec<u8>, delta: u32) -> Option<u32> {
+        let old = (bytes.len() / PAGE_SIZE) as u32;
+        let new = u64::from(old) + u64::from(delta);
+        let limit = u64::from(self.max.unwrap_or(u32::MAX).min(RUNTIME_MAX_PAGES));
+        if new > limit {
+            return None;
+        }
+        if delta > 0 {
+            let add = delta as usize * PAGE_SIZE;
+            bytes.try_reserve_exact(add).ok()?;
+            bytes.resize(bytes.len() + add, 0);
+        }
+        Some(old)
+    }
+
+    /// Replaces the buffer by a new `ArrayBuffer` holding `bytes`; the old
+    /// one is left detached.
+    pub fn replace_buffer(&self, vm: &mut Vm, bytes: Option<Vec<u8>>) {
+        let old = self.buffer.get();
+        if let ObjectKind::ArrayBuffer(d) = &mut vm.obj_mut(old).kind {
+            d.bytes = None;
+        }
+        let b = new_buffer(vm, bytes);
+        self.buffer.set(b);
+    }
+
+    /// `memory.grow` while the bytes are in the buffer (JS
+    /// `Memory.prototype.grow`, compiled code). Returns the old size in
+    /// pages. With `always_refresh`, the buffer is replaced even when
+    /// growing by 0 (the JS API's behaviour).
+    pub fn grow(&self, vm: &mut Vm, delta: u32, always_refresh: bool) -> Option<u32> {
+        let mut bytes = self.take_bytes(vm);
+        match self.grow_bytes(&mut bytes, delta) {
+            Some(old) => {
+                if delta > 0 || always_refresh {
+                    self.replace_buffer(vm, Some(bytes));
+                } else {
+                    self.put_bytes(vm, bytes);
+                }
+                Some(old)
+            }
+            None => {
+                self.put_bytes(vm, bytes);
+                None
+            }
+        }
+    }
+}
+
+/// A new memory `ArrayBuffer` (non-detachable by scripts).
+fn new_buffer(vm: &mut Vm, bytes: Option<Vec<u8>>) -> ObjRef {
+    let proto = vm.intrinsics().array_buffer_prototype;
+    vm.alloc(JsObject::new(
+        Some(proto),
+        ObjectKind::ArrayBuffer(Box::new(ArrayBufferData {
+            bytes,
+            max_len: None,
+            shared: false,
+            detach_key: Value::str(MEMORY_DETACH_KEY),
+        })),
+    ))
+}
+
+/// Where compiled code finds the bytes of `mem`: (pointer, length). Valid
+/// until anything else runs (any call into the VM).
+pub fn memory_ptr(vm: &mut Vm, mem: &MemoryInst) -> (*mut u8, usize) {
+    match &mut vm.obj_mut(mem.buffer.get()).kind {
+        ObjectKind::ArrayBuffer(d) => match d.bytes.as_mut() {
+            Some(b) => (b.as_mut_ptr(), b.len()),
+            None => (std::ptr::null_mut(), 0),
+        },
+        _ => (std::ptr::null_mut(), 0),
+    }
+}
+
+/// A global instance.
+#[derive(Debug)]
+pub struct GlobalInst {
+    /// Type.
+    pub ty: GlobalType,
+    /// Value (low 64 bits).
+    pub lo: Cell<u64>,
+    /// High 64 bits (`v128`).
+    pub hi: Cell<u64>,
+    /// The `WebAssembly.Global` object.
+    pub obj: Cell<Option<ObjRef>>,
+}
+
+impl GlobalInst {
+    /// A global with value `v`.
+    pub fn new(ty: GlobalType, v: [u64; 2]) -> GlobalInst {
+        GlobalInst {
+            ty,
+            lo: Cell::new(v[0]),
+            hi: Cell::new(v[1]),
+            obj: Cell::new(None),
+        }
+    }
+
+    pub(crate) fn trace(&self, mark: &mut dyn FnMut(&Value)) {
+        if self.ty.ty.is_ref()
+            && let Some(v) = ref_object(self.lo.get())
+        {
+            mark(&v);
+        }
+    }
+}
+
+/// An external value (import or export).
+#[derive(Clone, Debug)]
+pub enum ExternVal {
+    /// A function.
+    Func(Rc<FuncInst>),
+    /// A table.
+    Table(Rc<TableInst>),
+    /// A memory.
+    Memory(Rc<MemoryInst>),
+    /// A global.
+    Global(Rc<GlobalInst>),
+}
+
+/// A module instance.
+pub struct InstanceRt {
+    /// The module.
+    pub module: Rc<ModuleRt>,
+    /// Imported functions.
+    pub imports: Vec<Rc<FuncInst>>,
+    /// Exported Function objects of the defined functions (on demand).
+    pub func_objs: RefCell<Vec<Option<ObjRef>>>,
+    /// Tables.
+    pub tables: Vec<Rc<TableInst>>,
+    /// Memories.
+    pub mems: Vec<Rc<MemoryInst>>,
+    /// Globals.
+    pub globals: Vec<Rc<GlobalInst>>,
+    /// Element segments (dropped: empty).
+    pub elems: RefCell<Vec<Rc<[u64]>>>,
+    /// Data segments (dropped: empty).
+    pub datas: RefCell<Vec<Rc<[u8]>>>,
+    /// The hidden object tracing this instance.
+    pub anchor: Cell<Option<ObjRef>>,
+    /// The exports object.
+    pub exports: Cell<Option<ObjRef>>,
+    /// Compiled code bound to this instance.
+    pub compiled: RefCell<Option<Rc<dyn CompiledInstance>>>,
+}
+
+impl std::fmt::Debug for InstanceRt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InstanceRt").finish_non_exhaustive()
+    }
+}
+
+impl InstanceRt {
+    pub(crate) fn trace(&self, mark: &mut dyn FnMut(&Value)) {
+        for o in self.func_objs.borrow().iter().flatten() {
+            mark(&Value::Object(*o));
+        }
+        for f in &self.imports {
+            f.trace(mark);
+        }
+        for t in &self.tables {
+            match t.obj.get() {
+                Some(o) => mark(&Value::Object(o)),
+                None => t.trace(mark),
+            }
+        }
+        for m in &self.mems {
+            if let Some(o) = m.obj.get() {
+                mark(&Value::Object(o));
+            }
+            mark(&Value::Object(m.buffer.get()));
+        }
+        for g in &self.globals {
+            match g.obj.get() {
+                Some(o) => mark(&Value::Object(o)),
+                None => g.trace(mark),
+            }
+        }
+        for s in self.elems.borrow().iter() {
+            for &bits in s.iter() {
+                if let Some(v) = ref_object(bits) {
+                    mark(&v);
+                }
+            }
+        }
+        if let Some(e) = self.exports.get() {
+            mark(&Value::Object(e));
+        }
+    }
+
+    /// Number of imported functions.
+    pub fn num_imported_funcs(&self) -> u32 {
+        self.imports.len() as u32
+    }
+
+    /// The function reference of function `f` (creating its Exported
+    /// Function object on first use).
+    pub fn func_ref(self: &Rc<Self>, vm: &mut Vm, f: u32) -> u64 {
+        let n = self.imports.len() as u32;
+        if f < n {
+            let fi = self.imports[f as usize].clone();
+            return ref_bits(Some(crate::jsapi::exported_function(vm, &fi)));
+        }
+        let i = (f - n) as usize;
+        if let Some(o) = self.func_objs.borrow()[i] {
+            return ref_bits(Some(o));
+        }
+        let fi = Rc::new(self.func_inst(f));
+        let o = crate::jsapi::exported_function(vm, &fi);
+        self.func_objs.borrow_mut()[i] = Some(o);
+        ref_bits(Some(o))
+    }
+
+    /// A function instance for function `f` (a new one for defined
+    /// functions: use [`InstanceRt::func_ref`] for identity).
+    pub fn func_inst(self: &Rc<Self>, f: u32) -> FuncInst {
+        let ty = self.module.func_type(f).clone();
+        FuncInst {
+            sig: sig_id(&ty),
+            ty,
+            kind: FuncKind::Wasm {
+                inst: self.clone(),
+                index: f,
+            },
+            js: Cell::new(None),
+        }
+    }
+
+    /// The function instance of function `f`.
+    pub fn func(self: &Rc<Self>, vm: &mut Vm, f: u32) -> Rc<FuncInst> {
+        let n = self.imports.len() as u32;
+        if f < n {
+            return self.imports[f as usize].clone();
+        }
+        let bits = self.func_ref(vm, f);
+        func_from_ref(vm, bits).expect("exported function")
+    }
+}
+
+/// The JS object of reference `bits` (`None` for null).
+pub fn ref_object(bits: u64) -> Option<Value> {
+    if bits == 0 {
+        None
+    } else {
+        Some(Value::Object(ObjRef::from_bits(bits - 1)))
+    }
+}
+
+/// The reference bits of an object (`None`: null).
+pub fn ref_bits(o: Option<ObjRef>) -> u64 {
+    o.map_or(0, |o| o.to_bits().wrapping_add(1))
+}
+
+/// The function instance behind a function reference.
+pub fn func_from_ref(vm: &Vm, bits: u64) -> Option<Rc<FuncInst>> {
+    let Value::Object(o) = ref_object(bits)? else {
+        return None;
+    };
+    crate::jsapi::func_of_exported(vm, o)
+}
+
+// ------------------------------------------------------- conversions
+
+static EXTERN_BOX: HostClass = HostClass {
+    name: "WebAssembly.externref",
+    parent: None,
+    exotic: None,
+};
+
+/// `ToJSValue` of the value in `slots` (one or two slots) of type `t`.
+pub fn to_js(vm: &mut Vm, t: ValType, slots: &[u64]) -> JsResult<Value> {
+    let x = slots[0];
+    Ok(match t {
+        ValType::I32 => Value::Number(f64::from(x as u32 as i32)),
+        ValType::I64 => Value::BigInt(Rc::new(BigInt::from_i64(x as i64))),
+        ValType::F32 => Value::Number(f64::from(f32::from_bits(x as u32))),
+        ValType::F64 => Value::Number(f64::from_bits(x)),
+        ValType::V128 => return Err(vm.type_error("v128 values cannot be passed to JavaScript")),
+        ValType::FuncRef => ref_object(x).unwrap_or(Value::Null),
+        ValType::ExternRef => match ref_object(x) {
+            None => Value::Null,
+            Some(Value::Object(o)) => match vm.host_data(o) {
+                Some(h) if std::ptr::eq(h.class, &EXTERN_BOX) => {
+                    h.slots.first().cloned().unwrap_or(Value::Undefined)
+                }
+                _ => Value::Object(o),
+            },
+            Some(v) => v,
+        },
+    })
+}
+
+/// `ToWebAssemblyValue` of `v` as type `t`, into `out` (one or two slots).
+pub fn from_js(vm: &mut Vm, t: ValType, v: &Value, out: &mut [u64]) -> JsResult<()> {
+    out[0] = match t {
+        ValType::I32 => u64::from(vm.to_int32(v)? as u32),
+        ValType::I64 => vm.to_bigint(v)?.to_i64_wrapping() as u64,
+        ValType::F32 => u64::from((vm.to_number(v)? as f32).to_bits()),
+        ValType::F64 => vm.to_number(v)?.to_bits(),
+        ValType::V128 => return Err(vm.type_error("v128 values cannot be passed from JavaScript")),
+        ValType::FuncRef => match v {
+            Value::Null => 0,
+            Value::Object(o) if crate::jsapi::func_of_exported(vm, *o).is_some() => {
+                ref_bits(Some(*o))
+            }
+            _ => return Err(vm.type_error("value is not an exported WebAssembly function")),
+        },
+        ValType::ExternRef => extern_bits(vm, v),
+    };
+    Ok(())
+}
+
+/// The `externref` of a JS value.
+pub fn extern_bits(vm: &mut Vm, v: &Value) -> u64 {
+    match v {
+        Value::Null => 0,
+        Value::Object(o) => ref_bits(Some(*o)),
+        _ => {
+            let mut h = HostData::new(&EXTERN_BOX);
+            h.slots.push(v.clone());
+            let o = vm.alloc(JsObject::new(None, ObjectKind::Host(Box::new(h))));
+            ref_bits(Some(o))
+        }
+    }
+}
+
+/// The default value of a type (`undefined` for `externref` when given by
+/// JS is handled by the caller).
+pub fn default_value(t: ValType) -> [u64; 2] {
+    let _ = t;
+    [0, 0]
+}
+
+// ------------------------------------------------------- instantiation
+
+/// Marks a function reference not created yet (see [`instantiate`]).
+const PENDING_FUNC: u64 = u64::MAX;
+
+/// Evaluates a constant expression.
+pub(crate) fn eval_const(
+    vm: &mut Vm,
+    inst: Option<&Rc<InstanceRt>>,
+    globals: &[Rc<GlobalInst>],
+    e: &ConstExpr,
+) -> [u64; 2] {
+    let mut stack: Vec<[u64; 2]> = Vec::new();
+    for op in &e.ops {
+        let v = match *op {
+            ConstOp::I32(x) => [u64::from(x as u32), 0],
+            ConstOp::I64(x) => [x as u64, 0],
+            ConstOp::F32(x) => [u64::from(x), 0],
+            ConstOp::F64(x) => [x, 0],
+            ConstOp::V128(x) => [x as u64, (x >> 64) as u64],
+            ConstOp::RefNull(_) => [0, 0],
+            ConstOp::RefFunc(f) => match inst {
+                Some(i) => [i.func_ref(vm, f), 0],
+                None => [u64::from(f), PENDING_FUNC],
+            },
+            ConstOp::GlobalGet(g) => {
+                let g = &globals[g as usize];
+                [g.lo.get(), g.hi.get()]
+            }
+            ConstOp::I32Add | ConstOp::I32Sub | ConstOp::I32Mul => {
+                let b = stack.pop().unwrap_or_default()[0] as u32;
+                let a = stack.pop().unwrap_or_default()[0] as u32;
+                let r = match *op {
+                    ConstOp::I32Add => a.wrapping_add(b),
+                    ConstOp::I32Sub => a.wrapping_sub(b),
+                    _ => a.wrapping_mul(b),
+                };
+                [u64::from(r), 0]
+            }
+            ConstOp::I64Add | ConstOp::I64Sub | ConstOp::I64Mul => {
+                let b = stack.pop().unwrap_or_default()[0];
+                let a = stack.pop().unwrap_or_default()[0];
+                let r = match *op {
+                    ConstOp::I64Add => a.wrapping_add(b),
+                    ConstOp::I64Sub => a.wrapping_sub(b),
+                    _ => a.wrapping_mul(b),
+                };
+                [r, 0]
+            }
+        };
+        stack.push(v);
+    }
+    stack.pop().unwrap_or_default()
+}
+
+/// A failure of instantiation.
+#[derive(Debug, Clone)]
+pub enum InstantiateError {
+    /// A resource could not be allocated (`RangeError`).
+    Resource(&'static str),
+    /// Execution trapped or threw (element/data initialization, start).
+    Exit(Exit),
+}
+
+impl From<Exit> for InstantiateError {
+    fn from(e: Exit) -> Self {
+        InstantiateError::Exit(e)
+    }
+}
+
+/// Instantiates `module` with resolved, type-checked `imports` (in import
+/// order). Creates the instance's anchor and the JS objects of its
+/// memories, tables and globals, initializes tables and memories and runs
+/// the start function.
+pub fn instantiate(
+    vm: &mut Vm,
+    module: &Rc<ModuleRt>,
+    imports: Vec<ExternVal>,
+) -> Result<Rc<InstanceRt>, InstantiateError> {
+    let m = &module.module;
+    let mut funcs = Vec::new();
+    let mut tables = Vec::new();
+    let mut mems = Vec::new();
+    let mut globals = Vec::new();
+    for v in imports {
+        match v {
+            ExternVal::Func(f) => funcs.push(f),
+            ExternVal::Table(t) => tables.push(t),
+            ExternVal::Memory(x) => mems.push(x),
+            ExternVal::Global(g) => globals.push(g),
+        }
+    }
+    for t in &m.tables[m.imported_tables as usize..] {
+        let ti = TableInst::new(t, 0).ok_or(InstantiateError::Resource("table too large"))?;
+        let ti = Rc::new(ti);
+        crate::jsapi::table_object(vm, &ti, None);
+        tables.push(ti);
+    }
+    for t in &m.mems[m.imported_mems as usize..] {
+        let mi = MemoryInst::new(vm, t)
+            .ok_or(InstantiateError::Resource("could not allocate memory"))?;
+        let mi = Rc::new(mi);
+        crate::jsapi::memory_object(vm, &mi, None);
+        mems.push(mi);
+    }
+    // Globals. Initializers may read earlier globals and create function
+    // references, which need the instance: those are recorded as pending
+    // function indices (`hi == PENDING_FUNC`) and resolved below.
+    let ndefined_globals = m.globals.len() - m.imported_globals as usize;
+    let mut defined_globals = Vec::with_capacity(ndefined_globals);
+    for (i, gt) in m.globals[m.imported_globals as usize..].iter().enumerate() {
+        let v = eval_const(vm, None, &globals, &m.global_inits[i]);
+        let g = Rc::new(GlobalInst::new(*gt, v));
+        globals.push(g.clone());
+        defined_globals.push(g);
+    }
+    let ndefined = module.code.len();
+    let inst = Rc::new(InstanceRt {
+        module: module.clone(),
+        imports: funcs,
+        func_objs: RefCell::new(vec![None; ndefined]),
+        tables,
+        mems,
+        globals,
+        elems: RefCell::new(Vec::new()),
+        datas: RefCell::new(Vec::new()),
+        anchor: Cell::new(None),
+        exports: Cell::new(None),
+        compiled: RefCell::new(None),
+    });
+    crate::jsapi::instance_anchor(vm, &inst);
+    for g in &defined_globals {
+        if g.ty.ty == ValType::FuncRef && g.hi.get() == PENDING_FUNC {
+            let f = g.lo.get() as u32;
+            g.lo.set(inst.func_ref(vm, f));
+            g.hi.set(0);
+        }
+        crate::jsapi::global_object(vm, g, None);
+    }
+    // Evaluate element segments.
+    let mut elems = Vec::with_capacity(m.elems.len());
+    for s in &m.elems {
+        let mut items = Vec::with_capacity(s.items.len());
+        for e in &s.items {
+            items.push(eval_const(vm, Some(&inst), &inst.globals, e)[0]);
+        }
+        elems.push(Rc::<[u64]>::from(items));
+    }
+    *inst.elems.borrow_mut() = elems;
+    *inst.datas.borrow_mut() = m
+        .datas
+        .iter()
+        .map(|d| Rc::<[u8]>::from(d.bytes.as_slice()))
+        .collect();
+    if let Some(c) = &module.compiled {
+        *inst.compiled.borrow_mut() = Some(Rc::from(c.instantiate(&inst)));
+    }
+    // Active element segments, then data segments, in order; each is
+    // dropped after use.
+    for (i, s) in m.elems.iter().enumerate() {
+        match &s.mode {
+            ElemMode::Active { table, offset } => {
+                let off = eval_const(vm, Some(&inst), &inst.globals, offset)[0] as u32;
+                let n = inst.elems.borrow()[i].len() as u32;
+                table_init(&inst, *table, i as u32, off, 0, n)?;
+                inst.elems.borrow_mut()[i] = Rc::from([]);
+            }
+            ElemMode::Declarative => {
+                inst.elems.borrow_mut()[i] = Rc::from([]);
+            }
+            ElemMode::Passive => {}
+        }
+    }
+    for (i, d) in m.datas.iter().enumerate() {
+        if let Some((mem, offset)) = &d.active {
+            let off = eval_const(vm, Some(&inst), &inst.globals, offset)[0] as u32;
+            let mem = inst.mems[*mem as usize].clone();
+            let mut bytes = mem.take_bytes(vm);
+            let r = memory_init(
+                &bytes_of(&inst, i),
+                &mut bytes,
+                off,
+                0,
+                d.bytes.len() as u32,
+            );
+            mem.put_bytes(vm, bytes);
+            r?;
+            inst.datas.borrow_mut()[i] = Rc::from([]);
+        }
+    }
+    if let Some(s) = m.start {
+        let f = inst.func(vm, s);
+        call_func(vm, &f, &mut [])?;
+    }
+    Ok(inst)
+}
+
+fn bytes_of(inst: &InstanceRt, seg: usize) -> Rc<[u8]> {
+    inst.datas.borrow()[seg].clone()
+}
+
+/// `table.init`: copies `n` elements of segment `seg` from `src` to table
+/// `tab` at `dst`.
+pub fn table_init(
+    inst: &InstanceRt,
+    tab: u32,
+    seg: u32,
+    dst: u32,
+    src: u32,
+    n: u32,
+) -> Result<(), Trap> {
+    let seg = inst.elems.borrow()[seg as usize].clone();
+    let t = &inst.tables[tab as usize];
+    let mut e = t.elems.borrow_mut();
+    let (dst, src, n) = (dst as usize, src as usize, n as usize);
+    if src + n > seg.len() || dst + n > e.len() {
+        return Err(Trap::TableOutOfBounds);
+    }
+    e[dst..dst + n].copy_from_slice(&seg[src..src + n]);
+    Ok(())
+}
+
+/// `memory.init` into `mem` (the memory's bytes).
+pub fn memory_init(seg: &[u8], mem: &mut [u8], dst: u32, src: u32, n: u32) -> Result<(), Trap> {
+    let (dst, src, n) = (dst as usize, src as usize, n as usize);
+    if src + n > seg.len() || dst + n > mem.len() {
+        return Err(Trap::MemoryOutOfBounds);
+    }
+    mem[dst..dst + n].copy_from_slice(&seg[src..src + n]);
+    Ok(())
+}
+
+// ----------------------------------------------------------------- calls
+
+/// Instructions between two charges of the VM's step budget.
+pub const FUEL: i32 = 10_000;
+
+/// Charges `n` steps and checks for interrupts (slow-script stop).
+pub fn safepoint(vm: &mut Vm, n: u64) -> Result<(), Exit> {
+    vm.tick(n).map_err(Exit::Throw)
+}
+
+/// Calls function `f` with arguments in `slots` (which must have room for
+/// the results; they replace the arguments).
+pub fn call_func(vm: &mut Vm, f: &Rc<FuncInst>, slots: &mut [u64]) -> Result<(), Exit> {
+    match &f.kind {
+        FuncKind::Host { callable } => {
+            let callable = callable.clone();
+            call_host(vm, &callable, &f.ty, slots)
+        }
+        FuncKind::Wasm { inst, index } => {
+            let defined = index - inst.num_imported_funcs();
+            if inst.module.compiled_mask[defined as usize] {
+                let c = inst.compiled.borrow().clone();
+                if let Some(c) = c {
+                    return c.call(vm, inst, defined, slots);
+                }
+            }
+            crate::interp::run(vm, inst, defined, slots)
+        }
+    }
+}
+
+/// Calls a JS function with WebAssembly arguments of type `ty` in `slots`,
+/// converting the results back into `slots`.
+pub fn call_host(
+    vm: &mut Vm,
+    callable: &Value,
+    ty: &FuncType,
+    slots: &mut [u64],
+) -> Result<(), Exit> {
+    let mut args = Vec::with_capacity(ty.params.len());
+    let mut i = 0;
+    for &t in ty.params.iter() {
+        args.push(to_js(vm, t, &slots[i..])?);
+        i += t.slots() as usize;
+    }
+    let r = vm.call(callable, Value::Undefined, &args)?;
+    vm.root(&r);
+    match ty.results.len() {
+        0 => {}
+        1 => from_js(vm, ty.results[0], &r, slots)?,
+        n => {
+            let list = vm.iterate_to_list(&r)?;
+            for v in &list {
+                vm.root(v);
+            }
+            if list.len() != n {
+                return Err(Exit::Throw(
+                    vm.type_error("the function returned the wrong number of results"),
+                ));
+            }
+            let mut out = vec![0u64; ty.result_slots() as usize];
+            let mut j = 0;
+            for (k, &t) in ty.results.iter().enumerate() {
+                from_js(vm, t, &list[k], &mut out[j..])?;
+                j += t.slots() as usize;
+            }
+            slots[..out.len()].copy_from_slice(&out);
+        }
+    }
+    Ok(())
+}
+
+/// Whether a throw is a halt (not catchable).
+pub fn is_halt(t: &Throw) -> Option<Halt> {
+    match t {
+        Throw::Halt(h) => Some(*h),
+        Throw::Value(_) => None,
+    }
+}
+
+/// Builds the exported name list used by `Module.exports`.
+pub fn export_kinds(m: &Module) -> Vec<(String, ExternKind)> {
+    m.exports.iter().map(|e| (e.name.clone(), e.kind)).collect()
+}
+
+/// A payload tracing a shared runtime object.
+pub(crate) type TraceFn<T> = fn(&T, &mut dyn FnMut(&Value));
+
+/// A payload tracing a shared runtime object.
+pub(crate) struct Traced<T>(pub(crate) Rc<T>, pub(crate) TraceFn<T>);
+
+impl<T> std::fmt::Debug for Traced<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Traced")
+    }
+}
+
+impl<T: 'static> HostPayload for Traced<T> {
+    fn trace(&self, mark: &mut dyn FnMut(&Value)) {
+        (self.1)(&self.0, mark);
+    }
+}
+
+impl From<Trap> for InstantiateError {
+    fn from(t: Trap) -> Self {
+        InstantiateError::Exit(Exit::Trap(t))
+    }
+}
+
+/// Import subtyping of limits: `actual` matches `expected`.
+pub fn limits_match(actual: &crate::types::Limits, expected: &crate::types::Limits) -> bool {
+    if actual.min < expected.min {
+        return false;
+    }
+    match (expected.max, actual.max) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(e), Some(a)) => a <= e,
+    }
+}
+
+/// Whether external value `v` matches import `desc` of `m` (`Err` with the
+/// reason if not).
+pub fn extern_matches(
+    vm: &Vm,
+    m: &Module,
+    desc: &crate::decode::ImportDesc,
+    v: &ExternVal,
+) -> Result<(), &'static str> {
+    use crate::decode::ImportDesc;
+    match (desc, v) {
+        (ImportDesc::Func(t), ExternVal::Func(f)) => {
+            if m.types[*t as usize] == f.ty {
+                Ok(())
+            } else {
+                Err("function signature mismatch")
+            }
+        }
+        (ImportDesc::Table(tt), ExternVal::Table(t)) => {
+            let a = t.ty();
+            if a.elem == tt.elem && limits_match(&a.limits, &tt.limits) {
+                Ok(())
+            } else {
+                Err("table type mismatch")
+            }
+        }
+        (ImportDesc::Memory(mt), ExternVal::Memory(x)) => {
+            if limits_match(&x.ty(vm).limits, &mt.limits) {
+                Ok(())
+            } else {
+                Err("memory size mismatch")
+            }
+        }
+        (ImportDesc::Global(gt), ExternVal::Global(g)) => {
+            if g.ty == *gt {
+                Ok(())
+            } else {
+                Err("global type mismatch")
+            }
+        }
+        _ => Err("incompatible import type"),
+    }
+}

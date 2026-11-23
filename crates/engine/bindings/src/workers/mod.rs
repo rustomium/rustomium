@@ -1238,6 +1238,18 @@ pub fn is_javascript_mime(mime: &str) -> bool {
     )
 }
 
+/// `N.wasmModuleBytes(value)`: the bytes of a `WebAssembly.Module` (an
+/// `ArrayBuffer`), or `undefined` for other values (structured cloning).
+fn n_wasm_module_bytes(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(o) = c.arg(0).as_object() else {
+        return Ok(Value::Undefined);
+    };
+    match oxide_js::raw::wasm::jsapi::module_of_object(vm, o) {
+        Some(m) => Ok(clone::new_array_buffer(vm, m.bytes.to_vec())),
+        None => Ok(Value::Undefined),
+    }
+}
+
 /// `N.cloneRecord(record)`: a deep copy of a serialization record (its
 /// strings and buffers copied), for `structuredClone` within one realm.
 fn n_clone_record(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
@@ -1298,6 +1310,7 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("esGlobals", 0, n_es_globals),
     ("load", 1, lazy::n_load),
     ("cloneRecord", 1, n_clone_record),
+    ("wasmModuleBytes", 1, n_wasm_module_bytes),
     ("trusted", 1, crate::view::n_trusted),
     ("dispatch", 2, crate::view::n_dispatch),
     ("setHook", 2, crate::view::n_set_hook),

@@ -140,6 +140,9 @@ pub enum SerializedValue {
         /// The bytes.
         bytes: Arc<[u8]>,
     },
+    /// A `WebAssembly.Module`: its bytes (the receiving realm compiles them
+    /// again).
+    WasmModule(Arc<[u8]>),
     /// A transferred `MessagePort`: index into [`SerializedMessage::ports`].
     Port(u32),
 }
@@ -207,7 +210,9 @@ impl SerializedValue {
                     + stack.as_ref().map_or(0, |s| s.len() * 2)
             }
             S::DomException { message, .. } => 32 + message.len() * 2,
-            S::Blob { bytes, .. } | S::File { bytes, .. } => 32 + bytes.len(),
+            S::Blob { bytes, .. } | S::File { bytes, .. } | S::WasmModule(bytes) => {
+                32 + bytes.len()
+            }
             _ => 16,
         }
     }
@@ -459,6 +464,10 @@ impl Reader {
                 let list = a(vm, 2)?;
                 S::Object(self.props(vm, &list, depth)?)
             }
+            "wasm" => {
+                let b = a(vm, 2)?;
+                S::WasmModule(buffer_bytes(vm, &b)?.into())
+            }
             "blob" => {
                 let mime = a(vm, 2)?;
                 let b = a(vm, 3)?;
@@ -627,6 +636,10 @@ impl Writer {
                 stack.as_ref().map_or(Value::Undefined, s),
             ],
             S::DomException { name, message } => vec![tag("x"), id, s(message), Value::str(name)],
+            S::WasmModule(bytes) => {
+                let ab = new_array_buffer(vm, bytes.to_vec());
+                vec![tag("wasm"), id, ab]
+            }
             S::Blob { mime, bytes } => {
                 let ab = new_array_buffer(vm, bytes.to_vec());
                 vec![tag("blob"), id, Value::str(mime), ab]
@@ -870,6 +883,10 @@ fn put_value(out: &mut Vec<u8>, v: &SerializedValue, depth: usize) {
             out.push(26);
             put_u64(out, u64::from(*i));
         }
+        S::WasmModule(bytes) => {
+            out.push(27);
+            put_bytes(out, bytes);
+        }
     }
 }
 
@@ -1058,6 +1075,7 @@ impl WireReader<'_> {
                 }
             }
             26 => S::Port(self.u32()?),
+            27 => S::WasmModule(Arc::from(self.bytes()?)),
             _ => return None,
         })
     }
@@ -1134,6 +1152,7 @@ mod tests {
                     bytes: Arc::from(&b"hi"[..]),
                 },
             ),
+            (w("wasm"), S::WasmModule(Arc::from(&b"\0asm\x01\0\0\0"[..]))),
             (
                 w("file"),
                 S::File {

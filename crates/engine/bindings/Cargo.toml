@@ -17,7 +17,9 @@ rustomium-dom.workspace = true
 rustomium-forms.workspace = true
 rustomium-style.workspace = true
 rustomium-url.workspace = true
-oxide-js.workspace = true
+# `wasm`: structured cloning of `WebAssembly.Module` (and the `WebAssembly`
+# global of window and worker realms).
+oxide-js = { workspace = true, features = ["wasm"] }
 aes.workspace = true
 ring.workspace = true
 rustomium-storage.workspace = true

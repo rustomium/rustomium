@@ -14,7 +14,8 @@ workspace = true
 [dependencies]
 encoding_rs.workspace = true
 # test262 needs the full standard library (`Intl`, `Temporal`).
-oxide-js = { workspace = true, features = ["intl", "temporal", "jit"] }
+oxide-js = { workspace = true, features = ["intl", "temporal", "jit", "wasm"] }
+oxide-js-wasm.workspace = true
 rustomium-css-parser.workspace = true
 rustomium-dom.workspace = true
 rustomium-forms.workspace = true
@@ -34,3 +35,6 @@ rustomium-url.workspace = true
 # `cargo xtask bench`: drives the JS suites through the embeddable web view (CPU only).
 rustomium-webview = { workspace = true, default-features = false, features = ["network", "intl", "temporal"] }
 serde_json = "1.0.154"
+# `cargo xtask wasm-spec`: parses the WebAssembly spec test suite (.wast) and
+# encodes its text-format modules (Apache-2.0 WITH LLVM-exception).
+wast = { version = "263.0.0", default-features = false, features = ["wasm-module"] }

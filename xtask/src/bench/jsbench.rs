@@ -63,7 +63,15 @@ pub(crate) const MICRO: Source = Source {
     license: "MIT OR Apache-2.0",
 };
 
-pub(crate) const SOURCES: &[Source] = &[MICRO, SUNSPIDER, JETSTREAM];
+pub(crate) const WASM: Source = Source {
+    id: "wasm",
+    name: "rustOmium WebAssembly kernels",
+    url: "xtask/src/bench/wasm/*.wat (this repository)",
+    commit: "",
+    license: "MIT OR Apache-2.0",
+};
+
+pub(crate) const SOURCES: &[Source] = &[MICRO, SUNSPIDER, JETSTREAM, WASM];
 
 const SUNSPIDER_RAW: &str = "https://raw.githubusercontent.com/WebKit/WebKit";
 const SUNSPIDER_PATH: &str = "PerformanceTests/SunSpider/tests/sunspider-1.0.2";
@@ -299,6 +307,58 @@ pub(crate) const MICRO_TESTS: &[&str] = &[
     "map-set",
 ];
 
+/// Our WebAssembly kernels: (name, text format source, scale). Each
+/// exports `run(scale)` returning a checksum; see `wasm/`.
+pub(crate) const WASM_TESTS: &[(&str, &str, u32)] = &[
+    ("fib", include_str!("wasm/fib.wat"), 40),
+    ("sieve", include_str!("wasm/sieve.wat"), 4),
+    ("matmul", include_str!("wasm/matmul.wat"), 5),
+    ("crc32", include_str!("wasm/crc32.wat"), 20),
+    ("mandelbrot", include_str!("wasm/mandelbrot.wat"), 10),
+    ("js-calls", include_str!("wasm/js-calls.wat"), 20),
+];
+
+/// `jsbench/wasm.js`: the kernels as bytes (encoded from their text format
+/// here) and `__tbWasm(name, scale)`, which instantiates a kernel once and
+/// runs it.
+pub(crate) fn wasm_js() -> Result<String, String> {
+    let mut s = String::from(
+        "// rustOmium WebAssembly benchmark kernels (our own code; MIT OR Apache-2.0),
+\n         // encoded from xtask/src/bench/wasm/*.wat.
+var __tbWasm = (function () {
+  var bytes = {
+",
+    );
+    for (name, wat, _) in WASM_TESTS {
+        let buf = wast::parser::ParseBuffer::new(wat).map_err(|e| format!("{name}: {e}"))?;
+        let mut w: wast::Wat<'_> = wast::parser::parse(&buf).map_err(|e| format!("{name}: {e}"))?;
+        let b = w.encode().map_err(|e| format!("{name}: {e}"))?;
+        let list: Vec<String> = b.iter().map(u8::to_string).collect();
+        s.push_str(&format!(
+            "    {name:?}: [{}],
+",
+            list.join(",")
+        ));
+    }
+    s.push_str(
+        "  };
+  var imports = { env: {
+    f: function (i, x) { return (i + x * 2) | 0; },
+    \n         g: function (b) { return b + 1n; } } };
+  var cache = {};
+  \n         return function (name, scale) {
+    var e = cache[name];
+    if (!e) {
+      \n         e = cache[name] = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array(bytes[name])), \n         imports).exports;
+    }
+    return e.run(scale);
+  };
+})();
+",
+    );
+    Ok(s)
+}
+
 /// The microbenchmark sources.
 pub(crate) const MICRO_JS: &str = include_str!("micro.js");
 /// The harness shared by every engine.
@@ -456,6 +516,19 @@ pub(crate) fn tests(
             heavy: false,
             files: vec!["jsbench/micro.js".into()],
             setup: micro_setup(name, MICRO_SCALE),
+        });
+    }
+    for (name, _, scale) in WASM_TESTS {
+        out.push(Test {
+            suite: WASM.id,
+            name: (*name).to_owned(),
+            group: "wasm".into(),
+            heavy: false,
+            files: vec!["jsbench/wasm.js".into()],
+            setup: format!(
+                "function __tbSetup() {{ return {{ run: function () {{ return __tbWasm({name:?}, {scale}); }} }}; }}
+"
+            ),
         });
     }
     if let Some(dir) = sunspider {
@@ -627,6 +700,7 @@ pub(crate) fn write_pages(root: &Path, tests: &[Test]) -> Result<Vec<String>, St
     w(dir.join("config.js"), PAGE_CONFIG_JS)?;
     w(dir.join("harness.js"), HARNESS_JS)?;
     w(dir.join("micro.js"), MICRO_JS)?;
+    w(dir.join("wasm.js"), &wasm_js()?)?;
     let mut pages = Vec::new();
     for t in tests {
         let base = format!("jsbench/{}/{}", t.suite, t.name);
@@ -654,6 +728,8 @@ pub(crate) fn shell_script(root: &Path, t: &Test, iters: Iters) -> Result<String
     for f in &t.files {
         let text = if f == "jsbench/micro.js" {
             MICRO_JS.to_owned()
+        } else if f == "jsbench/wasm.js" {
+            wasm_js()?
         } else {
             std::fs::read_to_string(root.join(f)).map_err(|e| format!("cannot read {f}: {e}"))?
         };
@@ -894,7 +970,10 @@ mod tests {
     fn builds_tests_and_scripts() {
         let all = tests(None, Some((Path::new("unused"), "suites/js")), false);
         let quick = tests(None, Some((Path::new("unused"), "suites/js")), true);
-        assert_eq!(all.len(), MICRO_TESTS.len() + JETSTREAM_TESTS.len());
+        assert_eq!(
+            all.len(),
+            MICRO_TESTS.len() + WASM_TESTS.len() + JETSTREAM_TESTS.len()
+        );
         assert!(quick.len() < all.len() && quick.iter().all(|t| !t.heavy));
         let rich = all.iter().find(|t| t.name == "richards").unwrap();
         assert_eq!(rich.files, ["suites/js/Octane/richards.js"]);
@@ -951,6 +1030,56 @@ mod tests {
         assert_eq!(sums.as_object().unwrap().len(), MICRO_TESTS.len());
         // Values checked against Chrome (V8) with the same scale.
         assert_eq!(sums, expected_micro_checksums(), "{sums}");
+    }
+
+    /// The WebAssembly kernels give the same checksums in both tiers.
+    #[test]
+    fn wasm_kernels_run_on_both_tiers() {
+        let mut sums = Vec::new();
+        for jit in [false, true] {
+            let js = wasm_js().unwrap();
+            let handle = std::thread::Builder::new()
+                .stack_size(64 * 1024 * 1024)
+                .spawn(move || {
+                    let mut rt = oxide_js::Runtime::builder().jit(jit).build();
+                    rt.set_wasm_compiled(jit);
+                    rt.eval_script(&js, "wasm.js").map_err(|e| e.to_string())?;
+                    let mut out = Vec::new();
+                    for (name, _, _) in WASM_TESTS {
+                        let v = rt
+                            .eval(&format!("String(__tbWasm({name:?}, 1))"))
+                            .map_err(|e| format!("{name}: {e}"))?;
+                        out.push(v.as_string().map(|s| s.to_string()).unwrap_or_default());
+                    }
+                    Ok::<_, String>(out)
+                })
+                .unwrap();
+            sums.push(handle.join().unwrap().unwrap());
+        }
+        assert_eq!(sums[0], sums[1]);
+        // Values checked by hand: fib(24) = 46368, 78498 primes below 10^6.
+        assert_eq!(sums[0][0], "46368");
+        assert_eq!(sums[0][1], "78498");
+    }
+
+    /// Every kernel function compiles to machine code where the JIT runs.
+    #[test]
+    fn wasm_kernels_compile() {
+        if !oxide_js::jit_available() {
+            return;
+        }
+        let rt = oxide_js::Runtime::builder().jit(true).build();
+        for (name, wat, _) in WASM_TESTS {
+            let buf = wast::parser::ParseBuffer::new(wat).unwrap();
+            let mut w: wast::Wat<'_> = wast::parser::parse(&buf).unwrap();
+            let b = w.encode().unwrap();
+            let m = oxide_js::raw::wasm::jsapi::compile_module(rt.vm(), &b).unwrap();
+            assert!(
+                m.compiled_mask.iter().all(|c| *c),
+                "{name}: {:?}",
+                m.compiled_mask
+            );
+        }
     }
 
     fn expected_micro_checksums() -> Value {

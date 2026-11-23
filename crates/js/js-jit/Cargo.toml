@@ -24,6 +24,11 @@ cranelift-frontend.workspace = true
 cranelift-jit.workspace = true
 cranelift-module.workspace = true
 cranelift-native.workspace = true
+oxide-js-wasm = { workspace = true, optional = true }
+
+[features]
+# The compiled tier of WebAssembly (`oxide-js-wasm`).
+wasm = ["dep:oxide-js-wasm"]
 
 [dev-dependencies]
 oxide-js-builtins.workspace = true

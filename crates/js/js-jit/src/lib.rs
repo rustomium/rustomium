@@ -60,6 +60,8 @@
 
 mod codegen;
 mod rt;
+#[cfg(feature = "wasm")]
+pub mod wasm;
 mod worker;
 
 use std::cell::RefCell;

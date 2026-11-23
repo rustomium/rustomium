@@ -17,7 +17,7 @@ categories = ["compilers", "web-programming", "development-tools"]
 workspace = true
 
 [features]
-default = ["intl", "temporal", "jit"]
+default = ["intl", "temporal", "jit", "wasm"]
 # ECMA-402 `Intl` and locale-aware `toLocale*` methods (ICU4X compiled data; most of the binary size).
 intl = ["oxide-js-builtins/intl"]
 # The `Temporal` global.
@@ -27,6 +27,9 @@ serde_json = ["dep:serde_json"]
 # The Cranelift baseline JIT (on at run time unless `RuntimeBuilder::jit(false)`
 # or `OXJS_JIT=0`). Adds the only `unsafe` code of the engine (in `oxide-js-jit`).
 jit = ["dep:oxide-js-jit"]
+# The `WebAssembly` global (`oxide-js-wasm`): an interpreter, and with `jit` a
+# Cranelift compiled tier.
+wasm = ["dep:oxide-js-wasm", "oxide-js-jit?/wasm"]
 
 [dependencies]
 oxide-js-parser.workspace = true
@@ -36,10 +39,13 @@ oxide-js-regexp.workspace = true
 oxide-js-vm.workspace = true
 oxide-js-builtins.workspace = true
 oxide-js-jit = { workspace = true, optional = true }
+oxide-js-wasm = { workspace = true, optional = true }
 serde_json = { version = "1.0.154", optional = true }
 
 [dev-dependencies]
 serde_json = "1.0.154"
+# WebAssembly tests write their modules in the text format (Apache-2.0 WITH LLVM-exception).
+wat = "1.263.0"
 
 [package.metadata.docs.rs]
 all-features = true

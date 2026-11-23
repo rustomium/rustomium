@@ -103,6 +103,8 @@ pub(crate) const WPT: Suite = Suite {
         // SVG reftests (`cargo xtask reftest`, `.svg` documents and HTML
         // with inline SVG) and their support files.
         "/svg/",
+        // WebAssembly JS API and Web API (`cargo xtask wpt wasm/`).
+        "/wasm/",
     ],
 };
 
@@ -114,7 +116,22 @@ pub(crate) const CSS_PARSING_TESTS: Suite = Suite {
     sparse: &[],
 };
 
-pub(crate) const ALL: &[&Suite] = &[&TEST262, &HTML5LIB, &WPT, &CSS_PARSING_TESTS];
+/// The WebAssembly specification test suite (`.wast` scripts; Apache-2.0).
+/// Run with `cargo xtask wasm-spec`.
+pub(crate) const WASM_TESTSUITE: Suite = Suite {
+    name: "wasm-testsuite",
+    url: "https://github.com/WebAssembly/testsuite.git",
+    revision: "92a3d806c7d70f5b63f125e6155b8d76304509f1",
+    sparse: &[],
+};
+
+pub(crate) const ALL: &[&Suite] = &[
+    &TEST262,
+    &HTML5LIB,
+    &WPT,
+    &CSS_PARSING_TESTS,
+    &WASM_TESTSUITE,
+];
 
 pub(crate) fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

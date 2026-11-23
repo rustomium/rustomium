@@ -207,6 +207,11 @@
         }
         default: break;
       }
+      if (kind === '[object WebAssembly.Module]') {
+        // Within the agent cluster: the receiver compiles the bytes again.
+        const bytes = N.wasmModuleBytes(v);
+        if (bytes !== undefined) return ['wasm', id, bytes];
+      }
       if (typeof G.DOMException === 'function' && v instanceof G.DOMException) {
         return ['x', id, String(v.message), String(v.name)];
       }
@@ -272,6 +277,10 @@
           break;
         }
         case 'x': out = new DOMException(rec[2], rec[3]); break;
+        case 'wasm':
+          if (typeof G.WebAssembly !== 'object') throw fail('WebAssembly.Module could not be cloned.', 'DataCloneError');
+          out = new G.WebAssembly.Module(rec[2]);
+          break;
         case 'blob':
           out = typeof G.Blob === 'function' ? new G.Blob([rec[3]], { type: rec[2] }) : rec[3];
           break;

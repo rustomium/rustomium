@@ -1,0 +1,248 @@
+//! The compiled tier of WebAssembly (`oxide-js-wasm`'s [`Backend`]).
+//!
+//! When a module is created, every defined function the tier supports (all
+//! number-only code: no reference values, `v128` or multiple memories,
+//! which stay interpreted) is translated from the validated internal code
+//! (`codegen`) and compiled by Cranelift on scoped worker threads in
+//! parallel, together with an entry trampoline per function. The machine
+//! code of a module lives in its own executable memory, freed when the
+//! module and all its instances are gone. See `rt` for the runtime side
+//! (the only `unsafe` code of the tier).
+
+mod codegen;
+mod rt;
+
+use std::rc::Rc;
+
+use cranelift_codegen::Context;
+use cranelift_codegen::control::ControlPlane;
+use cranelift_codegen::ir::Function;
+use cranelift_codegen::isa::{CallConv, OwnedTargetIsa};
+use cranelift_frontend::FunctionBuilderContext;
+use cranelift_jit::{JITBuilder, JITModule};
+use cranelift_module::{FuncId, Module};
+use oxide_js_wasm::runtime::{InstanceRt, ModuleRt};
+use oxide_js_wasm::{Backend, CompiledInstance, CompiledModule};
+
+/// The Cranelift tier for WebAssembly, or `None` if the host is not
+/// supported (or may not run generated code).
+pub fn backend() -> Option<Rc<dyn Backend>> {
+    if !crate::supported() {
+        return None;
+    }
+    Some(Rc::new(WasmJit))
+}
+
+/// The backend (stateless: each module gets its own code memory).
+#[derive(Debug)]
+struct WasmJit;
+
+/// The compiled code of one module.
+pub(crate) struct CompiledWasm {
+    module: Option<JITModule>,
+    /// Entry of each defined function (null: interpreted).
+    entries: Box<[*const u8]>,
+    /// Entry trampoline of each defined function (null: interpreted).
+    trampolines: Box<[*const u8]>,
+}
+
+impl std::fmt::Debug for CompiledWasm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CompiledWasm")
+            .field("functions", &self.entries.len())
+            .finish()
+    }
+}
+
+impl Drop for CompiledWasm {
+    fn drop(&mut self) {
+        if let Some(m) = self.module.take() {
+            rt::free(m);
+        }
+    }
+}
+
+/// `Rc<CompiledWasm>` behind the `CompiledModule` trait.
+struct Shared(Rc<CompiledWasm>);
+
+impl CompiledModule for Shared {
+    fn is_compiled(&self, index: u32) -> bool {
+        self.0
+            .entries
+            .get(index as usize)
+            .is_some_and(|p| !p.is_null())
+    }
+
+    fn instantiate(&self, inst: &InstanceRt) -> Box<dyn CompiledInstance> {
+        Box::new(rt::Instance::new(self.0.clone(), inst))
+    }
+}
+
+/// Machine code of one function: bytes and alignment.
+type Code = Option<(Vec<u8>, u64)>;
+
+fn compile_one(isa: &OwnedTargetIsa, ctx: &mut Context, func: Function) -> Code {
+    ctx.clear();
+    ctx.func = func;
+    match ctx.compile(&**isa, &mut ControlPlane::default()) {
+        Ok(cc) if cc.buffer.relocs().is_empty() => Some((
+            cc.code_buffer().to_vec(),
+            u64::from(cc.buffer.min_alignment),
+        )),
+        _ => None,
+    }
+}
+
+/// Translates and compiles the functions of `mask` (body and trampoline
+/// each) on scoped worker threads.
+fn compile_all(
+    isa: &OwnedTargetIsa,
+    info: &codegen::ModuleInfo<'_>,
+    codes: &[oxide_js_wasm::ir::FuncCode],
+    mask: &[bool],
+) -> Vec<(usize, Code, Code)> {
+    let n = codes.len();
+    let module = info.module;
+    let imported = module.imported_funcs;
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |p| p.get())
+        .min(8)
+        .min(n.div_ceil(4).max(1));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let results: std::sync::Mutex<Vec<(usize, Code, Code)>> =
+        std::sync::Mutex::new(Vec::with_capacity(n));
+    let work = || {
+        let mut ctx = Context::new();
+        let mut fctx = FunctionBuilderContext::new();
+        loop {
+            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if i >= n {
+                break;
+            }
+            if !mask[i] {
+                continue;
+            }
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let f = codegen::translate(info, i as u32, &codes[i], &mut fctx);
+                let body = compile_one(isa, &mut ctx, f);
+                let ft = module.func_type(imported + i as u32).expect("type");
+                let t = codegen::trampoline(info, i as u32, ft, &mut fctx);
+                let tramp = compile_one(isa, &mut ctx, t);
+                (body, tramp)
+            }));
+            let (body, tramp) = r.unwrap_or_else(|_| {
+                // The contexts may be in any state after a panic.
+                ctx = Context::new();
+                fctx = FunctionBuilderContext::new();
+                (None, None)
+            });
+            if let Ok(mut res) = results.lock() {
+                res.push((i, body, tramp));
+            }
+        }
+    };
+    if threads <= 1 {
+        work();
+    } else {
+        std::thread::scope(|s| {
+            for _ in 0..threads {
+                let _ = std::thread::Builder::new()
+                    .stack_size(8 << 20)
+                    .spawn_scoped(s, work);
+            }
+        });
+    }
+    results.into_inner().unwrap_or_default()
+}
+
+impl Backend for WasmJit {
+    fn compile(&self, m: &ModuleRt) -> Option<Rc<dyn CompiledModule>> {
+        let module = &m.module;
+        let mut mask: Vec<bool> = m
+            .code
+            .iter()
+            .map(|c| codegen::compilable(module, c))
+            .collect();
+        let isa = crate::host_isa()?;
+        let cc: CallConv = isa.default_call_conv();
+        let n = m.code.len();
+        let imported = module.imported_funcs;
+        // Compiled functions call each other directly, so a function that
+        // fails to compile is left to the interpreter and the others are
+        // compiled again knowing it.
+        for _attempt in 0..3 {
+            if !mask.iter().any(|&b| b) {
+                return None;
+            }
+            let mut jit = JITModule::new(JITBuilder::with_isa(
+                isa.clone(),
+                cranelift_module::default_libcall_names(),
+            ));
+            let info = codegen::ModuleInfo {
+                module,
+                compiled: &mask,
+                helpers: rt::Helpers::new(),
+                cc,
+                config: jit.target_config(),
+            };
+            let results = compile_all(&isa, &info, &m.code, &mask);
+            let mut failed = Vec::new();
+            let mut bodies: Vec<Option<FuncId>> = vec![None; n];
+            let mut tramps: Vec<Option<FuncId>> = vec![None; n];
+            for (i, body, tramp) in results {
+                let (Some((bb, ba)), Some((tb, ta))) = (body, tramp) else {
+                    failed.push(i);
+                    continue;
+                };
+                let sig = codegen::func_signature(
+                    cc,
+                    module.func_type(imported + i as u32).expect("type"),
+                );
+                let ids = jit.declare_anonymous_function(&sig).ok().zip(
+                    jit.declare_anonymous_function(&codegen::trampoline_signature(cc))
+                        .ok(),
+                );
+                let Some((id, tid)) = ids else {
+                    failed.push(i);
+                    continue;
+                };
+                if jit.define_function_bytes(id, ba, &bb, &[]).is_err()
+                    || jit.define_function_bytes(tid, ta, &tb, &[]).is_err()
+                {
+                    failed.push(i);
+                    continue;
+                }
+                bodies[i] = Some(id);
+                tramps[i] = Some(tid);
+            }
+            if !failed.is_empty() {
+                rt::free(jit);
+                for i in failed {
+                    mask[i] = false;
+                }
+                continue;
+            }
+            if jit.finalize_definitions().is_err() {
+                rt::free(jit);
+                return None;
+            }
+            let entries: Box<[*const u8]> = bodies
+                .iter()
+                .map(|id| id.map_or(std::ptr::null(), |id| jit.get_finalized_function(id)))
+                .collect();
+            let trampolines: Box<[*const u8]> = tramps
+                .iter()
+                .map(|id| id.map_or(std::ptr::null(), |id| jit.get_finalized_function(id)))
+                .collect();
+            return Some(Rc::new(Shared(Rc::new(CompiledWasm {
+                module: Some(jit),
+                entries,
+                trampolines,
+            }))));
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests;

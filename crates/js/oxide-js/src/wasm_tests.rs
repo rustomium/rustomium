@@ -1,0 +1,376 @@
+//! Tests of WebAssembly through the JS API, with the interpreter and with
+//! the compiled tier.
+
+use crate::*;
+
+/// Runtimes for every available tier: interpreter, then compiled.
+fn tiers() -> Vec<(&'static str, Runtime)> {
+    let mut out = Vec::new();
+    let mut rt = Runtime::builder().jit(false).build();
+    rt.set_wasm_compiled(false);
+    out.push(("interp", rt));
+    let mut rt = Runtime::builder().jit(true).build();
+    if rt.set_wasm_compiled(true) {
+        out.push(("jit", rt));
+    }
+    out
+}
+
+/// A JS expression creating a `Uint8Array` of the module `wat`.
+fn bytes(wat: &str) -> String {
+    let b = wat::parse_str(wat).expect("valid wat");
+    let list: Vec<String> = b.iter().map(u8::to_string).collect();
+    format!("new Uint8Array([{}])", list.join(","))
+}
+
+/// Runs `js` (with `BYTES` bound to the module) in every tier; the script
+/// returns `"ok"` or a description of the first failed check.
+fn check(wat: &str, js: &str) {
+    for (tier, mut rt) in tiers() {
+        let src = format!(
+            "(function () {{ const BYTES = {}; const fails = [];\n\
+             function ok(c, what) {{ if (!c) fails.push(what); }}\n\
+             function throws(f, ctor, what) {{ try {{ f(); fails.push(what + ': no exception'); }}\n\
+             catch (e) {{ if (!(e instanceof ctor)) fails.push(what + ': ' + e); }} }}\n\
+             {js}\n return fails.length ? fails.join('; ') : 'ok'; }})()",
+            bytes(wat)
+        );
+        let r = rt.eval(&src);
+        match r {
+            Ok(v) => assert_eq!(
+                v.as_string().map(|s| s.to_string()).as_deref(),
+                Some("ok"),
+                "tier {tier}"
+            ),
+            Err(e) => panic!("tier {tier}: {e}"),
+        }
+    }
+}
+
+const MODULE: &str = r#"(module
+  (import "env" "cb" (func $cb (param i32) (result i32)))
+  (import "env" "big" (func $big (param i64) (result i64)))
+  (memory (export "mem") 1 10)
+  (global $g (export "g") (mut i32) (i32.const 7))
+  (table (export "tab") 2 funcref)
+  (elem (i32.const 0) $add $callcb)
+  (func $add (export "add") (param i32 i32) (result i32) local.get 0 local.get 1 i32.add)
+  (func $callcb (export "callcb") (param i32) (result i32)
+    local.get 0 call $cb i32.const 1 i32.add)
+  (func (export "big") (param i64) (result i64) local.get 0 call $big)
+  (func (export "pair") (result i32 i64) i32.const 1 i64.const 2)
+  (func (export "store") (param i32 i32) local.get 0 local.get 1 i32.store)
+  (func (export "load") (param i32) (result i32) local.get 0 i32.load)
+  (func (export "grow") (param i32) (result i32) local.get 0 memory.grow)
+  (func (export "size") (result i32) memory.size)
+  (func (export "div") (param i32 i32) (result i32) local.get 0 local.get 1 i32.div_s)
+  (func $rec (export "rec") (param i32) (result i32) local.get 0 call $rec)
+  (func (export "spin") (loop br 0))
+  (func (export "indirect") (param i32 i32 i32) (result i32)
+    local.get 1 local.get 2 local.get 0 call_indirect (param i32 i32) (result i32))
+  (func (export "getg") (result i32) global.get $g)
+  (func (export "setg") (param i32) local.get 0 global.set $g)
+  (func (export "f2i") (param f64) (result i32) local.get 0 i32.trunc_f64_s)
+  (func (export "fib") (param i32) (result i32)
+    (local $a i32) (local $b i32) (local $t i32)
+    (local.set $b (i32.const 1))
+    (block $done (loop $l
+      (br_if $done (i32.eqz (local.get 0)))
+      (local.set $t (i32.add (local.get $a) (local.get $b)))
+      (local.set $a (local.get $b))
+      (local.set $b (local.get $t))
+      (local.set 0 (i32.sub (local.get 0) (i32.const 1)))
+      (br $l)))
+    local.get $a)
+  (data (i32.const 16) "hi")
+  (@custom "meta" "abc")
+)"#;
+
+const IMPORTS: &str = "const imports = { env: { cb: x => x * 2, big: x => x + 1n } };";
+
+#[test]
+fn module_api() {
+    check(
+        MODULE,
+        &format!(
+            "{IMPORTS}
+            ok(WebAssembly.validate(BYTES), 'validate');
+            ok(!WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 2, 0, 0, 0])), 'validate bad');
+            throws(() => new WebAssembly.Module(new Uint8Array([1, 2, 3])), WebAssembly.CompileError, 'compile error');
+            throws(() => WebAssembly.Module(BYTES), TypeError, 'Module without new');
+            const m = new WebAssembly.Module(BYTES);
+            ok(String(m) === '[object WebAssembly.Module]', 'toStringTag');
+            const ex = WebAssembly.Module.exports(m);
+            ok(ex.length === 19 && ex[0].name === 'mem' && ex[0].kind === 'memory', 'exports');
+            ok(ex.some(e => e.name === 'add' && e.kind === 'function'), 'exports function');
+            const im = WebAssembly.Module.imports(m);
+            ok(im.length === 2 && im[0].module === 'env' && im[0].name === 'cb' && im[0].kind === 'function', 'imports');
+            const cs = WebAssembly.Module.customSections(m, 'meta');
+            ok(cs.length === 1 && cs[0].byteLength === 3 && new Uint8Array(cs[0])[0] === 97, 'custom sections');
+            throws(() => new WebAssembly.Instance(m), TypeError, 'missing imports');
+            throws(() => new WebAssembly.Instance(m, {{ env: {{ cb: 1, big: 2 }} }}), WebAssembly.LinkError, 'link error');
+            const i = new WebAssembly.Instance(m, imports);
+            const e = i.exports;
+            ok(Object.isFrozen(e) && Object.getPrototypeOf(e) === null, 'exports object');
+            ok(e.add.name === '2' && e.add.length === 2, 'function name and length');
+            ok(e.add === i.exports.add, 'function identity');
+            ok(WebAssembly.RuntimeError.prototype.__proto__ === Error.prototype, 'error prototype');"
+        ),
+    );
+}
+
+#[test]
+fn calls_and_values() {
+    check(
+        MODULE,
+        &format!(
+            "{IMPORTS}
+            const e = new WebAssembly.Instance(new WebAssembly.Module(BYTES), imports).exports;
+            ok(e.add(2, 3) === 5, 'add');
+            ok(e.add(0x7fffffff, 1) === -0x80000000, 'wrapping');
+            ok(e.add('4', {{ valueOf() {{ return 5; }} }}) === 9, 'ToInt32');
+            ok(e.callcb(10) === 21, 'JS import');
+            ok(e.big(5n) === 6n, 'BigInt');
+            throws(() => e.big(5), TypeError, 'i64 from a Number');
+            const p = e.pair();
+            ok(Array.isArray(p) && p[0] === 1 && p[1] === 2n, 'multi-value');
+            ok(e.fib(30) === 832040, 'loop');
+            ok(e.f2i(-3.9) === -3, 'trunc');
+            ok(e.indirect(0, 2, 3) === 5, 'call_indirect');
+            throws(() => e.indirect(1, 2, 3), WebAssembly.RuntimeError, 'signature mismatch');
+            throws(() => e.indirect(5, 2, 3), WebAssembly.RuntimeError, 'undefined element');
+            throws(() => e.div(1, 0), WebAssembly.RuntimeError, 'divide by zero');
+            throws(() => e.f2i(NaN), WebAssembly.RuntimeError, 'invalid conversion');
+            throws(() => e.rec(0), RangeError, 'stack overflow');
+            try {{ e.div(1, 0); }} catch (x) {{ ok(/divide by zero/.test(x.message), 'trap message'); }}
+            // Errors thrown by imports propagate unchanged.
+            const e2 = new WebAssembly.Instance(new WebAssembly.Module(BYTES),
+              {{ env: {{ cb: () => {{ throw new SyntaxError('x'); }}, big: x => x }} }}).exports;
+            throws(() => e2.callcb(1), SyntaxError, 'import exception');
+            // Exported functions as imports keep their identity.
+            const e3 = new WebAssembly.Instance(new WebAssembly.Module(BYTES),
+              {{ env: {{ cb: e.callcb, big: x => x }} }}).exports;
+            ok(e3.callcb(3) === 8, 'exported function as import');
+            ok(e3.tab.get(0) !== e.add, 'distinct instances');"
+        ),
+    );
+}
+
+#[test]
+fn memory_buffer_aliasing_and_grow() {
+    check(
+        MODULE,
+        &format!(
+            "{IMPORTS}
+            const e = new WebAssembly.Instance(new WebAssembly.Module(BYTES), imports).exports;
+            const mem = e.mem;
+            ok(mem instanceof WebAssembly.Memory, 'memory export');
+            const b0 = mem.buffer;
+            ok(b0 === mem.buffer && b0.byteLength === 65536, 'buffer');
+            ok(new Uint8Array(b0)[16] === 104 && new Uint8Array(b0)[17] === 105, 'data segment');
+            e.store(32, 0x12345678);
+            ok(new Uint32Array(b0)[8] === 0x12345678, 'wasm writes visible to JS');
+            new Uint8Array(b0)[100] = 7;
+            ok(e.load(100) === 7, 'JS writes visible to wasm');
+            throws(() => b0.transfer(), TypeError, 'memory buffers are not detachable');
+            ok(e.grow(1) === 1 && e.size() === 2, 'memory.grow');
+            ok(b0.byteLength === 0, 'old buffer detached');
+            const b1 = mem.buffer;
+            ok(b1 !== b0 && b1.byteLength === 131072, 'new buffer');
+            ok(new Uint8Array(b1)[100] === 7, 'contents kept');
+            ok(mem.grow(0) === 2 && b1.byteLength === 0, 'JS grow(0) refreshes the buffer');
+            ok(e.grow(100) === -1, 'grow past maximum');
+            throws(() => mem.grow(100), RangeError, 'JS grow past maximum');
+            throws(() => e.load(65536 * 2 - 2), WebAssembly.RuntimeError, 'out of bounds');
+            const m2 = new WebAssembly.Memory({{ initial: 1, maximum: 2 }});
+            ok(m2.buffer.byteLength === 65536, 'Memory constructor');
+            throws(() => new WebAssembly.Memory({{ initial: 3, maximum: 2 }}), RangeError, 'initial > maximum');
+            throws(() => new WebAssembly.Memory({{}}), TypeError, 'initial required');"
+        ),
+    );
+}
+
+#[test]
+fn tables_and_globals() {
+    check(
+        MODULE,
+        &format!(
+            "{IMPORTS}
+            const e = new WebAssembly.Instance(new WebAssembly.Module(BYTES), imports).exports;
+            const t = e.tab;
+            ok(t.length === 2 && t.get(0) === e.add && t.get(1) === e.callcb, 'table elements');
+            ok(t.grow(1) === 2 && t.length === 3 && t.get(2) === null, 'table.grow');
+            t.set(2, e.add);
+            ok(e.indirect(2, 4, 5) === 9, 'set from JS');
+            throws(() => t.set(0, () => 1), TypeError, 'plain functions are not funcrefs');
+            throws(() => t.get(10), RangeError, 'get out of range');
+            const g = e.g;
+            ok(g.value === 7 && g.valueOf() === 7, 'global value');
+            e.setg(9);
+            ok(g.value === 9, 'wasm writes global');
+            g.value = 11;
+            ok(e.getg() === 11, 'JS writes global');
+            const c = new WebAssembly.Global({{ value: 'i64' }}, 5n);
+            ok(c.value === 5n, 'i64 global');
+            throws(() => {{ c.value = 1n; }}, TypeError, 'immutable global');
+            const x = new WebAssembly.Table({{ element: 'externref', initial: 2 }});
+            ok(x.get(0) === undefined, 'externref default');
+            x.set(1, 'str');
+            ok(x.get(1) === 'str', 'externref table');"
+        ),
+    );
+}
+
+#[test]
+fn promises() {
+    for (tier, mut rt) in tiers() {
+        let src = format!(
+            "var result = 'pending'; const BYTES = {};
+             WebAssembly.instantiate(BYTES, {{ env: {{ cb: x => x, big: x => x }} }})
+               .then(r => r.instance.exports.add(1, 2) === 3 && r.module instanceof WebAssembly.Module
+                 ? WebAssembly.instantiate(r.module, {{ env: {{ cb: x => x, big: x => x }} }}) : null)
+               .then(i => {{ result = i instanceof WebAssembly.Instance ? 'ok' : 'bad'; }},
+                     err => {{ result = String(err); }});
+             WebAssembly.compile(new Uint8Array([1])).catch(e => {{
+               if (!(e instanceof WebAssembly.CompileError)) result = 'bad compile rejection'; }});",
+            bytes(MODULE)
+        );
+        rt.eval(&src).unwrap();
+        rt.run_jobs().unwrap();
+        let r = rt.eval("result").unwrap();
+        assert_eq!(
+            r.as_string().map(|s| s.to_string()).as_deref(),
+            Some("ok"),
+            "tier {tier}"
+        );
+    }
+}
+
+#[test]
+fn infinite_loops_are_interruptible() {
+    for (tier, mut rt) in tiers() {
+        rt.eval(&format!(
+            "var e = new WebAssembly.Instance(new WebAssembly.Module({}), \
+             {{ env: {{ cb: x => x, big: x => x }} }}).exports;",
+            bytes(MODULE)
+        ))
+        .unwrap();
+        rt.set_step_limit(Some(1_000_000));
+        let r = rt.eval("e.spin()");
+        assert!(matches!(r, Err(JsError::Halted(_))), "tier {tier}: {r:?}");
+        rt.set_step_limit(None);
+        let flag = rt.interrupt_handle();
+        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        let r = rt.eval("e.spin()");
+        assert!(matches!(r, Err(JsError::Halted(_))), "tier {tier}: {r:?}");
+        flag.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(rt.eval("e.add(1, 1)").unwrap().as_number(), Some(2.0));
+    }
+}
+
+const REFS: &str = r#"(module
+  (import "env" "make" (func $make (result externref)))
+  (import "env" "touch" (func $touch (param externref) (result externref)))
+  (table $t 4 externref)
+  (global $keep (mut externref) (ref.null extern))
+  (func (export "run") (param externref) (result externref)
+    (local $a externref)
+    (local.set $a (call $make))
+    (table.set $t (i32.const 0) (call $make))
+    (global.set $keep (call $make))
+    (drop (call $touch (local.get 0)))
+    (drop (call $touch (call $make)))
+    (call $touch (local.get $a)))
+  (func (export "get") (result externref) (table.get $t (i32.const 0)))
+  (func (export "kept") (result externref) (global.get $keep))
+  (func (export "id") (param externref) (result externref) local.get 0)
+)"#;
+
+#[test]
+fn references_survive_gc_during_calls() {
+    for (tier, mut rt) in tiers() {
+        rt.set_gc_stress(true);
+        let r = rt.eval(&format!(
+            "(function () {{
+               let n = 0;
+               const make = () => ({{ n: n++, arr: new Array(50).fill(n) }});
+               const touch = x => {{ for (let i = 0; i < 200; i++) new Array(8); return x; }};
+               const e = new WebAssembly.Instance(new WebAssembly.Module({}),
+                 {{ env: {{ make, touch }} }}).exports;
+               const arg = {{ tag: 'arg' }};
+               const r = e.run(arg);
+               if (r.n !== 0 || r.arr.length !== 50) return 'local';
+               for (let i = 0; i < 1000; i++) new Array(8);
+               if (e.get().n !== 1 || e.get().arr[0] !== 2) return 'table';
+               if (e.kept().n !== 2) return 'global';
+               if (e.id(arg) !== arg || e.id(42) !== 42 || e.id('s') !== 's' || e.id(null) !== null
+                   || e.id(undefined) !== undefined) return 'identity';
+               return 'ok';
+             }})()",
+            bytes(REFS)
+        ));
+        match r {
+            Ok(v) => assert_eq!(
+                v.as_string().map(|s| s.to_string()).as_deref(),
+                Some("ok"),
+                "tier {tier}"
+            ),
+            Err(e) => panic!("tier {tier}: {e}"),
+        }
+    }
+}
+
+#[test]
+fn shared_memory_and_globals_between_instances() {
+    let provider = r#"(module
+      (memory (export "mem") 1)
+      (global (export "g") (mut i32) (i32.const 1))
+      (func (export "inc") (global.set 0 (i32.add (global.get 0) (i32.const 1))))
+      (func (export "put") (param i32 i32) local.get 0 local.get 1 i32.store8))"#;
+    let user = r#"(module
+      (import "p" "mem" (memory 1))
+      (import "p" "g" (global (mut i32)))
+      (import "p" "put" (func $put (param i32 i32)))
+      (func (export "get") (param i32) (result i32) local.get 0 i32.load8_u)
+      (func (export "putget") (param i32 i32) (result i32)
+        local.get 0 local.get 1 call $put local.get 0 i32.load8_u)
+      (func (export "grow") (result i32) i32.const 1 memory.grow)
+      (func (export "g") (result i32) global.get 0))"#;
+    for (tier, mut rt) in tiers() {
+        let r = rt.eval(&format!(
+            "(function () {{
+               const p = new WebAssembly.Instance(new WebAssembly.Module({})).exports;
+               const u = new WebAssembly.Instance(new WebAssembly.Module({}), {{ p }}).exports;
+               if (u.putget(5, 77) !== 77) return 'shared memory';
+               p.inc();
+               if (u.g() !== 2) return 'shared global';
+               const old = p.mem.buffer;
+               if (u.grow() !== 1 || old.byteLength !== 0 || p.mem.buffer.byteLength !== 131072) return 'grow';
+               p.put(70000, 9);
+               if (u.get(70000) !== 9) return 'after grow';
+               return 'ok';
+             }})()",
+            bytes(provider),
+            bytes(user)
+        ));
+        match r {
+            Ok(v) => assert_eq!(
+                v.as_string().map(|s| s.to_string()).as_deref(),
+                Some("ok"),
+                "tier {tier}"
+            ),
+            Err(e) => panic!("tier {tier}: {e}"),
+        }
+    }
+}
+
+#[test]
+fn compiled_tier_follows_the_jit_setting() {
+    let rt = Runtime::builder().jit(true).build();
+    assert_eq!(
+        oxide_js_wasm::backend(rt.vm()).is_some(),
+        crate::jit_available()
+    );
+    let rt = Runtime::builder().jit(false).build();
+    assert!(oxide_js_wasm::backend(rt.vm()).is_none());
+}

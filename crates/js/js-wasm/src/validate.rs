@@ -1,0 +1,1586 @@
+//! Validation ([§3](https://webassembly.github.io/spec/core/valid/index.html))
+//! of a decoded module, compiling each function body to the internal code
+//! of [`crate::ir`] on the way.
+//!
+//! Function bodies are checked with the algorithm of the specification's
+//! appendix (an operand stack of types, a control stack of frames, an
+//! "unreachable" flag making the stack polymorphic). While checking, every
+//! operand gets a fixed frame slot (its stack height) and the instruction
+//! is emitted as an operation on slots. `local.get` is folded into its
+//! consumer (the operand refers to the local's slot directly until the
+//! local is written or control flow merges), and an operation followed by
+//! `local.set` / `local.tee` writes the local directly.
+
+use std::collections::HashSet;
+
+use crate::decode::{
+    CompileError, ConstExpr, ConstOp, ElemMode, ExternKind, ImportDesc, Module, Reader, Result, err,
+};
+use crate::ir::{BinOp, FuncCode, IndirectSite, LoadKind, Op, StoreKind, UnOp};
+use crate::types::{FuncType, Limits, MAX_PAGES, ValType};
+
+/// Validates `m` and compiles its function bodies.
+pub fn validate(m: &Module) -> Result<Vec<FuncCode>> {
+    let ntypes = m.types.len() as u32;
+    for imp in &m.imports {
+        match &imp.desc {
+            ImportDesc::Func(t) if *t >= ntypes => return err(0, "unknown type"),
+            ImportDesc::Table(t) => table_limits(&t.limits)?,
+            ImportDesc::Memory(t) => mem_limits(&t.limits)?,
+            _ => {}
+        }
+    }
+    for &t in &m.funcs[m.imported_funcs as usize..] {
+        if t >= ntypes {
+            return err(0, "unknown type");
+        }
+    }
+    for t in &m.tables[m.imported_tables as usize..] {
+        table_limits(&t.limits)?;
+    }
+    for t in &m.mems[m.imported_mems as usize..] {
+        mem_limits(&t.limits)?;
+    }
+    // C.refs: functions referenced outside function bodies.
+    let mut refs: HashSet<u32> = HashSet::new();
+    let mut note_refs = |e: &ConstExpr| {
+        for op in &e.ops {
+            if let ConstOp::RefFunc(f) = op {
+                refs.insert(*f);
+            }
+        }
+    };
+    for e in &m.global_inits {
+        note_refs(e);
+    }
+    for s in &m.elems {
+        for e in &s.items {
+            note_refs(e);
+        }
+    }
+    for e in &m.exports {
+        if e.kind == ExternKind::Func {
+            refs.insert(e.index);
+        }
+    }
+    let nfuncs = m.funcs.len() as u32;
+    let nglobals = m.globals.len() as u32;
+    for (i, init) in m.global_inits.iter().enumerate() {
+        let gi = m.imported_globals + i as u32;
+        let ty = m.globals[gi as usize].ty;
+        const_expr(m, init, ty, gi)?;
+    }
+    let mut names = HashSet::new();
+    for e in &m.exports {
+        let ok = match e.kind {
+            ExternKind::Func => e.index < nfuncs,
+            ExternKind::Table => (e.index as usize) < m.tables.len(),
+            ExternKind::Memory => (e.index as usize) < m.mems.len(),
+            ExternKind::Global => e.index < nglobals,
+        };
+        if !ok {
+            return err(
+                0,
+                match e.kind {
+                    ExternKind::Func => "unknown function",
+                    ExternKind::Table => "unknown table",
+                    ExternKind::Memory => "unknown memory",
+                    ExternKind::Global => "unknown global",
+                },
+            );
+        }
+        if !names.insert(e.name.as_str()) {
+            return err(0, "duplicate export name");
+        }
+    }
+    if let Some(s) = m.start {
+        match m.func_type(s) {
+            None => return err(0, "unknown function"),
+            Some(t) if !t.params.is_empty() || !t.results.is_empty() => {
+                return err(0, "start function");
+            }
+            _ => {}
+        }
+    }
+    for s in &m.elems {
+        for e in &s.items {
+            const_expr(m, e, s.ty, nglobals)?;
+        }
+        if let ElemMode::Active { table, offset } = &s.mode {
+            let Some(t) = m.tables.get(*table as usize) else {
+                return err(offset.offset, "unknown table");
+            };
+            if t.elem != s.ty {
+                return err(offset.offset, "type mismatch");
+            }
+            const_expr(m, offset, ValType::I32, nglobals)?;
+        }
+    }
+    for d in &m.datas {
+        if let Some((mem, offset)) = &d.active {
+            if *mem as usize >= m.mems.len() {
+                return err(offset.offset, "unknown memory");
+            }
+            const_expr(m, offset, ValType::I32, nglobals)?;
+        }
+    }
+    let mut out = Vec::with_capacity(m.bodies.len());
+    for (i, body) in m.bodies.iter().enumerate() {
+        let f = m.imported_funcs + i as u32;
+        let ty = m.funcs[f as usize];
+        let mut c = FuncCompiler::new(m, &refs, ty, &body.locals);
+        let mut r = Reader::new(&body.code, body.offset);
+        c.run(&mut r)?;
+        out.push(c.finish());
+    }
+    Ok(out)
+}
+
+fn table_limits(l: &Limits) -> Result<()> {
+    if let Some(max) = l.max
+        && l.min > max
+    {
+        return err(0, "size minimum must not be greater than maximum");
+    }
+    Ok(())
+}
+
+fn mem_limits(l: &Limits) -> Result<()> {
+    if l.min > MAX_PAGES || l.max.is_some_and(|m| m > MAX_PAGES) {
+        return err(0, "memory size must be at most 65536 pages (4GiB)");
+    }
+    if let Some(max) = l.max
+        && l.min > max
+    {
+        return err(0, "size minimum must not be greater than maximum");
+    }
+    if l.shared {
+        return err(0, "shared memories are not supported");
+    }
+    Ok(())
+}
+
+/// Validates a constant expression of type `ty` that may read the globals
+/// `0..globals` (immutable ones only).
+pub(crate) fn const_expr(m: &Module, e: &ConstExpr, ty: ValType, globals: u32) -> Result<()> {
+    let mut stack: Vec<ValType> = Vec::new();
+    let at = e.offset;
+    for op in &e.ops {
+        match *op {
+            ConstOp::I32(_) => stack.push(ValType::I32),
+            ConstOp::I64(_) => stack.push(ValType::I64),
+            ConstOp::F32(_) => stack.push(ValType::F32),
+            ConstOp::F64(_) => stack.push(ValType::F64),
+            ConstOp::V128(_) => stack.push(ValType::V128),
+            ConstOp::RefNull(t) => stack.push(t),
+            ConstOp::RefFunc(f) => {
+                if f as usize >= m.funcs.len() {
+                    return err(at, "unknown function");
+                }
+                stack.push(ValType::FuncRef);
+            }
+            ConstOp::GlobalGet(g) => {
+                let Some(gt) = m.globals.get(g as usize) else {
+                    return err(at, "unknown global");
+                };
+                if g >= globals {
+                    return err(at, "unknown global");
+                }
+                if gt.mutable {
+                    return err(at, "constant expression required");
+                }
+                stack.push(gt.ty);
+            }
+            ConstOp::I32Add | ConstOp::I32Sub | ConstOp::I32Mul => {
+                for _ in 0..2 {
+                    if stack.pop() != Some(ValType::I32) {
+                        return err(at, "type mismatch");
+                    }
+                }
+                stack.push(ValType::I32);
+            }
+            ConstOp::I64Add | ConstOp::I64Sub | ConstOp::I64Mul => {
+                for _ in 0..2 {
+                    if stack.pop() != Some(ValType::I64) {
+                        return err(at, "type mismatch");
+                    }
+                }
+                stack.push(ValType::I64);
+            }
+        }
+    }
+    if stack.len() != 1 || stack[0] != ty {
+        return err(at, "type mismatch");
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------- functions
+
+/// An operand: its type (`None`: unknown, in unreachable code), its fixed
+/// slot and where its value currently is (`src`: the slot, or the slot of
+/// a local it was read from and not yet copied).
+#[derive(Debug, Clone, Copy)]
+struct Opnd {
+    ty: Option<ValType>,
+    slot: u32,
+    src: u32,
+}
+
+impl Opnd {
+    fn width(&self) -> u32 {
+        self.ty.map_or(1, ValType::slots)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Func,
+    Block,
+    Loop,
+    If,
+    Else,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Fixup {
+    /// The `to` of a jump op.
+    Op(usize),
+    /// An entry of a jump table.
+    Table(u32, u32),
+}
+
+#[derive(Debug)]
+struct Ctrl {
+    kind: Kind,
+    params: Box<[ValType]>,
+    results: Box<[ValType]>,
+    /// Operand stack length at entry (below the parameters).
+    height: usize,
+    /// Slot of the first parameter / result.
+    base: u32,
+    unreachable: bool,
+    /// Code of the frame is never executed (nothing is emitted).
+    dead: bool,
+    /// Loops: the op index of the loop header.
+    start: u32,
+    fixups: Vec<Fixup>,
+    /// `if`: the jump to the `else` arm.
+    else_fixup: Option<usize>,
+}
+
+impl Ctrl {
+    fn label_types(&self) -> &[ValType] {
+        if self.kind == Kind::Loop {
+            &self.params
+        } else {
+            &self.results
+        }
+    }
+}
+
+struct FuncCompiler<'a> {
+    m: &'a Module,
+    refs: &'a HashSet<u32>,
+    code: FuncCode,
+    local_off: Vec<u32>,
+    vals: Vec<Opnd>,
+    ctrls: Vec<Ctrl>,
+    /// The last op, if it writes exactly one value to this slot.
+    last_def: Option<(usize, u32)>,
+    /// Op index that is a jump target (no peephole across it).
+    label_at: usize,
+    /// Reference maps already created.
+    refmap_index: std::collections::HashMap<Box<[u32]>, u32>,
+    ref_locals: Vec<u32>,
+    offset: usize,
+}
+
+type BlockTy = (Box<[ValType]>, Box<[ValType]>);
+
+impl<'a> FuncCompiler<'a> {
+    fn new(m: &'a Module, refs: &'a HashSet<u32>, ty: u32, locals: &[ValType]) -> Self {
+        let ft = &m.types[ty as usize];
+        let mut all: Vec<ValType> = ft.params.to_vec();
+        all.extend_from_slice(locals);
+        let mut code = FuncCode {
+            ty,
+            locals: all,
+            ..FuncCode::default()
+        };
+        code.refmaps.push(Box::new([]));
+        let local_off = code.local_offsets();
+        code.param_slots = ft.param_slots();
+        code.local_slots = code.locals.iter().map(|t| t.slots()).sum();
+        code.frame_slots = code.local_slots.max(ft.result_slots());
+        code.uses_refs = ft
+            .params
+            .iter()
+            .chain(ft.results.iter())
+            .any(|t| t.is_ref())
+            || locals.iter().any(|t| t.is_ref());
+        code.uses_simd = ft
+            .params
+            .iter()
+            .chain(ft.results.iter())
+            .chain(locals.iter())
+            .any(|t| *t == ValType::V128);
+        let ref_locals = code
+            .locals
+            .iter()
+            .zip(&local_off)
+            .filter(|(t, _)| t.is_ref())
+            .map(|(_, o)| *o)
+            .collect();
+        let base = code.local_slots;
+        let mut c = FuncCompiler {
+            m,
+            refs,
+            code,
+            local_off,
+            vals: Vec::new(),
+            ctrls: Vec::new(),
+            last_def: None,
+            label_at: usize::MAX,
+            refmap_index: Default::default(),
+            ref_locals,
+            offset: 0,
+        };
+        c.ctrls.push(Ctrl {
+            kind: Kind::Func,
+            params: Box::new([]),
+            results: ft.results.clone(),
+            height: 0,
+            base,
+            unreachable: false,
+            dead: false,
+            start: 0,
+            fixups: Vec::new(),
+            else_fixup: None,
+        });
+        c
+    }
+
+    fn finish(self) -> FuncCode {
+        self.code
+    }
+
+    fn fail<T>(&self, msg: &str) -> Result<T> {
+        err(self.offset, msg)
+    }
+
+    // ------------------------------------------------ operand stack
+
+    fn live(&self) -> bool {
+        let c = self.ctrls.last().expect("control frame");
+        !c.dead && !c.unreachable
+    }
+
+    fn next_slot(&self) -> u32 {
+        self.vals
+            .last()
+            .map_or(self.code.local_slots, |o| o.slot + o.width())
+    }
+
+    fn push(&mut self, ty: ValType) -> Opnd {
+        let slot = self.next_slot();
+        let o = Opnd {
+            ty: Some(ty),
+            slot,
+            src: slot,
+        };
+        self.vals.push(o);
+        let top = slot + ty.slots();
+        if top > self.code.frame_slots {
+            self.code.frame_slots = top;
+        }
+        o
+    }
+
+    fn push_unknown(&mut self) {
+        let slot = self.next_slot();
+        self.vals.push(Opnd {
+            ty: None,
+            slot,
+            src: slot,
+        });
+    }
+
+    fn pop(&mut self) -> Result<Opnd> {
+        let c = self.ctrls.last().expect("control frame");
+        if self.vals.len() == c.height {
+            if c.unreachable {
+                let slot = self.next_slot();
+                return Ok(Opnd {
+                    ty: None,
+                    slot,
+                    src: slot,
+                });
+            }
+            return self.fail("type mismatch");
+        }
+        Ok(self.vals.pop().expect("operand"))
+    }
+
+    fn pop_t(&mut self, ty: ValType) -> Result<Opnd> {
+        let o = self.pop()?;
+        match o.ty {
+            Some(t) if t != ty => self.fail("type mismatch"),
+            // An unknown operand stays unknown (it matches any later
+            // expectation, e.g. of another `br_table` label).
+            _ => Ok(o),
+        }
+    }
+
+    fn pop_types(&mut self, types: &[ValType]) -> Result<Vec<Opnd>> {
+        let mut out = vec![
+            Opnd {
+                ty: None,
+                slot: 0,
+                src: 0
+            };
+            types.len()
+        ];
+        for (i, &t) in types.iter().enumerate().rev() {
+            out[i] = self.pop_t(t)?;
+        }
+        Ok(out)
+    }
+
+    /// Pushes operands back (keeping where their values are).
+    fn repush(&mut self, ops: &[Opnd]) {
+        for o in ops {
+            let slot = self.next_slot();
+            let Some(ty) = o.ty else {
+                self.push_unknown();
+                continue;
+            };
+            let src = if o.src == o.slot { slot } else { o.src };
+            self.vals.push(Opnd {
+                ty: Some(ty),
+                slot,
+                src,
+            });
+            if slot + ty.slots() > self.code.frame_slots {
+                self.code.frame_slots = slot + ty.slots();
+            }
+        }
+    }
+
+    fn set_unreachable(&mut self) {
+        let c = self.ctrls.last_mut().expect("control frame");
+        self.vals.truncate(c.height);
+        c.unreachable = true;
+    }
+
+    // ------------------------------------------------ emission
+
+    fn emit(&mut self, op: Op) {
+        if self.live() {
+            self.code.ops.push(op);
+            self.last_def = None;
+        }
+    }
+
+    /// Emits an op writing one value to its `d` slot.
+    fn emit_def(&mut self, op: Op, d: u32) {
+        if self.live() {
+            self.code.ops.push(op);
+            self.last_def = Some((self.code.ops.len() - 1, d));
+        }
+    }
+
+    fn pc(&self) -> u32 {
+        self.code.ops.len() as u32
+    }
+
+    fn label(&mut self) {
+        self.label_at = self.code.ops.len();
+    }
+
+    /// Copies a lazily read local into the operand's own slot.
+    fn materialize_at(&mut self, i: usize) {
+        let o = self.vals[i];
+        if o.src != o.slot {
+            if let Some(t) = o.ty
+                && self.live()
+            {
+                self.code.ops.push(Op::Copy {
+                    d: o.slot,
+                    s: o.src,
+                    t,
+                });
+                self.last_def = None;
+            }
+            self.vals[i].src = o.slot;
+        }
+    }
+
+    fn materialize_all(&mut self) {
+        for i in 0..self.vals.len() {
+            self.materialize_at(i);
+        }
+    }
+
+    fn materialize_local(&mut self, slot: u32) {
+        for i in 0..self.vals.len() {
+            if self.vals[i].src == slot && self.vals[i].slot != slot {
+                self.materialize_at(i);
+            }
+        }
+    }
+
+    fn materialize_ops(&mut self, ops: &mut [Opnd]) {
+        for o in ops.iter_mut() {
+            if o.src != o.slot {
+                if let Some(t) = o.ty
+                    && self.live()
+                {
+                    self.code.ops.push(Op::Copy {
+                        d: o.slot,
+                        s: o.src,
+                        t,
+                    });
+                    self.last_def = None;
+                }
+                o.src = o.slot;
+            }
+        }
+    }
+
+    /// The reference map for a call whose frame starts at `base`.
+    fn refmap(&mut self, base: u32) -> u32 {
+        if !self.code.uses_refs {
+            return 0;
+        }
+        let mut slots: Vec<u32> = self.ref_locals.clone();
+        for o in &self.vals {
+            if o.slot < base && o.ty.is_some_and(ValType::is_ref) && o.src == o.slot {
+                slots.push(o.slot);
+            }
+        }
+        if slots.is_empty() {
+            return 0;
+        }
+        let key: Box<[u32]> = slots.into();
+        if let Some(&i) = self.refmap_index.get(&key) {
+            return i;
+        }
+        let i = self.code.refmaps.len() as u32;
+        self.code.refmaps.push(key.clone());
+        self.refmap_index.insert(key, i);
+        i
+    }
+
+    /// Emits the copies for a branch to frame `depth` carrying `vals`
+    /// (without changing the compile-time stack), then the jump.
+    fn emit_branch(&mut self, depth: usize, vals: &[Opnd]) {
+        if !self.live() {
+            return;
+        }
+        let idx = self.ctrls.len() - 1 - depth;
+        if self.ctrls[idx].kind == Kind::Func {
+            // Into canonical slots first, then down to slot 0.
+            for o in vals {
+                if o.src != o.slot {
+                    self.code.ops.push(Op::Copy {
+                        d: o.slot,
+                        s: o.src,
+                        t: o.ty.expect("typed"),
+                    });
+                }
+            }
+            let mut d = 0;
+            for o in vals {
+                let t = o.ty.expect("typed");
+                if o.slot != d {
+                    self.code.ops.push(Op::Copy { d, s: o.slot, t });
+                }
+                d += t.slots();
+            }
+            self.code.ops.push(Op::Return);
+        } else {
+            let mut d = self.ctrls[idx].base;
+            for o in vals {
+                let t = o.ty.expect("typed");
+                if o.src != d {
+                    self.code.ops.push(Op::Copy { d, s: o.src, t });
+                }
+                d += t.slots();
+            }
+            self.jump_to(idx);
+        }
+        self.last_def = None;
+    }
+
+    /// Emits `Br` to the label of frame `idx`.
+    fn jump_to(&mut self, idx: usize) {
+        if self.ctrls[idx].kind == Kind::Loop {
+            let to = self.ctrls[idx].start;
+            self.code.ops.push(Op::Br { to });
+        } else {
+            self.code.ops.push(Op::Br { to: u32::MAX });
+            let at = self.code.ops.len() - 1;
+            self.ctrls[idx].fixups.push(Fixup::Op(at));
+        }
+    }
+
+    /// Whether a branch to frame `depth` with `vals` needs no copies.
+    fn branch_in_place(&self, depth: usize, vals: &[Opnd]) -> bool {
+        let idx = self.ctrls.len() - 1 - depth;
+        if self.ctrls[idx].kind == Kind::Func {
+            return false;
+        }
+        let mut d = self.ctrls[idx].base;
+        for o in vals {
+            if o.src != d {
+                return false;
+            }
+            d += o.ty.map_or(1, ValType::slots);
+        }
+        true
+    }
+
+    fn patch(&mut self, f: Fixup, to: u32) {
+        match f {
+            Fixup::Op(i) => match &mut self.code.ops[i] {
+                Op::Br { to: t } | Op::BrIf { to: t, .. } | Op::BrIfNot { to: t, .. } => *t = to,
+                _ => unreachable!("fixup of a non-jump"),
+            },
+            Fixup::Table(t, e) => self.code.tables[t as usize][e as usize] = to,
+        }
+    }
+
+    // ------------------------------------------------ control
+
+    fn block_type(&mut self, r: &mut Reader<'_>) -> Result<BlockTy> {
+        let b = *r.data.get(r.pos).ok_or_else(|| CompileError {
+            message: "unexpected end".into(),
+            offset: r.offset(),
+        })?;
+        if b == 0x40 {
+            r.pos += 1;
+            return Ok((Box::new([]), Box::new([])));
+        }
+        if let Some(t) = ValType::from_byte(b) {
+            r.pos += 1;
+            return Ok((Box::new([]), Box::new([t])));
+        }
+        let idx = r.s33()?;
+        if idx < 0 {
+            return self.fail("malformed value type");
+        }
+        match self.m.types.get(idx as usize) {
+            Some(ft) => Ok((ft.params.clone(), ft.results.clone())),
+            None => self.fail("unknown type"),
+        }
+    }
+
+    fn push_ctrl(&mut self, kind: Kind, bt: BlockTy) -> Result<()> {
+        let (params, results) = bt;
+        let mut ops = self.pop_types(&params)?;
+        let dead = !self.live();
+        // Locals read lazily may change inside the block.
+        self.materialize_all();
+        self.materialize_ops(&mut ops);
+        let height = self.vals.len();
+        let base = self.next_slot();
+        self.repush(&ops);
+        if kind == Kind::Loop {
+            self.label();
+        }
+        let start = self.pc();
+        self.ctrls.push(Ctrl {
+            kind,
+            params,
+            results,
+            height,
+            base,
+            unreachable: false,
+            dead,
+            start,
+            fixups: Vec::new(),
+            else_fixup: None,
+        });
+        Ok(())
+    }
+
+    /// Checks the frame's results at its end and puts them in their slots.
+    fn end_results(&mut self) -> Result<()> {
+        let results = self.ctrls.last().expect("frame").results.clone();
+        let mut ops = self.pop_types(&results)?;
+        if self.vals.len() != self.ctrls.last().expect("frame").height {
+            return self.fail("type mismatch");
+        }
+        self.materialize_ops(&mut ops);
+        Ok(())
+    }
+
+    fn op_end(&mut self) -> Result<bool> {
+        if self.ctrls.last().expect("frame").kind == Kind::If {
+            // No `else`: the parameters pass through as the results.
+            let c = self.ctrls.last().expect("frame");
+            if c.params != c.results {
+                return self.fail("type mismatch");
+            }
+        }
+        self.end_results()?;
+        let c = self.ctrls.pop().expect("frame");
+        if c.kind == Kind::Func {
+            // Function end: results to slots 0...
+            if !c.dead && !c.unreachable {
+                let mut d = 0;
+                let mut s = c.base;
+                for &t in c.results.iter() {
+                    if s != d {
+                        self.code.ops.push(Op::Copy { d, s, t });
+                    }
+                    d += t.slots();
+                    s += t.slots();
+                }
+                self.code.ops.push(Op::Return);
+            } else if !c.dead || self.code.ops.is_empty() {
+                self.code.ops.push(Op::Unreachable);
+            }
+            if !c.fixups.is_empty() {
+                unreachable!("branches to the function label are returns");
+            }
+            return Ok(true);
+        }
+        self.label();
+        let here = self.pc();
+        for f in &c.fixups {
+            self.patch(*f, here);
+        }
+        if let Some(e) = c.else_fixup {
+            self.patch(Fixup::Op(e), here);
+        }
+        self.vals.truncate(c.height);
+        let parent_live = self.live();
+        for &t in c.results.iter() {
+            self.push(t);
+        }
+        let _ = parent_live;
+        self.last_def = None;
+        Ok(false)
+    }
+
+    fn label_depth(&self, l: u32) -> Result<usize> {
+        if (l as usize) >= self.ctrls.len() {
+            return self.fail("unknown label");
+        }
+        Ok(l as usize)
+    }
+
+    fn label_types_at(&self, depth: usize) -> Box<[ValType]> {
+        self.ctrls[self.ctrls.len() - 1 - depth]
+            .label_types()
+            .to_vec()
+            .into()
+    }
+
+    // ------------------------------------------------ helpers
+
+    fn unop(&mut self, op: UnOp) -> Result<()> {
+        let (t, rt) = op.types();
+        let a = self.pop_t(t)?;
+        let r = self.push(rt);
+        self.emit_def(
+            Op::Un {
+                op,
+                d: r.slot,
+                a: a.src,
+            },
+            r.slot,
+        );
+        Ok(())
+    }
+
+    fn binop(&mut self, op: BinOp) -> Result<()> {
+        let (t, rt) = op.types();
+        let b = self.pop_t(t)?;
+        let a = self.pop_t(t)?;
+        let r = self.push(rt);
+        self.emit_def(
+            Op::Bin {
+                op,
+                d: r.slot,
+                a: a.src,
+                b: b.src,
+            },
+            r.slot,
+        );
+        Ok(())
+    }
+
+    fn need_memory(&self, idx: u32) -> Result<()> {
+        if (idx as usize) >= self.m.mems.len() {
+            return self.fail("unknown memory");
+        }
+        Ok(())
+    }
+
+    /// Reads a memarg; checks the alignment against `natural` bytes.
+    /// Returns the offset and the memory index.
+    fn memarg(&mut self, r: &mut Reader<'_>, natural: u32) -> Result<(u32, u32)> {
+        let mut align = r.u32()?;
+        let mut mem = 0;
+        if align >= 128 {
+            return self.fail("malformed memop flags");
+        }
+        if align >= 64 {
+            align -= 64;
+            mem = r.u32()?;
+        }
+        let offset = r.u32()?;
+        self.need_memory(mem)?;
+        if 1u64 << align.min(63) > u64::from(natural) || align >= 32 {
+            return self.fail("alignment must not be larger than natural");
+        }
+        Ok((offset, mem))
+    }
+
+    fn table(&self, idx: u32) -> Result<ValType> {
+        match self.m.tables.get(idx as usize) {
+            Some(t) => Ok(t.elem),
+            None => self.fail("unknown table"),
+        }
+    }
+
+    fn need_data(&self, idx: u32) -> Result<()> {
+        match self.m.data_count {
+            None => self.fail("data count section required"),
+            Some(n) if idx >= n => self.fail("unknown data segment"),
+            _ => Ok(()),
+        }
+    }
+
+    fn elem(&self, idx: u32) -> Result<ValType> {
+        match self.m.elems.get(idx as usize) {
+            Some(s) => Ok(s.ty),
+            None => self.fail("unknown elem segment"),
+        }
+    }
+
+    /// Pops `n` operands of the given types, puts them in consecutive
+    /// slots and returns the first slot.
+    fn pop_contiguous(&mut self, types: &[ValType]) -> Result<u32> {
+        let mut ops = self.pop_types(types)?;
+        self.materialize_ops(&mut ops);
+        Ok(ops.first().map_or(self.next_slot(), |o| o.slot))
+    }
+
+    fn do_call(&mut self, ft: &FuncType) -> Result<(u32, u32)> {
+        let mut ops = self.pop_types(&ft.params)?;
+        self.materialize_ops(&mut ops);
+        let base = ops.first().map_or(self.next_slot(), |o| o.slot);
+        let refs = self.refmap(base);
+        Ok((base, refs))
+    }
+
+    fn call_results(&mut self, ft: &FuncType, base: u32) {
+        for &t in ft.results.iter() {
+            self.push(t);
+        }
+        // The callee's frame is accounted for by the callee.
+        let _ = base;
+        self.last_def = None;
+    }
+
+    // ------------------------------------------------ the loop
+
+    fn run(&mut self, r: &mut Reader<'_>) -> Result<()> {
+        loop {
+            self.offset = r.offset();
+            if r.eof() {
+                return self.fail("unexpected end of section or function");
+            }
+            let op = r.u8()?;
+            match op {
+                0x00 => {
+                    self.emit(Op::Unreachable);
+                    self.set_unreachable();
+                }
+                0x01 => {}
+                0x02 => {
+                    let bt = self.block_type(r)?;
+                    self.push_ctrl(Kind::Block, bt)?;
+                }
+                0x03 => {
+                    let bt = self.block_type(r)?;
+                    self.push_ctrl(Kind::Loop, bt)?;
+                }
+                0x04 => {
+                    let bt = self.block_type(r)?;
+                    let c = self.pop_t(ValType::I32)?;
+                    // The condition is read before the arms' copies.
+                    self.push_ctrl(Kind::If, bt)?;
+                    let parent_live = !self.ctrls.last().expect("frame").dead;
+                    if parent_live {
+                        // `push_ctrl` materialized; jump past the then arm.
+                        self.code.ops.push(Op::BrIfNot {
+                            c: c.src,
+                            to: u32::MAX,
+                        });
+                        self.last_def = None;
+                        let at = self.code.ops.len() - 1;
+                        self.ctrls.last_mut().expect("frame").else_fixup = Some(at);
+                    }
+                }
+                0x05 => {
+                    if self.ctrls.last().expect("frame").kind != Kind::If {
+                        return self.fail("else without if");
+                    }
+                    self.end_results()?;
+                    let live = self.live();
+                    let at = if live {
+                        self.code.ops.push(Op::Br { to: u32::MAX });
+                        Some(self.code.ops.len() - 1)
+                    } else {
+                        None
+                    };
+                    self.label();
+                    let here = self.pc();
+                    let c = self.ctrls.last_mut().expect("frame");
+                    if let Some(a) = at {
+                        c.fixups.push(Fixup::Op(a));
+                    }
+                    let ef = c.else_fixup.take();
+                    c.kind = Kind::Else;
+                    c.unreachable = false;
+                    let height = c.height;
+                    let params = c.params.clone();
+                    if let Some(e) = ef {
+                        self.patch(Fixup::Op(e), here);
+                    }
+                    self.vals.truncate(height);
+                    for t in params.iter() {
+                        self.push(*t);
+                    }
+                    self.last_def = None;
+                }
+                0x0B => {
+                    if self.op_end()? {
+                        if !r.eof() {
+                            return err(r.offset(), "operators remaining after end of function");
+                        }
+                        return Ok(());
+                    }
+                }
+                0x0C => {
+                    let l = r.u32()?;
+                    let depth = self.label_depth(l)?;
+                    let types = self.label_types_at(depth);
+                    let vals = self.pop_types(&types)?;
+                    self.emit_branch(depth, &vals);
+                    self.set_unreachable();
+                }
+                0x0D => {
+                    let l = r.u32()?;
+                    let depth = self.label_depth(l)?;
+                    let c = self.pop_t(ValType::I32)?;
+                    let types = self.label_types_at(depth);
+                    let vals = self.pop_types(&types)?;
+                    if self.live() {
+                        if self.branch_in_place(depth, &vals) {
+                            let idx = self.ctrls.len() - 1 - depth;
+                            if self.ctrls[idx].kind == Kind::Loop {
+                                let to = self.ctrls[idx].start;
+                                self.code.ops.push(Op::BrIf { c: c.src, to });
+                            } else {
+                                self.code.ops.push(Op::BrIf {
+                                    c: c.src,
+                                    to: u32::MAX,
+                                });
+                                let at = self.code.ops.len() - 1;
+                                self.ctrls[idx].fixups.push(Fixup::Op(at));
+                            }
+                            self.last_def = None;
+                        } else {
+                            self.code.ops.push(Op::BrIfNot {
+                                c: c.src,
+                                to: u32::MAX,
+                            });
+                            let skip = self.code.ops.len() - 1;
+                            self.emit_branch(depth, &vals);
+                            self.label();
+                            let here = self.pc();
+                            self.patch(Fixup::Op(skip), here);
+                        }
+                    }
+                    self.repush(&vals);
+                }
+                0x0E => {
+                    let n = r.len(1)?;
+                    let mut labels = Vec::with_capacity(n as usize + 1);
+                    for _ in 0..=n {
+                        let l = r.u32()?;
+                        labels.push(self.label_depth(l)?);
+                    }
+                    let idx = self.pop_t(ValType::I32)?;
+                    let default = *labels.last().expect("default label");
+                    let arity = self.label_types_at(default).len();
+                    for &d in &labels[..labels.len() - 1] {
+                        let types = self.label_types_at(d);
+                        if types.len() != arity {
+                            return self.fail("type mismatch");
+                        }
+                        let vals = self.pop_types(&types)?;
+                        self.repush(&vals);
+                    }
+                    let types = self.label_types_at(default);
+                    let vals = self.pop_types(&types)?;
+                    if self.live() {
+                        let tab = self.code.tables.len() as u32;
+                        self.code
+                            .tables
+                            .push(vec![u32::MAX; labels.len()].into_boxed_slice());
+                        self.code.ops.push(Op::BrTable { i: idx.src, tab });
+                        for (e, &d) in labels.iter().enumerate() {
+                            let ti = self.ctrls.len() - 1 - d;
+                            if self.branch_in_place(d, &vals) {
+                                if self.ctrls[ti].kind == Kind::Loop {
+                                    self.code.tables[tab as usize][e] = self.ctrls[ti].start;
+                                } else {
+                                    self.ctrls[ti].fixups.push(Fixup::Table(tab, e as u32));
+                                }
+                            } else {
+                                let stub = self.pc();
+                                self.code.tables[tab as usize][e] = stub;
+                                self.emit_branch(d, &vals);
+                            }
+                        }
+                        self.last_def = None;
+                    }
+                    self.set_unreachable();
+                }
+                0x0F => {
+                    let depth = self.ctrls.len() - 1;
+                    let types = self.label_types_at(depth);
+                    let vals = self.pop_types(&types)?;
+                    self.emit_branch(depth, &vals);
+                    self.set_unreachable();
+                }
+                0x10 => {
+                    let f = r.u32()?;
+                    let Some(ft) = self.m.func_type(f).cloned() else {
+                        return self.fail("unknown function");
+                    };
+                    if ft.has_ref_or_v128() {
+                        self.code.uses_refs |= ft
+                            .params
+                            .iter()
+                            .chain(ft.results.iter())
+                            .any(|t| t.is_ref());
+                    }
+                    let (base, refs) = self.do_call(&ft)?;
+                    self.emit(Op::Call { f, base, refs });
+                    self.call_results(&ft, base);
+                }
+                0x11 => {
+                    let ty = r.u32()?;
+                    let table = r.u32()?;
+                    let et = self.table(table)?;
+                    let Some(ft) = self.m.types.get(ty as usize).cloned() else {
+                        return self.fail("unknown type");
+                    };
+                    if et != ValType::FuncRef {
+                        return self.fail("type mismatch");
+                    }
+                    self.code.uses_refs |= ft
+                        .params
+                        .iter()
+                        .chain(ft.results.iter())
+                        .any(|t| t.is_ref());
+                    let i = self.pop_t(ValType::I32)?;
+                    let (base, refs) = self.do_call(&ft)?;
+                    if self.live() {
+                        let site = self.code.indirect.len() as u32;
+                        self.code.indirect.push(IndirectSite { table, ty, refs });
+                        self.emit(Op::CallIndirect {
+                            site,
+                            i: i.src,
+                            base,
+                        });
+                    }
+                    self.call_results(&ft, base);
+                }
+                0x1A => {
+                    self.pop()?;
+                }
+                0x1B | 0x1C => {
+                    let explicit = if op == 0x1C {
+                        let n = r.u32()?;
+                        if n != 1 {
+                            return self.fail("invalid result arity");
+                        }
+                        Some(r.val_type()?)
+                    } else {
+                        None
+                    };
+                    let c = self.pop_t(ValType::I32)?;
+                    let (b, a, t) = match explicit {
+                        Some(t) => {
+                            let b = self.pop_t(t)?;
+                            let a = self.pop_t(t)?;
+                            (b, a, Some(t))
+                        }
+                        None => {
+                            let b = self.pop()?;
+                            let a = self.pop()?;
+                            for o in [&a, &b] {
+                                if let Some(t) = o.ty
+                                    && t.is_ref()
+                                {
+                                    return self.fail("type mismatch");
+                                }
+                            }
+                            let t = match (a.ty, b.ty) {
+                                (Some(x), Some(y)) if x != y => {
+                                    return self.fail("type mismatch");
+                                }
+                                (Some(x), _) | (None, Some(x)) => Some(x),
+                                (None, None) => None,
+                            };
+                            (b, a, t)
+                        }
+                    };
+                    match t {
+                        Some(t) => {
+                            if t.is_ref() {
+                                self.code.uses_refs = true;
+                            }
+                            let res = self.push(t);
+                            self.emit_def(
+                                Op::Select {
+                                    d: res.slot,
+                                    a: a.src,
+                                    b: b.src,
+                                    c: c.src,
+                                    t,
+                                },
+                                res.slot,
+                            );
+                        }
+                        None => self.push_unknown(),
+                    }
+                }
+                0x20 => {
+                    let x = r.u32()?;
+                    let Some(&t) = self.code.locals.get(x as usize) else {
+                        return self.fail("unknown local");
+                    };
+                    let src = self.local_off[x as usize];
+                    let slot = self.next_slot();
+                    self.vals.push(Opnd {
+                        ty: Some(t),
+                        slot,
+                        src,
+                    });
+                    if slot + t.slots() > self.code.frame_slots {
+                        self.code.frame_slots = slot + t.slots();
+                    }
+                }
+                0x21 | 0x22 => {
+                    let x = r.u32()?;
+                    let Some(&t) = self.code.locals.get(x as usize) else {
+                        return self.fail("unknown local");
+                    };
+                    let loc = self.local_off[x as usize];
+                    let v = self.pop_t(t)?;
+                    if self.live() {
+                        self.materialize_local(loc);
+                        let n = self.code.ops.len();
+                        let rewritten = v.src == v.slot
+                            && n > 0
+                            && self.last_def == Some((n - 1, v.slot))
+                            && self.label_at != n;
+                        if rewritten {
+                            if let Some(d) = self.code.ops[n - 1].dst_mut() {
+                                *d = loc;
+                            }
+                        } else if v.src != loc {
+                            self.code.ops.push(Op::Copy {
+                                d: loc,
+                                s: v.src,
+                                t,
+                            });
+                        }
+                        self.last_def = None;
+                        if op == 0x22 {
+                            let slot = self.next_slot();
+                            let src = if rewritten { loc } else { v.src };
+                            let src = if src == v.slot { slot } else { src };
+                            self.vals.push(Opnd {
+                                ty: Some(t),
+                                slot,
+                                src,
+                            });
+                        }
+                    } else if op == 0x22 {
+                        self.push(t);
+                    }
+                }
+                0x23 => {
+                    let g = r.u32()?;
+                    let Some(gt) = self.m.globals.get(g as usize).copied() else {
+                        return self.fail("unknown global");
+                    };
+                    if gt.ty.is_ref() {
+                        self.code.uses_refs = true;
+                    }
+                    let res = self.push(gt.ty);
+                    self.emit_def(
+                        Op::GlobalGet {
+                            d: res.slot,
+                            g,
+                            t: gt.ty,
+                        },
+                        res.slot,
+                    );
+                }
+                0x24 => {
+                    let g = r.u32()?;
+                    let Some(gt) = self.m.globals.get(g as usize).copied() else {
+                        return self.fail("unknown global");
+                    };
+                    if !gt.mutable {
+                        return self.fail("global is immutable");
+                    }
+                    if gt.ty.is_ref() {
+                        self.code.uses_refs = true;
+                    }
+                    let v = self.pop_t(gt.ty)?;
+                    self.emit(Op::GlobalSet {
+                        s: v.src,
+                        g,
+                        t: gt.ty,
+                    });
+                }
+                0x25 => {
+                    let tab = r.u32()?;
+                    let t = self.table(tab)?;
+                    self.code.uses_refs = true;
+                    let i = self.pop_t(ValType::I32)?;
+                    let res = self.push(t);
+                    self.emit_def(
+                        Op::TableGet {
+                            d: res.slot,
+                            tab,
+                            i: i.src,
+                        },
+                        res.slot,
+                    );
+                }
+                0x26 => {
+                    let tab = r.u32()?;
+                    let t = self.table(tab)?;
+                    self.code.uses_refs = true;
+                    let v = self.pop_t(t)?;
+                    let i = self.pop_t(ValType::I32)?;
+                    self.emit(Op::TableSet {
+                        tab,
+                        i: i.src,
+                        v: v.src,
+                    });
+                }
+                0x28..=0x35 => {
+                    let k = LoadKind::from_code(op).expect("load opcode");
+                    let (off, m) = self.memarg(r, k.size())?;
+                    let a = self.pop_t(ValType::I32)?;
+                    let res = self.push(k.ty());
+                    self.emit_def(
+                        Op::Load {
+                            k,
+                            d: res.slot,
+                            a: a.src,
+                            off,
+                            m,
+                        },
+                        res.slot,
+                    );
+                }
+                0x36..=0x3E => {
+                    let k = StoreKind::from_code(op).expect("store opcode");
+                    let (off, m) = self.memarg(r, k.size())?;
+                    let v = self.pop_t(k.ty())?;
+                    let a = self.pop_t(ValType::I32)?;
+                    self.emit(Op::Store {
+                        k,
+                        a: a.src,
+                        v: v.src,
+                        off,
+                        m,
+                    });
+                }
+                0x3F => {
+                    let mem = r.u32()?;
+                    self.need_memory(mem)?;
+                    let res = self.push(ValType::I32);
+                    self.emit_def(
+                        Op::MemorySize {
+                            d: res.slot,
+                            m: mem,
+                        },
+                        res.slot,
+                    );
+                }
+                0x40 => {
+                    let mem = r.u32()?;
+                    self.need_memory(mem)?;
+                    let n = self.pop_t(ValType::I32)?;
+                    let res = self.push(ValType::I32);
+                    self.emit_def(
+                        Op::MemoryGrow {
+                            d: res.slot,
+                            n: n.src,
+                            m: mem,
+                        },
+                        res.slot,
+                    );
+                }
+                0x41 => {
+                    let v = r.s32()?;
+                    let res = self.push(ValType::I32);
+                    self.emit_def(
+                        Op::Const {
+                            d: res.slot,
+                            lo: v as u32,
+                            hi: 0,
+                            t: ValType::I32,
+                        },
+                        res.slot,
+                    );
+                }
+                0x42 => {
+                    let v = r.s64()? as u64;
+                    let res = self.push(ValType::I64);
+                    self.emit_def(
+                        Op::Const {
+                            d: res.slot,
+                            lo: v as u32,
+                            hi: (v >> 32) as u32,
+                            t: ValType::I64,
+                        },
+                        res.slot,
+                    );
+                }
+                0x43 => {
+                    let v = r.f32_bits()?;
+                    let res = self.push(ValType::F32);
+                    self.emit_def(
+                        Op::Const {
+                            d: res.slot,
+                            lo: v,
+                            hi: 0,
+                            t: ValType::F32,
+                        },
+                        res.slot,
+                    );
+                }
+                0x44 => {
+                    let v = r.f64_bits()?;
+                    let res = self.push(ValType::F64);
+                    self.emit_def(
+                        Op::Const {
+                            d: res.slot,
+                            lo: v as u32,
+                            hi: (v >> 32) as u32,
+                            t: ValType::F64,
+                        },
+                        res.slot,
+                    );
+                }
+                0x45..=0xC4 => {
+                    if let Some(u) = UnOp::from_code(u32::from(op)) {
+                        self.unop(u)?;
+                    } else if let Some(b) = BinOp::from_code(u32::from(op)) {
+                        self.binop(b)?;
+                    } else {
+                        return self.fail("illegal opcode");
+                    }
+                }
+                0xD0 => {
+                    let t = r.ref_type()?;
+                    self.code.uses_refs = true;
+                    let res = self.push(t);
+                    self.emit_def(Op::RefNull { d: res.slot }, res.slot);
+                }
+                0xD1 => {
+                    self.code.uses_refs = true;
+                    let a = self.pop()?;
+                    if let Some(t) = a.ty
+                        && !t.is_ref()
+                    {
+                        return self.fail("type mismatch");
+                    }
+                    let res = self.push(ValType::I32);
+                    self.emit_def(
+                        Op::RefIsNull {
+                            d: res.slot,
+                            a: a.src,
+                        },
+                        res.slot,
+                    );
+                }
+                0xD2 => {
+                    let f = r.u32()?;
+                    if f as usize >= self.m.funcs.len() {
+                        return self.fail("unknown function");
+                    }
+                    if !self.refs.contains(&f) {
+                        return self.fail("undeclared function reference");
+                    }
+                    self.code.uses_refs = true;
+                    let res = self.push(ValType::FuncRef);
+                    self.emit_def(Op::RefFunc { d: res.slot, f }, res.slot);
+                }
+                0xFC => {
+                    let sub = r.u32()?;
+                    self.op_fc(r, sub)?;
+                }
+                0xFD => {
+                    let sub = r.u32()?;
+                    self.code.uses_simd = true;
+                    crate::simd::compile(self, r, sub)?;
+                }
+                _ => return self.fail("illegal opcode"),
+            }
+        }
+    }
+
+    fn op_fc(&mut self, r: &mut Reader<'_>, sub: u32) -> Result<()> {
+        use ValType::I32;
+        match sub {
+            0..=7 => {
+                let u = UnOp::from_code(0xFC00 + sub).expect("trunc_sat");
+                self.unop(u)?;
+            }
+            8 => {
+                let seg = r.u32()?;
+                let mem = r.u32()?;
+                self.need_memory(mem)?;
+                self.need_data(seg)?;
+                let base = self.pop_contiguous(&[I32, I32, I32])?;
+                self.emit(Op::MemoryInit { seg, base, m: mem });
+            }
+            9 => {
+                let seg = r.u32()?;
+                self.need_data(seg)?;
+                self.emit(Op::DataDrop { seg });
+            }
+            10 => {
+                let d = r.u32()?;
+                let s = r.u32()?;
+                self.need_memory(d)?;
+                self.need_memory(s)?;
+                let base = self.pop_contiguous(&[I32, I32, I32])?;
+                self.emit(Op::MemoryCopy { base, dm: d, sm: s });
+            }
+            11 => {
+                let mem = r.u32()?;
+                self.need_memory(mem)?;
+                let base = self.pop_contiguous(&[I32, I32, I32])?;
+                self.emit(Op::MemoryFill { base, m: mem });
+            }
+            12 => {
+                let seg = r.u32()?;
+                let tab = r.u32()?;
+                let tt = self.table(tab)?;
+                let et = self.elem(seg)?;
+                if tt != et {
+                    return self.fail("type mismatch");
+                }
+                let base = self.pop_contiguous(&[I32, I32, I32])?;
+                self.emit(Op::TableInit { tab, seg, base });
+            }
+            13 => {
+                let seg = r.u32()?;
+                self.elem(seg)?;
+                self.emit(Op::ElemDrop { seg });
+            }
+            14 => {
+                let dt = r.u32()?;
+                let st = r.u32()?;
+                let t1 = self.table(dt)?;
+                let t2 = self.table(st)?;
+                if t1 != t2 {
+                    return self.fail("type mismatch");
+                }
+                let base = self.pop_contiguous(&[I32, I32, I32])?;
+                self.emit(Op::TableCopy { dt, st, base });
+            }
+            15 => {
+                let tab = r.u32()?;
+                let t = self.table(tab)?;
+                self.code.uses_refs = true;
+                let n = self.pop_t(I32)?;
+                let v = self.pop_t(t)?;
+                let res = self.push(I32);
+                self.emit_def(
+                    Op::TableGrow {
+                        d: res.slot,
+                        tab,
+                        v: v.src,
+                        n: n.src,
+                    },
+                    res.slot,
+                );
+            }
+            16 => {
+                let tab = r.u32()?;
+                self.table(tab)?;
+                let res = self.push(I32);
+                self.emit_def(Op::TableSize { d: res.slot, tab }, res.slot);
+            }
+            17 => {
+                let tab = r.u32()?;
+                let t = self.table(tab)?;
+                self.code.uses_refs = true;
+                let base = self.pop_contiguous(&[I32, t, I32])?;
+                self.emit(Op::TableFill { tab, base });
+            }
+            _ => return self.fail("illegal opcode"),
+        }
+        Ok(())
+    }
+}
+
+/// The interface the SIMD compiler ([`crate::simd`]) uses.
+pub(crate) trait SimdCx {
+    fn fail_at<T>(&self, msg: &str) -> Result<T>;
+    fn push_ty(&mut self, ty: ValType) -> u32;
+    fn emit_op(&mut self, op: Op);
+    fn memarg_for(&mut self, r: &mut Reader<'_>, natural: u32) -> Result<(u32, u32)>;
+    fn add_imm(&mut self, imm: crate::simd::SimdImm) -> u32;
+    fn add_v128(&mut self, v: u128) -> u32;
+    fn pop_contig(&mut self, types: &[ValType]) -> Result<u32>;
+}
+
+impl SimdCx for FuncCompiler<'_> {
+    fn fail_at<T>(&self, msg: &str) -> Result<T> {
+        self.fail(msg)
+    }
+    fn push_ty(&mut self, ty: ValType) -> u32 {
+        let s = self.push(ty).slot;
+        self.last_def = None;
+        s
+    }
+    fn emit_op(&mut self, op: Op) {
+        self.emit(op);
+    }
+    fn memarg_for(&mut self, r: &mut Reader<'_>, natural: u32) -> Result<(u32, u32)> {
+        self.memarg(r, natural)
+    }
+    fn add_imm(&mut self, imm: crate::simd::SimdImm) -> u32 {
+        self.code.simd.push(imm);
+        self.code.simd.len() as u32 - 1
+    }
+    fn add_v128(&mut self, v: u128) -> u32 {
+        self.code.v128.push(v);
+        self.code.v128.len() as u32 - 1
+    }
+    fn pop_contig(&mut self, types: &[ValType]) -> Result<u32> {
+        self.pop_contiguous(types)
+    }
+}

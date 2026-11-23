@@ -1224,6 +1224,37 @@
   global('Response', Response);
   global('fetch', fetch);
 
+  // WebAssembly Web API: compileStreaming / instantiateStreaming. The
+  // response's bytes are compiled once the body is complete.
+  if (typeof G.WebAssembly === 'object' && G.WebAssembly !== null) {
+    const W = G.WebAssembly;
+    const compile = W.compile;
+    const instantiate = W.instantiate;
+    const wasmBytes = (source) => Promise.resolve(source).then((r) => {
+      if (!(r instanceof Response)) {
+        throw new TypeError("WebAssembly: the argument must be a Response or a Promise for a Response");
+      }
+      const mime = r.headers.get('content-type');
+      if (mime === null || mime.replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, '').toLowerCase() !== 'application/wasm') {
+        throw new TypeError("WebAssembly: incorrect response MIME type, expected 'application/wasm'");
+      }
+      if (r.type !== 'basic' && r.type !== 'cors' && r.type !== 'default') {
+        throw new TypeError('WebAssembly: the response is not CORS-same-origin');
+      }
+      if (!r.ok) throw new TypeError(`WebAssembly: HTTP status code ${r.status} is not ok`);
+      if (r.bodyUsed) throw new TypeError('WebAssembly: the response body has already been used');
+      return r.arrayBuffer();
+    });
+    method(W, 'compileStreaming', {
+      compileStreaming(source) { return wasmBytes(source).then((b) => compile(b)); },
+    }.compileStreaming);
+    method(W, 'instantiateStreaming', {
+      instantiateStreaming(source, importObject) {
+        return wasmBytes(source).then((b) => instantiate(b, importObject));
+      },
+    }.instantiateStreaming);
+  }
+
   // ------------------------------------------------------------ XMLHttpRequest
 
   function eventHandlers(proto, names) {

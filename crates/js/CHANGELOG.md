@@ -1,7 +1,7 @@
 # Changelog: oxide-js
 
 All notable changes to the `oxide-js` crates (`oxide-js`, `oxide-js-parser`, `oxide-js-bytecode`,
-`oxide-js-gc`, `oxide-js-regexp`, `oxide-js-vm`, `oxide-js-builtins`, `oxide-js-jit`, `oxide-js-capi`) are listed
+`oxide-js-gc`, `oxide-js-regexp`, `oxide-js-vm`, `oxide-js-builtins`, `oxide-js-jit`, `oxide-js-wasm`, `oxide-js-capi`) are listed
 here.
 The crates share one version number. The format follows [Keep a Changelog](https://keepachangelog.com/),
 and versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor releases may break the API).
@@ -165,6 +165,46 @@ add 76 ms of script time to the Wikipedia article.
 - x86-64 and AArch64; other targets keep interpreting. The JIT is the only engine code with
   `unsafe`, all of it in one module of `oxide-js-jit`; the VM reaches it through the safe
   `oxide_js_vm::jit::JitBackend` trait.
+
+### WebAssembly
+
+The new crate `oxide-js-wasm` (default `oxide-js` feature `wasm`) adds the `WebAssembly` global
+to every realm: `Module`, `Instance`, `Memory`, `Table`, `Global`, `CompileError`, `LinkError`,
+`RuntimeError`, `validate`, `compile`, `instantiate` (`compileStreaming` /
+`instantiateStreaming` come with the browser's `Response`).
+
+- Decoder and validator (spec-exact, safe Rust): the MVP plus multi-value, sign-extension
+  operators, non-trapping float-to-int conversions, bulk memory, reference types, multiple
+  memories, extended constant expressions and fixed-width SIMD (`v128`); mutable globals are
+  importable and exportable, `i64` maps to `BigInt`. Not supported: threads and shared memories,
+  exception handling, tail calls, typed function references and GC types, 64-bit memories,
+  relaxed SIMD.
+- Interpreter: validation compiles each function to slot-based code (operand stack positions are
+  fixed frame slots, `local.get` is folded into its consumer, results go to locals directly); one
+  activation runs nested WebAssembly calls without native recursion. Always available, including
+  where executable memory is forbidden.
+- Compiled tier (with `jit`, on while the JIT is on; `OXJS_WASM_JIT=0` keeps WebAssembly
+  interpreted): `oxide-js-jit` translates the same code to Cranelift IR when a module is created,
+  in parallel on scoped threads; functions using references, `v128` or other memories than the
+  first stay interpreted and the tiers call each other freely. Explicit bounds checks against
+  the memory length, fuel at loop back-edges and function entries (interrupts and the step
+  budget stop runaway loops), a native-stack check per call (`RangeError`). The new unsafe code
+  is confined to one private module (`oxide_js_jit::wasm::rt`).
+- `Memory.prototype.buffer` is a real `ArrayBuffer` holding the linear memory (scripts cannot
+  detach it; growing moves the bytes to a new buffer and detaches the old one). Traps become
+  `WebAssembly.RuntimeError`s, call stack exhaustion a `RangeError`. References held by running
+  WebAssembly code are rooted precisely when it calls out to JS (reference maps per call site).
+- `Runtime::set_wasm_compiled` selects the tier; `oxide_js::raw::wasm` exposes the engine.
+- Tests: `cargo xtask wasm-spec` runs the WebAssembly specification test suite (Wasm 3.0
+  `.wast` scripts, pinned) with both tiers: 60,632 of 64,011 commands pass with each tier
+  (94.7%; the failures are the unsupported proposals above). WPT `wasm/jsapi`, `wasm/webapi`
+  and `wasm/serialization/module` run in `cargo xtask wpt`. A decoder/validator fuzz target
+  (`wasm_validate`).
+- Benchmarks: `cargo xtask bench jitspeed` and `jsspeed` include our own WebAssembly kernels
+  (`xtask/src/bench/wasm/*.wat`; oxjs, median of 3 interleaved runs): the compiled tier runs
+  them 11.4× faster than the interpreter (geometric mean; fib 22×, sieve 16×, matmul 24×,
+  crc32 13.5×, mandelbrot 16×; calls into JS 1.2×); `jsspeed`: geometric mean 6.2 ms in oxjs, 5.9 ms in the web view,
+  2.3 ms in Chrome (2.5–2.7×; matmul is faster than Chrome), with matching checksums.
 
 ### Changed (internal crates, unstable API)
 

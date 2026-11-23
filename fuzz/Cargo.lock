@@ -1018,6 +1018,7 @@ dependencies = [
  "oxide-js-parser",
  "oxide-js-regexp",
  "oxide-js-vm",
+ "oxide-js-wasm",
 ]
 
 [[package]]
@@ -1068,6 +1069,7 @@ dependencies = [
  "cranelift-native",
  "oxide-js-bytecode",
  "oxide-js-vm",
+ "oxide-js-wasm",
 ]
 
 [[package]]
@@ -1088,6 +1090,13 @@ dependencies = [
  "oxide-js-bytecode",
  "oxide-js-gc",
  "oxide-js-parser",
+]
+
+[[package]]
+name = "oxide-js-wasm"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "oxide-js-vm",
 ]
 
 [[package]]
@@ -1212,6 +1221,7 @@ version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
  "oxide-js",
+ "oxide-js-wasm",
  "rustomium-dom",
  "rustomium-html-parser",
  "rustomium-ipc",

@@ -47276,6 +47276,215 @@ shadow-dom/untriaged/events/event-dispatch/test-002.html#A_05_05_02_T01
 shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/dom-tree-accessors-001.html#Elements in a shadow tree should not be accessible from owner document's "all" attribute.
 shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/window-named-properties-001.html#An iframe element in a shadow tree should not be accessible from window's named properties with its "name" attribute value.
 shadow-dom/wheel-event-related-target.html#wheel relatedTarget should be retargeted to shadow host when entering shadow DOM
+wasm/jsapi/function/call.tentative.any.html#test calling function
+wasm/jsapi/function/call.tentative.any.html#test constructing function
+wasm/jsapi/function/call.tentative.any.worker.html#test calling function
+wasm/jsapi/function/call.tentative.any.worker.html#test constructing function
+wasm/jsapi/function/constructor.tentative.any.html#Calling
+wasm/jsapi/function/constructor.tentative.any.html#Too few arguments
+wasm/jsapi/function/constructor.tentative.any.html#construct with JS function
+wasm/jsapi/function/constructor.tentative.any.html#fail to construct with non-callable object
+wasm/jsapi/function/constructor.tentative.any.html#fail with missing parameters
+wasm/jsapi/function/constructor.tentative.any.html#fail with missing results
+wasm/jsapi/function/constructor.tentative.any.html#fail with non-existent parameter and result type
+wasm/jsapi/function/constructor.tentative.any.html#fail with non-function object
+wasm/jsapi/function/constructor.tentative.any.html#fail with non-string parameters & results
+wasm/jsapi/function/constructor.tentative.any.html#length
+wasm/jsapi/function/constructor.tentative.any.html#name
+wasm/jsapi/function/constructor.tentative.any.worker.html#Calling
+wasm/jsapi/function/constructor.tentative.any.worker.html#Too few arguments
+wasm/jsapi/function/constructor.tentative.any.worker.html#construct with JS function
+wasm/jsapi/function/constructor.tentative.any.worker.html#fail to construct with non-callable object
+wasm/jsapi/function/constructor.tentative.any.worker.html#fail with missing parameters
+wasm/jsapi/function/constructor.tentative.any.worker.html#fail with missing results
+wasm/jsapi/function/constructor.tentative.any.worker.html#fail with non-existent parameter and result type
+wasm/jsapi/function/constructor.tentative.any.worker.html#fail with non-function object
+wasm/jsapi/function/constructor.tentative.any.worker.html#fail with non-string parameters & results
+wasm/jsapi/function/constructor.tentative.any.worker.html#length
+wasm/jsapi/function/constructor.tentative.any.worker.html#name
+wasm/jsapi/function/table.tentative.any.html#Test insertion into table
+wasm/jsapi/function/table.tentative.any.worker.html#Test insertion into table
+wasm/jsapi/function/type.tentative.any.html#Check all types
+wasm/jsapi/function/type.tentative.any.html#Check empty results and parameters
+wasm/jsapi/function/type.tentative.any.worker.html#Check all types
+wasm/jsapi/function/type.tentative.any.worker.html#Check empty results and parameters
+wasm/jsapi/functions/entry-different-function-realm.html
+wasm/jsapi/functions/entry-different-function-realm.html#Start function
+wasm/jsapi/functions/entry.html
+wasm/jsapi/functions/entry.html#Sanity check: this all works as expected synchronously
+wasm/jsapi/functions/entry.html#Start function
+wasm/jsapi/functions/incumbent.html#Start function
+wasm/jsapi/global/type.tentative.any.html#externref, immutable
+wasm/jsapi/global/type.tentative.any.html#externref, mutable
+wasm/jsapi/global/type.tentative.any.html#f32, immutable
+wasm/jsapi/global/type.tentative.any.html#f32, mutable
+wasm/jsapi/global/type.tentative.any.html#f64, immutable
+wasm/jsapi/global/type.tentative.any.html#f64, mutable
+wasm/jsapi/global/type.tentative.any.html#funcref, immutable
+wasm/jsapi/global/type.tentative.any.html#funcref, mutable
+wasm/jsapi/global/type.tentative.any.html#i32, immutable
+wasm/jsapi/global/type.tentative.any.html#i32, mutable
+wasm/jsapi/global/type.tentative.any.html#i64, immutable
+wasm/jsapi/global/type.tentative.any.html#i64, mutable
+wasm/jsapi/global/type.tentative.any.html#key ordering
+wasm/jsapi/global/type.tentative.any.worker.html#externref, immutable
+wasm/jsapi/global/type.tentative.any.worker.html#externref, mutable
+wasm/jsapi/global/type.tentative.any.worker.html#f32, immutable
+wasm/jsapi/global/type.tentative.any.worker.html#f32, mutable
+wasm/jsapi/global/type.tentative.any.worker.html#f64, immutable
+wasm/jsapi/global/type.tentative.any.worker.html#f64, mutable
+wasm/jsapi/global/type.tentative.any.worker.html#funcref, immutable
+wasm/jsapi/global/type.tentative.any.worker.html#funcref, mutable
+wasm/jsapi/global/type.tentative.any.worker.html#i32, immutable
+wasm/jsapi/global/type.tentative.any.worker.html#i32, mutable
+wasm/jsapi/global/type.tentative.any.worker.html#i64, immutable
+wasm/jsapi/global/type.tentative.any.worker.html#i64, mutable
+wasm/jsapi/global/type.tentative.any.worker.html#key ordering
+wasm/jsapi/idlharness.any.html#idl_test setup
+wasm/jsapi/idlharness.any.worker.html
+wasm/jsapi/memory/constructor-shared.tentative.any.html#Order of evaluation for descriptor (with shared)
+wasm/jsapi/memory/constructor-shared.tentative.any.html#Shared memory
+wasm/jsapi/memory/constructor-shared.tentative.any.worker.html#Order of evaluation for descriptor (with shared)
+wasm/jsapi/memory/constructor-shared.tentative.any.worker.html#Shared memory
+wasm/jsapi/memory/constructor-types.tentative.any.html#Initializing with both initial and minimum
+wasm/jsapi/memory/constructor-types.tentative.any.html#Non-zero minimum
+wasm/jsapi/memory/constructor-types.tentative.any.html#Zero minimum
+wasm/jsapi/memory/constructor-types.tentative.any.worker.html#Initializing with both initial and minimum
+wasm/jsapi/memory/constructor-types.tentative.any.worker.html#Non-zero minimum
+wasm/jsapi/memory/constructor-types.tentative.any.worker.html#Zero minimum
+wasm/jsapi/memory/grow.any.html#Growing shared memory does not detach old buffer
+wasm/jsapi/memory/grow.any.worker.html#Growing shared memory does not detach old buffer
+wasm/jsapi/memory/to-fixed-length-buffer-shared.any.html#toFixedLengthBuffer caching behavior
+wasm/jsapi/memory/to-fixed-length-buffer-shared.any.worker.html#toFixedLengthBuffer caching behavior
+wasm/jsapi/memory/to-fixed-length-buffer.any.html#API surface
+wasm/jsapi/memory/to-fixed-length-buffer.any.html#toFixedLengthBuffer caching behavior
+wasm/jsapi/memory/to-fixed-length-buffer.any.worker.html#API surface
+wasm/jsapi/memory/to-fixed-length-buffer.any.worker.html#toFixedLengthBuffer caching behavior
+wasm/jsapi/memory/to-resizable-buffer-shared.any.html#Resizing a Memory's resizable buffer
+wasm/jsapi/memory/to-resizable-buffer-shared.any.html#toResizableBuffer caching behavior
+wasm/jsapi/memory/to-resizable-buffer-shared.any.html#toResizableBuffer max size
+wasm/jsapi/memory/to-resizable-buffer-shared.any.worker.html#Resizing a Memory's resizable buffer
+wasm/jsapi/memory/to-resizable-buffer-shared.any.worker.html#toResizableBuffer caching behavior
+wasm/jsapi/memory/to-resizable-buffer-shared.any.worker.html#toResizableBuffer max size
+wasm/jsapi/memory/to-resizable-buffer.any.html#API surface
+wasm/jsapi/memory/to-resizable-buffer.any.html#Resizable buffers from Memory cannot be detached by JS
+wasm/jsapi/memory/to-resizable-buffer.any.html#Resizing a Memory's resizable buffer
+wasm/jsapi/memory/to-resizable-buffer.any.html#toResizableBuffer caching behavior
+wasm/jsapi/memory/to-resizable-buffer.any.html#toResizableBuffer max size
+wasm/jsapi/memory/to-resizable-buffer.any.worker.html#API surface
+wasm/jsapi/memory/to-resizable-buffer.any.worker.html#Resizable buffers from Memory cannot be detached by JS
+wasm/jsapi/memory/to-resizable-buffer.any.worker.html#Resizing a Memory's resizable buffer
+wasm/jsapi/memory/to-resizable-buffer.any.worker.html#toResizableBuffer caching behavior
+wasm/jsapi/memory/to-resizable-buffer.any.worker.html#toResizableBuffer max size
+wasm/jsapi/memory/type.tentative.any.html#Non-zero initial, no maximum
+wasm/jsapi/memory/type.tentative.any.html#None-zero maximum
+wasm/jsapi/memory/type.tentative.any.html#Zero initial, no maximum
+wasm/jsapi/memory/type.tentative.any.html#Zero maximum
+wasm/jsapi/memory/type.tentative.any.html#non-shared memory
+wasm/jsapi/memory/type.tentative.any.html#shared memory
+wasm/jsapi/memory/type.tentative.any.worker.html#Non-zero initial, no maximum
+wasm/jsapi/memory/type.tentative.any.worker.html#None-zero maximum
+wasm/jsapi/memory/type.tentative.any.worker.html#Zero initial, no maximum
+wasm/jsapi/memory/type.tentative.any.worker.html#Zero maximum
+wasm/jsapi/memory/type.tentative.any.worker.html#non-shared memory
+wasm/jsapi/memory/type.tentative.any.worker.html#shared memory
+wasm/jsapi/module/moduleSource.tentative.any.html#AbstractModuleSource intrinsic
+wasm/jsapi/module/moduleSource.tentative.any.html#AbstractModuleSourceProto intrinsic
+wasm/jsapi/module/moduleSource.tentative.any.html#AbstractModuleSourceProto toStringTag brand check
+wasm/jsapi/module/moduleSource.tentative.any.worker.html#AbstractModuleSource intrinsic
+wasm/jsapi/module/moduleSource.tentative.any.worker.html#AbstractModuleSourceProto intrinsic
+wasm/jsapi/module/moduleSource.tentative.any.worker.html#AbstractModuleSourceProto toStringTag brand check
+wasm/jsapi/table/constructor-types.tentative.any.html#Initializing with both initial and minimum
+wasm/jsapi/table/constructor-types.tentative.any.html#Non-zero minimum
+wasm/jsapi/table/constructor-types.tentative.any.html#Zero minimum
+wasm/jsapi/table/constructor-types.tentative.any.worker.html#Initializing with both initial and minimum
+wasm/jsapi/table/constructor-types.tentative.any.worker.html#Non-zero minimum
+wasm/jsapi/table/constructor-types.tentative.any.worker.html#Zero minimum
+wasm/jsapi/table/type.tentative.any.html#Non-zero initial, no maximum
+wasm/jsapi/table/type.tentative.any.html#Non-zero maximum
+wasm/jsapi/table/type.tentative.any.html#Zero initial, no maximum
+wasm/jsapi/table/type.tentative.any.html#Zero maximum
+wasm/jsapi/table/type.tentative.any.worker.html#Non-zero initial, no maximum
+wasm/jsapi/table/type.tentative.any.worker.html#Non-zero maximum
+wasm/jsapi/table/type.tentative.any.worker.html#Zero initial, no maximum
+wasm/jsapi/table/type.tentative.any.worker.html#Zero maximum
+wasm/serialization/module/broadcastchannel-success-and-failure.html
+wasm/serialization/module/broadcastchannel-success-and-failure.html#WebAssembly.Module cannot cross agent clusters, BroadcastChannel edition
+wasm/serialization/module/broadcastchannel-success.html#Structured cloning of WebAssembly.Module: BroadcastChannel within the same agent cluster
+wasm/serialization/module/identity-not-preserved.html
+wasm/serialization/module/identity-not-preserved.html#postMessaging to a worker and back does not give back the same WebAssembly.Module
+wasm/serialization/module/identity-not-preserved.html#postMessaging to an iframe and back does not give back the same WebAssembly.Module
+wasm/serialization/module/identity-not-preserved.html#postMessaging to this window does not give back the same WebAssembly.Module
+wasm/serialization/module/serialization-via-history.html#history.pushState(): is interleaved correctly
+wasm/serialization/module/serialization-via-history.html#history.pushState(): simple case
+wasm/serialization/module/serialization-via-history.html#history.replaceState(): is interleaved correctly
+wasm/serialization/module/serialization-via-history.html#history.replaceState(): simple case
+wasm/serialization/module/serialization-via-notifications-api.any.html#WebAssembly.Module cloning via the Notifications API's data member: basic case
+wasm/serialization/module/serialization-via-notifications-api.any.html#WebAssembly.Module cloning via the Notifications API's data member: is interleaved correctly
+wasm/serialization/module/serialization-via-notifications-api.any.worker.html#WebAssembly.Module cloning via the Notifications API's data member: basic case
+wasm/serialization/module/serialization-via-notifications-api.any.worker.html#WebAssembly.Module cloning via the Notifications API's data member: is interleaved correctly
+wasm/serialization/module/window-cross-origin-isolated.https.sub.html#The window is cross-origin isolated
+wasm/serialization/module/window-cross-origin-isolated.https.sub.html#postMessaging a wasm module to a same-origin iframe succeeds
+wasm/serialization/module/window-cross-origin-isolated.https.sub.html#postMessaging a wasm module to a same-site cross-origin iframe fails
+wasm/serialization/module/window-cross-site-failure.html#postMessaging a wasm module to a cross-site iframe fails
+wasm/serialization/module/window-cross-site-failure.html#postMessaging a wasm module to a same-host iframe with a different scheme fails
+wasm/serialization/module/window-cross-site-failure.html#postMessaging a wasm module to a sandboxed iframe fails
+wasm/serialization/module/window-domain-success.sub.html#postMessaging to a same-origin-domain (but not same-origin) iframe allows them to instantiate
+wasm/serialization/module/window-messagechannel-success.html#postMessaging to a dedicated worker via MessageChannel allows them to instantiate
+wasm/serialization/module/window-same-site-success.sub.html#postMessaging a wasm module to a same-site iframe on another host succeeds
+wasm/serialization/module/window-same-site-success.sub.html#postMessaging a wasm module to a same-site iframe on another port succeeds
+wasm/serialization/module/window-serviceworker-failure.https.html#WebAssembly.Module cannot cross agent clusters, service worker edition
+wasm/serialization/module/window-sharedworker-failure.html#WebAssembly.Modules cannot cross agent clusters, shared worker edition
+wasm/serialization/module/window-similar-but-cross-origin-success.sub.html#postMessaging to a not same-origin-domain, but similar origin, iframe allows them to instantiate
+wasm/serialization/module/window-simple-success.html#postMessaging to a dedicated worker allows them to instantiate
+wasm/serialization/module/window-simple-success.html#postMessaging to a same-origin deeply-nested iframe allows them to instantiate
+wasm/serialization/module/window-simple-success.html#postMessaging to a same-origin iframe allows them to instantiate
+wasm/serialization/module/window-simple-success.html#postMessaging to a same-origin opened window allows them to instantiate
+wasm/webapi/abort.any.html#compileStreaming() asynchronously racing with abort should succeed or reject with AbortError
+wasm/webapi/abort.any.html#instantiateStreaming() asynchronously racing with abort should succeed or reject with AbortError
+wasm/webapi/contenttype.any.html#Response with Content-Type "APPLICATION/WASM": compileStreaming
+wasm/webapi/contenttype.any.html#Response with Content-Type "APPLICATION/WASM": instantiateStreaming
+wasm/webapi/contenttype.any.html#Response with Content-Type "APPLICATION/wasm": compileStreaming
+wasm/webapi/contenttype.any.html#Response with Content-Type "APPLICATION/wasm": instantiateStreaming
+wasm/webapi/contenttype.any.html#Response with Content-Type "application/wasm": compileStreaming
+wasm/webapi/contenttype.any.html#Response with Content-Type "application/wasm": instantiateStreaming
+wasm/webapi/historical.any.html#historical
+wasm/webapi/idlharness.any.html#idl_test setup
+wasm/webapi/idlharness.any.worker.html
+wasm/webapi/origin.sub.any.serviceworker.html#Opaque response: compileStreaming
+wasm/webapi/origin.sub.any.serviceworker.html#Opaque response: instantiateStreaming
+wasm/webapi/origin.sub.any.sharedworker.html#Opaque response: compileStreaming
+wasm/webapi/origin.sub.any.sharedworker.html#Opaque response: instantiateStreaming
+wasm/webapi/origin.sub.any.worker.html#Opaque response: compileStreaming
+wasm/webapi/origin.sub.any.worker.html#Opaque response: instantiateStreaming
+wasm/webapi/wasm_stream_compile_test.any.html#compileStreaming check CORS
+wasm/webapi/wasm_stream_compile_test.any.html#compileStreaming receive promise with response created from ArrayBuffer
+wasm/webapi/wasm_stream_compile_test.any.html#compileStreaming using FormData
+wasm/webapi/wasm_stream_compile_test.any.html#compileStreaming using ReadableStream with ArrayBuffer chunk
+wasm/webapi/wasm_stream_compile_test.any.html#compileStreaming using ReadableStream with Uint8Array chunks
+wasm/webapi/wasm_stream_compile_test.any.html#compileStreaming using blob
+wasm/webapi/wasm_stream_compile_test.any.html#compileStreaming using promise response from fetch and check instantiate
+wasm/webapi/wasm_stream_compile_test.any.html#compileStreaming using resolved response
+wasm/webapi/wasm_stream_compile_test.any.html#compileStreaming using resolved response and check instantiate
+wasm/webapi/wasm_stream_compile_test.any.worker.html#compileStreaming check CORS
+wasm/webapi/wasm_stream_compile_test.any.worker.html#compileStreaming using FormData
+wasm/webapi/wasm_stream_compile_test.any.worker.html#compileStreaming using ReadableStream with ArrayBuffer chunk
+wasm/webapi/wasm_stream_compile_test.any.worker.html#compileStreaming using ReadableStream with Uint8Array chunks
+wasm/webapi/wasm_stream_compile_test.any.worker.html#compileStreaming using blob
+wasm/webapi/wasm_stream_instantiate_test.any.html#instantiateStreaming check CORS
+wasm/webapi/wasm_stream_instantiate_test.any.html#instantiateStreaming receive promise with response created from ArrayBuffer
+wasm/webapi/wasm_stream_instantiate_test.any.html#instantiateStreaming using FormData
+wasm/webapi/wasm_stream_instantiate_test.any.html#instantiateStreaming using ReadableStream with ArrayBuffer chunk
+wasm/webapi/wasm_stream_instantiate_test.any.html#instantiateStreaming using ReadableStream with Uint8Array chunks
+wasm/webapi/wasm_stream_instantiate_test.any.html#instantiateStreaming using blob
+wasm/webapi/wasm_stream_instantiate_test.any.html#instantiateStreaming using promise response from fetch and check instantiate
+wasm/webapi/wasm_stream_instantiate_test.any.html#instantiateStreaming using resolved response
+wasm/webapi/wasm_stream_instantiate_test.any.html#instantiateStreaming using resolved response and check instantiate
+wasm/webapi/wasm_stream_instantiate_test.any.worker.html#instantiateStreaming check CORS
+wasm/webapi/wasm_stream_instantiate_test.any.worker.html#instantiateStreaming using FormData
+wasm/webapi/wasm_stream_instantiate_test.any.worker.html#instantiateStreaming using ReadableStream with ArrayBuffer chunk
+wasm/webapi/wasm_stream_instantiate_test.any.worker.html#instantiateStreaming using ReadableStream with Uint8Array chunks
+wasm/webapi/wasm_stream_instantiate_test.any.worker.html#instantiateStreaming using blob
 webmessaging/MessageEvent.any.html#initMessageEvent with no arguments
 webmessaging/MessageEvent.any.worker.html#initMessageEvent with no arguments
 webmessaging/Transferred_objects_unusable.sub.htm#Test Description: Objects listed in transfer are transferred, not just cloned, meaning that they are no longer usable on the sending side.
