@@ -1196,7 +1196,7 @@ dependencies = [
 
 [[package]]
 name = "rustomium-base"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 
 [[package]]
 name = "rustomium-dom"

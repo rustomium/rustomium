@@ -3236,7 +3236,7 @@ dependencies = [
 
 [[package]]
 name = "rustomium"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "arboard",
  "oxide-js",
@@ -3261,7 +3261,7 @@ dependencies = [
 
 [[package]]
 name = "rustomium-base"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 
 [[package]]
 name = "rustomium-bindings"

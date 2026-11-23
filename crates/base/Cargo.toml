@@ -3,7 +3,7 @@ name = "rustomium-base"
 description = "Common types, logging, tracing and task scheduling shared by all browser crates."
 # The browser product version (User-Agent, `--version`); keep in sync with
 # `apps/browser/Cargo.toml`.
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
