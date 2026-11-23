@@ -14,6 +14,8 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
+use crate::fxhash::FxHashMap;
+
 use rustomium_dom::{Dom, ElementData, Namespace, NodeData, NodeId};
 
 use crate::selectors::{
@@ -118,8 +120,10 @@ pub struct MatchingContext<'a> {
     /// Dynamic state.
     pub state: &'a dyn ElementStateProvider,
     nth_cache: RefCell<Vec<Option<NthInfo>>>,
-    has_cache: RefCell<HashMap<(usize, NodeId), bool>>,
-    has_subtree: RefCell<HashMap<(usize, NodeId), bool>>,
+    has_cache: RefCell<FxHashMap<(usize, NodeId), bool>>,
+    /// "Some descendant matches the compound", per relative selector
+    /// (by address) and node index: 0 unknown, 1 no, 2 yes.
+    has_subtree: RefCell<FxHashMap<usize, Vec<u8>>>,
     has_budget: Cell<u64>,
     /// The shadow root whose style rules are being matched (`None` for
     /// the document's): its host is featureless and the top of the
@@ -207,8 +211,8 @@ impl<'a> MatchingContext<'a> {
             quirks,
             state,
             nth_cache: RefCell::new(Vec::new()),
-            has_cache: RefCell::new(HashMap::new()),
-            has_subtree: RefCell::new(HashMap::new()),
+            has_cache: RefCell::new(FxHashMap::default()),
+            has_subtree: RefCell::new(FxHashMap::default()),
             has_budget: Cell::new(HAS_BUDGET),
             scope: Cell::new(None),
         }
@@ -944,46 +948,59 @@ impl<'a> MatchingContext<'a> {
         false
     }
 
-    /// Whether any descendant of `el` matches `compound` (memoized bottom-up).
+    /// Whether any descendant of `el` matches `compound` (memoized bottom-up
+    /// per node, so nested subjects share the work).
     fn subtree_has(&self, rel: &RelativeSelector, compound: &[Component], el: NodeId) -> bool {
+        const UNKNOWN: u8 = 0;
+        const NO: u8 = 1;
+        const YES: u8 = 2;
         let id = rel as *const RelativeSelector as usize;
-        if let Some(&r) = self.has_subtree.borrow().get(&(id, el)) {
-            return r;
-        }
-        // Post-order over the subtree with an explicit stack.
-        let mut stack: Vec<(NodeId, bool)> = vec![(el, false)];
-        while let Some((n, children_done)) = stack.pop() {
-            if self.has_subtree.borrow().contains_key(&(id, n)) {
-                continue;
+        let ix = |n: NodeId| n.index() as usize;
+        // Taken out of the map while in use: matching a compound can
+        // evaluate other `:has()` selectors.
+        let mut memo = self
+            .has_subtree
+            .borrow_mut()
+            .remove(&id)
+            .unwrap_or_default();
+        let get = |memo: &Vec<u8>, n: NodeId| memo.get(ix(n)).copied().unwrap_or(UNKNOWN);
+        let set = |memo: &mut Vec<u8>, n: NodeId, v: u8| {
+            let i = ix(n);
+            if memo.len() <= i {
+                memo.resize(i + 1, UNKNOWN);
             }
-            if !children_done {
-                stack.push((n, true));
-                for c in self.dom.element_children(n) {
-                    if !self.has_subtree.borrow().contains_key(&(id, c)) {
-                        stack.push((c, false));
-                    }
+            memo[i] = v;
+        };
+        let mut result = None;
+        if get(&memo, el) == UNKNOWN {
+            // Post-order over the subtree with an explicit stack.
+            let mut stack: Vec<(NodeId, bool)> = vec![(el, false)];
+            while let Some((n, children_done)) = stack.pop() {
+                if get(&memo, n) != UNKNOWN {
+                    continue;
                 }
-                continue;
+                if !children_done {
+                    stack.push((n, true));
+                    for c in self.dom.element_children(n) {
+                        if get(&memo, c) == UNKNOWN {
+                            stack.push((c, false));
+                        }
+                    }
+                    continue;
+                }
+                if !self.spend(1) {
+                    result = Some(false);
+                    break;
+                }
+                let r = self.dom.element_children(n).any(|c| {
+                    get(&memo, c) == YES || compound.iter().all(|s| self.matches_simple(s, c, None))
+                });
+                set(&mut memo, n, if r { YES } else { NO });
             }
-            if !self.spend(1) {
-                return false;
-            }
-            let r = self.dom.element_children(n).any(|c| {
-                compound.iter().all(|s| self.matches_simple(s, c, None))
-                    || self
-                        .has_subtree
-                        .borrow()
-                        .get(&(id, c))
-                        .copied()
-                        .unwrap_or(false)
-            });
-            self.has_subtree.borrow_mut().insert((id, n), r);
         }
-        self.has_subtree
-            .borrow()
-            .get(&(id, el))
-            .copied()
-            .unwrap_or(false)
+        let r = result.unwrap_or_else(|| get(&memo, el) == YES);
+        self.has_subtree.borrow_mut().insert(id, memo);
+        r
     }
 }
 

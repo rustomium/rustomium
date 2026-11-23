@@ -25,6 +25,7 @@ mod corpus;
 pub(crate) mod imgdiff;
 mod js;
 pub(crate) mod jsbench;
+mod loadtime;
 pub(crate) mod proc;
 mod server;
 pub(crate) mod stats;
@@ -53,6 +54,8 @@ commands:
   render      screenshots in both browsers, pixel diff + SSIM, gallery, WPT reftest subset
   jsspeed     JS suites that complete on an interpreter (SunSpider 1.0.2, JetStream 2.2 subtests,
               our microbenchmarks), test by test: oxjs (engine only), rustOmium (web view), Chrome
+  loadtime    rustOmium only: first frame, load and the renderer's time breakdown (script, style,
+              layout, paint) over the corpus plus heavier recorded sites; --compare old binaries
   cache       rustOmium only: cold vs warm (HTTP disk cache) loads of the page corpus, served
               with cacheable headers (fresh: max-age=3600; revalidate: max-age=0 + ETag → 304)
   all         everything; writes target/bench/results.json and report.md
@@ -70,6 +73,10 @@ options:
   --quick             fewer pages (no stress pages), fewer JS iterations, no heavy JS tests
   --js-filter <s>     jsspeed: only tests whose id (suite/name) contains <s>; repeatable
   --no-build          do not build; use the existing target/release binaries
+  --compare <exe>     loadtime: also measure this rustomium binary (interleaved); repeatable;
+                      <exe>@NAME=VALUE sets environment variables (empty <exe>: the current one)
+  --latency <ms>      loadtime: delay every response of the local server by this much
+  --page <id>         loadtime: only this corpus page; repeatable
 ";
 
 #[derive(Debug, Clone)]
@@ -87,6 +94,9 @@ struct Opts {
     reftest_sample: usize,
     quick: bool,
     js_filter: Vec<String>,
+    compare: Vec<String>,
+    latency_ms: u64,
+    pages: Vec<String>,
 }
 
 fn parse_opts(args: &[String]) -> Result<Opts, String> {
@@ -106,6 +116,9 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
         reftest_sample: 150,
         quick: false,
         js_filter: Vec::new(),
+        compare: Vec::new(),
+        latency_ms: 0,
+        pages: Vec::new(),
     };
     while let Some(a) = it.next() {
         let mut value = || {
@@ -130,6 +143,9 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
             "--reftest-sample" => o.reftest_sample = num(value()?)? as usize,
             "--quick" => o.quick = true,
             "--js-filter" => o.js_filter.push(value()?),
+            "--compare" => o.compare.push(value()?),
+            "--latency" => o.latency_ms = num(value()?)?.min(10_000),
+            "--page" => o.pages.push(value()?),
             other => return Err(format!("unknown option {other}")),
         }
     }
@@ -146,7 +162,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     let opts = match parse_opts(args) {
         Ok(o)
             if [
-                "startup", "pageload", "js", "jsspeed", "memory", "render", "cache", "all",
+                "startup", "pageload", "js", "jsspeed", "memory", "render", "cache", "loadtime",
+                "all",
             ]
             .contains(&o.command.as_str()) =>
         {
@@ -237,10 +254,7 @@ impl Bench {
         let dir = workspace_root().join("target").join("bench");
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-        let rustomium = workspace_root()
-            .join("target")
-            .join("release")
-            .join(exe("rustomium"));
+        let rustomium = release_exe("rustomium");
         if !rustomium.is_file() {
             return Err(format!(
                 "{} is missing; run without --no-build",
@@ -256,10 +270,7 @@ impl Bench {
             Ok(_) => frozen,
             Err(_) => rustomium,
         };
-        let oxjs = workspace_root()
-            .join("target")
-            .join("release")
-            .join(exe("oxjs"));
+        let oxjs = release_exe("oxjs");
         let oxjs = oxjs.is_file().then(|| {
             let frozen = dir.join("bin").join(exe("oxjs"));
             match std::fs::copy(&oxjs, &frozen) {
@@ -337,6 +348,11 @@ impl Bench {
         if cmd == "cache" {
             let v = self.cache();
             self.save("cache", v);
+        }
+        if cmd == "loadtime" {
+            // Own files (loadtime.json / .md), not results.json.
+            self.loadtime();
+            return ExitCode::SUCCESS;
         }
         eprintln!(
             "xtask bench: wrote {} and {}",
@@ -1438,10 +1454,14 @@ pub(crate) fn date_today() -> String {
 
 /// The release build of `name` (with the platform's executable suffix).
 pub(crate) fn release_exe(name: &str) -> PathBuf {
-    workspace_root()
-        .join("target")
-        .join("release")
-        .join(exe(name))
+    // `CARGO_TARGET_DIR` (relative to the workspace) if set.
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .map_or_else(
+            || workspace_root().join("target"),
+            |t| workspace_root().join(t),
+        );
+    target.join("release").join(exe(name))
 }
 
 /// Builds the release binaries (rustomium, oxjs; also xtask when running a

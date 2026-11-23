@@ -1790,6 +1790,29 @@ fn incremental_restyles_match_full_restyles() {
             dom.set_attribute(n, "class", "note");
         },
     );
+    // `:has()` compounds without an ID, class or type selector (any element
+    // may be the subject), and memoized subtree matches shared by nested
+    // subjects.
+    check_incremental(
+        "<style>:has(> .hit) { color: red } :is(.box):has(.deep) { color: blue } .wrap > :has(> p) { margin-left: 3px }</style>
+         <div class=wrap id=w><div id=outer><div id=mid><p id=leaf></p></div></div><div id=other><p id=o></p></div></div>",
+        |dom, d| {
+            let leaf = by_id(dom, d, "leaf");
+            dom.set_attribute(leaf, "class", "hit deep");
+            let mid = by_id(dom, d, "mid");
+            dom.set_attribute(mid, "class", "box");
+            let o = by_id(dom, d, "o");
+            dom.set_attribute(o, "class", "hit");
+        },
+    );
+    check_incremental(
+        "<style>:has(> .hit) { color: red } :is(.box):has(.deep) { margin-left: 3px }</style>
+         <div class=wrap><div id=outer class=box><p id=leaf class='hit deep'></p></div></div>",
+        |dom, d| {
+            let leaf = by_id(dom, d, "leaf");
+            dom.set_attribute(leaf, "class", "");
+        },
+    );
     // `display: none` toggles and inserted subtrees with inline styles.
     check_incremental(
         "<style>.hide { display: none } .big span { font-size: 2em }</style><div id=a><p><span id=s>x</span></p></div><div id=b></div>",
@@ -1816,4 +1839,33 @@ fn incremental_restyles_match_full_restyles() {
             dom.set_attribute(p, "class", "use");
         },
     );
+}
+
+#[test]
+fn custom_properties_share_their_base() {
+    use crate::cascade::CustomProperties;
+    let v = |s: &str| -> Arc<[rustomium_css_parser::ComponentValue]> {
+        rustomium_css_parser::parse_component_values(s)
+            .output
+            .into()
+    };
+    let mut root = CustomProperties::default();
+    for i in 0..100 {
+        root.insert(format!("--v{i}").into(), v(&i.to_string()));
+    }
+    // Folded into the base after many insertions.
+    let mut child = root.clone();
+    child.insert("--v1".into(), v("one"));
+    child.remove("--v2");
+    child.insert("--new".into(), v("n"));
+    child.remove("--never");
+    assert_eq!(child.get("--v1"), Some(&v("one")));
+    assert_eq!(child.get("--v2"), None);
+    assert_eq!(child.get("--v3"), Some(&v("3")));
+    assert_eq!(child.get("--new"), Some(&v("n")));
+    assert_eq!(root.get("--v1"), Some(&v("1")), "the parent is unchanged");
+    assert_eq!(child.iter().count(), 100);
+    let mut names: Vec<&str> = child.iter().map(|(k, _)| &**k).collect();
+    names.sort_unstable();
+    assert!(names.contains(&"--new") && !names.contains(&"--v2"));
 }

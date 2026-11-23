@@ -61,6 +61,20 @@ fn verify_styles() -> bool {
     *VERIFY
 }
 
+/// `RUSTOMIUM_FULL_LAYOUT=1` relays out after every DOM change (debugging).
+fn reuse_layouts() -> bool {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("RUSTOMIUM_FULL_LAYOUT").is_none());
+    *ON
+}
+
+/// `RUSTOMIUM_VERIFY_LAYOUT=1`: a kept layout is compared with a full one.
+fn verify_layouts() -> bool {
+    static VERIFY: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("RUSTOMIUM_VERIFY_LAYOUT").is_some());
+    *VERIFY
+}
+
 fn trace_enabled() -> bool {
     static TRACE: std::sync::LazyLock<bool> =
         std::sync::LazyLock::new(|| std::env::var_os("RUSTOMIUM_TRACE_RENDERER").is_some());
@@ -71,7 +85,18 @@ fn trace_enabled() -> bool {
 struct LayoutKey {
     dom_version: u64,
     style_generation: u64,
+    /// Bumped when something only layout depends on changed (image sizes).
+    layout_generation: u64,
     viewport: Viewport,
+}
+
+impl LayoutKey {
+    /// Whether styles resolved for `self` are valid for `other`.
+    fn same_styles(&self, other: &LayoutKey) -> bool {
+        self.dom_version == other.dom_version
+            && self.style_generation == other.style_generation
+            && self.viewport == other.viewport
+    }
 }
 
 /// Style, layout and paint state of one document.
@@ -97,6 +122,7 @@ pub(crate) struct Engine {
     /// The document scroll offset (synchronized with the browser).
     pub(crate) scroll: (f32, f32),
     style_generation: u64,
+    layout_generation: u64,
     styles: Option<ComputedStyles>,
     /// Styles resolved for a query without a layout (see
     /// [`Engine::ensure_styles`]), with their inputs.
@@ -123,6 +149,8 @@ pub(crate) struct Engine {
     /// valid for one set of layout inputs (see
     /// [`Engine::computed_style_property`]).
     computed_cache: ComputedCache,
+    /// Inside [`Engine::paint`] (layouts there are not forced by scripts).
+    painting: bool,
 }
 
 /// Serialized computed styles by (element, pseudo-element, laid out), for
@@ -161,6 +189,7 @@ impl Engine {
             viewport,
             scroll: (0.0, 0.0),
             style_generation: 0,
+            layout_generation: 0,
             styles: None,
             style_only: None,
             layout: None,
@@ -172,6 +201,7 @@ impl Engine {
             timeline: RefCell::new(rustomium_style::timeline::Timeline::new()),
             container_sizes: HashMap::new(),
             computed_cache: ComputedCache::default(),
+            painting: false,
         }
     }
 
@@ -180,10 +210,25 @@ impl Engine {
         self.style_generation += 1;
     }
 
+    /// Something layout depends on but styles do not changed (image sizes
+    /// arrived): the next layout relays out with the current styles.
+    pub(crate) fn invalidate_layout(&mut self) {
+        self.layout_generation += 1;
+    }
+
+    /// Changes whenever the style or layout inputs (other than the DOM)
+    /// change: frames copy the parent's images and stylesheets then.
+    fn inputs_generation(&self) -> u64 {
+        self.style_generation
+            .wrapping_mul(1 << 32)
+            .wrapping_add(self.layout_generation)
+    }
+
     fn key(&self, dom: &Dom) -> LayoutKey {
         LayoutKey {
             dom_version: dom.version(),
             style_generation: self.style_generation,
+            layout_generation: self.layout_generation,
             viewport: self.viewport,
         }
     }
@@ -202,6 +247,14 @@ impl Engine {
     /// the DOM changes since the last resolve can affect when possible
     /// (see [`Stylist::resolve_incremental`]), else everything.
     fn resolve_styles(&mut self, dom: &Dom, document: NodeId) -> ComputedStyles {
+        let t = std::time::Instant::now();
+        let (styles, incremental) = self.resolve_styles_inner(dom, document);
+        crate::stats::add(crate::stats::Kind::Style, t.elapsed());
+        crate::stats::count_restyle(incremental);
+        styles
+    }
+
+    fn resolve_styles_inner(&mut self, dom: &Dom, document: NodeId) -> (ComputedStyles, bool) {
         let key = self.key(dom);
         let same_inputs = |k: &LayoutKey| {
             k.style_generation == key.style_generation && k.viewport == key.viewport
@@ -235,10 +288,10 @@ impl Engine {
                 if verify_styles() {
                     self.verify_incremental(dom, document, &styles);
                 }
-                return styles;
+                return (styles, true);
             }
         }
-        self.resolve_all_styles(dom, document)
+        (self.resolve_all_styles(dom, document), false)
     }
 
     /// Resolves every element's styles.
@@ -314,7 +367,11 @@ impl Engine {
         dom: &Dom,
         document: NodeId,
     ) -> ComputedStyles {
-        self.resolve_all_styles(dom, document)
+        let t = std::time::Instant::now();
+        let styles = self.resolve_all_styles(dom, document);
+        crate::stats::add(crate::stats::Kind::Style, t.elapsed());
+        crate::stats::count_restyle(false);
+        styles
     }
 
     /// Whether the last layout is up to date with the DOM and styles.
@@ -337,10 +394,14 @@ impl Engine {
     /// writes): the next layout reuses these styles.
     pub(crate) fn ensure_styles(&mut self, dom: &Dom, document: NodeId) -> Option<&ComputedStyles> {
         let key = self.key(dom);
-        if self.layout.is_some() && self.key == Some(key) {
+        if self.layout.is_some() && self.key.is_some_and(|k| k.same_styles(&key)) {
             return self.styles.as_ref();
         }
-        if self.style_only.as_ref().is_none_or(|(k, _)| *k != key) {
+        if self
+            .style_only
+            .as_ref()
+            .is_none_or(|(k, _)| !k.same_styles(&key))
+        {
             let traced = trace_enabled().then(std::time::Instant::now);
             let styles = self.resolve_styles(dom, document);
             if let Some(t) = traced {
@@ -359,11 +420,25 @@ impl Engine {
         let key = self.key(dom);
         if self.layout.is_none() || self.key != Some(key) {
             let traced = trace_enabled().then(std::time::Instant::now);
-            let mut styles = match self.style_only.take() {
-                Some((k, styles)) if k == key => styles,
+            let mut styles = match (self.style_only.take(), self.key) {
+                (Some((k, styles)), _) if k.same_styles(&key) => styles,
+                // Only layout inputs changed: keep the styles.
+                (_, Some(k)) if k.same_styles(&key) && self.styles.is_some() => {
+                    self.styles.take().expect("checked")
+                }
                 _ => self.resolve_styles(dom, document),
             };
             let styled = traced.map(|t| t.elapsed());
+            if self.try_reuse_layout(dom, document, key, &mut styles) {
+                if let Some(t) = traced {
+                    eprintln!(
+                        "rustomium-renderer: layout kept: style {:.1} ms, check {:.1} ms",
+                        styled.unwrap_or_default().as_secs_f64() * 1e3,
+                        (t.elapsed() - styled.unwrap_or_default()).as_secs_f64() * 1e3
+                    );
+                }
+                return self.layout.get_or_insert_with(|| empty_tree(self.viewport));
+            }
             // Container queries: lay out, measure the size containers, and
             // restyle + relayout while their sizes differ from the ones the
             // styles were resolved with. Containment makes a container's
@@ -400,7 +475,10 @@ impl Engine {
                 if let Some(t) = &snapshot {
                     *self.timeline.borrow_mut() = t.clone();
                 }
+                let t = std::time::Instant::now();
                 styles = self.resolve_all_styles(dom, document);
+                crate::stats::add(crate::stats::Kind::Style, t.elapsed());
+                crate::stats::count_restyle(false);
             };
             if let (Some(t), Some(styled)) = (traced, styled) {
                 eprintln!(
@@ -413,6 +491,7 @@ impl Engine {
             self.styles = Some(styles);
             self.key = Some(key);
             self.layout_count += 1;
+            crate::stats::count_layout(!self.painting);
             self.wanted_css_images = rustomium_paint::css_image_urls(&tree);
             // `<image>` elements of inline SVG load like CSS images.
             self.wanted_css_images
@@ -422,8 +501,148 @@ impl Engine {
         self.layout.get_or_insert_with(|| empty_tree(self.viewport))
     }
 
+    /// Keeps the last layout for `key` when only the DOM changed since and
+    /// none of its changes can affect layout (see [`crate::layout_reuse`]):
+    /// equal styles are pointed at the old shared values, paint-only style
+    /// changes are patched into the fragments. `styles` are the new styles.
+    fn try_reuse_layout(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        key: LayoutKey,
+        styles: &mut ComputedStyles,
+    ) -> bool {
+        let (Some(prev), Some(old), Some(_)) =
+            (self.key, self.styles.as_ref(), self.layout.as_ref())
+        else {
+            return false;
+        };
+        if !reuse_layouts()
+            || prev.style_generation != key.style_generation
+            || prev.layout_generation != key.layout_generation
+            || prev.viewport != key.viewport
+            || prev.dom_version == key.dom_version
+        {
+            return false;
+        }
+        if let Some(change) =
+            crate::layout_reuse::layout_change(dom, document, prev.dom_version, styles)
+        {
+            if trace_enabled() {
+                eprintln!("rustomium-renderer: relayout: {change}");
+            }
+            return false;
+        }
+        let diff = match crate::layout_reuse::compare_styles(dom, document, old, styles) {
+            Ok(d) => d,
+            Err(why) => {
+                if trace_enabled() {
+                    eprintln!("rustomium-renderer: relayout: styles changed ({why})");
+                }
+                return false;
+            }
+        };
+        let tree = self.layout.as_mut().expect("checked");
+        if !diff.paint_only.is_empty() {
+            let changed = &diff.paint_only;
+            let key_of = |node: NodeId, pseudo: Option<rustomium_layout::PseudoElement>| {
+                use rustomium_layout::PseudoElement as L;
+                use rustomium_style::selectors::PseudoElement as P;
+                let p = match pseudo {
+                    None => None,
+                    Some(L::Before) => Some(P::Before),
+                    Some(L::After) => Some(P::After),
+                    Some(L::Marker) => Some(P::Marker),
+                    Some(L::Backdrop) => Some(P::Backdrop),
+                };
+                (node, p)
+            };
+            // Every fragment of a changed element must hold its old value
+            // (derived styles, such as table wrappers', are not patched).
+            let mut safe = true;
+            rustomium_layout::restyle_fragments(tree, dom, &mut |node, pseudo, text, current| {
+                if !text
+                    && let Some((old, _)) = changed.get(&key_of(node, pseudo))
+                    && !Arc::ptr_eq(old, current)
+                {
+                    safe = false;
+                }
+                None
+            });
+            if !safe {
+                return false;
+            }
+            rustomium_layout::restyle_fragments(tree, dom, &mut |node, pseudo, _text, current| {
+                let (old, new) = changed.get(&key_of(node, pseudo))?;
+                Arc::ptr_eq(old, current).then(|| new.clone())
+            });
+            rustomium_layout::refresh_document_size(tree);
+            self.wanted_css_images = rustomium_paint::css_image_urls(tree);
+            self.wanted_css_images
+                .extend(crate::svg::image_hrefs(dom, document));
+        }
+        for (n, pseudo, style) in diff.equal {
+            styles.set_style(n, pseudo, style);
+        }
+        if verify_layouts() {
+            let mut full = self.layout_pass(dom, document, styles);
+            let fragment_styles = |tree: &mut FragmentTree| {
+                let mut out: Vec<(NodeId, Arc<ComputedValues>)> = Vec::new();
+                rustomium_layout::restyle_fragments(tree, dom, &mut |node, _, _, current| {
+                    out.push((node, current.clone()));
+                    None
+                });
+                out
+            };
+            let kept_styles = fragment_styles(self.layout.as_mut().expect("checked"));
+            let fresh_styles = fragment_styles(&mut full);
+            if let Some(i) = kept_styles
+                .iter()
+                .zip(&fresh_styles)
+                .position(|(a, b)| a.0 != b.0 || *a.1 != *b.1)
+            {
+                eprintln!(
+                    "rustomium-renderer: kept layout has a different style for fragment {i} ({:?})",
+                    kept_styles[i].0
+                );
+            }
+            let kept = self.layout.as_ref().expect("checked").dump(dom);
+            let fresh = full.dump(dom);
+            if kept != fresh {
+                let line = kept
+                    .lines()
+                    .zip(fresh.lines())
+                    .position(|(a, b)| a != b)
+                    .unwrap_or(0);
+                eprintln!(
+                    "rustomium-renderer: kept layout differs from a full layout (line {line}):
+  kept:  {}
+  fresh: {}",
+                    kept.lines().nth(line).unwrap_or_default(),
+                    fresh.lines().nth(line).unwrap_or_default()
+                );
+            }
+        }
+        self.styles = Some(std::mem::take(styles));
+        self.key = Some(key);
+        crate::stats::count_layout_kept();
+        true
+    }
+
     /// Builds the box tree and lays it out with `styles`.
     fn layout_pass(&self, dom: &Dom, document: NodeId, styles: &ComputedStyles) -> FragmentTree {
+        let t = std::time::Instant::now();
+        let tree = self.layout_pass_inner(dom, document, styles);
+        crate::stats::add(crate::stats::Kind::Layout, t.elapsed());
+        tree
+    }
+
+    fn layout_pass_inner(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        styles: &ComputedStyles,
+    ) -> FragmentTree {
         let sizes = ImageSizes(&self.images, &self.ratio_only);
         let mut fonts = self.fonts.borrow_mut();
         let widgets = crate::forms::measure_widgets(dom, document, styles, &mut fonts);
@@ -457,6 +676,7 @@ impl Engine {
             None => HashMap::new(),
         };
         self.children.retain(|k, _| boxes.contains_key(k));
+        let inputs_generation = self.inputs_generation();
         let mut out = HashMap::new();
         for (frame, doc) in mine {
             let Some(content) = boxes.get(&frame).copied() else {
@@ -489,8 +709,8 @@ impl Engine {
             if child.engine.element_state != self.element_state {
                 child.engine.set_element_state(self.element_state);
             }
-            if child.parent_generation != self.style_generation {
-                child.parent_generation = self.style_generation;
+            if child.parent_generation != inputs_generation {
+                child.parent_generation = inputs_generation;
                 // `<link>` stylesheets of the frame document are loaded by
                 // the document into the top engine's stylist.
                 for ds in self.stylist.document_stylesheets(dom, doc) {
@@ -595,8 +815,11 @@ impl Engine {
 
     /// Lays out (if needed) and paints.
     pub(crate) fn paint(&mut self, dom: &Dom, document: NodeId) -> Rendered {
+        self.painting = true;
         self.ensure_layout(dom, document);
+        self.painting = false;
         let frames = self.paint_frames(dom, document);
+        let paint_started = std::time::Instant::now();
         let tree = self.layout.get_or_insert_with(|| empty_tree(self.viewport));
         let raster = Images(&self.images, &self.css_images);
         // Inline `<svg>` and SVG images paint as vectors.
@@ -672,6 +895,7 @@ impl Engine {
             .filter(|c| c.scrollable())
             .map(|c| c.content)
             .collect();
+        crate::stats::add(crate::stats::Kind::Paint, paint_started.elapsed());
         Rendered {
             list: Arc::new(list),
             width: size.width,
@@ -1397,5 +1621,152 @@ mod tests {
         );
         assert_eq!(display(Display::BLOCK), "block");
         assert_eq!(display(Display::INLINE), "inline");
+    }
+
+    fn engine_for(html: &str) -> (Engine, Dom, NodeId) {
+        let mut dom = Dom::new();
+        let document =
+            rustomium_dom::parse_document(&mut dom, html, rustomium_dom::ParseOptions::default());
+        let fonts = Rc::new(RefCell::new(FontContext::bundled_only()));
+        let engine = Engine::new(
+            fonts,
+            Viewport {
+                width: 800.0,
+                height: 600.0,
+                scale: 1.0,
+                dark: false,
+            },
+        );
+        (engine, dom, document)
+    }
+
+    fn by_id(dom: &Dom, document: NodeId, id: &str) -> NodeId {
+        dom.descendants(document)
+            .find(|&n| {
+                dom.element(n)
+                    .is_some_and(|e| e.attribute("id") == Some(id))
+            })
+            .expect("element")
+    }
+
+    /// The layout after a change, compared with a fresh engine's.
+    fn assert_same_as_fresh(engine: &mut Engine, dom: &Dom, document: NodeId) {
+        let kept = engine.ensure_layout(dom, document).dump(dom);
+        let mut fresh = Engine::new(engine.fonts.clone(), engine.viewport);
+        assert_eq!(kept, fresh.ensure_layout(dom, document).dump(dom));
+    }
+
+    const PAGE: &str = "<!doctype html><style>.wide{width:300px} .red{color:red} .bg{background-color:yellow;outline:1px solid} .t1{transform:translateX(10px)} .t2{transform:translateX(900px)}</style><body><div id=a>Some text that wraps</div><p id=p>Para</p></body>";
+
+    #[test]
+    fn layout_is_kept_for_changes_layout_cannot_see() {
+        let (mut engine, mut dom, document) = engine_for(PAGE);
+        engine.ensure_layout(&dom, document);
+        assert_eq!(engine.layout_count, 1);
+        let a = by_id(&dom, document, "a");
+        dom.set_attribute(a, "data-state", "open");
+        let body = dom.parent(a).expect("body");
+        let script = dom.create_element(
+            document,
+            Some(rustomium_dom::Namespace::Html),
+            None,
+            "script",
+            Vec::new(),
+        );
+        dom.append_child(body, script).expect("appended");
+        assert_same_as_fresh(&mut engine, &dom, document);
+        assert_eq!(engine.layout_count, 1, "kept");
+        assert!(engine.layout_is_current(&dom));
+    }
+
+    #[test]
+    fn layout_is_redone_when_styles_or_text_change() {
+        let (mut engine, mut dom, document) = engine_for(PAGE);
+        engine.ensure_layout(&dom, document);
+        let a = by_id(&dom, document, "a");
+        dom.set_attribute(a, "class", "wide");
+        assert_same_as_fresh(&mut engine, &dom, document);
+        assert_eq!(engine.layout_count, 2);
+        // Paint-only style changes relay out too (fragments hold styles).
+        dom.set_attribute(a, "class", "wide red");
+        assert_same_as_fresh(&mut engine, &dom, document);
+        assert_eq!(engine.layout_count, 3);
+        let p = by_id(&dom, document, "p");
+        let t = dom.first_child(p).expect("text");
+        dom.replace_data(t, 0, 4, "Longer paragraph");
+        assert_same_as_fresh(&mut engine, &dom, document);
+        assert_eq!(engine.layout_count, 4);
+    }
+
+    #[test]
+    fn paint_only_changes_patch_fragments() {
+        let (mut engine, mut dom, document) = engine_for(PAGE);
+        engine.ensure_layout(&dom, document);
+        let a = by_id(&dom, document, "a");
+        dom.set_attribute(a, "class", "bg");
+        assert_same_as_fresh(&mut engine, &dom, document);
+        assert_eq!(engine.layout_count, 1, "kept");
+        let mut background = None;
+        let tree = engine.layout.as_mut().expect("layout");
+        rustomium_layout::restyle_fragments(tree, &dom, &mut |node, _, text, current| {
+            if node == a && !text {
+                background = Some(current.background_color);
+            }
+            None
+        });
+        let bg = background.expect("fragment of #a");
+        assert!(bg.r > 0.9 && bg.g > 0.9 && bg.b < 0.1, "{bg:?}");
+        let mut kept = None;
+        let tree = engine.layout.as_mut().expect("layout");
+        rustomium_layout::restyle_fragments(tree, &dom, &mut |node, _, text, current| {
+            if node == a && !text && kept.is_none() {
+                kept = Some(current.clone());
+            }
+            None
+        });
+        let primary = &engine
+            .styles()
+            .expect("styles")
+            .element_styles(a)
+            .expect("a")
+            .primary;
+        assert!(Arc::ptr_eq(primary, &kept.expect("style")));
+    }
+
+    #[test]
+    fn transform_changes_patch_fragments() {
+        let (mut engine, mut dom, document) = engine_for(PAGE);
+        engine.ensure_layout(&dom, document);
+        let a = by_id(&dom, document, "a");
+        // `none` -> a transform: a new containing block, relayout.
+        dom.set_attribute(a, "class", "t1");
+        assert_same_as_fresh(&mut engine, &dom, document);
+        assert_eq!(engine.layout_count, 2);
+        // One transform -> another (wider than the viewport: the scrollable
+        // size changes too): patched.
+        dom.set_attribute(a, "class", "t2");
+        assert_same_as_fresh(&mut engine, &dom, document);
+        assert_eq!(engine.layout_count, 2, "kept");
+    }
+
+    #[test]
+    fn image_sizes_relayout_without_restyle() {
+        let (mut engine, dom, document) = engine_for(PAGE);
+        engine.ensure_layout(&dom, document);
+        let styles = engine.styles().expect("styles").clone();
+        engine.invalidate_layout();
+        assert!(!engine.layout_is_current(&dom));
+        engine.ensure_layout(&dom, document);
+        assert_eq!(engine.layout_count, 2);
+        let a = by_id(&dom, document, "a");
+        let (old, new) = (
+            styles.element_styles(a).expect("old"),
+            engine
+                .styles()
+                .expect("new")
+                .element_styles(a)
+                .expect("new"),
+        );
+        assert!(Arc::ptr_eq(&old.primary, &new.primary), "styles were kept");
     }
 }

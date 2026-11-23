@@ -410,7 +410,8 @@ impl ViewHost for RendererView {
             .map_err(|e| e.to_string())?;
         drop(engine);
         let mut engine = self.engine.borrow_mut();
-        engine.invalidate_style();
+        // Computed values do not depend on font metrics; layout does.
+        engine.invalidate_layout();
         self.outbox.borrow_mut().fonts_changed = true;
         Ok(())
     }

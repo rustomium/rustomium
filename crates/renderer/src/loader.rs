@@ -19,7 +19,7 @@ use crate::encoding;
 use crate::image_decode;
 use crate::protocol::ToRenderer;
 
-/// Subresource fetches running at once.
+/// Image downloads running at once (stylesheets and fonts are not limited).
 const MAX_CONCURRENT_SUBRESOURCES: usize = 8;
 
 /// A step of the main document fetch.
@@ -100,6 +100,26 @@ pub(crate) struct Loader {
     events: mpsc::Sender<Event>,
     generation: watch::Sender<u64>,
     permits: Arc<Semaphore>,
+    /// Speculative fetches started by the preload scanner, by URL (see
+    /// [`Loader::preload`]).
+    preloads: std::sync::Mutex<std::collections::HashMap<String, Preload>>,
+}
+
+type Fetched = Result<rustomium_net::Response, NetError>;
+
+/// A speculative fetch: its request and (once done) its result.
+#[derive(Debug)]
+struct Preload {
+    request: FetchRequest,
+    result: watch::Receiver<Option<Fetched>>,
+}
+
+/// Waits for a preload's result.
+async fn preloaded(mut rx: watch::Receiver<Option<Fetched>>) -> Fetched {
+    match rx.wait_for(Option::is_some).await {
+        Ok(v) => v.clone().expect("checked"),
+        Err(_) => Err(NetError::Cancelled),
+    }
 }
 
 impl std::fmt::Debug for Loader {
@@ -131,12 +151,64 @@ impl Loader {
             events,
             generation: watch::Sender::new(0),
             permits: Arc::new(Semaphore::new(MAX_CONCURRENT_SUBRESOURCES)),
+            preloads: std::sync::Mutex::default(),
         })
     }
 
     /// Starts a new generation, cancelling everything older.
     pub(crate) fn set_generation(&self, generation: u64) {
         self.generation.send_replace(generation);
+        self.preloads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
+    /// Starts a speculative fetch of `request` (found by the preload
+    /// scanner) unless one for its URL is running. The parser's own
+    /// request for the resource takes the result if it is identical.
+    pub(crate) fn preload(&self, generation: u64, request: FetchRequest) {
+        let mut preloads = self
+            .preloads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if preloads.contains_key(&request.url) {
+            return;
+        }
+        let (tx, rx) = watch::channel(None);
+        preloads.insert(
+            request.url.clone(),
+            Preload {
+                request: request.clone(),
+                result: rx,
+            },
+        );
+        drop(preloads);
+        crate::stats::count_preload(false);
+        let net = self.net.clone();
+        let cancel = self.generation.subscribe();
+        let sw = crate::workers::interception();
+        self.runtime.spawn(async move {
+            let work = crate::workers::fetch(&net, sw.as_deref(), generation, request);
+            let result = tokio::select! {
+                r = work => r,
+                () = cancelled(cancel, generation) => return,
+            };
+            let _ = tx.send(Some(result));
+        });
+    }
+
+    /// The preload for exactly `request`, if any (taken: used once).
+    fn take_preload(&self, request: &FetchRequest) -> Option<watch::Receiver<Option<Fetched>>> {
+        let mut preloads = self
+            .preloads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if preloads.get(&request.url)?.request != *request {
+            return None;
+        }
+        crate::stats::count_preload(true);
+        preloads.remove(&request.url).map(|p| p.result)
     }
 
     /// Streams the main document.
@@ -181,11 +253,14 @@ impl Loader {
         let cancel = self.generation.subscribe();
         // A controlled page's requests go through its service worker.
         let sw = crate::workers::interception();
+        let pre = self.take_preload(&request);
         self.runtime.spawn(async move {
             let work = async {
-                let response = crate::workers::fetch(&net, sw.as_deref(), generation, request)
-                    .await
-                    .ok()?;
+                let response = match pre {
+                    Some(rx) => preloaded(rx).await,
+                    None => crate::workers::fetch(&net, sw.as_deref(), generation, request).await,
+                }
+                .ok()?;
                 if !response.ok() {
                     return None;
                 }
@@ -342,14 +417,29 @@ impl Loader {
         let cancel = self.generation.subscribe();
         let permits = self.permits.clone();
         let sw = crate::workers::interception();
+        let pre = match kind {
+            ResourceKind::Stylesheet(_) => self.take_preload(&request),
+            ResourceKind::Image | ResourceKind::Font => None,
+        };
         self.runtime.spawn(async move {
             let work = async {
-                let _permit = permits.acquire().await;
-                let response =
-                    match crate::workers::fetch(&net, sw.as_deref(), generation, request).await {
-                        Ok(r) => r,
-                        Err(e) => return Payload::Failed(e.to_string()),
-                    };
+                // Images take turns; stylesheets and fonts (render-blocking,
+                // few) never wait behind them.
+                let permit = match kind {
+                    ResourceKind::Image => Some(permits.acquire().await),
+                    ResourceKind::Stylesheet(_) | ResourceKind::Font => None,
+                };
+                let fetched = match pre {
+                    Some(rx) => preloaded(rx).await,
+                    None => crate::workers::fetch(&net, sw.as_deref(), generation, request).await,
+                };
+                let response = match fetched {
+                    Ok(r) => r,
+                    Err(e) => return Payload::Failed(e.to_string()),
+                };
+                // Decoding runs on the blocking pool; the next download may
+                // start meanwhile.
+                drop(permit);
                 if !response.ok() {
                     return Payload::Failed(format!("HTTP {}", response.status));
                 }

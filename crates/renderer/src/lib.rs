@@ -29,6 +29,12 @@
 //! images) end up in the handle's slot and are announced with
 //! [`FromRenderer::FrameReady`].
 //!
+//! While a parser-blocking script downloads, a preload scanner (`preload`)
+//! starts the downloads of the scripts and stylesheets further down the
+//! markup. Layouts are kept when DOM changes cannot affect them
+//! (`layout_reuse`); `RUSTOMIUM_LOAD_STATS=1` reports where the renderer's
+//! time went (`stats`, used by `cargo xtask bench loadtime`).
+//!
 //! Progressive rendering: the first frame is painted once the HTML is
 //! parsed (or after a short delay for slow documents) and the render-blocking
 //! stylesheets arrived (or timed out); later frames follow as images arrive
@@ -66,14 +72,17 @@ mod forms;
 mod frames;
 mod headless;
 pub mod image_decode;
+mod layout_reuse;
 mod loader;
 mod netapi;
 pub mod pages;
+mod preload;
 pub mod protocol;
 pub mod remote;
 mod renderer;
 mod selection;
 pub mod srcset;
+mod stats;
 pub mod svg;
 mod view;
 mod webfonts;

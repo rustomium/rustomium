@@ -175,6 +175,7 @@ pub fn renderer_main(endpoint: Endpoint<FromRenderer, ToRenderer>) {
     let mut renderer = Renderer::new(sender, resources, loader, options);
     renderer.slow_script = Some(slow_script);
     renderer.run(&events);
+    crate::stats::print_shutdown();
     // Pages are gone with the renderer: stop their service workers too.
     drop(renderer);
     crate::workers::shutdown();
@@ -328,7 +329,9 @@ impl Renderer {
             let timeout = self.next_deadline().map_or(Duration::from_secs(3600), |d| {
                 d.saturating_duration_since(Instant::now())
             });
-            match events.recv_timeout(timeout) {
+            let event = events.recv_timeout(timeout);
+            let busy = Instant::now();
+            match event {
                 Ok(event) => {
                     if !self.handle(event) {
                         return;
@@ -338,6 +341,7 @@ impl Renderer {
                     // their turn even under a flood of events).
                     let drain_until = Instant::now() + Duration::from_millis(50);
                     while Instant::now() < drain_until
+                        && !self.first_frame_due()
                         && let Ok(event) = events.try_recv()
                     {
                         if !self.handle(event) {
@@ -349,7 +353,15 @@ impl Renderer {
                 Err(RecvTimeoutError::Disconnected) => return,
             }
             self.update();
+            crate::stats::add_busy(busy.elapsed());
         }
+    }
+
+    /// Whether the first frame may be painted now and was not yet.
+    fn first_frame_due(&self) -> bool {
+        self.doc
+            .as_ref()
+            .is_some_and(|d| !d.first_paint_done && d.first_paint_gate(Instant::now()).is_ok())
     }
 
     /// When the loop must wake up next.
@@ -1179,6 +1191,7 @@ impl Renderer {
         let Ok(url) = Url::parse(url) else {
             return;
         };
+        crate::stats::reset();
         // The document is about to go: credentials typed into it may be saved.
         self.capture_credentials();
         self.send(FromRenderer::LoadState {
@@ -1414,6 +1427,12 @@ impl Renderer {
         for id in reads {
             self.send(FromRenderer::ReadClipboard { id });
         }
+        // Speculative fetches first: the parser's own requests join them.
+        if let Some(doc) = self.doc.as_mut() {
+            for r in std::mem::take(&mut doc.preloads) {
+                self.loader.preload(doc.generation, r);
+            }
+        }
         for _ in 0..32 {
             let Some(doc) = self.doc.as_mut() else { return };
             let (scripts, net, navigations, scroll, frames) = {
@@ -1514,6 +1533,14 @@ impl Renderer {
     /// progress.
     fn update(&mut self) {
         self.flush_pointer_move();
+        // The first frame goes out as soon as it may (stylesheets and the
+        // parser allow it), before the next run of script tasks: start-up
+        // scripts that arrived together (preloaded) would otherwise hold it
+        // back.
+        if self.first_frame_due() {
+            self.discover();
+            self.maybe_render();
+        }
         if std::mem::take(&mut self.input.resized)
             && let Some(doc) = self.doc.as_mut()
         {
@@ -1635,6 +1662,7 @@ impl Renderer {
             None
         };
         let navigation = doc.navigation;
+        crate::stats::frame_rendered();
         self.frame_id += 1;
         self.resources.frames.put(Arc::new(Frame {
             id: self.frame_id,
@@ -1670,11 +1698,15 @@ impl Renderer {
     /// Sends `Interactive` / `Complete` once the first frame is out.
     fn report_load_state(&mut self) {
         let Some(doc) = self.doc.as_mut() else { return };
+        if !doc.complete_sent && doc.parse_done() {
+            crate::stats::parse_done();
+        }
         if !doc.first_paint_done || doc.complete_sent || doc.dirty {
             return;
         }
         let navigation = doc.navigation;
         if doc.is_complete() {
+            crate::stats::print_complete();
             doc.complete_sent = true;
             doc.interactive_sent = true;
             self.send(FromRenderer::LoadState {

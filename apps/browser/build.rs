@@ -43,7 +43,15 @@ fn main() {
     ] {
         let rc_file = out.join(format!("{bin}.rc"));
         let res_file = out.join(format!("{bin}.res"));
-        let script = resource_script(&icon, &version, bin, description);
+        let manifest_file = out.join(format!("{bin}.manifest"));
+        if let Err(e) = std::fs::write(&manifest_file, APP_MANIFEST) {
+            println!(
+                "cargo:warning=cannot write {}: {e}",
+                manifest_file.display()
+            );
+            return;
+        }
+        let script = resource_script(&icon, &manifest_file, &version, bin, description);
         if let Err(e) = std::fs::write(&rc_file, script) {
             println!("cargo:warning=cannot write {}: {e}", rc_file.display());
             return;
@@ -71,9 +79,31 @@ fn main() {
     }
 }
 
-/// The resource script: icon 1 (the one Explorer shows) and VERSIONINFO.
-/// Numeric constants instead of `<winver.h>`, so no SDK include path is needed.
-fn resource_script(icon: &Path, version: &str, bin: &str, description: &str) -> String {
+/// The application manifest: the segment heap (Windows 10 2004 and later;
+/// older versions ignore it). With the default NT heap, allocating and
+/// freeing took 15-35 % of style and layout time on real pages; the
+/// segment heap cuts layout time by about 15 % (`cargo xtask bench
+/// loadtime`).
+const APP_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <heapType xmlns="http://schemas.microsoft.com/SMI/2020/WindowsSettings">SegmentHeap</heapType>
+    </windowsSettings>
+  </application>
+</assembly>
+"#;
+
+/// The resource script: icon 1 (the one Explorer shows), the application
+/// manifest (`RT_MANIFEST` 24, ID 1) and VERSIONINFO. Numeric constants
+/// instead of `<winver.h>`, so no SDK include path is needed.
+fn resource_script(
+    icon: &Path,
+    manifest: &Path,
+    version: &str,
+    bin: &str,
+    description: &str,
+) -> String {
     let mut parts = version
         .split(['.', '-', '+'])
         .map(|p| p.parse::<u16>().unwrap_or(0));
@@ -83,8 +113,11 @@ fn resource_script(icon: &Path, version: &str, bin: &str, description: &str) -> 
         parts.next().unwrap_or(0),
     );
     let icon = icon.display().to_string().replace('\\', "\\\\");
+    let manifest = manifest.display().to_string().replace('\\', "\\\\");
     format!(
         r#"1 ICON "{icon}"
+
+1 24 "{manifest}"
 
 1 VERSIONINFO
 FILEVERSION {major},{minor},{patch},0

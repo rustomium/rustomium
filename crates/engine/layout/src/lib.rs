@@ -242,6 +242,17 @@ pub fn layout_box_tree(
     }
 }
 
+/// Recomputes the scrollable size of the document (after
+/// [`restyle_fragments`] changed transforms, which count towards it).
+pub fn refresh_document_size(tree: &mut FragmentTree) {
+    let viewport = tree.viewport;
+    let mut extent = (viewport.width, viewport.height);
+    for c in &tree.root.children {
+        scroll_extent(c, Point::ZERO, &transform::IDENTITY, &mut extent, 0);
+    }
+    tree.document_size = Size::new(extent.0, extent.1);
+}
+
 /// Accumulates the scrollable overflow extent (CSS Overflow 3 §2.2),
 /// skipping content clipped by `overflow` boxes. Transformed boxes count
 /// with their transformed bounding box (`acc` maps untransformed document

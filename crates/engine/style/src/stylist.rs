@@ -472,6 +472,8 @@ enum HasKey {
     Id(Box<str>),
     Class(Box<str>),
     Tag(Box<str>),
+    /// No ID, class or type selector: any element may match.
+    Any,
 }
 
 impl HasKey {
@@ -485,13 +487,14 @@ impl HasKey {
                     .any(|x| x.eq_ignore_ascii_case(c))
             }),
             HasKey::Tag(t) => e.local_name.eq_ignore_ascii_case(t),
+            HasKey::Any => true,
         }
     }
 }
 
 /// Which `:has()` compounds (by index in [`HasSubjects::compounds`]) match
 /// which elements, as of a resolve (for incremental restyles).
-type HasMatches = std::collections::HashSet<(usize, NodeId)>;
+type HasMatches = crate::fxhash::FxHashSet<(usize, NodeId)>;
 
 impl HasSubjects {
     fn is_empty(&self) -> bool {
@@ -537,7 +540,7 @@ impl HasSubjects {
             }
             _ => {
                 self.any = true;
-                return;
+                HasKey::Any
             }
         };
         let selector = Selector {
@@ -565,7 +568,7 @@ impl HasSubjects {
     /// Every (compound, element) match in the document.
     fn all_matches(&self, mctx: &MatchingContext<'_>, document: NodeId) -> HasMatches {
         let dom = mctx.dom;
-        let mut out = HasMatches::new();
+        let mut out = HasMatches::default();
         if self.compounds.is_empty() {
             return out;
         }
@@ -1208,7 +1211,7 @@ impl Stylist {
         }
         resolver.run(root, &mut out);
         out.distinct_styles = resolver.share.len();
-        if !data.features.has.any && matches!(dom.data(document), NodeData::Document(_)) {
+        if matches!(dom.data(document), NodeData::Document(_)) {
             out.has_matches = Arc::new(data.features.has.all_matches(&mctx, document));
         }
         if let Some(t) = options.timeline {
@@ -1216,6 +1219,17 @@ impl Stylist {
         }
         out
     }
+}
+
+/// `RUSTOMIUM_TRACE_STYLE=1`: report why an incremental restyle falls back
+/// to a full one.
+fn fallback<T>(reason: &str) -> Option<T> {
+    static TRACE: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("RUSTOMIUM_TRACE_STYLE").is_some());
+    if *TRACE {
+        eprintln!("rustomium-style: full restyle: {reason}");
+    }
+    None
 }
 
 /// Most logged DOM changes an incremental restyle takes on.
@@ -1227,7 +1241,7 @@ impl Stylist {
     /// and only the elements the DOM changes since then can affect are
     /// restyled. Answers `None` when that cannot be done exactly (the
     /// change log does not reach back, shadow trees, container queries,
-    /// `:has()`, the root element changed, ...): the caller then resolves
+    /// the root element changed, ...): the caller then resolves
     /// everything with [`Stylist::resolve_with`].
     pub fn resolve_incremental(
         &mut self,
@@ -1238,17 +1252,21 @@ impl Stylist {
         previous: &ComputedStyles,
         since: u64,
     ) -> Option<ComputedStyles> {
-        let changes = dom.changes_since(since)?;
+        let Some(changes) = dom.changes_since(since) else {
+            return fallback("the change log does not reach back");
+        };
         if changes.len() > MAX_INCREMENTAL_CHANGES
             || !dom.contains(document)
             || !matches!(dom.data(document), NodeData::Document(_))
-            || dom.has_shadow_roots()
         {
-            return None;
+            return fallback("too many changes or not a document");
+        }
+        if dom.has_shadow_roots() {
+            return fallback("shadow roots");
         }
         let root = dom.document_element(document)?;
         if previous.root != Some(root) {
-            return None;
+            return fallback("new root element");
         }
         let quirks = dom.document_mode(document) == DocumentMode::Quirks;
         let scripting = options
@@ -1263,10 +1281,11 @@ impl Stylist {
             .cascade
             .as_ref()
             .is_some_and(|c| Arc::ptr_eq(c, &data))
-            || data.has_container_rules
-            || data.features.has.any
         {
-            return None;
+            return fallback("rule maps changed");
+        }
+        if data.has_container_rules {
+            return fallback("container rules");
         }
         let features = &data.features;
         let in_document =
@@ -1369,7 +1388,7 @@ impl Stylist {
                     at = dom.parent_element(a);
                 }
             }
-            let mut checked = std::collections::HashSet::new();
+            let mut checked = crate::fxhash::FxHashSet::default();
             let updated = Arc::make_mut(&mut has_matches);
             for a in candidates {
                 if !checked.insert(a) {
@@ -1411,7 +1430,7 @@ impl Stylist {
             roots.extend(extra);
         }
         if roots.contains(&root) {
-            return None;
+            return fallback("the root element changed");
         }
         // Outermost roots only.
         let set: std::collections::HashSet<NodeId> = roots.iter().copied().collect();
@@ -1449,7 +1468,7 @@ impl Stylist {
             for &a in &ancestors {
                 let styles = out.element_styles(a)?;
                 if styles.primary.container.ty.is_container() {
-                    return None;
+                    return fallback("inside a size container");
                 }
                 if styles.primary.display == Display::None {
                     hidden = true;
@@ -1461,7 +1480,7 @@ impl Stylist {
                 let svg =
                     |n: NodeId| dom.element(n).map(|e| &e.namespace) == Some(&Some(Namespace::Svg));
                 if svg(r) || dom.descendants(r).any(svg) {
-                    return None;
+                    return fallback("SVG in a hidden subtree");
                 }
                 for d in dom.descendants(r) {
                     out.remove(d);
@@ -1551,7 +1570,7 @@ impl<'a> Resolver<'a, '_> {
     fn run(&mut self, root: NodeId, out: &mut ComputedStyles) {
         let dom = self.mctx.dom;
         let initial = Arc::new(ComputedValues::initial());
-        let empty_custom: Arc<CustomProperties> = Arc::new(HashMap::new());
+        let empty_custom: Arc<CustomProperties> = Arc::new(CustomProperties::default());
         let root_styles = self.style_element(root, &initial, &empty_custom, true, None, 16.0, 19.2);
         let root_font = root_styles.0.primary.font.size;
         let root_lh = root_styles.0.primary.line_height_px(root_font * 1.2);

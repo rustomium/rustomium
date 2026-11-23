@@ -24,6 +24,7 @@ pub mod color;
 pub mod computed;
 pub mod container;
 pub mod easing;
+pub(crate) mod fxhash;
 pub mod grid;
 pub mod input;
 pub mod interpolate;

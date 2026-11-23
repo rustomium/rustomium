@@ -35,6 +35,7 @@ use oxide_js::vm::{
     CallCtx, HostData, JsResult, ObjRef, ObjectKind, PropertyKey, RealmId, Value, Vm,
 };
 use rustomium_dom::NodeId;
+use std::collections::HashMap;
 
 use crate::state::{Env, WindowInfo, env};
 
@@ -648,6 +649,18 @@ static WINDOW_PROPERTIES_CLASS: oxide_js::vm::HostClass = oxide_js::vm::HostClas
     }),
 };
 
+/// Named properties of one document's window (`id` and some `name`
+/// attributes, first element in tree order), valid for one DOM version.
+struct NamedCache {
+    document: NodeId,
+    version: u64,
+    names: HashMap<String, NodeId>,
+}
+
+thread_local! {
+    static NAMED_CACHE: std::cell::RefCell<Option<NamedCache>> = const { std::cell::RefCell::new(None) };
+}
+
 fn named_get_own(
     vm: &mut Vm,
     o: ObjRef,
@@ -696,12 +709,36 @@ fn named_get_own(
         if !d.contains(doc) {
             return None;
         }
-        d.descendants(doc).find(|&n| {
-            let Some(e) = d.element(n) else { return false };
-            e.attribute("id") == Some(name.as_str())
-                || (e.namespace == Some(rustomium_dom::Namespace::Html)
-                    && matches!(&*e.local_name, "embed" | "form" | "img" | "object")
-                    && e.attribute("name") == Some(name.as_str()))
+        NAMED_CACHE.with_borrow_mut(|cache| {
+            // Rebuilt once per DOM version: scripts probe many global names
+            // that are not defined (`typeof x`), each a walk of the whole
+            // document otherwise.
+            let fresh = cache
+                .as_ref()
+                .is_some_and(|c| c.document == doc && c.version == d.version());
+            if !fresh {
+                let mut names: HashMap<String, NodeId> = HashMap::new();
+                for n in d.descendants(doc) {
+                    let Some(e) = d.element(n) else { continue };
+                    if let Some(id) = e.attribute("id").filter(|v| !v.is_empty()) {
+                        names.entry(id.to_owned()).or_insert(n);
+                    }
+                    if e.namespace == Some(rustomium_dom::Namespace::Html)
+                        && matches!(&*e.local_name, "embed" | "form" | "img" | "object")
+                        && let Some(v) = e.attribute("name").filter(|v| !v.is_empty())
+                    {
+                        names.entry(v.to_owned()).or_insert(n);
+                    }
+                }
+                *cache = Some(NamedCache {
+                    document: doc,
+                    version: d.version(),
+                    names,
+                });
+            }
+            cache
+                .as_ref()
+                .and_then(|c| c.names.get(name.as_str()).copied())
         })
     });
     Ok(found.map(|n| {

@@ -235,6 +235,17 @@ pub(crate) struct Document {
     style_elements: usize,
     /// Stylesheets that finished loading.
     sheets_loaded: usize,
+    /// The speculative preload scanner (scripted HTTP(S) documents).
+    preload: Option<crate::preload::PreloadScanner>,
+    /// Speculative fetches for the renderer to start.
+    pub(crate) preloads: Vec<FetchRequest>,
+}
+
+/// `RUSTOMIUM_NO_PRELOAD=1` turns the preload scanner off (comparisons).
+fn preload_enabled() -> bool {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("RUSTOMIUM_NO_PRELOAD").is_none());
+    *ON
 }
 
 impl std::fmt::Debug for Document {
@@ -334,6 +345,10 @@ impl Document {
             Tree::Static(StaticTree::Parsing(Box::new(new_static_parser())))
         };
         let now = Instant::now();
+        let preload = (matches!(tree, Tree::Scripted(_))
+            && matches!(url.scheme(), "http" | "https")
+            && preload_enabled())
+        .then(|| crate::preload::PreloadScanner::new(true));
         Document {
             navigation,
             generation,
@@ -383,6 +398,8 @@ impl Document {
             font_layout_seen: 0,
             style_elements: 0,
             sheets_loaded: 0,
+            preload,
+            preloads: Vec::new(),
         }
     }
 
@@ -508,13 +525,43 @@ impl Document {
         }
     }
 
+    /// Runs the preload scanner over `text` (see [`crate::preload`]).
+    fn scan_for_preloads(&mut self, text: &str) {
+        let Some(scanner) = self.preload.as_mut() else {
+            return;
+        };
+        let found = scanner.scan(text);
+        if found.is_empty() {
+            return;
+        }
+        let base = match &scanner.base {
+            Some(b) => self.url.join(b).unwrap_or_else(|_| self.url.clone()),
+            None => self.url.clone(),
+        };
+        for f in found {
+            let Ok(url) = base.join(&f.url) else { continue };
+            if !matches!(url.scheme(), "http" | "https") {
+                continue;
+            }
+            let destination = match f.kind {
+                crate::preload::PreloadKind::Script => Destination::Script,
+                crate::preload::PreloadKind::Style => Destination::Style,
+            };
+            if let Some(r) = self.request_for(&url, destination) {
+                let cors = rustomium_script::CorsSetting::from_attribute(f.crossorigin.as_deref());
+                self.preloads.push(with_cors(r, cors));
+            }
+        }
+    }
+
     fn feed_text(&mut self, text: &str) {
+        self.scan_for_preloads(text);
         match &mut self.tree {
             Tree::Static(StaticTree::Parsing(p)) => {
                 p.feed(text);
             }
             Tree::Scripted(_) => {
-                self.with_page(|p| p.feed(text));
+                crate::stats::script(|| self.with_page(|p| p.feed(text)));
             }
             Tree::Static(_) => {}
         }
@@ -531,7 +578,7 @@ impl Document {
                 }
             }
             Tree::Scripted(_) => {
-                self.with_page(Page::finish);
+                crate::stats::script(|| self.with_page(Page::finish));
             }
         }
         self.input_done = true;
@@ -686,14 +733,14 @@ impl Document {
         if !self.script_fetches.remove(&id) {
             return;
         }
-        self.with_page(|p| p.fetch_complete(id, body));
+        crate::stats::script(|| self.with_page(|p| p.fetch_complete(id, body)));
         self.after_script();
     }
 
     /// A frame document arrived (see `Loader::fetch_frame`).
     pub(crate) fn frame_loaded(&mut self, id: FetchId, result: Option<(String, String)>) {
         self.frame_fetches.remove(&id);
-        self.with_page(|p| p.frame_complete(id, result));
+        crate::stats::script(|| self.with_page(|p| p.frame_complete(id, result)));
         self.after_script();
         self.dirty = true;
     }
@@ -737,7 +784,7 @@ impl Document {
         if !self.net_inflight.remove(&id) {
             return;
         }
-        self.with_page(|p| p.net_response(id, result));
+        crate::stats::script(|| self.with_page(|p| p.net_response(id, result)));
     }
 
     /// Runs due tasks, timers and microtasks.
@@ -747,26 +794,31 @@ impl Document {
         /// usually finishes in one run, as some pages expect).
         const TASK_SLICE: Duration = Duration::from_millis(1000);
         let t = self.page_time(now);
-        self.with_page(|p| {
-            p.set_time(t);
-            // Bounded: a page that keeps queueing tasks must not starve
-            // rendering, input and the browser's liveness probes (the loop
-            // comes back at once while tasks are ready).
-            p.run_for(TASK_SLICE);
+        crate::stats::script(|| {
+            self.with_page(|p| {
+                p.set_time(t);
+                // Bounded: a page that keeps queueing tasks must not starve
+                // rendering, input and the browser's liveness probes (the loop
+                // comes back at once while tasks are ready).
+                p.run_for(TASK_SLICE);
+            })
         });
         self.after_script();
         if self.load_seen_at.is_none() && self.page_load_fired() {
             self.load_seen_at = Some(now);
+            crate::stats::load_event();
         }
     }
 
     /// Runs the `requestAnimationFrame` callbacks for a frame at `now`.
     pub(crate) fn run_animation_frame(&mut self, now: Instant) {
         let t = self.page_time(now);
-        self.with_page(|p| {
-            if p.has_animation_frame_callbacks() {
-                p.run_animation_frame(t);
-            }
+        crate::stats::script(|| {
+            self.with_page(|p| {
+                if p.has_animation_frame_callbacks() {
+                    p.run_animation_frame(t);
+                }
+            })
         });
         self.after_script();
     }
@@ -1153,7 +1205,7 @@ impl Document {
                             if let Some(&r) = self.ratio_only.get(&key) {
                                 engine.ratio_only.insert(node, r);
                             }
-                            engine.invalidate_style();
+                            engine.invalidate_layout();
                             image_events.push((node, "load"));
                         } else if self.failed_images.contains(&key) {
                             self.engine.borrow_mut().broken_images.insert(node);
@@ -1392,7 +1444,7 @@ impl Document {
                         };
                         events.push((node, "load"));
                     }
-                    engine.invalidate_style();
+                    engine.invalidate_layout();
                     drop(engine);
                     self.decoded.insert(key, image);
                     self.dirty = true;
@@ -1528,9 +1580,10 @@ impl Document {
         })
     }
 
-    /// A web font was registered: restyle and relayout.
+    /// A web font was registered: relayout (computed values do not depend
+    /// on font metrics: `ex` and `ch` are 0.5em).
     fn fonts_changed(&mut self) {
-        self.engine.borrow_mut().invalidate_style();
+        self.engine.borrow_mut().invalidate_layout();
         self.dirty = true;
         self.with_page(|p| p.invalidate_layout());
     }
@@ -1616,7 +1669,9 @@ impl Document {
         let mut engine = self.engine.borrow_mut();
         if engine.frame_docs != frames {
             engine.frame_docs = frames;
-            engine.invalidate_style();
+            // Frame documents are laid out (and styled) by their own
+            // engines; this document only relays out.
+            engine.invalidate_layout();
         }
     }
 

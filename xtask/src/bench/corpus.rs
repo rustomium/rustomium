@@ -65,6 +65,42 @@ pub(crate) const REAL_PAGES: &[RealPage] = &[
     },
 ];
 
+/// Heavier real pages for the page-load time breakdown
+/// (`cargo xtask bench loadtime`): script- and style-heavy sites from the
+/// site compatibility list.
+pub(crate) const HEAVY_PAGES: &[RealPage] = &[
+    RealPage {
+        id: "ansa",
+        name: "ansa.it (news portal)",
+        url: "https://www.ansa.it/",
+    },
+    RealPage {
+        id: "apple",
+        name: "apple.com",
+        url: "https://www.apple.com/",
+    },
+    RealPage {
+        id: "microsoft",
+        name: "microsoft.com",
+        url: "https://www.microsoft.com/en-us/",
+    },
+    RealPage {
+        id: "ti",
+        name: "ti.com",
+        url: "https://www.ti.com/",
+    },
+    RealPage {
+        id: "bbc",
+        name: "BBC News",
+        url: "https://www.bbc.com/news",
+    },
+    RealPage {
+        id: "github-home",
+        name: "github.com home",
+        url: "https://github.com/",
+    },
+];
+
 /// Most subresources recorded per page.
 const MAX_RESOURCES: usize = 250;
 /// Largest subresource recorded.

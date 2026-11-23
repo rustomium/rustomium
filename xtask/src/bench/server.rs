@@ -39,6 +39,16 @@ impl Server {
 
     /// Serves files under `root` with the given caching headers.
     pub(crate) fn start_with(root: PathBuf, caching: Caching) -> Result<Server, String> {
+        Server::start_with_latency(root, caching, Duration::ZERO)
+    }
+
+    /// Serves files under `root`, delaying each response by `latency`
+    /// (a simulated network round trip per request).
+    pub(crate) fn start_with_latency(
+        root: PathBuf,
+        caching: Caching,
+        latency: Duration,
+    ) -> Result<Server, String> {
         let listener = TcpListener::bind("127.0.0.1:0")
             .map_err(|e| format!("cannot bind a local port: {e}"))?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
@@ -53,7 +63,7 @@ impl Server {
                 let Ok(conn) = conn else { continue };
                 let root = Arc::clone(&root);
                 std::thread::spawn(move || {
-                    let _ = serve_connection(conn, &root, caching);
+                    let _ = serve_connection(conn, &root, caching, latency);
                 });
             }
         });
@@ -81,7 +91,12 @@ impl Drop for Server {
     }
 }
 
-fn serve_connection(conn: TcpStream, root: &Path, caching: Caching) -> std::io::Result<()> {
+fn serve_connection(
+    conn: TcpStream,
+    root: &Path,
+    caching: Caching,
+    latency: Duration,
+) -> std::io::Result<()> {
     conn.set_read_timeout(Some(Duration::from_secs(15)))?;
     let _ = conn.set_nodelay(true);
     let mut reader = BufReader::new(conn.try_clone()?);
@@ -118,6 +133,9 @@ fn serve_connection(conn: TcpStream, root: &Path, caching: Caching) -> std::io::
                 &mut (&mut reader).take(content_length as u64),
                 &mut std::io::sink(),
             )?;
+        }
+        if !latency.is_zero() {
+            std::thread::sleep(latency);
         }
         let mut parts = request_line.split_whitespace();
         let method = parts.next().unwrap_or_default();

@@ -9,8 +9,9 @@
 //! properties), then all other properties, which are computed into
 //! [`ComputedValues`].
 
-use std::collections::HashMap;
 use std::sync::Arc;
+
+use crate::fxhash::FxHashMap;
 
 use rustomium_css_parser::{ComponentValue, Function, SimpleBlock, Token};
 use rustomium_dom::{Dom, NodeId};
@@ -34,7 +35,87 @@ use crate::selectors::PseudoElement;
 use crate::values::{Context, SpecifiedLP};
 
 /// Custom properties of an element (all inherited).
-pub(crate) type CustomProperties = HashMap<Arc<str>, Arc<[ComponentValue]>>;
+/// Computed custom properties of an element.
+///
+/// Elements inherit all their parent's custom properties, and pages often
+/// define hundreds (design-system tokens on `:root`), so a plain map copied
+/// for every element that declares one made style resolution quadratic in
+/// practice. This map shares an immutable `base` with its ancestors and
+/// keeps its own changes in a small `overlay`, which is folded into a new
+/// base once it grows past [`MAX_OVERLAY`].
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CustomProperties {
+    base: Arc<FxHashMap<Arc<str>, Arc<[ComponentValue]>>>,
+    /// Changes over `base` (`None`: removed).
+    overlay: FxHashMap<Arc<str>, Option<Arc<[ComponentValue]>>>,
+}
+
+/// Most overlay entries before they are folded into a new base.
+const MAX_OVERLAY: usize = 32;
+
+impl CustomProperties {
+    pub(crate) fn get(&self, name: &str) -> Option<&Arc<[ComponentValue]>> {
+        match self.overlay.get(name) {
+            Some(v) => v.as_ref(),
+            None => self.base.get(name),
+        }
+    }
+
+    pub(crate) fn insert(&mut self, name: Arc<str>, value: Arc<[ComponentValue]>) {
+        self.overlay.insert(name, Some(value));
+    }
+
+    pub(crate) fn remove(&mut self, name: &str) {
+        if self.base.contains_key(name) {
+            self.overlay.insert(name.into(), None);
+        } else {
+            self.overlay.remove(name);
+        }
+    }
+
+    /// Folds a large overlay into a new shared base.
+    fn compact(&mut self) {
+        if self.overlay.len() <= MAX_OVERLAY {
+            return;
+        }
+        let mut base = (*self.base).clone();
+        for (k, v) in self.overlay.drain() {
+            match v {
+                Some(v) => {
+                    base.insert(k, v);
+                }
+                None => {
+                    base.remove(&k);
+                }
+            }
+        }
+        self.base = Arc::new(base);
+    }
+
+    /// Makes `name` what it is in `parent` (which `self` was cloned from).
+    fn restore(&mut self, parent: &CustomProperties, name: &str) {
+        match parent.overlay.get(name) {
+            Some(v) => {
+                self.overlay.insert(name.into(), v.clone());
+            }
+            None => {
+                self.overlay.remove(name);
+            }
+        }
+    }
+
+    /// Every property (in no particular order).
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&Arc<str>, &Arc<[ComponentValue]>)> {
+        self.base
+            .iter()
+            .filter(|(k, _)| !self.overlay.contains_key(&***k))
+            .chain(
+                self.overlay
+                    .iter()
+                    .filter_map(|(k, v)| Some((k, v.as_ref()?))),
+            )
+    }
+}
 
 /// Maximum number of tokens a single `var()` substitution may produce
 /// (protects against exponential expansion).
@@ -147,7 +228,7 @@ pub(crate) fn compute(
     inputs: &ComputeInputs<'_>,
 ) -> (ComputedValues, Arc<CustomProperties>) {
     // 1. Custom properties.
-    let mut custom_slots: HashMap<&str, CustomSlot<'_>> = HashMap::new();
+    let mut custom_slots: FxHashMap<&str, CustomSlot<'_>> = FxHashMap::default();
     let mut any_custom = false;
     for_each_declaration(blocks, |key, decl| {
         if let PropertyDeclaration::Custom(name, value) = decl {
@@ -173,10 +254,13 @@ pub(crate) fn compute(
         }
     });
     let custom = if any_custom {
-        Arc::new(resolve_custom_properties(
-            &custom_slots,
-            inputs.parent_custom,
-        ))
+        match resolve_custom_properties(&custom_slots, inputs.parent_custom) {
+            Some(c) => Arc::new(c),
+            // Declarations that repeat the inherited values (design-system
+            // tokens re-applied on nested theme containers) share the
+            // parent's map, which also keeps style sharing possible.
+            None => inputs.parent_custom.clone(),
+        }
     } else {
         inputs.parent_custom.clone()
     };
@@ -359,23 +443,33 @@ fn resolve_slot(slot: Slot<'_>, custom: &CustomProperties) -> Option<Resolved> {
 ///
 /// <https://www.w3.org/TR/css-variables-1/#cycles>
 fn resolve_custom_properties(
-    slots: &HashMap<&str, CustomSlot<'_>>,
+    slots: &FxHashMap<&str, CustomSlot<'_>>,
     parent: &CustomProperties,
-) -> CustomProperties {
+) -> Option<CustomProperties> {
+    let same = |a: Option<&Arc<[ComponentValue]>>, b: Option<&Arc<[ComponentValue]>>| match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || **a == **b,
+        (None, None) => true,
+        _ => false,
+    };
+    let mut changed = false;
     let mut out: CustomProperties = parent.clone();
-    let mut pending: HashMap<Arc<str>, Arc<[ComponentValue]>> = HashMap::new();
+    let mut pending: FxHashMap<Arc<str>, Arc<[ComponentValue]>> = FxHashMap::default();
     for (&name, slot) in slots {
         let name: Arc<str> = name.into();
         match slot {
             CustomSlot::Won(CustomValue::Tokens(t)) => {
                 if crate::input::contains_var(t) {
                     pending.insert(name, t.clone());
-                } else {
+                } else if !same(parent.get(&name), Some(t)) {
                     out.insert(name, t.clone());
+                    changed = true;
                 }
             }
-            CustomSlot::Won(CustomValue::CssWide(CssWide::Initial)) => {
+            CustomSlot::Won(CustomValue::CssWide(CssWide::Initial))
+                if parent.get(&name).is_some() =>
+            {
                 out.remove(&name);
+                changed = true;
             }
             // `inherit`, `unset` (custom properties inherit) and reverted
             // properties keep the inherited value.
@@ -383,7 +477,8 @@ fn resolve_custom_properties(
         }
     }
     if pending.is_empty() {
-        return out;
+        out.compact();
+        return changed.then_some(out);
     }
     // Remove pending names so lookups during resolution see only resolved
     // or inherited values; then resolve each with DFS for cycles.
@@ -395,12 +490,12 @@ fn resolve_custom_properties(
         Visiting,
         Done,
     }
-    let mut state: HashMap<Arc<str>, State> = HashMap::new();
+    let mut state: FxHashMap<Arc<str>, State> = FxHashMap::default();
     fn visit(
         name: &Arc<str>,
-        pending: &HashMap<Arc<str>, Arc<[ComponentValue]>>,
+        pending: &FxHashMap<Arc<str>, Arc<[ComponentValue]>>,
         out: &mut CustomProperties,
-        state: &mut HashMap<Arc<str>, State>,
+        state: &mut FxHashMap<Arc<str>, State>,
         depth: u32,
     ) {
         match state.get(name) {
@@ -443,7 +538,15 @@ fn resolve_custom_properties(
     }
     // Properties in a cycle were not inserted; properties referencing them
     // without a fallback failed substitution and were not inserted either.
-    out
+    for name in &names {
+        if same(out.get(name), parent.get(name)) {
+            out.restore(parent, name);
+        } else {
+            changed = true;
+        }
+    }
+    out.compact();
+    changed.then_some(out)
 }
 
 fn collect_var_names(values: &[ComponentValue], out: &mut Vec<Arc<str>>) {
