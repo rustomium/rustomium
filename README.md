@@ -115,7 +115,7 @@ Both are pre-releases (`0.1.0-alpha.1`) and not on crates.io yet. Maintainers re
 .\packaging\package-all.ps1
 ```
 
-The browser app has its own version (`0.1.0-alpha.5`, in `apps/browser/Cargo.toml`); pushing a tag `rustomium-v<version>` builds all packages in CI and creates a draft GitHub Release (see [Releasing](packaging/README.md#releasing)). The Windows build needs no runtime (static C runtime), is a GUI-subsystem program (use `rustomium-cli.exe` for scripted command-line use), and falls back from the GPU to WARP or CPU rendering on machines without a usable GPU (`--disable-gpu` forces the CPU).
+The browser app has its own version (`0.1.0-alpha.5`, in `apps/browser/Cargo.toml`); pushing a tag `rustomium-v<version>` builds all packages in CI and creates a draft GitHub Release, unless a draft with the packages already exists (see [Releasing](packaging/README.md#releasing)). The Windows build needs no runtime (static C runtime), is a GUI-subsystem program (use `rustomium-cli.exe` for scripted command-line use), and falls back from the GPU to WARP or CPU rendering on machines without a usable GPU (`--disable-gpu` forces the CPU).
 
 ## Testbench
 

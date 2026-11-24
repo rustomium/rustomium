@@ -4,6 +4,9 @@ name: Release (rustOmium app)
 # creates a *draft* GitHub Release with them and SHA256SUMS.txt; a maintainer
 # reviews the draft and publishes it (packaging/README.md, "Releasing").
 # workflow_dispatch builds the packages as workflow artifacts only (no release).
+# If a release for the tag already has packages attached (a maintainer built
+# them locally with packaging/package-all.ps1 and created the draft), only the
+# version check runs.
 
 on:
   push:
@@ -21,9 +24,27 @@ jobs:
   version:
     name: check version
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # draft releases are only visible with write access
     outputs:
       version: ${{ steps.v.outputs.version }}
+      prebuilt: ${{ steps.prebuilt.outputs.prebuilt }}
     steps:
+      - name: Is the release already packaged?
+        id: prebuilt
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          prebuilt=false
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            assets="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets | length' 2>/dev/null || echo 0)"
+            if [ "${assets:-0}" -gt 0 ]; then
+              echo "release $GITHUB_REF_NAME already has $assets assets; not building"
+              prebuilt=true
+            fi
+          fi
+          echo "prebuilt=$prebuilt" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
       - name: Install pinned toolchain
         run: rustup toolchain install
@@ -42,6 +63,7 @@ jobs:
   windows:
     name: Windows portable ZIP + installer
     needs: version
+    if: needs.version.outputs.prebuilt != 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -63,6 +85,7 @@ jobs:
   linux:
     name: Linux AppImage (glibc >= 2.31)
     needs: version
+    if: needs.version.outputs.prebuilt != 'true'
     runs-on: ubuntu-22.04
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target

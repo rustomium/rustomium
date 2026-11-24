@@ -1,10 +1,21 @@
 name: CI
 
+# Runs on pull requests, weekly and on demand, not on every push to main
+# (Actions minutes are limited; maintainers run `cargo xtask ci` and the
+# conformance suites locally before pushing). Pull requests build and test on
+# Linux and Windows (Dependabot's on Linux only, without the conformance
+# suites); the weekly and manual runs add macOS, and manual runs can also
+# build the release packages.
 on:
-  push:
-    branches: [main]
   pull_request:
+  schedule:
+    - cron: "23 3 * * 1"
   workflow_dispatch:
+    inputs:
+      packages:
+        description: "Also build the release packages"
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -33,8 +44,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Tier 1: Windows, Linux. Tier 2: macOS (PLT-001..003).
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        # Tier 1: Windows, Linux. Tier 2: macOS (PLT-001..003), weekly and on
+        # demand only (a macOS minute costs ten Linux minutes).
+        os: ${{ fromJSON(github.event_name != 'pull_request' && '["windows-latest","ubuntu-latest","macos-latest"]' || github.actor == 'dependabot[bot]' && '["ubuntu-latest"]' || '["windows-latest","ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     env:
       # Full debug info for ~100 test binaries fills the runner's disk (the
@@ -94,6 +106,7 @@ jobs:
 
   conformance:
     name: conformance (test262, html5lib)
+    if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -147,11 +160,13 @@ jobs:
           command: check
           arguments: --all-features
 
-  # Release packages (packaging/README.md). Not on PRs: release builds are slow.
+  # Release packages (packaging/README.md). Manual runs only, when asked for:
+  # release builds are slow, and releases are packaged by the release workflow
+  # or locally (packaging/package-all.ps1).
   # The AppImage targets glibc 2.31 (cargo-zigbuild; build-appimage.sh default).
   package-linux:
     name: package (AppImage, ubuntu-22.04)
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'workflow_dispatch' && inputs.packages
     runs-on: ubuntu-22.04
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
@@ -170,7 +185,7 @@ jobs:
 
   package-windows:
     name: package (Windows portable + installer)
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'workflow_dispatch' && inputs.packages
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

@@ -194,7 +194,11 @@ App releases are separate from the oxide-js crate releases (`release.yml`, tags
    DLL import check and smoke tests) and the AppImage on `ubuntu-22.04`
    (`build-appimage.sh`), computes `SHA256SUMS.txt`, and creates a **draft** GitHub Release
    (marked as a pre-release for versions with a `-` suffix) with the four files, using
-   `GITHUB_TOKEN` (`contents: write`).
+   `GITHUB_TOKEN` (`contents: write`). To save Actions minutes, build locally instead
+   (step 2) and create the draft *before* pushing the tag, with
+   `gh release create <tag> <files> SHA256SUMS.txt --draft --prerelease --target <commit>`
+   (a draft does not create the tag): when the tag's release already has assets, the
+   workflow only checks the version.
 5. Review the draft on GitHub (download and try the artifacts, edit the notes), then
    publish it.
 

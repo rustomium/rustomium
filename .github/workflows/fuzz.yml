@@ -1,6 +1,6 @@
 name: Fuzz
 
-# SEC-005: short smoke runs on PRs that touch fuzzed code, longer runs nightly.
+# SEC-005: short smoke runs on PRs that touch fuzzed code, longer runs weekly.
 on:
   pull_request:
     paths:
@@ -9,7 +9,7 @@ on:
       - "crates/engine/html-parser/**"
       - "crates/js/**"
   schedule:
-    - cron: "17 2 * * *"
+    - cron: "17 2 * * 1"
   workflow_dispatch:
     inputs:
       seconds:
