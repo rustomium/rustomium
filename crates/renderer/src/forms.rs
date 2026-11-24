@@ -90,6 +90,9 @@ pub(crate) struct UiState {
     /// The focus of a page without scripts (the source of truth there;
     /// [`UiState::focused`] mirrors it after a sync).
     pub(crate) static_focus: Option<NodeId>,
+    /// The `<video controls>` the pointer left, and until when its control
+    /// bar keeps showing.
+    pub(crate) media_linger: Option<(NodeId, Instant)>,
 }
 
 impl Default for UiState {
@@ -106,6 +109,7 @@ impl Default for UiState {
             painted_caret: None,
             reported_takes_keys: false,
             static_focus: None,
+            media_linger: None,
         }
     }
 }
@@ -229,6 +233,10 @@ pub(crate) fn measure_widgets(
         let Some(w) = widget::widget_for(dom, n) else {
             continue;
         };
+        // `<video controls>` lays out as a video; its bar is painted over it.
+        if widget::is_video_controls(dom, n) {
+            continue;
+        }
         let Some(es) = styles.element_styles(n) else {
             continue;
         };
@@ -244,14 +252,32 @@ pub(crate) fn measure_widgets(
     out
 }
 
-/// The layout hooks: image sizes from the engine plus widget sizes.
+/// The layout hooks: image sizes from the engine plus widget sizes and
+/// the natural sizes of videos.
 pub(crate) struct LayoutHooks<'a> {
     pub(crate) base: &'a dyn IntrinsicSizes,
     pub(crate) widgets: &'a HashMap<NodeId, WidgetSize>,
+    pub(crate) dom: &'a Dom,
 }
 
 impl IntrinsicSizes for LayoutHooks<'_> {
     fn natural_dimensions(&self, node: NodeId) -> Option<rustomium_layout::NaturalDimensions> {
+        // A `<video>` (HTML §4.8.8): the poster frame's size while it
+        // shows the poster (the engine's image for it), else the video's,
+        // else none (300×150).
+        if let Some(ui) = video_ui(self.dom, node) {
+            let poster = self.base.natural_dimensions(node);
+            let video = (ui.video.0 > 0 && ui.video.1 > 0).then(|| {
+                rustomium_layout::NaturalDimensions::from_size(Size::new(
+                    ui.video.0 as f32,
+                    ui.video.1 as f32,
+                ))
+            });
+            return match (poster, video) {
+                (Some(p), _) if ui.poster => Some(p),
+                (p, v) => v.or(p),
+            };
+        }
         self.base.natural_dimensions(node)
     }
 
@@ -261,6 +287,37 @@ impl IntrinsicSizes for LayoutHooks<'_> {
     fn widget(&self, node: NodeId) -> Option<WidgetSize> {
         self.widgets.get(&node).copied()
     }
+}
+
+// ------------------------------------------------------------ videos
+
+/// The media state of `node` if it is a `<video>` whose element runs in
+/// a script realm (without scripts, a video shows its poster only).
+pub(crate) fn video_ui(dom: &Dom, node: NodeId) -> Option<rustomium_dom::forms::MediaUi> {
+    if !dom.is_html_element(node, "video") {
+        return None;
+    }
+    dom.control_state(node).and_then(|s| s.media)
+}
+
+/// How the `<video>` `node` paints (for [`rustomium_paint::ImageProvider`]).
+pub(crate) fn video_paint(dom: &Dom, node: NodeId) -> Option<rustomium_paint::VideoPaint> {
+    if !dom.is_html_element(node, "video") {
+        return None;
+    }
+    let ui = dom.control_state(node).and_then(|s| s.media);
+    Some(match ui {
+        Some(ui) => rustomium_paint::VideoPaint {
+            player: ui.player,
+            natural: ui.video,
+            poster: ui.poster,
+        },
+        None => rustomium_paint::VideoPaint {
+            player: 0,
+            natural: (0, 0),
+            poster: true,
+        },
+    })
 }
 
 // ------------------------------------------------------------ paint hook
@@ -308,8 +365,16 @@ pub(crate) fn paint_state(ui: &UiState, base: &ElementState, prefers_dark: bool)
         active: base.active,
         open_select: ui.popup.as_ref().map(|p| p.select),
         prefers_dark,
+        media_linger: ui
+            .media_linger
+            .filter(|&(_, until)| Instant::now() < until)
+            .map(|(n, _)| n),
     }
 }
+
+/// How long a playing video's control bar keeps showing after the pointer
+/// left it.
+pub(crate) const MEDIA_LINGER: Duration = Duration::from_secs(2);
 
 // ------------------------------------------------------------ geometry
 

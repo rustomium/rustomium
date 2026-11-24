@@ -498,6 +498,15 @@ impl ViewHost for RendererView {
             .push(MediaOp::Destroy(element));
     }
 
+    fn media_grab_frame(
+        &self,
+        element: u64,
+        request: u64,
+        timeout: std::time::Duration,
+    ) -> Option<(u64, Option<rustomium_media::protocol::GrabbedFrame>)> {
+        crate::renderer::grab_frame_blocking(element, request, timeout)
+    }
+
     fn autoplay_allowed(&self, origin: &str) -> bool {
         crate::renderer::autoplay_unrestricted()
             || self.outbox.borrow().sticky_activation

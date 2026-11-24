@@ -49,6 +49,13 @@ default = ["media"]
 # native codec/OS decoder code (`rustomium-media-native`). Without it media
 # processes still run, with the null audio sink and no OS decoders.
 media = ["rustomium-media/cpal", "rustomium-media/native"]
+# rav1d's x86-64 assembly (AV1, 3-5x faster). Needs nasm (the `NASM`
+# environment variable or PATH): rav1d's build script fails without it,
+# so this is opt-in; release builds enable it. libvpx uses nasm
+# automatically when it is found and falls back to C with a warning.
+media-asm = ["media", "rustomium-media/asm"]
+# Force the plain C libvpx build even when nasm is available.
+media-no-asm = ["media", "rustomium-media/no-asm"]
 
 [target.'cfg(windows)'.dependencies]
 # Console attachment and message boxes for the GUI-subsystem executable (src/console.rs).

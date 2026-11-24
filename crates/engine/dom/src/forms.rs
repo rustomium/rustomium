@@ -94,8 +94,11 @@ pub struct SelectedFile {
     pub data: Arc<[u8]>,
 }
 
-/// What a media element's controls show (`<audio controls>`): a copy of
+/// What a media element's controls show (`<audio controls>`,
+/// `<video controls>`) and how a `<video>` paints and lays out: a copy of
 /// the element's state that the bindings keep current, for painting.
+/// Without `controls` only the video fields (and `paused`) are kept
+/// current, so playback does not change the DOM every `timeupdate`.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct MediaUi {
     /// `paused`.
@@ -113,6 +116,14 @@ pub struct MediaUi {
     pub buffered_end: f64,
     /// The element has an error.
     pub error: bool,
+    /// `<video>`: the player showing its frames (the renderer's player key;
+    /// 0: none yet).
+    pub player: u64,
+    /// `<video>`: `videoWidth` × `videoHeight` ((0, 0): not known).
+    pub video: (u32, u32),
+    /// `<video>`: the element represents its poster frame (HTML's show
+    /// poster flag, or no frame yet).
+    pub poster: bool,
 }
 
 /// The internal slots of one form-associated element.
@@ -144,6 +155,9 @@ pub struct ControlState {
     pub files_version: u64,
     /// A media element's state for its controls.
     pub media: Option<MediaUi>,
+    /// A `<video>`'s text track cues shown now, as plain text lines (the
+    /// active cues of its showing subtitles and captions, in order).
+    pub captions: Vec<String>,
 }
 
 /// Per-element form state, keyed by node (boxed so that DOMs without

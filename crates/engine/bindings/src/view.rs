@@ -381,6 +381,18 @@ pub trait ViewHost: std::fmt::Debug {
     }
     /// The media element `element` is gone: end its player.
     fn media_destroy(&self, _element: u64) {}
+    /// Asks element `element`'s player for its current video frame
+    /// (`GrabFrame` with id `request`) and waits at most `timeout` for the
+    /// answer: `(load, frame)`. `None`: no player, no media process, or no
+    /// answer in time (a late answer arrives as an ordinary player event).
+    fn media_grab_frame(
+        &self,
+        _element: u64,
+        _request: u64,
+        _timeout: std::time::Duration,
+    ) -> Option<(u64, Option<rustomium_media::protocol::GrabbedFrame>)> {
+        None
+    }
     /// Whether media of the top-level document at `origin` may play with
     /// sound without a new user gesture (autoplay policy, D13): the page
     /// had a user gesture, or the user allowed the site.

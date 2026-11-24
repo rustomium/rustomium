@@ -846,8 +846,8 @@ fn n_measure(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 
 // ------------------------------------------------------------ images
 
-/// A drawable source: a canvas bitmap handle, an `ImageBitmap` handle or
-/// an `<img>` element.
+/// A drawable source: a canvas bitmap handle, an `ImageBitmap` handle, an
+/// `<img>` element or a `<video>` element (its current frame).
 fn source_image(vm: &Vm, v: &Value) -> Option<CanvasImage> {
     if let Some(ctx) = ctx_of(vm, v) {
         return ctx.borrow_mut().as_canvas_image();
@@ -856,6 +856,13 @@ fn source_image(vm: &Vm, v: &Value) -> Option<CanvasImage> {
         return b;
     }
     let node = crate::rt::wrap::node_of_value(vm, v)?;
+    if crate::state::env(vm)
+        .dom
+        .borrow()
+        .is_html_element(node, "video")
+    {
+        return crate::media::video_frame(vm, node);
+    }
     let host = crate::view::host_of(vm)?;
     let image = crate::view::image_data_now(vm, &*host, node)?;
     CanvasImage::from_image(&image)
@@ -863,10 +870,22 @@ fn source_image(vm: &Vm, v: &Value) -> Option<CanvasImage> {
 
 /// `N.sourceInfo(source)` → `[state, width, height]`: state 0 not ready
 /// (nothing is drawn), 1 usable, 2 broken (`InvalidStateError`), for
-/// `<img>` elements, bitmaps and canvas handles; a fourth element tells
-/// whether an image is origin-clean (CORS-same-origin).
+/// `<img>` and `<video>` elements, bitmaps and canvas handles; a fourth
+/// element tells whether an image or video is origin-clean
+/// (CORS-same-origin).
 fn n_source_info(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let v = c.arg(0);
+    if let Some(node) = crate::rt::wrap::node_of_value(vm, &v)
+        && let Some((usable, w, h, clean)) = crate::media::video_source_info(vm, node)
+    {
+        let arr = vm.new_array(vec![
+            Value::Number(if usable { 1.0 } else { 0.0 }),
+            Value::Number(f64::from(w)),
+            Value::Number(f64::from(h)),
+            Value::Bool(clean),
+        ]);
+        return Ok(Value::Object(arr));
+    }
     let (state, w, h) = if let Some(ctx) = ctx_of(vm, &v) {
         let ctx = ctx.borrow();
         (1.0, f64::from(ctx.width()), f64::from(ctx.height()))

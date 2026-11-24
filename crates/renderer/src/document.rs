@@ -1157,6 +1157,32 @@ impl Document {
                             });
                         }
                     }
+                    // A `<video>`'s poster frame (shown until playback
+                    // starts; its size is the video's natural size until
+                    // then).
+                    "video" => {
+                        if let Some(poster) = e
+                            .attribute("poster")
+                            .map(str::trim)
+                            .filter(|p| !p.is_empty())
+                        {
+                            let mut url = poster.to_owned();
+                            if dom.node_document(n) != document
+                                && let Ok(u) = self.base_of(dom, n).join(&url)
+                            {
+                                url = u.href();
+                            }
+                            if previous != Some(&url) {
+                                seen_now.push((n, url.clone()));
+                                found.push(Found::Image {
+                                    node: n,
+                                    url,
+                                    density: 1.0,
+                                    cors: rustomium_script::CorsSetting::NoCors,
+                                });
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1322,7 +1348,8 @@ impl Document {
         }
         self.with_page(|p| {
             for (node, ty) in events {
-                if p.with_dom(|dom, _| dom.contains(node)) {
+                // (A `<video>`'s poster fires nothing.)
+                if p.with_dom(|dom, _| dom.contains(node) && !dom.is_html_element(node, "video")) {
                     p.dispatch_simple_event(node, ty, false);
                 }
             }

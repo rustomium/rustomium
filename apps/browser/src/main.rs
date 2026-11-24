@@ -20,6 +20,7 @@ mod passwords;
 mod process;
 mod profile;
 mod tab;
+mod video;
 mod window;
 
 use std::process::ExitCode;

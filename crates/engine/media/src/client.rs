@@ -199,6 +199,14 @@ impl MediaClient {
         self.keys.contains(&key)
     }
 
+    /// The player of element `element`, once the browser created it.
+    pub fn player_of(&self, element: u64) -> Option<PlayerKey> {
+        match self.slots.get(&element)? {
+            Slot::Ready(key) => Some(*key),
+            Slot::Requested { .. } | Slot::Refused => None,
+        }
+    }
+
     /// Whether the renderer has a link to its media process.
     pub fn is_connected(&self) -> bool {
         self.sender.is_some()
@@ -207,6 +215,13 @@ impl MediaClient {
     /// Sends a command to the media process; `false` without a link.
     pub fn send_raw(&self, msg: RendererToMedia) -> bool {
         self.sender.as_ref().is_some_and(|s| s.send(msg).is_ok())
+    }
+
+    /// A sender to the media process (`None` without a link), for
+    /// commands sent from elsewhere on the renderer's thread (a blocking
+    /// frame grab for `drawImage(video)`).
+    pub fn sender(&self) -> Option<rustomium_ipc::Sender<RendererToMedia>> {
+        self.sender.clone()
     }
 
     /// Same as [`MediaClient::send_raw`] (M0 name).
@@ -248,6 +263,7 @@ impl MediaClient {
             },
             Command::Preload(preload) => RendererToMedia::SetPreload { key, preload },
             Command::Loop(looping) => RendererToMedia::SetLoop { key, looping },
+            Command::GrabFrame(request) => RendererToMedia::GrabFrame { key, request },
         };
         // Commands the media process would reject (an over-long URL) are
         // not sent at all: the element's load then never progresses, as
@@ -269,6 +285,8 @@ impl MediaClient {
                 self.send_cmd(key, cmd, params);
                 None
             }
+            // A frame grab is for the frame shown now: not queued.
+            Some(Slot::Requested { .. }) if matches!(cmd, Command::GrabFrame(_)) => None,
             Some(Slot::Requested { queue, .. }) => {
                 queue.push((cmd, params.clone()));
                 None

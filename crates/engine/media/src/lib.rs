@@ -13,14 +13,21 @@
 //! - [`audio`]: the browser's audio service (mixer, device or null sink,
 //!   per-tab gain and mute).
 //!
+//! Milestones M1 and M2 play media: [`player`] (audio through symphonia
+//! and libopus; WebM/MP4 video with VP8, VP9 and AV1 through our
+//! [`demux`]ers and the bundled decoders, feature `native`), [`element`]
+//! (the `HTMLMediaElement` state machine).
+//!
 //! All FFI (codecs, OS media frameworks, audio devices aside) lives in
 //! `rustomium-media-native`; this crate forbids `unsafe`.
 
 #![forbid(unsafe_code)]
 
 pub mod audio;
+mod av;
 pub mod client;
 pub mod decode;
+pub mod demux;
 pub mod element;
 pub mod host;
 pub mod player;
@@ -28,6 +35,7 @@ pub mod process;
 pub mod protocol;
 pub mod ring;
 pub mod source;
+pub mod webvtt;
 
 pub use audio::{AUDIO_SINK_ENV, AudioConfig, AudioService, AudioStats, SinkChoice, StreamId};
 pub use client::MediaClient;

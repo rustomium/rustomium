@@ -313,6 +313,27 @@ pub enum DisplayItem {
         /// Destination rectangle.
         dest: Rect,
     },
+    /// A video player's current frame (docs/design-media.md §5.3): the
+    /// browser's compositor puts the newest due frame of `player` here at
+    /// present time, so a playing video needs no new display list per
+    /// frame. `src` is the part of the frame shown (in frame pixels of a
+    /// frame scaled to `natural`), `dest` where it goes; nothing is drawn
+    /// before the player has a frame (the renderer paints the poster or
+    /// black underneath).
+    Video {
+        /// The player (a `PlayerKey` the browser allocated for this
+        /// renderer; validated when the list is decoded).
+        player: u64,
+        /// Destination rectangle.
+        dest: Rect,
+        /// Source rectangle in the coordinate space of a frame of
+        /// `natural` size.
+        src: Rect,
+        /// The video's natural size the renderer laid out with.
+        natural: (u32, u32),
+        /// Sampling.
+        smoothing: ImageSmoothing,
+    },
     /// An image tiled over `area`: one copy is scaled into `tile`, and
     /// copies repeat from there (CSS background tiling). Along an axis where
     /// `area` lies within `tile` the image is not repeated, so its edge
@@ -440,6 +461,43 @@ impl DisplayList {
         })
     }
 
+    /// Whether `other` draws exactly what this list draws (like `==`, but
+    /// nested lists that are the same allocation are not compared item by
+    /// item: cheap for the browser UI's list embedding an unchanged page).
+    pub fn same_as(&self, other: &DisplayList) -> bool {
+        self.depth == other.depth
+            && self.items.len() == other.items.len()
+            && self
+                .items
+                .iter()
+                .zip(&other.items)
+                .all(|(a, b)| match (a, b) {
+                    (DisplayItem::List(a), DisplayItem::List(b)) => {
+                        Arc::ptr_eq(a, b) || a.same_as(b)
+                    }
+                    (a, b) => a == b,
+                })
+    }
+
+    /// The players of the [`DisplayItem::Video`] items, nested lists
+    /// included, each once, in painting order.
+    pub fn video_players(&self) -> Vec<u64> {
+        fn walk(list: &DisplayList, out: &mut Vec<u64>, nesting: usize) {
+            for item in &list.items {
+                match item {
+                    DisplayItem::Video { player, .. } if !out.contains(player) => {
+                        out.push(*player);
+                    }
+                    DisplayItem::List(l) if nesting < 8 => walk(l, out, nesting + 1),
+                    _ => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, &mut out, 0);
+        out
+    }
+
     /// Appends all items of `other` (which must be balanced).
     pub fn append(&mut self, other: &DisplayList) {
         assert_eq!(other.depth, 0, "appended display list must be balanced");
@@ -534,6 +592,24 @@ impl DisplayList {
     /// Draws an image scaled into `dest`.
     pub fn image(&mut self, image: Image, dest: Rect) {
         self.push(DisplayItem::Image { image, dest });
+    }
+
+    /// Draws a video player's current frame (see [`DisplayItem::Video`]).
+    pub fn video(
+        &mut self,
+        player: u64,
+        dest: Rect,
+        src: Rect,
+        natural: (u32, u32),
+        smoothing: ImageSmoothing,
+    ) {
+        self.push(DisplayItem::Video {
+            player,
+            dest,
+            src,
+            natural,
+            smoothing,
+        });
     }
 
     /// Tiles an image over `area` (see [`DisplayItem::TiledImage`]).

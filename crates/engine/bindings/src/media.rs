@@ -1,5 +1,5 @@
-//! `HTMLMediaElement` for `<audio>`, `<video>` (audio only until M2) and
-//! `new Audio()` (docs/design-media.md, milestone M1).
+//! `HTMLMediaElement` for `<audio>`, `<video>` and `new Audio()`
+//! (docs/design-media.md, milestones M1 and M2).
 //!
 //! The spec's algorithms are the state machine in
 //! [`rustomium_media::element`]; this module runs it for each element of
@@ -10,21 +10,58 @@
 //! ([`crate::ViewHost::media_command`]) and feeds the player's events back
 //! ([`deliver`]). The script-facing API is JavaScript ([`MEDIA_PRELUDE`]).
 //!
+//! A `<video>`'s natural size, poster state and player key are copied into
+//! the DOM ([`rustomium_dom::forms::MediaUi`]) for layout and painting:
+//! the renderer paints a video item for the player, and the browser's
+//! compositor puts the frames there.
+//!
 //! Elements stay alive while they may play (HTML: a media element that is
 //! potentially playing is not garbage-collected); a collected one's
 //! player is destroyed. Autoplay (D13): allowed when muted, after a user
 //! gesture on the page, or for sites the user allowed
 //! ([`crate::ViewHost::autoplay_allowed`]); otherwise `play()` rejects with
 //! `NotAllowedError`.
+//!
+//! **Canvas reads** (`drawImage(video)`, `createImageBitmap(video)`,
+//! `createPattern(video)`): the frame lives in the media process, which
+//! answers `GrabFrame` with the presented frame as RGBA. Each element keeps
+//! its last grabbed frame, converted once per presentation time and scaled
+//! to `videoWidth` × `videoHeight` when the media process sent it smaller. A frame grabbed while the element is
+//! paused (and nothing moved since) is current until the next time change
+//! or seek, so repeated draws cost nothing. Without a current frame, a draw
+//! asks for one and waits for it at most [`GRAB_WAIT`]
+//! ([`crate::ViewHost::media_grab_frame`]: the answer is taken off the
+//! media link by another thread, so the wait cannot deadlock); a late
+//! answer still lands in the cache. While the video plays, draws use the
+//! cached frame and ask for a newer one without waiting, and every time
+//! update of a video that was drawn refreshes it, so the frame drawn trails
+//! the screen by at most one grab.
+//!
+//! **Tainting**: a video is origin-clean when it was fetched in CORS mode
+//! (`crossorigin`: the media fetch fails if CORS fails), or its URL is a
+//! `data:` URL or has the document's origin. Redirects are not seen here
+//! (the media process follows them): a same-origin URL redirected to
+//! another origin without CORS counts as clean.
+//!
+//! **Text tracks** (`<track>`, `TextTrack`, `VTTCue`): the objects are
+//! JavaScript (media.js); this module parses WebVTT for them
+//! ([`rustomium_media::webvtt`]), runs "time marches on"
+//! ([`crate::text_tracks`]) and tells them when the playback position
+//! changed or `<track>` children came or went. The plain text of the
+//! active cues of showing subtitles and captions is copied into the DOM
+//! ([`rustomium_dom::forms::ControlState::captions`]), from which the
+//! engine paints it over the video.
 
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
+use std::time::Duration;
 
 use oxide_js::vm::{CallCtx, JsResult, PropertyKey, Value, Vm};
+use rustomium_canvas::{CanvasImage, CompositeOp, Context2d};
 use rustomium_dom::NodeId;
 use rustomium_media::client::LoadParams;
 use rustomium_media::element::{Action, Attributes, Candidate, Candidates, MediaElement};
-use rustomium_media::protocol::{CorsMode, Preload};
+use rustomium_media::protocol::{CorsMode, GrabbedFrame, Preload, ReadyState};
 
 pub use rustomium_media::client::LoadParams as MediaLoadParams;
 pub use rustomium_media::element::Command as MediaCommand;
@@ -39,6 +76,42 @@ thread_local! {
     /// Element ids are unique in the renderer (its media client routes by
     /// them across documents).
     static NEXT_ELEMENT: Cell<u64> = const { Cell::new(1) };
+    /// Frame grab request ids (increasing: older answers are dropped).
+    static NEXT_GRAB: Cell<u64> = const { Cell::new(1) };
+}
+
+/// How long a canvas read waits for a frame it has none of.
+pub const GRAB_WAIT: Duration = Duration::from_millis(10);
+
+/// A grab older than this (event-loop ms) is given up and asked again.
+const GRAB_EXPIRY_MS: f64 = 1000.0;
+
+fn next_grab() -> u64 {
+    NEXT_GRAB.with(|n| {
+        let id = n.get();
+        n.set(id + 1);
+        id
+    })
+}
+
+/// The last video frame grabbed for canvas reads.
+struct Frame {
+    load: u64,
+    pts_us: i64,
+    /// `None`: the player had no frame.
+    image: Option<CanvasImage>,
+    /// Still the presented frame (grabbed while paused, nothing moved).
+    fresh: bool,
+}
+
+/// A grab on its way.
+#[derive(Clone, Copy)]
+struct Grab {
+    request: u64,
+    /// When it was sent (event-loop ms).
+    sent: f64,
+    /// [`Entry::epoch`] when it was sent.
+    epoch: u64,
 }
 
 struct Entry {
@@ -49,6 +122,24 @@ struct Entry {
     sources: Vec<NodeId>,
     /// `<source>` children last seen (to notice new ones).
     sources_seen: usize,
+    /// The player's key (0: none yet), for painting a `<video>`.
+    player: u64,
+    /// The last grabbed frame.
+    frame: Option<Frame>,
+    /// The grab on its way.
+    grab: Option<Grab>,
+    /// The newest grab answer taken.
+    answered: u64,
+    /// Bumped whenever the presented frame may have changed.
+    epoch: u64,
+    /// Scripts drew the video into a canvas: keep its frame current.
+    canvas_reader: bool,
+    /// media.js has text tracks for the element (time changes are told).
+    has_tracks: bool,
+    /// The `<track>` children last told to media.js.
+    tracks: Vec<NodeId>,
+    /// The cue text shown (see [`sync_captions`]).
+    captions: Vec<String>,
 }
 
 /// The media elements of one realm (in [`crate::Env`]).
@@ -64,6 +155,11 @@ pub struct MediaRegistry {
     next_promise: u64,
     /// The native function the queued tasks run.
     runner: Option<Value>,
+    /// The function the controls' fullscreen button calls with the element
+    /// (media.js: `requestFullscreen()` / `exitFullscreen()`).
+    fullscreen: Option<Value>,
+    /// media.js's text track hook: `(kind, node, arg)` (see [`TrackHook`]).
+    track_hook: Option<Value>,
 }
 
 impl std::fmt::Debug for MediaRegistry {
@@ -87,6 +183,12 @@ pub(crate) fn trace_roots(env: &crate::Env, marker: &mut oxide_js::vm::GcMarker<
     }
     if let Some(r) = &reg.runner {
         marker.mark(r);
+    }
+    if let Some(f) = &reg.fullscreen {
+        marker.mark(f);
+    }
+    if let Some(f) = &reg.track_hook {
+        marker.mark(f);
     }
     for (node, e) in &reg.elements {
         if e.state.busy() {
@@ -137,6 +239,15 @@ fn ensure(vm: &mut Vm, el: NodeId) -> Option<u64> {
             connected,
             sources: Vec::new(),
             sources_seen: 0,
+            player: 0,
+            frame: None,
+            grab: None,
+            answered: 0,
+            epoch: 0,
+            canvas_reader: false,
+            has_tracks: false,
+            tracks: Vec::new(),
+            captions: Vec::new(),
         },
     );
     reg.by_id.insert(id, el);
@@ -297,45 +408,102 @@ fn queue(vm: &mut Vm, el: NodeId, action: Action) {
 }
 
 /// Copies the element's state into the DOM for its controls
-/// (`<audio controls>` is painted by the engine).
+/// (`<audio controls>`, `<video controls>`, painted by the engine) and,
+/// for a `<video>`, its natural size, poster state and player (layout and
+/// painting). Without controls only what a video paints is copied, so
+/// that playback does not change the DOM at every `timeupdate`.
 fn sync_ui(vm: &mut Vm, el: NodeId) {
     let env = env(vm);
     let t = env.state.borrow().now;
+    let (controls, video) = {
+        let dom = env.dom.borrow();
+        if !dom.contains(el) {
+            return;
+        }
+        (
+            dom.has_attribute(el, "controls"),
+            dom.is_html_element(el, "video"),
+        )
+    };
+    if !controls && !video {
+        return;
+    }
     let ui = {
         let reg = env.media.borrow();
         let Some(e) = reg.elements.get(&el) else {
             return;
         };
         let s = &e.state;
-        let now = s.current_time(t);
-        let buffered_end = s
-            .buffered()
-            .into_iter()
-            .find(|r| r.0 <= now + 0.01 && now <= r.1 + 0.01)
-            .map_or(0.0, |r| r.1);
-        rustomium_dom::forms::MediaUi {
+        let mut ui = rustomium_dom::forms::MediaUi {
             paused: s.paused(),
-            current_time: now,
-            duration: s.duration(),
-            volume: s.volume(),
             muted: s.muted(),
-            buffered_end,
-            error: s.error().is_some(),
+            volume: s.volume(),
+            duration: f64::NAN,
+            ..Default::default()
+        };
+        if controls {
+            let now = s.current_time(t);
+            ui.current_time = now;
+            ui.duration = s.duration();
+            ui.buffered_end = s
+                .buffered()
+                .into_iter()
+                .find(|r| r.0 <= now + 0.01 && now <= r.1 + 0.01)
+                .map_or(0.0, |r| r.1);
+            ui.error = s.error().is_some();
         }
+        if video {
+            ui.player = e.player;
+            ui.video = s.video_size();
+            ui.poster = s.shows_poster();
+        }
+        ui
     };
     let mut dom = env.dom.borrow_mut();
-    if !dom.contains(el) || !dom.has_attribute(el, "controls") {
-        return;
+    // (Comparing first: writing bumps the DOM version, which relays out.)
+    let same = dom
+        .control_state(el)
+        .and_then(|c| c.media)
+        .is_some_and(|m| same_ui(&m, &ui));
+    if !same {
+        dom.control_state_mut(el).media = Some(ui);
     }
-    let state = dom.control_state_mut(el);
-    if state.media != Some(ui) {
-        state.media = Some(ui);
-    }
+}
+
+/// `MediaUi` equality with NaN durations equal.
+fn same_ui(a: &rustomium_dom::forms::MediaUi, b: &rustomium_dom::forms::MediaUi) -> bool {
+    let d = |x: f64, y: f64| x == y || (x.is_nan() && y.is_nan());
+    a.paused == b.paused
+        && d(a.current_time, b.current_time)
+        && d(a.duration, b.duration)
+        && a.volume == b.volume
+        && a.muted == b.muted
+        && a.buffered_end == b.buffered_end
+        && a.error == b.error
+        && a.player == b.player
+        && a.video == b.video
+        && a.poster == b.poster
 }
 
 /// Runs the state machine's actions for `el`.
 fn apply(vm: &mut Vm, el: NodeId, actions: Vec<Action>) {
     sync_ui(vm, el);
+    // The playback position changed (or jumped): text tracks follow.
+    let fired = |names: &[&str]| {
+        actions
+            .iter()
+            .any(|a| matches!(a, Action::Fire(n) if names.contains(n)))
+    };
+    let moved = fired(&[
+        "timeupdate",
+        "seeked",
+        "emptied",
+        "play",
+        "pause",
+        "playing",
+        "ended",
+    ]);
+    let jumped = fired(&["seeking", "seeked", "emptied"]);
     for action in actions {
         match action {
             Action::Send(cmd) => {
@@ -348,6 +516,9 @@ fn apply(vm: &mut Vm, el: NodeId, actions: Vec<Action>) {
             Action::FlushTasks => flush(vm, el),
             other => queue(vm, el, other),
         }
+    }
+    if moved {
+        time_changed(vm, el, !jumped);
     }
 }
 
@@ -487,6 +658,11 @@ pub fn attribute_changed(vm: &mut Vm, el: NodeId, local: &str) {
     if !matches!(local, "src" | "autoplay" | "loop" | "preload" | "controls") {
         return;
     }
+    if local == "src" && env(vm).dom.borrow().is_html_element(el, "track") {
+        // A `<track>`'s text track reloads.
+        call_track_hook(vm, TrackHook::SrcChanged, el, Value::Undefined);
+        return;
+    }
     let (media, has_src) = {
         let env = env(vm);
         let dom = env.dom.borrow();
@@ -553,6 +729,7 @@ fn connect(vm: &mut Vm, el: NodeId) {
     if ensure(vm, el).is_none() {
         return;
     }
+    sync_tracks(vm, el);
     let (has_src, sources) = {
         let env = env(vm);
         let dom = env.dom.borrow();
@@ -619,6 +796,10 @@ pub fn connect_media_in(vm: &mut Vm, root: NodeId) {
 /// Elements that left their document pause (HTML: the removing steps,
 /// after a stable state).
 pub fn connected_changed(vm: &mut Vm) {
+    let all: Vec<NodeId> = env(vm).media.borrow().elements.keys().copied().collect();
+    for el in all {
+        sync_tracks(vm, el);
+    }
     let changed: Vec<(NodeId, bool)> = {
         let env = env(vm);
         let dom = env.dom.borrow();
@@ -687,6 +868,32 @@ pub fn deliver(vm: &mut Vm, id: u64, load: u64, event: PlayerEvent) {
     let Some(el) = env(vm).media.borrow().by_id.get(&id).copied() else {
         return;
     };
+    let event = match event {
+        PlayerEvent::FrameGrab { request, frame } => {
+            frame_answer(vm, el, load, request, frame);
+            return;
+        }
+        e => e,
+    };
+    // Whether the presented frame may have changed (and a canvas reader's
+    // frame wants refreshing).
+    let (moves, refresh) = match &event {
+        PlayerEvent::Time { .. }
+        | PlayerEvent::Seeked { .. }
+        | PlayerEvent::Looped
+        | PlayerEvent::VideoSize { .. }
+        | PlayerEvent::ReadyState(_) => (true, true),
+        PlayerEvent::Metadata { .. } | PlayerEvent::Ended | PlayerEvent::Error { .. } => {
+            (true, false)
+        }
+        _ => (false, false),
+    };
+    if moves && let Some(e) = env(vm).media.borrow_mut().elements.get_mut(&el) {
+        e.epoch += 1;
+        if let Some(f) = &mut e.frame {
+            f.fresh = false;
+        }
+    }
     let t = now(vm);
     let allowed_unmuted = autoplay_allowed(vm, false);
     let actions = with_state(vm, el, |s| {
@@ -696,6 +903,288 @@ pub fn deliver(vm: &mut Vm, id: u64, load: u64, event: PlayerEvent) {
         apply(vm, el, a);
     } else {
         sync_ui(vm, el);
+    }
+    if refresh {
+        refresh_frame(vm, el);
+    }
+}
+
+// ------------------------------------------------------------ canvas reads
+
+/// `sourceInfo` of a `<video>` for the canvas: `None` when `node` is not
+/// one; else (usable, width, height, origin-clean). A video is usable from
+/// `HAVE_CURRENT_DATA` with a video track; its size is `videoWidth` ×
+/// `videoHeight`.
+pub(crate) fn video_source_info(vm: &Vm, node: NodeId) -> Option<(bool, u32, u32, bool)> {
+    let env = env(vm);
+    if !env.dom.borrow().is_html_element(node, "video") {
+        return None;
+    }
+    let reg = env.media.borrow();
+    let Some(e) = reg.elements.get(&node) else {
+        return Some((false, 0, 0, true));
+    };
+    let (w, h) = e.state.video_size();
+    let usable = e.state.ready_state() >= ReadyState::CurrentData && w > 0 && h > 0;
+    let src = e.state.current_src().to_owned();
+    drop(reg);
+    Some((usable, w, h, video_origin_clean(vm, node, &src)))
+}
+
+/// Whether `<video>` `node` playing `src` leaves a canvas origin-clean
+/// (see the module documentation).
+fn video_origin_clean(vm: &Vm, node: NodeId, src: &str) -> bool {
+    if env(vm).dom.borrow().has_attribute(node, "crossorigin") {
+        return true;
+    }
+    let Ok(url) = rustomium_url::Url::parse(src) else {
+        return true;
+    };
+    if url.scheme() == "data" {
+        return true;
+    }
+    let doc = top_origin(vm);
+    let origin = url.origin().ascii_serialization();
+    !doc.is_empty() && doc != "null" && origin == doc
+}
+
+/// The frame `drawImage(video)` draws now (see the module documentation):
+/// `None` draws nothing.
+pub(crate) fn video_frame(vm: &Vm, node: NodeId) -> Option<CanvasImage> {
+    let env = env(vm);
+    let t = now(vm);
+    let (id, load, sync) = {
+        let mut reg = env.media.borrow_mut();
+        let e = reg.elements.get_mut(&node)?;
+        let (w, h) = e.state.video_size();
+        if e.state.ready_state() < ReadyState::CurrentData || w == 0 || h == 0 {
+            return None;
+        }
+        e.canvas_reader = true;
+        let load = e.state.load_id();
+        let cached = e.frame.as_ref().filter(|f| f.load == load);
+        let pending = e.grab.is_some_and(|g| t - g.sent < GRAB_EXPIRY_MS);
+        match cached {
+            Some(f) if f.fresh && e.state.paused() && !e.state.seeking() => {
+                return f.image.clone();
+            }
+            // Playing: this frame, and a newer one for the next draw.
+            Some(f) if e.state.potentially_playing() && !e.state.seeking() => {
+                let image = f.image.clone();
+                drop(reg);
+                refresh_frame(vm, node);
+                return image;
+            }
+            // A grab is on its way: use what there is meanwhile.
+            _ if pending => return cached.and_then(|f| f.image.clone()),
+            _ => {}
+        }
+        let request = next_grab();
+        e.grab = Some(Grab {
+            request,
+            sent: t,
+            epoch: e.epoch,
+        });
+        (e.id, load, request)
+    };
+    let answer = crate::view::host_of(vm)?.media_grab_frame(id, sync, GRAB_WAIT);
+    if let Some((l, frame)) = answer {
+        frame_answer(vm, node, l, sync, frame);
+    }
+    let reg = env.media.borrow();
+    reg.elements
+        .get(&node)?
+        .frame
+        .as_ref()
+        .filter(|f| f.load == load)
+        .and_then(|f| f.image.clone())
+}
+
+/// Asks the player of a video that scripts draw for its current frame,
+/// unless a grab is on its way.
+fn refresh_frame(vm: &Vm, el: NodeId) {
+    let t = now(vm);
+    let id = {
+        let env = env(vm);
+        let mut reg = env.media.borrow_mut();
+        let Some(e) = reg.elements.get_mut(&el) else {
+            return;
+        };
+        if !e.canvas_reader
+            || e.state.ready_state() < ReadyState::CurrentData
+            || e.grab.is_some_and(|g| t - g.sent < GRAB_EXPIRY_MS)
+        {
+            return;
+        }
+        let request = next_grab();
+        e.grab = Some(Grab {
+            request,
+            sent: t,
+            epoch: e.epoch,
+        });
+        (e.id, request)
+    };
+    if let Some(host) = crate::view::host_of(vm) {
+        let params = load_params(vm, el);
+        host.media_command(id.0, MediaCommand::GrabFrame(id.1), params);
+    }
+}
+
+/// A grab's answer: the element's new frame.
+fn frame_answer(vm: &Vm, el: NodeId, load: u64, request: u64, frame: Option<GrabbedFrame>) {
+    let env = env(vm);
+    let mut reg = env.media.borrow_mut();
+    let Some(e) = reg.elements.get_mut(&el) else {
+        return;
+    };
+    if load != e.state.load_id() || request <= e.answered {
+        return;
+    }
+    e.answered = request;
+    let mut fresh = e.state.paused() && !e.state.seeking();
+    match e.grab {
+        Some(g) if g.request == request => {
+            fresh &= g.epoch == e.epoch;
+            e.grab = None;
+        }
+        // An answer to an earlier grab that was given up.
+        _ => fresh = false,
+    }
+    let target = e.state.video_size();
+    let image = frame.as_ref().and_then(|f| {
+        // The same frame as before (at the same size): no new copy.
+        if let Some(old) = &e.frame
+            && old.load == load
+            && old.pts_us == f.pts_us
+            && let Some(i) = &old.image
+            && (i.width(), i.height()) == target
+        {
+            return Some(i.clone());
+        }
+        frame_image(f, target)
+    });
+    e.frame = Some(Frame {
+        load,
+        pts_us: frame.as_ref().map_or(i64::MIN, |f| f.pts_us),
+        image,
+        fresh,
+    });
+}
+
+/// A grabbed frame as a canvas image of `target` size (the video's
+/// natural size; frames over [`rustomium_media::protocol::MAX_GRAB_BYTES`]
+/// come scaled down).
+fn frame_image(f: &GrabbedFrame, target: (u32, u32)) -> Option<CanvasImage> {
+    let (w, h) = (f.width, f.height);
+    if w == 0 || h == 0 || f.rgba.len() != w as usize * h as usize * 4 {
+        return None;
+    }
+    let mut px = f.rgba.clone();
+    for p in px.as_chunks_mut::<4>().0 {
+        *p = rustomium_canvas::premultiply(*p);
+    }
+    let image = CanvasImage::from_premultiplied(w, h, px)?;
+    let (tw, th) = target;
+    if (tw, th) == (w, h) || tw == 0 || th == 0 || !rustomium_canvas::size_ok(tw, th) {
+        return Some(image);
+    }
+    let mut ctx = Context2d::new(tw, th);
+    ctx.state.op = CompositeOp::Copy;
+    ctx.draw_image(
+        &image,
+        [0.0, 0.0, f64::from(w), f64::from(h)],
+        [0.0, 0.0, f64::from(tw), f64::from(th)],
+    );
+    ctx.as_canvas_image()
+}
+
+// ------------------------------------------------------------ text tracks
+
+/// What media.js's text track hook is told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrackHook {
+    /// The playback position changed (`arg`: by normal playback, not a
+    /// jump): run "time marches on".
+    Time = 0,
+    /// The element's `<track>` children changed.
+    Children = 1,
+    /// A `<track>`'s `src` changed.
+    SrcChanged = 2,
+}
+
+fn call_track_hook(vm: &mut Vm, kind: TrackHook, node: NodeId, arg: Value) {
+    let Some(f) = env(vm).media.borrow().track_hook.clone() else {
+        return;
+    };
+    if !env(vm).dom.borrow().contains(node) {
+        return;
+    }
+    let w = crate::rt::wrap_node(vm, node);
+    let args = [Value::Number(f64::from(kind as u8)), Value::Object(w), arg];
+    if let Err(t) = vm.call(&f, Value::Undefined, &args) {
+        let _ = crate::dom::events::report_exception(vm, t);
+    }
+}
+
+fn time_changed(vm: &mut Vm, el: NodeId, normal: bool) {
+    let has = env(vm)
+        .media
+        .borrow()
+        .elements
+        .get(&el)
+        .is_some_and(|e| e.has_tracks);
+    if has {
+        call_track_hook(vm, TrackHook::Time, el, Value::Bool(normal));
+    }
+}
+
+fn track_children(dom: &rustomium_dom::Dom, el: NodeId) -> Vec<NodeId> {
+    dom.children(el)
+        .filter(|&c| dom.is_html_element(c, "track"))
+        .collect()
+}
+
+/// Tells media.js when `el`'s `<track>` children changed.
+fn sync_tracks(vm: &mut Vm, el: NodeId) {
+    let changed = {
+        let env = env(vm);
+        let dom = env.dom.borrow();
+        if !dom.contains(el) {
+            return;
+        }
+        let now = track_children(&dom, el);
+        let mut reg = env.media.borrow_mut();
+        let Some(e) = reg.elements.get_mut(&el) else {
+            return;
+        };
+        if e.tracks == now {
+            false
+        } else {
+            e.tracks = now;
+            true
+        }
+    };
+    if changed {
+        call_track_hook(vm, TrackHook::Children, el, Value::Undefined);
+    }
+}
+
+/// Copies the shown cue text of `el` into the DOM (painted over the video).
+fn sync_captions(vm: &Vm, el: NodeId, lines: Vec<String>) {
+    let env = env(vm);
+    {
+        let mut reg = env.media.borrow_mut();
+        let Some(e) = reg.elements.get_mut(&el) else {
+            return;
+        };
+        if e.captions == lines {
+            return;
+        }
+        e.captions = lines.clone();
+    }
+    let mut dom = env.dom.borrow_mut();
+    if dom.contains(el) {
+        dom.control_state_mut(el).captions = lines;
     }
 }
 
@@ -713,6 +1202,28 @@ pub fn players_lost(vm: &mut Vm, ids: &[u64]) {
     }
 }
 
+/// The player of element `id` is now `key` (0: it has none): a `<video>`
+/// paints its frames.
+pub fn set_player(vm: &mut Vm, id: u64, key: u64) {
+    let Some(el) = env(vm).media.borrow().by_id.get(&id).copied() else {
+        return;
+    };
+    let changed = {
+        let env = env(vm);
+        let mut reg = env.media.borrow_mut();
+        match reg.elements.get_mut(&el) {
+            Some(e) if e.player != key => {
+                e.player = key;
+                true
+            }
+            _ => false,
+        }
+    };
+    if changed {
+        sync_ui(vm, el);
+    }
+}
+
 /// An action on the UA's media controls (pointer or keyboard; always a
 /// user gesture).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -727,11 +1238,17 @@ pub enum MediaControl {
     Mute,
     /// Change the volume by this much.
     VolumeBy(f64),
+    /// Enter or leave fullscreen (`<video controls>`).
+    Fullscreen,
 }
 
 /// Runs a UA controls action on media element `el`.
 pub fn control(vm: &mut Vm, el: NodeId, action: MediaControl) {
     if ensure(vm, el).is_none() {
+        return;
+    }
+    if action == MediaControl::Fullscreen {
+        toggle_fullscreen(vm, el);
         return;
     }
     let t = now(vm);
@@ -757,9 +1274,22 @@ pub fn control(vm: &mut Vm, el: NodeId, action: MediaControl) {
             let (v, m) = (s.volume(), s.muted());
             s.set_volume((v + dv).clamp(0.0, 1.0), m)
         }
+        MediaControl::Fullscreen => Vec::new(),
     });
     if let Some(a) = actions {
         apply(vm, el, a);
+    }
+}
+
+/// The controls' fullscreen button: the Fullscreen API on the element
+/// (the click is the user gesture it needs).
+fn toggle_fullscreen(vm: &mut Vm, el: NodeId) {
+    let Some(f) = env(vm).media.borrow().fullscreen.clone() else {
+        return;
+    };
+    let w = crate::rt::wrap_node(vm, el);
+    if let Err(t) = vm.call(&f, Value::Undefined, &[Value::Object(w)]) {
+        let _ = crate::dom::events::report_exception(vm, t);
     }
 }
 
@@ -810,6 +1340,10 @@ fn n_get(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         12 => Value::Number(s.error().map_or(0.0, |e| f64::from(e.0.dom_code()))),
         13 => Value::str(s.error().map_or("", |e| e.1.as_str())),
         14 => Value::str(s.current_src()),
+        15 => Value::Number(f64::from(s.video_size().0)),
+        16 => Value::Number(f64::from(s.video_size().1)),
+        17 => Value::Number(s.frame_counts().0 as f64),
+        18 => Value::Number(s.frame_counts().1 as f64),
         _ => Value::Undefined,
     })
 }
@@ -930,6 +1464,202 @@ fn n_can_play_type(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::str(rustomium_media::element::can_play_type(&t)))
 }
 
+/// `N.setTrackHook(fn)`: media.js's text track hook.
+fn n_set_track_hook(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let f = c.arg(0);
+    if matches!(f, Value::Object(_)) {
+        env(vm).media.borrow_mut().track_hook = Some(f);
+    }
+    Ok(Value::Undefined)
+}
+
+/// `N.tracksActive(el)`: the element has text tracks (tell it about time
+/// changes).
+fn n_tracks_active(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    if let Some(el) = el_arg(vm, &c.arg(0))
+        && let Some(e) = env(vm).media.borrow_mut().elements.get_mut(&el)
+    {
+        e.has_tracks = true;
+    }
+    Ok(Value::Undefined)
+}
+
+/// `N.trackChildren(el)`: the `<track>` children, in tree order.
+fn n_track_children(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(el) = el_arg(vm, &c.arg(0)) else {
+        return Ok(Value::Object(vm.new_array(Vec::new())));
+    };
+    let nodes = {
+        let env = env(vm);
+        let dom = env.dom.borrow();
+        track_children(&dom, el)
+    };
+    if let Some(e) = env(vm).media.borrow_mut().elements.get_mut(&el) {
+        e.tracks = nodes.clone();
+    }
+    let list: Vec<Value> = nodes
+        .into_iter()
+        .map(|n| Value::Object(crate::rt::wrap_node(vm, n)))
+        .collect();
+    Ok(Value::Object(vm.new_array(list)))
+}
+
+/// The elements of an array argument (at most `MAX_ARRAY`).
+fn array_values(vm: &mut Vm, list: &Value) -> JsResult<Vec<Value>> {
+    const MAX_ARRAY: f64 = 3e6;
+    let mut out = Vec::new();
+    if let Value::Object(o) = list {
+        let len = vm.get(*o, &PropertyKey::from_static("length"), list)?;
+        let len = vm.to_number(&len)?.clamp(0.0, MAX_ARRAY) as u32;
+        for i in 0..len {
+            out.push(vm.get(*o, &PropertyKey::from(i), list)?);
+        }
+    }
+    Ok(out)
+}
+
+/// Values per cue in [`n_parse_vtt`]'s result.
+const CUE_FIELDS: usize = 13;
+
+/// `N.parseVtt(buffer)` → `null` (not WebVTT) or a flat array of
+/// [`CUE_FIELDS`] values per cue: id, start, end, text, vertical, line
+/// (number or `"auto"`), snapToLines, lineAlign, position (number or
+/// `"auto"`), positionAlign, size, align, region id.
+fn n_parse_vtt(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    use rustomium_media::webvtt::{
+        self, LineAlign, LinePosition, PositionAlign, TextAlign, Vertical,
+    };
+    let bytes = {
+        let Value::Object(o) = c.arg(0) else {
+            return Ok(Value::Null);
+        };
+        match &vm.obj(o).kind {
+            oxide_js::vm::object::ObjectKind::ArrayBuffer(b) => b.bytes.clone().unwrap_or_default(),
+            _ => return Ok(Value::Null),
+        }
+    };
+    let Ok(file) = webvtt::parse(&bytes) else {
+        return Ok(Value::Null);
+    };
+    let mut out = Vec::with_capacity(file.cues.len() * CUE_FIELDS);
+    for cue in file.cues {
+        let s = &cue.settings;
+        let (line, snap) = match s.line {
+            None => (Value::str("auto"), true),
+            Some(LinePosition::Lines(n)) => (Value::Number(n), true),
+            Some(LinePosition::Percent(p)) => (Value::Number(p), false),
+        };
+        out.extend([
+            Value::str(&cue.id),
+            Value::Number(cue.start),
+            Value::Number(cue.end),
+            Value::str(&cue.text),
+            Value::str(match s.vertical {
+                None => "",
+                Some(Vertical::Rl) => "rl",
+                Some(Vertical::Lr) => "lr",
+            }),
+            line,
+            Value::Bool(snap),
+            Value::str(match s.line_align {
+                LineAlign::Start => "start",
+                LineAlign::Center => "center",
+                LineAlign::End => "end",
+            }),
+            s.position.map_or(Value::str("auto"), Value::Number),
+            Value::str(match s.position_align {
+                PositionAlign::Auto => "auto",
+                PositionAlign::LineLeft => "line-left",
+                PositionAlign::Center => "center",
+                PositionAlign::LineRight => "line-right",
+            }),
+            Value::Number(s.size),
+            Value::str(match s.align {
+                TextAlign::Start => "start",
+                TextAlign::Center => "center",
+                TextAlign::End => "end",
+                TextAlign::Left => "left",
+                TextAlign::Right => "right",
+            }),
+            Value::str(s.region.as_deref().unwrap_or("")),
+        ]);
+    }
+    Ok(Value::Object(vm.new_array(out)))
+}
+
+/// `N.marches(times, last, now, normal)`: "time marches on" over the cues
+/// of the element's enabled tracks (`times`: start, end, active (0/1) per
+/// cue, in track then cue order) → `[active flags, events]`, the events
+/// flat as time, cue index, enter (1) or exit (0), in firing order; `null`
+/// when nothing changed.
+fn n_marches(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let flat = array_values(vm, &c.arg(0))?;
+    let mut cues = Vec::with_capacity(flat.len() / 3);
+    for ch in flat.as_chunks::<3>().0 {
+        cues.push(crate::text_tracks::MarchCue {
+            start: vm.to_number(&ch[0])?,
+            end: vm.to_number(&ch[1])?,
+            active: ch[2].to_boolean(),
+        });
+    }
+    let last = vm.to_number(&c.arg(1))?;
+    let now = vm.to_number(&c.arg(2))?;
+    let normal = c.arg(3).to_boolean();
+    let Some(m) = crate::text_tracks::time_marches_on(&cues, last, now, normal) else {
+        return Ok(Value::Null);
+    };
+    let active: Vec<Value> = m.active.into_iter().map(Value::Bool).collect();
+    let events: Vec<Value> = m
+        .events
+        .into_iter()
+        .flat_map(|e| {
+            [
+                Value::Number(e.time),
+                Value::Number(e.cue as f64),
+                Value::Number(if e.enter { 1.0 } else { 0.0 }),
+            ]
+        })
+        .collect();
+    let a = Value::Object(vm.new_array(active));
+    let e = Value::Object(vm.new_array(events));
+    Ok(Value::Object(vm.new_array(vec![a, e])))
+}
+
+/// `N.captions(el, texts)`: the cue texts the element shows now (raw cue
+/// text; painted as plain lines).
+fn n_captions(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(el) = el_arg(vm, &c.arg(0)) else {
+        return Ok(Value::Undefined);
+    };
+    let texts = array_values(vm, &c.arg(1))?;
+    let mut lines = Vec::new();
+    for t in texts {
+        let t = vm.to_string(&t)?.to_rust_string();
+        lines.extend(
+            rustomium_media::webvtt::cue_plain_lines(&t)
+                .into_iter()
+                .filter(|l| !l.trim().is_empty()),
+        );
+    }
+    sync_captions(vm, el, lines);
+    Ok(Value::Undefined)
+}
+
+/// `N.plainCueText(text)`: cue text without its markup.
+fn n_plain_cue_text(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let t = vm.to_string(&c.arg(0))?.to_rust_string();
+    Ok(Value::str(&rustomium_media::webvtt::cue_plain_text(&t)))
+}
+
+/// `N.setFullscreenToggle(fn)`: what the controls' fullscreen button runs.
+fn n_set_fullscreen_toggle(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let f = c.arg(0);
+    if matches!(f, Value::Object(_)) {
+        env(vm).media.borrow_mut().fullscreen = Some(f);
+    }
+    Ok(Value::Undefined)
+}
+
 const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("get", 2, n_get),
     ("ranges", 2, n_ranges),
@@ -943,6 +1673,14 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("setDefaultRate", 2, n_set_default_rate),
     ("setPitch", 2, n_set_pitch),
     ("canPlayType", 1, n_can_play_type),
+    ("setFullscreenToggle", 1, n_set_fullscreen_toggle),
+    ("setTrackHook", 1, n_set_track_hook),
+    ("tracksActive", 1, n_tracks_active),
+    ("trackChildren", 1, n_track_children),
+    ("parseVtt", 1, n_parse_vtt),
+    ("marches", 4, n_marches),
+    ("captions", 2, n_captions),
+    ("plainCueText", 1, n_plain_cue_text),
 ];
 
 /// Runs [`MEDIA_PRELUDE`] in the current realm.

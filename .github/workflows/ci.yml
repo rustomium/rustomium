@@ -60,7 +60,7 @@ jobs:
           df -h /
       - name: Install ALSA headers (Linux, audio output)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config nasm
       - uses: actions/checkout@v4
       - name: Install pinned toolchain
         run: rustup toolchain install
@@ -102,7 +102,7 @@ jobs:
       RUSTDOCFLAGS: -D warnings
     steps:
       - name: Install ALSA headers (audio output)
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config nasm
       - uses: actions/checkout@v4
       - name: Install pinned toolchain
         run: rustup toolchain install
@@ -115,7 +115,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Install ALSA headers (audio output)
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config nasm
       - uses: actions/checkout@v4
       - name: Install pinned toolchain
         run: rustup toolchain install
@@ -183,7 +183,7 @@ jobs:
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - name: Install ALSA headers (audio output)
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config nasm
       - run: bash packaging/linux/build-appimage.sh --install-prereqs
       - name: Smoke test
         run: ./target/package/rustOmium-*-x86_64.AppImage --appimage-extract-and-run --version

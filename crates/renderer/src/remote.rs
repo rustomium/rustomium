@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Instant;
 
-use rustomium_gfx::transfer::{ListDecoder, ListEncoder, WireList};
+use rustomium_gfx::transfer::{ListDecoder, ListEncoder, VideoPlayers, WireList};
 use rustomium_gfx::{Color, Rect};
 use rustomium_ipc::os::{LinkEnd, SharedMemory, TransferToken};
 use rustomium_ipc::{Killer, Receiver, Sender};
@@ -322,11 +322,13 @@ pub(crate) struct Pump {
     pub(crate) killer: Killer,
     pub(crate) stats: Arc<Mutex<FrameStats>>,
     pub(crate) broken: Arc<AtomicBool>,
+    /// The video players the browser created for this renderer.
+    pub(crate) players: VideoPlayers,
 }
 
 impl Pump {
     pub(crate) fn run(self) {
-        let mut decoder = ListDecoder::new();
+        let mut decoder = ListDecoder::with_players(self.players.clone());
         let trace = std::env::var_os("RUSTOMIUM_TRACE_FRAMES").is_some();
         while let Ok(msg) = self.receiver.recv() {
             let FromRenderer::Frame(data) = msg else {
@@ -350,7 +352,7 @@ impl Pump {
                 }
                 FrameData::Inline(bytes) => (Some(bytes), false),
                 FrameData::Reset => {
-                    decoder = ListDecoder::new();
+                    decoder = ListDecoder::with_players(self.players.clone());
                     continue;
                 }
             };

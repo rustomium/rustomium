@@ -4,12 +4,13 @@
 //! `#![forbid(unsafe_code)]`.
 //!
 //! - [`opus`]: the bundled libopus decoder (milestone M1).
+//! - [`vpx`] (libvpx: VP8, VP9) and [`av1`] (rav1d): the bundled video
+//!   decoders (milestone M2), producing [`video::Picture`]s.
 //! - The OS decoder probe: on Windows it starts Media Foundation and
 //!   activates its H.264/AAC/... decoder transforms ([`probe_os_decoder`]);
 //!   elsewhere it reports [`ProbeStage::Unsupported`].
 //!
-//! Later milestones add rav1d, libvpx, VideoToolbox and the `dlopen`ed
-//! FFmpeg decoders.
+//! Later milestones add VideoToolbox and the `dlopen`ed FFmpeg decoders.
 //!
 //! The probe runs inside the media process, so it works under that
 //! process's sandbox: what fails there and why is in
@@ -17,11 +18,14 @@
 
 // This crate is one of the few allowed to use `unsafe` (D-16 list, amended
 // by D-24); every block needs a `// SAFETY:` comment. All of it is in the
-// per-OS modules.
+// per-OS modules and the codec wrappers.
 
+pub mod av1;
 #[cfg(windows)]
 mod mf;
 pub mod opus;
+pub mod video;
+pub mod vpx;
 
 use std::fmt;
 

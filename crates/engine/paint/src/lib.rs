@@ -96,6 +96,25 @@ pub trait ImageProvider {
     fn css_image_sized(&self, _url: &str, _width: f32, _height: f32) -> Option<Image> {
         None
     }
+
+    /// How the `<video>` `node` paints (`None`: `node` is not a video).
+    /// Its poster frame is [`ImageProvider::image`].
+    fn video(&self, _node: NodeId) -> Option<VideoPaint> {
+        None
+    }
+}
+
+/// How a `<video>` paints (see [`ImageProvider::video`]): its poster frame
+/// or a video item that the compositor fills with the player's frames,
+/// placed by `object-fit` / `object-position` like an image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VideoPaint {
+    /// The player (0: none yet, nothing to show but the poster).
+    pub player: u64,
+    /// The video's natural size ((0, 0): not known yet).
+    pub natural: (u32, u32),
+    /// The element represents its poster frame (painted if it has one).
+    pub poster: bool,
 }
 
 /// Paints form-control widgets: replaced boxes of kind
@@ -248,6 +267,34 @@ fn object_rect(style: &ComputedValues, content: Rect, iw: f32, ih: f32) -> Rect 
         w,
         h,
     )
+}
+
+/// A video frame of natural size `nw`×`nh` placed in `content` by
+/// `object-fit` / `object-position`: the destination inside the content
+/// box and the matching source rectangle in frame coordinates (`None`:
+/// nothing visible).
+fn video_rects(style: &ComputedValues, content: Rect, nw: u32, nh: u32) -> Option<(Rect, Rect)> {
+    let (fw, fh) = (nw as f32, nh as f32);
+    let full = object_rect(style, content, fw, fh);
+    if !(full.width > 0.0 && full.height > 0.0) {
+        return None;
+    }
+    let x0 = full.x.max(content.x);
+    let y0 = full.y.max(content.y);
+    let x1 = full.right().min(content.right());
+    let y1 = full.bottom().min(content.bottom());
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    let (sx, sy) = (fw / full.width, fh / full.height);
+    let dest = Rect::new(x0, y0, x1 - x0, y1 - y0);
+    let src = Rect::new(
+        ((x0 - full.x) * sx).clamp(0.0, fw),
+        ((y0 - full.y) * sy).clamp(0.0, fh),
+        ((x1 - x0) * sx).min(fw),
+        ((y1 - y0) * sy).min(fh),
+    );
+    Some((dest, src))
 }
 
 /// The `clip: rect()` of an absolutely positioned box at absolute border
@@ -753,6 +800,16 @@ impl Painter<'_, '_> {
         if content.is_empty() {
             return;
         }
+        if let (Some(provider), Some(node)) = (self.options.images, b.node)
+            && let Some(video) = provider.video(node)
+        {
+            self.video(b, abs, content, video, provider.image(node));
+            // `<video controls>`: the control bar over the video.
+            if let Some(widgets) = self.options.widgets {
+                widgets.paint_widget(node, &b.style, grect(snap(abs)), grect(content), self.list);
+            }
+            return;
+        }
         if let (Some(widgets), Some(node)) = (self.options.widgets, b.node)
             && widgets.paint_widget(node, &b.style, grect(snap(abs)), grect(content), self.list)
         {
@@ -829,6 +886,81 @@ impl Painter<'_, '_> {
                 Color::rgb(0xbb, 0xbb, 0xbb),
                 StrokeStyle::new(1.0),
             );
+        }
+    }
+
+    /// A `<video>`'s content (docs/design-media.md §5.3): the poster frame
+    /// while the element represents it, else a video item for its player
+    /// with `dest`/`src` from `object-fit` / `object-position` (the part
+    /// outside the content box cut from both), clipped to the rounded
+    /// content box. Nothing is drawn behind it (browsers paint no black
+    /// bars: letterboxing shows the background).
+    fn video(
+        &mut self,
+        b: &BoxFragment,
+        abs: Rect,
+        content: Rect,
+        video: VideoPaint,
+        poster: Option<Image>,
+    ) {
+        let smoothing = if matches!(
+            b.style.image_rendering,
+            rustomium_style::computed::ImageRendering::Pixelated
+                | rustomium_style::computed::ImageRendering::CrispEdges
+        ) {
+            rustomium_gfx::ImageSmoothing::Pixelated
+        } else {
+            rustomium_gfx::ImageSmoothing::Smooth
+        };
+        let rad = radii(&b.style, snap(abs));
+        let rounded = !rad.is_zero();
+        if rounded {
+            let (bw, p) = (b.border, b.padding);
+            let inner = rad.shrink(Insets::new(
+                bw.top + p.top,
+                bw.right + p.right,
+                bw.bottom + p.bottom,
+                bw.left + p.left,
+            ));
+            self.list
+                .push_clip(Shape::RoundedRect(grect(content), inner));
+        }
+        let (nw, nh) = video.natural;
+        let poster = poster.filter(|_| video.poster || video.player == 0 || nw == 0 || nh == 0);
+        if let Some(image) = poster {
+            let dest = object_rect(
+                &b.style,
+                content,
+                image.width() as f32,
+                image.height() as f32,
+            );
+            let clipped = !rounded
+                && (dest.x < content.x - 0.01
+                    || dest.y < content.y - 0.01
+                    || dest.right() > content.right() + 0.01
+                    || dest.bottom() > content.bottom() + 0.01);
+            if clipped {
+                self.list.push_clip(Shape::Rect(grect(content)));
+            }
+            if smoothing == rustomium_gfx::ImageSmoothing::Pixelated {
+                let r = grect(dest);
+                self.list.tiled_image(image, r, r, smoothing);
+            } else {
+                self.list.image(image, grect(dest));
+            }
+            if clipped {
+                self.list.pop();
+            }
+        } else if video.player != 0
+            && nw > 0
+            && nh > 0
+            && let Some((dest, src)) = video_rects(&b.style, content, nw, nh)
+        {
+            self.list
+                .video(video.player, grect(dest), grect(src), (nw, nh), smoothing);
+        }
+        if rounded {
+            self.list.pop();
         }
     }
 
@@ -1267,5 +1399,33 @@ mod tests {
     fn colour_conversion() {
         assert_eq!(color(Rgba::rgb8(10, 20, 30)), Color::rgb(10, 20, 30));
         assert_eq!(color(Rgba::TRANSPARENT).a, 0);
+    }
+
+    #[test]
+    fn video_rects_follow_object_fit() {
+        use rustomium_style::computed::ObjectFit;
+        let content = Rect::new(10.0, 20.0, 400.0, 300.0);
+        let mut style = ComputedValues::initial();
+        // `contain` (the UA default for video): letterboxed, centred.
+        style.object_fit = ObjectFit::Contain;
+        let (dest, src) = video_rects(&style, content, 1600, 900).unwrap();
+        assert_eq!(dest, Rect::new(10.0, 57.5, 400.0, 225.0));
+        assert_eq!(src, Rect::new(0.0, 0.0, 1600.0, 900.0));
+        // `cover`: fills the box, the frame's sides cut off.
+        style.object_fit = ObjectFit::Cover;
+        let (dest, src) = video_rects(&style, content, 1600, 900).unwrap();
+        assert_eq!(dest, content);
+        assert!((src.x - 200.0).abs() < 0.01, "{src:?}");
+        assert!((src.width - 1200.0).abs() < 0.01, "{src:?}");
+        assert_eq!((src.y, src.height), (0.0, 900.0));
+        // `fill`: stretched.
+        style.object_fit = ObjectFit::Fill;
+        let (dest, src) = video_rects(&style, content, 1600, 900).unwrap();
+        assert_eq!((dest, src), (content, Rect::new(0.0, 0.0, 1600.0, 900.0)));
+        // `none`: natural size, centred, cut to the box.
+        style.object_fit = ObjectFit::None;
+        let (dest, src) = video_rects(&style, content, 800, 200).unwrap();
+        assert_eq!(dest, Rect::new(10.0, 70.0, 400.0, 200.0));
+        assert_eq!(src, Rect::new(200.0, 0.0, 400.0, 200.0));
     }
 }

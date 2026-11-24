@@ -1,6 +1,7 @@
 //! The `HTMLMediaElement` state machine
 //! (<https://html.spec.whatwg.org/multipage/media.html>), for `<audio>`,
-//! `new Audio()` and (its audio, until M2) `<video>`.
+//! `new Audio()` and `<video>` (its natural size, `resize`, the poster
+//! frame and the playback quality counters).
 //!
 //! [`MediaElement`] holds an element's state and runs the spec's
 //! algorithms (load, resource selection, play/pause and their promises,
@@ -73,6 +74,10 @@ pub enum Command {
     Preload(Preload),
     /// `loop` changed.
     Loop(bool),
+    /// Copy the current video frame (`drawImage(video)`); the answer is a
+    /// [`PlayerEvent::FrameGrab`] echoing this request id, which the
+    /// bindings handle themselves.
+    GrabFrame(u64),
 }
 
 /// What the bindings must do after an input, in order.
@@ -193,11 +198,82 @@ pub struct MediaElement {
     attrs: Attributes,
     /// The player was told to start (play() or autoplay) for this load.
     playing_sent: bool,
+    /// The video's display size (`videoWidth`/`videoHeight`; (0, 0): no
+    /// video track or not known yet).
+    video_size: (u32, u32),
+    /// HTML's "show poster flag": set by the load algorithm, cleared when
+    /// playback starts or a seek happens.
+    show_poster: bool,
+    /// Video frames presented or dropped, and dropped, since the load
+    /// (`getVideoPlaybackQuality()`).
+    frames: (u64, u64),
 }
 
 impl Default for MediaElement {
     fn default() -> Self {
         MediaElement::new(false)
+    }
+}
+
+/// Whether this build decodes video (VP8, VP9, AV1: the `native` feature
+/// builds libvpx and rav1d).
+pub fn decodes_video() -> bool {
+    cfg!(feature = "native")
+}
+
+/// A codec named in a `codecs` parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Named {
+    Audio(AudioCodec),
+    /// VP8, VP9 or AV1.
+    Video,
+}
+
+impl Named {
+    fn decodes(self) -> bool {
+        match self {
+            Named::Audio(c) => decodes(c),
+            Named::Video => decodes_video(),
+        }
+    }
+}
+
+/// The codec a `codecs` entry names for a container (`None`: one we do not
+/// decode there, such as `avc1.*`, `hvc1.*` or `mp4a.*`).
+fn codec_in(container: &str, codec: &str) -> Option<Named> {
+    let audio = |c| Some(Named::Audio(c));
+    match container {
+        "audio/mpeg" => (codec == "mp3").then_some(Named::Audio(AudioCodec::Mp3)),
+        "audio/flac" => (codec == "flac").then_some(Named::Audio(AudioCodec::Flac)),
+        "audio/wav" => (codec == "1").then_some(Named::Audio(AudioCodec::Pcm)),
+        "audio/opus" => (codec == "opus").then_some(Named::Audio(AudioCodec::Opus)),
+        "audio/ogg" => match codec {
+            "vorbis" => audio(AudioCodec::Vorbis),
+            "opus" => audio(AudioCodec::Opus),
+            "flac" => audio(AudioCodec::Flac),
+            _ => None,
+        },
+        "audio/webm" => match codec {
+            "vorbis" => audio(AudioCodec::Vorbis),
+            "opus" => audio(AudioCodec::Opus),
+            _ => None,
+        },
+        "video/webm" => match codec {
+            "vorbis" => audio(AudioCodec::Vorbis),
+            "opus" => audio(AudioCodec::Opus),
+            "vp8" | "vp8.0" | "vp9" | "vp9.0" => Some(Named::Video),
+            c if c.starts_with("vp08.") || c.starts_with("vp09.") || c.starts_with("av01.") => {
+                Some(Named::Video)
+            }
+            _ => None,
+        },
+        "video/mp4" => match codec {
+            "opus" => audio(AudioCodec::Opus),
+            c if c.starts_with("vp09.") || c.starts_with("av01.") => Some(Named::Video),
+            // H.264, HEVC, AAC (D5: off; OS decoders in M4) and the rest.
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -221,43 +297,33 @@ pub fn can_play_type(mime: &str) -> &'static str {
             );
         }
     }
-    // Containers and the codecs they may hold here; `implied` is the codec
-    // the type alone determines.
-    let (allowed, implied): (&[(&str, AudioCodec)], Option<AudioCodec>) = match essence.as_str() {
+    // The container (aliases folded) and the codec the type alone
+    // determines (`None`: it may hold several; "maybe" without `codecs`).
+    let (container, implied): (&str, Option<Named>) = match essence.as_str() {
         "audio/mpeg" | "audio/mp3" | "audio/x-mp3" | "audio/mpeg3" => {
-            (&[("mp3", AudioCodec::Mp3)], Some(AudioCodec::Mp3))
+            ("audio/mpeg", Some(Named::Audio(AudioCodec::Mp3)))
         }
-        "audio/flac" | "audio/x-flac" => (&[("flac", AudioCodec::Flac)], Some(AudioCodec::Flac)),
+        "audio/flac" | "audio/x-flac" => ("audio/flac", Some(Named::Audio(AudioCodec::Flac))),
         "audio/wav" | "audio/wave" | "audio/x-wav" | "audio/vnd.wave" => {
-            (&[("1", AudioCodec::Pcm)], Some(AudioCodec::Pcm))
+            ("audio/wav", Some(Named::Audio(AudioCodec::Pcm)))
         }
-        "audio/opus" => (&[("opus", AudioCodec::Opus)], Some(AudioCodec::Opus)),
-        "audio/ogg" | "application/ogg" => (
-            &[
-                ("vorbis", AudioCodec::Vorbis),
-                ("opus", AudioCodec::Opus),
-                ("flac", AudioCodec::Flac),
-            ],
-            None,
-        ),
-        "audio/webm" => (
-            &[("vorbis", AudioCodec::Vorbis), ("opus", AudioCodec::Opus)],
-            None,
-        ),
-        // Video (M2), MP4/AAC (D5: off; OS decoders in M4) and the rest.
+        "audio/opus" => ("audio/opus", Some(Named::Audio(AudioCodec::Opus))),
+        "audio/ogg" | "application/ogg" => ("audio/ogg", None),
+        "audio/webm" => ("audio/webm", None),
+        "video/webm" if decodes_video() => ("video/webm", None),
+        "video/mp4" if decodes_video() => ("video/mp4", None),
+        // MP4/AAC audio (D5: off; OS decoders in M4), HLS and the rest.
         _ => return "",
     };
     match codecs {
         Some(list) if !list.is_empty() => {
-            let all = list.iter().all(|c| {
-                allowed
-                    .iter()
-                    .any(|(name, codec)| name == c && decodes(*codec))
-            });
+            let all = list
+                .iter()
+                .all(|c| codec_in(container, c).is_some_and(Named::decodes));
             if all { "probably" } else { "" }
         }
         _ => match implied {
-            Some(codec) if decodes(codec) => "probably",
+            Some(codec) if codec.decodes() => "probably",
             Some(_) => "",
             None => "maybe",
         },
@@ -297,6 +363,9 @@ impl MediaElement {
             loaded_data_fired: false,
             attrs: Attributes::default(),
             playing_sent: false,
+            video_size: (0, 0),
+            show_poster: true,
+            frames: (0, 0),
         }
     }
 
@@ -365,6 +434,28 @@ impl MediaElement {
     /// The current load id (0: none).
     pub fn load_id(&self) -> u64 {
         self.load
+    }
+
+    /// `videoWidth` and `videoHeight`: the video's display size, (0, 0)
+    /// before metadata or without a video track.
+    pub fn video_size(&self) -> (u32, u32) {
+        if self.ready == ReadyState::Nothing {
+            (0, 0)
+        } else {
+            self.video_size
+        }
+    }
+
+    /// Whether a `<video>` represents its poster frame (HTML: the show
+    /// poster flag is set, or no video frame is available yet).
+    pub fn shows_poster(&self) -> bool {
+        self.show_poster || self.ready < ReadyState::CurrentData || self.video_size() == (0, 0)
+    }
+
+    /// Video frames since the load: (total, dropped)
+    /// (`getVideoPlaybackQuality()`).
+    pub fn frame_counts(&self) -> (u64, u64) {
+        self.frames
     }
 
     /// `ended`: the end was reached going forwards, without `loop`.
@@ -516,7 +607,10 @@ impl MediaElement {
             self.seekable_all = false;
             self.at_end = false;
             self.loaded_data_fired = false;
+            self.video_size = (0, 0);
+            self.frames = (0, 0);
         }
+        self.show_poster = true;
         // Pending play promises are rejected (the playing media is gone).
         self.reject_pending(&mut out, "AbortError");
         if self.rate != self.default_rate {
@@ -689,6 +783,7 @@ impl MediaElement {
         }
         if self.paused {
             self.paused = false;
+            self.show_poster = false;
             self.play_start = Some(self.current_time(now));
             Self::fire(out, "play");
             if self.ready <= ReadyState::CurrentData {
@@ -771,6 +866,7 @@ impl MediaElement {
         self.seeking = true;
         self.seek_target = t;
         self.at_end = false;
+        self.show_poster = false;
         Self::fire(&mut out, "seeking");
         out.push(Action::Send(Command::Seek(t)));
         out
@@ -836,16 +932,24 @@ impl MediaElement {
         }
         match event {
             PlayerEvent::Metadata {
-                duration, seekable, ..
+                duration,
+                seekable,
+                video,
             } => {
                 if self.ready != ReadyState::Nothing {
                     return out;
                 }
                 self.duration = duration;
                 self.seekable_all = seekable;
+                self.video_size = video.unwrap_or((0, 0));
                 Self::fire(&mut out, "durationchange");
                 self.ready = ReadyState::Metadata;
                 Self::fire(&mut out, "loadedmetadata");
+                // The natural size became known (HTML fires `resize` for
+                // the first size too, after layout saw it).
+                if self.video_size != (0, 0) {
+                    Self::fire(&mut out, "resize");
+                }
                 if self.default_start > 0.0 {
                     let t = self.default_start;
                     self.default_start = 0.0;
@@ -891,6 +995,20 @@ impl MediaElement {
                     Self::fire(&mut out, "seeked");
                 }
             }
+            PlayerEvent::VideoSize { width, height } => {
+                if (width, height) != self.video_size {
+                    self.video_size = (width, height);
+                    if self.ready != ReadyState::Nothing {
+                        Self::fire(&mut out, "resize");
+                    }
+                }
+            }
+            PlayerEvent::Quality { total, dropped } => {
+                self.frames = (total, dropped.min(total));
+            }
+            // Frame grabs answer canvas reads (`drawImage(video)`), which
+            // the bindings route themselves.
+            PlayerEvent::FrameGrab { .. } => {}
             PlayerEvent::Looped => {
                 // HTML: at the end with `loop`, seek to the start.
                 self.position = 0.0;
@@ -1075,6 +1193,7 @@ impl MediaElement {
                 && autoplay_allowed(self.muted || self.volume == 0.0)
             {
                 self.paused = false;
+                self.show_poster = false;
                 self.play_start = Some(self.current_time(now));
                 Self::fire(out, "play");
                 self.notify_playing(out);
@@ -1168,15 +1287,49 @@ mod tests {
             "audio/mp4",
             "audio/aac",
             "audio/mp4; codecs=mp4a.40.2",
-            "video/mp4",
-            "video/webm",
-            "video/webm; codecs=vp9",
+            "video/mp4; codecs=avc1.42E01E",
+            "video/mp4; codecs=\"avc3.640028, mp4a.40.2\"",
+            "video/mp4; codecs=hev1.1.6.L93.B0",
+            "video/mp4; codecs=hvc1.1.6.L93.B0",
+            "video/mp4; codecs=\"av01.0.05M.08, mp4a.40.2\"",
+            "video/webm; codecs=avc1.42E01E",
+            "video/webm; codecs=theora",
+            "video/ogg",
             "application/x-mpegURL",
             "",
             "text/html",
         ] {
             assert_eq!(can_play_type(no), "", "{no}");
         }
+        let (maybe, probably) = if decodes_video() {
+            ("maybe", "probably")
+        } else {
+            ("", "")
+        };
+        assert_eq!(can_play_type("video/webm"), maybe);
+        assert_eq!(can_play_type("video/mp4"), maybe);
+        for yes in [
+            "video/webm; codecs=vp8",
+            "video/webm; codecs=\"vp8, vorbis\"",
+            "video/webm; codecs=vp9",
+            "video/webm; codecs=vp9.0",
+            "video/webm; codecs=\"vp09.00.10.08\"",
+            "VIDEO/WEBM; CODECS=\"AV01.0.05M.08\"",
+            "video/mp4; codecs=av01.0.05M.08",
+            "video/mp4; codecs=\"vp09.00.10.08\"",
+        ] {
+            assert_eq!(can_play_type(yes), probably, "{yes}");
+        }
+        let with_opus = if decodes_video() && decodes(AudioCodec::Opus) {
+            "probably"
+        } else {
+            ""
+        };
+        assert_eq!(can_play_type("video/webm; codecs=\"vp9, opus\""), with_opus);
+        assert_eq!(
+            can_play_type("video/mp4; codecs=\"av01.0.05M.08, opus\""),
+            with_opus
+        );
     }
 
     #[test]
@@ -1407,7 +1560,7 @@ mod tests {
         let list = vec![
             Candidate {
                 url: Some("https://a/x.mp4".into()),
-                mime: Some("video/mp4".into()),
+                mime: Some("video/mp4; codecs=avc1.42E01E".into()),
             },
             Candidate {
                 url: None,
@@ -1500,6 +1653,112 @@ mod tests {
         // A load resets the rate to the default.
         e.load(0.0);
         assert_eq!(e.playback_rate(), 1.0);
+    }
+
+    #[test]
+    fn video_size_resize_and_quality() {
+        let mut e = loaded("https://a/x.webm");
+        assert_eq!(e.video_size(), (0, 0));
+        assert!(e.shows_poster());
+        let a = e.player_event(
+            1,
+            PlayerEvent::Metadata {
+                duration: 10.0,
+                seekable: true,
+                video: Some((640, 360)),
+            },
+            0.0,
+            &yes,
+        );
+        assert_eq!(fired(&a), ["durationchange", "loadedmetadata", "resize"]);
+        assert_eq!(e.video_size(), (640, 360));
+        // The same size again: no event; a new one: `resize`.
+        let same = PlayerEvent::VideoSize {
+            width: 640,
+            height: 360,
+        };
+        assert!(fired(&e.player_event(1, same, 1.0, &yes)).is_empty());
+        let a = e.player_event(
+            1,
+            PlayerEvent::VideoSize {
+                width: 1280,
+                height: 720,
+            },
+            1.0,
+            &yes,
+        );
+        assert_eq!(fired(&a), ["resize"]);
+        assert_eq!(e.video_size(), (1280, 720));
+        e.player_event(
+            1,
+            PlayerEvent::Quality {
+                total: 30,
+                dropped: 2,
+            },
+            1.0,
+            &yes,
+        );
+        assert_eq!(e.frame_counts(), (30, 2));
+        // The poster shows until playback starts, even with data.
+        e.player_event(
+            1,
+            PlayerEvent::ReadyState(ReadyState::EnoughData),
+            1.0,
+            &yes,
+        );
+        assert!(e.shows_poster());
+        e.play(1, true, 2.0);
+        assert!(!e.shows_poster());
+        // A new load forgets the size and the counters.
+        let a = e.load(3.0);
+        assert!(!fired(&a).contains(&"resize"));
+        assert_eq!(e.video_size(), (0, 0));
+        assert_eq!(e.frame_counts(), (0, 0));
+        assert!(e.shows_poster());
+        // Audio-only media: no `resize`.
+        let mut e = loaded("https://a/x.mp3");
+        let a = e.player_event(
+            1,
+            PlayerEvent::Metadata {
+                duration: 10.0,
+                seekable: true,
+                video: None,
+            },
+            0.0,
+            &yes,
+        );
+        assert_eq!(fired(&a), ["durationchange", "loadedmetadata"]);
+    }
+
+    #[test]
+    fn muted_video_autoplays() {
+        // `<video autoplay muted>`: the muted content attribute is the
+        // default muted state, and muted media may autoplay.
+        let mut e = MediaElement::new(true);
+        e.set_attributes(Attributes {
+            autoplay: true,
+            ..Attributes::default()
+        });
+        e.load(0.0);
+        e.select(Candidates::Attribute(Some("https://a/x.webm".into())));
+        e.player_event(
+            1,
+            PlayerEvent::Metadata {
+                duration: 3.0,
+                seekable: true,
+                video: Some((320, 240)),
+            },
+            0.0,
+            &yes,
+        );
+        let a = e.player_event(
+            1,
+            PlayerEvent::ReadyState(ReadyState::EnoughData),
+            0.0,
+            &|muted| muted,
+        );
+        assert!(sent(&a).contains(&Command::Play));
+        assert!(!e.paused() && !e.shows_poster());
     }
 
     #[test]

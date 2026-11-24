@@ -21,8 +21,9 @@ use std::time::{Duration, Instant};
 use rustomium_ui::TabAudio;
 
 use rustomium_media::protocol::MediaReply;
+use rustomium_media::ring::video::VideoFrame;
 use rustomium_media::{
-    AudioConfig, AudioService, HostConfig, MediaHost, MediaRequest, RendererPort,
+    AudioConfig, AudioService, HostConfig, MediaHost, MediaRequest, PlayerKey, RendererPort,
 };
 use rustomium_net::NetClient;
 use rustomium_renderer::{RendererHandle, ToRenderer};
@@ -163,9 +164,21 @@ pub(crate) fn from_renderer(
             Entry::Vacant(v) => {
                 let sender = Mutex::new(renderer.sender());
                 let terminator = renderer.terminator();
+                let id = renderer.id();
+                let players = renderer.video_players();
                 let port = RendererPort {
                     transferer: renderer.transferer().clone(),
                     deliver: Box::new(move |reply| {
+                        // The compositor learns about players before the
+                        // renderer can name them in a display list.
+                        match &reply {
+                            MediaReply::PlayerCreated { key, .. } => {
+                                crate::video::player_created(id, key.0);
+                                players.allow(key.0);
+                            }
+                            MediaReply::ProcessGone { .. } => crate::video::media_gone(id),
+                            _ => {}
+                        }
                         let _ = sender
                             .lock()
                             .unwrap_or_else(PoisonError::into_inner)
@@ -189,12 +202,27 @@ pub(crate) fn from_renderer(
                 ))
             }
         };
-        host.handle(request).map_err(|e| e.reason().to_owned())
+        let destroyed = match &request {
+            MediaRequest::DestroyPlayer { key } => Some(key.0),
+            MediaRequest::CreatePlayer { .. } => None,
+        };
+        host.handle(request).map_err(|e| e.reason().to_owned())?;
+        if let Some(key) = destroyed {
+            crate::video::player_destroyed(key);
+        }
+        Ok(())
     })
+}
+
+/// The newest frame in the ring of player `key` of renderer `renderer`
+/// not returned before (see `video.rs`).
+pub(crate) fn newest_frame(renderer: u64, key: u64) -> Option<VideoFrame> {
+    with_hosts(|hosts| hosts.get(&renderer)?.newest_frame(PlayerKey(key)))
 }
 
 /// The renderer `id` is gone: its media process ends too.
 pub(crate) fn renderer_gone(id: u64) {
+    crate::video::renderer_gone(id);
     let host = with_hosts(|hosts| hosts.remove(&id));
     if let Some(host) = host {
         host.shutdown();

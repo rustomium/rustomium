@@ -194,9 +194,14 @@
       if (info[0] === 0) return null;
       return [image, info[1], info[2], info[3] !== false];
     }
-    if ((G.HTMLVideoElement && image instanceof G.HTMLVideoElement) || (G.VideoFrame && image instanceof G.VideoFrame)) {
-      return null;
+    // A video draws its current frame at videoWidth x videoHeight, from
+    // HAVE_CURRENT_DATA on (before that: nothing).
+    if (G.HTMLVideoElement && image instanceof G.HTMLVideoElement) {
+      const info = N.sourceInfo(image);
+      if (info[0] !== 1) return null;
+      return [image, info[1], info[2], info[3] !== false];
     }
+    if (G.VideoFrame && image instanceof G.VideoFrame) return null;
     throw new TypeError(`Failed to execute '${method}' on '${iface}': The provided value is not of type '(CSSImageValue or HTMLCanvasElement or HTMLImageElement or HTMLVideoElement or ImageBitmap or OffscreenCanvas or SVGImageElement or VideoFrame)'.`);
   }
 

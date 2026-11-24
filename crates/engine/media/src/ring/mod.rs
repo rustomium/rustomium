@@ -23,6 +23,7 @@
 //! safe copy-only API can do; torn reads are caught by the sequence
 //! counters (video) or bounded to garbage samples (audio).
 
+pub mod convert;
 pub mod pcm;
 pub mod video;
 

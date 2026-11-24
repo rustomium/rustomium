@@ -9,8 +9,7 @@ libraries have their own changelogs and versions.
 
 - **Audio.** `<audio>` and `new Audio()` play MP3, FLAC, Ogg Vorbis,
   Ogg Opus, WAV and audio-only WebM (Opus or Vorbis); `canPlayType()`
-  answers honestly for exactly these (AAC/MP4 and video are not
-  supported yet). The full `HTMLMediaElement` API: `<source>` fallback,
+  answers honestly for exactly these (AAC is not supported). The full `HTMLMediaElement` API: `<source>` fallback,
   `play()` / `pause()` promises, the standard events, `currentTime`
   and seeking, `loop` (gapless), `volume` / `muted`, `playbackRate`
   (time-stretched, keeping the pitch; `preservesPitch = false` resamples),
@@ -21,6 +20,27 @@ libraries have their own changelogs and versions.
   libopus); audio keeps playing in background tabs. `<audio controls>`
   shows a control bar (play/pause, time, seek bar, mute) usable with the
   mouse and keyboard.
+- **Video.** `<video>` plays WebM (VP8, VP9, AV1) and MP4 (AV1, VP9)
+  with Opus or Vorbis audio, decoded in the sandboxed media process
+  (libvpx 1.17 and rav1d, bundled); H.264, HEVC and AAC are not
+  supported and `canPlayType()` says so. Frames go straight to the
+  browser's compositor (converted to RGB on the GPU) and stay in sync
+  with the audio; late frames are dropped and reported by
+  `getVideoPlaybackQuality()`. `videoWidth` / `videoHeight`, `resize`,
+  `poster`, `object-fit` / `object-position`, muted autoplay, seeking
+  with a frame shown while paused; video decoding pauses in background
+  tabs while the audio keeps playing.
+- **Video controls.** `<video controls>` overlays a control bar (play/
+  pause, time, seek bar, mute, full screen) that shows on hover, focus
+  or while paused; click the video to play or pause, `f` for full
+  screen.
+- **Captions.** `<track kind=subtitles|captions>` with WebVTT files:
+  `textTracks`, `TextTrack` (`mode`, `cues`, `activeCues`, `cuechange`),
+  `VTTCue`, `addTextTrack()`; showing cues are drawn centred at the
+  bottom of the video (cue positioning and regions are not applied yet).
+- **Video on canvas.** `drawImage(video)`, `createPattern(video)` and
+  `createImageBitmap(video)` draw the current frame; cross-origin video
+  without CORS taints the canvas.
 - **Autoplay policy.** Media may play with sound only after a click or
   key press on the page; muted media always may. Otherwise `play()`
   rejects with `NotAllowedError`. Site settings (`rustomium://settings`)

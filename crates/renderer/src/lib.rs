@@ -307,6 +307,8 @@ pub struct RendererHandle {
     lock: Option<SiteLock>,
     /// Unique among the renderers of this process (see [`RendererHandle::id`]).
     id: u64,
+    /// The video players its display lists may name.
+    players: rustomium_gfx::transfer::VideoPlayers,
 }
 
 /// Terminates a renderer (see [`RendererHandle::terminator`]).
@@ -346,6 +348,13 @@ impl RendererHandle {
     /// browser's message broker keys renderers by it).
     pub fn id(&self) -> u64 {
         self.id
+    }
+
+    /// The video players this renderer's display lists may name: the
+    /// browser allows a key here before the renderer learns it (frames
+    /// naming other keys are rejected when decoded, SEC-004).
+    pub fn video_players(&self) -> rustomium_gfx::transfer::VideoPlayers {
+        self.players.clone()
     }
 
     /// A sender of messages to this renderer, for browser components that
@@ -508,6 +517,7 @@ fn handle(child: ChildProcess<ToRenderer, FromRenderer>, frames: FrameSlot) -> R
         stats: Arc::default(),
         lock: None,
         id: NEXT_RENDERER_ID.fetch_add(1, Ordering::Relaxed),
+        players: Default::default(),
     }
 }
 
@@ -590,6 +600,7 @@ pub fn spawn_site_renderer_with_storage(
     let frames = FrameSlot::default();
     let broken: Arc<AtomicBool> = Arc::default();
     let stats: Arc<Mutex<FrameStats>> = Arc::default();
+    let players = rustomium_gfx::transfer::VideoPlayers::default();
     let killer = child.killer();
     let watch = |connection| {
         let (broken, killer) = (broken.clone(), killer.clone());
@@ -648,6 +659,7 @@ pub fn spawn_site_renderer_with_storage(
             killer: killer.clone(),
             stats: stats.clone(),
             broken: broken.clone(),
+            players: players.clone(),
         };
         std::thread::Builder::new()
             .name("rustomium-renderer-pump".into())
@@ -707,5 +719,6 @@ pub fn spawn_site_renderer_with_storage(
         stats,
         lock: Some(lock),
         id: NEXT_RENDERER_ID.fetch_add(1, Ordering::Relaxed),
+        players,
     })
 }

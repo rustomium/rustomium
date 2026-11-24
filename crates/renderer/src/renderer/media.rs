@@ -5,12 +5,29 @@
 //! Playback itself does not involve the renderer: the media process
 //! decodes and the browser's audio service plays, so a hidden page's
 //! audio keeps going while its timers are throttled; the events arrive as
-//! ordinary messages, not timers.
+//! ordinary messages, not timers. A `<video>` paints a video item naming
+//! its player (M2), which the browser's compositor fills with frames: the
+//! renderer tells the page each element's player key, and tells the
+//! players when the page is hidden (they stop decoding video, §7).
+//!
+//! `drawImage(video)` is synchronous in scripts while the frame lives in
+//! the media process: the page keeps the last grabbed frame per video and
+//! refreshes it with ordinary (asynchronous) grabs, and when it has no
+//! current frame it asks through [`grab_frame_blocking`], which sends a
+//! `GrabFrame` and waits a bounded time for the answer. The answer is
+//! taken off the media link by the forwarder thread ([`GrabBroker`]), so
+//! the wait never depends on this thread and cannot deadlock.
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
+use rustomium_ipc::Validate;
 use rustomium_media::client::ClientNotice;
-use rustomium_media::protocol::MediaReply;
+use rustomium_media::protocol::{
+    GrabbedFrame, MediaReply, MediaToRenderer, PlayerEvent, PlayerKey, RendererToMedia,
+};
 
 use super::Renderer;
 use crate::protocol::FromRenderer;
@@ -29,10 +46,120 @@ pub(crate) fn autoplay_unrestricted() -> bool {
     })
 }
 
+/// Blocking frame grabs: the renderer thread waits here for an answer
+/// that the media link's forwarder thread hands over.
+#[derive(Default)]
+pub(crate) struct GrabBroker {
+    state: Mutex<GrabState>,
+    answered: Condvar,
+}
+
+#[derive(Default)]
+struct GrabState {
+    /// The grab being waited for: player and request id.
+    waiting: Option<(PlayerKey, u64)>,
+    /// Its answer: load id and frame.
+    answer: Option<(u64, Option<GrabbedFrame>)>,
+    /// Commands to the media process (`None`: no link).
+    sender: Option<rustomium_ipc::Sender<RendererToMedia>>,
+    /// Player keys by element.
+    keys: HashMap<u64, PlayerKey>,
+}
+
+impl GrabBroker {
+    fn lock(&self) -> std::sync::MutexGuard<'_, GrabState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// On the forwarder thread: takes `msg` if it answers the grab being
+    /// waited for (everything else goes to the event loop).
+    pub(crate) fn intercept(&self, msg: &MediaToRenderer) -> bool {
+        let PlayerEvent::FrameGrab { request, frame } = &msg.event else {
+            return false;
+        };
+        let mut st = self.lock();
+        if st.waiting != Some((msg.key, *request)) || msg.validate().is_err() {
+            return false;
+        }
+        st.waiting = None;
+        st.answer = Some((msg.load, frame.clone()));
+        self.answered.notify_all();
+        true
+    }
+
+    fn grab(
+        &self,
+        element: u64,
+        request: u64,
+        timeout: Duration,
+    ) -> Option<(u64, Option<GrabbedFrame>)> {
+        let mut st = self.lock();
+        let key = *st.keys.get(&element)?;
+        let sent = st
+            .sender
+            .as_ref()
+            .is_some_and(|s| s.send(RendererToMedia::GrabFrame { key, request }).is_ok());
+        if !sent {
+            return None;
+        }
+        st.waiting = Some((key, request));
+        st.answer = None;
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(a) = st.answer.take() {
+                return Some(a);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                // A late answer goes to the event loop like any event.
+                st.waiting = None;
+                return None;
+            }
+            st = self
+                .answered
+                .wait_timeout(st, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+}
+
+thread_local! {
+    /// This renderer thread's grab broker.
+    static GRABS: RefCell<Option<Arc<GrabBroker>>> = const { RefCell::new(None) };
+}
+
+/// Installs this renderer thread's grab broker (the forwarder of media
+/// events gets the same one).
+pub(crate) fn install_grab_broker(broker: Arc<GrabBroker>) {
+    GRABS.with(|g| *g.borrow_mut() = Some(broker));
+}
+
+fn with_broker(f: impl FnOnce(&GrabBroker)) {
+    GRABS.with(|g| {
+        if let Some(b) = g.borrow().as_ref() {
+            f(b);
+        }
+    });
+}
+
+/// Element `element`'s current video frame, waiting at most `timeout`
+/// (see the module documentation).
+pub(crate) fn grab_frame_blocking(
+    element: u64,
+    request: u64,
+    timeout: Duration,
+) -> Option<(u64, Option<GrabbedFrame>)> {
+    let broker = GRABS.with(|g| g.borrow().clone())?;
+    broker.grab(element, request, timeout)
+}
+
 /// The media elements of the current document (renderer-wide ids).
 #[derive(Debug, Default)]
 pub(super) struct MediaState {
     elements: HashSet<u64>,
+    /// The player key each element's page knows (absent: none).
+    keys: HashMap<u64, u64>,
 }
 
 impl Renderer {
@@ -47,7 +174,11 @@ impl Renderer {
                     self.media.command(element, cmd, &params)
                 }
                 MediaOp::Destroy(element) => {
+                    with_broker(|b| {
+                        b.lock().keys.remove(&element);
+                    });
                     self.media_state.elements.remove(&element);
+                    self.media_state.keys.remove(&element);
                     self.media.destroy(element)
                 }
             };
@@ -57,8 +188,70 @@ impl Renderer {
         }
     }
 
+    /// Tells the page about players that arrived or went (a `<video>`
+    /// paints its player's frames) and a hidden page's new players that
+    /// they are hidden.
+    fn sync_players(&mut self) -> bool {
+        let mut changed = Vec::new();
+        for &element in &self.media_state.elements {
+            let key = self.media.player_of(element).map_or(0, |k| k.0);
+            let known = self.media_state.keys.get(&element).copied().unwrap_or(0);
+            if key != known {
+                changed.push((element, key));
+            }
+        }
+        if changed.is_empty() {
+            return false;
+        }
+        with_broker(|b| {
+            let mut st = b.lock();
+            for &(element, key) in &changed {
+                if key == 0 {
+                    st.keys.remove(&element);
+                } else {
+                    st.keys.insert(element, PlayerKey(key));
+                }
+            }
+        });
+        for &(element, key) in &changed {
+            if key == 0 {
+                self.media_state.keys.remove(&element);
+            } else {
+                self.media_state.keys.insert(element, key);
+                if self.hidden {
+                    self.media.send_raw(RendererToMedia::SetVisible {
+                        key: rustomium_media::protocol::PlayerKey(key),
+                        visible: false,
+                    });
+                }
+            }
+        }
+        if let Some(doc) = self.doc.as_mut() {
+            doc.with_page(|p| {
+                for (element, key) in changed {
+                    p.media_player(element, key);
+                }
+            });
+            doc.dirty = true;
+        }
+        true
+    }
+
+    /// The page was hidden or shown: hidden players stop decoding video
+    /// (audio goes on) and resume from the current position when shown.
+    pub(super) fn media_visibility(&mut self, visible: bool) {
+        for &key in self.media_state.keys.values() {
+            self.media.send_raw(RendererToMedia::SetVisible {
+                key: rustomium_media::protocol::PlayerKey(key),
+                visible,
+            });
+        }
+    }
+
     /// The previous document's players end with it.
     pub(super) fn media_new_document(&mut self) {
+        self.media_state.keys.clear();
+        with_broker(|b| b.lock().keys.clear());
         for element in std::mem::take(&mut self.media_state.elements) {
             if let Some(r) = self.media.destroy(element) {
                 self.send(FromRenderer::Media(r));
@@ -84,8 +277,17 @@ impl Renderer {
 
     /// The browser's media broker answered.
     pub(super) fn media_reply(&mut self, reply: &MediaReply) {
-        let lost = match self.media.reply(reply) {
-            None => return,
+        let notice = self.media.reply(reply);
+        let sender = self.media.sender();
+        with_broker(|b| b.lock().sender = sender);
+        let synced = self.sync_players();
+        let lost = match notice {
+            None => {
+                if synced {
+                    self.process_outbox();
+                }
+                return;
+            }
             Some(ClientNotice::Destroy(r)) => {
                 self.send(FromRenderer::Media(r));
                 return;

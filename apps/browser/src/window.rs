@@ -43,6 +43,9 @@ use manager::{NewWindow, TabMove};
 const WHEEL_LINE: f32 = 48.0;
 /// The new tab page.
 const NEW_TAB_URL: &str = "rustomium://newtab/";
+/// How often the rings of visible videos are checked for new frames
+/// (about the display rate).
+const VIDEO_POLL: Duration = Duration::from_millis(8);
 /// Shown over a tab whose renderer ran out of memory.
 const OUT_OF_MEMORY_NOTICE: &str = "This page ran out of memory. Reload to try again.";
 
@@ -280,13 +283,27 @@ impl App {
                 tab.scrolled(scroll.x, scroll.y);
             }
         }
-        if let Err(e) = self
-            .gpu
-            .render(&mut state.surface, &list, scale, background)
-        {
+        let render_started = Instant::now();
+        if let Err(e) = self.gpu.render_with_videos(
+            &mut state.surface,
+            &list,
+            scale,
+            background,
+            &crate::video::Frames,
+        ) {
             eprintln!("rustomium: render error: {e}");
         }
         state.frames += 1;
+        if crate::video::tracing() {
+            let (encodes, prepare, draw) = state.surface.render_stats();
+            crate::video::trace_redraw(
+                (render_started - started).as_micros() as u64,
+                render_started.elapsed().as_micros() as u64,
+                encodes,
+                prepare,
+                draw,
+            );
+        }
         if std::env::var_os("RUSTOMIUM_TRACE_REDRAW").is_some() {
             eprintln!(
                 "rustomium: redraw {} in {} ms, active tab {} at {:?}: {:?}",
@@ -1301,6 +1318,26 @@ impl ApplicationHandler<WakeUp> for App {
                 let at = Instant::now() + Duration::from_millis(250);
                 wake = Some(wake.map_or(at, |w| w.min(at)));
             }
+        }
+        // Video: draw again when a visible player has a new frame.
+        for state in &mut self.windows {
+            let minimized = state.window.is_minimized().unwrap_or(false);
+            let active = state
+                .shell
+                .tabs()
+                .get(state.shell.active_tab())
+                .map(|t| t.id);
+            let Some(tab) = state.tabs.iter().find(|t| Some(t.id) == active) else {
+                continue;
+            };
+            if state.occluded || minimized || tab.video_players.is_empty() {
+                continue;
+            }
+            if crate::video::poll(&tab.video_players) {
+                state.window.request_redraw();
+            }
+            let at = Instant::now() + VIDEO_POLL;
+            wake = Some(wake.map_or(at, |w| w.min(at)));
         }
         for state in &mut self.windows {
             state.shell.set_time(now);

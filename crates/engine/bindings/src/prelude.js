@@ -660,6 +660,8 @@
     if (el.isContentEditable || el.getAttribute('contenteditable') === 'true') return true;
     if (el.tagName === 'A' || el.tagName === 'AREA') return el.hasAttribute('href');
     if (el.tagName === 'INPUT' && (el.getAttribute('type') || '').toLowerCase() === 'hidden') return false;
+    // Media elements with the UA's controls (as rustomium_forms::owner).
+    if (el.tagName === 'AUDIO' || el.tagName === 'VIDEO') return el.hasAttribute('controls');
     return FOCUSABLE.test(el.tagName);
   }
   function fireFocus(target, type, related) {

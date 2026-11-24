@@ -45,7 +45,9 @@ use crate::cpu::CpuRenderer;
 use crate::display_list::DisplayList;
 use crate::encode::to_color;
 use crate::geom::Color;
-use crate::gpu::{encode_scene, new_vello_renderer, write_rgba};
+use crate::gpu::{new_vello_renderer, write_rgba};
+use crate::gpu_video::{Gpu, GpuVideos, SceneCache, finish_render, prepare_scene};
+use crate::video::{NoVideo, VideoFrames};
 
 /// GPU frames after which a start counts as successful for the crash guard.
 const GUARD_FRAMES: u64 = 300;
@@ -100,7 +102,6 @@ impl RenderPath {
 /// presentation path automatically (see the module documentation).
 pub struct WindowRenderer {
     path: RenderPath,
-    scene: Scene,
     cpu: CpuRenderer,
     /// The GPU device shared by all GPU surfaces.
     gpu: Option<GpuDevice>,
@@ -197,6 +198,17 @@ impl WindowSurface {
     pub fn fallback_reasons(&self) -> &[String] {
         &self.fallbacks
     }
+
+    /// GPU rendering measurements (zero on the CPU path): scenes encoded
+    /// so far, and the time the last render spent preparing the scene
+    /// (encoding, video uploads) and drawing it (Vello, present), in µs.
+    #[doc(hidden)]
+    pub fn render_stats(&self) -> (u64, u64, u64) {
+        match &self.kind {
+            SurfaceKind::Gpu(g) => (g.cache.encodes, g.timings.0, g.timings.1),
+            _ => (0, 0, 0),
+        }
+    }
 }
 
 /// A `wgpu` device with Vello's pipelines.
@@ -212,6 +224,8 @@ struct GpuDevice {
     /// Set by the device-lost callback or a fatal uncaptured error.
     lost: Arc<AtomicBool>,
     generation: u64,
+    /// Video frames shown through `renderer`'s image overrides.
+    videos: GpuVideos,
 }
 
 struct GpuSurface {
@@ -220,6 +234,11 @@ struct GpuSurface {
     target: wgpu::Texture,
     target_view: wgpu::TextureView,
     blitter: wgpu::util::TextureBlitter,
+    /// The encoded scene, reused while only video frames change.
+    scene: Scene,
+    cache: SceneCache,
+    /// µs the last render spent preparing and drawing.
+    timings: (u64, u64),
     /// Frames too complex for Vello were drawn on the CPU (reported once).
     cpu_frames: u64,
     /// The device generation this surface belongs to.
@@ -238,7 +257,6 @@ impl WindowRenderer {
     pub fn new(path: RenderPath) -> Self {
         Self {
             path,
-            scene: Scene::new(),
             cpu: CpuRenderer::new(),
             gpu: None,
             generation: 0,
@@ -405,7 +423,8 @@ impl WindowRenderer {
 
     /// Renders `list` (logical coordinates multiplied by `scale`) to the
     /// window and presents it. A lost GPU device is recreated or replaced
-    /// by the CPU path transparently.
+    /// by the CPU path transparently. `Video` items draw nothing (see
+    /// [`WindowRenderer::render_with_videos`]).
     pub fn render(
         &mut self,
         surface: &mut WindowSurface,
@@ -413,10 +432,27 @@ impl WindowRenderer {
         scale: f32,
         background: Color,
     ) -> Result<(), GfxError> {
+        self.render_with_videos(surface, list, scale, background, &NoVideo)
+    }
+
+    /// [`WindowRenderer::render`], drawing the current frame of each
+    /// [`crate::DisplayItem::Video`] from `videos`. On the GPU the
+    /// encoded scene is reused when only video frames changed since the
+    /// surface's last render.
+    pub fn render_with_videos(
+        &mut self,
+        surface: &mut WindowSurface,
+        list: &DisplayList,
+        scale: f32,
+        background: Color,
+        videos: &dyn VideoFrames,
+    ) -> Result<(), GfxError> {
         let size = surface.size();
         // Why the surface must change path; `true` if its device failed.
         let (reason, device_failed) = match &mut surface.kind {
-            SurfaceKind::Cpu(c) => return c.render(&mut self.cpu, list, scale, background, size),
+            SurfaceKind::Cpu(c) => {
+                return c.render(&mut self.cpu, list, scale, background, size, videos);
+            }
             SurfaceKind::None => ("no surface".to_owned(), false),
             SurfaceKind::Gpu(g) => match self.gpu.as_mut() {
                 Some(dev) if dev.generation == g.generation => {
@@ -428,15 +464,7 @@ impl WindowRenderer {
                     if dev.lost.load(Ordering::Acquire) {
                         ("the GPU device was lost".to_owned(), true)
                     } else {
-                        match g.render(
-                            dev,
-                            &mut self.scene,
-                            &mut self.cpu,
-                            list,
-                            scale,
-                            background,
-                            size,
-                        ) {
+                        match g.render(dev, &mut self.cpu, list, scale, background, size, videos) {
                             Ok(()) => {
                                 g.failures = 0;
                                 self.gpu_frames += 1;
@@ -497,18 +525,10 @@ impl WindowRenderer {
         surface.fallbacks.extend(fallbacks);
         match &mut surface.kind {
             SurfaceKind::Gpu(g) => match self.gpu.as_mut() {
-                Some(dev) => g.render(
-                    dev,
-                    &mut self.scene,
-                    &mut self.cpu,
-                    list,
-                    scale,
-                    background,
-                    size,
-                ),
+                Some(dev) => g.render(dev, &mut self.cpu, list, scale, background, size, videos),
                 None => Ok(()),
             },
-            SurfaceKind::Cpu(c) => c.render(&mut self.cpu, list, scale, background, size),
+            SurfaceKind::Cpu(c) => c.render(&mut self.cpu, list, scale, background, size, videos),
             SurfaceKind::None => Ok(()),
         }
     }
@@ -611,6 +631,7 @@ impl GpuDevice {
                 info,
                 lost,
                 generation,
+                videos: GpuVideos::default(),
             },
             surface,
         ))
@@ -668,6 +689,9 @@ impl GpuSurface {
             target_view: target.create_view(&wgpu::TextureViewDescriptor::default()),
             cpu_frames: 0,
             blitter: wgpu::util::TextureBlitter::new(&dev.device, format),
+            scene: Scene::new(),
+            cache: SceneCache::default(),
+            timings: (0, 0),
             surface,
             config,
             generation: dev.generation,
@@ -689,14 +713,59 @@ impl GpuSurface {
     fn render(
         &mut self,
         dev: &mut GpuDevice,
-        scene: &mut Scene,
         cpu: &mut CpuRenderer,
         list: &DisplayList,
         scale: f32,
         background: Color,
         (width, height): (u32, u32),
+        videos: &dyn VideoFrames,
     ) -> Result<(), GfxError> {
-        let stats = encode_scene(scene, list, scale, (width, height));
+        let start = std::time::Instant::now();
+        let stats = prepare_scene(
+            &mut self.scene,
+            &mut self.cache,
+            &mut dev.videos,
+            list,
+            scale,
+            (width, height),
+            videos,
+            &mut Gpu {
+                device: &dev.device,
+                queue: &dev.queue,
+                renderer: &mut dev.renderer,
+            },
+        );
+        let prepared = std::time::Instant::now();
+        let result = self.draw(
+            dev,
+            cpu,
+            list,
+            scale,
+            background,
+            (width, height),
+            videos,
+            stats,
+        );
+        finish_render(&mut dev.videos, &mut dev.renderer);
+        self.timings = (
+            (prepared - start).as_micros() as u64,
+            prepared.elapsed().as_micros() as u64,
+        );
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw(
+        &mut self,
+        dev: &mut GpuDevice,
+        cpu: &mut CpuRenderer,
+        list: &DisplayList,
+        scale: f32,
+        background: Color,
+        (width, height): (u32, u32),
+        videos: &dyn VideoFrames,
+        stats: crate::SceneStats,
+    ) -> Result<(), GfxError> {
         let surface_texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
@@ -717,7 +786,7 @@ impl GpuSurface {
                 .render_to_texture(
                     &dev.device,
                     &dev.queue,
-                    scene,
+                    &self.scene,
                     &self.target_view,
                     &RenderParams {
                         base_color: to_color(background),
@@ -738,7 +807,7 @@ impl GpuSurface {
                 );
             }
             self.cpu_frames += 1;
-            let image = cpu.render(list, width, height, scale, background);
+            let image = cpu.render_with_videos(list, width, height, scale, background, videos);
             write_rgba(&dev.queue, &self.target, &image);
         }
         let mut encoder = dev
@@ -816,13 +885,14 @@ impl CpuSurface {
         scale: f32,
         background: Color,
         (width, height): (u32, u32),
+        videos: &dyn VideoFrames,
     ) -> Result<(), GfxError> {
         // Vello CPU's limit; larger windows are clipped.
         let (w, h) = (
             width.min(u32::from(u16::MAX)),
             height.min(u32::from(u16::MAX)),
         );
-        let image = cpu.render(list, w, h, scale, background);
+        let image = cpu.render_with_videos(list, w, h, scale, background, videos);
         let err = |e: softbuffer::SoftBufferError| GfxError::Gpu(format!("softbuffer: {e}"));
         let mut buffer = self.surface.buffer_mut().map_err(err)?;
         // softbuffer pixels are 0x00RRGGBB; the image is opaque (cleared to

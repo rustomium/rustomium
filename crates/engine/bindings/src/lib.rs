@@ -37,6 +37,7 @@ pub mod rt;
 pub mod state;
 pub mod storage;
 pub mod streams;
+pub mod text_tracks;
 pub mod view;
 pub mod workers;
 

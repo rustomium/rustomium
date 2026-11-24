@@ -1,7 +1,8 @@
 //! Players end to end (milestone M1): a local HTTP server with Range
 //! support, the media process on a thread, the audio service with the
 //! null sink. Covers progressive download, decoding into the PCM ring,
-//! the audio clock, pause, seek, loop, rate, the end and errors.
+//! the audio clock, pause, seek, loop, rate, the end and errors; `<video>`
+//! playback in [`video`] (feature `native`).
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -433,3 +434,7 @@ fn preload_none_fetches_nothing_until_play() {
     assert!(!log.lock().unwrap().is_empty());
     p.host.shutdown();
 }
+
+#[cfg(feature = "native")]
+#[path = "player/video.rs"]
+mod video;

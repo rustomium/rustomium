@@ -1108,6 +1108,15 @@ impl Page {
         });
     }
 
+    /// Media element `element`'s player is now `key` (0: none): a
+    /// `<video>` paints that player's frames.
+    pub fn media_player(&mut self, element: u64, key: u64) {
+        self.guard(|vm, _| {
+            rustomium_bindings::media::set_player(vm, element, key);
+            Ok(())
+        });
+    }
+
     /// The players of these media elements are gone (the media process
     /// ended, or no player could be created).
     pub fn media_players_lost(&mut self, elements: &[u64]) {

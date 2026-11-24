@@ -204,6 +204,9 @@ pub(crate) struct Tab {
     last_input: Option<Instant>,
     /// The permission store version last sent to the renderer.
     permissions_sent: u64,
+    /// The video players the page's last frame shows (the window polls
+    /// their rings while the tab is visible).
+    pub(crate) video_players: Vec<u64>,
 }
 
 impl std::fmt::Debug for Tab {
@@ -285,6 +288,7 @@ impl Tab {
             hidden: false,
             last_input: None,
             permissions_sent: 0,
+            video_players: Vec::new(),
         };
         // The renderer starts with the first navigation, locked to its site.
         tab
@@ -355,6 +359,7 @@ impl Tab {
                     ));
                     // A new renderer starts unscrolled.
                     self.last_scroll = (0.0, 0.0);
+                    self.video_players.clear();
                     self.renderer = Some(r);
                     self.renderer_starts += 1;
                 }
@@ -734,6 +739,7 @@ impl Tab {
                 Err(_) => {
                     // The renderer is gone: a new one starts on the next navigation.
                     let mut out_of_memory = false;
+                    self.video_players.clear();
                     if let Some(r) = self.renderer.take() {
                         crate::broadcast::renderer_gone(r.id());
                         crate::media::renderer_gone(r.id());
@@ -851,6 +857,18 @@ impl Tab {
                 let Some(frame) = self.renderer.as_ref().and_then(|r| r.frames().take()) else {
                     return;
                 };
+                let Some(renderer) = self.renderer.as_ref() else {
+                    return;
+                };
+                // Video items may only name this renderer's players.
+                match crate::video::check_list(renderer.id(), &frame.list) {
+                    Ok(players) => self.video_players = players,
+                    Err(e) => {
+                        eprintln!("rustomium: renderer terminated: {e}");
+                        renderer.terminate();
+                        return;
+                    }
+                }
                 if self.reset_scroll_for == Some(frame.navigation) {
                     self.reset_scroll_for = None;
                     out.push(TabUpdate::ScrollTo(0.0, 0.0));

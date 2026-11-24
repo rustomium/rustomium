@@ -15,7 +15,9 @@ use crate::GfxError;
 use crate::display_list::{DisplayList, GlyphRun, ImageSmoothing};
 use crate::encode::{self, Backend, SceneStats, to_color};
 use crate::geom::Color;
+use crate::gpu_video::{Gpu, GpuVideos, SceneCache, finish_render, prepare_scene};
 use crate::image::Image;
+use crate::video::{NoVideo, VideoFrames};
 
 /// Renders display lists into textures of a `wgpu` device owned by the
 /// embedder (e.g. a game engine or a UI toolkit that composes the page
@@ -32,6 +34,10 @@ pub struct TextureRenderer {
     device: wgpu::Device,
     renderer: Renderer,
     scene: Scene,
+    /// What `scene` was encoded from (it is reused when only video frames
+    /// changed).
+    cache: SceneCache,
+    videos: GpuVideos,
     staging: Option<(wgpu::Texture, wgpu::TextureView)>,
     blitters: Vec<(wgpu::TextureFormat, wgpu::util::TextureBlitter)>,
     /// Draws the frames too complex for Vello (see [`SceneStats::fits_gpu`]).
@@ -53,6 +59,8 @@ impl TextureRenderer {
             device: device.clone(),
             renderer,
             scene: Scene::new(),
+            cache: SceneCache::default(),
+            videos: GpuVideos::default(),
             staging: None,
             blitters: Vec::new(),
             cpu: None,
@@ -75,6 +83,23 @@ impl TextureRenderer {
         scale: f32,
         background: Color,
         target: &wgpu::Texture,
+    ) -> Result<(), GfxError> {
+        self.render_with_videos(device, queue, list, scale, background, target, &NoVideo)
+    }
+
+    /// [`TextureRenderer::render`], drawing the current frame of each
+    /// [`crate::DisplayItem::Video`] from `videos`. When only frames
+    /// changed since the last call, the encoded scene is reused.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_with_videos(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        list: &DisplayList,
+        scale: f32,
+        background: Color,
+        target: &wgpu::Texture,
+        videos: &dyn VideoFrames,
     ) -> Result<(), GfxError> {
         if *device != self.device {
             return Err(GfxError::Gpu(
@@ -104,7 +129,51 @@ impl TextureRenderer {
                 "the target needs STORAGE_BINDING (Rgba8Unorm) or RENDER_ATTACHMENT usage".into(),
             ));
         }
-        let stats = encode_scene(&mut self.scene, list, scale, (width, height));
+        let stats = prepare_scene(
+            &mut self.scene,
+            &mut self.cache,
+            &mut self.videos,
+            list,
+            scale,
+            (width, height),
+            videos,
+            &mut Gpu {
+                device,
+                queue,
+                renderer: &mut self.renderer,
+            },
+        );
+        let result = self.draw(
+            device, queue, list, scale, background, target, videos, stats,
+        );
+        finish_render(&mut self.videos, &mut self.renderer);
+        result
+    }
+
+    /// Scenes encoded so far (the others were reused; tests).
+    #[doc(hidden)]
+    pub fn scenes_encoded(&self) -> u64 {
+        self.cache.encodes
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        list: &DisplayList,
+        scale: f32,
+        background: Color,
+        target: &wgpu::Texture,
+        videos: &dyn VideoFrames,
+        stats: SceneStats,
+    ) -> Result<(), GfxError> {
+        let format = target.format();
+        let (width, height) = (target.width(), target.height());
+        let direct = format == wgpu::TextureFormat::Rgba8Unorm
+            && target
+                .usage()
+                .contains(wgpu::TextureUsages::STORAGE_BINDING);
         // Vello draws nothing for a scene that overflows its buffers: draw
         // such frames on the CPU and copy them in.
         let on_cpu = !stats.fits_gpu()
@@ -112,7 +181,7 @@ impl TextureRenderer {
         let cpu_image = on_cpu.then(|| {
             self.cpu
                 .get_or_insert_with(crate::CpuRenderer::new)
-                .render(list, width, height, scale, background)
+                .render_with_videos(list, width, height, scale, background, videos)
         });
         let params = RenderParams {
             base_color: to_color(background),
@@ -221,21 +290,24 @@ pub(crate) fn new_vello_renderer(device: &wgpu::Device) -> Result<Renderer, GfxE
 }
 
 /// Encodes `list` into `scene` (cleared first) for a `width` × `height`
-/// target; returns what the scene costs (see [`SceneStats::fits_gpu`]).
-pub(crate) fn encode_scene(
+/// target, `videos` giving the images of `Video` items; returns what the
+/// scene costs (see [`SceneStats::fits_gpu`]).
+pub(crate) fn encode_scene_with_videos(
     scene: &mut Scene,
     list: &DisplayList,
     scale: f32,
     size: (u32, u32),
+    videos: &mut encode::VideoResolver<'_>,
 ) -> SceneStats {
     scene.reset();
     let mut backend = GpuBackend { scene };
     let mut counting = encode::Counting::new(&mut backend, size);
-    encode::encode(
+    encode::encode_with_videos(
         list,
         kurbo::Affine::scale(f64::from(scale)),
         size,
         &mut counting,
+        videos,
     );
     counting.stats
 }
@@ -330,6 +402,17 @@ impl Backend for GpuBackend<'_> {
         };
         self.scene
             .fill(Fill::NonZero, transform, &image_brush, Some(brush), area);
+    }
+
+    fn video(
+        &mut self,
+        image: &Image,
+        area: &BezPath,
+        brush: kurbo::Affine,
+        smoothing: ImageSmoothing,
+        transform: kurbo::Affine,
+    ) {
+        self.image_pattern(image, area, brush, (false, false), smoothing, transform);
     }
 
     fn push_mask_layer(&mut self, clip: &BezPath, transform: kurbo::Affine) {

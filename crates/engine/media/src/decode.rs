@@ -10,6 +10,10 @@
 //! safe Rust with its own limits, the Opus glue ([`opus_layout`]) checks
 //! every field, and decoded samples are bounded by the PCM ring's reader
 //! anyway. The `media_decode` fuzz target drives this module.
+//!
+//! [`PacketDecoder`] is the codec half alone, fed packets one at a time:
+//! the WebM/MP4 video pipeline (`av`, private) demuxes with its own
+//! parsers ([`crate::demux`]) and decodes Opus and Vorbis through it.
 
 use std::fmt;
 
@@ -106,7 +110,7 @@ pub struct StreamInfo {
 }
 
 /// Most consecutive undecodable packets before giving up.
-const MAX_BAD_PACKETS: u32 = 64;
+pub(crate) const MAX_BAD_PACKETS: u32 = 64;
 
 enum Codec {
     Symphonia(Box<dyn SymphoniaDecoder>),
@@ -133,7 +137,7 @@ pub struct Decoded {
 pub struct AudioDecoder {
     reader: Box<dyn FormatReader>,
     track: u32,
-    codec: Codec,
+    codec: PacketDecoder,
     time_base: Option<TimeBase>,
     info: StreamInfo,
     /// After a seek: output before this time is dropped (accurate seeks).
@@ -260,6 +264,171 @@ fn codec_kind(id: symphonia::core::codecs::audio::AudioCodecId) -> Option<AudioC
     }
 }
 
+/// An audio codec fed packets one at a time (no container): symphonia's
+/// decoders, or libopus for Opus.
+pub struct PacketDecoder {
+    codec: Codec,
+    format: PcmFormat,
+    kind: AudioCodec,
+}
+
+impl fmt::Debug for PacketDecoder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PacketDecoder")
+            .field("format", &self.format)
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PacketDecoder {
+    /// A decoder for an audio track described by symphonia's parameters
+    /// (Opus: the `OpusHead` as extra data).
+    pub fn new(params: &CodecParameters) -> Result<PacketDecoder, DecodeError> {
+        let (codec, format, kind) = make_codec(params)?;
+        format
+            .validate()
+            .map_err(|e| DecodeError::Unsupported(format!("audio format: {e}")))?;
+        Ok(PacketDecoder {
+            codec,
+            format,
+            kind,
+        })
+    }
+
+    /// A decoder for a WebM/MP4 audio track ([`crate::demux`]): Opus
+    /// (CodecPrivate is an `OpusHead`) or Vorbis (CodecPrivate holds the
+    /// three Xiph-laced headers).
+    pub fn for_track(track: &crate::demux::TrackInfo) -> Result<PacketDecoder, DecodeError> {
+        use symphonia::core::audio::Channels;
+        use symphonia::core::codecs::audio::AudioCodecParameters;
+        use symphonia::core::codecs::audio::well_known::CODEC_ID_VORBIS;
+        let mut params = AudioCodecParameters::new();
+        match &track.codec {
+            crate::demux::TrackCodec::Opus => {
+                params.for_codec(CODEC_ID_OPUS);
+                params.with_extra_data(track.codec_private.clone().into_boxed_slice());
+            }
+            crate::demux::TrackCodec::Vorbis => {
+                let extra = vorbis_extra_data(&track.codec_private)
+                    .ok_or_else(|| DecodeError::Unsupported("invalid Vorbis headers".into()))?;
+                params.for_codec(CODEC_ID_VORBIS);
+                params.with_extra_data(extra.into_boxed_slice());
+            }
+            other => {
+                return Err(DecodeError::Unsupported(format!(
+                    "audio codec {other:?} is not supported"
+                )));
+            }
+        }
+        if track.sample_rate > 0 {
+            params.with_sample_rate(track.sample_rate);
+        }
+        if let Ok(channels) = u16::try_from(track.channels)
+            && channels > 0
+        {
+            params.with_channels(Channels::Discrete(channels));
+        }
+        PacketDecoder::new(&CodecParameters::Audio(params))
+    }
+
+    /// Rate and channels of the output.
+    pub fn format(&self) -> PcmFormat {
+        self.format
+    }
+
+    /// The codec.
+    pub fn kind(&self) -> AudioCodec {
+        self.kind
+    }
+
+    /// Decodes one packet into `out` (replacing its contents) as
+    /// interleaved samples. For Opus, `packet.trim_start`/`trim_end` frames
+    /// are cut and the header's output gain applied. `Err`: a bad packet
+    /// (or a format change midway, which is not supported); decoding can
+    /// go on with the next one.
+    pub fn decode(&mut self, packet: &Packet, out: &mut Vec<f32>) -> Result<(), DecodeError> {
+        let channels = self.format.channels as usize;
+        let bad = |what: &str| DecodeError::Corrupt(what.to_owned());
+        out.clear();
+        match &mut self.codec {
+            Codec::Symphonia(d) => {
+                let buf = d.decode(packet).map_err(|e| bad(&e.to_string()))?;
+                if buf.spec().rate() != self.format.sample_rate
+                    || buf.spec().channels().count() != channels
+                {
+                    return Err(bad("the audio format changed"));
+                }
+                buf.copy_to_vec_interleaved(out);
+            }
+            #[cfg(feature = "native")]
+            Codec::Opus { decoder, gain, .. } => {
+                decoder
+                    .decode(&packet.data, out)
+                    .map_err(|e| bad(&e.to_string()))?;
+                let frames = out.len() / channels.max(1);
+                let skip = (packet.trim_start.get() as usize).min(frames);
+                let keep_end = frames
+                    .saturating_sub(packet.trim_end.get() as usize)
+                    .max(skip);
+                out.truncate(keep_end * channels);
+                out.drain(..skip * channels);
+                if *gain != 1.0 {
+                    for s in out.iter_mut() {
+                        *s *= *gain;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Forgets the decoder state (after a seek).
+    pub fn reset(&mut self) {
+        match &mut self.codec {
+            Codec::Symphonia(d) => d.reset(),
+            #[cfg(feature = "native")]
+            Codec::Opus {
+                decoder, layout, ..
+            } => {
+                // A fresh decoder state (the layout cannot have changed).
+                if let Ok(fresh) = rustomium_media_native::opus::OpusDecoder::new(layout) {
+                    *decoder = fresh;
+                }
+            }
+        }
+    }
+}
+
+/// Symphonia's Vorbis extra data (identification header followed by the
+/// setup header) from a Matroska `A_VORBIS` CodecPrivate: a count byte
+/// (packets − 1, always 2), the Xiph-laced sizes of the first two packets,
+/// then the identification, comment and setup headers. `None` if
+/// malformed.
+pub fn vorbis_extra_data(private: &[u8]) -> Option<Vec<u8>> {
+    let (&count, mut rest) = private.split_first()?;
+    if count != 2 {
+        return None;
+    }
+    let mut sizes = [0usize; 2];
+    for size in &mut sizes {
+        loop {
+            let (&b, r) = rest.split_first()?;
+            rest = r;
+            *size = size.checked_add(usize::from(b))?;
+            if b != 255 {
+                break;
+            }
+        }
+    }
+    let (ident, rest) = rest.split_at_checked(sizes[0])?;
+    let (_comment, setup) = rest.split_at_checked(sizes[1])?;
+    if ident.first() != Some(&1) || setup.first() != Some(&5) {
+        return None;
+    }
+    Some([ident, setup].concat())
+}
+
 impl AudioDecoder {
     /// Probes `source` and sets up its first audio track. `hint` is the
     /// MIME type or file extension, if known.
@@ -298,10 +467,8 @@ impl AudioDecoder {
             .codec_params
             .clone()
             .ok_or_else(|| DecodeError::Unsupported("no codec parameters".into()))?;
-        let (codec, format, kind) = make_codec(&params)?;
-        format
-            .validate()
-            .map_err(|e| DecodeError::Unsupported(format!("audio format: {e}")))?;
+        let codec = PacketDecoder::new(&params)?;
+        let (format, kind) = (codec.format(), codec.kind());
         let time_base = track.time_base;
         let duration = time_base.and_then(|tb| {
             let frames = track
@@ -398,33 +565,9 @@ impl AudioDecoder {
         let raw_start = self.time_of(start_ts);
         let mut start = raw_start.max(0.0);
         let mut samples = std::mem::take(&mut self.scratch);
-        match &mut self.codec {
-            Codec::Symphonia(d) => {
-                let buf = d.decode(packet).map_err(|_| ())?;
-                if buf.spec().rate() != self.info.format.sample_rate
-                    || buf.spec().channels().count() != channels
-                {
-                    // A format change mid-stream is not supported (M1).
-                    return Err(());
-                }
-                buf.copy_to_vec_interleaved(&mut samples);
-            }
-            #[cfg(feature = "native")]
-            Codec::Opus { decoder, gain, .. } => {
-                decoder.decode(&packet.data, &mut samples).map_err(|_| ())?;
-                let frames = samples.len() / channels.max(1);
-                let skip = (packet.trim_start.get() as usize).min(frames);
-                let keep_end = frames
-                    .saturating_sub(packet.trim_end.get() as usize)
-                    .max(skip);
-                samples.truncate(keep_end * channels);
-                samples.drain(..skip * channels);
-                if *gain != 1.0 {
-                    for s in &mut samples {
-                        *s *= *gain;
-                    }
-                }
-            }
+        if self.codec.decode(packet, &mut samples).is_err() {
+            self.scratch = samples;
+            return Err(());
         }
         if raw_start < 0.0 {
             let rate = f64::from(self.info.format.sample_rate);
@@ -470,18 +613,7 @@ impl AudioDecoder {
                 SymphoniaError::IoError(e) => io_error(&e, false),
                 other => DecodeError::Corrupt(other.to_string()),
             })?;
-        match &mut self.codec {
-            Codec::Symphonia(d) => d.reset(),
-            #[cfg(feature = "native")]
-            Codec::Opus {
-                decoder, layout, ..
-            } => {
-                // A fresh decoder state (the layout cannot have changed).
-                if let Ok(fresh) = rustomium_media_native::opus::OpusDecoder::new(layout) {
-                    *decoder = fresh;
-                }
-            }
-        }
+        self.codec.reset();
         let reached = self.time_of(seeked.actual_ts).max(0.0);
         let required = self.time_of(seeked.required_ts).max(0.0);
         self.skip_until = (required > reached).then_some(required);

@@ -168,7 +168,9 @@ fn render_pages(net: &rustomium_net::NetClient, url: &str) -> Result<Vec<PageIma
         list.push_transform(Affine::translate(0.0, -(i as f32) * page_h));
         list.push_list(Arc::clone(&frame.list));
         list.pop();
-        let image = cpu.render(&list, w, h, RASTER_SCALE, background);
+        // Videos print their current frame.
+        let image =
+            cpu.render_with_videos(&list, w, h, RASTER_SCALE, background, &crate::video::Frames);
         let jpeg = rustomium_canvas::jpeg::encode_jpeg(w, h, &image.data, 0.88)
             .ok_or("cannot encode a page")?;
         out.push(PageImage {

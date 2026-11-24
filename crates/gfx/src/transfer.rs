@@ -21,7 +21,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use rustomium_text::{Blob, Font};
 use serde::{Deserialize, Serialize};
@@ -45,6 +45,8 @@ pub const MAX_NESTING: usize = 32;
 pub const MAX_ITEMS: usize = 4_000_000;
 /// Largest image side accepted.
 pub const MAX_IMAGE_SIDE: u32 = 32_768;
+/// Largest video frame width or height (the decoders' limit).
+pub const MAX_VIDEO_SIDE: u32 = 8192;
 /// Most pixels in one image.
 pub const MAX_IMAGE_PIXELS: u64 = 1 << 28;
 
@@ -83,6 +85,13 @@ pub enum WireItem {
         image: ResourceKey,
         tile: Rect,
         area: Rect,
+        smoothing: ImageSmoothing,
+    },
+    Video {
+        player: u64,
+        dest: Rect,
+        src: Rect,
+        natural: (u32, u32),
         smoothing: ImageSmoothing,
     },
     PushClip(Shape),
@@ -386,6 +395,19 @@ impl ListEncoder {
                     area: *area,
                     smoothing: *smoothing,
                 },
+                DisplayItem::Video {
+                    player,
+                    dest,
+                    src,
+                    natural,
+                    smoothing,
+                } => WireItem::Video {
+                    player: *player,
+                    dest: *dest,
+                    src: *src,
+                    natural: *natural,
+                    smoothing: *smoothing,
+                },
                 DisplayItem::PushClip(s) => WireItem::PushClip(s.clone()),
                 DisplayItem::PushMask(s) => WireItem::PushMask(s.clone()),
                 DisplayItem::PushOpacity(o) => WireItem::PushOpacity(*o),
@@ -539,6 +561,33 @@ pub struct DecoderStats {
     pub resent_bytes: u64,
 }
 
+/// The video players a connection's display lists may name (see
+/// [`ListDecoder::with_players`]): shared between the browser code that
+/// creates players and the thread decoding the connection's lists, and
+/// kept when the decoder starts over.
+#[derive(Debug, Clone, Default)]
+pub struct VideoPlayers(Arc<Mutex<HashSet<u64>>>);
+
+impl VideoPlayers {
+    /// Allows `player` (a key the browser allocated for this connection).
+    /// Keys are never reused, so they stay allowed: a list still in
+    /// flight when the player is destroyed must not be a violation.
+    pub fn allow(&self, player: u64) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(player);
+    }
+
+    /// Whether `player` is allowed.
+    pub fn contains(&self, player: u64) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&player)
+    }
+}
+
 /// Rebuilds display lists from [`WireList`]s of one connection.
 #[derive(Default)]
 pub struct ListDecoder {
@@ -553,6 +602,10 @@ pub struct ListDecoder {
     resent_bytes: u64,
     /// The last decoded list (the base of [`WireList::reuse`]).
     last: Option<Arc<DisplayList>>,
+    /// Video players the browser created for this connection
+    /// ([`ListDecoder::allow_player`]); a `Video` item naming another is
+    /// rejected like an unknown resource key (SEC-004).
+    players: VideoPlayers,
 }
 
 impl fmt::Debug for ListDecoder {
@@ -566,11 +619,27 @@ impl fmt::Debug for ListDecoder {
 }
 
 impl ListDecoder {
+    /// Allows `Video` items for `player` (a key the browser allocated for
+    /// this connection). Keys are never reused, so they stay allowed: a list
+    /// still in flight when the player is destroyed must not be a violation.
+    pub fn allow_player(&mut self, player: u64) {
+        self.players.allow(player);
+    }
+
     /// A fresh decoder.
     pub fn new() -> ListDecoder {
         ListDecoder {
             next_font_id: 1 << 48,
             ..ListDecoder::default()
+        }
+    }
+
+    /// A fresh decoder accepting the players in `players` (also those
+    /// allowed there later).
+    pub fn with_players(players: VideoPlayers) -> ListDecoder {
+        ListDecoder {
+            players,
+            ..ListDecoder::new()
         }
     }
 
@@ -812,6 +881,28 @@ impl ListDecoder {
                 area,
                 smoothing,
             },
+            WireItem::Video {
+                player,
+                dest,
+                src,
+                natural,
+                smoothing,
+            } => {
+                if !self.players.contains(player) {
+                    return Err(TransferError::new("unknown video player"));
+                }
+                let side = 1..=MAX_VIDEO_SIDE;
+                if !side.contains(&natural.0) || !side.contains(&natural.1) {
+                    return Err(TransferError::new("bad video size"));
+                }
+                DisplayItem::Video {
+                    player,
+                    dest,
+                    src,
+                    natural,
+                    smoothing,
+                }
+            }
             WireItem::PushClip(s) => DisplayItem::PushClip(s),
             WireItem::PushMask(s) => DisplayItem::PushMask(s),
             WireItem::PushOpacity(o) => DisplayItem::PushOpacity(o),

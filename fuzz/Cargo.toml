@@ -75,3 +75,42 @@ path = "fuzz_targets/media_decode.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "webm_demux"
+path = "fuzz_targets/webm_demux.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mp4_demux"
+path = "fuzz_targets/mp4_demux.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "webvtt"
+path = "fuzz_targets/webvtt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vpx_decode"
+path = "fuzz_targets/vpx_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "av1_decode"
+path = "fuzz_targets/av1_decode.rs"
+test = false
+doc = false
+bench = false
+
+# The video decoders (vpx_decode, av1_decode) are not re-exported by rustomium-media.
+[dependencies.rustomium-media-native]
+path = "../crates/engine/media-native"

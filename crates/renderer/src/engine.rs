@@ -782,6 +782,7 @@ impl Engine {
         let hooks = crate::forms::LayoutHooks {
             base: &sizes,
             widgets: &widgets,
+            dom,
         };
         let options = LayoutOptions {
             viewport: Size::new(self.viewport.width, self.viewport.height),

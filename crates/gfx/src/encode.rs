@@ -52,6 +52,18 @@ pub(crate) trait Backend {
         smoothing: ImageSmoothing,
         transform: kurbo::Affine,
     );
+    /// Fills `area` with a video frame `image` (padded at its edges);
+    /// `brush` maps the image's pixel grid into the local space of `area`.
+    /// Like [`Backend::image_pattern`], but the image changes every frame
+    /// (backends must not keep it).
+    fn video(
+        &mut self,
+        image: &Image,
+        area: &BezPath,
+        brush: kurbo::Affine,
+        smoothing: ImageSmoothing,
+        transform: kurbo::Affine,
+    );
     /// Starts a destination-in (alpha mask) layer clipped to `clip`.
     fn push_mask_layer(&mut self, clip: &BezPath, transform: kurbo::Affine);
     fn push_layer(&mut self, clip: &BezPath, rule: Fill, opacity: f32, transform: kurbo::Affine);
@@ -200,17 +212,60 @@ fn rule(r: FillRule) -> Fill {
     }
 }
 
+/// Finds the image a `Video` item of a player draws (`None`: nothing).
+/// Called only for items that can show.
+pub(crate) type VideoResolver<'a> = dyn FnMut(u64) -> Option<Image> + 'a;
+
 /// Encodes `list` into `backend`. `root` maps logical to device pixels and
-/// `device_size` is the target size in device pixels.
+/// `device_size` is the target size in device pixels. `Video` items draw
+/// nothing.
 pub(crate) fn encode(
     list: &DisplayList,
     root: kurbo::Affine,
     device_size: (u32, u32),
     backend: &mut impl Backend,
 ) {
+    encode_with_videos(list, root, device_size, backend, &mut |_| None);
+}
+
+/// [`encode`], with `videos` giving the image of each `Video` item.
+pub(crate) fn encode_with_videos(
+    list: &DisplayList,
+    root: kurbo::Affine,
+    device_size: (u32, u32),
+    backend: &mut impl Backend,
+    videos: &mut VideoResolver<'_>,
+) {
     let (w, h) = (f64::from(device_size.0), f64::from(device_size.1));
     let view = kurbo::Rect::new(-1.0, -1.0, w + 1.0, h + 1.0);
-    encode_list(list, root, view, backend, 0);
+    encode_list(list, root, view, backend, videos, 0);
+}
+
+/// Maps a frame `image` (of a video laid out at `natural` size) so that
+/// `src` (in `natural` space) lands on `dest`; `None` if degenerate.
+pub(crate) fn video_brush(
+    image: &Image,
+    dest: Rect,
+    src: Rect,
+    natural: (u32, u32),
+) -> Option<kurbo::Affine> {
+    if natural.0 == 0 || natural.1 == 0 || image.width() == 0 || image.height() == 0 {
+        return None;
+    }
+    let sx = f64::from(image.width()) / f64::from(natural.0);
+    let sy = f64::from(image.height()) / f64::from(natural.1);
+    let (fx, fy) = (f64::from(src.x0) * sx, f64::from(src.y0) * sy);
+    let (fw, fh) = (f64::from(src.width()) * sx, f64::from(src.height()) * sy);
+    let (dw, dh) = (f64::from(dest.width()), f64::from(dest.height()));
+    let ok = |v: f64| v.is_finite() && v > 0.0;
+    if !(ok(fw) && ok(fh) && ok(dw) && ok(dh) && fx.is_finite() && fy.is_finite()) {
+        return None;
+    }
+    Some(
+        kurbo::Affine::translate((f64::from(dest.x0), f64::from(dest.y0)))
+            * kurbo::Affine::scale_non_uniform(dw / fw, dh / fh)
+            * kurbo::Affine::translate((-fx, -fy)),
+    )
 }
 
 /// Deepest nesting of [`DisplayItem::List`] that is drawn.
@@ -268,6 +323,7 @@ fn item_bounds(item: &DisplayItem) -> Option<kurbo::Rect> {
         DisplayItem::Glyphs(run) => run_bounds(run),
         DisplayItem::Image { dest, .. } => kr(*dest),
         DisplayItem::TiledImage { area, .. } => kr(*area),
+        DisplayItem::Video { dest, .. } => kr(*dest),
         _ => return None,
     })
 }
@@ -356,6 +412,7 @@ fn encode_list(
     root: kurbo::Affine,
     mut view: kurbo::Rect,
     backend: &mut impl Backend,
+    videos: &mut VideoResolver<'_>,
     nesting: usize,
 ) {
     let mut transform = root;
@@ -493,6 +550,31 @@ fn encode_list(
                     transform,
                 );
             }
+            // The player's current frame, from the compositor's frame store.
+            DisplayItem::Video {
+                player,
+                dest,
+                src,
+                natural,
+                smoothing,
+            } => {
+                if dest.is_empty() || src.is_empty() {
+                    continue;
+                }
+                let Some(image) = videos(*player) else {
+                    continue;
+                };
+                let Some(brush) = video_brush(&image, *dest, *src, *natural) else {
+                    continue;
+                };
+                backend.video(
+                    &image,
+                    &shape_bez(&Shape::Rect(*dest)),
+                    brush,
+                    *smoothing,
+                    transform,
+                );
+            }
             DisplayItem::PushClip(shape) => {
                 let path = shape_bez(shape);
                 backend.push_layer(&path, Fill::NonZero, 1.0, transform);
@@ -512,7 +594,7 @@ fn encode_list(
             }
             DisplayItem::List(sub) => {
                 if nesting < MAX_LIST_NESTING {
-                    encode_list(sub, transform, view, backend, nesting + 1);
+                    encode_list(sub, transform, view, backend, videos, nesting + 1);
                 }
             }
             DisplayItem::Pop => match stack.pop() {
@@ -847,6 +929,18 @@ impl<B: Backend> Backend for Counting<'_, B> {
         self.inner
             .image_pattern(image, area, brush, repeat, smoothing, transform);
     }
+    fn video(
+        &mut self,
+        image: &Image,
+        area: &BezPath,
+        brush: kurbo::Affine,
+        smoothing: ImageSmoothing,
+        transform: kurbo::Affine,
+    ) {
+        self.stats.paths += 1;
+        self.cover(area, transform);
+        self.inner.video(image, area, brush, smoothing, transform);
+    }
     fn push_mask_layer(&mut self, clip: &BezPath, transform: kurbo::Affine) {
         self.layer(clip, transform);
         self.inner.push_mask_layer(clip, transform);
@@ -886,6 +980,15 @@ impl Backend for Nothing {
         _: &BezPath,
         _: kurbo::Affine,
         _: (bool, bool),
+        _: ImageSmoothing,
+        _: kurbo::Affine,
+    ) {
+    }
+    fn video(
+        &mut self,
+        _: &Image,
+        _: &BezPath,
+        _: kurbo::Affine,
         _: ImageSmoothing,
         _: kurbo::Affine,
     ) {
@@ -947,6 +1050,16 @@ mod tests {
             _: ImageSmoothing,
             _: kurbo::Affine,
         ) {
+        }
+        fn video(
+            &mut self,
+            _: &Image,
+            _: &BezPath,
+            _: kurbo::Affine,
+            _: ImageSmoothing,
+            _: kurbo::Affine,
+        ) {
+            self.fills += 1;
         }
         fn push_mask_layer(&mut self, _: &BezPath, _: kurbo::Affine) {
             self.layers += 1;

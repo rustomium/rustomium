@@ -3,8 +3,8 @@
 //! - [`DisplayList`] is the scene description emitted by the paint crate and
 //!   the browser UI: fills/strokes of rects, rounded rects and paths, borders,
 //!   linear/radial/sweep gradients (optionally repeating), box shadows,
-//!   glyph runs, images (scaled or tiled), clips, alpha masks, transforms
-//!   and opacity groups. It uses plain-data types ([`geom`]) that
+//!   glyph runs, images (scaled or tiled), video frames ([`video`]),
+//!   clips, alpha masks, transforms and opacity groups. It uses plain-data types ([`geom`]) that
 //!   do not leak the rasterizer's API.
 //! - `WindowRenderer` (feature `window`) presents to windows: Vello on a
 //!   hardware `wgpu` adapter, else the CPU renderer blitted with
@@ -33,9 +33,12 @@ mod encode;
 pub mod geom;
 #[cfg(feature = "gpu")]
 mod gpu;
+#[cfg(feature = "gpu")]
+mod gpu_video;
 mod image;
 mod path;
 pub mod transfer;
+pub mod video;
 #[cfg(feature = "window")]
 mod window;
 
@@ -50,6 +53,7 @@ pub use geom::{Affine, Color, CornerRadii, Insets, Point, Rect, Size, Vec2};
 pub use gpu::TextureRenderer;
 pub use image::{Image, ImageDiff, RgbaImage};
 pub use path::{Path, PathEl};
+pub use video::{NoVideo, VideoFrame, VideoFrames, YuvFormat, YuvPlane, YuvToRgb};
 /// The `wgpu` version this crate renders with (hosts that pass their own
 /// devices and textures to [`TextureRenderer`] must use the same one).
 #[cfg(feature = "gpu")]

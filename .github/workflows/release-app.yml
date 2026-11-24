@@ -95,7 +95,7 @@ jobs:
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - name: Install ALSA headers (audio output)
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config nasm
       - name: Build AppImage
         run: bash packaging/linux/build-appimage.sh --install-prereqs --version ${{ needs.version.outputs.version }}
       - name: Smoke test

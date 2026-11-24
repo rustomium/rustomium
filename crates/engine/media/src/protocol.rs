@@ -306,8 +306,8 @@ pub enum RendererToMedia {
         referrer: Option<String>,
         /// How much to fetch before playback is asked for.
         preload: Preload,
-        /// The element is a `<video>`: a resource with a video track fails
-        /// until video decoding exists (M2).
+        /// The element is a `<video>`: its video track is decoded (an
+        /// `<audio>` element plays only the audio of a video file).
         video: bool,
         /// Play once enough data is there (autoplay, or `play()` before the
         /// load).
@@ -367,6 +367,24 @@ pub enum RendererToMedia {
         /// Loop at the end.
         looping: bool,
     },
+    /// The element's document became hidden or visible (§7): a hidden
+    /// player stops decoding video (audio continues) and resumes from the
+    /// current position when shown again.
+    SetVisible {
+        /// The player.
+        key: PlayerKey,
+        /// The page is visible.
+        visible: bool,
+    },
+    /// Copy the current video frame as RGBA (`drawImage(video)`,
+    /// `createImageBitmap(video)`); answered with
+    /// [`PlayerEvent::FrameGrab`].
+    GrabFrame {
+        /// The player.
+        key: PlayerKey,
+        /// Echoed in the answer.
+        request: u64,
+    },
 }
 
 impl RendererToMedia {
@@ -381,7 +399,9 @@ impl RendererToMedia {
             | RendererToMedia::SetVolume { key, .. }
             | RendererToMedia::SetRate { key, .. }
             | RendererToMedia::SetPreload { key, .. }
-            | RendererToMedia::SetLoop { key, .. } => *key,
+            | RendererToMedia::SetLoop { key, .. }
+            | RendererToMedia::SetVisible { key, .. }
+            | RendererToMedia::GrabFrame { key, .. } => *key,
         }
     }
 }
@@ -412,7 +432,9 @@ impl Validate for RendererToMedia {
             | RendererToMedia::Play { .. }
             | RendererToMedia::Pause { .. }
             | RendererToMedia::SetPreload { .. }
-            | RendererToMedia::SetLoop { .. } => Ok(()),
+            | RendererToMedia::SetLoop { .. }
+            | RendererToMedia::SetVisible { .. }
+            | RendererToMedia::GrabFrame { .. } => Ok(()),
             RendererToMedia::Seek { seconds, .. } => {
                 check(seconds.is_finite() && *seconds >= 0.0, "bad seek time")
             }
@@ -494,6 +516,23 @@ pub enum NetworkActivity {
     Complete,
 }
 
+/// Most RGBA bytes a [`PlayerEvent::FrameGrab`] may carry (larger frames
+/// are scaled down before sending).
+pub const MAX_GRAB_BYTES: usize = 32 * 1024 * 1024;
+
+/// A video frame copied out for a canvas.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrabbedFrame {
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// Presentation time, µs (the renderer caches per frame).
+    pub pts_us: i64,
+    /// Non-premultiplied RGBA8, `width * height * 4` bytes.
+    pub rgba: Vec<u8>,
+}
+
 /// Most ranges a `Buffered` event may list.
 pub const MAX_RANGES: usize = 64;
 
@@ -533,6 +572,30 @@ pub enum PlayerEvent {
     Buffered(Vec<(f64, f64)>),
     /// The duration changed (it was unknown and the end was found).
     Duration(f64),
+    /// The video's display size changed (`resize`; also sent after
+    /// `Metadata` when the first frame's size differs from the container's).
+    VideoSize {
+        /// Width in CSS pixels at 1x (display aspect applied).
+        width: u32,
+        /// Height.
+        height: u32,
+    },
+    /// Video frame counters for `getVideoPlaybackQuality()` (sent with
+    /// `Time` updates while they change).
+    Quality {
+        /// Frames decoded and presented or dropped since the load.
+        total: u64,
+        /// Frames dropped (late) since the load.
+        dropped: u64,
+    },
+    /// The answer to [`RendererToMedia::GrabFrame`] (`None`: no frame yet,
+    /// or no video track).
+    FrameGrab {
+        /// The request.
+        request: u64,
+        /// The frame.
+        frame: Option<GrabbedFrame>,
+    },
     /// Loading or decoding failed.
     Error {
         /// The `MediaError` code.
@@ -593,6 +656,22 @@ impl Validate for MediaToRenderer {
             PlayerEvent::Error { message, .. } => {
                 check(message.len() <= MAX_MESSAGE, "error message too long")
             }
+            PlayerEvent::VideoSize { width, height } => check(
+                (1..=MAX_SIDE).contains(width) && (1..=MAX_SIDE).contains(height),
+                "bad video size",
+            ),
+            PlayerEvent::Quality { total, dropped } => {
+                check(dropped <= total, "more dropped than total frames")
+            }
+            PlayerEvent::FrameGrab { frame, .. } => check(
+                frame.as_ref().is_none_or(|f| {
+                    (1..=MAX_SIDE).contains(&f.width)
+                        && (1..=MAX_SIDE).contains(&f.height)
+                        && f.rgba.len() <= MAX_GRAB_BYTES
+                        && f.rgba.len() as u64 == u64::from(f.width) * u64::from(f.height) * 4
+                }),
+                "bad grabbed frame",
+            ),
             PlayerEvent::ReadyState(_)
             | PlayerEvent::Looped
             | PlayerEvent::Ended

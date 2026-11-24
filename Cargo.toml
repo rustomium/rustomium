@@ -89,6 +89,9 @@ cpal = { version = "0.18.2", default-features = false }
 symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "flac", "vorbis", "pcm", "ogg", "wav", "mkv", "id3v2"] }
 rubato = { version = "5.1.0", default-features = false }
 cc = "1.11.3"
+# AV1 decoder (rustomium-media-native, M2): rav1d, the Rust port of dav1d (BSD-2-Clause),
+# called through its dav1d C API. Its x86/ARM asm needs nasm: opt-in feature `asm`.
+rav1d = { version = "1.1.0", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
 # Native file chooser for <input type=file> (browser process only; MIT). On Linux the
 # XDG desktop portal over D-Bus (libdbus is loaded at run time, no build dependency).
 rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }

@@ -1,0 +1,3 @@
+# Test vectors are compared byte for byte (SHA-256s in README.md).
+*.ivf binary
+*.md5 -text

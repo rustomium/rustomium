@@ -17,6 +17,15 @@
 //! - **`loop`** is gapless: the decoder starts over at the end and the
 //!   renderer learns when the audible position wraps.
 //! - Idle players cost nothing: a paused player's threads block.
+//! - **Video** (`<video>` with WebM/MP4): the `av` pipeline
+//!   replaces the decode thread (a demux thread feeding the same audio
+//!   queue, plus a video thread writing the frame ring). The control thread
+//!   publishes its clock to the video thread (a shared anchored clock). Without an
+//!   audio track (or with one we cannot decode, which is logged and
+//!   skipped) a wall clock drives playback: ready states come from the
+//!   decoded video, `ended` from the end of the last frame, and `loop`
+//!   wraps the clock when the video's last frame ends (the demuxer has
+//!   already started over, as for audio).
 
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -27,22 +36,28 @@ use rustomium_net::{Destination, NetClient};
 
 use crate::audio::resample::Resampler;
 use crate::audio::stretch::Stretch;
-use crate::decode::{AudioDecoder, DecodeError, Decoded, StreamInfo};
+use crate::av::{MediaClock, OpenedVideo, VideoOut};
+use crate::decode::{AudioDecoder, DecodeError, Decoded};
 use crate::protocol::{
-    MAX_RANGES, MediaErrorCode, NetworkActivity, PlayerEvent, Preload, ReadyState, RendererToMedia,
+    GrabbedFrame, MAX_GRAB_BYTES, MAX_RANGES, MediaErrorCode, NetworkActivity, PlayerEvent,
+    Preload, ReadyState, RendererToMedia,
 };
+use crate::ring::convert::frame_to_rgba;
 use crate::ring::pcm::{PcmFormat, PcmRingWriter};
-use crate::source::{self, SourceConfig, SourceEvent, SourceHandle};
+use crate::ring::video::VideoRingWriter;
+use crate::source::{self, NetSource, SourceConfig, SourceEvent, SourceHandle};
+
+pub use crate::av::VideoRingRequest;
 
 /// Seconds of decoded audio kept ready ahead of the ring.
-const DECODE_AHEAD: f64 = 2.0;
+pub(crate) const DECODE_AHEAD: f64 = 2.0;
 /// `timeupdate` while playing: every 250 ms.
 const TIME_EVERY: Duration = Duration::from_millis(250);
 /// How often a playing player tops up its ring.
 const PUMP_EVERY: Duration = Duration::from_millis(40);
 /// How often the download is checked for stalls while loading.
 const STALL_CHECK: Duration = Duration::from_millis(500);
-/// Buffered audio for `HAVE_FUTURE_DATA` and `HAVE_ENOUGH_DATA`.
+/// Buffered media for `HAVE_FUTURE_DATA` and `HAVE_ENOUGH_DATA`.
 const FUTURE_SECONDS: f64 = 0.25;
 const ENOUGH_SECONDS: f64 = 1.0;
 
@@ -50,6 +65,8 @@ const ENOUGH_SECONDS: f64 = 1.0;
 pub type EventSink = Arc<dyn Fn(u64, PlayerEvent) + Send + Sync>;
 /// Asks the browser for a PCM ring of this format.
 pub type RingRequest = Arc<dyn Fn(PcmFormat) + Send + Sync>;
+/// How the decode and video threads reach the control thread.
+pub(crate) type Note = Arc<dyn Fn(DecoderNote) + Send + Sync>;
 
 /// Inputs of the control thread.
 #[derive(Debug)]
@@ -58,6 +75,8 @@ enum Input {
     Command(RendererToMedia),
     /// The browser's PCM ring arrived.
     Ring(PcmRingWriter),
+    /// The browser's frame ring arrived.
+    VideoRing(VideoRingWriter),
     /// The download of load `.0`.
     Source(u64, SourceEvent),
     /// The decoder of load `.0`.
@@ -66,55 +85,121 @@ enum Input {
     Stop,
 }
 
-/// What the decode thread tells the control thread.
+/// What a load's resource turned out to be.
+#[derive(Debug, Clone)]
+pub(crate) struct Opened {
+    /// The decoded audio's format, if there is an audio track we play.
+    pub audio: Option<PcmFormat>,
+    /// Duration in seconds, if known.
+    pub duration: Option<f64>,
+    /// The resource has a video track (decoded or not).
+    pub has_video: bool,
+    /// The video pipeline, if the video track is decoded.
+    pub video: Option<OpenedVideo>,
+}
+
+/// What the decode (and video) threads tell the control thread.
 #[derive(Debug)]
-enum DecoderNote {
+pub(crate) enum DecoderNote {
     /// The resource was probed.
-    Opened(StreamInfo),
+    Opened(Opened),
     /// It cannot be played.
     Failed(DecodeError),
-    /// New decoded data or a finished seek.
+    /// New decoded data, a finished seek, or news from the video thread.
     Data,
 }
 
 /// The decode thread's queue, shared with the control thread.
 #[derive(Default)]
-struct Queue {
-    chunks: VecDeque<Decoded>,
-    frames: usize,
+pub(crate) struct Queue {
+    pub chunks: VecDeque<Decoded>,
+    pub frames: usize,
     /// Decoded to the end (and not looping).
-    eof: bool,
+    pub eof: bool,
     /// A seek for the decode thread: (sequence, seconds).
-    seek: Option<(u64, f64)>,
+    pub seek: Option<(u64, f64)>,
     /// The last finished seek: (sequence, position reached).
-    seeked: Option<(u64, f64)>,
-    looping: bool,
-    stop: bool,
-    error: Option<DecodeError>,
+    pub seeked: Option<(u64, f64)>,
+    pub looping: bool,
+    pub stop: bool,
+    pub error: Option<DecodeError>,
     /// Frames of the format, for the queue limit.
-    max_frames: usize,
+    pub max_frames: usize,
 }
 
-struct DecodeShared {
+pub(crate) struct DecodeShared {
     queue: Mutex<Queue>,
-    cv: Condvar,
+    pub cv: Condvar,
 }
 
 impl DecodeShared {
-    fn lock(&self) -> MutexGuard<'_, Queue> {
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Queue> {
         self.queue.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-/// The decode thread of one load.
-fn decode_thread(
-    shared: &DecodeShared,
-    source: Box<dyn symphonia::core::io::MediaSource>,
+/// What a decode thread works with besides its queue.
+struct DecodeContext {
+    reader: NetSource,
     hint: Option<String>,
-    handle: &SourceHandle,
-    note: &dyn Fn(DecoderNote),
-) {
-    let mut decoder = match AudioDecoder::open(source, hint.as_deref()) {
+    handle: SourceHandle,
+    /// The element is a `<video>`: try the A/V pipeline first.
+    video: bool,
+    clock: Arc<MediaClock>,
+    out: Arc<Mutex<VideoOut>>,
+    hidden: bool,
+    note: Note,
+}
+
+/// The decode thread of one load: the A/V pipeline for `<video>` elements
+/// playing WebM/MP4 with a video track we decode, symphonia otherwise.
+fn decode_thread(shared: &Arc<DecodeShared>, cx: DecodeContext) {
+    let DecodeContext {
+        reader,
+        hint,
+        handle,
+        video,
+        clock,
+        out,
+        hidden,
+        note,
+    } = cx;
+    #[cfg(not(feature = "native"))]
+    let source = {
+        // Only the A/V pipeline uses these.
+        let _ = (video, clock, out, hidden);
+        reader
+    };
+    #[cfg(feature = "native")]
+    let source = if !video {
+        reader
+    } else {
+        match crate::av::open(Box::new(reader)) {
+            crate::av::AvOpen::Av(setup) => {
+                crate::av::run(
+                    *setup,
+                    crate::av::RunContext {
+                        shared: shared.clone(),
+                        handle,
+                        clock,
+                        out,
+                        hidden,
+                        note,
+                    },
+                );
+                return;
+            }
+            crate::av::AvOpen::Failed(e) => {
+                if !shared.lock().stop {
+                    note(DecoderNote::Failed(e));
+                }
+                return;
+            }
+            // Read again from the start by the audio path.
+            crate::av::AvOpen::NotAv => handle.reader(),
+        }
+    };
+    let mut decoder = match AudioDecoder::open(Box::new(source), hint.as_deref()) {
         Ok(d) => d,
         Err(e) => {
             if !shared.lock().stop {
@@ -125,7 +210,12 @@ fn decode_thread(
     };
     let info = decoder.info().clone();
     shared.lock().max_frames = (f64::from(info.format.sample_rate) * DECODE_AHEAD) as usize;
-    note(DecoderNote::Opened(info));
+    note(DecoderNote::Opened(Opened {
+        audio: Some(info.format),
+        duration: info.duration,
+        has_video: info.has_video,
+        video: None,
+    }));
     let mut q = shared.lock();
     loop {
         if q.stop {
@@ -276,22 +366,51 @@ impl RateEngine {
     }
 }
 
+/// The control thread's view of a load's video.
+struct VideoPipe {
+    opened: OpenedVideo,
+    /// The display size last reported (`Metadata` or `VideoSize`).
+    size: (u32, u32),
+    /// The frame counters last reported.
+    quality: (u64, u64),
+}
+
 /// One load: its download and decoder.
 struct Session {
     load: u64,
     source: SourceHandle,
     decode: Arc<DecodeShared>,
-    info: Option<StreamInfo>,
+    /// This load's media clock (shared with the video thread).
+    clock: Arc<MediaClock>,
+    opened: Option<Opened>,
+    video: Option<VideoPipe>,
     video_element: bool,
     metadata_sent: bool,
     seek_seq: u64,
     /// Waiting for the decode thread to finish seek `seek_seq`.
     seeking: bool,
+    /// The demuxer finished the reported seek at this position; waiting
+    /// for the video's frame at it.
+    seek_reached: Option<f64>,
     /// Something was decoded since the load or the last seek.
     had_data: bool,
     failed: bool,
     last_stall_check: Instant,
     complete: bool,
+}
+
+impl Session {
+    fn audio(&self) -> Option<PcmFormat> {
+        self.opened.as_ref()?.audio
+    }
+
+    /// Wakes the decode and video threads (the clock or a request changed).
+    fn wake(&self) {
+        self.decode.cv.notify_all();
+        if let Some(v) = &self.video {
+            v.opened.shared.cv.notify_all();
+        }
+    }
 }
 
 /// The control thread's state.
@@ -302,6 +421,10 @@ struct Player {
     ring: Option<PcmRingWriter>,
     ring_format: Option<PcmFormat>,
     ring_requested: Option<PcmFormat>,
+    /// Frames to the browser (kept across loads).
+    video_out: Arc<Mutex<VideoOut>>,
+    /// The page is visible (video is decoded).
+    visible: bool,
     session: Option<Session>,
     playing: bool,
     volume: f32,
@@ -329,22 +452,38 @@ struct Player {
     tx: mpsc::Sender<Input>,
 }
 
+fn lock_out(out: &Mutex<VideoOut>) -> MutexGuard<'_, VideoOut> {
+    out.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl Player {
     fn emit(&self, event: PlayerEvent) {
         let load = self.session.as_ref().map_or(0, |s| s.load);
         (self.events)(load, event);
     }
 
+    /// The audio format, if the current load plays audio.
     fn format(&self) -> Option<PcmFormat> {
-        self.session.as_ref()?.info.as_ref().map(|i| i.format)
+        self.session.as_ref()?.audio()
+    }
+
+    fn has_audio(&self) -> bool {
+        self.format().is_some()
     }
 
     fn gain(&self) -> f32 {
         if self.muted { 0.0 } else { self.volume }
     }
 
-    /// The current playback position (the audio clock).
+    /// The current playback position: the audio clock, or the wall clock
+    /// of a load without audio.
     fn current_time(&self) -> f64 {
+        if let Some(s) = &self.session
+            && s.opened.is_some()
+            && s.audio().is_none()
+        {
+            return s.clock.now().time;
+        }
         let Some(ring) = &self.ring else {
             return self.position;
         };
@@ -361,7 +500,7 @@ impl Player {
     }
 
     fn duration(&self) -> Option<f64> {
-        self.session.as_ref()?.info.as_ref()?.duration
+        self.session.as_ref()?.opened.as_ref()?.duration
     }
 
     fn stop_session(&mut self) {
@@ -369,6 +508,9 @@ impl Player {
             {
                 let mut q = s.decode.lock();
                 q.stop = true;
+            }
+            if let Some(v) = &s.video {
+                v.opened.shared.update(|v| v.stop = true);
             }
             s.decode.cv.notify_all();
             s.source.close();
@@ -410,6 +552,7 @@ impl Player {
             return;
         };
         self.stop_session();
+        lock_out(&self.video_out).forget();
         self.playing = play;
         self.preload = if play { Preload::Auto } else { preload };
         if let Some(r) = &mut self.ring {
@@ -452,26 +595,36 @@ impl Player {
             }),
             cv: Condvar::new(),
         });
-        let hint = extension_hint(&url);
-        let d = decode.clone();
-        let h = handle.clone();
+        let clock = Arc::new(MediaClock::new(self.rate));
         let tx = self.tx.clone();
+        let cx = DecodeContext {
+            reader,
+            hint: extension_hint(&url),
+            handle: handle.clone(),
+            video,
+            clock: clock.clone(),
+            out: self.video_out.clone(),
+            hidden: !self.visible,
+            note: Arc::new(move |n| {
+                let _ = tx.send(Input::Decoder(load, n));
+            }),
+        };
+        let d = decode.clone();
         let _ = std::thread::Builder::new()
             .name("rustomium-media-decode".into())
-            .spawn(move || {
-                decode_thread(&d, Box::new(reader), hint, &h, &|n| {
-                    let _ = tx.send(Input::Decoder(load, n));
-                });
-            });
+            .spawn(move || decode_thread(&d, cx));
         self.session = Some(Session {
             load,
             source: handle,
             decode,
-            info: None,
+            clock,
+            opened: None,
+            video: None,
             video_element: video,
             metadata_sent: false,
             seek_seq: 0,
             seeking: false,
+            seek_reached: None,
             had_data: false,
             failed: false,
             last_stall_check: Instant::now(),
@@ -491,6 +644,10 @@ impl Player {
             q.stop = true;
         }
         s.decode.cv.notify_all();
+        if let Some(v) = &s.video {
+            v.opened.shared.update(|v| v.stop = true);
+        }
+        s.clock.set_running(false);
         self.playing = false;
         if let Some(r) = &mut self.ring {
             r.set_hold(true);
@@ -504,6 +661,7 @@ impl Player {
             RendererToMedia::Load { .. } => self.load(cmd),
             RendererToMedia::Reset { .. } => {
                 self.stop_session();
+                lock_out(&self.video_out).forget();
                 self.playing = false;
                 if let Some(r) = &mut self.ring {
                     r.set_hold(true);
@@ -530,6 +688,10 @@ impl Player {
                 }
                 self.playing = false;
                 let t = self.current_time();
+                if let Some(s) = &self.session {
+                    s.clock.set(t, false);
+                    s.wake();
+                }
                 self.emit(PlayerEvent::Time {
                     seconds: t,
                     advancing: false,
@@ -557,6 +719,13 @@ impl Player {
                     s.source.set_preload(self.preload);
                 }
             }
+            RendererToMedia::SetVisible { visible, .. } => {
+                self.visible = visible;
+                if let Some(v) = self.session.as_ref().and_then(|s| s.video.as_ref()) {
+                    v.opened.shared.update(|v| v.hidden = !visible);
+                }
+            }
+            RendererToMedia::GrabFrame { request, .. } => self.grab_frame(request),
             RendererToMedia::SetLoop { looping, .. } => {
                 self.looping = looping;
                 if let Some(s) = &self.session {
@@ -567,6 +736,22 @@ impl Player {
         }
     }
 
+    /// Answers `GrabFrame` with the last presented frame as RGBA.
+    fn grab_frame(&self, request: u64) {
+        // Copied out so the video thread is not held up by the conversion.
+        let frame = lock_out(&self.video_out).last().cloned();
+        let frame = frame.and_then(|f| {
+            let (width, height, rgba) = frame_to_rgba(&f, MAX_GRAB_BYTES)?;
+            Some(GrabbedFrame {
+                width,
+                height,
+                pts_us: f.info.pts_us,
+                rgba,
+            })
+        });
+        self.emit(PlayerEvent::FrameGrab { request, frame });
+    }
+
     fn set_rate(&mut self, rate: f64, preserves_pitch: bool) {
         let rate = if rate > 0.0 { rate } else { 1.0 };
         if (rate - self.rate).abs() < 1e-9 && preserves_pitch == self.preserves_pitch {
@@ -574,6 +759,10 @@ impl Player {
         }
         self.rate = rate;
         self.preserves_pitch = preserves_pitch;
+        if let Some(s) = &self.session {
+            s.clock.set_rate(rate);
+            s.wake();
+        }
         self.resampler = match self.format() {
             Some(f) if (rate - 1.0).abs() >= 1e-9 => {
                 Some(RateEngine::new(f, rate, preserves_pitch))
@@ -581,9 +770,10 @@ impl Player {
             _ => None,
         };
         // Audio already queued plays at the old rate; drop it so the change
-        // is heard at once, and continue from the current position.
-        let t = self.current_time();
-        if self.session.as_ref().is_some_and(|s| s.info.is_some()) {
+        // is heard at once, and continue from the current position (the
+        // video restarts from its keyframe, quietly).
+        if self.has_audio() {
+            let t = self.current_time();
             self.seek_internal(t, false);
         }
     }
@@ -598,12 +788,16 @@ impl Player {
 
     fn seek_internal(&mut self, t: f64, report: bool) {
         let Some(s) = &mut self.session else { return };
-        if s.info.is_none() {
+        if s.opened.is_none() {
             return;
         }
         s.seek_seq += 1;
         s.seeking = report;
+        s.seek_reached = None;
         s.had_data = false;
+        // A new epoch first: the demux thread tags what it reads after the
+        // seek with it.
+        s.clock.seek(t);
         {
             let mut q = s.decode.lock();
             q.seek = Some((s.seek_seq, t));
@@ -612,7 +806,7 @@ impl Player {
             q.eof = false;
             q.seeked = None;
         }
-        s.decode.cv.notify_all();
+        s.wake();
         s.source.interrupt();
         self.discard_queued();
         self.position = t;
@@ -633,33 +827,44 @@ impl Player {
 
     fn decoder_note(&mut self, note: DecoderNote) {
         match note {
-            DecoderNote::Opened(info) => {
+            DecoderNote::Opened(opened) => {
                 let Some(s) = &mut self.session else { return };
-                if info.has_video && s.video_element {
+                if opened.has_video && s.video_element && opened.video.is_none() {
                     self.fail(
                         MediaErrorCode::SrcNotSupported,
-                        "video decoding is not supported yet".into(),
+                        "the video track cannot be decoded".into(),
                     );
                     return;
                 }
-                let duration = info.duration;
-                let format = info.format;
-                s.info = Some(info);
+                let duration = opened.duration;
+                let format = opened.audio;
+                s.video = opened.video.clone().map(|v| VideoPipe {
+                    size: v.size,
+                    opened: v,
+                    quality: (0, 0),
+                });
+                s.opened = Some(opened);
                 if let (Some(d), Some(total)) = (duration, s.source.total()) {
                     s.source.set_bytes_per_second(total as f64 / d.max(0.001));
                 }
                 let seekable = s.source.seekable() && duration.is_some();
                 s.metadata_sent = true;
-                if self.rate != 1.0 {
+                let video = s.video.as_ref().map(|v| v.size);
+                if let Some(format) = format
+                    && self.rate != 1.0
+                {
                     self.resampler = Some(RateEngine::new(format, self.rate, self.preserves_pitch));
                 }
                 self.emit(PlayerEvent::Metadata {
                     duration: duration.unwrap_or(f64::INFINITY),
                     seekable,
-                    video: None,
+                    video,
                 });
                 self.set_ready(ReadyState::Metadata);
-                if self.ring_format != Some(format) && self.ring_requested != Some(format) {
+                if let Some(format) = format
+                    && self.ring_format != Some(format)
+                    && self.ring_requested != Some(format)
+                {
                     self.ring_requested = Some(format);
                     (self.need_ring)(format);
                 }
@@ -741,7 +946,8 @@ impl Player {
         self.emit(PlayerEvent::Buffered(ranges));
     }
 
-    /// Frames queued but not yet played (ring + pending + decoded).
+    /// Audio frames queued but not yet played (ring + pending + decoded),
+    /// in seconds.
     fn ahead_seconds(&self) -> f64 {
         let Some(f) = self.format() else { return 0.0 };
         let rate = f64::from(f.sample_rate);
@@ -752,136 +958,115 @@ impl Player {
         (ring as f64 + pending as f64 + queued as f64) / rate
     }
 
-    /// Moves decoded audio into the ring and updates the ready state, the
-    /// end, loops and `timeupdate`.
-    fn pump(&mut self) {
-        let Some(s) = &mut self.session else { return };
-        if s.failed || s.info.is_none() {
-            return;
-        }
-        let channels = s.info.as_ref().map_or(1, |i| i.format.channels.max(1)) as usize;
-        let sample_rate = f64::from(s.info.as_ref().map_or(48_000, |i| i.format.sample_rate));
-        // A finished seek.
-        let (seeked, error, eof) = {
-            let mut q = s.decode.lock();
-            let seeked = q.seeked.take().filter(|&(seq, _)| seq == s.seek_seq);
-            (seeked, q.error.take(), q.eof)
-        };
-        if let Some(e) = error {
-            self.decode_failed(e);
-            return;
-        }
-        let mut seek_done = None;
-        if let Some((_, reached)) = seeked {
-            self.position = reached;
-            self.resampled_pos = reached;
-            if self.session.as_ref().is_some_and(|s| s.seeking) {
-                seek_done = Some(reached);
-            }
-        }
-        // Fill the ring.
-        if let Some(ring) = &mut self.ring {
-            loop {
-                if self.pending.is_none() {
-                    let Some(s) = &self.session else { break };
-                    let chunk = {
-                        let mut q = s.decode.lock();
-                        let c = q.chunks.pop_front();
-                        if let Some(c) = &c {
-                            q.frames = q.frames.saturating_sub(c.samples.len() / channels);
-                        }
-                        c
-                    };
-                    let Some(chunk) = chunk else { break };
-                    s.decode.cv.notify_all();
-                    let frames = chunk.samples.len() / channels;
-                    // A jump back to the start: the loop wrapped.
-                    if self
-                        .last_end
-                        .is_some_and(|end| chunk.start + 0.05 < end && chunk.start < 0.05)
-                    {
-                        self.wraps.push_back(ring.written());
-                    }
-                    self.last_end = Some(chunk.start + frames as f64 / sample_rate);
-                    match &mut self.resampler {
-                        Some(r) => {
-                            r.push(&chunk.samples);
-                            let out = r.take(channels);
-                            let n = out.len() / channels;
-                            let step = self.rate / sample_rate;
-                            let start = if chunk.start + 0.05 < self.resampled_pos {
-                                chunk.start
-                            } else {
-                                self.resampled_pos
-                            };
-                            self.resampled_pos = start + n as f64 * step;
-                            self.pending = Some((out, start, step));
-                        }
-                        None => {
-                            self.pending = Some((chunk.samples, chunk.start, 1.0 / sample_rate));
-                        }
-                    }
-                }
-                let Some((samples, start, step)) = self.pending.take() else {
-                    break;
-                };
-                let at = ring.written();
-                let wrote = ring.write(&samples);
-                if wrote > 0 {
-                    let seg = Segment {
-                        ring_start: at,
-                        frames: wrote as u64,
-                        media_start: start,
-                        step,
-                    };
-                    match self.segments.back_mut() {
-                        Some(last)
-                            if last.ring_start + last.frames == at
-                                && (last.step - step).abs() < 1e-12
-                                && (last.media_start + last.frames as f64 * last.step - start)
-                                    .abs()
-                                    < 1e-3 =>
-                        {
-                            last.frames += wrote as u64;
-                        }
-                        _ => self.segments.push_back(seg),
-                    }
-                    if let Some(s) = &mut self.session {
-                        s.had_data = true;
-                    }
-                }
-                if wrote * channels < samples.len() {
-                    let rest = samples[wrote * channels..].to_vec();
-                    self.pending = Some((rest, start + wrote as f64 * step, step));
-                    break;
-                }
-            }
-            // Forget segments the clock has passed (keep the current one).
-            let consumed = ring.consumed();
-            while self.segments.len() > 1
-                && self
-                    .segments
-                    .get(1)
-                    .is_some_and(|s| s.ring_start <= consumed)
+    /// Moves decoded audio into the ring.
+    fn fill_ring(&mut self, format: PcmFormat) {
+        let channels = format.channels.max(1) as usize;
+        let sample_rate = f64::from(format.sample_rate);
+        let Some(ring) = &mut self.ring else {
+            if let Some(s) = &mut self.session
+                && s.decode.lock().frames > 0
             {
-                if let Some(s) = self.segments.pop_front() {
-                    self.position = s.media_start + s.frames as f64 * s.step;
+                s.had_data = true;
+            }
+            return;
+        };
+        loop {
+            if self.pending.is_none() {
+                let Some(s) = &self.session else { break };
+                let chunk = {
+                    let mut q = s.decode.lock();
+                    let c = q.chunks.pop_front();
+                    if let Some(c) = &c {
+                        q.frames = q.frames.saturating_sub(c.samples.len() / channels);
+                    }
+                    c
+                };
+                let Some(chunk) = chunk else { break };
+                s.decode.cv.notify_all();
+                let frames = chunk.samples.len() / channels;
+                // A jump back to the start: the loop wrapped.
+                if self
+                    .last_end
+                    .is_some_and(|end| chunk.start + 0.05 < end && chunk.start < 0.05)
+                {
+                    self.wraps.push_back(ring.written());
+                }
+                self.last_end = Some(chunk.start + frames as f64 / sample_rate);
+                match &mut self.resampler {
+                    Some(r) => {
+                        r.push(&chunk.samples);
+                        let out = r.take(channels);
+                        let n = out.len() / channels;
+                        let step = self.rate / sample_rate;
+                        let start = if chunk.start + 0.05 < self.resampled_pos {
+                            chunk.start
+                        } else {
+                            self.resampled_pos
+                        };
+                        self.resampled_pos = start + n as f64 * step;
+                        self.pending = Some((out, start, step));
+                    }
+                    None => {
+                        self.pending = Some((chunk.samples, chunk.start, 1.0 / sample_rate));
+                    }
                 }
             }
-        } else if let Some(s) = &mut self.session
-            && s.decode.lock().frames > 0
-        {
-            s.had_data = true;
+            let Some((samples, start, step)) = self.pending.take() else {
+                break;
+            };
+            let at = ring.written();
+            let wrote = ring.write(&samples);
+            if wrote > 0 {
+                let seg = Segment {
+                    ring_start: at,
+                    frames: wrote as u64,
+                    media_start: start,
+                    step,
+                };
+                match self.segments.back_mut() {
+                    Some(last)
+                        if last.ring_start + last.frames == at
+                            && (last.step - step).abs() < 1e-12
+                            && (last.media_start + last.frames as f64 * last.step - start)
+                                .abs()
+                                < 1e-3 =>
+                    {
+                        last.frames += wrote as u64;
+                    }
+                    _ => self.segments.push_back(seg),
+                }
+                if let Some(s) = &mut self.session {
+                    s.had_data = true;
+                }
+            }
+            if wrote * channels < samples.len() {
+                let rest = samples[wrote * channels..].to_vec();
+                self.pending = Some((rest, start + wrote as f64 * step, step));
+                break;
+            }
         }
-        // Ready state.
+        // Forget segments the clock has passed (keep the current one).
+        let consumed = ring.consumed();
+        while self.segments.len() > 1
+            && self
+                .segments
+                .get(1)
+                .is_some_and(|s| s.ring_start <= consumed)
+        {
+            if let Some(s) = self.segments.pop_front() {
+                self.position = s.media_start + s.frames as f64 * s.step;
+            }
+        }
+    }
+
+    /// The ready state of the audio: from the audio queued ahead.
+    fn audio_ready(&self, eof: bool) -> ReadyState {
         let ahead = self.ahead_seconds();
         let (had_data, complete) = self
             .session
             .as_ref()
             .map_or((false, false), |s| (s.had_data, s.complete));
-        let ready = if seek_done.is_none() && self.session.as_ref().is_some_and(|s| s.seeking) {
-            ReadyState::Metadata
-        } else if eof || complete || ahead >= ENOUGH_SECONDS {
+        if eof || complete || ahead >= ENOUGH_SECONDS {
             if had_data || eof {
                 ReadyState::EnoughData
             } else {
@@ -893,7 +1078,101 @@ impl Player {
             ReadyState::CurrentData
         } else {
             ReadyState::Metadata
+        }
+    }
+
+    /// The ready state of the video: a frame for the current position is
+    /// needed for `HAVE_CURRENT_DATA` (unless hidden), then the video
+    /// demuxed ahead counts.
+    fn video_ready(s: &Session, v: &VideoPipe) -> ReadyState {
+        let st = v.opened.shared.lock();
+        let ahead = st.ahead(
+            &s.clock.now(),
+            s.opened.as_ref().and_then(|o| o.duration).unwrap_or(0.0),
+        );
+        if !st.presented && !st.hidden {
+            ReadyState::Metadata
+        } else if st.eos || s.complete || ahead >= ENOUGH_SECONDS {
+            ReadyState::EnoughData
+        } else if ahead >= FUTURE_SECONDS {
+            ReadyState::FutureData
+        } else {
+            ReadyState::CurrentData
+        }
+    }
+
+    /// Moves decoded audio into the ring and updates the ready state, the
+    /// clock, the end, loops and `timeupdate`.
+    fn pump(&mut self) {
+        let Some(s) = &mut self.session else { return };
+        if s.failed || s.opened.is_none() {
+            return;
+        }
+        let audio = s.audio();
+        // News from the video thread.
+        let news = s.video.as_ref().map(|v| {
+            let mut st = v.opened.shared.lock();
+            (st.error.take(), std::mem::take(&mut st.resync))
+        });
+        if let Some((error, resync)) = news {
+            if let Some(e) = error {
+                self.decode_failed(e);
+                return;
+            }
+            if resync {
+                // Back from hidden without the packets to catch up from:
+                // a quiet seek to where playback is.
+                let t = self.current_time();
+                self.seek_internal(t, false);
+            }
+        }
+        let Some(s) = &mut self.session else { return };
+        // A finished seek.
+        let (seeked, error, eof) = {
+            let mut q = s.decode.lock();
+            let seeked = q.seeked.take().filter(|&(seq, _)| seq == s.seek_seq);
+            (seeked, q.error.take(), q.eof)
         };
+        if let Some(e) = error {
+            self.decode_failed(e);
+            return;
+        }
+        if let Some((_, reached)) = seeked {
+            self.position = reached;
+            self.resampled_pos = reached;
+            if s.seeking {
+                s.seek_reached = Some(reached);
+            }
+        }
+        // The seek completes when the video shows the frame at the target
+        // too (so `seeked` handlers drawing the video get the new frame).
+        let mut seek_done = None;
+        if let Some(reached) = s.seek_reached {
+            let shown = s.video.as_ref().is_none_or(|v| {
+                let st = v.opened.shared.lock();
+                st.hidden || st.prerolled.is_some_and(|p| p >= s.seek_seq)
+            });
+            if shown {
+                s.seek_reached = None;
+                seek_done = Some(reached);
+            }
+        }
+        if let Some(format) = audio {
+            self.fill_ring(format);
+        }
+        // Ready state: the lower of the audio's and the video's.
+        let Some(s) = &self.session else { return };
+        let mut ready = if audio.is_some() {
+            self.audio_ready(eof)
+        } else {
+            ReadyState::EnoughData
+        };
+        if let Some(v) = &s.video {
+            ready = ready.min(Self::video_ready(s, v));
+        }
+        if seek_done.is_none() && s.seeking {
+            ready = ReadyState::Metadata;
+        }
         self.set_ready(ready);
         if let Some(t) = seek_done {
             if let Some(s) = &mut self.session {
@@ -902,14 +1181,66 @@ impl Player {
             self.emit(PlayerEvent::Seeked { seconds: t });
         }
         // Loops that became audible.
-        if let Some(ring) = &self.ring {
+        if let Some(ring) = &self.ring
+            && audio.is_some()
+        {
             let consumed = ring.consumed();
             while self.wraps.front().is_some_and(|&w| w <= consumed) {
                 self.wraps.pop_front();
+                let t = self.current_time();
+                if let Some(s) = &self.session {
+                    s.clock.wrap(t);
+                    s.wake();
+                }
                 self.emit(PlayerEvent::Looped);
             }
         }
-        // The end: everything decoded and played.
+        if audio.is_some() {
+            self.follow_audio_clock();
+            if self.audio_end(eof, ready) {
+                return;
+            }
+        } else if self.video_clock(ready) {
+            return;
+        }
+        // `timeupdate`.
+        if self.playing && (self.ring.is_some() || audio.is_none()) {
+            let due = self.last_time.is_none_or(|t| t.elapsed() >= TIME_EVERY);
+            if due {
+                self.last_time = Some(Instant::now());
+                let advancing = ready >= ReadyState::FutureData || self.ahead_seconds() > 0.0;
+                let t = self.current_time();
+                self.emit(PlayerEvent::Time {
+                    seconds: t,
+                    advancing,
+                });
+                self.report_quality();
+            }
+        }
+        self.report_video_size();
+    }
+
+    /// Publishes the audio clock to the video thread.
+    fn follow_audio_clock(&self) {
+        let Some(s) = &self.session else { return };
+        if s.video.is_none() {
+            return;
+        }
+        let running = self.playing
+            && !self.ended
+            && !s.seeking
+            && self
+                .ring
+                .as_ref()
+                .is_some_and(|r| r.written() > r.consumed());
+        if s.clock.follow(self.current_time(), running) {
+            s.wake();
+        }
+    }
+
+    /// The end of a load with audio: everything decoded and played.
+    /// Returns whether it ended now.
+    fn audio_end(&mut self, eof: bool, ready: ReadyState) -> bool {
         let drained = self.pending.is_none()
             && self
                 .ring
@@ -919,35 +1250,104 @@ impl Player {
                 .session
                 .as_ref()
                 .is_some_and(|s| s.decode.lock().chunks.is_empty());
-        if eof && drained && !self.ended && !self.looping && ready == ReadyState::EnoughData {
-            self.ended = true;
-            if let Some(r) = &mut self.ring {
-                r.end_of_stream();
-                r.set_hold(true);
-            }
-            let end = self.duration().unwrap_or_else(|| self.current_time());
-            self.position = end;
-            self.segments.clear();
-            self.playing = false;
-            self.emit(PlayerEvent::Time {
-                seconds: end,
-                advancing: false,
-            });
-            self.emit(PlayerEvent::Ended);
-            return;
+        if !(eof && drained && !self.ended && !self.looping && ready == ReadyState::EnoughData) {
+            return false;
         }
-        // `timeupdate`.
-        if self.playing && self.ring.is_some() {
-            let due = self.last_time.is_none_or(|t| t.elapsed() >= TIME_EVERY);
-            if due {
-                self.last_time = Some(Instant::now());
-                let advancing = ready >= ReadyState::FutureData || ahead > 0.0;
-                let t = self.current_time();
-                self.emit(PlayerEvent::Time {
-                    seconds: t,
-                    advancing,
-                });
-            }
+        if let Some(r) = &mut self.ring {
+            r.end_of_stream();
+            r.set_hold(true);
+        }
+        let end = self.duration().unwrap_or_else(|| self.current_time());
+        self.segments.clear();
+        self.finish(end);
+        true
+    }
+
+    /// Runs the wall clock of a load without audio, wraps it at the end of
+    /// a loop and ends playback after the last frame. Returns whether it
+    /// ended now.
+    fn video_clock(&mut self, ready: ReadyState) -> bool {
+        let Some(s) = &self.session else { return false };
+        let Some(v) = &s.video else { return false };
+        let running = self.playing && !self.ended && !s.seeking && ready >= ReadyState::FutureData;
+        if s.clock.set_running(running) {
+            s.wake();
+        }
+        let now = s.clock.now();
+        let end = {
+            let st = v.opened.shared.lock();
+            st.ends
+                .iter()
+                .find(|(e, _)| *e == now.epoch)
+                .map(|&(_, end)| end)
+        };
+        let Some(end) = end.filter(|&end| now.time >= end) else {
+            return false;
+        };
+        if self.looping {
+            s.clock.wrap((now.time - end).clamp(0.0, 0.5));
+            s.wake();
+            self.emit(PlayerEvent::Looped);
+            return false;
+        }
+        if self.ended || !self.playing {
+            return false;
+        }
+        let end = self.duration().map_or(end, |d| d.max(end));
+        self.finish(end);
+        true
+    }
+
+    /// Playback reached the end at `end` seconds.
+    fn finish(&mut self, end: f64) {
+        self.ended = true;
+        self.position = end;
+        self.playing = false;
+        if let Some(s) = &self.session {
+            s.clock.set(end, false);
+            s.wake();
+        }
+        self.report_quality();
+        self.emit(PlayerEvent::Time {
+            seconds: end,
+            advancing: false,
+        });
+        self.emit(PlayerEvent::Ended);
+    }
+
+    /// `getVideoPlaybackQuality()` counters, when they changed.
+    fn report_quality(&mut self) {
+        let Some(v) = self.session.as_mut().and_then(|s| s.video.as_mut()) else {
+            return;
+        };
+        let quality = {
+            let st = v.opened.shared.lock();
+            (st.total, st.dropped)
+        };
+        if quality != v.quality {
+            v.quality = quality;
+            self.emit(PlayerEvent::Quality {
+                total: quality.0,
+                dropped: quality.1,
+            });
+        }
+    }
+
+    /// `resize`: the decoded frames' display size differs from the last
+    /// reported one.
+    fn report_video_size(&mut self) {
+        let Some(v) = self.session.as_mut().and_then(|s| s.video.as_mut()) else {
+            return;
+        };
+        let size = v.opened.shared.lock().size;
+        if let Some(size) = size
+            && size != v.size
+        {
+            v.size = size;
+            self.emit(PlayerEvent::VideoSize {
+                width: size.0,
+                height: size.1,
+            });
         }
     }
 
@@ -970,7 +1370,8 @@ impl Player {
         if session.failed {
             return None;
         }
-        if self.playing && self.ring.is_some() && !self.ended {
+        let audio = session.audio().is_some();
+        if self.playing && (self.ring.is_some() || !audio) && !self.ended {
             return Some(PUMP_EVERY);
         }
         // Seeking, or about to play: watch the download. A paused player
@@ -1016,11 +1417,14 @@ impl std::fmt::Debug for PlayerHandle {
 }
 
 impl PlayerHandle {
-    /// Starts a player's control thread.
+    /// Starts a player's control thread. `need_ring` and `need_video_ring`
+    /// ask the browser for the PCM and frame rings, which arrive through
+    /// [`PlayerHandle::ring`] and [`PlayerHandle::video_ring`].
     pub fn start(
         net: Option<NetClient>,
         events: EventSink,
         need_ring: RingRequest,
+        need_video_ring: VideoRingRequest,
     ) -> PlayerHandle {
         let (tx, rx) = mpsc::channel();
         let mut player = Player {
@@ -1030,6 +1434,8 @@ impl PlayerHandle {
             ring: None,
             ring_format: None,
             ring_requested: None,
+            video_out: Arc::new(Mutex::new(VideoOut::new(need_video_ring))),
+            visible: true,
             session: None,
             playing: false,
             volume: 1.0,
@@ -1071,6 +1477,7 @@ impl PlayerHandle {
                         Some(Input::Stop) => break,
                         Some(Input::Command(cmd)) => player.command(cmd),
                         Some(Input::Ring(ring)) => player.set_ring(ring),
+                        Some(Input::VideoRing(ring)) => lock_out(&player.video_out).set_ring(ring),
                         Some(Input::Source(load, e)) if Some(load) == current => {
                             player.source_event(e);
                         }
@@ -1094,6 +1501,11 @@ impl PlayerHandle {
     /// Hands over the browser's PCM ring.
     pub fn ring(&self, ring: PcmRingWriter) {
         let _ = self.tx.send(Input::Ring(ring));
+    }
+
+    /// Hands over the browser's frame ring.
+    pub fn video_ring(&self, ring: VideoRingWriter) {
+        let _ = self.tx.send(Input::VideoRing(ring));
     }
 }
 

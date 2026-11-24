@@ -8,14 +8,29 @@ license.workspace = true
 authors.workspace = true
 publish = false
 build = "build.rs"
-# The vendored libopus sources (BSD-3-Clause, libopus/COPYING) are part of
-# the package.
-include = ["src/**", "tests/**", "libopus/**", "build.rs", "Cargo.toml"]
+# The vendored libopus (BSD-3-Clause, libopus/COPYING) and libvpx
+# (BSD-3-Clause, libvpx/LICENSE + PATENTS) sources and libvpx's checked-in
+# configuration are part of the package.
+include = ["src/**", "tests/**", "libopus/**", "libvpx/**", "libvpx-config/**", "build.rs", "Cargo.toml"]
 
 [lints]
 workspace = true
 
+[features]
+# rav1d's x86_64/aarch64 assembly (3-5x faster AV1 decoding). Needs nasm at
+# build time on x86 (the `NASM` environment variable or `nasm` on PATH);
+# rav1d's build script fails without it, so it is opt-in.
+asm = ["rav1d/asm"]
+# Build libvpx (VP8/VP9) as portable C even when nasm is available. Without
+# this feature libvpx uses SIMD + nasm on x86_64 when nasm is found and falls
+# back to C with a build warning otherwise.
+no-asm = []
+
 [dependencies]
+# AV1 decoder (BSD-2-Clause), through its dav1d-compatible C API.
+rav1d.workspace = true
+# `EAGAIN`, which rav1d's C API returns as `-EAGAIN`.
+libc.workspace = true
 
 # Media Foundation (OS decoders for H.264/AAC/HEVC, M4). `mfplat.dll` is
 # loaded at run time: Windows N editions without the Media Feature Pack lack

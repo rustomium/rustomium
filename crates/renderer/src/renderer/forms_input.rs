@@ -707,11 +707,22 @@ impl Renderer {
                 let Some(c) = self.forms_content_box(target) else {
                     return;
                 };
-                let part = widget::media_part_at(c.width, c.height, x - c.x, y - c.y);
+                let video = self
+                    .forms_dom(|d, _| widget::is_video_controls(d, target))
+                    .unwrap_or(false);
+                let part = if video {
+                    widget::video_part_at(c.width, c.height, x - c.x, y - c.y)
+                } else {
+                    widget::media_part_at(c.width, c.height, x - c.x, y - c.y)
+                };
                 let action = match part {
-                    Some(widget::MediaPart::PlayPause) => MediaControl::Toggle,
+                    // A click on the video itself plays or pauses it.
+                    Some(widget::MediaPart::PlayPause | widget::MediaPart::Video) => {
+                        MediaControl::Toggle
+                    }
                     Some(widget::MediaPart::Seek(f)) => MediaControl::SeekFraction(f),
                     Some(widget::MediaPart::Mute) => MediaControl::Mute,
+                    Some(widget::MediaPart::Fullscreen) => MediaControl::Fullscreen,
                     None => return,
                 };
                 self.media_control(target, action);
@@ -1304,6 +1315,12 @@ impl Renderer {
                     "Home" => MediaControl::SeekFraction(0.0),
                     "End" => MediaControl::SeekFraction(1.0),
                     "m" => MediaControl::Mute,
+                    "f" if self
+                        .forms_dom(|d, _| widget::is_video_controls(d, el))
+                        .unwrap_or(false) =>
+                    {
+                        MediaControl::Fullscreen
+                    }
                     _ => return false,
                 };
                 self.media_control(el, action);
@@ -1313,7 +1330,8 @@ impl Renderer {
         }
     }
 
-    /// Runs an action of `<audio controls>` (a user gesture).
+    /// Runs an action of `<audio controls>` or `<video controls>` (a user
+    /// gesture).
     fn media_control(&mut self, el: NodeId, action: MediaControl) {
         if let Some(doc) = self.doc.as_mut() {
             doc.with_page(|p| p.media_control(el, action));
@@ -1338,10 +1356,8 @@ impl Renderer {
                 .then(|| e.selection.next_blink(now))
         });
         let bubble = e.forms.bubble.as_ref().map(|b| b.until);
-        match (blink, bubble) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        let linger = e.forms.media_linger.map(|(_, until)| until);
+        [blink, bubble, linger].into_iter().flatten().min()
     }
 
     /// Repaints for the caret blink / an expired bubble when due.
@@ -1357,9 +1373,16 @@ impl Renderer {
                     .painted_caret
                     .is_some_and(|c| c != e.selection.caret_on(now));
             let expired = e.forms.bubble.as_ref().is_some_and(|b| now >= b.until);
-            blinking || expired
+            let lingered = e.forms.media_linger.is_some_and(|(_, until)| now >= until);
+            blinking || expired || lingered
         };
         if due {
+            let mut e = doc.engine.borrow_mut();
+            if e.forms.media_linger.is_some_and(|(_, until)| now >= until) {
+                // A playing video's control bar hides now.
+                e.forms.media_linger = None;
+            }
+            drop(e);
             doc.dirty = true;
         }
     }

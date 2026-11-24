@@ -48216,14 +48216,8 @@ service-workers/service-worker/update.https.html#update() should succeed when th
 service-workers/service-worker/websocket-in-service-worker.https.html
 service-workers/service-worker/websocket-in-service-worker.https.html#Verify WebSockets can be created in a Service Worker
 service-workers/service-worker/websocket.https.html#Verify WebSocket handshake channel does not get intercepted
-service-workers/service-worker/webvtt-cross-origin.https.html#cross-origin text track with approved cors request should not load
-service-workers/service-worker/webvtt-cross-origin.https.html#cross-origin text track with no-cors request should not load
-service-workers/service-worker/webvtt-cross-origin.https.html#cross-origin text track with rejected cors request should not load
 service-workers/service-worker/webvtt-cross-origin.https.html#same-origin text track should load
-service-workers/service-worker/webvtt-cross-origin.https.html#same-origin text track that redirects cross-origin should not load
 service-workers/service-worker/webvtt-cross-origin.https.html#same-origin text track that redirects same-origin should load
-service-workers/service-worker/webvtt-cross-origin.https.html#same-origin text track that redirects to a cross-origin text track with approved cors should not load
-service-workers/service-worker/webvtt-cross-origin.https.html#same-origin text track that redirects to a cross-origin text track with rejected cors should not load
 service-workers/service-worker/windowclient-ancestorOrigins.sub.https.html#iframe referrerpolicy="", origin A
 service-workers/service-worker/windowclient-ancestorOrigins.sub.https.html#iframe referrerpolicy="no-referrer", origin A
 service-workers/service-worker/windowclient-ancestorOrigins.sub.https.html#iframe referrerpolicy="same-origin", origin A

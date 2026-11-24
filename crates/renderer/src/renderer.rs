@@ -46,7 +46,7 @@ mod media;
 mod page_requests;
 
 pub use media::AUTOPLAY_POLICY_ENV;
-pub(crate) use media::autoplay_unrestricted;
+pub(crate) use media::{autoplay_unrestricted, grab_frame_blocking};
 mod selection_input;
 
 /// Shortest interval between two frames.
@@ -195,7 +195,13 @@ pub fn renderer_main(endpoint: Endpoint<FromRenderer, ToRenderer>) {
     // Media events come on the media process's link; they wake this loop
     // like any other message.
     let media_events = std::sync::Mutex::new(media_tx);
+    let grabs = Arc::new(media::GrabBroker::default());
+    media::install_grab_broker(grabs.clone());
     renderer.media.set_forwarder(std::sync::Arc::new(move |m| {
+        // Answers to a blocking frame grab go to the waiting thread.
+        if grabs.intercept(&m) {
+            return;
+        }
         let _ = media_events
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1005,6 +1011,8 @@ impl Renderer {
                 ["input", "textarea", "select", "button", "option"]
                     .iter()
                     .any(|t| dom.is_html_element(a, t))
+                    || ((dom.is_html_element(a, "audio") || dom.is_html_element(a, "video"))
+                        && dom.has_attribute(a, "controls"))
             })
     }
 
@@ -1264,7 +1272,18 @@ impl Renderer {
             active: self.input.active,
         };
         let Some(doc) = self.doc.as_mut() else { return };
+        let left = doc.engine.borrow().element_state.hover;
         if doc.engine.borrow_mut().set_element_state(state) {
+            // The pointer left a `<video controls>`: its control bar shows
+            // a little longer (then hides if the video plays).
+            if let Some(v) = left.filter(|&v| Some(v) != state.hover)
+                && doc
+                    .dom()
+                    .is_some_and(|(dom, _)| rustomium_forms::widget::is_video_controls(&dom, v))
+            {
+                doc.engine.borrow_mut().forms.media_linger =
+                    Some((v, Instant::now() + crate::forms::MEDIA_LINGER));
+            }
             doc.dirty = true;
             doc.with_page(|p| p.invalidate_layout());
         }
@@ -1377,6 +1396,7 @@ impl Renderer {
             // Shown again before that: only the periodic trim remains.
             self.trim_full = false;
         }
+        self.media_visibility(!hidden);
         let Some(doc) = self.doc.as_mut() else { return };
         doc.set_hidden(hidden);
         if !hidden && std::mem::take(&mut self.images_released) {

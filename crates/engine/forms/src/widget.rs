@@ -53,8 +53,10 @@ pub enum Widget {
     Progress,
     /// `<meter>`.
     Meter,
-    /// The controls of `<audio controls>`: play/pause, time, seek bar,
-    /// mute.
+    /// The controls of `<audio controls>` (play/pause, time, seek bar,
+    /// mute) and of `<video controls>` (the same and a fullscreen button,
+    /// in a bar over the bottom of the video; the video keeps its own
+    /// size, see [`is_video_controls`]).
     MediaControls,
 }
 
@@ -91,7 +93,7 @@ pub fn widget_for(dom: &Dom, el: NodeId) -> Option<Widget> {
         _ => match html_name(dom, el)? {
             "progress" => Widget::Progress,
             "meter" => Widget::Meter,
-            "audio" if dom.has_attribute(el, "controls") => Widget::MediaControls,
+            "audio" | "video" if dom.has_attribute(el, "controls") => Widget::MediaControls,
             _ => return None,
         },
     })
@@ -332,6 +334,12 @@ pub fn measure(
 
 // ------------------------------------------------------------ media controls
 
+/// Whether `el` is a `<video controls>`: its controls are a bar painted
+/// over the video, which lays out as a video (not as a widget).
+pub fn is_video_controls(dom: &Dom, el: NodeId) -> bool {
+    dom.is_html_element(el, "video") && dom.has_attribute(el, "controls")
+}
+
 /// Natural size of `<audio controls>`.
 pub const MEDIA_WIDTH: f32 = 300.0;
 /// Natural height of `<audio controls>`.
@@ -346,11 +354,31 @@ pub enum MediaPart {
     Seek(f64),
     /// The mute button.
     Mute,
+    /// The fullscreen button (`<video controls>`).
+    Fullscreen,
+    /// The video itself, outside the control bar (a click plays or
+    /// pauses).
+    Video,
 }
 
-/// Where the parts of the controls are, inside `content`: (play/pause,
-/// time label, seek bar, mute).
-pub fn media_layout(content: Rect) -> (Rect, Rect, Rect, Rect) {
+/// Where the parts of the media controls are.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MediaLayout {
+    /// The play/pause button.
+    pub play: Rect,
+    /// The time label.
+    pub time: Rect,
+    /// The seek bar.
+    pub seek: Rect,
+    /// The mute button.
+    pub mute: Rect,
+    /// The fullscreen button (`<video controls>`).
+    pub fullscreen: Option<Rect>,
+}
+
+/// Where the parts of the controls are inside the bar `content`; with a
+/// fullscreen button (at the right end) for a video.
+pub fn media_layout(content: Rect, fullscreen: bool) -> MediaLayout {
     let h = content.height();
     let cy = content.y0 + h / 2.0;
     let button = 28.0f32.min(h);
@@ -360,10 +388,19 @@ pub fn media_layout(content: Rect) -> (Rect, Rect, Rect, Rect) {
         content.x0 + 6.0 + button,
         cy + button / 2.0,
     );
+    let fs = fullscreen.then(|| {
+        Rect::new(
+            content.x1 - 6.0 - button,
+            cy - button / 2.0,
+            content.x1 - 6.0,
+            cy + button / 2.0,
+        )
+    });
+    let right = fs.map_or(content.x1, |r| r.x0);
     let mute = Rect::new(
-        content.x1 - 6.0 - button,
+        right - 6.0 - button,
         cy - button / 2.0,
-        content.x1 - 6.0,
+        right - 6.0,
         cy + button / 2.0,
     );
     let time_w = 84.0f32.min((mute.x0 - play.x1 - 8.0).max(0.0));
@@ -379,25 +416,58 @@ pub fn media_layout(content: Rect) -> (Rect, Rect, Rect, Rect) {
         (mute.x0 - 8.0).max(time.x1 + 4.0),
         cy + 8.0,
     );
-    (play, time, seek, mute)
+    MediaLayout {
+        play,
+        time,
+        seek,
+        mute,
+        fullscreen: fs,
+    }
 }
 
-/// The part of the controls at (`x`, `y`) relative to the content box of
-/// size `w` × `h`.
-pub fn media_part_at(w: f32, h: f32, x: f32, y: f32) -> Option<MediaPart> {
-    let (play, _, seek, mute) = media_layout(Rect::new(0.0, 0.0, w, h));
+/// The control bar of a `<video controls>` whose content box is
+/// `content`: [`MEDIA_HEIGHT`] tall at the bottom (all of a smaller box).
+pub fn video_bar(content: Rect) -> Rect {
+    Rect::new(
+        content.x0,
+        (content.y1 - MEDIA_HEIGHT).max(content.y0),
+        content.x1,
+        content.y1,
+    )
+}
+
+fn part_in(l: &MediaLayout, x: f32, y: f32) -> Option<MediaPart> {
     let inside = |r: Rect| x >= r.x0 && x <= r.x1 && y >= r.y0 - 6.0 && y <= r.y1 + 6.0;
-    if inside(play) {
+    if inside(l.play) {
         Some(MediaPart::PlayPause)
-    } else if inside(mute) {
+    } else if inside(l.mute) {
         Some(MediaPart::Mute)
-    } else if inside(seek) && seek.width() > 0.0 {
+    } else if l.fullscreen.is_some_and(inside) {
+        Some(MediaPart::Fullscreen)
+    } else if inside(l.seek) && l.seek.width() > 0.0 {
         Some(MediaPart::Seek(f64::from(
-            ((x - seek.x0) / seek.width()).clamp(0.0, 1.0),
+            ((x - l.seek.x0) / l.seek.width()).clamp(0.0, 1.0),
         )))
     } else {
         None
     }
+}
+
+/// The part of `<audio controls>` at (`x`, `y`) relative to the content
+/// box of size `w` × `h`.
+pub fn media_part_at(w: f32, h: f32, x: f32, y: f32) -> Option<MediaPart> {
+    part_in(&media_layout(Rect::new(0.0, 0.0, w, h), false), x, y)
+}
+
+/// The part of `<video controls>` at (`x`, `y`) relative to the content
+/// box of size `w` × `h`: a control in the bar, nothing (the bar between
+/// controls), or the video.
+pub fn video_part_at(w: f32, h: f32, x: f32, y: f32) -> Option<MediaPart> {
+    let bar = video_bar(Rect::new(0.0, 0.0, w, h));
+    if y < bar.y0 {
+        return (x >= 0.0 && x <= w && y >= 0.0).then_some(MediaPart::Video);
+    }
+    part_in(&media_layout(bar, true), x, y)
 }
 
 /// `m:ss` (or `h:mm:ss`) for a time in seconds; `--:--` when unknown.
@@ -413,6 +483,96 @@ pub fn media_time(seconds: f64) -> String {
     }
 }
 
+/// Whether the controls of a `<video controls>` show: while paused,
+/// hovered, focused from the keyboard, or shortly after the pointer left
+/// ([`PaintState::media_linger`]).
+pub fn video_controls_shown(dom: &Dom, el: NodeId, state: &PaintState) -> bool {
+    let paused = dom
+        .control_state(el)
+        .and_then(|s| s.media)
+        .is_none_or(|m| m.paused);
+    paused
+        || (state.focused == Some(el) && state.focus_visible)
+        || state.hovered == Some(el)
+        || state.media_linger == Some(el)
+}
+
+/// The background of a line of cue text over a video.
+pub const CAPTION_BACKGROUND: Color = Color::rgba(0, 0, 0, 204);
+
+/// The cue text a `<video>` shows (its active subtitles and captions,
+/// [`rustomium_dom::forms::ControlState::captions`]): white lines centred
+/// at the bottom of the content box, above the control bar when it shows,
+/// each on a dark translucent box, wrapped to 90% of the width and clipped
+/// to the content box. Cue positioning settings are not applied yet.
+fn paint_captions(
+    dom: &Dom,
+    el: NodeId,
+    content: Rect,
+    state: &PaintState,
+    fonts: &mut FontContext,
+    list: &mut DisplayList,
+) {
+    let Some(captions) = dom
+        .control_state(el)
+        .map(|s| &s.captions)
+        .filter(|c| !c.is_empty())
+    else {
+        return;
+    };
+    if content.width() < 8.0 || content.height() < 8.0 {
+        return;
+    }
+    // About 5% of the video's height, as browsers do.
+    let size = (content.height() * 0.05).clamp(12.0, 48.0);
+    let style = TextStyle::ui(size);
+    let m = fonts.metrics(&style);
+    let (ascent, descent) = (m.ascent.ceil(), m.descent.ceil());
+    let pad = (size * 0.25).round();
+    let line_h = ascent + descent + pad / 2.0;
+    let max_w = content.width() * 0.9 - 2.0 * pad;
+    // Greedy word wrapping.
+    let mut lines: Vec<ShapedText> = Vec::new();
+    for text in captions {
+        let mut current = String::new();
+        for word in text.split_whitespace() {
+            let candidate = if current.is_empty() {
+                word.to_owned()
+            } else {
+                format!("{current} {word}")
+            };
+            if !current.is_empty() && fonts.shape(&candidate, &style).width > max_w {
+                lines.push(fonts.shape(&current, &style));
+                current = word.to_owned();
+            } else {
+                current = candidate;
+            }
+        }
+        if !current.is_empty() {
+            lines.push(fonts.shape_truncated(&current, &style, max_w.max(1.0)));
+        }
+    }
+    let bottom = if dom.has_attribute(el, "controls") && video_controls_shown(dom, el, state) {
+        video_bar(content).y0
+    } else {
+        content.y1
+    };
+    let mut y = bottom - (size * 0.5).round() - line_h * lines.len() as f32;
+    let cx = content.center().x;
+    list.push_clip(Shape::Rect(content));
+    for shaped in &lines {
+        let w = shaped.width;
+        let x = (cx - w / 2.0).round();
+        list.fill_rect(
+            Rect::new(x - pad, y, x + w + pad, y + line_h),
+            CAPTION_BACKGROUND,
+        );
+        list.text(shaped, Point::new(x, y + pad / 4.0 + ascent), Color::WHITE);
+        y += line_h;
+    }
+    list.pop();
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_media_controls(
     dom: &Dom,
@@ -420,7 +580,7 @@ fn paint_media_controls(
     style: &ComputedValues,
     content: Rect,
     pal: &Palette,
-    focused: bool,
+    state: &PaintState,
     fonts: &mut FontContext,
     list: &mut DisplayList,
 ) {
@@ -433,16 +593,47 @@ fn paint_media_controls(
             volume: 1.0,
             ..Default::default()
         });
-    let text = color(style.color);
-    let bar = Shape::RoundedRect(
-        content,
-        CornerRadii::uniform(content.height().min(40.0) / 2.0),
-    );
-    list.fill(bar.clone(), pal.track);
-    if focused {
-        list.stroke(bar, pal.accent, StrokeStyle::new(2.0));
+    let focused = state.focused == Some(el);
+    let video = dom.is_html_element(el, "video");
+    let (content, text, pal) = if video {
+        if !video_controls_shown(dom, el, state) {
+            return;
+        }
+        // A translucent dark bar with light controls over the video.
+        let bar = video_bar(content);
+        list.fill_rect(bar, Color::rgba(0, 0, 0, 140));
+        let pal = Palette {
+            border: Color::rgb(0xc8, 0xc8, 0xc8),
+            ..*pal
+        };
+        (bar, Color::WHITE, pal)
+    } else {
+        let bar = Shape::RoundedRect(
+            content,
+            CornerRadii::uniform(content.height().min(40.0) / 2.0),
+        );
+        list.fill(bar, pal.track);
+        (content, color(style.color), *pal)
+    };
+    let pal = &pal;
+    if focused && (!video || state.focus_visible) {
+        let ring = if video {
+            Shape::Rect(content.inflate(-1.0, -1.0))
+        } else {
+            Shape::RoundedRect(
+                content,
+                CornerRadii::uniform(content.height().min(40.0) / 2.0),
+            )
+        };
+        list.stroke(ring, pal.accent, StrokeStyle::new(2.0));
     }
-    let (play, time, seek, mute) = media_layout(content);
+    let MediaLayout {
+        play,
+        time,
+        seek,
+        mute,
+        fullscreen,
+    } = media_layout(content, video);
     let fg = if ui.error { text.with_alpha(0.4) } else { text };
     // Play (a triangle) or pause (two bars).
     let c = play.center();
@@ -539,6 +730,29 @@ fn paint_media_controls(
         marks.quad_to(c2 + 2.5 * s, (b + d) / 2.0, c2, d);
     }
     list.stroke(Shape::Path(marks), fg, StrokeStyle::round(1.5 * s.max(0.5)));
+    // Fullscreen: four corner brackets (pointing inwards in fullscreen).
+    if let Some(r) = fullscreen {
+        let inside = dom.fullscreen_element() == Some(el);
+        let c = r.center();
+        let a = r.width().min(r.height()) * 0.3;
+        let k = a * 0.55;
+        let mut p = Path::new();
+        for (sx, sy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            let (cx, cy) = (c.x + sx * a, c.y + sy * a);
+            // Out: the bracket's arms run from the corner towards the
+            // centre; in: from a point inside, away from the centre.
+            let d = if inside { 1.0 } else { -1.0 };
+            let (bx, by) = if inside {
+                (cx - sx * k, cy - sy * k)
+            } else {
+                (cx, cy)
+            };
+            p.move_to(bx + d * sx * k, by);
+            p.line_to(bx, by);
+            p.line_to(bx, by + d * sy * k);
+        }
+        list.stroke(Shape::Path(p), fg, StrokeStyle::round(2.0));
+    }
 }
 
 // ------------------------------------------------------------ text layout
@@ -872,6 +1086,9 @@ pub struct PaintState {
     pub open_select: Option<NodeId>,
     /// The user prefers a dark colour scheme.
     pub prefers_dark: bool,
+    /// The `<video controls>` whose control bar still shows after the
+    /// pointer left it (hidden a little later while playing).
+    pub media_linger: Option<NodeId>,
 }
 
 /// The colours of a control in a colour scheme.
@@ -963,6 +1180,9 @@ pub fn paint(
     fonts: &mut FontContext,
     list: &mut DisplayList,
 ) -> bool {
+    if dom.is_html_element(el, "video") {
+        paint_captions(dom, el, content, state, fonts, list);
+    }
     let Some(widget) = widget_for(dom, el) else {
         return false;
     };
@@ -1177,7 +1397,7 @@ pub fn paint(
             }
         }
         Widget::MediaControls => {
-            paint_media_controls(dom, el, style, content, &pal, focused, fonts, list);
+            paint_media_controls(dom, el, style, content, &pal, state, fonts, list);
         }
         Widget::Range | Widget::Color | Widget::Progress | Widget::Meter => {}
     }

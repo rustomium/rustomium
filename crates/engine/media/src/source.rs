@@ -407,6 +407,16 @@ impl SourceHandle {
         self.shared.lock().complete
     }
 
+    /// Another reader of the same download, from the start (the bytes
+    /// already here are shared). Use one reader at a time: the download
+    /// follows the reads.
+    pub fn reader(&self) -> NetSource {
+        NetSource {
+            shared: self.shared.clone(),
+            pos: 0,
+        }
+    }
+
     /// Stops the download for good.
     pub fn close(&self) {
         let mut st = self.shared.lock();

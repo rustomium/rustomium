@@ -17,6 +17,11 @@ use crate::display_list::{DisplayList, GlyphRun, ImageSmoothing};
 use crate::encode::{self, Backend, to_color};
 use crate::geom::Color;
 use crate::image::{Image, RgbaImage};
+use crate::video::{CpuVideos, NoVideo, VideoFrames};
+
+/// Most pixels of one video frame drawn by the CPU renderer (larger
+/// frames are shrunk first): 4K.
+const CPU_VIDEO_PIXELS: u64 = 3840 * 2160;
 
 /// Renders display lists to RGBA buffers on the CPU.
 ///
@@ -26,6 +31,12 @@ pub struct CpuRenderer {
     resources: Resources,
     images: HashMap<u64, vello_cpu::Image>,
     patterns: HashMap<(u64, bool, bool, bool), vello_cpu::Image>,
+    /// Video frames converted to RGBA, per player.
+    videos: CpuVideos,
+    /// Paints of the video images drawn by the last render (by image id
+    /// and smoothing), so a paused video is not prepared again.
+    video_paints: HashMap<(u64, bool), (vello_cpu::Image, u64)>,
+    renders: u64,
     level: Level,
 }
 
@@ -50,6 +61,9 @@ impl CpuRenderer {
             resources: Resources::new(),
             images: HashMap::new(),
             patterns: HashMap::new(),
+            videos: CpuVideos::default(),
+            video_paints: HashMap::new(),
+            renders: 0,
             level: Level::try_detect().unwrap_or(Level::baseline()),
         }
     }
@@ -79,6 +93,29 @@ impl CpuRenderer {
         scale: f32,
         background: Color,
     ) -> RgbaImage {
+        self.render_with_videos(list, width, height, scale, background, &NoVideo)
+    }
+
+    /// [`CpuRenderer::render`], drawing the current frame of each
+    /// [`crate::DisplayItem::Video`] from `videos` (converted from YUV on
+    /// the CPU, once per frame).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `width` or `height` exceed 65535.
+    pub fn render_with_videos(
+        &mut self,
+        list: &DisplayList,
+        width: u32,
+        height: u32,
+        scale: f32,
+        background: Color,
+        videos: &dyn VideoFrames,
+    ) -> RgbaImage {
+        self.videos.begin();
+        let last = self.renders;
+        self.video_paints.retain(|_, p| p.1 >= last);
+        self.renders += 1;
         let w = u16::try_from(width).expect("width fits in u16");
         let h = u16::try_from(height).expect("height fits in u16");
         if w == 0 || h == 0 {
@@ -98,12 +135,19 @@ impl CpuRenderer {
                 resources: &mut self.resources,
                 images: &mut self.images,
                 patterns: &mut self.patterns,
+                video_paints: &mut self.video_paints,
+                render: self.renders,
             };
-            encode::encode(
+            let cache = &mut self.videos;
+            encode::encode_with_videos(
                 list,
                 kurbo::Affine::scale(f64::from(scale)),
                 (width, height),
                 &mut backend,
+                &mut |player| {
+                    let frame = videos.frame(player)?;
+                    cache.image(player, &frame, CPU_VIDEO_PIXELS)
+                },
             );
         }
         ctx.flush();
@@ -138,6 +182,8 @@ struct CpuBackend<'a> {
     resources: &'a mut Resources,
     images: &'a mut HashMap<u64, vello_cpu::Image>,
     patterns: &'a mut HashMap<(u64, bool, bool, bool), vello_cpu::Image>,
+    video_paints: &'a mut HashMap<(u64, bool), (vello_cpu::Image, u64)>,
+    render: u64,
 }
 
 impl Backend for CpuBackend<'_> {
@@ -253,6 +299,47 @@ impl Backend for CpuBackend<'_> {
                 },
             })
             .clone();
+        self.ctx.set_transform(transform);
+        self.ctx.set_fill_rule(Fill::NonZero);
+        self.ctx.set_paint(paint);
+        self.ctx.set_paint_transform(brush);
+        self.ctx.fill_path(area);
+        self.ctx.reset_paint_transform();
+    }
+
+    fn video(
+        &mut self,
+        image: &Image,
+        area: &BezPath,
+        brush: kurbo::Affine,
+        smoothing: ImageSmoothing,
+        transform: kurbo::Affine,
+    ) {
+        let pixelated = smoothing == ImageSmoothing::Pixelated;
+        let render = self.render;
+        let entry = self
+            .video_paints
+            .entry((image.id(), pixelated))
+            .or_insert_with(|| {
+                (
+                    ImageBrush {
+                        image: ImageSource::from_peniko_image_data(&image.data),
+                        sampler: ImageSampler {
+                            x_extend: Extend::Pad,
+                            y_extend: Extend::Pad,
+                            quality: if pixelated {
+                                ImageQuality::Low
+                            } else {
+                                ImageQuality::Medium
+                            },
+                            alpha: 1.0,
+                        },
+                    },
+                    render,
+                )
+            });
+        entry.1 = render;
+        let paint = entry.0.clone();
         self.ctx.set_transform(transform);
         self.ctx.set_fill_rule(Fill::NonZero);
         self.ctx.set_paint(paint);

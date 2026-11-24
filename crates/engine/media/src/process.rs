@@ -9,8 +9,9 @@
 //! players.
 //!
 //! Each player ([`crate::player`]) downloads through this process's
-//! site-locked network connection, decodes, and writes PCM into the ring
-//! the browser created for it; its events go straight to the renderer.
+//! site-locked network connection, decodes, and writes PCM and video
+//! frames into the rings the browser created for it; its events go
+//! straight to the renderer.
 //! Player keys are checked like capabilities. The process exits after the
 //! idle time without players, and blocks (no timer) while it has some.
 
@@ -33,7 +34,6 @@ use crate::ring::video::VideoRingWriter;
 #[derive(Debug)]
 struct Player {
     handle: PlayerHandle,
-    video: Option<VideoRingWriter>,
 }
 
 /// The renderer link's sender, shared with the players' threads.
@@ -119,6 +119,7 @@ impl MediaProcess {
                 if !self.players.contains_key(&key) {
                     let out = self.out.clone();
                     let control = self.control.clone();
+                    let video_control = self.control.clone();
                     let handle = PlayerHandle::start(
                         self.net.clone(),
                         Arc::new(move |load, event| {
@@ -131,14 +132,16 @@ impl MediaProcess {
                         Arc::new(move |format| {
                             let _ = control.send(FromMedia::NeedAudioRing { key, format });
                         }),
+                        Arc::new(move |width, height, format| {
+                            let _ = video_control.send(FromMedia::NeedVideoRing {
+                                key,
+                                width,
+                                height,
+                                format,
+                            });
+                        }),
                     );
-                    self.players.insert(
-                        key,
-                        Player {
-                            handle,
-                            video: None,
-                        },
-                    );
+                    self.players.insert(key, Player { handle });
                 }
             }
             ToMedia::DestroyPlayer { key } => {
@@ -157,10 +160,12 @@ impl MediaProcess {
                 }
             }
             ToMedia::VideoRing { key, ring } => {
-                if let Some(player) = self.players.get_mut(&key) {
-                    player.video = SharedMemory::claim(ring)
+                if let Some(player) = self.players.get_mut(&key)
+                    && let Some(writer) = SharedMemory::claim(ring)
                         .ok()
-                        .and_then(|shm| VideoRingWriter::open(shm).ok());
+                        .and_then(|shm| VideoRingWriter::open(shm).ok())
+                {
+                    player.handle.video_ring(writer);
                 }
             }
             ToMedia::ProbeDecoders => {

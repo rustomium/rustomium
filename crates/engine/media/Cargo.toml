@@ -33,8 +33,15 @@ cpal = { workspace = true, optional = true }
 default = []
 # Play audio on the system's output device (otherwise the null sink).
 cpal = ["dep:cpal"]
-# OS decoder probes and the native codecs (`rustomium-media-native`).
+# OS decoder probes and the native codecs (`rustomium-media-native`):
+# libopus, and VP8/VP9/AV1 video (WebM/MP4 in `<video>`).
 native = ["dep:rustomium-media-native"]
+# The native codecs with rav1d's assembly (AV1 3-5x faster). Needs nasm at
+# build time on x86 (`NASM` environment variable or `nasm` on PATH).
+asm = ["native", "rustomium-media-native/asm"]
+# The native codecs with libvpx built as portable C even when nasm is
+# available (reproducible builds without nasm).
+no-asm = ["native", "rustomium-media-native/no-asm"]
 
 [dev-dependencies]
 rustomium-net = { workspace = true, features = ["http"] }
