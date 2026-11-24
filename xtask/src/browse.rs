@@ -689,6 +689,8 @@ struct PaintCheck {
 struct Findings {
     failures: Vec<String>,
     warnings: Vec<String>,
+    /// What the window drew with (the browser's "window ... on ..." line).
+    compositor: Option<String>,
 }
 
 struct Session<'a> {
@@ -1464,6 +1466,26 @@ impl Session<'_> {
         ];
         let mut seen = 0;
         for line in text.lines() {
+            // "rustomium: window 1920x1200 @1.5x on <adapter>": the CPU
+            // compositor makes the run unrepresentative of the GPU path
+            // (e.g. the GPU crash guard fell back after failed starts).
+            if self.findings.compositor.is_none()
+                && let Some(rest) = line.strip_prefix("rustomium: window ")
+                && let Some((_, on)) = rest.split_once(" on ")
+            {
+                let on = on.trim().to_owned();
+                if on.starts_with("CPU") {
+                    let why = if text.contains("GPU rendering did not complete") {
+                        " because of the GPU crash guard (Settings → Graphics or RUSTOMIUM_GPU=gpu re-enables the GPU)"
+                    } else {
+                        ""
+                    };
+                    self.findings
+                        .warnings
+                        .push(format!("the window drew on the CPU compositor{why}: {on}"));
+                }
+                self.findings.compositor = Some(on);
+            }
             if PATTERNS.iter().any(|p| line.contains(p)) {
                 seen += 1;
                 if seen <= 5 {
@@ -1610,7 +1632,14 @@ fn report(
     findings: &Findings,
     procs_table: Option<&str>,
 ) -> Report {
-    let mut t = String::from("# cargo xtask browse\n\n## Sites\n\n");
+    let mut t = String::from("# cargo xtask browse\n\n");
+    t.push_str(&format!(
+        "Compositor: {}\n\n## Sites\n\n",
+        findings
+            .compositor
+            .as_deref()
+            .unwrap_or("unknown (no window line in browser.log)")
+    ));
     t.push_str("| site | status | load ms | title | note |\n|---|---|---:|---|---|\n");
     for s in sites {
         t.push_str(&format!(
@@ -1745,6 +1774,7 @@ mod tests {
         let f = Findings {
             failures: vec!["crash".into()],
             warnings: vec![],
+            compositor: None,
         };
         assert!(matches!(
             report(&opts, &net, &[], &f, None).verdict,

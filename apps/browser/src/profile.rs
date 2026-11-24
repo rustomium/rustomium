@@ -688,6 +688,11 @@ pub(crate) fn internal_page(url: &str) -> Option<Internal> {
             }
             settings_redirect("Site settings reset")
         }
+        ("settings", "gpu") => settings_redirect(if crate::crash::retry_gpu() {
+            "The graphics card is used again from the next start"
+        } else {
+            "Could not save the graphics setting"
+        }),
         ("settings", "passwords") => {
             let mut prefs = lock(&d.prefs);
             prefs.values.offer_save_passwords = Some(pages::query_param(url, "offer").is_some());
@@ -710,6 +715,7 @@ pub(crate) fn internal_page(url: &str) -> Option<Internal> {
                 offer_save_passwords: prefs.values.offer_save_passwords(),
                 autofill_passwords: prefs.values.autofill_passwords(),
                 site_permissions: prefs.values.permission_entries(),
+                gpu_fallback: crate::crash::gpu_fallback(),
             };
             Internal::Html(pages::settings_page_with(
                 search::PROVIDERS,

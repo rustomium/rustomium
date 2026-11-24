@@ -59,7 +59,10 @@ pub use video::{NoVideo, VideoFrame, VideoFrames, YuvFormat, YuvPlane, YuvToRgb}
 #[cfg(feature = "gpu")]
 pub use wgpu;
 #[cfg(feature = "window")]
-pub use window::{RenderPath, WindowHandle, WindowRenderer, WindowSurface};
+pub use window::{
+    CRASH_GUARD_RETRY_SECS, CRASH_GUARD_STARTS, RenderPath, WindowHandle, WindowRenderer,
+    WindowSurface, reset_crash_guard,
+};
 
 /// Errors reported by this crate.
 #[derive(Debug, Clone, PartialEq, Eq)]

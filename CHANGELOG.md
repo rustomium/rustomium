@@ -143,6 +143,11 @@ libraries have their own changelogs and versions.
   of memory" instead of a bare crash page.
 - `FileList` (e.g. `input.files`), `ImageData` and `ImageBitmap` can be
   stored in IndexedDB (the storage service rejected their serialized form).
+- One start that ended during GPU startup (killed, or closed by the
+  system) made every later start draw on the CPU until the next version.
+  The GPU is now given up only after two such starts in a row, is tried
+  again after a week, and Settings → Graphics says so and can turn it back
+  on.
 
 ## [0.1.0-alpha.5] - 2026-11-24
 

@@ -237,6 +237,9 @@ pub struct FeatureSettings {
     pub autofill_passwords: bool,
     /// Site permissions: (origin, permission, state).
     pub site_permissions: Vec<(String, String, String)>,
+    /// Pages are drawn on the CPU because GPU rendering failed in earlier
+    /// starts (the Graphics section offers to try the GPU again).
+    pub gpu_fallback: bool,
 }
 
 impl Default for FeatureSettings {
@@ -249,6 +252,7 @@ impl Default for FeatureSettings {
             offer_save_passwords: true,
             autofill_passwords: true,
             site_permissions: Vec::new(),
+            gpu_fallback: false,
         }
     }
 }
@@ -316,6 +320,15 @@ fn feature_settings_html(f: &FeatureSettings) -> String {
         |b| format!("{} in use.", crate::downloads::format_bytes(b)),
     );
     let sites = site_settings_html(&f.site_permissions);
+    let graphics = if f.gpu_fallback {
+        "<h2>Graphics</h2><p>Pages are drawn without the graphics card (slower) because \
+         rendering with it stopped unexpectedly in earlier starts.</p>\
+         <form action=\"rustomium://settings/gpu\" method=get id=gpu>\
+         <input type=hidden name=retry value=1><button>Use the graphics card again</button></form>\
+         <p class=muted>Takes effect when rustOmium is started again.</p>"
+    } else {
+        ""
+    };
     format!(
         "<h2>Downloads</h2><form action=\"rustomium://settings/downloads\" method=get id=downloads>\
          <p>Location: <input type=text name=dir value=\"{}\"> <button>Save</button></p>\
@@ -329,7 +342,7 @@ fn feature_settings_html(f: &FeatureSettings) -> String {
          <p><label><input type=checkbox name=offer{}> Offer to save passwords</label><br>\
          <label><input type=checkbox name=autofill{}> Sign in automatically (fill saved passwords)</label></p>\
          <input type=hidden name=submitted value=1><button>Save</button></form>\
-         <p class=muted><a href=\"rustomium://passwords/\">Manage passwords</a></p>{sites}",
+         <p class=muted><a href=\"rustomium://passwords/\">Manage passwords</a></p>{sites}{graphics}",
         escape(&f.download_dir),
         checked(f.ask_where_to_save),
         crate::prefs::CACHE_MB_RANGE.start(),
@@ -476,8 +489,19 @@ mod settings_tests {
             offer_save_passwords: false,
             autofill_passwords: true,
             site_permissions: Vec::new(),
+            gpu_fallback: false,
         };
         let html = super::settings_page_with(crate::search::PROVIDERS, None, None, false, None, &f);
+        assert!(!html.contains("Graphics"));
+        let gpu = super::FeatureSettings {
+            gpu_fallback: true,
+            ..super::FeatureSettings::default()
+        };
+        let gpu_html =
+            super::settings_page_with(crate::search::PROVIDERS, None, None, false, None, &gpu);
+        assert!(
+            gpu_html.contains("<h2>Graphics</h2>") && gpu_html.contains("rustomium://settings/gpu")
+        );
         assert!(html.contains("rustomium://settings/downloads"));
         assert!(html.contains("Downloads &lt;x&gt;"));
         assert!(html.contains("name=ask checked"));

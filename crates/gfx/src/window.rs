@@ -115,6 +115,8 @@ pub struct WindowRenderer {
     /// (`RUSTOMIUM_TEST_GPU_LOSS=<frames>`), to exercise the recovery path.
     lose_after: Option<u64>,
     guard: Option<CrashGuard>,
+    /// The crash guard chose the CPU for this start.
+    guard_fallback: bool,
 }
 
 impl fmt::Debug for WindowRenderer {
@@ -266,37 +268,66 @@ impl WindowRenderer {
                 .ok()
                 .and_then(|v| v.trim().parse().ok()),
             guard: None,
+            guard_fallback: false,
         }
     }
 
     /// Enables the crash guard with the status file `file` (created as
     /// needed) for app version `version`: with [`RenderPath::Auto`], if the
-    /// previous start began GPU rendering and never confirmed it (the
-    /// process died, e.g. in a GPU driver), the CPU is used — until the
-    /// version changes or the GPU is asked for explicitly
-    /// ([`RenderPath::Hardware`]).
+    /// last [`CRASH_GUARD_STARTS`] starts in a row began GPU rendering and
+    /// never confirmed it (the process died, e.g. in a GPU driver), the CPU
+    /// is used — until the version changes, [`CRASH_GUARD_RETRY_SECS`]
+    /// pass (then one more unconfirmed start disables it again), the GPU
+    /// is asked for explicitly ([`RenderPath::Hardware`]) or
+    /// [`reset_crash_guard`] is called. One unconfirmed start alone (a
+    /// process killed while starting) does not disable the GPU.
     pub fn with_crash_guard(mut self, file: PathBuf, version: &str) -> Self {
         let status = std::fs::read_to_string(&file).unwrap_or_default();
-        let mut words = status.split_whitespace();
-        let (state, ver) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
-        let guard = CrashGuard {
+        let now = unix_secs();
+        let mut guard = CrashGuard {
             file,
             version: version.to_owned(),
             pending: false,
+            failures: 0,
         };
-        if self.path == RenderPath::Auto {
-            let crashed = state == "pending" || (state == "disabled" && ver == version);
-            if crashed {
-                eprintln!(
-                    "rustomium: GPU rendering did not complete the last time ({}); using the CPU (RUSTOMIUM_GPU=gpu tries the GPU again)",
-                    guard.file.display()
-                );
-                guard.write("disabled");
-                self.path = RenderPath::Cpu;
+        let disable = match GuardState::parse(&status) {
+            // The last start died before confirming: one more failure.
+            GuardState::Pending {
+                version: v,
+                failures,
+            } if v == version => {
+                guard.failures = failures.saturating_add(1);
+                guard.failures >= CRASH_GUARD_STARTS
             }
+            GuardState::Disabled { version: v, since } if v == version => {
+                if now.saturating_sub(since) < CRASH_GUARD_RETRY_SECS {
+                    true
+                } else {
+                    // Retry after a while; a failure disables it again.
+                    guard.failures = CRASH_GUARD_STARTS - 1;
+                    false
+                }
+            }
+            // `ok`, no file, or another version: GPU allowed.
+            _ => false,
+        };
+        if self.path == RenderPath::Auto && disable {
+            eprintln!(
+                "rustomium: GPU rendering did not complete the last {CRASH_GUARD_STARTS} times ({}); using the CPU (Settings → Graphics, or RUSTOMIUM_GPU=gpu, tries the GPU again)",
+                guard.file.display()
+            );
+            guard.write(&format!("disabled {} {now}", guard.version));
+            self.path = RenderPath::Cpu;
+            self.guard_fallback = true;
         }
         self.guard = Some(guard);
         self
+    }
+
+    /// Whether the crash guard chose the CPU for this start (GPU rendering
+    /// failed in earlier starts); the settings page offers a retry then.
+    pub fn crash_guard_fallback(&self) -> bool {
+        self.guard_fallback
     }
 
     /// The configured path preference (after the crash guard).
@@ -911,29 +942,87 @@ impl CpuSurface {
     }
 }
 
-/// The crash guard's status file: `pending <version>` while GPU rendering
-/// is unconfirmed, `ok <version>` once it worked, `disabled <version>`
-/// after a start found it pending.
+/// Unconfirmed GPU starts in a row after which the crash guard uses the
+/// CPU.
+pub const CRASH_GUARD_STARTS: u32 = 2;
+/// Seconds after which a crash guard that disabled the GPU lets one start
+/// try it again (7 days).
+pub const CRASH_GUARD_RETRY_SECS: u64 = 7 * 24 * 60 * 60;
+
+/// Lets the next start use the GPU again (the settings page's "Try the
+/// GPU again"): writes `ok` to the crash guard's status file `file`.
+pub fn reset_crash_guard(file: &std::path::Path, version: &str) -> std::io::Result<()> {
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(file, format!("ok {version}\n"))
+}
+
+fn unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// A parsed crash guard status file.
+#[derive(Debug, PartialEq)]
+enum GuardState<'a> {
+    /// `pending <version> <failures>`: GPU rendering started and is not
+    /// confirmed yet; `failures` unconfirmed starts came before it.
+    Pending { version: &'a str, failures: u32 },
+    /// `disabled <version> <unix secs>`: the CPU is used since then.
+    Disabled { version: &'a str, since: u64 },
+    /// `ok <version>`, an empty or unknown file.
+    Other,
+}
+
+impl GuardState<'_> {
+    fn parse(status: &str) -> GuardState<'_> {
+        let mut words = status.split_whitespace();
+        let state = words.next().unwrap_or("");
+        let version = words.next().unwrap_or("");
+        let number = words.next().and_then(|n| n.parse::<u64>().ok());
+        match state {
+            "pending" => GuardState::Pending {
+                version,
+                failures: number.map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX)),
+            },
+            // An older file without a time: treat it as just disabled.
+            "disabled" => GuardState::Disabled {
+                version,
+                since: number.unwrap_or_else(unix_secs),
+            },
+            _ => GuardState::Other,
+        }
+    }
+}
+
+/// The crash guard's status file: `pending <version> <failures>` while
+/// GPU rendering is unconfirmed, `ok <version>` once it worked,
+/// `disabled <version> <unix secs>` after [`CRASH_GUARD_STARTS`]
+/// unconfirmed starts in a row.
 #[derive(Debug)]
 struct CrashGuard {
     file: PathBuf,
     version: String,
     /// `pending` was written by this process.
     pending: bool,
+    /// Unconfirmed starts in a row before this one.
+    failures: u32,
 }
 
 impl CrashGuard {
-    fn write(&self, state: &str) {
+    fn write(&self, line: &str) {
         if let Some(dir) = self.file.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(&self.file, format!("{state} {}\n", self.version));
+        let _ = std::fs::write(&self.file, format!("{line}\n"));
     }
 
     /// GPU rendering is starting.
     fn begin(&mut self) {
         if !self.pending {
-            self.write("pending");
+            self.write(&format!("pending {} {}", self.version, self.failures));
             self.pending = true;
         }
     }
@@ -941,8 +1030,9 @@ impl CrashGuard {
     /// GPU rendering worked (or failed recoverably).
     fn confirm(&mut self) {
         if self.pending {
-            self.write("ok");
+            self.write(&format!("ok {}", self.version));
             self.pending = false;
+            self.failures = 0;
         }
     }
 }
@@ -981,22 +1071,33 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rustomium-guard-{}", std::process::id()));
         let file = dir.join("gpu-status.txt");
         let _ = std::fs::remove_dir_all(&dir);
+        // A start that begins GPU rendering, then "dies" (no confirm).
+        let die = |r: &mut WindowRenderer| {
+            if let Some(g) = r.guard.as_mut() {
+                g.begin();
+                g.pending = false;
+            }
+        };
         // No status yet: GPU allowed.
         let mut r = WindowRenderer::new(RenderPath::Auto).with_crash_guard(file.clone(), "1.0");
         assert_eq!(r.path(), RenderPath::Auto);
-        // GPU rendering starts, then the process "dies" (no confirm).
-        if let Some(g) = r.guard.as_mut() {
-            g.begin();
-            g.pending = false;
-        }
+        die(&mut r);
         drop(r);
         assert!(
             std::fs::read_to_string(&file)
                 .unwrap()
                 .starts_with("pending")
         );
+        // One unconfirmed start (e.g. a killed process) is not enough.
+        let mut r = WindowRenderer::new(RenderPath::Auto).with_crash_guard(file.clone(), "1.0");
+        assert_eq!(r.path(), RenderPath::Auto);
+        assert!(!r.crash_guard_fallback());
+        die(&mut r);
+        drop(r);
+        // The second one in a row disables the GPU.
         let r = WindowRenderer::new(RenderPath::Auto).with_crash_guard(file.clone(), "1.0");
         assert_eq!(r.path(), RenderPath::Cpu);
+        assert!(r.crash_guard_fallback());
         drop(r);
         // Still disabled for this version, unless asked for explicitly.
         let r = WindowRenderer::new(RenderPath::Auto).with_crash_guard(file.clone(), "1.0");
@@ -1012,9 +1113,38 @@ mod tests {
         }
         drop(r);
         assert!(std::fs::read_to_string(&file).unwrap().starts_with("ok"));
-        let r = WindowRenderer::new(RenderPath::Auto).with_crash_guard(file, "1.1");
+        let r = WindowRenderer::new(RenderPath::Auto).with_crash_guard(file.clone(), "1.1");
         assert_eq!(r.path(), RenderPath::Auto);
         drop(r);
+        // A confirmed start resets the count: one more failure is fine.
+        let mut r = WindowRenderer::new(RenderPath::Auto).with_crash_guard(file.clone(), "1.1");
+        die(&mut r);
+        drop(r);
+        let r = WindowRenderer::new(RenderPath::Auto).with_crash_guard(file.clone(), "1.1");
+        assert_eq!(r.path(), RenderPath::Auto);
+        drop(r);
+        // Disabled long ago: one retry; failing it disables again at once.
+        std::fs::write(&file, "disabled 1.1 1000\n").unwrap();
+        let mut r = WindowRenderer::new(RenderPath::Auto).with_crash_guard(file.clone(), "1.1");
+        assert_eq!(r.path(), RenderPath::Auto);
+        die(&mut r);
+        drop(r);
+        let r = WindowRenderer::new(RenderPath::Auto).with_crash_guard(file.clone(), "1.1");
+        assert_eq!(r.path(), RenderPath::Cpu);
+        drop(r);
+        // "Try the GPU again".
+        reset_crash_guard(&file, "1.1").unwrap();
+        let r = WindowRenderer::new(RenderPath::Auto).with_crash_guard(file.clone(), "1.1");
+        assert_eq!(r.path(), RenderPath::Auto);
+        drop(r);
+        // Files written by older versions still parse.
+        assert_eq!(
+            GuardState::parse("pending 1.0\n"),
+            GuardState::Pending {
+                version: "1.0",
+                failures: 0
+            }
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

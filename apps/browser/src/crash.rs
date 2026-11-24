@@ -162,10 +162,34 @@ pub(crate) fn window_renderer(path: RenderPath) -> WindowRenderer {
     let renderer = WindowRenderer::new(path);
     match local_data_dir() {
         Some(dir) if matches!(path, RenderPath::Auto | RenderPath::Hardware) => {
-            renderer.with_crash_guard(dir.join("gpu-status.txt"), env!("CARGO_PKG_VERSION"))
+            let renderer =
+                renderer.with_crash_guard(dir.join("gpu-status.txt"), env!("CARGO_PKG_VERSION"));
+            GPU_FALLBACK.store(
+                renderer.crash_guard_fallback(),
+                std::sync::atomic::Ordering::Release,
+            );
+            renderer
         }
         _ => renderer,
     }
+}
+
+/// The crash guard chose the CPU for this start (shown in Settings →
+/// Graphics, which offers to try the GPU again).
+static GPU_FALLBACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether pages are drawn on the CPU because GPU rendering failed in
+/// earlier starts.
+pub(crate) fn gpu_fallback() -> bool {
+    GPU_FALLBACK.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Lets the next start use the GPU again.
+pub(crate) fn retry_gpu() -> bool {
+    local_data_dir().is_some_and(|dir| {
+        rustomium_gfx::reset_crash_guard(&dir.join("gpu-status.txt"), env!("CARGO_PKG_VERSION"))
+            .is_ok()
+    })
 }
 
 /// `%LOCALAPPDATA%\rustOmium` on Windows, `$XDG_STATE_HOME/rustomium` (or
