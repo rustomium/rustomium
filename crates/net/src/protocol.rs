@@ -31,6 +31,9 @@ pub const MAX_CHUNK: usize = 256 * 1024;
 const MAX_HEADERS: usize = 256;
 const MAX_HEADER_BYTES: usize = 256 * 1024;
 const MAX_TIMEOUT_MS: u64 = 10 * 60 * 1000;
+/// Largest credit granted at once ([`ToNetwork::Credit`],
+/// [`FetchRequest::credit`]).
+pub const MAX_CREDIT: u64 = 1 << 30;
 
 /// Identifies a renderer connection to the network service (chosen by the
 /// browser, see [`ToNetwork::Connect`]).
@@ -118,6 +121,12 @@ pub enum Destination {
     Image,
     /// A font.
     Font,
+    /// `<audio>` media.
+    Audio,
+    /// `<video>` media.
+    Video,
+    /// A `<track>` (WebVTT) file.
+    Track,
     /// `fetch()`/XHR and anything else (the empty destination).
     #[default]
     Other,
@@ -157,6 +166,13 @@ pub struct FetchRequest {
     /// browser's own connection (site-locked connections clear it).
     #[serde(default)]
     pub download: bool,
+    /// Consumer-driven flow control (media streams): with `Some(bytes)`
+    /// the service delivers about `bytes` of body (at most one chunk more)
+    /// and then stops reading the response from the socket until the client
+    /// grants more with [`ToNetwork::Credit`]. `None` (the default): the
+    /// body streams as fast as the network allows.
+    #[serde(default)]
+    pub credit: Option<u64>,
 }
 
 impl FetchRequest {
@@ -176,6 +192,7 @@ impl FetchRequest {
             timeout_ms: None,
             cache: CacheMode::Default,
             download: false,
+            credit: None,
         }
     }
 
@@ -247,6 +264,13 @@ impl FetchRequest {
         self.cache = cache;
         self
     }
+
+    /// Turns on flow control with an initial credit of `bytes` (see
+    /// [`FetchRequest::credit`]).
+    pub fn with_credit(mut self, bytes: u64) -> FetchRequest {
+        self.credit = Some(bytes);
+        self
+    }
 }
 
 /// A response's metadata. <https://fetch.spec.whatwg.org/#concept-response>
@@ -297,6 +321,14 @@ pub enum ToNetwork {
     Cancel {
         /// Request id.
         id: RequestId,
+    },
+    /// Lets a flow-controlled fetch ([`FetchRequest::credit`]) deliver
+    /// `bytes` more of its body. Ignored for other or finished fetches.
+    Credit {
+        /// Request id.
+        id: RequestId,
+        /// Additional bytes (at most [`MAX_CREDIT`]).
+        bytes: u64,
     },
     /// Opens a connection for a renderer, bound to `lock` (see
     /// [`crate::site_lock`]). The service adopts the transferred link end
@@ -703,6 +735,9 @@ impl Validate for FetchRequest {
         if let Some(t) = self.timeout_ms {
             check(t > 0 && t <= MAX_TIMEOUT_MS, "invalid timeout")?;
         }
+        if let Some(c) = self.credit {
+            check(c <= MAX_CREDIT, "credit too large")?;
+        }
         // https://fetch.spec.whatwg.org/#dom-request (step 30).
         check(
             self.cache != CacheMode::OnlyIfCached || self.mode == RequestMode::SameOrigin,
@@ -718,6 +753,7 @@ impl Validate for ToNetwork {
             ToNetwork::Configure(config) => config.validate(),
             ToNetwork::Fetch { request, .. } => request.validate(),
             ToNetwork::Connect { lock, .. } => lock.validate(),
+            ToNetwork::Credit { bytes, .. } => check(*bytes <= MAX_CREDIT, "credit too large"),
             ToNetwork::Cancel { .. }
             | ToNetwork::Shutdown
             | ToNetwork::ClearCookies { .. }

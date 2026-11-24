@@ -23,10 +23,13 @@ $ErrorActionPreference = 'Stop'
 # contracts (api-ms-win-core-*, resolved by the loader). Anything else, in
 # particular VCRUNTIME140.dll, MSVCP140.dll or the UCRT forwarders
 # (api-ms-win-crt-*), would make the package fail on a clean machine.
+# mmdevapi (Core Audio endpoints, imported by cpal's WASAPI backend) is part of
+# every edition, N editions included; Media Foundation (mfplat) is not, which is
+# why rustomium-media-native loads it at run time instead of importing it.
 $SystemDlls = @(
     'advapi32', 'bcrypt', 'bcryptprimitives', 'combase', 'comctl32', 'comdlg32', 'crypt32',
     'd3d11', 'd3d12', 'd3dcompiler_47', 'dbghelp', 'dcomp', 'dnsapi', 'dwmapi', 'dwrite', 'dxgi',
-    'gdi32', 'imm32', 'iphlpapi', 'kernel32', 'kernelbase', 'msimg32', 'ncrypt', 'ntdll',
+    'gdi32', 'imm32', 'iphlpapi', 'kernel32', 'kernelbase', 'mmdevapi', 'msimg32', 'ncrypt', 'ntdll',
     'ole32', 'oleaut32', 'opengl32', 'powrprof', 'propsys', 'psapi', 'rpcrt4', 'secur32',
     'setupapi', 'shcore', 'shell32', 'shlwapi', 'user32', 'userenv', 'uxtheme', 'version',
     'winhttp', 'winmm', 'ws2_32', 'wtsapi32'

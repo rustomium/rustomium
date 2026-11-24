@@ -1,6 +1,7 @@
 //! The process model (SEC-001/002, D-09): by default the network service
 //! and every renderer run in their own sandboxed OS processes, started by
-//! re-executing this binary with `--process-type=<kind>`;
+//! re-executing this binary with `--process-type=<kind>` (media processes,
+//! one per renderer that plays media, with `--process-type=media`);
 //! `--single-process` runs them on threads instead (debugging, tests), and
 //! `--no-sandbox` keeps the processes but drops the OS sandbox.
 //!
@@ -13,10 +14,11 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-use rustomium_ipc::{LaunchError, ProcessKind, ThreadLauncher};
+use rustomium_ipc::{ChildProcess, LaunchError, ProcessKind, ProcessLauncher, ThreadLauncher};
+use rustomium_media::{FromMedia, ToMedia, media_process_main};
 use rustomium_net::{NetClient, NetConfig, SiteLock, network_service_main};
 use rustomium_renderer::{RendererHandle, RendererOptions, Waker, renderer_main};
-use rustomium_sandbox::OsProcessLauncher;
+use rustomium_sandbox::{MEDIA_PROCESS_TYPE, OsProcessLauncher};
 
 /// How child "processes" run.
 #[derive(Debug, Clone)]
@@ -152,6 +154,20 @@ pub(crate) fn replace_dead_network(current: &NetClient) -> Option<NetClient> {
     }
 }
 
+/// Starts a media process for a renderer (see `media.rs`): a sandboxed
+/// utility process at the renderer's level, or a thread.
+pub(crate) fn launch_media() -> Result<ChildProcess<ToMedia, FromMedia>, LaunchError> {
+    match model() {
+        Model::SingleProcess => {
+            ThreadLauncher::default().launch(ProcessKind::Utility, media_process_main)
+        }
+        Model::MultiProcess(launcher) => launcher
+            .clone()
+            .process_type(MEDIA_PROCESS_TYPE)
+            .launch(ProcessKind::Utility, media_process_main),
+    }
+}
+
 /// Starts a renderer for documents of `lock`'s site.
 pub(crate) fn spawn_renderer(
     net: &NetClient,
@@ -223,6 +239,7 @@ pub(crate) fn child_main(args: &[String]) -> Option<ExitCode> {
         Err(e) => return fail("no IPC channel", &e),
     };
     let logging = args.iter().any(|a| a == LOGGING_SWITCH);
+    let media = rustomium_sandbox::child_process_role(args) == Some(MEDIA_PROCESS_TYPE);
     if let Some(limits) = args
         .iter()
         .find_map(|a| a.strip_prefix(SCRIPT_LIMITS_SWITCH))
@@ -264,6 +281,9 @@ pub(crate) fn child_main(args: &[String]) -> Option<ExitCode> {
                 }
                 ProcessKind::Network => {
                     network_service_main(link.into_endpoint().map_err(|e| e.to_string())?)
+                }
+                ProcessKind::Utility if media => {
+                    media_process_main(link.into_endpoint().map_err(|e| e.to_string())?)
                 }
                 other => return Err(format!("unsupported process type {}", other.switch_value())),
             }

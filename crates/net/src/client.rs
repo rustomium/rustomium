@@ -925,6 +925,18 @@ impl FetchHandle {
         Err(NetError::ServiceUnavailable)
     }
 
+    /// Lets a flow-controlled fetch ([`FetchRequest::credit`]) deliver
+    /// `bytes` more of its body (capped at
+    /// [`MAX_CREDIT`](crate::protocol::MAX_CREDIT)).
+    pub fn grant_credit(&self, bytes: u64) {
+        if !self.finished {
+            let _ = self.client.inner.sender.send(ToNetwork::Credit {
+                id: self.id,
+                bytes: bytes.min(crate::protocol::MAX_CREDIT),
+            });
+        }
+    }
+
     /// Cancels the fetch (same as dropping the handle).
     pub fn cancel(self) {}
 }

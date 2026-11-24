@@ -739,6 +739,8 @@ impl WebView {
             // A web view has no cross-process broker (its renderers never
             // connect to one).
             FromRenderer::Broker(_) => {}
+            // Nor a media broker yet: no media element asks before M1.
+            FromRenderer::Media(_) => {}
             FromRenderer::Console { level, message } => {
                 let level = match level.as_str() {
                     "error" => ConsoleLevel::Error,

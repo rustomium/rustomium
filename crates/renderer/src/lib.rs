@@ -98,7 +98,7 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 
 use rustomium_gfx::{Color, DisplayList};
 use rustomium_ipc::os::SharedMemory;
-use rustomium_ipc::{ChildExit, ChildProcess, LaunchError, ProcessKind, ProcessLauncher};
+use rustomium_ipc::{ChildExit, ChildProcess, Killer, LaunchError, ProcessKind, ProcessLauncher};
 use rustomium_net::{NetClient, SiteLock};
 
 pub use headless::{LoadOutcome, load_blocking, settle_after_load};
@@ -309,6 +309,21 @@ pub struct RendererHandle {
     id: u64,
 }
 
+/// Terminates a renderer (see [`RendererHandle::terminator`]).
+#[derive(Debug, Clone)]
+pub struct Terminator {
+    broken: Arc<AtomicBool>,
+    killer: Killer,
+}
+
+impl Terminator {
+    /// Terminates the renderer.
+    pub fn terminate(&self) {
+        self.broken.store(true, Ordering::Release);
+        self.killer.kill();
+    }
+}
+
 /// The next [`RendererHandle::id`].
 static NEXT_RENDERER_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -337,6 +352,22 @@ impl RendererHandle {
     /// talk to it outside its tab (the message broker).
     pub fn sender(&self) -> rustomium_ipc::Sender<ToRenderer> {
         self.child.endpoint.sender.clone()
+    }
+
+    /// Moves link ends and shared memory into the renderer (the browser's
+    /// media broker hands it the link to its media process).
+    pub fn transferer(&self) -> &rustomium_ipc::os::Transferer {
+        self.child.transferer()
+    }
+
+    /// A handle that terminates the renderer from any thread, for a
+    /// protocol violation found outside its tab (a media process reporting
+    /// it): its messages stop, as for a crash, and its process is killed.
+    pub fn terminator(&self) -> Terminator {
+        Terminator {
+            broken: self.broken.clone(),
+            killer: self.child.killer(),
+        }
     }
 
     fn next(

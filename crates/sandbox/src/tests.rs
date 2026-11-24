@@ -209,6 +209,15 @@ fn process_type_switches() {
         Some((ProcessKind::Network, false))
     );
     assert_eq!(child_process_type(&args(&["--process-type=bogus"])), None);
+    assert_eq!(
+        child_process_type(&args(&["--process-type=media"])),
+        Some((ProcessKind::Utility, true))
+    );
+    assert_eq!(
+        child_process_role(&args(&["--process-type=media", "--no-sandbox"])),
+        Some(MEDIA_PROCESS_TYPE)
+    );
+    assert_eq!(Level::for_kind(ProcessKind::Utility), Some(Level::Strict));
     assert_eq!(child_process_type(&args(&["https://example.com"])), None);
     assert_eq!(Level::for_kind(ProcessKind::Browser), None);
     assert_eq!(Level::for_kind(ProcessKind::Renderer), Some(Level::Strict));

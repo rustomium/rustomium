@@ -17,6 +17,7 @@
 //! | Kind | [`Level`] | Windows | Linux | macOS |
 //! |---|---|---|---|---|
 //! | Renderer | Strict | restricted token (restricting SID `Users`, user and groups deny-only), low integrity, job (1 process, UI limits, 4 GiB) | user+net namespaces*, Landlock read-only system dirs*, seccomp allowlist (`AF_UNIX` sockets only, no `execve`) | Seatbelt: no IP sockets, writes, exec/fork, home reads |
+//! | Utility (media) | Strict | as for renderers | as for renderers | as for renderers |
 //! | Network | Medium | low integrity, privileges removed, job (1 process, UI limits, 2 GiB) | Landlock read-only `/`*, seccomp allowlist with sockets | Seatbelt: no writes, no exec |
 //!
 //! \* best effort: skipped where the kernel or distribution does not allow it.
@@ -49,6 +50,13 @@ use rustomium_ipc::{
 pub const PROCESS_TYPE_SWITCH: &str = "--process-type=";
 /// The command-line switch that disables the sandbox (debugging only).
 pub const NO_SANDBOX_SWITCH: &str = "--no-sandbox";
+/// The `--process-type` of media processes (docs/design-media.md, D-24):
+/// a [`ProcessKind::Utility`], sandboxed at [`Level::Strict`] like a
+/// renderer. Start one with [`OsProcessLauncher::process_type`].
+pub const MEDIA_PROCESS_TYPE: &str = "media";
+/// `--process-type` values of [`ProcessKind::Utility`] processes, which
+/// name the utility's role instead of the kind.
+pub const UTILITY_ROLES: &[&str] = &[MEDIA_PROCESS_TYPE];
 
 /// How tightly a process is sandboxed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -95,12 +103,21 @@ pub struct Report {
 /// The role this process was started for: `Some((kind, sandboxed))` for a
 /// child started by [`OsProcessLauncher`], `None` for the browser.
 pub fn child_process_type(args: &[String]) -> Option<(ProcessKind, bool)> {
-    let kind = args
-        .iter()
-        .find_map(|a| a.strip_prefix(PROCESS_TYPE_SWITCH))
-        .and_then(ProcessKind::from_switch_value)?;
+    let value = child_process_role(args)?;
+    let kind = ProcessKind::from_switch_value(value).or_else(|| {
+        UTILITY_ROLES
+            .contains(&value)
+            .then_some(ProcessKind::Utility)
+    })?;
     let sandboxed = !args.iter().any(|a| a == NO_SANDBOX_SWITCH);
     Some((kind, sandboxed))
+}
+
+/// The raw `--process-type` value: the kind's switch value, or a utility's
+/// role such as [`MEDIA_PROCESS_TYPE`].
+pub fn child_process_role(args: &[String]) -> Option<&str> {
+    args.iter()
+        .find_map(|a| a.strip_prefix(PROCESS_TYPE_SWITCH))
 }
 
 /// Applies the sandbox of `kind` to the calling (child) process. Call it
@@ -153,6 +170,7 @@ pub fn lockdown(kind: ProcessKind) -> io::Result<Report> {
 pub struct OsProcessLauncher {
     exe: PathBuf,
     sandbox: bool,
+    process_type: Option<String>,
     args: Option<Vec<String>>,
     extra_args: Vec<String>,
     env: Vec<(String, String)>,
@@ -164,6 +182,7 @@ impl OsProcessLauncher {
         OsProcessLauncher {
             exe: exe.into(),
             sandbox: true,
+            process_type: None,
             args: None,
             extra_args: Vec::new(),
             env: Vec::new(),
@@ -189,6 +208,14 @@ impl OsProcessLauncher {
     /// The executable.
     pub fn exe(&self) -> &Path {
         &self.exe
+    }
+
+    /// Starts children with this `--process-type` value instead of the
+    /// kind's own ([`UTILITY_ROLES`]: a utility's role, such as
+    /// [`MEDIA_PROCESS_TYPE`]). The sandbox still follows the kind.
+    pub fn process_type(mut self, value: impl Into<String>) -> OsProcessLauncher {
+        self.process_type = Some(value.into());
+        self
     }
 
     /// Appends an argument after the process-type switch (e.g. options the
@@ -220,7 +247,8 @@ impl OsProcessLauncher {
                 }
             }
             None => {
-                cmd.arg(format!("{PROCESS_TYPE_SWITCH}{}", kind.switch_value()));
+                let value = self.process_type.as_deref().unwrap_or(kind.switch_value());
+                cmd.arg(format!("{PROCESS_TYPE_SWITCH}{value}"));
                 if !self.sandbox {
                     cmd.arg(NO_SANDBOX_SWITCH);
                 }

@@ -1,0 +1,36 @@
+[package]
+name = "rustomium-media-native"
+description = "Native code of the media pipeline: every codec and OS media FFI call (the only media crate allowed `unsafe`)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+
+# Media Foundation (OS decoders for H.264/AAC/HEVC, M4). `mfplat.dll` is
+# loaded at run time: Windows N editions without the Media Feature Pack lack
+# it, and the executables must only import DLLs every Windows has
+# (packaging/windows/check-imports.ps1). The `windows` crate is already in
+# the dependency tree (wgpu, fontique, cpal) and provides the COM interfaces.
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+] }
+
+[dev-dependencies]
+rustomium-ipc.workspace = true
+rustomium-sandbox.workspace = true
+serde.workspace = true
+
+# The spike test checks that its sandboxed child runs in an AppContainer.
+[target.'cfg(windows)'.dev-dependencies]
+windows = { workspace = true, features = ["Win32_Security", "Win32_System_Threading"] }

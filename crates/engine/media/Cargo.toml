@@ -13,3 +13,26 @@ workspace = true
 
 [dependencies]
 rustomium-base.workspace = true
+rustomium-ipc.workspace = true
+rustomium-net.workspace = true
+rustomium-url.workspace = true
+serde.workspace = true
+# OS decoder probes and (later) the bundled codecs: all FFI is in this crate.
+rustomium-media-native = { workspace = true, optional = true }
+
+# Audio output devices: WASAPI (Windows), CoreAudio (macOS). Not on Linux
+# yet: cpal needs the ALSA development headers (libasound2-dev) to build,
+# which CI and packaging do not install; Linux uses the null sink until they
+# do (docs/design-media.md §15).
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+cpal = { workspace = true, optional = true }
+
+[features]
+default = []
+# Play audio on the system's output device (otherwise the null sink).
+cpal = ["dep:cpal"]
+# OS decoder probes and the native codecs (`rustomium-media-native`).
+native = ["dep:rustomium-media-native"]
+
+[dev-dependencies]
+rustomium-net = { workspace = true, features = ["http"] }

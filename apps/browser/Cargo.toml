@@ -30,6 +30,8 @@ rustomium-text.workspace = true
 rustomium-features.workspace = true
 rustomium-extensions.workspace = true
 rustomium-devtools.workspace = true
+# Media processes, the media broker and the audio service (docs/design-media.md).
+rustomium-media.workspace = true
 winit.workspace = true
 arboard.workspace = true
 # The file chooser of <input type=file>.
@@ -40,6 +42,13 @@ ring.workspace = true
 tokio.workspace = true
 # Page JavaScript gets `Intl` and `Temporal` (the engine crates enable none).
 oxide-js = { workspace = true, features = ["intl", "temporal"] }
+
+[features]
+default = ["media"]
+# Audio/video (D-24, D14): audio output on the system's device and the
+# native codec/OS decoder code (`rustomium-media-native`). Without it media
+# processes still run, with the null audio sink and no OS decoders.
+media = ["rustomium-media/cpal", "rustomium-media/native"]
 
 [target.'cfg(windows)'.dependencies]
 # Console attachment and message boxes for the GUI-subsystem executable (src/console.rs).

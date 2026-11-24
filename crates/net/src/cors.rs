@@ -415,7 +415,9 @@ pub(crate) fn response_type(t: Tainting) -> ResponseType {
 pub(crate) fn withhold_opaque_body(destination: Destination, headers: &Headers) -> bool {
     match destination {
         Destination::Other => true,
-        Destination::Image => {
+        // No-CORS media plays (opaque to scripts), but documents and data
+        // dressed up as media are withheld, as for images.
+        Destination::Image | Destination::Audio | Destination::Video => {
             let ct = headers
                 .get("content-type")
                 .unwrap_or_default()

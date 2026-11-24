@@ -400,6 +400,9 @@ pub enum ToRenderer {
     /// `BroadcastChannel`, shared workers and message ports; see
     /// [`BrokerEvent`]).
     Broker(BrokerEvent),
+    /// The browser's media broker: the link to this renderer's media
+    /// process and the player keys it created (docs/design-media.md).
+    Media(rustomium_media::MediaReply),
     /// The answer to [`FromRenderer::PageRequest`] `id`, or (`id` 0) an
     /// event the browser started (fullscreen left).
     PageReply {
@@ -756,6 +759,9 @@ pub enum FromRenderer {
     /// A message for the browser's broker (see [`BrokerRequest`]). The
     /// browser checks it against the renderer's site lock.
     Broker(BrokerRequest),
+    /// A request for the browser's media broker (players). Naming a player
+    /// key the browser did not create for this renderer is a violation.
+    Media(rustomium_media::MediaRequest),
     /// The document at `url` needs the browser (file chooser, permission
     /// prompt, fullscreen, printing): answer with [`ToRenderer::PageReply`]
     /// under `id` (id 0: no answer expected).
@@ -1092,6 +1098,7 @@ impl Validate for FromRenderer {
                 Ok(())
             }
             FromRenderer::Broker(request) => request.check(),
+            FromRenderer::Media(request) => request.validate(),
             FromRenderer::PageRequest { request, url, .. } => {
                 check_url(url)?;
                 let ok = match request {

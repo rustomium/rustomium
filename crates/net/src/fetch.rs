@@ -205,7 +205,13 @@ fn default_accept(destination: Destination) -> &'static str {
             "image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5"
         }
         Destination::Style => "text/css,*/*;q=0.1",
-        Destination::Script | Destination::Font | Destination::Other => "*/*",
+        // Media: what Chromium sends (Firefox lists audio/video types).
+        Destination::Script
+        | Destination::Font
+        | Destination::Audio
+        | Destination::Video
+        | Destination::Track
+        | Destination::Other => "*/*",
     }
 }
 
@@ -851,6 +857,10 @@ async fn deliver(
                 let idle = Duration::from_millis(ctx.config.body_idle_timeout_ms);
                 let mut received: u64 = 0;
                 loop {
+                    // Flow-controlled fetches stop reading the socket while
+                    // the consumer has no credit (TCP pushes back on the
+                    // server); the idle timeout only runs while reading.
+                    crate::flow::wait_for_credit().await;
                     let frame = tokio::time::timeout(idle, body.frame())
                         .await
                         .map_err(|_| NetError::Timeout)?;
@@ -868,6 +878,7 @@ async fn deliver(
                         None => data.to_vec(),
                     };
                     keep_bytes(&mut keep, &out);
+                    crate::flow::consume(out.len());
                     emit_body(emit, out)?;
                 }
                 if let Some(d) = decoder.as_mut() {

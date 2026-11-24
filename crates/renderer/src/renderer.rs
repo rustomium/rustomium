@@ -269,6 +269,9 @@ struct Renderer {
     /// The browser was told to release this page's images (hidden); the
     /// next frame sends them again.
     images_released: bool,
+    /// The link to this renderer's media process (no media element uses
+    /// it before milestone M1).
+    media: rustomium_media::MediaClient,
 }
 
 fn keycode(key: &str) -> u32 {
@@ -339,6 +342,7 @@ impl Renderer {
             trim_full: false,
             trim_epoch: None,
             images_released: false,
+            media: rustomium_media::MediaClient::new(),
         }
     }
 
@@ -679,6 +683,7 @@ impl Renderer {
                 self.call_bridge_hook(None, "hostMessage", &[InitValue::Str(data)]);
             }
             ToRenderer::Broker(event) => crate::workers::broker_event(event),
+            ToRenderer::Media(reply) => self.media.reply(&reply),
         }
     }
 

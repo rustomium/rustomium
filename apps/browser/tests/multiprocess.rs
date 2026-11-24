@@ -350,3 +350,105 @@ fn screenshots_match_in_both_process_models() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The media plumbing (M0) with a real, sandboxed media process
+/// (`--process-type=media`): brokered link, player keys as capabilities,
+/// OS decoder probe inside the sandbox, exit with the renderer's link.
+#[test]
+fn sandboxed_media_process_serves_its_renderer() {
+    use std::sync::{Arc, Mutex, mpsc};
+
+    use rustomium_ipc::os::Transferer;
+    use rustomium_ipc::{ProcessKind, ProcessLauncher};
+    use rustomium_media::protocol::{CorsMode, MediaErrorCode};
+    use rustomium_media::{
+        HostConfig, LaunchMedia, MediaClient, MediaHost, MediaReply, MediaToRenderer, PlayerKey,
+        RendererPort, RendererToMedia, media_process_main,
+    };
+
+    const WAIT: Duration = Duration::from_secs(30);
+    let net = NetClient::launch(&ThreadLauncher::default(), NetConfig::default()).unwrap();
+    let launcher =
+        OsProcessLauncher::new(exe()).process_type(rustomium_sandbox::MEDIA_PROCESS_TYPE);
+    let launch: LaunchMedia =
+        Arc::new(move || launcher.launch(ProcessKind::Utility, media_process_main));
+    let (reply_tx, replies) = mpsc::channel();
+    let (violation_tx, violations) = mpsc::channel();
+    let (reply_tx, violation_tx) = (Mutex::new(reply_tx), Mutex::new(violation_tx));
+    // This test plays the renderer.
+    let host = MediaHost::new(
+        HostConfig {
+            lock: SiteLock::Site("https://example.com".into()),
+            group: 1,
+            idle_exit: Duration::ZERO,
+        },
+        launch,
+        Some(net.clone()),
+        RendererPort {
+            transferer: Transferer::local(),
+            deliver: Box::new(move |r| {
+                let _ = reply_tx.lock().unwrap().send(r);
+            }),
+            terminate: Box::new(move |reason| {
+                let _ = violation_tx.lock().unwrap().send(reason);
+            }),
+        },
+        None,
+    );
+    let mut client = MediaClient::new();
+    let (request, msg) = client.create_player();
+    host.handle(msg).unwrap();
+    let key = loop {
+        let reply = replies.recv_timeout(WAIT).expect("reply");
+        client.reply(&reply);
+        match reply {
+            MediaReply::Connected { .. } => {}
+            MediaReply::PlayerCreated { request: r, key } if r == request => break key,
+            other => panic!("unexpected {other:?}"),
+        }
+    };
+    assert!(host.media_pid().is_some(), "a separate OS process");
+    assert!(client.send(RendererToMedia::Load {
+        key,
+        url: "https://example.com/a.webm".into(),
+        cors: CorsMode::NoCors,
+    }));
+    match client.recv_timeout(WAIT) {
+        Some(MediaToRenderer::Error { code, .. }) => {
+            assert_eq!(code, MediaErrorCode::SrcNotSupported);
+        }
+        other => panic!("expected an error, got {other:?}"),
+    }
+    let decoders = host.probe_decoders(WAIT).expect("decoder probe");
+    eprintln!("OS decoders in the sandboxed media process: {decoders:?}");
+    // The renderer goes away: its media process ends (normally).
+    let pid = host.media_pid();
+    client.disconnect();
+    assert_eq!(
+        replies.recv_timeout(WAIT).expect("reply"),
+        MediaReply::ProcessGone { crashed: false }
+    );
+    assert!(!host.is_running());
+    // The next player starts a new process; a command naming a key the
+    // browser did not create for this renderer is reported.
+    let (request, msg) = client.create_player();
+    host.handle(msg).unwrap();
+    let key = loop {
+        let reply = replies.recv_timeout(WAIT).expect("reply");
+        client.reply(&reply);
+        if let MediaReply::PlayerCreated { request: r, key } = reply
+            && r == request
+        {
+            break key;
+        }
+    };
+    assert_eq!(host.launches(), 2);
+    assert_ne!(host.media_pid(), pid);
+    assert!(client.send(RendererToMedia::Pause {
+        key: PlayerKey(key.0 + 12_345)
+    }));
+    let reason = violations.recv_timeout(WAIT).expect("violation report");
+    assert!(reason.contains("unknown player key"), "{reason}");
+    host.shutdown();
+    assert!(!host.is_running());
+}

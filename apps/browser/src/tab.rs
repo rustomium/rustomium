@@ -736,6 +736,7 @@ impl Tab {
                     let mut out_of_memory = false;
                     if let Some(r) = self.renderer.take() {
                         crate::broadcast::renderer_gone(r.id());
+                        crate::media::renderer_gone(r.id());
                         let reason = r.exit_reason(Duration::from_millis(300));
                         eprintln!(
                             "rustomium: the renderer of tab {} ({}) is gone: {}",
@@ -954,6 +955,20 @@ impl Tab {
                     });
                 }
             }
+            FromRenderer::Media(request) => {
+                let verdict = match self.renderer.as_ref() {
+                    Some(r) => crate::media::from_renderer(r, &self.net, self.id, request),
+                    None => Ok(()),
+                };
+                if let Err(reason) = verdict {
+                    // A player key the browser did not create for it (see media.rs).
+                    self.kill_renderer(&reason);
+                    out.push(TabUpdate::Loading(false));
+                    out.push(TabUpdate::Crashed {
+                        out_of_memory: false,
+                    });
+                }
+            }
             FromRenderer::CredentialsSubmitted {
                 url,
                 username,
@@ -1033,6 +1048,7 @@ impl Tab {
 /// Shuts a renderer down without blocking the caller.
 fn retire(renderer: RendererHandle) {
     crate::broadcast::renderer_gone(renderer.id());
+    crate::media::renderer_gone(renderer.id());
     let _ = std::thread::Builder::new()
         .name("rustomium-renderer-shutdown".into())
         .spawn(move || {

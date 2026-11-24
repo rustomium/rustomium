@@ -20,11 +20,14 @@ use crate::config::NetConfig;
 use crate::cookies::CookieJar;
 use crate::error::NetError;
 use crate::fetch::{Event, FetchContext, fetch};
+use crate::flow::FlowGate;
 use crate::http::build_client;
 use crate::protocol::{ConnectionId, FromNetwork, RequestId, ToNetwork};
 use crate::site_lock::SiteLock;
 
 type Tasks = Arc<Mutex<HashMap<RequestId, AbortHandle>>>;
+/// The flow-controlled fetches of a connection (see `crate::flow`).
+type Flows = Arc<Mutex<HashMap<RequestId, Arc<FlowGate>>>>;
 
 /// Entry point of the network service (a
 /// [`ChildMain`](rustomium_ipc::ChildMain) for [`ProcessKind::Network`](rustomium_ipc::ProcessKind::Network)).
@@ -75,6 +78,7 @@ pub fn network_service_main(endpoint: Endpoint<FromNetwork, ToNetwork>) {
         runtime: runtime.handle().clone(),
         ctx: ctx.clone(),
         tasks: Tasks::default(),
+        flows: Flows::default(),
         sender: sender.clone(),
         lock: None,
         cookies_enabled: cookie_sync.enabled.clone(),
@@ -113,6 +117,7 @@ struct Connection {
     runtime: tokio::runtime::Handle,
     ctx: Arc<FetchContext>,
     tasks: Tasks,
+    flows: Flows,
     sender: Sender<FromNetwork>,
     lock: Option<SiteLock>,
     /// Cookie snapshots are on (shared by all connections).
@@ -223,6 +228,7 @@ impl Connection {
             runtime: self.runtime.clone(),
             ctx: self.ctx.clone(),
             tasks: Tasks::default(),
+            flows: Flows::default(),
             sender: endpoint.sender,
             lock: Some(lock),
             cookies_enabled: self.cookies_enabled.clone(),
@@ -318,6 +324,14 @@ impl Connection {
                 let sender = self.sender.clone();
                 let task_list = self.tasks.clone();
                 let lock = self.lock.clone();
+                let gate = request.credit.map(|c| Arc::new(FlowGate::new(c)));
+                let flows = self.flows.clone();
+                if let Some(gate) = &gate {
+                    flows
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(id, gate.clone());
+                }
                 // The task removes itself when done. It cannot do so before it
                 // is inserted below because we hold the lock until then.
                 let task = self.runtime.spawn(async move {
@@ -332,7 +346,13 @@ impl Connection {
                         };
                         events.send(msg).is_ok()
                     };
-                    let result = fetch(&ctx, *request, lock.as_ref(), &mut emit).await;
+                    let result =
+                        crate::flow::scope(gate, fetch(&ctx, *request, lock.as_ref(), &mut emit))
+                            .await;
+                    flows
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(&id);
                     let still_running = task_list
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
@@ -348,7 +368,23 @@ impl Connection {
                 tasks.insert(id, task.abort_handle());
                 Next::Continue
             }
+            ToNetwork::Credit { id, bytes } => {
+                let gate = self
+                    .flows
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(&id)
+                    .cloned();
+                if let Some(gate) = gate {
+                    gate.grant(bytes);
+                }
+                Next::Continue
+            }
             ToNetwork::Cancel { id } => {
+                self.flows
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&id);
                 let task = self
                     .tasks
                     .lock()
