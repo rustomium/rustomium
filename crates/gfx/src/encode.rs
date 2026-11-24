@@ -58,9 +58,14 @@ pub(crate) trait Backend {
     fn pop_layer(&mut self);
 }
 
+/// An open push, with the visible area (device space) to restore at its
+/// `Pop`.
 enum Frame {
     Transform(kurbo::Affine),
-    Layer,
+    Layer(kurbo::Rect),
+    /// A group that needs no layer (an opaque group, a clip covering the
+    /// visible area).
+    Plain(kurbo::Rect),
 }
 
 pub(crate) fn to_kurbo_affine(a: Affine) -> kurbo::Affine {
@@ -203,17 +208,9 @@ pub(crate) fn encode(
     device_size: (u32, u32),
     backend: &mut impl Backend,
 ) {
-    let device_rect = {
-        let mut b = BezPath::new();
-        let (w, h) = (f64::from(device_size.0), f64::from(device_size.1));
-        b.move_to((-1.0, -1.0));
-        b.line_to((w + 1.0, -1.0));
-        b.line_to((w + 1.0, h + 1.0));
-        b.line_to((-1.0, h + 1.0));
-        b.close_path();
-        b
-    };
-    encode_list(list, root, &device_rect, backend, 0);
+    let (w, h) = (f64::from(device_size.0), f64::from(device_size.1));
+    let view = kurbo::Rect::new(-1.0, -1.0, w + 1.0, h + 1.0);
+    encode_list(list, root, view, backend, 0);
 }
 
 /// Deepest nesting of [`DisplayItem::List`] that is drawn.
@@ -275,20 +272,99 @@ fn item_bounds(item: &DisplayItem) -> Option<kurbo::Rect> {
     })
 }
 
+/// `view` narrowed to a clip with local bounds `clip` (mapped by
+/// `transform`); unchanged if those are not finite.
+fn narrow(view: kurbo::Rect, clip: kurbo::Rect, transform: kurbo::Affine) -> kurbo::Rect {
+    let b = transform.transform_rect_bbox(clip);
+    if b.x0.is_finite() && b.y0.is_finite() && b.x1.is_finite() && b.y1.is_finite() {
+        view.intersect(b)
+    } else {
+        view
+    }
+}
+
+/// Whether the axis-aligned rectangle `r` (local, mapped by `transform`)
+/// contains all of `view`: as a clip it changes nothing.
+fn covers(r: kurbo::Rect, transform: kurbo::Affine, view: kurbo::Rect) -> bool {
+    let [_, b, c, _, _, _] = transform.as_coeffs();
+    if b != 0.0 || c != 0.0 {
+        return false;
+    }
+    let d = transform.transform_rect_bbox(r);
+    d.x0 <= view.x0 && d.y0 <= view.y0 && d.x1 >= view.x1 && d.y1 >= view.y1
+}
+
+/// The part of `view` (device space) that the group starting after a push
+/// draws into: the bounds of its items up to the matching `Pop`, or `None`
+/// if it draws nothing there. Nested lists count as covering the view.
+fn group_bounds(
+    items: &[DisplayItem],
+    root: kurbo::Affine,
+    view: kurbo::Rect,
+    nesting: usize,
+) -> Option<kurbo::Rect> {
+    let mut transform = root;
+    // Per open push: the transform to restore at its `Pop` (if any).
+    let mut stack: Vec<Option<kurbo::Affine>> = Vec::new();
+    let mut bounds: Option<kurbo::Rect> = None;
+    let add = |b: kurbo::Rect, bounds: &mut Option<kurbo::Rect>| {
+        let b = b.intersect(view);
+        if b.width() > 0.0 && b.height() > 0.0 {
+            *bounds = Some(bounds.map_or(b, |u| u.union(b)));
+        }
+    };
+    for item in items {
+        match item {
+            DisplayItem::Pop => match stack.pop() {
+                None => break,
+                Some(Some(t)) => transform = t,
+                Some(None) => {}
+            },
+            DisplayItem::PushTransform(t) => {
+                stack.push(Some(transform));
+                transform *= to_kurbo_affine(*t);
+            }
+            DisplayItem::PushClip(_) | DisplayItem::PushMask(_) | DisplayItem::PushOpacity(_) => {
+                stack.push(None);
+            }
+            DisplayItem::List(_) => {
+                if nesting < MAX_LIST_NESTING {
+                    add(view, &mut bounds);
+                }
+            }
+            other => {
+                if let Some(b) = item_bounds(other) {
+                    let d = transform.transform_rect_bbox(b);
+                    if d.x0.is_finite() && d.y0.is_finite() && d.x1.is_finite() && d.y1.is_finite()
+                    {
+                        add(d, &mut bounds);
+                    } else {
+                        add(view, &mut bounds);
+                    }
+                }
+            }
+        }
+    }
+    // A pixel of margin for antialiasing.
+    bounds.map(|b| b.inflate(1.0, 1.0).intersect(view))
+}
+
+/// `view`: the device area that can still show (the target, narrowed by
+/// the clips open around `list`).
 fn encode_list(
     list: &DisplayList,
     root: kurbo::Affine,
-    device_rect: &BezPath,
+    mut view: kurbo::Rect,
     backend: &mut impl Backend,
     nesting: usize,
 ) {
-    let view = device_rect.bounding_box();
     let mut transform = root;
     let mut stack: Vec<Frame> = Vec::new();
     // While > 0: inside a clipped group entirely outside the view, skipped
     // up to its `Pop` (counts the group's open pushes).
     let mut skip_depth = 0usize;
-    for item in list.items() {
+    let items = list.items();
+    for (index, item) in items.iter().enumerate() {
         if skip_depth > 0 {
             match item {
                 DisplayItem::PushClip(_)
@@ -309,6 +385,39 @@ fn encode_list(
             && !may_show(shape_bez(shape).bounding_box(), transform, view)
         {
             skip_depth = 1;
+            continue;
+        }
+        // Layers are what the GPU rasterizer pays for per covered tile
+        // (and nested ones spill its blend stack): an opacity group gets a
+        // layer only as large as what it draws, and none if it is opaque;
+        // invisible groups and clips covering the whole view are dropped.
+        if let DisplayItem::PushOpacity(opacity) = item {
+            let bounds = if *opacity > 0.0 {
+                group_bounds(&items[index + 1..], transform, view, nesting)
+            } else {
+                None
+            };
+            match bounds {
+                None => {
+                    skip_depth = 1;
+                }
+                Some(_) if *opacity >= 1.0 => stack.push(Frame::Plain(view)),
+                Some(b) => {
+                    backend.push_layer(
+                        &b.to_path(0.1),
+                        Fill::NonZero,
+                        opacity.clamp(0.0, 1.0),
+                        kurbo::Affine::IDENTITY,
+                    );
+                    stack.push(Frame::Layer(view));
+                }
+            }
+            continue;
+        }
+        if let DisplayItem::PushClip(Shape::Rect(r)) = item
+            && covers(kr(*r), transform, view)
+        {
+            stack.push(Frame::Plain(view));
             continue;
         }
         match item {
@@ -385,41 +494,41 @@ fn encode_list(
                 );
             }
             DisplayItem::PushClip(shape) => {
-                backend.push_layer(&shape_bez(shape), Fill::NonZero, 1.0, transform);
-                stack.push(Frame::Layer);
+                let path = shape_bez(shape);
+                backend.push_layer(&path, Fill::NonZero, 1.0, transform);
+                stack.push(Frame::Layer(view));
+                view = narrow(view, path.bounding_box(), transform);
             }
             DisplayItem::PushMask(shape) => {
-                backend.push_mask_layer(&shape_bez(shape), transform);
-                stack.push(Frame::Layer);
+                let path = shape_bez(shape);
+                backend.push_mask_layer(&path, transform);
+                stack.push(Frame::Layer(view));
+                view = narrow(view, path.bounding_box(), transform);
             }
-            DisplayItem::PushOpacity(opacity) => {
-                backend.push_layer(
-                    device_rect,
-                    Fill::NonZero,
-                    opacity.clamp(0.0, 1.0),
-                    kurbo::Affine::IDENTITY,
-                );
-                stack.push(Frame::Layer);
-            }
+            DisplayItem::PushOpacity(_) => unreachable!("handled above"),
             DisplayItem::PushTransform(t) => {
                 stack.push(Frame::Transform(transform));
                 transform *= to_kurbo_affine(*t);
             }
             DisplayItem::List(sub) => {
                 if nesting < MAX_LIST_NESTING {
-                    encode_list(sub, transform, device_rect, backend, nesting + 1);
+                    encode_list(sub, transform, view, backend, nesting + 1);
                 }
             }
             DisplayItem::Pop => match stack.pop() {
                 Some(Frame::Transform(prev)) => transform = prev,
-                Some(Frame::Layer) => backend.pop_layer(),
+                Some(Frame::Layer(v)) => {
+                    backend.pop_layer();
+                    view = v;
+                }
+                Some(Frame::Plain(v)) => view = v,
                 None => {}
             },
         }
     }
     // Close anything left open so backends always see balanced layers.
     while let Some(frame) = stack.pop() {
-        if let Frame::Layer = frame {
+        if let Frame::Layer(_) = frame {
             backend.pop_layer();
         }
     }
@@ -574,6 +683,232 @@ fn encode_shadow(shadow: &BoxShadow, transform: kurbo::Affine, backend: &mut imp
     backend.pop_layer();
 }
 
+/// What a display list costs the GPU rasterizer at one size (see
+/// [`scene_stats`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SceneStats {
+    /// Filled or stroked paths (shapes, shadows, images).
+    pub paths: u32,
+    /// Glyphs.
+    pub glyphs: u32,
+    /// Layers (clips, masks, opacity groups).
+    pub layers: u32,
+    /// Deepest layer nesting.
+    pub max_depth: u32,
+    /// 16×16 tiles that paths and layers cover on screen (summed).
+    pub tiles: u64,
+    /// 256×256 bins that paths and layers cover on screen (summed).
+    pub bins: u64,
+    /// Tiles covered by layers nested deeper than the GPU blend stack
+    /// (summed per level beyond it): each needs a spill slot.
+    pub spilled_tiles: u64,
+}
+
+/// Vello's blend stack depth before layers spill to memory.
+const BLEND_STACK: u32 = 4;
+/// Spill slots Vello has (its blend spill buffer: 2^20 words, 256 a tile).
+const BLEND_SPILL_SLOTS: u64 = 1 << 12;
+/// Tiles Vello can allocate per frame.
+const VELLO_TILES: u64 = 1 << 21;
+/// Words of per-tile commands Vello can write per frame.
+const VELLO_PTCL: u64 = 1 << 23;
+/// Binning entries Vello can write per frame.
+const VELLO_BIN_DATA: u64 = 1 << 18;
+/// Flattened line segments Vello can hold per frame.
+const VELLO_LINES: u64 = 1 << 21;
+
+impl SceneStats {
+    /// Whether the scene fits the fixed buffers of the Vello GPU
+    /// rasterizer (with a margin). A frame that does not fit is not drawn
+    /// at all by Vello: the window would keep showing the previous one.
+    pub fn fits_gpu(&self) -> bool {
+        // Every covered tile costs a few commands, every glyph a few
+        // tiles and commands.
+        let glyphs = u64::from(self.glyphs);
+        let tiles = self.tiles + glyphs * 4;
+        let ptcl = self.tiles * 4 + glyphs * 16;
+        let bins = self.bins + glyphs;
+        let lines = glyphs * 64 + u64::from(self.paths + self.layers) * 32;
+        self.spilled_tiles < BLEND_SPILL_SLOTS * 3 / 4
+            && tiles < VELLO_TILES * 3 / 4
+            && ptcl < VELLO_PTCL * 3 / 4
+            && bins < VELLO_BIN_DATA * 3 / 4
+            && lines < VELLO_LINES * 3 / 4
+    }
+}
+
+/// A backend that counts what it is given (and forwards it to `inner`).
+pub(crate) struct Counting<'a, B: Backend> {
+    pub(crate) inner: &'a mut B,
+    pub(crate) stats: SceneStats,
+    depth: u32,
+    view: kurbo::Rect,
+}
+
+impl<'a, B: Backend> Counting<'a, B> {
+    pub(crate) fn new(inner: &'a mut B, size: (u32, u32)) -> Self {
+        Counting {
+            inner,
+            stats: SceneStats::default(),
+            depth: 0,
+            view: kurbo::Rect::new(0.0, 0.0, f64::from(size.0), f64::from(size.1)),
+        }
+    }
+
+    fn cover(&mut self, path: &BezPath, transform: kurbo::Affine) -> u64 {
+        let b = transform
+            .transform_rect_bbox(path.bounding_box())
+            .intersect(self.view);
+        if b.width() > 0.0 && b.height() > 0.0 {
+            let t = ((b.width() / 16.0).ceil() * (b.height() / 16.0).ceil()) as u64;
+            self.stats.tiles += t;
+            self.stats.bins += ((b.width() / 256.0).ceil() * (b.height() / 256.0).ceil()) as u64;
+            t
+        } else {
+            0
+        }
+    }
+
+    fn layer(&mut self, clip: &BezPath, transform: kurbo::Affine) {
+        self.stats.layers += 1;
+        self.depth += 1;
+        self.stats.max_depth = self.stats.max_depth.max(self.depth);
+        let t = self.cover(clip, transform);
+        if self.depth > BLEND_STACK {
+            self.stats.spilled_tiles += t;
+        }
+    }
+}
+
+impl<B: Backend> Backend for Counting<'_, B> {
+    fn fill(
+        &mut self,
+        path: &BezPath,
+        rule: Fill,
+        brush: &peniko::Brush,
+        transform: kurbo::Affine,
+    ) {
+        self.stats.paths += 1;
+        self.cover(path, transform);
+        self.inner.fill(path, rule, brush, transform);
+    }
+    fn stroke(
+        &mut self,
+        path: &BezPath,
+        stroke: &Stroke,
+        brush: &peniko::Brush,
+        transform: kurbo::Affine,
+    ) {
+        self.stats.paths += 1;
+        self.cover(path, transform);
+        self.inner.stroke(path, stroke, brush, transform);
+    }
+    fn blurred_rounded_rect(
+        &mut self,
+        area: &BezPath,
+        rect: kurbo::Rect,
+        radius: f64,
+        std_dev: f64,
+        color: PColor,
+        invert: bool,
+        transform: kurbo::Affine,
+    ) {
+        self.stats.paths += 1;
+        self.cover(area, transform);
+        self.inner
+            .blurred_rounded_rect(area, rect, radius, std_dev, color, invert, transform);
+    }
+    fn glyphs(&mut self, run: &GlyphRun, brush: &peniko::Brush, transform: kurbo::Affine) {
+        self.stats.glyphs += run.glyphs.len() as u32;
+        self.inner.glyphs(run, brush, transform);
+    }
+    fn image(&mut self, image: &Image, transform: kurbo::Affine) {
+        self.stats.paths += 1;
+        let r = kurbo::Rect::new(
+            0.0,
+            0.0,
+            f64::from(image.width()),
+            f64::from(image.height()),
+        );
+        self.cover(&r.to_path(0.1), transform);
+        self.inner.image(image, transform);
+    }
+    fn image_pattern(
+        &mut self,
+        image: &Image,
+        area: &BezPath,
+        brush: kurbo::Affine,
+        repeat: (bool, bool),
+        smoothing: ImageSmoothing,
+        transform: kurbo::Affine,
+    ) {
+        self.stats.paths += 1;
+        self.cover(area, transform);
+        self.inner
+            .image_pattern(image, area, brush, repeat, smoothing, transform);
+    }
+    fn push_mask_layer(&mut self, clip: &BezPath, transform: kurbo::Affine) {
+        self.layer(clip, transform);
+        self.inner.push_mask_layer(clip, transform);
+    }
+    fn push_layer(&mut self, clip: &BezPath, rule: Fill, opacity: f32, transform: kurbo::Affine) {
+        self.layer(clip, transform);
+        self.inner.push_layer(clip, rule, opacity, transform);
+    }
+    fn pop_layer(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+        self.inner.pop_layer();
+    }
+}
+
+/// A backend that draws nothing.
+struct Nothing;
+
+impl Backend for Nothing {
+    fn fill(&mut self, _: &BezPath, _: Fill, _: &peniko::Brush, _: kurbo::Affine) {}
+    fn stroke(&mut self, _: &BezPath, _: &Stroke, _: &peniko::Brush, _: kurbo::Affine) {}
+    fn blurred_rounded_rect(
+        &mut self,
+        _: &BezPath,
+        _: kurbo::Rect,
+        _: f64,
+        _: f64,
+        _: PColor,
+        _: bool,
+        _: kurbo::Affine,
+    ) {
+    }
+    fn glyphs(&mut self, _: &GlyphRun, _: &peniko::Brush, _: kurbo::Affine) {}
+    fn image(&mut self, _: &Image, _: kurbo::Affine) {}
+    fn image_pattern(
+        &mut self,
+        _: &Image,
+        _: &BezPath,
+        _: kurbo::Affine,
+        _: (bool, bool),
+        _: ImageSmoothing,
+        _: kurbo::Affine,
+    ) {
+    }
+    fn push_mask_layer(&mut self, _: &BezPath, _: kurbo::Affine) {}
+    fn push_layer(&mut self, _: &BezPath, _: Fill, _: f32, _: kurbo::Affine) {}
+    fn pop_layer(&mut self) {}
+}
+
+/// Counts what drawing `list` at `scale` into a `size` target costs (what
+/// the window and texture renderers hand to Vello).
+pub fn scene_stats(list: &DisplayList, scale: f32, size: (u32, u32)) -> SceneStats {
+    let mut nothing = Nothing;
+    let mut counting = Counting::new(&mut nothing, size);
+    encode(
+        list,
+        kurbo::Affine::scale(f64::from(scale)),
+        size,
+        &mut counting,
+    );
+    counting.stats
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -622,6 +957,56 @@ mod tests {
         fn pop_layer(&mut self) {
             self.layers -= 1;
         }
+    }
+
+    /// Opacity groups get layers only where they draw; invisible and
+    /// opaque groups and clips covering the view get none.
+    #[test]
+    fn layers_are_only_as_large_as_needed() {
+        let mut list = DisplayList::new();
+        // A page-wide clip (no layer) around an opacity group with a small
+        // box (a layer of that size), an invisible group and an opaque one.
+        list.push_clip(Shape::Rect(Rect::new(-10.0, -10.0, 5000.0, 5000.0)));
+        list.push_opacity(0.5);
+        list.fill_rect(Rect::new(10.0, 10.0, 26.0, 26.0), Color::BLACK);
+        list.pop();
+        list.push_opacity(0.0);
+        list.fill_rect(Rect::new(0.0, 0.0, 100.0, 100.0), Color::BLACK);
+        list.pop();
+        list.push_opacity(1.0);
+        list.fill_rect(Rect::new(0.0, 0.0, 100.0, 100.0), Color::BLACK);
+        list.pop();
+        // An opacity group drawing only outside the view: nothing.
+        list.push_opacity(0.5);
+        list.fill_rect(Rect::new(0.0, 900.0, 100.0, 1000.0), Color::BLACK);
+        list.pop();
+        list.pop();
+        let stats = scene_stats(&list, 1.0, (200, 100));
+        assert_eq!((stats.paths, stats.layers), (2, 1), "{stats:?}");
+        // The layer covers the box (plus a pixel), not the whole view.
+        assert!(stats.tiles <= 4 + 4 + 49, "{stats:?}");
+        assert!(stats.fits_gpu());
+    }
+
+    /// Deeply nested full-view layers overflow Vello's blend spill buffer:
+    /// such scenes are reported as not fitting (the window draws them on
+    /// the CPU instead of showing nothing).
+    #[test]
+    fn scenes_too_complex_for_vello_are_detected() {
+        let mut list = DisplayList::new();
+        for i in 0..8 {
+            let o = 0.9 - i as f32 * 0.01;
+            list.push_opacity(o);
+            list.fill_rect(Rect::new(0.0, 0.0, 1920.0, 1200.0), Color::BLACK);
+        }
+        for _ in 0..8 {
+            list.pop();
+        }
+        let stats = scene_stats(&list, 1.0, (1920, 1200));
+        assert_eq!((stats.layers, stats.max_depth), (8, 8));
+        assert!(!stats.fits_gpu(), "{stats:?}");
+        let small = scene_stats(&list, 1.0, (300, 200));
+        assert!(small.fits_gpu(), "{small:?}");
     }
 
     /// Only what can show in the viewport is encoded: a document's display

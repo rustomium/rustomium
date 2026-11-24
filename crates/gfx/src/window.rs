@@ -45,7 +45,7 @@ use crate::cpu::CpuRenderer;
 use crate::display_list::DisplayList;
 use crate::encode::to_color;
 use crate::geom::Color;
-use crate::gpu::{encode_scene, new_vello_renderer};
+use crate::gpu::{encode_scene, new_vello_renderer, write_rgba};
 
 /// GPU frames after which a start counts as successful for the crash guard.
 const GUARD_FRAMES: u64 = 300;
@@ -217,8 +217,11 @@ struct GpuDevice {
 struct GpuSurface {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
+    target: wgpu::Texture,
     target_view: wgpu::TextureView,
     blitter: wgpu::util::TextureBlitter,
+    /// Frames too complex for Vello were drawn on the CPU (reported once).
+    cpu_frames: u64,
     /// The device generation this surface belongs to.
     generation: u64,
     /// Consecutive failed frames.
@@ -425,7 +428,15 @@ impl WindowRenderer {
                     if dev.lost.load(Ordering::Acquire) {
                         ("the GPU device was lost".to_owned(), true)
                     } else {
-                        match g.render(dev, &mut self.scene, list, scale, background, size) {
+                        match g.render(
+                            dev,
+                            &mut self.scene,
+                            &mut self.cpu,
+                            list,
+                            scale,
+                            background,
+                            size,
+                        ) {
                             Ok(()) => {
                                 g.failures = 0;
                                 self.gpu_frames += 1;
@@ -486,7 +497,15 @@ impl WindowRenderer {
         surface.fallbacks.extend(fallbacks);
         match &mut surface.kind {
             SurfaceKind::Gpu(g) => match self.gpu.as_mut() {
-                Some(dev) => g.render(dev, &mut self.scene, list, scale, background, size),
+                Some(dev) => g.render(
+                    dev,
+                    &mut self.scene,
+                    &mut self.cpu,
+                    list,
+                    scale,
+                    background,
+                    size,
+                ),
                 None => Ok(()),
             },
             SurfaceKind::Cpu(c) => c.render(&mut self.cpu, list, scale, background, size),
@@ -643,8 +662,11 @@ impl GpuSurface {
             view_formats: vec![],
         };
         surface.configure(&dev.device, &config);
+        let target = create_target(&dev.device, width, height);
         Ok(GpuSurface {
-            target_view: create_target(&dev.device, width, height),
+            target: target.clone(),
+            target_view: target.create_view(&wgpu::TextureViewDescriptor::default()),
+            cpu_frames: 0,
             blitter: wgpu::util::TextureBlitter::new(&dev.device, format),
             surface,
             config,
@@ -657,23 +679,31 @@ impl GpuSurface {
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(&dev.device, &self.config);
-        self.target_view = create_target(&dev.device, width, height);
+        self.target = create_target(&dev.device, width, height);
+        self.target_view = self
+            .target
+            .create_view(&wgpu::TextureViewDescriptor::default());
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render(
         &mut self,
         dev: &mut GpuDevice,
         scene: &mut Scene,
+        cpu: &mut CpuRenderer,
         list: &DisplayList,
         scale: f32,
         background: Color,
         (width, height): (u32, u32),
     ) -> Result<(), GfxError> {
-        encode_scene(scene, list, scale, (width, height));
+        let stats = encode_scene(scene, list, scale, (width, height));
         let surface_texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                if std::env::var_os("RUSTOMIUM_TRACE_REDRAW").is_some() {
+                    eprintln!("rustomium: no surface texture (timeout or occluded): frame dropped");
+                }
                 return Ok(());
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
@@ -682,20 +712,35 @@ impl GpuSurface {
             }
             other => return Err(GfxError::Gpu(format!("surface error: {other:?}"))),
         };
-        dev.renderer
-            .render_to_texture(
-                &dev.device,
-                &dev.queue,
-                scene,
-                &self.target_view,
-                &RenderParams {
-                    base_color: to_color(background),
-                    width,
-                    height,
-                    antialiasing_method: AaConfig::Area,
-                },
-            )
-            .map_err(|e| GfxError::Gpu(e.to_string()))?;
+        if stats.fits_gpu() {
+            dev.renderer
+                .render_to_texture(
+                    &dev.device,
+                    &dev.queue,
+                    scene,
+                    &self.target_view,
+                    &RenderParams {
+                        base_color: to_color(background),
+                        width,
+                        height,
+                        antialiasing_method: AaConfig::Area,
+                    },
+                )
+                .map_err(|e| GfxError::Gpu(e.to_string()))?;
+        } else {
+            // Vello's buffers have fixed sizes, and it draws nothing at all
+            // for a scene that overflows them (the window would keep
+            // showing the previous frame): draw this one on the CPU.
+            if self.cpu_frames == 0 {
+                eprintln!(
+                    "rustomium: a frame is too complex for the GPU rasterizer \
+                     ({stats:?}); drawing such frames on the CPU"
+                );
+            }
+            self.cpu_frames += 1;
+            let image = cpu.render(list, width, height, scale, background);
+            write_rgba(&dev.queue, &self.target, &image);
+        }
         let mut encoder = dev
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -722,25 +767,26 @@ fn dx12_compiler() -> wgpu::Dx12Compiler {
     }
 }
 
-/// Vello renders with a compute shader into a storage texture, which is
-/// then blitted to the surface texture.
-fn create_target(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
-    device
-        .create_texture(&wgpu::TextureDescriptor {
-            label: Some("rustomium window target"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            view_formats: &[],
-        })
-        .create_view(&wgpu::TextureViewDescriptor::default())
+/// Vello renders with a compute shader into a storage texture (or the CPU
+/// path copies a frame into it), which is then blitted to the surface
+/// texture.
+fn create_target(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("rustomium window target"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        usage: wgpu::TextureUsages::STORAGE_BINDING
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        view_formats: &[],
+    })
 }
 
 impl CpuSurface {

@@ -44,6 +44,7 @@ pub use display_list::{
     Border, BoxShadow, Brush, DisplayItem, DisplayList, FillRule, Glyph, GlyphRun, Gradient,
     GradientKind, GradientStop, ImageSmoothing, LineCap, LineJoin, Shape, StrokeStyle,
 };
+pub use encode::{SceneStats, scene_stats};
 pub use geom::{Affine, Color, CornerRadii, Insets, Point, Rect, Size, Vec2};
 #[cfg(feature = "gpu")]
 pub use gpu::TextureRenderer;

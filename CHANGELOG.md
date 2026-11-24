@@ -73,6 +73,19 @@ libraries have their own changelogs and versions.
 
 ### Fixed
 
+- **The window froze on pages with many translucent or clipped layers.**
+  Vello's GPU buffers have fixed sizes, and a frame that overflows one of
+  them (typically its blend stack, with layers nested more than four deep
+  over a large area) is not drawn at all: the window kept showing the
+  previous frame, so switching to such a tab (ansa.it) seemed to do
+  nothing, tab strip included, for as long as the page was shown. Layers
+  are now only as large as what they draw (an opacity group got a layer
+  covering the whole window), opaque and invisible groups and clips that
+  cover the visible area get none (ansa.it: 273 layers covering 1.5 million
+  tiles → about 60 covering 0.1 million), and a frame that still would not
+  fit is drawn on the CPU instead (also in `TextureRenderer` when the
+  target allows it). `RUSTOMIUM_TRACE_REDRAW=1` logs every redraw with its
+  cost.
 - A tab's frame no longer repaints the window while that tab is in the
   background.
 - `Response.blob()` and `XMLHttpRequest` with `responseType = "blob"` work.

@@ -255,6 +255,7 @@ impl App {
         state
             .shell
             .set_time(self.options.start.elapsed().as_secs_f64());
+        let started = Instant::now();
         let scale = state.window.scale_factor() as f32;
         let list = state.shell.paint();
         let background = state.shell.background();
@@ -277,6 +278,16 @@ impl App {
             eprintln!("rustomium: render error: {e}");
         }
         state.frames += 1;
+        if std::env::var_os("RUSTOMIUM_TRACE_REDRAW").is_some() {
+            eprintln!(
+                "rustomium: redraw {} in {} ms, active tab {} at {:?}: {:?}",
+                state.frames,
+                started.elapsed().as_millis(),
+                state.shell.active_tab(),
+                self.options.start.elapsed(),
+                rustomium_gfx::scene_stats(&list, scale, state.surface.size()),
+            );
+        }
         if state.frames == 1 {
             state.window.set_visible(true);
         }

@@ -13,7 +13,7 @@ use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions, Scene}
 
 use crate::GfxError;
 use crate::display_list::{DisplayList, GlyphRun, ImageSmoothing};
-use crate::encode::{self, Backend, to_color};
+use crate::encode::{self, Backend, SceneStats, to_color};
 use crate::geom::Color;
 use crate::image::Image;
 
@@ -34,6 +34,8 @@ pub struct TextureRenderer {
     scene: Scene,
     staging: Option<(wgpu::Texture, wgpu::TextureView)>,
     blitters: Vec<(wgpu::TextureFormat, wgpu::util::TextureBlitter)>,
+    /// Draws the frames too complex for Vello (see [`SceneStats::fits_gpu`]).
+    cpu: Option<crate::CpuRenderer>,
 }
 
 impl fmt::Debug for TextureRenderer {
@@ -53,6 +55,7 @@ impl TextureRenderer {
             scene: Scene::new(),
             staging: None,
             blitters: Vec::new(),
+            cpu: None,
         })
     }
 
@@ -101,18 +104,16 @@ impl TextureRenderer {
                 "the target needs STORAGE_BINDING (Rgba8Unorm) or RENDER_ATTACHMENT usage".into(),
             ));
         }
-        self.scene.reset();
-        {
-            let mut backend = GpuBackend {
-                scene: &mut self.scene,
-            };
-            encode::encode(
-                list,
-                kurbo::Affine::scale(f64::from(scale)),
-                (width, height),
-                &mut backend,
-            );
-        }
+        let stats = encode_scene(&mut self.scene, list, scale, (width, height));
+        // Vello draws nothing for a scene that overflows its buffers: draw
+        // such frames on the CPU and copy them in.
+        let on_cpu = !stats.fits_gpu()
+            && (!direct || target.usage().contains(wgpu::TextureUsages::COPY_DST));
+        let cpu_image = on_cpu.then(|| {
+            self.cpu
+                .get_or_insert_with(crate::CpuRenderer::new)
+                .render(list, width, height, scale, background)
+        });
         let params = RenderParams {
             base_color: to_color(background),
             width,
@@ -120,6 +121,10 @@ impl TextureRenderer {
             antialiasing_method: AaConfig::Area,
         };
         let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        if direct && let Some(image) = &cpu_image {
+            write_rgba(queue, target, image);
+            return Ok(());
+        }
         if direct {
             return self
                 .renderer
@@ -142,18 +147,24 @@ impl TextureRenderer {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+                usage: wgpu::TextureUsages::STORAGE_BINDING
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             });
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             self.staging = Some((texture, view));
         }
-        let Some((_, staging)) = self.staging.as_ref() else {
+        let Some((staging_texture, staging)) = self.staging.as_ref() else {
             return Err(GfxError::Gpu("no staging texture".into()));
         };
-        self.renderer
-            .render_to_texture(device, queue, &self.scene, staging, &params)
-            .map_err(|e| GfxError::Gpu(e.to_string()))?;
+        match &cpu_image {
+            Some(image) => write_rgba(queue, staging_texture, image),
+            None => self
+                .renderer
+                .render_to_texture(device, queue, &self.scene, staging, &params)
+                .map_err(|e| GfxError::Gpu(e.to_string()))?,
+        }
         if !self.blitters.iter().any(|(f, _)| *f == format) {
             self.blitters
                 .push((format, wgpu::util::TextureBlitter::new(device, format)));
@@ -168,6 +179,29 @@ impl TextureRenderer {
         queue.submit([encoder.finish()]);
         Ok(())
     }
+}
+
+/// Copies `image` into the top-left corner of `texture` (RGBA8, `COPY_DST`).
+pub(crate) fn write_rgba(queue: &wgpu::Queue, texture: &wgpu::Texture, image: &crate::RgbaImage) {
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &image.data,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(image.width * 4),
+            rows_per_image: Some(image.height),
+        },
+        wgpu::Extent3d {
+            width: image.width,
+            height: image.height,
+            depth_or_array_layers: 1,
+        },
+    );
 }
 
 /// Creates Vello's GPU pipelines on `device` (compiles the shaders).
@@ -186,16 +220,24 @@ pub(crate) fn new_vello_renderer(device: &wgpu::Device) -> Result<Renderer, GfxE
     .map_err(|e| GfxError::Gpu(e.to_string()))
 }
 
-/// Encodes `list` into `scene` (cleared first) for a `width` × `height` target.
-pub(crate) fn encode_scene(scene: &mut Scene, list: &DisplayList, scale: f32, size: (u32, u32)) {
+/// Encodes `list` into `scene` (cleared first) for a `width` × `height`
+/// target; returns what the scene costs (see [`SceneStats::fits_gpu`]).
+pub(crate) fn encode_scene(
+    scene: &mut Scene,
+    list: &DisplayList,
+    scale: f32,
+    size: (u32, u32),
+) -> SceneStats {
     scene.reset();
     let mut backend = GpuBackend { scene };
+    let mut counting = encode::Counting::new(&mut backend, size);
     encode::encode(
         list,
         kurbo::Affine::scale(f64::from(scale)),
         size,
-        &mut backend,
+        &mut counting,
     );
+    counting.stats
 }
 
 struct GpuBackend<'a> {
