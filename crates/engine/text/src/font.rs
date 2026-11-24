@@ -182,6 +182,8 @@ pub(crate) struct FontInner {
     pub(crate) skew: Option<f32>,
     /// A web font's `unicode-range` (`None`: all code points).
     pub(crate) unicode_range: Option<Arc<[(u32, u32)]>>,
+    /// The installed font file the data was mapped from (system fonts).
+    pub(crate) system_path: Option<Arc<std::path::Path>>,
 }
 
 /// A loaded font face at one location in its design space.
@@ -246,6 +248,7 @@ impl Font {
             embolden,
             skew,
             unicode_range: None,
+            system_path: None,
         })))
     }
 
@@ -276,6 +279,21 @@ impl Font {
             inner.unicode_range = range;
         }
         self
+    }
+
+    /// Records the installed font file a freshly loaded face comes from.
+    pub(crate) fn with_system_path(mut self, path: Option<Arc<std::path::Path>>) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.0) {
+            inner.system_path = path;
+        }
+        self
+    }
+
+    /// The installed font file this face's data is mapped from, for system
+    /// fonts (another process can map the same file instead of receiving
+    /// the data, see [`crate::open_system_font`]).
+    pub fn system_path(&self) -> Option<&std::path::Path> {
+        self.0.system_path.as_deref()
     }
 
     /// Unique identifier of this face instance within the process.

@@ -236,6 +236,13 @@ struct Renderer {
     features: features::FeatureState,
     /// Reports slow script tasks (see [`FromRenderer::SlowScript`]).
     slow_script: Option<rustomium_script::SlowScriptNotice>,
+    /// The page is hidden ([`ToRenderer::SetHidden`]): no frames, no
+    /// animation frames, throttled timers.
+    hidden: bool,
+    /// While hidden: the document generation and DOM version subresource
+    /// discovery last ran for (it walks the whole DOM, and nothing renders
+    /// to clear `dirty` meanwhile).
+    discovered: Option<(u64, u64)>,
 }
 
 fn keycode(key: &str) -> u32 {
@@ -300,6 +307,8 @@ impl Renderer {
             embedder: crate::protocol::EmbedderSettings::default(),
             features: features::FeatureState::default(),
             slow_script: None,
+            hidden: false,
+            discovered: None,
         }
     }
 
@@ -313,6 +322,7 @@ impl Renderer {
             embedder: self.embedder.clone(),
             storage: self.resources.storage.clone(),
             slow_script: self.slow_script.clone(),
+            hidden: self.hidden,
         }
     }
 
@@ -359,9 +369,11 @@ impl Renderer {
 
     /// Whether the first frame may be painted now and was not yet.
     fn first_frame_due(&self) -> bool {
-        self.doc
-            .as_ref()
-            .is_some_and(|d| !d.first_paint_done && d.first_paint_gate(Instant::now()).is_ok())
+        !self.hidden
+            && self
+                .doc
+                .as_ref()
+                .is_some_and(|d| !d.first_paint_done && d.first_paint_gate(Instant::now()).is_ok())
     }
 
     /// When the loop must wake up next.
@@ -373,15 +385,23 @@ impl Renderer {
         if self.input.pending_move.is_some() || self.input.scrolled || self.input.resized {
             at(now);
         }
-        if doc.dirty {
-            let gate = doc.first_paint_gate(now).err();
-            at(gate.map_or(doc.next_render_at, |g| g.max(doc.next_render_at)));
-        }
         if let Some(t) = doc.next_script_deadline() {
             at(t);
         }
         if let Some(t) = self.forms_deadline() {
             at(t);
+        }
+        if (doc.first_paint_done || self.hidden) && !doc.complete_sent && doc.parse_done() {
+            at(now + SETTLE_POLL);
+        }
+        if self.hidden {
+            // No rendering opportunities: frames, animation frames and
+            // animations wait until the page is shown.
+            return deadline;
+        }
+        if doc.dirty {
+            let gate = doc.first_paint_gate(now).err();
+            at(gate.map_or(doc.next_render_at, |g| g.max(doc.next_render_at)));
         }
         if doc.wants_animation_frame() {
             at(doc.next_render_at);
@@ -393,9 +413,6 @@ impl Renderer {
         }
         if doc.anim_dirty {
             at(doc.next_render_at);
-        }
-        if doc.first_paint_done && !doc.complete_sent && doc.parse_done() {
-            at(now + SETTLE_POLL);
         }
         deadline
     }
@@ -494,6 +511,7 @@ impl Renderer {
                 content_type,
             } => self.navigate_with(id, &url, Some((body, content_type))),
             ToRenderer::Ping(n) => self.send(FromRenderer::Pong(n)),
+            ToRenderer::SetHidden(hidden) => self.set_hidden(hidden),
             ToRenderer::Stop => {
                 self.new_generation();
                 if let Some(p) = self.pending.take() {
@@ -512,6 +530,7 @@ impl Renderer {
                 let viewport = viewport.sanitized();
                 if viewport != self.viewport {
                     self.viewport = viewport;
+                    self.discovered = None;
                     if let Some(doc) = self.doc.as_mut() {
                         doc.engine.borrow_mut().viewport = viewport;
                         doc.dirty = true;
@@ -1265,6 +1284,22 @@ impl Renderer {
         }
     }
 
+    /// The browser hid or showed the page ([`ToRenderer::SetHidden`]).
+    fn set_hidden(&mut self, hidden: bool) {
+        if hidden == self.hidden {
+            return;
+        }
+        self.hidden = hidden;
+        self.discovered = None;
+        let Some(doc) = self.doc.as_mut() else { return };
+        doc.set_hidden(hidden);
+        if !hidden {
+            // Shown again: render at once (the browser shows the last frame
+            // meanwhile), with whatever changed while hidden.
+            doc.next_render_at = Instant::now();
+        }
+    }
+
     fn commit(&mut self, doc: Document, error: bool) {
         self.send(FromRenderer::Committed {
             id: doc.navigation,
@@ -1569,8 +1604,16 @@ impl Renderer {
     /// Starts fetches for new subresources and reports title changes.
     fn discover(&mut self) {
         let viewport = self.viewport;
+        let hidden = self.hidden;
         let Some(doc) = self.doc.as_mut() else { return };
-        if doc.dirty {
+        // Hidden pages do not render, so `dirty` stays set: discover only
+        // after DOM changes.
+        let seen = (doc.generation, doc.dom_version().unwrap_or(0));
+        let fresh = !hidden || self.discovered != Some(seen);
+        if doc.dirty && fresh {
+            if hidden {
+                self.discovered = Some(seen);
+            }
             let generation = doc.generation;
             for r in doc.discover(viewport) {
                 self.loader
@@ -1600,7 +1643,7 @@ impl Renderer {
             }
         }
         let Some(doc) = self.doc.as_mut() else { return };
-        if doc.first_paint_gate(now).is_err() || now < doc.next_render_at {
+        if self.hidden || doc.first_paint_gate(now).is_err() || now < doc.next_render_at {
             return;
         }
         if doc.wants_animation_frame() {
@@ -1664,7 +1707,7 @@ impl Renderer {
         let navigation = doc.navigation;
         crate::stats::frame_rendered();
         self.frame_id += 1;
-        self.resources.frames.put(Arc::new(Frame {
+        let sent = self.resources.frames.put(Arc::new(Frame {
             id: self.frame_id,
             navigation,
             list: rendered.list,
@@ -1678,9 +1721,11 @@ impl Renderer {
                 .map(|r| rustomium_gfx::Rect::new(r.x, r.y, r.x + r.width, r.y + r.height))
                 .collect(),
         }));
-        self.send(FromRenderer::FrameReady {
-            frame: self.frame_id,
-        });
+        if sent {
+            self.send(FromRenderer::FrameReady {
+                frame: self.frame_id,
+            });
+        }
         // "Update the rendering": intersection and resize observations
         // follow the layout that was just painted.
         if let Some(doc) = self.doc.as_mut() {
@@ -1701,7 +1746,9 @@ impl Renderer {
         if !doc.complete_sent && doc.parse_done() {
             crate::stats::parse_done();
         }
-        if !doc.first_paint_done || doc.complete_sent || doc.dirty {
+        // Visible pages report progress once the frame showing it is out;
+        // hidden ones render nothing until shown.
+        if doc.complete_sent || !self.hidden && (!doc.first_paint_done || doc.dirty) {
             return;
         }
         let navigation = doc.navigation;

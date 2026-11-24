@@ -234,6 +234,13 @@ pub enum ToRenderer {
     Ping(u64),
     /// The viewport changed.
     Resize(Viewport),
+    /// The page became hidden (`true`: a background tab, a minimized or
+    /// covered window) or visible. Renderers start visible. While hidden
+    /// the renderer sets `document.visibilityState` to `hidden`, runs no
+    /// `requestAnimationFrame` callbacks or animations, renders and sends
+    /// no frames (the browser keeps showing the last one) and aligns page
+    /// timers to one wake-up per second; shown again, it renders at once.
+    SetHidden(bool),
     /// The browser scrolled the document to this offset.
     Scroll {
         /// Horizontal offset.
@@ -1045,6 +1052,7 @@ mod tests {
                 url: "https://example.com/".into(),
             },
             ToRenderer::Resize(Viewport::default()),
+            ToRenderer::SetHidden(true),
             ToRenderer::Click {
                 x: 1.0,
                 y: 2.0,

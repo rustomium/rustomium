@@ -29,8 +29,52 @@ libraries have their own changelogs and versions.
   and test fonts to window tests (with `.headers` files, the `header` /
   `status` / `sub` pipes and CORS between the test origins).
 
+- **Page Visibility.** The browser tells each tab's renderer whether its
+  page shows (the active tab of a window that is not minimized or covered;
+  a tab moved to another window follows that window).
+  `document.visibilityState` / `document.hidden` follow, for the top-level
+  document and its frames, and `visibilitychange` fires (also when a frame
+  is removed). A hidden page runs no `requestAnimationFrame` callbacks and
+  no CSS animations, renders no frames and sends none to the browser, which
+  keeps showing the last one, so switching back is instant; shown again, it
+  renders at once. Its `setTimeout` / `setInterval` timers run at most once
+  a second, aligned (like Chrome; workers are not throttled). A page opened
+  in a background tab loads without rendering until it is shown. WPT:
+  `page-visibility` added to `cargo xtask wpt`.
+
+### Changed
+
+- **Background tabs no longer slow everything down.** With four tabs
+  (ansa.it, Wikipedia, a GitHub repository, a DuckDuckGo results page) and
+  the GitHub tab in front, idle: the browser process used 24–32 % of a core
+  and 1.3–1.5 GB of private memory, two background renderers 38–46 % each;
+  now the browser uses 0.9 % and 626 MB, every renderer under 1 %. With
+  eight tabs after ~20 navigations: browser 44–48 % → 1.2 % CPU, 1.9 GB →
+  1.07 GB (peak 2.2–2.4 → 1.5 GB); renderers up to 98 % → at most 1 %.
+- **Frames carry what changed.** A frame sends only the top-level display
+  items that differ from the previous frame's (common prefix and suffix are
+  reused), a frame identical to the last one is not sent, and installed
+  system fonts are named instead of copied (the browser maps the same
+  font file; only web fonts and images travel, each once per renderer).
+  Loading ansa.it transferred 156 MB in 118 frames (80 MB of it fonts and
+  images, the largest frame 57 MB); now 50 MB (47 MB images and web fonts,
+  the largest frame 43 MB), about 30 KB per later frame. The browser
+  releases a document's fonts and images when the renderer shows the next
+  document, and keeps at most 64 MB of images that the current frame does
+  not use per renderer (animated images and canvases make new images all the
+  time). `RUSTOMIUM_TRACE_FRAMES=1` logs every frame's transfer.
+- **Only the viewport is drawn.** Display list items (and clipped groups)
+  outside the window are no longer encoded for Vello: the browser drew the
+  whole document every frame, which also sized its GPU buffers for the
+  whole page. A Wikipedia article now costs the browser 622 MB instead of
+  1154 MB and a third of the CPU time to load; the GPU device asks wgpu to
+  favour memory over speed (the idle browser window: 477 MB instead of
+  623 MB, almost all of it the GPU driver; 15 MB on the CPU path).
+
 ### Fixed
 
+- A tab's frame no longer repaints the window while that tab is in the
+  background.
 - `Response.blob()` and `XMLHttpRequest` with `responseType = "blob"` work.
 - `structuredClone(value, { transfer })` transfers in pages that had not
   used workers or message channels yet.

@@ -152,6 +152,22 @@ pub struct Timer {
     pub repeat: Option<f64>,
     /// Nesting level (for clamping).
     pub nesting: u32,
+    /// A `setTimeout` / `setInterval` timer (throttled in hidden pages,
+    /// see [`LoopState::timer_alignment`]); `false` for tasks queued as
+    /// timers (`postMessage`, storage results).
+    pub throttle: bool,
+}
+
+impl Timer {
+    /// When the timer may run: its due time, or with `alignment` (ms,
+    /// hidden pages) for a throttled timer, the next multiple of it.
+    pub fn run_at(&self, alignment: f64) -> f64 {
+        if self.throttle && alignment > 0.0 && self.due.is_finite() {
+            (self.due / alignment).ceil() * alignment
+        } else {
+            self.due
+        }
+    }
 }
 
 /// State of the event loop that native functions touch.
@@ -178,6 +194,16 @@ pub struct LoopState {
     pub timer_seq: u64,
     /// Nesting level of the currently running timer.
     pub timer_nesting: u32,
+    /// Wake-up alignment of `setTimeout` / `setInterval` timers in ms (0:
+    /// none). The embedder sets it while the page is hidden: like other
+    /// browsers, timers of a hidden page then run at most once per
+    /// alignment period, all together (HTML allows "an implementation-
+    /// defined length of time" before a timer task runs).
+    pub timer_alignment: f64,
+    /// The page's visibility (`document.visibilityState` is `hidden`):
+    /// the system visibility state of its top-level traversable, for the
+    /// top-level document and its nested (same-process) documents.
+    pub hidden: bool,
     /// `requestAnimationFrame` callbacks.
     pub animation_frame_callbacks: Vec<(u32, Value)>,
     /// Next animation frame handle.

@@ -35,6 +35,10 @@ use crate::image::{Image, RgbaImage};
 
 /// Resources unused for this many frames are released.
 pub const RELEASE_AFTER_FRAMES: u64 = 120;
+/// Most image bytes the decoder holds for one connection beyond those the
+/// current frame uses: older unused images are released first (animated
+/// images and canvases make a new image per frame).
+pub const MAX_UNUSED_IMAGE_BYTES: u64 = 64 << 20;
 /// Deepest nesting of embedded lists accepted.
 pub const MAX_NESTING: usize = 32;
 /// Most items (all nesting levels) accepted in one list.
@@ -149,6 +153,16 @@ impl fmt::Debug for WireBlob {
     }
 }
 
+/// An installed font file the decoder maps itself instead of receiving
+/// its data (see [`rustomium_text::shareable_system_font`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireSystemFile {
+    /// Key (hash of the path).
+    pub key: ResourceKey,
+    /// The file's path.
+    pub path: String,
+}
+
 /// An encoded display list plus the resources it introduces.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct WireList {
@@ -156,15 +170,31 @@ pub struct WireList {
     pub items: Vec<WireItem>,
     /// Font files the decoder has not seen.
     pub blobs: Vec<WireBlob>,
+    /// Installed font files the decoder has not seen (named, not sent).
+    pub system_files: Vec<WireSystemFile>,
     /// Font faces the decoder has not seen.
     pub fonts: Vec<WireFont>,
     /// Images the decoder has not seen.
     pub images: Vec<WireImage>,
     /// Keys the decoder may forget (fonts, images, then font files).
     pub released: Vec<ResourceKey>,
+    /// `(prefix, suffix)`: the list is the previous frame's first `prefix`
+    /// and last `suffix` top-level items with [`WireList::items`] between
+    /// them (frames usually change a small part of the document).
+    pub reuse: Option<(u32, u32)>,
 }
 
 impl WireList {
+    /// Whether the list brings no resources and releases none (it only
+    /// refers to resources the decoder holds).
+    pub fn introduces_nothing(&self) -> bool {
+        self.blobs.is_empty()
+            && self.system_files.is_empty()
+            && self.fonts.is_empty()
+            && self.images.is_empty()
+            && self.released.is_empty()
+    }
+
     /// Bytes of resource payload carried (font files and pixels).
     pub fn resource_bytes(&self) -> usize {
         self.blobs.iter().map(|b| b.data.len()).sum::<usize>()
@@ -198,6 +228,12 @@ pub struct ListEncoder {
     sent: HashMap<ResourceKey, u64>,
     /// Font face key -> its font file key (to release files with faces).
     font_blob: HashMap<ResourceKey, ResourceKey>,
+    /// Pixel bytes of the images the decoder holds.
+    image_bytes: HashMap<ResourceKey, u64>,
+    /// The previous frame's top-level items (the base of the next delta).
+    last_items: Vec<WireItem>,
+    /// The last frame's items equal the previous frame's.
+    unchanged: bool,
 }
 
 impl fmt::Debug for ListEncoder {
@@ -217,24 +253,70 @@ impl ListEncoder {
 
     /// Encodes `list` as the next frame.
     pub fn encode(&mut self, list: &DisplayList) -> WireList {
+        self.encode_with(list, false)
+    }
+
+    /// Encodes `list`, the first frame of a new document: everything the
+    /// decoder holds that this frame does not use is released at once (the
+    /// previous document's images and fonts).
+    pub fn encode_new_document(&mut self, list: &DisplayList) -> WireList {
+        self.encode_with(list, true)
+    }
+
+    fn encode_with(&mut self, list: &DisplayList, new_document: bool) -> WireList {
         self.frame += 1;
         let mut out = WireList::default();
         let items = self.items(list, &mut out);
-        out.items = items;
+        // Send only what changed since the previous frame.
+        let (prefix, suffix) = common_ends(&self.last_items, &items);
+        self.unchanged = prefix == items.len() && items.len() == self.last_items.len();
+        if prefix + suffix > 0 {
+            out.items = items[prefix..items.len() - suffix].to_vec();
+            out.reuse = Some((
+                u32::try_from(prefix).unwrap_or(u32::MAX),
+                u32::try_from(suffix).unwrap_or(u32::MAX),
+            ));
+        } else {
+            out.items = items.clone();
+        }
+        self.last_items = items;
         // Release what the decoder holds but recent frames did not use.
         let frame = self.frame;
-        let stale: HashSet<ResourceKey> = self
+        let mut stale: HashSet<ResourceKey> = self
             .sent
             .iter()
             .filter(|&(k, &last)| {
-                frame - last > RELEASE_AFTER_FRAMES && !self.font_blob.values().any(|b| b == k)
+                (frame - last > RELEASE_AFTER_FRAMES || new_document && last < frame)
+                    && !self.font_blob.values().any(|b| b == k)
             })
             .map(|(&k, _)| k)
             .collect();
+        // Over the budget, the least recently used images go too.
+        let mut unused: Vec<(u64, ResourceKey, u64)> = self
+            .image_bytes
+            .iter()
+            .filter(|(k, _)| !stale.contains(k))
+            .filter_map(|(k, &n)| {
+                let last = *self.sent.get(k)?;
+                (last < frame).then_some((last, *k, n))
+            })
+            .collect();
+        let mut unused_bytes: u64 = unused.iter().map(|u| u.2).sum();
+        if unused_bytes > MAX_UNUSED_IMAGE_BYTES {
+            unused.sort_unstable();
+            for (_, k, n) in unused {
+                if unused_bytes <= MAX_UNUSED_IMAGE_BYTES {
+                    break;
+                }
+                unused_bytes -= n;
+                stale.insert(k);
+            }
+        }
         if !stale.is_empty() {
             for k in &stale {
                 self.sent.remove(k);
                 self.font_blob.remove(k);
+                self.image_bytes.remove(k);
             }
             // Font files no live face uses any more.
             let live: HashSet<ResourceKey> = self.font_blob.values().copied().collect();
@@ -254,6 +336,12 @@ impl ListEncoder {
             out.released.extend(orphans);
         }
         out
+    }
+
+    /// Whether the last encoded frame's items equal the previous frame's
+    /// (with [`WireList::introduces_nothing`], it shows the same picture).
+    pub fn unchanged(&self) -> bool {
+        self.unchanged
     }
 
     fn items(&mut self, list: &DisplayList, out: &mut WireList) -> Vec<WireItem> {
@@ -331,15 +419,30 @@ impl ListEncoder {
                 return key;
             }
         }
+        // Installed fonts are named (the decoder maps the same file);
+        // other font data (web fonts) is sent.
+        let system = font
+            .system_path()
+            .filter(|p| rustomium_text::shareable_system_font(p))
+            .and_then(|p| p.to_str());
         let blob_key = *self
             .blob_keys
             .entry(blob.id())
-            .or_insert_with(|| hash_bytes(b'f', blob.as_ref()));
-        if !self.touch(blob_key) {
-            out.blobs.push(WireBlob {
-                key: blob_key,
-                data: blob.as_ref().to_vec(),
+            .or_insert_with(|| match system {
+                Some(path) => hash_bytes(b's', path.as_bytes()),
+                None => hash_bytes(b'f', blob.as_ref()),
             });
+        if !self.touch(blob_key) {
+            match system {
+                Some(path) => out.system_files.push(WireSystemFile {
+                    key: blob_key,
+                    path: path.to_owned(),
+                }),
+                None => out.blobs.push(WireBlob {
+                    key: blob_key,
+                    data: blob.as_ref().to_vec(),
+                }),
+            }
         }
         let mut h = DefaultHasher::new();
         (blob_key, &identity.1, &identity.2, identity.3, identity.4).hash(&mut h);
@@ -367,6 +470,7 @@ impl ListEncoder {
             .entry(image.id())
             .or_insert_with(|| hash_bytes(b'i', pixels));
         if !self.touch(key) {
+            self.image_bytes.insert(key, pixels.len() as u64);
             out.images.push(WireImage {
                 key,
                 width: image.width(),
@@ -376,6 +480,31 @@ impl ListEncoder {
         }
         key
     }
+}
+
+/// Lengths of the longest common prefix and suffix of `a` and `b` (not
+/// overlapping in either).
+/// Appends an item of a previous (valid) list, refusing a `Pop` that has
+/// nothing to close here.
+fn push_checked(list: &mut DisplayList, item: DisplayItem) -> Result<(), TransferError> {
+    if matches!(item, DisplayItem::Pop) && list.depth() == 0 {
+        return Err(TransferError::new("unbalanced pop"));
+    }
+    list.push(item);
+    Ok(())
+}
+
+fn common_ends(a: &[WireItem], b: &[WireItem]) -> (usize, usize) {
+    let prefix = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let room = a.len().min(b.len()) - prefix;
+    let suffix = a
+        .iter()
+        .rev()
+        .zip(b.iter().rev())
+        .take(room)
+        .take_while(|(x, y)| x == y)
+        .count();
+    (prefix, suffix)
 }
 
 /// Why a [`WireList`] was rejected.
@@ -396,6 +525,20 @@ impl fmt::Display for TransferError {
 
 impl std::error::Error for TransferError {}
 
+/// What a [`ListDecoder`] holds and has received.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DecoderStats {
+    /// Resources held (font files, faces, images).
+    pub held: usize,
+    /// Bytes of the font files and pixels held.
+    pub held_bytes: u64,
+    /// Resources received again while still held (a well-behaved encoder
+    /// never resends).
+    pub resent: u64,
+    /// Bytes of those.
+    pub resent_bytes: u64,
+}
+
 /// Rebuilds display lists from [`WireList`]s of one connection.
 #[derive(Default)]
 pub struct ListDecoder {
@@ -403,6 +546,13 @@ pub struct ListDecoder {
     fonts: HashMap<ResourceKey, Font>,
     images: HashMap<ResourceKey, Image>,
     next_font_id: u64,
+    /// Bytes held per font file / image key (mapped files count 0).
+    sizes: HashMap<ResourceKey, u64>,
+    held_bytes: u64,
+    resent: u64,
+    resent_bytes: u64,
+    /// The last decoded list (the base of [`WireList::reuse`]).
+    last: Option<Arc<DisplayList>>,
 }
 
 impl fmt::Debug for ListDecoder {
@@ -429,15 +579,55 @@ impl ListDecoder {
         self.blobs.len() + self.fonts.len() + self.images.len()
     }
 
+    /// What the decoder holds and has received.
+    pub fn stats(&self) -> DecoderStats {
+        DecoderStats {
+            held: self.cached(),
+            held_bytes: self.held_bytes,
+            resent: self.resent,
+            resent_bytes: self.resent_bytes,
+        }
+    }
+
+    /// Accounts for a resource received under `key` (`known`: it was
+    /// held already).
+    fn received(&mut self, key: ResourceKey, known: bool, bytes: usize) {
+        if known {
+            self.resent += 1;
+            self.resent_bytes += bytes as u64;
+        }
+        self.forget_size(key);
+        self.sizes.insert(key, bytes as u64);
+        self.held_bytes += bytes as u64;
+    }
+
+    fn forget_size(&mut self, key: ResourceKey) {
+        if let Some(n) = self.sizes.remove(&key) {
+            self.held_bytes -= n;
+        }
+    }
+
     /// Decodes one frame's list. On error the caches may hold the
     /// resources of the rejected list; the caller should drop the
     /// connection anyway.
-    pub fn decode(&mut self, wire: WireList) -> Result<DisplayList, TransferError> {
+    pub fn decode(&mut self, wire: WireList) -> Result<Arc<DisplayList>, TransferError> {
         // Keys are not re-hashed: they only name resources within this
         // connection, so a renderer that lies about them only confuses
         // its own pictures.
         for blob in wire.blobs {
-            self.blobs.insert(blob.key, Blob::new(Arc::new(blob.data)));
+            let len = blob.data.len();
+            let old = self.blobs.insert(blob.key, Blob::new(Arc::new(blob.data)));
+            self.received(blob.key, old.is_some(), len);
+        }
+        for file in wire.system_files {
+            if file.path.len() > 4096 {
+                return Err(TransferError::new("bad font file name"));
+            }
+            let blob = rustomium_text::open_system_font(std::path::Path::new(&file.path))
+                .ok_or_else(|| TransferError::new("not an installed font file"))?;
+            // Mapped from the file (shared with the page cache): not counted.
+            let old = self.blobs.insert(file.key, blob);
+            self.received(file.key, old.is_some(), 0);
         }
         for font in wire.fonts {
             let blob = self
@@ -473,19 +663,53 @@ impl ListDecoder {
             {
                 return Err(TransferError::new("bad image"));
             }
+            let len = img.rgba.len();
             let image = Image::from_rgba(RgbaImage {
                 width: img.width,
                 height: img.height,
                 data: img.rgba,
             });
-            self.images.insert(img.key, image);
+            let old = self.images.insert(img.key, image);
+            self.received(img.key, old.is_some(), len);
         }
         let mut budget = MAX_ITEMS;
-        let list = self.list(wire.items, 0, &mut budget)?;
+        let list = match wire.reuse {
+            None => self.list(wire.items, 0, &mut budget)?,
+            Some((prefix, suffix)) => {
+                let base = self
+                    .last
+                    .as_ref()
+                    .ok_or_else(|| TransferError::new("no previous list"))?;
+                let (prefix, suffix) = (prefix as usize, suffix as usize);
+                let old = base.items();
+                if prefix.saturating_add(suffix) > old.len() {
+                    return Err(TransferError::new("bad list reuse"));
+                }
+                if prefix + suffix > budget {
+                    return Err(TransferError::new("too many items"));
+                }
+                budget -= prefix + suffix;
+                let mut list = DisplayList::new();
+                for item in &old[..prefix] {
+                    push_checked(&mut list, item.clone())?;
+                }
+                self.fill(&mut list, wire.items, 0, &mut budget)?;
+                for item in &old[old.len() - suffix..] {
+                    push_checked(&mut list, item.clone())?;
+                }
+                if list.depth() != 0 {
+                    return Err(TransferError::new("unbalanced push"));
+                }
+                list
+            }
+        };
+        let list = Arc::new(list);
+        self.last = Some(list.clone());
         for key in wire.released {
             self.fonts.remove(&key);
             self.images.remove(&key);
             self.blobs.remove(&key);
+            self.forget_size(key);
         }
         Ok(list)
     }
@@ -502,8 +726,26 @@ impl ListDecoder {
         if items.len() > *budget {
             return Err(TransferError::new("too many items"));
         }
-        *budget -= items.len();
         let mut list = DisplayList::new();
+        self.fill(&mut list, items, depth, budget)?;
+        if list.depth() != 0 {
+            return Err(TransferError::new("unbalanced push"));
+        }
+        Ok(list)
+    }
+
+    /// Appends `items` to `list` (its depth is not checked at the end).
+    fn fill(
+        &self,
+        list: &mut DisplayList,
+        items: Vec<WireItem>,
+        depth: usize,
+        budget: &mut usize,
+    ) -> Result<(), TransferError> {
+        if items.len() > *budget {
+            return Err(TransferError::new("too many items"));
+        }
+        *budget -= items.len();
         for item in items {
             match item {
                 WireItem::Pop if list.depth() == 0 => {
@@ -515,10 +757,7 @@ impl ListDecoder {
                 item => list.push(self.item(item)?),
             }
         }
-        if list.depth() != 0 {
-            return Err(TransferError::new("unbalanced push"));
-        }
-        Ok(list)
+        Ok(())
     }
 
     fn item(&self, item: WireItem) -> Result<DisplayItem, TransferError> {
@@ -681,6 +920,138 @@ mod tests {
             (1, 1, 1)
         );
         dec.decode(again).unwrap();
+    }
+
+    fn image_list(image: &Image) -> DisplayList {
+        let mut list = DisplayList::new();
+        list.image(image.clone(), Rect::new(0.0, 0.0, 2.0, 2.0));
+        list
+    }
+
+    fn sized_image(side: u32, fill: u8) -> Image {
+        Image::from_rgba(RgbaImage {
+            width: side,
+            height: side,
+            data: vec![fill; (side * side * 4) as usize],
+        })
+    }
+
+    #[test]
+    fn identical_frames_introduce_nothing() {
+        let (font, image) = (font(), image());
+        let list = sample(&font, &image);
+        let mut enc = ListEncoder::new();
+        assert!(!enc.encode(&list).introduces_nothing());
+        let again = enc.encode(&list);
+        assert!(again.introduces_nothing());
+        assert_eq!(again.resource_bytes(), 0);
+    }
+
+    #[test]
+    fn frames_send_only_the_items_that_changed() {
+        let page = |middle: Color| {
+            let mut list = DisplayList::new();
+            list.push_clip(Shape::Rect(Rect::new(0.0, 0.0, 100.0, 100.0)));
+            for i in 0..10 {
+                let color = if i == 5 { middle } else { Color::BLACK };
+                list.fill_rect(Rect::new(0.0, i as f32, 1.0, i as f32 + 1.0), color);
+            }
+            list.pop();
+            list
+        };
+        let red = Color::rgba(255, 0, 0, 255);
+        let mut enc = ListEncoder::new();
+        let mut dec = ListDecoder::new();
+        let first = round_trip(&enc.encode(&page(Color::BLACK)));
+        assert_eq!((first.items.len(), first.reuse), (12, None));
+        dec.decode(first).unwrap();
+        let second = round_trip(&enc.encode(&page(red)));
+        assert_eq!((second.items.len(), second.reuse), (1, Some((6, 5))));
+        assert!(!enc.unchanged());
+        let decoded = dec.decode(second).unwrap();
+        assert_eq!(decoded.items(), page(red).items());
+        let third = enc.encode(&page(red));
+        assert!(enc.unchanged() && third.items.is_empty());
+        assert_eq!(dec.decode(third).unwrap().items(), page(red).items());
+
+        // A delta must fit the previous list and keep it balanced.
+        let bad = |reuse, items| WireList {
+            items,
+            reuse: Some(reuse),
+            ..WireList::default()
+        };
+        assert!(ListDecoder::new().decode(bad((1, 0), vec![])).is_err());
+        assert!(dec.decode(bad((10, 10), vec![])).is_err());
+        assert!(dec.decode(bad((0, 1), vec![])).is_err(), "a lone pop");
+        assert!(dec.decode(bad((1, 0), vec![])).is_err(), "an open clip");
+        assert!(dec.decode(bad((1, 1), vec![])).is_ok());
+    }
+
+    #[test]
+    fn a_new_document_releases_the_previous_documents_resources() {
+        let (a, b) = (sized_image(4, 1), sized_image(4, 2));
+        let mut enc = ListEncoder::new();
+        let mut dec = ListDecoder::new();
+        dec.decode(enc.encode(&image_list(&a))).unwrap();
+        assert_eq!(dec.stats().held_bytes, 64);
+        let next = enc.encode_new_document(&image_list(&b));
+        assert_eq!((next.images.len(), next.released.len()), (1, 1));
+        dec.decode(next).unwrap();
+        let s = dec.stats();
+        assert_eq!((s.held, s.held_bytes, s.resent), (1, 64, 0));
+    }
+
+    #[test]
+    fn unused_images_beyond_the_budget_are_released() {
+        // Each frame shows a new 8 MiB image (an animation, a canvas).
+        let mut enc = ListEncoder::new();
+        let mut dec = ListDecoder::new();
+        for i in 0..20u8 {
+            dec.decode(enc.encode(&image_list(&sized_image(1448, i))))
+                .unwrap();
+            let held = dec.stats().held_bytes;
+            assert!(
+                held <= MAX_UNUSED_IMAGE_BYTES + 1448 * 1448 * 4,
+                "frame {i}: {held} bytes held"
+            );
+        }
+        assert_eq!(dec.stats().resent, 0);
+    }
+
+    #[test]
+    fn installed_fonts_are_named_not_sent() {
+        let mut ctx = rustomium_text::FontContext::with_system_fonts();
+        let fonts = ctx.resolve(&rustomium_text::TextStyle::default());
+        let Some(font) = fonts.into_iter().find(|f| {
+            f.system_path()
+                .is_some_and(rustomium_text::shareable_system_font)
+        }) else {
+            eprintln!("no installed font in the system font directories: skipped");
+            return;
+        };
+        let list = sample(&font, &image());
+        let mut enc = ListEncoder::new();
+        let mut dec = ListDecoder::new();
+        let wire = round_trip(&enc.encode(&list));
+        assert!(wire.blobs.is_empty(), "the font file is not copied");
+        assert_eq!(wire.system_files.len(), 1);
+        assert_eq!(wire.resource_bytes(), 16, "only the image's pixels travel");
+        let decoded = dec.decode(wire).unwrap();
+        match &decoded.items()[1] {
+            DisplayItem::Glyphs(run) => {
+                assert_eq!(run.font.blob().as_ref(), font.blob().as_ref());
+            }
+            other => panic!("{other:?}"),
+        }
+        // A renderer cannot name other files.
+        let bad = WireList {
+            system_files: vec![WireSystemFile {
+                key: ResourceKey(9),
+                path: std::env::current_exe().unwrap().display().to_string(),
+            }],
+            ..WireList::default()
+        };
+        assert!(ListDecoder::new().decode(bad).is_err());
     }
 
     #[test]

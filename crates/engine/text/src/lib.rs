@@ -24,10 +24,12 @@ mod font;
 mod lines;
 pub mod segment;
 mod shape;
+mod system_files;
 pub mod webfont;
 
 pub use context::{BUNDLED_FAMILY, BUNDLED_FONT, FontContext, FontRegistrationError, FontSource};
 pub use font::{Blob, Font, FontFamily, FontFeature, FontMetrics, FontWeight, TextStyle};
 pub use lines::Line;
 pub use shape::{ClusterExtent, ShapedGlyph, ShapedRun, ShapedText};
+pub use system_files::{open_system_font, shareable_system_font};
 pub use webfont::{FontFormat, WebFontError, WebFontFace, decode_web_font};

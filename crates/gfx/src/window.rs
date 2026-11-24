@@ -548,6 +548,9 @@ impl GpuDevice {
             label: Some("rustomium window"),
             required_features: adapter.features() & wanted,
             required_limits: wgpu::Limits::default(),
+            // Smaller memory blocks: the window draws one scene at a time,
+            // and the default (`Performance`) reserves hundreds of MB.
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
         }))
         .map_err(|e| GfxError::Gpu(format!("{info}: {e}")))?;

@@ -102,6 +102,8 @@ pub(crate) struct DocumentContext {
     /// Reports slow script tasks to the browser (the `after` threshold is
     /// replaced by [`crate::ScriptLimits::current`]).
     pub(crate) slow_script: Option<rustomium_script::SlowScriptNotice>,
+    /// The page is hidden (see [`crate::protocol::ToRenderer::SetHidden`]).
+    pub(crate) hidden: bool,
 }
 
 enum StaticTree {
@@ -342,6 +344,9 @@ impl Document {
             page.set_heap_limit(Some(SCRIPT_HEAP_LIMIT));
             if let Some(global) = &ctx.embedder.host_bridge {
                 page.install_host_bridge(global);
+            }
+            if ctx.hidden {
+                page.start_hidden();
             }
             Tree::Scripted(Box::new(page))
         } else {
@@ -819,6 +824,16 @@ impl Document {
             self.load_seen_at = Some(now);
             crate::stats::load_event();
         }
+    }
+
+    /// The page became hidden or visible (see [`rustomium_script::Page::set_hidden`]).
+    pub(crate) fn set_hidden(&mut self, hidden: bool) {
+        self.with_page(|p| p.set_hidden(hidden));
+    }
+
+    /// The DOM's mutation counter (`None` without a DOM).
+    pub(crate) fn dom_version(&self) -> Option<u64> {
+        self.dom().map(|(dom, _)| dom.version())
     }
 
     /// Runs the `requestAnimationFrame` callbacks for a frame at `now`.

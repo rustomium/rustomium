@@ -1225,6 +1225,60 @@ pub(crate) fn n_set_hook(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 }
 
 /// Calls a prelude hook registered with `N.setHook`; `None` if missing.
+/// The page became hidden (`true`) or visible: queues a task (on the
+/// user interaction task source) that runs HTML's "update the visibility
+/// state" for the page's documents (the top-level document, then its
+/// nested documents in this runtime): sets their visibility state and
+/// fires `visibilitychange` at each one whose state changed.
+pub fn set_page_hidden(vm: &mut Vm, hidden: bool) {
+    let f = vm.new_native_with_slots(
+        "updateVisibilityState",
+        0,
+        |vm: &mut Vm, c: &CallCtx<'_>| {
+            let hidden = vm
+                .native_slots(c.callee)
+                .first()
+                .is_some_and(Value::to_boolean);
+            update_visibility_state(vm, hidden)?;
+            Ok(Value::Undefined)
+        },
+        false,
+        vec![Value::Bool(hidden)],
+    );
+    crate::dom::window::add_timer(vm, Value::Object(f), Vec::new(), 0.0, false);
+}
+
+/// HTML "update the visibility state" for every document of the page.
+fn update_visibility_state(vm: &mut Vm, hidden: bool) -> JsResult<()> {
+    let env = env(vm);
+    {
+        let mut st = env.state.borrow_mut();
+        if st.hidden == hidden {
+            return Ok(());
+        }
+        st.hidden = hidden;
+    }
+    let documents: Vec<NodeId> = env
+        .windows
+        .borrow()
+        .iter()
+        .filter_map(|w| w.document.get())
+        .collect();
+    drop(env);
+    for doc in documents {
+        if !env_contains(vm, doc) {
+            continue;
+        }
+        let target = crate::rt::wrap_node(vm, doc);
+        crate::dom::events::fire_event(vm, target, "visibilitychange", true, false)?;
+    }
+    Ok(())
+}
+
+fn env_contains(vm: &Vm, n: NodeId) -> bool {
+    env(vm).dom.borrow().contains(n)
+}
+
 pub fn call_hook(vm: &mut Vm, name: &str, args: &[Value]) -> JsResult<Option<Value>> {
     let f = env(vm)
         .state

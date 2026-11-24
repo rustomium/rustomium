@@ -268,6 +268,13 @@ impl Ui {
             .and_then(|n| n.widget.as_any_mut().downcast_mut())
     }
 
+    /// Like [`Ui::widget_mut`], without invalidating layout and paint
+    /// (for state that does not show, e.g. a background tab's page).
+    pub fn widget_mut_quiet<T: Widget>(&mut self, id: WidgetId) -> Option<&mut T> {
+        self.node_mut(id)
+            .and_then(|n| n.widget.as_any_mut().downcast_mut())
+    }
+
     /// Marks layout and paint dirty.
     pub fn invalidate(&mut self) {
         self.needs_layout = true;

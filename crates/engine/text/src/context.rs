@@ -775,6 +775,19 @@ impl FontContext {
             .expect("the bundled font always loads")
     }
 
+    /// The installed file `candidate` was mapped from (system fonts only).
+    fn system_path(&mut self, candidate: &QueryFont) -> Option<std::sync::Arc<std::path::Path>> {
+        if self.source != FontSource::System {
+            return None;
+        }
+        let family = self.collection.family(candidate.family.0)?;
+        let font = family.fonts().get(candidate.family.1)?;
+        match font.source().kind() {
+            fontique::SourceKind::Path(path) => Some(path.clone()),
+            fontique::SourceKind::Memory(_) => None,
+        }
+    }
+
     fn load(&mut self, candidate: &QueryFont, _attrs: AttrKey) -> Option<Font> {
         let synthesis = candidate.synthesis;
         let vars: Vec<(harfrust::Tag, f32)> = synthesis
@@ -813,7 +826,8 @@ impl FontContext {
             synthesis.embolden(),
             skew,
         )?
-        .with_unicode_range(self.web.ranges.get(&candidate.blob.id()).cloned());
+        .with_unicode_range(self.web.ranges.get(&candidate.blob.id()).cloned())
+        .with_system_path(self.system_path(candidate));
         self.faces.insert(key, font.clone());
         Some(font)
     }

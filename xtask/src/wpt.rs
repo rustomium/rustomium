@@ -82,6 +82,8 @@ const DIRS: &[&str] = &[
     "webmessaging",
     // CSS Font Loading.
     "css/css-font-loading",
+    // Page Visibility (the page is visible; the manual tests are skipped).
+    "page-visibility",
     // Ranges, selection, editing and the top layer.
     "dom/ranges",
     "selection",

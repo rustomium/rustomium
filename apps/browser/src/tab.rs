@@ -181,6 +181,10 @@ pub(crate) struct Tab {
     download_times: Vec<std::time::Instant>,
     /// Liveness probing of the renderer.
     probe: Probe,
+    /// The page does not show (a background tab, a minimized window): its
+    /// renderer renders nothing and throttles the page (see
+    /// [`ToRenderer::SetHidden`]).
+    hidden: bool,
 }
 
 impl std::fmt::Debug for Tab {
@@ -259,6 +263,7 @@ impl Tab {
             bypass_reload: false,
             download_times: Vec::new(),
             probe: Probe::default(),
+            hidden: false,
         };
         // The renderer starts with the first navigation, locked to its site.
         tab
@@ -319,6 +324,9 @@ impl Tab {
                         r.send(m);
                     }
                     r.send(ToRenderer::Resize(self.viewport));
+                    if self.hidden {
+                        r.send(ToRenderer::SetHidden(true));
+                    }
                     // A new renderer starts unscrolled.
                     self.last_scroll = (0.0, 0.0);
                     self.renderer = Some(r);
@@ -335,6 +343,15 @@ impl Tab {
     fn send(&mut self, msg: ToRenderer) {
         if let Some(r) = self.renderer.as_ref() {
             r.send(msg);
+        }
+    }
+
+    /// Shows or hides the page (only changes are sent; a new renderer
+    /// learns the current state when it starts).
+    pub(crate) fn set_hidden(&mut self, hidden: bool) {
+        if self.hidden != hidden {
+            self.hidden = hidden;
+            self.send(ToRenderer::SetHidden(hidden));
         }
     }
 

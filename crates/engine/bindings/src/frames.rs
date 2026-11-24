@@ -486,6 +486,7 @@ pub fn disconnect_frames(vm: &mut Vm) {
         return;
     }
     let parents: Vec<ObjRef> = gone.iter().filter_map(|w| w.parent).collect();
+    let mut unloaded: Vec<NodeId> = gone.iter().filter_map(|w| w.document.get()).collect();
     env.windows
         .borrow_mut()
         .retain(|w| !gone.iter().any(|g| g.global == w.global));
@@ -504,9 +505,39 @@ pub fn disconnect_frames(vm: &mut Vm) {
         if orphans.is_empty() {
             break;
         }
+        unloaded.extend(
+            env.windows
+                .borrow()
+                .iter()
+                .filter(|w| orphans.contains(&w.global))
+                .filter_map(|w| w.document.get()),
+        );
         env.windows
             .borrow_mut()
             .retain(|w| !orphans.contains(&w.global));
+    }
+    // "Unload a document": a visible document becomes hidden
+    // (`visibilitychange`, queued here: the removal is still running).
+    if !env.state.borrow().hidden && !unloaded.is_empty() {
+        let targets: Vec<Value> = unloaded
+            .into_iter()
+            .map(|d| Value::Object(crate::rt::wrap_node(vm, d)))
+            .collect();
+        let f = vm.new_native_with_slots(
+            "unloadVisibility",
+            0,
+            |vm: &mut Vm, c: &oxide_js::vm::CallCtx<'_>| {
+                for t in vm.native_slots(c.callee).to_vec() {
+                    if let Value::Object(o) = t {
+                        crate::dom::events::fire_event(vm, o, "visibilitychange", true, false)?;
+                    }
+                }
+                Ok(Value::Undefined)
+            },
+            false,
+            targets,
+        );
+        crate::dom::window::add_timer(vm, Value::Object(f), Vec::new(), 0.0, false);
     }
     for p in parents {
         reindex_frames(vm, p);
@@ -928,6 +959,7 @@ fn n_post(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         ],
         repeat: None,
         nesting: 0,
+        throttle: false,
     });
     Ok(Value::Undefined)
 }

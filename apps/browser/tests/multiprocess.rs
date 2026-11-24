@@ -209,6 +209,81 @@ fn renderer_process_accepts_messages_before_navigating() {
     assert_eq!(renderer.shutdown(), ChildExit::Normal);
 }
 
+/// Collects frames for `d` (keeps the renderer's messages flowing).
+fn pump(renderer: &RendererHandle, d: Duration) -> u32 {
+    let deadline = Instant::now() + d;
+    let mut frames = 0;
+    while Instant::now() < deadline {
+        if let Ok(Some(FromRenderer::FrameReady { .. })) =
+            renderer.recv_timeout(Duration::from_millis(20))
+        {
+            frames += 1;
+            let _ = renderer.frames().take();
+        }
+    }
+    frames
+}
+
+/// Frames after the first carry only their display list: fonts and images
+/// cross the process boundary once, frames that show nothing new are not
+/// sent, and a hidden page sends none.
+#[test]
+fn frames_do_not_resend_resources() {
+    let launcher = OsProcessLauncher::new(exe());
+    let net = NetClient::launch(&launcher, NetConfig::default()).expect("network process");
+    let renderer = spawn_site_renderer(&launcher, &net, SiteLock::Opaque, options(), None)
+        .expect("renderer process");
+    // A counter repaints text every 100 ms; another timer changes an
+    // attribute that shows nowhere.
+    let page = format!(
+        "{PAGE}<p id=n>0</p><script>var n = 0;\
+         setInterval(function () {{ document.getElementById('n').textContent = ++n; }}, 100);\
+         setInterval(function () {{ document.body.dataset.x = n; }}, 10);</script>"
+    );
+    let outcome = load_blocking(
+        &renderer,
+        NavigationId(1),
+        &page,
+        viewport(),
+        Duration::from_secs(60),
+    );
+    assert!(outcome.complete, "load did not complete");
+    pump(&renderer, Duration::from_millis(300));
+    let before = renderer.frame_stats();
+    assert!(
+        before.resource_bytes > 0,
+        "the font and image crossed: {before}"
+    );
+    let frames = pump(&renderer, Duration::from_millis(1500));
+    let after = renderer.frame_stats();
+    assert!(frames >= 5, "{frames} frames: {after}");
+    assert_eq!(after.resource_bytes, before.resource_bytes, "{after}");
+    assert_eq!(after.resent, 0, "{after}");
+    // Each frame is a display list of a few KiB, sent only when the
+    // picture changed (the 10 ms timer alone draws no frame).
+    let per_frame = (after.bytes - before.bytes) / u64::from(frames.max(1));
+    assert!(
+        per_frame < 64 * 1024,
+        "{per_frame} bytes per frame: {after}"
+    );
+    assert!(
+        frames <= 25,
+        "{frames} frames in 1.5 s: unchanged frames were sent"
+    );
+
+    // Hidden, the page sends no frames.
+    assert!(renderer.send(rustomium_renderer::ToRenderer::SetHidden(true)));
+    pump(&renderer, Duration::from_millis(200));
+    let hidden = renderer.frame_stats().frames;
+    assert_eq!(pump(&renderer, Duration::from_millis(1000)), 0);
+    assert_eq!(renderer.frame_stats().frames, hidden);
+    assert!(renderer.send(rustomium_renderer::ToRenderer::SetHidden(false)));
+    assert!(pump(&renderer, Duration::from_millis(1000)) >= 1);
+    assert_eq!(renderer.frame_stats().resource_bytes, before.resource_bytes);
+    assert_eq!(renderer.shutdown(), ChildExit::Normal);
+    net.shutdown();
+}
+
 fn screenshot(extra: &[&str], out: &PathBuf, page: &PathBuf) -> String {
     let output = Command::new(exe())
         .args(extra)

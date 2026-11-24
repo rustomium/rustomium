@@ -80,6 +80,8 @@ struct WindowState {
     focused: bool,
     /// The system clipboard (opened lazily).
     clipboard: SystemClipboard,
+    /// The window is fully covered or minimized (`WindowEvent::Occluded`).
+    occluded: bool,
 }
 
 struct App {
@@ -232,6 +234,7 @@ impl App {
             title: String::new(),
             focused: true,
             clipboard: SystemClipboard::default(),
+            occluded: false,
         })
     }
 
@@ -285,6 +288,23 @@ impl App {
         }
     }
 
+    /// Tells renderers whether their page shows: only the active tab of a
+    /// window that is not minimized or covered does (Page Visibility; hidden
+    /// pages render nothing and run throttled).
+    fn update_visibility(&mut self) {
+        for state in &mut self.windows {
+            let minimized = state.window.is_minimized().unwrap_or(false);
+            let active = state
+                .shell
+                .tabs()
+                .get(state.shell.active_tab())
+                .map(|t| t.id);
+            for tab in &mut state.tabs {
+                tab.set_hidden(state.occluded || minimized || Some(tab.id) != active);
+            }
+        }
+    }
+
     /// The viewport for renderers: the content area.
     fn viewport(&mut self) -> Viewport {
         let dark = self.options.theme.mode == ThemeMode::Dark;
@@ -329,6 +349,13 @@ impl App {
                 continue;
             }
             let mut tab = Tab::new(id, net.clone(), waker.clone(), renderer_options, viewport);
+            // Tabs restored or opened in the background start hidden.
+            let active = state
+                .shell
+                .tabs()
+                .get(state.shell.active_tab())
+                .map(|t| t.id);
+            tab.set_hidden(active != Some(id));
             let url = state
                 .shell
                 .tabs()
@@ -572,6 +599,7 @@ impl App {
                     // session storage.
                     crate::profile::clone_session(from, id);
                     let mut tab = Tab::new(id, net, waker.clone(), renderer_options, viewport);
+                    tab.set_hidden(!activate);
                     tab.navigate(&url, NavAction::Push, 0.0);
                     state.tabs.push(tab);
                 }
@@ -1060,6 +1088,11 @@ impl ApplicationHandler<WakeUp> for App {
                 }
             }
             WindowEvent::RedrawRequested => self.redraw(),
+            WindowEvent::Occluded(occluded) => {
+                if let Some(state) = self.windows.get_mut(self.current) {
+                    state.occluded = occluded;
+                }
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 if let Some(state) = self.windows.get_mut(self.current) {
                     state.cursor = position;
@@ -1174,6 +1207,7 @@ impl ApplicationHandler<WakeUp> for App {
             let at = at.max(Instant::now() + Duration::from_millis(50));
             wake = Some(wake.map_or(at, |w| w.min(at)));
         }
+        self.update_visibility();
         for state in &mut self.windows {
             state.shell.set_time(now);
             if state.shell.needs_redraw() {

@@ -79,6 +79,18 @@ pub fn document_base_url(vm: &Vm, doc: NodeId) -> String {
     url
 }
 
+/// Whether `doc`'s visibility state is `hidden`: documents of this
+/// runtime's windows follow the page's (see [`crate::view::set_page_hidden`]);
+/// documents without a browsing context (`createHTMLDocument`,
+/// `DOMParser`) keep their initial state, `hidden`.
+pub fn document_hidden(vm: &Vm, doc: NodeId) -> bool {
+    let env = env(vm);
+    if crate::frames::window_for_document(&env, doc).is_none() {
+        return true;
+    }
+    env.state.borrow().hidden
+}
+
 fn title_element(d: &rustomium_dom::Dom, doc: NodeId) -> Option<NodeId> {
     let root = d.document_element(doc)?;
     d.descendants(root).find(|&n| d.is_html_element(n, "title"))
@@ -426,11 +438,15 @@ impl DocumentMethods for Imp {
     fn set_design_mode(_vm: &mut Vm, _this: NodeId, _value: String) -> JsResult<()> {
         Ok(())
     }
-    fn hidden(_vm: &mut Vm, _this: NodeId) -> JsResult<bool> {
-        Ok(false)
+    fn hidden(vm: &mut Vm, this: NodeId) -> JsResult<bool> {
+        Ok(document_hidden(vm, this))
     }
-    fn visibility_state(_vm: &mut Vm, _this: NodeId) -> JsResult<enums::DocumentVisibilityState> {
-        Ok(enums::DocumentVisibilityState::Visible)
+    fn visibility_state(vm: &mut Vm, this: NodeId) -> JsResult<enums::DocumentVisibilityState> {
+        Ok(if document_hidden(vm, this) {
+            enums::DocumentVisibilityState::Hidden
+        } else {
+            enums::DocumentVisibilityState::Visible
+        })
     }
     fn active_element(vm: &mut Vm, this: NodeId) -> JsResult<Option<NodeId>> {
         if crate::frames::window_for_document(&env(vm), this).is_none() {

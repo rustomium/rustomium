@@ -677,6 +677,7 @@ fn queue_task(vm: &mut Vm, callback: Value, args: Vec<Value>) {
         args,
         repeat: None,
         nesting: 0,
+        throttle: false,
     });
 }
 

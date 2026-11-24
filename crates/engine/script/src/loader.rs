@@ -1444,11 +1444,13 @@ pub(crate) fn run_one_task(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<bool> {
     let timer = {
         let mut st = s.env.state.borrow_mut();
         let now = st.now;
+        // Hidden pages align their timers (see `LoopState::timer_alignment`).
+        let align = st.timer_alignment;
         let best = st
             .timers
             .iter()
             .enumerate()
-            .filter(|(_, t)| t.due <= now)
+            .filter(|(_, t)| t.run_at(align) <= now)
             .min_by(|a, b| a.1.due.total_cmp(&b.1.due).then(a.1.seq.cmp(&b.1.seq)))
             .map(|(i, _)| i);
         match best {

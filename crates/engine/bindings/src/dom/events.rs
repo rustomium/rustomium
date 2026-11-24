@@ -1420,7 +1420,13 @@ impl AbortSignalMethods for Imp {
             false,
             vec![Value::Object(s)],
         );
-        crate::dom::window::add_timer(vm, Value::Object(f), Vec::new(), milliseconds as f64, false);
+        crate::dom::window::add_page_timer(
+            vm,
+            Value::Object(f),
+            Vec::new(),
+            milliseconds as f64,
+            false,
+        );
         Ok(s)
     }
     fn any(vm: &mut Vm, signals: Vec<ObjRef>) -> JsResult<ObjRef> {

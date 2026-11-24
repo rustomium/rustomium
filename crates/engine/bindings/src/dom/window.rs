@@ -54,13 +54,37 @@ pub fn console_message(vm: &Vm, level: &'static str, text: &str) {
     });
 }
 
-/// Adds a timer; returns its id.
+/// Adds an internal timer (a task after `timeout` ms that hidden pages do
+/// not throttle); returns its id.
 pub fn add_timer(
     vm: &mut Vm,
     callback: Value,
     args: Vec<Value>,
     timeout: f64,
     repeat: bool,
+) -> u32 {
+    push_timer(vm, callback, args, timeout, repeat, false)
+}
+
+/// Adds a page timer (`setTimeout`, `setInterval`, `AbortSignal.timeout`),
+/// aligned while the page is hidden; returns its id.
+pub fn add_page_timer(
+    vm: &mut Vm,
+    callback: Value,
+    args: Vec<Value>,
+    timeout: f64,
+    repeat: bool,
+) -> u32 {
+    push_timer(vm, callback, args, timeout, repeat, true)
+}
+
+fn push_timer(
+    vm: &mut Vm,
+    callback: Value,
+    args: Vec<Value>,
+    timeout: f64,
+    repeat: bool,
+    throttle: bool,
 ) -> u32 {
     let env = env(vm);
     let mut st = env.state.borrow_mut();
@@ -86,6 +110,7 @@ pub fn add_timer(
         args,
         repeat: repeat.then_some(t),
         nesting,
+        throttle,
     });
     id
 }
@@ -558,7 +583,7 @@ impl WindowMethods for Imp {
             unions::DomStringOrFunction::Function(f) => f,
             unions::DomStringOrFunction::DomString(s) => Value::str(&s),
         };
-        Ok(add_timer(vm, cb, arguments, f64::from(timeout), false) as i32)
+        Ok(add_page_timer(vm, cb, arguments, f64::from(timeout), false) as i32)
     }
     fn clear_timeout(vm: &mut Vm, _this: ObjRef, id: i32) -> JsResult<()> {
         clear_timer(vm, id);
@@ -575,7 +600,7 @@ impl WindowMethods for Imp {
             unions::DomStringOrFunction::Function(f) => f,
             unions::DomStringOrFunction::DomString(s) => Value::str(&s),
         };
-        Ok(add_timer(vm, cb, arguments, f64::from(timeout), true) as i32)
+        Ok(add_page_timer(vm, cb, arguments, f64::from(timeout), true) as i32)
     }
     fn clear_interval(vm: &mut Vm, _this: ObjRef, id: i32) -> JsResult<()> {
         clear_timer(vm, id);

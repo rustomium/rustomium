@@ -394,6 +394,10 @@ impl TaskTrace {
 
 /// Tasks between periodic garbage collections (see `Page::periodic_gc_due`).
 const GC_TASKS: u32 = 64;
+/// Wake-up alignment of the timers of a hidden page, in ms (see
+/// [`Page::set_hidden`]; Chrome and Firefox also run them at most once a
+/// second).
+pub const HIDDEN_TIMER_ALIGNMENT_MS: f64 = 1000.0;
 /// Tasks after which the periodic collection runs regardless of allocation.
 const GC_TASKS_MAX: u32 = 1024;
 
@@ -774,13 +778,47 @@ impl Page {
 
     /// When the next timer is due, if any.
     pub fn next_timer_due(&self) -> Option<f64> {
-        self.env
-            .state
-            .borrow()
-            .timers
+        let st = self.env.state.borrow();
+        let align = st.timer_alignment;
+        st.timers
             .iter()
-            .map(|t| t.due)
+            .map(|t| t.run_at(align))
             .min_by(f64::total_cmp)
+    }
+
+    /// The page was hidden (`true`: its tab is in the background, its
+    /// window minimized) or shown again. Queues the task that updates
+    /// `document.visibilityState` and fires `visibilitychange` (HTML
+    /// "update the visibility state"), and aligns `setTimeout` /
+    /// `setInterval` timers to [`HIDDEN_TIMER_ALIGNMENT_MS`] wake-ups while
+    /// hidden. The embedder stops running `requestAnimationFrame`
+    /// callbacks and rendering while the page is hidden.
+    pub fn set_hidden(&mut self, hidden: bool) {
+        self.env.state.borrow_mut().timer_alignment = if hidden {
+            HIDDEN_TIMER_ALIGNMENT_MS
+        } else {
+            0.0
+        };
+        self.guard(|vm, _| {
+            rustomium_bindings::view::set_page_hidden(vm, hidden);
+            Ok(())
+        });
+    }
+
+    /// Starts the page hidden (before its documents run scripts): sets the
+    /// visibility state and timer alignment of [`Page::set_hidden`]
+    /// without firing `visibilitychange` (HTML: a new document takes its
+    /// navigable's system visibility state).
+    pub fn start_hidden(&mut self) {
+        let mut st = self.env.state.borrow_mut();
+        st.hidden = true;
+        st.timer_alignment = HIDDEN_TIMER_ALIGNMENT_MS;
+    }
+
+    /// Whether the page's documents are hidden (`document.hidden` of the
+    /// top-level document).
+    pub fn is_hidden(&self) -> bool {
+        self.env.state.borrow().hidden
     }
 
     /// Whether `requestAnimationFrame` callbacks are waiting for the next

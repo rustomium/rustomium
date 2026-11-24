@@ -233,9 +233,14 @@ pub(crate) enum FrameSink {
 }
 
 impl FrameSink {
-    pub(crate) fn put(&self, frame: Arc<Frame>) {
+    /// Delivers a frame; `false` if it was not sent (unchanged, or the
+    /// browser is gone).
+    pub(crate) fn put(&self, frame: Arc<Frame>) -> bool {
         match self {
-            FrameSink::Slot(slot) => slot.put(frame),
+            FrameSink::Slot(slot) => {
+                slot.put(frame);
+                true
+            }
             FrameSink::Remote(remote) => remote.put(&frame),
         }
     }

@@ -94,6 +94,22 @@ pub(crate) struct RemoteFrames {
     /// Last frame written to the shared buffer, and the last acknowledged.
     in_buffer: AtomicU64,
     acked: Arc<AtomicU64>,
+    /// The navigation of the last frame sent (a new one releases the
+    /// previous document's resources).
+    navigation: Mutex<Option<NavigationId>>,
+    /// What the last frame sent showed besides its list (see
+    /// [`RemoteFrames::put`]).
+    last_shown: Mutex<Option<Shown>>,
+}
+
+/// A frame's picture apart from its display list.
+#[derive(PartialEq)]
+struct Shown {
+    navigation: NavigationId,
+    size: (f32, f32),
+    viewport: Viewport,
+    background: Color,
+    scroll_regions: Vec<Rect>,
 }
 
 impl RemoteFrames {
@@ -101,10 +117,44 @@ impl RemoteFrames {
         self.acked.clone()
     }
 
-    pub(crate) fn put(&self, frame: &Frame) {
+    /// Encodes and sends `frame`; returns `false` if it was not sent
+    /// because it shows exactly what the last frame showed (a page whose
+    /// DOM keeps changing without visible effect: a timer touching hidden
+    /// elements). The browser would only decode and repaint the same
+    /// picture.
+    pub(crate) fn put(&self, frame: &Frame) -> bool {
         let start = Instant::now();
         let mut encoder = self.encoder.lock().unwrap_or_else(PoisonError::into_inner);
-        let list = encoder.encode(&frame.list);
+        let new_document = {
+            let mut last = self
+                .navigation
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            last.replace(frame.navigation)
+                .is_some_and(|n| n != frame.navigation)
+        };
+        let list = if new_document {
+            encoder.encode_new_document(&frame.list)
+        } else {
+            encoder.encode(&frame.list)
+        };
+        {
+            let shown = Shown {
+                navigation: frame.navigation,
+                size: (frame.document_width, frame.document_height),
+                viewport: frame.viewport,
+                background: frame.background,
+                scroll_regions: frame.scroll_regions.clone(),
+            };
+            let mut last = self
+                .last_shown
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if encoder.unchanged() && list.introduces_nothing() && last.as_ref() == Some(&shown) {
+                return false;
+            }
+            *last = Some(shown);
+        }
         let packet = FramePacket {
             id: frame.id,
             navigation: frame.navigation,
@@ -120,7 +170,11 @@ impl RemoteFrames {
             // Too large for any message: start the caches over.
             *encoder = ListEncoder::new();
             let _ = self.out.send(FromRenderer::Frame(FrameData::Reset));
-            return;
+            *self
+                .last_shown
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = None;
+            return false;
         };
         let free = self.acked.load(Ordering::Acquire) >= self.in_buffer.load(Ordering::Acquire);
         let data = if free && bytes.len() <= self.shm.len() && self.shm.write(0, &bytes).is_ok() {
@@ -132,9 +186,8 @@ impl RemoteFrames {
         } else {
             FrameData::Inline(bytes)
         };
-        if self.out.send(FromRenderer::Frame(data)).is_err() {
-            // The browser is gone; the main loop notices.
-        }
+        // `false` when the browser is gone (the main loop notices).
+        self.out.send(FromRenderer::Frame(data)).is_ok()
     }
 }
 
@@ -157,6 +210,8 @@ pub(crate) fn claim(r: RemoteResources, out: Sender<FromRenderer>) -> std::io::R
             encoder: Mutex::new(ListEncoder::new()),
             in_buffer: AtomicU64::new(0),
             acked: Arc::new(AtomicU64::new(0)),
+            navigation: Mutex::new(None),
+            last_shown: Mutex::new(None),
         })),
         waker: None,
         storage,
@@ -180,6 +235,12 @@ pub struct FrameStats {
     pub encode_micros: u64,
     /// Total browser-side copy + decode time, µs.
     pub decode_micros: u64,
+    /// Font file and pixel bytes the browser holds for this renderer
+    /// (installed fonts it maps itself are not counted).
+    pub held_bytes: u64,
+    /// Resources received again while the browser still held them (0
+    /// unless the encoder misbehaves).
+    pub resent: u64,
 }
 
 impl std::fmt::Display for FrameStats {
@@ -188,7 +249,8 @@ impl std::fmt::Display for FrameStats {
         write!(
             f,
             "{} frames ({} via shared memory), {:.1} KiB total ({:.1} KiB fonts/images), \
-             largest {:.1} KiB, encode {:.2} ms/frame, copy+decode {:.2} ms/frame",
+             largest {:.1} KiB, encode {:.2} ms/frame, copy+decode {:.2} ms/frame, \
+             {:.1} KiB of fonts/images held, {} resent",
             self.frames,
             self.shared,
             self.bytes as f64 / 1024.0,
@@ -196,6 +258,8 @@ impl std::fmt::Display for FrameStats {
             self.max_bytes as f64 / 1024.0,
             per(self.encode_micros) as f64 / 1000.0,
             per(self.decode_micros) as f64 / 1000.0,
+            self.held_bytes as f64 / 1024.0,
+            self.resent,
         )
     }
 }
@@ -217,6 +281,7 @@ pub(crate) struct Pump {
 impl Pump {
     pub(crate) fn run(self) {
         let mut decoder = ListDecoder::new();
+        let trace = std::env::var_os("RUSTOMIUM_TRACE_FRAMES").is_some();
         while let Ok(msg) = self.receiver.recv() {
             let FromRenderer::Frame(data) = msg else {
                 if self.forward.send(msg).is_err() {
@@ -247,12 +312,36 @@ impl Pump {
                 let packet: FramePacket = rustomium_ipc::wire::decode(b).ok()?;
                 let resource_bytes = packet.list.resource_bytes();
                 let encode = packet.encode_micros;
+                let counts = (
+                    packet.list.blobs.len(),
+                    packet.list.images.len(),
+                    packet.list.released.len(),
+                    packet.list.system_files.len(),
+                );
                 let list = decoder.decode(packet.list).ok()?;
+                if trace {
+                    let d = decoder.stats();
+                    eprintln!(
+                        "rustomium: frame {} from renderer: {:.1} KiB ({:.1} KiB in {} font files, {} images, {} installed fonts named), \
+                         {} released; browser holds {} resources ({:.1} MiB), {} resent ({:.1} KiB)",
+                        packet.id,
+                        b.len() as f64 / 1024.0,
+                        resource_bytes as f64 / 1024.0,
+                        counts.0,
+                        counts.1,
+                        counts.3,
+                        counts.2,
+                        d.held,
+                        d.held_bytes as f64 / 1048576.0,
+                        d.resent,
+                        d.resent_bytes as f64 / 1024.0,
+                    );
+                }
                 Some((
                     Frame {
                         id: packet.id,
                         navigation: packet.navigation,
-                        list: Arc::new(list),
+                        list,
                         document_width: packet.document_width,
                         document_height: packet.document_height,
                         viewport: packet.viewport.sanitized(),
@@ -280,6 +369,9 @@ impl Pump {
                 s.max_bytes = s.max_bytes.max(len);
                 s.encode_micros += encode;
                 s.decode_micros += start.elapsed().as_micros() as u64;
+                let d = decoder.stats();
+                s.held_bytes = d.held_bytes;
+                s.resent = d.resent;
             }
             self.slot.put(Arc::new(frame));
         }

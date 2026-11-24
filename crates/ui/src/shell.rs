@@ -1175,10 +1175,17 @@ impl BrowserShell {
     pub fn set_page(&mut self, id: u64, page: Option<PageView>) {
         let size = self.content_rect().size();
         let time = self.ui.time();
-        let state = self.content_view().states.entry(id).or_default();
+        // A background tab's page does not show: no repaint.
+        let Some(view) = self.ui.widget_mut_quiet::<ContentView>(self.content) else {
+            return;
+        };
+        let shown = view.active == id;
+        let state = view.states.entry(id).or_default();
         state.page = page;
         state.clamp(size, time);
-        self.ui.request_redraw();
+        if shown {
+            self.ui.invalidate();
+        }
     }
 
     /// Scrolls tab `id`'s page to `offset` (document coordinates).

@@ -1,7 +1,7 @@
 //! Lowers a [`DisplayList`] to a small set of raster operations shared by the
 //! GPU (Vello) and CPU (Vello CPU) backends, so both paths draw the same thing.
 
-use vello::kurbo::{self, BezPath, Cap, Join, Stroke};
+use vello::kurbo::{self, BezPath, Cap, Join, Shape as _, Stroke};
 use vello::peniko::{self, Color as PColor, ColorStop, Extend, Fill, Gradient};
 
 use crate::display_list::{
@@ -219,6 +219,62 @@ pub(crate) fn encode(
 /// Deepest nesting of [`DisplayItem::List`] that is drawn.
 const MAX_LIST_NESTING: usize = 8;
 
+/// Whether `bounds` (local coordinates, mapped by `transform`) may touch
+/// the device area `view`: items entirely outside it are not encoded (a
+/// display list covers the whole document; only the viewport is drawn).
+/// Non-finite bounds count as visible.
+fn may_show(bounds: kurbo::Rect, transform: kurbo::Affine, view: kurbo::Rect) -> bool {
+    let b = transform.transform_rect_bbox(bounds);
+    if !(b.x0.is_finite() && b.y0.is_finite() && b.x1.is_finite() && b.y1.is_finite()) {
+        return true;
+    }
+    b.x1 >= view.x0 && b.x0 <= view.x1 && b.y1 >= view.y0 && b.y0 <= view.y1
+}
+
+/// Conservative local bounds of a glyph run: its glyph origins, widened by
+/// a few ems (glyph outlines extend from their origins).
+fn run_bounds(run: &GlyphRun) -> kurbo::Rect {
+    let (mut x0, mut y0, mut x1, mut y1) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    for g in &run.glyphs {
+        x0 = x0.min(g.x);
+        y0 = y0.min(g.y);
+        x1 = x1.max(g.x);
+        y1 = y1.max(g.y);
+    }
+    let m = f64::from(run.size.abs()) * 3.0 + 8.0;
+    let (ox, oy) = (f64::from(run.origin.x), f64::from(run.origin.y));
+    kurbo::Rect::new(
+        ox + f64::from(x0) - m,
+        oy + f64::from(y0) - m,
+        ox + f64::from(x1) + m,
+        oy + f64::from(y1) + m,
+    )
+}
+
+/// Conservative local bounds of a display item that draws (`None` for the
+/// stack items and nested lists).
+fn item_bounds(item: &DisplayItem) -> Option<kurbo::Rect> {
+    Some(match item {
+        DisplayItem::Fill { shape, .. } => shape_bez(shape).bounding_box(),
+        DisplayItem::Stroke { shape, style, .. } => {
+            let w = f64::from(style.width.abs()) * f64::from(style.miter_limit.max(1.0)) + 2.0;
+            shape_bez(shape).bounding_box().inflate(w, w)
+        }
+        DisplayItem::Border(b) => kr(b.rect).inflate(1.0, 1.0),
+        DisplayItem::BoxShadow(s) => {
+            let m = f64::from(s.blur.abs()) * 3.0
+                + f64::from(s.spread.abs())
+                + f64::from(s.offset.x.abs().max(s.offset.y.abs()))
+                + 2.0;
+            kr(s.rect).inflate(m, m)
+        }
+        DisplayItem::Glyphs(run) => run_bounds(run),
+        DisplayItem::Image { dest, .. } => kr(*dest),
+        DisplayItem::TiledImage { area, .. } => kr(*area),
+        _ => return None,
+    })
+}
+
 fn encode_list(
     list: &DisplayList,
     root: kurbo::Affine,
@@ -226,9 +282,35 @@ fn encode_list(
     backend: &mut impl Backend,
     nesting: usize,
 ) {
+    let view = device_rect.bounding_box();
     let mut transform = root;
     let mut stack: Vec<Frame> = Vec::new();
+    // While > 0: inside a clipped group entirely outside the view, skipped
+    // up to its `Pop` (counts the group's open pushes).
+    let mut skip_depth = 0usize;
     for item in list.items() {
+        if skip_depth > 0 {
+            match item {
+                DisplayItem::PushClip(_)
+                | DisplayItem::PushMask(_)
+                | DisplayItem::PushOpacity(_)
+                | DisplayItem::PushTransform(_) => skip_depth += 1,
+                DisplayItem::Pop => skip_depth -= 1,
+                _ => {}
+            }
+            continue;
+        }
+        if let Some(bounds) = item_bounds(item)
+            && !may_show(bounds, transform, view)
+        {
+            continue;
+        }
+        if let DisplayItem::PushClip(shape) | DisplayItem::PushMask(shape) = item
+            && !may_show(shape_bez(shape).bounding_box(), transform, view)
+        {
+            skip_depth = 1;
+            continue;
+        }
         match item {
             DisplayItem::Fill {
                 shape,
@@ -490,4 +572,81 @@ fn encode_shadow(shadow: &BoxShadow, transform: kurbo::Affine, backend: &mut imp
         );
     }
     backend.pop_layer();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Counts what reaches the backend.
+    #[derive(Default)]
+    struct Count {
+        fills: usize,
+        layers: usize,
+    }
+
+    impl Backend for Count {
+        fn fill(&mut self, _: &BezPath, _: Fill, _: &peniko::Brush, _: kurbo::Affine) {
+            self.fills += 1;
+        }
+        fn stroke(&mut self, _: &BezPath, _: &Stroke, _: &peniko::Brush, _: kurbo::Affine) {}
+        fn blurred_rounded_rect(
+            &mut self,
+            _: &BezPath,
+            _: kurbo::Rect,
+            _: f64,
+            _: f64,
+            _: PColor,
+            _: bool,
+            _: kurbo::Affine,
+        ) {
+        }
+        fn glyphs(&mut self, _: &GlyphRun, _: &peniko::Brush, _: kurbo::Affine) {}
+        fn image(&mut self, _: &Image, _: kurbo::Affine) {}
+        fn image_pattern(
+            &mut self,
+            _: &Image,
+            _: &BezPath,
+            _: kurbo::Affine,
+            _: (bool, bool),
+            _: ImageSmoothing,
+            _: kurbo::Affine,
+        ) {
+        }
+        fn push_mask_layer(&mut self, _: &BezPath, _: kurbo::Affine) {
+            self.layers += 1;
+        }
+        fn push_layer(&mut self, _: &BezPath, _: Fill, _: f32, _: kurbo::Affine) {
+            self.layers += 1;
+        }
+        fn pop_layer(&mut self) {
+            self.layers -= 1;
+        }
+    }
+
+    /// Only what can show in the viewport is encoded: a document's display
+    /// list covers the whole page.
+    #[test]
+    fn items_outside_the_viewport_are_not_encoded() {
+        let mut list = DisplayList::new();
+        list.fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), Color::BLACK);
+        list.fill_rect(Rect::new(0.0, 5000.0, 10.0, 5010.0), Color::BLACK);
+        // A clipped group far below: skipped whole, its pushes balanced.
+        list.push_clip(Shape::Rect(Rect::new(0.0, 3000.0, 100.0, 3100.0)));
+        list.push_transform(Affine::translate(0.0, -2990.0));
+        list.fill_rect(Rect::new(0.0, 3000.0, 10.0, 3010.0), Color::BLACK);
+        list.pop();
+        list.pop();
+        // Scrolled into view by a transform: drawn.
+        list.push_transform(Affine::translate(0.0, -4000.0));
+        list.fill_rect(Rect::new(0.0, 4060.0, 10.0, 4070.0), Color::BLACK);
+        list.pop();
+        let mut count = Count::default();
+        encode(&list, kurbo::Affine::IDENTITY, (200, 100), &mut count);
+        assert_eq!((count.fills, count.layers), (2, 0));
+        // At twice the scale the viewport covers half as much.
+        let mut count = Count::default();
+        encode(&list, kurbo::Affine::scale(2.0), (200, 100), &mut count);
+        assert_eq!(count.fills, 1);
+    }
 }
