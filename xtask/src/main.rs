@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod bench;
+mod browse;
 mod css;
 mod deps;
 mod html5lib;
@@ -46,6 +47,9 @@ commands:
                              with -v, failing test/ref/diff PNGs go to target/reftest-failures/
   bench <cmd> [opts]         compare rustOmium with Chrome (startup, pageload, js, memory,
                              render, jsspeed, all); release build; results in target/bench/
+  browse [opts]              real-window smoke test on live sites: tab switches must repaint,
+                             no renderer crash, idle CPU and memory limits (release build;
+                             Windows; results in target/browse/)
   testbench [opts]           short report: compliance, page display and JS speed vs Chrome,
                              site compatibility; target/testbench/report.{md,html,json}
   sitecompat [opts]          capture the sites of tests/sitecompat/sites.txt in rustOmium and
@@ -81,6 +85,7 @@ fn main() -> ExitCode {
         Some("wasm-spec") => wasm_spec::run(rest),
         Some("reftest") => reftest::run(rest),
         Some("bench") => bench::run(rest),
+        Some("browse") => browse::run(rest),
         Some("testbench") => testbench::run(rest),
         Some("sitecompat") => sitecompat::run(rest),
         _ => {

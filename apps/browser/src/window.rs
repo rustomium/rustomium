@@ -30,6 +30,7 @@ use crate::clipboard::SystemClipboard;
 use crate::fixup;
 use crate::tab::{NavAction, Tab, TabUpdate};
 
+mod automation;
 mod features;
 mod manager;
 mod session;
@@ -100,6 +101,8 @@ struct App {
     waker: Waker,
     wake_pending: Arc<AtomicBool>,
     first_page_frame: bool,
+    /// `RUSTOMIUM_AUTOMATION=stdin` (`cargo xtask browse`); off by default.
+    automation: Option<automation::Automation>,
 }
 
 /// Opens the browser window and runs the event loop until it is closed.
@@ -126,6 +129,7 @@ pub(crate) fn run(options: WindowOptions) -> ExitCode {
     });
     // Download progress wakes the event loop too.
     crate::downloads::manager().set_waker(waker.clone());
+    let automation = automation::Automation::from_env(waker.clone());
     let mut app = App {
         gpu: crate::crash::window_renderer(options.render_path),
         options,
@@ -138,6 +142,7 @@ pub(crate) fn run(options: WindowOptions) -> ExitCode {
         waker,
         wake_pending,
         first_page_frame: false,
+        automation,
     };
     if let Err(e) = event_loop.run_app(&mut app) {
         eprintln!("rustomium: event loop error: {e}");
@@ -494,7 +499,12 @@ impl App {
                     TabUpdate::ScrollTo(x, y) => {
                         state.shell.scroll_page_to(id, Vec2::new(x, y), false);
                     }
-                    TabUpdate::Hover(link) => state.shell.set_link_status(id, link),
+                    TabUpdate::Hover(link) => {
+                        if let Some(a) = self.automation.as_mut() {
+                            a.hovered(id, link.as_deref());
+                        }
+                        state.shell.set_link_status(id, link);
+                    }
                     TabUpdate::SlowScript(running) => {
                         state.shell.set_page_notice(
                             id,
@@ -529,6 +539,9 @@ impl App {
                     TabUpdate::Reload => page_navs.push((id, None, false, 0)),
                     TabUpdate::HistoryGo(delta) => page_navs.push((id, None, false, delta)),
                     TabUpdate::Crashed => {
+                        if let Some(a) = self.automation.as_mut() {
+                            a.crashed(id);
+                        }
                         state.shell.set_page(id, None);
                         state.shell.set_tab_title(id, "Aw, Snap!");
                     }
@@ -1057,8 +1070,9 @@ impl ApplicationHandler<WakeUp> for App {
         }
     }
 
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: WakeUp) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, _event: WakeUp) {
         self.poll_all();
+        self.run_automation(event_loop);
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
@@ -1186,6 +1200,7 @@ impl ApplicationHandler<WakeUp> for App {
         // Renderers may have sent messages while we were busy.
         if self.wake_pending.load(Ordering::Acquire) {
             self.poll_all();
+            self.run_automation(event_loop);
         }
         if self.windows.is_empty() {
             return;

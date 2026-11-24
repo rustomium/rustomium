@@ -86,8 +86,11 @@ cargo xtask ci                     # fmt, clippy, tests and docs: the same check
 cargo xtask fetch                  # download the pinned conformance suites
 cargo xtask test262 | html5lib | url | css | wpt | reftest   # run a suite (optionally with a filter)
 cargo xtask testbench               # benchmark and conformance report vs Chrome (see Testbench)
+cargo xtask browse                  # real-window smoke test on ~10 live sites (see below)
 cargo +nightly fuzz run html_tree  # fuzzing (targets in fuzz/)
 ```
+
+`cargo xtask browse` starts the release browser in a real window with a fresh temporary profile and `--enable-logging`, and drives it through a test-only automation channel on standard input (`RUSTOMIUM_AUTOMATION=stdin`; off otherwise): a search and a click on a result, about ten live sites in several tabs, back and forward, tab switches by click and keyboard, scrolling. It fails if a tab switch or scroll does not repaint the window (captures of the browser window only, Windows for now), on any renderer crash, termination or panic, if a tab has no live renderer process, or if, with the tabs idle in the background, a process uses more than 5 % of a core or the browser more than 1.5 GB of private memory. Sites that do not load are retried once and then skipped as network failures (with a `curl` probe in the report); a run where most sites failed this way is reported as inconclusive, not as a browser failure. Options: `--sites`, `--no-build`, `--exe`, limits (`--help`); results go to `target/browse/<date>-<time>/`.
 
 The crates are layered: the JavaScript engine (`crates/js/*`) depends on nothing browser-specific, then the web engine (`crates/engine/*`), the renderer, and the browser application (`apps/browser`). `cargo xtask check-deps` enforces that the JavaScript crates stay independent.
 

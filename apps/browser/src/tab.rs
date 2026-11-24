@@ -911,6 +911,11 @@ impl Tab {
         self.renderer.is_some()
     }
 
+    /// The renderer's OS process id (out-of-process renderers).
+    pub(crate) fn renderer_pid(&self) -> Option<u32> {
+        self.renderer.as_ref().and_then(RendererHandle::pid)
+    }
+
     /// Shuts the renderer down without blocking the caller.
     pub(crate) fn close(mut self) {
         if let Some(r) = self.renderer.take() {
