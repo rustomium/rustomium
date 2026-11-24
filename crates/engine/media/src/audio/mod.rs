@@ -300,14 +300,14 @@ impl AudioService {
     /// Starts the service with `config`. Never fails: without a usable
     /// output device it runs the null sink.
     pub fn start(config: AudioConfig) -> AudioService {
-        #[cfg(all(feature = "cpal", any(windows, target_os = "macos")))]
+        #[cfg(feature = "cpal")]
         if config.sink != SinkChoice::Null {
             match device::open() {
                 Ok(dev) => return AudioService::run(config, dev.format, "device", Some(dev)),
                 Err(e) => eprintln!("rustomium: no audio output device ({e}); audio is muted"),
             }
         }
-        #[cfg(not(all(feature = "cpal", any(windows, target_os = "macos"))))]
+        #[cfg(not(feature = "cpal"))]
         if config.sink == SinkChoice::Device {
             eprintln!("rustomium: this build has no audio output; audio is muted");
         }
@@ -497,7 +497,7 @@ fn null_sink_thread(weak: &Weak<Shared>) {
     }
 }
 
-#[cfg(all(feature = "cpal", any(windows, target_os = "macos")))]
+#[cfg(feature = "cpal")]
 mod device {
     //! The system's default output device through `cpal`.
 
@@ -589,7 +589,7 @@ mod device {
     }
 }
 
-#[cfg(not(all(feature = "cpal", any(windows, target_os = "macos"))))]
+#[cfg(not(feature = "cpal"))]
 mod device {
     //! No device output in this build.
 

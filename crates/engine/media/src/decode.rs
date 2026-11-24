@@ -88,10 +88,7 @@ pub enum AudioCodec {
 
 /// Whether this build decodes `codec`.
 pub fn decodes(codec: AudioCodec) -> bool {
-    match codec {
-        AudioCodec::Opus => cfg!(feature = "native"),
-        _ => true,
-    }
+    cfg!(feature = "native") || !matches!(codec, AudioCodec::Opus)
 }
 
 /// What the media process learns when it opens a resource.

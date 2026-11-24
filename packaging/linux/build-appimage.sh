@@ -82,6 +82,9 @@ fi
 rustup toolchain install >/dev/null
 step "$(rustc --version) (from rust-toolchain.toml)"
 command -v cc >/dev/null || die "a C compiler (cc) is needed: sudo apt install build-essential"
+# Audio output (cpal) links the system's libasound.so.2, present on every
+# desktop distribution; building needs its headers.
+pkg-config --exists alsa 2>/dev/null   || die "the ALSA development files are needed for audio output: sudo apt install libasound2-dev pkg-config"
 
 ZIG_DIR="$TOOLS/zig-x86_64-linux-$ZIG_VERSION"
 if [[ -n "$GLIBC" ]]; then

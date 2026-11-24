@@ -24,11 +24,9 @@ rubato.workspace = true
 # OS decoder probes and (later) the bundled codecs: all FFI is in this crate.
 rustomium-media-native = { workspace = true, optional = true }
 
-# Audio output devices: WASAPI (Windows), CoreAudio (macOS). Not on Linux
-# yet: cpal needs the ALSA development headers (libasound2-dev) to build,
-# which CI and packaging do not install; Linux uses the null sink until they
-# do (docs/design-media.md §15).
-[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+# Audio output devices: WASAPI (Windows), CoreAudio (macOS), ALSA (Linux;
+# PipeWire and PulseAudio through their ALSA plugins). Building on Linux
+# needs the ALSA development headers (`libasound2-dev`, `pkg-config`).
 cpal = { workspace = true, optional = true }
 
 [features]

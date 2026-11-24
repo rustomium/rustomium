@@ -95,7 +95,7 @@ C++ build tools) embeds the icon and version information; without it `build.rs` 
 warning and the executable has no icon.
 
 **Linux** (`build-appimage.sh`): x86_64, `bash`, `curl`, `cc`, `objdump`, `file`, `sha256sum`
-(on Debian: `sudo apt install build-essential curl file`). With `--install-prereqs` the script
+(on Debian: `sudo apt install build-essential curl file libasound2-dev pkg-config`; the ALSA headers are for audio output, which links the system's `libasound.so.2`). With `--install-prereqs` the script
 installs rustup into `~/.cargo` without sudo; `rust-toolchain.toml` selects the toolchain.
 appimagetool and the AppImage runtime are downloaded from the official
 [AppImage/appimagetool](https://github.com/AppImage/appimagetool) and
