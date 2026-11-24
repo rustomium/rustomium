@@ -42,7 +42,11 @@ use crate::{Frame, Resources};
 
 mod features;
 mod forms_input;
+mod media;
 mod page_requests;
+
+pub use media::AUTOPLAY_POLICY_ENV;
+pub(crate) use media::autoplay_unrestricted;
 mod selection_input;
 
 /// Shortest interval between two frames.
@@ -165,6 +169,7 @@ pub fn renderer_main(endpoint: Endpoint<FromRenderer, ToRenderer>) {
     // Cross-process messaging goes through the browser's broker once it
     // says it runs one (`BrokerEvent::Connect`).
     crate::workers::set_broker_sender(sender.clone(), resources.waker.clone());
+    let media_tx = events_tx.clone();
     let Ok(loader) = Loader::new(resources.net.clone(), events_tx) else {
         return;
     };
@@ -187,6 +192,15 @@ pub fn renderer_main(endpoint: Endpoint<FromRenderer, ToRenderer>) {
         }
     };
     let mut renderer = Renderer::new(sender, resources, loader, options);
+    // Media events come on the media process's link; they wake this loop
+    // like any other message.
+    let media_events = std::sync::Mutex::new(media_tx);
+    renderer.media.set_forwarder(std::sync::Arc::new(move |m| {
+        let _ = media_events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .send(Event::Media(m));
+    }));
     renderer.slow_script = Some(slow_script);
     renderer.run(&events);
     crate::stats::print_shutdown();
@@ -269,9 +283,11 @@ struct Renderer {
     /// The browser was told to release this page's images (hidden); the
     /// next frame sends them again.
     images_released: bool,
-    /// The link to this renderer's media process (no media element uses
-    /// it before milestone M1).
+    /// The link to this renderer's media process and the players of its
+    /// media elements.
     media: rustomium_media::MediaClient,
+    /// The current document's media elements.
+    media_state: media::MediaState,
 }
 
 fn keycode(key: &str) -> u32 {
@@ -343,6 +359,7 @@ impl Renderer {
             trim_epoch: None,
             images_released: false,
             media: rustomium_media::MediaClient::new(),
+            media_state: media::MediaState::default(),
         }
     }
 
@@ -525,6 +542,7 @@ impl Renderer {
             // a page that keeps posting messages keep this loop draining
             // its own wake-ups forever).
             Event::Storage => {}
+            Event::Media(msg) => self.media_event(msg),
         }
         true
     }
@@ -683,7 +701,7 @@ impl Renderer {
                 self.call_bridge_hook(None, "hostMessage", &[InitValue::Str(data)]);
             }
             ToRenderer::Broker(event) => crate::workers::broker_event(event),
-            ToRenderer::Media(reply) => self.media.reply(&reply),
+            ToRenderer::Media(reply) => self.media_reply(&reply),
         }
     }
 
@@ -905,7 +923,9 @@ impl Renderer {
 
     fn activate(&mut self) {
         if let Some(doc) = self.doc.as_ref() {
-            doc.outbox.borrow_mut().activation = Some(Instant::now());
+            let mut out = doc.outbox.borrow_mut();
+            out.activation = Some(Instant::now());
+            out.sticky_activation = true;
         }
     }
 
@@ -1387,7 +1407,8 @@ impl Renderer {
         self.trim_full = false;
         self.trim_epoch = None;
         self.images_released = false;
-        // Web fonts belong to the previous document.
+        // Web fonts and media players belong to the previous document.
+        self.media_new_document();
         self.doc = None;
         self.fonts.borrow_mut().clear_web_fonts();
         self.doc = Some(doc);
@@ -1536,6 +1557,7 @@ impl Renderer {
             self.send(FromRenderer::SetClipboard { text, html });
         }
         self.send_page_requests();
+        self.send_media();
         for id in reads {
             self.send(FromRenderer::ReadClipboard { id });
         }

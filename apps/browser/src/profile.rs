@@ -659,6 +659,28 @@ pub(crate) fn internal_page(url: &str) -> Option<Internal> {
             settings_redirect(message)
         }
         ("settings", "permissions") => {
+            if let Some(site) = pages::query_param(url, "allow-autoplay") {
+                // A site the user typed: its origin (a bare host means
+                // https).
+                let site = site.trim();
+                let parsed = rustomium_url::Url::parse(site)
+                    .or_else(|_| rustomium_url::Url::parse(&format!("https://{site}")))
+                    .ok()
+                    .filter(|u| matches!(u.scheme(), "http" | "https"));
+                let message = match parsed {
+                    Some(u) => {
+                        let origin = u.origin().ascii_serialization();
+                        lock(&d.prefs)
+                            .values
+                            .set_permission(&origin, "autoplay", Some("granted"));
+                        let _ = lock(&d.prefs).save();
+                        PERMISSIONS_VERSION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                        "Sound allowed for the site"
+                    }
+                    None => "Enter a site address such as https://example.com",
+                };
+                return Some(settings_redirect(message));
+            }
             if let Some(origin) = pages::query_param(url, "reset") {
                 lock(&d.prefs).values.reset_permissions(&origin);
                 let _ = lock(&d.prefs).save();

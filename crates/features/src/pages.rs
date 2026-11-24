@@ -257,14 +257,22 @@ fn checked(on: bool) -> &'static str {
     if on { " checked" } else { "" }
 }
 
+/// The form that allows a site to play media with sound without a user
+/// gesture (autoplay, D13).
+const ALLOW_AUTOPLAY_FORM: &str = "<form action=\"rustomium://settings/permissions\">\
+<p>Sites play media with sound only after you interact with them. \
+<label>Always allow sound for <input name=allow-autoplay placeholder=\"https://example.com\" size=30></label> \
+<button>Allow</button></p></form>";
+
 /// The site settings section: each origin's decisions with a Reset link.
 fn site_settings_html(list: &[(String, String, String)]) -> String {
     let mut out = String::from("<h2>Site settings</h2>");
     if list.is_empty() {
         out.push_str(
-            "<p class=muted>No site has been allowed or blocked notifications or \
-             pop-ups. Sites ask when they need them.</p>",
+            "<p class=muted>No site has been allowed or blocked notifications, \
+             pop-ups or sound. Sites ask when they need them.</p>",
         );
+        out.push_str(ALLOW_AUTOPLAY_FORM);
         return out;
     }
     out.push_str(
@@ -275,6 +283,7 @@ fn site_settings_html(list: &[(String, String, String)]) -> String {
         let label = match name.as_str() {
             "notifications" => "Notifications",
             "popups" => "Pop-ups and redirects",
+            "autoplay" => "Sound (autoplay)",
             other => other,
         };
         let setting = if state == "granted" {
@@ -297,6 +306,7 @@ fn site_settings_html(list: &[(String, String, String)]) -> String {
         ));
     }
     out.push_str("</table>");
+    out.push_str(ALLOW_AUTOPLAY_FORM);
     out
 }
 

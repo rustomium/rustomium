@@ -14,6 +14,7 @@
 use std::cell::RefCell;
 use std::time::Instant;
 
+use rustomium_bindings::media::MediaControl;
 use rustomium_dom::forms::TextSelection;
 use rustomium_dom::{Dom, NodeId};
 use rustomium_forms::number::{parse_valid_float, serialize_float};
@@ -702,6 +703,19 @@ impl Renderer {
                     doc.engine.borrow_mut().forms.drag = Some(Drag::Range(target, start));
                 }
             }
+            Widget::MediaControls => {
+                let Some(c) = self.forms_content_box(target) else {
+                    return;
+                };
+                let part = widget::media_part_at(c.width, c.height, x - c.x, y - c.y);
+                let action = match part {
+                    Some(widget::MediaPart::PlayPause) => MediaControl::Toggle,
+                    Some(widget::MediaPart::Seek(f)) => MediaControl::SeekFraction(f),
+                    Some(widget::MediaPart::Mute) => MediaControl::Mute,
+                    None => return,
+                };
+                self.media_control(target, action);
+            }
             Widget::Select => self.forms_open_popup(target),
             Widget::ListBox => {
                 let Some(c) = self.forms_content_box(target) else {
@@ -1280,8 +1294,34 @@ impl Renderer {
                 }
                 true
             }
+            Widget::MediaControls => {
+                let action = match key {
+                    " " | "Enter" | "k" => MediaControl::Toggle,
+                    "ArrowLeft" => MediaControl::SeekBy(-5.0),
+                    "ArrowRight" => MediaControl::SeekBy(5.0),
+                    "ArrowUp" => MediaControl::VolumeBy(0.1),
+                    "ArrowDown" => MediaControl::VolumeBy(-0.1),
+                    "Home" => MediaControl::SeekFraction(0.0),
+                    "End" => MediaControl::SeekFraction(1.0),
+                    "m" => MediaControl::Mute,
+                    _ => return false,
+                };
+                self.media_control(el, action);
+                true
+            }
             Widget::Progress | Widget::Meter => false,
         }
+    }
+
+    /// Runs an action of `<audio controls>` (a user gesture).
+    fn media_control(&mut self, el: NodeId, action: MediaControl) {
+        if let Some(doc) = self.doc.as_mut() {
+            doc.with_page(|p| p.media_control(el, action));
+            doc.dirty = true;
+            doc.next_render_at = Instant::now();
+            doc.after_script();
+        }
+        self.process_outbox();
     }
 
     /// Caret blink and bubble expiry deadlines.

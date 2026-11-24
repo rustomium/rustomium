@@ -12,13 +12,22 @@
 //! | 16 | capacity (frames) | browser |
 //! | 24 | frames written so far (`u64`) | producer |
 //! | 32 | frames read so far (`u64`) | consumer |
-//! | 40 | flags (bit 0: end of stream) | producer |
+//! | 40 | flags (bit 0: end of stream, bit 1: hold) | producer |
+//! | 44 | gain (`f32`, 0–1) | producer |
+//! | 48 | discard up to this frame (`u64`) | producer |
 //! | 64 | interleaved `f32` samples, `capacity × channels` | producer |
 //!
 //! The consumer never trusts the ring's geometry: it keeps the layout it
 //! created the ring with and its own read position, and only reads the
 //! producer's write position, which it bounds (a position more than one
 //! ring ahead is an overrun: the consumer skips to the newest data).
+//!
+//! The producer controls playback without waiting for the ring to drain:
+//! **hold** makes the consumer read nothing (a paused player keeps its
+//! queued audio for when it resumes), **gain** is applied by the mixer (so
+//! `volume` changes are heard at once), and **discard** skips queued
+//! frames (a seek). The consumer's read position is the audio clock: the
+//! producer maps it back to media time.
 
 use std::io;
 use std::sync::atomic::{Ordering, fence};
@@ -31,7 +40,7 @@ use super::{RingError, put_u32, u32_at, u64_at};
 /// `PCM1`.
 pub const MAGIC: u32 = u32::from_le_bytes(*b"PCM1");
 /// The layout version.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// Bytes before the samples.
 pub const HEADER_SIZE: usize = 64;
 /// Most channels a stream may have.
@@ -50,7 +59,10 @@ const CAPACITY_AT: usize = 16;
 const WRITE_AT: usize = 24;
 const READ_AT: usize = 32;
 const FLAGS_AT: usize = 40;
+const GAIN_AT: usize = 44;
+const DISCARD_AT: usize = 48;
 const FLAG_END: u32 = 1;
+const FLAG_HOLD: u32 = 2;
 
 /// Sample rate and channel count of a stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -140,6 +152,7 @@ impl PcmLayout {
         put_u32(&mut h, CHANNELS_AT, self.format.channels);
         put_u32(&mut h, RATE_AT, self.format.sample_rate);
         put_u32(&mut h, CAPACITY_AT, self.capacity);
+        put_u32(&mut h, GAIN_AT, 1.0f32.to_bits());
         h
     }
 
@@ -173,6 +186,7 @@ pub struct PcmRingWriter {
     shm: SharedMemory,
     layout: PcmLayout,
     written: u64,
+    flags: u32,
     bytes: Vec<u8>,
 }
 
@@ -183,10 +197,59 @@ impl PcmRingWriter {
         let layout = PcmLayout::parse(&header, shm.len())?;
         Ok(PcmRingWriter {
             written: u64_at(&header, WRITE_AT),
+            flags: u32_at(&header, FLAGS_AT),
             shm,
             layout,
             bytes: Vec::new(),
         })
+    }
+
+    /// Frames written so far (the next frame's index).
+    pub fn written(&self) -> u64 {
+        self.written
+    }
+
+    /// Frames the consumer has read so far: the audio clock (frames
+    /// handed to the mixer). Never more than [`PcmRingWriter::written`].
+    pub fn consumed(&self) -> u64 {
+        fence(Ordering::Acquire);
+        // A consumer position past ours is impossible; a torn value is
+        // clamped.
+        read_u64(&self.shm, READ_AT).min(self.written)
+    }
+
+    fn set_flag(&mut self, flag: u32, on: bool) {
+        if on {
+            self.flags |= flag;
+        } else {
+            self.flags &= !flag;
+        }
+        fence(Ordering::Release);
+        let _ = self.shm.write(FLAGS_AT, &self.flags.to_le_bytes());
+    }
+
+    /// Holds (`true`) or releases the stream: while held the consumer
+    /// reads nothing and counts no underruns (a paused player).
+    pub fn set_hold(&mut self, hold: bool) {
+        self.set_flag(FLAG_HOLD, hold);
+    }
+
+    /// The gain the mixer applies (`volume`, 0 when muted).
+    pub fn set_gain(&mut self, gain: f32) {
+        let gain = if gain.is_finite() {
+            gain.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let _ = self.shm.write(GAIN_AT, &gain.to_bits().to_le_bytes());
+    }
+
+    /// Discards every frame written so far that the consumer has not read
+    /// yet (a seek); returns the index the next written frame gets.
+    pub fn discard_queued(&mut self) -> u64 {
+        fence(Ordering::Release);
+        let _ = self.shm.write(DISCARD_AT, &self.written.to_le_bytes());
+        self.written
     }
 
     /// The ring's geometry.
@@ -234,9 +297,14 @@ impl PcmRingWriter {
     }
 
     /// Marks the end of the stream (the consumer drains, then reports it).
-    pub fn end_of_stream(&self) {
-        fence(Ordering::Release);
-        let _ = self.shm.write(FLAGS_AT, &FLAG_END.to_le_bytes());
+    pub fn end_of_stream(&mut self) {
+        self.set_flag(FLAG_END, true);
+    }
+
+    /// Clears the end-of-stream mark (more data follows: a seek or a loop
+    /// after the end).
+    pub fn resume_stream(&mut self) {
+        self.set_flag(FLAG_END, false);
     }
 }
 
@@ -279,28 +347,58 @@ impl PcmRingReader {
         self.overruns
     }
 
-    /// Frames ready to read.
+    fn flags(&self) -> u32 {
+        let mut b = [0u8; 4];
+        let _ = self.shm.read_into(FLAGS_AT, &mut b);
+        u32::from_le_bytes(b)
+    }
+
+    /// Frames ready to read (0 while the producer holds the stream).
     pub fn available(&mut self) -> usize {
         let written = read_u64(&self.shm, WRITE_AT);
         fence(Ordering::Acquire);
         let capacity = u64::from(self.layout.capacity);
-        let ahead = written.wrapping_sub(self.read);
-        if ahead > capacity {
+        if written.wrapping_sub(self.read) > capacity {
             // Overrun, or a position going backwards: resynchronize on the
             // newest ring's worth of data.
             self.overruns += 1;
             self.read = written.wrapping_sub(capacity);
-            return capacity as usize;
         }
-        ahead as usize
+        let ahead = written.wrapping_sub(self.read);
+        // Frames the producer discarded (a seek) are skipped, within what
+        // was written.
+        let skip = read_u64(&self.shm, DISCARD_AT).wrapping_sub(self.read);
+        if skip > 0 && skip <= ahead {
+            self.read = self.read.wrapping_add(skip);
+            let _ = self.shm.write(READ_AT, &self.read.to_le_bytes());
+        }
+        if self.held() {
+            return 0;
+        }
+        written.wrapping_sub(self.read).min(capacity) as usize
+    }
+
+    /// Whether the producer holds the stream (paused).
+    pub fn held(&self) -> bool {
+        self.flags() & FLAG_HOLD != 0
+    }
+
+    /// The producer's gain for this stream, 0–1.
+    pub fn gain(&self) -> f32 {
+        let mut b = [0u8; 4];
+        let _ = self.shm.read_into(GAIN_AT, &mut b);
+        let g = f32::from_bits(u32::from_le_bytes(b));
+        if g.is_finite() {
+            g.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
     }
 
     /// Whether the producer marked the end of the stream and everything
     /// was read.
     pub fn ended(&mut self) -> bool {
-        let mut b = [0u8; 4];
-        let _ = self.shm.read_into(FLAGS_AT, &mut b);
-        u32::from_le_bytes(b) & FLAG_END != 0 && self.available() == 0
+        self.flags() & FLAG_END != 0 && self.available() == 0
     }
 
     /// Reads up to `out.len() / channels` frames (interleaved) into `out`;
@@ -436,6 +534,42 @@ mod tests {
     }
 
     #[test]
+    fn hold_gain_and_discard() {
+        let layout = PcmLayout::new(stereo(), 16).unwrap();
+        let (shm, mut reader) = create(layout).unwrap();
+        let mut writer = PcmRingWriter::open(shm.clone()).unwrap();
+        assert_eq!(reader.gain(), 1.0);
+        writer.set_gain(0.25);
+        assert_eq!(reader.gain(), 0.25);
+        writer.set_gain(f32::NAN);
+        assert_eq!(reader.gain(), 0.0);
+        shm.write(GAIN_AT, &7.5f32.to_bits().to_le_bytes()).unwrap();
+        assert_eq!(reader.gain(), 1.0);
+        assert_eq!(writer.write(&[0.5; 8]), 4);
+        writer.set_hold(true);
+        let mut out = [0f32; 32];
+        assert_eq!(reader.read(&mut out), 0);
+        assert!(!reader.ended());
+        writer.set_hold(false);
+        assert_eq!(reader.read(&mut out[..2]), 1);
+        assert_eq!(writer.consumed(), 1);
+        // A seek discards the three queued frames.
+        assert_eq!(writer.discard_queued(), 4);
+        assert_eq!(writer.write(&[0.75; 4]), 2);
+        assert_eq!(reader.read(&mut out), 2);
+        assert_eq!(out[0], 0.75);
+        assert_eq!(writer.consumed(), 6);
+        writer.end_of_stream();
+        assert!(reader.ended());
+        writer.resume_stream();
+        assert!(!reader.ended());
+        // A hostile discard position far ahead is ignored.
+        shm.write(DISCARD_AT, &u64::MAX.to_le_bytes()).unwrap();
+        writer.write(&[0.1; 2]);
+        assert_eq!(reader.read(&mut out), 1);
+    }
+
+    #[test]
     fn headers_are_validated() {
         let layout = PcmLayout::new(stereo(), 100).unwrap();
         let good = layout.header();
@@ -450,7 +584,7 @@ mod tests {
             PcmLayout::parse(&h, usize::MAX)
         };
         assert_eq!(with(0, 0), Err(RingError::Magic));
-        assert_eq!(with(4, 2), Err(RingError::Version));
+        assert_eq!(with(4, 1), Err(RingError::Version));
         assert_eq!(with(CHANNELS_AT, 0), Err(RingError::Field("channels")));
         assert_eq!(with(CHANNELS_AT, 9), Err(RingError::Field("channels")));
         assert_eq!(with(RATE_AT, 1), Err(RingError::Field("sample rate")));

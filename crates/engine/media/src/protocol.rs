@@ -250,17 +250,73 @@ pub enum CorsMode {
     UseCredentials,
 }
 
+/// The `preload` state of a media element
+/// (<https://html.spec.whatwg.org/#attr-media-preload>).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Preload {
+    /// `none`: fetch nothing until playback is asked for.
+    None,
+    /// `metadata`: fetch the metadata and a little data, then suspend.
+    #[default]
+    Metadata,
+    /// `auto` (or `""`): download as much as is useful.
+    Auto,
+}
+
+impl Preload {
+    /// Parses the attribute value (`None`: attribute absent; HTML's
+    /// missing and invalid value default is `metadata`, as in Chrome and
+    /// Firefox).
+    pub fn parse(value: Option<&str>) -> Preload {
+        match value.map(|v| v.trim().to_ascii_lowercase()) {
+            Some(v) if v == "none" => Preload::None,
+            Some(v) if v.is_empty() || v == "auto" => Preload::Auto,
+            _ => Preload::Metadata,
+        }
+    }
+
+    /// The IDL value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Preload::None => "none",
+            Preload::Metadata => "metadata",
+            Preload::Auto => "auto",
+        }
+    }
+}
+
 /// Commands of a renderer's media element for its player.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum RendererToMedia {
-    /// Load `url` (the resource selection algorithm's choice).
+    /// Load `url` (the resource selection algorithm's candidate); replaces
+    /// whatever the player had. Events carry `load` so the renderer can
+    /// drop those of an earlier load.
     Load {
         /// The player.
         key: PlayerKey,
-        /// Absolute URL (`http`, `https`, `data`, `blob` later).
+        /// Identifies this load in the player's events.
+        load: u64,
+        /// Absolute URL (`http`, `https`, `data`).
         url: String,
         /// The element's `crossorigin` state.
         cors: CorsMode,
+        /// The document's origin (ASCII serialization; empty: opaque).
+        origin: String,
+        /// The `Referer` to send.
+        referrer: Option<String>,
+        /// How much to fetch before playback is asked for.
+        preload: Preload,
+        /// The element is a `<video>`: a resource with a video track fails
+        /// until video decoding exists (M2).
+        video: bool,
+        /// Play once enough data is there (autoplay, or `play()` before the
+        /// load).
+        play: bool,
+    },
+    /// Forget the resource (the element was emptied).
+    Reset {
+        /// The player.
+        key: PlayerKey,
     },
     /// `play()` (after the autoplay policy allowed it).
     Play {
@@ -297,6 +353,20 @@ pub enum RendererToMedia {
         /// Keep the pitch when not 1.
         preserves_pitch: bool,
     },
+    /// The `preload` attribute changed.
+    SetPreload {
+        /// The player.
+        key: PlayerKey,
+        /// The new state.
+        preload: Preload,
+    },
+    /// The `loop` attribute changed.
+    SetLoop {
+        /// The player.
+        key: PlayerKey,
+        /// Loop at the end.
+        looping: bool,
+    },
 }
 
 impl RendererToMedia {
@@ -304,11 +374,14 @@ impl RendererToMedia {
     pub fn key(&self) -> PlayerKey {
         match self {
             RendererToMedia::Load { key, .. }
+            | RendererToMedia::Reset { key }
             | RendererToMedia::Play { key }
             | RendererToMedia::Pause { key }
             | RendererToMedia::Seek { key, .. }
             | RendererToMedia::SetVolume { key, .. }
-            | RendererToMedia::SetRate { key, .. } => *key,
+            | RendererToMedia::SetRate { key, .. }
+            | RendererToMedia::SetPreload { key, .. }
+            | RendererToMedia::SetLoop { key, .. } => *key,
         }
     }
 }
@@ -316,8 +389,18 @@ impl RendererToMedia {
 impl Validate for RendererToMedia {
     fn validate(&self) -> Result<(), ValidationError> {
         match self {
-            RendererToMedia::Load { url, .. } => {
+            RendererToMedia::Load {
+                url,
+                origin,
+                referrer,
+                ..
+            } => {
                 check(url.len() <= MAX_MEDIA_URL, "URL too long")?;
+                check(origin.len() <= MAX_MEDIA_URL, "origin too long")?;
+                check(
+                    referrer.as_ref().is_none_or(|r| r.len() <= MAX_MEDIA_URL),
+                    "referrer too long",
+                )?;
                 let parsed = rustomium_url::Url::parse(url)
                     .map_err(|_| ValidationError::new("invalid URL"))?;
                 check(
@@ -325,7 +408,11 @@ impl Validate for RendererToMedia {
                     "unsupported media URL scheme",
                 )
             }
-            RendererToMedia::Play { .. } | RendererToMedia::Pause { .. } => Ok(()),
+            RendererToMedia::Reset { .. }
+            | RendererToMedia::Play { .. }
+            | RendererToMedia::Pause { .. }
+            | RendererToMedia::SetPreload { .. }
+            | RendererToMedia::SetLoop { .. } => Ok(()),
             RendererToMedia::Seek { seconds, .. } => {
                 check(seconds.is_finite() && *seconds >= 0.0, "bad seek time")
             }
@@ -340,9 +427,8 @@ impl Validate for RendererToMedia {
     }
 }
 
-/// `HTMLMediaElement.networkState`-relevant player states and readiness
-/// (<https://html.spec.whatwg.org/#ready-states>).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// `HTMLMediaElement.readyState` (<https://html.spec.whatwg.org/#ready-states>).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ReadyState {
     /// `HAVE_NOTHING`.
     Nothing,
@@ -354,6 +440,19 @@ pub enum ReadyState {
     FutureData,
     /// `HAVE_ENOUGH_DATA`.
     EnoughData,
+}
+
+impl ReadyState {
+    /// The DOM value.
+    pub fn dom_value(self) -> u16 {
+        match self {
+            ReadyState::Nothing => 0,
+            ReadyState::Metadata => 1,
+            ReadyState::CurrentData => 2,
+            ReadyState::FutureData => 3,
+            ReadyState::EnoughData => 4,
+        }
+    }
 }
 
 /// `MediaError.code` (<https://html.spec.whatwg.org/#mediaerror>).
@@ -381,48 +480,125 @@ impl MediaErrorCode {
     }
 }
 
-/// Element state and events from a player.
+/// What the download is doing (for `progress`, `suspend`, `stalled` and
+/// `networkState`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum NetworkActivity {
+    /// Bytes are arriving (`progress`).
+    Progress,
+    /// Paused: enough is buffered, or `preload` says so (`suspend`).
+    Suspended,
+    /// Waiting for data that does not come (`stalled`).
+    Stalled,
+    /// The whole resource is downloaded.
+    Complete,
+}
+
+/// Most ranges a `Buffered` event may list.
+pub const MAX_RANGES: usize = 64;
+
+/// One event of a player.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum MediaToRenderer {
+pub enum PlayerEvent {
     /// Duration and tracks are known.
     Metadata {
-        /// The player.
-        key: PlayerKey,
-        /// Duration in seconds (`f64::INFINITY` for live streams).
+        /// Duration in seconds (`f64::INFINITY`: unknown or live).
         duration: f64,
-        /// It has an audio track.
-        audio: bool,
+        /// The media can be seeked anywhere in [0, duration].
+        seekable: bool,
         /// Video size, if it has a video track.
         video: Option<(u32, u32)>,
     },
     /// The ready state changed.
-    ReadyState {
-        /// The player.
-        key: PlayerKey,
-        /// The new state.
-        state: ReadyState,
-    },
-    /// The playback position (`timeupdate`, at most 4 Hz).
+    ReadyState(ReadyState),
+    /// The playback position (`timeupdate`; at most 4 Hz while playing).
     Time {
-        /// The player.
-        key: PlayerKey,
+        /// Seconds.
+        seconds: f64,
+        /// The position advances (playing, not waiting).
+        advancing: bool,
+    },
+    /// A seek finished at `seconds`.
+    Seeked {
         /// Seconds.
         seconds: f64,
     },
+    /// Playback wrapped around to the start (`loop`).
+    Looped,
     /// Playback reached the end.
-    Ended {
-        /// The player.
-        key: PlayerKey,
-    },
+    Ended,
+    /// What the download does.
+    Network(NetworkActivity),
+    /// Buffered time ranges (sorted, disjoint, in seconds).
+    Buffered(Vec<(f64, f64)>),
+    /// The duration changed (it was unknown and the end was found).
+    Duration(f64),
     /// Loading or decoding failed.
     Error {
-        /// The player.
-        key: PlayerKey,
         /// The `MediaError` code.
         code: MediaErrorCode,
         /// `MediaError.message`.
         message: String,
     },
+}
+
+/// An event of player `key` for its load `load`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MediaToRenderer {
+    /// The player.
+    pub key: PlayerKey,
+    /// The [`RendererToMedia::Load`] the event belongs to (0: none).
+    pub load: u64,
+    /// The event.
+    pub event: PlayerEvent,
+}
+
+fn time_ok(t: f64) -> bool {
+    t.is_finite() && t >= 0.0
+}
+
+impl Validate for MediaToRenderer {
+    fn validate(&self) -> Result<(), ValidationError> {
+        match &self.event {
+            PlayerEvent::Metadata {
+                duration, video, ..
+            } => {
+                check(
+                    time_ok(*duration) || *duration == f64::INFINITY,
+                    "bad duration",
+                )?;
+                check(
+                    video.is_none_or(|(w, h)| {
+                        (1..=MAX_SIDE).contains(&w) && (1..=MAX_SIDE).contains(&h)
+                    }),
+                    "bad video size",
+                )
+            }
+            PlayerEvent::Duration(d) => check(time_ok(*d) || *d == f64::INFINITY, "bad duration"),
+            PlayerEvent::Time { seconds, .. } | PlayerEvent::Seeked { seconds } => {
+                check(time_ok(*seconds), "bad time")
+            }
+            PlayerEvent::Buffered(ranges) => {
+                check(ranges.len() <= MAX_RANGES, "too many ranges")?;
+                let mut last = 0.0;
+                for &(a, b) in ranges {
+                    check(
+                        time_ok(a) && time_ok(b) && a <= b && a >= last,
+                        "bad ranges",
+                    )?;
+                    last = b;
+                }
+                Ok(())
+            }
+            PlayerEvent::Error { message, .. } => {
+                check(message.len() <= MAX_MESSAGE, "error message too long")
+            }
+            PlayerEvent::ReadyState(_)
+            | PlayerEvent::Looped
+            | PlayerEvent::Ended
+            | PlayerEvent::Network(_) => Ok(()),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -434,8 +610,14 @@ mod tests {
         let key = PlayerKey(1);
         let load = |url: &str| RendererToMedia::Load {
             key,
+            load: 1,
             url: url.into(),
             cors: CorsMode::NoCors,
+            origin: "https://example.com".into(),
+            referrer: None,
+            preload: Preload::Auto,
+            video: false,
+            play: false,
         };
         assert!(load("https://example.com/a.mp3").validate().is_ok());
         assert!(load("data:audio/wav;base64,AAAA").validate().is_ok());
@@ -525,5 +707,61 @@ mod tests {
         };
         assert_eq!(decode::<FromMedia>(&encode(&m).unwrap()).unwrap(), m);
         assert_eq!(MediaErrorCode::SrcNotSupported.dom_code(), 4);
+    }
+
+    #[test]
+    fn player_events_are_validated() {
+        let ev = |event| MediaToRenderer {
+            key: PlayerKey(1),
+            load: 1,
+            event,
+        };
+        assert!(
+            ev(PlayerEvent::Time {
+                seconds: 1.0,
+                advancing: true
+            })
+            .validate()
+            .is_ok()
+        );
+        assert!(
+            ev(PlayerEvent::Time {
+                seconds: f64::NAN,
+                advancing: true
+            })
+            .validate()
+            .is_err()
+        );
+        assert!(ev(PlayerEvent::Duration(f64::INFINITY)).validate().is_ok());
+        assert!(ev(PlayerEvent::Duration(-1.0)).validate().is_err());
+        assert!(
+            ev(PlayerEvent::Buffered(vec![(0.0, 1.0), (2.0, 3.0)]))
+                .validate()
+                .is_ok()
+        );
+        assert!(
+            ev(PlayerEvent::Buffered(vec![(2.0, 3.0), (0.0, 1.0)]))
+                .validate()
+                .is_err()
+        );
+        assert!(
+            ev(PlayerEvent::Buffered(vec![(0.0, 1.0); MAX_RANGES + 1]))
+                .validate()
+                .is_err()
+        );
+        assert!(
+            ev(PlayerEvent::Metadata {
+                duration: 2.0,
+                seekable: true,
+                video: Some((0, 4))
+            })
+            .validate()
+            .is_err()
+        );
+        assert_eq!(Preload::parse(None), Preload::Metadata);
+        assert_eq!(Preload::parse(Some("")), Preload::Auto);
+        assert_eq!(Preload::parse(Some("NONE")), Preload::None);
+        assert_eq!(Preload::parse(Some("bogus")), Preload::Metadata);
+        assert_eq!(ReadyState::EnoughData.dom_value(), 4);
     }
 }

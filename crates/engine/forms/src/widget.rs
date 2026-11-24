@@ -53,6 +53,9 @@ pub enum Widget {
     Progress,
     /// `<meter>`.
     Meter,
+    /// The controls of `<audio controls>`: play/pause, time, seek bar,
+    /// mute.
+    MediaControls,
 }
 
 impl Widget {
@@ -88,6 +91,7 @@ pub fn widget_for(dom: &Dom, el: NodeId) -> Option<Widget> {
         _ => match html_name(dom, el)? {
             "progress" => Widget::Progress,
             "meter" => Widget::Meter,
+            "audio" if dom.has_attribute(el, "controls") => Widget::MediaControls,
             _ => return None,
         },
     })
@@ -318,7 +322,223 @@ pub fn measure(
             height: em,
             baseline: None,
         },
+        Widget::MediaControls => Measure {
+            width: MEDIA_WIDTH,
+            height: MEDIA_HEIGHT,
+            baseline: None,
+        },
     }
+}
+
+// ------------------------------------------------------------ media controls
+
+/// Natural size of `<audio controls>`.
+pub const MEDIA_WIDTH: f32 = 300.0;
+/// Natural height of `<audio controls>`.
+pub const MEDIA_HEIGHT: f32 = 40.0;
+
+/// A part of the media controls.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MediaPart {
+    /// The play/pause button.
+    PlayPause,
+    /// The seek bar, at this fraction of the duration (0–1).
+    Seek(f64),
+    /// The mute button.
+    Mute,
+}
+
+/// Where the parts of the controls are, inside `content`: (play/pause,
+/// time label, seek bar, mute).
+pub fn media_layout(content: Rect) -> (Rect, Rect, Rect, Rect) {
+    let h = content.height();
+    let cy = content.y0 + h / 2.0;
+    let button = 28.0f32.min(h);
+    let play = Rect::new(
+        content.x0 + 6.0,
+        cy - button / 2.0,
+        content.x0 + 6.0 + button,
+        cy + button / 2.0,
+    );
+    let mute = Rect::new(
+        content.x1 - 6.0 - button,
+        cy - button / 2.0,
+        content.x1 - 6.0,
+        cy + button / 2.0,
+    );
+    let time_w = 84.0f32.min((mute.x0 - play.x1 - 8.0).max(0.0));
+    let time = Rect::new(
+        play.x1 + 6.0,
+        content.y0,
+        play.x1 + 6.0 + time_w,
+        content.y1,
+    );
+    let seek = Rect::new(
+        time.x1 + 4.0,
+        cy - 8.0,
+        (mute.x0 - 8.0).max(time.x1 + 4.0),
+        cy + 8.0,
+    );
+    (play, time, seek, mute)
+}
+
+/// The part of the controls at (`x`, `y`) relative to the content box of
+/// size `w` × `h`.
+pub fn media_part_at(w: f32, h: f32, x: f32, y: f32) -> Option<MediaPart> {
+    let (play, _, seek, mute) = media_layout(Rect::new(0.0, 0.0, w, h));
+    let inside = |r: Rect| x >= r.x0 && x <= r.x1 && y >= r.y0 - 6.0 && y <= r.y1 + 6.0;
+    if inside(play) {
+        Some(MediaPart::PlayPause)
+    } else if inside(mute) {
+        Some(MediaPart::Mute)
+    } else if inside(seek) && seek.width() > 0.0 {
+        Some(MediaPart::Seek(f64::from(
+            ((x - seek.x0) / seek.width()).clamp(0.0, 1.0),
+        )))
+    } else {
+        None
+    }
+}
+
+/// `m:ss` (or `h:mm:ss`) for a time in seconds; `--:--` when unknown.
+pub fn media_time(seconds: f64) -> String {
+    if !seconds.is_finite() || seconds < 0.0 {
+        return "--:--".into();
+    }
+    let s = seconds.floor() as u64;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_media_controls(
+    dom: &Dom,
+    el: NodeId,
+    style: &ComputedValues,
+    content: Rect,
+    pal: &Palette,
+    focused: bool,
+    fonts: &mut FontContext,
+    list: &mut DisplayList,
+) {
+    let ui = dom
+        .control_state(el)
+        .and_then(|s| s.media)
+        .unwrap_or(rustomium_dom::forms::MediaUi {
+            paused: true,
+            duration: f64::NAN,
+            volume: 1.0,
+            ..Default::default()
+        });
+    let text = color(style.color);
+    let bar = Shape::RoundedRect(
+        content,
+        CornerRadii::uniform(content.height().min(40.0) / 2.0),
+    );
+    list.fill(bar.clone(), pal.track);
+    if focused {
+        list.stroke(bar, pal.accent, StrokeStyle::new(2.0));
+    }
+    let (play, time, seek, mute) = media_layout(content);
+    let fg = if ui.error { text.with_alpha(0.4) } else { text };
+    // Play (a triangle) or pause (two bars).
+    let c = play.center();
+    let r = play.width().min(play.height()) / 2.0;
+    if ui.paused {
+        let mut path = Path::new();
+        path.move_to(c.x - r * 0.35, c.y - r * 0.5);
+        path.line_to(c.x + r * 0.55, c.y);
+        path.line_to(c.x - r * 0.35, c.y + r * 0.5);
+        path.close();
+        list.fill(Shape::Path(path), fg);
+    } else {
+        for dx in [-0.3f32, 0.3] {
+            let x = c.x + dx * r;
+            list.fill_rect(
+                Rect::new(x - r * 0.12, c.y - r * 0.45, x + r * 0.12, c.y + r * 0.45),
+                fg,
+            );
+        }
+    }
+    // "0:12 / 1:05".
+    let f = font_info(style, fonts);
+    let label = format!(
+        "{} / {}",
+        media_time(ui.current_time),
+        media_time(ui.duration)
+    );
+    let shaped = fonts.shape_truncated(&label, &f.style, time.width().max(1.0));
+    let y = time.y0 + (time.height() - (f.ascent + f.descent)) / 2.0 + f.ascent;
+    list.push_clip(Shape::Rect(time));
+    list.text(&shaped, Point::new(time.x0, y), fg);
+    list.pop();
+    // The seek bar: buffered, then played.
+    if seek.width() > 4.0 {
+        let cy = seek.center().y;
+        let track = Rect::new(seek.x0, cy - 2.0, seek.x1, cy + 2.0);
+        let rad = CornerRadii::uniform(2.0);
+        list.fill(Shape::RoundedRect(track, rad), pal.border.with_alpha(0.35));
+        if ui.duration.is_finite() && ui.duration > 0.0 {
+            let frac = |t: f64| (t / ui.duration).clamp(0.0, 1.0) as f32;
+            let b = Rect::new(
+                track.x0,
+                track.y0,
+                track.x0 + track.width() * frac(ui.buffered_end),
+                track.y1,
+            );
+            list.fill(Shape::RoundedRect(b, rad), pal.border.with_alpha(0.6));
+            let px = track.x0 + track.width() * frac(ui.current_time);
+            let p = Rect::new(track.x0, track.y0, px, track.y1);
+            list.fill(Shape::RoundedRect(p, rad), pal.accent);
+            list.fill(
+                Shape::Ellipse(Rect::new(px - 5.0, cy - 5.0, px + 5.0, cy + 5.0)),
+                pal.accent,
+            );
+        }
+    }
+    // The speaker, crossed when muted.
+    let mc = mute.center();
+    let s = mute.width().min(mute.height()) / 20.0;
+    let pt = |x: f32, y: f32| (mc.x + (x - 10.0) * s, mc.y + (y - 10.0) * s);
+    let mut body = Path::new();
+    for (i, (x, y)) in [
+        (4.0, 8.0),
+        (7.0, 8.0),
+        (10.5, 5.0),
+        (10.5, 15.0),
+        (7.0, 12.0),
+        (4.0, 12.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (x, y) = pt(x, y);
+        if i == 0 {
+            body.move_to(x, y);
+        } else {
+            body.line_to(x, y);
+        }
+    }
+    body.close();
+    list.fill(Shape::Path(body), fg);
+    let mut marks = Path::new();
+    if ui.muted || ui.volume == 0.0 {
+        for ((x0, y0), (x1, y1)) in [((12.5, 7.5), (16.5, 12.5)), ((16.5, 7.5), (12.5, 12.5))] {
+            let (a, b) = pt(x0, y0);
+            let (c2, d) = pt(x1, y1);
+            marks.move_to(a, b);
+            marks.line_to(c2, d);
+        }
+    } else {
+        let (a, b) = pt(13.0, 7.5);
+        let (c2, d) = pt(13.0, 12.5);
+        marks.move_to(a, b);
+        marks.quad_to(c2 + 2.5 * s, (b + d) / 2.0, c2, d);
+    }
+    list.stroke(Shape::Path(marks), fg, StrokeStyle::round(1.5 * s.max(0.5)));
 }
 
 // ------------------------------------------------------------ text layout
@@ -955,6 +1175,9 @@ pub fn paint(
             if fill.width() > 0.0 {
                 list.fill(Shape::RoundedRect(fill, rad), c);
             }
+        }
+        Widget::MediaControls => {
+            paint_media_controls(dom, el, style, content, &pal, focused, fonts, list);
         }
         Widget::Range | Widget::Color | Widget::Progress | Widget::Meter => {}
     }

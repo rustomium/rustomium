@@ -187,6 +187,24 @@ pub enum ShellCommand {
     PagePrompt(PromptAnswer),
     /// The "pop-ups blocked" toolbar button was clicked.
     PopupsBlockedClicked,
+    /// The speaker in tab `tab` was clicked: mute or unmute the tab
+    /// (UI-002).
+    ToggleTabMute {
+        /// The tab.
+        tab: u64,
+    },
+}
+
+/// What a tab's speaker shows (UI-002).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TabAudio {
+    /// Nothing: the tab is silent and not muted.
+    #[default]
+    None,
+    /// The tab plays sound.
+    Audible,
+    /// The tab is muted.
+    Muted,
 }
 
 static NEXT_TAB_ID: AtomicU64 = AtomicU64::new(1);
@@ -208,6 +226,8 @@ pub struct TabInfo {
     pub url: String,
     /// Text currently in the omnibox for this tab (may be an unsubmitted edit).
     pub omnibox: String,
+    /// The speaker indicator.
+    pub audio: TabAudio,
 }
 
 impl TabInfo {
@@ -224,6 +244,7 @@ impl TabInfo {
             title: title.into(),
             url: url.into(),
             omnibox: url.into(),
+            audio: TabAudio::None,
         }
     }
 }
@@ -376,6 +397,8 @@ impl Widget for TabWidget {
 struct TabNodes {
     tab: WidgetId,
     close: WidgetId,
+    /// The speaker button, when the tab has one.
+    audio: Option<WidgetId>,
 }
 
 /// The browser window UI.
@@ -1142,6 +1165,29 @@ impl BrowserShell {
         }
     }
 
+    /// Sets a tab's speaker indicator (UI-002).
+    pub fn set_tab_audio(&mut self, id: u64, audio: TabAudio) {
+        if let Some(i) = self.tab_index(id)
+            && self.tabs[i].audio != audio
+        {
+            self.tabs[i].audio = audio;
+            self.rebuild_tabs();
+        }
+    }
+
+    /// A tab's speaker indicator.
+    pub fn tab_audio(&self, id: u64) -> TabAudio {
+        self.tab_index(id)
+            .map_or(TabAudio::None, |i| self.tabs[i].audio)
+    }
+
+    /// Where tab `index`'s speaker button is (window coordinates), if it
+    /// shows one.
+    pub fn tab_audio_rect(&mut self, index: usize) -> Option<Rect> {
+        let id = self.tab_nodes.get(index)?.audio?;
+        Some(self.ui.rect(id))
+    }
+
     /// Sets whether a tab is loading.
     pub fn set_tab_loading(&mut self, id: u64, loading: bool) {
         if let Some(i) = self.tab_index(id)
@@ -1439,6 +1485,13 @@ impl BrowserShell {
                         self.commands.push(ShellCommand::ToggleBookmark);
                     } else if let Some(i) = self.tab_nodes.iter().position(|n| n.close == source) {
                         self.close_tab(i);
+                    } else if let Some(i) =
+                        self.tab_nodes.iter().position(|n| n.audio == Some(source))
+                    {
+                        if let Some(t) = self.tabs.get(i) {
+                            self.commands
+                                .push(ShellCommand::ToggleTabMute { tab: t.id });
+                        }
                     } else if let Some(i) = self.tab_nodes.iter().position(|n| n.tab == source) {
                         self.activate_tab(i);
                     }
@@ -1713,12 +1766,25 @@ impl BrowserShell {
                     .width(Length::Flex(1.0))
                     .height(Length::Flex(1.0)),
             );
+            // The speaker (UI-002): click to mute or unmute the tab.
+            let audio = match info.audio {
+                TabAudio::None => None,
+                TabAudio::Audible => Some(Icon::Speaker),
+                TabAudio::Muted => Some(Icon::SpeakerMuted),
+            }
+            .map(|icon| {
+                self.ui.add(
+                    tab,
+                    Button::new(icon).icon_size(16.0),
+                    Style::fixed(20.0, 20.0),
+                )
+            });
             let close = self.ui.add(
                 tab,
                 Button::new(Icon::Close).icon_size(16.0),
                 Style::fixed(20.0, 20.0),
             );
-            self.tab_nodes.push(TabNodes { tab, close });
+            self.tab_nodes.push(TabNodes { tab, close, audio });
         }
         self.new_tab = self.ui.add(
             self.tabs_area,

@@ -302,6 +302,8 @@ pub struct Env {
     /// A canvas bitmap changed since the embedder last looked
     /// ([`crate::canvas::take_canvas_changes`]).
     pub canvas_dirty: Cell<bool>,
+    /// The media elements (see [`crate::media`]).
+    pub media: RefCell<crate::media::MediaRegistry>,
 }
 
 impl Env {

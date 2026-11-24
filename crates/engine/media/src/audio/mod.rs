@@ -3,8 +3,11 @@
 //!
 //! - A **mixer thread** keeps an output queue filled to the target latency:
 //!   it reads each stream's [`PcmRingReader`], converts it to the output's
-//!   rate and channels, applies the stream's group (tab) gain and mute,
-//!   sums and clamps.
+//!   rate and channels (windowed-sinc resampling with `rubato`), applies
+//!   the stream's own gain (the element's `volume`/`muted`, set in its
+//!   ring) and its group (tab) gain and mute, sums and clamps. While no
+//!   stream has audio to play (all paused or drained) the mixer idles and
+//!   wakes only to look for work, so paused media costs almost nothing.
 //! - A **sink** drains the queue: the system's default output device
 //!   through `cpal` (feature `cpal`, Windows and macOS), or the **null
 //!   sink**, which consumes the queue at real-time pace and plays nothing.
@@ -15,7 +18,8 @@
 //! ring reader: the privileged process parses nothing untrusted. Moving
 //! the service into its own process later keeps the same rings.
 
-mod resample;
+pub(crate) mod resample;
+pub(crate) mod stretch;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -92,6 +96,8 @@ pub struct AudioStats {
     pub stream_underruns: u64,
     /// Streams currently mixed.
     pub streams: usize,
+    /// The mixer is idle (no stream has audio to play).
+    pub idle: bool,
 }
 
 struct Stream {
@@ -103,13 +109,16 @@ struct Stream {
     out: Vec<f32>,
     /// Has produced data (underruns before the first data are not counted).
     started: bool,
+    /// Its producer marked the end and the converter was flushed.
+    flushed: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
 struct Group {
     gain: f32,
     muted: bool,
-    /// Peak of the group's signal (before gain and mute), decaying.
+    /// Peak of the group's signal (after each stream's own gain, before
+    /// the group's gain and mute), decaying.
     peak: f32,
 }
 
@@ -159,7 +168,16 @@ impl Mixer {
             input: Vec::new(),
             out: Vec::new(),
             started: false,
+            flushed: false,
         });
+    }
+
+    /// Whether any stream has audio to play now (not held, data queued or
+    /// buffered in its converter).
+    pub(crate) fn active(&mut self) -> bool {
+        self.streams
+            .iter_mut()
+            .any(|s| s.resampler.ready() > 0 || s.reader.available() > 0)
     }
 
     /// Mixes into `out` (interleaved, the output's channel count; it is
@@ -178,17 +196,29 @@ impl Mixer {
             s.input.resize(need * ic, 0.0);
             let got = s.reader.read(&mut s.input);
             s.resampler.push(&s.input[..got * ic]);
+            let ended = s.reader.ended();
+            if ended && !s.flushed {
+                s.resampler.flush();
+                s.flushed = true;
+            } else if got > 0 {
+                s.flushed = false;
+            }
             s.out.resize(frames * oc, 0.0);
             let made = s.resampler.pull(&mut s.out);
             if made > 0 {
                 s.started = true;
-            } else if s.started && !s.reader.ended() {
+            } else if s.started && !ended && !s.reader.held() {
                 self.stream_underruns += 1;
             }
+            let stream_gain = s.reader.gain();
             let group = self.groups.entry(s.group).or_default();
-            let peak = s.out[..made * oc].iter().fold(0f32, |m, v| m.max(v.abs()));
+            let peak = s.out[..made * oc].iter().fold(0f32, |m, v| m.max(v.abs())) * stream_gain;
             group.peak = group.peak.max(peak);
-            let gain = if group.muted { 0.0 } else { group.gain };
+            let gain = if group.muted {
+                0.0
+            } else {
+                group.gain * stream_gain
+            };
             if gain > 0.0 {
                 for (o, v) in out.iter_mut().zip(&s.out[..made * oc]) {
                     *o += v * gain;
@@ -213,6 +243,9 @@ struct Shared {
     frames_played: AtomicU64,
     sink_underruns: AtomicU64,
     stop: AtomicBool,
+    /// No stream has audio: the mixer does not fill the queue and the sink
+    /// plays silence without counting underruns.
+    idle: AtomicBool,
 }
 
 impl Shared {
@@ -234,7 +267,9 @@ impl Shared {
         drop(q);
         if n < out.len() {
             out[n..].fill(0.0);
-            self.sink_underruns.fetch_add(1, Ordering::Relaxed);
+            if !self.idle.load(Ordering::Relaxed) {
+                self.sink_underruns.fetch_add(1, Ordering::Relaxed);
+            }
         }
         let frames = n / self.output.channels.max(1) as usize;
         self.frames_played
@@ -301,6 +336,7 @@ impl AudioService {
             frames_played: AtomicU64::new(0),
             sink_underruns: AtomicU64::new(0),
             stop: AtomicBool::new(false),
+            idle: AtomicBool::new(true),
         });
         let weak = Arc::downgrade(&shared);
         let _ = std::thread::Builder::new()
@@ -391,6 +427,7 @@ impl AudioService {
             sink_underruns: self.shared.sink_underruns.load(Ordering::Relaxed),
             stream_underruns: m.stream_underruns,
             streams: m.streams.len(),
+            idle: self.shared.idle.load(Ordering::Relaxed),
         }
     }
 
@@ -404,22 +441,41 @@ fn alive(weak: &Weak<Shared>) -> Option<Arc<Shared>> {
     weak.upgrade().filter(|s| !s.stop.load(Ordering::Relaxed))
 }
 
+/// How often an idle mixer looks for streams with audio.
+const IDLE_POLL: Duration = Duration::from_millis(40);
+
 fn mixer_thread(weak: &Weak<Shared>) {
     let mut buf = Vec::new();
     while let Some(shared) = alive(weak) {
         let channels = shared.output.channels as usize;
         let period = (f64::from(shared.output.sample_rate) * PERIOD.as_secs_f64()) as usize;
+        let mut idle = false;
         loop {
             let queued = shared.lock_queue().len() / channels;
             if queued >= shared.target_frames {
                 break;
             }
+            let mut mixer = shared.lock_mixer();
+            if !mixer.active() {
+                // Nothing to play: let the queue drain (the sink plays
+                // silence) instead of mixing silence; nothing is audible.
+                for g in mixer.groups.values_mut() {
+                    g.peak = 0.0;
+                }
+                idle = queued == 0;
+                break;
+            }
+            shared.idle.store(false, Ordering::Relaxed);
             buf.resize(period * channels, 0.0);
-            shared.lock_mixer().render(&mut buf);
+            mixer.render(&mut buf);
+            drop(mixer);
             shared.lock_queue().extend(buf.iter().copied());
         }
+        if idle {
+            shared.idle.store(true, Ordering::Relaxed);
+        }
         drop(shared);
-        std::thread::sleep(PERIOD / 2);
+        std::thread::sleep(if idle { IDLE_POLL } else { PERIOD / 2 });
     }
 }
 
@@ -581,7 +637,6 @@ mod tests {
         mixer.groups.entry(20).or_default().gain = 0.5;
         let mut out = vec![0f32; 960];
         mixer.render(&mut out);
-        // Same-rate streams lag by one frame (interpolation); after that
         // 0.25 + 0.5 × 0.5.
         assert!((out[10] - 0.5).abs() < 1e-6, "{}", out[10]);
         assert!((mixer.groups[&10].peak - 0.25).abs() < 1e-6);
@@ -589,6 +644,34 @@ mod tests {
         mixer.groups.entry(10).or_default().muted = true;
         mixer.render(&mut out);
         assert!((out[10] - 0.25).abs() < 1e-6, "{}", out[10]);
+        // The stream's own gain (its element's volume) applies too.
+        mixer.groups.entry(10).or_default().muted = false;
+        a.set_gain(0.5);
+        b.set_gain(0.0);
+        mixer.render(&mut out);
+        assert!((out[10] - 0.125).abs() < 1e-6, "{}", out[10]);
+    }
+
+    #[test]
+    fn held_streams_are_not_read_and_not_underruns() {
+        let mut mixer = Mixer::new(stereo48());
+        let (mut w, r) = ring(48_000, 2);
+        mixer.add(StreamId(1), 1, r);
+        w.write(&[0.5; 4000]);
+        let mut out = vec![0f32; 960];
+        mixer.render(&mut out);
+        assert!(out[10] > 0.4);
+        w.set_hold(true);
+        assert!(!mixer.active());
+        for _ in 0..3 {
+            mixer.render(&mut out);
+        }
+        assert!(out.iter().all(|v| *v == 0.0));
+        assert_eq!(mixer.stream_underruns, 0);
+        w.set_hold(false);
+        assert!(mixer.active());
+        mixer.render(&mut out);
+        assert!(out[10] > 0.4);
     }
 
     #[test]
@@ -619,16 +702,23 @@ mod tests {
         // 0.1 s at 44.1 kHz.
         w.write(&vec![0.5; 4410 * 2]);
         let mut out = vec![0f32; 480 * 2];
+        w.end_of_stream();
         let mut frames = 0;
-        for _ in 0..10 {
+        for _ in 0..12 {
             mixer.render(&mut out);
             frames += out.chunks(2).filter(|f| f[0] > 0.4).count();
         }
-        // About 0.1 s of output at 48 kHz.
-        assert!((4700..=4810).contains(&frames), "{frames}");
+        // About 0.1 s of output at 48 kHz (the sinc filter's ringing at
+        // the edges aside).
+        assert!((4650..=4850).contains(&frames), "{frames}");
         assert_eq!(mixer.stream_underruns, 0);
-        mixer.render(&mut out);
-        assert_eq!(mixer.stream_underruns, 1);
+        // More data that then runs out is an underrun.
+        w.resume_stream();
+        w.write(&vec![0.5; 2000]);
+        for _ in 0..4 {
+            mixer.render(&mut out);
+        }
+        assert!(mixer.stream_underruns >= 1);
     }
 
     #[test]

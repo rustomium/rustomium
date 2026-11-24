@@ -107,7 +107,7 @@ pub use protocol::{
     NavigationId, PageCursor, RendererOptions, ToRenderer, Viewport,
 };
 pub use remote::FrameStats;
-pub use renderer::renderer_main;
+pub use renderer::{AUTOPLAY_POLICY_ENV, renderer_main};
 
 /// One rendered picture of a document.
 #[derive(Debug, Clone)]

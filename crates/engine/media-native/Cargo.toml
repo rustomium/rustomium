@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 publish = false
+build = "build.rs"
+# The vendored libopus sources (BSD-3-Clause, libopus/COPYING) are part of
+# the package.
+include = ["src/**", "tests/**", "libopus/**", "build.rs", "Cargo.toml"]
 
 [lints]
 workspace = true
@@ -25,6 +29,10 @@ windows = { workspace = true, features = [
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
 ] }
+
+[build-dependencies]
+# Builds the vendored libopus decoder (no CMake, no assembly).
+cc.workspace = true
 
 [dev-dependencies]
 rustomium-ipc.workspace = true

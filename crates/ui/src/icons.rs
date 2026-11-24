@@ -51,6 +51,10 @@ pub enum Icon {
     Bell,
     /// A padlock (sign-in, permissions).
     Lock,
+    /// A speaker with sound waves (the tab plays audio).
+    Speaker,
+    /// A speaker with a cross (the tab is muted).
+    SpeakerMuted,
 }
 
 fn p(rect: Rect, x: f32, y: f32) -> (f32, f32) {
@@ -305,6 +309,38 @@ pub fn draw_icon(list: &mut DisplayList, icon: Icon, rect: Rect, color: Color) {
             );
             line(&mut path, rect, &[(8.5, 16.0), (11.5, 16.0)]);
             list.stroke(Shape::Path(path), color, stroke);
+        }
+        Icon::Speaker | Icon::SpeakerMuted => {
+            // The speaker: a box and a cone, filled.
+            let mut body = Path::new();
+            line(
+                &mut body,
+                rect,
+                &[
+                    (3.5, 7.8),
+                    (6.5, 7.8),
+                    (10.2, 4.5),
+                    (10.2, 15.5),
+                    (6.5, 12.2),
+                    (3.5, 12.2),
+                ],
+            );
+            body.close();
+            list.fill(Shape::Path(body), color);
+            if icon == Icon::Speaker {
+                // Two sound waves.
+                let (cx, cy) = p(rect, 10.5, 10.0);
+                for r in [3.2, 6.0] {
+                    let mut wave = Path::new();
+                    let a: f32 = 0.8;
+                    wave.arc(Point::new(cx, cy), r * s, -a, 2.0 * a);
+                    list.stroke(Shape::Path(wave), color, StrokeStyle::round(1.4 * s));
+                }
+            } else {
+                line(&mut path, rect, &[(12.5, 7.5), (17.0, 12.5)]);
+                line(&mut path, rect, &[(17.0, 7.5), (12.5, 12.5)]);
+                list.stroke(Shape::Path(path), color, StrokeStyle::round(1.5 * s));
+            }
         }
         Icon::Lock => {
             line(

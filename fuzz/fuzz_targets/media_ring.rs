@@ -9,7 +9,7 @@
 use libfuzzer_sys::fuzz_target;
 use rustomium_ipc::Validate;
 use rustomium_ipc::wire::{decode, encode};
-use rustomium_media::protocol::{FromMedia, MediaRequest, RendererToMedia};
+use rustomium_media::protocol::{FromMedia, MediaRequest, MediaToRenderer, RendererToMedia};
 use rustomium_media::ring::pcm::{self, PcmFormat, PcmLayout};
 use rustomium_media::ring::video::{self, FrameInfo, PixelFormat, VideoLayout};
 
@@ -41,6 +41,7 @@ fuzz_target!(|data: &[u8]| {
             round_trip::<RendererToMedia>(rest);
             round_trip::<FromMedia>(rest);
             round_trip::<MediaRequest>(rest);
+            round_trip::<MediaToRenderer>(rest);
         }
         // A PCM ring whose producer wrote arbitrary bytes (positions too).
         2 => {
@@ -59,7 +60,10 @@ fuzz_target!(|data: &[u8]| {
             for _ in 0..4 {
                 let frames = reader.read(&mut out);
                 assert!(frames <= 64);
-                assert!(out.iter().all(|v| v.is_finite() && (-1.0..=1.0).contains(v)));
+                assert!(
+                    out.iter()
+                        .all(|v| v.is_finite() && (-1.0..=1.0).contains(v))
+                );
             }
         }
         // A frame ring with arbitrary slot contents.
@@ -67,7 +71,8 @@ fuzz_target!(|data: &[u8]| {
             let layout = VideoLayout::for_frames(2, 16, 8, PixelFormat::I420P10).expect("layout");
             let (shm, mut reader) = video::create(layout).expect("ring");
             let n = rest.len().min(shm.len().saturating_sub(video::HEADER_SIZE));
-            shm.write(video::HEADER_SIZE, &rest[..n]).expect("in bounds");
+            shm.write(video::HEADER_SIZE, &rest[..n])
+                .expect("in bounds");
             for slot in 0..2 {
                 if let Ok(Some(frame)) = reader.read_slot(slot) {
                     for p in 0..frame.info.format.planes() {

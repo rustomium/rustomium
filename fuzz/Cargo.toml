@@ -22,7 +22,7 @@ oxide-js-wasm = { path = "../crates/js/js-wasm" }
 rustomium-dom = { path = "../crates/engine/dom" }
 rustomium-html-parser = { path = "../crates/engine/html-parser" }
 rustomium-ipc = { path = "../crates/ipc" }
-rustomium-media = { path = "../crates/engine/media" }
+rustomium-media = { path = "../crates/engine/media", features = ["native"] }
 
 [profile.release]
 debug = 1
@@ -65,6 +65,13 @@ bench = false
 [[bin]]
 name = "media_ring"
 path = "fuzz_targets/media_ring.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "media_decode"
+path = "fuzz_targets/media_decode.rs"
 test = false
 doc = false
 bench = false

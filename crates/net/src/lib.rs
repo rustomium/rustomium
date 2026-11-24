@@ -58,8 +58,8 @@ mod service;
 pub mod site_lock;
 
 pub use client::{
-    ConnectionWatcher, CookieSink, FetchEvent, FetchHandle, HttpCacheStore, NetClient, Response,
-    SCRIPT_COOKIE_TIMEOUT, SchemeHandler, fetch,
+    ConnectionWatcher, CookieSink, FetchControl, FetchEvent, FetchHandle, HttpCacheStore,
+    NetClient, Response, SCRIPT_COOKIE_TIMEOUT, SchemeHandler, fetch,
 };
 pub use config::{NetConfig, default_user_agent};
 pub use cookies::ScriptCookie;

@@ -939,6 +939,52 @@ impl FetchHandle {
 
     /// Cancels the fetch (same as dropping the handle).
     pub fn cancel(self) {}
+
+    /// A handle that grants credit to, or cancels, this fetch from another
+    /// thread while this one waits for its events.
+    pub fn control(&self) -> FetchControl {
+        FetchControl {
+            id: self.id,
+            client: self.client.clone(),
+        }
+    }
+}
+
+/// Grants credit to or cancels a running fetch ([`FetchHandle::control`]);
+/// cheap to clone and usable from any thread.
+#[derive(Debug, Clone)]
+pub struct FetchControl {
+    id: RequestId,
+    client: NetClient,
+}
+
+impl FetchControl {
+    /// Same as [`FetchHandle::grant_credit`] (ignored once the fetch is
+    /// over).
+    pub fn grant_credit(&self, bytes: u64) {
+        let _ = self.client.inner.sender.send(ToNetwork::Credit {
+            id: self.id,
+            bytes: bytes.min(crate::protocol::MAX_CREDIT),
+        });
+    }
+
+    /// Cancels the fetch: the service stops it, and its handle's next
+    /// event is a failure (`ServiceUnavailable`) unless it already ended.
+    pub fn cancel(&self) {
+        // Dropping the route ends the handle's event stream.
+        self.client
+            .inner
+            .pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .map
+            .remove(&self.id);
+        let _ = self
+            .client
+            .inner
+            .sender
+            .send(ToNetwork::Cancel { id: self.id });
+    }
 }
 
 impl Drop for FetchHandle {

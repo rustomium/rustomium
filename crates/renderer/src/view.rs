@@ -59,6 +59,24 @@ pub(crate) struct Outbox {
     pub(crate) browser_requests: Vec<(u64, rustomium_bindings::browser::BrowserRequest)>,
     /// URLs the popup blocker stopped.
     pub(crate) popups_blocked: Vec<String>,
+    /// Media elements' player commands (see `renderer/media.rs`).
+    pub(crate) media: Vec<MediaOp>,
+    /// The document has had a user gesture (sticky activation: the
+    /// autoplay policy lets it play media with sound).
+    pub(crate) sticky_activation: bool,
+}
+
+/// A media element's request for its player.
+#[derive(Debug)]
+pub(crate) enum MediaOp {
+    /// A command (element id, command, load parameters).
+    Command(
+        u64,
+        rustomium_bindings::media::MediaCommand,
+        rustomium_bindings::media::MediaLoadParams,
+    ),
+    /// The element is gone.
+    Destroy(u64),
 }
 
 thread_local! {
@@ -72,8 +90,9 @@ pub(crate) fn set_permissions(list: Vec<(String, String, String)>) {
     PERMISSIONS.with(|p| *p.borrow_mut() = list);
 }
 
-/// Permissions a page can ask for (the rest are denied: not implemented).
-const PROMPTABLE: &[&str] = &["notifications", "popups"];
+/// Permissions the store decides (the rest are denied: not implemented).
+/// `autoplay` is never prompted for: the user allows it in site settings.
+const PROMPTABLE: &[&str] = &["notifications", "popups", "autoplay"];
 
 /// The state of permission `name` for `origin` in this renderer.
 pub(crate) fn permission_state(
@@ -457,6 +476,33 @@ impl ViewHost for RendererView {
         name: &str,
     ) -> rustomium_bindings::browser::PermissionState {
         permission_state(origin, name)
+    }
+
+    fn media_command(
+        &self,
+        element: u64,
+        command: rustomium_bindings::media::MediaCommand,
+        params: rustomium_bindings::media::MediaLoadParams,
+    ) -> bool {
+        self.outbox
+            .borrow_mut()
+            .media
+            .push(MediaOp::Command(element, command, params));
+        true
+    }
+
+    fn media_destroy(&self, element: u64) {
+        self.outbox
+            .borrow_mut()
+            .media
+            .push(MediaOp::Destroy(element));
+    }
+
+    fn autoplay_allowed(&self, origin: &str) -> bool {
+        crate::renderer::autoplay_unrestricted()
+            || self.outbox.borrow().sticky_activation
+            || permission_state(origin, "autoplay")
+                == rustomium_bindings::browser::PermissionState::Granted
     }
 
     fn popup_blocked(&self, url: &str) {

@@ -93,6 +93,9 @@ pub struct Replaced {
     /// (e.g. an SVG image with only a `viewBox`), from
     /// [`IntrinsicSizes::natural_dimensions`]. `intrinsic` is `None` then.
     pub natural_ratio: Option<f32>,
+    /// CSS `aspect-ratio` does not apply (`<audio controls>`: its control
+    /// bar keeps its natural height, as in other engines).
+    pub ignores_aspect_ratio: bool,
 }
 
 /// The natural dimensions of replaced content (CSS Images 3 §4.1): any of
@@ -1057,6 +1060,7 @@ impl Builder<'_> {
                     .and_then(parse_dimension)
                     .filter(|_| html_dims),
                 baseline: widget.and_then(|w| w.baseline),
+                ignores_aspect_ratio: html && &*local == "audio",
             };
             let id = self.new_box(
                 BoxKind::Replaced(replaced),

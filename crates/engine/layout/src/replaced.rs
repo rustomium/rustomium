@@ -40,7 +40,11 @@ pub(crate) fn used_size(style: &ComputedValues, r: &Replaced, cb: Cb) -> (f32, f
     // `aspect-ratio` (CSS Sizing 4 §5.1): `auto && <ratio>` prefers the
     // natural ratio, a lone `<ratio>` overrides it.
     // <https://www.w3.org/TR/css-sizing-4/#aspect-ratio>
-    let ar = style.aspect_ratio;
+    let ar = if r.ignores_aspect_ratio {
+        rustomium_style::computed::AspectRatio::AUTO
+    } else {
+        style.aspect_ratio
+    };
     let ratio = match ar.ratio {
         Some(q) if !ar.auto || natural_ratio.is_none() => Some(q),
         _ => natural_ratio,

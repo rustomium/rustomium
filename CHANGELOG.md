@@ -7,6 +7,26 @@ libraries have their own changelogs and versions.
 
 ### Added
 
+- **Audio.** `<audio>` and `new Audio()` play MP3, FLAC, Ogg Vorbis,
+  Ogg Opus, WAV and audio-only WebM (Opus or Vorbis); `canPlayType()`
+  answers honestly for exactly these (AAC/MP4 and video are not
+  supported yet). The full `HTMLMediaElement` API: `<source>` fallback,
+  `play()` / `pause()` promises, the standard events, `currentTime`
+  and seeking, `loop` (gapless), `volume` / `muted`, `playbackRate`
+  (time-stretched, keeping the pitch; `preservesPitch = false` resamples),
+  `preload`, `autoplay`, `buffered` /
+  `seekable` / `played`, `MediaError`. Files stream with Range requests
+  and download only as far ahead as useful. Decoding runs in a sandboxed
+  media process per site (MP3, FLAC, Vorbis by symphonia, Opus by
+  libopus); audio keeps playing in background tabs. `<audio controls>`
+  shows a control bar (play/pause, time, seek bar, mute) usable with the
+  mouse and keyboard.
+- **Autoplay policy.** Media may play with sound only after a click or
+  key press on the page; muted media always may. Otherwise `play()`
+  rejects with `NotAllowedError`. Site settings (`rustomium://settings`)
+  can allow sound for a site.
+- **Tab audio indicator.** A speaker in the tab shows which tab is
+  playing sound; clicking it mutes or unmutes the tab.
 - **File upload.** `<input type=file>` (with `multiple`, `accept` as the
   dialog's filter, and `webkitdirectory` for a whole folder) opens the
   system's file chooser, in the browser process: the sandboxed renderer

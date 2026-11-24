@@ -1,6 +1,6 @@
-//! The media broker (docs/design-media.md, D-24, milestone M0): one
-//! [`MediaHost`] per renderer that asked for a player, and the browser's
-//! audio service.
+//! The media broker (docs/design-media.md, D-24): one [`MediaHost`] per
+//! renderer that asked for a player, the browser's audio service, and the
+//! tab audio indicator and mute (UI-002).
 //!
 //! A renderer's media process starts lazily, on its first player request,
 //! with the renderer's site lock and sandbox; it ends with the renderer
@@ -8,13 +8,17 @@
 //! are capabilities of one renderer: a renderer naming another key is
 //! terminated, like one breaking its site lock in `broadcast.rs`.
 //!
-//! Nothing uses this before milestone M1: pages still see no media
-//! support (`compat.js`), so renderers send no requests yet.
+//! The tab strip shows a speaker on tabs whose audio is audible (the audio
+//! service's per-tab peak, with a short hold so pauses between sounds do
+//! not flicker) and a crossed speaker on muted tabs; clicking it mutes or
+//! unmutes the tab's group in the audio service.
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use rustomium_ui::TabAudio;
 
 use rustomium_media::protocol::MediaReply;
 use rustomium_media::{
@@ -28,13 +32,108 @@ pub(crate) const IDLE_EXIT: Duration = Duration::from_secs(30);
 
 static HOSTS: Mutex<Option<HashMap<u64, MediaHost>>> = Mutex::new(None);
 
+static AUDIO: OnceLock<AudioService> = OnceLock::new();
+
 /// The browser's audio service, started on first use (with the null sink
 /// when `RUSTOMIUM_AUDIO_SINK=null` or no device opens).
 pub(crate) fn audio() -> AudioService {
-    static AUDIO: OnceLock<AudioService> = OnceLock::new();
     AUDIO
-        .get_or_init(|| AudioService::start(AudioConfig::from_env()))
+        .get_or_init(|| {
+            let a = AudioService::start(AudioConfig::from_env());
+            eprintln!(
+                "rustomium: audio output: {} sink, {} Hz, {} channels",
+                a.sink_name(),
+                a.output_format().sample_rate,
+                a.output_format().channels
+            );
+            a
+        })
         .clone()
+}
+
+/// The audio service if something started it.
+pub(crate) fn audio_if_started() -> Option<AudioService> {
+    AUDIO.get().cloned()
+}
+
+/// A tab's audio stays "audible" this long after its last sound.
+const AUDIBLE_HOLD: Duration = Duration::from_millis(1500);
+/// Peak level above which a tab counts as audible (about -60 dBFS).
+const AUDIBLE_PEAK: f32 = 0.001;
+
+#[derive(Default)]
+struct Indicators {
+    muted: HashSet<u64>,
+    last_audible: HashMap<u64, Instant>,
+}
+
+static INDICATORS: Mutex<Option<Indicators>> = Mutex::new(None);
+
+fn with_indicators<R>(f: impl FnOnce(&mut Indicators) -> R) -> R {
+    let mut g = INDICATORS.lock().unwrap_or_else(PoisonError::into_inner);
+    f(g.get_or_insert_with(Indicators::default))
+}
+
+/// Mutes or unmutes tab `tab` (its speaker was clicked); returns its new
+/// indicator.
+pub(crate) fn toggle_mute(tab: u64) -> TabAudio {
+    let muted = with_indicators(|i| {
+        if i.muted.remove(&tab) {
+            false
+        } else {
+            i.muted.insert(tab);
+            true
+        }
+    });
+    audio().set_group_muted(tab, muted);
+    tab_audio(tab)
+}
+
+/// Tab `tab`'s indicator now.
+pub(crate) fn tab_audio(tab: u64) -> TabAudio {
+    let peak = audio_if_started().map_or(0.0, |a| a.group_peak(tab));
+    with_indicators(|i| {
+        let now = Instant::now();
+        if peak > AUDIBLE_PEAK {
+            i.last_audible.insert(tab, now);
+        }
+        if i.muted.contains(&tab) {
+            TabAudio::Muted
+        } else if i
+            .last_audible
+            .get(&tab)
+            .is_some_and(|t| now.duration_since(*t) < AUDIBLE_HOLD)
+        {
+            TabAudio::Audible
+        } else {
+            i.last_audible.remove(&tab);
+            TabAudio::None
+        }
+    })
+}
+
+/// Whether the indicators need another look soon (some tab is audible or
+/// the audio service is mixing).
+pub(crate) fn indicators_active() -> bool {
+    let mixing = audio_if_started().is_some_and(|a| {
+        let s = a.stats();
+        s.streams > 0 && !s.idle
+    });
+    mixing || with_indicators(|i| !i.last_audible.is_empty())
+}
+
+/// Tab `tab` closed: forget its mute state.
+pub(crate) fn tab_closed(tab: u64) {
+    let was_muted = with_indicators(|i| {
+        i.last_audible.remove(&tab);
+        i.muted.remove(&tab)
+    });
+    if let Some(a) = audio_if_started() {
+        if was_muted {
+            a.set_group_muted(tab, false);
+        }
+        a.remove_group(tab);
+    }
 }
 
 fn with_hosts<R>(f: impl FnOnce(&mut HashMap<u64, MediaHost>) -> R) -> R {

@@ -42,8 +42,10 @@ fn documents_of(vm: &Vm, nodes: &[NodeId]) -> Vec<(NodeId, NodeId)> {
     })
 }
 
-/// Runs insertion steps for connected `script` elements among `nodes`.
+/// Runs insertion steps for connected `script` elements among `nodes`
+/// (and media elements' `<source>` insertion steps).
 fn after_insert(vm: &mut Vm, nodes: &[NodeId]) -> JsResult<()> {
+    crate::media::nodes_inserted(vm, nodes);
     for &n in nodes {
         if with_dom(vm, |d| d.contains(n) && d.is_connected(n)) {
             crate::frames::connect_frames_in(vm, n);
@@ -227,6 +229,7 @@ pub fn remove(vm: &mut Vm, node: NodeId) {
     if was_connected {
         crate::dom::custom_elements::after_remove(vm, node);
         crate::frames::disconnect_frames(vm);
+        crate::media::connected_changed(vm);
     }
 }
 
@@ -257,6 +260,9 @@ pub fn replace_all(vm: &mut Vm, node: Option<NodeId>, parent: NodeId, removed: V
     if connected {
         for &r in &removed {
             crate::dom::custom_elements::after_remove(vm, r);
+        }
+        if !removed.is_empty() {
+            crate::media::connected_changed(vm);
         }
     }
     crate::dom::shadow::children_changed(vm, parent, &added, &removed);

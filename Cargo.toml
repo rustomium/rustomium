@@ -82,6 +82,13 @@ softbuffer = { version = "0.4.8", default-features = false, features = ["x11", "
 arboard = { version = "3.7.0", default-features = false }
 # Audio output of the media audio service (browser process only; Apache-2.0).
 cpal = { version = "0.18.2", default-features = false }
+# Media decoding (rustomium-media, media process): symphonia (MPL-2.0, used
+# unmodified like cssparser) for MP3, FLAC, Vorbis, WAV/PCM in MP3/FLAC/Ogg/
+# WAV/WebM files; AAC stays off (D5). rubato (MIT OR Apache-2.0) resamples in
+# the audio service. cc builds the vendored libopus (rustomium-media-native).
+symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "flac", "vorbis", "pcm", "ogg", "wav", "mkv", "id3v2"] }
+rubato = { version = "5.1.0", default-features = false }
+cc = "1.11.3"
 # Native file chooser for <input type=file> (browser process only; MIT). On Linux the
 # XDG desktop portal over D-Bus (libdbus is loaded at run time, no build dependency).
 rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }

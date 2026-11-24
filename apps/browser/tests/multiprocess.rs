@@ -360,7 +360,7 @@ fn sandboxed_media_process_serves_its_renderer() {
 
     use rustomium_ipc::os::Transferer;
     use rustomium_ipc::{ProcessKind, ProcessLauncher};
-    use rustomium_media::protocol::{CorsMode, MediaErrorCode};
+    use rustomium_media::protocol::{CorsMode, MediaErrorCode, PlayerEvent, Preload};
     use rustomium_media::{
         HostConfig, LaunchMedia, MediaClient, MediaHost, MediaReply, MediaToRenderer, PlayerKey,
         RendererPort, RendererToMedia, media_process_main,
@@ -410,14 +410,30 @@ fn sandboxed_media_process_serves_its_renderer() {
     assert!(host.media_pid().is_some(), "a separate OS process");
     assert!(client.send(RendererToMedia::Load {
         key,
-        url: "https://example.com/a.webm".into(),
+        load: 1,
+        url: "data:text/plain,not%20audio".into(),
         cors: CorsMode::NoCors,
+        origin: "https://example.com".into(),
+        referrer: None,
+        preload: Preload::Auto,
+        video: false,
+        play: false,
     }));
-    match client.recv_timeout(WAIT) {
-        Some(MediaToRenderer::Error { code, .. }) => {
-            assert_eq!(code, MediaErrorCode::SrcNotSupported);
+    loop {
+        match client.recv_timeout(WAIT) {
+            Some(MediaToRenderer {
+                event: PlayerEvent::Error { code, .. },
+                ..
+            }) => {
+                assert_eq!(code, MediaErrorCode::SrcNotSupported);
+                break;
+            }
+            Some(MediaToRenderer {
+                event: PlayerEvent::Network(_) | PlayerEvent::Buffered(_),
+                ..
+            }) => {}
+            other => panic!("expected an error, got {other:?}"),
         }
-        other => panic!("expected an error, got {other:?}"),
     }
     let decoders = host.probe_decoders(WAIT).expect("decoder probe");
     eprintln!("OS decoders in the sandboxed media process: {decoders:?}");

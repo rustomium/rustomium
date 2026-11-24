@@ -426,6 +426,7 @@ fn set_frame_document(
     }
     crate::crypto::apply_secure_context(vm, w.realm);
     connect_frames_in(vm, doc);
+    crate::media::connect_media_in(vm, doc);
 }
 
 /// A frame's document arrived (a [`crate::FrameLoad::Pending`] load or a

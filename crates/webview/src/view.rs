@@ -739,7 +739,13 @@ impl WebView {
             // A web view has no cross-process broker (its renderers never
             // connect to one).
             FromRenderer::Broker(_) => {}
-            // Nor a media broker yet: no media element asks before M1.
+            // Nor a media broker: media elements get no player and fail
+            // like unsupported media (`MEDIA_ERR_SRC_NOT_SUPPORTED`).
+            FromRenderer::Media(rustomium_media::MediaRequest::CreatePlayer { request }) => {
+                self.send(ToRenderer::Media(
+                    rustomium_media::MediaReply::PlayerRefused { request },
+                ));
+            }
             FromRenderer::Media(_) => {}
             FromRenderer::Console { level, message } => {
                 let level = match level.as_str() {

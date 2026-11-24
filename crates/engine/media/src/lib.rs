@@ -20,10 +20,14 @@
 
 pub mod audio;
 pub mod client;
+pub mod decode;
+pub mod element;
 pub mod host;
+pub mod player;
 pub mod process;
 pub mod protocol;
 pub mod ring;
+pub mod source;
 
 pub use audio::{AUDIO_SINK_ENV, AudioConfig, AudioService, AudioStats, SinkChoice, StreamId};
 pub use client::MediaClient;

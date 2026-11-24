@@ -11,7 +11,8 @@
 //! commands from 1. Commands (coordinates are logical pixels of the window):
 //!
 //! - `state`: windows, tabs (title, URL, loading, renderer pid, crashes,
-//!   rectangle, hovered link), frames presented, scale, sizes (JSON)
+//!   rectangle, hovered link, audio indicator and its speaker button),
+//!   frames presented, scale, sizes, the audio service's counters (JSON)
 //! - `move <x> <y>`, `click <x> <y>`, `wheel <x> <y> <dy>`
 //! - `key <spec>`: e.g. `ctrl+t`, `ctrl+shift+tab`, `alt+arrowleft`, `enter`
 //! - `type <text>`: one key press per character
@@ -290,10 +291,19 @@ impl App {
                 let history = tab.map_or((false, false), |t| {
                     (t.history.can_go_back(), t.history.can_go_forward())
                 });
+                let audio = match state.shell.tab_audio(id) {
+                    rustomium_ui::TabAudio::None => "none",
+                    rustomium_ui::TabAudio::Audible => "audible",
+                    rustomium_ui::TabAudio::Muted => "muted",
+                };
+                let speaker = state
+                    .shell
+                    .tab_audio_rect(index)
+                    .map_or("null".to_owned(), rect_json);
                 tabs.push(format!(
                     "{{\"id\":{id},\"title\":{},\"url\":{},\"loading\":{loading},\
                      \"renderer_pid\":{pid},\"crashes\":{},\"can_go_back\":{},\
-                     \"can_go_forward\":{},\"rect\":{rect},\"hover\":{}}}",
+                     \"can_go_forward\":{},\"rect\":{rect},\"hover\":{},                     \"audio\":\"{audio}\",\"speaker\":{speaker}}}",
                     json_str(&title),
                     json_str(&url),
                     crashes.get(&id).copied().unwrap_or(0),
@@ -317,8 +327,22 @@ impl App {
                 tabs.join(","),
             ));
         }
+        let audio = crate::media::audio_if_started().map_or("null".to_owned(), |a| {
+            let s = a.stats();
+            format!(
+                "{{\"sink\":{},\"rate\":{},\"frames_mixed\":{},\"frames_played\":{},                 \"sink_underruns\":{},\"stream_underruns\":{},\"streams\":{},\"idle\":{}}}",
+                json_str(a.sink_name()),
+                a.output_format().sample_rate,
+                s.frames_mixed,
+                s.frames_played,
+                s.sink_underruns,
+                s.stream_underruns,
+                s.streams,
+                s.idle
+            )
+        });
         format!(
-            "{{\"pid\":{},\"windows\":[{}]}}",
+            "{{\"pid\":{},\"windows\":[{}],\"audio\":{audio}}}",
             std::process::id(),
             windows.join(",")
         )

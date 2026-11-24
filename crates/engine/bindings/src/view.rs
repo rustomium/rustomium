@@ -368,6 +368,25 @@ pub trait ViewHost: std::fmt::Debug {
     /// `window.open()` (or a `target=_blank` activation by a script) was
     /// blocked for lack of user activation (the popup blocker's report).
     fn popup_blocked(&self, _url: &str) {}
+    /// A media element's command for its player (see [`crate::media`]);
+    /// `element` is the renderer-wide element id. Returns whether it was
+    /// taken (without media support, elements never load).
+    fn media_command(
+        &self,
+        _element: u64,
+        _command: rustomium_media::element::Command,
+        _params: rustomium_media::client::LoadParams,
+    ) -> bool {
+        false
+    }
+    /// The media element `element` is gone: end its player.
+    fn media_destroy(&self, _element: u64) {}
+    /// Whether media of the top-level document at `origin` may play with
+    /// sound without a new user gesture (autoplay policy, D13): the page
+    /// had a user gesture, or the user allowed the site.
+    fn autoplay_allowed(&self, _origin: &str) -> bool {
+        false
+    }
 }
 
 /// A cookie as scripts see it (see [`ViewHost::cookies`]).
@@ -1371,6 +1390,7 @@ pub(crate) fn install_prelude(vm: &mut Vm) {
     crate::frames::install_frames_prelude(vm);
     crate::editing::install_editing_prelude(vm);
     crate::compat::install_compat_prelude(vm);
+    crate::media::install_media_prelude(vm);
     crate::browser::install_browser_prelude(vm);
     crate::cookies::install_cookies_prelude(vm);
     crate::streams::install_streams_prelude(vm);

@@ -94,6 +94,27 @@ pub struct SelectedFile {
     pub data: Arc<[u8]>,
 }
 
+/// What a media element's controls show (`<audio controls>`): a copy of
+/// the element's state that the bindings keep current, for painting.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MediaUi {
+    /// `paused`.
+    pub paused: bool,
+    /// `currentTime` when the copy was made (it is refreshed with every
+    /// `timeupdate`).
+    pub current_time: f64,
+    /// `duration` (NaN: unknown yet, infinite: a stream).
+    pub duration: f64,
+    /// `volume`.
+    pub volume: f64,
+    /// `muted`.
+    pub muted: bool,
+    /// The end of the buffered range containing the current time.
+    pub buffered_end: f64,
+    /// The element has an error.
+    pub error: bool,
+}
+
 /// The internal slots of one form-associated element.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ControlState {
@@ -121,6 +142,8 @@ pub struct ControlState {
     /// Bumped whenever [`ControlState::files`] changes (scripts cache
     /// their `FileList` by it).
     pub files_version: u64,
+    /// A media element's state for its controls.
+    pub media: Option<MediaUi>,
 }
 
 /// Per-element form state, keyed by node (boxed so that DOMs without

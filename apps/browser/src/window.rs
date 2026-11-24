@@ -362,6 +362,7 @@ impl App {
         for t in gone {
             crate::passwords::tab_closed(t.id);
             page::tab_closed(t.id);
+            crate::media::tab_closed(t.id);
             t.close();
         }
         // Start renderers for new tabs.
@@ -850,6 +851,10 @@ impl App {
             | ShellCommand::HardReload
             | ShellCommand::PagePrompt(_)
             | ShellCommand::PopupsBlockedClicked => {}
+            ShellCommand::ToggleTabMute { tab } => {
+                let audio = crate::media::toggle_mute(tab);
+                state.shell.set_tab_audio(tab, audio);
+            }
         }
     }
 
@@ -1284,6 +1289,19 @@ impl ApplicationHandler<WakeUp> for App {
             wake = Some(wake.map_or(at, |w| w.min(at)));
         }
         self.update_visibility();
+        // Tab audio indicators (UI-002), while there is audio about.
+        if crate::media::audio_if_started().is_some() {
+            for state in &mut self.windows {
+                let ids: Vec<u64> = state.shell.tabs().iter().map(|t| t.id).collect();
+                for id in ids {
+                    state.shell.set_tab_audio(id, crate::media::tab_audio(id));
+                }
+            }
+            if crate::media::indicators_active() {
+                let at = Instant::now() + Duration::from_millis(250);
+                wake = Some(wake.map_or(at, |w| w.min(at)));
+            }
+        }
         for state in &mut self.windows {
             state.shell.set_time(now);
             if state.shell.needs_redraw() {

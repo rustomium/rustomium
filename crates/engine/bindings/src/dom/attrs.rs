@@ -102,6 +102,7 @@ fn changed(vm: &mut Vm, el: NodeId, local: &str, ns: &Option<Namespace>, old: Op
     if ns.is_none() {
         crate::dom::shadow::attribute_changed(vm, el, local);
         crate::frames::frame_attribute_changed(vm, el, local);
+        crate::media::attribute_changed(vm, el, local);
     }
     if ns.is_none() && local.len() > 2 && local.starts_with("on") {
         crate::dom::events::content_handler_changed(vm, el, &local[2..]);

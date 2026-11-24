@@ -33,6 +33,8 @@ noframes, param, rp, script, style, template, title {
 
 embed[hidden] { display: inline; height: 0; width: 0; }
 
+audio:not([controls]) { display: none !important; }
+
 input[type=hidden i] { display: none !important; }
 
 @media (scripting) {

@@ -1140,6 +1140,7 @@ fn run_parser_from(vm: &mut Vm, s: &Rc<Shared>, mut outcome: RunOutcome) -> JsRe
         match outcome {
             RunOutcome::Paused => {
                 rustomium_bindings::frames::connect_frames_in(vm, s.document);
+                rustomium_bindings::media::connect_media_in(vm, s.document);
                 rustomium_bindings::dom::custom_elements::upgrade_parsed(vm, s.document);
                 let script = s
                     .parser
@@ -1225,6 +1226,7 @@ pub(crate) fn finish(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<()> {
 /// "The end": deferred scripts, `DOMContentLoaded`, then `load`.
 fn end_of_parsing(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<()> {
     rustomium_bindings::frames::connect_frames_in(vm, s.document);
+    rustomium_bindings::media::connect_media_in(vm, s.document);
     {
         let mut st = s.state.borrow_mut();
         if !st.parsing_done {

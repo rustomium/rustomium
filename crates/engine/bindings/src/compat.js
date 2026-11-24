@@ -21,22 +21,6 @@
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const kebab = (p) => (p === 'cssFloat' ? 'float' : p.startsWith('--') ? p : p.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()));
 
-  // ------------------------------------------------------------ MediaError
-  // https://html.spec.whatwg.org/multipage/media.html#mediaerror
-  // (no media playback yet: never produced, but scripts reference the
-  // interface and its constants, e.g. `e instanceof MediaError`).
-  if (typeof G.Window === 'function' && missing('MediaError')) {
-    class MediaError {
-      constructor() { illegal(); }
-    }
-    const codes = { MEDIA_ERR_ABORTED: 1, MEDIA_ERR_NETWORK: 2, MEDIA_ERR_DECODE: 3, MEDIA_ERR_SRC_NOT_SUPPORTED: 4 };
-    for (const k of Object.keys(codes)) {
-      Object.defineProperty(MediaError, k, { value: codes[k], enumerable: true });
-      Object.defineProperty(MediaError.prototype, k, { value: codes[k], enumerable: true });
-    }
-    global('MediaError', MediaError);
-  }
-
   // ------------------------------------------------------------ navigator.plugins, BarProp, StyleSheet, screen.orientation
   // https://html.spec.whatwg.org/multipage/system-state.html#pdf-viewing-support
   // Without a PDF viewer (`pdfViewerEnabled` is false) `plugins` and
@@ -172,17 +156,7 @@
   }
   if (G.HTMLScriptElement) reflectBool(HTMLScriptElement.prototype, 'async', 'async');
   if (G.HTMLLinkElement) reflectString(HTMLLinkElement.prototype, 'as', 'as');
-  if (G.HTMLMediaElement) {
-    const MP = HTMLMediaElement.prototype;
-    getter(MP, 'readyState', function () { return 0; });
-    reflectBool(MP, 'muted', 'muted');
-    method(MP, 'play', function play() {
-      return Promise.reject(new DOMException('Media playback is not supported.', 'NotSupportedError'));
-    });
-    method(MP, 'pause', function pause() {});
-    method(MP, 'load', function load() {});
-    method(MP, 'canPlayType', function canPlayType() { return ''; });
-  }
+  // HTMLMediaElement: media.js.
   if (G.HTMLCanvasElement) {
     const dim = (name, dflt) => getter(HTMLCanvasElement.prototype, name, function () {
       const v = parseInt(this.getAttribute(name), 10);

@@ -8,31 +8,36 @@
 //! closes, on [`ToMedia::Shutdown`], or after the idle time without
 //! players.
 //!
-//! Milestone M0 has no demuxers or decoders yet: players exist (their keys
-//! are checked like capabilities) and every load fails with
-//! `MEDIA_ERR_SRC_NOT_SUPPORTED`. The PCM and frame rings the browser
-//! hands over are opened and validated.
+//! Each player ([`crate::player`]) downloads through this process's
+//! site-locked network connection, decodes, and writes PCM into the ring
+//! the browser created for it; its events go straight to the renderer.
+//! Player keys are checked like capabilities. The process exits after the
+//! idle time without players, and blocks (no timer) while it has some.
 
 use std::collections::HashMap;
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use rustomium_ipc::os::{LinkEnd, SharedMemory};
 use rustomium_ipc::{Endpoint, RecvError, Sender, Validate};
 use rustomium_net::NetClient;
 
+use crate::player::PlayerHandle;
 use crate::protocol::{
-    DecoderSupport, FromMedia, MediaErrorCode, MediaToRenderer, PlayerKey, RendererToMedia, ToMedia,
+    DecoderSupport, FromMedia, MediaToRenderer, PlayerKey, RendererToMedia, ToMedia,
 };
 use crate::ring::pcm::PcmRingWriter;
 use crate::ring::video::VideoRingWriter;
 
 /// One media element's pipeline.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Player {
-    audio: Option<PcmRingWriter>,
+    handle: PlayerHandle,
     video: Option<VideoRingWriter>,
 }
+
+/// The renderer link's sender, shared with the players' threads.
+type RendererOut = Arc<Mutex<Option<Sender<MediaToRenderer>>>>;
 
 enum Input {
     Control(Result<ToMedia, RecvError>),
@@ -62,9 +67,10 @@ fn forward<T: rustomium_ipc::Message>(
 
 struct MediaProcess {
     control: Sender<FromMedia>,
-    renderer: Option<(u64, Sender<MediaToRenderer>)>,
+    renderer: Option<u64>,
+    out: RendererOut,
     players: HashMap<PlayerKey, Player>,
-    /// The site-locked network connection (fetches start in M1).
+    /// The site-locked network connection the players fetch through.
     net: Option<NetClient>,
     idle_exit: Option<Duration>,
     idle_since: Instant,
@@ -106,10 +112,34 @@ impl MediaProcess {
                 forward(endpoint.receiver, tx.clone(), move |m| {
                     Input::Renderer(g, m)
                 });
-                self.renderer = Some((g, endpoint.sender));
+                self.renderer = Some(g);
+                *self.out.lock().unwrap_or_else(PoisonError::into_inner) = Some(endpoint.sender);
             }
             ToMedia::CreatePlayer { key } => {
-                self.players.entry(key).or_default();
+                if !self.players.contains_key(&key) {
+                    let out = self.out.clone();
+                    let control = self.control.clone();
+                    let handle = PlayerHandle::start(
+                        self.net.clone(),
+                        Arc::new(move |load, event| {
+                            if let Some(s) =
+                                out.lock().unwrap_or_else(PoisonError::into_inner).as_ref()
+                            {
+                                let _ = s.send(MediaToRenderer { key, load, event });
+                            }
+                        }),
+                        Arc::new(move |format| {
+                            let _ = control.send(FromMedia::NeedAudioRing { key, format });
+                        }),
+                    );
+                    self.players.insert(
+                        key,
+                        Player {
+                            handle,
+                            video: None,
+                        },
+                    );
+                }
             }
             ToMedia::DestroyPlayer { key } => {
                 self.players.remove(&key);
@@ -118,10 +148,12 @@ impl MediaProcess {
             ToMedia::AudioRing { key, ring } => {
                 // Rings for unknown players are ignored (the player was
                 // destroyed meanwhile); broken rings are not used.
-                if let Some(player) = self.players.get_mut(&key) {
-                    player.audio = SharedMemory::claim(ring)
+                if let Some(player) = self.players.get_mut(&key)
+                    && let Some(writer) = SharedMemory::claim(ring)
                         .ok()
-                        .and_then(|shm| PcmRingWriter::open(shm).ok());
+                        .and_then(|shm| PcmRingWriter::open(shm).ok())
+                {
+                    player.handle.ring(writer);
                 }
             }
             ToMedia::VideoRing { key, ring } => {
@@ -151,13 +183,8 @@ impl MediaProcess {
             self.violation(format!("unknown player key {}", key.0));
             return;
         }
-        if let RendererToMedia::Load { .. } = msg {
-            // No demuxers or decoders yet (M1).
-            self.to_renderer(MediaToRenderer::Error {
-                key,
-                code: MediaErrorCode::SrcNotSupported,
-                message: "no supported media".into(),
-            });
+        if let Some(p) = self.players.get(&key) {
+            p.handle.command(msg);
         }
     }
 
@@ -165,12 +192,7 @@ impl MediaProcess {
         let _ = self.control.send(FromMedia::RendererViolation(reason));
         // Stop listening to the renderer; the browser terminates it.
         self.renderer = None;
-    }
-
-    fn to_renderer(&self, msg: MediaToRenderer) {
-        if let Some((_, sender)) = &self.renderer {
-            let _ = sender.send(msg);
-        }
+        *self.out.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     fn idle_expired(&self) -> bool {
@@ -219,6 +241,7 @@ pub fn media_process_main(endpoint: Endpoint<FromMedia, ToMedia>) {
     let mut process = MediaProcess {
         control: sender,
         renderer: None,
+        out: Arc::default(),
         players: HashMap::new(),
         net: None,
         idle_exit: None,
@@ -226,16 +249,24 @@ pub fn media_process_main(endpoint: Endpoint<FromMedia, ToMedia>) {
     };
     let mut generation = 0;
     loop {
-        let input = match rx.recv_timeout(TICK) {
-            Ok(input) => input,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                if process.idle_expired() {
-                    let _ = process.control.send(FromMedia::Idle);
-                    break;
+        // With players there is nothing to time: block until a message.
+        let input = if process.players.is_empty() {
+            match rx.recv_timeout(TICK) {
+                Ok(input) => input,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if process.idle_expired() {
+                        let _ = process.control.send(FromMedia::Idle);
+                        break;
+                    }
+                    continue;
                 }
-                continue;
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        } else {
+            match rx.recv() {
+                Ok(input) => input,
+                Err(_) => break,
+            }
         };
         match input {
             Input::Control(Ok(msg)) => {
@@ -248,7 +279,7 @@ pub fn media_process_main(endpoint: Endpoint<FromMedia, ToMedia>) {
             // Undecodable bytes from the browser: ignore them.
             Input::Control(Err(_)) => {}
             Input::Renderer(g, msg) => {
-                if process.renderer.as_ref().is_none_or(|(cur, _)| *cur != g) {
+                if process.renderer.is_none_or(|cur| cur != g) {
                     // A replaced link (or one dropped after a violation).
                     continue;
                 }
@@ -264,5 +295,7 @@ pub fn media_process_main(endpoint: Endpoint<FromMedia, ToMedia>) {
             }
         }
     }
+    process.players.clear();
+    *process.out.lock().unwrap_or_else(PoisonError::into_inner) = None;
     drop(process.net.take());
 }

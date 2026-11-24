@@ -41,14 +41,15 @@ pub struct Values {
     /// (`None`: yes). `--jit` / `--no-jit` override it for one run.
     pub javascript_jit: Option<bool>,
     /// Site permissions: origin → permission name (`notifications`,
-    /// `popups`) → `granted` or `denied`. Undecided permissions are absent
-    /// (a request prompts).
+    /// `popups`, `autoplay`) → `granted` or `denied`. Undecided permissions
+    /// are absent (a request prompts; `autoplay` follows the default
+    /// policy).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub site_permissions: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 /// Permissions a site can be asked for (and that site settings list).
-pub const PERMISSION_NAMES: &[&str] = &["notifications", "popups"];
+pub const PERMISSION_NAMES: &[&str] = &["notifications", "popups", "autoplay"];
 
 /// Default HTTP disk cache size in MiB.
 pub const DEFAULT_CACHE_MB: u64 = 512;

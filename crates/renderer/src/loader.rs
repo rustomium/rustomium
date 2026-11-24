@@ -64,6 +64,8 @@ pub(crate) enum Event {
     Browser(ToRenderer),
     /// The storage service sent events (see `rustomium_bindings::storage::pump`).
     Storage,
+    /// A media player's event (from the media process's link).
+    Media(rustomium_media::MediaToRenderer),
     BrowserGone,
     Doc {
         generation: u64,

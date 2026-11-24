@@ -1082,6 +1082,41 @@ impl Page {
         });
     }
 
+    /// Delivers a media player's event to media element `element` (a
+    /// renderer-wide id, see `rustomium_bindings::media`).
+    pub fn deliver_media_event(
+        &mut self,
+        element: u64,
+        load: u64,
+        event: rustomium_bindings::media::PlayerEvent,
+    ) {
+        let mut event = Some(event);
+        self.guard(|vm, s| {
+            if let Some(e) = event.take() {
+                rustomium_bindings::media::deliver(vm, element, load, e);
+            }
+            loader::microtask_checkpoint(vm, s)
+        });
+    }
+
+    /// An action on the UA controls of media element `el` (`<audio
+    /// controls>`).
+    pub fn media_control(&mut self, el: NodeId, action: rustomium_bindings::media::MediaControl) {
+        self.guard(|vm, s| {
+            rustomium_bindings::media::control(vm, el, action);
+            loader::microtask_checkpoint(vm, s)
+        });
+    }
+
+    /// The players of these media elements are gone (the media process
+    /// ended, or no player could be created).
+    pub fn media_players_lost(&mut self, elements: &[u64]) {
+        self.guard(|vm, s| {
+            rustomium_bindings::media::players_lost(vm, elements);
+            loader::microtask_checkpoint(vm, s)
+        });
+    }
+
     /// Navigates the nested browsing context of the frame element `frame`
     /// to `url` (relative to the frame's document), e.g. for a link inside
     /// the frame or one whose `target` names it.

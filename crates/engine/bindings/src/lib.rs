@@ -32,6 +32,7 @@ pub mod editing;
 pub mod fonts;
 pub mod frames;
 pub mod host_bridge;
+pub mod media;
 pub mod rt;
 pub mod state;
 pub mod storage;
@@ -110,6 +111,7 @@ fn install_with(
         undo: std::cell::RefCell::new(Default::default()),
         canvases: std::cell::RefCell::new(Default::default()),
         canvas_dirty: std::cell::Cell::new(false),
+        media: std::cell::RefCell::new(Default::default()),
     });
     vm.embedder = Some(env.clone());
     vm.gc_hooks = Some(Box::new(rt::gc::DomGc::new(&env)));

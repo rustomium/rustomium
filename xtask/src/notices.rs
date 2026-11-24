@@ -349,6 +349,7 @@ fn bundled_data(root: &Path) -> Result<String, String> {
         .collect::<Vec<_>>()
         .join(", ");
     let ofl = read("resources/fonts/inter/OFL.txt")?;
+    let opus = read("crates/engine/media-native/libopus/COPYING")?;
     let mut s = format!("1. Data embedded in the executable\n{}\n", "-".repeat(34));
     let _ = write!(
         s,
@@ -392,9 +393,18 @@ fn bundled_data(root: &Path) -> Result<String, String> {
     Licensed under the Community Data License Agreement - Permissive 2.0
     (CDLA-Permissive-2.0); see section 3 where applicable.
 
+1.7 libopus 1.5.2 (the Opus audio decoder, compiled into the executable)
+    https://opus-codec.org/ - unmodified decoder sources, in the rustOmium source
+    tree at crates/engine/media-native/libopus/. BSD 3-Clause License with the
+    royalty-free patent licences it lists (full text below).
+
 SIL Open Font License 1.1 (Inter):
 
 {ofl}
+
+libopus licence (COPYING):
+
+{opus}
 "
     );
     Ok(s)

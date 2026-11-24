@@ -3,11 +3,13 @@
 //! safe APIs, so that every other media crate can stay
 //! `#![forbid(unsafe_code)]`.
 //!
-//! Today (milestone M0) this is the OS decoder probe: on Windows it starts
-//! Media Foundation and activates its H.264/AAC/... decoder transforms
-//! ([`probe_os_decoder`]); elsewhere it reports [`ProbeStage::Unsupported`].
-//! Later milestones add libopus, rav1d, libvpx, VideoToolbox and the
-//! `dlopen`ed FFmpeg decoders.
+//! - [`opus`]: the bundled libopus decoder (milestone M1).
+//! - The OS decoder probe: on Windows it starts Media Foundation and
+//!   activates its H.264/AAC/... decoder transforms ([`probe_os_decoder`]);
+//!   elsewhere it reports [`ProbeStage::Unsupported`].
+//!
+//! Later milestones add rav1d, libvpx, VideoToolbox and the `dlopen`ed
+//! FFmpeg decoders.
 //!
 //! The probe runs inside the media process, so it works under that
 //! process's sandbox: what fails there and why is in
@@ -19,6 +21,7 @@
 
 #[cfg(windows)]
 mod mf;
+pub mod opus;
 
 use std::fmt;
 

@@ -641,3 +641,24 @@ fn find_bar_commands() {
     assert!(!s.find_open());
     assert_eq!(s.take_commands(), vec![ShellCommand::StopFind { tab }]);
 }
+
+#[test]
+fn shell_tab_speaker_mutes() {
+    use rustomium_ui::TabAudio;
+    let mut s = shell(true);
+    let id = s.tabs()[0].id;
+    assert_eq!(s.tab_audio_rect(0), None);
+    s.set_tab_audio(id, TabAudio::Audible);
+    assert_eq!(s.tab_audio(id), TabAudio::Audible);
+    let r = s.tab_audio_rect(0).expect("speaker shown");
+    let _ = s.take_commands();
+    click(&mut s, r.center());
+    assert_eq!(
+        s.take_commands(),
+        vec![ShellCommand::ToggleTabMute { tab: id }]
+    );
+    s.set_tab_audio(id, TabAudio::Muted);
+    assert!(s.tab_audio_rect(0).is_some());
+    s.set_tab_audio(id, TabAudio::None);
+    assert_eq!(s.tab_audio_rect(0), None);
+}

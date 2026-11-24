@@ -37,6 +37,8 @@ rustomium-gfx.workspace = true
 rustomium-ipc.workspace = true
 rustomium-net.workspace = true
 rustomium-renderer.workspace = true
+# Media protocol types (a web view refuses players: no media broker).
+rustomium-media.workspace = true
 rustomium-url.workspace = true
 serde.workspace = true
 serde_json.workspace = true

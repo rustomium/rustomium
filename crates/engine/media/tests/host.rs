@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use rustomium_ipc::os::{LinkEnd, SharedMemory, Transferer};
 use rustomium_ipc::{Endpoint, ProcessKind, ProcessLauncher, ThreadLauncher};
-use rustomium_media::protocol::{CorsMode, MediaErrorCode};
+use rustomium_media::protocol::{CorsMode, MediaErrorCode, PlayerEvent, Preload};
 use rustomium_media::ring::pcm::{PcmFormat, PcmRingWriter};
 use rustomium_media::ring::video::{ColorInfo, FrameInfo, PixelFormat, VideoRingWriter};
 use rustomium_media::{
@@ -123,19 +123,36 @@ fn players_are_brokered_and_keys_are_capabilities() {
     assert_eq!(host.launches(), 1);
     assert_eq!(host.players(), 2);
 
-    // The renderer talks to its media process directly; M0 has no
-    // decoders, so every load fails cleanly.
+    // The renderer talks to its media process directly; something that
+    // is not audio fails cleanly.
     assert!(r.client.send(RendererToMedia::Load {
         key,
-        url: "https://example.com/a.mp3".into(),
+        load: 1,
+        url: "data:text/plain,not%20audio".into(),
         cors: CorsMode::NoCors,
+        origin: "https://example.com".into(),
+        referrer: None,
+        preload: Preload::Auto,
+        video: false,
+        play: false,
     }));
-    match r.client.recv_timeout(WAIT) {
-        Some(MediaToRenderer::Error { key: k, code, .. }) => {
-            assert_eq!(k, key);
-            assert_eq!(code, MediaErrorCode::SrcNotSupported);
+    loop {
+        match r.client.recv_timeout(WAIT) {
+            Some(MediaToRenderer {
+                key: k,
+                load: 1,
+                event: PlayerEvent::Error { code, .. },
+            }) => {
+                assert_eq!(k, key);
+                assert_eq!(code, MediaErrorCode::SrcNotSupported);
+                break;
+            }
+            Some(MediaToRenderer {
+                event: PlayerEvent::Network(_) | PlayerEvent::Buffered(_),
+                ..
+            }) => {}
+            other => panic!("expected an error, got {other:?}"),
         }
-        other => panic!("expected an error, got {other:?}"),
     }
 
     // Destroying a key the browser did not create for this renderer is a
@@ -156,8 +173,12 @@ fn players_are_brokered_and_keys_are_capabilities() {
     );
 
     // A command for a key the renderer does not own, sent straight to the
-    // media process: the media process reports the renderer.
-    assert!(r.client.send(RendererToMedia::Play { key: other }));
+    // media process: the media process reports the renderer. (A key never
+    // granted: the destroy of `other` travels browser → media on another
+    // link, so a `Play { key: other }` could still overtake it.)
+    assert!(r.client.send(RendererToMedia::Play {
+        key: PlayerKey(other.0 + 1_000_000)
+    }));
     let reason = r.violations.recv_timeout(WAIT).expect("violation");
     assert!(reason.contains("unknown player key"), "{reason}");
     host.shutdown();

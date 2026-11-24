@@ -172,6 +172,8 @@ pub fn is_focusable(dom: &Dom, el: NodeId) -> bool {
         Some("button" | "select" | "textarea") => !is_disabled(dom, el),
         Some("a" | "area") => dom.has_attribute(el, "href") || tabindex,
         Some("iframe" | "summary") => true,
+        // Media elements with the UA's controls (`<audio controls>`).
+        Some("audio" | "video") => dom.has_attribute(el, "controls") || tabindex,
         _ => {
             tabindex
                 || dom
