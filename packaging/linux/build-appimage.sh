@@ -121,13 +121,20 @@ if [[ -n "$GLIBC" ]]; then
 else
   BIN="$CARGO_TARGET_DIR/release/rustomium"
 fi
+# nasm assembles the AV1 (rav1d) and VP8/VP9 (libvpx) decoders' SIMD code.
+FEATURES=()
+if [[ -n "${NASM:-}" && -x "${NASM:-}" ]] || command -v nasm >/dev/null; then
+  FEATURES=(--features media-asm)
+else
+  echo "    warning: nasm not found: the AV1 and VP8/VP9 decoders are built without SIMD (several times slower): sudo apt install nasm" >&2
+fi
 if [[ $SKIP_BUILD == 0 ]]; then
   if [[ -n "$GLIBC" ]]; then
-    step "cargo zigbuild --release -p rustomium --locked --target $TRIPLE.$GLIBC"
-    cargo zigbuild --release -p rustomium --locked --target "$TRIPLE.$GLIBC"
+    step "cargo zigbuild --release -p rustomium --locked ${FEATURES[*]} --target $TRIPLE.$GLIBC"
+    cargo zigbuild --release -p rustomium --locked "${FEATURES[@]}" --target "$TRIPLE.$GLIBC"
   else
-    step "cargo build --release -p rustomium --locked"
-    cargo build --release -p rustomium --locked
+    step "cargo build --release -p rustomium --locked ${FEATURES[*]}"
+    cargo build --release -p rustomium --locked "${FEATURES[@]}"
   fi
 fi
 [[ -x "$BIN" ]] || die "$BIN not found (build first or drop --skip-build)"

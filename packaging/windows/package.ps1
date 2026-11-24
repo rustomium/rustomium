@@ -3,7 +3,8 @@
     Builds the rustOmium Windows packages: a portable ZIP and an Inno Setup installer.
 
 .DESCRIPTION
-    1. cargo build --release -p rustomium --bins --locked   (unless -SkipBuild)
+    1. cargo build --release -p rustomium --bins --locked --features media-asm
+       (unless -SkipBuild; without nasm: no media-asm, with a warning)
     2. Checks that the executables import only DLLs that ship with Windows 10/11
        (no Visual C++ runtime: the CRT is linked statically, see .cargo/config.toml)
     3. Stages rustomium.exe, rustomium-cli.exe, LICENSE-MIT, LICENSE-APACHE,
@@ -130,11 +131,37 @@ $Exe = Join-Path $Repo 'target\release\rustomium.exe'
 $CliExe = Join-Path $Repo 'target\release\rustomium-cli.exe'
 Write-Step "rustOmium $Version ($Target)"
 
+# nasm assembles the AV1 (rav1d) and VP8/VP9 (libvpx) decoders' SIMD code:
+# $env:NASM, nasm on PATH, or a standard install location.
+function Find-Nasm {
+    $candidates = @($env:NASM)
+    $cmd = Get-Command nasm.exe -ErrorAction SilentlyContinue
+    if ($cmd) { $candidates += $cmd.Source }
+    $candidates += @(
+        (Join-Path $env:LOCALAPPDATA 'bin\NASM\nasm.exe'),
+        (Join-Path $env:ProgramFiles 'NASM\nasm.exe')
+    )
+    foreach ($c in $candidates) {
+        if ($c -and (Test-Path -LiteralPath $c -PathType Leaf)) { return (Resolve-Path -LiteralPath $c).Path }
+    }
+    return $null
+}
+
 if (-not $SkipBuild) {
     Write-Step 'Building release binary'
+    $cargoArgs = @('build', '--release', '-p', 'rustomium', '--bins', '--locked')
+    $nasm = Find-Nasm
+    $oldNasm = $env:NASM
+    if ($nasm) {
+        Write-Host "    nasm: $nasm (AV1 and VP8/VP9 decoders with SIMD)"
+        $env:NASM = $nasm
+        $cargoArgs += @('--features', 'media-asm')
+    } else {
+        Write-Warning 'nasm not found: the AV1 and VP8/VP9 decoders are built without SIMD (several times slower). Install NASM or set $env:NASM.'
+    }
     Push-Location $Repo
-    try { Invoke-Native 'cargo' @('build', '--release', '-p', 'rustomium', '--bins', '--locked') }
-    finally { Pop-Location }
+    try { Invoke-Native 'cargo' $cargoArgs }
+    finally { Pop-Location; $env:NASM = $oldNasm }
 }
 foreach ($e in $Exe, $CliExe) {
     if (-not (Test-Path -LiteralPath $e)) { throw "$e not found (build first or drop -SkipBuild)" }

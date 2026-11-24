@@ -201,6 +201,9 @@ jobs:
       - name: Install pinned toolchain
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      # nasm: SIMD for the AV1 and VP8/VP9 decoders (package.ps1 finds it).
+      - name: Install nasm
+        run: choco install nasm --no-progress -y
       # Inno Setup 6 is preinstalled on the GitHub Windows images.
       - run: powershell -ExecutionPolicy Bypass -File packaging/windows/package.ps1
       - uses: actions/upload-artifact@v4
