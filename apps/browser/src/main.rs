@@ -14,6 +14,7 @@ mod downloads;
 mod fixup;
 mod headless;
 mod history;
+mod page_requests;
 mod passwords;
 mod process;
 mod profile;

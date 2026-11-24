@@ -112,12 +112,28 @@ impl CodeCache {
         }
     }
 
+    /// The cached code blocks, with the source length each is keyed by
+    /// (for memory reports).
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (usize, &Rc<CodeBlock>)> {
+        self.scripts
+            .iter()
+            .map(|(k, c)| (k.len(), c))
+            .chain(self.functions.iter().map(|(k, c)| (k.len(), c)))
+            .chain(self.evals.iter().map(|((k, _), e)| (k.len() * 2, &e.code)))
+    }
+
     /// Turns the cache on or off (off also empties it).
     pub(crate) fn set_enabled(&mut self, on: bool) {
         self.off = !on;
         if !on {
             self.clear();
         }
+    }
+
+    /// Empties the cache (its code is compiled again when needed).
+    pub(crate) fn trim(&mut self) {
+        self.clear();
+        self.seen = Default::default();
     }
 
     fn clear(&mut self) {

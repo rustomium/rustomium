@@ -98,6 +98,17 @@ impl Ast {
         self.classes.shrink_to_fit();
     }
 
+    /// Approximate bytes held by the arenas (node storage; lists and
+    /// boxes owned by nodes are not counted).
+    pub fn heap_bytes(&self) -> usize {
+        use std::mem::size_of;
+        self.exprs.capacity() * size_of::<Expr>()
+            + self.stmts.capacity() * size_of::<Stmt>()
+            + self.pats.capacity() * size_of::<Pat>()
+            + self.functions.capacity() * size_of::<Function>()
+            + self.classes.capacity() * size_of::<Class>()
+    }
+
     pub(crate) fn expr(&mut self, span: Span, kind: ExprKind) -> ExprId {
         let i = ExprId(id(self.exprs.len()));
         self.exprs.push(Expr { span, kind });

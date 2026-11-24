@@ -33,6 +33,8 @@ use crate::tab::{NavAction, Tab, TabUpdate};
 mod automation;
 mod features;
 mod manager;
+mod page;
+mod print;
 mod session;
 
 use manager::{NewWindow, TabMove};
@@ -41,6 +43,8 @@ use manager::{NewWindow, TabMove};
 const WHEEL_LINE: f32 = 48.0;
 /// The new tab page.
 const NEW_TAB_URL: &str = "rustomium://newtab/";
+/// Shown over a tab whose renderer ran out of memory.
+const OUT_OF_MEMORY_NOTICE: &str = "This page ran out of memory. Reload to try again.";
 
 /// Options for [`run`].
 #[derive(Debug)]
@@ -357,6 +361,7 @@ impl App {
         state.tabs = keep;
         for t in gone {
             crate::passwords::tab_closed(t.id);
+            page::tab_closed(t.id);
             t.close();
         }
         // Start renderers for new tabs.
@@ -394,6 +399,8 @@ impl App {
     }
 
     fn update_chrome(state: &mut WindowState) {
+        // Prompts, the pop-ups indicator and fullscreen follow the active tab.
+        page::sync_chrome(state);
         let active = state.shell.active_tab();
         let Some(id) = state.shell.tabs().get(active).map(|t| t.id) else {
             return;
@@ -440,6 +447,7 @@ impl App {
             self.poll_renderers();
         }
         self.current = current;
+        self.poll_page_requests();
         self.save_session();
         self.refresh_downloads(false);
     }
@@ -459,11 +467,14 @@ impl App {
         let mut first_frame = false;
         let mut clipboard_reads: Vec<(u64, u64)> = Vec::new();
         let mut downloads: Vec<(String, Option<String>, Option<String>)> = Vec::new();
+        let mut page_requests = Vec::new();
+        let mut committed = Vec::new();
         for tab in &mut state.tabs {
             let id = tab.id;
             for update in tab.poll() {
                 match update {
                     TabUpdate::Url(url) => {
+                        committed.push(id);
                         state.shell.hide_autofill_for(id);
                         let shown = if url == NEW_TAB_URL {
                             String::new()
@@ -483,6 +494,9 @@ impl App {
                     TabUpdate::Loading(loading) => state.shell.set_tab_loading(id, loading),
                     TabUpdate::Frame(frame) => {
                         first_frame = true;
+                        if state.shell.page_notice(id) == Some(OUT_OF_MEMORY_NOTICE) {
+                            state.shell.set_page_notice(id, None);
+                        }
                         state.shell.set_page(
                             id,
                             Some(PageView {
@@ -538,12 +552,17 @@ impl App {
                     }
                     TabUpdate::Reload => page_navs.push((id, None, false, 0)),
                     TabUpdate::HistoryGo(delta) => page_navs.push((id, None, false, delta)),
-                    TabUpdate::Crashed => {
+                    TabUpdate::Crashed { out_of_memory } => {
                         if let Some(a) = self.automation.as_mut() {
                             a.crashed(id);
                         }
                         state.shell.set_page(id, None);
                         state.shell.set_tab_title(id, "Aw, Snap!");
+                        if out_of_memory {
+                            state
+                                .shell
+                                .set_page_notice(id, Some(OUT_OF_MEMORY_NOTICE.to_owned()));
+                        }
                     }
                     TabUpdate::FindResult(matches, active) => {
                         state.shell.set_find_result(id, matches, active);
@@ -558,8 +577,21 @@ impl App {
                         referrer,
                     } => downloads.push((url, suggested_name, referrer)),
                     TabUpdate::Login(event) => features::login_event(&mut state.shell, tab, event),
+                    TabUpdate::PageRequest(request, what, url) => {
+                        page_requests.push((id, request, what, url));
+                    }
+                    TabUpdate::PopupBlocked(url) => page::popup_blocked(id, url),
+                    TabUpdate::AuthRequired(url, challenge) => {
+                        page::auth_required(id, &url, &challenge);
+                    }
                 }
             }
+        }
+        for id in committed {
+            page::navigated(state, id);
+        }
+        for (tab, request, what, url) in page_requests {
+            page::request(state, tab, request, what, &url, &self.waker);
         }
         // `navigator.clipboard.readText()`: only the focused window's active
         // tab may read.
@@ -815,7 +847,9 @@ impl App {
             | ShellCommand::PasswordPrompt(_)
             | ShellCommand::AutofillPick { .. }
             | ShellCommand::Menu(_)
-            | ShellCommand::HardReload => {}
+            | ShellCommand::HardReload
+            | ShellCommand::PagePrompt(_)
+            | ShellCommand::PopupsBlockedClicked => {}
         }
     }
 
@@ -823,6 +857,14 @@ impl App {
         let Some(state) = self.windows.get_mut(self.current) else {
             return;
         };
+        // F11 and Escape in fullscreen belong to the browser.
+        if let InputEvent::Key(key) = &event
+            && !key.repeat
+            && page::fullscreen_key(state, &key.key)
+        {
+            self.sync_tabs();
+            return;
+        }
         state
             .shell
             .set_time(self.options.start.elapsed().as_secs_f64());
@@ -975,6 +1017,7 @@ fn dom_key(key: &KeyEvent) -> (String, String) {
                 NamedKey::F3 => "F3",
                 NamedKey::F5 => "F5",
                 NamedKey::F6 => "F6",
+                NamedKey::F11 => "F11",
                 NamedKey::Other => "Unidentified",
             };
             let code = if k == " " { "Space" } else { k };
@@ -1015,6 +1058,7 @@ fn translate_key(event: &winit::event::KeyEvent, mods: Modifiers) -> Option<KeyE
             W::F3 => NamedKey::F3,
             W::F5 => NamedKey::F5,
             W::F6 => NamedKey::F6,
+            W::F11 => NamedKey::F11,
             _ => NamedKey::Other,
         }),
         keyboard::Key::Character(s) => Key::Character(s.to_string()),
@@ -1186,6 +1230,12 @@ impl ApplicationHandler<WakeUp> for App {
                 }
             }
             WindowEvent::Ime(Ime::Commit(text)) => self.input(event_loop, InputEvent::Text(text)),
+            // Files dragged from the system onto the window (a file input
+            // under the pointer selects them).
+            WindowEvent::DroppedFile(path) => {
+                page::file_dropped(id, path);
+                (self.waker)();
+            }
             WindowEvent::Focused(focused) => {
                 if let Some(state) = self.windows.get_mut(self.current) {
                     state.focused = focused;

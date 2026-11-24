@@ -715,7 +715,27 @@ impl WebView {
             FromRenderer::Download { .. }
             | FromRenderer::LoginFormsFound { .. }
             | FromRenderer::LoginFieldFocused { .. }
-            | FromRenderer::CredentialsSubmitted { .. } => {}
+            | FromRenderer::CredentialsSubmitted { .. }
+            | FromRenderer::PopupBlocked { .. }
+            | FromRenderer::AuthRequired { .. } => {}
+            // File choosers, permission prompts, fullscreen and printing
+            // are browser UI: a web view refuses them (file inputs stay
+            // empty, permissions are denied).
+            FromRenderer::PageRequest { id, request, .. } => {
+                use rustomium_renderer::protocol::{PageReply, PageRequest};
+                let reply = match request {
+                    PageRequest::ChooseFiles { .. } => Some(PageReply::Files(Vec::new())),
+                    PageRequest::Permission { .. } => Some(PageReply::Permission("denied".into())),
+                    PageRequest::Fullscreen { .. } => Some(PageReply::Fullscreen(false)),
+                    PageRequest::Print => Some(PageReply::Done),
+                    PageRequest::Notification { .. } => None,
+                };
+                if let Some(reply) = reply
+                    && id != 0
+                {
+                    self.send(ToRenderer::PageReply { id, reply });
+                }
+            }
             // A web view has no cross-process broker (its renderers never
             // connect to one).
             FromRenderer::Broker(_) => {}

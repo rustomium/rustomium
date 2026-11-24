@@ -30,6 +30,7 @@
 // Without HTTP, the cookie jar, CORS helpers and the HTTP client slot are unused.
 #![cfg_attr(not(feature = "http"), allow(dead_code))]
 
+pub mod auth;
 mod cache_service;
 mod client;
 pub mod config;

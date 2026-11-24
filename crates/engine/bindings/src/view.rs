@@ -351,6 +351,23 @@ pub trait ViewHost: std::fmt::Debug {
     fn set_script_animation(&self, _spec: crate::compat::ScriptAnimationSpec) {}
     /// Removes a script animation from the document timeline.
     fn remove_script_animation(&self, _id: u64) {}
+    /// A request to the browser (file chooser, permission prompt,
+    /// fullscreen, printing; see [`crate::browser`]), answered later with
+    /// [`crate::browser::deliver_browser_reply`] under `id` (id 0: no
+    /// answer expected). Returns `false` if the embedder does not support
+    /// it (the request fails right away).
+    fn browser_request(&self, _id: u64, _request: crate::browser::BrowserRequest) -> bool {
+        false
+    }
+    /// The state of permission `name` for documents of `origin` (the
+    /// top-level document's; frames of other origins are denied by the
+    /// caller). The default denies everything.
+    fn permission_state(&self, _origin: &str, _name: &str) -> crate::browser::PermissionState {
+        crate::browser::PermissionState::Denied
+    }
+    /// `window.open()` (or a `target=_blank` activation by a script) was
+    /// blocked for lack of user activation (the popup blocker's report).
+    fn popup_blocked(&self, _url: &str) {}
 }
 
 /// A cookie as scripts see it (see [`ViewHost::cookies`]).
@@ -1104,7 +1121,18 @@ pub fn open_window(vm: &mut Vm, url: &str) -> bool {
     if target.to_ascii_lowercase().starts_with("javascript:") {
         return false;
     }
-    if !h.consume_user_activation() {
+    // Sites the user allowed popups for skip the activation check.
+    let allowed = h.permission_state(
+        &env(vm)
+            .windows
+            .borrow()
+            .first()
+            .map(|w| w.origin.borrow().clone())
+            .unwrap_or_default(),
+        "popups",
+    ) == crate::browser::PermissionState::Granted;
+    if !allowed && !h.consume_user_activation() {
+        h.popup_blocked(&target);
         crate::dom::window::console_message(
             vm,
             "warn",
@@ -1343,6 +1371,7 @@ pub(crate) fn install_prelude(vm: &mut Vm) {
     crate::frames::install_frames_prelude(vm);
     crate::editing::install_editing_prelude(vm);
     crate::compat::install_compat_prelude(vm);
+    crate::browser::install_browser_prelude(vm);
     crate::cookies::install_cookies_prelude(vm);
     crate::streams::install_streams_prelude(vm);
     crate::storage::install_storage_prelude(vm);

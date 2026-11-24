@@ -22,12 +22,14 @@ use crate::widgets::{Button, ButtonShape, IconView, Label, Panel, TextField};
 
 mod drag;
 mod overlays;
+mod prompt;
 
 pub use drag::DetachedTab;
 pub use overlays::{
     AutofillItem, DownloadCommand, DownloadItemState, DownloadItemView, DownloadsButton,
     MenuCommand, PasswordPromptCommand, PasswordPromptView, TextButton,
 };
+pub use prompt::{PagePromptView, PromptAnswer, PromptButton, PromptField};
 
 /// Edge or corner of the window used for interactive resizing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,6 +183,10 @@ pub enum ShellCommand {
     Menu(MenuCommand),
     /// Reload bypassing the cache (Ctrl+Shift+R, Shift+F5).
     HardReload,
+    /// The answer to a page request prompt (permission, sign-in, …).
+    PagePrompt(PromptAnswer),
+    /// The "pop-ups blocked" toolbar button was clicked.
+    PopupsBlockedClicked,
 }
 
 static NEXT_TAB_ID: AtomicU64 = AtomicU64::new(1);
@@ -1243,6 +1249,16 @@ impl BrowserShell {
         }
     }
 
+    /// The notice shown over tab `id`'s page, if any.
+    pub fn page_notice(&self, id: u64) -> Option<&str> {
+        self.ui
+            .widget::<ContentView>(self.content)?
+            .states
+            .get(&id)?
+            .notice
+            .as_deref()
+    }
+
     fn shortcut(&mut self, key: &KeyEvent) -> bool {
         let mods = key.mods;
         // Esc stops a slow script while its notice is shown.
@@ -1292,6 +1308,8 @@ impl BrowserShell {
                 Some(MenuCommand::History)
             } else if key.is_char('s') && !mods.shift {
                 Some(MenuCommand::SavePage)
+            } else if key.is_char('p') && !mods.shift {
+                Some(MenuCommand::Print)
             } else {
                 None
             };
@@ -1389,6 +1407,7 @@ impl BrowserShell {
             let source = action.source;
             match action.kind {
                 ActionKind::Click if self.overlay_click(source) => {}
+                ActionKind::Submit(_) if self.prompt_submit(source) => {}
                 ActionKind::Click => {
                     if source == self.new_tab {
                         self.add_tab();

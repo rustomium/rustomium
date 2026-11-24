@@ -734,7 +734,7 @@ impl Vm {
             _ => PrivateElement::Method(m),
         };
         if is_static {
-            add_private_method(&mut self.obj_mut(c).privates, n.clone(), element);
+            add_private_method(self.obj_mut(c).privates.as_vec_mut(), n.clone(), element);
         } else if let ObjectKind::Function(fd) = &mut self.obj_mut(c).kind {
             add_private_method(&mut fd.private_methods, n.clone(), element);
         }

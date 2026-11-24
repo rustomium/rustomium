@@ -282,3 +282,39 @@ fn png_round_trip_and_compare() {
 fn unbalanced_pop_panics() {
     DisplayList::new().pop();
 }
+
+#[test]
+fn without_images_drops_images_at_every_level() {
+    use std::sync::Arc;
+    let img = rustomium_gfx::Image::from_rgba(rustomium_gfx::RgbaImage {
+        width: 1,
+        height: 1,
+        data: vec![0; 4],
+    });
+    let r = rustomium_gfx::Rect::new(0.0, 0.0, 10.0, 10.0);
+    let mut inner = DisplayList::new();
+    inner.image(img.clone(), r);
+    inner.fill_rect(r, Color::rgb(1, 2, 3));
+    let mut outer = DisplayList::new();
+    outer.image(img, r);
+    outer.push_list(Arc::new(inner));
+    let plain = Arc::new({
+        let mut l = DisplayList::new();
+        l.fill_rect(r, Color::rgb(1, 2, 3));
+        l
+    });
+    outer.push_list(plain.clone());
+    let outer = Arc::new(outer);
+    let stripped = outer.without_images();
+    assert_eq!(stripped.len(), 2);
+    match &stripped.items()[0] {
+        DisplayItem::List(l) => assert_eq!(l.len(), 1),
+        other => panic!("{other:?}"),
+    }
+    // Lists without images are shared, not copied.
+    match &stripped.items()[1] {
+        DisplayItem::List(l) => assert!(Arc::ptr_eq(l, &plain)),
+        other => panic!("{other:?}"),
+    }
+    assert!(Arc::ptr_eq(&plain.without_images(), &plain));
+}

@@ -444,6 +444,45 @@ impl Document {
         self.end_parser();
     }
 
+    /// Gives back memory the page's scripts can rebuild on demand (see
+    /// [`rustomium_script::Page::trim_memory`]): the approximate bytes
+    /// released and the number of syntax trees kept.
+    pub(crate) fn trim_memory(&mut self, full: bool) -> (usize, usize) {
+        self.with_page(|p| p.trim_memory(full)).unwrap_or((0, 0))
+    }
+
+    /// The memory breakdown line printed with `RUSTOMIUM_MEM_STATS` (see
+    /// [`crate::memstats`]); `gc` runs a full collection first.
+    pub(crate) fn mem_stats_json(&mut self, reason: &str, gc: bool) -> String {
+        use crate::memstats::{ImageTally, JsonOut};
+        if gc {
+            self.with_page(|p| p.collect_garbage());
+        }
+        let mut o = JsonOut::default();
+        o.str("reason", reason);
+        o.str("url", &self.url.href());
+        if let Some((dom, _)) = self.dom() {
+            o.num("dom_nodes", dom.len());
+            o.num("dom_slots", dom.slot_count());
+            o.num("dom_table_bytes", dom.table_bytes());
+        }
+        let mut images = ImageTally::default();
+        for image in self.decoded.values() {
+            images.add(image);
+        }
+        let mut css = ImageTally::default();
+        {
+            let engine = self.engine.borrow();
+            engine.tally_images(&mut images, &mut css);
+        }
+        o.count("images", images.count, images.bytes);
+        o.count("css_images", css.count, css.bytes);
+        if let Some(js) = self.with_page(|p| p.memory_report()) {
+            o.raw("js", &crate::memstats::js_json(&js));
+        }
+        o.finish()
+    }
+
     /// The DOM and the document node.
     pub(crate) fn dom(&self) -> Option<(DomRef<'_>, NodeId)> {
         match &self.tree {

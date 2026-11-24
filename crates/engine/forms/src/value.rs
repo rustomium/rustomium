@@ -307,7 +307,12 @@ pub fn value(dom: &Dom, el: NodeId) -> String {
             }
             ValueMode::Default => dom.get_attribute(el, "value").unwrap_or("").to_owned(),
             ValueMode::DefaultOn => dom.get_attribute(el, "value").unwrap_or("on").to_owned(),
-            ValueMode::Filename => String::new(),
+            // https://html.spec.whatwg.org/multipage/input.html#dom-input-value-filename
+            ValueMode::Filename => dom
+                .control_state(el)
+                .and_then(|s| s.files.first())
+                .map(|f| format!("C:\\fakepath\\{}", f.name))
+                .unwrap_or_default(),
         },
         Some(ControlKind::TextArea) => raw_value(dom, el).replace("\r\n", "\n").replace('\r', "\n"),
         Some(ControlKind::Select) => select_value(dom, el),
@@ -321,6 +326,18 @@ pub fn value(dom: &Dom, el: NodeId) -> String {
             }
         }
     }
+}
+
+/// The selected files of a file input.
+pub fn files(dom: &Dom, el: NodeId) -> &[rustomium_dom::forms::SelectedFile] {
+    dom.control_state(el).map_or(&[], |s| s.files.as_slice())
+}
+
+/// Replaces the selected files of a file input (bumps its files version).
+pub fn set_files(dom: &mut Dom, el: NodeId, files: Vec<rustomium_dom::forms::SelectedFile>) {
+    let s = dom.control_state_mut(el);
+    s.files = files;
+    s.files_version += 1;
 }
 
 /// The `value` IDL setter. Returns `false` when it must throw
@@ -344,7 +361,17 @@ pub fn set_value(dom: &mut Dom, el: NodeId, v: &str) -> bool {
                 dom.set_attribute(el, "value", v);
                 true
             }
-            ValueMode::Filename => v.is_empty(),
+            ValueMode::Filename => {
+                if !v.is_empty() {
+                    return false;
+                }
+                // Setting the empty string empties the list of selected
+                // files.
+                if dom.control_state(el).is_some_and(|s| !s.files.is_empty()) {
+                    set_files(dom, el, Vec::new());
+                }
+                true
+            }
         },
         Some(ControlKind::TextArea) => {
             let old = raw_value(dom, el);
@@ -688,6 +715,10 @@ pub fn reset_control(dom: &mut Dom, el: NodeId) {
             s.selection = None;
             s.user_interacted = false;
             s.scroll = (0.0, 0.0);
+            if !s.files.is_empty() {
+                s.files.clear();
+                s.files_version += 1;
+            }
         }
         Some(ControlKind::Select) => {
             for o in options(dom, el) {

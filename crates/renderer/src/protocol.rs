@@ -400,6 +400,128 @@ pub enum ToRenderer {
     /// `BroadcastChannel`, shared workers and message ports; see
     /// [`BrokerEvent`]).
     Broker(BrokerEvent),
+    /// The answer to [`FromRenderer::PageRequest`] `id`, or (`id` 0) an
+    /// event the browser started (fullscreen left).
+    PageReply {
+        /// The request id.
+        id: u64,
+        /// The answer.
+        reply: PageReply,
+    },
+    /// The permission store's decisions for the origins of this renderer's
+    /// site (sent when the renderer starts and whenever they change).
+    Permissions(Vec<PermissionEntry>),
+    /// Style documents for printing (`@media print`). Sent before the
+    /// first navigation of a renderer the browser started to print a page.
+    PrintMedia(bool),
+    /// Files dropped on the page at a document position (the user dragged
+    /// them from the system): a file input there gets them.
+    DropFiles {
+        /// Position in document coordinates.
+        x: f32,
+        /// Position in document coordinates.
+        y: f32,
+        /// The files (read by the browser).
+        files: Vec<ChosenFile>,
+    },
+}
+
+/// A file the user chose or dropped, read by the browser (the renderer
+/// never opens files itself).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChosenFile {
+    /// The file name (no directories).
+    pub name: String,
+    /// The MIME type guessed from the extension (may be empty).
+    pub mime: String,
+    /// Last modification time in ms since the epoch.
+    pub last_modified_ms: i64,
+    /// The path relative to a chosen directory (empty otherwise).
+    pub relative_path: String,
+    /// The contents.
+    pub data: Vec<u8>,
+}
+
+/// A page's request that needs the browser (see
+/// `rustomium_bindings::browser::BrowserRequest`). The browser checks each
+/// one against the tab (user activation, the committed origin).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PageRequest {
+    /// Show a file chooser (`<input type=file>`).
+    ChooseFiles {
+        /// The `accept` attribute.
+        accept: String,
+        /// `multiple`.
+        multiple: bool,
+        /// `webkitdirectory`.
+        directory: bool,
+    },
+    /// Ask for a permission.
+    Permission {
+        /// The permission (`notifications`).
+        name: String,
+        /// The requesting origin.
+        origin: String,
+    },
+    /// Enter or leave fullscreen.
+    Fullscreen {
+        /// Enter.
+        enter: bool,
+    },
+    /// `window.print()`.
+    Print,
+    /// Show a notification.
+    Notification {
+        /// The requesting origin.
+        origin: String,
+        /// The title.
+        title: String,
+        /// The body.
+        body: String,
+    },
+}
+
+/// The browser's answer to a [`PageRequest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PageReply {
+    /// The chosen files (empty: canceled).
+    Files(Vec<ChosenFile>),
+    /// The permission's state: `granted`, `denied` or `prompt`.
+    Permission(String),
+    /// Fullscreen is (`true`) or is not in effect.
+    Fullscreen(bool),
+    /// Done (printing).
+    Done,
+}
+
+/// One decision of the permission store.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionEntry {
+    /// The origin (ASCII serialization).
+    pub origin: String,
+    /// The permission (`notifications`, `popups`).
+    pub name: String,
+    /// `granted` or `denied`.
+    pub state: String,
+}
+
+/// Most files in one [`PageReply::Files`] or [`ToRenderer::DropFiles`].
+pub const MAX_CHOSEN_FILES: usize = 1000;
+/// Most bytes (all files together) in one of them.
+pub const MAX_CHOSEN_BYTES: u64 = 30 * 1024 * 1024;
+
+fn check_files(files: &[ChosenFile]) -> Result<(), ValidationError> {
+    let total: u64 = files.iter().map(|f| f.data.len() as u64).sum();
+    if files.len() > MAX_CHOSEN_FILES || total > MAX_CHOSEN_BYTES {
+        return Err(ValidationError::new("too many or too large files"));
+    }
+    if files
+        .iter()
+        .any(|f| f.name.len() > 1024 || f.mime.len() > 256 || f.relative_path.len() > 4096)
+    {
+        return Err(ValidationError::new("file name too long"));
+    }
+    Ok(())
 }
 
 /// What a focused sign-in field is (see [`FromRenderer::LoginFieldFocused`]).
@@ -634,6 +756,33 @@ pub enum FromRenderer {
     /// A message for the browser's broker (see [`BrokerRequest`]). The
     /// browser checks it against the renderer's site lock.
     Broker(BrokerRequest),
+    /// The document at `url` needs the browser (file chooser, permission
+    /// prompt, fullscreen, printing): answer with [`ToRenderer::PageReply`]
+    /// under `id` (id 0: no answer expected).
+    PageRequest {
+        /// The request id.
+        id: u64,
+        /// The request.
+        request: PageRequest,
+        /// The URL of the top-level document.
+        url: String,
+    },
+    /// The popup blocker stopped `window.open(url)` (no user activation).
+    PopupBlocked {
+        /// The URL the page tried to open.
+        url: String,
+    },
+    /// The response to top-level navigation `id` (at `url`) was `401` with
+    /// this `WWW-Authenticate` challenge: the browser may ask for
+    /// credentials and load it again.
+    AuthRequired {
+        /// The navigation.
+        id: NavigationId,
+        /// The URL.
+        url: String,
+        /// The `WWW-Authenticate` header value(s), comma-joined.
+        challenge: String,
+    },
 }
 
 /// A renderer's message for the browser's broker, which relays
@@ -813,8 +962,9 @@ pub enum PageCursor {
 
 /// Longest URL accepted from a renderer.
 pub const MAX_URL_LEN: usize = 2 * 1024 * 1024;
-/// Largest form submission body accepted from a renderer.
-pub const MAX_POST_BODY: usize = 16 * 1024 * 1024;
+/// Largest form submission body accepted from a renderer (the network
+/// service's request body limit; forms with files can be this large).
+pub const MAX_POST_BODY: usize = 32 * 1024 * 1024;
 
 fn check_post(url: &str, body: &[u8], content_type: &str) -> Result<(), ValidationError> {
     check_url(url)?;
@@ -942,6 +1092,34 @@ impl Validate for FromRenderer {
                 Ok(())
             }
             FromRenderer::Broker(request) => request.check(),
+            FromRenderer::PageRequest { request, url, .. } => {
+                check_url(url)?;
+                let ok = match request {
+                    PageRequest::ChooseFiles { accept, .. } => accept.len() <= 4096,
+                    PageRequest::Permission { name, origin } => {
+                        name.len() <= 64 && origin.len() <= 2048
+                    }
+                    PageRequest::Fullscreen { .. } | PageRequest::Print => true,
+                    PageRequest::Notification {
+                        origin,
+                        title,
+                        body,
+                    } => origin.len() <= 2048 && title.len() <= 1024 && body.len() <= 4096,
+                };
+                if ok {
+                    Ok(())
+                } else {
+                    Err(ValidationError::new("page request too large"))
+                }
+            }
+            FromRenderer::PopupBlocked { url } => check_url(url),
+            FromRenderer::AuthRequired { url, challenge, .. } => {
+                check_url(url)?;
+                if challenge.len() > 8192 {
+                    return Err(ValidationError::new("challenge too long"));
+                }
+                Ok(())
+            }
             FromRenderer::CredentialsSubmitted {
                 url,
                 username,
@@ -1031,6 +1209,14 @@ impl Validate for ToRenderer {
                 check_bridge(result.as_ref().map_or_else(String::len, String::len))
             }
             ToRenderer::PostMessage { data } => check_bridge(data.len()),
+            ToRenderer::PageReply {
+                reply: PageReply::Files(files),
+                ..
+            }
+            | ToRenderer::DropFiles { files, .. } => check_files(files),
+            ToRenderer::Permissions(list) if list.len() > 10_000 => {
+                Err(ValidationError::new("too many permissions"))
+            }
             ToRenderer::Embedder(EmbedderSettings {
                 host_bridge: Some(name),
                 ..

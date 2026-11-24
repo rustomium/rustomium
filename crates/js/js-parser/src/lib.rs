@@ -150,6 +150,13 @@ pub struct Program {
     pub span: Span,
 }
 
+impl Program {
+    /// Approximate bytes held by the syntax tree and its string table.
+    pub fn heap_bytes(&self) -> usize {
+        self.ast.heap_bytes() + self.atoms.heap_bytes() + self.body.len() * 4
+    }
+}
+
 /// Parses `source` with the given goal and options.
 pub fn parse(source: &str, goal: Goal, options: &ParseOptions) -> Result<Program, ParseError> {
     parser::Parser::new(source, goal, options)

@@ -62,8 +62,8 @@ pub(crate) enum TabUpdate {
     Reload,
     /// The page asked to traverse the history by this delta.
     HistoryGo(i32),
-    /// The renderer crashed.
-    Crashed,
+    /// The renderer crashed (or ran out of memory).
+    Crashed { out_of_memory: bool },
     /// Find-in-page results: matches, 1-based current match.
     FindResult(u32, u32),
     /// The page copied text (and HTML) to the clipboard.
@@ -83,6 +83,16 @@ pub(crate) enum TabUpdate {
     /// A password manager report from the renderer (checked against the
     /// renderer's site lock by `passwords.rs`).
     Login(LoginEvent),
+    /// The page needs the browser (file chooser, permission prompt,
+    /// fullscreen, printing, a notification): request id (0: no answer
+    /// expected), the request, and the page's committed URL as the tab
+    /// knows it (not what the renderer claims).
+    PageRequest(u64, rustomium_renderer::protocol::PageRequest, String),
+    /// The popup blocker stopped the page from opening this URL.
+    PopupBlocked(String),
+    /// The top-level navigation to this URL got a `401` with this
+    /// `WWW-Authenticate` challenge.
+    AuthRequired(String, String),
 }
 
 /// A password manager report (see `FromRenderer::LoginFormsFound` and
@@ -140,6 +150,11 @@ impl Probe {
     }
 }
 
+/// How long after a click or key press the page counts as activated by the
+/// user (for file choosers, permission prompts and fullscreen; the
+/// renderer checks the same on its side).
+const USER_ACTIVATION: Duration = Duration::from_secs(5);
+
 /// Most downloads a page may start in [`DOWNLOAD_WINDOW`].
 const MAX_PAGE_DOWNLOADS: usize = 5;
 /// The window of [`MAX_PAGE_DOWNLOADS`].
@@ -185,6 +200,10 @@ pub(crate) struct Tab {
     /// renderer renders nothing and throttles the page (see
     /// [`ToRenderer::SetHidden`]).
     hidden: bool,
+    /// When the user last clicked or pressed a key in the page.
+    last_input: Option<Instant>,
+    /// The permission store version last sent to the renderer.
+    permissions_sent: u64,
 }
 
 impl std::fmt::Debug for Tab {
@@ -264,6 +283,8 @@ impl Tab {
             download_times: Vec::new(),
             probe: Probe::default(),
             hidden: false,
+            last_input: None,
+            permissions_sent: 0,
         };
         // The renderer starts with the first navigation, locked to its site.
         tab
@@ -327,6 +348,11 @@ impl Tab {
                     if self.hidden {
                         r.send(ToRenderer::SetHidden(true));
                     }
+                    // The permission store's decisions for its site.
+                    self.permissions_sent = crate::profile::permissions_version();
+                    r.send(ToRenderer::Permissions(
+                        crate::page_requests::permissions_for(r.site_lock()),
+                    ));
                     // A new renderer starts unscrolled.
                     self.last_scroll = (0.0, 0.0);
                     self.renderer = Some(r);
@@ -555,8 +581,45 @@ impl Tab {
         self.send(ToRenderer::PointerMove(pos));
     }
 
+    /// Whether the user clicked or pressed a key in the page just now
+    /// (transient user activation, as the browser sees it).
+    pub(crate) fn user_activation(&self) -> bool {
+        self.last_input
+            .is_some_and(|t| t.elapsed() < USER_ACTIVATION)
+    }
+
+    /// Answers a page request.
+    pub(crate) fn page_reply(&mut self, id: u64, reply: rustomium_renderer::protocol::PageReply) {
+        self.send_existing(ToRenderer::PageReply { id, reply });
+    }
+
+    /// Files dropped on the page at a document position.
+    pub(crate) fn drop_files(
+        &mut self,
+        x: f32,
+        y: f32,
+        files: Vec<rustomium_renderer::protocol::ChosenFile>,
+    ) {
+        self.last_input = Some(Instant::now());
+        self.send_existing(ToRenderer::DropFiles { x, y, files });
+    }
+
+    /// Sends the permission store's decisions again if they changed.
+    pub(crate) fn refresh_permissions(&mut self) {
+        let version = crate::profile::permissions_version();
+        if version == self.permissions_sent {
+            return;
+        }
+        self.permissions_sent = version;
+        let list = crate::page_requests::permissions_for(
+            self.renderer.as_ref().and_then(RendererHandle::site_lock),
+        );
+        self.send_existing(ToRenderer::Permissions(list));
+    }
+
     /// A click on the page.
     pub(crate) fn click(&mut self, x: f32, y: f32, button: MouseButton, modifiers: ClickModifiers) {
+        self.last_input = Some(Instant::now());
         self.send(ToRenderer::Click {
             x,
             y,
@@ -574,6 +637,9 @@ impl Tab {
         button: MouseButton,
         modifiers: ClickModifiers,
     ) {
+        if down {
+            self.last_input = Some(Instant::now());
+        }
         self.send(ToRenderer::MouseButton {
             down,
             x,
@@ -593,6 +659,10 @@ impl Tab {
         modifiers: ClickModifiers,
         repeat: bool,
     ) {
+        // Like other browsers, Escape does not activate the page.
+        if down && key != "Escape" {
+            self.last_input = Some(Instant::now());
+        }
         self.send(ToRenderer::Key {
             down,
             key,
@@ -663,12 +733,22 @@ impl Tab {
                 Ok(None) => break,
                 Err(_) => {
                     // The renderer is gone: a new one starts on the next navigation.
+                    let mut out_of_memory = false;
                     if let Some(r) = self.renderer.take() {
                         crate::broadcast::renderer_gone(r.id());
+                        let reason = r.exit_reason(Duration::from_millis(300));
+                        eprintln!(
+                            "rustomium: the renderer of tab {} ({}) is gone: {}",
+                            self.id,
+                            self.url,
+                            reason.as_deref().unwrap_or("reason unknown")
+                        );
+                        out_of_memory =
+                            reason.is_some_and(|r| r.starts_with(rustomium_ipc::OUT_OF_MEMORY));
                     }
                     self.loading = false;
                     out.push(TabUpdate::Loading(false));
-                    out.push(TabUpdate::Crashed);
+                    out.push(TabUpdate::Crashed { out_of_memory });
                     break;
                 }
             };
@@ -869,7 +949,9 @@ impl Tab {
                     // The renderer broke its site lock (see broadcast.rs).
                     self.kill_renderer(&reason);
                     out.push(TabUpdate::Loading(false));
-                    out.push(TabUpdate::Crashed);
+                    out.push(TabUpdate::Crashed {
+                        out_of_memory: false,
+                    });
                 }
             }
             FromRenderer::CredentialsSubmitted {
@@ -880,6 +962,30 @@ impl Tab {
             } => out.push(TabUpdate::Login(LoginEvent::Submitted(
                 url, username, password,
             ))),
+            FromRenderer::PageRequest { id, request, .. } => {
+                out.push(TabUpdate::PageRequest(id, request, self.url.clone()));
+            }
+            FromRenderer::PopupBlocked { url } => {
+                if allowed_page_navigation(&self.url, &url) {
+                    out.push(TabUpdate::PopupBlocked(url));
+                }
+            }
+            FromRenderer::AuthRequired { id, url, challenge } => {
+                // Only for the navigation in flight (or just committed), and
+                // only for a URL of the renderer's site.
+                let current = self.pending.as_ref().is_some_and(|p| p.0 == id)
+                    || self.reset_scroll_for == Some(id)
+                    || self.url == url;
+                let site_ok = self
+                    .renderer
+                    .as_ref()
+                    .and_then(RendererHandle::site_lock)
+                    .is_some_and(|lock| *lock == SiteLock::for_url_str(&url));
+                if current && site_ok && (url.starts_with("http://") || url.starts_with("https://"))
+                {
+                    out.push(TabUpdate::AuthRequired(url, challenge));
+                }
+            }
             FromRenderer::UrlChanged { url, replace } => {
                 // Only same-origin URL changes are accepted (pushState).
                 if !same_origin(&self.url, &url) {
@@ -899,8 +1005,8 @@ impl Tab {
     }
 
     /// How many renderers this tab has started (tests check that moving a
-    /// tab between windows keeps its renderer).
-    #[cfg(test)]
+    /// tab between windows keeps its renderer; answers to page requests
+    /// only go to the renderer that asked).
     pub(crate) fn renderer_starts(&self) -> u64 {
         self.renderer_starts
     }

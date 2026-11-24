@@ -1006,7 +1006,7 @@ fn fr_ctor(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let proto = vm.get_prototype_from_constructor_named(nt, "FinalizationRegistryPrototype")?;
     Ok(Value::Object(vm.alloc(JsObject::new(
         Some(proto),
-        ObjectKind::FinalizationRegistry(cb, Vec::new()),
+        ObjectKind::FinalizationRegistry(Box::new((cb, Vec::new()))),
     ))))
 }
 
@@ -1038,8 +1038,8 @@ fn fr_register(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             vm.type_error("FinalizationRegistry.prototype.register: invalid unregister token")
         );
     }
-    if let ObjectKind::FinalizationRegistry(_, cells) = &mut vm.obj_mut(o).kind {
-        cells.push((target, held, token));
+    if let ObjectKind::FinalizationRegistry(r) = &mut vm.obj_mut(o).kind {
+        r.1.push((target, held, token));
     }
     Ok(Value::Undefined)
 }
@@ -1054,8 +1054,8 @@ fn fr_unregister(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         );
     }
     let mut removed = false;
-    if let ObjectKind::FinalizationRegistry(_, cells) = &mut vm.obj_mut(o).kind {
-        cells.retain(|(_, _, t)| {
+    if let ObjectKind::FinalizationRegistry(r) = &mut vm.obj_mut(o).kind {
+        r.1.retain(|(_, _, t)| {
             let m = oxide_js_vm::conv::same_value(t, &token);
             removed |= m;
             !m

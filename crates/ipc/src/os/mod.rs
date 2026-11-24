@@ -60,6 +60,9 @@ use unix as sys;
 #[cfg(windows)]
 use windows as sys;
 
+#[cfg(windows)]
+use crate::process::OUT_OF_MEMORY;
+
 /// Environment variable through which a child finds its bootstrap link.
 pub const CHANNEL_ENV: &str = "RUSTOMIUM_IPC_CHANNEL";
 
@@ -574,6 +577,10 @@ impl ChildControl for OsChild {
         {
             self.child.wait(timeout).map(|code| match code {
                 0 => ChildExit::Normal,
+                _ if self.child.memory_limit_hit() => ChildExit::Crashed(format!(
+                    "{OUT_OF_MEMORY}: the process reached its memory limit (exit code {code:#x})"
+                )),
+                0xDEAD => ChildExit::Crashed("terminated by the browser".into()),
                 code => ChildExit::Crashed(format!("exit code {code:#x}")),
             })
         }

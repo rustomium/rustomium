@@ -169,6 +169,7 @@ impl Vm {
             Rc::from(text.as_str()),
             strict,
             info.clone(),
+            true,
         ) {
             Ok(c) => c,
             Err(e) => return Err(self.syntax_error_value(&e.message)),
@@ -201,6 +202,7 @@ impl Vm {
                     Rc::from(text.as_str()),
                     strict,
                     Rc::new(EvalInfo::default()),
+                    false,
                 ) {
                     Ok(c) => c,
                     Err(e) => return Err(self.syntax_error_value(&e.message)),

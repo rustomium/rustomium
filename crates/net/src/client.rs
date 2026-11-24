@@ -263,6 +263,9 @@ struct Inner {
     transferer: Option<Transferer>,
     connections: SharedConnections,
     schemes: Arc<Schemes>,
+    /// The site lock of a renderer's connection (see
+    /// [`NetClient::set_site_lock`]).
+    lock: std::sync::OnceLock<crate::SiteLock>,
 }
 
 impl Drop for Inner {
@@ -431,6 +434,7 @@ impl NetClient {
                 transferer: Some(transferer),
                 connections,
                 schemes,
+                lock: std::sync::OnceLock::new(),
             }),
         })
     }
@@ -458,6 +462,7 @@ impl NetClient {
                 transferer: None,
                 connections,
                 schemes,
+                lock: std::sync::OnceLock::new(),
             }),
         })
     }
@@ -492,6 +497,22 @@ impl NetClient {
     /// `None`: all cookies).
     pub fn clear_cookies(&self, since_ms: Option<i64>) {
         let _ = self.inner.sender.send(ToNetwork::ClearCookies { since_ms });
+    }
+
+    /// Stores HTTP authentication credentials for `origin` and `realm` for
+    /// the session (control connection only).
+    pub fn set_http_auth(&self, origin: &str, realm: &str, username: &str, password: &str) {
+        let _ = self.inner.sender.send(ToNetwork::SetHttpAuth {
+            origin: origin.to_owned(),
+            realm: realm.to_owned(),
+            username: username.to_owned(),
+            password: password.to_owned(),
+        });
+    }
+
+    /// Forgets every HTTP authentication credential.
+    pub fn clear_http_auth(&self) {
+        let _ = self.inner.sender.send(ToNetwork::ClearHttpAuth);
     }
 
     /// Asks for a snapshot now if the jar changed (before shutting down).
@@ -669,8 +690,24 @@ impl NetClient {
         NetClient::launch(&ThreadLauncher::default(), config)
     }
 
+    /// Tells a renderer's client the site lock of its connection (set
+    /// once; later calls are ignored). A renderer runs the documents of
+    /// cross-site iframes in its own process; their requests claim their
+    /// own origin, which the service must treat as a lock violation (and
+    /// terminate the renderer). With the lock known, such requests are
+    /// sent with the opaque origin `null` instead: no cookies (third-party
+    /// cookies are blocked anyway) and CORS as for an opaque origin.
+    pub fn set_site_lock(&self, lock: crate::SiteLock) {
+        let _ = self.inner.lock.set(lock);
+    }
+
     /// Starts a fetch.
-    pub fn start(&self, request: FetchRequest) -> FetchHandle {
+    pub fn start(&self, mut request: FetchRequest) -> FetchHandle {
+        if let (Some(lock), Some(origin)) = (self.inner.lock.get(), &request.origin)
+            && !lock.allows_origin(origin)
+        {
+            request.origin = Some("null".to_owned());
+        }
         let id = RequestId(self.inner.next_id.fetch_add(1, Ordering::Relaxed));
         let (tx, rx) = mpsc::unbounded_channel();
         let open = {

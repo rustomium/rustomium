@@ -32,6 +32,23 @@ pub fn prefers_reduced_motion() -> bool {
     REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+thread_local! {
+    /// Documents styled on this thread are printed (`@media print`
+    /// matches, `screen` does not).
+    static PRINT_MEDIA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Styles documents of this thread for printing (the media type is `print`
+/// instead of `screen`). A renderer that prints does nothing else.
+pub fn set_print_media(print: bool) {
+    PRINT_MEDIA.with(|p| p.set(print));
+}
+
+/// Whether the media type is `print` on this thread.
+pub fn print_media() -> bool {
+    PRINT_MEDIA.with(std::cell::Cell::get)
+}
+
 /// A media type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MediaType {
@@ -173,7 +190,12 @@ impl MediaQuery {
         if self.invalid {
             return false;
         }
-        let type_ok = matches!(self.media_type, MediaType::All | MediaType::Screen);
+        let type_ok = match self.media_type {
+            MediaType::All => true,
+            MediaType::Screen => !print_media(),
+            MediaType::Print => print_media(),
+            MediaType::Other => false,
+        };
         let cond_ok = self.condition.as_ref().is_none_or(|c| c.evaluate(ctx));
         (type_ok && cond_ok) != self.negated
     }

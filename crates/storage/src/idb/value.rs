@@ -33,6 +33,9 @@
 //! | `1E` | `File` | name, type (string payloads), f64 lastModified, u32 length, bytes |
 //! | `1F` | `BigInt` object | string payload |
 //! | `20` | `DOMException` | message, name (string payloads) |
+//! | `21` | `ImageData` | u32 width, u32 height, colour space (string payload), u32 length, bytes |
+//! | `22` | `ImageBitmap` | u32 width, u32 height, u32 length, bytes |
+//! | `23` | `FileList` | u32 n, n × value (its `File`s) |
 //!
 //! Every value with a tag of `10` or more gets the next object id when its
 //! tag is read (before its children), so back references can describe
@@ -272,6 +275,29 @@ impl Parser<'_> {
                 let modified = self.f64()?;
                 let data = self.bytes()?;
                 Node::File(name, ty, modified, data.len() as u64)
+            }
+            // `ImageData`: width, height, colour space, pixels.
+            0x21 => {
+                self.u32()?;
+                self.u32()?;
+                self.string()?;
+                self.bytes()?;
+                Node::Other
+            }
+            // `ImageBitmap`: width, height, pixels.
+            0x22 => {
+                self.u32()?;
+                self.u32()?;
+                self.bytes()?;
+                Node::Other
+            }
+            // `FileList`: its files.
+            0x23 => {
+                let n = self.count(1)?;
+                for _ in 0..n {
+                    self.value(depth + 1)?;
+                }
+                Node::Other
             }
             _ => return Err(Malformed),
         };
@@ -667,5 +693,40 @@ mod tests {
         // Typed array views past the end of their buffer are rejected.
         let bad = [1, 0x15, 1, 0x14, 2, 0, 0, 0, 1, 2, 0, 0, 0, 0, 9, 0, 0, 0];
         assert!(Value::parse(&bad).is_err());
+    }
+
+    #[test]
+    fn canvas_objects_and_file_lists() {
+        // { n: 1, files: FileList [File "a" (type "", 2 bytes)], img: ImageData 1x1, bmp: ImageBitmap 1x1 }
+        let mut w = Writer::new();
+        w.object(4).str_payload("n").number(1.0);
+        w.str_payload("files").tag(0x23).u32(1);
+        w.tag(0x1E).str_payload("a").str_payload("");
+        let mut bytes = w.finish();
+        bytes.extend_from_slice(&0f64.to_le_bytes());
+        bytes.extend_from_slice(&[2, 0, 0, 0, b'h', b'i']);
+        let mut w = Writer::new();
+        w.str_payload("img")
+            .tag(0x21)
+            .u32(1)
+            .u32(1)
+            .str_payload("srgb")
+            .u32(4);
+        let tail = w.finish();
+        bytes.extend_from_slice(&tail[1..]);
+        bytes.extend_from_slice(&[0, 0, 0, 255]);
+        let mut w = Writer::new();
+        w.str_payload("bmp").tag(0x22).u32(1).u32(1).u32(4);
+        let tail = w.finish();
+        bytes.extend_from_slice(&tail[1..]);
+        bytes.extend_from_slice(&[0, 0, 0, 255]);
+        let v = Value::parse(&bytes).unwrap();
+        assert_eq!(
+            v.key_at(&KeyPath::String("n".into())),
+            Some(Key::Number(1.0))
+        );
+        // A FileList whose files are cut off is rejected.
+        let cut = [1, 0x23, 2, 0, 0, 0, 0x01];
+        assert!(Value::parse(&cut).is_err());
     }
 }

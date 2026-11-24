@@ -215,6 +215,30 @@ fn check_locks(browser: &NetClient) {
         "{violation}"
     );
 
+    // A renderer client that knows its lock (`set_site_lock`, as renderers
+    // do) runs cross-site iframes in its own process: their requests claim
+    // the frame's origin, and go out with the opaque origin instead of
+    // getting the renderer terminated.
+    let (conn, renderer) = browser.connect(SiteLock::for_url_str(&ip)).unwrap();
+    renderer.set_site_lock(SiteLock::for_url_str(&ip));
+    let (tx, violations) = mpsc::channel();
+    browser.watch_connection(conn, Box::new(move |v| tx.send(v).unwrap()));
+    let framed = renderer
+        .fetch(
+            FetchRequest::get(format!("{localhost}/echo"))
+                .with_origin(&localhost)
+                .with_mode(RequestMode::Cors),
+        )
+        .unwrap();
+    assert!(framed.text().contains("origin=null"), "{}", framed.text());
+    // Its own origin is still sent as is, and the connection stays open.
+    let own = renderer
+        .fetch(FetchRequest::get(format!("{ip}/echo")).with_origin(&ip))
+        .unwrap();
+    assert!(own.text().contains("origin=-"), "{}", own.text());
+    assert!(violations.try_recv().is_err(), "no violation");
+    drop(renderer);
+
     // A renderer locked to localhost does get its own cookies.
     let (_, other) = browser.connect(SiteLock::for_url_str(&localhost)).unwrap();
     let r = other

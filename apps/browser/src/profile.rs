@@ -68,6 +68,54 @@ pub(crate) fn data() -> Option<&'static Data> {
     DATA.get()
 }
 
+/// Site permissions without a profile (unit tests).
+static SESSION_PERMISSIONS: Mutex<Option<rustomium_features::prefs::Values>> = Mutex::new(None);
+/// Bumped whenever a site permission changes (renderers get the new list).
+static PERMISSIONS_VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn with_permissions<R>(
+    f: impl FnOnce(&mut rustomium_features::prefs::Values) -> R,
+    save: bool,
+) -> R {
+    match data() {
+        Some(d) => {
+            let mut prefs = lock(&d.prefs);
+            let r = f(&mut prefs.values);
+            if save {
+                let _ = prefs.save();
+            }
+            r
+        }
+        None => {
+            let mut values = SESSION_PERMISSIONS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            f(values.get_or_insert_with(Default::default))
+        }
+    }
+}
+
+/// The stored decision on permission `name` for `origin`.
+pub(crate) fn permission(origin: &str, name: &str) -> Option<String> {
+    with_permissions(|v| v.permission(origin, name).map(str::to_owned), false)
+}
+
+/// Stores (or forgets) a decision and saves the preferences.
+pub(crate) fn set_permission(origin: &str, name: &str, state: Option<&str>) {
+    with_permissions(|v| v.set_permission(origin, name, state), true);
+    PERMISSIONS_VERSION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+
+/// Every stored decision as (origin, name, state).
+pub(crate) fn permission_entries() -> Vec<(String, String, String)> {
+    with_permissions(|v| v.permission_entries(), false)
+}
+
+/// Changes whenever a site permission does.
+pub(crate) fn permissions_version() -> u64 {
+    PERMISSIONS_VERSION.load(std::sync::atomic::Ordering::Acquire)
+}
+
 /// Milliseconds since the epoch.
 pub(crate) fn now() -> i64 {
     rustomium_storage::db::now_ms()
@@ -435,6 +483,8 @@ pub(crate) fn clear_data(req: &ClearRequest) {
     if req.cookies {
         for net in lock(&d.networks).iter() {
             net.clear_cookies(since);
+            // HTTP sign-ins of the session go with the cookies.
+            net.clear_http_auth();
         }
         if let Some(c) = &d.cookies {
             let _ = lock(c).clear(since);
@@ -608,6 +658,14 @@ pub(crate) fn internal_page(url: &str) -> Option<Internal> {
             };
             settings_redirect(message)
         }
+        ("settings", "permissions") => {
+            if let Some(origin) = pages::query_param(url, "reset") {
+                lock(&d.prefs).values.reset_permissions(&origin);
+                let _ = lock(&d.prefs).save();
+                PERMISSIONS_VERSION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            }
+            settings_redirect("Site settings reset")
+        }
         ("settings", "passwords") => {
             let mut prefs = lock(&d.prefs);
             prefs.values.offer_save_passwords = Some(pages::query_param(url, "offer").is_some());
@@ -629,6 +687,7 @@ pub(crate) fn internal_page(url: &str) -> Option<Internal> {
                     .map(|c| c.with(|db| db.total_bytes().unwrap_or(0))),
                 offer_save_passwords: prefs.values.offer_save_passwords(),
                 autofill_passwords: prefs.values.autofill_passwords(),
+                site_permissions: prefs.values.permission_entries(),
             };
             Internal::Html(pages::settings_page_with(
                 search::PROVIDERS,

@@ -1,0 +1,686 @@
+//! Window glue for page requests: the file chooser, permission prompts and
+//! notifications, the popup blocker's indicator, HTTP sign-in prompts,
+//! fullscreen (page-requested and F11), files dropped on the window, and
+//! printing requests.
+//!
+//! Every request is checked here against what the browser knows, not what
+//! the renderer claims: the tab's committed origin, recent user input in
+//! that tab (transient user activation), and the permission store.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use rustomium_renderer::protocol::{PageReply, PageRequest};
+use rustomium_ui::{PagePromptView, PromptAnswer, PromptButton, PromptField, icons::Icon};
+use winit::window::{Fullscreen, WindowId};
+
+use super::{App, WindowState};
+use crate::tab::{NavAction, Tab};
+
+/// What answering a prompt does.
+#[derive(Debug, Clone)]
+enum Action {
+    /// A permission prompt: (request id, origin, permission).
+    Permission(u64, String, String),
+    /// The HTTP sign-in prompt: (URL, origin, realm).
+    SignIn(String, String, String),
+    /// The pop-ups blocked bubble: (origin).
+    Popups(String),
+    /// A notification (closing it does nothing).
+    Notification,
+}
+
+#[derive(Debug, Clone)]
+struct Pending {
+    view: PagePromptView,
+    action: Action,
+}
+
+/// Page request state of the windows (all on the UI thread).
+#[derive(Debug, Default)]
+struct State {
+    /// Prompts waiting per tab (the first shows while its tab is active).
+    prompts: Vec<Pending>,
+    next_tag: u64,
+    /// Open file choosers: tab → (request id, the tab's renderer count and
+    /// committed URL when it asked). The files go only to that document.
+    choosers: HashMap<u64, (u64, u64, String)>,
+    /// URLs blocked per tab since its last navigation.
+    popups: HashMap<u64, Vec<String>>,
+    /// Windows in fullscreen: window → the tab whose page asked (`None`:
+    /// F11).
+    fullscreen: HashMap<WindowId, Option<u64>>,
+    /// Files dropped on a window, waiting for the next poll.
+    dropped: Vec<(WindowId, PathBuf)>,
+    /// Fullscreen answers sent once the window has its new size (so the
+    /// page sees the new viewport in `fullscreenchange`).
+    fullscreen_replies: Vec<FullscreenReply>,
+}
+
+#[derive(Debug)]
+struct FullscreenReply {
+    window: WindowId,
+    tab: u64,
+    /// The request id (0: the browser left fullscreen).
+    id: u64,
+    value: bool,
+    size: winit::dpi::PhysicalSize<u32>,
+    since: std::time::Instant,
+}
+
+/// Answers a fullscreen request once the window was resized.
+fn defer_reply(state: &WindowState, tab: u64, id: u64, value: bool) {
+    let size = state.window.inner_size();
+    with(|s| {
+        s.fullscreen_replies.push(FullscreenReply {
+            window: state.id,
+            tab,
+            id,
+            value,
+            size,
+            since: std::time::Instant::now(),
+        });
+    });
+}
+
+/// Sends the deferred fullscreen answers of `state`'s window whose resize
+/// happened (or that waited long enough).
+fn flush_fullscreen_replies(state: &mut WindowState) {
+    let size = state.window.inner_size();
+    let ready: Vec<FullscreenReply> = with(|s| {
+        let (ready, keep) = std::mem::take(&mut s.fullscreen_replies)
+            .into_iter()
+            .partition(|r| {
+                r.window == state.id
+                    && (r.size != size
+                        || r.since.elapsed() > std::time::Duration::from_millis(1500))
+            });
+        s.fullscreen_replies = keep;
+        ready
+    });
+    for r in ready {
+        if let Some(t) = tab_of(state, r.tab) {
+            t.page_reply(r.id, PageReply::Fullscreen(r.value));
+        }
+    }
+}
+
+thread_local! {
+    static STATE: RefCell<State> = RefCell::new(State::default());
+}
+
+fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
+    STATE.with(|s| f(&mut s.borrow_mut()))
+}
+
+/// The origin of a URL (ASCII serialization; `None` for opaque origins).
+fn origin_of(url: &str) -> Option<String> {
+    let u = rustomium_url::Url::parse(url).ok()?;
+    if !matches!(u.scheme(), "http" | "https") {
+        return None;
+    }
+    Some(u.origin().ascii_serialization())
+}
+
+fn host_of(origin: &str) -> &str {
+    origin.split("://").nth(1).unwrap_or(origin)
+}
+
+fn queue(view: impl FnOnce(u64) -> PagePromptView, action: Action) {
+    with(|s| {
+        s.next_tag += 1;
+        let tag = s.next_tag;
+        s.prompts.push(Pending {
+            view: view(tag),
+            action,
+        });
+    });
+}
+
+fn tab_of(state: &mut WindowState, id: u64) -> Option<&mut Tab> {
+    state.tabs.iter_mut().find(|t| t.id == id)
+}
+
+fn active_tab(state: &WindowState) -> Option<u64> {
+    state
+        .shell
+        .tabs()
+        .get(state.shell.active_tab())
+        .map(|t| t.id)
+}
+
+/// Shows the active tab's first prompt and pop-up indicator, and leaves a
+/// page's fullscreen when its tab is no longer the active one (called with
+/// every chrome update).
+pub(super) fn sync_chrome(state: &mut WindowState) {
+    let active = active_tab(state);
+    let (prompt, blocked, fullscreen) = with(|s| {
+        let prompt = s
+            .prompts
+            .iter()
+            .find(|p| Some(p.view.tab) == active)
+            .map(|p| p.view.clone());
+        let blocked = active.is_some_and(|t| s.popups.get(&t).is_some_and(|v| !v.is_empty()));
+        (prompt, blocked, s.fullscreen.get(&state.id).copied())
+    });
+    state.shell.show_page_prompt(prompt);
+    state.shell.set_popups_blocked(blocked);
+    flush_fullscreen_replies(state);
+    if let Some(Some(tab)) = fullscreen
+        && Some(tab) != active
+    {
+        leave_fullscreen(state);
+    }
+}
+
+/// A tab committed a new document: its pop-up list and prompts about the
+/// old page go; a page in fullscreen leaves it.
+pub(super) fn navigated(state: &mut WindowState, tab: u64) {
+    let leave = with(|s| {
+        s.popups.remove(&tab);
+        s.prompts
+            .retain(|p| p.view.tab != tab || matches!(p.action, Action::SignIn(..)));
+        s.fullscreen.get(&state.id).copied() == Some(Some(tab))
+    });
+    if leave {
+        leave_fullscreen(state);
+    }
+}
+
+/// A tab closed.
+pub(super) fn tab_closed(tab: u64) {
+    with(|s| {
+        s.prompts.retain(|p| p.view.tab != tab);
+        s.popups.remove(&tab);
+        s.choosers.remove(&tab);
+    });
+}
+
+/// A page request from `tab` (whose committed URL is `url`).
+pub(super) fn request(
+    state: &mut WindowState,
+    tab_id: u64,
+    id: u64,
+    request: PageRequest,
+    url: &str,
+    waker: &rustomium_renderer::Waker,
+) {
+    let active = active_tab(state) == Some(tab_id);
+    let Some(activation) = tab_of(state, tab_id).map(|t| t.user_activation()) else {
+        return;
+    };
+    let reply = |state: &mut WindowState, reply: PageReply| {
+        if let Some(t) = tab_of(state, tab_id) {
+            t.page_reply(id, reply);
+        }
+    };
+    match request {
+        PageRequest::ChooseFiles {
+            accept,
+            multiple,
+            directory,
+        } => {
+            // One chooser per tab, for the active tab, right after a click.
+            let busy = with(|s| s.choosers.contains_key(&tab_id));
+            if busy || !active || !activation {
+                reply(state, PageReply::Files(Vec::new()));
+                return;
+            }
+            let asked = tab_of(state, tab_id)
+                .map(|t| (t.renderer_starts(), t.url.clone()))
+                .unwrap_or_default();
+            with(|s| s.choosers.insert(tab_id, (id, asked.0, asked.1)));
+            let parent = rfd::FileDialog::new().set_parent(&*state.window);
+            crate::page_requests::spawn_chooser(
+                tab_id,
+                id,
+                crate::page_requests::ChooserRequest {
+                    accept,
+                    multiple,
+                    directory,
+                },
+                Some(parent),
+                waker.clone(),
+            );
+        }
+        PageRequest::Permission { name, origin } => {
+            let current = crate::profile::permission(&origin, &name);
+            // Pages ask for notifications; other permissions are not
+            // implemented (denied) or not requestable (pop-ups).
+            let valid =
+                name == "notifications" && origin_of(url).as_deref() == Some(origin.as_str());
+            if !valid {
+                reply(state, PageReply::Permission("denied".into()));
+                return;
+            }
+            if let Some(state_now) = current {
+                reply(state, PageReply::Permission(state_now));
+                return;
+            }
+            if !activation {
+                reply(state, PageReply::Permission("prompt".into()));
+                return;
+            }
+            let host = host_of(&origin).to_owned();
+            queue(
+                |tag| PagePromptView {
+                    tab: tab_id,
+                    tag,
+                    icon: Icon::Bell,
+                    title: format!("{host} wants to"),
+                    lines: vec!["Show notifications".into()],
+                    fields: Vec::new(),
+                    buttons: vec![
+                        PromptButton::new("Block", false),
+                        PromptButton::new("Allow", true),
+                    ],
+                },
+                Action::Permission(id, origin, name),
+            );
+        }
+        PageRequest::Notification {
+            origin,
+            title,
+            body,
+        } => {
+            let allowed = origin_of(url).as_deref() == Some(origin.as_str())
+                && crate::profile::permission(&origin, "notifications").as_deref()
+                    == Some("granted");
+            if !allowed {
+                return;
+            }
+            // At most a few waiting per tab.
+            let waiting = with(|s| {
+                s.prompts
+                    .iter()
+                    .filter(|p| p.view.tab == tab_id && matches!(p.action, Action::Notification))
+                    .count()
+            });
+            if waiting >= 3 {
+                return;
+            }
+            let host = host_of(&origin).to_owned();
+            let mut lines = Vec::new();
+            if !body.is_empty() {
+                lines.push(body.chars().take(120).collect());
+            }
+            lines.push(host);
+            queue(
+                |tag| PagePromptView {
+                    tab: tab_id,
+                    tag,
+                    icon: Icon::Bell,
+                    title: title.chars().take(80).collect(),
+                    lines,
+                    fields: Vec::new(),
+                    buttons: vec![PromptButton::new("Close", false)],
+                },
+                Action::Notification,
+            );
+        }
+        PageRequest::Fullscreen { enter } => {
+            if enter {
+                if !active || !activation {
+                    reply(state, PageReply::Fullscreen(false));
+                    return;
+                }
+                enter_fullscreen(state, Some(tab_id));
+                defer_reply(state, tab_id, id, true);
+            } else {
+                let ours = with(|s| s.fullscreen.get(&state.id).copied()) == Some(Some(tab_id));
+                if ours {
+                    with(|s| s.fullscreen.remove(&state.id));
+                    restore_window(state);
+                    defer_reply(state, tab_id, id, false);
+                } else {
+                    reply(state, PageReply::Fullscreen(false));
+                }
+            }
+        }
+        PageRequest::Print => {
+            // Only after a click or key press (pages cannot open save
+            // dialogs on their own).
+            if active && activation {
+                super::print::print_tab(state, tab_id);
+            }
+            reply(state, PageReply::Done);
+        }
+    }
+}
+
+/// The popup blocker stopped `url` in `tab`.
+pub(super) fn popup_blocked(tab: u64, url: String) {
+    with(|s| {
+        let list = s.popups.entry(tab).or_default();
+        if list.len() < 10 && !list.contains(&url) {
+            list.push(url);
+        }
+    });
+}
+
+/// The top-level navigation of `tab` to `url` needs HTTP credentials.
+pub(super) fn auth_required(tab: u64, url: &str, challenge: &str) {
+    let Some(origin) = origin_of(url) else { return };
+    let challenges = rustomium_net::auth::parse_challenges(challenge);
+    let Some(c) = challenges.first() else {
+        return;
+    };
+    let realm = c.realm.clone();
+    // One sign-in prompt per tab.
+    let exists = with(|s| {
+        s.prompts
+            .iter()
+            .any(|p| p.view.tab == tab && matches!(p.action, Action::SignIn(..)))
+    });
+    if exists {
+        return;
+    }
+    let mut lines = vec![origin.clone()];
+    if !realm.is_empty() {
+        lines.push(format!(
+            "Realm: {}",
+            realm.chars().take(60).collect::<String>()
+        ));
+    }
+    if url.starts_with("http://") {
+        lines.push("Your connection to this site is not private".into());
+    }
+    // A username saved for the origin is filled in.
+    let username = crate::profile::with_credentials(|c| {
+        c.list()
+            .ok()
+            .and_then(|l| l.into_iter().find(|l| l.origin == origin))
+            .map(|l| l.username)
+    })
+    .flatten()
+    .unwrap_or_default();
+    queue(
+        |tag| PagePromptView {
+            tab,
+            tag,
+            icon: Icon::Lock,
+            title: "Sign in".into(),
+            lines,
+            fields: vec![
+                PromptField {
+                    label: "Username".into(),
+                    value: username,
+                    secret: false,
+                },
+                PromptField {
+                    label: "Password".into(),
+                    value: String::new(),
+                    secret: true,
+                },
+            ],
+            buttons: vec![
+                PromptButton::new("Cancel", false),
+                PromptButton::new("Sign in", true),
+            ],
+        },
+        Action::SignIn(url.to_owned(), origin, realm),
+    );
+}
+
+impl App {
+    /// The "pop-ups blocked" toolbar button: shows what was blocked, with
+    /// "Always allow" for the site.
+    pub(super) fn popups_clicked(&mut self) {
+        let Some(state) = self.windows.get_mut(self.current) else {
+            return;
+        };
+        let Some(tab) = active_tab(state) else { return };
+        let Some(url) = state
+            .tabs
+            .iter()
+            .find(|t| t.id == tab)
+            .map(|t| t.url.clone())
+        else {
+            return;
+        };
+        let Some(origin) = origin_of(&url) else {
+            return;
+        };
+        let blocked = with(|s| s.popups.get(&tab).cloned().unwrap_or_default());
+        if blocked.is_empty() {
+            return;
+        }
+        let mut lines = vec![format!("Pop-ups from {} were blocked:", host_of(&origin))];
+        lines.extend(
+            blocked
+                .iter()
+                .take(3)
+                .map(|u| u.chars().take(60).collect::<String>()),
+        );
+        with(|s| {
+            s.prompts
+                .retain(|p| !(p.view.tab == tab && matches!(p.action, Action::Popups(_))));
+        });
+        queue(
+            |tag| PagePromptView {
+                tab,
+                tag,
+                icon: Icon::PopupBlocked,
+                title: "Pop-ups blocked".into(),
+                lines,
+                fields: Vec::new(),
+                buttons: vec![
+                    PromptButton::new("Always allow", false),
+                    PromptButton::new("Done", true),
+                ],
+            },
+            Action::Popups(origin),
+        );
+        sync_chrome(state);
+        if state.shell.needs_redraw() {
+            state.window.request_redraw();
+        }
+    }
+
+    /// The user answered a prompt.
+    pub(super) fn prompt_answered(&mut self, answer: &PromptAnswer) {
+        let pending = with(|s| {
+            let i = s
+                .prompts
+                .iter()
+                .position(|p| p.view.tab == answer.tab && p.view.tag == answer.tag)?;
+            Some(s.prompts.remove(i))
+        });
+        let Some(pending) = pending else { return };
+        let net = self.net();
+        let Some(state) = self
+            .windows
+            .iter_mut()
+            .find(|w| w.tabs.iter().any(|t| t.id == answer.tab))
+        else {
+            return;
+        };
+        let scroll = state.shell.page_scroll(answer.tab).y;
+        let Some(tab) = state.tabs.iter_mut().find(|t| t.id == answer.tab) else {
+            return;
+        };
+        match pending.action {
+            Action::Permission(id, origin, name) => {
+                let decision = match answer.button {
+                    Some(1) => Some("granted"),
+                    Some(0) => Some("denied"),
+                    _ => None,
+                };
+                if let Some(d) = decision {
+                    crate::profile::set_permission(&origin, &name, Some(d));
+                    tab.refresh_permissions();
+                }
+                tab.page_reply(
+                    id,
+                    PageReply::Permission(decision.unwrap_or("prompt").into()),
+                );
+            }
+            Action::SignIn(url, origin, realm) => {
+                if answer.button == Some(1)
+                    && let (Some(net), [user, pass, ..]) = (net, answer.fields.as_slice())
+                {
+                    net.set_http_auth(&origin, &realm, user, pass);
+                    tab.navigate(&url, NavAction::Replace, scroll);
+                }
+            }
+            Action::Popups(origin) => {
+                if answer.button == Some(0) {
+                    crate::profile::set_permission(&origin, "popups", Some("granted"));
+                    tab.refresh_permissions();
+                    with(|s| s.popups.remove(&answer.tab));
+                }
+            }
+            Action::Notification => {}
+        }
+        sync_chrome(state);
+        if state.shell.needs_redraw() {
+            state.window.request_redraw();
+        }
+    }
+
+    /// Delivers finished file choosers and dropped files, and sends
+    /// changed permissions to every renderer (each poll).
+    pub(super) fn poll_page_requests(&mut self) {
+        for (tab, id, files) in crate::page_requests::finished_choosers() {
+            let asked = with(|s| match s.choosers.get(&tab) {
+                Some(c) if c.0 == id => s.choosers.remove(&tab),
+                _ => None,
+            });
+            let Some((_, starts, url)) = asked else {
+                continue;
+            };
+            if let Some(t) = self
+                .windows
+                .iter_mut()
+                .flat_map(|w| w.tabs.iter_mut())
+                .find(|t| t.id == tab)
+                // The site that asked is still there (same renderer, same
+                // origin): the files are for it only.
+                .filter(|t| t.renderer_starts() == starts && origin_of(&t.url) == origin_of(&url))
+            {
+                t.page_reply(id, PageReply::Files(files));
+            }
+        }
+        for state in &mut self.windows {
+            flush_fullscreen_replies(state);
+        }
+        for (tab, result) in super::print::finished() {
+            let (title, lines) = match result {
+                Ok(path) => ("Saved as PDF".to_owned(), vec![path.display().to_string()]),
+                Err(e) if e == "canceled" => continue,
+                Err(e) => ("Printing failed".to_owned(), vec![e]),
+            };
+            queue(
+                |tag| PagePromptView {
+                    tab,
+                    tag,
+                    icon: Icon::Download,
+                    title,
+                    lines,
+                    fields: Vec::new(),
+                    buttons: vec![PromptButton::new("Close", true)],
+                },
+                Action::Notification,
+            );
+            for state in &mut self.windows {
+                sync_chrome(state);
+                if state.shell.needs_redraw() {
+                    state.window.request_redraw();
+                }
+            }
+        }
+        let dropped = with(|s| std::mem::take(&mut s.dropped));
+        if !dropped.is_empty() {
+            self.drop_files(dropped);
+        }
+        for state in &mut self.windows {
+            for t in &mut state.tabs {
+                t.refresh_permissions();
+            }
+        }
+    }
+
+    /// Files dropped on windows: the page under the pointer gets them (a
+    /// file input there selects them).
+    fn drop_files(&mut self, dropped: Vec<(WindowId, PathBuf)>) {
+        let mut by_window: HashMap<WindowId, Vec<PathBuf>> = HashMap::new();
+        for (w, p) in dropped {
+            by_window.entry(w).or_default().push(p);
+        }
+        for (w, paths) in by_window {
+            let Some(state) = self.windows.iter_mut().find(|s| s.id == w) else {
+                continue;
+            };
+            let scale = state.window.scale_factor();
+            let pos = rustomium_gfx::Point::new(
+                (state.cursor.x / scale) as f32,
+                (state.cursor.y / scale) as f32,
+            );
+            let Some(point) = state.shell.page_point(pos) else {
+                continue;
+            };
+            let Some(id) = active_tab(state) else {
+                continue;
+            };
+            let files = crate::page_requests::read_files(&paths);
+            if let Some(t) = state.tabs.iter_mut().find(|t| t.id == id) {
+                t.drop_files(point.x, point.y, files);
+            }
+        }
+    }
+}
+
+/// A file was dropped on a window (delivered at the next poll, when all
+/// files of the drop arrived).
+pub(super) fn file_dropped(window: WindowId, path: PathBuf) {
+    with(|s| s.dropped.push((window, path)));
+}
+
+/// Enters fullscreen for the page of `tab` (`None`: F11).
+fn enter_fullscreen(state: &mut WindowState, tab: Option<u64>) {
+    with(|s| s.fullscreen.insert(state.id, tab));
+    state
+        .window
+        .set_fullscreen(Some(Fullscreen::Borderless(None)));
+    state.shell.set_fullscreen(true);
+    state.window.request_redraw();
+}
+
+fn restore_window(state: &mut WindowState) {
+    state.window.set_fullscreen(None);
+    state.shell.set_fullscreen(false);
+    state.window.request_redraw();
+}
+
+/// Leaves fullscreen; the page that asked for it is told.
+fn leave_fullscreen(state: &mut WindowState) {
+    let Some(was) = with(|s| s.fullscreen.remove(&state.id)) else {
+        return;
+    };
+    restore_window(state);
+    if let Some(tab) = was {
+        defer_reply(state, tab, 0, false);
+    }
+}
+
+/// F11 and Escape: F11 toggles fullscreen; Escape leaves it. Returns
+/// whether the key was used.
+pub(super) fn fullscreen_key(state: &mut WindowState, key: &rustomium_ui::Key) -> bool {
+    use rustomium_ui::{Key, NamedKey};
+    match key {
+        Key::Named(NamedKey::F11) => {
+            if with(|s| s.fullscreen.contains_key(&state.id)) {
+                leave_fullscreen(state);
+            } else {
+                enter_fullscreen(state, None);
+            }
+            true
+        }
+        Key::Named(NamedKey::Escape) if with(|s| s.fullscreen.contains_key(&state.id)) => {
+            leave_fullscreen(state);
+            true
+        }
+        _ => false,
+    }
+}

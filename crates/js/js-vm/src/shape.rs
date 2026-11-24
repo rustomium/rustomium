@@ -10,9 +10,8 @@
 use std::collections::BTreeMap;
 
 use oxide_js_bytecode::hash::FastHashMap as HashMap;
-use std::rc::Rc;
 
-use crate::value::{ObjRef, PropertyKey, Value};
+use crate::value::{JsStr, ObjRef, PropertyKey, Value};
 
 /// Attribute bits.
 pub mod attrs {
@@ -60,11 +59,53 @@ const LOOKUP_CACHE: usize = 4096;
 /// and slot (`u32::MAX` = absent).
 type LookupEntry = Option<(ShapeId, crate::value::JsStr, u32)>;
 
+/// Shapes of at most this many properties are searched by a scan; longer
+/// chains keep a key index.
+const SMALL_SHAPE: usize = 8;
+
+/// A shape: the first `len` properties of a [`Chain`].
 #[derive(Debug)]
 struct Shape {
-    props: Rc<Vec<(PropertyKey, u8)>>,
-    index: Rc<HashMap<PropertyKey, u32>>,
+    chain: u32,
+    len: u32,
     transitions: HashMap<(PropertyKey, u8), ShapeId>,
+}
+
+/// A property list shared by the shapes along a transition chain (like
+/// V8's descriptor arrays): adding a property to the shape at the end of
+/// its chain appends to the chain, so building an object of `n` properties
+/// costs O(n) memory instead of one copy of the list per intermediate
+/// shape. A transition from a shape in the middle of a chain (a branch)
+/// copies that shape's prefix into a new chain. Keys are distinct within a
+/// chain (attribute changes and deletions switch objects to dictionary
+/// mode).
+#[derive(Debug, Default)]
+struct Chain {
+    props: Vec<(PropertyKey, u8)>,
+    /// Position of each key, kept once the chain is longer than
+    /// [`SMALL_SHAPE`] (the key at position `i` belongs to the shapes with
+    /// `len > i`).
+    index: HashMap<PropertyKey, u32>,
+}
+
+impl Chain {
+    fn push(&mut self, key: PropertyKey, a: u8) {
+        self.props.push((key, a));
+        let len = self.props.len();
+        if len > SMALL_SHAPE {
+            if self.index.len() + 1 == len {
+                self.index
+                    .insert(self.props[len - 1].0.clone(), (len - 1) as u32);
+            } else {
+                self.index = self
+                    .props
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (k, _))| (k.clone(), i as u32))
+                    .collect();
+            }
+        }
+    }
 }
 
 /// The shape table (owned by the VM; shapes are never freed).
@@ -74,6 +115,7 @@ struct Shape {
 /// non-inline-cached paths (keyed access, prototype walks, built-ins).
 pub struct Shapes {
     shapes: Vec<Shape>,
+    chains: Vec<Chain>,
     cache: std::cell::RefCell<Box<[LookupEntry]>>,
     /// Set while the interpreter performs a store of a property named in
     /// the source (raises the shaped-mode limit to `MAX_SHAPED_NAMED`).
@@ -84,6 +126,7 @@ impl std::fmt::Debug for Shapes {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Shapes")
             .field("len", &self.shapes.len())
+            .field("chains", &self.chains.len())
             .finish()
     }
 }
@@ -92,10 +135,11 @@ impl Default for Shapes {
     fn default() -> Self {
         Shapes {
             shapes: vec![Shape {
-                props: Rc::new(Vec::new()),
-                index: Rc::new(HashMap::default()),
+                chain: 0,
+                len: 0,
                 transitions: HashMap::default(),
             }],
+            chains: vec![Chain::default()],
             cache: std::cell::RefCell::new(vec![None; LOOKUP_CACHE].into_boxed_slice()),
             named_store: std::cell::Cell::new(false),
         }
@@ -103,20 +147,28 @@ impl Default for Shapes {
 }
 
 impl Shapes {
+    /// The properties of shape `shape`, in order.
+    #[inline]
+    fn props(&self, shape: ShapeId) -> &[(PropertyKey, u8)] {
+        let sh = &self.shapes[shape as usize];
+        &self.chains[sh.chain as usize].props[..sh.len as usize]
+    }
+
     /// Slot of `key` in shape `shape`.
     #[inline]
     fn find(&self, shape: ShapeId, key: &PropertyKey) -> Option<u32> {
         let sh = &self.shapes[shape as usize];
-        if sh.props.len() <= 8 {
+        let len = sh.len;
+        let chain = &self.chains[sh.chain as usize];
+        if len as usize <= SMALL_SHAPE {
             // Small shapes: a scan beats hashing the key.
-            return sh
-                .props
+            return chain.props[..len as usize]
                 .iter()
                 .position(|(k, _)| k == key)
                 .map(|i| i as u32);
         }
         let PropertyKey::String(s) = key else {
-            return sh.index.get(key).copied();
+            return chain.index.get(key).copied().filter(|&i| i < len);
         };
         let h = ((shape as usize).wrapping_mul(0x9E37_79B9) ^ (s.addr() >> 4)) & (LOOKUP_CACHE - 1);
         if let Ok(c) = self.cache.try_borrow()
@@ -126,7 +178,7 @@ impl Shapes {
         {
             return (*slot != u32::MAX).then_some(*slot);
         }
-        let r = self.shapes[shape as usize].index.get(key).copied();
+        let r = chain.index.get(key).copied().filter(|&i| i < len);
         if let Ok(mut c) = self.cache.try_borrow_mut() {
             c[h] = Some((shape, s.clone(), r.unwrap_or(u32::MAX)));
         }
@@ -140,15 +192,29 @@ impl Shapes {
         {
             return s;
         }
-        let base = &self.shapes[from as usize];
-        let mut props = (*base.props).clone();
-        let mut index = (*base.index).clone();
-        index.insert(key.clone(), props.len() as u32);
-        props.push((key.clone(), a));
+        let (chain, len) = {
+            let base = &self.shapes[from as usize];
+            (base.chain, base.len)
+        };
+        let chain = if self.chains[chain as usize].props.len() == len as usize {
+            // The end of its chain: extend the chain.
+            self.chains[chain as usize].push(key.clone(), a);
+            chain
+        } else {
+            // A branch: a new chain starting with this shape's properties.
+            let mut c = Chain::default();
+            c.props.reserve(len as usize + 1);
+            for (k, at) in &self.chains[chain as usize].props[..len as usize] {
+                c.push(k.clone(), *at);
+            }
+            c.push(key.clone(), a);
+            self.chains.push(c);
+            (self.chains.len() - 1) as u32
+        };
         let id = self.shapes.len() as ShapeId;
         self.shapes.push(Shape {
-            props: Rc::new(props),
-            index: Rc::new(index),
+            chain,
+            len: len + 1,
             transitions: HashMap::default(),
         });
         self.shapes[from as usize]
@@ -179,12 +245,33 @@ impl Shapes {
     pub fn fork(&mut self, from: ShapeId) -> ShapeId {
         let base = &self.shapes[from as usize];
         let sh = Shape {
-            props: base.props.clone(),
-            index: base.index.clone(),
+            chain: base.chain,
+            len: base.len,
             transitions: HashMap::default(),
         };
         self.shapes.push(sh);
         (self.shapes.len() - 1) as ShapeId
+    }
+
+    /// Approximate bytes held by the shape table: the shapes and their
+    /// transition tables, the shared property lists and their key indexes,
+    /// and the lookup cache.
+    pub fn heap_bytes(&self) -> usize {
+        use std::mem::size_of;
+        let mut bytes = self.shapes.capacity() * size_of::<Shape>()
+            + self.chains.capacity() * size_of::<Chain>()
+            + LOOKUP_CACHE * size_of::<LookupEntry>();
+        for sh in &self.shapes {
+            bytes += hash_bytes(
+                sh.transitions.capacity(),
+                size_of::<((PropertyKey, u8), ShapeId)>(),
+            );
+        }
+        for c in &self.chains {
+            bytes += c.props.capacity() * size_of::<(PropertyKey, u8)>()
+                + hash_bytes(c.index.capacity(), size_of::<(PropertyKey, u32)>());
+        }
+        bytes
     }
 
     /// Number of shapes created.
@@ -220,6 +307,16 @@ impl Dict {
             }
         }
     }
+}
+
+/// Approximate bytes of a hash table with `capacity` entries of `entry`
+/// bytes (buckets are a power of two at 7/8 load, one control byte each).
+pub(crate) fn hash_bytes(capacity: usize, entry: usize) -> usize {
+    if capacity == 0 {
+        return 0;
+    }
+    let buckets = (capacity * 8 / 7).next_power_of_two();
+    buckets * (entry + 1)
 }
 
 /// Named property storage (layout defined for the baseline JIT, see
@@ -265,6 +362,41 @@ impl Default for PropertyMap {
 }
 
 impl PropertyMap {
+    /// Approximate bytes this map owns out of line (named slots or the
+    /// dictionary, and the elements).
+    pub fn heap_bytes(&self) -> usize {
+        use std::mem::size_of;
+        let named = match &self.named {
+            Named::Shaped { slots, .. } => slots.capacity() * size_of::<Slot>(),
+            Named::Dict(d) => {
+                size_of::<Dict>()
+                    + d.entries.capacity() * size_of::<Option<(PropertyKey, u8, Slot)>>()
+                    + hash_bytes(d.index.capacity(), size_of::<(PropertyKey, usize)>())
+            }
+        };
+        let elements = match &self.elements {
+            Elements::Dense(v) => v.capacity() * size_of::<Value>(),
+            Elements::Sparse(m) => m.len() * (size_of::<(u32, (u8, Slot))>() + 16),
+        };
+        named + elements
+    }
+
+    /// Calls `f` with every string key of a dictionary-mode map.
+    pub fn for_each_dict_key(&self, mut f: impl FnMut(&JsStr)) {
+        if let Named::Dict(d) = &self.named {
+            for (k, _, _) in d.entries.iter().flatten() {
+                if let PropertyKey::String(s) = k {
+                    f(s);
+                }
+            }
+        }
+    }
+
+    /// Whether the map is in dictionary mode.
+    pub fn is_dict(&self) -> bool {
+        matches!(self.named, Named::Dict(_))
+    }
+
     /// Shaped storage with shape `shape` and its slot values (one per
     /// property of the shape, in order).
     pub fn from_shape(shape: ShapeId, slots: Vec<Slot>) -> PropertyMap {
@@ -324,7 +456,7 @@ impl PropertyMap {
         match &self.named {
             Named::Shaped { shape, slots } => {
                 let i = shapes.find(*shape, key)? as usize;
-                Some((shapes.shapes[*shape as usize].props[i].1, slots[i].clone()))
+                Some((shapes.props(*shape)[i].1, slots[i].clone()))
             }
             Named::Dict(d) => {
                 let i = *d.index.get(key)?;
@@ -369,9 +501,9 @@ impl PropertyMap {
 
     fn make_dict(&mut self, shapes: &Shapes) {
         if let Named::Shaped { shape, slots } = &mut self.named {
-            let s = &shapes.shapes[*shape as usize];
+            let props = shapes.props(*shape);
             let mut d = Dict::default();
-            for (i, (k, a)) in s.props.iter().enumerate() {
+            for (i, (k, a)) in props.iter().enumerate() {
                 d.index.insert(k.clone(), i);
                 d.entries.push(Some((k.clone(), *a, slots[i].clone())));
             }
@@ -405,14 +537,14 @@ impl PropertyMap {
         match &mut self.named {
             Named::Shaped { shape, slots } => {
                 let found = shapes.find(*shape, &key);
-                let s = &shapes.shapes[*shape as usize];
+                let props = shapes.props(*shape);
                 if let Some(i) = found {
-                    if s.props[i as usize].1 == a {
+                    if props[i as usize].1 == a {
                         slots[i as usize] = slot;
                         return;
                     }
-                } else if s.props.len() < MAX_SHAPED
-                    || (s.props.len() < MAX_SHAPED_NAMED && shapes.named_store.get())
+                } else if props.len() < MAX_SHAPED
+                    || (props.len() < MAX_SHAPED_NAMED && shapes.named_store.get())
                 {
                     let ns = shapes.transition(*shape, &key, a);
                     *shape = ns;
@@ -520,7 +652,7 @@ impl PropertyMap {
         };
         match &self.named {
             Named::Shaped { shape, .. } => {
-                for (k, _) in shapes.shapes[*shape as usize].props.iter() {
+                for (k, _) in shapes.props(*shape) {
                     push(k);
                 }
             }
@@ -585,8 +717,8 @@ impl PropertyMap {
     /// Whether any own property (named or indexed) is enumerable.
     pub fn has_enumerable(&self, shapes: &Shapes) -> bool {
         let named = match &self.named {
-            Named::Shaped { shape, .. } => shapes.shapes[*shape as usize]
-                .props
+            Named::Shaped { shape, .. } => shapes
+                .props(*shape)
                 .iter()
                 .any(|(_, a)| a & attrs::ENUMERABLE != 0),
             Named::Dict(d) => d
@@ -616,7 +748,7 @@ impl PropertyMap {
         match &self.named {
             Named::Shaped { shape, .. } => {
                 let i = shapes.find(*shape, key)?;
-                Some((i, shapes.shapes[*shape as usize].props[i as usize].1))
+                Some((i, shapes.props(*shape)[i as usize].1))
             }
             Named::Dict(_) => None,
         }
@@ -752,5 +884,100 @@ impl PropertyMap {
     /// Converts dense elements to sparse (before attribute changes).
     pub fn make_sparse(&mut self) {
         self.make_sparse_inner();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(i: usize) -> PropertyKey {
+        PropertyKey::from(format!("k{i}").as_str())
+    }
+
+    fn build(shapes: &mut Shapes, keys: impl Iterator<Item = usize>) -> PropertyMap {
+        let mut m = PropertyMap::default();
+        for i in keys {
+            m.set(
+                shapes,
+                key(i),
+                attrs::WEC,
+                Slot::Data(Value::Number(i as f64)),
+            );
+        }
+        m
+    }
+
+    #[test]
+    fn chain_shares_properties_and_finds_keys() {
+        let mut shapes = Shapes::default();
+        let a = build(&mut shapes, 0..40);
+        // One chain holds all 40 properties; every intermediate shape uses
+        // a prefix of it.
+        assert_eq!(shapes.chains.len(), 1);
+        assert_eq!(shapes.chains[0].props.len(), 40);
+        for i in 0..40 {
+            assert!(
+                matches!(a.get_data(&shapes, &key(i)), Some(Value::Number(n)) if n == i as f64)
+            );
+        }
+        assert!(!a.contains(&shapes, &key(40)));
+        // A shorter object of the same lineage does not see later keys,
+        // in the scanned and the indexed range.
+        let b = build(&mut shapes, 0..12);
+        assert_eq!(a.shape().map(|s| shapes.props(s).len()), Some(40));
+        assert_eq!(b.shape().map(|s| shapes.props(s).len()), Some(12));
+        assert!(b.contains(&shapes, &key(11)));
+        assert!(!b.contains(&shapes, &key(12)));
+        assert!(!b.contains(&shapes, &key(39)));
+        let c = build(&mut shapes, 0..5);
+        assert!(!c.contains(&shapes, &key(5)));
+        assert_eq!(shapes.chains.len(), 1);
+    }
+
+    #[test]
+    fn branches_copy_the_prefix() {
+        let mut shapes = Shapes::default();
+        let a = build(&mut shapes, 0..20);
+        // Diverges after 10 properties: a new chain with the 10 shared
+        // keys plus its own.
+        let b = build(&mut shapes, (0..10).chain(100..115));
+        assert_eq!(shapes.chains.len(), 2);
+        for i in (0..10).chain(100..115) {
+            assert!(b.contains(&shapes, &key(i)), "k{i}");
+        }
+        assert!(!b.contains(&shapes, &key(10)));
+        assert!(!a.contains(&shapes, &key(100)));
+        let keys: Vec<_> = b.keys(&shapes);
+        assert_eq!(keys.len(), 25);
+        assert_eq!(keys[10], key(100));
+        // The same transitions again reuse the shapes.
+        let n = shapes.len();
+        let b2 = build(&mut shapes, (0..10).chain(100..115));
+        assert_eq!(shapes.len(), n);
+        assert_eq!(b2.shape(), b.shape());
+    }
+
+    #[test]
+    fn forked_shapes_branch_on_their_own() {
+        let mut shapes = Shapes::default();
+        let a = build(&mut shapes, 0..3);
+        let s = a.shape().expect("shaped");
+        let f = shapes.fork(s);
+        assert_eq!(shapes.props(f), shapes.props(s));
+        let t1 = shapes.transition_to(s, &key(7), attrs::WEC);
+        let t2 = shapes.transition_to(f, &key(7), attrs::WEC);
+        assert_ne!(t1, t2);
+        assert_eq!(shapes.props(t1), shapes.props(t2));
+        assert_eq!(shapes.find(t2, &key(7)), Some(3));
+    }
+
+    #[test]
+    fn memory_grows_linearly_with_object_size() {
+        let mut shapes = Shapes::default();
+        shapes.named_store.set(true);
+        let _ = build(&mut shapes, 0..500);
+        let props: usize = shapes.chains.iter().map(|c| c.props.len()).sum();
+        assert_eq!(props, 500);
     }
 }

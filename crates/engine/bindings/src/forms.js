@@ -1,8 +1,8 @@
 // The script-facing parts of forms that are easiest to express in
 // JavaScript: ValidityState (the flags come from N.validity), FormData
-// (entries from N.formEntries; values are strings, files are not
-// supported), the select.remove(index) overload and InputEvent init for
-// trusted input events. Runs once per window realm after the prelude.
+// (entries from N.formEntries; values are strings or Files), the
+// select.remove(index) overload and InputEvent init for trusted input
+// events. Runs once per window realm after the prelude.
 (function (N) {
   'use strict';
   const G = globalThis;
@@ -202,6 +202,22 @@
 
   const data = new WeakMap();
   const str = (v) => String(v);
+  // https://xhr.spec.whatwg.org/#create-an-entry: a Blob value becomes a
+  // File (named `filename`, the File's name, or "blob"); anything else a
+  // string. (Blob and File come from the compat prelude, loaded later.)
+  const isBlob = (v) => typeof G.Blob === 'function' && v instanceof G.Blob;
+  const entryValue = (value, filename, argc) => {
+    if (isBlob(value)) {
+      const isFile = typeof G.File === 'function' && value instanceof G.File;
+      if (isFile && argc < 3) return value;
+      const name = argc >= 3 ? str(filename) : isFile ? value.name : 'blob';
+      const opts = { type: value.type };
+      if (isFile) opts.lastModified = value.lastModified;
+      return new G.File([value], name, opts);
+    }
+    if (argc >= 3) throw new TypeError("Failed to execute 'append' on 'FormData': parameter 2 is not of type 'Blob'.");
+    return str(value);
+  };
   class FormData {
     constructor(form, submitter) {
       const list = [];
@@ -213,13 +229,16 @@
           }
         }
         const flat = N.formEntries(form, submitter == null ? null : submitter);
-        for (let i = 0; i + 1 < flat.length; i += 2) list.push([flat[i], flat[i + 1]]);
+        for (let i = 0; i + 1 < flat.length; i += 2) {
+          const v = flat[i + 1];
+          list.push([flat[i], Array.isArray(v) ? new G.File([v[2]], v[0], { type: v[1] }) : v]);
+        }
       }
       data.set(this, list);
     }
-    append(name, value) {
+    append(name, value, filename) {
       if (arguments.length < 2) throw new TypeError("Failed to execute 'append' on 'FormData': 2 arguments required.");
-      data.get(this).push([str(name), str(value)]);
+      data.get(this).push([str(name), entryValue(value, filename, arguments.length)]);
     }
     delete(name) {
       name = str(name);
@@ -239,10 +258,10 @@
       name = str(name);
       return data.get(this).some((p) => p[0] === name);
     }
-    set(name, value) {
+    set(name, value, filename) {
       if (arguments.length < 2) throw new TypeError("Failed to execute 'set' on 'FormData': 2 arguments required.");
       name = str(name);
-      value = str(value);
+      value = entryValue(value, filename, arguments.length);
       const l = data.get(this);
       const i = l.findIndex((p) => p[0] === name);
       if (i < 0) {
@@ -263,11 +282,42 @@
   def(FormData.prototype, Symbol.toStringTag, { value: 'FormData', enumerable: false });
   global('FormData', FormData);
 
+  // https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#multipart-form-data
+  // with File values (their bytes come from the Blob store).
+  const enc = new TextEncoder();
+  const crlf = (s) => s.replace(/\r\n|\r|\n/g, '\r\n');
+  const escName = (s) => s.replace(/\n/g, '%0A').replace(/\r/g, '%0D').replace(/"/g, '%22');
+  const multipartWithFiles = (list) => {
+    let t = Date.now();
+    let boundary = '----rustOmiumFormBoundary';
+    for (let i = 0; i < 16; i++) { boundary += 'ABCDEFGHIJKLMNOP'[(t ^ (Math.random() * 65536)) & 15]; t >>>= 1; }
+    const parts = [];
+    for (const [k, v] of list) {
+      let head = `--${boundary}\r\nContent-Disposition: form-data; name="${escName(crlf(k))}"`;
+      if (typeof v === 'string') {
+        parts.push(enc.encode(`${head}\r\n\r\n${crlf(v)}\r\n`));
+        continue;
+      }
+      head += `; filename="${escName(v.name)}"\r\nContent-Type: ${v.type || 'application/octet-stream'}\r\n\r\n`;
+      parts.push(enc.encode(head));
+      const r = G.__rustomiumFormDataBody(v);
+      parts.push(new Uint8Array(r ? r[1] : new ArrayBuffer(0)));
+      parts.push(enc.encode('\r\n'));
+    }
+    parts.push(enc.encode(`--${boundary}--\r\n`));
+    const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    let o = 0;
+    for (const p of parts) { out.set(p, o); o += p.length; }
+    return [`multipart/form-data; boundary=${boundary}`, out.buffer];
+  };
+
   // fetch()/XMLHttpRequest bodies: FormData is sent as multipart/form-data.
   G.__rustomiumFormDataBody = function (fd) {
     if (!(fd instanceof FormData)) return null;
+    const list = data.get(fd);
+    if (list.some(([, v]) => typeof v !== 'string')) return multipartWithFiles(list);
     const flat = [];
-    for (const [k, v] of data.get(fd)) flat.push(k, v);
+    for (const [k, v] of list) flat.push(k, v);
     return N.multipart(flat);
   };
   Object.defineProperty(G, '__rustomiumFormDataBody', { enumerable: false });

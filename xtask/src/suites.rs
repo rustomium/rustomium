@@ -57,6 +57,10 @@ pub(crate) const WPT: Suite = Suite {
         "/css/css-font-loading/",
         // Page Visibility.
         "/page-visibility/",
+        // Permissions, notifications, Fullscreen.
+        "/permissions/",
+        "/notifications/",
+        "/fullscreen/",
         // Storage: IndexedDB, Web Storage and the Cache API (window tests).
         "/IndexedDB/",
         "/webstorage/",

@@ -59,6 +59,8 @@ pub(crate) struct FetchContext {
     pub(crate) schemes: crate::scheme::SchemeBridge,
     /// The HTTP cache (memory tier and broker to the browser's store).
     pub(crate) http_cache: crate::cache_service::CacheService,
+    /// HTTP authentication credentials of the session (from the browser).
+    pub(crate) auth: Mutex<crate::auth::AuthCache>,
 }
 
 impl std::fmt::Debug for FetchContext {
@@ -214,6 +216,7 @@ fn build_request(
     url: &Url,
     cors_origin: Option<&str>,
     lock: Option<&SiteLock>,
+    authorization: Option<&str>,
 ) -> Result<http::Request<Full<Bytes>>, NetError> {
     let invalid = |e: &dyn std::fmt::Display| NetError::InvalidRequest(e.to_string());
     let method = http::Method::from_bytes(request.method.as_bytes()).map_err(|e| invalid(&e))?;
@@ -250,6 +253,12 @@ fn build_request(
         if let Some(cookie) = cookie {
             headers.set("cookie", cookie.as_bytes());
         }
+    }
+    // HTTP authentication (crate::auth), unless the page set its own.
+    if let Some(a) = authorization
+        && !headers.contains("authorization")
+    {
+        headers.set("authorization", a.as_bytes());
     }
     for (name, value) in headers.iter() {
         let name = http::HeaderName::from_bytes(name.as_bytes()).map_err(|e| invalid(&e))?;
@@ -301,7 +310,7 @@ async fn preflight(
         return Ok(());
     }
     let pre = cors::preflight_request(request, url, origin);
-    let http_request = build_request(ctx, &pre, url, Some(origin), None)?;
+    let http_request = build_request(ctx, &pre, url, Some(origin), None, None)?;
     let response = tokio::time::timeout_at(deadline, client.request(http_request))
         .await
         .map_err(|_| NetError::Timeout)?
@@ -491,6 +500,9 @@ async fn http_fetch(
     let mut url_list = vec![url];
     // https://fetch.spec.whatwg.org/#concept-request-tainted-origin
     let mut origin_tainted = false;
+    // The answer to a 401 challenge, sent once per hop.
+    let mut auth_retry: Option<String> = None;
+    let mut auth_retried = false;
 
     let (response, taint) = loop {
         let current = url_list.last().cloned().ok_or(NetError::Cancelled)?;
@@ -514,7 +526,33 @@ async fn http_fetch(
         {
             preflight(ctx, client, &request, &current, origin, deadline).await?;
         }
-        let http_request = build_request(ctx, &request, &current, cors_origin.as_deref(), lock)?;
+        let auth_applies = credentials_apply(&request, &current, lock)
+            && !request.headers.contains("authorization")
+            && !current.origin().is_opaque();
+        let auth_uri = request_uri(&current)?
+            .path_and_query()
+            .map_or_else(|| "/".to_owned(), |p| p.as_str().to_owned());
+        let authorization = match auth_retry.take() {
+            Some(a) => Some(a),
+            None if auth_applies => ctx
+                .auth
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .preemptive(
+                    &current.origin().ascii_serialization(),
+                    &request.method,
+                    &auth_uri,
+                ),
+            None => None,
+        };
+        let http_request = build_request(
+            ctx,
+            &request,
+            &current,
+            cors_origin.as_deref(),
+            lock,
+            authorization.as_deref(),
+        )?;
         let response = tokio::time::timeout_at(deadline, client.request(http_request))
             .await
             .map_err(|_| NetError::Timeout)?
@@ -534,6 +572,32 @@ async fn http_fetch(
         }
 
         let status = response.status().as_u16();
+        // A 401 the session has credentials for: answer it once.
+        if status == 401 && auth_applies && !auth_retried {
+            let header: Vec<String> = response
+                .headers()
+                .get_all(http::header::WWW_AUTHENTICATE)
+                .iter()
+                .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
+                .collect();
+            let challenges = crate::auth::parse_challenges(&header.join(", "));
+            let answer = ctx
+                .auth
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .respond(
+                    &current.origin().ascii_serialization(),
+                    &request.method,
+                    &auth_uri,
+                    &challenges,
+                    authorization.as_deref(),
+                );
+            if let Some(a) = answer {
+                auth_retried = true;
+                auth_retry = Some(a);
+                continue;
+            }
+        }
         // https://fetch.spec.whatwg.org/#concept-cors-check, for every hop.
         if let Some(origin) = &cors_origin {
             let mut h = Headers::new();
@@ -608,6 +672,7 @@ async fn http_fetch(
         if location_url.origin() != current.origin() || current.origin().is_opaque() {
             request.headers.remove("authorization");
         }
+        auth_retried = false;
         // The validators were for the stored response of the first URL.
         if validating_hop {
             request.headers.remove("if-none-match");

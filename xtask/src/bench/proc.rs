@@ -117,6 +117,9 @@ pub(crate) struct MemSnapshot {
     pub(crate) working_set: u64,
     /// Sum of each process's peak working set (high-water mark), bytes.
     pub(crate) peak_working_set: u64,
+    /// Sum of private (committed, unshared) memory, bytes (Windows:
+    /// PrivatePageCount; Linux: RssAnon).
+    pub(crate) private: u64,
 }
 
 /// Snapshots the memory of `pid`'s process tree.
@@ -131,17 +134,19 @@ pub(crate) fn snapshot_tree(pid: u32) -> Result<MemSnapshot, String> {
 }
 
 fn snapshot_windows(pid: u32) -> Result<MemSnapshot, String> {
-    // Win32_Process: WorkingSetSize is in bytes, PeakWorkingSetSize in KiB.
+    // Win32_Process: WorkingSetSize and PrivatePageCount are in bytes,
+    // PeakWorkingSetSize in KiB.
     // A child must be younger than its parent (PIDs are reused).
     let script = format!(
         "$ErrorActionPreference='Stop';\
-         $all=@(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,WorkingSetSize,PeakWorkingSetSize,CreationDate);\
+         $all=@(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,WorkingSetSize,PeakWorkingSetSize,PrivatePageCount,CreationDate);\
          $root=$all | Where-Object {{ $_.ProcessId -eq {pid} }} | Select-Object -First 1;\
          if(-not $root){{ 'NONE'; exit }};\
          $tree=New-Object System.Collections.ArrayList; [void]$tree.Add($root); $i=0;\
          while($i -lt $tree.Count){{ $c=$tree[$i]; foreach($p in $all){{ if($p.ParentProcessId -eq $c.ProcessId -and $p.ProcessId -ne $c.ProcessId -and $p.CreationDate -ge $c.CreationDate){{ [void]$tree.Add($p) }} }}; $i++ }};\
          $ws=($tree | Measure-Object WorkingSetSize -Sum).Sum; $pk=($tree | Measure-Object PeakWorkingSetSize -Sum).Sum;\
-         \"$($tree.Count) $ws $pk\""
+         $pv=($tree | Measure-Object PrivatePageCount -Sum).Sum;\
+         \"$($tree.Count) $ws $pk $pv\""
     );
     let out = Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
@@ -158,7 +163,7 @@ fn snapshot_windows(pid: u32) -> Result<MemSnapshot, String> {
     })
 }
 
-/// Parses `"<count> <ws bytes> <peak KiB>"`.
+/// Parses `"<count> <ws bytes> <peak KiB> [<private bytes>]"`.
 pub(crate) fn parse_windows_snapshot(text: &str) -> Option<MemSnapshot> {
     let mut it = text.split_whitespace().map(str::parse::<u64>);
     let (Some(Ok(n)), Some(Ok(ws)), Some(Ok(peak_kib))) = (it.next(), it.next(), it.next()) else {
@@ -168,6 +173,7 @@ pub(crate) fn parse_windows_snapshot(text: &str) -> Option<MemSnapshot> {
         processes: n as usize,
         working_set: ws,
         peak_working_set: peak_kib * 1024,
+        private: it.next().and_then(Result::ok).unwrap_or(0),
     })
 }
 
@@ -206,6 +212,7 @@ fn snapshot_linux(pid: u32) -> Result<MemSnapshot, String> {
         processes: 0,
         working_set: 0,
         peak_working_set: 0,
+        private: 0,
     };
     for p in tree {
         let Ok(status) = std::fs::read_to_string(format!("/proc/{p}/status")) else {
@@ -223,6 +230,7 @@ fn snapshot_linux(pid: u32) -> Result<MemSnapshot, String> {
         snap.processes += 1;
         snap.working_set += kib("VmRSS:");
         snap.peak_working_set += kib("VmHWM:");
+        snap.private += kib("RssAnon:");
     }
     if snap.processes == 0 {
         return Err(format!("process {pid} not found"));
@@ -241,8 +249,13 @@ mod tests {
             Some(MemSnapshot {
                 processes: 3,
                 working_set: 1_048_576,
-                peak_working_set: 2_097_152
+                peak_working_set: 2_097_152,
+                private: 0,
             })
+        );
+        assert_eq!(
+            parse_windows_snapshot("2 10 1 4096").map(|s| s.private),
+            Some(4096)
         );
         assert_eq!(parse_windows_snapshot("NONE"), None);
         assert_eq!(parse_windows_snapshot(""), None);

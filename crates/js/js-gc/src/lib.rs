@@ -527,6 +527,39 @@ impl<T: Trace> Heap<T> {
         }
     }
 
+    /// The live cells, in slot order (for memory reports and diagnostics).
+    pub fn cells(&self) -> impl Iterator<Item = (Handle, &T)> {
+        self.slots.iter().enumerate().filter_map(|(i, s)| match s {
+            Slot::Occupied { generation, value } => Some((
+                Handle {
+                    index: i as u32,
+                    generation: *generation,
+                },
+                value,
+            )),
+            Slot::Free { .. } => None,
+        })
+    }
+
+    /// Number of slots (live and free) in the slot table.
+    pub fn slot_count(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// Bytes reserved by the heap's own tables: the slot table (one
+    /// `T`-sized slot per cell, live or free), the flag bytes and the
+    /// index lists. Memory that cells own out of line is not included.
+    pub fn table_bytes(&self) -> usize {
+        self.slots.capacity() * std::mem::size_of::<Slot<T>>()
+            + self.flags.capacity()
+            + (self.free.capacity()
+                + self.young.capacity()
+                + self.remembered.capacity()
+                + self.young_roots.capacity()
+                + self.sticky.capacity())
+                * std::mem::size_of::<u32>()
+    }
+
     /// Whether enough has been allocated since the last collection that the
     /// owner should collect at its next safepoint.
     pub fn should_collect(&self) -> bool {
@@ -579,6 +612,16 @@ impl<T: Trace> Heap<T> {
             Handle { index, generation }
         } else {
             let index = u32::try_from(self.slots.len()).unwrap_or(u32::MAX);
+            if self.slots.len() == self.slots.capacity() {
+                // Grow by a quarter rather than doubling: the table is the
+                // largest allocation of a big page's heap (one slot per
+                // cell, live or free) and its spare capacity is committed
+                // memory.
+                let more = (self.slots.len() / 4).max(1024);
+                self.slots.reserve_exact(more);
+                self.flags
+                    .reserve_exact(self.slots.capacity() - self.flags.len());
+            }
             self.slots.push(Slot::Occupied {
                 generation: 0,
                 value,

@@ -15,6 +15,10 @@
 //! - `move <x> <y>`, `click <x> <y>`, `wheel <x> <y> <dy>`
 //! - `key <spec>`: e.g. `ctrl+t`, `ctrl+shift+tab`, `alt+arrowleft`, `enter`
 //! - `type <text>`: one key press per character
+//! - `prompt`: the page request prompt shown in the first window (title,
+//!   lines, fields, buttons; JSON, `null` when none)
+//! - `answer <n>|close`: presses button `n` of that prompt (or closes it)
+//! - `field <n> <text>`: sets the text of its field `n`
 //! - `quit`: close the browser (as closing its windows would)
 //!
 //! End of input also closes the browser, so a harness that dies does not
@@ -44,6 +48,9 @@ enum Command {
     Wheel(f32, f32, f32),
     Key(KeyEvent),
     Type(String),
+    Prompt,
+    Answer(Option<usize>),
+    Field(usize, String),
     Quit,
 }
 
@@ -197,6 +204,49 @@ impl App {
                     self.input(event_loop, InputEvent::KeyUp(key));
                 }
             }
+            Command::Prompt => {
+                let Some(state) = self.windows.first() else {
+                    return "null".into();
+                };
+                return match state.shell.page_prompt() {
+                    None => "null".into(),
+                    Some(p) => {
+                        let list = |v: Vec<String>| {
+                            v.iter().map(|s| json_str(s)).collect::<Vec<_>>().join(",")
+                        };
+                        format!(
+                            "{{\"tab\":{},\"title\":{},\"lines\":[{}],\"fields\":[{}],\"buttons\":[{}]}}",
+                            p.tab,
+                            json_str(&p.title),
+                            list(p.lines.clone()),
+                            list(p.fields.iter().map(|f| f.label.clone()).collect()),
+                            list(p.buttons.iter().map(|b| b.label.clone()).collect()),
+                        )
+                    }
+                };
+            }
+            Command::Answer(button) => {
+                let answered = self
+                    .windows
+                    .first_mut()
+                    .is_some_and(|s| s.shell.answer_page_prompt(button));
+                if !answered {
+                    return "error no prompt".into();
+                }
+                let commands = self
+                    .windows
+                    .first_mut()
+                    .map(|s| s.shell.take_commands())
+                    .unwrap_or_default();
+                for c in commands {
+                    self.execute(event_loop, c);
+                }
+            }
+            Command::Field(index, text) => {
+                if let Some(s) = self.windows.first_mut() {
+                    s.shell.set_page_prompt_field(index, &text);
+                }
+            }
             Command::Quit => {
                 event_loop.exit();
             }
@@ -256,12 +306,14 @@ impl App {
                 "{{\"frames\":{},\"scale\":{scale},\"inner_size\":[{},{}],\
                  \"inner_position\":{inner_pos},\"outer_position\":{outer_pos},\
                  \"focused\":{},\"occluded\":{},\"active\":{active},\"content\":{content},\
-                 \"tabs\":[{}]}}",
+                 \"fullscreen\":{},\"popups_blocked\":{},\"tabs\":[{}]}}",
                 state.frames,
                 inner.width,
                 inner.height,
                 state.focused,
                 state.occluded,
+                state.shell.is_fullscreen(),
+                state.shell.popups_blocked_shown(),
                 tabs.join(","),
             ));
         }
@@ -330,6 +382,18 @@ fn parse(line: &str) -> Result<Command, String> {
         }
         "key" => Command::Key(parse_key(rest.trim())?),
         "type" => Command::Type(rest.to_owned()),
+        "prompt" => Command::Prompt,
+        "answer" => match rest.trim() {
+            "close" => Command::Answer(None),
+            n => Command::Answer(Some(n.parse().map_err(|_| format!("bad button {n:?}"))?)),
+        },
+        "field" => {
+            let (n, text) = rest.split_once(' ').unwrap_or((rest, ""));
+            Command::Field(
+                n.parse().map_err(|_| format!("bad field {n:?}"))?,
+                text.to_owned(),
+            )
+        }
         "quit" => Command::Quit,
         _ => return Err(format!("unknown command {verb:?}")),
     })
@@ -367,6 +431,7 @@ fn parse_key(spec: &str) -> Result<KeyEvent, String> {
         "f3" => Some(NamedKey::F3),
         "f5" => Some(NamedKey::F5),
         "f6" => Some(NamedKey::F6),
+        "f11" => Some(NamedKey::F11),
         _ => None,
     };
     match named {
@@ -391,6 +456,10 @@ mod tests {
         );
         assert_eq!(parse("type a b"), Ok(Command::Type("a b".into())));
         assert_eq!(parse("quit\r"), Ok(Command::Quit));
+        assert_eq!(parse("answer 1"), Ok(Command::Answer(Some(1))));
+        assert_eq!(parse("answer close"), Ok(Command::Answer(None)));
+        assert_eq!(parse("field 1 a b"), Ok(Command::Field(1, "a b".into())));
+        assert!(parse("answer x").is_err());
         assert!(parse("click 1").is_err());
         assert!(parse("click 1 NaN").is_err());
         assert!(parse("bogus").is_err());

@@ -15,6 +15,7 @@
 //! `textarea` and `option`); freeing a node drops it.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::node::{Dom, NodeId};
 
@@ -75,6 +76,24 @@ impl TextSelection {
     }
 }
 
+/// A file selected in an `<input type=file>` (HTML "selected files"): the
+/// browser read it on the user's behalf and handed its contents over; the
+/// renderer never opens files itself.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SelectedFile {
+    /// The file name (no directories).
+    pub name: String,
+    /// The MIME type guessed from the extension (may be empty).
+    pub mime: String,
+    /// Last modification time in ms since the epoch.
+    pub last_modified_ms: i64,
+    /// The path relative to the chosen directory (`webkitdirectory`;
+    /// empty otherwise).
+    pub relative_path: String,
+    /// The contents.
+    pub data: Arc<[u8]>,
+}
+
 /// The internal slots of one form-associated element.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ControlState {
@@ -97,6 +116,11 @@ pub struct ControlState {
     /// Scroll offset of the control's contents (text fields, text areas,
     /// list boxes) in CSS px.
     pub scroll: (f32, f32),
+    /// The selected files of an `<input type=file>`.
+    pub files: Vec<SelectedFile>,
+    /// Bumped whenever [`ControlState::files`] changes (scripts cache
+    /// their `FileList` by it).
+    pub files_version: u64,
 }
 
 /// Per-element form state, keyed by node (boxed so that DOMs without

@@ -134,6 +134,23 @@ impl JsStr {
         }))
     }
 
+    /// An identity of the shared string (equal for clones), for memory
+    /// reports that count each string once.
+    pub fn identity(&self) -> usize {
+        Rc::as_ptr(&self.0) as usize
+    }
+
+    /// Approximate bytes of this string's own allocations: its header and,
+    /// if flat, its code units (an unflattened rope's halves are strings
+    /// of their own).
+    pub fn heap_bytes(&self) -> usize {
+        let header = std::mem::size_of::<Inner>() + 16;
+        match &self.0.data {
+            Data::Inline(_) => header,
+            Data::Heap { flat, .. } => header + flat.get().map_or(0, |f| f.len() * 2),
+        }
+    }
+
     /// The empty string.
     pub fn empty() -> JsStr {
         EMPTY.with(Clone::clone)

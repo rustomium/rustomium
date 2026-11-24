@@ -496,6 +496,7 @@ impl<'a> MatchingContext<'a> {
             }
             Component::Modal => self.dom.is_modal(el),
             Component::PopoverOpen => self.dom.is_popover_showing(el),
+            Component::Fullscreen => self.dom.is_fullscreen(el),
             Component::Open => {
                 is_html(e)
                     && matches!(&*e.local_name, "details" | "dialog")

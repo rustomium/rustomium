@@ -10,6 +10,8 @@ use crate::widget::{ActionKind, EventCx, LayoutCx, PaintCx, Widget, WidgetEvent}
 use crate::widgets::baseline_in;
 
 const BLINK_HALF_PERIOD: f64 = 0.53;
+/// What a password field shows for each character.
+const BULLET: char = '\u{2022}';
 
 /// A single-line text field with caret, selection and keyboard editing.
 #[derive(Debug, Clone)]
@@ -28,6 +30,8 @@ pub struct TextField {
     pub trailing_active: bool,
     /// Font size.
     pub size: f32,
+    /// A password field: the text shows as bullets.
+    pub secret: bool,
     committed: String,
     scroll: f32,
     focused: bool,
@@ -48,6 +52,7 @@ impl TextField {
             trailing_icon: None,
             trailing_active: false,
             size: 14.0,
+            secret: false,
             committed: String::new(),
             scroll: 0.0,
             focused: false,
@@ -61,6 +66,43 @@ impl TextField {
     pub fn placeholder(mut self, text: impl Into<String>) -> Self {
         self.placeholder = text.into();
         self
+    }
+
+    /// Makes it a password field (the text shows as bullets).
+    pub fn secret(mut self) -> Self {
+        self.secret = true;
+        self
+    }
+
+    /// The text as shown: bullets for a password field.
+    fn display_text(&self) -> std::borrow::Cow<'_, str> {
+        if self.secret {
+            std::borrow::Cow::Owned(BULLET.to_string().repeat(self.text.chars().count()))
+        } else {
+            std::borrow::Cow::Borrowed(&self.text)
+        }
+    }
+
+    /// A byte offset into the text as an offset into the shown text.
+    fn shown_offset(&self, offset: usize) -> usize {
+        if self.secret {
+            self.text[..offset.min(self.text.len())].chars().count() * BULLET.len_utf8()
+        } else {
+            offset
+        }
+    }
+
+    /// An offset into the shown text as a byte offset into the text.
+    fn text_offset(&self, offset: usize) -> usize {
+        if self.secret {
+            let n = offset / BULLET.len_utf8();
+            self.text
+                .char_indices()
+                .nth(n)
+                .map_or(self.text.len(), |(i, _)| i)
+        } else {
+            offset
+        }
     }
 
     /// Sets the leading icon.
@@ -145,7 +187,7 @@ impl TextField {
         theme: &crate::Theme,
     ) -> ShapedText {
         let style = theme.text_style(self.size, FontWeight::NORMAL);
-        cx_fonts.shape(&self.text, &style)
+        cx_fonts.shape(&self.display_text(), &style)
     }
 
     fn replace_selection(&mut self, with: &str) {
@@ -165,7 +207,7 @@ impl TextField {
     fn offset_at(&self, cx: &mut EventCx<'_>, pos: Point) -> usize {
         let shaped = self.shaped(cx.fonts, cx.theme);
         let tr = self.text_rect(cx.rect);
-        let hit = shaped.hit_test(pos.x - tr.x0 + self.scroll);
+        let hit = self.text_offset(shaped.hit_test(pos.x - tr.x0 + self.scroll));
         // Snap to a grapheme boundary.
         let bounds = segment::grapheme_boundaries(&self.text);
         bounds
@@ -331,9 +373,9 @@ impl Widget for TextField {
             cx.list
                 .text(&shaped, Point::new(tr.x0, baseline), p.text_secondary);
         }
-        let shaped = cx.fonts.shape(&self.text, &style);
+        let shaped = cx.fonts.shape(&self.display_text(), &style);
         // Keep the caret visible.
-        let caret_x = shaped.caret_x(self.caret);
+        let caret_x = shaped.caret_x(self.shown_offset(self.caret));
         if !cx.state.focused {
             self.scroll = 0.0;
         } else if caret_x - self.scroll > tr.width() - 2.0 {
@@ -352,6 +394,7 @@ impl Widget for TextField {
         let line_top = baseline - shaped.ascent - 1.0;
         let line_bottom = baseline + shaped.descent + 1.0;
         if cx.state.focused && !sel.is_empty() {
+            let sel = self.shown_offset(sel.start)..self.shown_offset(sel.end);
             for (x0, x1) in shaped.selection_spans(sel) {
                 cx.list.fill_rect(
                     Rect::new(origin_x + x0, line_top, origin_x + x1, line_bottom),

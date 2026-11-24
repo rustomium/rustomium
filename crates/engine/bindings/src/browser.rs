@@ -1,0 +1,558 @@
+//! Page features that need the browser's UI or privileged state: the file
+//! chooser of `<input type=file>` (`input.files`, `showPicker()`),
+//! permissions (`navigator.permissions.query()`, `Notification`), the
+//! Fullscreen API, `window.print()` and the popup blocker's reports.
+//!
+//! The script-facing API is written in JavaScript ([`BROWSER_PRELUDE`]).
+//! Requests go to the embedder through [`crate::ViewHost::browser_request`]
+//! and are answered later with [`deliver_browser_reply`]. The renderer is
+//! not trusted with any of it: the browser process shows the file chooser
+//! and reads only the files the user picked, keeps the permission store and
+//! decides about fullscreen; it also checks user activation on its side.
+//! Requests that need transient user activation consume it here first.
+
+use std::sync::Arc;
+
+use oxide_js::vm::{CallCtx, JsResult, Value, Vm};
+use rustomium_dom::NodeId;
+use rustomium_dom::forms::SelectedFile;
+use rustomium_forms::types::{InputType, input_type};
+
+use crate::state::env;
+
+/// The script-facing implementation, in JavaScript.
+pub const BROWSER_PRELUDE: &str = include_str!("browser.js");
+
+/// Most files a single chooser request may return.
+pub const MAX_CHOSEN_FILES: usize = 1000;
+/// Most bytes (all files together) a single chooser request may return.
+pub const MAX_CHOSEN_BYTES: u64 = 30 * 1024 * 1024;
+
+/// A request to the browser.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BrowserRequest {
+    /// Show the file chooser of an `<input type=file>` (answered with
+    /// [`BrowserReply::Files`]; an empty list means canceled).
+    ChooseFiles {
+        /// The `accept` attribute (comma-separated MIME types and
+        /// extensions; empty: any file).
+        accept: String,
+        /// `multiple`.
+        multiple: bool,
+        /// `webkitdirectory`: choose a folder (all its files).
+        directory: bool,
+    },
+    /// Ask the user for a permission (answered with
+    /// [`BrowserReply::Permission`]).
+    Permission {
+        /// The permission name (`notifications`).
+        name: String,
+        /// The origin of the requesting document.
+        origin: String,
+    },
+    /// Enter (`true`) or leave fullscreen (answered with
+    /// [`BrowserReply::Fullscreen`]).
+    Fullscreen {
+        /// Enter.
+        enter: bool,
+    },
+    /// `window.print()` (answered with [`BrowserReply::Done`]).
+    Print,
+    /// Show a notification (`new Notification()` with the permission
+    /// granted; not answered).
+    Notification {
+        /// The origin of the document.
+        origin: String,
+        /// The title.
+        title: String,
+        /// The body text.
+        body: String,
+    },
+}
+
+/// The browser's answer to a [`BrowserRequest`], or (with request id 0) an
+/// event the browser started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BrowserReply {
+    /// The chosen files (empty: canceled).
+    Files(Vec<SelectedFile>),
+    /// The permission's state after the prompt: `granted`, `denied` or
+    /// `prompt` (dismissed).
+    Permission(String),
+    /// Fullscreen is (`true`) or is not in effect now. With id 0: the
+    /// browser left fullscreen (Esc, F11, a tab switch).
+    Fullscreen(bool),
+    /// Done.
+    Done,
+    /// Files the user dropped on element `.0` (with request id 0): a file
+    /// input gets them as its selection.
+    DropFiles(NodeId, Vec<SelectedFile>),
+}
+
+/// The state of a permission for an origin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermissionState {
+    /// Allowed.
+    Granted,
+    /// Blocked (also: not supported).
+    Denied,
+    /// Not decided: a request prompts.
+    Prompt,
+}
+
+impl PermissionState {
+    /// The `PermissionState` keyword.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PermissionState::Granted => "granted",
+            PermissionState::Denied => "denied",
+            PermissionState::Prompt => "prompt",
+        }
+    }
+
+    /// Parses a keyword (`default` counts as `prompt`).
+    pub fn parse(s: &str) -> PermissionState {
+        match s {
+            "granted" => PermissionState::Granted,
+            "prompt" | "default" => PermissionState::Prompt,
+            _ => PermissionState::Denied,
+        }
+    }
+}
+
+thread_local! {
+    /// Pending file chooser requests: request id → input element.
+    static PENDING_FILES: std::cell::RefCell<Vec<(u64, NodeId)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn node_arg(vm: &Vm, v: &Value) -> Option<NodeId> {
+    crate::rt::wrap::node_of_value(vm, v)
+}
+
+fn next_id(vm: &Vm) -> u64 {
+    let env = env(vm);
+    let mut st = env.state.borrow_mut();
+    st.next_net_id += 1;
+    st.next_net_id
+}
+
+/// The origin of the document of the running script's window, and of the
+/// top-level window.
+fn origins(vm: &Vm) -> (String, String) {
+    let env = env(vm);
+    let current = crate::frames::current_window(vm)
+        .map(|w| w.origin.borrow().clone())
+        .unwrap_or_default();
+    let top = env
+        .windows
+        .borrow()
+        .first()
+        .map(|w| w.origin.borrow().clone())
+        .unwrap_or_default();
+    (current, top)
+}
+
+fn is_file_input(vm: &Vm, el: NodeId) -> bool {
+    let env = env(vm);
+    let dom = env.dom.borrow();
+    dom.contains(el) && dom.is_html_element(el, "input") && input_type(&dom, el) == InputType::File
+}
+
+/// Shows the file chooser for the file input `el` (its activation
+/// behaviour, `showPicker()`): needs transient user activation, which it
+/// consumes. Returns whether the request went to the browser.
+pub fn show_file_picker(vm: &mut Vm, el: NodeId) -> bool {
+    if !is_file_input(vm, el) {
+        return false;
+    }
+    let Some(host) = crate::view::host_of(vm) else {
+        return false;
+    };
+    let (accept, multiple, directory, disabled) = {
+        let env = env(vm);
+        let dom = env.dom.borrow();
+        (
+            dom.get_attribute(el, "accept").unwrap_or("").to_owned(),
+            dom.has_attribute(el, "multiple"),
+            dom.has_attribute(el, "webkitdirectory"),
+            rustomium_forms::owner::is_disabled(&dom, el),
+        )
+    };
+    if disabled {
+        return false;
+    }
+    // A chooser for this input is already open.
+    if PENDING_FILES.with(|p| p.borrow().iter().any(|&(_, n)| n == el)) {
+        return false;
+    }
+    if !host.consume_user_activation() {
+        crate::dom::window::console_message(
+            vm,
+            "warn",
+            "File chooser dialog can only be shown with a user activation.",
+        );
+        return false;
+    }
+    let id = next_id(vm);
+    PENDING_FILES.with(|p| p.borrow_mut().push((id, el)));
+    let sent = host.browser_request(
+        id,
+        BrowserRequest::ChooseFiles {
+            accept,
+            multiple,
+            directory,
+        },
+    );
+    if !sent {
+        PENDING_FILES.with(|p| p.borrow_mut().retain(|&(i, _)| i != id));
+    }
+    sent
+}
+
+/// Sets the selected files of the file input `el` as the user's choice and
+/// fires `input` and `change` (HTML "update the file selection"). A choice
+/// equal to the current selection fires `cancel` instead.
+pub fn choose_files(vm: &mut Vm, el: NodeId, files: Vec<SelectedFile>) -> JsResult<()> {
+    if !is_file_input(vm, el) {
+        return Ok(());
+    }
+    let w = crate::rt::wrap_node(vm, el);
+    let unchanged = {
+        let env = env(vm);
+        let dom = env.dom.borrow();
+        let old = rustomium_forms::value::files(&dom, el);
+        old.len() == files.len()
+            && old
+                .iter()
+                .zip(&files)
+                .all(|(a, b)| a.name == b.name && a.relative_path == b.relative_path)
+    };
+    if files.is_empty() || unchanged {
+        crate::dom::events::fire_event(vm, w, "cancel", true, false)?;
+        return Ok(());
+    }
+    crate::dom::node::with_dom_mut(vm, |d| {
+        rustomium_forms::value::set_files(d, el, files);
+        d.control_state_mut(el).user_interacted = true;
+    });
+    let e = crate::dom::events::new_trusted_event(vm, "input", true, false);
+    crate::dom::events::set_composed(vm, e);
+    crate::dom::events::dispatch(vm, w, e)?;
+    crate::dom::events::fire_event(vm, w, "change", true, false)?;
+    Ok(())
+}
+
+/// Delivers the browser's answer to request `id` (or, with id 0, an event
+/// the browser started).
+pub fn deliver_browser_reply(vm: &mut Vm, id: u64, reply: BrowserReply) {
+    if let BrowserReply::DropFiles(el, files) = reply {
+        if !files.is_empty()
+            && let Err(t) = choose_files(vm, el, files)
+        {
+            let _ = crate::dom::events::report_exception(vm, t);
+        }
+        return;
+    }
+    if id == 0 {
+        if let BrowserReply::Fullscreen(false) = reply {
+            let r = crate::view::call_hook(vm, "fullscreenExited", &[]);
+            if let Err(t) = r {
+                let _ = crate::dom::events::report_exception(vm, t);
+            }
+        }
+        return;
+    }
+    let file_input = PENDING_FILES.with(|p| {
+        let mut p = p.borrow_mut();
+        let i = p.iter().position(|&(i, _)| i == id)?;
+        Some(p.remove(i).1)
+    });
+    if let Some(el) = file_input {
+        let files = match reply {
+            BrowserReply::Files(f) => f,
+            _ => Vec::new(),
+        };
+        if let Err(t) = choose_files(vm, el, files) {
+            let _ = crate::dom::events::report_exception(vm, t);
+        }
+        return;
+    }
+    let cb = {
+        let env = env(vm);
+        let mut st = env.state.borrow_mut();
+        let i = st.net_callbacks.iter().position(|(i, _)| *i == id);
+        i.map(|i| st.net_callbacks.remove(i).1)
+    };
+    let Some(cb) = cb else { return };
+    let arg = match reply {
+        BrowserReply::Permission(s) => Value::str(&s),
+        BrowserReply::Fullscreen(b) => Value::Bool(b),
+        BrowserReply::Files(_) | BrowserReply::Done | BrowserReply::DropFiles(..) => {
+            Value::Undefined
+        }
+    };
+    if let Err(t) = vm.call(&cb, Value::Undefined, &[arg]) {
+        let _ = crate::dom::events::report_exception(vm, t);
+    }
+}
+
+/// `N.pickFiles(input)`: `showPicker()` / `click()` of a file input.
+fn n_pick_files(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(el) = node_arg(vm, &c.arg(0)) else {
+        return Ok(Value::Bool(false));
+    };
+    Ok(Value::Bool(show_file_picker(vm, el)))
+}
+
+/// `N.filesVersion(input)`: changes whenever the selected files do (`-1`:
+/// not a file input).
+fn n_files_version(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(el) = node_arg(vm, &c.arg(0)).filter(|&el| is_file_input(vm, el)) else {
+        return Ok(Value::Number(-1.0));
+    };
+    let v = env(vm)
+        .dom
+        .borrow()
+        .control_state(el)
+        .map_or(0, |s| s.files_version);
+    Ok(Value::Number((v % (1 << 52)) as f64))
+}
+
+/// `N.files(input)`: the selected files as `[name, type, lastModified,
+/// relativePath, ArrayBuffer]` arrays.
+fn n_files(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(el) = node_arg(vm, &c.arg(0)).filter(|&el| is_file_input(vm, el)) else {
+        return Ok(Value::Null);
+    };
+    let files: Vec<SelectedFile> =
+        rustomium_forms::value::files(&env(vm).dom.borrow(), el).to_vec();
+    let mut out = Vec::with_capacity(files.len());
+    for f in files {
+        let buf = crate::workers::clone::new_array_buffer(vm, f.data.to_vec());
+        let item = vm.new_array(vec![
+            Value::str(&f.name),
+            Value::str(&f.mime),
+            Value::Number(f.last_modified_ms as f64),
+            Value::str(&f.relative_path),
+            buf,
+        ]);
+        out.push(Value::Object(item));
+    }
+    Ok(Value::Object(vm.new_array(out)))
+}
+
+/// `N.setFiles(input, list)`: the `files` setter (a `FileList`; `list` is
+/// `[name, type, lastModified, relativePath, ArrayBuffer]` arrays).
+fn n_set_files(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(el) = node_arg(vm, &c.arg(0)).filter(|&el| is_file_input(vm, el)) else {
+        return Ok(Value::Undefined);
+    };
+    let Value::Object(list) = c.arg(1) else {
+        return Ok(Value::Undefined);
+    };
+    let this = Value::Object(list);
+    let len = vm.get(
+        list,
+        &oxide_js::vm::PropertyKey::from_static("length"),
+        &this,
+    )?;
+    let len = vm.to_number(&len)?;
+    let len = if len.is_finite() { len as u32 } else { 0 };
+    let mut files = Vec::new();
+    for i in 0..len.min(MAX_CHOSEN_FILES as u32) {
+        let Value::Object(item) = vm.get(list, &oxide_js::vm::PropertyKey::from(i), &this)? else {
+            continue;
+        };
+        let iv = Value::Object(item);
+        let field = |vm: &mut Vm, k: u32| vm.get(item, &oxide_js::vm::PropertyKey::from(k), &iv);
+        let name = field(vm, 0)?;
+        let mime = field(vm, 1)?;
+        let modified = field(vm, 2)?;
+        let rel = field(vm, 3)?;
+        let data = field(vm, 4)?;
+        let bytes = match data {
+            Value::Object(o) => match &vm.obj(o).kind {
+                oxide_js::vm::object::ObjectKind::ArrayBuffer(b) => {
+                    b.bytes.clone().unwrap_or_default()
+                }
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+        let modified = vm.to_number(&modified)?;
+        files.push(SelectedFile {
+            name: vm.to_string(&name)?.to_rust_string(),
+            mime: vm.to_string(&mime)?.to_rust_string(),
+            last_modified_ms: if modified.is_finite() {
+                modified as i64
+            } else {
+                0
+            },
+            relative_path: vm.to_string(&rel)?.to_rust_string(),
+            data: Arc::from(bytes),
+        });
+    }
+    crate::dom::node::with_dom_mut(vm, |d| rustomium_forms::value::set_files(d, el, files));
+    Ok(Value::Undefined)
+}
+
+/// `N.permission(name)`: the state of permission `name` for the running
+/// script's document. Documents in cross-origin frames get `denied`.
+fn n_permission(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let name = vm.to_string(&c.arg(0))?.to_rust_string();
+    let (origin, top) = origins(vm);
+    let state = match crate::view::host_of(vm) {
+        Some(h) if origin == top => h.permission_state(&origin, &name),
+        _ => PermissionState::Denied,
+    };
+    Ok(Value::str(state.as_str()))
+}
+
+/// `N.activation(consume)`: whether the page has transient user
+/// activation (consuming it when `consume`).
+fn n_activation(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(h) = crate::view::host_of(vm) else {
+        return Ok(Value::Bool(false));
+    };
+    Ok(Value::Bool(if c.arg(0).to_boolean() {
+        h.consume_user_activation()
+    } else {
+        h.has_user_activation()
+    }))
+}
+
+/// `N.request(kind, arg, callback)`: a request answered through
+/// `callback(value)`: `permission` (arg: the name), `fullscreen` (arg:
+/// enter), `print`. Returns whether it went to the browser.
+fn n_request(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let kind = vm.to_string(&c.arg(0))?.to_rust_string();
+    let cb = c.arg(2);
+    let Some(host) = crate::view::host_of(vm) else {
+        return Ok(Value::Bool(false));
+    };
+    let request = match kind.as_str() {
+        "permission" => {
+            let (origin, top) = origins(vm);
+            if origin != top {
+                return Ok(Value::Bool(false));
+            }
+            BrowserRequest::Permission {
+                name: vm.to_string(&c.arg(1))?.to_rust_string(),
+                origin,
+            }
+        }
+        "fullscreen" => {
+            // Only the top-level document's elements go fullscreen.
+            let (origin, top) = origins(vm);
+            let enter = c.arg(1).to_boolean();
+            if enter && origin != top {
+                return Ok(Value::Bool(false));
+            }
+            BrowserRequest::Fullscreen { enter }
+        }
+        "print" => BrowserRequest::Print,
+        _ => return Ok(Value::Bool(false)),
+    };
+    let id = next_id(vm);
+    let env = env(vm);
+    env.state.borrow_mut().net_callbacks.push((id, cb));
+    if !host.browser_request(id, request) {
+        env.state
+            .borrow_mut()
+            .net_callbacks
+            .retain(|(i, _)| *i != id);
+        return Ok(Value::Bool(false));
+    }
+    Ok(Value::Bool(true))
+}
+
+/// `N.notify(title, body)`: shows a notification (the permission was
+/// checked by the caller; the browser checks it again).
+fn n_notify(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let title = vm.to_string(&c.arg(0))?.to_rust_string();
+    let body = vm.to_string(&c.arg(1))?.to_rust_string();
+    let (origin, top) = origins(vm);
+    if origin != top {
+        return Ok(Value::Bool(false));
+    }
+    let Some(host) = crate::view::host_of(vm) else {
+        return Ok(Value::Bool(false));
+    };
+    let title: String = title.chars().take(256).collect();
+    let body: String = body.chars().take(1024).collect();
+    Ok(Value::Bool(host.browser_request(
+        0,
+        BrowserRequest::Notification {
+            origin,
+            title,
+            body,
+        },
+    )))
+}
+
+/// `N.setFullscreen(element | null)`: the fullscreen element of the main
+/// document (`:fullscreen`, the top layer).
+fn n_set_fullscreen(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let el = node_arg(vm, &c.arg(0));
+    crate::dom::node::with_dom_mut(vm, |d| {
+        let old = d.fullscreen_element();
+        if old == el {
+            return;
+        }
+        if let Some(o) = old {
+            d.top_layer_remove(o);
+        }
+        d.set_fullscreen_element(el.filter(|&e| d.contains(e)));
+        if let Some(e) = el.filter(|&e| d.contains(e)) {
+            d.top_layer_add(e);
+        }
+    });
+    Ok(Value::Undefined)
+}
+
+/// `N.fullscreenElement()`.
+fn n_fullscreen_element(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+    let el = env(vm).dom.borrow().fullscreen_element();
+    Ok(match el {
+        Some(e) => crate::wrap(vm, e),
+        None => Value::Null,
+    })
+}
+
+const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
+    ("pickFiles", 1, n_pick_files),
+    ("files", 1, n_files),
+    ("filesVersion", 1, n_files_version),
+    ("setFiles", 2, n_set_files),
+    ("permission", 1, n_permission),
+    ("activation", 1, n_activation),
+    ("request", 3, n_request),
+    ("notify", 2, n_notify),
+    ("setFullscreen", 1, n_set_fullscreen),
+    ("fullscreenElement", 0, n_fullscreen_element),
+    ("setHook", 2, crate::view::n_set_hook),
+];
+
+/// Runs [`BROWSER_PRELUDE`] in the current realm.
+pub(crate) fn install_browser_prelude(vm: &mut Vm) {
+    crate::view::run_prelude_module(vm, "rustomium:browser", BROWSER_PRELUDE, NATIVES);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn permission_keywords() {
+        for s in [
+            PermissionState::Granted,
+            PermissionState::Denied,
+            PermissionState::Prompt,
+        ] {
+            assert_eq!(PermissionState::parse(s.as_str()), s);
+        }
+        assert_eq!(PermissionState::parse("default"), PermissionState::Prompt);
+        assert_eq!(PermissionState::parse("bogus"), PermissionState::Denied);
+    }
+}

@@ -500,7 +500,7 @@ pub enum ObjectKind {
     /// WeakRef target.
     WeakRef(Value) = kind_tags::WEAK_REF,
     /// FinalizationRegistry cleanup callback and cells.
-    FinalizationRegistry(Value, Vec<(Value, Value, Value)>) = kind_tags::FINALIZATION_REGISTRY,
+    FinalizationRegistry(Box<FinalizationCells>) = kind_tags::FINALIZATION_REGISTRY,
     /// Promise.
     Promise(Box<PromiseData>) = kind_tags::PROMISE,
     /// Proxy exotic object.
@@ -646,6 +646,58 @@ pub struct RegExpData {
     pub legacy: bool,
 }
 
+/// A `FinalizationRegistry`'s cleanup callback and its cells (target, held
+/// value, unregister token).
+pub type FinalizationCells = (Value, Vec<(Value, Value, Value)>);
+
+/// `[[PrivateElements]]` of an object: usually none, so the list is kept
+/// out of line (one word in every object instead of three).
+#[derive(Debug, Default)]
+// One word when empty (the common case) instead of a `Vec`'s three.
+#[allow(clippy::box_collection)]
+pub struct PrivateElements(Option<Box<Vec<(Symbol, PrivateElement)>>>);
+
+impl PrivateElements {
+    /// Appends an element.
+    pub fn push(&mut self, element: (Symbol, PrivateElement)) {
+        self.as_vec_mut().push(element);
+    }
+
+    /// The list, allocated if needed.
+    pub fn as_vec_mut(&mut self) -> &mut Vec<(Symbol, PrivateElement)> {
+        self.0.get_or_insert_with(Box::default)
+    }
+
+    /// Allocated capacity (for memory reports).
+    pub fn capacity(&self) -> usize {
+        self.0.as_ref().map_or(0, |v| v.capacity())
+    }
+}
+
+impl std::ops::Deref for PrivateElements {
+    type Target = [(Symbol, PrivateElement)];
+    fn deref(&self) -> &Self::Target {
+        self.0.as_deref().map_or(&[], Vec::as_slice)
+    }
+}
+
+impl std::ops::DerefMut for PrivateElements {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match &mut self.0 {
+            Some(v) => v.as_mut_slice(),
+            None => &mut [],
+        }
+    }
+}
+
+impl<'a> IntoIterator for &'a PrivateElements {
+    type Item = &'a (Symbol, PrivateElement);
+    type IntoIter = std::slice::Iter<'a, (Symbol, PrivateElement)>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
 /// An object.
 #[derive(Debug)]
 pub struct JsObject {
@@ -658,7 +710,7 @@ pub struct JsObject {
     /// Internal slots / exotic behaviour.
     pub kind: ObjectKind,
     /// `[[PrivateElements]]`.
-    pub privates: Vec<(Symbol, PrivateElement)>,
+    pub privates: PrivateElements,
     /// `[[IsHTMLDDA]]`. Set it with [`Vm::set_html_dda`] (compiled code
     /// relies on the VM knowing whether such objects exist).
     pub html_dda: bool,
@@ -672,7 +724,7 @@ impl JsObject {
             extensible: true,
             props: PropertyMap::default(),
             kind,
-            privates: Vec::new(),
+            privates: PrivateElements::default(),
             html_dda: false,
         }
     }

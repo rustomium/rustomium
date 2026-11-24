@@ -198,7 +198,8 @@ impl Trace for Cell {
                     // entries to a fix-point and drops dead ones).
                     ObjectKind::WeakMap(_) | ObjectKind::WeakSet(_) => t.weak_container(),
                     ObjectKind::WeakRef(v) => trace_value(v, t),
-                    ObjectKind::FinalizationRegistry(cb, cells) => {
+                    ObjectKind::FinalizationRegistry(r) => {
+                        let (cb, cells) = &**r;
                         trace_value(cb, t);
                         for (a, b, c) in cells {
                             trace_value(a, t);
@@ -281,5 +282,17 @@ fn trace_private(p: &PrivateElement, t: &mut Tracer) {
             trace_obj(g, t);
             trace_obj(s, t);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Every cell of the heap's slot table has this size, live or free, so
+    /// it is most of a big page's script memory: keep rare data out of line.
+    #[test]
+    fn cells_stay_small() {
+        let size = std::mem::size_of::<super::Cell>();
+        eprintln!("Cell: {size} bytes");
+        assert!(size <= 128, "Cell grew to {size} bytes");
     }
 }

@@ -661,6 +661,15 @@ impl Runtime {
         self.vm.collect_garbage();
     }
 
+    /// Releases memory the engine can rebuild on demand (syntax trees kept
+    /// for lazily compiled functions, the compiled code cache); see
+    /// [`Vm::trim_memory`]. Returns the approximate bytes released and
+    /// the number of syntax trees kept.
+    pub fn trim_memory(&mut self, only_unused: bool) -> (usize, usize) {
+        let r = self.vm.trim_memory(only_unused);
+        (r.bytes, r.kept)
+    }
+
     /// Number of live heap cells.
     pub fn heap_live(&self) -> usize {
         self.vm.heap_live()

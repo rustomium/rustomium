@@ -34,6 +34,7 @@ pub mod ic;
 pub mod interp;
 pub mod iter;
 pub mod jit;
+pub mod memreport;
 pub mod module;
 pub mod object;
 pub mod promise;

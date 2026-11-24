@@ -45,6 +45,12 @@ pub enum Icon {
     Download,
     /// Key (passwords).
     Key,
+    /// A window with a cross (pop-up blocked).
+    PopupBlocked,
+    /// A bell (notifications).
+    Bell,
+    /// A padlock (sign-in, permissions).
+    Lock,
 }
 
 fn p(rect: Rect, x: f32, y: f32) -> (f32, f32) {
@@ -261,6 +267,70 @@ pub fn draw_icon(list: &mut DisplayList, icon: Icon, rect: Rect, color: Color) {
             line(&mut path, rect, &[(9.9, 10.0), (17.0, 10.0)]);
             line(&mut path, rect, &[(14.5, 10.0), (14.5, 13.0)]);
             line(&mut path, rect, &[(17.0, 10.0), (17.0, 12.5)]);
+            list.stroke(Shape::Path(path), color, stroke);
+        }
+        Icon::PopupBlocked => {
+            line(
+                &mut path,
+                rect,
+                &[
+                    (3.5, 5.0),
+                    (16.5, 5.0),
+                    (16.5, 15.0),
+                    (3.5, 15.0),
+                    (3.5, 5.0),
+                ],
+            );
+            line(&mut path, rect, &[(3.5, 7.5), (16.5, 7.5)]);
+            line(&mut path, rect, &[(8.0, 9.5), (12.0, 13.5)]);
+            line(&mut path, rect, &[(12.0, 9.5), (8.0, 13.5)]);
+            list.stroke(Shape::Path(path), color, stroke);
+        }
+        Icon::Bell => {
+            line(
+                &mut path,
+                rect,
+                &[
+                    (5.0, 14.0),
+                    (6.0, 12.5),
+                    (6.0, 8.5),
+                    (7.2, 5.6),
+                    (10.0, 4.4),
+                    (12.8, 5.6),
+                    (14.0, 8.5),
+                    (14.0, 12.5),
+                    (15.0, 14.0),
+                    (5.0, 14.0),
+                ],
+            );
+            line(&mut path, rect, &[(8.5, 16.0), (11.5, 16.0)]);
+            list.stroke(Shape::Path(path), color, stroke);
+        }
+        Icon::Lock => {
+            line(
+                &mut path,
+                rect,
+                &[
+                    (5.0, 9.0),
+                    (15.0, 9.0),
+                    (15.0, 16.0),
+                    (5.0, 16.0),
+                    (5.0, 9.0),
+                ],
+            );
+            line(
+                &mut path,
+                rect,
+                &[
+                    (7.0, 9.0),
+                    (7.0, 6.5),
+                    (8.0, 4.6),
+                    (10.0, 4.0),
+                    (12.0, 4.6),
+                    (13.0, 6.5),
+                    (13.0, 9.0),
+                ],
+            );
             list.stroke(Shape::Path(path), color, stroke);
         }
         Icon::WindowClose => {

@@ -117,6 +117,29 @@ dialog:popover-open {
   background-color: transparent;
 }
 
+/* https://fullscreen.spec.whatwg.org/#user-agent-level-style-sheet-defaults */
+:not(:root):fullscreen {
+  object-fit: contain;
+  position: fixed !important;
+  inset: 0 !important;
+  margin: 0 !important;
+  box-sizing: border-box !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  width: 100% !important;
+  height: 100% !important;
+  transform: none !important;
+}
+iframe:fullscreen {
+  border: none !important;
+  padding: 0 !important;
+}
+:not(:root):fullscreen::backdrop {
+  background: black;
+}
+
 slot {
   display: contents;
 }

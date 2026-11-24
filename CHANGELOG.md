@@ -3,6 +3,107 @@
 Changes to the rustOmium browser app. The `oxide-js` and `rustomium-webview`
 libraries have their own changelogs and versions.
 
+## [Unreleased]
+
+### Added
+
+- **File upload.** `<input type=file>` (with `multiple`, `accept` as the
+  dialog's filter, and `webkitdirectory` for a whole folder) opens the
+  system's file chooser, in the browser process: the sandboxed renderer
+  never opens files, it gets the contents of the files the user picked,
+  for that request only (one chooser per tab, only right after a click
+  or key press in the page; at most 1000 files and 30 MB per choice).
+  `input.files` (`FileList` of `File`s), `input.value`
+  (`C:\fakepath\…`), `showPicker()`, `input` / `change` / `cancel`
+  events, required-file validation, form submission as
+  `multipart/form-data` with the files, `FormData` with `File` and `Blob`
+  values (also from a form, and as `fetch()` / XHR bodies). Files dragged
+  from the system onto a file input select them. On Linux the chooser is
+  the XDG desktop portal; `RUSTOMIUM_FILE_CHOOSER=<paths>` (or `cancel`)
+  answers it without a dialog (tests, automation).
+- **HTTP authentication.** A `401` with `WWW-Authenticate: Basic` or
+  `Digest` (MD5, SHA-256, `qop=auth`) on a page shows a sign-in prompt
+  under the omnibox (with a warning on `http:`); the credentials stay in
+  the network service for the session, per origin and realm, and are
+  sent to that origin only (first-party requests), so the page and its
+  subresources load. Subresource `401`s never prompt. Clearing cookies
+  clears them; a saved password manager username for the origin is
+  filled in.
+- **Permissions and notifications.** `navigator.permissions.query()`
+  answers from a per-origin permission store in the profile's
+  Preferences; `Notification.permission` / `requestPermission()` ask
+  with an Allow / Block prompt (only right after a user gesture, only in
+  secure contexts and the top-level document), and notifications of
+  allowed sites show as in-browser toasts. Site settings
+  (`rustomium://settings`) list the decisions with a Reset per site.
+  Unimplemented features are denied without errors: geolocation calls
+  back with `PERMISSION_DENIED`, `getUserMedia()` rejects with
+  `NotAllowedError`.
+- **Pop-up blocker.** `window.open()` and script-activated
+  `target=_blank` links or forms without user activation are blocked; a
+  toolbar indicator lists what the page tried to open, with "Always allow"
+  for the site (pop-ups of allowed sites open without a gesture).
+- **Fullscreen.** `element.requestFullscreen()` (needs a user gesture),
+  `document.exitFullscreen()`, `document.fullscreenElement` /
+  `fullscreenEnabled`, `fullscreenchange` / `fullscreenerror` (also the
+  `webkit` aliases), `:fullscreen`. The window goes borderless fullscreen
+  and hides the tab strip and toolbar; Escape leaves, a tab switch or
+  navigation too. F11 toggles fullscreen for the browser itself.
+- **Print to PDF.** Ctrl+P, the menu's "Print to PDF…" and
+  `window.print()` (after a user gesture; `beforeprint` / `afterprint`
+  fire) save the page as an A4 PDF: the page is loaded again in a
+  renderer styled for print (`@media print`), cut into pages and saved
+  where the user chooses (`RUSTOMIUM_PRINT_TO=<file>` skips the dialog).
+  Pages are images (no selectable text), and what scripts changed after
+  loading is not printed.
+- WPT: `fullscreen`, `permissions` and `notifications` added to
+  `cargo xtask wpt` (43.7 %, 53.2 % and 7.5 %: most of their tests need
+  `test_driver` user activation or permission control);
+  `html/semantics/forms` gains the file input tests.
+- The automation channel (`cargo xtask browse`) answers prompts:
+  `prompt`, `answer <n>|close`, `field <n> <text>`, and `state` reports
+  `fullscreen` and `popups_blocked`.
+- `RUSTOMIUM_MEM_STATS=1`: renderers print an estimated memory breakdown
+  (script heap by object kind, cell table, code, syntax trees, shapes,
+  strings, DOM, decoded images) when a page completes and at shutdown.
+  `cargo xtask bench memory` records it per renderer, reports private
+  memory, and takes `--page <id>` (heavy corpus pages such as `ansa`).
+
+### Changed
+
+- **Less memory per tab.** Four idle tabs (ansa.it, a Wikipedia article,
+  github.com/rust-lang/rust, a DuckDuckGo results page) in a real window:
+  1428 MB of private memory over the browser and its renderers (was
+  2294 MB); the ansa.it renderer 654 MB (was 980 MB), the browser process
+  41 MB (was 152 MB). What changed:
+  - Script engine: the syntax trees kept for lazily compiled functions
+    (about 180 MB on ansa.it, 320 MB on a CNBC article) are released once
+    a page has loaded and parsed again from the source if one of their
+    functions is first called later; hidden classes share one property
+    list along a transition chain instead of copying it for every added
+    property (84 MB → 13 MB of shapes on ansa.it); heap cells are 20%
+    smaller (rare data moved out of line) and the cell table grows by a
+    quarter instead of doubling.
+  - A page that finished loading gets a full garbage collection and gives
+    back rebuildable memory 10 s later, then every 30 s while it compiles
+    new code; a page hidden for 30 s does it again.
+  - Background tabs: after 30 s hidden, the browser keeps a tab's last
+    picture without its images (decoded pixels released in the browser
+    process); they are sent again when the tab is shown.
+
+### Fixed
+
+- Pages with cross-site iframes that make requests (ads, embeds) could
+  get their whole tab killed ("Aw, Snap!" on a CNBC article): the network
+  service saw the frame's origin as a site-lock violation. Requests of
+  documents from other sites now go out with the opaque origin.
+- A renderer that dies now says why in the log (protocol violation,
+  invalid frame, exit code, terminated by the browser), and one that runs
+  out of memory (the sandbox's per-process limit) shows "This page ran out
+  of memory" instead of a bare crash page.
+- `FileList` (e.g. `input.files`), `ImageData` and `ImageBitmap` can be
+  stored in IndexedDB (the storage service rejected their serialized form).
+
 ## [0.1.0-alpha.5] - 2026-11-24
 
 ### Added

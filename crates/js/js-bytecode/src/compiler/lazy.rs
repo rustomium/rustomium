@@ -20,26 +20,234 @@
 //!
 //! `OXJS_LAZY_COMPILE=0` turns laziness off (every body is compiled with
 //! its script).
+//!
+//! # Releasing syntax trees
+//!
+//! A unit's syntax tree is several times larger than its source text and
+//! lives as long as any of its stubs, which on a page is usually as long
+//! as the page. [`release_syntax_trees`] drops the trees of units that
+//! compiled no function since the previous call (or of all units); a unit
+//! whose tree was released parses and analyses its source again when one
+//! of its stubs is first called. Parsing and scope analysis are
+//! deterministic (same source, same parse options, same thread), so the
+//! rebuilt tree has the same function ids and binding slots as the one
+//! the already compiled code came from. `OXJS_RELEASE_TREES=1` releases
+//! every tree right after each use (a stress mode for tests).
 
-use std::cell::OnceCell;
-use std::rc::Rc;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::{Rc, Weak};
 
-use oxide_js_parser::Program;
 use oxide_js_parser::ast::FuncId;
+use oxide_js_parser::{EvalContext, Goal, ParseOptions, Program};
 
-use super::{CResult, Compiler};
+use super::{CResult, Compiler, err};
 use crate::code::{CodeBlock, CodeKind, EvalInfo};
-use crate::scope::{Resolution, TopLevel};
+use crate::scope::{Resolution, TopLevel, resolve};
 use crate::string::JsStr;
 
-/// A compiled program's syntax tree and scope analysis, kept for the lazy
-/// functions compiled from it.
-pub(crate) struct Unit {
+/// A program's syntax tree and scope analysis.
+pub(crate) struct Tree {
     pub(crate) program: Program,
     pub(crate) res: Resolution,
+}
+
+/// What a unit was compiled from, to parse and analyse it again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Origin {
+    /// A classic script.
+    Script,
+    /// A module.
+    Module,
+    /// Eval code; direct evals parse with their call site's context
+    /// (`Unit::eval_ctx`).
+    Eval { strict: bool, direct: bool },
+    /// The function of a `new Function(…)` source.
+    FunctionBody(FuncId),
+}
+
+/// A compiled program's source and (while kept) syntax tree and scope
+/// analysis, shared by the lazy functions compiled from it.
+pub(crate) struct Unit {
+    tree: RefCell<Option<Rc<Tree>>>,
     pub(crate) source: Rc<str>,
     pub(crate) top: TopLevel,
     pub(crate) eval_ctx: Rc<EvalInfo>,
+    origin: Origin,
+    /// A function was compiled from the tree since the last
+    /// [`release_syntax_trees`].
+    used: Cell<bool>,
+}
+
+thread_local! {
+    /// Units that may hold a tree (dead entries are pruned as it grows).
+    static UNITS: RefCell<(Vec<Weak<Unit>>, usize)> = const { RefCell::new((Vec::new(), 64)) };
+    /// Bumped whenever a tree is built (see [`syntax_tree_epoch`]).
+    static EPOCH: Cell<u64> = const { Cell::new(0) };
+}
+
+/// A counter of the syntax trees built on this thread (new units and
+/// trees parsed again): when it has not changed since a
+/// [`release_syntax_trees`] call that kept nothing, no tree is held.
+pub fn syntax_tree_epoch() -> u64 {
+    EPOCH.get()
+}
+
+/// Whether every tree is released right after use (`OXJS_RELEASE_TREES=1`).
+fn stress() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OXJS_RELEASE_TREES").is_some_and(|v| v == "1"))
+}
+
+impl Unit {
+    /// A unit for `program` (already resolved as `res`), registered for
+    /// [`release_syntax_trees`].
+    pub(crate) fn new(
+        program: Program,
+        res: Resolution,
+        source: Rc<str>,
+        top: TopLevel,
+        eval_ctx: Rc<EvalInfo>,
+        origin: Origin,
+    ) -> Rc<Unit> {
+        let unit = Rc::new(Unit {
+            tree: RefCell::new(Some(Rc::new(Tree { program, res }))),
+            source,
+            top,
+            eval_ctx,
+            origin,
+            used: Cell::new(true),
+        });
+        UNITS.with_borrow_mut(|(units, prune_at)| {
+            if units.len() >= *prune_at {
+                units.retain(|u| u.strong_count() > 0);
+                *prune_at = (units.len() * 2).max(64);
+            }
+            units.push(Rc::downgrade(&unit));
+        });
+        EPOCH.set(EPOCH.get() + 1);
+        unit
+    }
+
+    /// The syntax tree and scope analysis, rebuilt from the source if they
+    /// were released.
+    pub(crate) fn tree(&self) -> CResult<Rc<Tree>> {
+        self.used.set(true);
+        if let Some(t) = &*self.tree.borrow() {
+            return Ok(t.clone());
+        }
+        let tree = Rc::new(self.rebuild()?);
+        EPOCH.set(EPOCH.get() + 1);
+        *self.tree.borrow_mut() = Some(tree.clone());
+        Ok(tree)
+    }
+
+    /// Releases the tree in stress mode (after a use).
+    pub(crate) fn after_use(&self) {
+        if stress() {
+            self.tree.borrow_mut().take();
+        }
+    }
+
+    fn rebuild(&self) -> CResult<Tree> {
+        let src = &*self.source;
+        let parsed = match self.origin {
+            Origin::Script | Origin::FunctionBody(_) => oxide_js_parser::parse_script(src),
+            Origin::Module => oxide_js_parser::parse_module(src),
+            Origin::Eval { direct: false, .. } => oxide_js_parser::parse_script(src),
+            Origin::Eval { direct: true, .. } => {
+                let i = &self.eval_ctx;
+                let opts = ParseOptions {
+                    eval: Some(EvalContext {
+                        strict: i.strict,
+                        new_target: i.new_target,
+                        super_prop: i.super_prop,
+                        super_call: i.super_call,
+                        in_field_init: i.in_field_init,
+                        private_names: i
+                            .private_names
+                            .iter()
+                            .map(|n| n.to_rust_string().trim_start_matches('#').to_owned())
+                            .collect(),
+                    }),
+                    ..ParseOptions::default()
+                };
+                oxide_js_parser::parse(src, Goal::Script, &opts)
+            }
+        };
+        let program = parsed.map_err(|e| err(format!("cannot parse again: {}", e.message)))?;
+        let res = match self.origin {
+            Origin::Script => resolve(
+                &program.ast,
+                &program.body,
+                TopLevel::Script,
+                program.strict,
+                &[],
+            ),
+            Origin::Module => resolve(&program.ast, &program.body, TopLevel::Module, true, &[]),
+            Origin::Eval { strict, .. } => resolve(
+                &program.ast,
+                &program.body,
+                TopLevel::Eval { strict },
+                strict,
+                &[],
+            ),
+            Origin::FunctionBody(f) => resolve(&program.ast, &[], TopLevel::Script, false, &[f]),
+        };
+        Ok(Tree { program, res })
+    }
+
+    /// Approximate bytes of the tree, if kept.
+    fn tree_bytes(&self) -> usize {
+        self.tree.borrow().as_ref().map_or(0, |t| {
+            let scopes: usize = t
+                .res
+                .scopes
+                .iter()
+                .map(|s| {
+                    std::mem::size_of::<crate::scope::Scope>()
+                        + s.bindings.capacity() * std::mem::size_of::<crate::scope::Binding>()
+                })
+                .sum();
+            t.program.heap_bytes() + scopes + t.res.by_key.capacity() * 16
+        })
+    }
+}
+
+/// What [`release_syntax_trees`] did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReleasedTrees {
+    /// Trees released.
+    pub released: usize,
+    /// Their approximate size in bytes.
+    pub bytes: usize,
+    /// Trees kept (used since the previous call).
+    pub kept: usize,
+}
+
+/// Releases the syntax trees of this thread's lazily compiled units (see
+/// the module docs): all of them, or (`only_unused`) those no function was
+/// compiled from since the previous call. Units parse their source again
+/// when needed.
+pub fn release_syntax_trees(only_unused: bool) -> ReleasedTrees {
+    let mut out = ReleasedTrees::default();
+    UNITS.with_borrow_mut(|(units, prune_at)| {
+        units.retain(|w| {
+            let Some(u) = w.upgrade() else { return false };
+            if u.tree.borrow().is_none() {
+                return true;
+            }
+            if only_unused && u.used.replace(false) {
+                out.kept += 1;
+                return true;
+            }
+            out.bytes += u.tree_bytes();
+            out.released += 1;
+            u.tree.borrow_mut().take();
+            true
+        });
+        *prune_at = (units.len() * 2).max(64);
+    });
+    out
 }
 
 /// The not yet compiled body of a stub [`CodeBlock`] (see the module
@@ -77,22 +285,37 @@ impl LazyCode {
         }
     }
 
+    /// An identity of the shared [`Unit`], its approximate size in bytes
+    /// (syntax tree and scope analysis), and the compiled body if any.
+    pub(crate) fn unit_info(&self) -> (usize, usize, Option<Rc<CodeBlock>>) {
+        (
+            Rc::as_ptr(&self.unit) as usize,
+            self.unit.tree_bytes(),
+            self.compiled.get().cloned(),
+        )
+    }
+
     /// The compiled code, compiling it on first use.
     pub fn compile(&self) -> CResult<Rc<CodeBlock>> {
         if let Some(c) = self.compiled.get() {
             return Ok(c.clone());
         }
         let unit = self.unit.clone();
+        let tree = unit.tree()?;
         let mut c = Compiler::new(
-            &unit.program,
-            &unit.res,
+            &tree.program,
+            &tree.res,
             unit.source.clone(),
             unit.top,
             CodeKind::Normal,
         );
         c.unit = Some(unit.clone());
         c.eval_ctx = unit.eval_ctx.clone();
-        let code = c.compile_function_now(self.func, self.name.clone(), self.span)?;
+        let code = c.compile_function_now(self.func, self.name.clone(), self.span);
+        drop(c);
+        drop(tree);
+        unit.after_use();
+        let code = code?;
         Ok(self.compiled.get_or_init(|| code).clone())
     }
 
@@ -204,5 +427,82 @@ mod tests {
             assert_eq!(x.num_regs, y.num_regs);
             assert_eq!(x.insns, y.insns, "{}", x.name);
         }
+    }
+
+    /// Compiles every function of `code` (stubs included), depth first.
+    fn compile_all(code: &Rc<CodeBlock>, out: &mut Vec<Rc<CodeBlock>>) {
+        let code = match &code.lazy {
+            Some(l) => l.compile().expect("compiles"),
+            None => code.clone(),
+        };
+        out.push(code.clone());
+        for c in &code.consts {
+            if let Constant::Function(f) = c {
+                compile_all(f, out);
+            }
+        }
+    }
+
+    #[test]
+    fn released_trees_are_rebuilt_identically() {
+        if !super::enabled() {
+            return;
+        }
+        let src = "var g = 1; function a(x) { let y = x + g; return function b() {                    return [y, typeof c, (() => y * 2)()]; }; }
+                   class C { #p = 3; m() { const q = this.#p; return () => q + g; } }";
+        // Reference: compiled with the tree kept.
+        let mut kept = Vec::new();
+        compile_all(&script(src), &mut kept);
+        // The same script, its tree released before any function compiles
+        // (and again after each level).
+        let top = script(src);
+        let r = super::release_syntax_trees(false);
+        assert!(r.released >= 1, "{r:?}");
+        let epoch = super::syntax_tree_epoch();
+        let mut rebuilt = Vec::new();
+        compile_all(&top, &mut rebuilt);
+        assert!(
+            super::syntax_tree_epoch() > epoch,
+            "the tree was parsed again"
+        );
+        assert_eq!(kept.len(), rebuilt.len());
+        for (x, y) in kept.iter().zip(&rebuilt) {
+            assert_eq!(x.name, y.name);
+            assert_eq!(x.span, y.span);
+            assert_eq!(x.num_regs, y.num_regs);
+            assert_eq!(x.insns, y.insns, "{}", x.name);
+        }
+        // Used since the last call: kept; then released when unused.
+        let r = super::release_syntax_trees(true);
+        assert!(r.kept >= 1 && r.released == 0, "{r:?}");
+        let r = super::release_syntax_trees(true);
+        assert!(r.kept == 0 && r.released >= 1, "{r:?}");
+    }
+
+    #[test]
+    fn eval_units_parse_again_with_their_context() {
+        if !super::enabled() {
+            return;
+        }
+        // Direct eval code using `new.target` only parses with the call
+        // site's context.
+        let src = "new.target; (function f() { return 1; })";
+        let ctx = Rc::new(crate::code::EvalInfo {
+            new_target: true,
+            ..Default::default()
+        });
+        let opts = oxide_js_parser::ParseOptions {
+            eval: Some(oxide_js_parser::EvalContext {
+                new_target: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let p = oxide_js_parser::parse(src, oxide_js_parser::Goal::Script, &opts).expect("parses");
+        let top = crate::compile_eval_lazy(p, Rc::from(src), false, ctx, true).expect("compiles");
+        super::release_syntax_trees(false);
+        let mut out = Vec::new();
+        compile_all(&top, &mut out);
+        assert_eq!(out.len(), 2);
     }
 }

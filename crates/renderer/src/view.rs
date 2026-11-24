@@ -54,6 +54,49 @@ pub(crate) struct Outbox {
     pub(crate) host_calls: Vec<rustomium_script::HostCall>,
     /// Console messages to forward to the embedder (`level`, text).
     pub(crate) console: Vec<(String, String)>,
+    /// Requests for the browser (file chooser, permission prompts,
+    /// fullscreen, printing, notifications).
+    pub(crate) browser_requests: Vec<(u64, rustomium_bindings::browser::BrowserRequest)>,
+    /// URLs the popup blocker stopped.
+    pub(crate) popups_blocked: Vec<String>,
+}
+
+thread_local! {
+    /// The permission store's decisions for this renderer's site
+    /// (`ToRenderer::Permissions`): (origin, name, state).
+    static PERMISSIONS: RefCell<Vec<(String, String, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Replaces the permission decisions this renderer knows.
+pub(crate) fn set_permissions(list: Vec<(String, String, String)>) {
+    PERMISSIONS.with(|p| *p.borrow_mut() = list);
+}
+
+/// Permissions a page can ask for (the rest are denied: not implemented).
+const PROMPTABLE: &[&str] = &["notifications", "popups"];
+
+/// The state of permission `name` for `origin` in this renderer.
+pub(crate) fn permission_state(
+    origin: &str,
+    name: &str,
+) -> rustomium_bindings::browser::PermissionState {
+    use rustomium_bindings::browser::PermissionState;
+    if !PROMPTABLE.contains(&name) {
+        return PermissionState::Denied;
+    }
+    // Opaque origins (`null#…`, sandboxed documents, `data:`) cannot hold
+    // permissions.
+    if !(origin.starts_with("https://") || origin.starts_with("http://")) {
+        return PermissionState::Denied;
+    }
+    PERMISSIONS.with(|p| {
+        p.borrow()
+            .iter()
+            .find(|(o, n, _)| o == origin && n == name)
+            .map_or(PermissionState::Prompt, |(_, _, s)| {
+                PermissionState::parse(s)
+            })
+    })
 }
 
 pub(crate) type SharedOutbox = Rc<RefCell<Outbox>>;
@@ -394,6 +437,34 @@ impl ViewHost for RendererView {
     fn read_clipboard(&self, id: u64) -> bool {
         self.outbox.borrow_mut().clipboard_reads.push(id);
         true
+    }
+
+    fn browser_request(
+        &self,
+        id: u64,
+        request: rustomium_bindings::browser::BrowserRequest,
+    ) -> bool {
+        self.outbox
+            .borrow_mut()
+            .browser_requests
+            .push((id, request));
+        true
+    }
+
+    fn permission_state(
+        &self,
+        origin: &str,
+        name: &str,
+    ) -> rustomium_bindings::browser::PermissionState {
+        permission_state(origin, name)
+    }
+
+    fn popup_blocked(&self, url: &str) {
+        let mut outbox = self.outbox.borrow_mut();
+        // A page looping over `window.open()` reports a few.
+        if outbox.popups_blocked.len() < 8 {
+            outbox.popups_blocked.push(url.to_owned());
+        }
     }
 
     fn report_validity(&self, element: NodeId, message: &str) {

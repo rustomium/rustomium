@@ -411,6 +411,35 @@ impl DisplayList {
         self.items.push(DisplayItem::List(other));
     }
 
+    /// A copy without its images (nested lists included): what a page
+    /// shows while its pictures are not held (see the renderer's hidden
+    /// pages). Lists without images are shared, not copied.
+    pub fn without_images(self: &Arc<Self>) -> Arc<DisplayList> {
+        fn has_images(list: &DisplayList) -> bool {
+            list.items.iter().any(|i| match i {
+                DisplayItem::Image { .. } | DisplayItem::TiledImage { .. } => true,
+                DisplayItem::List(l) => has_images(l),
+                _ => false,
+            })
+        }
+        if !has_images(self) {
+            return self.clone();
+        }
+        let items = self
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                DisplayItem::Image { .. } | DisplayItem::TiledImage { .. } => None,
+                DisplayItem::List(l) => Some(DisplayItem::List(l.without_images())),
+                other => Some(other.clone()),
+            })
+            .collect();
+        Arc::new(DisplayList {
+            items,
+            depth: self.depth,
+        })
+    }
+
     /// Appends all items of `other` (which must be balanced).
     pub fn append(&mut self, other: &DisplayList) {
         assert_eq!(other.depth, 0, "appended display list must be balanced");

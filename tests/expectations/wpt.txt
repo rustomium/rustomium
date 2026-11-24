@@ -58,7 +58,6 @@ IndexedDB/idbobjectstore_keyPath.any.html#IDBObjectStore's keyPath attribute ret
 IndexedDB/idbtransaction_objectStoreNames.any.html#IDBTransaction.objectStoreNames - unusual names
 IndexedDB/idlharness.any.html#idl_test setup
 IndexedDB/interleaved-cursors-large.any.html
-IndexedDB/interleaved-cursors-small.any.html
 IndexedDB/key_invalid.any.html#Invalid key - proxy of an array
 IndexedDB/keygenerator.any.html#Key generator vs. explicit key 53 bits
 IndexedDB/keygenerator.any.html#Key generator vs. explicit key 63 bits
@@ -74,7 +73,6 @@ IndexedDB/sharedarraybuffer-key.https.html#A SharedArrayBuffer in an array can b
 IndexedDB/sharedarraybuffer-key.https.html#A SharedArrayBuffer-backed view can be used as an IndexedDB key
 IndexedDB/storage-buckets.https.any.html#Basic test that buckets create independent databases.
 IndexedDB/storage-buckets.https.any.html#Tests trying to use indexedDB in a deleted bucket.
-IndexedDB/structured-clone.any.html
 IndexedDB/structured-clone.any.html#DOMMatrix: matrix(1, 0, 0, 1, 0, 0)
 IndexedDB/structured-clone.any.html#DOMMatrixReadOnly: matrix(1, 0, 0, 1, 0, 0)
 IndexedDB/structured-clone.any.html#DOMPoint: [object Object]
@@ -82,8 +80,6 @@ IndexedDB/structured-clone.any.html#DOMPointReadOnly: [object Object]
 IndexedDB/structured-clone.any.html#DOMRect: [object Object]
 IndexedDB/structured-clone.any.html#DOMRectReadOnly: [object Object]
 IndexedDB/structured-clone.any.html#Float16Array: -Infinity,-1.5,-1,-0.5,0,0.5,1,1.5,Infinity,NaN
-IndexedDB/structured-clone.any.html#ImageData: [object ImageData]
-IndexedDB/structured-clone.any.html#object: null (2)
 IndexedDB/transaction-abort-index-metadata-revert.any.html#Created indexes get marked as deleted after their transaction aborts
 IndexedDB/transaction-abort-index-metadata-revert.any.html#Created stores get their indexes marked as deleted after the transaction that created them aborts
 IndexedDB/transaction-abort-multiple-metadata-revert.any.html#Deleted indexes in newly created stores are still marked as deleted after the transaction aborts
@@ -42412,6 +42408,118 @@ editing/run/unlink.html#[["unlink",""]] "foo[bar]baz": execCommand("unlink", fal
 editing/run/unlink.html#[["unlink",""]] "{<a href=http://www.google.com/>foobarbaz</a>}" compare innerHTML
 editing/run/unlink.html#[["unlink",""]] "{<a href=http://www.google.com/>foobarbaz</a>}": execCommand("unlink", false, "") return value
 editing/run/unlink.html#[["unlink",""]] "{<p><p> <p>foo</p>}": execCommand("unlink", false, "") return value
+fullscreen/api/document-exit-fullscreen-nested-in-direct-fullscreen-iframe.html#Exit fullscreen for nested element inside a directly-fullscreened iframe
+fullscreen/api/document-exit-fullscreen-nested-in-iframe.html#Exit fullscreen for nested fullscreen inside an iframe
+fullscreen/api/document-exit-fullscreen-nested-shadow-dom.html
+fullscreen/api/document-exit-fullscreen-nested-shadow-dom.html#Exiting fullscreen from a nested shadow root works correctly.
+fullscreen/api/document-exit-fullscreen-nested.html#Exit fullscreen for nested fullscreen
+fullscreen/api/document-exit-fullscreen-timing.html#Timing of fullscreenchange and resize events
+fullscreen/api/document-exit-fullscreen-twice.html#Document#exitFullscreen() called twice
+fullscreen/api/document-exit-fullscreen.html#Checks that the fullscreenchange event is fired when exiting fullscreen
+fullscreen/api/document-fullscreen-element.html#Document#fullscreenElement
+fullscreen/api/document-fullscreen-enabled-cross-origin.sub.html
+fullscreen/api/document-fullscreen-enabled-cross-origin.sub.html#Fullscreen enabled test: 
+fullscreen/api/document-fullscreen-enabled-cross-origin.sub.html#Fullscreen enabled test:  (2)
+fullscreen/api/document-fullscreen-enabled-cross-origin.sub.html#Fullscreen enabled test:  (3)
+fullscreen/api/document-fullscreen-enabled-cross-origin.sub.html#Fullscreen enabled test:  (4)
+fullscreen/api/document-fullscreen-enabled-removing-allowfullscreen.sub.html#     Document#fullscreenEnabled removing allowfullscreen after load and then     navigating 
+fullscreen/api/document-fullscreen-enabled-setting-allowfullscreen-timing.sub.html#Document#fullscreenEnabled setting allowfullscreen after document creation, before response
+fullscreen/api/document-fullscreen-enabled-setting-allowfullscreen.sub.html#Document#fullscreenEnabled setting allowfullscreen after load and then navigating
+fullscreen/api/document-fullscreen-keyboard-lock-change.window.html#Requesting fullscreen again without keyboard lock should disable it
+fullscreen/api/document-fullscreen-keyboard-lock-escape.window.html#Holding Escape with event.preventDefault() should cause fullscreen exit
+fullscreen/api/document-fullscreen-keyboard-lock-escape.window.html#Holding Escape without event.preventDefault() should cause fullscreen exit
+fullscreen/api/document-fullscreen-keyboard-lock-escape.window.html#Tapping Escape with event.preventDefault() should not cause fullscreen exit
+fullscreen/api/document-fullscreen-keyboard-lock-escape.window.html#Tapping Escape without event.preventDefault() should not cause fullscreen exit
+fullscreen/api/document-fullscreen-keyboard-lock-multiple-elements.window.html#Requesting fullscreen with keyboard lock, then on another element without keyboard lock, then exitFullscreen()
+fullscreen/api/document-fullscreen-keyboard-lock-shadowdom.window.html#Requesting and exiting fullscreen with different keyboard lock options in Shadow DOM should work as expected
+fullscreen/api/document-onfullscreenchange.html#Checks that the fullscreenchange event is fired when entering fullscreen
+fullscreen/api/element-ready-allowed.html#Element ready check with enabled flag not set
+fullscreen/api/element-ready-check-allowed-cross-origin.sub.html#Element ready check with allowfullscreen attribute
+fullscreen/api/element-ready-check-containing-iframe.html#Element ready check for containing iframe
+fullscreen/api/element-ready-check-fullscreen-element-sibling.html#Element ready check for sibling of fullscreen element
+fullscreen/api/element-ready-check-fullscreen-iframe-child.html#Element ready check for child of a fullscreen iframe
+fullscreen/api/element-ready-check-iframe-child.html#Element ready check for child of iframe
+fullscreen/api/element-ready-check-not-allowed-cross-origin.sub.html#Cross-origin element ready check with no allowfullscreen or allow attribute
+fullscreen/api/element-ready-check-not-in-document.html#Element ready check for element not in a document
+fullscreen/api/element-request-fullscreen-active-document.html#     Element#requestFullscreen() when the document is not the active document 
+fullscreen/api/element-request-fullscreen-after-error.html#requestFullscreen works even if previous requestFullscreen causes an error
+fullscreen/api/element-request-fullscreen-and-exit-iframe.html
+fullscreen/api/element-request-fullscreen-and-exit-iframe.html#Checks that the fullscreenchange events fire in right order when entering fullscreen
+fullscreen/api/element-request-fullscreen-and-exit-iframe.html#Checks that the fullscreenchange events fire in right order when exiting fullscreen
+fullscreen/api/element-request-fullscreen-and-move-to-iframe.html#Element#requestFullscreen() followed by moving the element into an iframe
+fullscreen/api/element-request-fullscreen-and-move.html#Element#requestFullscreen() followed by moving the element within the document
+fullscreen/api/element-request-fullscreen-and-remove-iframe.html#requestFullscreen() in iframe followed by removing the iframe
+fullscreen/api/element-request-fullscreen-and-remove.html#requestFullscreen() followed by removing the element
+fullscreen/api/element-request-fullscreen-consume-user-activation.html#Element#requestFullscreen() consumes user activation
+fullscreen/api/element-request-fullscreen-cross-origin.sub.html
+fullscreen/api/element-request-fullscreen-cross-origin.sub.html#Element#requestFullscreen() works properly with a tree of cross-origin iframes
+fullscreen/api/element-request-fullscreen-namespaces.html#requestFullscreen() fails for an element in  namespace
+fullscreen/api/element-request-fullscreen-namespaces.html#requestFullscreen() fails for an element in https://unknown.namespace namespace
+fullscreen/api/element-request-fullscreen-namespaces.html#requestFullscreen() fails for an element in null namespace
+fullscreen/api/element-request-fullscreen-namespaces.html#requestFullscreen() succeed for an element in http://www.w3.org/1998/Math/MathML namespace
+fullscreen/api/element-request-fullscreen-namespaces.html#requestFullscreen() succeed for an element in http://www.w3.org/1999/xhtml namespace
+fullscreen/api/element-request-fullscreen-namespaces.html#requestFullscreen() succeed for an element in http://www.w3.org/2000/svg namespace
+fullscreen/api/element-request-fullscreen-non-top.html#     Element#requestFullscreen() for non-top element in fullscreen element stack 
+fullscreen/api/element-request-fullscreen-options.html#requestFullscreen() with invalid navigationUI values
+fullscreen/api/element-request-fullscreen-options.html#requestFullscreen() with non-dictionary argument
+fullscreen/api/element-request-fullscreen-options.tentative.https.html#fullscreenOptions.screen getter is invoked on requestFullscreen
+fullscreen/api/element-request-fullscreen-same-element.html#Element#requestFullscreen() on the current fullscreen element
+fullscreen/api/element-request-fullscreen-screen-size.https.html#Screen size is unchanged during element fullscreen
+fullscreen/api/element-request-fullscreen-screen-size.https.html#Screen size is unchanged during tab-capture element fullscreen
+fullscreen/api/element-request-fullscreen-svg-rect.html#Element#requestFullscreen() for SVG rect element
+fullscreen/api/element-request-fullscreen-svg-svg.html#Element#requestFullscreen() for SVG svg element
+fullscreen/api/element-request-fullscreen-svg-text.html#Element#requestFullscreen() on SVG text element is denied
+fullscreen/api/element-request-fullscreen-timing.html
+fullscreen/api/element-request-fullscreen-timing.html#Timing of fullscreenchange and resize events
+fullscreen/api/element-request-fullscreen-timing.html#Timing of fullscreenerror event
+fullscreen/api/element-request-fullscreen-top.html#     Element#requestFullscreen() for top element in fullscreen element stack 
+fullscreen/api/element-request-fullscreen-twice.html#requestFullscreen() multiple times after going fullscreen
+fullscreen/api/element-request-fullscreen-two-elements.html#Element#requestFullscreen() on two elements in the same document
+fullscreen/api/element-request-fullscreen-without-user-activation.tentative.https.html#Element#requestFullscreen() rejects without user activation by default
+fullscreen/api/element-request-fullscreen-without-user-activation.tentative.https.html#Element#requestFullscreen() resolves without user activation with permission
+fullscreen/api/element-request-fullscreen.html#Element#requestFullscreen()
+fullscreen/api/fullscreen-change-event-shape.html#fullscreenchange: bubbles + composed + target when element is connected
+fullscreen/api/fullscreen-change-event-shape.html#fullscreenchange: target falls back to document when element is disconnected
+fullscreen/api/fullscreen-change-event-shape.html#run-the-fullscreen-steps: pending events list is drained per invocation (no duplicate events)
+fullscreen/api/fullscreen-display-contents.html#         Test that display:contents on fullscreen elements acts like         display:block     
+fullscreen/api/fullscreen-exit-errors-and-async.html#exitFullscreen: rejects with TypeError when document is not fully active
+fullscreen/api/fullscreen-exit-errors-and-async.html#requestFullscreen and exitFullscreen return Promises synchronously; state updates happen in parallel
+fullscreen/api/fullscreen-hides-popovers.html#fullscreen-an-element: hides auto popovers but leaves manual popovers open
+fullscreen/api/fullscreen-hides-popovers.html#fullscreen-an-element: hides open auto popover when fullscreening a non-popover element
+fullscreen/api/fullscreen-idl-getters.html#IDL getters reflect fullscreen state through enter and exit
+fullscreen/api/fullscreen-idl-getters.html#simple fullscreen document: top layer has exactly one fullscreen element while entered
+fullscreen/api/fullscreen-reordering.html#Requesting fullscreen on A, then B, then A
+fullscreen/api/fullscreen-request-preconditions.html#requestFullscreen: rejects when the document is not allowed to use the fullscreen permission feature
+fullscreen/api/fullscreen-request-preconditions.html#requestFullscreen: rejects when the element is a popover in showing state
+fullscreen/api/fullscreen-request-preconditions.html#requestFullscreen: succeeds when the element is a popover in hidden state
+fullscreen/api/historical.html#<video> member must not be supported: webkitRequestFullScreen (uppercase S)
+fullscreen/api/historical.html#<video> member must not be supported: webkitRequestFullscreen
+fullscreen/api/historical.html#Document member must not be supported: webkitCurrentFullScreenElement (uppercase S)
+fullscreen/api/historical.html#Document member must not be supported: webkitExitFullscreen
+fullscreen/api/historical.html#Document member must not be supported: webkitFullscreenElement
+fullscreen/api/historical.html#Document member must not be supported: webkitFullscreenEnabled
+fullscreen/api/historical.html#Document member must not be supported: webkitIsFullScreen (uppercase S)
+fullscreen/api/keyboard-lock-cross-origin-iframe.sub.html#Cross-origin iframe fullscreen with keyboardLock:browser — hold Escape exits
+fullscreen/api/keyboard-lock-cross-origin-iframe.sub.html#Nested fullscreen: top-level keyboardLock:none then cross-origin iframe keyboardLock:browser — hold Escape exits iframe fullscreen
+fullscreen/api/navigate-iframe.sub.html
+fullscreen/api/permission.tentative.https.html#Querying "fullscreen" permission checks "allowWithoutGesture" option
+fullscreen/api/permission.tentative.https.html#Set and query "fullscreen" permission with "allowWithoutGesture" true
+fullscreen/api/promises-resolve.html#Promises#resolve
+fullscreen/api/shadowroot-fullscreen-element.html
+fullscreen/api/shadowroot-fullscreen-element.html#shadowRoot.fullscreenElement works correctly
+fullscreen/idlharness.window.html#idl_test setup
+fullscreen/model/fullscreen-exit-edges.html#exit-fullscreen: disconnected element is unfullscreened; fullscreenElement becomes null
+fullscreen/model/move-fullscreen-element.html#Moving the fullscreen element should not leave the fullscreen flag
+fullscreen/model/move-to-fullscreen-iframe.html#Moving fullscreen document's body into a fullscreen iframe
+fullscreen/model/move-to-iframe.html#Move the fullscreen element to another document
+fullscreen/model/move-to-inactive-document.html#Move the fullscreen element to an inactive document
+fullscreen/model/remove-child.html#Remove the child of the fullscreen element
+fullscreen/model/remove-first-sibling.html#Remove the first of two sibling elements in the fullscreen stack
+fullscreen/model/remove-first.html#Remove the first element on the fullscreen element stack
+fullscreen/model/remove-last-sibling.html#Remove the last of two sibling elements in the fullscreen stack
+fullscreen/model/remove-last.html#Remove the last element on the fullscreen element stack
+fullscreen/model/remove-parent.html#Remove the parent of the fullscreen element
+fullscreen/model/remove-single.html#Remove the single element on the fullscreen element stack
 html/browsers/windows/browsing-context-names/choose-_blank-001.html
 html/browsers/windows/browsing-context-names/choose-_blank-001.html#`_blank` should be ASCII case-insensitive
 html/browsers/windows/browsing-context-names/choose-_blank-001.html#window.open into `_blank` should create a new browsing context each time
@@ -43564,7 +43672,6 @@ html/semantics/forms/form-submission-0/constructing-form-data-set.html#"formdata
 html/semantics/forms/form-submission-0/constructing-form-data-set.html#Entries added to "formData" IDL attribute should be submitted.
 html/semantics/forms/form-submission-0/constructing-form-data-set.html#Entries added to the "formdata" IDL attribute shouldn't be newline normalized in the resulting FormData
 html/semantics/forms/form-submission-0/constructing-form-data-set.html#_charset_ control sets the expected encoding name.
-html/semantics/forms/form-submission-0/form-data-set-empty-file.window.html#Empty <input type=file> is still added to the form's entry list
 html/semantics/forms/form-submission-0/form-data-set-empty-file.window.html#Empty <input type=file> shows up in the multipart/form-data serialization
 html/semantics/forms/form-submission-0/form-data-set-empty-file.window.html#Empty <input type=file> shows up in the text/plain serialization
 html/semantics/forms/form-submission-0/form-data-set-empty-file.window.html#Empty <input type=file> shows up in the urlencoded serialization
@@ -44628,7 +44735,6 @@ html/semantics/forms/the-input-element/email-value-idn.html#IDN domain in parser
 html/semantics/forms/the-input-element/email-value-idn.html#IDN domain is converted when type changes to email
 html/semantics/forms/the-input-element/email-value-idn.html#IDN domains in multiple email value attribute are converted to ASCII
 html/semantics/forms/the-input-element/email.html#When the multiple attribute is set, the user agent must run the value sanitization algorithm
-html/semantics/forms/the-input-element/files.html#files for input type=file
 html/semantics/forms/the-input-element/files.html#setting <input type=file>.files
 html/semantics/forms/the-input-element/files.html#setting <input type=file>.files from DataTransfer
 html/semantics/forms/the-input-element/focus-dynamic-type-change-on-blur.html
@@ -44928,7 +45034,6 @@ html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[
 html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=email] showPicker() throws when disabled
 html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=email] showPicker() throws when readonly
 html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=file] showPicker() doesn't throw when readonly
-html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=file] showPicker() throws when disabled
 html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=hidden] showPicker() doesn't throw when readonly
 html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=hidden] showPicker() throws when disabled
 html/semantics/forms/the-input-element/show-picker-disabled-readonly.html#input[type=image] showPicker() doesn't throw when readonly
@@ -46326,6 +46431,117 @@ html/semantics/popovers/popovertarget-disabled-fieldset.html#Disabled fieldset a
 html/semantics/popovers/popovertarget-reflection.html#Element attribute reflection of popoverTargetElement/popovertarget should be kept in sync.
 html/semantics/popovers/toggleevent-interface.html#Missing type argument
 html/semantics/popovers/toggleevent-interface.html#source retains legacy retargeting after dispatch in a shadow tree
+notifications/constructor-basic.https.html#constructing a notification with a NotificationOptions dictionary correctly sets and reflects the silent attribute.
+notifications/cross-origin-nested.tentative.https.sub.html
+notifications/cross-origin-nested.tentative.https.sub.html#nested first party iframe
+notifications/cross-origin-nested.tentative.https.sub.html#nested first party worker
+notifications/cross-origin-nested.tentative.https.sub.html#third party iframe
+notifications/cross-origin-nested.tentative.https.sub.html#third party worker
+notifications/cross-origin-same-site-request.tentative.https.sub.html
+notifications/cross-origin-same-site-request.tentative.https.sub.html#same-site cross-origin iframe
+notifications/cross-origin-serviceworker.tentative.https.sub.html
+notifications/cross-origin-serviceworker.tentative.https.sub.html#third party serviceworker
+notifications/event-onclose.https.html
+notifications/event-onclose.https.html#Invoked the onclose event handler on immediate close.
+notifications/event-onclose.https.html#Invoked the onclose event handler.
+notifications/event-onshow.https.html
+notifications/event-onshow.https.html#Invoked the onshow event handler.
+notifications/fetch-url-resolve.https.window.html
+notifications/fetch-url-resolve.https.window.html#getNotifications() should give a resolved icon URL
+notifications/fetch-url-resolve.https.window.html#new Notification() should give a resolved icon URL
+notifications/getnotifications-across-processes.https.window.html
+notifications/getnotifications-across-processes.https.window.html#Service worker test setup
+notifications/historical.any.html#Notification.prototype.vibrate is obsolete
+notifications/icon-fetch-blob-url.https.window.html
+notifications/icon-fetch-blob-url.https.window.html#showNotification handles a revoked blob URL for a action icon
+notifications/icon-fetch-blob-url.https.window.html#showNotification handles a revoked blob URL for a badge
+notifications/icon-fetch-blob-url.https.window.html#showNotification handles a revoked blob URL for a icon
+notifications/icon-fetch-blob-url.https.window.html#showNotification handles a revoked blob URL for a image
+notifications/icon-fetch-blob-url.https.window.html#showNotification keeps a blob URL alive for a action icon
+notifications/icon-fetch-blob-url.https.window.html#showNotification keeps a blob URL alive for a badge
+notifications/icon-fetch-blob-url.https.window.html#showNotification keeps a blob URL alive for a icon
+notifications/icon-fetch-blob-url.https.window.html#showNotification keeps a blob URL alive for a image
+notifications/icon-fetch.tentative.https.window.html
+notifications/icon-fetch.tentative.https.window.html#Icon fetch should cause a corresponding fetch event in the service worker
+notifications/icon-url-encoding-euc-kr.https.html#icon-url-encoding-euc-kr
+notifications/idlharness.https.any.html#idl_test setup
+notifications/instance.https.window.html
+notifications/instance.https.window.html#Service worker test setup
+notifications/instance.https.window.html#new Notification(): Attribute exists with expected value: actions
+notifications/instance.https.window.html#new Notification(): Attribute exists with expected value: body
+notifications/instance.https.window.html#new Notification(): Attribute exists with expected value: data
+notifications/instance.https.window.html#new Notification(): Attribute exists with expected value: dir
+notifications/instance.https.window.html#new Notification(): Attribute exists with expected value: icon
+notifications/instance.https.window.html#new Notification(): Attribute exists with expected value: lang
+notifications/instance.https.window.html#new Notification(): Attribute exists with expected value: requireInteraction
+notifications/instance.https.window.html#new Notification(): Attribute exists with expected value: silent
+notifications/instance.https.window.html#new Notification(): Attribute exists with expected value: tag
+notifications/instance.https.window.html#new Notification(): Attribute exists with expected value: title
+notifications/instance.https.window.html#new Notification(): Setup
+notifications/lang.https.html
+notifications/lang.https.html#Roundtripping lang "". Expecting "".
+notifications/lang.https.html#Roundtripping lang "Latf-de". Expecting "".
+notifications/lang.https.html#Roundtripping lang "Latn-de". Expecting "".
+notifications/lang.https.html#Roundtripping lang "a". Expecting "".
+notifications/lang.https.html#Roundtripping lang "a-fr-lang". Expecting "".
+notifications/lang.https.html#Roundtripping lang "b-fr-lang". Expecting "".
+notifications/lang.https.html#Roundtripping lang "cocoa-1-bar". Expecting "".
+notifications/lang.https.html#Roundtripping lang "cocoa-a-bar". Expecting "".
+notifications/lang.https.html#Roundtripping lang "de-CH". Expecting "de-CH".
+notifications/lang.https.html#Roundtripping lang "de-DE". Expecting "de-DE".
+notifications/lang.https.html#Roundtripping lang "de-DE-1996". Expecting "de-DE-1996".
+notifications/lang.https.html#Roundtripping lang "de-De". Expecting "de-De".
+notifications/lang.https.html#Roundtripping lang "de-Latf-DE". Expecting "de-Latf-DE".
+notifications/lang.https.html#Roundtripping lang "de-Latn-DE". Expecting "de-Latn-DE".
+notifications/lang.https.html#Roundtripping lang "de-Latn-DE-1996". Expecting "de-Latn-DE-1996".
+notifications/lang.https.html#Roundtripping lang "de-dE". Expecting "de-dE".
+notifications/lang.https.html#Roundtripping lang "de-de". Expecting "de-de".
+notifications/lang.https.html#Roundtripping lang "en". Expecting "en".
+notifications/lang.https.html#Roundtripping lang "en-". Expecting "".
+notifications/lang.https.html#Roundtripping lang "en--". Expecting "".
+notifications/lang.https.html#Roundtripping lang "en-US-x-hixie". Expecting "en-US-x-hixie".
+notifications/lang.https.html#Roundtripping lang "es-CH". Expecting "es-CH".
+notifications/lang.https.html#Roundtripping lang "es1-KK-aa-bb-cc-dd". Expecting "".
+notifications/lang.https.html#Roundtripping lang "es2-KL-aa-bb-cc-dd". Expecting "".
+notifications/lang.https.html#Roundtripping lang "es3-KM-aa-bb-cc-dd". Expecting "".
+notifications/lang.https.html#Roundtripping lang "foo--bar". Expecting "".
+notifications/lang.https.html#Roundtripping lang "fooÉ". Expecting "".
+notifications/lang.https.html#Roundtripping lang "foöÉ-bÁr". Expecting "".
+notifications/lang.https.html#Roundtripping lang "foöÉbÁr". Expecting "".
+notifications/lang.https.html#Roundtripping lang "fr-CH". Expecting "fr-CH".
+notifications/lang.https.html#Roundtripping lang "fr-x". Expecting "".
+notifications/lang.https.html#Roundtripping lang "fr-x-xenomorph". Expecting "".
+notifications/lang.https.html#Roundtripping lang "fr-xenomorph". Expecting "".
+notifications/lang.https.html#Roundtripping lang "id---Java". Expecting "".
+notifications/lang.https.html#Roundtripping lang "it-CH". Expecting "it-CH".
+notifications/lang.https.html#Roundtripping lang "rm-CH". Expecting "rm-CH".
+notifications/lang.https.html#Roundtripping lang "tic-tac-tac-toe". Expecting "".
+notifications/permissions-non-secure.html
+notifications/permissions-non-secure.html#Notification.permission must be called from a secure worker
+notifications/registration-association.https.window.html
+notifications/registration-association.https.window.html#A new SW registration gets no previous notification
+notifications/registration-association.https.window.html#An unregistered SW registration gets no previous notification
+notifications/shownotification-window.https.html
+notifications/shownotification-window.https.html#Refreshing window does not clear persistent notifications
+notifications/shownotification-without-permission.https.window.html
+notifications/shownotification-without-permission.https.window.html#showNotificaiton should not be listed with permission=default
+notifications/shownotification.https.window.html
+notifications/shownotification.https.window.html#fetching a notification with custom data
+notifications/shownotification.https.window.html#fetching a notification with invalid navigate URL
+notifications/shownotification.https.window.html#fetching a notification with navigate URL
+notifications/shownotification.https.window.html#fetching a notification with no navigate URL
+notifications/shownotification.https.window.html#fetching from another registration
+notifications/shownotification.https.window.html#fetching multiple notifications
+notifications/shownotification.https.window.html#fetching no notifications
+notifications/shownotification.https.window.html#fetching notification by tag filter
+notifications/shownotification.https.window.html#fetching notification with an empty title
+notifications/shownotification.https.window.html#fetching only persistent notifications
+notifications/shownotification.https.window.html#fetching same-tagged notification by tag filter
+notifications/tag.https.html
+notifications/tag.https.html#Opening two notifications with the same tag should close the first one
+notifications/tag.https.html#Opening two notifications with the same tag should fire close event before show event
+notifications/worker-gc.https.window.html
+notifications/worker-gc.https.window.html#An active notification should prevent worker cycle collection
 page-visibility/iframe-session-history.html#pagehide should be called before visibilitychange, and visibilityState should be set to hidden at the right time
 page-visibility/minimize.html
 page-visibility/minimize.html#iframe should receive visibility events when top level window is shown/hidden
@@ -46338,6 +46554,28 @@ page-visibility/unload-bubbles.html#visibilitychange event bubbles when fired on
 page-visibility/unload.html
 page-visibility/unload.html#visibilitychange fires on unload
 page-visibility/visibility-state-entry.tentative.html
+permissions/all-permissions.html#Query "xr-spatial-tracking" permission
+permissions/camera-pan-tilt-zoom-permissions-policy.https.sub.window.html#Camera and camera PTZ permissions are "prompt" in same-origin iframe by default.
+permissions/camera-pan-tilt-zoom-permissions-policy.https.sub.window.html#Camera and camera PTZ permissions are "prompt" with allow="camera" in cross-origin iframe.
+permissions/camera-pan-tilt-zoom-permissions-policy.https.sub.window.html#Camera and camera PTZ permissions are "prompt" with allow="camera" in same-origin iframe.
+permissions/event-model.https.html#Multiple PermissionStatus objects observe the same transition
+permissions/event-model.https.html#Multiple listeners on a single PermissionStatus should all fire on change
+permissions/event-model.https.html#Multiple transitions generate multiple "change" events
+permissions/event-model.https.html#PermissionStatus out of scope should still fire "change" event
+permissions/idlharness.any.html#idl_test setup
+permissions/non-fully-active.https.html
+permissions/non-fully-active.https.html#Permission change events shouldn't fire on non-fully active document
+permissions/non-fully-active.https.html#Trying to query() a non-fully active document rejects with a InvalidStateError
+permissions/permissions-cg.https.html
+permissions/permissions-cg.https.html#status is not garbage collected when it goes out of scope
+permissions/permissions-garbage-collect.https.html
+permissions/permissions-garbage-collect.https.html#Events fire even if the status object is garbage collected
+permissions/permissions-query-permissions-policy-attribute.https.sub.html#Permission.state is "prompt" in same-origin iframes.
+permissions/permissions-query-permissions-policy-attribute.https.sub.html#Permissions.state is "prompt" with allow="geolocation" in cross-origin iframes.
+permissions/permissions-query-permissions-policy-attribute.https.sub.html#Permissions.state is "prompt" with allow="geolocation" in same-origin iframes.
+permissions/revocation.https.html#Transition "granted" -> "denied" fires a "change" event
+permissions/revocation.https.html#Transition "granted" -> "prompt" fires a "change" event
+permissions/worker.https.html#Worker can query the 'geolocation' permission and detect a transition to 'granted'
 selection/anchor-removal.html#anchorNode snaps up to parent when removed (no asserts)
 selection/anchor-removal.html#anchorNode snaps up to parent when removed (with asserts)
 selection/canvas-click.html#Clicking on a text-selectable canvas should not select it
@@ -47197,7 +47435,6 @@ service-workers/service-worker/fetch-request-resources.https.html#Verify FetchEv
 service-workers/service-worker/fetch-request-xhr-sync-error.https.window.html#Verify synchronous XMLHttpRequest always throws a NetworkError for ReadableStream errors
 service-workers/service-worker/fetch-request-xhr-sync-on-worker.https.html#Verify SyncXHR on Worker is intercepted
 service-workers/service-worker/fetch-request-xhr-sync.https.html#Verify SyncXHR is intercepted
-service-workers/service-worker/fetch-request-xhr.https.html#XHR with form data
 service-workers/service-worker/fetch-request-xhr.https.html#event.request has the expected headers for cross-origin GET.
 service-workers/service-worker/fetch-request-xhr.https.html#event.request has the expected headers for cross-origin POST.
 service-workers/service-worker/fetch-request-xhr.https.html#event.request has the expected headers for same-origin GET.

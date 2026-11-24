@@ -29,7 +29,7 @@ use crate::code::{
 use crate::scope::{BindName, Resolution, ScopeType, TopLevel, resolve};
 use crate::string::JsStr;
 
-pub use lazy::LazyCode;
+pub use lazy::{LazyCode, ReleasedTrees, release_syntax_trees, syntax_tree_epoch};
 pub use module::{
     ModuleExport, ModuleImport, ModuleInfo, ModuleRequest, bigint_literal_to_decimal,
     number_to_string,
@@ -221,7 +221,7 @@ pub(crate) struct Compiler<'a> {
     eval_ctx: Rc<crate::code::EvalInfo>,
 }
 
-fn err(msg: impl Into<String>) -> CompileError {
+pub(crate) fn err(msg: impl Into<String>) -> CompileError {
     CompileError {
         message: msg.into(),
     }
@@ -252,16 +252,20 @@ pub fn compile_script_lazy(program: Program, source: Rc<str>) -> CResult<Rc<Code
         program.strict,
         &[],
     );
-    let unit = Rc::new(lazy::Unit {
+    let unit = lazy::Unit::new(
         program,
         res,
         source,
-        top: TopLevel::Script,
-        eval_ctx: Rc::default(),
-    });
-    let mut c = Compiler::for_unit(&unit, CodeKind::Script);
-    c.script_body(&unit.program.body)?;
-    Ok(c.finish_function(JsStr::empty(), 0, (0, unit.program.span.end), false))
+        TopLevel::Script,
+        Rc::default(),
+        lazy::Origin::Script,
+    );
+    let tree = unit.tree()?;
+    let mut c = Compiler::for_unit(&unit, &tree, CodeKind::Script);
+    c.script_body(&tree.program.body)?;
+    let code = c.finish_function(JsStr::empty(), 0, (0, tree.program.span.end), false);
+    unit.after_use();
+    Ok(code)
 }
 
 /// Compiles direct or indirect eval code. `strict` is the strictness of the
@@ -292,12 +296,15 @@ pub fn compile_eval(
     Ok(c.finish_function(JsStr::empty(), 0, (0, program.span.end), false))
 }
 
-/// [`compile_eval`] with lazily compiled nested functions.
+/// [`compile_eval`] with lazily compiled nested functions. `direct`: the
+/// program was parsed with the context of a direct eval's call site
+/// (`ctx`), not as a plain script.
 pub fn compile_eval_lazy(
     program: Program,
     source: Rc<str>,
     strict: bool,
     ctx: Rc<crate::code::EvalInfo>,
+    direct: bool,
 ) -> CResult<Rc<CodeBlock>> {
     let res = resolve(
         &program.ast,
@@ -306,17 +313,21 @@ pub fn compile_eval_lazy(
         strict,
         &[],
     );
-    let unit = Rc::new(lazy::Unit {
+    let unit = lazy::Unit::new(
         program,
         res,
         source,
-        top: TopLevel::Eval { strict },
-        eval_ctx: ctx,
-    });
-    let mut c = Compiler::for_unit(&unit, CodeKind::Eval);
+        TopLevel::Eval { strict },
+        ctx,
+        lazy::Origin::Eval { strict, direct },
+    );
+    let tree = unit.tree()?;
+    let mut c = Compiler::for_unit(&unit, &tree, CodeKind::Eval);
     c.fs.strict = strict;
-    c.eval_body(&unit.program.body, strict)?;
-    Ok(c.finish_function(JsStr::empty(), 0, (0, unit.program.span.end), false))
+    c.eval_body(&tree.program.body, strict)?;
+    let code = c.finish_function(JsStr::empty(), 0, (0, tree.program.span.end), false);
+    unit.after_use();
+    Ok(code)
 }
 
 /// Compiles the single function expression of a program produced for
@@ -338,15 +349,19 @@ pub fn compile_function_body_lazy(
     func: FuncId,
 ) -> CResult<Rc<CodeBlock>> {
     let res = resolve(&program.ast, &[], TopLevel::Script, false, &[func]);
-    let unit = Rc::new(lazy::Unit {
+    let unit = lazy::Unit::new(
         program,
         res,
         source,
-        top: TopLevel::Script,
-        eval_ctx: Rc::default(),
-    });
-    let mut c = Compiler::for_unit(&unit, CodeKind::Script);
-    c.compile_function_now(func, Some(JsStr::from("anonymous")), None)
+        TopLevel::Script,
+        Rc::default(),
+        lazy::Origin::FunctionBody(func),
+    );
+    let tree = unit.tree()?;
+    let mut c = Compiler::for_unit(&unit, &tree, CodeKind::Script);
+    let code = c.compile_function_now(func, Some(JsStr::from("anonymous")), None);
+    unit.after_use();
+    code
 }
 
 /// Compiles a module. Returns the body code and the module's static
@@ -366,17 +381,20 @@ pub fn compile_module_lazy(
     source: Rc<str>,
 ) -> CResult<(Rc<CodeBlock>, ModuleInfo)> {
     let res = resolve(&program.ast, &program.body, TopLevel::Module, true, &[]);
-    let unit = Rc::new(lazy::Unit {
+    let unit = lazy::Unit::new(
         program,
         res,
         source,
-        top: TopLevel::Module,
-        eval_ctx: Rc::default(),
-    });
-    let mut c = Compiler::for_unit(&unit, CodeKind::Module);
+        TopLevel::Module,
+        Rc::default(),
+        lazy::Origin::Module,
+    );
+    let tree = unit.tree()?;
+    let mut c = Compiler::for_unit(&unit, &tree, CodeKind::Module);
     c.fs.strict = true;
-    let info = c.module_body(&unit.program.body)?;
-    let code = c.finish_function(JsStr::empty(), 0, (0, unit.program.span.end), false);
+    let info = c.module_body(&tree.program.body)?;
+    let code = c.finish_function(JsStr::empty(), 0, (0, tree.program.span.end), false);
+    unit.after_use();
     Ok((code, info))
 }
 
@@ -406,10 +424,10 @@ impl<'a> Compiler<'a> {
 
     /// A compiler for `unit` whose nested functions are compiled lazily
     /// (unless `OXJS_LAZY_COMPILE=0`).
-    fn for_unit(unit: &'a Rc<lazy::Unit>, kind: CodeKind) -> Self {
+    fn for_unit(unit: &Rc<lazy::Unit>, tree: &'a lazy::Tree, kind: CodeKind) -> Self {
         let mut c = Compiler::new(
-            &unit.program,
-            &unit.res,
+            &tree.program,
+            &tree.res,
             unit.source.clone(),
             unit.top,
             kind,

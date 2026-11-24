@@ -23,6 +23,8 @@ rustomium-net = { workspace = true, features = ["http"] }
 rustomium-storage.workspace = true
 rustomium-renderer.workspace = true
 rustomium-gfx = { workspace = true, features = ["window"] }
+# JPEG pages of printed PDFs.
+rustomium-canvas.workspace = true
 rustomium-ui.workspace = true
 rustomium-text.workspace = true
 rustomium-features.workspace = true
@@ -30,6 +32,8 @@ rustomium-extensions.workspace = true
 rustomium-devtools.workspace = true
 winit.workspace = true
 arboard.workspace = true
+# The file chooser of <input type=file>.
+rfd.workspace = true
 rustomium-url.workspace = true
 # Download workers (a small runtime per download) and the password generator.
 ring.workspace = true

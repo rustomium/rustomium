@@ -42,6 +42,7 @@ use crate::{Frame, Resources};
 
 mod features;
 mod forms_input;
+mod page_requests;
 mod selection_input;
 
 /// Shortest interval between two frames.
@@ -50,6 +51,13 @@ const MIN_FRAME_INTERVAL: Duration = Duration::from_millis(16);
 const PARSE_FRAME_INTERVAL: Duration = Duration::from_millis(300);
 /// How often a loaded document is checked for having settled.
 const SETTLE_POLL: Duration = Duration::from_millis(50);
+/// A loaded page gives back memory it can rebuild on demand (see
+/// [`Renderer::trim_memory`]) this long after the load completed...
+const TRIM_AFTER_LOAD: Duration = Duration::from_secs(10);
+/// ...then again at this interval while it holds syntax trees...
+const TRIM_INTERVAL: Duration = Duration::from_secs(30);
+/// ...and fully once it has been hidden this long.
+const TRIM_WHEN_HIDDEN: Duration = Duration::from_secs(30);
 /// Two clicks closer than this (and 4 px) make a double click.
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 
@@ -77,6 +85,12 @@ pub fn renderer_main(endpoint: Endpoint<FromRenderer, ToRenderer>) {
     // through the environment).
     if std::env::var_os("RUSTOMIUM_REDUCED_MOTION").is_some_and(|v| v != "0") {
         rustomium_style::media::set_prefers_reduced_motion(true);
+    }
+    // Test hook (out-of-memory reporting): an allocation beyond the
+    // process memory limit of the sandbox, which aborts the renderer.
+    if std::env::var_os("RUSTOMIUM_TEST_RENDERER_OOM").is_some_and(|v| v == "1") {
+        let huge: Vec<u8> = vec![0; 64 << 30];
+        std::hint::black_box(&huge);
     }
     let resources = match receiver.recv() {
         Ok(ToRenderer::Init {
@@ -176,6 +190,8 @@ pub fn renderer_main(endpoint: Endpoint<FromRenderer, ToRenderer>) {
     renderer.slow_script = Some(slow_script);
     renderer.run(&events);
     crate::stats::print_shutdown();
+    renderer.print_mem_stats("shutdown", false);
+    renderer.print_mem_stats("shutdown-after-gc", true);
     // Pages are gone with the renderer: stop their service workers too.
     drop(renderer);
     crate::workers::shutdown();
@@ -243,6 +259,16 @@ struct Renderer {
     /// discovery last ran for (it walks the whole DOM, and nothing renders
     /// to clear `dirty` meanwhile).
     discovered: Option<(u64, u64)>,
+    /// When to give back memory next (see [`Renderer::trim_memory`]), and
+    /// whether that trim is a full one (after loading, when hidden).
+    trim_at: Option<Instant>,
+    trim_full: bool,
+    /// [`rustomium_script::syntax_tree_epoch`] after the last trim that
+    /// kept no syntax tree.
+    trim_epoch: Option<u64>,
+    /// The browser was told to release this page's images (hidden); the
+    /// next frame sends them again.
+    images_released: bool,
 }
 
 fn keycode(key: &str) -> u32 {
@@ -309,6 +335,10 @@ impl Renderer {
             slow_script: None,
             hidden: false,
             discovered: None,
+            trim_at: None,
+            trim_full: false,
+            trim_epoch: None,
+            images_released: false,
         }
     }
 
@@ -331,6 +361,16 @@ impl Renderer {
             && let Some(w) = &self.resources.waker
         {
             w();
+        }
+    }
+
+    /// Prints the memory breakdown of the current document (with
+    /// `RUSTOMIUM_MEM_STATS`; see [`crate::memstats`]).
+    fn print_mem_stats(&mut self, reason: &str, gc: bool) {
+        if crate::memstats::enabled()
+            && let Some(doc) = self.doc.as_mut()
+        {
+            eprintln!("rustomium-mem-stats {}", doc.mem_stats_json(reason, gc));
         }
     }
 
@@ -393,6 +433,9 @@ impl Renderer {
         }
         if (doc.first_paint_done || self.hidden) && !doc.complete_sent && doc.parse_done() {
             at(now + SETTLE_POLL);
+        }
+        if let Some(t) = self.trim_at {
+            at(t);
         }
         if self.hidden {
             // No rendering opportunities: frames, animation frames and
@@ -483,8 +526,18 @@ impl Renderer {
     }
 
     fn browser_message(&mut self, msg: ToRenderer) {
+        // File chooser, permissions, fullscreen (page_requests.rs).
+        let Some(msg) = self.page_message(msg) else {
+            return;
+        };
         match msg {
-            ToRenderer::Init { .. } | ToRenderer::FrameAck { .. } | ToRenderer::Shutdown => {}
+            ToRenderer::Init { .. }
+            | ToRenderer::FrameAck { .. }
+            | ToRenderer::Shutdown
+            | ToRenderer::PageReply { .. }
+            | ToRenderer::Permissions(_)
+            | ToRenderer::PrintMedia(_)
+            | ToRenderer::DropFiles { .. } => {}
             ToRenderer::Navigate { id, url } => self.navigate(id, &url),
             ToRenderer::Reload {
                 id,
@@ -1291,8 +1344,21 @@ impl Renderer {
         }
         self.hidden = hidden;
         self.discovered = None;
+        if hidden {
+            // Hidden for a while: give back what can be rebuilt.
+            self.trim_at = Some(Instant::now() + TRIM_WHEN_HIDDEN);
+            self.trim_full = true;
+        } else if self.trim_full && self.doc.as_ref().is_some_and(|d| d.complete_sent) {
+            // Shown again before that: only the periodic trim remains.
+            self.trim_full = false;
+        }
         let Some(doc) = self.doc.as_mut() else { return };
         doc.set_hidden(hidden);
+        if !hidden && std::mem::take(&mut self.images_released) {
+            // The browser holds the picture without its images: render
+            // a frame (which sends them again).
+            doc.dirty = true;
+        }
         if !hidden {
             // Shown again: render at once (the browser shows the last frame
             // meanwhile), with whatever changed while hidden.
@@ -1312,6 +1378,10 @@ impl Renderer {
         }
         self.input = InputState::default();
         self.features_new_document();
+        self.trim_at = None;
+        self.trim_full = false;
+        self.trim_epoch = None;
+        self.images_released = false;
         // Web fonts belong to the previous document.
         self.doc = None;
         self.fonts.borrow_mut().clear_web_fonts();
@@ -1349,6 +1419,7 @@ impl Renderer {
     }
 
     fn commit_response(&mut self, p: PendingNavigation, head: &ResponseHead) {
+        self.report_auth_challenge(p.id, head);
         let url = Url::parse(head.url()).unwrap_or(p.url);
         let mime = head
             .headers
@@ -1459,6 +1530,7 @@ impl Renderer {
         if let Some((text, html)) = clipboard {
             self.send(FromRenderer::SetClipboard { text, html });
         }
+        self.send_page_requests();
         for id in reads {
             self.send(FromRenderer::ReadClipboard { id });
         }
@@ -1599,6 +1671,63 @@ impl Renderer {
         self.maybe_render();
         self.process_outbox();
         self.report_load_state();
+        self.maybe_trim_memory();
+    }
+
+    /// Runs the memory trim when due, and schedules the next one: after
+    /// the load completed (full: garbage collection and every syntax
+    /// tree), periodically while syntax trees are kept (those not used
+    /// since the previous trim), and once the page has been hidden for a
+    /// while (full).
+    fn maybe_trim_memory(&mut self) {
+        let now = Instant::now();
+        let Some(doc) = self.doc.as_mut() else { return };
+        if !doc.complete_sent {
+            return;
+        }
+        match self.trim_at {
+            Some(t) if t <= now => {
+                let full = std::mem::take(&mut self.trim_full);
+                let (released, kept) = doc.trim_memory(full);
+                if full && self.hidden && !self.images_released {
+                    // The browser keeps a hidden page's last picture for
+                    // instant switching; after a while it keeps it without
+                    // its images (sent again when shown).
+                    self.frame_id += 1;
+                    if self.resources.frames.release_images(self.frame_id) {
+                        self.images_released = true;
+                        self.send(FromRenderer::FrameReady {
+                            frame: self.frame_id,
+                        });
+                    }
+                }
+                if crate::memstats::enabled() {
+                    eprintln!(
+                        "rustomium-mem-trim {{\"full\":{full},\"released_bytes\":{released},\"kept\":{kept}}}"
+                    );
+                }
+                if kept > 0 {
+                    self.trim_at = Some(now + TRIM_INTERVAL);
+                    self.trim_epoch = None;
+                } else {
+                    self.trim_at = None;
+                    self.trim_epoch = Some(rustomium_script::syntax_tree_epoch());
+                }
+            }
+            Some(_) => {}
+            None => match self.trim_epoch {
+                // Load just completed.
+                None => {
+                    self.trim_at = Some(now + TRIM_AFTER_LOAD);
+                    self.trim_full = true;
+                }
+                // Trees were built again since the last trim.
+                Some(e) if e != rustomium_script::syntax_tree_epoch() => {
+                    self.trim_at = Some(now + TRIM_INTERVAL);
+                }
+                Some(_) => {}
+            },
+        }
     }
 
     /// Starts fetches for new subresources and reports title changes.
@@ -1754,6 +1883,12 @@ impl Renderer {
         let navigation = doc.navigation;
         if doc.is_complete() {
             crate::stats::print_complete();
+            if crate::memstats::enabled() {
+                eprintln!(
+                    "rustomium-mem-stats {}",
+                    doc.mem_stats_json("complete", false)
+                );
+            }
             doc.complete_sent = true;
             doc.interactive_sent = true;
             self.send(FromRenderer::LoadState {

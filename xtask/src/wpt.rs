@@ -84,6 +84,14 @@ const DIRS: &[&str] = &[
     "css/css-font-loading",
     // Page Visibility (the page is visible; the manual tests are skipped).
     "page-visibility",
+    // Permissions, notifications and the Fullscreen API (prompts are
+    // answered by the browser; tests needing user activation through
+    // test_driver fail).
+    "permissions",
+    "notifications",
+    "fullscreen",
+    "fullscreen/api",
+    "fullscreen/model",
     // Ranges, selection, editing and the top layer.
     "dom/ranges",
     "selection",

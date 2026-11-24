@@ -76,6 +76,7 @@ pub mod image_decode;
 mod incremental_tests;
 mod layout_reuse;
 mod loader;
+mod memstats;
 mod netapi;
 pub mod pages;
 mod preload;
@@ -252,6 +253,15 @@ impl FrameSink {
             FrameSink::Remote(r) => Some(r.acks()),
         }
     }
+
+    /// See [`remote::RemoteFrames::release_images`] (renderer processes
+    /// only: an in-process browser shares the renderer's images).
+    pub(crate) fn release_images(&self, id: u64) -> bool {
+        match self {
+            FrameSink::Slot(_) => false,
+            FrameSink::Remote(remote) => remote.release_images(id),
+        }
+    }
 }
 
 /// Browser-side services a renderer may use.
@@ -405,6 +415,21 @@ impl RendererHandle {
         self.child.pid()
     }
 
+    /// Why the renderer process ended, waiting at most `wait` for it to
+    /// exit (`None`: still running, or an in-process renderer). Reasons of
+    /// a renderer that ran out of memory start with
+    /// [`rustomium_ipc::OUT_OF_MEMORY`].
+    pub fn exit_reason(&self, wait: std::time::Duration) -> Option<String> {
+        if self.broken.load(Ordering::Acquire) {
+            // Terminated by the browser (the reason was logged then).
+            return Some("terminated by the browser".into());
+        }
+        match self.child.exit_status(wait)? {
+            rustomium_ipc::ChildExit::Normal => Some("exited".into()),
+            rustomium_ipc::ChildExit::Crashed(reason) => Some(reason),
+        }
+    }
+
     /// Frame transfer measurements (out-of-process renderers).
     pub fn frame_stats(&self) -> FrameStats {
         *self.stats.lock().unwrap_or_else(PoisonError::into_inner)
@@ -540,7 +565,8 @@ pub fn spawn_site_renderer_with_storage(
         net.watch_connection(
             connection,
             Box::new(move |violation| {
-                if violation.is_some() {
+                if let Some(v) = violation {
+                    eprintln!("rustomium: renderer terminated: network protocol violation: {v}");
                     broken.store(true, Ordering::Release);
                     killer.kill();
                 }
@@ -577,6 +603,7 @@ pub fn spawn_site_renderer_with_storage(
             net: transferer.link(link).map_err(err)?,
             frames: transferer.shared_memory(&shm).map_err(err)?,
             storage,
+            lock: lock.clone(),
         };
         let (tx, rx) = mpsc::channel();
         let (_, dummy) = rustomium_ipc::channel(rustomium_ipc::Transport::InProcess);
@@ -610,6 +637,7 @@ pub fn spawn_site_renderer_with_storage(
         Some(rx)
     } else {
         let (connection, client) = net.connect(lock.clone()).map_err(err)?;
+        client.set_site_lock(lock.clone());
         watch(connection);
         let storage = match storage {
             Some((handle, session)) => {

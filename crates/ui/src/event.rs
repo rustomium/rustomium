@@ -85,6 +85,8 @@ pub enum NamedKey {
     F5,
     /// F6
     F6,
+    /// F11
+    F11,
     /// Any other named key.
     Other,
 }

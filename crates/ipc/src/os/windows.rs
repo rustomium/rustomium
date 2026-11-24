@@ -307,6 +307,46 @@ pub(crate) struct Child {
     process: Arc<OwnedHandle>,
     id: u32,
     _job: Option<OwnedHandle>,
+    /// Completion port receiving the job's notifications (see
+    /// [`Child::memory_limit_hit`]).
+    job_port: Option<OwnedHandle>,
+    /// The job reported that the child hit its memory limit.
+    memory_limit: std::sync::atomic::AtomicBool,
+}
+
+/// `JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT` and `JOB_OBJECT_MSG_JOB_MEMORY_LIMIT`.
+const JOB_MSG_MEMORY_LIMITS: [u32; 2] = [9, 10];
+
+/// A completion port associated with `job`, so that its notifications
+/// (such as a process reaching its memory limit) can be read. `None` if
+/// it cannot be set up (the notifications are only diagnostics).
+fn job_port(job: &OwnedHandle) -> Option<OwnedHandle> {
+    use windows_sys::Win32::System::IO::CreateIoCompletionPort;
+    use windows_sys::Win32::System::JobObjects::{
+        JOBOBJECT_ASSOCIATE_COMPLETION_PORT, JobObjectAssociateCompletionPortInformation,
+        SetInformationJobObject,
+    };
+    // SAFETY: creates a new port not associated with any file.
+    let port = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, ptr::null_mut(), 0, 1) };
+    if port.is_null() {
+        return None;
+    }
+    // SAFETY: CreateIoCompletionPort succeeded; the handle is ours.
+    let port = unsafe { own(port) };
+    let info = JOBOBJECT_ASSOCIATE_COMPLETION_PORT {
+        CompletionKey: ptr::null_mut(),
+        CompletionPort: port.as_raw_handle() as HANDLE,
+    };
+    // SAFETY: valid job handle; `info` is fully initialized and sized.
+    let ok = unsafe {
+        SetInformationJobObject(
+            job.as_raw_handle() as HANDLE,
+            JobObjectAssociateCompletionPortInformation,
+            (&raw const info).cast(),
+            std::mem::size_of::<JOBOBJECT_ASSOCIATE_COMPLETION_PORT>() as u32,
+        )
+    };
+    (ok != 0).then_some(port)
 }
 
 /// Quotes one argument for `CommandLineToArgvW` / the MSVC runtime.
@@ -563,6 +603,7 @@ pub(crate) fn spawn(
     check(ok)?;
     // SAFETY: CreateProcess succeeded; both handles are ours.
     let (process, thread) = unsafe { (own(pi.hProcess), own(pi.hThread)) };
+    let job_port = options.job.as_ref().and_then(job_port);
     if let Some(job) = &options.job {
         // SAFETY: both handles are valid; the process has not run yet.
         let assigned = unsafe {
@@ -614,6 +655,8 @@ pub(crate) fn spawn(
             process: process.clone(),
             id,
             _job: options.job,
+            job_port,
+            memory_limit: std::sync::atomic::AtomicBool::new(false),
         },
         Target { process },
     ))
@@ -622,6 +665,36 @@ pub(crate) fn spawn(
 impl Child {
     pub(crate) fn id(&self) -> u32 {
         self.id
+    }
+
+    /// Whether the child's job reported that it reached its memory limit
+    /// (an allocation failed: the child aborts).
+    pub(crate) fn memory_limit_hit(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        use windows_sys::Win32::System::IO::{GetQueuedCompletionStatus, OVERLAPPED};
+        let Some(port) = &self.job_port else {
+            return false;
+        };
+        loop {
+            let (mut msg, mut key, mut overlapped) = (0u32, 0usize, ptr::null_mut::<OVERLAPPED>());
+            // SAFETY: valid port handle and out-pointers; zero timeout.
+            let ok = unsafe {
+                GetQueuedCompletionStatus(
+                    port.as_raw_handle() as HANDLE,
+                    &mut msg,
+                    &mut key,
+                    &mut overlapped,
+                    0,
+                )
+            };
+            if ok == 0 {
+                break;
+            }
+            if JOB_MSG_MEMORY_LIMITS.contains(&msg) {
+                self.memory_limit.store(true, Ordering::Relaxed);
+            }
+        }
+        self.memory_limit.load(Ordering::Relaxed)
     }
 
     /// Waits for the exit code (`None` on timeout).

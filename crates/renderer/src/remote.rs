@@ -45,6 +45,9 @@ pub struct RemoteResources {
     pub frames: TransferToken,
     /// The renderer's site-locked storage connection and its lock.
     pub storage: Option<(TransferToken, rustomium_net::SiteLock)>,
+    /// The site lock of the network connection (see
+    /// [`NetClient::set_site_lock`]).
+    pub lock: rustomium_net::SiteLock,
 }
 
 /// How a frame's bytes travel.
@@ -100,6 +103,9 @@ pub(crate) struct RemoteFrames {
     /// What the last frame sent showed besides its list (see
     /// [`RemoteFrames::put`]).
     last_shown: Mutex<Option<Shown>>,
+    /// The last frame given to [`RemoteFrames::put`] (see
+    /// [`RemoteFrames::release_images`]).
+    last: Mutex<Option<Arc<Frame>>>,
 }
 
 /// A frame's picture apart from its display list.
@@ -122,7 +128,8 @@ impl RemoteFrames {
     /// DOM keeps changing without visible effect: a timer touching hidden
     /// elements). The browser would only decode and repaint the same
     /// picture.
-    pub(crate) fn put(&self, frame: &Frame) -> bool {
+    pub(crate) fn put(&self, frame: &Arc<Frame>) -> bool {
+        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = Some(frame.clone());
         let start = Instant::now();
         let mut encoder = self.encoder.lock().unwrap_or_else(PoisonError::into_inner);
         let new_document = {
@@ -191,9 +198,47 @@ impl RemoteFrames {
     }
 }
 
+impl RemoteFrames {
+    /// Lets the browser release the fonts and images it holds for this
+    /// renderer (a page hidden for a while): the caches start over
+    /// ([`FrameData::Reset`]) and the last frame is sent again without its
+    /// images, as frame `id`. The next frame carries every resource again.
+    /// Returns whether a frame was sent (the caller announces it with
+    /// [`FromRenderer::FrameReady`]).
+    pub(crate) fn release_images(&self, id: u64) -> bool {
+        let Some(last) = self
+            .last
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        else {
+            return false;
+        };
+        *self.encoder.lock().unwrap_or_else(PoisonError::into_inner) = ListEncoder::new();
+        *self
+            .last_shown
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        if self
+            .out
+            .send(FromRenderer::Frame(FrameData::Reset))
+            .is_err()
+        {
+            return false;
+        }
+        let stripped = Arc::new(Frame {
+            id,
+            list: last.list.without_images(),
+            ..(*last).clone()
+        });
+        self.put(&stripped)
+    }
+}
+
 /// Builds a renderer process's resources from its [`RemoteResources`].
 pub(crate) fn claim(r: RemoteResources, out: Sender<FromRenderer>) -> std::io::Result<Resources> {
     let net = NetClient::from_endpoint(LinkEnd::claim(r.net)?.into_endpoint()?)?;
+    net.set_site_lock(r.lock);
     let shm = SharedMemory::claim(r.frames)?;
     let storage = match r.storage {
         Some((token, lock)) => Some(rustomium_storage::StorageClient::from_endpoint(
@@ -212,6 +257,7 @@ pub(crate) fn claim(r: RemoteResources, out: Sender<FromRenderer>) -> std::io::R
             acked: Arc::new(AtomicU64::new(0)),
             navigation: Mutex::new(None),
             last_shown: Mutex::new(None),
+            last: Mutex::new(None),
         })),
         waker: None,
         storage,
@@ -308,8 +354,15 @@ impl Pump {
                     continue;
                 }
             };
+            let mut why = "the frame bytes could not be read".to_owned();
             let frame = bytes.as_deref().and_then(|b| {
-                let packet: FramePacket = rustomium_ipc::wire::decode(b).ok()?;
+                let packet: FramePacket = match rustomium_ipc::wire::decode(b) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        why = format!("undecodable frame packet ({} bytes): {e}", b.len());
+                        return None;
+                    }
+                };
                 let resource_bytes = packet.list.resource_bytes();
                 let encode = packet.encode_micros;
                 let counts = (
@@ -318,7 +371,13 @@ impl Pump {
                     packet.list.released.len(),
                     packet.list.system_files.len(),
                 );
-                let list = decoder.decode(packet.list).ok()?;
+                let list = match decoder.decode(packet.list) {
+                    Ok(l) => l,
+                    Err(e) => {
+                        why = format!("invalid display list: {e}");
+                        return None;
+                    }
+                };
                 if trace {
                     let d = decoder.stats();
                     eprintln!(
@@ -356,6 +415,7 @@ impl Pump {
             let Some((frame, len, resource_bytes, encode)) = frame else {
                 // A renderer that sends broken frames is compromised or
                 // buggy: terminate it (the tab shows the crash page).
+                eprintln!("rustomium: renderer terminated: {why}");
                 self.broken.store(true, Ordering::Release);
                 self.killer.kill();
                 return;

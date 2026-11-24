@@ -193,6 +193,27 @@ impl std::fmt::Debug for Engine {
 }
 
 impl Engine {
+    /// Adds this engine's decoded images (and its frames') to the tallies
+    /// (`<img>`/canvas pictures, CSS images).
+    pub(crate) fn tally_images(
+        &self,
+        images: &mut crate::memstats::ImageTally,
+        css: &mut crate::memstats::ImageTally,
+    ) {
+        for (image, _) in self.images.values() {
+            images.add(image);
+        }
+        for image in self.canvas_images.borrow().values() {
+            images.add(image);
+        }
+        for image in self.css_images.values() {
+            css.add(image);
+        }
+        for child in self.children.values() {
+            child.engine.tally_images(images, css);
+        }
+    }
+
     pub(crate) fn new(fonts: Rc<RefCell<FontContext>>, viewport: Viewport) -> Engine {
         Engine {
             stylist: Stylist::new(),

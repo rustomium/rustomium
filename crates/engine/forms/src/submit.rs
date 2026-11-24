@@ -3,7 +3,11 @@
 //! `text/plain` encodings, and planning the navigation (action URL,
 //! method, target, body).
 //!
-//! File inputs contribute no entries (there is no file picker yet).
+//! File inputs contribute one entry per selected file (the browser process
+//! read the files the user picked; see `rustomium_dom::forms::SelectedFile`),
+//! or one empty file entry when none is selected.
+
+use std::sync::Arc;
 
 use rustomium_dom::{Dom, NodeId};
 use rustomium_url::Url;
@@ -12,13 +16,24 @@ use crate::owner;
 use crate::types::{ControlKind, InputType, control_kind, is_submit_button};
 use crate::value;
 
+/// The file of a file entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryFile {
+    /// The MIME type (`application/octet-stream` when unknown).
+    pub mime: String,
+    /// The contents.
+    pub data: Arc<[u8]>,
+}
+
 /// One entry of an entry list (`FormData` / submission).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     /// The name.
     pub name: String,
-    /// The (string) value.
+    /// The (string) value; for a file entry, the file name.
     pub value: String,
+    /// The file of a file entry (`None`: a string entry).
+    pub file: Option<EntryFile>,
 }
 
 impl Entry {
@@ -26,6 +41,24 @@ impl Entry {
         Entry {
             name: name.to_owned(),
             value: value.into(),
+            file: None,
+        }
+    }
+
+    /// A file entry.
+    pub fn file(name: &str, filename: &str, mime: &str, data: Arc<[u8]>) -> Entry {
+        let mime = if mime.is_empty() {
+            "application/octet-stream"
+        } else {
+            mime
+        };
+        Entry {
+            name: name.to_owned(),
+            value: filename.to_owned(),
+            file: Some(EntryFile {
+                mime: mime.to_owned(),
+                data,
+            }),
         }
     }
 }
@@ -89,7 +122,22 @@ pub fn entry_list(dom: &Dom, form: NodeId, submitter: Option<NodeId>) -> Vec<Ent
                 ));
             }
             Some(ControlKind::Input(InputType::File)) => {
-                // No file picker yet: no entries.
+                // https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#constructing-the-form-data-set
+                // step 5.8: one entry per selected file, or an empty one.
+                let files = dom.control_state(el).map(|s| s.files.as_slice());
+                match files {
+                    Some(files) if !files.is_empty() => {
+                        for f in files {
+                            out.push(Entry::file(name, &f.name, &f.mime, f.data.clone()));
+                        }
+                    }
+                    _ => out.push(Entry::file(
+                        name,
+                        "",
+                        "application/octet-stream",
+                        Arc::from([]),
+                    )),
+                }
             }
             Some(ControlKind::Input(InputType::Hidden))
                 if name.eq_ignore_ascii_case("_charset_") =>
@@ -160,20 +208,40 @@ fn escape_multipart_name(s: &str) -> String {
 
 /// `multipart/form-data` encoding with `boundary`.
 pub fn multipart(entries: &[Entry], boundary: &str) -> Vec<u8> {
-    let mut out = String::new();
+    let mut out = Vec::new();
     for e in entries {
-        out.push_str("--");
-        out.push_str(boundary);
-        out.push_str("\r\nContent-Disposition: form-data; name=\"");
-        out.push_str(&escape_multipart_name(&e.name));
-        out.push_str("\"\r\n\r\n");
-        out.push_str(&crlf(&e.value));
-        out.push_str("\r\n");
+        out.extend_from_slice(b"--");
+        out.extend_from_slice(boundary.as_bytes());
+        out.extend_from_slice(b"\r\nContent-Disposition: form-data; name=\"");
+        out.extend_from_slice(escape_multipart_name(&e.name).as_bytes());
+        out.push(b'"');
+        match &e.file {
+            Some(f) => {
+                // File names are escaped like names, without normalizing
+                // line breaks first.
+                let filename = e
+                    .value
+                    .replace('\n', "%0A")
+                    .replace('\r', "%0D")
+                    .replace('"', "%22");
+                out.extend_from_slice(b"; filename=\"");
+                out.extend_from_slice(filename.as_bytes());
+                out.extend_from_slice(b"\"\r\nContent-Type: ");
+                out.extend_from_slice(f.mime.as_bytes());
+                out.extend_from_slice(b"\r\n\r\n");
+                out.extend_from_slice(&f.data);
+            }
+            None => {
+                out.extend_from_slice(b"\r\n\r\n");
+                out.extend_from_slice(crlf(&e.value).as_bytes());
+            }
+        }
+        out.extend_from_slice(b"\r\n");
     }
-    out.push_str("--");
-    out.push_str(boundary);
-    out.push_str("--\r\n");
-    out.into_bytes()
+    out.extend_from_slice(b"--");
+    out.extend_from_slice(boundary.as_bytes());
+    out.extend_from_slice(b"--\r\n");
+    out
 }
 
 /// A fresh multipart boundary.
@@ -411,5 +479,27 @@ mod tests {
             "--XX\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n\
              --XX\r\nContent-Disposition: form-data; name=\"b%22n\"\r\n\r\nx\r\ny\r\n--XX--\r\n"
         );
+    }
+
+    #[test]
+    fn multipart_files() {
+        let list = [
+            Entry::file("f", "a\"b.bin", "", Arc::from(&[0u8, 0xff, b'\n'][..])),
+            Entry::file("g", "", "application/octet-stream", Arc::from([])),
+        ];
+        let body = multipart(&list, "B");
+        let mut want =
+            b"--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a%22b.bin\"\r\n\
+              Content-Type: application/octet-stream\r\n\r\n"
+                .to_vec();
+        want.extend_from_slice(&[0, 0xff, b'\n']);
+        want.extend_from_slice(
+            b"\r\n--B\r\nContent-Disposition: form-data; name=\"g\"; filename=\"\"\r\n\
+              Content-Type: application/octet-stream\r\n\r\n\r\n--B--\r\n",
+        );
+        assert_eq!(body, want);
+        // The other encodings use the file name.
+        assert_eq!(urlencode(&list), "f=a%22b.bin&g=");
+        assert_eq!(text_plain(&list[..1]), "f=a\"b.bin\r\n");
     }
 }

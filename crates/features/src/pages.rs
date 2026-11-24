@@ -235,6 +235,8 @@ pub struct FeatureSettings {
     pub offer_save_passwords: bool,
     /// Fill saved passwords.
     pub autofill_passwords: bool,
+    /// Site permissions: (origin, permission, state).
+    pub site_permissions: Vec<(String, String, String)>,
 }
 
 impl Default for FeatureSettings {
@@ -246,6 +248,7 @@ impl Default for FeatureSettings {
             cache_used: None,
             offer_save_passwords: true,
             autofill_passwords: true,
+            site_permissions: Vec::new(),
         }
     }
 }
@@ -254,11 +257,55 @@ fn checked(on: bool) -> &'static str {
     if on { " checked" } else { "" }
 }
 
+/// The site settings section: each origin's decisions with a Reset link.
+fn site_settings_html(list: &[(String, String, String)]) -> String {
+    let mut out = String::from("<h2>Site settings</h2>");
+    if list.is_empty() {
+        out.push_str(
+            "<p class=muted>No site has been allowed or blocked notifications or \
+             pop-ups. Sites ask when they need them.</p>",
+        );
+        return out;
+    }
+    out.push_str(
+        "<table id=permissions><tr><th>Site</th><th>Permission</th><th>Setting</th><th></th></tr>",
+    );
+    let mut last = "";
+    for (origin, name, state) in list {
+        let label = match name.as_str() {
+            "notifications" => "Notifications",
+            "popups" => "Pop-ups and redirects",
+            other => other,
+        };
+        let setting = if state == "granted" {
+            "Allowed"
+        } else {
+            "Blocked"
+        };
+        let reset = if origin != last {
+            format!(
+                "<a href=\"rustomium://settings/permissions?reset={}\">Reset</a>",
+                encode_component(origin)
+            )
+        } else {
+            String::new()
+        };
+        last = origin;
+        out.push_str(&format!(
+            "<tr><td>{}</td><td>{label}</td><td>{setting}</td><td>{reset}</td></tr>",
+            escape(origin)
+        ));
+    }
+    out.push_str("</table>");
+    out
+}
+
 fn feature_settings_html(f: &FeatureSettings) -> String {
     let used = f.cache_used.map_or_else(
         || "No disk cache in this window.".to_owned(),
         |b| format!("{} in use.", crate::downloads::format_bytes(b)),
     );
+    let sites = site_settings_html(&f.site_permissions);
     format!(
         "<h2>Downloads</h2><form action=\"rustomium://settings/downloads\" method=get id=downloads>\
          <p>Location: <input type=text name=dir value=\"{}\"> <button>Save</button></p>\
@@ -272,7 +319,7 @@ fn feature_settings_html(f: &FeatureSettings) -> String {
          <p><label><input type=checkbox name=offer{}> Offer to save passwords</label><br>\
          <label><input type=checkbox name=autofill{}> Sign in automatically (fill saved passwords)</label></p>\
          <input type=hidden name=submitted value=1><button>Save</button></form>\
-         <p class=muted><a href=\"rustomium://passwords/\">Manage passwords</a></p>",
+         <p class=muted><a href=\"rustomium://passwords/\">Manage passwords</a></p>{sites}",
         escape(&f.download_dir),
         checked(f.ask_where_to_save),
         crate::prefs::CACHE_MB_RANGE.start(),
@@ -418,6 +465,7 @@ mod settings_tests {
             cache_used: Some(3_000_000),
             offer_save_passwords: false,
             autofill_passwords: true,
+            site_permissions: Vec::new(),
         };
         let html = super::settings_page_with(crate::search::PROVIDERS, None, None, false, None, &f);
         assert!(html.contains("rustomium://settings/downloads"));
@@ -427,6 +475,36 @@ mod settings_tests {
         assert!(html.contains("3.0 MB in use"));
         assert!(html.contains("name=offer>") && html.contains("name=autofill checked"));
         assert!(html.contains("rustomium://passwords/"));
+        assert!(html.contains("Site settings") && html.contains("Sites ask when they need them"));
+    }
+
+    #[test]
+    fn site_settings_list_permissions_with_reset_links() {
+        let f = super::FeatureSettings {
+            site_permissions: vec![
+                (
+                    "https://a.example".into(),
+                    "notifications".into(),
+                    "granted".into(),
+                ),
+                ("https://a.example".into(), "popups".into(), "denied".into()),
+                (
+                    "https://<b>.example".into(),
+                    "popups".into(),
+                    "granted".into(),
+                ),
+            ],
+            ..super::FeatureSettings::default()
+        };
+        let html = super::settings_page_with(crate::search::PROVIDERS, None, None, false, None, &f);
+        assert!(html.contains("<td>https://a.example</td><td>Notifications</td><td>Allowed</td>"));
+        assert!(html.contains("<td>Pop-ups and redirects</td><td>Blocked</td>"));
+        assert_eq!(
+            html.matches("rustomium://settings/permissions?reset=https%3A%2F%2Fa.example")
+                .count(),
+            1
+        );
+        assert!(html.contains("https://&lt;b&gt;.example"));
     }
 }
 

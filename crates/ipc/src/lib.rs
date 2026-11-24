@@ -20,7 +20,7 @@ pub mod wire;
 
 pub use channel::{Message, Receiver, RecvError, SendError, Sender, Transport, channel};
 pub use process::{
-    ChildControl, ChildExit, ChildMain, ChildProcess, Endpoint, Killer, LaunchError, ProcessKind,
-    ProcessLauncher, ThreadLauncher, duplex,
+    ChildControl, ChildExit, ChildMain, ChildProcess, Endpoint, Killer, LaunchError, OUT_OF_MEMORY,
+    ProcessKind, ProcessLauncher, ThreadLauncher, duplex,
 };
 pub use validate::{Validate, ValidationError};

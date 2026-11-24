@@ -469,6 +469,20 @@ impl Dom {
         self.live == 0
     }
 
+    /// Number of node slots (live and free) in the arena.
+    pub fn slot_count(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// Approximate bytes of the arena's tables (node slots and the change
+    /// log), for memory reports. Text and attribute strings owned by nodes
+    /// are not included.
+    pub fn table_bytes(&self) -> usize {
+        self.slots.capacity() * std::mem::size_of::<Slot>()
+            + self.free.capacity() * 4
+            + self.changes.capacity() * std::mem::size_of::<(u64, DomChange)>()
+    }
+
     /// A counter that changes whenever any node is mutated (tree links,
     /// attributes, data). Live collections use it to invalidate caches.
     pub fn version(&self) -> u64 {

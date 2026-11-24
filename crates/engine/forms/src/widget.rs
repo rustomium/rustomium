@@ -868,8 +868,9 @@ pub fn paint(
         }
         Widget::File => {
             let f = font_info(style, fonts);
-            let a = fonts.shape("Choose File", &f.style);
-            let b = fonts.shape("No file chosen", &f.style);
+            let (choose, label) = file_labels(dom, el);
+            let a = fonts.shape(choose, &f.style);
+            let b = fonts.shape(&label, &f.style);
             let bw = a.width + 12.0;
             let btn = Rect::new(content.x0, content.y0, content.x0 + bw, content.y1);
             // The UA stylesheet gives file inputs `appearance: none`; the
@@ -896,7 +897,15 @@ pub fn paint(
                 Point::new(content.x0 + 6.0, y),
                 dim(text_color, disabled),
             );
+            // The label is clipped to the control.
+            list.push_clip(Shape::Rect(Rect::new(
+                btn.x1,
+                content.y0 - f.ascent,
+                content.x1.max(btn.x1),
+                content.y1 + f.descent,
+            )));
             list.text(&b, Point::new(btn.x1 + 6.0, y), dim(text_color, disabled));
+            list.pop();
         }
         Widget::Progress if native => {
             let r = content;
@@ -950,6 +959,26 @@ pub fn paint(
         Widget::Range | Widget::Color | Widget::Progress | Widget::Meter => {}
     }
     true
+}
+
+/// The button text and the label of a file input: "No file chosen", the
+/// file name, or "N files".
+pub fn file_labels(dom: &Dom, el: NodeId) -> (&'static str, String) {
+    let directory = dom.has_attribute(el, "webkitdirectory");
+    let multiple = dom.has_attribute(el, "multiple");
+    let choose = match (directory, multiple) {
+        (true, _) => "Choose Folder",
+        (false, true) => "Choose Files",
+        (false, false) => "Choose File",
+    };
+    let files = value::files(dom, el);
+    let label = match files {
+        [] if directory => "No folder chosen".to_owned(),
+        [] => "No file chosen".to_owned(),
+        [f] => f.name.clone(),
+        many => format!("{} files", many.len()),
+    };
+    (choose, label)
 }
 
 fn parse_hex(v: &str) -> Option<Color> {

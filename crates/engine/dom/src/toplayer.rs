@@ -22,6 +22,9 @@ pub(crate) struct TopLayerState {
     popovers: HashSet<NodeId>,
     /// Dialogs whose "is modal" flag is set.
     modal: HashSet<NodeId>,
+    /// The fullscreen element (<https://fullscreen.spec.whatwg.org/>; one
+    /// at a time, in the top-level document).
+    fullscreen: Option<NodeId>,
 }
 
 impl Dom {
@@ -95,6 +98,27 @@ impl Dom {
         if changed {
             self.bump_version();
         }
+    }
+
+    /// Sets the fullscreen element (`:fullscreen`); `None` leaves
+    /// fullscreen.
+    pub fn set_fullscreen_element(&mut self, el: Option<NodeId>) {
+        if self.top_layer.fullscreen != el {
+            self.top_layer.fullscreen = el;
+            self.bump_version();
+        }
+    }
+
+    /// The fullscreen element, if it is still connected.
+    pub fn fullscreen_element(&self) -> Option<NodeId> {
+        self.top_layer
+            .fullscreen
+            .filter(|&e| self.contains(e) && self.is_connected(e))
+    }
+
+    /// Whether `el` is the fullscreen element (`:fullscreen`).
+    pub fn is_fullscreen(&self, el: NodeId) -> bool {
+        self.top_layer.fullscreen == Some(el) && self.fullscreen_element().is_some()
     }
 
     /// Whether dialog `el` is modal.

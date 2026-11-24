@@ -666,6 +666,24 @@ impl Vm {
         self.roots.truncate(mark);
     }
 
+    /// Releases memory the agent can rebuild on demand: the syntax trees
+    /// kept for lazily compiled functions (all of them, or with
+    /// `only_unused` those no function was compiled from since the last
+    /// call; see [`oxide_js_bytecode::release_syntax_trees`]) and the
+    /// compiled code cache. Trees are per thread: this also releases those
+    /// of other agents on the same thread.
+    pub fn trim_memory(&mut self, only_unused: bool) -> oxide_js_bytecode::ReleasedTrees {
+        if !only_unused {
+            self.code_cache.trim();
+        }
+        oxide_js_bytecode::release_syntax_trees(only_unused)
+    }
+
+    /// See [`oxide_js_bytecode::syntax_tree_epoch`].
+    pub fn syntax_tree_epoch() -> u64 {
+        oxide_js_bytecode::syntax_tree_epoch()
+    }
+
     /// Runs a full garbage collection now. Only call at a safepoint (no
     /// unrooted handles in Rust locals).
     pub fn collect_garbage(&mut self) {

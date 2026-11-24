@@ -1759,6 +1759,7 @@ pub mod activation {
                     InputType::Submit | InputType::Image => "submit",
                     InputType::Reset => "reset",
                     InputType::Checkbox | InputType::Radio => "toggle",
+                    InputType::File => "file",
                     _ => "",
                 },
                 "button" => match ftypes::button_type(d, el) {
@@ -1827,6 +1828,14 @@ pub mod activation {
                 return Ok(());
             }
             Some("user-link") => return Ok(()),
+            // https://html.spec.whatwg.org/multipage/input.html#file-upload-state-(type=file)
+            // (the activation behaviour shows the picker).
+            Some("file") => {
+                if !disabled {
+                    crate::browser::show_file_picker(vm, el);
+                }
+                return Ok(());
+            }
             _ => {}
         }
         let changed = with_dom(vm, |d| {
@@ -1947,7 +1956,8 @@ fn n_validity(vm: &mut Vm, c: &oxide_js::vm::CallCtx<'_>) -> JsResult<Value> {
 }
 
 /// `N.formEntries(form, submitter)`: the entry list as `[name, value]`
-/// pairs (flattened).
+/// pairs (flattened); a file entry's value is `[filename, type,
+/// ArrayBuffer]`.
 fn n_form_entries(vm: &mut Vm, c: &oxide_js::vm::CallCtx<'_>) -> JsResult<Value> {
     let Some(form) = node_arg(vm, &c.arg(0)) else {
         return Ok(Value::Object(vm.new_array(Vec::new())));
@@ -1957,7 +1967,16 @@ fn n_form_entries(vm: &mut Vm, c: &oxide_js::vm::CallCtx<'_>) -> JsResult<Value>
     let mut flat = Vec::with_capacity(list.len() * 2);
     for e in list {
         flat.push(Value::str(&e.name));
-        flat.push(Value::str(&e.value));
+        match e.file {
+            // A file entry: `[filename, type, ArrayBuffer]` (the prelude
+            // makes a `File` of it).
+            Some(f) => {
+                let buf = crate::workers::clone::new_array_buffer(vm, f.data.to_vec());
+                let rec = vm.new_array(vec![Value::str(&e.value), Value::str(&f.mime), buf]);
+                flat.push(Value::Object(rec));
+            }
+            None => flat.push(Value::str(&e.value)),
+        }
     }
     Ok(Value::Object(vm.new_array(flat)))
 }
@@ -1989,7 +2008,11 @@ fn n_multipart(vm: &mut Vm, c: &oxide_js::vm::CallCtx<'_>) -> JsResult<Value> {
         let v = vm.get(arr, &oxide_js::vm::PropertyKey::from((i + 1) as u32), &this)?;
         let n = vm.to_string(&n)?.to_rust_string();
         let v = vm.to_string(&v)?.to_rust_string();
-        entries.push(submit::Entry { name: n, value: v });
+        entries.push(submit::Entry {
+            name: n,
+            value: v,
+            file: None,
+        });
         i += 2;
     }
     let b = submit::new_boundary();

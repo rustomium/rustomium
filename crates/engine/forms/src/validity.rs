@@ -124,7 +124,7 @@ pub fn validity(dom: &Dom, el: NodeId) -> Validity {
                     InputType::Radio => {
                         !value::radio_group(dom, el).iter().any(|&r| checked(dom, r))
                     }
-                    InputType::File => true,
+                    InputType::File => value::files(dom, el).is_empty(),
                     _ => val.is_empty(),
                 };
             }

@@ -1,0 +1,171 @@
+//! Page requests that need the browser (see `rustomium_bindings::browser`):
+//! the file chooser of `<input type=file>`, permission prompts and the
+//! permission store's decisions, fullscreen, printing, notifications, the
+//! popup blocker's reports, files dropped on the page, and HTTP
+//! authentication challenges of top-level navigations.
+//!
+//! The renderer forwards; the browser decides (it checks user activation,
+//! the tab's committed origin and its own permission store) and reads the
+//! files the user picked: this process never opens files itself.
+
+use std::sync::Arc;
+
+use rustomium_bindings::browser::{BrowserReply, BrowserRequest};
+use rustomium_dom::forms::SelectedFile;
+use rustomium_net::ResponseHead;
+
+use super::Renderer;
+use crate::protocol::{
+    ChosenFile, FromRenderer, NavigationId, PageReply, PageRequest, PermissionEntry, ToRenderer,
+};
+
+fn selected(files: Vec<ChosenFile>) -> Vec<SelectedFile> {
+    files
+        .into_iter()
+        .map(|f| SelectedFile {
+            name: f.name,
+            mime: f.mime,
+            last_modified_ms: f.last_modified_ms,
+            relative_path: f.relative_path,
+            data: Arc::from(f.data),
+        })
+        .collect()
+}
+
+fn to_protocol(request: BrowserRequest) -> PageRequest {
+    match request {
+        BrowserRequest::ChooseFiles {
+            accept,
+            multiple,
+            directory,
+        } => PageRequest::ChooseFiles {
+            accept,
+            multiple,
+            directory,
+        },
+        BrowserRequest::Permission { name, origin } => PageRequest::Permission { name, origin },
+        BrowserRequest::Fullscreen { enter } => PageRequest::Fullscreen { enter },
+        BrowserRequest::Print => PageRequest::Print,
+        BrowserRequest::Notification {
+            origin,
+            title,
+            body,
+        } => PageRequest::Notification {
+            origin,
+            title,
+            body,
+        },
+    }
+}
+
+impl Renderer {
+    /// Sends the page's queued browser requests and popup blocker reports.
+    pub(super) fn send_page_requests(&mut self) {
+        let Some(doc) = self.doc.as_ref() else { return };
+        let (requests, popups) = {
+            let mut out = doc.outbox.borrow_mut();
+            (
+                std::mem::take(&mut out.browser_requests),
+                std::mem::take(&mut out.popups_blocked),
+            )
+        };
+        if requests.is_empty() && popups.is_empty() {
+            return;
+        }
+        let url = doc.url.href();
+        for (id, request) in requests {
+            self.send(FromRenderer::PageRequest {
+                id,
+                request: to_protocol(request),
+                url: url.clone(),
+            });
+        }
+        for url in popups {
+            self.send(FromRenderer::PopupBlocked { url });
+        }
+    }
+
+    /// Handles the browser's page request messages ([`ToRenderer::PageReply`],
+    /// [`ToRenderer::Permissions`], [`ToRenderer::DropFiles`]); gives other
+    /// messages back.
+    pub(super) fn page_message(&mut self, msg: ToRenderer) -> Option<ToRenderer> {
+        match msg {
+            ToRenderer::PageReply { id, reply } => {
+                let reply = match reply {
+                    PageReply::Files(files) => BrowserReply::Files(selected(files)),
+                    PageReply::Permission(s) => BrowserReply::Permission(s),
+                    PageReply::Fullscreen(b) => BrowserReply::Fullscreen(b),
+                    PageReply::Done => BrowserReply::Done,
+                };
+                self.deliver_reply(id, reply);
+            }
+            ToRenderer::Permissions(list) => {
+                crate::view::set_permissions(
+                    list.into_iter()
+                        .map(
+                            |PermissionEntry {
+                                 origin,
+                                 name,
+                                 state,
+                             }| (origin, name, state),
+                        )
+                        .collect(),
+                );
+                if let Some(doc) = self.doc.as_mut() {
+                    doc.with_page(|p| p.call_hook("permissionsChanged", &[]));
+                    doc.after_script();
+                }
+                self.process_outbox();
+            }
+            ToRenderer::PrintMedia(print) => {
+                rustomium_style::media::set_print_media(print);
+                if let Some(doc) = self.doc.as_mut() {
+                    doc.dirty = true;
+                }
+            }
+            ToRenderer::DropFiles { x, y, files } => {
+                if let Some(target) = self.element_at(x, y) {
+                    self.deliver_reply(0, BrowserReply::DropFiles(target, selected(files)));
+                }
+            }
+            other => return Some(other),
+        }
+        None
+    }
+
+    fn deliver_reply(&mut self, id: u64, reply: BrowserReply) {
+        if let Some(doc) = self.doc.as_mut() {
+            doc.with_page(|p| p.deliver_browser_reply(id, reply));
+            doc.dirty = true;
+            doc.after_script();
+        }
+        self.process_outbox();
+    }
+
+    /// A `401` response to top-level navigation `id`: report its
+    /// `WWW-Authenticate` challenge so the browser can ask for credentials.
+    pub(super) fn report_auth_challenge(&self, id: NavigationId, head: &ResponseHead) {
+        if head.status != 401 {
+            return;
+        }
+        let challenge: Vec<String> = head
+            .headers
+            .iter()
+            .filter(|(n, _)| n.eq_ignore_ascii_case("www-authenticate"))
+            .map(|(_, v)| String::from_utf8_lossy(v).into_owned())
+            .collect();
+        if challenge.is_empty() {
+            return;
+        }
+        let mut challenge = challenge.join(", ");
+        if challenge.len() > 8192 {
+            return;
+        }
+        challenge.retain(|c| c != '\r' && c != '\n');
+        self.send(FromRenderer::AuthRequired {
+            id,
+            url: head.url().to_owned(),
+            challenge,
+        });
+    }
+}

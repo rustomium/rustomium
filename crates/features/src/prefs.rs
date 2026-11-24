@@ -4,6 +4,7 @@
 //! out (they are dropped); a damaged file is replaced by defaults. Private
 //! sessions read the profile's preferences but never write them.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -39,7 +40,15 @@ pub struct Values {
     /// Compile hot page JavaScript to machine code with the baseline JIT
     /// (`None`: yes). `--jit` / `--no-jit` override it for one run.
     pub javascript_jit: Option<bool>,
+    /// Site permissions: origin → permission name (`notifications`,
+    /// `popups`) → `granted` or `denied`. Undecided permissions are absent
+    /// (a request prompts).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub site_permissions: BTreeMap<String, BTreeMap<String, String>>,
 }
+
+/// Permissions a site can be asked for (and that site settings list).
+pub const PERMISSION_NAMES: &[&str] = &["notifications", "popups"];
 
 /// Default HTTP disk cache size in MiB.
 pub const DEFAULT_CACHE_MB: u64 = 512;
@@ -69,6 +78,57 @@ impl Values {
     /// Whether page JavaScript may use the baseline JIT.
     pub fn javascript_jit(&self) -> bool {
         self.javascript_jit.unwrap_or(true)
+    }
+
+    /// The stored decision on permission `name` for `origin` (`granted`
+    /// or `denied`), if any.
+    pub fn permission(&self, origin: &str, name: &str) -> Option<&str> {
+        self.site_permissions
+            .get(origin)?
+            .get(name)
+            .map(String::as_str)
+    }
+
+    /// Stores (or with `None` forgets) a decision. Only known permissions
+    /// of `http(s)` origins and the states `granted` / `denied` are kept.
+    pub fn set_permission(&mut self, origin: &str, name: &str, state: Option<&str>) {
+        let valid_origin = (origin.starts_with("https://") || origin.starts_with("http://"))
+            && origin.len() <= 2048;
+        if !valid_origin || !PERMISSION_NAMES.contains(&name) {
+            return;
+        }
+        match state {
+            Some(s @ ("granted" | "denied")) => {
+                self.site_permissions
+                    .entry(origin.to_owned())
+                    .or_default()
+                    .insert(name.to_owned(), s.to_owned());
+            }
+            _ => {
+                if let Some(m) = self.site_permissions.get_mut(origin) {
+                    m.remove(name);
+                    if m.is_empty() {
+                        self.site_permissions.remove(origin);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Forgets every decision for `origin` (site settings' Reset).
+    pub fn reset_permissions(&mut self, origin: &str) {
+        self.site_permissions.remove(origin);
+    }
+
+    /// Every decision as (origin, name, state), sorted.
+    pub fn permission_entries(&self) -> Vec<(String, String, String)> {
+        self.site_permissions
+            .iter()
+            .flat_map(|(o, m)| {
+                m.iter()
+                    .map(move |(n, s)| (o.clone(), n.clone(), s.clone()))
+            })
+            .collect()
     }
 }
 
@@ -189,6 +249,48 @@ mod tests {
         // Clamped to the allowed range.
         assert_eq!(p.values.cache_bytes(), 16 * 1024 * 1024);
         assert!(!p.values.offer_save_passwords());
+    }
+
+    #[test]
+    fn site_permissions_persist_and_reset() {
+        let dir = crate::test_dir("prefs-permissions");
+        let path = dir.join("Preferences");
+        let mut p = Prefs::load(Some(path.clone()), true);
+        assert_eq!(
+            p.values.permission("https://a.example", "notifications"),
+            None
+        );
+        p.values
+            .set_permission("https://a.example", "notifications", Some("granted"));
+        p.values
+            .set_permission("https://a.example", "popups", Some("denied"));
+        p.values
+            .set_permission("https://b.example", "popups", Some("granted"));
+        // Unknown permissions, states and non-HTTP origins are ignored.
+        p.values
+            .set_permission("https://a.example", "camera", Some("granted"));
+        p.values
+            .set_permission("https://a.example", "popups", Some("maybe"));
+        p.values.set_permission("null", "popups", Some("granted"));
+        p.save().unwrap();
+        let mut p = Prefs::load(Some(path.clone()), true);
+        assert_eq!(
+            p.values.permission("https://a.example", "notifications"),
+            Some("granted")
+        );
+        assert_eq!(p.values.permission("https://a.example", "popups"), None);
+        assert_eq!(p.values.permission_entries().len(), 2);
+        p.values.reset_permissions("https://a.example");
+        assert_eq!(
+            p.values.permission_entries(),
+            vec![(
+                "https://b.example".to_owned(),
+                "popups".to_owned(),
+                "granted".to_owned()
+            )]
+        );
+        p.values.set_permission("https://b.example", "popups", None);
+        assert!(p.values.site_permissions.is_empty());
     }
 
     #[test]

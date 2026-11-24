@@ -757,6 +757,27 @@ pub struct CodeBlock {
 }
 
 impl CodeBlock {
+    /// Approximate bytes this code block owns out of line: instructions,
+    /// constants, handlers, inline caches and source positions. Nested
+    /// functions, the source text and a lazy stub's syntax tree are not
+    /// counted (they are shared; see [`CodeBlock::lazy_unit`]).
+    pub fn heap_bytes(&self) -> usize {
+        use std::mem::size_of;
+        self.insns.capacity() * size_of::<Insn>()
+            + self.consts.capacity() * size_of::<Constant>()
+            + self.handlers.capacity() * size_of::<Handler>()
+            + self.ics.len() * size_of::<InlineCache>()
+            + self.positions.len() * size_of::<(u32, u32)>()
+            + self.lazy.as_ref().map_or(0, |_| 64)
+    }
+
+    /// For a lazily compiled stub: an identity of the shared syntax tree
+    /// it compiles from, that tree's approximate size in bytes, and the
+    /// compiled body once it exists.
+    pub fn lazy_unit(&self) -> Option<(usize, usize, Option<Rc<CodeBlock>>)> {
+        self.lazy.as_ref().map(|l| l.unit_info())
+    }
+
     /// Byte offset in `source` of the instruction at `pc` (the function's
     /// start when no position was recorded).
     pub fn position_at(&self, pc: usize) -> u32 {

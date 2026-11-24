@@ -111,7 +111,8 @@ fn navigator_and_performance() {
             "mark a 1",
             "measure true",
             "0",
-            "perm prompt",
+            // No embedder: every permission is denied.
+            "perm denied",
         ]
     );
 }

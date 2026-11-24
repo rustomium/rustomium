@@ -51,7 +51,8 @@ commands:
   startup     cold/warm start to first frame (headless and windowed), both browsers
   pageload    first paint / load / time to screenshot over the offline page corpus
   js          Speedometer 3.1, JetStream 2.2, MotionMark 1.3.2 (downloaded into target/bench/suites)
-  memory      working set of the process tree: empty browser and 10 pages
+  memory      working set and private memory of the process tree: empty browser and 10 pages
+              (or the --page pages, heavy ones included), with each renderer's breakdown
   render      screenshots in both browsers, pixel diff + SSIM, gallery, WPT reftest subset
   jsspeed     JS suites that complete on an interpreter (SunSpider 1.0.2, JetStream 2.2 subtests,
               our microbenchmarks), test by test: oxjs (engine only), rustOmium (web view), Chrome
@@ -79,7 +80,7 @@ options:
   --compare <exe>     loadtime: also measure this rustomium binary (interleaved); repeatable;
                       <exe>@NAME=VALUE sets environment variables (empty <exe>: the current one)
   --latency <ms>      loadtime: delay every response of the local server by this much
-  --page <id>         loadtime: only this corpus page; repeatable
+  --page <id>         loadtime, memory: only this corpus page (e.g. ansa); repeatable
   --log-dir <dir>     loadtime: keep each run's stderr in <dir>/<page>-<binary>-<run>.log
 ";
 
@@ -929,11 +930,40 @@ impl Bench {
 
     fn memory(&mut self) -> Value {
         eprintln!("xtask bench: memory");
-        let (pages, _) = self.corpus(true);
-        let urls: Vec<String> = pages.iter().take(10).map(|p| self.url(&p.2)).collect();
+        let (ids, urls) = if self.opts.pages.is_empty() {
+            let (pages, _) = self.corpus(true);
+            let urls: Vec<String> = pages.iter().take(10).map(|p| self.url(&p.2)).collect();
+            let ids: Vec<String> = pages.iter().take(10).map(|p| p.0.clone()).collect();
+            (ids, urls)
+        } else {
+            // Named pages, the heavy ones included (recorded on first use).
+            let dir = self.dir.join("corpus");
+            let all: Vec<corpus::RealPage> = corpus::REAL_PAGES
+                .iter()
+                .chain(corpus::HEAVY_PAGES)
+                .filter(|p| self.opts.pages.iter().any(|f| f == p.id))
+                .copied()
+                .collect();
+            let recorded = corpus::record_all(&dir, &all, self.opts.rerecord);
+            let ok: Vec<&corpus::RealPage> = all
+                .iter()
+                .zip(&recorded)
+                .filter(|(_, r)| r.ok)
+                .map(|(p, _)| p)
+                .collect();
+            (
+                ok.iter().map(|p| p.id.to_owned()).collect(),
+                ok.iter()
+                    .map(|p| self.url(&format!("corpus/{}/index.html", p.id)))
+                    .collect(),
+            )
+        };
+        if urls.is_empty() {
+            return json!({ "error": "no page recorded" });
+        }
         let mut out = json!({
-            "method": "Sum over the browser process and all its descendants (Windows: Win32_Process WorkingSetSize and PeakWorkingSetSize via CIM; Linux: VmRSS/VmHWM), taken after loading settled. 'peak' sums each process's own high-water mark. rustOmium: headless `--screenshot` of about:blank (empty) or of the first page plus `--bench-tab` for the others (one renderer process per page plus the network process), held alive with `--bench-hold`. Chrome: headless, a new profile, one tab per page.",
-            "pages": pages.iter().take(10).map(|p| p.0.clone()).collect::<Vec<_>>(),
+            "method": format!("Sum over the browser process and all its descendants (Windows: Win32_Process WorkingSetSize, PeakWorkingSetSize and PrivatePageCount via CIM; Linux: VmRSS/VmHWM/RssAnon), taken {MEMORY_SETTLE_S} s after loading (after the renderers' post-load memory trim). 'peak' sums each process's own high-water mark. rustOmium: headless `--screenshot` of about:blank (empty) or of the first page plus `--bench-tab` for the others (one renderer process per page plus the network process), held alive with `--bench-hold`; each renderer prints its estimated breakdown (RUSTOMIUM_MEM_STATS: script heap by kind, syntax trees, code, shapes, strings, DOM, decoded images) when its page completes and when it shuts down after the hold. Chrome: headless, a new profile, one tab per page."),
+            "pages": ids,
         });
         out["rustomium_empty"] = self.rustomium_memory(&["about:blank".to_owned()]);
         out["rustomium_pages"] = self.rustomium_memory(&urls);
@@ -950,13 +980,9 @@ impl Bench {
         let mut cmd = Command::new(&self.rustomium);
         cmd.arg("--screenshot")
             .arg(self.dir.join("shots").join("mem.png"))
-            .args([
-                "--content-only",
-                "--timeout",
-                "30000",
-                "--bench-hold",
-                "6000",
-            ]);
+            .args(["--content-only", "--timeout", "30000", "--bench-hold"])
+            .arg((MEMORY_SETTLE_S * 1000 + 4000).to_string())
+            .env("RUSTOMIUM_MEM_STATS", "1");
         for u in &urls[1..] {
             cmd.args(["--bench-tab", u]);
         }
@@ -983,14 +1009,19 @@ impl Bench {
                 break;
             }
         }
-        let result = match held {
+        let mut result = match held {
             None => json!({ "error": "did not reach the hold point" }),
             Some(h) => {
-                std::thread::sleep(Duration::from_secs(2));
+                std::thread::sleep(Duration::from_secs(MEMORY_SETTLE_S));
                 mem_json(proc::snapshot_tree(child.id()), Some(h))
             }
         };
         proc::wait_or_kill(&mut child, Duration::from_secs(30));
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        let breakdown = parse_mem_stats(&text);
+        if !breakdown.is_empty() {
+            result["renderers"] = Value::Array(breakdown);
+        }
         result
     }
 
@@ -1504,11 +1535,39 @@ pub(crate) fn build_release(command: &str, args: &[String]) -> Option<ExitCode> 
     })
 }
 
+/// Seconds between the last page load and the memory snapshot: renderers
+/// trim memory 10 s after their load completes.
+const MEMORY_SETTLE_S: u64 = 12;
+
+/// The breakdowns renderers printed (`rustomium-mem-stats {json}` lines of
+/// `RUSTOMIUM_MEM_STATS`): per page, the last one before the final garbage
+/// collection (printed at shutdown, after the hold; else at load).
+fn parse_mem_stats(stderr: &str) -> Vec<Value> {
+    let mut by_url: Vec<(String, Value)> = Vec::new();
+    for line in stderr.lines() {
+        let Some(j) = line.strip_prefix("rustomium-mem-stats ") else {
+            continue;
+        };
+        let Ok(v) = serde_json::from_str::<Value>(j) else {
+            continue;
+        };
+        if v["reason"] == "shutdown-after-gc" {
+            continue;
+        }
+        let url = v["url"].as_str().unwrap_or_default().to_owned();
+        match by_url.iter_mut().find(|(u, _)| *u == url) {
+            Some(e) => e.1 = v,
+            None => by_url.push((url, v)),
+        }
+    }
+    by_url.into_iter().map(|(_, v)| v).collect()
+}
+
 fn mem_json(snap: Result<proc::MemSnapshot, String>, extra: Option<Value>) -> Value {
     match snap {
         Ok(s) => {
             let mb = |b: u64| round(b as f64 / (1024.0 * 1024.0));
-            let mut v = json!({ "processes": s.processes, "working_set_mb": mb(s.working_set), "peak_working_set_mb": mb(s.peak_working_set) });
+            let mut v = json!({ "processes": s.processes, "working_set_mb": mb(s.working_set), "peak_working_set_mb": mb(s.peak_working_set), "private_mb": mb(s.private) });
             if let Some(Value::Object(e)) = extra {
                 for (k, x) in e {
                     v[k] = x;
@@ -2059,6 +2118,40 @@ fn report_markdown(r: &Value) -> String {
                 f(&m[b]["peak_working_set_mb"]),
             );
         }
+        let _ = writeln!(
+            s,
+            "\nrustOmium private memory: empty {} MB, pages {} MB.\n",
+            f(&m["rustomium_empty"]["private_mb"]),
+            f(&m["rustomium_pages"]["private_mb"])
+        );
+        let renderers = m["rustomium_pages"]["renderers"].as_array();
+        if renderers.is_some_and(|r| !r.is_empty()) {
+            s.push_str("### Renderer breakdown (estimates, MB)\n\n| Page | JS total | cell table | objects | code | syntax trees | shapes | strings | DOM nodes | images |\n|---|---|---|---|---|---|---|---|---|---|\n");
+            let mb = |v: &Value| {
+                v.as_f64()
+                    .map_or("-".to_owned(), |b| format!("{:.1}", b / 1048576.0))
+            };
+            for r in renderers.into_iter().flatten() {
+                let js = &r["js"];
+                let objects: f64 = js["kinds"].as_object().map_or(0.0, |k| {
+                    k.values().filter_map(|v| v["bytes"].as_f64()).sum()
+                });
+                let _ = writeln!(
+                    s,
+                    "| {} | {} | {} | {:.1} | {} | {} | {} | {} | {} | {} |",
+                    r["url"].as_str().unwrap_or_default(),
+                    mb(&js["total"]),
+                    mb(&js["table_bytes"]),
+                    objects / 1048576.0,
+                    mb(&js["code"]["bytes"]),
+                    mb(&js["syntax_trees"]["bytes"]),
+                    mb(&js["shapes"]["bytes"]),
+                    mb(&js["strings"]["bytes"]),
+                    f(&r["dom_nodes"]),
+                    mb(&r["images"]["bytes"]),
+                );
+            }
+        }
         let _ = writeln!(s, "\n{}\n", m["method"].as_str().unwrap_or_default());
     }
     if let Some(rd) = r.get("render") {
@@ -2170,6 +2263,19 @@ fn gallery_html(rows: &[Value], env: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn parses_renderer_memory_breakdowns() {
+        let log = "noise\n\
+            rustomium-mem-stats {\"reason\":\"complete\",\"url\":\"a\",\"dom_nodes\":1}\n\
+            rustomium-mem-stats {\"reason\":\"complete\",\"url\":\"b\",\"dom_nodes\":2}\n\
+            rustomium-mem-stats {\"reason\":\"shutdown\",\"url\":\"a\",\"dom_nodes\":3}\n\
+            rustomium-mem-stats {\"reason\":\"shutdown-after-gc\",\"url\":\"a\",\"dom_nodes\":4}\n";
+        let v = super::parse_mem_stats(log);
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0]["dom_nodes"], 3);
+        assert_eq!(v[1]["dom_nodes"], 2);
+    }
+
     use super::*;
 
     #[test]

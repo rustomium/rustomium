@@ -155,6 +155,24 @@ fn wait_gone(renderer: &RendererHandle) -> bool {
     false
 }
 
+/// A renderer that reaches the sandbox's memory limit is reported as out
+/// of memory (the crash page says so), not as an anonymous crash.
+#[cfg(windows)]
+#[test]
+fn out_of_memory_is_reported() {
+    let launcher = OsProcessLauncher::new(exe()).env("RUSTOMIUM_TEST_RENDERER_OOM", "1");
+    let net = NetClient::launch(&OsProcessLauncher::new(exe()), NetConfig::default())
+        .expect("network process");
+    let renderer = spawn_site_renderer(&launcher, &net, SiteLock::Opaque, options(), None).unwrap();
+    assert!(wait_gone(&renderer));
+    let reason = renderer
+        .exit_reason(Duration::from_secs(10))
+        .expect("exited");
+    assert!(reason.starts_with(rustomium_ipc::OUT_OF_MEMORY), "{reason}");
+    renderer.shutdown();
+    net.shutdown();
+}
+
 #[test]
 fn crashes_and_lock_violations_end_the_renderer() {
     let launcher = OsProcessLauncher::new(exe());

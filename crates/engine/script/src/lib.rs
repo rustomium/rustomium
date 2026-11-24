@@ -78,7 +78,16 @@ pub use rustomium_bindings::{
 use rustomium_dom::{Dom, NodeId};
 
 pub use loader::FetchId;
+/// A counter of the syntax trees built for lazily compiled functions on
+/// this thread (see [`Page::trim_memory`]): unchanged since a trim that
+/// kept no tree means none is held.
+pub fn syntax_tree_epoch() -> u64 {
+    oxide_js::vm::vm::Vm::syntax_tree_epoch()
+}
+
 use loader::Shared;
+/// Estimated memory of a page's script heap (see [`Page::memory_report`]).
+pub use oxide_js::vm::memreport::MemoryReport as JsMemoryReport;
 
 /// Set when the baseline JIT is turned off for this process (see
 /// [`set_jit_enabled`]).
@@ -502,6 +511,12 @@ impl Page {
     /// The document.
     pub fn document(&self) -> NodeId {
         self.shared.document
+    }
+
+    /// Estimates what the page's script heap holds (walks the heap; for
+    /// diagnostics).
+    pub fn memory_report(&self) -> JsMemoryReport {
+        self.rt.vm().memory_report()
     }
 
     /// The JS runtime.
@@ -1050,6 +1065,23 @@ impl Page {
         });
     }
 
+    /// Delivers the browser's answer to a page request (file chooser,
+    /// permission prompt, fullscreen; see `rustomium_bindings::browser`),
+    /// or with `id` 0 an event the browser started.
+    pub fn deliver_browser_reply(
+        &mut self,
+        id: u64,
+        reply: rustomium_bindings::browser::BrowserReply,
+    ) {
+        let mut reply = Some(reply);
+        self.guard(|vm, s| {
+            if let Some(r) = reply.take() {
+                rustomium_bindings::browser::deliver_browser_reply(vm, id, r);
+            }
+            loader::microtask_checkpoint(vm, s)
+        });
+    }
+
     /// Navigates the nested browsing context of the frame element `frame`
     /// to `url` (relative to the frame's document), e.g. for a link inside
     /// the frame or one whose `target` names it.
@@ -1168,6 +1200,20 @@ impl Page {
         // The live count includes the cells allocated since the last
         // collection: this compares them with the cells that survived it.
         vm.heap_allocated_since_gc() * 2 >= vm.heap_live()
+    }
+
+    /// Gives back memory the page can rebuild on demand. `full` (a page
+    /// that became hidden, or went idle after loading): a full garbage
+    /// collection, then every syntax tree kept for lazily compiled
+    /// functions and the compiled code cache are released. Otherwise only
+    /// the trees no function was compiled from since the previous call.
+    /// Returns the approximate bytes of syntax trees released and the
+    /// number of trees kept.
+    pub fn trim_memory(&mut self, full: bool) -> (usize, usize) {
+        if full {
+            self.collect_garbage();
+        }
+        self.rt.trim_memory(!full)
     }
 
     /// Runs a garbage collection that may also reclaim DOM nodes.

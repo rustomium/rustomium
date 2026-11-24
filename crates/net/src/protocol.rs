@@ -382,6 +382,22 @@ pub enum ToNetwork {
         /// The cookie string.
         cookie: String,
     },
+    /// HTTP authentication credentials for `origin` and `realm`, for the
+    /// session (the user signed in at the browser's prompt; see
+    /// [`crate::auth`]). Control connection only.
+    SetHttpAuth {
+        /// The origin (ASCII serialization).
+        origin: String,
+        /// The realm of the challenge.
+        realm: String,
+        /// The username.
+        username: String,
+        /// The password.
+        password: String,
+    },
+    /// Forgets every HTTP authentication credential (clearing browsing
+    /// data). Control connection only.
+    ClearHttpAuth,
 }
 
 /// Longest cookie string a script may write (name, value and attributes;
@@ -707,7 +723,21 @@ impl Validate for ToNetwork {
             | ToNetwork::ClearCookies { .. }
             | ToNetwork::FlushCookies
             | ToNetwork::EnableHttpCache { .. }
-            | ToNetwork::ClearHttpCache { .. } => Ok(()),
+            | ToNetwork::ClearHttpCache { .. }
+            | ToNetwork::ClearHttpAuth => Ok(()),
+            ToNetwork::SetHttpAuth {
+                origin,
+                realm,
+                username,
+                password,
+            } => check(
+                origin.len() <= 2048
+                    && realm.len() <= 4096
+                    && username.len() <= 4096
+                    && password.len() <= 4096
+                    && (origin.starts_with("http://") || origin.starts_with("https://")),
+                "bad HTTP credentials",
+            ),
             ToNetwork::HttpCacheEntry { entry, .. } => check(
                 entry.as_ref().is_none_or(|e| e.is_sane()),
                 "bad cache entry",

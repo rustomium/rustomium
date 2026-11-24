@@ -26,6 +26,8 @@ hyper-util = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
 rustls-platform-verifier = { workspace = true, optional = true }
 ruzstd = { workspace = true, optional = true }
+# SHA-256 for HTTP Digest authentication (ring is already rustls' provider).
+ring = { workspace = true, optional = true }
 serde.workspace = true
 tokio.workspace = true
 
@@ -45,6 +47,7 @@ http = [
     "dep:rustls",
     "dep:rustls-platform-verifier",
     "dep:ruzstd",
+    "dep:ring",
 ]
 
 [dev-dependencies]

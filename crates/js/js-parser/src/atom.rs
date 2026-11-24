@@ -115,6 +115,14 @@ pub struct Interner {
     strings: Vec<Rc<[u16]>>,
 }
 
+impl Interner {
+    /// Approximate bytes held by the interned strings and the table.
+    pub fn heap_bytes(&self) -> usize {
+        let strings: usize = self.strings.iter().map(|s| 16 + s.len() * 2).sum();
+        strings + self.strings.capacity() * 16 + self.map.capacity() * 24
+    }
+}
+
 impl fmt::Debug for Interner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Interner")

@@ -119,6 +119,8 @@ pub enum MenuCommand {
     Passwords,
     /// Save page as (Ctrl+S).
     SavePage,
+    /// Print to PDF (Ctrl+P).
+    Print,
     /// Settings.
     Settings,
 }
@@ -131,6 +133,7 @@ const MENU: &[(MenuCommand, &str, &str)] = &[
     (MenuCommand::Bookmarks, "Bookmarks", ""),
     (MenuCommand::Passwords, "Passwords", ""),
     (MenuCommand::SavePage, "Save page as…", "Ctrl+S"),
+    (MenuCommand::Print, "Print to PDF…", "Ctrl+P"),
     (MenuCommand::Settings, "Settings", ""),
 ];
 
@@ -178,7 +181,7 @@ pub struct TextButton {
 }
 
 impl TextButton {
-    fn new(text: &str, primary: bool) -> Self {
+    pub(super) fn new(text: &str, primary: bool) -> Self {
         Self {
             text: text.to_owned(),
             primary,
@@ -399,6 +402,9 @@ pub(super) struct Overlays {
     menu_bubble: WidgetId,
     menu_rows: Vec<(WidgetId, MenuCommand)>,
     open: Option<Popup>,
+    /// The page request prompt and the pop-ups blocked button
+    /// (prompt.rs).
+    pub(super) prompt: super::prompt::PromptState,
 }
 
 fn anchor(ui: &mut Ui, content: WidgetId) -> WidgetId {
@@ -411,7 +417,7 @@ fn anchor(ui: &mut Ui, content: WidgetId) -> WidgetId {
     )
 }
 
-fn hidden_bubble(ui: &mut Ui, parent: WidgetId, width: f32) -> WidgetId {
+pub(super) fn hidden_bubble(ui: &mut Ui, parent: WidgetId, width: f32) -> WidgetId {
     let id = ui.add(
         parent,
         Bubble,
@@ -449,6 +455,8 @@ impl Overlays {
         let autofill_bubble = hidden_bubble(ui, a, 280.0);
         let a = anchor(ui, content);
         let menu_bubble = hidden_bubble(ui, a, MENU_WIDTH);
+        let a = anchor(ui, content);
+        let prompt = super::prompt::PromptState::new(ui, toolbar, a, button_size);
         Overlays {
             downloads_button,
             downloads_bubble,
@@ -466,6 +474,7 @@ impl Overlays {
             menu_bubble,
             menu_rows: Vec::new(),
             open: None,
+            prompt,
         }
     }
 
@@ -478,7 +487,7 @@ impl Overlays {
     }
 }
 
-fn set_visible(ui: &mut Ui, id: WidgetId, visible: bool) {
+pub(super) fn set_visible(ui: &mut Ui, id: WidgetId, visible: bool) {
     if let Some(s) = ui.style_mut(id)
         && s.visible != visible
     {
@@ -487,7 +496,7 @@ fn set_visible(ui: &mut Ui, id: WidgetId, visible: bool) {
     }
 }
 
-fn set_height(ui: &mut Ui, id: WidgetId, height: f32) {
+pub(super) fn set_height(ui: &mut Ui, id: WidgetId, height: f32) {
     if let Some(s) = ui.style_mut(id) {
         s.height = Length::Fixed(height);
     }
@@ -521,6 +530,11 @@ impl BrowserShell {
     /// Whether the "Save password?" bubble is shown.
     pub fn password_prompt_open(&self) -> bool {
         self.overlays.password.is_some()
+    }
+
+    /// The "Save password?" bubble.
+    pub(super) fn password_bubble(&self) -> WidgetId {
+        self.overlays.password_bubble
     }
 
     /// Whether the sign-in dropdown is shown.
@@ -998,10 +1012,14 @@ impl BrowserShell {
             let id = self.overlays.password_bubble;
             place(&mut self.ui, id, omnibox.x0 - content.x0, 4.0);
         }
+        self.position_prompt(content.x0, content.width());
     }
 
     /// Handles a click on an overlay widget; `true` if it was one.
     pub(super) fn overlay_click(&mut self, source: WidgetId) -> bool {
+        if self.prompt_click(source) {
+            return true;
+        }
         if source == self.overlays.downloads_button {
             self.toggle_downloads_bubble();
             return true;
@@ -1092,7 +1110,7 @@ impl BrowserShell {
         let Some(hit) = self.ui.hit_test(pos) else {
             return false;
         };
-        let mut bubbles = vec![self.overlays.password_bubble];
+        let mut bubbles = vec![self.overlays.password_bubble, self.overlays.prompt.bubble()];
         if let Some(open) = self.overlays.open {
             bubbles.push(self.overlays.bubble_of(open));
         }
@@ -1105,6 +1123,9 @@ impl BrowserShell {
     pub(super) fn overlay_key(&mut self, key: &KeyEvent) -> bool {
         if key.key != Key::Named(NamedKey::Escape) {
             return false;
+        }
+        if self.overlays.open.is_none() && self.overlays.prompt.is_open() {
+            return self.prompt_key(key);
         }
         if self.overlays.open.is_some() {
             self.close_popups();

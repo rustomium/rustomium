@@ -124,6 +124,10 @@ impl fmt::Display for LaunchError {
 
 impl std::error::Error for LaunchError {}
 
+/// How [`ChildExit::Crashed`] reasons start when the child ran out of
+/// memory (Windows: its job object reported the process memory limit).
+pub const OUT_OF_MEMORY: &str = "out of memory";
+
 /// How a child process ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChildExit {
@@ -221,6 +225,15 @@ impl<ToChild, FromChild> ChildProcess<ToChild, FromChild> {
         match &self.handle {
             ChildHandle::Os(c) => Killer(Some(c.clone())),
             ChildHandle::Thread(_) => Killer(None),
+        }
+    }
+
+    /// How the child ended, waiting at most `wait` for it to exit (`None`:
+    /// still running, or an in-process child).
+    pub fn exit_status(&self, wait: Duration) -> Option<ChildExit> {
+        match &self.handle {
+            ChildHandle::Os(c) => c.wait_timeout(Some(wait)),
+            ChildHandle::Thread(_) => None,
         }
     }
 

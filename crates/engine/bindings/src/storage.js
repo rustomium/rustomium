@@ -393,6 +393,15 @@
       w.u8(0x22); w.u32(cf[1]); w.u32(cf[2]);
       return w.bytes(new Uint8Array(cf[3]));
     }
+    const fileList = G.__rustomiumFileList;
+    if (fileList && fileList.is(v)) {
+      remember();
+      const items = fileList.items(v);
+      w.u8(0x23);
+      w.u32(items.length);
+      for (const f of items) serializeValue(w, f);
+      return;
+    }
     if (isBlob(v)) {
       remember();
       if (isFile(v)) {
@@ -584,6 +593,15 @@
         void G.ImageData;
         out = t === 0x21 ? G.__rustomiumCanvasClone.deserialize('imgdata', [cw, ch, cs, b.buffer])
           : G.__rustomiumCanvasClone.deserialize('imgbmp', [cw, ch, b.buffer]);
+        break;
+      }
+      case 0x23: {
+        const n = r.u32();
+        const items = [];
+        r.memory[id] = undefined;
+        for (let i = 0; i < n; i++) items.push(readValue(r, depth + 1));
+        const fileList = G.__rustomiumFileList;
+        out = fileList ? fileList.make(items) : items;
         break;
       }
       default: throw fail('DataCloneError', 'Invalid serialized data.');

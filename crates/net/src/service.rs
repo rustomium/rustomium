@@ -67,6 +67,7 @@ pub fn network_service_main(endpoint: Endpoint<FromNetwork, ToNetwork>) {
         preflight: Mutex::new(crate::cors::PreflightCache::default()),
         schemes: crate::scheme::SchemeBridge::new(sender.clone()),
         http_cache: crate::cache_service::CacheService::new(sender.clone()),
+        auth: Mutex::default(),
     });
     let all_tasks: Arc<Mutex<Vec<Tasks>>> = Arc::default();
     let cookie_sync = crate::cookie_sync::CookieSync::start(ctx.clone(), sender.clone());
@@ -149,6 +150,29 @@ impl Connection {
             }
             ToNetwork::ClearHttpCache { since_ms } => {
                 self.ctx.http_cache.clear(*since_ms);
+                return true;
+            }
+            ToNetwork::SetHttpAuth {
+                origin,
+                realm,
+                username,
+                password,
+            } => {
+                if msg.validate().is_ok() {
+                    self.ctx
+                        .auth
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .set(origin, realm, username, password);
+                }
+                return true;
+            }
+            ToNetwork::ClearHttpAuth => {
+                self.ctx
+                    .auth
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clear();
                 return true;
             }
             ToNetwork::HttpCacheEntry { .. } => {
@@ -376,6 +400,10 @@ impl Connection {
             | ToNetwork::ClearHttpCache { .. }
             | ToNetwork::HttpCacheEntry { .. } => match self.lock {
                 Some(_) => Next::Violation("cache management on a renderer connection".into()),
+                None => Next::Continue,
+            },
+            ToNetwork::SetHttpAuth { .. } | ToNetwork::ClearHttpAuth => match self.lock {
+                Some(_) => Next::Violation("HTTP credentials on a renderer connection".into()),
                 None => Next::Continue,
             },
             ToNetwork::SchemeResponse { id, response } => match self.lock {

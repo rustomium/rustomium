@@ -249,6 +249,8 @@ pub enum Component {
     Modal,
     /// `:popover-open` (a showing popover)
     PopoverOpen,
+    /// `:fullscreen` (the fullscreen element)
+    Fullscreen,
     /// `:open` (`details`/`dialog` with `open`)
     Open,
     /// A pseudo-class we recognize but that never matches (`:visited`,
@@ -876,7 +878,6 @@ impl Parser<'_> {
                     | "target-within"
                     | "autofill"
                     | "-webkit-autofill"
-                    | "fullscreen"
                     | "picture-in-picture"
                     | "playing"
                     | "paused"
@@ -901,6 +902,7 @@ impl Parser<'_> {
                     | "xr-overlay" => Component::Never,
                     "modal" => Component::Modal,
                     "popover-open" => Component::PopoverOpen,
+                    "fullscreen" => Component::Fullscreen,
                     "open" => Component::Open,
                     "valid" => Component::Valid,
                     "invalid" => Component::Invalid,

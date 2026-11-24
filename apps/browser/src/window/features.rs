@@ -101,6 +101,8 @@ impl App {
                 }
             }
             ShellCommand::Menu(cmd) => self.menu_command(event_loop, *cmd),
+            ShellCommand::PagePrompt(answer) => self.prompt_answered(answer),
+            ShellCommand::PopupsBlockedClicked => self.popups_clicked(),
             ShellCommand::HardReload => {
                 let Some(state) = self.windows.get_mut(self.current) else {
                     return true;
@@ -162,6 +164,17 @@ impl App {
             MenuCommand::Passwords => self.open_page("rustomium://passwords/"),
             MenuCommand::Settings => self.open_page("rustomium://settings/"),
             MenuCommand::SavePage => self.save_page(),
+            MenuCommand::Print => {
+                if let Some(state) = self.windows.get_mut(self.current)
+                    && let Some(id) = state
+                        .shell
+                        .tabs()
+                        .get(state.shell.active_tab())
+                        .map(|t| t.id)
+                {
+                    super::print::print_tab(state, id);
+                }
+            }
         }
     }
 
