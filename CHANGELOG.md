@@ -3,7 +3,7 @@
 Changes to the rustOmium browser app. The `oxide-js` and `rustomium-webview`
 libraries have their own changelogs and versions.
 
-## [Unreleased]
+## [0.1.0-alpha.5] - 2026-11-24
 
 ### Added
 
@@ -44,6 +44,11 @@ libraries have their own changelogs and versions.
 
 ### Changed
 
+- **Generational garbage collector** in oxide-js: young objects are
+  collected in short minor collections, old ones only in full ones. GC
+  time on microsoft.com fell from 579 to 366 ms per load (18.8 % → 12.4 %
+  of script time); the longest pause from 88 to 37 ms on ansa.it.
+  `OXJS_GC_GENERATIONAL=0` restores the old collector.
 - **Background tabs no longer slow everything down.** With four tabs
   (ansa.it, Wikipedia, a GitHub repository, a DuckDuckGo results page) and
   the GitHub tab in front, idle: the browser process used 24–32 % of a core
@@ -73,6 +78,11 @@ libraries have their own changelogs and versions.
 
 ### Fixed
 
+- **"Aw, Snap!" on ansa.it and other sites with third-party frames.**
+  A cross-site frame (such as a cookie-consent dialog) that used storage
+  made the browser terminate the whole tab's renderer as a security
+  violation. Such frames now get storage partitioned by the top-level site
+  (as in Chrome); service workers stay first-party only.
 - **The window froze on pages with many translucent or clipped layers.**
   Vello's GPU buffers have fixed sizes, and a frame that overflows one of
   them (typically its blend stack, with layers nested more than four deep
