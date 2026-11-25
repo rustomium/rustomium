@@ -145,6 +145,9 @@ pub(crate) struct Engine {
     /// [`Engine::ensure_styles`]), with their inputs.
     style_only: Option<(LayoutKey, ComputedStyles)>,
     layout: Option<FragmentTree>,
+    /// Where each node's fragments are in `layout` (built on the first
+    /// element-geometry query after a layout; see [`MetricsIndex`]).
+    metrics_index: Option<MetricsIndex>,
     key: Option<LayoutKey>,
     /// Number of layouts run (for tests: no relayout without changes).
     pub(crate) layout_count: u64,
@@ -248,6 +251,7 @@ impl Engine {
             styles: None,
             style_only: None,
             layout: None,
+            metrics_index: None,
             key: None,
             layout_count: 0,
             frame_docs: Vec::new(),
@@ -505,6 +509,7 @@ impl Engine {
     pub(crate) fn styles_and_layout_mut(
         &mut self,
     ) -> Option<(&mut ComputedStyles, &mut FragmentTree)> {
+        self.metrics_index = None;
         match (self.styles.as_mut(), self.layout.as_mut()) {
             (Some(s), Some(l)) => Some((s, l)),
             _ => None,
@@ -548,6 +553,7 @@ impl Engine {
             let tree = self.layout.get_or_insert_with(|| empty_tree(self.viewport));
             rustomium_layout::apply_scroll_offsets(tree, &self.element_scroll);
             self.element_scroll_applied = Some(current);
+            self.metrics_index = None;
         }
         self.layout.get_or_insert_with(|| empty_tree(self.viewport))
     }
@@ -661,6 +667,7 @@ impl Engine {
             self.wanted_css_images
                 .extend(crate::svg::image_hrefs(dom, document));
             self.layout = Some(tree);
+            self.metrics_index = None;
         }
         self.layout.get_or_insert_with(|| empty_tree(self.viewport))
     }
@@ -709,6 +716,7 @@ impl Engine {
                 return false;
             }
         };
+        self.metrics_index = None;
         let tree = self.layout.as_mut().expect("checked");
         if !diff.paint_only.is_empty() {
             let changed = &diff.paint_only;
@@ -1340,25 +1348,17 @@ impl Engine {
             }
         }
         self.ensure_layout(dom, document);
-        let tree = self.layout.as_ref()?;
-        let mut boxes = Vec::new();
-        let mut first: Option<(&BoxFragment, Rect)> = None;
-        walk(tree, |f, abs| {
-            match f {
-                Fragment::Box(b) if b.node == Some(node) && b.pseudo.is_none() => {
-                    boxes.push(abs);
-                    if first.is_none() {
-                        first = Some((b, abs));
-                    }
-                }
-                Fragment::Text(t) if t.node == Some(node) && t.pseudo.is_none() => boxes.push(abs),
-                _ => {}
-            }
-            true
-        });
-        if boxes.is_empty() {
-            return None;
+        if self.metrics_index.is_none() {
+            let tree = self.layout.as_ref()?;
+            self.metrics_index = Some(MetricsIndex::build(tree));
         }
+        let tree = self.layout.as_ref()?;
+        let entry = self.metrics_index.as_ref()?.nodes.get(&node)?;
+        let mut boxes = entry.rects.clone();
+        let first: Option<(&BoxFragment, Rect)> = entry
+            .first
+            .as_ref()
+            .and_then(|(path, abs)| MetricsIndex::box_at(tree, path).map(|b| (b, *abs)));
         boxes.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
         let rect = |r: Rect| RectF {
             x: f64::from(r.x),
@@ -1555,6 +1555,80 @@ fn empty_tree(viewport: Viewport) -> FragmentTree {
 
 /// Visits every fragment with its absolute rectangle; `f` returns whether
 /// to descend.
+/// The fragments of each node in a layout, for element geometry queries
+/// (`getBoundingClientRect()`, `offsetWidth`...): one walk of the
+/// fragment tree per layout instead of one per query. Scripts that
+/// measure many elements between DOM changes made every query a walk of
+/// the whole tree (quadratic; Speedometer's NewsSite steps spent minutes
+/// in it).
+#[derive(Debug, Default)]
+struct MetricsIndex {
+    nodes: HashMap<NodeId, NodeFragments>,
+}
+
+#[derive(Debug, Default)]
+struct NodeFragments {
+    /// Absolute border boxes of the node's box and text fragments
+    /// (pseudo-elements excluded), in tree order.
+    rects: Vec<Rect>,
+    /// The first box fragment: its child-index path from the root and
+    /// its absolute rectangle.
+    first: Option<(Vec<u32>, Rect)>,
+}
+
+impl MetricsIndex {
+    fn build(tree: &FragmentTree) -> MetricsIndex {
+        let mut nodes: HashMap<NodeId, NodeFragments> = HashMap::new();
+        // Same order as `walk`: pre-order, children in order.
+        let mut stack: Vec<(&Fragment, Point, Vec<u32>)> = tree
+            .root
+            .children
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(i, c)| (c, Point::ZERO, vec![i as u32]))
+            .collect();
+        while let Some((frag, origin, path)) = stack.pop() {
+            let abs = frag.rect().translate(origin.x, origin.y);
+            match frag {
+                Fragment::Box(b) if b.pseudo.is_none() => {
+                    if let Some(n) = b.node {
+                        let e = nodes.entry(n).or_default();
+                        e.rects.push(abs);
+                        if e.first.is_none() {
+                            e.first = Some((path.clone(), abs));
+                        }
+                    }
+                }
+                Fragment::Text(t) if t.pseudo.is_none() => {
+                    if let Some(n) = t.node {
+                        nodes.entry(n).or_default().rects.push(abs);
+                    }
+                }
+                _ => {}
+            }
+            for (i, c) in frag.children().iter().enumerate().rev() {
+                let mut p = path.clone();
+                p.push(i as u32);
+                stack.push((c, abs.origin(), p));
+            }
+        }
+        MetricsIndex { nodes }
+    }
+
+    fn box_at<'a>(tree: &'a FragmentTree, path: &[u32]) -> Option<&'a BoxFragment> {
+        let (&head, rest) = path.split_first()?;
+        let mut f = tree.root.children.get(head as usize)?;
+        for &i in rest {
+            f = f.children().get(i as usize)?;
+        }
+        match f {
+            Fragment::Box(b) => Some(b),
+            _ => None,
+        }
+    }
+}
+
 fn walk<'a>(tree: &'a FragmentTree, mut f: impl FnMut(&'a Fragment, Rect) -> bool) {
     let mut stack: Vec<(&Fragment, Point)> = tree
         .root
@@ -2013,6 +2087,30 @@ mod tests {
     }
 
     const PAGE: &str = "<!doctype html><style>.wide{width:300px} .red{color:red} .bg{background-color:yellow;outline:1px solid} .t1{transform:translateX(10px)} .t2{transform:translateX(900px)}</style><body><div id=a>Some text that wraps</div><p id=p>Para</p></body>";
+
+    #[test]
+    fn element_metrics_follow_new_layouts() {
+        let (mut engine, mut dom, document) = engine_for(
+            "<style>body { margin: 0 } div { height: 10px }</style><div id=a></div><div id=b><span id=s>x</span></div>",
+        );
+        let a = by_id(&dom, document, "a");
+        let b = by_id(&dom, document, "b");
+        let s = by_id(&dom, document, "s");
+        let top = |engine: &mut Engine, dom: &Dom, n| {
+            engine
+                .metrics(dom, document, n)
+                .map(|m| (m.border_boxes[0].y, m.border_boxes[0].height))
+        };
+        assert_eq!(top(&mut engine, &dom, a), Some((0.0, 10.0)));
+        assert_eq!(top(&mut engine, &dom, b), Some((10.0, 10.0)));
+        assert!(top(&mut engine, &dom, s).is_some_and(|(y, _)| y >= 10.0));
+        // A layout change moves `b`: the next query sees the new layout.
+        dom.set_attribute(a, "style", "height: 25px");
+        assert_eq!(top(&mut engine, &dom, b), Some((25.0, 10.0)));
+        // A removed node has no boxes.
+        dom.remove(a);
+        assert_eq!(top(&mut engine, &dom, b), Some((0.0, 10.0)));
+    }
 
     #[test]
     fn layout_is_kept_for_changes_layout_cannot_see() {
