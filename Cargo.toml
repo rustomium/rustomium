@@ -42,6 +42,7 @@ members = [
     "apps/browser",
     "apps/oxjs",
     "xtask",
+    "tools/sampler",
 ]
 exclude = ["fuzz"]
 default-members = ["apps/browser", "apps/oxjs"]
