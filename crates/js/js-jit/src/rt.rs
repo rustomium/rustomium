@@ -768,6 +768,20 @@ pub(crate) struct ObjLayout {
     pub(crate) vec_cap: i32,
     /// The frame stack layout (calls in compiled code).
     pub(crate) f: oxide_js_vm::jit::JitFrameLayout,
+    /// What the inline caches read (`None`: they use the helpers).
+    pub(crate) ic: Option<IcLayout>,
+}
+
+/// The VM's [`JitIcLayout`](oxide_js_vm::jit::JitIcLayout) plus the layouts
+/// of `Option<usize>` and `Option<Vec<u8>>` (measured by [`probe`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct IcLayout {
+    pub(crate) l: oxide_js_vm::jit::JitIcLayout,
+    /// `Option<usize>`: offset of the discriminant byte, its value for
+    /// `Some`, and the payload's offset.
+    pub(crate) optu_tag: i32,
+    pub(crate) optu_some: u8,
+    pub(crate) optu_value: i32,
 }
 
 /// The `usize`-sized words of `v`.
@@ -864,8 +878,52 @@ pub(crate) fn probe(vm: &Vm) -> Option<ObjLayout> {
         opt_generation: (generation * 4) as i32,
         vec_cap,
         f,
+        ic: vm.jit_ic_layout().and_then(ic_probe),
     };
     check(vm, &layout).then_some(layout)
+}
+
+/// Measures the option layouts the inline caches need on top of the VM's
+/// description: an `Option<EnvRef>` like an `Option<ObjRef>`, an
+/// `Option<Vec<u8>>` that is a `Vec` when present (its absence is told by
+/// the niche in the buffer pointer or the capacity, which compiled code
+/// checks both: a present `Vec` has a non-null pointer and a capacity of
+/// at most `isize::MAX`), and an `Option<usize>` with a tag.
+fn ic_probe(l: oxide_js_vm::jit::JitIcLayout) -> Option<IcLayout> {
+    use oxide_js_vm::value::EnvRef;
+    if std::mem::size_of::<Option<EnvRef>>() != std::mem::size_of::<Option<ObjRef>>()
+        || std::mem::size_of::<Option<Vec<u8>>>() != std::mem::size_of::<Vec<u8>>()
+    {
+        return None;
+    }
+    let v: Option<Vec<u8>> = Some(Vec::with_capacity(3));
+    let at = std::ptr::from_ref(v.as_ref()?) as usize - std::ptr::from_ref(&v) as usize;
+    if at != 0 {
+        return None;
+    }
+    let some: Option<usize> = Some(0x5a5a);
+    let none: Option<usize> = None;
+    let value = std::ptr::from_ref(some.as_ref()?) as usize - std::ptr::from_ref(&some) as usize;
+    if std::mem::size_of::<Option<usize>>() != 16 || (value != 0 && value != 8) {
+        return None;
+    }
+    let tag = 8 - value;
+    let byte = |o: &Option<usize>| {
+        // SAFETY: the discriminant of an `Option<usize>` (16 bytes, the
+        // payload at `value`) is in the other word; its first byte is
+        // initialized in both variants.
+        unsafe { std::ptr::from_ref(o).cast::<u8>().add(tag).read() }
+    };
+    let (s, n) = (byte(&some), byte(&none));
+    if s == n {
+        return None;
+    }
+    Some(IcLayout {
+        l,
+        optu_tag: tag as i32,
+        optu_some: s,
+        optu_value: value as i32,
+    })
 }
 
 /// Whether an `Rc`'s strong count is the first word of what it points to

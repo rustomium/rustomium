@@ -19,10 +19,14 @@
 //!   instruction with the interpreter's semantics.
 //! * **Objects in place.** The VM describes where objects live in its GC
 //!   heap ([`oxide_js_vm::jit::JitLayout`]); [`install`] checks that
-//!   description against a live object. Compiled code then reads and
-//!   writes monomorphic own properties in place (shape guard against the
-//!   instruction's inline-cache site), and small helpers read prototype
-//!   properties, polymorphic sites, Array `length` and dense elements the
+//!   description against a live object. Compiled code then runs the
+//!   common inline-cache cases in machine code: monomorphic own and
+//!   prototype data properties (shape guards on the receiver and each
+//!   prototype level against the instruction's site), global variables
+//!   (lexical bindings, the global object's slots and dictionary entries,
+//!   guarded by the site's realm, shape or dictionary epoch), closure
+//!   variables (environment chain walk), dense elements and typed array
+//!   elements; small helpers read polymorphic sites and Array `length` the
 //!   same way; only misses enter the VM, which refills the sites.
 //! * **Calls.** A `Call` between compiled functions stays in machine code:
 //!   the call site keeps a template of the callee's frame record, and

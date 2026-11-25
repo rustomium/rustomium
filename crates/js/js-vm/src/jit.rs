@@ -392,6 +392,9 @@ impl Vm {
         let decl = std::mem::align_of::<DeclEnv>().max(1);
         let (dict_entries, dict_epoch, dict_entry, dict_slot, dict_attrs) =
             crate::shape::jit_dict_offsets();
+        if std::mem::size_of::<EnvKind>() <= decl {
+            return None;
+        }
         Some(JitIcLayout {
             env,
             env_parent: offset_of!(Env, parent),
@@ -416,7 +419,6 @@ impl Vm {
             ta_length: offset_of!(TypedArrayData, length),
             ab_bytes: offset_of!(ArrayBufferData, bytes),
         })
-        .filter(|_| std::mem::size_of::<EnvKind>() > decl)
     }
 
     /// The frame stack layout compiled code may rely on to push and pop

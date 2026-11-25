@@ -3,11 +3,15 @@
 //!
 //! Three tiers, each falling through to the next:
 //!
-//! 1. inline machine code for the most common case, a monomorphic own
-//!    data property (`GetNamed` / `SetNamed`): the receiver's handle is
+//! 1. inline machine code for the most common cases, a monomorphic own
+//!    data property (`GetNamed` / `SetNamed`) and a prototype data
+//!    property (`GetNamed`, a method load say): the receiver's handle is
 //!    checked against the GC heap's cell array, its shape against the
-//!    site's, and the slot is read or written in place (see
-//!    [`oxide_js_vm::jit::JitLayout`] and [`crate::rt::ObjLayout`]);
+//!    site's (and, for a prototype property, each level of the chain
+//!    against the site's object and shape), and the slot is read or
+//!    written in place (see [`oxide_js_vm::jit::JitLayout`] and
+//!    [`crate::rt::ObjLayout`]); element and global accesses have their
+//!    own inline paths (the `elements` and `globals` modules);
 //! 2. a "fast helper" in `rt` doing the same in-place reads for the other
 //!    cacheable cases (prototype data properties, Array `length`, dense
 //!    elements) without entering the VM;
@@ -56,7 +60,6 @@ impl Tx<'_, '_> {
         slow: Block,
         stored: Option<V>,
     ) -> V {
-        let l = &o.l;
         let is_obj = self.tag_is(a, L::TAG_OBJECT);
         self.guard(is_obj, slow);
         let index = self.b.ins().load(types::I32, mem(), a, L::OBJECT_OFFSET);
@@ -64,6 +67,26 @@ impl Tx<'_, '_> {
             .b
             .ins()
             .load(types::I32, mem(), a, L::OBJECT_OFFSET + 4);
+        self.cell_at(o, index, generation, CELL_OBJECT, o.l.object, slow, stored)
+    }
+
+    /// The address of the payload (at `payload` within the cell) of the
+    /// live heap cell with handle `(index, generation)` (`i32`s) and cell
+    /// tag `cell_tag`, or a jump to `slow`. With `stored`, also jumps to
+    /// `slow` if storing that value into the cell needs the write barrier
+    /// (see [`Tx::value_object`]).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn cell_at(
+        &mut self,
+        o: &ObjLayout,
+        index: V,
+        generation: V,
+        cell_tag: u8,
+        payload: usize,
+        slow: Block,
+        stored: Option<V>,
+    ) -> V {
+        let l = &o.l;
         let vm = self.ctx_load(PTR, crate::rt::OFF_VM);
         let base = self.b.ins().load(PTR, mem(), vm, off(l.heap_base));
         let i = self.b.ins().uextend(types::I64, index);
@@ -83,7 +106,7 @@ impl Tx<'_, '_> {
         let c = self
             .b
             .ins()
-            .icmp_imm_s(IntCC::Equal, cell, i64::from(CELL_OBJECT));
+            .icmp_imm_s(IntCC::Equal, cell, i64::from(cell_tag));
         let ab = self.b.ins().band(a, b);
         let mut ok = self.b.ins().band(ab, c);
         if let Some(sv) = stored {
@@ -112,7 +135,7 @@ impl Tx<'_, '_> {
             ok = self.b.ins().band(ok, clean);
         }
         self.guard(ok, slow);
-        self.b.ins().iadd_imm_s(slot, (l.cell + l.object) as i64)
+        self.b.ins().iadd_imm_s(slot, (l.cell + payload) as i64)
     }
 
     /// Inline monomorphic own-data-property access through the site at
@@ -185,6 +208,119 @@ impl Tx<'_, '_> {
         self.b.ins().iadd_imm_s(sp, l.slot_value as i64)
     }
 
+    /// The shaped object `ob`'s data slot number `slot` (an `i64`): the
+    /// address of its value, or a jump to `slow`.
+    pub(super) fn data_slot_addr(&mut self, o: &ObjLayout, ob: V, slot: V, slow: Block) -> V {
+        let l = &o.l;
+        let vec = self
+            .b
+            .ins()
+            .iadd_imm_s(ob, (l.named + l.named_slots) as i64);
+        let len = self.b.ins().load(types::I64, mem(), vec, o.vec_len);
+        let inb = self.b.ins().icmp(IntCC::UnsignedLessThan, slot, len);
+        self.guard(inb, slow);
+        let ptr = self.b.ins().load(PTR, mem(), vec, o.vec_ptr);
+        let byte = self.b.ins().imul_imm_s(slot, l.slot_size as i64);
+        let sp = self.b.ins().iadd(ptr, byte);
+        let st = self.b.ins().uload8(types::I32, mem(), sp, 0);
+        let data = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, st, i64::from(SLOT_DATA));
+        self.guard(data, slow);
+        self.b.ins().iadd_imm_s(sp, l.slot_value as i64)
+    }
+
+    /// Whether object `ob` is in shaped mode with shape `want` (an `i32`).
+    pub(super) fn has_shape(&mut self, o: &ObjLayout, ob: V, want: V) -> V {
+        let l = &o.l;
+        let ntag = self.b.ins().uload8(types::I32, mem(), ob, off(l.named));
+        let shape = self
+            .b
+            .ins()
+            .load(types::I32, mem(), ob, off(l.named + l.named_shape));
+        let shaped = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, ntag, i64::from(NAMED_SHAPED));
+        let same = self.b.ins().icmp(IntCC::Equal, shape, want);
+        self.b.ins().band(shaped, same)
+    }
+
+    /// Inline `PROTO_DATA` load through the site at `site` whose chain has
+    /// `depth` levels (as when the code was compiled; the head's kind and
+    /// depth are checked at run time): the address of the property's value
+    /// in the holder, or a jump to `slow`. The receiver (at `ra`) must be
+    /// an ordinary object or a function with the site's shape, and each
+    /// prototype level the site's object with the site's shape (see
+    /// `oxide_js_vm::ic`).
+    fn proto_data_slot(&mut self, o: &ObjLayout, ra: V, site: V, depth: usize, slow: Block) -> V {
+        let l = &o.l;
+        let ob = self.value_object(o, ra, slow, None);
+        let head = self.b.ins().load(types::I64, mem(), site, 0);
+        let want = self.b.ins().ireduce(types::I32, head);
+        let c1 = self.has_shape(o, ob, want);
+        let ktag = self.b.ins().uload8(types::I32, mem(), ob, off(l.kind));
+        let ord = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, ktag, i64::from(kind_tags::ORDINARY));
+        let func = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, ktag, i64::from(kind_tags::FUNCTION));
+        let plain = self.b.ins().bor(ord, func);
+        // Kind (bits 32..40) and depth (40..44).
+        let kd = self.b.ins().ushr_imm_s(head, 32);
+        let kd = self.b.ins().band_imm_s(kd, 0xfff);
+        let c2 = self.b.ins().icmp_imm_s(
+            IntCC::Equal,
+            kd,
+            i64::from(kind::PROTO_DATA) | ((depth as i64) << 8),
+        );
+        let a = self.b.ins().band(c1, plain);
+        let ok = self.b.ins().band(a, c2);
+        self.guard(ok, slow);
+        let mut cur = ob;
+        for i in 0..depth {
+            let p = self.b.ins().iadd_imm_s(cur, l.proto as i64);
+            let t = self.b.ins().uload8(types::I32, mem(), p, o.opt_tag);
+            let some = self
+                .b
+                .ins()
+                .icmp_imm_s(IntCC::Equal, t, i64::from(o.opt_some));
+            let index = self.b.ins().load(types::I32, mem(), p, o.opt_index);
+            let generation = self.b.ins().load(types::I32, mem(), p, o.opt_generation);
+            let i64v = self.b.ins().uextend(types::I64, index);
+            let g64 = self.b.ins().uextend(types::I64, generation);
+            let g64 = self.b.ins().ishl_imm_s(g64, 32);
+            let bits = self.b.ins().bor(i64v, g64);
+            let w = self
+                .b
+                .ins()
+                .load(types::I64, mem(), site, (8 * (1 + i)) as i32);
+            let same = self.b.ins().icmp(IntCC::Equal, bits, w);
+            let ok = self.b.ins().band(some, same);
+            self.guard(ok, slow);
+            let po = self.cell_at(o, index, generation, CELL_OBJECT, l.object, slow, None);
+            let shapes = self
+                .b
+                .ins()
+                .load(types::I64, mem(), site, (8 * (5 + i / 2)) as i32);
+            let shapes = if i % 2 == 0 {
+                shapes
+            } else {
+                self.b.ins().ushr_imm_s(shapes, 32)
+            };
+            let want = self.b.ins().ireduce(types::I32, shapes);
+            let ok = self.has_shape(o, po, want);
+            self.guard(ok, slow);
+            cur = po;
+        }
+        let slot = self.b.ins().ushr_imm_s(head, 48);
+        self.data_slot_addr(o, cur, slot, slow)
+    }
+
     /// Calls fast helper `addr` (`(ctx, obj ptr, ptr, layout) -> 1 / 0`)
     /// and continues with the next instruction if it did the work, else
     /// with `miss`.
@@ -230,7 +366,20 @@ impl Tx<'_, '_> {
         if matches!(k, kind::OWN_ACCESSOR | kind::PROTO_ACCESSOR | kind::MISSING) {
             return false;
         }
-        if matches!(k, kind::OWN_DATA | kind::EMPTY) {
+        let head = self.code.ic_head(ic);
+        let depth = oxide_js_vm::ic::head_depth(head);
+        if !store && k == kind::PROTO_DATA && (1..=4).contains(&depth) {
+            // A prototype data property (a method, say): receiver and
+            // chain guards inline.
+            let site = self.b.ins().iconst(PTR, site_addr);
+            let fast = self.cold_block();
+            let ra = self.reg_addr(obj);
+            let va = self.proto_data_slot(&o, ra, site, depth, fast);
+            let acc = self.acc_addr();
+            self.copy(acc, va);
+            self.next(pc);
+            self.b.switch_to_block(fast);
+        } else if matches!(k, kind::OWN_DATA | kind::EMPTY) {
             let site = self.b.ins().iconst(PTR, site_addr);
             let fast = self.cold_block();
             let ra = self.reg_addr(obj);

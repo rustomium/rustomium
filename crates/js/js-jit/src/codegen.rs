@@ -37,6 +37,8 @@ use oxide_js_vm::value::{Value, layout as L};
 use crate::rt::{self, Helpers, ObjLayout};
 
 mod calls;
+mod elements;
+mod globals;
 mod objects;
 
 const PTR: Type = types::I64;
@@ -81,9 +83,9 @@ pub(crate) struct Source {
     pub(crate) num_regs: u32,
     pub(crate) consts: Vec<ConstKind>,
     ics: usize,
-    /// The kind of each inline-cache site's head (`oxide_js_vm::ic::kind`)
-    /// when the code was submitted for compilation.
-    ic_kinds: Vec<u8>,
+    /// Each inline-cache site's head word (see `oxide_js_vm::ic`) when the
+    /// code was submitted for compilation.
+    ic_heads: Vec<u64>,
 }
 
 /// The kind of a constant, for `LdaConst`.
@@ -111,26 +113,24 @@ impl Source {
                 })
                 .collect(),
             ics: code.ics.as_ptr() as usize,
-            ic_kinds: code
-                .ics
-                .iter()
-                .map(|s| oxide_js_vm::ic::head_kind(s.0[0].get()))
-                .collect(),
+            ic_heads: code.ics.iter().map(|s| s.0[0].get()).collect(),
         }
     }
 
     /// The kind of site `i`'s head when the code was submitted.
     fn ic_kind(&self, i: u32) -> u8 {
-        self.ic_kinds
-            .get(i as usize)
-            .copied()
-            .unwrap_or(oxide_js_vm::ic::kind::EMPTY)
+        oxide_js_vm::ic::head_kind(self.ic_head(i))
+    }
+
+    /// Site `i`'s head word when the code was submitted.
+    fn ic_head(&self, i: u32) -> u64 {
+        self.ic_heads.get(i as usize).copied().unwrap_or(0)
     }
 
     /// The address of inline-cache site `i`.
     fn ic_addr(&self, i: u32) -> Option<i64> {
         let i = i as usize;
-        (i < self.ic_kinds.len())
+        (i < self.ic_heads.len())
             .then(|| (self.ics + i * std::mem::size_of::<InlineCache>()) as i64)
     }
 
@@ -1238,10 +1238,12 @@ impl Tx<'_, '_> {
                 }
             }
             Insn::LdaGlobal { name, ic } => {
+                self.global_inline(pc, ic, false);
                 self.global_fast(pc, self.helpers.lda_global_fast, ic);
                 self.prop(pc, self.helpers.lda_global, 0, name, ic);
             }
             Insn::StaGlobal { name, ic } => {
+                self.global_inline(pc, ic, true);
                 self.global_fast(pc, self.helpers.sta_global_fast, ic);
                 self.prop(pc, self.helpers.sta_global, 0, name, ic);
             }
@@ -1251,19 +1253,23 @@ impl Tx<'_, '_> {
                 self.call_insn(pc, site);
             }
             Insn::GetKeyed { obj } => {
+                self.get_keyed_paths(pc, obj);
                 if !self.get_keyed_inline(pc, obj) {
                     self.operand_call(pc, self.helpers.get_keyed, obj, 0, 0);
                 }
             }
             Insn::SetKeyed { obj, key } => {
+                self.set_keyed_paths(pc, obj, key);
                 if !self.set_keyed_inline(pc, obj, key) {
                     self.operand_call(pc, self.helpers.set_keyed, obj, key, 0);
                 }
             }
             Insn::LdaEnv { depth, slot } => {
+                self.env_inline(pc, depth, slot, false);
                 self.operand_call(pc, self.helpers.lda_env, depth, slot, 0);
             }
             Insn::StaEnv { depth, slot } => {
+                self.env_inline(pc, depth, slot, true);
                 self.operand_call(pc, self.helpers.sta_env, depth, slot, 0);
             }
             // The caller pops the frame (the interpreter, or `rt` for a

@@ -941,3 +941,132 @@ fn interrupt_stops_compiled_method_recursion() {
     vm.interrupt_handle().store(false, Ordering::Relaxed);
     assert_eq!(eval(&mut vm, "o.t(5)"), "13");
 }
+
+// ------------------------------------------------------ inline caches
+
+#[test]
+fn inline_prototype_loads_follow_mutations() {
+    // Method and inherited-property loads (one and two prototype levels)
+    // with the prototype chain mutated in between: properties added to,
+    // shadowed on and deleted from receivers and prototypes, accessors
+    // replacing data properties, and prototypes swapped.
+    let r = check_compiled(
+        "function A() { this.a = 1; } A.prototype.m = function () { return 'Am'; }; A.prototype.k = 10; \
+         function B() { A.call(this); } B.prototype = Object.create(A.prototype); B.prototype.n = function () { return 'Bn'; }; \
+         function callM(o) { return o.m(); } function getK(o) { return o.k; } \
+         var out = []; var b = new B(), a = new A(); \
+         function round() { var s = ''; for (var i = 0; i < 20; i++) s = callM(i % 2 ? a : b) + getK(b) + getK(a); out.push(s); } \
+         round(); \
+         A.prototype.k = 11; round(); \
+         B.prototype.k = 20; round(); \
+         delete B.prototype.k; round(); \
+         Object.defineProperty(A.prototype, 'k', { get() { return 'getter' + this.a; }, configurable: true }); round(); \
+         A.prototype.m = function () { return 'Am2'; }; round(); \
+         b.m = function () { return 'own'; }; round(); delete b.m; round(); \
+         Object.setPrototypeOf(b, { m() { return 'swapped'; }, k: 'sk' }); round(); \
+         Object.setPrototypeOf(A.prototype, { inherited: 1 }); round(); \
+         out.join(';')",
+    );
+    assert!(r.starts_with("string Am1010;Am1111;Am2011;"), "{r}");
+}
+
+#[test]
+fn inline_global_variables() {
+    // Global `var`s (global object in dictionary mode after many
+    // definitions), lexical bindings with their TDZ and `const`, globals
+    // redefined as accessors, deleted, made read-only and shadowed by a
+    // later lexical declaration.
+    let mut src = String::from("var out = []; ");
+    for i in 0..200 {
+        src.push_str(&format!("var g{i} = {i}; "));
+    }
+    src.push_str(
+        "var counter = 0; let lex = 5; const K = 7; globalThis.h = 0; \
+         function readG() { return g150 + h + counter + lex + K; } \
+         function writeG(v) { counter = v; lex = v * 2; g150 = v + 1; h = v; } \
+         function tdz() { try { return late; } catch (e) { return e.constructor.name; } } \
+         function setConst() { try { K = 1; return 'no'; } catch (e) { return e.constructor.name; } } \
+         for (var i = 0; i < 30; i++) { writeG(i); out.push(readG()); } out.push(tdz()); \
+         let late = 'now'; out.push(tdz()); out.push(setConst()); \
+         Object.defineProperty(globalThis, 'h', { get() { return 1000; }, configurable: true }); \
+         for (var i = 0; i < 5; i++) out.push(readG()); \
+         delete globalThis.h; out.push(typeof (function () { try { return readG(); } catch (e) { return e; } })()); \
+         globalThis.h = 3; Object.defineProperty(globalThis, 'h', { writable: false }); \
+         for (var i = 0; i < 3; i++) writeG(50); out.push(readG()); \
+         out.join(',')",
+    );
+    let r = check_compiled(&src);
+    assert!(r.ends_with(",object,211"), "{r}");
+}
+
+#[test]
+fn inline_closure_variables() {
+    check_compiled(
+        "function counter() { var n = 0; return { inc() { n++; return n; }, get() { return n; } }; } \
+         function nest(a) { var x = a; return function (b) { var y = b; return function (c) { x += c; y += c; return x * 100 + y; }; }; } \
+         var c1 = counter(), c2 = counter(), s = 0; \
+         for (var i = 0; i < 50; i++) { c1.inc(); if (i % 3 == 0) c2.inc(); } \
+         var f = nest(1)(2); for (var i = 0; i < 10; i++) s += f(i); \
+         function tdzClosure() { var g = () => v; try { g(); } catch (e) { var r = e.constructor.name; } let v = 3; return r + g(); } \
+         [c1.get(), c2.get(), s, tdzClosure()].join()",
+    );
+}
+
+#[test]
+fn inline_dense_array_elements() {
+    // Holes, out-of-bounds reads and writes, writes past `length`, sparse
+    // and frozen arrays, array-likes, prototype elements behind holes,
+    // non-index keys and string receivers.
+    check_compiled(
+        "function get(a, i) { return a[i]; } function set(a, i, v) { a[i] = v; return a; } \
+         var out = []; var a = [1, 2, , 4]; \
+         for (var i = -1; i < 6; i++) out.push(String(get(a, i))); \
+         Array.prototype[2] = 'proto'; out.push(get(a, 2)); delete Array.prototype[2]; \
+         for (var i = 0; i < 6; i++) set(a, i, 'v' + i); out.push(a.join('|'), a.length); \
+         var sp = []; sp[1000000] = 1; set(sp, 5, 2); out.push(get(sp, 5), get(sp, 1000000), get(sp, 7), sp.length); \
+         var fr = Object.freeze([1, 2, 3]); set(fr, 1, 9); out.push(fr.join()); \
+         var o = {0: 'a', 1: 'b', length: 2}; set(o, 1, 'c'); out.push(get(o, 1), get('str', 1), get(a, 1.5), get(a, '1')); \
+         var big = []; for (var i = 0; i < 100; i++) set(big, i, {i: i}); var t = 0; for (var i = 0; i < 100; i++) t += get(big, i).i; \
+         out.push(t, get([], 4294967295), get(a, -0)); out.join(';')",
+    );
+}
+
+#[test]
+fn inline_typed_array_elements() {
+    // Every element kind (inline and not), conversions on store (NaN,
+    // infinities, fractions, negative values, values out of range, ties
+    // for Uint8Clamped), out-of-bounds indices, length-tracking views and
+    // views at an offset.
+    let r = check_compiled(
+        "var kinds = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, \
+                      Float32Array, Float64Array, BigInt64Array]; \
+         var vals = [0, -0, 1.5, 2.5, -1.5, 255.5, 256, -129, 65537, 2147483648, 4294967297, -1e20, 1e300, NaN, Infinity, -Infinity, 0.1]; \
+         function put(t, i, v) { t[i] = v; } function at(t, i) { return t[i]; } var out = []; \
+         for (var K of kinds) { var t = new K(4); var row = []; \
+           for (var v of vals) { if (K === BigInt64Array) { put(t, 1, 5n); } else { put(t, 1, v); } \
+             var x = at(t, 1); row.push(Object.is(x, -0) ? '-0' : String(x)); } \
+           put(t, 9, K === BigInt64Array ? 1n : 1); row.push(String(at(t, 9)), String(at(t, -1)), String(at(t, 1.5))); out.push(row.join(' ')); } \
+         var buf = new ArrayBuffer(16); var view = new Uint16Array(buf, 4, 3); for (var i = 0; i < 5; i++) put(view, i, i * 1000); \
+         var tracking = new Float64Array(buf, 8); put(tracking, 0, 3.25); \
+         out.push(Array.from(new Uint8Array(buf)).join(','), at(tracking, 0), at(view, 2)); out.join(';')",
+    );
+    assert!(r.contains("3.25"), "{r}");
+}
+
+#[test]
+fn typed_array_detach_and_resize_during_compiled_loop() {
+    // The buffer is detached (transfer) and a resizable buffer shrinks
+    // while compiled loops keep reading and writing the views.
+    check_compiled(
+        "function sum(t, n) { var s = 0; for (var i = 0; i < n; i++) { s += t[i] === undefined ? 1000 : t[i]; } return s; } \
+         function fill(t, n) { for (var i = 0; i < n; i++) t[i] = i; } \
+         var out = []; var b = new ArrayBuffer(64); var f = new Float64Array(b); \
+         fill(f, 8); out.push(sum(f, 8)); var b2 = b.transfer(); out.push(sum(f, 8), f.length, b.detached); fill(f, 8); out.push(sum(f, 8)); \
+         out.push(sum(new Float64Array(b2), 8)); \
+         var rb = new ArrayBuffer(32, { maxByteLength: 64 }); var fixed = new Int32Array(rb, 0, 8); var trk = new Int32Array(rb); \
+         fill(fixed, 8); out.push(sum(fixed, 8), sum(trk, 8)); rb.resize(16); \
+         out.push(sum(fixed, 8), sum(trk, 8), fixed.length, trk.length); fill(fixed, 8); fill(trk, 8); \
+         rb.resize(64); out.push(sum(fixed, 8), sum(trk, 16)); \
+         out.join()",
+    );
+}
