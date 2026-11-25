@@ -2272,3 +2272,35 @@ fn changes_under_hidden_subtrees_with_svg_stay_styled() {
         assert!(incremental.element_styles(t) == full.element_styles(t));
     }
 }
+
+#[test]
+fn empty_and_has_changes_restyle_later_siblings() {
+    // `:empty` / `:has()` of an element changes what its siblings match
+    // through `+` / `~`.
+    check_incremental(
+        "<style>#e:not(:empty) + #b { margin-left: 5px } #h:has(> i) ~ #c { color: red }</style>
+         <div><div id=e></div><span id=b>b</span></div><div><div id=h></div><p>x</p><span id=c>c</span></div>",
+        |dom, d| {
+            let e = by_id(dom, d, "e");
+            let child = element(dom, d, "span", &[]);
+            dom.append_child(e, child).unwrap();
+            let h = by_id(dom, d, "h");
+            let i = element(dom, d, "i", &[]);
+            dom.append_child(h, i).unwrap();
+        },
+    );
+}
+
+#[test]
+fn empty_sibling_chain_through_fragment_insertion() {
+    check_incremental(
+        "<style>#t:not(:empty) + #f + #b { margin-left: 8px }</style><div id=m><div id=t></div><div id=f></div><span id=b>b</span></div>",
+        |dom, d| {
+            let t = by_id(dom, d, "t");
+            let frag = dom.create_document_fragment(d);
+            let x = element(dom, d, "x-like", &[("class", "c")]);
+            dom.append_child(frag, x).unwrap();
+            dom.append_child(t, frag).unwrap();
+        },
+    );
+}

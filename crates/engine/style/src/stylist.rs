@@ -1469,6 +1469,12 @@ impl Stylist {
                         && let Some(p) = dom.parent_element(n)
                     {
                         roots.push(p);
+                        // `:empty` of `p` may change what its siblings match.
+                        if features.siblings
+                            && let Some(g) = dom.parent_element(p)
+                        {
+                            add_children(g, &mut roots);
+                        }
                     }
                 }
                 DomChange::Children(p) => {
@@ -1498,6 +1504,12 @@ impl Stylist {
                     }
                     if features.empty {
                         roots.push(p);
+                        // `:empty` of `p` may change what its siblings match.
+                        if features.siblings
+                            && let Some(g) = dom.parent_element(p)
+                        {
+                            add_children(g, &mut roots);
+                        }
                     }
                 }
             }
@@ -1607,6 +1619,12 @@ impl Stylist {
                 }
                 if changed {
                     roots.push(a);
+                    // `a:has(…) + b` / `a:has(…) ~ b`: later siblings too.
+                    if features.siblings
+                        && let Some(g) = dom.parent_element(a)
+                    {
+                        add_children(g, &mut roots);
+                    }
                 }
             }
             HAS_EVALUATIONS.set(HAS_EVALUATIONS.get() + evaluated);
