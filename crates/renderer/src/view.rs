@@ -135,6 +135,14 @@ fn script_allowed(document: &Url, url: &Url) -> bool {
     }
 }
 
+/// The source of a `data:` script, decoded here: it needs no network, and
+/// the network protocol caps URLs at 2 MiB, which the `data:` URL of a
+/// large `Blob` (`URL.createObjectURL`) exceeds.
+fn data_script(url: &Url) -> Option<String> {
+    let d = rustomium_net::data_url::process(url)?;
+    Some(String::from_utf8_lossy(&d.body).into_owned())
+}
+
 /// Fetches classic and module scripts through the renderer's loader.
 #[derive(Debug)]
 pub(crate) struct ScriptHost {
@@ -155,6 +163,10 @@ impl Host for ScriptHost {
         cors: rustomium_script::CorsSetting,
     ) -> FetchResponse {
         match Url::parse(url) {
+            Ok(u) if u.scheme() == "data" => match data_script(&u) {
+                Some(src) => FetchResponse::Ready(src),
+                None => FetchResponse::Failed,
+            },
             Ok(u) if script_allowed(&self.document, &u) => {
                 self.outbox.borrow_mut().scripts.push((id, u.href(), cors));
                 FetchResponse::Pending(id)
@@ -165,6 +177,9 @@ impl Host for ScriptHost {
 
     fn fetch_sync(&mut self, url: &str) -> Option<String> {
         let u = Url::parse(url).ok()?;
+        if u.scheme() == "data" {
+            return data_script(&u);
+        }
         if !script_allowed(&self.document, &u) {
             return None;
         }
@@ -573,5 +588,21 @@ impl ViewHost for RendererView {
         engine.invalidate_layout();
         self.outbox.borrow_mut().fonts_changed = true;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn data_scripts_longer_than_the_ipc_url_limit_decode_locally() {
+        let body = format!("var x = 1; /*{}*/", "a".repeat(3 << 20));
+        let url = format!("data:text/javascript,{body}");
+        assert!(url.len() > rustomium_net::protocol::MAX_URL_LENGTH);
+        let u = Url::parse(&url).expect("parses");
+        assert_eq!(data_script(&u).as_deref(), Some(body.as_str()));
+        let b64 = Url::parse("data:text/javascript;base64,dmFyIHkgPSAyOw==").expect("parses");
+        assert_eq!(data_script(&b64).as_deref(), Some("var y = 2;"));
     }
 }
