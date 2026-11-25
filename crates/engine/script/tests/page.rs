@@ -469,3 +469,31 @@ fn get_element_by_id_follows_dom_changes() {
     );
     assert_eq!(log(&mut p), ["one one two front two front null deep null"]);
 }
+
+/// `TextDecoder` decodes UTF-16 (Emscripten output, e.g. JetStream's
+/// tsf-wasm, creates `new TextDecoder('utf-16le')` at startup).
+#[test]
+fn text_decoder_utf16() {
+    let mut p = page_with(&[]);
+    p.load(
+        r"<script>
+        const le = new TextDecoder('utf-16le');
+        const bytes = new Uint8Array([0xff, 0xfe, 0x68, 0x00, 0xe9, 0x00, 0x3d, 0xd8, 0x00, 0xde, 0x00, 0xd8, 0x41]);
+        console.log(le.encoding, JSON.stringify(le.decode(bytes)));
+        const be = new TextDecoder('UTF-16BE');
+        console.log(be.encoding, be.decode(new Uint8Array([0x00, 0x68, 0x00, 0x69])), new TextDecoder('utf-16').encoding);
+        try { new TextDecoder('utf-16le', { fatal: true }).decode(new Uint8Array([0x00, 0xdc])); } catch (e) { console.log(e.name); }
+        try { new TextDecoder('latin2'); } catch (e) { console.log(e.name); }
+        </script>",
+        1000.0,
+    );
+    assert_eq!(
+        log(&mut p),
+        [
+            "utf-16le \"hé\u{1F600}\u{FFFD}\u{FFFD}\"",
+            "utf-16be hi utf-16le",
+            "TypeError",
+            "RangeError"
+        ]
+    );
+}

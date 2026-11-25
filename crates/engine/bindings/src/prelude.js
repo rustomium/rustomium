@@ -935,20 +935,53 @@
       return new Uint8Array(out);
     }
   }
+  // UTF-16 decoding for TextDecoder (unpaired surrogates and an odd final
+  // byte become U+FFFD, or throw when fatal).
+  function decodeUtf16(b, { encoding, fatal, ignoreBOM }) {
+    const le = encoding === 'utf-16le';
+    const bad = () => {
+      if (fatal) throw new TypeError('The encoded data was not valid.');
+      return 0xfffd;
+    };
+    let i = 0;
+    if (!ignoreBOM && b.length >= 2 && (le ? b[0] === 0xff && b[1] === 0xfe : b[0] === 0xfe && b[1] === 0xff)) i = 2;
+    const units = [];
+    const n = b.length - ((b.length - i) & 1);
+    for (; i < n; i += 2) {
+      const u = le ? b[i] | (b[i + 1] << 8) : (b[i] << 8) | b[i + 1];
+      if (u >= 0xd800 && u < 0xdc00) {
+        const v = i + 3 < n ? (le ? b[i + 2] | (b[i + 3] << 8) : (b[i + 2] << 8) | b[i + 3]) : -1;
+        if (v >= 0xdc00 && v < 0xe000) { units.push(u, v); i += 2; } else units.push(bad());
+      } else if (u >= 0xdc00 && u < 0xe000) units.push(bad());
+      else units.push(u);
+    }
+    if (n < b.length) units.push(bad());
+    let s = '';
+    for (let k = 0; k < units.length; k += 4096) s += String.fromCharCode(...units.slice(k, k + 4096));
+    return s;
+  }
+  // UTF-16 labels of the Encoding Standard (https://encoding.spec.whatwg.org/#names-and-labels).
+  const utf16Labels = {
+    'utf-16be': 'utf-16be', 'unicodefffe': 'utf-16be',
+    'utf-16': 'utf-16le', 'utf-16le': 'utf-16le', 'csunicode': 'utf-16le', 'iso-10646-ucs-2': 'utf-16le',
+    'ucs-2': 'utf-16le', 'unicode': 'utf-16le', 'unicodefeff': 'utf-16le',
+  };
   class TextDecoder {
     constructor(label = 'utf-8', options = {}) {
       const l = String(label).trim().toLowerCase();
-      if (l !== 'utf-8' && l !== 'utf8' && l !== 'unicode-1-1-utf-8') {
+      const encoding = (l === 'utf-8' || l === 'utf8' || l === 'unicode-1-1-utf-8') ? 'utf-8' : utf16Labels[l];
+      if (!encoding) {
         throw new RangeError(`Failed to construct 'TextDecoder': The encoding label provided ('${label}') is not supported.`);
       }
-      hidden.set(this, { fatal: !!(options && options.fatal), ignoreBOM: !!(options && options.ignoreBOM) });
+      hidden.set(this, { encoding, fatal: !!(options && options.fatal), ignoreBOM: !!(options && options.ignoreBOM) });
     }
-    get encoding() { return 'utf-8'; }
+    get encoding() { return hidden.get(this).encoding; }
     get fatal() { return hidden.get(this).fatal; }
     get ignoreBOM() { return hidden.get(this).ignoreBOM; }
     decode(input) {
       if (input === undefined) return '';
       const b = input instanceof ArrayBuffer ? new Uint8Array(input) : new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+      if (hidden.get(this).encoding !== 'utf-8') return decodeUtf16(b, hidden.get(this));
       let s = '';
       let i = 0;
       if (!hidden.get(this).ignoreBOM && b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) i = 3;
