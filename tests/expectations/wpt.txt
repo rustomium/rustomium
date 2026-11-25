@@ -22418,7 +22418,9 @@ css/css-anchor-position/transform-013.html#Animation being updated
 css/css-anchor-position/transform-014.html
 css/css-anchor-position/transform-014.html#Animation being updated
 css/css-anchor-position/transform-015.html
+css/css-anchor-position/transform-015.html#Animation being updated
 css/css-anchor-position/transform-016.html
+css/css-anchor-position/transform-016.html#Animation being updated
 css/css-anchor-position/transform-017.html
 css/css-anchor-position/transform-017.html#Animation being updated
 css/css-anchor-position/transform-019.html
