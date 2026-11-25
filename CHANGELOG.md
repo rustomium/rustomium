@@ -5,8 +5,6 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
-## [0.1.0-alpha.6] - 2026-11-25
-
 ### Added
 
 - **Chrome DevTools Protocol** (remote debugging). `--remote-debugging-port=<port>`
@@ -22,6 +20,11 @@ libraries have their own changelogs and versions.
   sessions, navigation, lifecycle events and screenshots work for
   automation clients too; `--headless --remote-debugging-port=<port>` runs
   without windows. See README, "Debugging pages with Chrome DevTools".
+
+## [0.1.0-alpha.6] - 2026-11-25
+
+### Added
+
 - **Task manager.** Shift+Esc (or "Task manager" in the app menu) opens
   `rustomium://tasks`, or shows it if it is open: one row per process
   (the browser, which also composites and drives the GPU, the network
