@@ -12,5 +12,6 @@ publish = false
 workspace = true
 
 [dependencies]
-rustomium-base.workspace = true
-rustomium-ipc.workspace = true
+serde_json.workspace = true
+# SHA-1 of the WebSocket opening handshake.
+ring.workspace = true

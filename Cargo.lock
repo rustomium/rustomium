@@ -3596,6 +3596,7 @@ dependencies = [
  "rustomium-text",
  "rustomium-ui",
  "rustomium-url",
+ "serde_json",
  "tokio",
  "windows-sys 0.61.2",
  "winit",
@@ -3650,8 +3651,8 @@ version = "0.0.0"
 name = "rustomium-devtools"
 version = "0.0.0"
 dependencies = [
- "rustomium-base",
- "rustomium-ipc",
+ "ring",
+ "serde_json",
 ]
 
 [[package]]
@@ -3829,6 +3830,7 @@ dependencies = [
  "rustomium-text",
  "rustomium-url",
  "serde",
+ "serde_json",
  "tokio",
  "zune-jpeg",
 ]
