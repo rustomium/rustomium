@@ -10,6 +10,7 @@ mod broadcast;
 mod clipboard;
 mod console;
 mod crash;
+mod devtools;
 mod downloads;
 mod fixup;
 mod headless;
@@ -82,7 +83,19 @@ options:
   --bench-hold <ms>      with --screenshot <url>: keep all processes alive for <ms>
                          after loading, before shutting down (memory benchmarks)
   --task-snapshot <ms>   open the window, print the task manager's table (CPU,
-                         memory, network per process) after <ms> and exit";
+                         memory, network per process) after <ms> and exit
+  --remote-debugging-port <port>
+                         serve the Chrome DevTools Protocol on 127.0.0.1:<port>
+                         (0: any free port; the URL is printed on stderr)
+  --remote-debugging-address <ip>
+                         listen on this loopback address instead (127.0.0.1, ::1)
+  --remote-allow-origins <list>
+                         also accept DevTools WebSockets from these origins
+                         (comma-separated, * for all)
+  --headless             no windows: run only for DevTools clients (needs
+                         --remote-debugging-port; private profile unless --profile)
+  --user-data-dir <dir>  the same as --profile
+Options also accept the --name=value form.";
 
 /// Parsed command line.
 #[derive(Debug, Default)]
@@ -115,6 +128,10 @@ struct Args {
     script_timeout_ms: Option<u64>,
     disk_cache_dir: Option<String>,
     task_snapshot_ms: Option<u64>,
+    remote_debugging_port: Option<u16>,
+    remote_debugging_address: Option<String>,
+    remote_allow_origins: Option<String>,
+    headless: bool,
     url: Option<String>,
 }
 
@@ -127,13 +144,21 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         ..Args::default()
     };
     let mut it = args.iter();
-    while let Some(arg) = it.next() {
+    while let Some(full) = it.next() {
+        // `--name=value` (Chrome's form) or `--name value`.
+        let (arg, mut inline) = match full.split_once('=') {
+            Some((name, v)) if name.starts_with("--") => (name, Some(v.to_owned())),
+            _ => (full.as_str(), None),
+        };
         let mut value = |name: &str| -> Result<String, String> {
+            if let Some(v) = inline.take() {
+                return Ok(v);
+            }
             it.next()
                 .cloned()
                 .ok_or_else(|| format!("missing value for {name}"))
         };
-        match arg.as_str() {
+        match arg {
             "--version" | "-V" => out.version = true,
             "--help" | "-h" => out.help = true,
             "--screenshot" => out.screenshot = Some(value(arg)?),
@@ -166,6 +191,14 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "--bench-tab" => out.bench_tabs.push(value(arg)?),
             "--bench-hold" => out.bench_hold_ms = Some(parse_num(&value(arg)?, arg)?),
             "--task-snapshot" => out.task_snapshot_ms = Some(parse_num(&value(arg)?, arg)?),
+            "--remote-debugging-port" => {
+                out.remote_debugging_port = Some(parse_num(&value(arg)?, arg)?);
+            }
+            "--remote-debugging-address" => out.remote_debugging_address = Some(value(arg)?),
+            "--remote-allow-origins" => out.remote_allow_origins = Some(value(arg)?),
+            // `--headless`, `--headless=new` (Chrome's spellings).
+            "--headless" => out.headless = true,
+            "--user-data-dir" => out.profile = Some(value(arg)?),
             s if s.starts_with('-') => return Err(format!("unknown option {s}")),
             s => out.url = Some(s.to_owned()),
         }
@@ -187,6 +220,35 @@ impl Args {
             || self.screenshot.is_some()
             || self.enable_logging
             || self.task_snapshot_ms.is_some()
+            || self.headless
+            || self.remote_debugging_port.is_some()
+    }
+
+    /// The DevTools server options (`--remote-debugging-*`), if asked for.
+    fn devtools(&self) -> Result<Option<devtools::Options>, String> {
+        let Some(port) = self.remote_debugging_port else {
+            return Ok(None);
+        };
+        let address: std::net::IpAddr = match &self.remote_debugging_address {
+            None => std::net::Ipv4Addr::LOCALHOST.into(),
+            Some(a) => a
+                .trim_matches(['[', ']'])
+                .parse()
+                .map_err(|_| format!("invalid --remote-debugging-address {a:?}"))?,
+        };
+        if !rustomium_devtools::security::listen_address_allowed(address) {
+            return Err(format!(
+                "--remote-debugging-address {address} is not a loopback address: 
+                 the DevTools protocol is only served on 127.0.0.1 or ::1"
+            ));
+        }
+        Ok(Some(devtools::Options {
+            port,
+            address,
+            allow_origins: rustomium_devtools::AllowedOrigins::parse(
+                self.remote_allow_origins.as_deref().unwrap_or(""),
+            ),
+        }))
     }
 }
 
@@ -235,6 +297,19 @@ fn browser_main(start: Instant, parsed: Result<Args, String>) -> ExitCode {
         crash::notify(USAGE, false);
         return ExitCode::SUCCESS;
     }
+    let devtools = match args.devtools() {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("rustomium: {e}");
+            crash::notify(&format!("rustomium: {e}"), true);
+            return ExitCode::FAILURE;
+        }
+    };
+    if args.headless && devtools.is_none() {
+        let e = "--headless needs --remote-debugging-port (use --screenshot for a one-shot render)";
+        eprintln!("rustomium: {e}");
+        return ExitCode::FAILURE;
+    }
     let mut limits = if args.screenshot.is_some() {
         rustomium_renderer::ScriptLimits::HEADLESS
     } else {
@@ -268,9 +343,10 @@ fn browser_main(start: Instant, parsed: Result<Args, String>) -> ExitCode {
         let exe_dir = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+        // Headless browsers keep nothing unless given a profile.
         let chosen = rustomium_features::profile::resolve(
             args.profile.as_ref().map(std::path::PathBuf::from),
-            args.incognito,
+            args.incognito || (args.headless && args.profile.is_none()),
             exe_dir.as_deref(),
         );
         if let Err(e) = profile::init(
@@ -304,6 +380,19 @@ fn browser_main(start: Instant, parsed: Result<Args, String>) -> ExitCode {
         .url
         .as_deref()
         .and_then(|u| fixup::fixup(u, &search_template, cwd.as_deref()));
+    if args.headless
+        && let Some(options) = devtools.clone()
+    {
+        return devtools::headless::run(devtools::headless::HeadlessOptions {
+            devtools: options,
+            url,
+            width: if args.width == 1280 { 800 } else { args.width },
+            height: if args.height == 800 { 600 } else { args.height },
+            scale: args.scale,
+            dark: args.dark,
+            renderer,
+        });
+    }
     if let (Some(path), Some(url)) = (&args.screenshot, &url) {
         return headless::screenshot_url(&headless::UrlScreenshot {
             url: url.clone(),
@@ -373,6 +462,7 @@ fn browser_main(start: Instant, parsed: Result<Args, String>) -> ExitCode {
         search_template,
         renderer,
         render_path,
+        devtools,
     });
     profile::shutdown();
     crash::window_exit(code)

@@ -60,3 +60,7 @@ media-no-asm = ["media", "rustomium-media/no-asm"]
 [target.'cfg(windows)'.dependencies]
 # Console attachment and message boxes for the GUI-subsystem executable (src/console.rs).
 windows-sys.workspace = true
+
+[dev-dependencies]
+# The DevTools protocol tests (tests/devtools.rs) read JSON replies.
+serde_json.workspace = true

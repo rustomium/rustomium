@@ -31,6 +31,7 @@ use crate::fixup;
 use crate::tab::{NavAction, Tab, TabUpdate};
 
 mod automation;
+mod devtools;
 mod features;
 mod manager;
 mod page;
@@ -69,6 +70,8 @@ pub(crate) struct WindowOptions {
     pub(crate) renderer: RendererOptions,
     /// Allowed presentation paths (`--disable-gpu`, `RUSTOMIUM_GPU`).
     pub(crate) render_path: RenderPath,
+    /// `--remote-debugging-port`: the DevTools server to start.
+    pub(crate) devtools: Option<crate::devtools::Options>,
 }
 
 /// Wakes the event loop when a renderer sent something.
@@ -111,6 +114,10 @@ struct App {
     first_page_frame: bool,
     /// `RUSTOMIUM_AUTOMATION=stdin` (`cargo xtask browse`); off by default.
     automation: Option<automation::Automation>,
+    /// The DevTools protocol server (`--remote-debugging-port`).
+    devtools: Option<crate::devtools::DevTools>,
+    /// A DevTools client called `Browser.close`.
+    devtools_quit: bool,
 }
 
 /// Opens the browser window and runs the event loop until it is closed.
@@ -138,6 +145,19 @@ pub(crate) fn run(options: WindowOptions) -> ExitCode {
     // Download progress wakes the event loop too.
     crate::downloads::manager().set_waker(waker.clone());
     let automation = automation::Automation::from_env(waker.clone());
+    let devtools = match &options.devtools {
+        Some(o) => match crate::devtools::start(o, waker.clone()) {
+            Ok(d) => {
+                d.announce();
+                Some(d)
+            }
+            Err(e) => {
+                eprintln!("rustomium: {e}");
+                return ExitCode::FAILURE;
+            }
+        },
+        None => None,
+    };
     let mut app = App {
         gpu: crate::crash::window_renderer(options.render_path),
         options,
@@ -151,6 +171,8 @@ pub(crate) fn run(options: WindowOptions) -> ExitCode {
         wake_pending,
         first_page_frame: false,
         automation,
+        devtools,
+        devtools_quit: false,
     };
     if let Err(e) = event_loop.run_app(&mut app) {
         eprintln!("rustomium: event loop error: {e}");
@@ -1295,6 +1317,7 @@ impl ApplicationHandler<WakeUp> for App {
             self.poll_all();
             self.run_automation(event_loop);
         }
+        self.run_devtools(event_loop);
         if self.windows.is_empty() {
             return;
         }

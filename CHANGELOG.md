@@ -9,6 +9,19 @@ libraries have their own changelogs and versions.
 
 ### Added
 
+- **Chrome DevTools Protocol** (remote debugging). `--remote-debugging-port=<port>`
+  serves the protocol on 127.0.0.1 (with Chrome's `/json/*` endpoints and
+  its Host, Origin and `PUT` checks; `--remote-allow-origins`,
+  `--remote-debugging-address` for loopback addresses), so Chrome's DevTools
+  can debug rustOmium's pages: the Console (console messages with
+  expandable objects, uncaught errors and unhandled rejections, evaluation),
+  the Network panel (requests with their real headers, status, remote
+  address and response bodies, as the network service saw them; disable
+  cache and extra headers), Elements (the document tree, box model and
+  computed styles, read-only) and a screencast of the page. Targets,
+  sessions, navigation, lifecycle events and screenshots work for
+  automation clients too; `--headless --remote-debugging-port=<port>` runs
+  without windows. See README, "Debugging pages with Chrome DevTools".
 - **Task manager.** Shift+Esc (or "Task manager" in the app menu) opens
   `rustomium://tasks`, or shows it if it is open: one row per process
   (the browser, which also composites and drives the GPU, the network

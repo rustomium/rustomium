@@ -10,7 +10,7 @@ use rustomium_renderer::{
     PageCursor, RendererHandle, RendererOptions, ToRenderer, Viewport, Waker,
 };
 
-use rustomium_renderer::protocol::EditCommand;
+use rustomium_renderer::protocol::{DevToolsOut, EditCommand};
 
 use crate::history::History;
 
@@ -212,6 +212,11 @@ pub(crate) struct Tab {
     /// The renderer's last answer to [`ToRenderer::TaskStats`]: script heap
     /// estimate and frame origins.
     task_stats: Option<(Option<u64>, Vec<String>)>,
+    /// The latest frame (DevTools screenshots).
+    last_frame: Option<Arc<Frame>>,
+    /// What DevTools sessions must hear about (only while the remote
+    /// debugging server runs; see `crate::devtools`).
+    devtools: Vec<rustomium_devtools::TabEvent>,
 }
 
 impl std::fmt::Debug for Tab {
@@ -296,6 +301,8 @@ impl Tab {
             video_players: Vec::new(),
             frames_presented: 0,
             task_stats: None,
+            last_frame: None,
+            devtools: Vec::new(),
         };
         // The renderer starts with the first navigation, locked to its site.
         tab
@@ -370,6 +377,7 @@ impl Tab {
                     self.task_stats = None;
                     self.renderer = Some(r);
                     self.renderer_starts += 1;
+                    self.devtools_event(rustomium_devtools::TabEvent::RendererStarted);
                 }
                 Err(e) => eprintln!("rustomium: cannot start a renderer: {e}"),
             }
@@ -762,6 +770,9 @@ impl Tab {
                             reason.is_some_and(|r| r.starts_with(rustomium_ipc::OUT_OF_MEMORY));
                     }
                     self.loading = false;
+                    self.devtools_event(rustomium_devtools::TabEvent::RendererGone {
+                        crashed: true,
+                    });
                     out.push(TabUpdate::Loading(false));
                     out.push(TabUpdate::Crashed { out_of_memory });
                     break;
@@ -809,6 +820,15 @@ impl Tab {
                         None => self.history.push(&url),
                     },
                 }
+                self.devtools_event(if same_doc {
+                    rustomium_devtools::TabEvent::SameDocument { url: url.clone() }
+                } else {
+                    rustomium_devtools::TabEvent::Committed {
+                        loader: id.0,
+                        url: url.clone(),
+                        error,
+                    }
+                });
                 if !same_doc {
                     self.reset_scroll_for = Some(id);
                     self.title.clear();
@@ -821,6 +841,7 @@ impl Tab {
             }
             FromRenderer::Title(title) => {
                 crate::profile::set_title(&self.url, &title);
+                self.devtools_event(rustomium_devtools::TabEvent::Title(title.clone()));
                 self.title = title;
                 if let Some(e) = self.history.current_mut() {
                     e.title = self.title.clone();
@@ -839,6 +860,13 @@ impl Tab {
                 if !current {
                     return;
                 }
+                self.devtools_event(match state {
+                    LoadState::Loading => rustomium_devtools::TabEvent::Loading { loader: id.0 },
+                    LoadState::Interactive => {
+                        rustomium_devtools::TabEvent::DomContentLoaded { loader: id.0 }
+                    }
+                    LoadState::Complete => rustomium_devtools::TabEvent::Load { loader: id.0 },
+                });
                 match state {
                     LoadState::Loading => {
                         self.loading = true;
@@ -882,6 +910,8 @@ impl Tab {
                     out.push(TabUpdate::ScrollTo(0.0, 0.0));
                 }
                 self.frames_presented += 1;
+                self.last_frame = Some(frame.clone());
+                self.devtools_event(rustomium_devtools::TabEvent::Frame);
                 out.push(TabUpdate::Frame(frame));
             }
             FromRenderer::ScrollTo { x, y } => out.push(TabUpdate::ScrollTo(x, y)),
@@ -1045,10 +1075,84 @@ impl Tab {
                 } else {
                     self.history.push(&url);
                 }
+                self.devtools_event(rustomium_devtools::TabEvent::SameDocument {
+                    url: url.clone(),
+                });
                 self.url = url.clone();
                 out.push(TabUpdate::Url(url));
             }
+            FromRenderer::DevTools(message) => {
+                self.devtools_event(match message {
+                    DevToolsOut::Reply { request, result } => {
+                        rustomium_devtools::TabEvent::Reply { request, result }
+                    }
+                    DevToolsOut::Event {
+                        session,
+                        method,
+                        params,
+                    } => rustomium_devtools::TabEvent::Event {
+                        session,
+                        method,
+                        params,
+                    },
+                });
+            }
         }
+    }
+
+    /// Records an event for DevTools sessions (only while the remote
+    /// debugging server runs).
+    fn devtools_event(&mut self, event: rustomium_devtools::TabEvent) {
+        if crate::devtools::active() && self.devtools.len() < 100_000 {
+            self.devtools.push(event);
+        }
+    }
+
+    /// Takes the events for DevTools sessions.
+    pub(crate) fn take_devtools_events(&mut self) -> Vec<rustomium_devtools::TabEvent> {
+        std::mem::take(&mut self.devtools)
+    }
+
+    /// Sends a DevTools command to the renderer; `false` if there is none.
+    pub(crate) fn devtools_send(
+        &mut self,
+        session: u64,
+        request: u64,
+        method: &str,
+        params: String,
+    ) -> bool {
+        match self.renderer.as_ref() {
+            Some(r) => {
+                r.send(ToRenderer::DevTools {
+                    session,
+                    request,
+                    method: method.to_owned(),
+                    params,
+                });
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The navigation in flight (DevTools loader ids).
+    pub(crate) fn pending_navigation(&self) -> Option<u64> {
+        self.pending.as_ref().map(|p| p.0.0)
+    }
+
+    /// The latest frame of the page.
+    pub(crate) fn last_frame(&self) -> Option<&Arc<Frame>> {
+        self.last_frame.as_ref()
+    }
+
+    /// The viewport.
+    pub(crate) fn viewport(&self) -> Viewport {
+        self.viewport
+    }
+
+    /// The scroll offset last reported to the renderer.
+    pub(crate) fn scroll(&self) -> (f32, f32) {
+        self.last_scroll
     }
 
     /// How many renderers this tab has started (tests check that moving a

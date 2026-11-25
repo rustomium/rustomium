@@ -103,6 +103,23 @@ Every process (browser, renderers, network service, media processes) records spa
 
 The older stderr diagnostics still work: `RUSTOMIUM_TRACE_RENDERER` (style and layout times, relayout reasons), `RUSTOMIUM_TRACE_STYLE` (why a restyle is not incremental; also an instant in traces), `RUSTOMIUM_TRACE_TASKS=<ms>` (tasks longer than `<ms>`), `RUSTOMIUM_PROFILE_JS=1|full` (sampled JS stacks of those tasks), `RUSTOMIUM_TRACE_FRAMES` (frame transfers), `RUSTOMIUM_TRACE_REDRAW` (browser redraws), `RUSTOMIUM_TRACE_STARTUP` (startup phases), `RUSTOMIUM_TRACE_VIDEO` (video compositing once a second), `RUSTOMIUM_LOAD_STATS=1` (the page-load breakdown of `cargo xtask bench loadtime`), `RUSTOMIUM_MEM_STATS`, `OXJS_GC_STATS=1` and `OXJS_GC_TRACE=1`.
 
+### Debugging pages with Chrome DevTools
+
+rustOmium speaks the Chrome DevTools Protocol, so Chrome's own DevTools can debug its pages (Console, Network, Elements; no Sources/debugger yet):
+
+```sh
+rustomium --remote-debugging-port=9222 https://example.com
+# prints: DevTools listening on ws://127.0.0.1:9222/devtools/browser/<id>
+curl http://127.0.0.1:9222/json/list   # the tabs, with their webSocketDebuggerUrl
+```
+
+Then, in Chrome, open `devtools://devtools/bundled/inspector.html?ws=127.0.0.1:9222/devtools/page/<id>` with the `id` of a tab from `/json/list` (Chrome does not open `devtools://` URLs from its command line: paste it into the address bar). The Console shows the page's `console.*` calls and errors and evaluates expressions (objects expand), the Network panel lists requests with headers and response bodies, Elements shows the document tree, the box model and computed styles, and the left pane mirrors the page (screencast).
+
+- `--remote-debugging-port=0` picks a free port (read it from the `DevTools listening on` line).
+- `--headless --remote-debugging-port=<port> [url]`: no windows, for scripts and Puppeteer-style clients (a private profile unless `--profile`); `Browser.close` ends it.
+- The server listens on 127.0.0.1 only (`--remote-debugging-address=::1` for IPv6 loopback). As in Chrome, requests whose `Host` is not an IP address or `localhost` are refused (DNS rebinding), WebSocket upgrades from web pages (an `Origin` other than Chrome's `devtools://devtools`) are refused unless allowed with `--remote-allow-origins=<origin,…>` (`*` for all), and `/json/new` needs `PUT`. Anyone who can reach the port controls the browser: do not use it with a profile holding your sign-ins.
+- `RUSTOMIUM_DEVTOOLS_LOG=1` prints the methods clients called that are stubs or unknown.
+
 The crates are layered: the JavaScript engine (`crates/js/*`) depends on nothing browser-specific, then the web engine (`crates/engine/*`), the renderer, and the browser application (`apps/browser`). `cargo xtask check-deps` enforces that the JavaScript crates stay independent.
 
 ## Libraries
