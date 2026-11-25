@@ -72,6 +72,8 @@ options:
   --rerecord          re-record the page corpus from the network
   --suite <id>        js: only this suite (speedometer3, jetstream2, motionmark); repeatable
   --js-timeout <s>    js: time limit per suite and browser (default 900)
+  --js-query <q>      js: append this query to every suite URL (e.g. `test=richards`, `iterationCount=2`);
+                      repeatable; both browsers get the same URL
   --skip-reftest      render: do not run `cargo xtask reftest` or the Chrome reftest subset
   --reftest-sample <n> render: reftests in the Chrome subset (default 150)
   --quick             fewer pages (no stress pages), fewer JS iterations, no heavy JS tests
@@ -95,6 +97,7 @@ struct Opts {
     rerecord: bool,
     suites: Vec<String>,
     js_timeout: u64,
+    js_query: Vec<String>,
     skip_reftest: bool,
     reftest_sample: usize,
     quick: bool,
@@ -118,6 +121,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
         rerecord: false,
         suites: Vec::new(),
         js_timeout: 900,
+        js_query: Vec::new(),
         skip_reftest: false,
         reftest_sample: 150,
         quick: false,
@@ -147,6 +151,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
             "--log-dir" => o.log_dir = Some(value()?),
             "--suite" => o.suites.push(value()?),
             "--js-timeout" => o.js_timeout = num(value()?)?.max(10),
+            "--js-query" => o.js_query.push(value()?),
             "--skip-reftest" => o.skip_reftest = true,
             "--reftest-sample" => o.reftest_sample = num(value()?)? as usize,
             "--quick" => o.quick = true,
@@ -1218,10 +1223,20 @@ impl Bench {
         let fetched = js::fetch_suites(&suites_dir);
         let timeout = Duration::from_secs(self.opts.js_timeout);
         let mut out = json!({
-            "method": "Each suite is served from the local server. Chrome: headless, new profile, Runtime.evaluate. rustOmium: rustomium-webview (renderer and network on threads of one process, release build) via evaluate_js, in a child process. The same start/poll scripts are used for both. rustOmium's JavaScript engine has only a baseline JIT (no optimizing tier), so large gaps are expected. rustOmium's per-task script time budget (15 s by default for embedders) is raised to 10 min with RUSTOMIUM_SCRIPT_TIMEOUT_MS.",
+            "method": "Each suite is served from the local server. Chrome: headless, new profile, Runtime.evaluate. rustOmium: rustomium-webview (renderer and network on threads of one process, release build) via evaluate_js, in a child process. The same start/poll scripts are used for both. rustOmium's JavaScript engine (oxide-js) runs an interpreter plus a Cranelift baseline JIT for hot code (no optimizing tier), so large gaps are expected. `--js-query` (recorded per suite as `query`) appends the same URL query in both browsers, e.g. fewer Speedometer iterations. rustOmium's per-task script time budget (15 s by default for embedders) is raised to 10 min with RUSTOMIUM_SCRIPT_TIMEOUT_MS.",
             "timeout_s": self.opts.js_timeout,
         });
-        let mut suites = Map::new();
+        // With --suite, keep the earlier results of the other suites (the
+        // suites take long enough to be run one at a time).
+        let mut suites = match self.opts.suites.is_empty() {
+            true => Map::new(),
+            false => self
+                .results
+                .get("js")
+                .and_then(|j| j["suites"].as_object())
+                .cloned()
+                .unwrap_or_default(),
+        };
         for suite in js::SUITES {
             if !self.opts.suites.is_empty() && !self.opts.suites.iter().any(|s| s == suite.id) {
                 continue;
@@ -1230,13 +1245,17 @@ impl Bench {
                 .iter()
                 .find(|(id, _)| id == suite.id)
                 .map(|(_, r)| r.clone());
-            let mut row = json!({ "name": suite.name, "source": format!("{} (branch {})", suite.repo, suite.branch), "license": suite.license, "unit": suite.unit });
+            let mut row = json!({ "name": suite.name, "source": format!("{} (branch {})", suite.repo, suite.branch), "license": suite.license, "unit": suite.unit, "subtest_unit": suite.subtest_unit, "subtests_higher_better": suite.subtests_higher_better, "query": self.opts.js_query.join("&") });
             if let Some(Err(e)) = fetch {
                 row["error"] = json!(format!("download failed: {e}"));
                 suites.insert(suite.id.into(), row);
                 continue;
             }
-            let url = self.url(&format!("suites/{}/{}", suite.id, suite.path));
+            let mut url = self.url(&format!("suites/{}/{}", suite.id, suite.path));
+            for q in &self.opts.js_query {
+                url.push(if url.contains('?') { '&' } else { '?' });
+                url.push_str(q);
+            }
             eprintln!("xtask bench:   {} in rustOmium", suite.name);
             row["rustomium"] = self.rustomium_js(suite, &url, timeout);
             eprintln!("xtask bench:   {} in Chrome", suite.name);
@@ -2075,7 +2094,7 @@ fn report_markdown(r: &Value) -> String {
         s.push('\n');
     }
     if let Some(js) = r.get("js") {
-        s.push_str("## JavaScript suites (higher is better)\n\n| Suite | rustOmium | Chrome | Notes |\n|---|---|---|---|\n");
+        s.push_str("## JavaScript suites (higher is better)\n\n| Suite | rustOmium | Chrome | Chrome ÷ rustOmium | Notes |\n|---|---|---|---|---|\n");
         for (_, v) in js["suites"].as_object().into_iter().flatten() {
             let cell = |x: &Value| match x["score"].as_f64() {
                 Some(sc) if x["completed"] == true => format!("{sc:.2}"),
@@ -2089,9 +2108,14 @@ fn report_markdown(r: &Value) -> String {
                 }
                 n.replace('|', "/").replace('\n', " ")
             };
+            let score = |x: &Value| x["score"].as_f64().filter(|_| x["completed"] == true);
+            let ratio = match (score(&v["rustomium"]), score(&v["chrome"])) {
+                (Some(a), Some(b)) if a > 0.0 => format!("{:.1}×", b / a),
+                _ => "—".into(),
+            };
             let _ = writeln!(
                 s,
-                "| {} | {} | {} | rustOmium: {} — Chrome: {} |",
+                "| {} | {} | {} | {ratio} | rustOmium: {} — Chrome: {} |",
                 v["name"].as_str().unwrap_or_default(),
                 cell(&v["rustomium"]),
                 cell(&v["chrome"]),
@@ -2100,6 +2124,9 @@ fn report_markdown(r: &Value) -> String {
             );
         }
         let _ = writeln!(s, "\n{}\n", js["method"].as_str().unwrap_or_default());
+        for (_, v) in js["suites"].as_object().into_iter().flatten() {
+            js_subtests(&mut s, v);
+        }
     }
     if let Some(m) = r.get("memory") {
         s.push_str("## Memory (MB, process tree)\n\n| Case | rustOmium working set | rustOmium sum of peaks | Chrome working set | Chrome sum of peaks |\n|---|---|---|---|---|\n");
@@ -2259,6 +2286,56 @@ fn gallery_html(rows: &[Value], env: &Value) -> String {
     }
     s.push_str("</body></html>\n");
     s
+}
+
+/// The per-subtest table of one JS suite (subtests either browser
+/// completed), with the Chrome ÷ rustOmium speed ratio.
+fn js_subtests(s: &mut String, v: &Value) {
+    let ours = v["rustomium"]["subtests"].as_object();
+    let theirs = v["chrome"]["subtests"].as_object();
+    if ours.is_none_or(|m| m.is_empty()) && theirs.is_none_or(|m| m.is_empty()) {
+        return;
+    }
+    let higher = v["subtests_higher_better"].as_bool().unwrap_or(true);
+    let unit = v["subtest_unit"].as_str().unwrap_or("score");
+    let mut names: Vec<&String> = ours
+        .into_iter()
+        .chain(theirs)
+        .flat_map(|m| m.keys())
+        .collect();
+    names.sort();
+    names.dedup();
+    let _ = writeln!(
+        s,
+        "### {} subtests ({unit}, {} is better)\n\n| Subtest | rustOmium | Chrome | Chrome ÷ rustOmium (speed) |\n|---|---|---|---|",
+        v["name"].as_str().unwrap_or_default(),
+        if higher { "higher" } else { "lower" }
+    );
+    let get =
+        |m: Option<&Map<String, Value>>, k: &str| m.and_then(|m| m.get(k)).and_then(Value::as_f64);
+    let mut logs = Vec::new();
+    for k in names {
+        let (a, b) = (get(ours, k), get(theirs, k));
+        let ratio = match (a, b) {
+            (Some(a), Some(b)) if a > 0.0 && b > 0.0 => {
+                let r = if higher { b / a } else { a / b };
+                logs.push(r.ln());
+                format!("{r:.1}×")
+            }
+            _ => "—".into(),
+        };
+        let f = |x: Option<f64>| x.map_or("—".into(), |x| format!("{x:.2}"));
+        let _ = writeln!(s, "| {k} | {} | {} | {ratio} |", f(a), f(b));
+    }
+    if !logs.is_empty() {
+        let g = (logs.iter().sum::<f64>() / logs.len() as f64).exp();
+        let _ = writeln!(
+            s,
+            "\nGeometric mean of the speed ratios over the {} subtests both browsers completed: {g:.1}×.",
+            logs.len()
+        );
+    }
+    s.push('\n');
 }
 
 #[cfg(test)]

@@ -28,6 +28,10 @@ pub(crate) struct Suite {
     pub(crate) poll: &'static str,
     /// Unit of the score.
     pub(crate) unit: &'static str,
+    /// Unit of the per-subtest values `poll` reports (`subtests`), and
+    /// whether higher values are better.
+    pub(crate) subtest_unit: &'static str,
+    pub(crate) subtests_higher_better: bool,
 }
 
 pub(crate) const SUITES: &[Suite] = &[
@@ -45,9 +49,14 @@ pub(crate) const SUITES: &[Suite] = &[
             if (!c._hasResults) return {state: 'running', progress: `${c._finishedTestCount ?? 0}/${c.stepCount ?? '?'}`};
             const s = c._metrics && c._metrics.Score;
             if (!s) return {state: 'error', message: 'run failed (no Score metric)'};
-            return {state: 'done', score: s.mean, delta: s.delta};
+            const subtests = {};
+            for (const [k, m] of Object.entries(c._metrics))
+                if (!k.includes('/') && !/^(Iteration-|Geomean$|Score$)/.test(k)) subtests[k] = m.mean;
+            return {state: 'done', score: s.mean, delta: s.delta, subtests};
         })()"#,
         unit: "runs/min",
+        subtest_unit: "ms",
+        subtests_higher_better: false,
     },
     Suite {
         id: "jetstream2",
@@ -63,13 +72,22 @@ pub(crate) const SUITES: &[Suite] = &[
             JetStream.start(); return 'started'; })()"#,
         poll: r#"(() => { const r = document.getElementById('result-summary');
             const s = document.getElementById('status');
-            if (s && s.classList.contains('error')) return {state: 'error', message: s.textContent.trim().slice(0, 300)};
+            const subtests = {};
+            for (const b of JetStream.benchmarks || []) {
+                if (!b.endTime) continue;
+                try { const v = b.score; if (Number.isFinite(v)) subtests[b.name] = v; } catch (e) {}
+            }
+            if (s && s.classList.contains('error')) return {state: 'error', message: s.textContent.trim().slice(0, 300), subtests};
             if (r && r.classList.contains('done')) { const e = r.querySelector('.score');
-                return {state: 'done', score: parseFloat(e ? e.textContent : r.textContent)}; }
-            const done = (JetStream.benchmarks || []).filter(b => b.endTime || b._endTime || (b.results && b.results.length)).length;
-            return {state: 'running', progress: `${done}/${(JetStream.benchmarks || []).length}`, message: s ? s.textContent.trim().slice(0, 120) : ''};
+                return {state: 'done', score: parseFloat(e ? e.textContent : r.textContent), subtests}; }
+            const done = (JetStream.benchmarks || []).filter(b => b.endTime).length;
+            const cur = (JetStream.benchmarks || []).find(b => b.startTime && !b.endTime);
+            return {state: 'running', progress: `${done}/${(JetStream.benchmarks || []).length}`, subtests,
+                message: (cur ? `running ${cur.name}; ` : '') + (s ? s.textContent.trim().slice(0, 120) : '')};
         })()"#,
         unit: "score",
+        subtest_unit: "score",
+        subtests_higher_better: true,
     },
     Suite {
         id: "motionmark",
@@ -88,6 +106,8 @@ pub(crate) const SUITES: &[Suite] = &[
                 return {state: 'done', score: r ? r.score : null, message: window.__mmErr || ''}; }
             return {state: 'running', progress: document.body.className}; })()"#,
         unit: "score",
+        subtest_unit: "score",
+        subtests_higher_better: true,
     },
 ];
 
@@ -137,6 +157,9 @@ pub(crate) struct SuiteResult {
     pub(crate) seconds: f64,
     pub(crate) message: String,
     pub(crate) progress: String,
+    /// Per-subtest values (see [`Suite::subtest_unit`]); on a time-out,
+    /// the subtests that completed.
+    pub(crate) subtests: serde_json::Map<String, Value>,
 }
 
 impl SuiteResult {
@@ -147,6 +170,7 @@ impl SuiteResult {
             "seconds": (self.seconds * 10.0).round() / 10.0,
             "message": self.message,
             "last_progress": self.progress,
+            "subtests": self.subtests,
         })
     }
 
@@ -157,6 +181,7 @@ impl SuiteResult {
             seconds,
             message: message.into(),
             progress: String::new(),
+            subtests: serde_json::Map::new(),
         }
     }
 }
@@ -194,6 +219,8 @@ pub(crate) fn drive(
         return SuiteResult::failed(format!("start failed: {e}"), secs());
     }
     let mut progress = String::new();
+    let mut status = String::new();
+    let mut subtests = serde_json::Map::new();
     let mut last_report = Instant::now();
     loop {
         std::thread::sleep(interval);
@@ -201,6 +228,14 @@ pub(crate) fn drive(
             Ok(v) => {
                 if let Some(p) = v.get("progress").and_then(Value::as_str) {
                     progress = p.to_owned();
+                }
+                if let Some(m) = v.get("message").and_then(Value::as_str) {
+                    status = m.to_owned();
+                }
+                if let Some(t) = v.get("subtests").and_then(Value::as_object)
+                    && !t.is_empty()
+                {
+                    subtests = t.clone();
                 }
                 match v.get("state").and_then(Value::as_str) {
                     Some("done") => {
@@ -221,6 +256,7 @@ pub(crate) fn drive(
                                 None => format!("finished without a valid score: {v}"),
                             },
                             progress,
+                            subtests,
                         };
                     }
                     Some("error") => {
@@ -232,6 +268,7 @@ pub(crate) fn drive(
                             secs(),
                         );
                         r.progress = progress;
+                        r.subtests = subtests;
                         return r;
                     }
                     _ => {}
@@ -241,22 +278,32 @@ pub(crate) fn drive(
                 if Instant::now() > deadline {
                     let mut r = SuiteResult::failed(format!("poll failed: {e}"), secs());
                     r.progress = progress;
+                    r.subtests = subtests;
                     return r;
                 }
             }
         }
         if last_report.elapsed() > Duration::from_secs(30) {
             eprintln!(
-                "xtask bench:   {} running {:.0}s, progress {progress}",
+                "xtask bench:   {} running {:.0}s, progress {progress} {status}",
                 suite.id,
                 secs()
             );
             last_report = Instant::now();
         }
         if Instant::now() > deadline {
-            let mut r =
-                SuiteResult::failed(format!("timed out after {}s", timeout.as_secs()), secs());
+            let mut r = SuiteResult::failed(
+                match status.is_empty() {
+                    true => format!("timed out after {}s", timeout.as_secs()),
+                    false => format!(
+                        "timed out after {}s (page status: {status})",
+                        timeout.as_secs()
+                    ),
+                },
+                secs(),
+            );
             r.progress = progress;
+            r.subtests = subtests;
             return r;
         }
     }
