@@ -434,9 +434,21 @@ fn set_frame_document(
 /// sandboxed), then runs its scripts and load events through the hooks.
 pub fn navigate_frame(vm: &mut Vm, frame: NodeId, doc: NodeId, url: &str) {
     let env = env(vm);
-    let Some(w) = window_for_frame(&env, frame) else {
+    let Some(mut w) = window_for_frame(&env, frame) else {
         return;
     };
+    // Only the initial about:blank document hands its Window over to the
+    // document that replaces it; any other navigation gets a new Window
+    // (realm, global object, listeners), or the previous document's
+    // `load` listeners and globals would see the new one.
+    let initial = w.document.get().is_none_or(|d| {
+        crate::dom::node::with_dom(vm, |dom| {
+            dom.document_data(d).is_none_or(|data| data.url.is_none())
+        })
+    });
+    if !initial {
+        w = new_window_for(vm, &w);
+    }
     let sandbox = w.sandbox.get();
     let origin = if sandbox.active && !sandbox.same_origin {
         opaque_origin()
@@ -453,6 +465,36 @@ pub fn navigate_frame(vm: &mut Vm, frame: NodeId, doc: NodeId, url: &str) {
     if let Some(h) = env.hooks() {
         h.frame_document_ready(vm, frame, sandbox.allows_scripts());
     }
+}
+
+/// Replaces the Window of a frame's browsing context (`w`) with a new one
+/// (a new realm and global object) and returns it.
+fn new_window_for(vm: &mut Vm, w: &WindowInfo) -> WindowInfo {
+    let env = env(vm);
+    let realm = vm.create_realm();
+    let global = setup_window_realm(vm, realm);
+    let mut out = w.clone();
+    if let Some(slot) = env
+        .windows
+        .borrow_mut()
+        .iter_mut()
+        .find(|x| x.global == w.global)
+    {
+        slot.realm = realm;
+        slot.global = global;
+        out = slot.clone();
+    }
+    // Windows whose parent was the replaced one follow it (their documents
+    // are discarded with the old document anyway).
+    for x in env.windows.borrow_mut().iter_mut() {
+        if x.parent == Some(w.global) {
+            x.parent = Some(global);
+        }
+    }
+    if let Some(p) = w.parent {
+        reindex_frames(vm, p);
+    }
+    out
 }
 
 /// The `src` / `srcdoc` attribute of a connected frame changed.

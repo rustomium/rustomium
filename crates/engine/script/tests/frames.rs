@@ -308,3 +308,50 @@ fn writing_a_frame_document_from_the_parent_runs_its_scripts() {
         ]
     );
 }
+
+/// Navigating a frame away from a document other than the initial
+/// about:blank gives the new document a new Window: the old document's
+/// globals and `load` listeners must not see it (Speedometer navigates one
+/// iframe through all its suites).
+#[test]
+fn navigating_a_frame_again_creates_a_new_window() {
+    let mut p = page(
+        "https://a.test/",
+        &[
+            (
+                "/one.html",
+                "<title>one</title><script>var fromOne = 1; addEventListener('load', () => parent.console.log('one load in ' + document.title));</script>",
+            ),
+            (
+                "/two.html",
+                "<title>two</title><script>parent.console.log('two sees fromOne: ' + typeof fromOne); addEventListener('load', () => parent.console.log('two load in ' + document.title));</script>",
+            ),
+        ],
+        &[],
+    );
+    p.load(
+        r#"<body><script>
+          const f = document.createElement('iframe');
+          let n = 0;
+          f.onload = () => {
+            n++;
+            console.log('frame load ' + n + ' ' + f.contentDocument.title + ' same window ' + (f.contentWindow === window.first));
+            if (n === 1) { window.first = f.contentWindow; f.src = '/two.html'; }
+          };
+          f.src = '/one.html';
+          document.body.appendChild(f);
+        </script>"#,
+        1000.0,
+    );
+    p.run_until_idle();
+    assert_eq!(
+        log(&mut p),
+        [
+            "one load in one",
+            "frame load 1 one same window false",
+            "two sees fromOne: undefined",
+            "two load in two",
+            "frame load 2 two same window false"
+        ]
+    );
+}
