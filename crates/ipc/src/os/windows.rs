@@ -724,3 +724,61 @@ impl Child {
         unsafe { TerminateProcess(self.process.as_raw_handle() as HANDLE, 0xDEAD) };
     }
 }
+
+/// CPU time and memory of process `pid` (see `super::usage`); `None` if it
+/// cannot be opened or has exited.
+pub(crate) fn process_usage(pid: u32) -> Option<super::ProcessUsage> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    /// `GetExitCodeProcess`'s code of a running process.
+    const STILL_ACTIVE: u32 = 259;
+    // SAFETY: plain values; a null handle (failure) is checked below.
+    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if raw.is_null() {
+        return None;
+    }
+    // SAFETY: `raw` was just returned by `OpenProcess` and nothing else owns it.
+    let process = unsafe { own(raw) };
+    let h = process.as_raw_handle() as HANDLE;
+    let mut code = 0u32;
+    // SAFETY: valid process handle (opened with query rights) and out-pointer.
+    if unsafe { GetExitCodeProcess(h, &mut code) } == 0 || code != STILL_ACTIVE {
+        return None;
+    }
+    let (mut creation, mut exit, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    // SAFETY: valid process handle; the four out-pointers are distinct
+    // local `FILETIME`s.
+    check(unsafe { GetProcessTimes(h, &mut creation, &mut exit, &mut kernel, &mut user) }).ok()?;
+    let hundred_ns = |t: FILETIME| u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime);
+    let cpu = hundred_ns(kernel) + hundred_ns(user);
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX {
+        cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+        ..PROCESS_MEMORY_COUNTERS_EX::default()
+    };
+    // SAFETY: valid process handle; `counters` is a writable
+    // PROCESS_MEMORY_COUNTERS_EX whose size is passed as `cb` (the API
+    // takes the base struct's pointer type for both layouts).
+    check(unsafe {
+        K32GetProcessMemoryInfo(
+            h,
+            (&raw mut counters).cast::<PROCESS_MEMORY_COUNTERS>(),
+            counters.cb,
+        )
+    })
+    .ok()?;
+    Some(super::ProcessUsage {
+        cpu_time: Duration::from_nanos(cpu.saturating_mul(100)),
+        private_bytes: counters.PrivateUsage as u64,
+        working_set: counters.WorkingSetSize as u64,
+    })
+}

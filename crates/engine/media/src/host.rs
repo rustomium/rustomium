@@ -86,6 +86,8 @@ struct Running {
     sender: rustomium_ipc::Sender<ToMedia>,
     transferer: Transferer,
     child: ChildProcess<ToMedia, FromMedia>,
+    /// Its connection to the network service.
+    net_connection: Option<rustomium_net::ConnectionId>,
 }
 
 #[derive(Default)]
@@ -236,6 +238,26 @@ impl MediaHost {
             .and_then(|m| m.child.pid())
     }
 
+    /// The media process's connection to the network service, if it runs
+    /// (to find its bytes in a [`rustomium_net::TrafficReport`]).
+    pub fn media_net_connection(&self) -> Option<rustomium_net::ConnectionId> {
+        self.shared.lock().media.as_ref()?.net_connection
+    }
+
+    /// Kills the media process at once (the task manager's "End
+    /// process"). Its players fail and the renderer is told the process
+    /// crashed, as for any crash; a new one starts on the next player
+    /// request. Returns whether a process was running.
+    pub fn terminate_media(&self) -> bool {
+        match self.shared.lock().media.as_ref() {
+            Some(m) => {
+                m.child.killer().kill();
+                true
+            }
+            None => false,
+        }
+    }
+
     /// The newest frame of a player's video ring (the compositor's
     /// source, M2), if it has one.
     pub fn newest_frame(&self, key: PlayerKey) -> Option<video::VideoFrame> {
@@ -311,9 +333,11 @@ fn start(shared: &Arc<Shared>, state: &mut State) -> Result<(), String> {
     let transferer = child.transferer().clone();
     let killer = child.killer();
     let err = |e: std::io::Error| e.to_string();
+    let mut net_connection = None;
     let net = match &shared.net {
         Some(net) => {
             let (connection, link) = net.connect_link(shared.config.lock.clone()).map_err(err)?;
+            net_connection = Some(connection);
             let killer = killer.clone();
             net.watch_connection(
                 connection,
@@ -364,6 +388,7 @@ fn start(shared: &Arc<Shared>, state: &mut State) -> Result<(), String> {
         sender,
         transferer,
         child,
+        net_connection,
     });
     Ok(())
 }

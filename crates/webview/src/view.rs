@@ -708,8 +708,9 @@ impl WebView {
             // Embedders get no slow-script notice (their renderers use
             // the headless limits).
             FromRenderer::SlowScript { .. } => {}
-            // Web views do not probe their renderer's liveness.
-            FromRenderer::Pong(_) => {}
+            // Web views do not probe their renderer's liveness and have no
+            // task manager.
+            FromRenderer::Pong(_) | FromRenderer::TaskStats { .. } => {}
             // Downloads and the password manager are browser features; a
             // web view has neither (pages cannot save files or passwords).
             FromRenderer::Download { .. }

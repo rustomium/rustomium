@@ -220,6 +220,30 @@ pub(crate) fn newest_frame(renderer: u64, key: u64) -> Option<VideoFrame> {
     with_hosts(|hosts| hosts.get(&renderer)?.newest_frame(PlayerKey(key)))
 }
 
+/// The running media processes: (renderer id, OS process id (`None`: a
+/// thread), network connection).
+pub(crate) fn media_processes() -> Vec<(u64, Option<u32>, Option<rustomium_net::ConnectionId>)> {
+    with_hosts(|hosts| {
+        hosts
+            .iter()
+            .filter(|(_, h)| h.is_running())
+            .map(|(&id, h)| (id, h.media_pid(), h.media_net_connection()))
+            .collect()
+    })
+}
+
+/// Ends the media process with OS process id `pid` (the task manager's
+/// "End process"); its renderer is told it crashed. Returns whether one
+/// was found.
+pub(crate) fn terminate_media(pid: u32) -> bool {
+    with_hosts(|hosts| {
+        hosts
+            .values()
+            .find(|h| h.media_pid() == Some(pid))
+            .is_some_and(MediaHost::terminate_media)
+    })
+}
+
 /// The renderer `id` is gone: its media process ends too.
 pub(crate) fn renderer_gone(id: u64) {
     crate::video::renderer_gone(id);

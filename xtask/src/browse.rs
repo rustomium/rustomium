@@ -904,7 +904,21 @@ impl Session<'_> {
         let wall = t0.elapsed().as_secs_f64();
         let state1 = self.browser.state()?;
         self.check_crashes()?;
-        Ok(self.measure(&state0, &state1, &p0, &p1, wall))
+        let idle = self.measure(&state0, &state1, &p0, &p1, wall);
+        // The browser's own task manager (sampling since the start in
+        // automation mode): peak CPU and memory of every process.
+        let processes = self
+            .browser
+            .command("tasks")
+            .ok()
+            .and_then(|r| serde_json::from_str::<Value>(&r).ok())
+            .map(|v| processes_summary(&v));
+        Ok(match processes {
+            Some(p) => {
+                format!("{idle}\n## Processes: peaks over the session (task manager)\n\n{p}")
+            }
+            None => idle,
+        })
     }
 
     fn tab_of(&self, site: &str) -> Option<usize> {
@@ -1518,6 +1532,33 @@ enum Load {
     Crashed,
 }
 
+/// The `tasks` automation reply's peaks as a Markdown table.
+fn processes_summary(tasks: &Value) -> String {
+    let mut t = String::from(
+        "| pid | process | task | peak CPU (% of a core) | peak private MB | peak working set MB | samples | at the end |\n\
+         |---:|---|---|---:|---:|---:|---:|---|\n",
+    );
+    let mb = |v: &Value| v.as_f64().unwrap_or(0.0) / (1024.0 * 1024.0);
+    for p in tasks["peaks"].as_array().into_iter().flatten() {
+        t.push_str(&format!(
+            "| {} | {} | {} | {:.1} | {:.0} | {:.0} | {} | {} |\n",
+            p["pid"].as_u64().map_or("-".into(), |p| p.to_string()),
+            p["kind"].as_str().unwrap_or("?"),
+            short(p["task"].as_str().unwrap_or("")).replace('|', r"\|"),
+            p["cpu"].as_f64().unwrap_or(0.0),
+            mb(&p["private_bytes"]),
+            mb(&p["working_set"]),
+            p["samples"].as_u64().unwrap_or(0),
+            if p["running"].as_bool().unwrap_or(false) {
+                "running"
+            } else {
+                "exited"
+            },
+        ));
+    }
+    t
+}
+
 fn tabs(state: &Value) -> Vec<Value> {
     state["windows"][0]["tabs"]
         .as_array()
@@ -1738,6 +1779,20 @@ mod tests {
         assert!(!filter(
             "https://en.wikipedia.org/wiki/Rust_(programming_language)#History"
         ));
+    }
+
+    #[test]
+    fn processes_summary_lists_peaks() {
+        let v: Value = serde_json::from_str(
+            r#"{"rows":[],"peaks":[{"kind":"renderer","pid":42,"task":"Tab: A|B","cpu":12.34,
+            "private_bytes":10485760,"working_set":20971520,"samples":3,"running":false}]}"#,
+        )
+        .unwrap();
+        let t = processes_summary(&v);
+        assert!(
+            t.contains(r"| 42 | renderer | Tab: A\|B | 12.3 | 10 | 20 | 3 | exited |"),
+            "{t}"
+        );
     }
 
     #[test]

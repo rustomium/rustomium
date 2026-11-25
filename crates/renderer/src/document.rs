@@ -434,6 +434,25 @@ impl Document {
         doc
     }
 
+    /// An internal page: static like [`Document::from_html`], except the
+    /// pages that run their own script (see
+    /// [`crate::pages::runs_scripts`]) when scripts are on.
+    pub(crate) fn from_internal_html(
+        navigation: NavigationId,
+        generation: u64,
+        url: Url,
+        html: &str,
+        ctx: &DocumentContext,
+    ) -> Document {
+        if !crate::pages::runs_scripts(&url) {
+            return Document::from_html(navigation, generation, url, html, ctx);
+        }
+        let mut doc = Document::new(navigation, generation, url, BodyKind::Html, None, 200, ctx);
+        doc.feed_text(html);
+        doc.end_parser();
+        doc
+    }
+
     /// Replaces the content with an internal page (e.g. an error page
     /// for an empty HTTP error response) before anything was shown.
     fn replace_with_html(&mut self, html: &str) {

@@ -169,6 +169,14 @@ pub fn image_document(url: &str) -> String {
     )
 }
 
+/// Whether the internal page at `url` runs the script in its markup:
+/// only the task manager (`rustomium://tasks`), whose table the browser
+/// updates in place ([`crate::ToRenderer::UpdateInternalPage`]) and whose
+/// rows show their tab on double-click. Other internal pages are static.
+pub fn runs_scripts(url: &rustomium_url::Url) -> bool {
+    url.scheme() == INTERNAL_SCHEME && url.hostname() == "tasks"
+}
+
 /// The page for an internal `rustomium:` URL, or `None` if unknown.
 pub fn internal_page(url: &rustomium_url::Url) -> Option<String> {
     let host = url.hostname();
@@ -191,5 +199,14 @@ mod tests {
         let page = error_page("https://<evil>/", &NetError::Connect("boom".into()));
         assert!(!page.contains("<evil>"));
         assert!(page.contains("<title>"));
+    }
+
+    #[test]
+    fn only_the_task_manager_runs_scripts() {
+        let url = |u: &str| rustomium_url::Url::parse(u).unwrap();
+        assert!(runs_scripts(&url("rustomium://tasks/?sort=cpu")));
+        assert!(!runs_scripts(&url("rustomium://history/")));
+        assert!(!runs_scripts(&url("rustomium://newtab/")));
+        assert!(!runs_scripts(&url("https://tasks/")));
     }
 }

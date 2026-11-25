@@ -659,3 +659,45 @@ fn shutdown_fails_pending_fetches() {
         NetError::ServiceUnavailable
     );
 }
+
+/// The task manager's traffic report (UI-051): response body bytes per
+/// connection, the control connection as connection 0, totals kept after
+/// a connection closes; renderer connections cannot ask.
+#[test]
+fn traffic_is_counted_per_connection() {
+    use rustomium_net::{ConnectionId, SiteLock};
+    let net = client();
+    assert_eq!(net.pid(), None, "a thread has no process id of its own");
+    let (id, renderer) = net.connect(SiteLock::Opaque).unwrap();
+    let r = renderer
+        .fetch(FetchRequest::get("data:text/plain,hello"))
+        .unwrap();
+    assert_eq!(r.body, b"hello");
+    net.fetch(FetchRequest::get("data:,abc")).unwrap();
+    let report = net.traffic(Duration::from_secs(10)).expect("a report");
+    assert_eq!(report.received, 8);
+    let of = |c: ConnectionId| {
+        report
+            .connections
+            .iter()
+            .find(|t| t.connection == c)
+            .map(|t| t.received)
+    };
+    assert_eq!(of(id), Some(5));
+    assert_eq!(of(ConnectionId(0)), Some(3));
+    assert_eq!(net.last_traffic(), Some(report));
+    // A renderer's client has no control connection: nothing to ask.
+    assert_eq!(renderer.traffic(Duration::from_millis(100)), None);
+    // A closed connection leaves the list; its bytes stay in the totals.
+    drop(renderer);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let report = net.traffic(Duration::from_secs(10)).expect("a report");
+        if report.connections.iter().all(|t| t.connection != id) {
+            assert_eq!(report.received, 8);
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{report:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}

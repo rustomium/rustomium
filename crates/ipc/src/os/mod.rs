@@ -52,8 +52,11 @@ use crate::wire::MAX_MESSAGE_SIZE;
 
 #[cfg(unix)]
 mod unix;
+mod usage;
 #[cfg(windows)]
 mod windows;
+
+pub use usage::{ProcessUsage, process_usage};
 
 #[cfg(unix)]
 use unix as sys;

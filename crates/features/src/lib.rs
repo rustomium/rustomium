@@ -1,6 +1,7 @@
 //! Browser features: profiles, preferences (search engine), history,
 //! bookmarks, session restore and clearing browsing data (FEA-001..006,
-//! FEA-017, UI-022). The UI glue lives in `apps/browser`.
+//! FEA-017, UI-022) and the task manager (UI-051). The UI glue lives in
+//! `apps/browser`.
 //!
 //! Everything is stored in the profile directory ([`profile`]); a private
 //! (incognito) profile keeps it all in memory.
@@ -17,6 +18,7 @@ pub mod prefs;
 pub mod profile;
 pub mod search;
 pub mod session;
+pub mod tasks;
 
 pub use rustomium_storage::db::rusqlite;
 

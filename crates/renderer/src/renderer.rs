@@ -44,6 +44,7 @@ mod features;
 mod forms_input;
 mod media;
 mod page_requests;
+mod task_manager;
 
 pub use media::AUTOPLAY_POLICY_ENV;
 pub(crate) use media::{autoplay_unrestricted, grab_frame_blocking};
@@ -636,6 +637,10 @@ impl Renderer {
                 content_type,
             } => self.navigate_with(id, &url, Some((body, content_type))),
             ToRenderer::Ping(n) => self.send(FromRenderer::Pong(n)),
+            ToRenderer::TaskStats => self.task_stats(),
+            ToRenderer::UpdateInternalPage { element, html } => {
+                self.update_internal_page(&element, &html);
+            }
             ToRenderer::SetHidden(hidden) => self.set_hidden(hidden),
             ToRenderer::Stop => {
                 self.new_generation();
@@ -1481,7 +1486,7 @@ impl Renderer {
                 });
             let ctx = self.context();
             self.commit(
-                Document::from_html(id, generation, url.clone(), &html, &ctx),
+                Document::from_internal_html(id, generation, url.clone(), &html, &ctx),
                 false,
             );
             return;

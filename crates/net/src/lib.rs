@@ -69,9 +69,9 @@ pub use headers::Headers;
 pub use http_cache::{CacheMode, CachedResponse};
 pub use mime::MimeType;
 pub use protocol::{
-    ConnectionId, CredentialsMode, Destination, FetchRequest, FromNetwork, RedirectMode, RequestId,
-    RequestMode, ResponseHead, ResponseType, SchemeRequest, SchemeRequestId, SchemeResponse,
-    ToNetwork, is_custom_scheme,
+    ConnectionId, ConnectionTraffic, CredentialsMode, Destination, FetchRequest, FromNetwork,
+    RedirectMode, RequestId, RequestMode, ResponseHead, ResponseType, SchemeRequest,
+    SchemeRequestId, SchemeResponse, ToNetwork, TrafficReport, is_custom_scheme,
 };
 pub use service::network_service_main;
 pub use site_lock::SiteLock;

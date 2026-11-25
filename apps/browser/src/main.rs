@@ -20,6 +20,7 @@ mod passwords;
 mod process;
 mod profile;
 mod tab;
+mod taskmgr;
 mod video;
 mod window;
 
@@ -78,7 +79,9 @@ options:
   --bench-tab <url>      with --screenshot <url>: also load <url> in another renderer
                          (repeatable; memory benchmarks)
   --bench-hold <ms>      with --screenshot <url>: keep all processes alive for <ms>
-                         after loading, before shutting down (memory benchmarks)";
+                         after loading, before shutting down (memory benchmarks)
+  --task-snapshot <ms>   open the window, print the task manager's table (CPU,
+                         memory, network per process) after <ms> and exit";
 
 /// Parsed command line.
 #[derive(Debug, Default)]
@@ -110,6 +113,7 @@ struct Args {
     search_engine: Option<String>,
     script_timeout_ms: Option<u64>,
     disk_cache_dir: Option<String>,
+    task_snapshot_ms: Option<u64>,
     url: Option<String>,
 }
 
@@ -160,6 +164,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "--bench-json" => out.bench_json = true,
             "--bench-tab" => out.bench_tabs.push(value(arg)?),
             "--bench-hold" => out.bench_hold_ms = Some(parse_num(&value(arg)?, arg)?),
+            "--task-snapshot" => out.task_snapshot_ms = Some(parse_num(&value(arg)?, arg)?),
             s if s.starts_with('-') => return Err(format!("unknown option {s}")),
             s => out.url = Some(s.to_owned()),
         }
@@ -176,7 +181,11 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
 impl Args {
     /// A command-line mode, whose output belongs in the terminal.
     fn is_cli(&self) -> bool {
-        self.version || self.help || self.screenshot.is_some() || self.enable_logging
+        self.version
+            || self.help
+            || self.screenshot.is_some()
+            || self.enable_logging
+            || self.task_snapshot_ms.is_some()
     }
 }
 
@@ -348,6 +357,9 @@ fn browser_main(start: Instant, parsed: Result<Args, String>) -> ExitCode {
             RenderPath::Auto
         })
     };
+    if let Some(ms) = args.task_snapshot_ms {
+        taskmgr::set_snapshot(ms);
+    }
     let code = window::run(window::WindowOptions {
         start,
         theme,
@@ -447,6 +459,9 @@ mod tests {
         assert_eq!(a.bench_tabs, ["a.html", "b.html"]);
         assert_eq!(a.bench_hold_ms, Some(500));
         assert!(args(&["--bench-hold", "soon"]).is_err());
+        let a = args(&["--task-snapshot", "4000", "x.html"]).expect("valid");
+        assert_eq!(a.task_snapshot_ms, Some(4000));
+        assert!(a.is_cli());
     }
 
     #[test]

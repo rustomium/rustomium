@@ -36,6 +36,7 @@ mod manager;
 mod page;
 mod print;
 mod session;
+mod tasks;
 
 use manager::{NewWindow, TabMove};
 
@@ -1306,6 +1307,10 @@ impl ApplicationHandler<WakeUp> for App {
             wake = Some(wake.map_or(at, |w| w.min(at)));
         }
         self.update_visibility();
+        // The task manager samples while it is open (window/tasks.rs).
+        if let Some(at) = self.tick_task_manager(event_loop) {
+            wake = Some(wake.map_or(at, |w| w.min(at)));
+        }
         // Tab audio indicators (UI-002), while there is audio about.
         if crate::media::audio_if_started().is_some() {
             for state in &mut self.windows {

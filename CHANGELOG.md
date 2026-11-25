@@ -7,6 +7,19 @@ libraries have their own changelogs and versions.
 
 ### Added
 
+- **Task manager.** Shift+Esc (or "Task manager" in the app menu) opens
+  `rustomium://tasks`, or shows it if it is open: one row per process
+  (the browser, which also composites and drives the GPU, the network
+  service, each renderer with the tabs, sites and frame origins it hosts,
+  and each media process with its renderer's tabs) with CPU % (100 = one
+  core), private memory and working set, network bytes per second and in
+  total, the script heap and the frame rate. The table updates every
+  second while the page is open (nothing is sampled otherwise), sorts by
+  any column, shows a row's tab on double-click, and offers "End process"
+  for renderers and media processes (the tab shows its crash page).
+  `rustomium --task-snapshot <ms> [url]` prints the same table after
+  `<ms>` and exits, and `cargo xtask browse` reports every process's peak
+  CPU and memory.
 - **Audio.** `<audio>` and `new Audio()` play MP3, FLAC, Ogg Vorbis,
   Ogg Opus, WAV and audio-only WebM (Opus or Vorbis); `canPlayType()`
   answers honestly for exactly these (AAC is not supported). The full `HTMLMediaElement` API: `<source>` fallback,

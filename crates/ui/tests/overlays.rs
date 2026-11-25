@@ -180,3 +180,38 @@ fn app_menu_and_shortcuts() {
     assert!(!s.menu_open());
     let _ = Point::ZERO;
 }
+
+/// Shift+Esc opens the task manager (UI-051), also from the app menu;
+/// plain Esc does not.
+#[test]
+fn shift_escape_opens_the_task_manager() {
+    let mut s = shell();
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    s.handle_input(&InputEvent::Key(KeyEvent::named(NamedKey::Escape, shift)));
+    assert_eq!(
+        s.take_commands(),
+        [ShellCommand::Menu(MenuCommand::TaskManager)]
+    );
+    s.handle_input(&InputEvent::Key(KeyEvent::named(
+        NamedKey::Escape,
+        Modifiers::default(),
+    )));
+    assert!(
+        !s.take_commands()
+            .contains(&ShellCommand::Menu(MenuCommand::TaskManager))
+    );
+    s.toggle_menu();
+    let (row, _) = s
+        .menu_rows()
+        .into_iter()
+        .find(|(_, c)| *c == MenuCommand::TaskManager)
+        .expect("task manager entry");
+    click(&mut s, row);
+    assert_eq!(
+        s.take_commands(),
+        [ShellCommand::Menu(MenuCommand::TaskManager)]
+    );
+}

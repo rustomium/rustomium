@@ -430,7 +430,37 @@ pub enum ToNetwork {
     /// Forgets every HTTP authentication credential (clearing browsing
     /// data). Control connection only.
     ClearHttpAuth,
+    /// Asks for the bytes each connection moved so far (the task manager,
+    /// UI-051); answered with [`FromNetwork::Traffic`]. Control connection
+    /// only.
+    GetTraffic,
 }
+
+/// Bytes moved by one connection (see [`TrafficReport`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionTraffic {
+    /// The connection ([`ConnectionId`]`(0)` is the control connection).
+    pub connection: ConnectionId,
+    /// Response body bytes delivered (after content decoding).
+    pub received: u64,
+    /// Request body bytes sent.
+    pub sent: u64,
+}
+
+/// The answer to [`ToNetwork::GetTraffic`]: totals since the service
+/// started (closed connections included) and the open connections.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrafficReport {
+    /// Response body bytes delivered on every connection.
+    pub received: u64,
+    /// Request body bytes sent on every connection.
+    pub sent: u64,
+    /// Open connections.
+    pub connections: Vec<ConnectionTraffic>,
+}
+
+/// Most connections a [`TrafficReport`] may list.
+pub const MAX_TRAFFIC_CONNECTIONS: usize = 100_000;
 
 /// Longest cookie string a script may write (name, value and attributes;
 /// RFC 6265bis limits name + value to 4096 bytes and each attribute value
@@ -578,6 +608,8 @@ pub enum FromNetwork {
         /// The cookies, in `Cookie` header order.
         cookies: Vec<crate::cookies::ScriptCookie>,
     },
+    /// The answer to [`ToNetwork::GetTraffic`] (control connection).
+    Traffic(TrafficReport),
 }
 
 impl FromNetwork {
@@ -592,6 +624,7 @@ impl FromNetwork {
             | FromNetwork::SchemeRequest { .. }
             | FromNetwork::Cookies(_)
             | FromNetwork::ScriptCookies { .. }
+            | FromNetwork::Traffic(_)
             | FromNetwork::HttpCacheLookup { .. }
             | FromNetwork::HttpCacheStore { .. }
             | FromNetwork::HttpCacheRemove { .. } => None,
@@ -760,7 +793,8 @@ impl Validate for ToNetwork {
             | ToNetwork::FlushCookies
             | ToNetwork::EnableHttpCache { .. }
             | ToNetwork::ClearHttpCache { .. }
-            | ToNetwork::ClearHttpAuth => Ok(()),
+            | ToNetwork::ClearHttpAuth
+            | ToNetwork::GetTraffic => Ok(()),
             ToNetwork::SetHttpAuth {
                 origin,
                 realm,
@@ -839,6 +873,10 @@ impl Validate for FromNetwork {
                 check(request.headers.len() <= MAX_HEADERS, "too many headers")
             }
             FromNetwork::Cookies(list) => check(list.len() <= 100_000, "too many cookies"),
+            FromNetwork::Traffic(report) => check(
+                report.connections.len() <= MAX_TRAFFIC_CONNECTIONS,
+                "too many connections",
+            ),
             FromNetwork::HttpCacheLookup { key, .. } | FromNetwork::HttpCacheRemove { key } => {
                 check(key.len() <= MAX_URL_LENGTH + 1024, "cache key too long")
             }

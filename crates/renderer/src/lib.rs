@@ -309,6 +309,8 @@ pub struct RendererHandle {
     id: u64,
     /// The video players its display lists may name.
     players: rustomium_gfx::transfer::VideoPlayers,
+    /// Its connection to the network service (site-locked renderers).
+    net_connection: Option<rustomium_net::ConnectionId>,
 }
 
 /// Terminates a renderer (see [`RendererHandle::terminator`]).
@@ -455,6 +457,13 @@ impl RendererHandle {
         self.child.pid()
     }
 
+    /// The renderer's connection to the network service (renderers
+    /// started with [`spawn_site_renderer`]), to find its bytes in a
+    /// [`rustomium_net::TrafficReport`].
+    pub fn net_connection(&self) -> Option<rustomium_net::ConnectionId> {
+        self.net_connection
+    }
+
     /// Why the renderer process ended, waiting at most `wait` for it to
     /// exit (`None`: still running, or an in-process renderer). Reasons of
     /// a renderer that ran out of memory start with
@@ -518,6 +527,7 @@ fn handle(child: ChildProcess<ToRenderer, FromRenderer>, frames: FrameSlot) -> R
         lock: None,
         id: NEXT_RENDERER_ID.fetch_add(1, Ordering::Relaxed),
         players: Default::default(),
+        net_connection: None,
     }
 }
 
@@ -628,8 +638,10 @@ pub fn spawn_site_renderer_with_storage(
             }),
         );
     };
+    let net_connection;
     let local = if child.is_out_of_process() {
         let (connection, link) = net.connect_link(lock.clone()).map_err(err)?;
+        net_connection = Some(connection);
         watch(connection);
         let transferer = child.transferer().clone();
         let shm = SharedMemory::create(remote::FRAME_BUFFER_SIZE).map_err(err)?;
@@ -680,6 +692,7 @@ pub fn spawn_site_renderer_with_storage(
         Some(rx)
     } else {
         let (connection, client) = net.connect(lock.clone()).map_err(err)?;
+        net_connection = Some(connection);
         client.set_site_lock(lock.clone());
         watch(connection);
         let storage = match storage {
@@ -720,5 +733,6 @@ pub fn spawn_site_renderer_with_storage(
         lock: Some(lock),
         id: NEXT_RENDERER_ID.fetch_add(1, Ordering::Relaxed),
         players,
+        net_connection,
     })
 }

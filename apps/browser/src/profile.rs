@@ -2,7 +2,8 @@
 //! storage service, persistent cookies, the HTTP disk cache, saved
 //! passwords, preferences, history, bookmarks, the session log, and the
 //! internal pages built from them (`rustomium://history`, `bookmarks`,
-//! `downloads`, `passwords`, `settings`, `welcome`).
+//! `downloads`, `passwords`, `settings`, `welcome`; `tasks` is in
+//! `taskmgr.rs`).
 //!
 //! Set up once by `main` ([`init`]); private (`--incognito`) profiles keep
 //! everything in memory and write nothing to disk.
@@ -514,6 +515,10 @@ pub(crate) fn clear_data(req: &ClearRequest) {
 
 /// The page for an internal URL handled by the browser, if it is one.
 pub(crate) fn internal_page(url: &str) -> Option<Internal> {
+    // The task manager needs no profile (window/tasks.rs).
+    if let Some(page) = crate::taskmgr::internal_page(url) {
+        return Some(page);
+    }
     let (host, path) = host_and_path(url)?;
     if !matches!(
         host,

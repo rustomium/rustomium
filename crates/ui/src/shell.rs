@@ -1307,6 +1307,17 @@ impl BrowserShell {
 
     fn shortcut(&mut self, key: &KeyEvent) -> bool {
         let mods = key.mods;
+        // Shift+Esc: the task manager (as in Chrome).
+        if let Key::Named(NamedKey::Escape) = key.key
+            && mods.shift
+            && !mods.command()
+            && !mods.alt
+        {
+            self.close_popups();
+            self.commands
+                .push(ShellCommand::Menu(MenuCommand::TaskManager));
+            return true;
+        }
         // Esc stops a slow script while its notice is shown.
         if let Key::Named(NamedKey::Escape) = key.key
             && !mods.command()

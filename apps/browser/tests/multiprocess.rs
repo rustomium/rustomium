@@ -469,3 +469,130 @@ fn sandboxed_media_process_serves_its_renderer() {
     host.shutdown();
     assert!(!host.is_running());
 }
+
+/// The task manager (UI-051) with real processes: a row per renderer
+/// with the OS's figures and its network bytes, and "End process" (as the
+/// task manager does it: `terminate`) ends a renderer, which is reported
+/// like any crash and leaves the table while the other one stays.
+#[test]
+fn task_manager_rows_and_end_process() {
+    use rustomium_features::tasks::{
+        Measured, NetBytes, NetSource, ProcessInfo, ProcessType, Sampler, TaskTab,
+    };
+    let launcher = OsProcessLauncher::new(exe());
+    let net = NetClient::launch(&launcher, NetConfig::default()).expect("network process");
+    let a = spawn_site_renderer(&launcher, &net, SiteLock::Opaque, options(), None).unwrap();
+    let b = spawn_site_renderer(&launcher, &net, SiteLock::Opaque, options(), None).unwrap();
+    render(&a);
+    render(&b);
+    let describe = |r: &RendererHandle, tab: u64| {
+        let mut p = ProcessInfo::new(ProcessType::Renderer, r.pid());
+        p.tabs = vec![TaskTab {
+            id: tab,
+            title: format!("tab {tab}"),
+            url: "data:text/html,x".into(),
+        }];
+        p.net = NetSource::Connections(vec![r.net_connection().expect("a connection").0]);
+        p.can_end = true;
+        p
+    };
+    let processes = |renderers: &[(&RendererHandle, u64)]| {
+        let mut list = vec![ProcessInfo::new(
+            ProcessType::Browser,
+            Some(std::process::id()),
+        )];
+        let mut service = ProcessInfo::new(ProcessType::Network, net.pid());
+        service.net = NetSource::Total;
+        list.push(service);
+        list.extend(renderers.iter().map(|(r, tab)| describe(r, *tab)));
+        list
+    };
+    let mut usage = |pid: u32| {
+        rustomium_ipc::os::process_usage(pid).map(|u| Measured {
+            cpu_time: u.cpu_time,
+            private_bytes: u.private_bytes,
+            working_set: u.working_set,
+        })
+    };
+    let traffic = || {
+        let r = net
+            .traffic(Duration::from_secs(10))
+            .expect("traffic report");
+        NetBytes {
+            total: r.received + r.sent,
+            by_connection: r
+                .connections
+                .iter()
+                .map(|c| (c.connection.0, c.received + c.sent))
+                .collect(),
+        }
+    };
+    let mut sampler = Sampler::new();
+    let t0 = Instant::now();
+    sampler.sample(
+        t0,
+        processes(&[(&a, 1), (&b, 2)]),
+        &mut usage,
+        Some(&traffic()),
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    let rows = sampler.sample(
+        Instant::now(),
+        processes(&[(&a, 1), (&b, 2)]),
+        &mut usage,
+        Some(&traffic()),
+    );
+    eprintln!("{}", rustomium_features::tasks::text_table(&rows));
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    let supported = cfg!(any(windows, target_os = "linux"));
+    for r in &rows {
+        assert!(r.pid.is_some(), "{r:?}");
+        if supported {
+            assert!(r.cpu.is_some_and(|c| c >= 0.0), "{r:?}");
+            assert!(r.private_bytes.is_some_and(|b| b > 0), "{r:?}");
+            assert!(r.working_set.is_some_and(|b| b > 1024 * 1024), "{r:?}");
+        }
+    }
+    let row_of =
+        |rows: &[rustomium_features::tasks::Row], pid| rows.iter().find(|r| r.pid == pid).cloned();
+    // Each renderer fetched its page through its own connection.
+    let ra = row_of(&rows, a.pid()).expect("renderer a");
+    assert_eq!(ra.task, "Tab: tab 1");
+    assert!(ra.can_end);
+    assert!(ra.net_total.is_some_and(|n| n > 100), "{ra:?}");
+    let service = row_of(&rows, net.pid()).expect("network service");
+    assert!(service.net_total >= ra.net_total);
+    assert!(!rows[0].can_end, "never the browser");
+
+    // End process.
+    let pid_a = a.pid().unwrap();
+    a.terminate();
+    assert!(wait_gone(&a), "the renderer is reported gone");
+    let reason = a.exit_reason(Duration::from_secs(10));
+    assert_eq!(reason.as_deref(), Some("terminated by the browser"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while rustomium_ipc::os::process_usage(pid_a).is_some() {
+        assert!(Instant::now() < deadline, "process {pid_a} still runs");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let rows = sampler.sample(
+        Instant::now(),
+        processes(&[(&b, 2)]),
+        &mut usage,
+        Some(&traffic()),
+    );
+    assert!(row_of(&rows, Some(pid_a)).is_none());
+    let rb = row_of(&rows, b.pid()).expect("renderer b keeps running");
+    if supported {
+        assert!(rb.private_bytes.is_some());
+    }
+    let peak = sampler
+        .peaks()
+        .into_iter()
+        .find(|p| p.pid == Some(pid_a))
+        .expect("a's peak");
+    assert!(!peak.running);
+    assert!(matches!(a.shutdown(), ChildExit::Crashed(_)));
+    b.shutdown();
+    net.shutdown();
+}

@@ -417,6 +417,22 @@ pub enum ToRenderer {
     /// Style documents for printing (`@media print`). Sent before the
     /// first navigation of a renderer the browser started to print a page.
     PrintMedia(bool),
+    /// The task manager (UI-051) asks for this renderer's figures; answered
+    /// with [`FromRenderer::TaskStats`].
+    TaskStats,
+    /// Replaces the content of the element with id `element` of the
+    /// current document with `html`, if that document is an internal page
+    /// (`rustomium:`): how the browser updates the live table of
+    /// `rustomium://tasks` without reloading it. Ignored for any other
+    /// document (the browser only sends it to tabs showing that page), and
+    /// while the element has a `data-hold` attribute (the page sets it
+    /// while the mouse button is down, so a click is not lost).
+    UpdateInternalPage {
+        /// The element's id.
+        element: String,
+        /// Its new markup.
+        html: String,
+    },
     /// Files dropped on the page at a document position (the user dragged
     /// them from the system): a file input there gets them.
     DropFiles {
@@ -716,6 +732,16 @@ pub enum FromRenderer {
     },
     /// The answer to [`ToRenderer::Ping`], sent from the event loop.
     Pong(u64),
+    /// The answer to [`ToRenderer::TaskStats`] (figures the browser cannot
+    /// measure from outside; they come from an untrusted process and are
+    /// only displayed).
+    TaskStats {
+        /// Estimated bytes of the page's script heap (`None`: no scripts).
+        js_heap: Option<u64>,
+        /// Origins of the documents in the page's frames (iframes), each
+        /// once, at most [`MAX_TASK_FRAMES`].
+        frames: Vec<String>,
+    },
     /// The page asks for `url` to be downloaded (a navigation response that
     /// is an attachment or cannot be displayed, `<a download>`, Alt+click).
     /// The renderer cannot write files: the browser decides, fetches the
@@ -1014,9 +1040,17 @@ fn check_url(url: &str) -> Result<(), ValidationError> {
     Ok(())
 }
 
+/// Most frame origins in a [`FromRenderer::TaskStats`].
+pub const MAX_TASK_FRAMES: usize = 64;
+
 impl Validate for FromRenderer {
     fn validate(&self) -> Result<(), ValidationError> {
         match self {
+            FromRenderer::TaskStats { frames, .. }
+                if frames.len() > MAX_TASK_FRAMES || frames.iter().any(|f| f.len() > 2048) =>
+            {
+                Err(ValidationError::new("bad task statistics"))
+            }
             FromRenderer::Committed { url, .. } => check_url(url),
             FromRenderer::Title(t) if t.len() > MAX_TITLE_LEN => {
                 Err(ValidationError::new("title too long"))
@@ -1201,6 +1235,11 @@ impl Validate for ToRenderer {
                 Ok(())
             }
             ToRenderer::EvaluateJs { script, .. } => check_bridge(script.len()),
+            ToRenderer::UpdateInternalPage { element, html }
+                if element.len() > 64 || html.len() > MAX_HTML_LEN =>
+            {
+                Err(ValidationError::new("bad internal page update"))
+            }
             ToRenderer::Reload { url, .. } => check_url(url),
             ToRenderer::FillCredentials {
                 username, password, ..

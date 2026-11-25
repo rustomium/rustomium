@@ -207,6 +207,11 @@ pub(crate) struct Tab {
     /// The video players the page's last frame shows (the window polls
     /// their rings while the tab is visible).
     pub(crate) video_players: Vec<u64>,
+    /// Frames received from renderers so far (the task manager's frame rate).
+    frames_presented: u64,
+    /// The renderer's last answer to [`ToRenderer::TaskStats`]: script heap
+    /// estimate and frame origins.
+    task_stats: Option<(Option<u64>, Vec<String>)>,
 }
 
 impl std::fmt::Debug for Tab {
@@ -289,6 +294,8 @@ impl Tab {
             last_input: None,
             permissions_sent: 0,
             video_players: Vec::new(),
+            frames_presented: 0,
+            task_stats: None,
         };
         // The renderer starts with the first navigation, locked to its site.
         tab
@@ -360,6 +367,7 @@ impl Tab {
                     // A new renderer starts unscrolled.
                     self.last_scroll = (0.0, 0.0);
                     self.video_players.clear();
+                    self.task_stats = None;
                     self.renderer = Some(r);
                     self.renderer_starts += 1;
                 }
@@ -873,6 +881,7 @@ impl Tab {
                     self.reset_scroll_for = None;
                     out.push(TabUpdate::ScrollTo(0.0, 0.0));
                 }
+                self.frames_presented += 1;
                 out.push(TabUpdate::Frame(frame));
             }
             FromRenderer::ScrollTo { x, y } => out.push(TabUpdate::ScrollTo(x, y)),
@@ -919,6 +928,9 @@ impl Tab {
                     self.probe.stop_sent = None;
                 }
                 out.push(TabUpdate::SlowScript(running));
+            }
+            FromRenderer::TaskStats { js_heap, frames } => {
+                self.task_stats = Some((js_heap, frames));
             }
             FromRenderer::Pong(seq) => {
                 if seq == self.probe.seq {
@@ -1053,6 +1065,61 @@ impl Tab {
     /// The renderer's OS process id (out-of-process renderers).
     pub(crate) fn renderer_pid(&self) -> Option<u32> {
         self.renderer.as_ref().and_then(RendererHandle::pid)
+    }
+
+    /// The running renderer.
+    pub(crate) fn renderer(&self) -> Option<&RendererHandle> {
+        self.renderer.as_ref()
+    }
+
+    /// The network service this tab's renderers connect to.
+    pub(crate) fn net(&self) -> &NetClient {
+        &self.net
+    }
+
+    /// Frames received from this tab's renderers so far.
+    pub(crate) fn frames_presented(&self) -> u64 {
+        self.frames_presented
+    }
+
+    /// The renderer's last task manager figures: script heap estimate and
+    /// frame origins (see [`Tab::request_task_stats`]).
+    pub(crate) fn task_stats(&self) -> Option<&(Option<u64>, Vec<String>)> {
+        self.task_stats.as_ref()
+    }
+
+    /// Asks the renderer for its task manager figures (answered through
+    /// [`Tab::poll`]).
+    pub(crate) fn request_task_stats(&mut self) {
+        self.send_existing(ToRenderer::TaskStats);
+    }
+
+    /// Replaces the content of element `element` of the page, if the tab
+    /// shows the task manager (the live table of `rustomium://tasks`).
+    pub(crate) fn update_task_manager(&mut self, element: &str, html: String) {
+        let internal = self
+            .renderer
+            .as_ref()
+            .and_then(RendererHandle::site_lock)
+            .is_some_and(|l| *l == SiteLock::Opaque);
+        if internal && self.url.starts_with(rustomium_features::tasks::TASKS_URL) {
+            self.send_existing(ToRenderer::UpdateInternalPage {
+                element: element.to_owned(),
+                html,
+            });
+        }
+    }
+
+    /// Ends the renderer process at once (the task manager's "End
+    /// process"); the next [`Tab::poll`] reports the crash (sad tab).
+    pub(crate) fn end_renderer(&mut self) {
+        if let Some(r) = self.renderer.as_ref() {
+            eprintln!(
+                "rustomium: ending the renderer of tab {} ({}) from the task manager",
+                self.id, self.url
+            );
+            r.terminate();
+        }
     }
 
     /// Shuts the renderer down without blocking the caller.

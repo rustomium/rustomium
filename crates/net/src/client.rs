@@ -130,6 +130,10 @@ struct Connections {
     /// Serves the HTTP cache's persistent tier (see
     /// [`NetClient::enable_http_cache`]).
     http_cache: Option<CacheWorkers>,
+    /// The latest traffic report (see [`NetClient::request_traffic`]).
+    traffic: Option<crate::protocol::TrafficReport>,
+    /// Callers of [`NetClient::traffic`] waiting for the next report.
+    traffic_waiters: Vec<std::sync::mpsc::Sender<crate::protocol::TrafficReport>>,
 }
 
 /// The browser's persistent HTTP cache store, behind the network service's
@@ -266,6 +270,8 @@ struct Inner {
     /// The site lock of a renderer's connection (see
     /// [`NetClient::set_site_lock`]).
     lock: std::sync::OnceLock<crate::SiteLock>,
+    /// The service's OS process id (out-of-process control connections).
+    pid: Option<u32>,
 }
 
 impl Drop for Inner {
@@ -332,6 +338,16 @@ fn dispatch(
                 continue;
             }
             if msg.validate().is_ok()
+                && let FromNetwork::Traffic(report) = msg
+            {
+                let mut c = connections.lock().unwrap_or_else(PoisonError::into_inner);
+                for tx in c.traffic_waiters.drain(..) {
+                    let _ = tx.send(report.clone());
+                }
+                c.traffic = Some(report);
+                continue;
+            }
+            if msg.validate().is_ok()
                 && let FromNetwork::Cookies(list) = msg
             {
                 let sink = connections
@@ -374,6 +390,7 @@ fn dispatch(
                 | FromNetwork::SchemeRequest { .. }
                 | FromNetwork::Cookies(_)
                 | FromNetwork::ScriptCookies { .. }
+                | FromNetwork::Traffic(_)
                 | FromNetwork::HttpCacheLookup { .. }
                 | FromNetwork::HttpCacheStore { .. }
                 | FromNetwork::HttpCacheRemove { .. } => {
@@ -413,6 +430,7 @@ impl NetClient {
             .map_err(|e| LaunchError::new(e.to_string()))?;
         let sender = child.endpoint.sender.clone();
         let transferer = child.transferer().clone();
+        let pid = child.pid();
         let pending: Pending = Arc::default();
         let connections: SharedConnections = Arc::default();
         let schemes = Schemes::new(sender.clone());
@@ -435,6 +453,7 @@ impl NetClient {
                 connections,
                 schemes,
                 lock: std::sync::OnceLock::new(),
+                pid,
             }),
         })
     }
@@ -463,6 +482,7 @@ impl NetClient {
                 connections,
                 schemes,
                 lock: std::sync::OnceLock::new(),
+                pid: None,
             }),
         })
     }
@@ -609,6 +629,46 @@ impl NetClient {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .closed
+    }
+
+    /// The service's OS process id (`None`: a thread of this process, or a
+    /// renderer's connection).
+    pub fn pid(&self) -> Option<u32> {
+        self.inner.pid
+    }
+
+    /// Asks the service for the bytes each connection moved so far (the
+    /// task manager); does not wait: the answer replaces
+    /// [`NetClient::last_traffic`]. Control connection only (the service
+    /// closes a renderer connection that asks).
+    pub fn request_traffic(&self) {
+        if self.inner.transferer.is_some() {
+            let _ = self.inner.sender.send(ToNetwork::GetTraffic);
+        }
+    }
+
+    /// The latest traffic report received (see [`NetClient::request_traffic`]).
+    pub fn last_traffic(&self) -> Option<crate::protocol::TrafficReport> {
+        self.inner
+            .connections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .traffic
+            .clone()
+    }
+
+    /// Asks for a traffic report and waits up to `timeout` for it.
+    pub fn traffic(&self, timeout: Duration) -> Option<crate::protocol::TrafficReport> {
+        self.inner.transferer.as_ref()?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.inner
+            .connections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .traffic_waiters
+            .push(tx);
+        self.request_traffic();
+        rx.recv_timeout(timeout).ok()
     }
 
     /// Whether the service runs in another OS process.

@@ -123,6 +123,8 @@ pub enum MenuCommand {
     Print,
     /// Settings.
     Settings,
+    /// The task manager (Shift+Esc, UI-051).
+    TaskManager,
 }
 
 const MENU: &[(MenuCommand, &str, &str)] = &[
@@ -134,6 +136,7 @@ const MENU: &[(MenuCommand, &str, &str)] = &[
     (MenuCommand::Passwords, "Passwords", ""),
     (MenuCommand::SavePage, "Save page as…", "Ctrl+S"),
     (MenuCommand::Print, "Print to PDF…", "Ctrl+P"),
+    (MenuCommand::TaskManager, "Task manager", "Shift+Esc"),
     (MenuCommand::Settings, "Settings", ""),
 ];
 

@@ -499,3 +499,12 @@ impl Child {
             .kill();
     }
 }
+
+/// Clock ticks per second (`sysconf(_SC_CLK_TCK)`; 100 if unknown), the
+/// unit of the CPU times in `/proc/<pid>/stat`.
+#[cfg(target_os = "linux")]
+pub(crate) fn clock_ticks_per_second() -> u64 {
+    // SAFETY: `sysconf` takes no pointers and only reads a constant.
+    let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    u64::try_from(hz).ok().filter(|&h| h > 0).unwrap_or(100)
+}

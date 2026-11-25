@@ -20,6 +20,8 @@
 //!   lines, fields, buttons; JSON, `null` when none)
 //! - `answer <n>|close`: presses button `n` of that prompt (or closes it)
 //! - `field <n> <text>`: sets the text of its field `n`
+//! - `tasks`: the task manager's rows and per-process peaks (JSON; see
+//!   `rustomium_features::tasks::json`)
 //! - `quit`: close the browser (as closing its windows would)
 //!
 //! End of input also closes the browser, so a harness that dies does not
@@ -52,6 +54,7 @@ enum Command {
     Prompt,
     Answer(Option<usize>),
     Field(usize, String),
+    Tasks,
     Quit,
 }
 
@@ -152,12 +155,15 @@ impl App {
     fn automation_command(&mut self, event_loop: &ActiveEventLoop, command: Command) -> String {
         // Input goes to the first window (where new tabs open).
         self.current = 0;
-        if self.windows.is_empty() && command != Command::State && command != Command::Quit {
+        if self.windows.is_empty()
+            && !matches!(command, Command::State | Command::Quit | Command::Tasks)
+        {
             return "error no window".into();
         }
         let primary = PointerButton::Primary;
         match command {
             Command::State => return self.automation_state(),
+            Command::Tasks => return self.automation_tasks(),
             Command::Move(x, y) => {
                 self.input(event_loop, InputEvent::PointerMove(pt(x, y)));
             }
@@ -419,6 +425,7 @@ fn parse(line: &str) -> Result<Command, String> {
             )
         }
         "quit" => Command::Quit,
+        "tasks" => Command::Tasks,
         _ => return Err(format!("unknown command {verb:?}")),
     })
 }
@@ -480,6 +487,7 @@ mod tests {
         );
         assert_eq!(parse("type a b"), Ok(Command::Type("a b".into())));
         assert_eq!(parse("quit\r"), Ok(Command::Quit));
+        assert_eq!(parse("tasks"), Ok(Command::Tasks));
         assert_eq!(parse("answer 1"), Ok(Command::Answer(Some(1))));
         assert_eq!(parse("answer close"), Ok(Command::Answer(None)));
         assert_eq!(parse("field 1 a b"), Ok(Command::Field(1, "a b".into())));

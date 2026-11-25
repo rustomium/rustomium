@@ -163,6 +163,7 @@ impl App {
             MenuCommand::Bookmarks => self.open_page("rustomium://bookmarks/"),
             MenuCommand::Passwords => self.open_page("rustomium://passwords/"),
             MenuCommand::Settings => self.open_page("rustomium://settings/"),
+            MenuCommand::TaskManager => self.open_task_manager(),
             MenuCommand::SavePage => self.save_page(),
             MenuCommand::Print => {
                 if let Some(state) = self.windows.get_mut(self.current)

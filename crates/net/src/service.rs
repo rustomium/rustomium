@@ -9,6 +9,7 @@
 //! connection and is reported on the control connection.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -22,12 +23,76 @@ use crate::error::NetError;
 use crate::fetch::{Event, FetchContext, fetch};
 use crate::flow::FlowGate;
 use crate::http::build_client;
-use crate::protocol::{ConnectionId, FromNetwork, RequestId, ToNetwork};
+use crate::protocol::{
+    ConnectionId, ConnectionTraffic, FromNetwork, RequestId, ToNetwork, TrafficReport,
+};
 use crate::site_lock::SiteLock;
 
 type Tasks = Arc<Mutex<HashMap<RequestId, AbortHandle>>>;
 /// The flow-controlled fetches of a connection (see `crate::flow`).
 type Flows = Arc<Mutex<HashMap<RequestId, Arc<FlowGate>>>>;
+
+/// Bytes moved by one connection (see [`ToNetwork::GetTraffic`]).
+#[derive(Debug, Default)]
+struct Counters {
+    received: AtomicU64,
+    sent: AtomicU64,
+}
+
+/// The totals of every connection so far, and the open connections'
+/// counters (the task manager, UI-051).
+#[derive(Debug, Default)]
+struct Traffic {
+    total: Counters,
+    open: Mutex<HashMap<ConnectionId, Arc<Counters>>>,
+}
+
+impl Traffic {
+    /// Counters for a new connection.
+    fn open(&self, id: ConnectionId) -> Arc<Counters> {
+        let counters = Arc::new(Counters::default());
+        self.open
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id, counters.clone());
+        counters
+    }
+
+    fn close(&self, id: ConnectionId) {
+        self.open
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&id);
+    }
+
+    fn add(&self, counters: &Counters, received: u64, sent: u64) {
+        for c in [&self.total, counters] {
+            c.received.fetch_add(received, Ordering::Relaxed);
+            c.sent.fetch_add(sent, Ordering::Relaxed);
+        }
+    }
+
+    fn report(&self) -> TrafficReport {
+        let mut connections: Vec<ConnectionTraffic> = self
+            .open
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(&connection, c)| ConnectionTraffic {
+                connection,
+                received: c.received.load(Ordering::Relaxed),
+                sent: c.sent.load(Ordering::Relaxed),
+            })
+            .collect();
+        connections.sort_by_key(|c| c.connection);
+        connections.truncate(crate::protocol::MAX_TRAFFIC_CONNECTIONS);
+        TrafficReport {
+            received: self.total.received.load(Ordering::Relaxed),
+            sent: self.total.sent.load(Ordering::Relaxed),
+            connections,
+        }
+    }
+}
 
 /// Entry point of the network service (a
 /// [`ChildMain`](rustomium_ipc::ChildMain) for [`ProcessKind::Network`](rustomium_ipc::ProcessKind::Network)).
@@ -74,6 +139,7 @@ pub fn network_service_main(endpoint: Endpoint<FromNetwork, ToNetwork>) {
     });
     let all_tasks: Arc<Mutex<Vec<Tasks>>> = Arc::default();
     let cookie_sync = crate::cookie_sync::CookieSync::start(ctx.clone(), sender.clone());
+    let traffic = Arc::new(Traffic::default());
     let control = Connection {
         runtime: runtime.handle().clone(),
         ctx: ctx.clone(),
@@ -82,6 +148,8 @@ pub fn network_service_main(endpoint: Endpoint<FromNetwork, ToNetwork>) {
         sender: sender.clone(),
         lock: None,
         cookies_enabled: cookie_sync.enabled.clone(),
+        counters: traffic.open(ConnectionId(0)),
+        traffic,
     };
     all_tasks
         .lock()
@@ -122,6 +190,9 @@ struct Connection {
     lock: Option<SiteLock>,
     /// Cookie snapshots are on (shared by all connections).
     cookies_enabled: Arc<std::sync::atomic::AtomicBool>,
+    /// Bytes moved by every connection (shared) and by this one.
+    traffic: Arc<Traffic>,
+    counters: Arc<Counters>,
 }
 
 /// What handling one message decided.
@@ -188,6 +259,12 @@ impl Connection {
                 }
                 return true;
             }
+            ToNetwork::GetTraffic => {
+                let _ = self
+                    .sender
+                    .send(FromNetwork::Traffic(self.traffic.report()));
+                return true;
+            }
             _ => {}
         }
         if let ToNetwork::Connect {
@@ -232,6 +309,8 @@ impl Connection {
             sender: endpoint.sender,
             lock: Some(lock),
             cookies_enabled: self.cookies_enabled.clone(),
+            counters: self.traffic.open(connection),
+            traffic: self.traffic.clone(),
         };
         all_tasks
             .lock()
@@ -241,7 +320,12 @@ impl Connection {
         // If the thread cannot start, the connection is dropped (closed).
         let _ = std::thread::Builder::new()
             .name("rustomium-net-connection".into())
-            .spawn(move || closed(conn.serve(&receiver)));
+            .spawn(move || {
+                let traffic = conn.traffic.clone();
+                let violation = conn.serve(&receiver);
+                traffic.close(connection);
+                closed(violation);
+            });
     }
 
     /// Serves a renderer connection until it closes; returns the violation
@@ -324,6 +408,9 @@ impl Connection {
                 let sender = self.sender.clone();
                 let task_list = self.tasks.clone();
                 let lock = self.lock.clone();
+                let (traffic, counters) = (self.traffic.clone(), self.counters.clone());
+                let sent = request.body.as_ref().map_or(0, |b| b.len() as u64);
+                traffic.add(&counters, 0, sent);
                 let gate = request.credit.map(|c| Arc::new(FlowGate::new(c)));
                 let flows = self.flows.clone();
                 if let Some(gate) = &gate {
@@ -342,7 +429,10 @@ impl Connection {
                                 id,
                                 head: Box::new(head),
                             },
-                            Event::Body(chunk) => FromNetwork::Body { id, chunk },
+                            Event::Body(chunk) => {
+                                traffic.add(&counters, chunk.len() as u64, 0);
+                                FromNetwork::Body { id, chunk }
+                            }
                         };
                         events.send(msg).is_ok()
                     };
@@ -440,6 +530,10 @@ impl Connection {
             },
             ToNetwork::SetHttpAuth { .. } | ToNetwork::ClearHttpAuth => match self.lock {
                 Some(_) => Next::Violation("HTTP credentials on a renderer connection".into()),
+                None => Next::Continue,
+            },
+            ToNetwork::GetTraffic => match self.lock {
+                Some(_) => Next::Violation("traffic report on a renderer connection".into()),
                 None => Next::Continue,
             },
             ToNetwork::SchemeResponse { id, response } => match self.lock {
