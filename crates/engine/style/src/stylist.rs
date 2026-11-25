@@ -3149,7 +3149,12 @@ impl<'a> Resolver<'a, '_> {
                 }
                 if same && same_custom {
                     // Same values: its descendants inherit and match as
-                    // before.
+                    // before. (It takes the new ones like any restyled
+                    // element: incremental layout treats the old values of
+                    // a box whose siblings changed as a sign it may keep
+                    // its layout.)
+                    out.remove(child);
+                    out.insert(child, styles, custom);
                     continue;
                 }
             }
