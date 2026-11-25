@@ -435,3 +435,194 @@ fn a_frames_next_document_gets_fresh_module_instances() {
         ]
     );
 }
+
+/// Navigating a frame many times (Speedometer runs every suite in the same
+/// iframe, then removes it and starts over) must not keep the earlier
+/// documents' windows alive: their realms, globals, listeners, timers and
+/// DOM trees become garbage, so the heap, the DOM arena and the time per
+/// navigation stay flat.
+#[test]
+fn navigated_away_frame_windows_are_released() {
+    // A page that builds a large DOM with listeners, keeps big JS
+    // structures in globals and closures, and leaves timers, an interval,
+    // an animation frame and a MutationObserver behind.
+    let app = r#"<!doctype html><title>app</title><ul id=list></ul><script>
+        window.cache = [];
+        const list = document.getElementById('list');
+        for (let i = 0; i < 300; i++) {
+          const li = document.createElement('li');
+          li.textContent = 'item ' + i;
+          li.addEventListener('click', () => window.cache.push(li));
+          list.appendChild(li);
+          window.cache.push({ i, li, data: new Array(20).fill(i) });
+        }
+        document.addEventListener('keyup', () => {});
+        setInterval(() => { window.cache.push(document.createElement('p')); }, 5);
+        setTimeout(() => { parent.console.log('late timer of a discarded window ran'); }, 100000);
+        requestAnimationFrame(() => {});
+        new MutationObserver(() => {}).observe(document.body, { childList: true, subtree: true });
+        parent.postMessage('ready', '*');
+      </script>"#;
+    let mut p = page("https://a.test/", &[("/app.html", app)], &[]);
+    p.load(
+        r#"<body><script>
+          window.loads = 0;
+          addEventListener('message', () => { window.loads++; });
+          function cycle(n) {
+            // Like Speedometer: one iframe navigated n times, then removed.
+            const f = document.createElement('iframe');
+            document.body.appendChild(f);
+            let i = 0;
+            f.onload = () => { if (++i < n) f.src = '/app.html'; else f.remove(); };
+            f.src = '/app.html';
+          }
+        </script>"#,
+        1000.0,
+    );
+    p.run_until_idle();
+    let mut samples = Vec::new();
+    for round in 0..6 {
+        p.eval("cycle(5)").unwrap();
+        for _ in 0..50 {
+            p.run_virtual(50.0);
+        }
+        p.run_until_idle();
+        p.collect_garbage();
+        p.collect_garbage();
+        let live = p.with_vm(|vm| vm.heap_stats().live);
+        let nodes = p.with_dom(|d, _| d.len());
+        let realms = p.with_vm(|vm| vm.live_realm_count());
+        eprintln!("round {round}: live cells {live}, DOM nodes {nodes}, realms {realms}");
+        samples.push((live, nodes, realms));
+    }
+    let console = log(&mut p);
+    assert!(
+        !console.iter().any(|m| m.contains("discarded window")),
+        "{console:?}"
+    );
+    p.eval("console.log('loads ' + loads)").unwrap();
+    assert_eq!(log(&mut p), ["loads 30"]);
+    let (live1, nodes1, realms1) = samples[1];
+    let (live5, nodes5, realms5) = samples[5];
+    assert_eq!(realms1, realms5, "realms accumulate: {samples:?}");
+    assert!(realms5 <= 2, "{samples:?}");
+    assert!(nodes5 <= nodes1 + 50, "DOM nodes accumulate: {samples:?}");
+    assert!(
+        live5 <= live1 + live1 / 10,
+        "JS heap accumulates: {samples:?}"
+    );
+}
+
+/// What other windows still hold of a discarded window keeps working: its
+/// functions run in its (still alive) realm and see its document, which
+/// does not change ("There is no document." was thrown by CodeMirror's
+/// timers after Speedometer navigated its frame away; such timers no
+/// longer run at all).
+#[test]
+fn objects_of_a_discarded_window_stay_usable() {
+    let one = r#"<!doctype html><title>one</title><p id=p>first</p><script>
+        window.make = () => {
+          const a = [1, 2, 3].map((x) => x * 2);
+          const m = new Map([[1, { s: 'x'.repeat(3) }]]);
+          return a.join(',') + ' ' + m.get(1).s + ' ' + document.title + ' ' +
+            document.getElementById('p').textContent + ' ' + (a instanceof Array);
+        };
+        setTimeout(() => parent.console.log('timer of one ran'), 50);
+        parent.postMessage('one', '*');
+      </script>"#;
+    let two = "<!doctype html><title>two</title><script>parent.postMessage('two', '*');</script>";
+    let mut p = page(
+        "https://a.test/",
+        &[("/one.html", one), ("/two.html", two)],
+        &[],
+    );
+    p.load(
+        r#"<body><iframe id=f src="/one.html"></iframe><script>
+          addEventListener('message', (e) => {
+            if (e.data === 'one') {
+              window.make = f.contentWindow.make;
+              window.oldWindow = f.contentWindow;
+              f.src = '/two.html';
+            } else {
+              console.log('two loaded');
+            }
+          });
+        </script>"#,
+        1000.0,
+    );
+    p.run_until_idle();
+    for _ in 0..10 {
+        p.run_virtual(20.0);
+    }
+    p.collect_garbage();
+    p.collect_garbage();
+    p.eval("console.log(make(), oldWindow.document.title, oldWindow === f.contentWindow)")
+        .unwrap();
+    p.collect_garbage();
+    p.eval("console.log(make())").unwrap();
+    // Dropping the references frees the realm.
+    let before = p.with_vm(|vm| vm.live_realm_count());
+    p.eval("make = null; oldWindow = null;").unwrap();
+    p.collect_garbage();
+    p.collect_garbage();
+    let after = p.with_vm(|vm| vm.live_realm_count());
+    assert_eq!(
+        log(&mut p),
+        [
+            "two loaded",
+            "2,4,6 xxx one first true one false",
+            "2,4,6 xxx one first true",
+        ]
+    );
+    assert_eq!((before, after), (3, 2));
+}
+
+/// A second navigation started before the frame's first document fired
+/// `load` replaces it in the same Window (only one `load` event); a
+/// fragment navigation stays in the document.
+#[test]
+fn frame_navigations_replace_pending_ones_and_fragments_stay() {
+    let page_src = "<!doctype html><title>t</title><script>
+        addEventListener('hashchange', (e) => parent.console.log('hashchange ' + location.hash + ' ' + (window === parent.firstWindow)));
+        parent.postMessage('loaded ' + location.search, '*');
+      </script>";
+    let mut p = page(
+        "https://a.test/",
+        &[("/p.html?one", page_src), ("/p.html?two", page_src)],
+        &[],
+    );
+    p.load(
+        r#"<body><script>
+          const f = document.createElement('iframe');
+          f.src = '/p.html?one';
+          document.body.appendChild(f);
+          window.firstWindow = f.contentWindow;
+          f.src = '/p.html?two';
+          let loads = 0;
+          f.onload = () => {
+            loads++;
+            console.log('load ' + loads + ' same window ' + (f.contentWindow === firstWindow));
+            if (loads === 1) f.contentWindow.location.href = '#frag';
+          };
+          addEventListener('message', (e) => console.log(e.data));
+        </script>"#,
+        1000.0,
+    );
+    p.run_until_idle();
+    for _ in 0..5 {
+        p.run_virtual(20.0);
+    }
+    assert_eq!(
+        log(&mut p),
+        [
+            "load 1 same window true",
+            // The test host delivers the first document synchronously, so
+            // it ran (and left its listener on the reused Window) before
+            // the second navigation replaced it.
+            "loaded ?one",
+            "loaded ?two",
+            "hashchange #frag true",
+            "hashchange #frag true",
+        ]
+    );
+}

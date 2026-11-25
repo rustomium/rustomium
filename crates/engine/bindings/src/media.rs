@@ -211,6 +211,11 @@ fn hook_for(vm: &Vm, node: NodeId, pick: fn(&RealmHooks) -> Option<&Value>) -> O
         .cloned()
 }
 
+/// Drops the hooks of the discarded window realm `realm`.
+pub(crate) fn discard_realm(env: &crate::Env, realm: RealmId) {
+    env.media.borrow_mut().hooks.remove(&realm);
+}
+
 /// Records a hook of the current realm, dropping those of realms whose
 /// window is gone.
 fn set_hook(vm: &Vm, f: Value, set: fn(&mut RealmHooks, Value)) {
@@ -492,6 +497,7 @@ fn queue(vm: &mut Vm, el: NodeId, action: Action) {
         repeat: None,
         nesting: 0,
         throttle: false,
+        realm: None,
     });
 }
 

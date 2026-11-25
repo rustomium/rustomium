@@ -299,6 +299,7 @@ pub fn connect_frame(vm: &mut Vm, frame: NodeId) {
         parent: Some(parent.global),
         origin: std::cell::RefCell::new(parent_origin),
         sandbox: std::cell::Cell::new(crate::state::Sandbox::default()),
+        provisional: std::cell::Cell::new(false),
     });
     define_frame_index(vm, parent.global, index);
     process_frame_attributes(vm, frame, true);
@@ -361,7 +362,14 @@ pub fn process_frame_attributes(vm: &mut Vm, frame: NodeId, initial: bool) {
         .map(|u| u.href());
     match url {
         Some(u) if u != "about:blank" => {
-            update_window(&env, w.global, |w| w.sandbox.set(sandbox));
+            update_window(&env, w.global, |w| {
+                w.sandbox.set(sandbox);
+                // The initial `about:blank` shown until the document
+                // arrives already has the sandbox's opaque origin.
+                if initial {
+                    *w.origin.borrow_mut() = creator.clone();
+                }
+            });
             let result = match env.hooks() {
                 Some(h) => h.load_frame(vm, frame, &u),
                 None => crate::state::FrameLoad::Failed,
@@ -441,11 +449,7 @@ pub fn navigate_frame(vm: &mut Vm, frame: NodeId, doc: NodeId, url: &str) {
     // document that replaces it; any other navigation gets a new Window
     // (realm, global object, listeners), or the previous document's
     // `load` listeners and globals would see the new one.
-    let initial = w.document.get().is_none_or(|d| {
-        crate::dom::node::with_dom(vm, |dom| {
-            dom.document_data(d).is_none_or(|data| data.url.is_none())
-        })
-    });
+    let initial = w.provisional.get() || frame_shows_initial_document(vm, &w);
     if !initial {
         w = new_window_for(vm, &w);
     }
@@ -462,8 +466,40 @@ pub fn navigate_frame(vm: &mut Vm, frame: NodeId, doc: NodeId, url: &str) {
         }
     });
     set_frame_document(vm, frame, doc, &origin, sandbox);
+    update_window(&env, w.global, |w| w.provisional.set(initial));
+    if initial {
+        crate::workers::service::replace_client_document(vm, w.realm);
+    }
     if let Some(h) = env.hooks() {
         h.frame_document_ready(vm, frame, sandbox.allows_scripts());
+    }
+}
+
+/// Whether the window `w` still shows its initial `about:blank` document.
+fn frame_shows_initial_document(vm: &Vm, w: &WindowInfo) -> bool {
+    w.document.get().is_none_or(|d| {
+        crate::dom::node::with_dom(vm, |dom| {
+            dom.document_data(d).is_none_or(|data| data.url.is_none())
+        })
+    })
+}
+
+/// Whether the frame `frame` still shows its initial `about:blank`
+/// document (its first navigation has not completed).
+pub fn frame_is_initial(vm: &Vm, frame: NodeId) -> bool {
+    window_for_frame(&env(vm), frame).is_some_and(|w| frame_shows_initial_document(vm, &w))
+}
+
+/// Whether the frame's document is provisional (see
+/// [`WindowInfo::provisional`]).
+pub fn frame_is_provisional(env: &Env, frame: NodeId) -> bool {
+    window_for_frame(env, frame).is_some_and(|w| w.provisional.get())
+}
+
+/// The frame's `load` event fired: its document is no longer provisional.
+pub fn frame_load_fired(env: &Env, frame: NodeId) {
+    if let Some(w) = env.windows.borrow().iter().find(|w| w.frame == Some(frame)) {
+        w.provisional.set(false);
     }
 }
 
@@ -482,6 +518,7 @@ fn new_window_for(vm: &mut Vm, w: &WindowInfo) -> WindowInfo {
     {
         slot.realm = realm;
         slot.global = global;
+        slot.provisional.set(false);
         out = slot.clone();
     }
     // Windows whose parent was the replaced one follow it (their documents
@@ -494,7 +531,77 @@ fn new_window_for(vm: &mut Vm, w: &WindowInfo) -> WindowInfo {
     if let Some(p) = w.parent {
         reindex_frames(vm, p);
     }
+    discard_window(vm, w);
     out
+}
+
+/// The document of the window whose global object is `global`, also after
+/// the window was discarded (a Window's document never changes; scripts of
+/// a discarded window may still hold it).
+pub fn window_document(vm: &Vm, global: ObjRef) -> Option<NodeId> {
+    let env = env(vm);
+    if let Some(d) = window_for_global(&env, global).and_then(|w| w.document.get()) {
+        return Some(d);
+    }
+    let bits = vm.host_data(global).and_then(|h| h.external)?;
+    let d = NodeId::from_bits(bits);
+    env.dom.borrow().contains(d).then_some(d)
+}
+
+/// Discards the window `w` (removed from [`Env::windows`] or replaced
+/// there): drops what the page keeps for it (timers, animation frame
+/// callbacks, per-realm hooks, custom element registry, its document's
+/// selection and focus) and detaches its realm, so the window, its
+/// document and everything its scripts built become garbage once nothing
+/// else refers to them. Scripts of other windows may still hold its
+/// objects; those keep working.
+///
+/// <https://html.spec.whatwg.org/multipage/document-lifecycle.html#destroy-a-document>
+fn discard_window(vm: &mut Vm, w: &WindowInfo) {
+    let env = env(vm);
+    let realm = w.realm;
+    let doc = w.document.get();
+    let callbacks = {
+        let mut st = env.state.borrow_mut();
+        // "Clear the map of active timers" (and the tasks queued for the
+        // window: message events, storage results).
+        st.timers.retain(|t| t.realm != Some(realm));
+        st.realm_hooks.retain(|(r, _, _)| *r != realm);
+        st.script_realms.retain(|(_, r)| *r != realm);
+        st.time_origins.remove(&realm);
+        if let (Some(f), Some(d)) = (st.focused, doc) {
+            let dom = env.dom.borrow();
+            if !dom.contains(f) || dom.node_document(f) == d {
+                st.focused = None;
+            }
+        }
+        std::mem::take(&mut st.animation_frame_callbacks)
+    };
+    // Animation frame callbacks belong to the document of their realm.
+    let mut keep = Vec::with_capacity(callbacks.len());
+    for (id, cb) in callbacks {
+        let theirs = cb
+            .as_object()
+            .is_some_and(|o| vm.get_function_realm(o).is_ok_and(|r| r == realm));
+        if !theirs {
+            keep.push((id, cb));
+        }
+    }
+    {
+        let mut st = env.state.borrow_mut();
+        keep.append(&mut st.animation_frame_callbacks);
+        st.animation_frame_callbacks = keep;
+    }
+    crate::dom::custom_elements::discard_registry(&env, w.global);
+    crate::media::discard_realm(&env, realm);
+    let _ = crate::workers::service::discard_client_realm(vm, realm);
+    if let Some(d) = doc {
+        let mut dom = env.dom.borrow_mut();
+        if dom.contains(d) {
+            dom.remove_selection(d);
+        }
+    }
+    vm.detach_realm(realm);
 }
 
 /// The `src` / `srcdoc` attribute of a connected frame changed.
@@ -530,6 +637,7 @@ pub fn disconnect_frames(vm: &mut Vm) {
     }
     let parents: Vec<ObjRef> = gone.iter().filter_map(|w| w.parent).collect();
     let mut unloaded: Vec<NodeId> = gone.iter().filter_map(|w| w.document.get()).collect();
+    let mut discarded = gone.clone();
     env.windows
         .borrow_mut()
         .retain(|w| !gone.iter().any(|g| g.global == w.global));
@@ -554,6 +662,13 @@ pub fn disconnect_frames(vm: &mut Vm) {
                 .iter()
                 .filter(|w| orphans.contains(&w.global))
                 .filter_map(|w| w.document.get()),
+        );
+        discarded.extend(
+            env.windows
+                .borrow()
+                .iter()
+                .filter(|w| orphans.contains(&w.global))
+                .cloned(),
         );
         env.windows
             .borrow_mut()
@@ -584,6 +699,9 @@ pub fn disconnect_frames(vm: &mut Vm) {
     }
     for p in parents {
         reindex_frames(vm, p);
+    }
+    for w in &discarded {
+        discard_window(vm, w);
     }
 }
 
@@ -661,6 +779,20 @@ pub fn navigate_frame_to(vm: &mut Vm, frame: NodeId, url: &str) {
     if matches!(abs.scheme(), "javascript") {
         return;
     }
+    // A fragment navigation stays in the document (and its Window).
+    let current = w.document.get().and_then(|d| {
+        env.dom
+            .borrow()
+            .document_data(d)
+            .and_then(|d| d.url.as_deref().map(str::to_owned))
+    });
+    if let Some(current) = current
+        && href.contains('#')
+        && strip_fragment(&current) == strip_fragment(&href)
+    {
+        navigate_frame_fragment(vm, &w, &current, &href);
+        return;
+    }
     if href == "about:blank" {
         show_error_document(vm, frame, "about:blank");
         return;
@@ -676,6 +808,77 @@ pub fn navigate_frame_to(vm: &mut Vm, frame: NodeId, url: &str) {
         // the frame still fires `load`.
         crate::state::FrameLoad::Failed => show_error_document(vm, frame, &href),
     }
+}
+
+fn strip_fragment(url: &str) -> &str {
+    url.split('#').next().unwrap_or(url)
+}
+
+/// Navigates the frame window `w` from `old` to `new`, a URL of the same
+/// document with another fragment: updates the document's URL and queues a
+/// `hashchange` event at the window (none when the URL is unchanged).
+///
+/// <https://html.spec.whatwg.org/multipage/browsing-the-web.html#scroll-to-fragid>
+fn navigate_frame_fragment(vm: &mut Vm, w: &WindowInfo, old: &str, new: &str) {
+    if old == new {
+        return;
+    }
+    if let Some(d) = w.document.get() {
+        crate::dom::node::with_dom_mut(vm, |dom| {
+            if let Some(data) = dom.document_data_mut(d) {
+                data.url = Some(new.into());
+            }
+        });
+    }
+    let f = vm.new_native_with_slots(
+        "hashchange",
+        0,
+        |vm: &mut Vm, c: &CallCtx<'_>| {
+            let slots = vm.native_slots(c.callee).to_vec();
+            let (Some(Value::Object(g)), Some(old), Some(new)) =
+                (slots.first(), slots.get(1), slots.get(2))
+            else {
+                return Ok(Value::Undefined);
+            };
+            let Some(w) = window_for_global(&env(vm), *g) else {
+                return Ok(Value::Undefined);
+            };
+            let saved = vm.realm;
+            vm.realm = w.realm;
+            let proto = crate::rt::interface_proto(vm, &crate::generated::HASH_CHANGE_EVENT_SPEC);
+            let e = crate::dom::events::new_event_object(
+                vm,
+                &crate::generated::HASH_CHANGE_EVENT_CLASS,
+                proto,
+                "hashchange",
+                true,
+                false,
+            );
+            crate::dom::events::set_field(vm, e, "oldURL", old.clone());
+            crate::dom::events::set_field(vm, e, "newURL", new.clone());
+            let r = crate::dom::events::dispatch(vm, w.global, e);
+            vm.realm = saved;
+            r.map(|_| Value::Undefined)
+        },
+        false,
+        vec![Value::Object(w.global), Value::str(old), Value::str(new)],
+    );
+    let env = env(vm);
+    let mut st = env.state.borrow_mut();
+    st.next_timer_id = st.next_timer_id.wrapping_add(1).max(1);
+    st.timer_seq += 1;
+    let (id, seq, due) = (st.next_timer_id, st.timer_seq, st.now);
+    st.timers.push(crate::state::Timer {
+        id,
+        due,
+        seq,
+        callback: Value::Object(f),
+        args: Vec::new(),
+        repeat: None,
+        nesting: 0,
+        throttle: false,
+        realm: Some(w.realm),
+    });
 }
 
 /// Shows an empty document at `url` in the frame (an error page), with
@@ -1004,6 +1207,7 @@ fn n_post(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         repeat: None,
         nesting: 0,
         throttle: false,
+        realm: Some(realm),
     });
     Ok(Value::Undefined)
 }

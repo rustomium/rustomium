@@ -520,7 +520,99 @@ fn n_fullscreen_element(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
     })
 }
 
+/// `N.fullscreenAllowed(document)`: whether the `fullscreen` permissions
+/// policy allows `document`: the top-level document, or a frame document
+/// whose frame allows it (`allowfullscreen`, or `allow="fullscreen ..."`
+/// listing the document's origin; by default (`'self'`) only a document
+/// same-origin with its parent whose frame's `src` is same-origin too),
+/// all the way up.
+///
+/// <https://fullscreen.spec.whatwg.org/#permissions-policy-integration>
+fn n_fullscreen_allowed(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(doc) = node_arg(vm, &c.arg(0)) else {
+        return Ok(Value::Bool(false));
+    };
+    Ok(Value::Bool(fullscreen_allowed(&env(vm), doc)))
+}
+
+fn fullscreen_allowed(env: &crate::Env, doc: NodeId) -> bool {
+    let Some(mut w) = crate::frames::window_for_document(env, doc) else {
+        return false;
+    };
+    for _ in 0..=crate::frames::MAX_FRAME_DEPTH {
+        let (Some(frame), Some(parent)) = (w.frame, w.parent) else {
+            return true;
+        };
+        let Some(pw) = crate::frames::window_for_global(env, parent) else {
+            return false;
+        };
+        let own = w.origin.borrow().clone();
+        let parent_origin = pw.origin.borrow().clone();
+        let (src, allow, allowfullscreen, base) = {
+            let dom = env.dom.borrow();
+            if !dom.contains(frame) {
+                return false;
+            }
+            let base = pw
+                .document
+                .get()
+                .and_then(|d| dom.document_data(d)?.url.as_deref().map(str::to_owned))
+                .unwrap_or_default();
+            (
+                dom.get_attribute(frame, "src")
+                    .filter(|_| dom.get_attribute(frame, "srcdoc").is_none())
+                    .map(str::to_owned),
+                dom.get_attribute(frame, "allow").map(str::to_owned),
+                dom.get_attribute(frame, "allowfullscreen").is_some(),
+                base,
+            )
+        };
+        // The frame's declared origin: that of its `src` (the parent's
+        // for `srcdoc` and `about:blank`).
+        let declared = src
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|s| rustomium_url::Url::parse(&base).ok()?.join(s).ok())
+            .map_or_else(
+                || parent_origin.clone(),
+                |u| crate::frames::origin_of_url(&u.href(), Some(&parent_origin)),
+            );
+        let directive = allow.as_deref().and_then(|a| {
+            a.split(';').find_map(|d| {
+                let mut it = d.split_ascii_whitespace();
+                (it.next() == Some("fullscreen")).then(|| it.map(str::to_owned).collect::<Vec<_>>())
+            })
+        });
+        let ok = match directive {
+            Some(list) => {
+                let list = if list.is_empty() {
+                    vec!["'src'".to_owned()]
+                } else {
+                    list
+                };
+                list.iter().any(|t| match t.as_str() {
+                    "*" => true,
+                    "'self'" => own == parent_origin,
+                    "'src'" => own == declared,
+                    "'none'" => false,
+                    o => rustomium_url::Url::parse(o)
+                        .is_ok_and(|u| u.origin().ascii_serialization() == own),
+                })
+            }
+            None if allowfullscreen => true,
+            None => own == parent_origin && declared == own,
+        };
+        if !ok {
+            return false;
+        }
+        w = pw;
+    }
+    false
+}
+
 const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
+    ("fullscreenAllowed", 1, n_fullscreen_allowed),
     ("pickFiles", 1, n_pick_files),
     ("files", 1, n_files),
     ("filesVersion", 1, n_files_version),

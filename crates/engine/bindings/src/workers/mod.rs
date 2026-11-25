@@ -678,6 +678,7 @@ fn queue_task(vm: &mut Vm, callback: Value, args: Vec<Value>) {
         repeat: None,
         nesting: 0,
         throttle: false,
+        realm: Some(vm.realm),
     });
 }
 

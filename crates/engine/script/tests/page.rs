@@ -212,13 +212,16 @@ fn mutation_observers_and_iframes() {
         "<iframe id=f src=frame.html></iframe><div id=t></div><script>
           new MutationObserver(r => console.log(r.length, r[0].type)).observe(t, {childList: true});
           t.append('x', 'y');
-          console.log(f.contentDocument.body.textContent, f.contentWindow.document === f.contentDocument,
+          // The frame's document arrives in a later task (before `load`).
+          onload = () => console.log(f.contentDocument.body.textContent,
+                      f.contentWindow.document === f.contentDocument,
                       f.contentDocument.createElement('p') instanceof f.contentWindow.HTMLElement,
                       f.contentDocument.createElement('p') instanceof HTMLElement);
         </script>",
         0.0,
     );
-    assert_eq!(log(&mut p), ["child true true false", "1 childList"]);
+    p.run_until_idle();
+    assert_eq!(log(&mut p), ["1 childList", "child true true false"]);
 }
 
 #[test]

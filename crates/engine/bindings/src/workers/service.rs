@@ -1070,15 +1070,21 @@ impl ServiceWorkers {
     /// An agent went away: its clients are removed (which may let a waiting
     /// worker activate) and its pending fetches fall back.
     pub fn agent_gone(&self, inbox_id: u64) {
+        self.clients_gone(|c| c.inbox_id == inbox_id);
+    }
+
+    /// Removes the clients `gone` matches (which may let a waiting worker
+    /// activate).
+    fn clients_gone(&self, gone: impl Fn(&Client) -> bool) {
         let mut st = lock(&self.state);
         let had: Vec<u64> = st
             .clients
             .iter()
-            .filter(|c| c.inbox_id == inbox_id)
+            .filter(|c| gone(c))
             .filter_map(|c| c.controller)
             .collect();
-        let was_client = st.clients.iter().any(|c| c.inbox_id == inbox_id);
-        st.clients.retain(|c| c.inbox_id != inbox_id);
+        let was_client = st.clients.iter().any(&gone);
+        st.clients.retain(|c| !gone(c));
         // Without clients, running service workers stop (they start again
         // on demand); a worker stuck in an endless lifecycle event does not
         // outlive its pages. Workers answering fetches keep running.
@@ -1435,6 +1441,41 @@ fn type_error(vm: &mut Vm, msg: &str) -> oxide_js::vm::Throw {
 
 fn security_error(vm: &mut Vm, msg: &str) -> oxide_js::vm::Throw {
     crate::rt::dom_exception(vm, "SecurityError", msg)
+}
+
+/// The window realm `realm` was discarded (its frame navigated away or
+/// was removed): it is no longer a client.
+pub(crate) fn discard_client_realm(vm: &Vm, realm: RealmId) -> bool {
+    let Some(agent) = super::agent(vm) else {
+        return false;
+    };
+    let id = {
+        let mut svc = agent.service.borrow_mut();
+        let Some(i) = svc.realms.iter().position(|(r, _)| *r == realm) else {
+            return false;
+        };
+        svc.realms.remove(i).1
+    };
+    agent.service.borrow_mut().jobs.retain(|_, r| *r != realm);
+    let sw = lock(&agent.cluster().services).clone();
+    if let Some(sw) = sw {
+        sw.clients_gone(|c| c.id == id);
+    }
+    true
+}
+
+/// The initial `about:blank` document of the window realm `realm` was
+/// replaced by a document that reuses its Window: if the realm was a
+/// client, it becomes the new document's client (its URL and controller
+/// are those of the new document).
+pub(crate) fn replace_client_document(vm: &mut Vm, realm: RealmId) {
+    if !discard_client_realm(vm, realm) {
+        return;
+    }
+    let saved = vm.realm;
+    vm.realm = realm;
+    become_client_at_startup(vm);
+    vm.realm = saved;
 }
 
 /// Registers the current realm as a client (once); returns its id.

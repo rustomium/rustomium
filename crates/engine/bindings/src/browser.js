@@ -331,7 +331,9 @@
       if (target.isConnected) target.dispatchEvent(w);
       else doc.dispatchEvent(w);
     };
-    const enabled = (doc) => doc === G.document;
+    // The top-level document, or a frame's that the `fullscreen'
+    // permissions policy allows (see `N.fullscreenAllowed`).
+    const enabled = (doc) => doc === G.document && N.fullscreenAllowed(doc);
     function requestFullscreen(options) {
       const el = this;
       return new Promise((resolve, reject) => {

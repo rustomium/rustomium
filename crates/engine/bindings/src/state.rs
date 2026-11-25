@@ -124,6 +124,11 @@ pub struct WindowInfo {
     pub origin: RefCell<String>,
     /// `sandbox` flags in effect for the current document.
     pub sandbox: Cell<Sandbox>,
+    /// The document replaced the initial `about:blank` and its frame's
+    /// `load` event has not fired yet: a navigation started now replaces
+    /// it in the same Window (in browsers it would not have been installed
+    /// yet; hosts may deliver a frame's first document synchronously).
+    pub provisional: Cell<bool>,
 }
 
 /// A console message.
@@ -156,6 +161,10 @@ pub struct Timer {
     /// see [`LoopState::timer_alignment`]); `false` for tasks queued as
     /// timers (`postMessage`, storage results).
     pub throttle: bool,
+    /// The realm of the window the task belongs to: discarding the window
+    /// (its frame was removed or navigated) drops it. `None` for tasks of
+    /// the page as a whole.
+    pub realm: Option<oxide_js::vm::RealmId>,
 }
 
 impl Timer {

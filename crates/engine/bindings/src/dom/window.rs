@@ -17,7 +17,11 @@ use crate::state::{ConsoleMessage, Timer, env};
 /// The Window's document (the document new nodes are created in by
 /// constructors such as `new Text()`).
 pub fn current_document(vm: &mut Vm) -> JsResult<NodeId> {
-    match crate::frames::current_window(vm).and_then(|w| w.document.get()) {
+    let global = vm.current_realm().global;
+    match crate::frames::current_window(vm)
+        .and_then(|w| w.document.get())
+        .or_else(|| crate::frames::window_document(vm, global))
+    {
         Some(d) => Ok(d),
         None => Err(rt::dom_exception(
             vm,
@@ -114,6 +118,7 @@ fn push_timer(
         repeat: repeat.then_some(t),
         nesting,
         throttle,
+        realm: Some(vm.realm),
     });
     id
 }
@@ -336,7 +341,10 @@ impl WindowMethods for Imp {
         Ok(this)
     }
     fn document(vm: &mut Vm, this: ObjRef) -> JsResult<NodeId> {
-        match crate::frames::window_for_global(&env(vm), this).and_then(|w| w.document.get()) {
+        match crate::frames::window_for_global(&env(vm), this)
+            .and_then(|w| w.document.get())
+            .or_else(|| crate::frames::window_document(vm, this))
+        {
             Some(d) => Ok(d),
             None => current_document(vm),
         }

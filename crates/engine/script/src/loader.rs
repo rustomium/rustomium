@@ -61,6 +61,10 @@ enum Task {
     Load,
     /// Fire `load` at an `iframe` whose document loaded.
     FrameLoad(NodeId),
+    /// Install a frame document the host fetched synchronously (a
+    /// navigation's document always arrives in a later task, so a newer
+    /// navigation of the frame started meanwhile replaces it).
+    FrameCommit(FetchId, String, String),
     /// Deliver a `fetch()` / XHR response.
     Net(u64, Result<rustomium_bindings::NetResponse, String>),
 }
@@ -162,7 +166,13 @@ impl Shared {
     /// subresources does not count).
     pub(crate) fn has_tasks(&self) -> bool {
         let st = self.state.borrow();
-        let waiting = !st.waiting_async.is_empty() || st.load_delayed;
+        // So do frames whose document or `load` event is queued.
+        let waiting = !st.waiting_async.is_empty()
+            || st.load_delayed
+            || st
+                .tasks
+                .iter()
+                .any(|t| matches!(t, Task::FrameCommit(..) | Task::FrameLoad(_)));
         st.tasks
             .iter()
             .any(|t| !(waiting && matches!(t, Task::Load)))
@@ -434,7 +444,7 @@ impl rustomium_bindings::ScriptHooks for PageHooks {
             match t {
                 Task::Script(p) => report(p.element),
                 Task::FrameLoad(n) => report(*n),
-                Task::Load | Task::Net(..) => {}
+                Task::Load | Task::Net(..) | Task::FrameCommit(..) => {}
             }
         }
         for &n in &st.current_script {
@@ -556,20 +566,43 @@ impl rustomium_bindings::ScriptHooks for PageHooks {
             .and_then(|s| s.state.borrow().current_script.last().copied())
     }
 
-    fn load_frame(&self, _vm: &mut Vm, frame: NodeId, url: &str) -> rustomium_bindings::FrameLoad {
+    fn load_frame(&self, vm: &mut Vm, frame: NodeId, url: &str) -> rustomium_bindings::FrameLoad {
         use rustomium_bindings::FrameLoad;
         let Some(s) = self.shared.upgrade() else {
             return FrameLoad::Failed;
         };
         let url = s.resolve(url.trim());
+        let initial = rustomium_bindings::frames::frame_is_initial(vm, frame);
+        let provisional = rustomium_bindings::frames::frame_is_provisional(&s.env, frame);
         let id = {
             let mut st = s.state.borrow_mut();
+            // A new navigation of the frame cancels the one still loading
+            // (its document is never installed), and the `load` event of a
+            // provisional document.
+            st.frame_fetches.retain(|(_, f, _)| *f != frame);
+            if provisional {
+                st.tasks
+                    .retain(|t| !matches!(t, Task::FrameLoad(f) if *f == frame));
+            }
             st.next_fetch += 1;
             FetchId(st.next_fetch)
         };
         let response = s.host.borrow_mut().fetch_frame(&url, id);
         match response {
-            FetchResponse::Ready(src) => FrameLoad::Document(parse_frame_document(&s, &url, &src)),
+            // The first document of a frame (replacing its initial
+            // `about:blank`) is installed right away, so scripts that run
+            // after inserting the frame see it (and its WindowProxy-less
+            // Window keeps its identity); later navigations complete in a
+            // later task.
+            FetchResponse::Ready(src) if initial => {
+                FrameLoad::Document(parse_frame_document(&s, &url, &src))
+            }
+            FetchResponse::Ready(src) => {
+                let mut st = s.state.borrow_mut();
+                st.frame_fetches.push((id, frame, url.clone()));
+                st.tasks.push_back(Task::FrameCommit(id, url, src));
+                FrameLoad::Pending
+            }
             FetchResponse::Pending(id) => {
                 s.state
                     .borrow_mut()
@@ -1624,6 +1657,7 @@ pub(crate) fn run_one_task(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<bool> {
             match &task {
                 Task::Script(_) => "Task: script",
                 Task::FrameLoad(_) => "Task: frame load event",
+                Task::FrameCommit(..) => "Task: frame document",
                 Task::Net(..) => "Task: network response",
                 Task::Load => "Task: load event",
             },
@@ -1634,6 +1668,7 @@ pub(crate) fn run_one_task(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<bool> {
         match task {
             Task::Script(p) => run_pending(vm, s, p, false)?,
             Task::FrameLoad(frame) => {
+                rustomium_bindings::frames::frame_load_fired(&s.env, frame);
                 if s.env.dom.borrow().contains(frame) {
                     let w = rustomium_bindings::rt::wrap_node(vm, frame);
                     events::fire_event(vm, w, "load", false, false)?;
@@ -1642,6 +1677,7 @@ pub(crate) fn run_one_task(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<bool> {
             Task::Net(id, result) => {
                 rustomium_bindings::view::deliver_net_response(vm, id, result)?;
             }
+            Task::FrameCommit(id, url, src) => frame_complete(vm, s, id, Some((url, src)))?,
             Task::Load => {
                 s.state.borrow_mut().ready_state = "complete";
                 fire_document_event(vm, s, "readystatechange", false)?;

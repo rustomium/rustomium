@@ -132,6 +132,7 @@ fn install_with(
         parent: None,
         origin: std::cell::RefCell::new(frames::origin_of_url(url, None)),
         sandbox: std::cell::Cell::new(state::Sandbox::default()),
+        provisional: std::cell::Cell::new(false),
     });
     crypto::apply_secure_context(vm, realm);
     env

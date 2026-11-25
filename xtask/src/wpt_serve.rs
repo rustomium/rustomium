@@ -570,7 +570,7 @@ impl WptView {
                 );
                 continue;
             }
-            let r = as_result(respond(&self.root, &self.url, &request));
+            let r = as_result(respond(&self.root, self.client_url(&request), &request));
             page.net_response(id, r);
         }
         let answered = std::mem::take(&mut *lock(&self.intercepted));
@@ -579,7 +579,7 @@ impl WptView {
             self.pending.set(self.pending.get().saturating_sub(1));
             let r = match r {
                 Some(r) => r,
-                None => as_result(respond(&self.root, &self.url, &request)),
+                None => as_result(respond(&self.root, self.client_url(&request), &request)),
             };
             page.net_response(id, r);
         }
@@ -942,6 +942,19 @@ fn join(base: &str, rel: &str) -> Option<String> {
     Some(b.join(rel).ok()?.href())
 }
 
+impl WptView {
+    /// The URL of the document that made `request` (a frame's own, else
+    /// the test page's; `about:blank` and `about:srcdoc` frames inherit
+    /// the page's origin): CORS checks are relative to its origin.
+    fn client_url<'a>(&'a self, request: &'a NetRequest) -> &'a str {
+        if request.client.is_empty() || request.client.starts_with("about:") {
+            &self.url
+        } else {
+            &request.client
+        }
+    }
+}
+
 impl ViewHost for WptView {
     fn viewport(&self) -> rustomium_script::ViewportInfo {
         self.layout.viewport()
@@ -1052,7 +1065,7 @@ impl ViewHost for WptView {
     }
 
     fn net_request_sync(&self, request: NetRequest) -> Result<NetResponse, String> {
-        as_result(respond(&self.root, &self.url, &request))
+        as_result(respond(&self.root, self.client_url(&request), &request))
     }
 
     fn image_status(&self, node: NodeId) -> Option<(bool, f64, f64)> {

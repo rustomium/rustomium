@@ -120,6 +120,27 @@ pub struct CeState {
     pub(crate) slot_microtask: bool,
 }
 
+/// Forgets the custom element registry of the discarded window `global`:
+/// its definitions keep their names (definition ids stay valid) but drop
+/// their constructors and callbacks, so the window's realm is not kept
+/// alive by them.
+pub(crate) fn discard_registry(env: &Env, global: ObjRef) {
+    let mut st = env.custom.borrow_mut();
+    let Some(i) = st.registries.iter().position(|(g, _)| *g == global) else {
+        return;
+    };
+    let (_, registry) = st.registries.remove(i);
+    st.when_defined.retain(|(r, ..)| *r != registry);
+    st.defining.retain(|r| *r != registry);
+    for d in st.defs.iter_mut().filter(|d| d.registry == registry) {
+        d.ctor = Value::Undefined;
+        d.proto = Value::Undefined;
+        d.callbacks = Default::default();
+        d.form_callbacks = Default::default();
+        d.observed.clear();
+    }
+}
+
 /// Reports the JS values and nodes held by the custom element state.
 pub fn trace_roots(env: &Env, marker: &mut GcMarker<'_>) {
     let Ok(st) = env.custom.try_borrow() else {
