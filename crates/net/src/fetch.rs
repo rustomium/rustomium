@@ -76,6 +76,20 @@ impl std::fmt::Debug for FetchContext {
 pub(crate) enum Event {
     Head(ResponseHead),
     Body(Vec<u8>),
+    /// An HTTP request (hop) was sent with these headers (for observers).
+    Sent {
+        url: String,
+        method: String,
+        headers: Headers,
+    },
+    /// The server's address of the last response (for observers).
+    Remote(String),
+    /// The final response's real headers and whether it came from the
+    /// HTTP cache, before CORS filtering (for observers).
+    Raw {
+        headers: Headers,
+        from_cache: bool,
+    },
 }
 
 /// Receives fetch events; returns `false` if the consumer is gone.
@@ -592,10 +606,27 @@ async fn http_fetch(
             lock,
             authorization.as_deref(),
         )?;
+        {
+            let mut sent = Headers::new();
+            for (name, value) in http_request.headers() {
+                sent.append(name.as_str(), value.as_bytes());
+            }
+            emit(Event::Sent {
+                url: current.href(),
+                method: http_request.method().as_str().to_owned(),
+                headers: sent,
+            });
+        }
         let response = tokio::time::timeout_at(deadline, client.request(http_request))
             .await
             .map_err(|_| NetError::Timeout)?
             .map_err(|e| classify(&e))?;
+        if let Some(info) = response
+            .extensions()
+            .get::<hyper_util::client::legacy::connect::HttpInfo>()
+        {
+            emit(Event::Remote(info.remote_addr().to_string()));
+        }
 
         if credentials_apply(&request, &current, lock) {
             let mut jar = ctx.cookies.lock().unwrap_or_else(PoisonError::into_inner);
@@ -820,6 +851,10 @@ async fn deliver(
     } = response;
     let mut headers = raw_headers.clone();
     let cached = matches!(body, BodySource::Cached(_));
+    emit(Event::Raw {
+        headers: raw_headers.clone(),
+        from_cache: cached,
+    });
     if net_log() {
         let u: String = request.url.chars().take(160).collect();
         eprintln!("rustomium: net: {status} {u} (cached: {cached}, taint {taint:?})");

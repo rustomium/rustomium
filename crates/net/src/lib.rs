@@ -59,7 +59,7 @@ pub mod site_lock;
 
 pub use client::{
     ConnectionWatcher, CookieSink, FetchControl, FetchEvent, FetchHandle, HttpCacheStore,
-    NetClient, Response, SCRIPT_COOKIE_TIMEOUT, SchemeHandler, fetch,
+    NetClient, ObserverSink, Response, SCRIPT_COOKIE_TIMEOUT, SchemeHandler, fetch,
 };
 pub use config::{NetConfig, default_user_agent};
 pub use cookies::ScriptCookie;
@@ -70,8 +70,9 @@ pub use http_cache::{CacheMode, CachedResponse};
 pub use mime::MimeType;
 pub use protocol::{
     ConnectionId, ConnectionTraffic, CredentialsMode, Destination, FetchRequest, FromNetwork,
-    RedirectMode, RequestId, RequestMode, ResponseHead, ResponseType, SchemeRequest,
-    SchemeRequestId, SchemeResponse, ToNetwork, TrafficReport, is_custom_scheme,
+    Observation, ObservedConnection, RedirectMode, RequestId, RequestMode, ResponseHead,
+    ResponseType, SchemeRequest, SchemeRequestId, SchemeResponse, ToNetwork, TrafficReport,
+    is_custom_scheme,
 };
 pub use service::network_service_main;
 pub use site_lock::SiteLock;

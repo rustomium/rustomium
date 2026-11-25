@@ -134,6 +134,8 @@ struct Connections {
     traffic: Option<crate::protocol::TrafficReport>,
     /// Callers of [`NetClient::traffic`] waiting for the next report.
     traffic_waiters: Vec<std::sync::mpsc::Sender<crate::protocol::TrafficReport>>,
+    /// Receives observed requests (see [`NetClient::observe`]).
+    observer: Option<ObserverSink>,
 }
 
 /// The browser's persistent HTTP cache store, behind the network service's
@@ -199,6 +201,13 @@ fn dispatch_cache(msg: FromNetwork, connections: &SharedConnections, schemes: &A
 /// Receives snapshots of the persistent cookies (on the client's
 /// dispatcher thread) after the jar changed.
 pub type CookieSink = Arc<dyn Fn(Vec<crate::cookies::PersistentCookie>) + Send + Sync>;
+
+/// Receives what the service observed for requests of observed
+/// connections (see [`NetClient::observe`]); called on the client's
+/// dispatch thread.
+pub type ObserverSink = Arc<
+    dyn Fn(ConnectionId, crate::protocol::RequestId, crate::protocol::Observation) + Send + Sync,
+>;
 
 type SharedConnections = Arc<Mutex<Connections>>;
 
@@ -365,6 +374,23 @@ fn dispatch(
                 continue;
             }
             if msg.validate().is_ok()
+                && let FromNetwork::Observed {
+                    connection,
+                    request,
+                    event,
+                } = msg
+            {
+                let sink = connections
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .observer
+                    .clone();
+                if let Some(sink) = sink {
+                    sink(connection, request, *event);
+                }
+                continue;
+            }
+            if msg.validate().is_ok()
                 && let FromNetwork::Cookies(list) = msg
             {
                 let sink = connections
@@ -408,6 +434,7 @@ fn dispatch(
                 | FromNetwork::Cookies(_)
                 | FromNetwork::ScriptCookies { .. }
                 | FromNetwork::Traffic(_)
+                | FromNetwork::Observed { .. }
                 | FromNetwork::HttpCacheLookup { .. }
                 | FromNetwork::HttpCacheStore { .. }
                 | FromNetwork::HttpCacheRemove { .. }
@@ -538,6 +565,25 @@ impl NetClient {
             .unwrap_or_else(PoisonError::into_inner)
             .cookie_sink = Some(sink);
         let _ = self.inner.sender.send(ToNetwork::LoadCookies(cookies));
+    }
+
+    /// Reports the requests of `connections` to `sink` (the DevTools
+    /// Network domain), replacing the previous list; an empty list stops
+    /// reporting. Control connection only.
+    pub fn observe(
+        &self,
+        connections: Vec<crate::protocol::ObservedConnection>,
+        sink: ObserverSink,
+    ) {
+        if self.inner.transferer.is_none() {
+            return;
+        }
+        self.inner
+            .connections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .observer = Some(sink);
+        let _ = self.inner.sender.send(ToNetwork::Observe(connections));
     }
 
     /// Deletes cookies created at or after `since_ms` (ms since the epoch;

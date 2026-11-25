@@ -23,12 +23,16 @@ use crate::error::NetError;
 use crate::fetch::{Event, FetchContext, fetch};
 use crate::flow::FlowGate;
 use crate::http::build_client;
+use crate::protocol::FetchRequest;
 use crate::protocol::{
-    ConnectionId, ConnectionTraffic, FromNetwork, RequestId, ToNetwork, TrafficReport,
+    ConnectionId, ConnectionTraffic, FromNetwork, MAX_OBSERVED_BODY, MAX_OBSERVED_REQUEST_BODY,
+    Observation, ObservedConnection, RequestId, ToNetwork, TrafficReport,
 };
 use crate::site_lock::SiteLock;
 
 type Tasks = Arc<Mutex<HashMap<RequestId, AbortHandle>>>;
+/// The connections whose requests are reported (DevTools).
+type Observed = Arc<std::sync::RwLock<HashMap<ConnectionId, ObservedConnection>>>;
 /// The flow-controlled fetches of a connection (see `crate::flow`).
 type Flows = Arc<Mutex<HashMap<RequestId, Arc<FlowGate>>>>;
 
@@ -150,6 +154,9 @@ pub fn network_service_main(endpoint: Endpoint<FromNetwork, ToNetwork>) {
         cookies_enabled: cookie_sync.enabled.clone(),
         counters: traffic.open(ConnectionId(0)),
         traffic,
+        id: ConnectionId(0),
+        observed: Observed::default(),
+        control: sender.clone(),
     };
     all_tasks
         .lock()
@@ -193,6 +200,12 @@ struct Connection {
     /// Bytes moved by every connection (shared) and by this one.
     traffic: Arc<Traffic>,
     counters: Arc<Counters>,
+    /// This connection's id (0: the control connection).
+    id: ConnectionId,
+    /// The observed connections (shared; see [`ToNetwork::Observe`]).
+    observed: Observed,
+    /// The control connection, where observations go.
+    control: Sender<FromNetwork>,
 }
 
 /// What handling one message decided.
@@ -273,6 +286,16 @@ impl Connection {
                     .send(FromNetwork::Traffic(self.traffic.report()));
                 return true;
             }
+            ToNetwork::Observe(list) => {
+                if msg.validate().is_ok() {
+                    *self
+                        .observed
+                        .write()
+                        .unwrap_or_else(PoisonError::into_inner) =
+                        list.iter().map(|o| (o.connection, o.clone())).collect();
+                }
+                return true;
+            }
             _ => {}
         }
         if let ToNetwork::Connect {
@@ -319,6 +342,9 @@ impl Connection {
             cookies_enabled: self.cookies_enabled.clone(),
             counters: self.traffic.open(connection),
             traffic: self.traffic.clone(),
+            id: connection,
+            observed: self.observed.clone(),
+            control: self.sender.clone(),
         };
         all_tasks
             .lock()
@@ -360,6 +386,52 @@ impl Connection {
             task.abort();
         }
         violation
+    }
+
+    /// Whether this connection's requests are reported.
+    fn is_observed(&self) -> bool {
+        self.observed
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(&self.id)
+    }
+
+    /// The observer of a request of this connection, if it is observed;
+    /// applies the observer's cache bypass and extra headers to `request`.
+    fn observer(&self, id: RequestId, request: &mut FetchRequest) -> Option<RequestObserver> {
+        let observed = self
+            .observed
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&self.id)
+            .cloned()?;
+        if observed.bypass_cache {
+            request.cache = crate::http_cache::CacheMode::NoStore;
+        }
+        for (name, value) in observed.extra_headers.iter() {
+            request.headers.set(name, value.to_vec());
+        }
+        let body = request
+            .body
+            .as_ref()
+            .map(|b| b[..b.len().min(MAX_OBSERVED_REQUEST_BODY)].to_vec());
+        Some(RequestObserver {
+            control: self.control.clone(),
+            connection: self.id,
+            request: id,
+            initial: Some(Observation::Request {
+                url: request.url.clone(),
+                method: request.method.clone(),
+                headers: request.headers.clone(),
+                body: body.clone(),
+                destination: request.destination,
+            }),
+            body,
+            destination: request.destination,
+            remote: None,
+            raw: None,
+            body_bytes: 0,
+        })
     }
 
     /// The URL of a script cookie access, if this connection may access
@@ -444,9 +516,14 @@ impl Connection {
                     );
                     trace_id
                 });
+                let observer = self.observer(id, &mut request);
                 let task = self.runtime.spawn(async move {
                     let events = sender.clone();
-                    let mut emit = move |event: Event| {
+                    let mut observer = observer;
+                    let mut emit = |event: Event| {
+                        if let Some(o) = observer.as_mut() {
+                            o.event(&event);
+                        }
                         let msg = match event {
                             Event::Head(head) => FromNetwork::Head {
                                 id,
@@ -456,12 +533,18 @@ impl Connection {
                                 traffic.add(&counters, chunk.len() as u64, 0);
                                 FromNetwork::Body { id, chunk }
                             }
+                            Event::Sent { .. } | Event::Remote(_) | Event::Raw { .. } => {
+                                return true;
+                            }
                         };
                         events.send(msg).is_ok()
                     };
                     let result =
                         crate::flow::scope(gate, fetch(&ctx, *request, lock.as_ref(), &mut emit))
                             .await;
+                    if let Some(o) = observer.as_mut() {
+                        o.finish(&result);
+                    }
                     flows
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
@@ -517,6 +600,15 @@ impl Connection {
                         id,
                         error: NetError::Cancelled,
                     });
+                    if self.is_observed() {
+                        let _ = self.control.send(FromNetwork::Observed {
+                            connection: self.id,
+                            request: id,
+                            event: Box::new(Observation::Failed {
+                                error: NetError::Cancelled,
+                            }),
+                        });
+                    }
                 }
                 Next::Continue
             }
@@ -571,6 +663,10 @@ impl Connection {
                 Some(_) => Next::Violation("traffic report on a renderer connection".into()),
                 None => Next::Continue,
             },
+            ToNetwork::Observe(_) => match self.lock {
+                Some(_) => Next::Violation("observing requests on a renderer connection".into()),
+                None => Next::Continue,
+            },
             ToNetwork::SchemeResponse { id, response } => match self.lock {
                 // Only the embedder (control connection) answers.
                 Some(_) => Next::Violation("SchemeResponse on a renderer connection".into()),
@@ -580,5 +676,99 @@ impl Connection {
                 }
             },
         }
+    }
+}
+
+/// Reports one request of an observed connection to the control
+/// connection (see [`ToNetwork::Observe`]).
+struct RequestObserver {
+    control: Sender<FromNetwork>,
+    connection: ConnectionId,
+    request: RequestId,
+    /// The request as the client gave it, reported if no HTTP hop is sent
+    /// (other schemes, the HTTP cache).
+    initial: Option<Observation>,
+    body: Option<Vec<u8>>,
+    destination: crate::protocol::Destination,
+    remote: Option<String>,
+    raw: Option<(crate::headers::Headers, bool)>,
+    body_bytes: usize,
+}
+
+impl RequestObserver {
+    fn send(&self, event: Observation) {
+        let _ = self.control.send(FromNetwork::Observed {
+            connection: self.connection,
+            request: self.request,
+            event: Box::new(event),
+        });
+    }
+
+    fn report_initial(&mut self) {
+        if let Some(r) = self.initial.take() {
+            self.send(r);
+        }
+    }
+
+    fn event(&mut self, event: &Event) {
+        match event {
+            Event::Sent {
+                url,
+                method,
+                headers,
+            } => {
+                // The first hop replaces the client's request; later ones
+                // are redirects.
+                self.initial = None;
+                self.send(Observation::Request {
+                    url: url.clone(),
+                    method: method.clone(),
+                    headers: headers.clone(),
+                    body: self.body.clone(),
+                    destination: self.destination,
+                });
+            }
+            Event::Remote(addr) => self.remote = Some(addr.clone()),
+            Event::Raw {
+                headers,
+                from_cache,
+            } => self.raw = Some((headers.clone(), *from_cache)),
+            Event::Head(head) => {
+                self.report_initial();
+                let mut head = head.clone();
+                let mut from_cache = false;
+                if let Some((headers, cached)) = self.raw.take() {
+                    head.headers = headers;
+                    from_cache = cached;
+                }
+                self.send(Observation::Response {
+                    head: Box::new(head),
+                    remote: if from_cache {
+                        None
+                    } else {
+                        self.remote.clone()
+                    },
+                    from_cache,
+                });
+            }
+            Event::Body(chunk) => {
+                let keep = self.body_bytes + chunk.len() <= MAX_OBSERVED_BODY;
+                self.body_bytes += chunk.len();
+                self.send(Observation::Body {
+                    len: chunk.len() as u64,
+                    data: keep.then(|| chunk.clone()),
+                });
+            }
+        }
+    }
+
+    fn finish(&mut self, result: &Result<(), NetError>) {
+        self.report_initial();
+        self.send(match result {
+            Ok(()) => Observation::Done,
+            Err(error) => Observation::Failed {
+                error: error.clone(),
+            },
+        });
     }
 }

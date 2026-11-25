@@ -437,6 +437,71 @@ pub enum ToNetwork {
     /// UI-051); answered with [`FromNetwork::Traffic`]. Control connection
     /// only.
     GetTraffic,
+    /// Reports the requests of these connections with
+    /// [`FromNetwork::Observed`] (the DevTools Network domain), replacing
+    /// the previous list (empty: none). Control connection only.
+    Observe(Vec<ObservedConnection>),
+}
+
+/// A connection whose requests are reported (see [`ToNetwork::Observe`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObservedConnection {
+    /// The connection.
+    pub connection: ConnectionId,
+    /// Bypass the HTTP cache (DevTools "Disable cache").
+    pub bypass_cache: bool,
+    /// Headers added to every request (`Network.setExtraHTTPHeaders`).
+    pub extra_headers: Headers,
+}
+
+/// Most body bytes reported per response in [`Observation::Body`] data
+/// (later chunks are only counted).
+pub const MAX_OBSERVED_BODY: usize = 1024 * 1024;
+
+/// Most request body bytes reported in [`Observation::Request`].
+pub const MAX_OBSERVED_REQUEST_BODY: usize = 64 * 1024;
+
+/// What happened to an observed request (see [`FromNetwork::Observed`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Observation {
+    /// The request was sent: once, and again for each redirect hop.
+    Request {
+        /// The URL.
+        url: String,
+        /// The method.
+        method: String,
+        /// The headers as sent (with cookies and the service's defaults
+        /// for HTTP; as given otherwise).
+        headers: Headers,
+        /// The request body (at most [`MAX_OBSERVED_REQUEST_BODY`] of it).
+        body: Option<Vec<u8>>,
+        /// The destination.
+        destination: Destination,
+    },
+    /// The response head (headers before CORS filtering).
+    Response {
+        /// The head.
+        head: Box<ResponseHead>,
+        /// The server's address (`ip:port`).
+        remote: Option<String>,
+        /// Served from the HTTP cache.
+        from_cache: bool,
+    },
+    /// Body bytes: `len` decoded bytes, with the data while the response
+    /// is within [`MAX_OBSERVED_BODY`].
+    Body {
+        /// Decoded bytes.
+        len: u64,
+        /// The bytes.
+        data: Option<Vec<u8>>,
+    },
+    /// The response completed.
+    Done,
+    /// The request failed.
+    Failed {
+        /// Why.
+        error: NetError,
+    },
 }
 
 /// Bytes moved by one connection (see [`TrafficReport`]).
@@ -617,6 +682,16 @@ pub enum FromNetwork {
     },
     /// The answer to [`ToNetwork::GetTraffic`] (control connection).
     Traffic(TrafficReport),
+    /// A request of an observed connection progressed (control connection;
+    /// see [`ToNetwork::Observe`]).
+    Observed {
+        /// The connection.
+        connection: ConnectionId,
+        /// The request (the connection's id for it).
+        request: RequestId,
+        /// What happened.
+        event: Box<Observation>,
+    },
 }
 
 impl FromNetwork {
@@ -632,6 +707,7 @@ impl FromNetwork {
             | FromNetwork::Cookies(_)
             | FromNetwork::ScriptCookies { .. }
             | FromNetwork::Traffic(_)
+            | FromNetwork::Observed { .. }
             | FromNetwork::HttpCacheLookup { .. }
             | FromNetwork::HttpCacheStore { .. }
             | FromNetwork::HttpCacheRemove { .. }
@@ -804,6 +880,18 @@ impl Validate for ToNetwork {
             | ToNetwork::ClearHttpCache { .. }
             | ToNetwork::ClearHttpAuth
             | ToNetwork::GetTraffic => Ok(()),
+            ToNetwork::Observe(list) => {
+                check(list.len() <= 100_000, "too many observed connections")?;
+                check(
+                    list.iter().all(|o| {
+                        o.extra_headers.len() <= MAX_HEADERS
+                            && o.extra_headers
+                                .iter()
+                                .all(|(n, v)| is_valid_header_name(n) && is_valid_header_value(v))
+                    }),
+                    "bad extra headers",
+                )
+            }
             ToNetwork::SetHttpAuth {
                 origin,
                 realm,
@@ -898,6 +986,36 @@ impl Validate for FromNetwork {
             FromNetwork::ScriptCookies { cookies, .. } => {
                 check(cookies.len() <= 10_000, "too many cookies")
             }
+            FromNetwork::Observed { event, .. } => match event.as_ref() {
+                Observation::Request {
+                    url,
+                    method,
+                    headers,
+                    body,
+                    ..
+                } => check(
+                    url.len() <= MAX_URL_LENGTH
+                        && method.len() <= 64
+                        && headers.len() <= 4096
+                        && body
+                            .as_ref()
+                            .is_none_or(|b| b.len() <= MAX_OBSERVED_REQUEST_BODY),
+                    "bad observed request",
+                ),
+                Observation::Response { head, remote, .. } => check(
+                    !head.url_list.is_empty()
+                        && head.url_list.len() <= 21
+                        && head.url_list.iter().all(|u| u.len() <= MAX_URL_LENGTH)
+                        && head.headers.len() <= 4096
+                        && remote.as_ref().is_none_or(|r| r.len() <= 64),
+                    "bad observed response",
+                ),
+                Observation::Body { data, .. } => check(
+                    data.as_ref().is_none_or(|d| d.len() <= MAX_CHUNK),
+                    "observed chunk too large",
+                ),
+                Observation::Done | Observation::Failed { .. } => Ok(()),
+            },
         }
     }
 }
