@@ -6,7 +6,6 @@ additive-safe-int-feedback.js
 allocation-site-cache-deopt.js
 allocation-site-cache.js
 allocation-site-info.js
-arguments-indirect.js
 arguments.js
 array-bounds-check-removal.js
 array-buffer-detach-key.js
@@ -110,7 +109,6 @@ compiler/abstract-equal-receiver.js
 compiler/abstract-equal-symbol.js
 compiler/abstract-equal-undetectable.js
 compiler/alloc-number-debug.js
-compiler/arguments-object.js
 compiler/array-buffer-is-view.js
 compiler/array-constructor-repeated-oob-deopt.js
 compiler/array-constructor2.js
@@ -185,7 +183,6 @@ compiler/deopt-string-outofbounds.js
 compiler/division-by-constant.js
 compiler/dont-flush-code-marked-for-opt.js
 compiler/efficiency-mode-limits-tiering.js
-compiler/escape-analysis-arguments.js
 compiler/fast-api-annotations.js
 compiler/fast-api-attributes.js
 compiler/fast-api-calls-64-bit-integer-values.js
@@ -210,14 +207,11 @@ compiler/float16-array.js
 compiler/float64-constant-bits.js
 compiler/function-apply-constant-array.js
 compiler/function-apply-constant-slow-array.js
-compiler/function-caller.js
 compiler/globals-change-writable.js
 compiler/globals-freeze-constant.js
 compiler/globals-freeze-constanttype.js
 compiler/globals-freeze-mutable.js
 compiler/increment-typefeedback.js
-compiler/inline-omit-arguments-deopt.js
-compiler/inline-surplus-arguments-deopt.js
 compiler/inlined-array-pop-opt.js
 compiler/inlined-call.js
 compiler/integral32-add-sub.js
@@ -257,7 +251,6 @@ compiler/opt-next-call.js
 compiler/optimize_max.js
 compiler/optimize_min.js
 compiler/optimized-array-at.js
-compiler/optimized-closures.js
 compiler/optimized-float32array-length.js
 compiler/optimized-float64array-length.js
 compiler/optimized-int32array-length.js
@@ -272,7 +265,6 @@ compiler/redundancy-elimination.js
 compiler/reference-equal-boolean.js
 compiler/regress-1065737.js
 compiler/regress-1084820.js
-compiler/regress-1092650.js
 compiler/regress-1104514.js
 compiler/regress-1199345.js
 compiler/regress-1250216.js
@@ -289,7 +281,6 @@ compiler/regress-519664497.js
 compiler/regress-5320.js
 compiler/regress-577269348.js
 compiler/regress-577323082.js
-compiler/regress-578950019.js
 compiler/regress-579500653.js
 compiler/regress-585624821-fast-api.js
 compiler/regress-585624823.js
@@ -318,11 +309,8 @@ compiler/regress-crbug-1344965.js
 compiler/regress-crbug-1399490.js
 compiler/regress-crbug-1457532.js
 compiler/regress-crbug-1474379.js
-compiler/regress-crbug-1507662.js
 compiler/regress-crbug-1520697.js
 compiler/regress-crbug-965513.js
-compiler/regress-funarguments.js
-compiler/regress-funcaller.js
 compiler/regress-nonextensiblearray-store-outofbounds.js
 compiler/regress-sealedarray-store-outofbounds.js
 compiler/regress-stacktrace-methods.js
@@ -715,7 +703,6 @@ es6/unicode-regexp-backrefs.js
 es6/unicode-regexp-ignore-case-noi18n.js
 es6/unicode-regexp-last-index.js
 es6/unicode-regexp-zero-length.js
-es6/unscopables.js
 es7/array-includes-receiver.js
 es8/async-arrow-lexical-arguments.js
 es8/async-arrow-lexical-new.target.js
@@ -737,7 +724,6 @@ eval-origin.js
 eval-stack-trace.js
 expose-cputracemark.js
 extinction/array.js
-extra-arguments.js
 extras-cped.js
 fast-array-length.js
 fast-non-keyed.js
@@ -747,10 +733,8 @@ field-representation-tracking.js
 field-type-tracking.js
 filter-element-kinds.js
 frozen-array-reduce.js
-function-arguments-null.js
 function-bind.js
 function-call.js
-function-caller.js
 function-name-eval-shadowed.js
 function-prototype.js
 fuzz-accessors.js
@@ -1340,7 +1324,6 @@ maglev/regress-516833324.js
 maglev/regress-517887484.js
 maglev/regress-518229520.js
 maglev/regress-521604719.js
-maglev/regress-523884658.js
 maglev/regress-525282965-1.js
 maglev/regress-525348892.js
 maglev/regress-525732296.js
@@ -1745,7 +1728,6 @@ regexp.js
 regexp/drain.js
 regexp/first-character-reject-bitset.js
 regress-1065094.js
-regress-1120905.js
 regress-1400809.js
 regress-352414652.js
 regress-352739458.js
@@ -1788,10 +1770,8 @@ regress/regress-1033966.js
 regress/regress-1034449.js
 regress/regress-1049982-1.js
 regress/regress-1049982-2.js
-regress/regress-105.js
 regress/regress-1069964.js
 regress/regress-1073440.js
-regress/regress-1079.js
 regress/regress-10931.js
 regress/regress-1110001.js
 regress/regress-1112155.js
@@ -1859,7 +1839,6 @@ regress/regress-3176.js
 regress/regress-319722-ArrayBuffer.js
 regress/regress-319722-TypedArrays.js
 regress/regress-3220.js
-regress/regress-323845.js
 regress/regress-3255.js
 regress/regress-330046.js
 regress/regress-331074427.js
@@ -1867,7 +1846,6 @@ regress/regress-339681888.js
 regress/regress-3404.js
 regress/regress-344664770.js
 regress/regress-347118120.js
-regress/regress-347262.js
 regress/regress-347914.js
 regress/regress-351926098.js
 regress/regress-353628445.js
@@ -1897,7 +1875,6 @@ regress/regress-394874187.js
 regress/regress-395028748.js
 regress/regress-396460426.js
 regress/regress-397720949.js
-regress/regress-3985.js
 regress/regress-398999390.js
 regress/regress-40059920.js
 regress/regress-40060821.js
@@ -1934,7 +1911,6 @@ regress/regress-4509-Class-constructor-typeerror-realm.js
 regress/regress-4534.js
 regress/regress-4578-deopt.js
 regress/regress-4578.js
-regress/regress-457935.js
 regress/regress-459526524.js
 regress/regress-460300660.js
 regress/regress-460328643.js
@@ -2034,7 +2010,6 @@ regress/regress-541491578.js
 regress/regress-542823.js
 regress/regress-544223867.js
 regress/regress-544787343.js
-regress/regress-545767601.js
 regress/regress-546370262.js
 regress/regress-546665034.js
 regress/regress-546815249.js
@@ -2214,7 +2189,6 @@ regress/regress-961709-classes-opt.js
 regress/regress-992389.js
 regress/regress-995.js
 regress/regress-accessor-method-newline.js
-regress/regress-arg-materialize-store.js
 regress/regress-binary-bitwise-bigint-smi-mix-opt-depot.js
 regress/regress-bind-deoptimize.js
 regress/regress-chromium-1194026.js
@@ -2345,15 +2319,12 @@ regress/regress-crbug-575080.js
 regress/regress-crbug-587068.js
 regress/regress-crbug-589472.js
 regress/regress-crbug-594183.js
-regress/regress-crbug-601617.js
-regress/regress-crbug-604680.js
 regress/regress-crbug-605060.js
 regress/regress-crbug-610207.js
 regress/regress-crbug-624747.js
 regress/regress-crbug-633884.js
 regress/regress-crbug-644215.js
 regress/regress-crbug-644631.js
-regress/regress-crbug-668795.js
 regress/regress-crbug-683667.js
 regress/regress-crbug-702798.js
 regress/regress-crbug-714696.js
@@ -2362,11 +2333,9 @@ regress/regress-crbug-724153.js
 regress/regress-crbug-736451.js
 regress/regress-crbug-740398.js
 regress/regress-crbug-754175.js
-regress/regress-crbug-755044.js
 regress/regress-crbug-762874-1.js
 regress/regress-crbug-762874-2.js
 regress/regress-crbug-768875.js
-regress/regress-crbug-770543.js
 regress/regress-crbug-770581.js
 regress/regress-crbug-806200.js
 regress/regress-crbug-807096.js
@@ -2397,7 +2366,6 @@ regress/regress-crbug-980529.js
 regress/regress-crbug-990582.js
 regress/regress-declare-arguments-maybe-assigned.js
 regress/regress-delete-empty-double.js
-regress/regress-directive.js
 regress/regress-double-canonicalization.js
 regress/regress-double-toStringTag.js
 regress/regress-embedded-cons-string.js
@@ -2723,7 +2691,6 @@ regress/wasm/regress-399497254.js
 regress/wasm/regress-400852655.js
 regress/wasm/regress-40258436.js
 regress/wasm/regress-403308742.js
-regress/wasm/regress-403364367.js
 regress/wasm/regress-406043349.js
 regress/wasm/regress-406053619.js
 regress/wasm/regress-407298298.js
@@ -3310,7 +3277,6 @@ stack-traces-overflow.js
 stack-traces.js
 statistics-extension.js
 store_mutable_heap_slot_context_specialized.js
-strict-mode.js
 string-case.js
 string-charcodeat-external.js
 string-deopt.js
@@ -3729,8 +3695,6 @@ turboshaft/regress-587014652.js
 turboshaft/strict-equals-receiver-or-null-or-undefined.js
 turboshaft/string-escape-analysis-exponential-state.js
 turboshaft/string-escape-analysis-new-cons-string.js
-turboshaft/string-escape-analysis-rematerialize-for-arguments-1.js
-turboshaft/string-escape-analysis-rematerialize-for-arguments-2.js
 typed-array-slice.js
 typedarray-constructor-mixed-bigint.js
 typedarray-growablesharedarraybuffer-array-methods.js

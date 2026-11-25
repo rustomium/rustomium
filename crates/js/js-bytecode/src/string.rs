@@ -456,7 +456,10 @@ mod tests {
         let r2 = half.concat(&JsStr::from("y".repeat(30).as_str()));
         let piece = r2.concat(&r2);
         assert_eq!(piece.len(), 140);
-        assert_eq!(piece.to_rust_string(), format!("{0}{1}{0}{1}", "x".repeat(40), "y".repeat(30)));
+        assert_eq!(
+            piece.to_rust_string(),
+            format!("{0}{1}{0}{1}", "x".repeat(40), "y".repeat(30))
+        );
     }
 
     #[test]
