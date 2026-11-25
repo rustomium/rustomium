@@ -191,17 +191,17 @@ impl Dom {
         self.forms.get(id)
     }
 
-    /// The form state of `id` for writing (created on first use). Bumps
-    /// the DOM version.
+    /// The form state of `id` for writing (created on first use). Logged
+    /// as a change of `id`'s data (like an attribute change).
     pub fn control_state_mut(&mut self, id: NodeId) -> &mut ControlState {
-        self.bump_version();
+        self.record_data_change(id);
         self.forms.entry(id)
     }
 
     /// Drops the form state of `id` (back to "nothing dirty").
     pub fn clear_control_state(&mut self, id: NodeId) {
         if self.forms.remove(id).is_some() {
-            self.bump_version();
+            self.record_data_change(id);
         }
     }
 

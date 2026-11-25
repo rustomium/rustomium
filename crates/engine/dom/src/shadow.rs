@@ -657,7 +657,10 @@ impl Dom {
             Some(v) => self.shadow.cssom.insert(style, v),
             None => self.shadow.cssom.remove(&style),
         };
-        self.bump_version();
+        // Like a change of its text: consumers see which sheet changed
+        // (style resolution then restyles only what its changed rules
+        // match) instead of losing the change log.
+        self.record_data_change(style);
     }
 
     /// Sets the `adoptedStyleSheets` texts of a document or shadow root.
@@ -667,7 +670,7 @@ impl Dom {
         } else {
             self.shadow.adopted.insert(root, sheets);
         }
-        self.bump_version();
+        self.record_data_change(root);
     }
 
     // ------------------------------------------------------------------
