@@ -433,7 +433,12 @@ impl Runtime {
                     return Err(Fail::Throw(vm.type_error(&msg)));
                 }
             };
-            let m = match vm.modules.iter().position(|m| m.path == name) {
+            let realm = vm.realm;
+            let m = match vm
+                .modules
+                .iter()
+                .position(|m| m.path == name && m.realm == realm)
+            {
                 Some(i) => u32::try_from(i).unwrap_or(u32::MAX),
                 None => vm.add_module(name, &source)?,
             };

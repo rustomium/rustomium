@@ -144,7 +144,14 @@ impl Vm {
                 return Err(self.type_error(&format!("Cannot load module '{specifier}': {e}")));
             }
         };
-        if let Some(i) = self.modules.iter().position(|m| m.path == path) {
+        // The module map is per realm: another window (a frame's next
+        // document) imports its own instance of the same URL.
+        let realm = self.realm;
+        if let Some(i) = self
+            .modules
+            .iter()
+            .position(|m| m.path == path && m.realm == realm)
+        {
             // A module whose dependencies failed to load cannot be used.
             let rec = &self.modules[i];
             if rec.status == ModuleStatus::Evaluated

@@ -389,3 +389,49 @@ fn frame_requests_resolve_against_the_frame_document() {
         "{out}"
     );
 }
+
+/// Each window has its own module map: a frame's next document evaluates
+/// the modules it imports again, in its own realm (Speedometer's
+/// TodoMVC-WebComponents adopts module-level `new CSSStyleSheet()`s and
+/// failed with "not a CSSStyleSheet" from its second iteration on).
+#[test]
+fn a_frames_next_document_gets_fresh_module_instances() {
+    let mut p = page(
+        "https://a.test/",
+        &[
+            (
+                "/m.js",
+                "parent.console.log('module evaluated'); export const sheet = new CSSStyleSheet(); export const o = {};",
+            ),
+            (
+                "/one.html",
+                "<script type=module>import { o, sheet } from '/m.js'; parent.console.log('one ' + (o instanceof Object) + ' ' + (sheet instanceof CSSStyleSheet));</script>",
+            ),
+            (
+                "/two.html",
+                "<script type=module>import { o, sheet } from '/m.js'; parent.console.log('two ' + (o instanceof Object) + ' ' + (sheet instanceof CSSStyleSheet));</script>",
+            ),
+        ],
+        &[],
+    );
+    p.load(
+        r#"<body><script>
+          const f = document.createElement('iframe');
+          let n = 0;
+          f.onload = () => { if (++n === 1) f.src = '/two.html'; };
+          f.src = '/one.html';
+          document.body.appendChild(f);
+        </script>"#,
+        1000.0,
+    );
+    p.run_until_idle();
+    assert_eq!(
+        log(&mut p),
+        [
+            "module evaluated",
+            "one true true",
+            "module evaluated",
+            "two true true"
+        ]
+    );
+}
