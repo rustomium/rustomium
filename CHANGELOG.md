@@ -21,6 +21,11 @@ libraries have their own changelogs and versions.
   automation clients too; `--headless --remote-debugging-port=<port>` runs
   without windows. See README, "Debugging pages with Chrome DevTools".
 
+### Changed
+
+- On Windows the window has a drop shadow while it is not maximized (as
+  Chrome), so its edge no longer blends into what is behind it.
+
 ## [0.1.0-alpha.6] - 2026-11-25
 
 ### Added

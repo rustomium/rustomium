@@ -207,6 +207,14 @@ impl App {
             .with_min_inner_size(LogicalSize::new(480.0, 320.0))
             .with_decorations(!self.options.custom_frame)
             .with_visible(false);
+        // Without the system frame, a restored window has no edge and blends
+        // into what is behind it: ask DWM for the drop shadow it draws around
+        // framed windows (none while maximized, as with Chrome).
+        #[cfg(windows)]
+        {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            attributes = attributes.with_undecorated_shadow(self.options.custom_frame);
+        }
         if let Some(size) = init.size {
             attributes = attributes.with_inner_size(size);
         }
