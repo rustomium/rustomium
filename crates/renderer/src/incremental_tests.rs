@@ -424,3 +424,68 @@ fn kept_fragments_hold_the_current_values() {
     p.engine.invalidate_style();
     p.check("full restyle");
 }
+
+/// Runs `f` with restyle/relayout verification on and returns the
+/// mismatch reports it produced.
+fn verified(f: impl FnOnce()) -> Vec<String> {
+    crate::style_check::force_on();
+    crate::style_check::clear();
+    f();
+    crate::style_check::reports().0
+}
+
+#[test]
+fn transition_ending_before_an_incremental_restyle() {
+    // A transition ends while the DOM changes elsewhere: the next restyle
+    // is incremental and does not visit the transitioned element, whose
+    // last sampled (mid-transition) value must not stay.
+    let reports = verified(|| {
+        let mut p = Page::new(
+            "<style>#t { opacity: 1; transition: opacity 100ms linear }
+             #t.off { opacity: 0 }</style>
+             <div id=t>fading</div><section><div id=other>x</div></section>",
+        );
+        let t = p.id("t");
+        p.dom.set_attribute(t, "class", "off");
+        p.engine.tick_animations(&p.dom, p.document, 0.0);
+        p.engine.paint(&p.dom, p.document);
+        p.engine.tick_animations(&p.dom, p.document, 50.0);
+        p.engine.paint(&p.dom, p.document);
+        // An unrelated change, then a frame past the end.
+        let other = p.id("other");
+        p.dom.set_attribute(other, "data-x", "1");
+        p.engine.tick_animations(&p.dom, p.document, 500.0);
+        p.engine.paint(&p.dom, p.document);
+        use rustomium_style::computed::StyleLookup;
+        let opacity = p
+            .engine
+            .styles()
+            .and_then(|s| s.element_styles(t))
+            .map(|s| s.primary.opacity);
+        assert_eq!(opacity, Some(0.0), "the transition's end value");
+    });
+    assert!(reports.is_empty(), "{reports:#?}");
+}
+
+#[test]
+fn text_follows_animated_and_patched_styles() {
+    // An animation patches the paragraph's transform in place, then a
+    // paint-only class change keeps the layout: the text fragments must
+    // hold the paragraph's values as a full layout does.
+    let reports = verified(|| {
+        let mut p = Page::new(
+            "<style>@keyframes slide { from { translate: -200% } to { translate: 200% } }
+             #p { animation: slide 1s linear infinite }
+             #p.hi { background-color: yellow }</style>
+             <p id=p>Some text<div>block</div></p>",
+        );
+        let el = p.id("p");
+        for t in [0.0, 100.0, 200.0] {
+            p.engine.tick_animations(&p.dom, p.document, t);
+            p.engine.paint(&p.dom, p.document);
+        }
+        p.dom.set_attribute(el, "class", "hi");
+        p.engine.paint(&p.dom, p.document);
+    });
+    assert!(reports.is_empty(), "{reports:#?}");
+}

@@ -76,7 +76,15 @@ impl Engine {
             tl.update()
         };
         if !self.layout_is_current(dom) {
-            // A full restyle and relayout is due anyway.
+            // A restyle and relayout is due anyway, but it may be an
+            // incremental one that only visits what the DOM changes reach:
+            // effects that started or ended (a finished transition's end
+            // value) or that animate layout need every element restyled.
+            // Paint-only values of running effects are re-sampled by the
+            // next tick.
+            if update.structure_changed || update.layout {
+                self.invalidate_style();
+            }
             return Tick::Relayout;
         }
         let root = dom.document_element(document);
@@ -124,10 +132,9 @@ impl Engine {
             styles.set_style(key.0, key.1, new.clone());
             changed.insert(key, (old, new));
         }
-        rustomium_layout::restyle_fragments(layout, dom, &mut |node, pseudo, text, current| {
-            if text {
-                return None;
-            }
+        // Text fragments holding the element's values follow too (later
+        // in-place patches find fragments by the values they hold).
+        rustomium_layout::restyle_fragments(layout, dom, &mut |node, pseudo, _text, current| {
             let (old, new) = changed.get(&(node, style_pseudo(pseudo)?))?;
             Arc::ptr_eq(old, current).then(|| new.clone())
         });
