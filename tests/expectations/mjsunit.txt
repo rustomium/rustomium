@@ -1258,6 +1258,7 @@ maglev/load-named.js
 maglev/load_mutable_heap_slot_context_specialized.js
 maglev/load_mutable_heap_slot_no_context_specialized.js
 maglev/loop-invariant-property-kna.js
+maglev/maglev-508811474.js
 maglev/map-inference-constant.js
 maglev/math-clz32.js
 maglev/math-max-float64-holey-float.js
@@ -2247,6 +2248,7 @@ regress/regress-crbug-1195331.js
 regress/regress-crbug-1197053.js
 regress/regress-crbug-1209152.js
 regress/regress-crbug-122271.js
+regress/regress-crbug-1235182.js
 regress/regress-crbug-1237153.js
 regress/regress-crbug-1238467.js
 regress/regress-crbug-1239907.js
@@ -2423,6 +2425,7 @@ regress/regress-latin-1.js
 regress/regress-maglev-mul-minus-zero.js
 regress/regress-map-invalidation-1.js
 regress/regress-map-invalidation-2.js
+regress/regress-memory-pool-release-task.js
 regress/regress-module-namespace-inline-access.js
 regress/regress-param-local-type.js
 regress/regress-parse-only-stress-runs.js

@@ -66,9 +66,10 @@ const EXCLUDED_DIRS: &[(&str, &str)] = &[
     ("tools/", "V8 tooling test"),
 ];
 
-/// Tests that take more than about 3 s in a debug build (10 s with
-/// `--jit-threshold 0`, the slowest configuration) or hang: run, they would
-/// make results depend on machine load. Each run lists the tests that took a
+/// Tests whose result would depend on the machine or the build: those that
+/// take more than about 3 s in a debug build (10 s with `--jit-threshold 0`,
+/// the slowest configuration) or hang, and a few that depend on the clock or
+/// on native stack depth (commented). Each run lists the tests that took a
 /// second or more under `slowest` in `target/conformance/<run>.json`.
 const SLOW_TESTS: &[&str] = &[
     "array-reduce.js",
@@ -128,6 +129,12 @@ const SLOW_TESTS: &[&str] = &[
     "regress/regress-923723.js",
     "regress/regress-944945.js",
     "regress/regress-crbug-1191886.js",
+    // Recurses until the native stack overflows: in a release build, which
+    // uses less stack per frame, the step budget runs out first.
+    "regress/regress-crbug-1235182.js",
+    // Busy-wait on the clock: the steps they take depend on the speed.
+    "maglev/maglev-508811474.js",
+    "regress/regress-memory-pool-release-task.js",
     "regress/regress-crbug-503557995-b.js",
     "regress/regress-crbug-503557995.js",
     "regress/regress-crbug-820312.js",
