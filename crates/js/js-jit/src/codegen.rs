@@ -26,8 +26,8 @@
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
-    AbiParam, Block, BlockArg, Function, InstBuilder, JumpTableData, MemFlagsData, SigRef,
-    Signature, Type, Value as V, types,
+    AbiParam, AliasRegionData, Block, BlockArg, Function, InstBuilder, JumpTableData, MemFlagsData,
+    SigRef, Signature, Type, Value as V, types,
 };
 use cranelift_codegen::isa::{CallConv, TargetFrontendConfig};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
@@ -179,6 +179,11 @@ struct Tx<'a, 'b> {
     /// Back-edge blocks created by [`Tx::edge`], filled once the current
     /// instruction is complete: `(block, from, target)`.
     pending_edges: Vec<(Block, usize, usize)>,
+    /// Memory flags of context block accesses: an alias region of their
+    /// own (only compiled code's context stores and helper calls write the
+    /// block), so loads of its fields are not repeated after stores to
+    /// values.
+    ctx_mem: MemFlagsData,
 }
 
 fn mem() -> MemFlagsData {
@@ -477,6 +482,11 @@ pub(crate) fn translate(
         })
         .collect();
 
+    let ctx_region = b.func.dfg.alias_regions.insert(AliasRegionData {
+        user_id: 1,
+        description: "ctx".into(),
+    });
+    let ctx_mem = MemFlagsData::trusted().with_alias_region(Some(ctx_region));
     let entry = b.create_block();
     b.append_block_params_for_function_params(entry);
     let dispatch = b.create_block();
@@ -517,6 +527,7 @@ pub(crate) fn translate(
         calls: data.calls as i64,
         call_index,
         pending_edges: Vec::new(),
+        ctx_mem,
     };
     tx.emit_dispatch(n);
     tx.b.switch_to_block(exit);
@@ -594,13 +605,13 @@ impl Tx<'_, '_> {
     /// Loads field `off` of the context block.
     fn ctx_load(&mut self, ty: Type, off: i32) -> V {
         let c = self.ctx();
-        self.b.ins().load(ty, mem(), c, off)
+        self.b.ins().load(ty, self.ctx_mem, c, off)
     }
 
     /// Stores field `off` of the context block.
     fn ctx_store(&mut self, v: V, off: i32) {
         let c = self.ctx();
-        self.b.ins().store(mem(), v, c, off);
+        self.b.ins().store(self.ctx_mem, v, c, off);
     }
 
     fn regs(&mut self) -> V {
