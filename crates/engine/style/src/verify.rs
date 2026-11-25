@@ -121,7 +121,7 @@ fn fields(debug: &str) -> Vec<(&str, String)> {
 }
 
 /// The properties whose values differ between `a` (incremental) and `b`
-/// (full), from their debug output; `None` past [`MAX_PROPERTIES`] (with
+/// (full), from their debug output: at most eight (with
 /// the count of the others).
 pub fn value_differences(
     a: &ComputedValues,
