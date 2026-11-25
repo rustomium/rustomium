@@ -219,6 +219,18 @@ pub(crate) fn finish(
     outcomes: &[Outcome],
     opts: &Options,
 ) -> ExitCode {
+    finish_with(run, ids, outcomes, opts, serde_json::json!({}))
+}
+
+/// Like [`finish`], adding the fields of the object `extra` (runner-specific
+/// details) to the JSON summary.
+pub(crate) fn finish_with(
+    run: &Run<'_>,
+    ids: &[String],
+    outcomes: &[Outcome],
+    opts: &Options,
+    extra: serde_json::Value,
+) -> ExitCode {
     let (mut pass, mut fail, mut unimpl, mut crash) = (0usize, 0usize, 0usize, 0usize);
     let mut passing = BTreeSet::new();
     let mut failures = String::new();
@@ -278,6 +290,10 @@ pub(crate) fn finish(
         "regressions": regressions.len(),
         "new_passes": new_passes,
     });
+    let mut summary = summary;
+    if let (Some(fields), serde_json::Value::Object(extra)) = (summary.as_object_mut(), extra) {
+        fields.extend(extra);
+    }
     let written = std::fs::create_dir_all(&out_dir)
         .and_then(|()| {
             std::fs::write(

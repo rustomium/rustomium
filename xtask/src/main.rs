@@ -8,6 +8,7 @@ mod css;
 mod deps;
 mod html5lib;
 mod icons;
+mod mjsunit;
 mod notices;
 mod reftest;
 mod release;
@@ -36,7 +37,7 @@ commands:
                              write THIRD-PARTY-NOTICES.txt for the rustomium binary (bundled
                              data licences + every linked crate with its licence texts)
   fetch [suite]              download pinned conformance suites (test262, html5lib-tests, wpt,
-                             css-parsing-tests, wasm-testsuite)
+                             css-parsing-tests, wasm-testsuite, v8)
   test262 [filter] [opts]    run test262 against oxide-js
   html5lib [filter] [opts]   run html5lib-tests against the HTML parser
   css [filter] [opts]        run css-parsing-tests against the CSS parser and colour parser
@@ -44,6 +45,8 @@ commands:
   wpt [filter] [opts]        run WPT testharness tests headlessly (dom/nodes, dom/events)
   wasm-spec [filter] [opts]  run the WebAssembly spec test suite (.wast) against oxide-js,
                              interpreter and compiled tier (`--tier interp|jit|both`)
+  mjsunit [filter] [opts]    run V8's mjsunit tests against oxide-js (d8 shell shims, natives
+                             rewritten to no-ops; skipped tests count as unimplemented)
   reftest [filter] [opts]    run WPT CSS reftests through layout and paint (800x600, Ahem);
                              with -v, failing test/ref/diff PNGs go to target/reftest-failures/
   bench <cmd> [opts]         compare rustOmium with Chrome (startup, pageload, js, memory,
@@ -61,9 +64,9 @@ runner options:
   --verbose, -v              print every failure
   --parse-only               test262 only: parse each test file (no harness) and check
                              early errors; results go to the test262-parse expectations
-  --jit, --no-jit            test262 only: run with the baseline JIT on / off (default:
+  --jit, --no-jit            test262 and mjsunit: run with the baseline JIT on / off (default:
                              the OXJS_JIT environment variable, else off)
-  --jit-threshold <n>        test262 only: JIT tier-up threshold (0 = compile on first call)
+  --jit-threshold <n>        test262 and mjsunit: JIT tier-up threshold (0 = compile on first call)
 
 A filter is a substring of test ids, e.g. `test/built-ins/Array` or `tests1.dat`.
 ";
@@ -84,6 +87,7 @@ fn main() -> ExitCode {
         Some("url") => url::run(rest),
         Some("wpt") => wpt::run(rest),
         Some("wasm-spec") => wasm_spec::run(rest),
+        Some("mjsunit") => mjsunit::run(rest),
         Some("reftest") => reftest::run(rest),
         Some("bench") => bench::run(rest),
         Some("browse") => browse::run(rest),
