@@ -26,6 +26,13 @@ libraries have their own changelogs and versions.
   sessions, navigation, lifecycle events and screenshots work for
   automation clients too; `--headless --remote-debugging-port=<port>` runs
   without windows. See README, "Debugging pages with Chrome DevTools".
+  `Page.stopLoading` stops the tab's load.
+- Performance traces name what forced each restyle and layout outside a
+  frame (`forced_by`: `offsetWidth`, `getBoundingClientRect`,
+  `getComputedStyle: display`, …) and which `:has()` selectors cost what
+  (`:has() work`, and the most expensive compounds of `:has()`
+  invalidation). Test automation (`cargo xtask browse` style harnesses)
+  gains `open <url>` and `stop-load`.
 - **Compression Streams.** `CompressionStream` and `DecompressionStream`
   (`"gzip"`, `"deflate"`, `"deflate-raw"`) in windows and workers.
   Decompression streams: output comes in pieces of at most 64 KiB and is
@@ -44,6 +51,33 @@ libraries have their own changelogs and versions.
 - On Windows the window has a drop shadow while it is not maximized (as
   Chrome), so its edge no longer blends into what is behind it.
 
+- **Restyles after DOM changes do less work.** Scripts that alternate DOM
+  writes and layout reads (CNN forces ~95 restyles while loading) paid a
+  large restyle each time:
+  - an element whose own attributes changed is restyled alone when no
+    selector reads those attributes from its descendants or later
+    siblings (`.open .item` does; a `style` attribute or a class only
+    used for the element itself does not), and its descendants only
+    where its values changed;
+  - a class change no longer restyles the element's siblings unless
+    sibling combinators read it, and an insertion or removal restyles
+    the siblings alone (with their subtrees only where `:first-child`,
+    `:nth-child()` and the like are read from an ancestor);
+  - `insertRule()` and new or changed `<style>` sheets restyle only the
+    elements their changed rules match instead of the whole document,
+    and such edits, form control state changes and `adoptedStyleSheets`
+    no longer throw away the DOM change log (each of these forced a
+    whole-document restyle);
+  - the stylesheet list is not collected again while no `<style>` or
+    `<link>` changed, and the ancestor filter rejects rules without
+    touching them;
+  - a removal restyles only the siblings whose positions selectors read.
+
+  On cnn.com (load with consent rejected) the elements styled during load
+  drop from ~185,000 to ~160,000 and the full restyles over 5 ms from
+  ~15 to ~9; the change log is no longer thrown away (~200 times per
+  load before).
+
 ### Fixed
 
 - Scripts reading `arguments.callee.caller`, `f.caller` or `f.arguments`
@@ -53,6 +87,17 @@ libraries have their own changelogs and versions.
   `Agg.arguments.length`).
 - A crash ("already borrowed") when a script appended a medium-length
   string built by concatenation to itself (`s + s`).
+- **"Aw, Snap!" after pressing Stop on a busy page.** Stop terminated a
+  renderer that had not answered a liveness probe for 5 s, although it
+  was only busy running one script task after another (a page such as
+  cnn.com loading); a second Stop after the first one interrupted a slow
+  script replaced the page with the crash page. Now only a renderer that
+  sends nothing at all and stays silent for 3 s after a Stop is
+  terminated, by a later Stop.
+- Stop now ends the load at once: frames still loading kept the
+  loading indicator spinning after Stop (on cnn.com, for good), and
+  everything the stopped page requested afterwards (`fetch()`, images,
+  scripts) was cancelled and never answered.
 
 ## [0.1.0-alpha.6] - 2026-11-25
 
