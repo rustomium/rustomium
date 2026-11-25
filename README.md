@@ -33,6 +33,7 @@ Measured against the standard test suites. The test runners are part of this rep
 | Suite | Result |
 |---|---|
 | [test262](https://github.com/tc39/test262) (JavaScript) | **98.7%**: 99,300 / 100,569 (parse-only: 100%) |
+| [V8 mjsunit](https://github.com/v8/v8/tree/main/test/mjsunit) (V8's JavaScript tests) | **87.5%** of the tests that run: 5,965 / 6,818 (another 3,442 are skipped: V8 internals, d8-only APIs, unshipped proposals, slow tests) |
 | [html5lib-tests](https://github.com/html5lib/html5lib-tests) (HTML parsing) | **100%**: 9,019 / 9,019 |
 | WPT URL, IDNA and `data:` URLs | **100%**: 4,276 / 4,276 |
 | [css-parsing-tests](https://github.com/SimonSapin/css-parsing-tests) | **100%**: 8,366 / 8,366 |
@@ -42,6 +43,8 @@ Measured against the standard test suites. The test runners are part of this rep
 | [WebAssembly spec tests](https://github.com/WebAssembly/testsuite) (Wasm 3.0 `.wast`), interpreter · compiled tier | **94.7%** · **94.7%**: 60,632 / 64,011 each (the rest: unsupported proposals) |
 | WPT `wasm/jsapi` · `wasm/webapi` | 93.5% · 98.6% |
 | WPT `html/canvas/element` · `html/canvas/offscreen` (Canvas 2D) | 77.9% · 86.2% |
+
+The suites are downloaded by `cargo xtask fetch` at pinned commits (`xtask/src/suites.rs`) into `tests/third_party/`, which is git-ignored: they are not part of this repository and keep their own licences: test262 (BSD-3-Clause, Ecma International), html5lib-tests (MIT), web-platform-tests (BSD-3-Clause), css-parsing-tests (CC0), the WebAssembly spec tests (Apache-2.0) and V8's tests (BSD-3-Clause, `LICENSE` in the V8 checkout; `test/mjsunit/third_party` holds PCRE- and WebKit-derived tests under BSD-style licences).
 
 ### Known gaps
 
@@ -85,13 +88,17 @@ Keyboard shortcuts follow Chrome's (Ctrl+T, Ctrl+N, Ctrl+W, Ctrl+Shift+PageUp/Pa
 ```sh
 cargo xtask ci                     # fmt, clippy, tests and docs: the same checks as CI
 cargo xtask fetch                  # download the pinned conformance suites
-cargo xtask test262 | html5lib | url | css | wpt | reftest   # run a suite (optionally with a filter)
+cargo xtask test262 | mjsunit | html5lib | url | css | wpt | reftest   # run a suite (optionally with a filter)
 cargo xtask testbench               # benchmark and conformance report vs Chrome (see Testbench)
 cargo xtask browse                  # real-window smoke test on ~10 live sites (see below)
 cargo +nightly fuzz run html_tree  # fuzzing (targets in fuzz/)
 ```
 
 `cargo xtask browse` starts the release browser in a real window with a fresh temporary profile and `--enable-logging`, and drives it through a test-only automation channel on standard input (`RUSTOMIUM_AUTOMATION=stdin`; off otherwise): a search and a click on a result, about ten live sites in several tabs, back and forward, tab switches by click and keyboard, scrolling. It fails if a tab switch or scroll does not repaint the window (captures of the browser window only, Windows for now), on any renderer crash, termination or panic, if a tab has no live renderer process, or if, with the tabs idle in the background, a process uses more than 5 % of a core or the browser more than 1.5 GB of private memory. Sites that do not load are retried once and then skipped as network failures (with a `curl` probe in the report); a run where most sites failed this way is reported as inconclusive, not as a browser failure. Options: `--sites`, `--no-build`, `--exe`, limits (`--help`); results go to `target/browse/<date>-<time>/`.
+
+### V8's mjsunit tests
+
+`cargo xtask mjsunit [filter]` runs V8's `test/mjsunit` (fetched with `cargo xtask fetch v8`: a partial, sparse clone of the V8 repository) against oxide-js, as V8's own test runner does: `mjsunit.js` first, then the test as a script (or a module for `.mjs`); a test passes if it ends without an uncaught exception or unhandled promise rejection (with `// Flags: --throws`, only if it throws). The runner provides the d8 shell functions the tests use (`print`, `quit`, `load`, `read`, `readbuffer`, `d8.file.execute`, `setTimeout` as a queue run after the script, `gc` with `--expose-gc`, `console`) and, for `--allow-natives-syntax` tests, rewrites `%Name(...)` calls to a shim where optimisation hints are no-ops. Tests that need V8 internals (`%HasFastProperties`, `assertOptimized`, …), other d8 APIs (`Realm`, workers), flags that change semantics or unshipped proposals, or that V8's `mjsunit.status` skips, marks slow or expects to fail, are skipped and counted as unimplemented, with the reason in `target/conformance/mjsunit.json`. `--no-jit` and `--jit --jit-threshold 0` select the engine configuration as for test262; the expectations are the same for all three. Tests run in worker processes, so an engine crash is reported as such without stopping the run; each test has a 30 s and 100M-step limit, and tests slower than about 3 s (10 s with `--jit-threshold 0`) are skipped (`SLOW_TESTS` in `xtask/src/mjsunit.rs`).
 
 ### Performance traces
 

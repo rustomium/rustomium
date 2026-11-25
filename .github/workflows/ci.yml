@@ -132,6 +132,9 @@ jobs:
       # builds; release only ever adds passes (deeper native recursion limits).
       - name: test262
         run: cargo run --release --locked -p xtask -- test262
+      - name: V8 mjsunit
+        if: ${{ !cancelled() }}
+        run: cargo run --release --locked -p xtask -- mjsunit
       - name: html5lib
         if: ${{ !cancelled() }}
         run: cargo run --release --locked -p xtask -- html5lib

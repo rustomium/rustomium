@@ -7,6 +7,12 @@ libraries have their own changelogs and versions.
 
 ### Added
 
+- **V8's mjsunit tests** as a conformance suite for oxide-js: `cargo xtask fetch v8`
+  (sparse, partial clone of V8 at a pinned commit; BSD-3-Clause) and `cargo xtask mjsunit`
+  (`--no-jit`, `--jit --jit-threshold 0`), with d8 shell shims, `%Native` calls rewritten to
+  no-ops where they only steer V8's compilers, `mjsunit.status` honoured, crash isolation in
+  worker processes and expectations in `tests/expectations/mjsunit.txt`. Also run in CI's
+  conformance job.
 - **Chrome DevTools Protocol** (remote debugging). `--remote-debugging-port=<port>`
   serves the protocol on 127.0.0.1 (with Chrome's `/json/*` endpoints and
   its Host, Origin and `PUT` checks; `--remote-allow-origins`,
