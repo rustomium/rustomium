@@ -263,7 +263,16 @@ impl Engine {
     }
 
     /// Stylesheets or image sizes changed: the next layout restyles.
+    #[track_caller]
     pub(crate) fn invalidate_style(&mut self) {
+        if trace::enabled() {
+            let at = std::panic::Location::caller();
+            trace::instant(
+                Category::Style,
+                "Styles invalidated",
+                rustomium_base::trace_args![("at", format!("{}:{}", at.file(), at.line()))],
+            );
+        }
         self.style_generation += 1;
         self.check
             .note(|| "styles invalidated (stylesheets, state or images)".into());
