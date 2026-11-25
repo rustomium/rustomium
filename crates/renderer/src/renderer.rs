@@ -552,7 +552,7 @@ impl Renderer {
                 payload,
             } => {
                 if let Some(doc) = self.doc.as_mut()
-                    && doc.generation == generation
+                    && doc.loads == generation
                 {
                     let requests = doc.resource_loaded(key, payload);
                     for r in requests {
@@ -567,7 +567,7 @@ impl Renderer {
                 body,
             } => {
                 if let Some(doc) = self.doc.as_mut()
-                    && doc.generation == generation
+                    && doc.loads == generation
                 {
                     doc.script_loaded(id, body);
                     self.process_outbox();
@@ -579,7 +579,7 @@ impl Renderer {
                 result,
             } => {
                 if let Some(doc) = self.doc.as_mut()
-                    && doc.generation == generation
+                    && doc.loads == generation
                 {
                     doc.frame_loaded(id, result);
                     self.process_outbox();
@@ -591,7 +591,7 @@ impl Renderer {
                 result,
             } => {
                 if let Some(doc) = self.doc.as_mut()
-                    && doc.generation == generation
+                    && doc.loads == generation
                 {
                     doc.net_loaded(id, result);
                 }
@@ -664,20 +664,7 @@ impl Renderer {
                 self.update_internal_page(&element, &html);
             }
             ToRenderer::SetHidden(hidden) => self.set_hidden(hidden),
-            ToRenderer::Stop => {
-                self.new_generation();
-                if let Some(p) = self.pending.take() {
-                    self.send(FromRenderer::LoadState {
-                        id: p.id,
-                        state: LoadState::Complete,
-                    });
-                }
-                if let Some(doc) = self.doc.as_mut()
-                    && !doc.is_complete()
-                {
-                    doc.stop();
-                }
-            }
+            ToRenderer::Stop => self.stop_loading(),
             ToRenderer::Resize(viewport) => {
                 let viewport = viewport.sanitized();
                 if viewport != self.viewport {
@@ -1462,6 +1449,41 @@ impl Renderer {
 
     // ------------------------------------------------------------ loading
 
+    /// Stop: cancels the loads in flight (a navigation not committed yet,
+    /// the document's subresources), ends parsing and reports the load as
+    /// complete right away (the browser's loading indicator stops). The
+    /// stopped document keeps working: what its scripts load afterwards
+    /// runs under the new load generation.
+    fn stop_loading(&mut self) {
+        let generation = self.new_generation();
+        if let Some(p) = self.pending.take() {
+            self.send(FromRenderer::LoadState {
+                id: p.id,
+                state: LoadState::Complete,
+            });
+        }
+        let Some(doc) = self.doc.as_mut() else { return };
+        crate::workers::loads_restamped(doc.loads, generation);
+        doc.loads = generation;
+        if doc.is_complete() {
+            // Nothing of the load left, but requests the page made since
+            // were cancelled with it.
+            doc.fail_loads_in_flight();
+        } else {
+            doc.stop();
+        }
+        if !doc.complete_sent {
+            doc.complete_sent = true;
+            doc.interactive_sent = true;
+            let navigation = doc.navigation;
+            self.send(FromRenderer::LoadState {
+                id: navigation,
+                state: LoadState::Complete,
+            });
+        }
+        self.process_outbox();
+    }
+
     fn new_generation(&mut self) -> u64 {
         self.generation += 1;
         self.loader.set_generation(self.generation);
@@ -1759,7 +1781,7 @@ impl Renderer {
         // Speculative fetches first: the parser's own requests join them.
         if let Some(doc) = self.doc.as_mut() {
             for r in std::mem::take(&mut doc.preloads) {
-                self.loader.preload(doc.generation, r);
+                self.loader.preload(doc.loads, r);
             }
         }
         for _ in 0..32 {
@@ -1782,7 +1804,7 @@ impl Renderer {
             {
                 return;
             }
-            let generation = doc.generation;
+            let generation = doc.loads;
             for (id, url) in frames {
                 match Url::parse(&url).ok().and_then(|u| doc.frame_request(&u)) {
                     Some(r) => {
@@ -1965,7 +1987,7 @@ impl Renderer {
             if hidden {
                 self.discovered = Some(seen);
             }
-            let generation = doc.generation;
+            let generation = doc.loads;
             for r in doc.discover(viewport) {
                 self.loader
                     .fetch_resource(generation, r.key, r.request, r.kind);
@@ -1985,7 +2007,7 @@ impl Renderer {
         // Web fonts needed by the text (`font-display: block` faces hold the
         // first paint for a while).
         if doc.first_paint_done || doc.first_paint_gate(now).is_ok() || doc.fonts_blocking() {
-            let generation = doc.generation;
+            let generation = doc.loads;
             if !doc.first_paint_done && doc.parse_done() || doc.first_paint_done && doc.dirty {
                 for r in doc.discover_fonts() {
                     self.loader
@@ -2033,7 +2055,7 @@ impl Renderer {
         // Events of transitions and animations the restyle started or
         // cancelled (`transitionrun`, `animationcancel`, ...).
         doc.dispatch_animation_events();
-        let generation = doc.generation;
+        let generation = doc.loads;
         for r in doc.discover_css_images() {
             self.loader
                 .fetch_resource(generation, r.key, r.request, r.kind);

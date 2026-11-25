@@ -170,8 +170,12 @@ enum Resource {
 
 pub(crate) struct Document {
     pub(crate) navigation: NavigationId,
-    /// Load generation of this document's subresources.
+    /// The generation of the navigation that created this document (its
+    /// identity for embedders and DevTools contexts).
     pub(crate) generation: u64,
+    /// The load generation of its subresources: `generation` until a Stop
+    /// cancels the loads in flight (later loads run under the new one).
+    pub(crate) loads: u64,
     pub(crate) url: Url,
     base: Url,
     base_set: bool,
@@ -360,6 +364,7 @@ impl Document {
         Document {
             navigation,
             generation,
+            loads: generation,
             base: url.clone(),
             url,
             base_set: false,
@@ -788,21 +793,32 @@ impl Document {
     }
 
     /// Stops loading: ends parsing with what arrived and drops pending
-    /// resources (pending scripts fail).
+    /// resources (pending scripts and frames fail).
     pub(crate) fn stop(&mut self) {
         self.stopped = true;
         self.finish_body();
         self.pending.clear();
         self.blocking.clear();
+        self.fail_loads_in_flight();
+        self.update_load_delay();
+        self.after_script();
+        self.dirty = true;
+    }
+
+    /// The loads in flight were cancelled (a Stop): scripts, frames and
+    /// `fetch()` / XHR requests waiting for them fail now instead of never
+    /// hearing back.
+    pub(crate) fn fail_loads_in_flight(&mut self) {
         for id in std::mem::take(&mut self.script_fetches) {
             self.with_page(|p| p.fetch_complete(id, None));
+        }
+        for id in std::mem::take(&mut self.frame_fetches) {
+            self.with_page(|p| p.frame_complete(id, None));
         }
         for id in std::mem::take(&mut self.net_inflight) {
             self.with_page(|p| p.net_response(id, Err("the load was stopped".into())));
         }
-        self.update_load_delay();
         self.after_script();
-        self.dirty = true;
     }
 
     /// A script fetch finished.

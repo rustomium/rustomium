@@ -77,7 +77,7 @@ impl Renderer {
         });
         // The current document's loads continue under its generation.
         if let Some(doc) = self.doc.as_ref() {
-            self.loader.set_generation(doc.generation);
+            self.loader.set_generation(doc.loads);
         }
     }
 

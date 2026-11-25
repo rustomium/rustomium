@@ -251,6 +251,19 @@ pub(crate) fn init(net: NetClient, storage: Option<StorageClient>, events: mpsc:
     WORKERS.with(|w| *w.borrow_mut() = Some(Rc::new(workers)));
 }
 
+/// The page's loads moved from generation `old` to `new` (a Stop): its
+/// later subresources still go through its controlling service worker.
+pub(crate) fn loads_restamped(old: u64, new: u64) {
+    let Some(workers) = WORKERS.with(|w| w.borrow().clone()) else {
+        return;
+    };
+    if let Some(current) = lock(&workers.interception.current).as_mut()
+        && current.0 == old
+    {
+        current.0 = new;
+    }
+}
+
 /// Connects a new page to the renderer's workers: its cluster, worker
 /// environment, wake-ups and (routed) storage.
 pub(crate) fn setup_page(page: &mut Page, generation: u64, url: &Url) {
