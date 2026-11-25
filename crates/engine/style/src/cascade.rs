@@ -115,6 +115,22 @@ impl CustomProperties {
                     .filter_map(|(k, v)| Some((k, v.as_ref()?))),
             )
     }
+
+    /// Whether both define the same properties with the same values.
+    pub(crate) fn same_values(&self, other: &CustomProperties) -> bool {
+        if Arc::ptr_eq(&self.base, &other.base) && self.overlay == other.overlay {
+            return true;
+        }
+        let mut count = 0usize;
+        for (k, v) in self.iter() {
+            count += 1;
+            match other.get(k) {
+                Some(o) if Arc::ptr_eq(o, v) || o == v => {}
+                _ => return false,
+            }
+        }
+        count == other.iter().count()
+    }
 }
 
 /// Maximum number of tokens a single `var()` substitution may produce

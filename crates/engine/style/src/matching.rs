@@ -229,7 +229,7 @@ impl<'a> MatchingContext<'a> {
             return Vec::new();
         };
         let mut v: Vec<HasStat> = stats.borrow().values().cloned().collect();
-        v.sort_by(|a, b| b.2.cmp(&a.2));
+        v.sort_by_key(|a| std::cmp::Reverse(a.2));
         v
     }
 

@@ -1732,6 +1732,172 @@ fn check_incremental(html: &str, change: impl FnOnce(&mut Dom, NodeId)) {
     }
 }
 
+/// Like [`check_incremental`]; returns how many elements the incremental
+/// restyle styled.
+fn styled_by_incremental(html: &str, change: impl FnOnce(&mut Dom, NodeId)) -> u64 {
+    let (mut dom, d) = doc(html);
+    let mut stylist = Stylist::new();
+    let before = stylist.resolve(&dom, d, &DEVICE);
+    let since = dom.version();
+    change(&mut dom, d);
+    let styled = crate::stylist::styled_elements();
+    let incremental = stylist
+        .resolve_incremental(&dom, d, &DEVICE, ResolveOptions::default(), &before, since)
+        .unwrap_or_else(|| panic!("not incremental: {html}"));
+    let styled = crate::stylist::styled_elements() - styled;
+    let full = Stylist::new().resolve(&dom, d, &DEVICE);
+    for n in dom.descendants(d) {
+        if let Some(e) = dom.element(n) {
+            assert!(
+                incremental.element_styles(n) == full.element_styles(n),
+                "<{}> {:?} differs after the change in {html}",
+                e.local_name,
+                e.attribute("id")
+            );
+        }
+    }
+    styled
+}
+
+/// A page with a `<style id=s>` holding `css`, `n` unstyled paragraphs in
+/// `#box`, then `extra` markup.
+fn many(n: usize, css: &str, extra: &str) -> String {
+    let mut html = format!("<style id=s>{css}</style><div id=box>");
+    for i in 0..n {
+        html.push_str(&format!("<p>item {i}</p>"));
+    }
+    html.push_str("</div>");
+    html.push_str(extra);
+    html
+}
+
+#[test]
+fn stylesheet_changes_restyle_only_what_their_rules_match() {
+    // `insertRule()`: the CSSOM text of a `<style>` changes; only the
+    // elements the new rules match are restyled (not the 500 others).
+    let html = many(500, ".a { color: red }", "<span class=b id=b>b</span>");
+    let styled = styled_by_incremental(&html, |dom, d| {
+        let s = by_id(dom, d, "s");
+        dom.set_style_cssom_text(
+            s,
+            Some((
+                ".a { color: red }".into(),
+                ".a { color: red } .b { color: blue } body > .b { margin: 2px }".into(),
+            )),
+        );
+    });
+    assert!(styled <= 3, "{styled} elements restyled");
+    // A rule removed, and one whose declarations changed.
+    let html = many(
+        500,
+        ".a { color: red } .b { color: blue } #c2 .c { margin: 1px }",
+        "<i class=b>b</i><div id=c2><i class=c>c</i></div>",
+    );
+    let styled = styled_by_incremental(&html, |dom, d| {
+        let s = by_id(dom, d, "s");
+        dom.set_style_cssom_text(
+            s,
+            Some((
+                String::new(),
+                ".a { color: red } #c2 .c { margin: 3px }".into(),
+            )),
+        );
+    });
+    assert!(styled <= 4, "{styled} elements restyled");
+    // A new `<style>` element: its own rules (and the element itself).
+    let html = many(500, "", "<b class=n>n</b><b>m</b>");
+    let styled = styled_by_incremental(&html, |dom, d| {
+        let style = element(dom, d, "style", &[]);
+        let text = dom.create_text(d, "b.n { font-size: 30px } b.n::after { content: 'x' }");
+        dom.append_child(style, text).unwrap();
+        // In the head (an insertion restyles the new element's siblings).
+        let head = dom
+            .previous_sibling(dom.parent(by_id(dom, d, "box")).unwrap())
+            .unwrap();
+        dom.append_child(head, style).unwrap();
+    });
+    assert!(styled <= 4, "{styled} elements restyled");
+    // New `:has()` rules (their compounds are new to the rule maps) and
+    // sibling rules, with a DOM change in the same restyle.
+    let html = many(
+        200,
+        "div:has(> .x) { color: red }",
+        "<div id=h><span class=x>x</span></div><ul><li class=y>1</li><li>2</li></ul>",
+    );
+    styled_by_incremental(&html, |dom, d| {
+        let s = by_id(dom, d, "s");
+        dom.set_style_cssom_text(
+            s,
+            Some((
+                "div:has(> .x) { color: red }".into(),
+                "div:has(> .x) { color: red } ul:has(.y) { padding: 3px } .y + li { color: green }"
+                    .into(),
+            )),
+        );
+        let h = by_id(dom, d, "h");
+        dom.set_attribute(h, "class", "z");
+    });
+}
+
+#[test]
+fn global_stylesheet_changes_restyle_everything() {
+    // A new `@keyframes` (or `@font-face`, cascade layer, `@import`) is not
+    // limited to the elements of its rules.
+    let (mut dom, d) = doc(&many(10, ".a { color: red }", ""));
+    let mut stylist = Stylist::new();
+    let before = stylist.resolve(&dom, d, &DEVICE);
+    let since = dom.version();
+    let s = by_id(&dom, d, "s");
+    dom.set_style_cssom_text(
+        s,
+        Some((
+            ".a { color: red }".into(),
+            ".a { color: red } @keyframes k { to { color: blue } }".into(),
+        )),
+    );
+    assert!(
+        stylist
+            .resolve_incremental(&dom, d, &DEVICE, ResolveOptions::default(), &before, since)
+            .is_none()
+    );
+}
+
+#[test]
+fn stylesheet_list_follows_dom_changes() {
+    let (mut dom, d) = doc("<style id=s>p { color: red }</style><div id=box><p>x</p></div>");
+    let mut stylist = Stylist::new();
+    let owners = |stylist: &mut Stylist, dom: &Dom| -> Vec<NodeId> {
+        stylist
+            .document_stylesheets(dom, d)
+            .into_iter()
+            .map(|s| s.owner)
+            .collect()
+    };
+    let s = by_id(&dom, d, "s");
+    assert_eq!(owners(&mut stylist, &dom), [s]);
+    // Unrelated changes keep the list; a `<style>` inserted deep inside a
+    // new subtree, its text changing, and removals update it.
+    let b = by_id(&dom, d, "box");
+    dom.set_attribute(b, "class", "x");
+    assert_eq!(owners(&mut stylist, &dom), [s]);
+    let wrapper = element(&mut dom, d, "section", &[]);
+    let inner = element(&mut dom, d, "style", &[]);
+    let text = dom.create_text(d, "p { color: blue }");
+    dom.append_child(inner, text).unwrap();
+    dom.append_child(wrapper, inner).unwrap();
+    dom.append_child(b, wrapper).unwrap();
+    assert_eq!(owners(&mut stylist, &dom), [s, inner]);
+    let before = stylist.document_stylesheets(&dom, d)[1].sheet.clone();
+    dom.replace_data(text, 0, 100, "p { color: green }");
+    let after = stylist.document_stylesheets(&dom, d)[1].sheet.clone();
+    assert!(!Arc::ptr_eq(&before, &after));
+    dom.remove_child(b, wrapper).unwrap();
+    assert_eq!(owners(&mut stylist, &dom), [s]);
+    let parent = dom.parent(s).unwrap();
+    dom.remove_child(parent, s).unwrap();
+    assert!(owners(&mut stylist, &dom).is_empty());
+}
+
 fn element(dom: &mut Dom, d: NodeId, name: &str, attrs: &[(&str, &str)]) -> NodeId {
     let e = dom.create_element(
         d,
@@ -2303,4 +2469,333 @@ fn empty_sibling_chain_through_fragment_insertion() {
             dom.append_child(t, frag).unwrap();
         },
     );
+}
+
+#[test]
+fn attribute_changes_restyle_siblings_only_through_sibling_combinators() {
+    // Structural pseudo-classes depend on positions, not on what changed
+    // in a sibling: a class change restyles the element alone.
+    let mut list = String::from(
+        "<style>li:nth-child(2n) { color: red } li:first-of-type { margin: 1px } .on { color: blue }</style><ul>",
+    );
+    for i in 0..300 {
+        list.push_str(&format!("<li id=i{i}>{i}</li>"));
+    }
+    list.push_str("</ul>");
+    let styled = styled_by_incremental(&list, |dom, d| {
+        let e = by_id(dom, d, "i150");
+        dom.set_attribute(e, "class", "on");
+    });
+    assert!(styled <= 2, "{styled} elements restyled");
+    // `+` / `~`: the siblings after it.
+    let html = list.replace(".on {", ".on ~ li { padding: 1px } .on {");
+    let styled = styled_by_incremental(&html, |dom, d| {
+        let e = by_id(dom, d, "i250");
+        dom.set_attribute(e, "class", "on");
+    });
+    assert!(styled <= 51, "{styled} elements restyled");
+    // `:nth-child(… of S)`: all of them.
+    let html = list.replace(".on {", "li:nth-child(odd of .on) { padding: 1px } .on {");
+    check_incremental(&html, |dom, d| {
+        let e = by_id(dom, d, "i10");
+        dom.set_attribute(e, "class", "on");
+    });
+    // Insertions still restyle the siblings whose positions changed.
+    check_incremental(&list, |dom, d| {
+        let e = by_id(dom, d, "i0");
+        let li = element(dom, d, "li", &[]);
+        let ul = dom.parent(e).unwrap();
+        dom.insert_before(ul, li, Some(e)).unwrap();
+    });
+}
+
+/// A container `#c` holding `n` paragraphs (each with a `<b>`), after the
+/// rules `css`.
+fn container(css: &str, n: usize) -> String {
+    let mut html = format!("<style>{css}</style><div id=c><span id=first>f</span>");
+    for i in 0..n {
+        html.push_str(&format!("<p id=p{i}><b>{i}</b></p>"));
+    }
+    html.push_str("</div><div id=after>after</div>");
+    html
+}
+
+#[test]
+fn own_changes_restyle_descendants_only_where_needed() {
+    let css = ".open .item { color: red } .wide { margin: 9px } .tint { color: blue } \
+               .k { --x: 1px } p { padding: var(--x, 0px) } [data-on] b { color: green }";
+    // A class no selector reads: the element alone (601 below it).
+    let styled = styled_by_incremental(&container(css, 300), |dom, d| {
+        let c = by_id(dom, d, "c");
+        dom.set_attribute(c, "class", "unused");
+    });
+    assert!(styled <= 2, "{styled} elements restyled");
+    // A class no selector reads above the styled element, changing its
+    // values: its children too (one level: theirs stay the same).
+    let styled = styled_by_incremental(&container(css, 300), |dom, d| {
+        let c = by_id(dom, d, "c");
+        dom.set_attribute(c, "class", "wide");
+    });
+    assert!(styled <= 303, "{styled} elements restyled");
+    let styled = styled_by_incremental(&container(css, 300), |dom, d| {
+        let c = by_id(dom, d, "c");
+        dom.set_attribute(c, "style", "border: 1px solid");
+    });
+    assert!(styled <= 303, "{styled} elements restyled");
+    // An inherited value: the descendants too (they inherit it).
+    let styled = styled_by_incremental(&container(css, 300), |dom, d| {
+        let c = by_id(dom, d, "c");
+        dom.set_attribute(c, "class", "tint");
+    });
+    assert!(styled > 300, "{styled} elements restyled");
+    // A custom property: the descendants that use it.
+    check_incremental(&container(css, 50), |dom, d| {
+        let c = by_id(dom, d, "c");
+        dom.set_attribute(c, "class", "k");
+    });
+    // A class an ancestor reference reads (`.open .item`): the subtree.
+    let html = container(css, 50).replace("<b>7</b>", "<b class=item>7</b>");
+    check_incremental(&html, |dom, d| {
+        let c = by_id(dom, d, "c");
+        dom.set_attribute(c, "class", "open");
+    });
+    check_incremental(
+        &html.replace("<div id=c>", "<div id=c class=open>"),
+        |dom, d| {
+            let c = by_id(dom, d, "c");
+            dom.set_attribute(c, "class", "");
+        },
+    );
+    // Attribute references.
+    check_incremental(&container(css, 20), |dom, d| {
+        let p = by_id(dom, d, "p3");
+        dom.set_attribute(p, "data-on", "");
+    });
+    // Hidden and shown again.
+    check_incremental(&container(css, 20), |dom, d| {
+        let c = by_id(dom, d, "c");
+        dom.set_attribute(c, "style", "display: none");
+    });
+    let hidden = container(css, 20).replace("<div id=c>", "<div id=c style='display:none'>");
+    check_incremental(&hidden, |dom, d| {
+        let c = by_id(dom, d, "c");
+        dom.set_attribute(c, "style", "");
+    });
+    // Several changes, nested: an ancestor alone and a descendant whose
+    // subtree is restyled.
+    check_incremental(&html, |dom, d| {
+        let c = by_id(dom, d, "c");
+        dom.set_attribute(c, "class", "wide");
+        let p = by_id(dom, d, "p7");
+        dom.set_attribute(p, "class", "open");
+        let p = by_id(dom, d, "p9");
+        dom.set_attribute(p, "style", "color: red");
+    });
+}
+
+#[test]
+fn own_changes_reach_siblings_and_state_as_selectors_say() {
+    // Sibling references.
+    let css = ".a + p { color: red } .z ~ p b { color: blue } p:nth-child(2 of .s) { margin: 1px }";
+    for (id, class) in [("p3", "a"), ("p3", "z"), ("p4", "s"), ("first", "s")] {
+        check_incremental(&container(css, 20), |dom, d| {
+            let e = by_id(dom, d, id);
+            dom.set_attribute(e, "class", class);
+        });
+    }
+    // Positions: an appended child changes `:last-child` of the previous
+    // one; its descendants follow `li:last-child b` (an ancestor reference
+    // to a position).
+    let mut list = String::from(
+        "<style>li:last-child { color: red } li:last-child b { margin: 2px } p:empty { padding: 3px }</style><ul id=u>",
+    );
+    for i in 0..200 {
+        list.push_str(&format!("<li><b>{i}</b></li>"));
+    }
+    list.push_str("</ul><p id=e></p>");
+    // Only the previous last child's subtree (and every child alone).
+    let styled = styled_by_incremental(&list, |dom, d| {
+        let u = by_id(dom, d, "u");
+        let li = element(dom, d, "li", &[]);
+        dom.append_child(u, li).unwrap();
+    });
+    assert!(styled < 210, "{styled} elements restyled");
+    // Removals: the children now at the edges.
+    check_incremental(&list, |dom, d| {
+        let u = by_id(dom, d, "u");
+        let last = dom.last_child(u).unwrap();
+        dom.remove_child(u, last).unwrap();
+        let first = dom.first_child(u).unwrap();
+        dom.remove_child(u, first).unwrap();
+    });
+    // Inserted first, and in the middle.
+    check_incremental(&list, |dom, d| {
+        let u = by_id(dom, d, "u");
+        let first = dom.first_child(u).unwrap();
+        let li = element(dom, d, "li", &[]);
+        dom.insert_before(u, li, Some(first)).unwrap();
+        let mid = dom.children(u).nth(50).unwrap();
+        let li = element(dom, d, "li", &[]);
+        dom.insert_before(u, li, Some(mid)).unwrap();
+    });
+    // Positions counted from the start, read by a reference: the subtrees
+    // after an insertion (none after an append).
+    let nth = list.replace("li:last-child b", "li:nth-child(3n) b");
+    check_incremental(&nth, |dom, d| {
+        let u = by_id(dom, d, "u");
+        let first = dom.first_child(u).unwrap();
+        let li = element(dom, d, "li", &[]);
+        dom.insert_before(u, li, Some(first)).unwrap();
+    });
+    let styled = styled_by_incremental(&nth, |dom, d| {
+        let u = by_id(dom, d, "u");
+        let li = element(dom, d, "li", &[]);
+        dom.append_child(u, li).unwrap();
+    });
+    assert!(styled < 210, "{styled} elements restyled");
+    check_incremental(&nth, |dom, d| {
+        let u = by_id(dom, d, "u");
+        let mid = dom.children(u).nth(77).unwrap();
+        dom.remove_child(u, mid).unwrap();
+    });
+    // From the end, and through sibling references.
+    for css in [
+        "li:nth-last-child(2n) b",
+        "li:nth-child(2) ~ li b",
+        "li:last-of-type + li",
+    ] {
+        let html = list.replace("li:last-child b", css);
+        check_incremental(&html, |dom, d| {
+            let u = by_id(dom, d, "u");
+            let li = element(dom, d, "li", &[]);
+            dom.append_child(u, li).unwrap();
+            let mid = dom.children(u).nth(30).unwrap();
+            let li = element(dom, d, "li", &[]);
+            dom.insert_before(u, li, Some(mid)).unwrap();
+        });
+        check_incremental(&html, |dom, d| {
+            let u = by_id(dom, d, "u");
+            let mid = dom.children(u).nth(3).unwrap();
+            dom.remove_child(u, mid).unwrap();
+        });
+    }
+    let styled = styled_by_incremental(&list.replace("li:last-child b", "li.x b"), |dom, d| {
+        let u = by_id(dom, d, "u");
+        let li = element(dom, d, "li", &[]);
+        dom.append_child(u, li).unwrap();
+    });
+    assert!(styled < 400, "{styled} elements restyled");
+    // `:empty`.
+    check_incremental(&list, |dom, d| {
+        let e = by_id(dom, d, "e");
+        let t = dom.create_text(d, "x");
+        dom.append_child(e, t).unwrap();
+    });
+    // `:lang()` reads the ancestors' `lang`.
+    check_incremental(
+        "<style>b:lang(fr) { color: red }</style><div id=l><p><b>x</b></p></div>",
+        |dom, d| {
+            let l = by_id(dom, d, "l");
+            dom.set_attribute(l, "lang", "fr");
+        },
+    );
+    // `cellpadding` reaches the cells through presentational hints.
+    check_incremental("<table id=t><tr><td>x</td></tr></table>", |dom, d| {
+        let t = by_id(dom, d, "t");
+        dom.set_attribute(t, "cellpadding", "7");
+    });
+    // Form state (not an attribute) read through a sibling reference.
+    check_incremental(
+        "<style>input:checked + label { color: red } fieldset:disabled b { color: blue }</style>\
+         <fieldset id=f><input id=i type=checkbox><label>l</label><b>b</b></fieldset>",
+        |dom, d| {
+            let i = by_id(dom, d, "i");
+            dom.control_state_mut(i).checked = Some(true);
+            let f = by_id(dom, d, "f");
+            dom.set_attribute(f, "disabled", "");
+        },
+    );
+}
+
+#[test]
+fn incremental_restyles_skip_nodes_freed_since() {
+    // A node inserted and removed again, then freed by the garbage
+    // collector, is still in the change log (its id is stale).
+    let mut list = String::from(
+        "<style>li:last-child b { color: red } li:nth-child(2n) b { margin: 1px } li:first-child + li { padding: 1px }</style><ul id=u>",
+    );
+    for i in 0..20 {
+        list.push_str(&format!("<li><b>{i}</b></li>"));
+    }
+    list.push_str("</ul>");
+    check_incremental(&list, |dom, d| {
+        let u = by_id(dom, d, "u");
+        let li = element(dom, d, "li", &[]);
+        dom.append_child(u, li).unwrap();
+        dom.remove_child(u, li).unwrap();
+        let li2 = element(dom, d, "li", &[]);
+        dom.append_child(u, li2).unwrap();
+        dom.collect_garbage([d]);
+        assert!(!dom.contains(li));
+    });
+}
+
+#[test]
+fn insertions_restyle_subtrees_only_where_references_read_positions() {
+    // `.item:not(:first-child) b` reads the positions of `.item` elements:
+    // an insertion among other elements restyles them alone.
+    let mut html = String::from(
+        "<style>.item:not(:first-child) b { color: red } .item:nth-last-child(2n) b { margin: 1px }</style><div id=box>",
+    );
+    for i in 0..150 {
+        html.push_str(&format!("<section><b>{i}</b><b>x</b></section>"));
+    }
+    html.push_str("</div><div id=items>");
+    for i in 0..30 {
+        html.push_str(&format!("<p class=item><b>{i}</b></p>"));
+    }
+    html.push_str("</div>");
+    let styled = styled_by_incremental(&html, |dom, d| {
+        let b = by_id(dom, d, "box");
+        let first = dom.first_child(b).unwrap();
+        let s = element(dom, d, "section", &[]);
+        dom.insert_before(b, s, Some(first)).unwrap();
+    });
+    assert!(styled < 200, "{styled} elements restyled");
+    // Among `.item` elements, their subtrees.
+    check_incremental(&html, |dom, d| {
+        let items = by_id(dom, d, "items");
+        let first = dom.first_child(items).unwrap();
+        let p = element(dom, d, "p", &[("class", "item")]);
+        dom.insert_before(items, p, Some(first)).unwrap();
+        let last = dom.last_child(items).unwrap();
+        dom.remove_child(items, last).unwrap();
+    });
+}
+
+#[test]
+fn stylesheet_and_dom_changes_in_one_restyle() {
+    let mut html = String::from("<style id=s>li:last-child b { color: red }</style><ul id=u>");
+    for i in 0..30 {
+        html.push_str(&format!("<li class=c><b>{i}</b></li>"));
+    }
+    html.push_str("</ul>");
+    check_incremental(&html, |dom, d| {
+        let s = by_id(dom, d, "s");
+        dom.set_style_cssom_text(
+            s,
+            Some((
+                "li:last-child b { color: red }".into(),
+                "li:last-child b { color: red } .c:nth-child(3n) b { margin: 2px } .z { padding: 1px }".into(),
+            )),
+        );
+        let u = by_id(dom, d, "u");
+        let first = dom.first_child(u).unwrap();
+        let li = element(dom, d, "li", &[("class", "c")]);
+        dom.insert_before(u, li, Some(first)).unwrap();
+        let li = element(dom, d, "li", &[]);
+        dom.append_child(u, li).unwrap();
+        let last = dom.children(u).nth(10).unwrap();
+        dom.set_attribute(last, "class", "c z");
+    });
 }
