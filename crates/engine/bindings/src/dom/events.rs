@@ -1047,7 +1047,7 @@ pub fn report_exception(vm: &mut Vm, t: Throw) -> JsResult<()> {
             ("filename".into(), Value::str(&filename)),
             ("lineno".into(), Value::Number(f64::from(lineno))),
             ("colno".into(), Value::Number(f64::from(colno))),
-            ("error".into(), v),
+            ("error".into(), v.clone()),
         ];
     }
     let r = dispatch(vm, global, e);
@@ -1059,7 +1059,14 @@ pub fn report_exception(vm: &mut Vm, t: Throw) -> JsResult<()> {
             .borrow_mut()
             .reported_errors
             .push(format!("Uncaught {message}"));
-        crate::dom::window::console_message(vm, "error", &format!("Uncaught {message}{frames}"));
+        crate::inspector::exception_thrown(vm, &v, "Uncaught");
+        crate::inspector::in_console_call(vm, || {
+            crate::dom::window::console_message(
+                vm,
+                "error",
+                &format!("Uncaught {message}{frames}"),
+            );
+        });
     }
     let _ = saved;
     r.map(drop)
@@ -1074,11 +1081,14 @@ pub fn report_unhandled_rejections(vm: &mut Vm) {
         vm.root(&reason);
         let message = describe(vm, &reason);
         let frames = vm.thrown_value_frames(&reason);
-        crate::dom::window::console_message(
-            vm,
-            "error",
-            &format!("Uncaught (in promise) {message}{frames}"),
-        );
+        crate::inspector::exception_thrown(vm, &reason, "Uncaught (in promise)");
+        crate::inspector::in_console_call(vm, || {
+            crate::dom::window::console_message(
+                vm,
+                "error",
+                &format!("Uncaught (in promise) {message}{frames}"),
+            );
+        });
     }
 }
 

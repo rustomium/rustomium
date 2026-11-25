@@ -32,6 +32,7 @@ pub mod editing;
 pub mod fonts;
 pub mod frames;
 pub mod host_bridge;
+pub mod inspector;
 pub mod media;
 pub mod rt;
 pub mod state;

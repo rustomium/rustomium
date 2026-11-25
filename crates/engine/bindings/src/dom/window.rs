@@ -52,6 +52,9 @@ pub fn console_message(vm: &Vm, level: &'static str, text: &str) {
         level,
         text: text.to_owned(),
     });
+    drop(st);
+    // Browser messages about the page (DevTools `Log` domain).
+    crate::inspector::log_entry(vm, level, text);
 }
 
 /// Adds an internal timer (a task after `timeout` ms that hidden pages do
@@ -912,35 +915,58 @@ impl PerformanceMethods for Imp {
 }
 
 macro_rules! console_level {
-    ($($name:ident => $level:literal),*) => {$(
+    ($($name:ident => $level:literal, $kind:literal);*) => {$(
         fn $name(vm: &mut Vm, data: Vec<Value>) -> JsResult<()> {
+            crate::inspector::console_called(vm, $kind, &data);
             let s = format_args(vm, &data);
-            console_message(vm, $level, &s);
+            crate::inspector::in_console_call(vm, || console_message(vm, $level, &s));
             Ok(())
         }
     )*};
 }
 
+/// Records a console call's message (already reported to DevTools with
+/// its arguments).
+fn console_text(vm: &Vm, level: &'static str, text: &str) {
+    crate::inspector::in_console_call(vm, || console_message(vm, level, text));
+}
+
 impl consoleMethods for Imp {
-    console_level!(log => "log", info => "info", warn => "warn", error => "error", debug => "debug", trace => "trace", dirxml => "log", group => "log", group_collapsed => "log");
+    console_level!(
+        log => "log", "log";
+        info => "info", "info";
+        warn => "warn", "warning";
+        error => "error", "error";
+        debug => "debug", "debug";
+        trace => "trace", "trace";
+        dirxml => "log", "dirxml";
+        group => "log", "startGroup";
+        group_collapsed => "log", "startGroupCollapsed"
+    );
     fn assert(vm: &mut Vm, condition: bool, data: Vec<Value>) -> JsResult<()> {
         if !condition {
+            let mut args = vec![Value::str("Assertion failed:")];
+            args.extend(data.iter().cloned());
+            crate::inspector::console_called(vm, "assert", &args);
             let s = format_args(vm, &data);
-            console_message(vm, "error", &format!("Assertion failed: {s}"));
+            console_text(vm, "error", &format!("Assertion failed: {s}"));
         }
         Ok(())
     }
-    fn clear(_vm: &mut Vm) -> JsResult<()> {
+    fn clear(vm: &mut Vm) -> JsResult<()> {
+        crate::inspector::console_called(vm, "clear", &[Value::str("console.clear")]);
         Ok(())
     }
     fn table(vm: &mut Vm, tabular_data: Value, _properties: Option<Vec<String>>) -> JsResult<()> {
+        crate::inspector::console_called(vm, "table", std::slice::from_ref(&tabular_data));
         let s = format_args(vm, &[tabular_data]);
-        console_message(vm, "log", &s);
+        console_text(vm, "log", &s);
         Ok(())
     }
     fn dir(vm: &mut Vm, item: Value, _options: Option<Option<ObjRef>>) -> JsResult<()> {
+        crate::inspector::console_called(vm, "dir", std::slice::from_ref(&item));
         let s = format_args(vm, &[item]);
-        console_message(vm, "log", &s);
+        console_text(vm, "log", &s);
         Ok(())
     }
     fn count(_vm: &mut Vm, _label: String) -> JsResult<()> {
@@ -949,7 +975,8 @@ impl consoleMethods for Imp {
     fn count_reset(_vm: &mut Vm, _label: String) -> JsResult<()> {
         Ok(())
     }
-    fn group_end(_vm: &mut Vm) -> JsResult<()> {
+    fn group_end(vm: &mut Vm) -> JsResult<()> {
+        crate::inspector::console_called(vm, "endGroup", &[Value::str("console.groupEnd")]);
         Ok(())
     }
     fn time(_vm: &mut Vm, _label: String) -> JsResult<()> {

@@ -32,6 +32,7 @@ rustomium-text.workspace = true
 # The renderer's side of the media plumbing (protocol, link to its media process).
 rustomium-media.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 encoding_rs.workspace = true
 png.workspace = true
 gif.workspace = true

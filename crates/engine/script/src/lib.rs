@@ -969,6 +969,56 @@ impl Page {
         out
     }
 
+    /// Runs a DevTools `Runtime` command (`params` and the result are JSON;
+    /// see `rustomium_bindings::inspector`) as a task, followed by a
+    /// microtask checkpoint. `None`: the reply comes later, from
+    /// [`Page::devtools_take_out`].
+    pub fn devtools_command(
+        &mut self,
+        request: u64,
+        method: &str,
+        params: &str,
+    ) -> Option<Result<String, (i64, String)>> {
+        let Some(params) = rustomium_bindings::inspector::parse(params) else {
+            return Some(Err((-32602, "Invalid parameters".into())));
+        };
+        let mut out = Some(Err((-32000, "Execution was terminated".to_owned())));
+        self.guard(|vm, s| {
+            let r = rustomium_bindings::inspector::command(vm, request, method, &params)?;
+            out = r.map(|r| r.map(|v| v.to_string()));
+            loader::microtask_checkpoint(vm, s)
+        });
+        out
+    }
+
+    /// Turns DevTools reporting (console calls, exceptions) on for the
+    /// execution context `context`, or off.
+    pub fn devtools_enable(&mut self, context: Option<u64>) {
+        rustomium_bindings::inspector::set_enabled(self.rt.vm_mut(), context);
+    }
+
+    /// DevTools events (method, JSON params) and late replies (request,
+    /// JSON result) produced since the last call.
+    #[allow(clippy::type_complexity)]
+    pub fn devtools_take_out(
+        &mut self,
+    ) -> (
+        Vec<(String, String)>,
+        Vec<(u64, Result<String, (i64, String)>)>,
+    ) {
+        let (events, replies) = rustomium_bindings::inspector::take_out(self.rt.vm_mut());
+        (
+            events
+                .into_iter()
+                .map(|(m, p)| (m, p.to_string()))
+                .collect(),
+            replies
+                .into_iter()
+                .map(|(id, r)| (id, r.map(|v| v.to_string())))
+                .collect(),
+        )
+    }
+
     /// Calls a JS function value with arguments (e.g. from the embedder).
     /// `f` must be kept alive by the caller (rooted, or reachable from the
     /// page). The result is not rooted: use it before the next call into

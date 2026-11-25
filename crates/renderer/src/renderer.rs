@@ -40,6 +40,7 @@ use crate::protocol::{
 };
 use crate::{Frame, Resources};
 
+mod devtools;
 mod features;
 mod forms_input;
 mod media;
@@ -325,6 +326,8 @@ struct Renderer {
     media: rustomium_media::MediaClient,
     /// The current document's media elements.
     media_state: media::MediaState,
+    /// DevTools sessions' state (see `devtools.rs`).
+    devtools: devtools::DevToolsState,
 }
 
 fn keycode(key: &str) -> u32 {
@@ -397,6 +400,7 @@ impl Renderer {
             images_released: false,
             media: rustomium_media::MediaClient::new(),
             media_state: media::MediaState::default(),
+            devtools: devtools::DevToolsState::default(),
         }
     }
 
@@ -775,6 +779,12 @@ impl Renderer {
             }
             ToRenderer::Broker(event) => crate::workers::broker_event(event),
             ToRenderer::Media(reply) => self.media_reply(&reply),
+            ToRenderer::DevTools {
+                session,
+                request,
+                method,
+                params,
+            } => self.devtools_message(session, request, &method, &params),
         }
     }
 
@@ -1594,6 +1604,7 @@ impl Renderer {
         self.doc = None;
         self.fonts.borrow_mut().clear_web_fonts();
         self.doc = Some(doc);
+        self.devtools_new_document();
         self.update();
     }
 
@@ -1683,6 +1694,8 @@ impl Renderer {
 
     /// Hands the page's queued requests to the loader and the browser.
     fn process_outbox(&mut self) {
+        // DevTools events (console calls, exceptions) and late replies.
+        self.devtools_flush();
         // Host bridge calls and console output (embedders).
         let (calls, console, document, url) = match self.doc.as_ref() {
             Some(doc) => {

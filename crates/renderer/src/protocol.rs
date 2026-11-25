@@ -446,6 +446,55 @@ pub enum ToRenderer {
         /// The files (read by the browser).
         files: Vec<ChosenFile>,
     },
+    /// A Chrome DevTools Protocol command of a debugging session for this
+    /// renderer's page (`Runtime.*`, `DOM.*`, `CSS.*`, …), routed by the
+    /// browser's protocol hub (`rustomium_devtools::hub`). Answered with
+    /// [`DevToolsOut::Reply`] carrying the same `request`.
+    DevTools {
+        /// The session (the browser's number; events for one session name it).
+        session: u64,
+        /// The request id echoed in the reply.
+        request: u64,
+        /// `Domain.method`.
+        method: String,
+        /// The parameters (a JSON object).
+        params: String,
+    },
+}
+
+/// What a renderer sends for the DevTools protocol (see
+/// [`ToRenderer::DevTools`]). Payloads are JSON the browser forwards to the
+/// session's client without interpreting them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DevToolsOut {
+    /// The answer to a command: a JSON result object, or an error code and
+    /// message.
+    Reply {
+        /// The request id.
+        request: u64,
+        /// The result.
+        result: Result<String, (i64, String)>,
+    },
+    /// An event for one session, or (`None`) for every session of the page
+    /// with the event's domain enabled.
+    Event {
+        /// The session.
+        session: Option<u64>,
+        /// `Domain.event`.
+        method: String,
+        /// The parameters (a JSON object).
+        params: String,
+    },
+}
+
+/// Largest DevTools payload (params, result or event) in one message.
+pub const MAX_DEVTOOLS_PAYLOAD: usize = 64 * 1024 * 1024;
+
+fn check_devtools(method: &str, payload: usize) -> Result<(), ValidationError> {
+    if method.len() > 256 || payload > MAX_DEVTOOLS_PAYLOAD {
+        return Err(ValidationError::new("DevTools message too large"));
+    }
+    Ok(())
 }
 
 /// A file the user chose or dropped, read by the browser (the renderer
@@ -664,6 +713,8 @@ pub enum FromRenderer {
         /// No new history entry (`replaceState`).
         replace: bool,
     },
+    /// A DevTools protocol reply or event (see [`ToRenderer::DevTools`]).
+    DevTools(DevToolsOut),
     /// Put text (and HTML) on the system clipboard (a copy / cut, or
     /// `navigator.clipboard.writeText` with user activation).
     SetClipboard {
@@ -1106,6 +1157,13 @@ impl Validate for FromRenderer {
             FromRenderer::EvalResult { result, .. } => {
                 check_bridge(result.as_ref().map_or_else(String::len, String::len))
             }
+            FromRenderer::DevTools(DevToolsOut::Reply { result, .. }) => check_devtools(
+                "",
+                result.as_ref().map_or_else(|(_, m)| m.len(), String::len),
+            ),
+            FromRenderer::DevTools(DevToolsOut::Event { method, params, .. }) => {
+                check_devtools(method, params.len())
+            }
             FromRenderer::Console { level, message } => {
                 if level.len() > 16 || message.len() > MAX_BRIDGE_PAYLOAD {
                     return Err(ValidationError::new("console message too large"));
@@ -1236,6 +1294,7 @@ impl ToRenderer {
             ToRenderer::TaskStats => "TaskStats",
             ToRenderer::UpdateInternalPage { .. } => "UpdateInternalPage",
             ToRenderer::DropFiles { .. } => "DropFiles",
+            ToRenderer::DevTools { .. } => "DevTools",
         };
         (name, input)
     }
@@ -1298,6 +1357,7 @@ impl Validate for ToRenderer {
                 Ok(())
             }
             ToRenderer::EvaluateJs { script, .. } => check_bridge(script.len()),
+            ToRenderer::DevTools { method, params, .. } => check_devtools(method, params.len()),
             ToRenderer::UpdateInternalPage { element, html }
                 if element.len() > 64 || html.len() > MAX_HTML_LEN =>
             {

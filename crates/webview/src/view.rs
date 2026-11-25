@@ -750,6 +750,8 @@ impl WebView {
             FromRenderer::Media(_) => {}
             // Embedders do not collect performance traces.
             FromRenderer::Trace(_) => {}
+            // Nor do they run DevTools sessions.
+            FromRenderer::DevTools(_) => {}
             FromRenderer::Console { level, message } => {
                 let level = match level.as_str() {
                     "error" => ConsoleLevel::Error,

@@ -212,6 +212,9 @@ pub struct LoopState {
     pub console: Vec<ConsoleMessage>,
     /// Echo console output to stderr.
     pub console_to_stderr: bool,
+    /// The DevTools protocol state of the page (object handles, events;
+    /// see [`crate::inspector`]).
+    pub inspector: crate::inspector::Inspector,
     /// Mutation observers with pending records (scheduled for the next
     /// microtask checkpoint).
     pub pending_mutation_observers: Vec<Value>,

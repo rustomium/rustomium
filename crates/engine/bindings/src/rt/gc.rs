@@ -86,6 +86,10 @@ impl GcHooks for DomGc {
         for (_, cb) in &state.animation_frame_callbacks {
             marker.mark(cb);
         }
+        // DevTools object handles (released with the document).
+        for v in state.inspector.values() {
+            marker.mark(v);
+        }
         for cb in state
             .net_callbacks
             .iter()
