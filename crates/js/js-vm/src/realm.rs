@@ -174,6 +174,13 @@ pub struct Realm {
     pub host: Vec<Value>,
     /// Property guards of the built-ins' fast paths (see [`crate::guard`]).
     pub guards: [crate::guard::PropGuard; crate::guard::COUNT],
+    /// Released by the host ([`crate::vm::Vm::detach_realm`]): no longer a
+    /// root of full collections, alive while something reachable belongs
+    /// to it.
+    pub detached: bool,
+    /// Detached and found unreachable: its contents were dropped and it is
+    /// never used again.
+    pub dead: bool,
 }
 
 impl Realm {
@@ -203,6 +210,30 @@ impl Realm {
         self.global_lex
             .insert(name, self.global_lex_values.len() as u32);
         self.global_lex_values.push(b);
+    }
+
+    /// Cells whose reachability keeps a detached realm alive: every
+    /// object, function and environment of the realm reaches one of them
+    /// (through prototypes or the scope chain).
+    pub(crate) fn anchors(&self) -> [oxide_js_gc::Handle; 5] {
+        [
+            self.global.0,
+            self.global_this.0,
+            self.global_env.0,
+            self.intrinsics.object_prototype.0,
+            self.intrinsics.function_prototype.0,
+        ]
+    }
+
+    /// Drops the contents of a dead realm.
+    pub(crate) fn release(&mut self) {
+        self.dead = true;
+        self.intrinsics.extra = HashMap::new();
+        self.global_lex = Default::default();
+        self.global_lex_values = Vec::new();
+        self.var_names = Default::default();
+        self.templates = HashMap::new();
+        self.host = Vec::new();
     }
 
     pub(crate) fn trace(&self, t: &mut Tracer) {

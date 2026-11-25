@@ -84,6 +84,18 @@ pub struct ModuleRecord {
 }
 
 impl ModuleRecord {
+    /// Drops the contents of a module of a dead realm (see
+    /// [`crate::vm::Vm::detach_realm`]).
+    pub(crate) fn release(&mut self) {
+        self.code = None;
+        self.env = None;
+        self.namespace = None;
+        self.error = None;
+        self.meta = None;
+        self.promise = None;
+        self.synthetic = None;
+    }
+
     pub(crate) fn trace(&self, t: &mut Tracer) {
         if let Some(e) = self.env {
             t.mark(e.0);

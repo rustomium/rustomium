@@ -504,6 +504,29 @@ impl Vm {
         self.heap.stats().allocated_since_gc
     }
 
+    /// The number of realms that are alive (not freed after
+    /// [`Vm::detach_realm`]).
+    pub fn live_realm_count(&self) -> usize {
+        self.realms.iter().filter(|r| !r.dead).count()
+    }
+
+    /// The host no longer uses realm `id` (a discarded window): its global
+    /// object, intrinsics and modules stop being roots of full
+    /// collections. The realm stays alive while anything reachable belongs
+    /// to it (a function, an object inheriting from its prototypes, its
+    /// global object, a frame running in it); the first full collection
+    /// that finds it unreachable frees it.
+    pub fn detach_realm(&mut self, id: RealmId) {
+        if let Some(r) = self.realms.get_mut(id as usize) {
+            r.detached = true;
+        }
+    }
+
+    /// Whether realm `id` exists and was not freed after being detached.
+    pub fn is_realm_alive(&self, id: RealmId) -> bool {
+        self.realms.get(id as usize).is_some_and(|r| !r.dead)
+    }
+
     /// Heap statistics (live cells, collections, allocation counts).
     pub fn heap_stats(&self) -> HeapStats {
         self.heap.stats()
@@ -762,14 +785,22 @@ impl Vm {
             modules,
             host_data,
             unhandled_rejections,
+            realm: current_realm,
             ..
         } = self;
+        let current_realm = *current_realm;
         let mark_roots = |t: &mut Tracer| {
             if let Some(h) = hooks.as_mut() {
                 h.roots(&mut GcMarker { tracer: t });
             }
+            // Detached realms are roots of minor collections only (old
+            // cells are not traced then, so their reachability is unknown);
+            // full collections keep them only when reachable (below).
+            let full = !t.is_minor();
             for r in realms.iter() {
-                r.trace(t);
+                if !(r.dead || (full && r.detached)) {
+                    r.trace(t);
+                }
             }
             for f in frames.iter() {
                 trace_active_frame(f, t);
@@ -818,7 +849,10 @@ impl Vm {
                 }
             }
             for m in modules.iter() {
-                m.trace(t);
+                let r = &realms[m.realm as usize];
+                if !(r.dead || (full && r.detached)) {
+                    m.trace(t);
+                }
             }
         };
         let verify = kind.is_none();
@@ -830,13 +864,43 @@ impl Vm {
             None => heap.begin_verification(mark_roots),
         };
         let kind = collection.kind();
-        // Fix-point over the embedder's external references and the
-        // ephemeron tables (WeakMap / WeakSet): a weak entry's value is
-        // marked once its key is found reachable.
+        // Detached realms not known to be alive yet (full collections). The
+        // current realm and those of running frames are alive.
+        let mut detached: Vec<usize> = Vec::new();
+        if kind == CollectionKind::Full {
+            for (i, r) in realms.iter().enumerate() {
+                if r.detached && !r.dead {
+                    detached.push(i);
+                }
+            }
+        }
+        let active =
+            |i: usize| i == current_realm as usize || frames.iter().any(|f| f.realm as usize == i);
+        // Fix-point over the embedder's external references, the
+        // ephemeron tables (WeakMap / WeakSet; a weak entry's value is
+        // marked once its key is found reachable) and the detached realms
+        // (traced once one of their anchors is found reachable).
         let mut weak = Vec::new();
         let mut to_mark = Vec::new();
         loop {
             let mut progress = false;
+            let mut i = 0;
+            while i < detached.len() {
+                let id = detached[i];
+                let r = &realms[id];
+                if active(id) || r.anchors().iter().any(|&h| collection.is_marked(h)) {
+                    collection.with_tracer(|t| {
+                        r.trace(t);
+                        for m in modules.iter().filter(|m| m.realm as usize == id) {
+                            m.trace(t);
+                        }
+                    });
+                    detached.swap_remove(i);
+                    progress = true;
+                } else {
+                    i += 1;
+                }
+            }
             let ids = collection.take_externals();
             if !ids.is_empty()
                 && let Some(h) = hooks.as_mut()
@@ -879,6 +943,13 @@ impl Vm {
         let t1 = std::time::Instant::now();
         collection.finish();
         let t2 = std::time::Instant::now();
+        // Detached realms nothing reachable belongs to are gone.
+        for id in detached {
+            self.realms[id].release();
+            for m in self.modules.iter_mut().filter(|m| m.realm as usize == id) {
+                m.release();
+            }
+        }
         self.sweep_weak_containers(&weak);
         if trace {
             let s = self.heap.stats();
@@ -1047,6 +1118,8 @@ impl Vm {
             templates: HashMap::new(),
             host: Vec::new(),
             guards: Default::default(),
+            detached: false,
+            dead: false,
         });
         let saved = self.realm;
         self.realm = id;

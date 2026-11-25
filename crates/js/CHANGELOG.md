@@ -369,6 +369,12 @@ to every realm: `Module`, `Instance`, `Memory`, `Table`, `Global`, `CompileError
   `JsObject::html_dda`: compiled code relies on the VM knowing whether such objects exist).
 - `GetPrototypeFromConstructor` reads a closure's `prototype` slot directly while the closure
   keeps its creation shape (faster `new` in the interpreter and the JIT).
+- Realms can be released: after `Vm::detach_realm(id)` a realm's global object, intrinsics and
+  modules are no longer roots of full collections; the realm stays alive while anything reachable
+  belongs to it (its global object or environment, an object inheriting from its
+  `Object.prototype`/`Function.prototype`, a frame running in it) and is freed by the first full
+  collection that finds it unreachable (`Vm::is_realm_alive`, `Vm::live_realm_count`). Browsers
+  use it for the windows of frames that navigated away.
 
 - `oxide_js_bytecode::code::CodeBlock::ics` is now `Box<[InlineCache]>` (eight `Cell<u64>` words
   per site, layout defined in `oxide_js_vm::ic`); new instructions `Insn::BinaryReg` and
