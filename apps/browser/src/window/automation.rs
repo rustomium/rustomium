@@ -25,6 +25,9 @@
 //! - `trace start`: start a performance trace in every process;
 //!   `trace stop <file>`: stop it and write it to `<file>` (Chrome Trace
 //!   Event JSON; replies `{"file":…,"events":n}`). See `crate::tracing`.
+//! - `open <url or text>`: navigates the active tab (as typing it in the
+//!   address bar would)
+//! - `stop-load`: the toolbar's Stop for the active tab
 //! - `quit`: close the browser (as closing its windows would)
 //!
 //! End of input also closes the browser, so a harness that dies does not
@@ -60,6 +63,8 @@ enum Command {
     Tasks,
     /// `trace start` (`None`) or `trace stop <file>`.
     Trace(Option<String>),
+    Open(String),
+    StopLoad,
     Quit,
 }
 
@@ -272,6 +277,12 @@ impl App {
                     Err(e) => format!("error {e}"),
                 };
             }
+            Command::Open(text) => {
+                self.execute(event_loop, rustomium_ui::ShellCommand::Navigate(text));
+            }
+            Command::StopLoad => {
+                self.execute(event_loop, rustomium_ui::ShellCommand::Stop);
+            }
             Command::Quit => {
                 event_loop.exit();
             }
@@ -447,6 +458,8 @@ fn parse(line: &str) -> Result<Command, String> {
             ("stop", file) if !file.trim().is_empty() => Command::Trace(Some(file.trim().into())),
             _ => return Err("use trace start or trace stop <file>".into()),
         },
+        "open" if !rest.trim().is_empty() => Command::Open(rest.trim().to_owned()),
+        "stop-load" => Command::StopLoad,
         "quit" => Command::Quit,
         "tasks" => Command::Tasks,
         _ => return Err(format!("unknown command {verb:?}")),
@@ -520,6 +533,12 @@ mod tests {
             Ok(Command::Trace(Some("C:/t/a b.json".into())))
         );
         assert!(parse("trace stop").is_err());
+        assert_eq!(parse("stop-load"), Ok(Command::StopLoad));
+        assert_eq!(
+            parse("open https://example.com/"),
+            Ok(Command::Open("https://example.com/".into()))
+        );
+        assert!(parse("open").is_err());
         assert!(parse("trace").is_err());
         assert!(parse("answer x").is_err());
         assert!(parse("click 1").is_err());
