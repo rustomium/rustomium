@@ -884,6 +884,14 @@ fn base_element(dom: &rustomium_dom::Dom, doc: NodeId) -> Option<NodeId> {
 /// The document's base URL (`<base href>` aware).
 pub(crate) fn document_base(vm: &Vm) -> String {
     let env = env(vm);
+    // A frame's scripts resolve URLs (fetch, XMLHttpRequest, ...) against
+    // their own document, not the page's.
+    if let Some(w) = crate::frames::current_window(vm)
+        && w.frame.is_some()
+        && let Some(doc) = w.document.get()
+    {
+        return crate::dom::document::document_base_url(vm, doc);
+    }
     let url = env.url.borrow().clone();
     let Some(doc) = env.document() else {
         return url;

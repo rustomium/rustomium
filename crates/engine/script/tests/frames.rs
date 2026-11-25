@@ -355,3 +355,37 @@ fn navigating_a_frame_again_creates_a_new_window() {
         ]
     );
 }
+
+/// fetch() and XMLHttpRequest in a frame resolve relative URLs against the
+/// frame's document (Speedometer's Perf-Dashboard fetches `../data/...`
+/// from `perf.webkit.org/public/v3/`).
+#[test]
+fn frame_requests_resolve_against_the_frame_document() {
+    let mut p = page(
+        "https://a.test/top/index.html",
+        &[(
+            "/top/sub/dir/kid.html",
+            "<script>const x = new XMLHttpRequest(); x.open('GET', '../data/x.json'); parent.console.log(new URL('../data/x.json', document.baseURI).href); fetch('../data/x.json').catch((e) => parent.console.log('fetch: ' + e.message)); x.onerror = () => parent.console.log('xhr: ' + x.responseURL); x.send();</script>",
+        )],
+        &[],
+    );
+    p.load(
+        r#"<body><iframe src="sub/dir/kid.html"></iframe><script>
+          window.addEventListener('message', () => {});
+        </script>"#,
+        1000.0,
+    );
+    p.run_until_idle();
+    let out = log(&mut p).join(
+        "
+",
+    );
+    assert!(
+        out.contains("Failed to fetch https://a.test/top/sub/data/x.json"),
+        "{out}"
+    );
+    assert!(
+        out.contains("XMLHttpRequest cannot load https://a.test/top/sub/data/x.json"),
+        "{out}"
+    );
+}
