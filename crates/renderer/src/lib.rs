@@ -74,6 +74,7 @@ mod headless;
 pub mod image_decode;
 #[cfg(test)]
 mod incremental_tests;
+mod layout_host;
 mod layout_reuse;
 mod loader;
 mod memstats;
@@ -103,6 +104,7 @@ use rustomium_ipc::{ChildExit, ChildProcess, Killer, LaunchError, ProcessKind, P
 use rustomium_net::{NetClient, SiteLock};
 
 pub use headless::{LoadOutcome, load_blocking, settle_after_load};
+pub use layout_host::LayoutHost;
 pub use protocol::{
     ClickModifiers, Disposition, EmbedderSettings, FromRenderer, LoadState, MouseButton,
     NavigationId, PageCursor, RendererOptions, ToRenderer, Viewport,

@@ -1251,51 +1251,72 @@ impl Ctx {
 
     /// Registers the first loadable source of an `@font-face` rule.
     fn register_face(&self, fonts: &mut FontContext, face: &FontFaceRule, base: &Url) {
-        let Some(family) = face.family.as_deref() else {
-            return;
+        register_font_face(
+            fonts,
+            face,
+            base,
+            &|u| self.fetch(u).map(|(b, _)| b),
+            &self.ahem,
+        );
+    }
+}
+
+/// Registers the first loadable source of an `@font-face` rule (sources
+/// resolve against `base` and load with `fetch`; `local(Ahem)` is `ahem`).
+pub(crate) fn register_font_face(
+    fonts: &mut FontContext,
+    face: &FontFaceRule,
+    base: &Url,
+    fetch: &dyn Fn(&Url) -> Option<Vec<u8>>,
+    ahem: &[u8],
+) -> bool {
+    let Some(family) = face.family.as_deref() else {
+        return false;
+    };
+    let weight = descriptor(face, "font-weight").and_then(|v| match v {
+        Token::Number(n) => Some(n.value as f32),
+        Token::Ident(i) if i.eq_ignore_ascii_case("bold") => Some(700.0),
+        Token::Ident(i) if i.eq_ignore_ascii_case("normal") => Some(400.0),
+        _ => None,
+    });
+    let italic = descriptor(face, "font-style").and_then(|v| match v {
+        Token::Ident(i) if i.eq_ignore_ascii_case("normal") => Some(false),
+        Token::Ident(i)
+            if i.eq_ignore_ascii_case("italic") || i.eq_ignore_ascii_case("oblique") =>
+        {
+            Some(true)
+        }
+        _ => None,
+    });
+    for source in &face.sources {
+        let data = match source {
+            FontFaceSource::Url { url, format } => {
+                // WOFF/WOFF2 cannot be decoded yet.
+                if format
+                    .as_deref()
+                    .is_some_and(|f| f.starts_with("woff") || f == "embedded-opentype")
+                {
+                    continue;
+                }
+                let Some(bytes) = base.join(url.trim()).ok().and_then(|u| fetch(&u)) else {
+                    continue;
+                };
+                bytes
+            }
+            // Ahem is the only "system" font.
+            FontFaceSource::Local(name) if name.trim().eq_ignore_ascii_case("ahem") => {
+                if ahem.is_empty() {
+                    continue;
+                }
+                ahem.to_vec()
+            }
+            FontFaceSource::Local(_) => continue,
         };
-        let weight = descriptor(face, "font-weight").and_then(|v| match v {
-            Token::Number(n) => Some(n.value as f32),
-            Token::Ident(i) if i.eq_ignore_ascii_case("bold") => Some(700.0),
-            Token::Ident(i) if i.eq_ignore_ascii_case("normal") => Some(400.0),
-            _ => None,
-        });
-        let italic = descriptor(face, "font-style").and_then(|v| match v {
-            Token::Ident(i) if i.eq_ignore_ascii_case("normal") => Some(false),
-            Token::Ident(i)
-                if i.eq_ignore_ascii_case("italic") || i.eq_ignore_ascii_case("oblique") =>
-            {
-                Some(true)
-            }
-            _ => None,
-        });
-        for source in &face.sources {
-            let data = match source {
-                FontFaceSource::Url { url, format } => {
-                    // WOFF/WOFF2 cannot be decoded yet.
-                    if format
-                        .as_deref()
-                        .is_some_and(|f| f.starts_with("woff") || f == "embedded-opentype")
-                    {
-                        continue;
-                    }
-                    let Some((bytes, _)) = base.join(url.trim()).ok().and_then(|u| self.fetch(&u))
-                    else {
-                        continue;
-                    };
-                    bytes
-                }
-                // Ahem is the only "system" font.
-                FontFaceSource::Local(name) if name.trim().eq_ignore_ascii_case("ahem") => {
-                    self.ahem.clone()
-                }
-                FontFaceSource::Local(_) => continue,
-            };
-            if fonts.register_font_as(data, family, weight, italic).is_ok() {
-                return;
-            }
+        if fonts.register_font_as(data, family, weight, italic).is_ok() {
+            return true;
         }
     }
+    false
 }
 
 /// Replaces HTML named character references (`&nbsp;`) in an XHTML

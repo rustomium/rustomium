@@ -103,9 +103,14 @@ pub(crate) fn run(
         .map(|c| c.iter().copied().collect())
         .collect();
     let (tx, rx) = mpsc::channel::<(usize, u64, Event)>();
-    let forward_stderr = ["WPT_LOG", "WPT_TRACE_JOBS", "XTASK_WORKER_STDERR"]
-        .iter()
-        .any(|v| std::env::var_os(v).is_some());
+    let forward_stderr = [
+        "WPT_LOG",
+        "WPT_TRACE_JOBS",
+        "XTASK_WORKER_STDERR",
+        "XTASK_PANIC_BACKTRACE",
+    ]
+    .iter()
+    .any(|v| std::env::var_os(v).is_some());
 
     let spawn = |slot: usize, generation: u64| -> Result<Worker, String> {
         let mut child = Command::new(&exe)
@@ -405,6 +410,15 @@ pub(crate) fn serve(
             .location()
             .map(|l| format!(" at {}:{}", l.file(), l.line()))
             .unwrap_or_default();
+        // `XTASK_PANIC_BACKTRACE=1` (with `XTASK_WORKER_STDERR=1`): where
+        // the panic came from.
+        if std::env::var_os("XTASK_PANIC_BACKTRACE").is_some() {
+            eprintln!(
+                "{msg}{at}
+{}",
+                std::backtrace::Backtrace::force_capture()
+            );
+        }
         LAST_PANIC.with(|p| *p.borrow_mut() = Some(format!("{msg}{at}")));
     }));
     let worker = std::thread::Builder::new()

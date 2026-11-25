@@ -51,6 +51,20 @@ libraries have their own changelogs and versions.
   `rustomium-sampler` (`tools/sampler`) is a sampling CPU profiler for
   Windows that needs no administrator rights (follows JIT frames).
 
+- `cargo xtask wpt` runs testharness tests against the real style and
+  layout engine (the renderer's, through the new
+  `rustomium_renderer::LayoutHost`) in an 800×600 viewport with Ahem
+  installed: `getComputedStyle()`, `offset*`, `getBoundingClientRect()`,
+  `elementFromPoint()` and scrolling now answer from a layout, with the
+  page's `<link>` sheets, `@import`s, `@font-face` fonts, images and frame
+  documents loaded. CSS animations, transitions and `element.animate()`
+  run on the page's virtual clock, with animation events and
+  `requestAnimationFrame` callbacks every 16 ms; `test_driver.click()`
+  fails at once instead of waiting for a person. Before, every computed
+  value read `""` and all geometry was zero.
+- `@supports` and `CSS.supports()` know `font-format()`, `font-tech()`
+  and `at-rule()`.
+
 ### Changed
 
 - **Scripts that create many errors or slice long strings are much
@@ -92,6 +106,28 @@ libraries have their own changelogs and versions.
   load before).
 
 ### Fixed
+
+- `CSS.supports(property, value)` parses the value with the style
+  engine's parser (it ignored the value and checked a hand-written list of
+  names), with custom properties, `!important` and case rules as the spec
+  says; `CSS.supports(conditionText)` evaluates the condition the way
+  `@supports` does. `CSSStyleDeclaration` has an attribute for every
+  property the engine parses (and none for others), and
+  `style.setProperty()` / `style.x = …` ignore values that do not parse,
+  keeping the previous value, so fallbacks such as setting
+  `display: -webkit-box` then `display: flex` work.
+- CSS transitions start when `transition-*` and the new value are set
+  together (the old style is the before-change style even when it had no
+  transition properties).
+- `getComputedStyle()` inside a size container resolves container query
+  units and `@container` rules against the container's laid-out size
+  even before the page's first layout. Unknown `@container` conditions
+  are "unknown" (so `not (unknown)` no longer matches), and inline boxes
+  are never size containers.
+- Scripts in frames can query styles and geometry of their documents
+  before the frame was first painted.
+- `getBBox()` of an SVG element that is not rendered is an empty box at
+  the origin.
 
 - Scripts reading `arguments.callee.caller`, `f.caller` or `f.arguments`
   of a non-strict function no longer throw "'caller', 'callee', and

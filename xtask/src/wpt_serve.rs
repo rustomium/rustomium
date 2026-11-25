@@ -7,15 +7,20 @@
 //! `fetch()` / `XMLHttpRequest` against this server (with CORS between the
 //! test origins), loads and decodes `<img>` images like the renderer does
 //! (`rustomium_renderer::image_decode`), and registers `@font-face` /
-//! `FontFace` fonts for canvas text.
+//! `FontFace` fonts for canvas text. Style and layout queries
+//! (`getComputedStyle()`, element geometry, hit testing) are answered by
+//! the renderer's engine ([`rustomium_renderer::LayoutHost`]) in an
+//! 800×600 viewport, with the page's stylesheets loaded from the checkout
+//! and Ahem installed as a system font, as WPT expects.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use rustomium_bindings::{NetRequest, NetResponse};
-use rustomium_dom::{Namespace, NodeId};
+use rustomium_dom::{Dom, Namespace, NodeData, NodeId};
 use rustomium_script::{Page, ViewHost};
 use rustomium_text::{FontContext, WebFontFace};
 
@@ -167,6 +172,13 @@ pub(crate) fn serve(root: &Path, url: &str) -> Option<Served> {
     let mut status = 200;
     let body = if path.ends_with(".any.worker.js") {
         crate::wpt::any_worker_script(root, path)?.into_bytes()
+    } else if path == "/resources/testdriver-vendor.js" {
+        // This runner automates no user input: `test_driver.click()` and
+        // `send_keys()` fail at once instead of waiting for a person
+        // (wptrunner's vendor files set the flag for what they automate).
+        b"window.test_driver_internal.in_automation = true;
+"
+        .to_vec()
     } else {
         let host = crate::wpt::WptHost {
             root: root.to_path_buf(),
@@ -379,12 +391,45 @@ enum ImageState {
     NoPixels,
 }
 
-/// The view host of a WPT window: networking, images and fonts (no layout).
+/// The viewport of WPT windows (wptrunner's default window size).
+pub(crate) const VIEWPORT: (f32, f32) = (800.0, 600.0);
+
+/// Ahem (`fonts/Ahem.ttf` of the checkout), read once per process.
+fn ahem(root: &Path) -> &'static [u8] {
+    static AHEM: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    AHEM.get_or_init(|| std::fs::read(root.join("fonts").join("Ahem.ttf")).unwrap_or_default())
+}
+
+/// What the layout engine was given of the page's stylesheets.
+#[derive(Debug, Default)]
+struct Sheets {
+    /// The DOM version they were last synchronized with.
+    version: Option<u64>,
+    /// The URL loaded for each `<link rel=stylesheet>`.
+    links: HashMap<NodeId, String>,
+    /// `<style>` texts whose `@import`s / `@font-face` rules were handled.
+    styles: std::collections::HashSet<String>,
+}
+
+/// An `@font-face` rule with the URL its sources resolve against.
+type Face = (
+    rustomium_style::stylesheet::FontFaceRule,
+    rustomium_url::Url,
+);
+
+/// The view host of a WPT window: networking, images, fonts, and style and
+/// layout queries (see the module docs).
 #[derive(Debug)]
 pub(crate) struct WptView {
     root: PathBuf,
     url: String,
     fonts: Rc<RefCell<FontContext>>,
+    layout: rustomium_renderer::LayoutHost,
+    sheets: RefCell<Sheets>,
+    /// The page's script environment (its windows: frame documents).
+    env: RefCell<std::rc::Weak<rustomium_bindings::Env>>,
+    /// The documents of the page's frames (their sheets load too).
+    frame_docs: RefCell<Vec<NodeId>>,
     images: RefCell<HashMap<NodeId, ImageState>>,
     /// The URL (and crossorigin attribute) each `<img>` was last loaded
     /// for.
@@ -400,10 +445,20 @@ pub(crate) struct WptView {
 
 impl WptView {
     pub(crate) fn new(root: &Path, url: &str) -> WptView {
+        let mut fonts = FontContext::bundled_only();
+        let ahem = ahem(root);
+        if !ahem.is_empty() {
+            let _ = fonts.register_font(ahem);
+        }
+        let fonts = Rc::new(RefCell::new(fonts));
         WptView {
             root: root.to_path_buf(),
             url: url.to_owned(),
-            fonts: Rc::new(RefCell::new(FontContext::bundled_only())),
+            layout: rustomium_renderer::LayoutHost::new(fonts.clone(), VIEWPORT.0, VIEWPORT.1),
+            sheets: RefCell::default(),
+            env: RefCell::default(),
+            frame_docs: RefCell::default(),
+            fonts,
             images: RefCell::default(),
             seen: RefCell::default(),
             net: RefCell::default(),
@@ -538,6 +593,39 @@ impl WptView {
         any
     }
 
+    /// Lets layout queries see the page's frame documents.
+    pub(crate) fn set_env(&self, env: &Rc<rustomium_bindings::Env>) {
+        *self.env.borrow_mut() = Rc::downgrade(env);
+    }
+
+    /// Advances the document's animations to the page's time and
+    /// dispatches their events (as the renderer does each frame).
+    pub(crate) fn tick_animations(&self, page: &mut Page) {
+        let now = page.time();
+        let events = page.with_dom(|dom, document| {
+            self.sync(dom, document);
+            self.layout.tick_animations(dom, document, now)
+        });
+        for (target, pseudo, ty, name, elapsed) in events {
+            use rustomium_script::InitValue;
+            page.call_hook(
+                "animationEvent",
+                &[
+                    InitValue::Str(ty.to_owned()),
+                    InitValue::Node(Some(target)),
+                    InitValue::Str(name),
+                    InitValue::Number(elapsed),
+                    InitValue::Str(pseudo.to_owned()),
+                ],
+            );
+        }
+    }
+
+    /// When the document's animations need their next frame (page clock).
+    pub(crate) fn animation_deadline(&self) -> Option<f64> {
+        self.layout.animation_deadline()
+    }
+
     /// Whether requests are waiting for a service worker's answer.
     pub(crate) fn waiting(&self) -> bool {
         self.pending.get() > 0
@@ -587,7 +675,9 @@ impl WptView {
         for (node, src, cors) in wanted {
             let Some((url, raw)) = src else {
                 self.seen.borrow_mut().remove(&node);
-                self.images.borrow_mut().remove(&node);
+                if self.images.borrow_mut().remove(&node).is_some() {
+                    self.layout.set_broken_image(node);
+                }
                 self.raw.borrow_mut().remove(&node);
                 continue;
             };
@@ -599,14 +689,215 @@ impl WptView {
             self.seen.borrow_mut().insert(node, key);
             self.raw.borrow_mut().insert(node, raw);
             let state = self.load_image(&url, cors.as_deref());
-            let ty = match state {
-                ImageState::Loaded(..) | ImageState::NoPixels => "load",
-                ImageState::Broken => "error",
+            let ty = match &state {
+                ImageState::Loaded(image, w, h, _) => {
+                    self.layout
+                        .set_image(node, image.clone(), *w as f32, *h as f32, None);
+                    "load"
+                }
+                ImageState::NoPixels => "load",
+                ImageState::Broken => {
+                    self.layout.set_broken_image(node);
+                    "error"
+                }
             };
             self.images.borrow_mut().insert(node, state);
             events.push((node, ty));
         }
         events
+    }
+
+    /// Gives the layout engine the stylesheets of `<link rel=stylesheet>`
+    /// elements (with their `@import`s) and the `@import`s of `<style>`
+    /// elements, and registers their `@font-face` faces, when the DOM
+    /// changed since the last query (as the renderer's loader would have
+    /// by the time a script runs: the checkout answers at once).
+    fn sync(&self, dom: &Dom, document: NodeId) {
+        // Frame documents get engines of their own (as the renderer's
+        // `Document::sync_frames`).
+        if let Some(env) = self.env.borrow().upgrade()
+            && let Ok(windows) = env.windows.try_borrow()
+        {
+            let frames: Vec<(NodeId, NodeId)> = windows
+                .iter()
+                .filter_map(|w| Some((w.frame?, w.document.get()?)))
+                .filter(|&(_, d)| dom.contains(d))
+                .collect();
+            self.layout.set_frames(frames.clone());
+            *self.frame_docs.borrow_mut() = frames.into_iter().map(|(_, d)| d).collect();
+        }
+        let mut sheets = self.sheets.borrow_mut();
+        if sheets.version == Some(dom.version()) {
+            return;
+        }
+        sheets.version = Some(dom.version());
+        let mut faces = Vec::new();
+        let docs: Vec<NodeId> = std::iter::once(document)
+            .chain(self.frame_docs.borrow().iter().copied())
+            .collect();
+        for doc in docs {
+            let url = dom
+                .document_data(doc)
+                .and_then(|d| d.url.as_deref().or(d.fallback_base_url.as_deref()))
+                .filter(|_| doc != document)
+                .unwrap_or(&self.url)
+                .to_owned();
+            self.sync_document(dom, doc, &url, &mut sheets, &mut faces);
+        }
+        drop(sheets);
+        self.register_faces(&faces);
+    }
+
+    /// [`WptView::sync`] for one document whose URL is `url`.
+    fn sync_document(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        url: &str,
+        sheets: &mut Sheets,
+        faces: &mut Vec<Face>,
+    ) {
+        let mut base = url.to_owned();
+        let mut base_set = false;
+        for n in dom.descendants(document) {
+            let Some(e) = dom.element(n) else { continue };
+            let html = e.namespace == Some(Namespace::Html);
+            if !html && e.namespace != Some(Namespace::Svg) {
+                continue;
+            }
+            match &*e.local_name {
+                "base" if html && !base_set => {
+                    if let Some(u) = e.attribute("href").and_then(|h| join(url, h.trim())) {
+                        base_set = true;
+                        base = u;
+                    }
+                }
+                "link" if html => {
+                    let rel = e.attribute("rel").unwrap_or("");
+                    let has = |t: &str| {
+                        rel.split_ascii_whitespace()
+                            .any(|r| r.eq_ignore_ascii_case(t))
+                    };
+                    let href = e.attribute("href").map(str::trim).unwrap_or("");
+                    let url = (has("stylesheet") && !has("alternate") && !href.is_empty())
+                        .then(|| join(&base, href))
+                        .flatten();
+                    let Some(url) = url else {
+                        if sheets.links.remove(&n).is_some() {
+                            self.layout.remove_external_stylesheet(n);
+                        }
+                        continue;
+                    };
+                    if sheets.links.get(&n) == Some(&url) {
+                        continue;
+                    }
+                    sheets.links.insert(n, url.clone());
+                    match self.load_sheet(&url, None, 0, faces) {
+                        Some(sheet) => self.layout.set_external_stylesheet(n, Arc::new(sheet)),
+                        None => self.layout.remove_external_stylesheet(n),
+                    }
+                }
+                "style" => {
+                    if let Some(t) = e.attribute_ns(None, "type")
+                        && !t.is_empty()
+                        && !t.eq_ignore_ascii_case("text/css")
+                    {
+                        continue;
+                    }
+                    // The text the stylist reads for the element.
+                    let text: String = dom
+                        .children(n)
+                        .filter_map(|c| {
+                            dom.character_data(c)
+                                .filter(|_| matches!(dom.data(c), NodeData::Text(_)))
+                        })
+                        .collect();
+                    if sheets.styles.contains(&text) {
+                        continue;
+                    }
+                    let lower = text.to_ascii_lowercase();
+                    if !lower.contains("@import") && !lower.contains("@font-face") {
+                        continue;
+                    }
+                    sheets.styles.insert(text.clone());
+                    if let Some(sheet) = self.load_sheet(&base, Some(&text), 0, faces) {
+                        self.layout.set_style_element_sheet(&text, Arc::new(sheet));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Registers `@font-face` faces found in the page's sheets.
+    fn register_faces(&self, faces: &[Face]) {
+        if !faces.is_empty() {
+            let mut fonts = self.fonts.borrow_mut();
+            let fetch = |u: &rustomium_url::Url| {
+                serve(&self.root, &u.href())
+                    .filter(|s| s.status == 200)
+                    .map(|s| s.body)
+            };
+            for (face, base) in faces {
+                crate::reftest::register_font_face(
+                    &mut fonts,
+                    face,
+                    base,
+                    &fetch,
+                    ahem(&self.root),
+                );
+            }
+            drop(fonts);
+            self.layout.fonts_changed();
+        }
+    }
+
+    /// Parses the stylesheet at `url` (or `text`, an inline sheet with
+    /// base `url`) and attaches its `@import`s; collects its `@font-face`
+    /// rules with the URL their sources resolve against.
+    fn load_sheet(
+        &self,
+        url: &str,
+        text: Option<&str>,
+        depth: u32,
+        faces: &mut Vec<Face>,
+    ) -> Option<rustomium_style::stylesheet::Stylesheet> {
+        use rustomium_style::stylesheet::{Origin, Stylesheet};
+        let owned;
+        let text = match text {
+            Some(t) => t,
+            None => {
+                let served = serve(&self.root, url).filter(|s| (200..300).contains(&s.status))?;
+                let ct = served.content_type().to_ascii_lowercase();
+                let charset = ct
+                    .split(';')
+                    .find_map(|p| p.trim().strip_prefix("charset=").map(str::to_owned));
+                owned = rustomium_renderer::encoding::decode_stylesheet(
+                    &served.body,
+                    charset.as_deref().map(|c| c.trim_matches(['"', '\''])),
+                    Some(encoding_rs::UTF_8),
+                );
+                &owned
+            }
+        };
+        let base = rustomium_url::Url::parse(url).ok()?;
+        let mut sheet = Stylesheet::parse(text, Origin::Author, Some(url));
+        if depth < 8 {
+            let imports: Vec<(usize, String)> = sheet
+                .imports
+                .iter()
+                .enumerate()
+                .filter(|(_, i)| i.supports)
+                .filter_map(|(index, i)| Some((index, base.join(i.url.trim()).ok()?.href())))
+                .collect();
+            for (index, u) in imports {
+                if let Some(child) = self.load_sheet(&u, None, depth + 1, faces) {
+                    sheet.set_import(index, Arc::new(child));
+                }
+            }
+        }
+        faces.extend(sheet.font_faces.iter().map(|f| (f.clone(), base.clone())));
+        Some(sheet)
     }
 
     fn load_image(&self, url: &str, cors: Option<&str>) -> ImageState {
@@ -652,6 +943,109 @@ fn join(base: &str, rel: &str) -> Option<String> {
 }
 
 impl ViewHost for WptView {
+    fn viewport(&self) -> rustomium_script::ViewportInfo {
+        self.layout.viewport()
+    }
+
+    fn scroll_offset(&self) -> (f64, f64) {
+        self.layout.scroll_offset()
+    }
+
+    fn scroll_to(&self, dom: &Dom, document: NodeId, x: f64, y: f64) {
+        self.sync(dom, document);
+        self.layout.scroll_to(dom, document, x, y);
+    }
+
+    fn scroll_element(&self, dom: &Dom, document: NodeId, node: NodeId, x: f64, y: f64) {
+        self.sync(dom, document);
+        self.layout.scroll_element(dom, document, node, x, y);
+    }
+
+    fn document_size(&self, dom: &Dom, document: NodeId) -> (f64, f64) {
+        self.sync(dom, document);
+        self.layout.document_size(dom, document)
+    }
+
+    fn element_metrics(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+    ) -> Option<rustomium_script::ElementMetrics> {
+        self.sync(dom, document);
+        self.layout.element_metrics(dom, document, node)
+    }
+
+    fn hit_test(&self, dom: &Dom, document: NodeId, x: f64, y: f64) -> Option<NodeId> {
+        self.sync(dom, document);
+        self.layout.hit_test(dom, document, x, y)
+    }
+
+    fn computed_style(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+        pseudo: Option<&str>,
+    ) -> Vec<(String, String)> {
+        self.sync(dom, document);
+        self.layout.computed_style(dom, document, node, pseudo)
+    }
+
+    fn computed_style_without_layout(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+        pseudo: Option<&str>,
+    ) -> Vec<(String, String)> {
+        self.sync(dom, document);
+        self.layout
+            .computed_style_without_layout(dom, document, node, pseudo)
+    }
+
+    fn computed_style_property(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+        pseudo: Option<&str>,
+        name: &str,
+        layout: bool,
+    ) -> Option<String> {
+        self.sync(dom, document);
+        self.layout
+            .computed_style_property(dom, document, node, pseudo, name, layout)
+    }
+
+    fn caret_position(&self, dom: &Dom, document: NodeId, x: f64, y: f64) -> Option<(NodeId, u32)> {
+        self.sync(dom, document);
+        self.layout.caret_position(dom, document, x, y)
+    }
+
+    fn range_rects(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        range: &rustomium_dom::RangeBounds,
+    ) -> Vec<rustomium_script::RectF> {
+        self.sync(dom, document);
+        self.layout.range_rects(dom, document, range)
+    }
+
+    fn selection_text(&self, dom: &Dom, document: NodeId) -> Option<String> {
+        self.sync(dom, document);
+        self.layout.selection_text(dom, document)
+    }
+
+    fn set_script_animation(&self, spec: rustomium_bindings::compat::ScriptAnimationSpec) {
+        self.layout.set_script_animation(spec);
+    }
+
+    fn remove_script_animation(&self, id: u64) {
+        self.layout.remove_script_animation(id);
+    }
+
     fn net_request(&self, id: u64, request: NetRequest) -> bool {
         self.net.borrow_mut().push((id, request));
         true
@@ -700,7 +1094,9 @@ impl ViewHost for WptView {
         self.fonts
             .borrow_mut()
             .register_web_font(data, &WebFontFace::new(family))
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        self.layout.fonts_changed();
+        Ok(())
     }
 }
 

@@ -365,6 +365,12 @@ impl Host for WptHost {
         {
             return FetchResponse::Ready(REPORTER.to_owned());
         }
+        // The runner's own testdriver vendor file (see `wpt_serve::serve`).
+        if path.ends_with("/resources/testdriver-vendor.js")
+            && let Some(s) = crate::wpt_serve::serve(&self.root, url)
+        {
+            return FetchResponse::Ready(String::from_utf8_lossy(&s.body).into_owned());
+        }
         match self
             .path_for(url)
             .and_then(|p| std::fs::read_to_string(p).ok())
@@ -844,6 +850,7 @@ fn run_test(root: &Path, job: &Job) -> Vec<(String, Outcome)> {
         console_to_stderr: std::env::var_os("WPT_LOG").is_some(),
         view: Some(view_host),
     });
+    view.set_env(page.env());
     // `<meta name=timeout content=long>` (WPT's long timeout: 6x).
     let long = is_long(&job.html);
     page.set_step_limit(Some(if long { STEP_BUDGET * 6 } else { STEP_BUDGET }));
@@ -920,11 +927,10 @@ fn run_test(root: &Path, job: &Job) -> Vec<(String, Outcome)> {
         }
     };
     check(&page);
-    drive(&mut page, &view, 120_000.0, &mut check);
+    let console = drive(&mut page, &view, 120_000.0, &mut check);
     if let Some(c) = &checker {
         crate::stylecheck::record(&job.id, c, 0, Vec::new());
     }
-    let console = page.take_console();
     rustomium_bindings::storage::set_backend(page.env(), None);
     let results = console
         .iter()
@@ -1239,25 +1245,35 @@ fn retry_regressions(run: &report::Run<'_>, jobs: &[Job], results: &mut [FileRes
     eprintln!("xtask: retries: {recovered} recovered, {still} still failing");
 }
 
+/// Virtual time between animation frames, in ms.
+const FRAME_MS: f64 = 16.0;
+
 /// Runs a loaded page's event loop on virtual time (as
 /// [`Page::run_virtual`] does), delivering the view host's network
 /// responses and image events whenever the page is idle; the window `load`
 /// event is released after the first round (the images found at parse
-/// time have loaded by then). `after_round` runs after each round.
+/// time have loaded by then). Running CSS animations and transitions get
+/// animation frames (every 16 ms of virtual time), as do
+/// `requestAnimationFrame` callbacks, while nothing else is
+/// due (until the harness reported its results). `after_round` runs after
+/// each round. Returns the console messages.
 fn drive(
     page: &mut Page,
     view: &crate::wpt_serve::WptView,
     max_ms: f64,
     after_round: &mut dyn FnMut(&Page),
-) {
+) -> Vec<rustomium_bindings::ConsoleMessage> {
     let mut released = false;
+    let mut console = Vec::new();
     loop {
         let now = page.time();
         page.run_virtual(now);
         if page.is_halted() {
-            return;
+            console.extend(page.take_console());
+            return console;
         }
         after_round(page);
+        view.tick_animations(page);
         let delivered = view.pump(page);
         if !released {
             released = true;
@@ -1272,9 +1288,33 @@ fn drive(
             std::thread::sleep(std::time::Duration::from_millis(1));
             continue;
         }
-        match page.next_timer_due() {
-            Some(t) if t <= max_ms => page.set_time(t),
-            _ => return,
+        // The next animation frame: `requestAnimationFrame` callbacks and
+        // running animations get one every 16 ms.
+        let frame = if page.has_animation_frame_callbacks() {
+            Some(now + FRAME_MS)
+        } else {
+            view.animation_deadline()
+                .filter(|t| t.is_finite())
+                .map(|t| t.max(now + FRAME_MS))
+        };
+        let timer = page.next_timer_due();
+        // Animation frames are only run until the harness reported (pages
+        // that animate forever would otherwise run to `max_ms`).
+        console.extend(page.take_console());
+        let reported = console
+            .iter()
+            .any(|m| m.text.starts_with("__WPT_RESULTS__"));
+        let frame = frame.filter(|_| !reported);
+        match (timer, frame) {
+            (Some(t), f) if t <= max_ms && f.is_none_or(|f| t < f) => page.set_time(t.max(now)),
+            (_, Some(f)) if f <= max_ms => {
+                page.run_animation_frame(f);
+                view.tick_animations(page);
+            }
+            _ => {
+                console.extend(page.take_console());
+                return console;
+            }
         }
     }
 }
