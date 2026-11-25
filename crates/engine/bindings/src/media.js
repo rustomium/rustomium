@@ -798,7 +798,7 @@
     fs.exit = own(DP, 'exitFullscreen', fs.exit);
     fs.element = own(DP, 'fullscreenElement', fs.element);
     if (!fs.request || !fs.exit || !fs.element) return;
-    const doc = G.document;
+    const doc = el.ownerDocument || G.document;
     const current = fs.element.get.call(doc);
     const p = current === el ? fs.exit.value.call(doc) : fs.request.value.call(el);
     if (p && typeof p.catch === 'function') p.catch(() => {});

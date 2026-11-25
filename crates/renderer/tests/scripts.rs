@@ -284,6 +284,125 @@ fn clicks_reach_handlers_and_repaint() {
     let _ = r.shutdown();
 }
 
+/// A trusted click at `(x, y)`: move, press, release, click.
+fn click_at(r: &RendererHandle, x: f32, y: f32) {
+    let mods = ClickModifiers::default();
+    r.send(ToRenderer::PointerMove(Some((x, y))));
+    for down in [true, false] {
+        r.send(ToRenderer::MouseButton {
+            down,
+            x,
+            y,
+            button: MouseButton::Primary,
+            modifiers: mods,
+        });
+    }
+    r.send(ToRenderer::Click {
+        x,
+        y,
+        button: MouseButton::Primary,
+        modifiers: mods,
+    });
+}
+
+#[test]
+fn clicks_and_keys_reach_the_box_painted_on_top() {
+    // A `z-index: 1` player early in the tree under a later, absolutely
+    // positioned app shell (YouTube's watch page): hit testing follows the
+    // painting order, so the click reaches the player's button (not the
+    // shell's placeholder) and focuses the player for its keys.
+    let r = renderer(true);
+    let out = load(&r, &page_url("stacked-player.html"));
+    assert_eq!(out.title, "stacked");
+    click_at(&r, 200.0, 150.0);
+    let (msgs, _) = wait_for(
+        &r,
+        Duration::from_secs(10),
+        |m| matches!(m, FromRenderer::Title(t) if t.starts_with("play") || t.contains("placeholder")),
+    );
+    assert_eq!(title_of(&msgs).as_deref(), Some("play:true"));
+    r.send(ToRenderer::Key {
+        down: true,
+        key: "k".into(),
+        code: "KeyK".into(),
+        text: Some("k".into()),
+        modifiers: ClickModifiers::default(),
+        repeat: false,
+    });
+    let (msgs, _) = wait_for(
+        &r,
+        Duration::from_secs(10),
+        |m| matches!(m, FromRenderer::Title(t) if t.contains("key")),
+    );
+    assert_eq!(title_of(&msgs).as_deref(), Some("play:true key:k:true"));
+    let _ = r.shutdown();
+}
+
+#[test]
+fn queued_press_release_and_click_run_before_page_timers() {
+    // The press handler is slow and starts a timer that the release
+    // cancels (long-press detection): input queued together must all be
+    // handled before the page's timers run.
+    let r = renderer(true);
+    let out = load(&r, &page_url("press-timers.html"));
+    assert_eq!(out.title, "press");
+    r.send(ToRenderer::Key {
+        down: true,
+        key: "x".into(),
+        code: "KeyX".into(),
+        text: Some("x".into()),
+        modifiers: ClickModifiers::default(),
+        repeat: false,
+    });
+    click_at(&r, 100.0, 100.0);
+    let (msgs, _) = wait_for(
+        &r,
+        Duration::from_secs(10),
+        |m| matches!(m, FromRenderer::Title(t) if t.contains("click")),
+    );
+    assert_eq!(title_of(&msgs).as_deref(), Some("down,up,click"));
+    let _ = r.shutdown();
+}
+
+#[test]
+fn scroll_containers_scroll_by_wheel_and_script() {
+    // A fixed dialog as tall as the viewport whose content box scrolls:
+    // the button below the fold is reached by scrolling the content.
+    let r = renderer(true);
+    let out = load(&r, &page_url("scroll-dialog.html"));
+    assert_eq!(out.title, "ready 50 380 940 560");
+    for _ in 0..2 {
+        r.send(ToRenderer::Wheel {
+            x: 300.0,
+            y: 300.0,
+            dx: 0.0,
+            dy: 250.0,
+            modifiers: ClickModifiers::default(),
+        });
+    }
+    let (_, frame) = wait_for(&r, Duration::from_secs(3), |_| false);
+    let frame = frame.expect("the scroll repaints");
+    assert!(
+        frame
+            .scroll_regions
+            .iter()
+            .any(|r| r.contains(rustomium_gfx::Point::new(300.0, 300.0))),
+        "the scrollport is a scroll region (the browser leaves the page alone): {:?}",
+        frame.scroll_regions
+    );
+    click_at(&r, 150.0, 580.0);
+    let (msgs, _) = wait_for(
+        &r,
+        Duration::from_secs(10),
+        |m| matches!(m, FromRenderer::Title(t) if t.starts_with("accepted")),
+    );
+    assert_eq!(
+        title_of(&msgs).as_deref(),
+        Some("accepted after scroll top=380 max=380")
+    );
+    let _ = r.shutdown();
+}
+
 #[test]
 fn navigation_scroll_and_popups_from_script() {
     let r = renderer(true);

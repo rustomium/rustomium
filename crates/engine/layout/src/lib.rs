@@ -18,6 +18,8 @@
 //!    [`FragmentTree::border_boxes`] / [`FragmentTree::bounding_box`], the
 //!    scrollable [`FragmentTree::document_size`], and a text
 //!    [`FragmentTree::dump`] for golden tests.
+//! 4. [`apply_scroll_offsets`] scrolls the contents of scroll containers
+//!    (`overflow: auto` boxes and the like) after layout.
 //!
 //! Supported: block layout with margin collapsing and clearance (CSS 2
 //! §8.3.1, §9.5.2, §10.3, §10.6), min/max sizes and `box-sizing`, floats,
@@ -41,7 +43,7 @@
 //!
 //! Not yet: subgrid (laid out as `none`), 3D rendering of transforms
 //! (flattened to 2D), `writing-mode`,
-//! scrolling of inner boxes, `position: sticky` offsets, inline boxes as
+//! `position: sticky` offsets, inline boxes as
 //! containing blocks for absolutely positioned descendants, fragmentation.
 //!
 //! Robustness: layout never panics on malformed input, box nesting is
@@ -60,11 +62,13 @@ mod fonts;
 mod fragment;
 mod geom;
 mod grid;
+mod hit;
 mod incremental;
 mod inline;
 mod intrinsic;
 mod positioned;
 mod replaced;
+mod scroll;
 mod sizing;
 mod table;
 pub mod testing;
@@ -89,6 +93,9 @@ pub use fragment::{
 pub use geom::{Edges, Point, Rect, Size};
 pub use incremental::{IncrementalStats, LayoutCache};
 pub use replaced::IMAGE_PLACEHOLDER;
+pub use scroll::{
+    ScrollContainer, WHEEL_MIN_OVERFLOW, apply_scroll_offsets, max_scroll, scroll_containers,
+};
 
 use block::{Cb, offset_pending};
 use context::LayoutContext;
@@ -224,6 +231,7 @@ fn layout_with_context(ctx: &mut LayoutContext<'_>, dom: &Dom, viewport: Size) -
         transform: None,
         borders_collapsed: false,
         collapsed_borders: None,
+        scroll_offset: Point::ZERO,
     };
     let mut canvas_background = Rgba::TRANSPARENT;
     if let Some(root) = tree.root() {
@@ -307,7 +315,7 @@ pub fn refresh_document_size(tree: &mut FragmentTree) {
 /// skipping content clipped by `overflow` boxes. Transformed boxes count
 /// with their transformed bounding box (`acc` maps untransformed document
 /// coordinates to the final ones).
-fn scroll_extent(
+pub(crate) fn scroll_extent(
     f: &Fragment,
     origin: Point,
     acc: &transform::Affine,

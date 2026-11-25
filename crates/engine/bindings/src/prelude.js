@@ -183,15 +183,23 @@
     const m = N.metrics(this);
     return m && !m.inline ? Math.round(m.scroll[1]) : 0;
   });
+  // Scroll containers (overflow other than visible/clip) scroll their
+  // contents; other elements stay at 0.
+  function elementScroll(el) {
+    const m = N.metrics(el);
+    return m && !m.inline && m.scrollPos ? m.scrollPos : [0, 0];
+  }
   getter(EP, 'scrollTop', function () {
-    return scrollingRoot(this) ? scroll()[1] : 0;
+    return scrollingRoot(this) ? scroll()[1] : elementScroll(this)[1];
   }, function (v) {
     if (scrollingRoot(this)) N.scrollTo(scroll()[0], +v || 0);
+    else N.scrollElement(this, elementScroll(this)[0], +v || 0);
   });
   getter(EP, 'scrollLeft', function () {
-    return scrollingRoot(this) ? scroll()[0] : 0;
+    return scrollingRoot(this) ? scroll()[0] : elementScroll(this)[0];
   }, function (v) {
     if (scrollingRoot(this)) N.scrollTo(+v || 0, scroll()[1]);
+    else N.scrollElement(this, +v || 0, elementScroll(this)[1]);
   });
 
   function scrollArgs(args, base) {
@@ -217,18 +225,48 @@
   for (const name of ['scrollTo', 'scroll']) {
     method(EP, name, function (...args) {
       if (scrollingRoot(this)) windowScrollTo(...args);
+      else {
+        const [x, y] = scrollArgs(args, elementScroll(this));
+        N.scrollElement(this, x, y);
+      }
     });
   }
   method(EP, 'scrollBy', function (...args) {
     if (scrollingRoot(this)) windowScrollBy(...args);
+    else {
+      const [dx, dy] = scrollArgs(args, [0, 0]);
+      const [x, y] = elementScroll(this);
+      N.scrollElement(this, x + dx, y + dy);
+    }
   });
   method(EP, 'scrollIntoView', function scrollIntoView(arg) {
-    const m = N.metrics(this);
+    let m = N.metrics(this);
     if (!m || m.boxes.length === 0) return;
-    const u = union(m.boxes);
+    let u = union(m.boxes);
     let block = 'start';
     if (arg === false) block = 'end';
     else if (arg && typeof arg === 'object' && arg.block) block = String(arg.block);
+    // Scroll containers on the way up first, innermost first.
+    for (let a = this.parentElement; a; a = a.parentElement) {
+      if (scrollingRoot(a)) break;
+      const am = N.metrics(a);
+      if (!am || am.inline || !am.padding || !am.scrollPos) continue;
+      const port = am.padding;
+      if (am.scroll[1] <= port[3] + 0.5) continue;
+      const top = u[1] - port[1];
+      const ph = port[3];
+      let to = am.scrollPos[1] + top;
+      if (block === 'end') to = am.scrollPos[1] + top + u[3] - ph;
+      else if (block === 'center') to = am.scrollPos[1] + top + u[3] / 2 - ph / 2;
+      else if (block === 'nearest') {
+        if (top >= 0 && top + u[3] <= ph) continue;
+        to = top < 0 ? am.scrollPos[1] + top : am.scrollPos[1] + top + u[3] - ph;
+      }
+      N.scrollElement(a, am.scrollPos[0], to);
+      m = N.metrics(this);
+      if (!m || m.boxes.length === 0) return;
+      u = union(m.boxes);
+    }
     const vh = N.viewport()[1];
     const [sx, sy] = scroll();
     let y = u[1];

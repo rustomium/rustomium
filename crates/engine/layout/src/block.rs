@@ -234,6 +234,7 @@ pub(crate) fn new_box_fragment(
         transform: None,
         borders_collapsed: false,
         collapsed_borders: None,
+        scroll_offset: Point::ZERO,
     }
 }
 

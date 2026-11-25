@@ -603,6 +603,37 @@ fn hit_testing_finds_deepest_node() {
 }
 
 #[test]
+fn hit_testing_follows_painting_order() {
+    // A `z-index: 1` box early in the tree is painted above a later
+    // `position: absolute; z-index: auto` box covering it (the shape of
+    // YouTube's player skeleton over the app shell): the click goes to what
+    // is painted on top, not to the later sibling.
+    let d = run(
+        r#"<div id=player style="position: relative; z-index: 1; height: 100px">
+             <div id=button style="position: absolute; left: 10px; top: 10px; width: 50px; height: 50px"></div>
+           </div>
+           <div id=app style="position: absolute; left: 0; top: 0; width: 800px; height: 300px">
+             <div id=shell style="height: 300px"></div>
+           </div>
+           <div id=low style="position: absolute; z-index: -1; left: 0; top: 400px; width: 100px; height: 100px"></div>
+           <div id=flow style="margin-top: 280px; height: 200px"></div>
+           <div id=top style="position: absolute; z-index: 5; left: 300px; top: 0; width: 50px; height: 50px"></div>
+           <div id=mid style="position: absolute; z-index: 2; left: 300px; top: 0; width: 50px; height: 50px"></div>"#,
+        RESET,
+    );
+    let at = |x: f32, y: f32| d.tree.hit_test(Point::new(x, y)).map(|h| h.node);
+    assert_eq!(at(20.0, 20.0), Some(d.node("button")));
+    assert_eq!(at(100.0, 50.0), Some(d.node("player")));
+    // Outside the player, the app shell (z-index: auto, later) is on top.
+    assert_eq!(at(100.0, 200.0), Some(d.node("shell")));
+    // Higher z-index wins regardless of tree order.
+    assert_eq!(at(310.0, 10.0), Some(d.node("top")));
+    // Negative z-index is painted below in-flow blocks.
+    assert_eq!(at(50.0, 450.0), Some(d.node("flow")));
+    assert_eq!(at(50.0, 395.0), Some(d.node("flow")));
+}
+
+#[test]
 fn display_none_contents_and_lists() {
     let d = run(
         r#"<div id=n style="display:none">x</div><div style="display: contents"><p id=p>in contents</p></div>

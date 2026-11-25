@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>dialog</title>
+<style>
+html, body { margin: 0; }
+/* A fixed dialog sized to the viewport whose content scrolls (as consent
+   dialogs are): the buttons are only reachable by scrolling #content. */
+#dialog { position: fixed; left: 100px; top: 0; width: 400px; max-height: 100vh;
+  box-sizing: border-box; display: flex; flex-direction: column; background: white; }
+#content { overflow-y: auto; height: 560px; }
+.text { height: 900px; background: linear-gradient(#eee, #999); }
+#accept { display: block; width: 200px; height: 40px; }
+</style>
+</head>
+<body>
+<div id="dialog">
+  <div style="height: 40px">Before you continue</div>
+  <div id="content">
+    <div class="text"></div>
+    <button id="accept">Accept</button>
+  </div>
+</div>
+<script>
+  var content = document.getElementById('content');
+  var scrolls = 0;
+  content.addEventListener('scroll', function () { scrolls++; });
+  document.getElementById('accept').addEventListener('click', function () {
+    document.title = 'accepted after ' + (scrolls > 0 ? 'scroll' : 'nothing') + ' top=' + content.scrollTop +
+      ' max=' + (content.scrollHeight - content.clientHeight);
+  });
+  // Script scrolling: scrollTop and scrollTo clamp to the overflow.
+  content.scrollTop = 50;
+  var a = content.scrollTop;
+  content.scrollTo(0, 100000);
+  var b = content.scrollTop;
+  content.scrollTop = 0;
+  document.title = 'ready ' + a + ' ' + b + ' ' + content.scrollHeight + ' ' + content.clientHeight;
+</script>
+</body>
+</html>

@@ -58,6 +58,8 @@ pub struct ElementMetrics {
     /// Size of the scrollable overflow measured from the padding box
     /// origin (at least the padding box size).
     pub scroll_size: (f64, f64),
+    /// The scroll offset of a scroll container (`scrollLeft`, `scrollTop`).
+    pub scroll_offset: (f64, f64),
     /// The `offsetParent` (CSSOM View), if any.
     pub offset_parent: Option<NodeId>,
     /// Whether the element is `position: fixed`.
@@ -160,6 +162,9 @@ pub trait ViewHost: std::fmt::Debug {
     }
     /// Scrolls the document (the host clamps to the scrollable area).
     fn scroll_to(&self, _dom: &Dom, _document: NodeId, _x: f64, _y: f64) {}
+    /// Scrolls the scroll container `node` (`element.scrollTop = …`; the
+    /// host clamps to its scrollable overflow; no effect on other boxes).
+    fn scroll_element(&self, _dom: &Dom, _document: NodeId, _node: NodeId, _x: f64, _y: f64) {}
     /// The scrollable size of the document (forces layout).
     fn document_size(&self, _dom: &Dom, _document: NodeId) -> (f64, f64) {
         let v = self.viewport();
@@ -509,6 +514,23 @@ fn n_scroll_to(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Undefined)
 }
 
+/// `N.scrollElement(el, x, y)`: scrolls a scroll container.
+fn n_scroll_element(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(node) = node_arg(vm, &c.arg(0)) else {
+        return Ok(Value::Undefined);
+    };
+    let x = num(vm, &c.arg(1))?;
+    let y = num(vm, &c.arg(2))?;
+    if let (Some(h), Some(doc)) = (host(vm), document(vm)) {
+        let env = env(vm);
+        let dom = env.dom.borrow();
+        if dom.contains(node) && dom.is_connected(node) && dom.node_document(node) == doc {
+            h.scroll_element(&dom, doc, node, x, y);
+        }
+    }
+    Ok(Value::Undefined)
+}
+
 fn n_document_size(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
     let size = match (host(vm), document(vm)) {
         (Some(h), Some(doc)) => {
@@ -553,6 +575,8 @@ fn n_metrics(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     set(vm, o, "padding", padding);
     let scroll = numbers(vm, &[m.scroll_size.0, m.scroll_size.1]);
     set(vm, o, "scroll", scroll);
+    let pos = numbers(vm, &[m.scroll_offset.0, m.scroll_offset.1]);
+    set(vm, o, "scrollPos", pos);
     let parent = match m.offset_parent {
         Some(p) => crate::wrap(vm, p),
         None => Value::Null,
@@ -1367,6 +1391,7 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("viewport", 0, n_viewport),
     ("scroll", 0, n_scroll),
     ("scrollTo", 2, n_scroll_to),
+    ("scrollElement", 3, n_scroll_element),
     ("docSize", 0, n_document_size),
     ("metrics", 1, n_metrics),
     ("hit", 2, n_hit),

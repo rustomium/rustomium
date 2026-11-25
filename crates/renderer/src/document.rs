@@ -653,6 +653,9 @@ impl Document {
         {
             self.dirty = true;
         }
+        if std::mem::take(&mut self.outbox.borrow_mut().element_scrolled) {
+            self.dirty = true;
+        }
         if std::mem::take(&mut self.outbox.borrow_mut().fonts_changed) {
             self.dirty = true;
             self.with_page(|p| p.invalidate_layout());
@@ -1850,6 +1853,43 @@ impl Document {
             self.dirty = true;
         }
         consumed
+    }
+
+    /// Whether the document point is over the scrollport of a scroll
+    /// container the browser treats as a scroll region (it does not scroll
+    /// the page there; see [`crate::engine::scroll_regions`]).
+    pub(crate) fn in_scroll_region(&self, x: f32, y: f32) -> bool {
+        let Some((dom, document)) = self.dom() else {
+            return false;
+        };
+        let mut engine = self.engine.borrow_mut();
+        let tree = engine.ensure_layout(&dom, document);
+        crate::engine::scroll_regions(tree).any(|r| r.contains(rustomium_layout::Point::new(x, y)))
+    }
+
+    /// Scrolls the innermost scroll container under the document point
+    /// that contains `target` and can scroll by `(dx, dy)` (an
+    /// `overflow: auto` box; not frames, see [`Document::scroll_frame_at`]).
+    /// Returns the scrolled element (it gets a `scroll` event).
+    pub(crate) fn scroll_box_at(
+        &mut self,
+        target: NodeId,
+        x: f32,
+        y: f32,
+        dx: f32,
+        dy: f32,
+    ) -> Option<NodeId> {
+        self.sync_frames();
+        let (dom, document) = self.dom()?;
+        let scrolled = self
+            .engine
+            .borrow_mut()
+            .scroll_box_at(&dom, document, target, x, y, dx, dy);
+        drop(dom);
+        if scrolled.is_some() {
+            self.dirty = true;
+        }
+        scrolled
     }
 
     /// Navigates the frame `frame` to `url` (a link inside it).

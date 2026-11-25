@@ -65,6 +65,32 @@ const TRIM_WHEN_HIDDEN: Duration = Duration::from_secs(30);
 /// Two clicks closer than this (and 4 px) make a double click.
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 
+/// Most queued user input events handled in one loop iteration after the
+/// drain budget ran out (see [`Renderer::run`]).
+const MAX_DRAINED_INPUT: usize = 64;
+
+/// Whether `event` is user input (pointer, buttons, keys, wheel).
+fn is_user_input(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Browser(
+            ToRenderer::PointerMove(_)
+                | ToRenderer::MouseButton { .. }
+                | ToRenderer::Click { .. }
+                | ToRenderer::Key { .. }
+                | ToRenderer::Wheel { .. }
+        )
+    )
+}
+
+/// Whether `RUSTOMIUM_INPUT_LOG` asks for a trace of the input events
+/// dispatched to pages (type, target and its ancestors, canceled or not)
+/// on standard error.
+fn input_log() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("RUSTOMIUM_INPUT_LOG").is_some_and(|v| !v.is_empty()))
+}
+
 /// The browser-side policy for `file:` subresources (stand-in for an IPC
 /// request the browser process will validate in P3): a `file:` document may
 /// load `file:` stylesheets, images and scripts; nothing else may.
@@ -402,11 +428,17 @@ impl Renderer {
     }
 
     fn run(&mut self, events: &mpsc::Receiver<Event>) {
+        // An event received after the drain budget ran out, handled first
+        // in the next iteration.
+        let mut held: Option<Event> = None;
         loop {
             let timeout = self.next_deadline().map_or(Duration::from_secs(3600), |d| {
                 d.saturating_duration_since(Instant::now())
             });
-            let event = events.recv_timeout(timeout);
+            let event = match held.take() {
+                Some(e) => Ok(e),
+                None => events.recv_timeout(timeout),
+            };
             let busy = Instant::now();
             match event {
                 Ok(event) => {
@@ -415,12 +447,24 @@ impl Renderer {
                     }
                     // Drain whatever else is queued before rendering (for a
                     // bounded time: rendering and the event loop must get
-                    // their turn even under a flood of events).
+                    // their turn even under a flood of events). Queued user
+                    // input is always taken: a press, its release and the
+                    // click must not have page timers run between them
+                    // (a slow press handler would turn a click into a long
+                    // press).
                     let drain_until = Instant::now() + Duration::from_millis(50);
-                    while Instant::now() < drain_until
-                        && !self.first_frame_due()
+                    let mut inputs = 0;
+                    while !self.first_frame_due()
+                        && inputs < MAX_DRAINED_INPUT
                         && let Ok(event) = events.try_recv()
                     {
+                        if Instant::now() >= drain_until {
+                            if !is_user_input(&event) {
+                                held = Some(event);
+                                break;
+                            }
+                            inputs += 1;
+                        }
                         if !self.handle(event) {
                             return;
                         }
@@ -846,11 +890,52 @@ impl Renderer {
         let Some(doc) = self.doc.as_mut() else {
             return true;
         };
+        let started = Instant::now();
         let r = doc
             .with_page(|p| p.dispatch_input(target, type_, init))
             .unwrap_or(true);
         doc.after_script();
+        if input_log() && !type_.ends_with("move") {
+            static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+            let at = started.duration_since(*EPOCH.get_or_init(Instant::now));
+            let path = self.describe_node(target);
+            eprintln!(
+                "rustomium input: {:.3} s {type_} -> {path} (not canceled: {r}, {:.1} ms)",
+                at.as_secs_f64(),
+                started.elapsed().as_secs_f64() * 1e3
+            );
+        }
         r
+    }
+
+    /// `tag#id.class` of `n` and its ancestors (`RUSTOMIUM_INPUT_LOG`).
+    fn describe_node(&self, n: NodeId) -> String {
+        let Some((dom, _)) = self.doc.as_ref().and_then(|d| d.dom()) else {
+            return String::new();
+        };
+        if !dom.contains(n) {
+            return "(gone)".into();
+        }
+        std::iter::once(n)
+            .chain(dom.ancestors(n))
+            .filter_map(|a| {
+                let e = dom.element(a)?;
+                let mut s = e.local_name.to_string();
+                if let Some(id) = e.attribute("id") {
+                    s.push('#');
+                    s.push_str(id);
+                }
+                if let Some(c) = e.attribute("class") {
+                    for c in c.split_whitespace().take(2) {
+                        s.push('.');
+                        s.push_str(c);
+                    }
+                }
+                Some(s)
+            })
+            .take(8)
+            .collect::<Vec<_>>()
+            .join(" < ")
     }
 
     fn has_page(&mut self) -> bool {
@@ -1226,15 +1311,57 @@ impl Renderer {
         };
         // A scrollable frame under the pointer scrolls (the browser leaves
         // the page alone over the frame's scroll region).
-        if let Some(doc) = self.doc.as_mut() {
-            doc.scroll_frame_at(x, y, dx, dy);
-        }
+        let frame_scrolled = self
+            .doc
+            .as_mut()
+            .is_some_and(|doc| doc.scroll_frame_at(x, y, dx, dy));
         let mut init = self.mouse_init(target, x, y, 0, 0, None);
         init.push(("deltaX", InitValue::Number(f64::from(dx))));
         init.push(("deltaY", InitValue::Number(f64::from(dy))));
         init.push(("deltaZ", InitValue::Number(0.0)));
         init.push(("deltaMode", InitValue::Number(0.0)));
-        self.dispatch(target, "wheel", &init);
+        let not_canceled = self.dispatch(target, "wheel", &init);
+        // Then the innermost scroll container under the pointer that can
+        // move that way (an `overflow: auto` box; its scrollport is a
+        // scroll region too, so the browser leaves the page alone there).
+        if !not_canceled || frame_scrolled {
+            return;
+        }
+        let Some(doc) = self.doc.as_mut() else { return };
+        if let Some(scrolled) = doc.scroll_box_at(target, x, y, dx, dy) {
+            if input_log() {
+                let to = self
+                    .doc
+                    .as_ref()
+                    .and_then(|d| d.engine.borrow().element_scroll.get(&scrolled).copied());
+                eprintln!(
+                    "rustomium input: wheel scrolled {} to {to:?}",
+                    self.describe_node(scrolled)
+                );
+            }
+            let Some(doc) = self.doc.as_mut() else { return };
+            doc.with_page(|p| p.dispatch_simple_event(scrolled, "scroll", false));
+            doc.after_script();
+        } else if doc.in_scroll_region(x, y) {
+            // The browser left the page alone over the scroll container,
+            // which cannot move further that way: the page scrolls
+            // instead (scroll chaining).
+            let to = doc.dom().map(|(dom, document)| {
+                let mut engine = doc.engine.borrow_mut();
+                let (sx, sy) = engine.scroll;
+                engine.clamp_scroll(&dom, document, sx + dx, sy + dy)
+            });
+            if input_log() {
+                let from = doc.engine.borrow().scroll;
+                eprintln!("rustomium input: wheel chains to the page: {from:?} -> {to:?}");
+            }
+            if let Some((sx, sy)) = to
+                && (sx, sy) != doc.engine.borrow().scroll
+            {
+                doc.engine.borrow_mut().scroll = (sx, sy);
+                self.send(FromRenderer::ScrollTo { x: sx, y: sy });
+            }
+        }
     }
 
     fn update_hover(&mut self) {

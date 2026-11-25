@@ -49,8 +49,7 @@ libraries have their own changelogs and versions.
   media not appended yet waits for it. `MediaSource.isTypeSupported()`
   answers honestly (no H.264, HEVC or AAC), so streaming sites pick
   VP9/AV1 and Opus. YouTube's watch page plays (VP9 and Opus), including
-  starting at a time; it currently stops after about 45 seconds, and with
-  autoplay blocked its play button does not start playback yet.
+  starting at a time; it currently stops after about 45 seconds.
 - **Media Capabilities.** `navigator.mediaCapabilities.decodingInfo()`
   reports what plays and what software decoding keeps up with (smooth up
   to 1080p; never power-efficient); `encodingInfo()` reports no encoders.
@@ -121,6 +120,17 @@ libraries have their own changelogs and versions.
 - The automation channel (`cargo xtask browse`) answers prompts:
   `prompt`, `answer <n>|close`, `field <n> <text>`, and `state` reports
   `fullscreen` and `popups_blocked`.
+- **Scrollable boxes.** Elements with `overflow: auto`, `scroll` or
+  `hidden` scroll their contents: the mouse wheel scrolls the innermost
+  one under the pointer that can move that way (it gets a `scroll` event),
+  and the page once it cannot move further (boxes that overflow by less
+  than 32 px leave the wheel to the page); `scrollTop` / `scrollLeft`,
+  `scrollTo()`, `scrollBy()` and `scrollIntoView()` work on them.
+  Painting, clicks and `getBoundingClientRect()` follow the scrolled
+  contents. Dialogs taller than the window with a scrolling body (YouTube's
+  cookie consent) can now be scrolled to their buttons.
+- `RUSTOMIUM_INPUT_LOG=1`: renderers print each input event dispatched to
+  the page (time, type, target and its ancestors, canceled or not).
 - `RUSTOMIUM_MEM_STATS=1`: renderers print an estimated memory breakdown
   (script heap by object kind, cell table, code, syntax trees, shapes,
   strings, DOM, decoded images) when a page completes and at shutdown.
@@ -166,6 +176,23 @@ libraries have their own changelogs and versions.
   The GPU is now given up only after two such starts in a row, is tried
   again after a week, and Settings → Graphics says so and can turn it back
   on.
+- Clicks, hovers and wheel input went to the wrong element where boxes
+  overlap: hit testing searched later boxes first and ignored `z-index`.
+  It now follows the painting order (stacking contexts, `z-index`, the top
+  layer), so on YouTube's watch page the play button, the video and the
+  settings gear get the clicks (the player is lifted above the app shell
+  with `z-index: 1`), and the clicked player takes the keyboard focus
+  for `k`, `j` and `l`.
+- A press, its release and the click that arrived together could have the
+  page's timers run between them when the press handler was slow, so a
+  click on YouTube's video became a long press (2× speed) instead of
+  pausing. Queued input is now handled before the page's tasks.
+- The media elements of a page with iframes ran their tasks, text track
+  updates and the controls' fullscreen button in whichever realm used
+  media last (an iframe): events fired at the main document's `<video>`
+  were made with the iframe's `Event` prototype, `<track>` changes reached
+  the iframe's text track lists, and fullscreen used the iframe's
+  document. Each element now uses its own document's realm.
 
 ## [0.1.0-alpha.5] - 2026-11-24
 

@@ -56,7 +56,7 @@ use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
-use oxide_js::vm::{CallCtx, JsResult, PropertyKey, Value, Vm};
+use oxide_js::vm::{CallCtx, JsResult, PropertyKey, RealmId, Value, Vm};
 use rustomium_canvas::{CanvasImage, CompositeOp, Context2d};
 use rustomium_dom::NodeId;
 use rustomium_media::client::LoadParams;
@@ -158,19 +158,67 @@ pub struct MediaRegistry {
     /// Pending play promises: id → (resolve, reject).
     promises: HashMap<u64, (Value, Value)>,
     next_promise: u64,
-    /// The native function the queued tasks run.
+    /// The native function the queued tasks run (it runs each task in the
+    /// realm of the element's document, see [`realm_of_node`]).
     runner: Option<Value>,
-    /// The function the controls' fullscreen button calls with the element
-    /// (media.js: `requestFullscreen()` / `exitFullscreen()`).
-    fullscreen: Option<Value>,
-    /// media.js's text track hook: `(kind, node, arg)` (see [`TrackHook`]).
-    track_hook: Option<Value>,
+    /// media.js's hooks, per realm: the realms of a page share this
+    /// registry, and an element's hooks are those of its document's realm
+    /// (its text track state and Fullscreen API live there).
+    hooks: HashMap<RealmId, RealmHooks>,
     /// `MediaSource` object URLs (`URL.createObjectURL(mediaSource)`).
     mse_urls: HashMap<String, MediaSourceRef>,
     /// media.js's media source state tables, shared by the page's realms
     /// (a page may use one realm's `MediaSource` with another's `URL` or
     /// media element).
     mse_shared: Option<Value>,
+}
+
+/// media.js's hooks of one realm.
+#[derive(Default)]
+struct RealmHooks {
+    /// The function the controls' fullscreen button calls with the element
+    /// (media.js: `requestFullscreen()` / `exitFullscreen()`).
+    fullscreen: Option<Value>,
+    /// The text track hook: `(kind, node, arg)` (see [`TrackHook`]).
+    track: Option<Value>,
+}
+
+/// The realm an element's tasks and hooks belong to: its node document's
+/// window's (the "relevant realm"), else the main window's, else the
+/// current one.
+fn realm_of_node(vm: &Vm, node: NodeId) -> RealmId {
+    let env = env(vm);
+    let doc = {
+        let dom = env.dom.borrow();
+        dom.contains(node).then(|| dom.node_document(node))
+    };
+    doc.and_then(|d| crate::frames::window_for_document(&env, d))
+        .or_else(|| env.windows.borrow().first().cloned())
+        .map_or(vm.realm, |w| w.realm)
+}
+
+/// The hook `pick` of `node`'s realm (falling back to the main window's
+/// realm, whose media.js always registers its hooks).
+fn hook_for(vm: &Vm, node: NodeId, pick: fn(&RealmHooks) -> Option<&Value>) -> Option<Value> {
+    let realm = realm_of_node(vm, node);
+    let env = env(vm);
+    let main = env.windows.borrow().first().map(|w| w.realm);
+    let reg = env.media.borrow();
+    reg.hooks
+        .get(&realm)
+        .and_then(pick)
+        .or_else(|| main.and_then(|m| reg.hooks.get(&m)).and_then(pick))
+        .cloned()
+}
+
+/// Records a hook of the current realm, dropping those of realms whose
+/// window is gone.
+fn set_hook(vm: &Vm, f: Value, set: fn(&mut RealmHooks, Value)) {
+    let env = env(vm);
+    let live: Vec<RealmId> = env.windows.borrow().iter().map(|w| w.realm).collect();
+    let mut reg = env.media.borrow_mut();
+    reg.hooks.retain(|r, _| live.contains(r) || *r == vm.realm);
+    set(reg.hooks.entry(vm.realm).or_default(), f);
 }
 
 /// A `MediaSource` object and media.js's media source hook of its realm
@@ -200,11 +248,10 @@ pub(crate) fn trace_roots(env: &crate::Env, marker: &mut oxide_js::vm::GcMarker<
     if let Some(r) = &reg.runner {
         marker.mark(r);
     }
-    if let Some(f) = &reg.fullscreen {
-        marker.mark(f);
-    }
-    if let Some(f) = &reg.track_hook {
-        marker.mark(f);
+    for h in reg.hooks.values() {
+        for f in [&h.fullscreen, &h.track].into_iter().flatten() {
+            marker.mark(f);
+        }
     }
     if let Some(v) = &reg.mse_shared {
         marker.mark(v);
@@ -746,7 +793,13 @@ fn n_run_task(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         i.and_then(|i| reg.tasks.remove(i))
     };
     if let Some((_, el, action)) = task {
+        // "Queue a media element task": the element's relevant realm, not
+        // that of whichever realm made the runner (events and exceptions
+        // get that realm's prototypes).
+        let saved = vm.realm;
+        vm.realm = realm_of_node(vm, el);
         run(vm, el, action);
+        vm.realm = saved;
     }
     Ok(Value::Undefined)
 }
@@ -1223,7 +1276,7 @@ enum TrackHook {
 }
 
 fn call_track_hook(vm: &mut Vm, kind: TrackHook, node: NodeId, arg: Value) {
-    let Some(f) = env(vm).media.borrow().track_hook.clone() else {
+    let Some(f) = hook_for(vm, node, |h| h.track.as_ref()) else {
         return;
     };
     if !env(vm).dom.borrow().contains(node) {
@@ -1395,7 +1448,7 @@ pub fn control(vm: &mut Vm, el: NodeId, action: MediaControl) {
 /// The controls' fullscreen button: the Fullscreen API on the element
 /// (the click is the user gesture it needs).
 fn toggle_fullscreen(vm: &mut Vm, el: NodeId) {
-    let Some(f) = env(vm).media.borrow().fullscreen.clone() else {
+    let Some(f) = hook_for(vm, el, |h| h.fullscreen.as_ref()) else {
         return;
     };
     let w = crate::rt::wrap_node(vm, el);
@@ -1582,7 +1635,7 @@ fn n_can_play_type(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 fn n_set_track_hook(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let f = c.arg(0);
     if matches!(f, Value::Object(_)) {
-        env(vm).media.borrow_mut().track_hook = Some(f);
+        set_hook(vm, f, |h, f| h.track = Some(f));
     }
     Ok(Value::Undefined)
 }
@@ -1769,7 +1822,7 @@ fn n_plain_cue_text(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 fn n_set_fullscreen_toggle(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let f = c.arg(0);
     if matches!(f, Value::Object(_)) {
-        env(vm).media.borrow_mut().fullscreen = Some(f);
+        set_hook(vm, f, |h, f| h.fullscreen = Some(f));
     }
     Ok(Value::Undefined)
 }

@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>press</title>
+<style>html, body { margin: 0; } #t { width: 300px; height: 200px; background: #36c; }</style>
+</head>
+<body>
+<div id="t"></div>
+<script>
+  // A long-press detector, as video players have: a timer started on
+  // pointerdown that a pointerup cancels.
+  var log = [];
+  var t = document.getElementById('t');
+  var timer = 0;
+  t.addEventListener('pointerdown', function () {
+    log.push('down');
+    timer = setTimeout(function () { log.push("long-press"); }, 20);
+    var end = Date.now() + 150;
+    while (Date.now() < end) {}
+  });
+  t.addEventListener('pointerup', function () {
+    clearTimeout(timer);
+    log.push('up');
+  });
+  // A slow key handler keeps the renderer busy while the test's press,
+  // release and click arrive (so they are queued together).
+  document.addEventListener('keydown', function () {
+    var end = Date.now() + 300;
+    while (Date.now() < end) {}
+  });
+  t.addEventListener('click', function () {
+    log.push('click');
+    setTimeout(function () { document.title = log.join(','); }, 0);
+  });
+</script>
+</body>
+</html>

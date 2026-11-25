@@ -37,6 +37,9 @@ pub(crate) struct Outbox {
     pub(crate) navigations: Vec<NavigationRequest>,
     /// A scroll position set by the page (already applied to the engine).
     pub(crate) scroll: Option<(f32, f32)>,
+    /// The page scrolled a scroll container (`element.scrollTop = …`):
+    /// repaint.
+    pub(crate) element_scrolled: bool,
     /// When the last user gesture (trusted click / key press) happened.
     pub(crate) activation: Option<Instant>,
     /// Validation messages to show (`reportValidity()`, blocked
@@ -278,6 +281,16 @@ impl ViewHost for RendererView {
         if pos != engine.scroll {
             engine.scroll = pos;
             self.outbox.borrow_mut().scroll = Some(pos);
+        }
+    }
+
+    fn scroll_element(&self, dom: &Dom, document: NodeId, node: NodeId, x: f64, y: f64) {
+        if self
+            .engine
+            .borrow_mut()
+            .scroll_element_to(dom, document, node, x as f32, y as f32)
+        {
+            self.outbox.borrow_mut().element_scrolled = true;
         }
     }
 

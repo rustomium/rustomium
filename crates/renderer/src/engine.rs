@@ -130,6 +130,15 @@ pub(crate) struct Engine {
     pub(crate) viewport: Viewport,
     /// The document scroll offset (synchronized with the browser).
     pub(crate) scroll: (f32, f32),
+    /// Scroll offsets of scroll containers (`overflow: auto` boxes and
+    /// the like), by element; applied to each layout (see
+    /// [`rustomium_layout::apply_scroll_offsets`]).
+    pub(crate) element_scroll: HashMap<NodeId, (f32, f32)>,
+    /// Bumped when `element_scroll` changes.
+    element_scroll_epoch: u64,
+    /// The layout (`layout_count`) and `element_scroll_epoch` the offsets
+    /// were last applied to.
+    element_scroll_applied: Option<(u64, u64)>,
     style_generation: u64,
     layout_generation: u64,
     styles: Option<ComputedStyles>,
@@ -229,6 +238,9 @@ impl Engine {
             fonts,
             viewport,
             scroll: (0.0, 0.0),
+            element_scroll: HashMap::new(),
+            element_scroll_epoch: 0,
+            element_scroll_applied: None,
             style_generation: 0,
             layout_generation: 0,
             styles: None,
@@ -498,6 +510,22 @@ impl Engine {
 
     /// Restyles and relays out if any input changed; returns the layout.
     pub(crate) fn ensure_layout(&mut self, dom: &Dom, document: NodeId) -> &FragmentTree {
+        self.ensure_layout_unscrolled(dom, document);
+        // Only a new layout (contents placed unscrolled, sizes changed) or
+        // new offsets need a pass over the tree.
+        let current = (self.layout_count, self.element_scroll_epoch);
+        if self.element_scroll_applied != Some(current) {
+            self.element_scroll.retain(|&n, _| dom.contains(n));
+            let tree = self.layout.get_or_insert_with(|| empty_tree(self.viewport));
+            rustomium_layout::apply_scroll_offsets(tree, &self.element_scroll);
+            self.element_scroll_applied = Some(current);
+        }
+        self.layout.get_or_insert_with(|| empty_tree(self.viewport))
+    }
+
+    /// [`Engine::ensure_layout`] before the element scroll offsets are
+    /// applied (a new layout places scroll containers' contents unscrolled).
+    fn ensure_layout_unscrolled(&mut self, dom: &Dom, document: NodeId) -> &FragmentTree {
         let key = self.key(dom);
         if self.layout.is_none() || self.key != Some(key) {
             let traced = trace_enabled().then(std::time::Instant::now);
@@ -891,6 +919,101 @@ impl Engine {
         self.children.get_mut(&key)
     }
 
+    /// Scrolls scroll container `node` to `(x, y)` (clamped to its
+    /// scrollable overflow); returns whether its offset changed.
+    pub(crate) fn scroll_element_to(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+        x: f32,
+        y: f32,
+    ) -> bool {
+        if !dom.contains(node) {
+            return false;
+        }
+        // Nodes of frame documents scroll in the frame's engine.
+        let doc = dom.node_document(node);
+        if doc != document
+            && let Some((engine, _)) = self.engine_for(doc)
+        {
+            return engine.scroll_element_to(dom, doc, node, x, y);
+        }
+        let Some(c) = rustomium_layout::scroll_containers(self.ensure_layout(dom, document))
+            .into_iter()
+            .find(|c| c.node == node)
+        else {
+            return false;
+        };
+        let fix = |v: f32, max: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, max)
+            } else {
+                0.0
+            }
+        };
+        let to = (fix(x, c.max.0), fix(y, c.max.1));
+        if to == c.offset {
+            return false;
+        }
+        self.element_scroll.insert(node, to);
+        self.element_scroll_epoch += 1;
+        true
+    }
+
+    /// Wheel input at a document point over `target` (the element hit
+    /// there): scrolls the innermost scroll container among `target`'s
+    /// inclusive ancestors whose scrollport contains the point and that
+    /// can scroll by `(dx, dy)`. Returns the scrolled element.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn scroll_box_at(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        target: NodeId,
+        x: f32,
+        y: f32,
+        dx: f32,
+        dy: f32,
+    ) -> Option<NodeId> {
+        if !dom.contains(target) {
+            return None;
+        }
+        if let Some(child) = self.frame_at(x, y) {
+            let (lx, ly) = child.to_local(x, y);
+            let doc = child.document;
+            if dom.node_document(target) == doc {
+                return child.engine.scroll_box_at(dom, doc, target, lx, ly, dx, dy);
+            }
+        }
+        let containers = rustomium_layout::scroll_containers(self.ensure_layout(dom, document));
+        let chain: Vec<NodeId> = std::iter::once(target)
+            .chain(dom.ancestors(target))
+            .collect();
+        let c = containers
+            .iter()
+            .rev()
+            .filter(|c| c.scrollport.contains(Point::new(x, y)) && c.can_scroll(dx, dy))
+            .filter_map(|c| {
+                chain
+                    .iter()
+                    .position(|&n| n == c.node)
+                    .map(|depth| (depth, c))
+            })
+            .min_by_key(|(depth, _)| *depth)
+            .map(|(_, c)| *c)?;
+        let step = |d: f32, user: bool| if user { d } else { 0.0 };
+        let (ox, oy) = c.offset;
+        self.scroll_element_to(
+            dom,
+            document,
+            c.node,
+            ox + step(dx, c.user.0),
+            oy + step(dy, c.user.1),
+        )
+        .then_some(c.node)
+    }
+
     /// Scrolls the innermost scrollable frame under the point; returns
     /// whether a frame scrolled (or could have: the wheel is consumed).
     pub(crate) fn scroll_frame_at(&mut self, x: f32, y: f32, dx: f32, dy: f32) -> bool {
@@ -1037,6 +1160,7 @@ impl Engine {
             .values()
             .filter(|c| c.scrollable())
             .map(|c| c.content)
+            .chain(scroll_regions(tree))
             .collect();
         crate::stats::add(crate::stats::Kind::Paint, paint_started.elapsed());
         Rendered {
@@ -1210,11 +1334,14 @@ impl Engine {
             // Scrollable overflow: the union of descendant fragments,
             // measured from the padding box origin.
             let (mut w, mut h) = (padding.width, padding.height);
-            walk_children(b, abs, &mut |_, r| {
+            // Measured unscrolled.
+            let shifted = abs.translate(b.scroll_offset.x, b.scroll_offset.y);
+            walk_children(b, shifted, &mut |_, r| {
                 w = w.max(r.x + r.width - padding.x);
                 h = h.max(r.y + r.height - padding.y);
             });
             m.scroll_size = (f64::from(w), f64::from(h));
+            m.scroll_offset = (f64::from(b.scroll_offset.x), f64::from(b.scroll_offset.y));
         }
         Some(m)
     }
@@ -1395,6 +1522,18 @@ fn walk_children(b: &BoxFragment, abs: Rect, f: &mut impl FnMut(&Fragment, Rect)
             stack.push((c, r.origin()));
         }
     }
+}
+
+/// The scrollports of the scroll containers the user can scroll
+/// vertically (overflowing `overflow: auto` / `scroll` boxes): the browser
+/// leaves the page alone under them and the renderer scrolls them (or the
+/// page, when they cannot move further). Horizontal-only scrollers
+/// (carousels) do not stop the page from scrolling.
+pub(crate) fn scroll_regions(tree: &FragmentTree) -> impl Iterator<Item = Rect> {
+    rustomium_layout::scroll_containers(tree)
+        .into_iter()
+        .filter(rustomium_layout::ScrollContainer::wheel_scrolls_y)
+        .map(|c| c.scrollport)
 }
 
 /// The `offsetParent` of `node` (CSSOM View §6.1), given that it is

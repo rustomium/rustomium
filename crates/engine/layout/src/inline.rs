@@ -1797,6 +1797,7 @@ fn build_fragments(
                 transform: None,
                 borders_collapsed: false,
                 collapsed_borders: None,
+                scroll_offset: Point::ZERO,
             }));
         }
         NodeKind::Text { item, piece, range } => {
