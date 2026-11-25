@@ -5,6 +5,8 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.6] - 2026-11-25
+
 ### Added
 
 - **Task manager.** Shift+Esc (or "Task manager" in the app menu) opens

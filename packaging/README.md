@@ -11,7 +11,7 @@ Scripts that turn a release build of the `rustomium` binary into distributable p
 | All of the above + `SHA256SUMS.txt` | `packaging/package-all.ps1` (Windows host with WSL) | |
 
 `<ver>` defaults to the version of the `rustomium` package (`cargo metadata`): the app has
-its own version in `apps/browser/Cargo.toml` (currently `0.1.0-alpha.5`), used by
+its own version in `apps/browser/Cargo.toml` (currently `0.1.0-alpha.6`), used by
 `--version`, the Windows version resource (`apps/browser/build.rs`), the file names and the
 installer. The library crates keep the workspace version.
 
@@ -183,12 +183,12 @@ Windows, a GPG signature/zsync update information for the AppImage) and auto-upd
 App releases are separate from the oxide-js crate releases (`release.yml`, tags
 `oxide-js-v*`). To release the browser:
 
-1. Set the version in `apps/browser/Cargo.toml` (`version = "0.1.0-alpha.5"`; pre-releases use
+1. Set the version in `apps/browser/Cargo.toml` (`version = "0.1.0-alpha.6"`; pre-releases use
    a `-alpha.N`/`-beta.N` suffix), run `cargo update -p rustomium --offline` (updates
    `Cargo.lock`) and commit.
 2. Optionally build locally first: `packaging\package-all.ps1` (and the Windows Sandbox test
    above).
-3. Tag and push: `git tag rustomium-v0.1.0-alpha.5 && git push origin rustomium-v0.1.0-alpha.5`.
+3. Tag and push: `git tag rustomium-v0.1.0-alpha.6 && git push origin rustomium-v0.1.0-alpha.6`.
 4. `.github/workflows/release-app.yml` checks that the tag matches the package version,
    builds the Windows portable ZIP and installer on `windows-latest` (`package.ps1`, with the
    DLL import check and smoke tests) and the AppImage on `ubuntu-22.04`

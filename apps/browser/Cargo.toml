@@ -3,7 +3,7 @@ name = "rustomium"
 description = "The rustOmium web browser."
 # The app has its own version (the library crates stay at the workspace version).
 # Releases are tagged `rustomium-v<version>` (packaging/README.md).
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
