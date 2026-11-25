@@ -71,6 +71,21 @@ iteration; see the README's testbench section for the comparison with Chrome).
   `@@hasInstance` skips the native call.
 - GC: collections start when the allocations since the last one reach twice the live cell count
   (was once), halving collection work for programs with large live heaps.
+- Lazy stack text for `Error.captureStackTrace`: the trace is captured as frames (code block,
+  position, name) and the `stack` value is a lazy string (`JsStr::lazy`, `LazyText`) that is
+  formatted the first time its length or units are needed. `stack` stays an own writable,
+  configurable, non-enumerable data property (or `[[ErrorData]]` for error objects), with the
+  header taken at capture time; `Error.stackTraceLimit` applies as before. Error headers are built
+  as JS strings (`Vm::error_header_str`). `oxide_js_vm::stack::frames_formatted` counts formatted
+  traces (tests check that creating and throwing errors formats none). JetStream chai: 10.1 s →
+  0.54 s per iteration; 100k `captureStackTrace` calls 13 frames deep: 899 → 477 ms.
+- Substring slices: `JsStr::slice` (used by `slice`, `substring`, `substr`, `trim*`, `split`,
+  `at`/`charAt` and RegExp results) returns a view (root parent + offset) for results longer than
+  `INLINE_LEN` units that are at least 1/`MAX_SLICE_RETAIN` (a quarter) of the root string, so a
+  slice never keeps more than 4× its own size alive; slices of slices point at the root buffer,
+  rope parents are flattened once, shorter results are still copied. `units()` reads the parent's
+  buffer in place. A lexer loop `str = str.slice(n)` over 178k units: 3151 → 84 ms;
+  OfflineAssembler: 10.7 s → 3.7 s (5 iterations). Memory reports count a slice's parent buffer.
 
 ### Page-load script time
 

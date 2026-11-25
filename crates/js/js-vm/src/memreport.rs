@@ -95,6 +95,10 @@ impl Walk {
     fn string(&mut self, s: &JsStr) {
         if self.strings.insert(s.identity()) {
             self.string_bytes.add(s.heap_bytes());
+            // A slice keeps its parent's buffer alive.
+            if let Some(p) = s.slice_parent() {
+                self.string(p);
+            }
         }
     }
 
@@ -192,8 +196,8 @@ fn kind_bytes(kind: &ObjectKind, w: &mut Walk) -> usize {
         ObjectKind::Bound(b) => boxed(size_of_val(&**b)) + b.args.capacity() * size_of::<Value>(),
         ObjectKind::Error(Some(e)) => {
             let mut n = boxed(size_of_val(&**e))
-                + e.frames.capacity() * size_of::<crate::stack::StackFrameInfo>();
-            for f in &e.frames {
+                + e.frames.len() * size_of::<crate::stack::StackFrameInfo>();
+            for f in e.frames.iter() {
                 w.code(&f.code);
                 w.string(&f.name);
             }

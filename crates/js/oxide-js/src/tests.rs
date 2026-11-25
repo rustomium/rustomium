@@ -807,3 +807,111 @@ print(/[K]/i.test('k'), /[K]/ui.test('k'), /[^a-z]/i.test('K'), /[à-ÿ]/i.t
         ]
     );
 }
+
+#[test]
+fn capture_stack_trace_semantics() {
+    let out = run(r#"
+        function AssertionError(message, ssf) {
+            this.message = message;
+            Error.captureStackTrace(this, ssf || AssertionError);
+        }
+        AssertionError.prototype = Object.create(Error.prototype);
+        AssertionError.prototype.name = 'AssertionError';
+        function inner() { return new AssertionError('boom'); }
+        function outer() { return inner(); }
+        var e = outer();
+        var d = Object.getOwnPropertyDescriptor(e, 'stack');
+        print(typeof d.value, d.writable, d.enumerable, d.configurable, 'get' in d);
+        // The header is taken when the trace is captured.
+        e.message = 'changed';
+        var lines = e.stack.split('\n');
+        print(lines[0], lines.length > 2, /^    at inner \(t\.js:\d+:\d+\)$/.test(lines[1]),
+              /^    at outer /.test(lines[2]));
+        print(e.stack === e.stack, e.stack.length === lines.join('\n').length);
+        // Frames up to and including `ssf` are left out.
+        function caller() { return (function wrap() { return new AssertionError('x', wrap); })(); }
+        var f = caller();
+        print(f.stack.split('\n')[1].trim().slice(0, 9));
+        // Assignment replaces the value like any data property.
+        e.stack = 'mine';
+        print(e.stack, Object.keys(e).indexOf('stack'));
+        // Error objects keep the value in [[ErrorData]] (accessor on the
+        // prototype), with the header at capture time as well.
+        class E2 extends Error { constructor(m) { super(m); Error.captureStackTrace(this, E2); } }
+        var g = new E2('m2');
+        g.message = 'other';
+        print(g.stack.split('\n')[0], Object.getOwnPropertyDescriptor(g, 'stack'));
+        Error.stackTraceLimit = 1;
+        print(new AssertionError('lim').stack.split('\n').length);
+        Error.stackTraceLimit = 'x';
+        var h = new AssertionError('none');
+        print('stack' in h, h.hasOwnProperty('stack'));
+    "#);
+    assert_eq!(
+        out,
+        [
+            "string true false true false",
+            "AssertionError: boom true true true",
+            "true true",
+            "at caller",
+            "mine -1",
+            "Error: m2 undefined",
+            "2",
+            "true false",
+        ]
+    );
+}
+
+#[test]
+fn creating_and_throwing_errors_formats_no_traces() {
+    use oxide_js_vm::stack::frames_formatted;
+    let mut rt = Runtime::new();
+    let start = frames_formatted();
+    rt.eval_script(
+        r#"
+        function AssertionError(message) {
+            this.message = message;
+            Error.captureStackTrace(this, AssertionError);
+        }
+        AssertionError.prototype = Object.create(Error.prototype);
+        function deep(n, f) { return n ? deep(n - 1, f) : f(); }
+        var kept = [];
+        for (var i = 0; i < 500; i++) {
+            deep(8, function () {
+                try { throw new AssertionError('a' + i); } catch (e) { kept.push(e); }
+                try { null.x; } catch (e) { kept.push(e); }
+                try { throw new RangeError('r'); } catch (e) { kept.push(e); }
+                var o = {};
+                Error.captureStackTrace(o);
+                kept.push(o);
+                class C extends Error { constructor() { super('c'); Error.captureStackTrace(this, C); } }
+                kept.push(new C());
+            });
+        }
+        "#,
+        "t.js",
+    )
+    .unwrap();
+    assert_eq!(frames_formatted(), start);
+    let before = frames_formatted();
+    rt.eval_script(
+        "var n = kept.length; var e2 = kept[0], o2 = kept[3];",
+        "t2.js",
+    )
+    .unwrap();
+    assert_eq!(frames_formatted(), before);
+    rt.eval_script(
+        r"print(n, e2.stack.split('\n').length, o2.stack.length > 10)",
+        "t3.js",
+    )
+    .unwrap();
+    assert_eq!(frames_formatted(), before + 2);
+    rt.eval_script(
+        "print(e2.stack === e2.stack, o2.stack.indexOf('at deep') > 0)",
+        "t4.js",
+    )
+    .unwrap();
+    // Each trace is formatted once.
+    assert_eq!(frames_formatted(), before + 2);
+    assert_eq!(rt.take_printed(), ["2500 11 true", "true true"]);
+}

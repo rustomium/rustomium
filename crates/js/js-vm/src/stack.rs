@@ -3,7 +3,10 @@
 //! A trace is captured cheaply when an error object is created (the code
 //! block, instruction offset and function name of up to
 //! `Error.stackTraceLimit` interpreter frames) and turned into text only
-//! when it is first read:
+//! when it is first read. `Error.captureStackTrace` stores a lazy string
+//! ([`JsStr::lazy`]) whose text is produced the first time it is used, so
+//! libraries that create many errors (assertion libraries, parsers that
+//! backtrack with exceptions) never format traces nobody reads:
 //!
 //! ```text
 //! TypeError: x is not a function
@@ -12,6 +15,7 @@
 //!     at https://example.com/app.js:20:1
 //! ```
 
+use std::cell::Cell;
 use std::fmt::Write as _;
 use std::rc::Rc;
 
@@ -23,6 +27,16 @@ use crate::vm::Vm;
 
 /// Default `Error.stackTraceLimit`.
 pub const DEFAULT_STACK_TRACE_LIMIT: usize = 10;
+
+thread_local! {
+    static FRAMES_FORMATTED: Cell<u64> = const { Cell::new(0) };
+}
+
+/// How many traces this thread has turned into text so far (tests check
+/// that creating and throwing errors formats nothing).
+pub fn frames_formatted() -> u64 {
+    FRAMES_FORMATTED.with(Cell::get)
+}
 
 /// One captured frame.
 #[derive(Debug, Clone)]
@@ -50,7 +64,7 @@ impl StackFrameInfo {
 #[derive(Debug, Clone, Default)]
 pub struct ErrorStack {
     /// Frames, innermost first.
-    pub frames: Vec<StackFrameInfo>,
+    pub frames: Rc<[StackFrameInfo]>,
     /// Text set by `Error.captureStackTrace` or after the first read.
     pub formatted: Option<JsStr>,
 }
@@ -59,13 +73,39 @@ impl ErrorStack {
     /// The frame lines (`"    at …"`, one per frame, each preceded by a
     /// newline).
     pub fn frames_text(&self) -> String {
-        let mut out = String::new();
-        for (i, f) in self.frames.iter().enumerate() {
-            out.push_str("\n    at ");
-            write_frame(&mut out, f, self.frames.get(i + 1));
-        }
+        frames_text(&self.frames)
+    }
+}
+
+fn frames_text(frames: &[StackFrameInfo]) -> String {
+    FRAMES_FORMATTED.with(|c| c.set(c.get() + 1));
+    let mut out = String::new();
+    for (i, f) in frames.iter().enumerate() {
+        out.push_str("\n    at ");
+        write_frame(&mut out, f, frames.get(i + 1));
+    }
+    out
+}
+
+/// The text of a trace: `header` followed by the frame lines, produced
+/// on first use.
+struct LazyStackText {
+    header: JsStr,
+    frames: Rc<[StackFrameInfo]>,
+}
+
+impl oxide_js_bytecode::string::LazyText for LazyStackText {
+    fn produce(&self) -> Vec<u16> {
+        let mut out = self.header.units().to_vec();
+        out.extend(frames_text(&self.frames).encode_utf16());
         out
     }
+}
+
+/// The stack string `header` + frame lines of `frames`, formatted the
+/// first time it is used.
+pub fn lazy_stack_string(header: JsStr, frames: Rc<[StackFrameInfo]>) -> JsStr {
+    JsStr::lazy(Box::new(LazyStackText { header, frames }))
 }
 
 fn location(f: &StackFrameInfo, out: &mut String) {
@@ -168,7 +208,7 @@ impl Vm {
             });
         }
         Some(Box::new(ErrorStack {
-            frames,
+            frames: frames.into(),
             formatted: None,
         }))
     }
@@ -200,7 +240,13 @@ impl Vm {
     /// properties found on the prototype chain only), as
     /// `Error.prototype.toString` would usually produce it.
     pub fn error_header(&self, o: ObjRef) -> String {
-        let lookup = |key: &'static str| -> Option<String> {
+        self.error_header_str(o).to_rust_string()
+    }
+
+    /// [`Vm::error_header`] as a JS string (no UTF-8 round trip: cheap
+    /// enough to take whenever a trace is captured).
+    pub fn error_header_str(&self, o: ObjRef) -> JsStr {
+        let lookup = |key: &'static str| -> Option<JsStr> {
             let k = PropertyKey::from_static(key);
             let mut cur = Some(o);
             let mut guard = 0;
@@ -211,9 +257,11 @@ impl Vm {
                 }
                 if let Some(d) = self.ordinary_get_own(c, &k) {
                     return match d.value {
-                        Some(Value::String(s)) => Some(s.to_rust_string()),
+                        Some(Value::String(s)) => Some(s),
                         Some(Value::Undefined) => None,
-                        Some(Value::Number(n)) => Some(oxide_js_bytecode::number_to_string(n)),
+                        Some(Value::Number(n)) => {
+                            Some(JsStr::from(oxide_js_bytecode::number_to_string(n)))
+                        }
                         _ => None,
                     };
                 }
@@ -221,12 +269,12 @@ impl Vm {
             }
             None
         };
-        let name = lookup("name").unwrap_or_else(|| "Error".to_owned());
-        let msg = lookup("message").unwrap_or_default();
+        let name = lookup("name").unwrap_or_else(|| JsStr::from("Error"));
+        let msg = lookup("message").unwrap_or_else(JsStr::empty);
         match (name.is_empty(), msg.is_empty()) {
             (true, _) => msg,
             (_, true) => name,
-            _ => format!("{name}: {msg}"),
+            _ => name.concat(&JsStr::from(": ")).concat(&msg),
         }
     }
 
@@ -235,7 +283,7 @@ impl Vm {
     pub fn error_stack_string(&mut self, o: ObjRef) -> Option<JsStr> {
         let header = match &self.obj(o).kind {
             ObjectKind::Error(Some(st)) if st.formatted.is_some() => return st.formatted.clone(),
-            ObjectKind::Error(_) => self.error_header(o),
+            ObjectKind::Error(_) => self.error_header_str(o),
             _ => return None,
         };
         let ObjectKind::Error(st) = &mut self.obj_mut(o).kind else {
@@ -243,11 +291,11 @@ impl Vm {
         };
         let text = match st {
             Some(st) => {
-                let s = JsStr::from(format!("{header}{}", st.frames_text()));
+                let s = header.concat(&JsStr::from(st.frames_text()));
                 st.formatted = Some(s.clone());
                 s
             }
-            None => JsStr::from(header),
+            None => header,
         };
         Some(text)
     }

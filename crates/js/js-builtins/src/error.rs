@@ -178,9 +178,10 @@ fn capture_stack_trace(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let Some(st) = vm.capture_stack(skip) else {
         return Ok(Value::Undefined);
     };
-    // The header is that of the target at capture time (V8 behaviour).
-    let header = vm.error_header(o);
-    let text = oxide_js_vm::JsStr::from(format!("{header}{}", st.frames_text()));
+    // The header is that of the target at capture time (V8 behaviour); the
+    // text is formatted when the string is first used.
+    let header = vm.error_header_str(o);
+    let text = oxide_js_vm::stack::lazy_stack_string(header, st.frames.clone());
     if let ObjectKind::Error(slot) = &mut vm.obj_mut(o).kind {
         let mut st = st;
         st.formatted = Some(text);

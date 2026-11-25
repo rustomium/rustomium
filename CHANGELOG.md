@@ -53,6 +53,14 @@ libraries have their own changelogs and versions.
 
 ### Changed
 
+- **Scripts that create many errors or slice long strings are much
+  faster** (oxide-js): `Error.captureStackTrace` no longer formats the
+  stack text until something reads it (the JetStream chai test: one
+  iteration 10.1 s → 0.54 s in oxjs), and long `slice` / `substring` /
+  `substr` / `trim` / `split` / RegExp-capture results share the
+  original string's buffer instead of copying it, so tokenizers that
+  repeatedly cut the rest of their input are linear (OfflineAssembler:
+  10.7 s → 3.7 s for 5 iterations).
 - On Windows the window has a drop shadow while it is not maximized (as
   Chrome), so its edge no longer blends into what is behind it.
 
