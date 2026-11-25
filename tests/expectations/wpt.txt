@@ -69596,6 +69596,19 @@ css/css-multicol/getclientrects-003.html##2 top
 css/css-multicol/getclientrects-003.html##2 width
 css/css-multicol/getclientrects-003.html#Rectangle count
 css/css-multicol/getclientrects-004.html
+css/css-multicol/getclientrects-004.html##0 height
+css/css-multicol/getclientrects-004.html##0 left
+css/css-multicol/getclientrects-004.html##0 top
+css/css-multicol/getclientrects-004.html##0 width
+css/css-multicol/getclientrects-004.html##1 height
+css/css-multicol/getclientrects-004.html##1 left
+css/css-multicol/getclientrects-004.html##1 top
+css/css-multicol/getclientrects-004.html##1 width
+css/css-multicol/getclientrects-004.html##2 height
+css/css-multicol/getclientrects-004.html##2 left
+css/css-multicol/getclientrects-004.html##2 top
+css/css-multicol/getclientrects-004.html##2 width
+css/css-multicol/getclientrects-004.html#Rectangle count
 css/css-multicol/getclientrects-005.html##col1
 css/css-multicol/getclientrects-005.html##col2
 css/css-multicol/getclientrects-005.html##col3
