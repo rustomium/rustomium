@@ -681,7 +681,6 @@ es6/regress-yield-expression-scope.js
 es6/regress/regress-2156.js
 es6/regress/regress-576662.js
 es6/regress/regress-9234.js
-es6/regress/regress-cr895860.js
 es6/regress/regress-crbug-837939.js
 es6/set-iterator-1.js
 es6/set-iterator-10.js
@@ -1725,7 +1724,6 @@ realm-property-access.js
 regexp-14098.js
 regexp-444637793.js
 regexp-backtrack-limit.js
-regexp-boyer-moore.js
 regexp-capture-3.js
 regexp-experimental.js
 regexp-fallback-large-default.js
@@ -1848,7 +1846,6 @@ regress/regress-1980.js
 regress/regress-2073.js
 regress/regress-2132.js
 regress/regress-2250.js
-regress/regress-2289.js
 regress/regress-2315.js
 regress/regress-2339.js
 regress/regress-2451.js
@@ -1973,7 +1970,6 @@ regress/regress-499667401.js
 regress/regress-499672315.js
 regress/regress-499721612.js
 regress/regress-500174491.js
-regress/regress-500980.js
 regress/regress-501224234-ignition.js
 regress/regress-501224234-maglev.js
 regress/regress-501224234-minimized.js
@@ -2168,11 +2164,9 @@ regress/regress-6607-1.js
 regress/regress-6607-2.js
 regress/regress-666046.js
 regress/regress-6733.js
-regress/regress-678917.js
 regress/regress-681984.js
 regress/regress-682242.js
 regress/regress-682349.js
-regress/regress-688690.js
 regress/regress-689016.js
 regress/regress-693500.js
 regress/regress-6941.js
@@ -2190,7 +2184,6 @@ regress/regress-740784.js
 regress/regress-748069.js
 regress/regress-7510.js
 regress/regress-7558019.js
-regress/regress-779407.js
 regress/regress-781218.js
 regress/regress-786573.js
 regress/regress-786784.js
@@ -2214,7 +2207,6 @@ regress/regress-91013.js
 regress/regress-923723.js
 regress/regress-932953.js
 regress/regress-9383.js
-regress/regress-940722.js
 regress/regress-9441.js
 regress/regress-944945.js
 regress/regress-95113.js
@@ -2319,14 +2311,12 @@ regress/regress-crbug-430846.js
 regress/regress-crbug-435825.js
 regress/regress-crbug-444254187.js
 regress/regress-crbug-465564.js
-regress/regress-crbug-471659.js
 regress/regress-crbug-482998.js
 regress/regress-crbug-484077.js
 regress/regress-crbug-485548-1.js
 regress/regress-crbug-485548-2.js
 regress/regress-crbug-487322.js
 regress/regress-crbug-491062.js
-regress/regress-crbug-493779.js
 regress/regress-crbug-500497.js
 regress/regress-crbug-501711.js
 regress/regress-crbug-501808.js
@@ -2359,7 +2349,6 @@ regress/regress-crbug-601617.js
 regress/regress-crbug-604680.js
 regress/regress-crbug-605060.js
 regress/regress-crbug-610207.js
-regress/regress-crbug-612109.js
 regress/regress-crbug-624747.js
 regress/regress-crbug-633884.js
 regress/regress-crbug-644215.js
@@ -2420,8 +2409,6 @@ regress/regress-fast-proxy-target-toctou.js
 regress/regress-homomorphic-maglev.js
 regress/regress-homomorphic-turbofan.js
 regress/regress-homomorphic-unoptimized.js
-regress/regress-json-stringify-gc.js
-regress/regress-latin-1.js
 regress/regress-maglev-mul-minus-zero.js
 regress/regress-map-invalidation-1.js
 regress/regress-map-invalidation-2.js
@@ -2435,7 +2422,6 @@ regress/regress-put-prototype-transition.js
 regress/regress-rab-proto-oob.js
 regress/regress-reflect-construct.js
 regress/regress-refreeze-same-map.js
-regress/regress-regexp-codeflush.js
 regress/regress-report-exception-terminate.js
 regress/regress-sliced-external-cons-regexp.js
 regress/regress-smi-only-concat.js
@@ -3324,11 +3310,9 @@ stack-traces-overflow.js
 stack-traces.js
 statistics-extension.js
 store_mutable_heap_slot_context_specialized.js
-str-to-num.js
 strict-mode.js
 string-case.js
 string-charcodeat-external.js
-string-charcodeat.js
 string-deopt.js
 string-external-cached.js
 string-externalize.js
@@ -3337,20 +3321,16 @@ string-index.js
 string-indexof-inline.js
 string-localecompare-inline.js
 string-oom-array-join.js
-string-oom-concat.js
 string-oom-replace-global-regexp-with-string.js
 string-oom-replace-regexp-global-with-function.js
 string-replace-gc.js
-string-replace-one-char.js
 string-replace-with-empty.js
-string-replace.js
 string-slices.js
 string-split.js
 string-wrapper-add-1.js
 string-wrapper-add-2.js
 string-wrapper-add-3.js
 strong-rooted-literals.js
-substr.js
 switch.js
 test-async.js
 test-builtins-setup.js
@@ -3775,7 +3755,6 @@ unary-op-throws-feedback.js
 unbox-double-arrays.js
 undefined-double.js
 undetectable-compare.js
-unicode-string-to-number.js
 unicode-test.js
 value-serializer.js
 verify-assert-false.js

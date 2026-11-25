@@ -270,14 +270,18 @@ impl JsStr {
             && let Data::Heap { flat, rope } = &self.0.data
             && flat.get().is_none()
         {
+            // Flatten `other` before borrowing `self`'s halves: `other` may
+            // be `self` (`s + s`) or share its rope nodes, and flattening
+            // takes the rope cell mutably.
+            let ou = other.units();
             let halves = rope.borrow();
             if let Some((a, b)) = &*halves
                 && let Some(bu) = b.flat_units()
-                && bu.len() + other.len() <= MAX_LEAF_LEN
+                && bu.len() + ou.len() <= MAX_LEAF_LEN
             {
-                let mut v = Vec::with_capacity(bu.len() + other.len());
+                let mut v = Vec::with_capacity(bu.len() + ou.len());
                 v.extend_from_slice(bu);
-                v.extend_from_slice(other.units());
+                v.extend_from_slice(ou);
                 return JsStr::rope(len, a.clone(), JsStr::heap(v.into_boxed_slice()));
             }
         }
@@ -437,6 +441,22 @@ mod tests {
         let long = "a long string that does not fit inline: é";
         assert_eq!(JsStr::from(long).to_rust_string(), long);
         assert_eq!(JsStr::from("é"), JsStr::from_units(&[0xe9]));
+    }
+
+    #[test]
+    fn concat_rope_with_itself() {
+        // A short rope (64..256 units, unflattened) appended to itself used
+        // to flatten it while its halves were borrowed: "already borrowed".
+        let half = JsStr::from("x".repeat(40).as_str());
+        let rope = half.concat(&half);
+        assert!(rope.flat_units().is_none());
+        let twice = rope.concat(&rope);
+        assert_eq!(twice.to_rust_string(), "x".repeat(160));
+        // Its right half is a piece of `other`.
+        let r2 = half.concat(&JsStr::from("y".repeat(30).as_str()));
+        let piece = r2.concat(&r2);
+        assert_eq!(piece.len(), 140);
+        assert_eq!(piece.to_rust_string(), format!("{0}{1}{0}{1}", "x".repeat(40), "y".repeat(30)));
     }
 
     #[test]
