@@ -23,5 +23,7 @@ oxide-js = { workspace = true, features = ["jit", "wasm"] }
 
 [dev-dependencies]
 rustomium-storage.workspace = true
+# Compressed test data for the Compression Streams tests.
+flate2.workspace = true
 # Tests run pages with the full standard library, like the browser.
 oxide-js = { workspace = true, features = ["intl", "temporal"] }

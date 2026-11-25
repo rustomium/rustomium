@@ -26,6 +26,18 @@ libraries have their own changelogs and versions.
   sessions, navigation, lifecycle events and screenshots work for
   automation clients too; `--headless --remote-debugging-port=<port>` runs
   without windows. See README, "Debugging pages with Chrome DevTools".
+- **Compression Streams.** `CompressionStream` and `DecompressionStream`
+  (`"gzip"`, `"deflate"`, `"deflate-raw"`) in windows and workers.
+  Decompression streams: output comes in pieces of at most 64 KiB and is
+  only produced as the page reads it, so a small "decompression bomb" never
+  inflates in memory at once. Corrupt, truncated or trailing data errors
+  the stream with a `TypeError`. ansa.it's ad configuration failed with
+  "DecompressionStream is not defined".
+- `new Response(body)` and `new Request(url, { body })` accept a `Blob` or
+  a `ReadableStream` body (read when the body is consumed;
+  `Response.clone()` tees a stream body), so
+  `new Response(stream.pipeThrough(new DecompressionStream('gzip'))).json()`
+  works.
 
 ### Changed
 

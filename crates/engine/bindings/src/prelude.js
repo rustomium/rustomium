@@ -1070,6 +1070,15 @@
     }
     if (body instanceof ArrayBuffer) return body.slice(0);
     if (ArrayBuffer.isView(body)) return body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength);
+    // Blob and ReadableStream bodies are read when consumed (`readBody`).
+    if (typeof G.Blob === 'function' && body instanceof G.Blob) {
+      if (!headers.has('content-type') && body.type) headers.set('content-type', body.type);
+      return { blob: body };
+    }
+    if (typeof G.ReadableStream === 'function' && body instanceof G.ReadableStream) {
+      if (body.locked) throw new TypeError('Response body object should not be disturbed or locked');
+      return { stream: body };
+    }
     const s = String(body);
     if (!headers.has('content-type')) headers.set('content-type', 'text/plain;charset=UTF-8');
     return s;
@@ -1084,9 +1093,40 @@
     if (typeof b === 'string') return new TextEncoder().encode(b).buffer;
     return b.slice(0);
   }
+  // A Blob or ReadableStream body (see `extractBody`) as an ArrayBuffer;
+  // other bodies as they are.
+  const pendingBody = (b) => b !== null && typeof b === 'object' && (b.blob || b.stream);
+  function readBody(b) {
+    if (!pendingBody(b)) return Promise.resolve(b);
+    if (b.blob) return b.blob.arrayBuffer();
+    const reader = b.stream.getReader();
+    const parts = [];
+    let n = 0;
+    const step = () => reader.read().then(({ value, done }) => {
+      if (done) {
+        const out = new Uint8Array(n);
+        let o = 0;
+        for (const p of parts) { out.set(p, o); o += p.length; }
+        return out.buffer;
+      }
+      if (!(value instanceof Uint8Array)) throw new TypeError('Body stream chunks must be Uint8Array');
+      parts.push(value);
+      n += value.length;
+      return step();
+    });
+    return step();
+  }
   function consume(obj, kind) {
     const st = hidden.get(obj);
     if (st.used) return Promise.reject(new TypeError('Body has already been consumed.'));
+    if (pendingBody(st.body)) {
+      st.used = true;
+      return readBody(st.body).then((buf) => {
+        st.body = buf;
+        st.used = false;
+        return consume(obj, kind);
+      });
+    }
     st.used = true;
     try {
       if (kind === 'text') return Promise.resolve(st.text !== undefined ? st.text : bodyText(st.body));
@@ -1208,7 +1248,13 @@
       const st = hidden.get(this);
       if (st.used) throw new TypeError('Response body is already used');
       const r = Object.create(Response.prototype);
-      hidden.set(r, Object.assign({}, st, { headers: new Headers(st.headers) }));
+      let body = st.body;
+      if (body && body.stream) {
+        const [a, b] = body.stream.tee();
+        st.body = { stream: a };
+        body = { stream: b };
+      }
+      hidden.set(r, Object.assign({}, st, { headers: new Headers(st.headers), body }));
       return r;
     }
   }
@@ -1250,6 +1296,10 @@
         N.netAbort(id);
         reject(abortReason(signal));
       };
+      if (pendingBody(st.body)) {
+        readBody(st.body).then((buf) => { st.body = buf; resolve(fetch(req)); }, reject);
+        return;
+      }
       const id = N.net(st.method, st.url, flattenHeaders(st.headers), st.body, st.mode, st.credentials, (err, r) => {
         if (signal) signal.removeEventListener('abort', onAbort);
         if (done) return;

@@ -3614,6 +3614,7 @@ name = "rustomium-bindings"
 version = "0.0.0"
 dependencies = [
  "aes",
+ "flate2",
  "oxide-js",
  "ring",
  "rustomium-base",
@@ -3853,6 +3854,7 @@ dependencies = [
 name = "rustomium-script"
 version = "0.0.0"
 dependencies = [
+ "flate2",
  "oxide-js",
  "rustomium-base",
  "rustomium-bindings",

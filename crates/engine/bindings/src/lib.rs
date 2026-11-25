@@ -25,6 +25,7 @@
 pub mod browser;
 pub mod canvas;
 pub mod compat;
+pub mod compression;
 pub mod cookies;
 pub mod crypto;
 pub mod dom;

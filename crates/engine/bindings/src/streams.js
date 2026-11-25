@@ -2,11 +2,12 @@
 // ReadableStream (default and byte sources, default and BYOB readers, tee,
 // pipeTo/pipeThrough, async iteration, ReadableStream.from), WritableStream,
 // TransformStream, the queuing strategies, TextEncoderStream /
-// TextDecoderStream, `Blob.prototype.stream()` and `Response.body` (over
-// the already-buffered body). Follows the spec's algorithms closely for
-// the default (non-byte) paths; byte streams share the default queue and
-// BYOB reads copy out of it. Receives (unused) natives as `N`.
-(function () {
+// TextDecoderStream, CompressionStream / DecompressionStream,
+// `Blob.prototype.stream()` and `Response.body` (over the already-buffered
+// body). Follows the spec's algorithms closely for the default (non-byte)
+// paths; byte streams share the default queue and BYOB reads copy out of
+// it. Receives the compression codec natives as `N` (compression.rs).
+(function (N) {
   'use strict';
   const G = globalThis;
   if (Object.prototype.hasOwnProperty.call(G, 'ReadableStream')) return;
@@ -700,16 +701,101 @@
     get writable() { return this._t.writable; }
   }
 
+  // ------------------------------------------------------------------ compression streams
+  // https://compression.spec.whatwg.org/. The codec (compression.rs) takes
+  // one input chunk at a time and hands its output out in bounded pieces;
+  // each write enqueues them on the readable side, waiting for the reader
+  // whenever MAX_QUEUED pieces are queued, so a decompression bomb streams
+  // out at the reader's pace instead of filling memory.
+  const abByteLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength').get;
+  const abSlice = ArrayBuffer.prototype.slice;
+  const isArrayBuffer = (x) => { try { abByteLength.call(x); return true; } catch { return false; } };
+  const viewBuffer = (v) => (v instanceof DataView ? dvBuffer.call(v) : taBuffer.call(v));
+  const TypedArray = Object.getPrototypeOf(Uint8Array);
+  const taBuffer = Object.getOwnPropertyDescriptor(TypedArray.prototype, 'buffer').get;
+  const taOffset = Object.getOwnPropertyDescriptor(TypedArray.prototype, 'byteOffset').get;
+  const taLength = Object.getOwnPropertyDescriptor(TypedArray.prototype, 'byteLength').get;
+  const dvBuffer = Object.getOwnPropertyDescriptor(DataView.prototype, 'buffer').get;
+  const dvOffset = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteOffset').get;
+  const dvLength = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength').get;
+  const MAX_QUEUED = 16;
+  // A copy of a BufferSource chunk as a fresh ArrayBuffer (TypeError for
+  // anything else, including views of a SharedArrayBuffer).
+  const chunkBytes = (chunk) => {
+    if (isArrayBuffer(chunk)) return abSlice.call(chunk, 0);
+    if (ArrayBuffer.isView(chunk)) {
+      const dv = chunk instanceof DataView;
+      const buf = viewBuffer(chunk);
+      if (isArrayBuffer(buf)) {
+        const off = (dv ? dvOffset : taOffset).call(chunk);
+        return abSlice.call(buf, off, off + (dv ? dvLength : taLength).call(chunk));
+      }
+    }
+    throw new TypeError("The provided value is not of type '(ArrayBuffer or ArrayBufferView)'");
+  };
+  function codecStreams(self, format, decompress, what) {
+    if (format === undefined) throw new TypeError(`Failed to construct '${what}': 1 argument required, but only 0 present.`);
+    const name = String(format);
+    const codec = N.zCreate(name, decompress);
+    if (codec === null) {
+      throw new TypeError(`Failed to construct '${what}': The provided value '${name}' is not a valid enum value of type CompressionFormat.`);
+    }
+    let waiter = null;
+    const wake = () => { if (waiter) { const w = waiter; waiter = null; w(); } };
+    let ws = null;
+    const r = make(ReadableStream);
+    const rs = setupReadable(r, {}, { highWaterMark: 0 }, ReadableStreamDefaultController,
+      () => { wake(); return Promise.resolve(); },
+      (reason) => { if (ws) wsError(ws, reason); wake(); return Promise.resolve(); },
+      () => undefined);
+    const fail = (e) => { rsError(rs, e); throw e; };
+    // Enqueues the output of the input so far (and its end with `last`).
+    const drain = async (last) => {
+      for (;;) {
+        if (rs.state !== 'readable') throw rs.state === 'errored' ? rs.error : new TypeError('The stream was canceled');
+        const out = N.zPull(codec, last);
+        if (out === null) return;
+        rsEnqueue(rs, new Uint8Array(out));
+        if (rs.queue.length >= MAX_QUEUED) await new Promise((res) => { waiter = res; });
+      }
+    };
+    const w = new WritableStream({
+      write(chunk) {
+        try { N.zPush(codec, chunkBytes(chunk)); } catch (e) { rsError(rs, e); return Promise.reject(e); }
+        return drain(false).catch(fail);
+      },
+      close() {
+        return drain(true).then(() => {
+          if (rs.state === 'readable' && !rs.closeRequested) rsClose(rs);
+        }, fail);
+      },
+      abort(reason) { rsError(rs, reason); wake(); },
+    });
+    ws = st(w, 'ws');
+    S.set(self, { kind: 'codec', r, w });
+  }
+  class CompressionStream {
+    constructor(format) { codecStreams(this, format, false, 'CompressionStream'); }
+    get readable() { return st(this, 'codec').r; }
+    get writable() { return st(this, 'codec').w; }
+  }
+  class DecompressionStream {
+    constructor(format) { codecStreams(this, format, true, 'DecompressionStream'); }
+    get readable() { return st(this, 'codec').r; }
+    get writable() { return st(this, 'codec').w; }
+  }
+
   const classes = {
     ReadableStream, ReadableStreamDefaultReader, ReadableStreamBYOBReader, ReadableStreamBYOBRequest,
     ReadableStreamDefaultController, ReadableByteStreamController, WritableStream, WritableStreamDefaultWriter,
     WritableStreamDefaultController, TransformStream, TransformStreamDefaultController, CountQueuingStrategy,
-    ByteLengthQueuingStrategy, TextEncoderStream, TextDecoderStream,
+    ByteLengthQueuingStrategy, TextEncoderStream, TextDecoderStream, CompressionStream, DecompressionStream,
   };
   for (const name of Object.keys(classes)) {
     tag(classes[name], name);
     if (name === 'TextEncoderStream' && typeof G.TextEncoder !== 'function') continue;
     if (name === 'TextDecoderStream' && typeof G.TextDecoder !== 'function') continue;
+    if (name.endsWith('CompressionStream') && !(N && N.zCreate)) continue;
     global(name, classes[name]);
   }
 

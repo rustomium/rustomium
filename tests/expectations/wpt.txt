@@ -47331,6 +47331,7 @@ service-workers/service-worker/fetch-event-respond-with-custom-response.https.ht
 service-workers/service-worker/fetch-event-respond-with-custom-response.https.html#Subresource built from form-data
 service-workers/service-worker/fetch-event-respond-with-partial-stream.https.html#respondWith() streams data to an intercepted fetch()
 service-workers/service-worker/fetch-event-respond-with-readable-stream-chunk.https.html#Respond by chunks with a Response built from a ReadableStream
+service-workers/service-worker/fetch-event-respond-with-readable-stream.https.html
 service-workers/service-worker/fetch-event-respond-with-readable-stream.https.html#Abort in the page should be observable in the service worker with empty stream
 service-workers/service-worker/fetch-event-respond-with-readable-stream.https.html#Abort in the page should be observable in the service worker with nonempty stream
 service-workers/service-worker/fetch-event-respond-with-readable-stream.https.html#Cancellation in the page should be observable in the service worker with empty stream
@@ -47338,9 +47339,7 @@ service-workers/service-worker/fetch-event-respond-with-readable-stream.https.ht
 service-workers/service-worker/fetch-event-respond-with-readable-stream.https.html#Main resource built from a ReadableStream
 service-workers/service-worker/fetch-event-respond-with-readable-stream.https.html#Main resource built from a ReadableStream - delayed
 service-workers/service-worker/fetch-event-respond-with-readable-stream.https.html#Main resource built from a ReadableStream - fetch stream
-service-workers/service-worker/fetch-event-respond-with-readable-stream.https.html#Subresource built from a ReadableStream
-service-workers/service-worker/fetch-event-respond-with-readable-stream.https.html#Subresource built from a ReadableStream - delayed
-service-workers/service-worker/fetch-event-respond-with-readable-stream.https.html#Subresource built from a ReadableStream - fetch stream
+service-workers/service-worker/fetch-event-respond-with-response-body-with-invalid-chunk.https.html
 service-workers/service-worker/fetch-event-respond-with-response-body-with-invalid-chunk.https.html#Response with a ReadableStream having non-Uint8Array chunks should be transferred as errored
 service-workers/service-worker/fetch-event-respond-with-stops-propagation.https.html#respondWith() invokes stopImmediatePropagation()
 service-workers/service-worker/fetch-event-throws-after-respond-with.https.html#Fetch event handler throws after a successful respondWith()
@@ -48596,17 +48595,9 @@ wasm/serialization/module/window-simple-success.html#postMessaging to a same-ori
 wasm/webapi/idlharness.any.html#idl_test setup
 wasm/webapi/idlharness.any.worker.html
 wasm/webapi/wasm_stream_compile_test.any.html#compileStreaming check CORS
-wasm/webapi/wasm_stream_compile_test.any.html#compileStreaming using ReadableStream with ArrayBuffer chunk
-wasm/webapi/wasm_stream_compile_test.any.html#compileStreaming using ReadableStream with Uint8Array chunks
 wasm/webapi/wasm_stream_compile_test.any.worker.html#compileStreaming check CORS
-wasm/webapi/wasm_stream_compile_test.any.worker.html#compileStreaming using ReadableStream with ArrayBuffer chunk
-wasm/webapi/wasm_stream_compile_test.any.worker.html#compileStreaming using ReadableStream with Uint8Array chunks
 wasm/webapi/wasm_stream_instantiate_test.any.html#instantiateStreaming check CORS
-wasm/webapi/wasm_stream_instantiate_test.any.html#instantiateStreaming using ReadableStream with ArrayBuffer chunk
-wasm/webapi/wasm_stream_instantiate_test.any.html#instantiateStreaming using ReadableStream with Uint8Array chunks
 wasm/webapi/wasm_stream_instantiate_test.any.worker.html#instantiateStreaming check CORS
-wasm/webapi/wasm_stream_instantiate_test.any.worker.html#instantiateStreaming using ReadableStream with ArrayBuffer chunk
-wasm/webapi/wasm_stream_instantiate_test.any.worker.html#instantiateStreaming using ReadableStream with Uint8Array chunks
 webmessaging/MessageEvent.any.html#initMessageEvent with no arguments
 webmessaging/MessageEvent.any.worker.html#initMessageEvent with no arguments
 webmessaging/Transferred_objects_unusable.sub.htm#Test Description: Objects listed in transfer are transferred, not just cloned, meaning that they are no longer usable on the sending side.
