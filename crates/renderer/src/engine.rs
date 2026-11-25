@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use rustomium_base::trace::{self, Category};
 use rustomium_dom::{Dom, NodeId};
 use rustomium_gfx::{Color, DisplayList, Image};
 use rustomium_layout::{
@@ -311,8 +312,11 @@ impl Engine {
     /// the DOM changes since the last resolve can affect when possible
     /// (see [`Stylist::resolve_incremental`]), else everything.
     fn resolve_styles(&mut self, dom: &Dom, document: NodeId) -> ComputedStyles {
+        let mut span = trace::span(Category::Style, "Restyle");
         let t = std::time::Instant::now();
         let (styles, incremental) = self.resolve_styles_inner(dom, document);
+        span.arg("incremental", incremental)
+            .arg("forced", !self.painting);
         crate::stats::add(crate::stats::Kind::Style, t.elapsed());
         crate::stats::count_restyle(incremental);
         styles
@@ -472,6 +476,7 @@ impl Engine {
         document: NodeId,
     ) -> ComputedStyles {
         self.check.restyled = true;
+        let _span = trace::span(Category::Style, "Restyle (animations)");
         let t = std::time::Instant::now();
         let styles = self.resolve_all_styles(dom, document);
         crate::stats::add(crate::stats::Kind::Style, t.elapsed());
@@ -611,6 +616,8 @@ impl Engine {
                 if let Some(t) = &snapshot {
                     *self.timeline.borrow_mut() = t.clone();
                 }
+                let mut span = trace::span(Category::Style, "Restyle (container queries)");
+                span.arg("containers", changed.len());
                 let t = std::time::Instant::now();
                 let (mut restyled, incremental) =
                     match self.restyle_containers(dom, document, &styles, &changed) {
@@ -670,12 +677,14 @@ impl Engine {
         {
             return false;
         }
+        let mut span = trace::span(Category::Layout, "Check layout reuse");
         if let Some(change) =
             crate::layout_reuse::layout_change(dom, document, prev.dom_version, styles)
         {
             if trace_enabled() {
                 eprintln!("rustomium-renderer: relayout: {change}");
             }
+            span.arg_with("relayout", || change.to_string());
             return false;
         }
         let diff = match crate::layout_reuse::compare_styles(dom, document, old, styles) {
@@ -684,6 +693,7 @@ impl Engine {
                 if trace_enabled() {
                     eprintln!("rustomium-renderer: relayout: styles changed ({why})");
                 }
+                span.arg_with("relayout", || format!("styles changed ({why})"));
                 return false;
             }
         };
@@ -771,12 +781,22 @@ impl Engine {
     /// `RUSTOMIUM_FULL_LAYOUT` is set). `RUSTOMIUM_VERIFY_LAYOUT=1`
     /// compares the result with a full layout.
     fn layout_pass(&self, dom: &Dom, document: NodeId, styles: &ComputedStyles) -> FragmentTree {
+        let mut span = trace::span(Category::Layout, "Layout");
+        span.arg("forced", !self.painting);
         let t = std::time::Instant::now();
         let incremental = reuse_layouts();
         let tree = self.layout_pass_inner(dom, document, styles, incremental);
         crate::stats::add(crate::stats::Kind::Layout, t.elapsed());
         if incremental {
             let stats = self.layout_cache.borrow().stats;
+            span.arg("boxes", stats.boxes)
+                .arg("clean_boxes", stats.clean)
+                .arg("reused", stats.kept_contexts + stats.kept_blocks)
+                .arg("laid_out", stats.laid_out)
+                .arg("incremental", stats.incremental)
+                .arg("box_tree_ms", stats.build_us as f64 / 1e3)
+                .arg("match_ms", stats.match_us as f64 / 1e3)
+                .arg("layout_ms", stats.layout_us as f64 / 1e3);
             crate::stats::count_incremental_layout(&stats);
             if trace_enabled() {
                 eprintln!(
@@ -1102,6 +1122,7 @@ impl Engine {
             self.verify_styles_in_use(dom, document);
         }
         let frames = self.paint_frames(dom, document);
+        let mut span = trace::span(Category::Paint, "Paint");
         let paint_started = std::time::Instant::now();
         let tree = self.layout.get_or_insert_with(|| empty_tree(self.viewport));
         let canvases = self.canvas_images.clone();
@@ -1183,6 +1204,7 @@ impl Engine {
             .collect();
         crate::stats::add(crate::stats::Kind::Paint, paint_started.elapsed());
         self.check.end_frame();
+        span.arg("display_items", list.len());
         Rendered {
             list: Arc::new(list),
             width: size.width,

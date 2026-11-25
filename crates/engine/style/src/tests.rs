@@ -2154,3 +2154,121 @@ fn verify_reports_differing_properties_and_changes() {
     // Equal styles: nothing.
     assert!(crate::verify::compare_styles(&dom, d, &after, &after, &|_| false).is_empty());
 }
+
+#[test]
+fn changes_deep_inside_hidden_subtrees_restyle_incrementally() {
+    // The changed element's nearer ancestors have no styles (they are
+    // inside `display: none`): nothing to restyle, no full restyle.
+    check_incremental(
+        "<style>.on { color: red }</style><div id=h style=display:none><section><p><span id=s>x</span></p></section></div><p id=v>v</p>",
+        |dom, d| {
+            let s = by_id(dom, d, "s");
+            dom.set_attribute(s, "class", "on");
+            let v = by_id(dom, d, "v");
+            dom.set_attribute(v, "class", "on");
+        },
+    );
+}
+
+#[test]
+fn custom_element_upgrades_restyle_incrementally() {
+    // Defining a custom element changes what `:defined` matches: the
+    // change log records it like an attribute change (no full restyle).
+    check_incremental(
+        "<style>x-a:not(:defined) { display: none } x-a:defined { color: red } x-a:defined + p { color: blue }</style><x-a id=a>a</x-a><p id=p>p</p>",
+        |dom, d| {
+            let a = by_id(dom, d, "a");
+            dom.set_custom_element_state(a, rustomium_dom::CustomElementState::Undefined);
+            dom.set_custom_element_state(a, rustomium_dom::CustomElementState::Custom);
+        },
+    );
+}
+
+#[test]
+fn has_invalidation_skips_ancestors_out_of_reach() {
+    // `:has(> .hit)` looks one level down: a change deep in the tree only
+    // re-evaluates it at the changed element's parent, not at every
+    // ancestor (with `:has(.hit)`, every ancestor may change).
+    let mut deep = String::from("<style>div:has(> .hit) { color: red }</style>");
+    for _ in 0..30 {
+        deep.push_str("<div>");
+    }
+    deep.push_str("<p id=leaf>x</p>");
+    let html = deep.clone();
+    let before = crate::stylist::has_evaluations();
+    check_incremental(&html, |dom, d| {
+        let leaf = by_id(dom, d, "leaf");
+        dom.set_attribute(leaf, "class", "hit");
+    });
+    let near = crate::stylist::has_evaluations() - before;
+    assert!(
+        near <= 2,
+        "{near} evaluations for a child-combinator :has()"
+    );
+    let html = html.replace("div:has(> .hit)", "div:has(.hit)");
+    let before = crate::stylist::has_evaluations();
+    check_incremental(&html, |dom, d| {
+        let leaf = by_id(dom, d, "leaf");
+        dom.set_attribute(leaf, "class", "hit");
+    });
+    assert!(crate::stylist::has_evaluations() - before >= 30);
+}
+
+#[test]
+fn has_with_complex_relative_selectors() {
+    // The compound next to the anchor is checked first; results must not
+    // change: a match deep below a child, none without that child, and
+    // sibling combinators inside the relative selector.
+    check_incremental(
+        "<style>div:has(> .host [role=dialog]:not([aria-hidden])) { color: red } div:has(.a > .b) { color: blue } section:has(> .x + .y) { color: green }</style>
+         <div id=d1><span class=host><i><b id=t>t</b></i></span></div><div id=d2><span><i><b role=dialog>u</b></i></span></div>
+         <div id=d3><p class=a><span id=q>q</span></p></div><section id=s><p class=x></p><p id=y>y</p></section>",
+        |dom, d| {
+            let t = by_id(dom, d, "t");
+            dom.set_attribute(t, "role", "dialog");
+            let q = by_id(dom, d, "q");
+            dom.set_attribute(q, "class", "b");
+            let y = by_id(dom, d, "y");
+            dom.set_attribute(y, "class", "y");
+        },
+    );
+}
+
+#[test]
+fn has_complex_relative_selector_results() {
+    let h = "<div id=d1><span class=host><i><b role=dialog>t</b></i></span></div>\
+             <div id=d2><span><i class=host><b role=dialog>u</b></i></span></div>\
+             <div id=d3><span class=host><i><b role=dialog aria-hidden=true>v</b></i></span></div>\
+             <div id=d4><p class=a><span class=b>q</span></p></div><div id=d5><p class=a></p><span class=b></span></div>\
+             <section id=s1><p class=x></p><p class=y></p></section><section id=s2><p class=y></p><p class=x></p></section>";
+    let sel = "div:has(> .host [role=dialog]:not([aria-hidden]))";
+    assert!(matches(h, sel, "d1"));
+    assert!(!matches(h, sel, "d2"), "the host must be a child");
+    assert!(!matches(h, sel, "d3"));
+    assert!(matches(h, "div:has(.a > .b)", "d4"));
+    assert!(!matches(h, "div:has(.a > .b)", "d5"));
+    assert!(matches(h, "section:has(> .x + .y)", "s1"));
+    assert!(!matches(h, "section:has(> .x + .y)", "s2"));
+}
+
+#[test]
+fn changes_under_hidden_subtrees_with_svg_stay_styled() {
+    // `display: none` subtrees holding SVG are styled by a full restyle
+    // (icon sprites): an incremental restyle must not drop the styles of
+    // a changed element elsewhere in such a subtree.
+    let (mut dom, d) = doc(
+        "<style>.on { color: red }</style><div id=h style=display:none><svg><symbol id=i></symbol></svg><p id=t>t</p></div>",
+    );
+    let mut stylist = Stylist::new();
+    let before = stylist.resolve(&dom, d, &DEVICE);
+    let t = by_id(&dom, d, "t");
+    assert!(before.element_styles(t).is_some());
+    let since = dom.version();
+    dom.set_attribute(t, "class", "on");
+    let full = Stylist::new().resolve(&dom, d, &DEVICE);
+    if let Some(incremental) =
+        stylist.resolve_incremental(&dom, d, &DEVICE, ResolveOptions::default(), &before, since)
+    {
+        assert!(incremental.element_styles(t) == full.element_styles(t));
+    }
+}

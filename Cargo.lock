@@ -3604,6 +3604,9 @@ dependencies = [
 [[package]]
 name = "rustomium-base"
 version = "0.1.0-alpha.5"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "rustomium-bindings"
@@ -3807,6 +3810,7 @@ dependencies = [
  "image-webp",
  "oxide-js",
  "png",
+ "rustomium-base",
  "rustomium-bindings",
  "rustomium-css-parser",
  "rustomium-dom",
@@ -3848,6 +3852,7 @@ name = "rustomium-script"
 version = "0.0.0"
 dependencies = [
  "oxide-js",
+ "rustomium-base",
  "rustomium-bindings",
  "rustomium-dom",
  "rustomium-html-parser",
@@ -3873,6 +3878,7 @@ dependencies = [
 name = "rustomium-style"
 version = "0.0.0"
 dependencies = [
+ "rustomium-base",
  "rustomium-css-parser",
  "rustomium-dom",
  "rustomium-url",

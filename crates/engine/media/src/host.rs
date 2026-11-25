@@ -88,6 +88,8 @@ struct Running {
     child: ChildProcess<ToMedia, FromMedia>,
     /// Its connection to the network service.
     net_connection: Option<rustomium_net::ConnectionId>,
+    /// Registration with the browser's tracing (media processes).
+    _trace: Option<rustomium_base::trace::RemoteControl>,
 }
 
 #[derive(Default)]
@@ -379,22 +381,28 @@ fn start(shared: &Arc<Shared>, state: &mut State) -> Result<(), String> {
     let (_, dummy) = rustomium_ipc::channel(rustomium_ipc::Transport::InProcess);
     let receiver = std::mem::replace(&mut child.endpoint.receiver, dummy);
     let weak = Arc::downgrade(shared);
+    let pid = child.pid();
     std::thread::Builder::new()
         .name("rustomium-media-pump".into())
-        .spawn(move || pump(&receiver, &weak, generation))
+        .spawn(move || pump(&receiver, &weak, generation, pid))
         .map_err(err)?;
+    let trace = child.is_out_of_process().then(|| {
+        let sender = sender.clone();
+        rustomium_base::trace::register_remote(move |c| sender.send(ToMedia::Trace(c)).is_ok())
+    });
     state.media = Some(Running {
         generation,
         sender,
         transferer,
         child,
         net_connection,
+        _trace: trace,
     });
     Ok(())
 }
 
 /// Reads one media process's messages until it exits.
-fn pump(receiver: &Receiver<FromMedia>, weak: &Weak<Shared>, generation: u64) {
+fn pump(receiver: &Receiver<FromMedia>, weak: &Weak<Shared>, generation: u64, pid: Option<u32>) {
     // A normal exit announces itself (idle, or the renderer is gone).
     let mut idle = false;
     let crashed = loop {
@@ -404,6 +412,8 @@ fn pump(receiver: &Receiver<FromMedia>, weak: &Weak<Shared>, generation: u64) {
         };
         match msg {
             Ok(FromMedia::Idle | FromMedia::RendererGone) => idle = true,
+            // What the process recorded, for the browser's tracing session.
+            Ok(FromMedia::Trace(chunk)) => rustomium_base::trace::deliver_from(*chunk, pid),
             Ok(msg) => {
                 if let Err(reason) = media_message(&shared, generation, msg) {
                     eprintln!("rustomium: media process terminated: {reason}");
@@ -458,7 +468,7 @@ fn media_message(shared: &Shared, generation: u64, msg: FromMedia) -> Result<(),
         }
     };
     match msg {
-        FromMedia::Ready | FromMedia::Idle | FromMedia::RendererGone => {}
+        FromMedia::Ready | FromMedia::Idle | FromMedia::RendererGone | FromMedia::Trace(_) => {}
         FromMedia::NeedAudioRing { key, format } => {
             owned(&state, key)?;
             let layout =

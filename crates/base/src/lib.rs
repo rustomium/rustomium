@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod trace;
+
 /// Product name shown in the UI and in the user-agent string.
 pub const PRODUCT_NAME: &str = "rustOmium";
 

@@ -1345,6 +1345,11 @@ impl BrowserShell {
             }
             return true;
         }
+        if mods.ctrl && mods.shift && mods.alt && key.is_char('t') {
+            self.commands
+                .push(ShellCommand::Menu(MenuCommand::ToggleTracing));
+            return true;
+        }
         if mods.ctrl && mods.shift && !mods.alt {
             match key.key {
                 Key::Named(NamedKey::PageUp) => {

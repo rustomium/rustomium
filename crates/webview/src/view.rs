@@ -748,6 +748,8 @@ impl WebView {
                 ));
             }
             FromRenderer::Media(_) => {}
+            // Embedders do not collect performance traces.
+            FromRenderer::Trace(_) => {}
             FromRenderer::Console { level, message } => {
                 let level = match level.as_str() {
                     "error" => ConsoleLevel::Error,

@@ -679,9 +679,10 @@ impl Dom {
         self.shadow.custom.get(&el)
     }
 
-    /// Custom element data of `el`, mutably (created on first use).
+    /// Custom element data of `el`, mutably (created on first use). Logged
+    /// as a change of `el` (its state may change what `:defined` matches).
     pub fn custom_element_info_mut(&mut self, el: NodeId) -> &mut CustomElementInfo {
-        self.bump_version();
+        self.record_data_change(el);
         self.shadow.custom.entry(el).or_default()
     }
 

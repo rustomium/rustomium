@@ -433,6 +433,9 @@ pub enum ToRenderer {
         /// Its new markup.
         html: String,
     },
+    /// Performance tracing: start, or send what was recorded as
+    /// [`FromRenderer::Trace`] chunks (see `rustomium_base::trace`).
+    Trace(rustomium_base::trace::Control),
     /// Files dropped on the page at a document position (the user dragged
     /// them from the system): a file input there gets them.
     DropFiles {
@@ -799,6 +802,9 @@ pub enum FromRenderer {
         /// The URL of the top-level document.
         url: String,
     },
+    /// What the renderer recorded, answering [`ToRenderer::Trace`]. The
+    /// browser checks its sizes and replaces the process id.
+    Trace(Box<rustomium_base::trace::ProcessTrace>),
     /// The popup blocker stopped `window.open(url)` (no user activation).
     PopupBlocked {
         /// The URL the page tried to open.
@@ -1051,6 +1057,7 @@ impl Validate for FromRenderer {
             {
                 Err(ValidationError::new("bad task statistics"))
             }
+            FromRenderer::Trace(t) => t.check().map_err(ValidationError::new),
             FromRenderer::Committed { url, .. } => check_url(url),
             FromRenderer::Title(t) if t.len() > MAX_TITLE_LEN => {
                 Err(ValidationError::new("title too long"))
@@ -1175,6 +1182,62 @@ impl Validate for FromRenderer {
             }
             _ => Ok(()),
         }
+    }
+}
+
+impl ToRenderer {
+    /// The variant's name and whether it is user input, for traces.
+    pub fn trace_name(&self) -> (&'static str, bool) {
+        let input = matches!(
+            self,
+            ToRenderer::PointerMove(_)
+                | ToRenderer::Click { .. }
+                | ToRenderer::MouseButton { .. }
+                | ToRenderer::Key { .. }
+                | ToRenderer::Wheel { .. }
+                | ToRenderer::Scroll { .. }
+                | ToRenderer::Edit(_)
+        );
+        let name = match self {
+            ToRenderer::Init { .. } => "Init",
+            ToRenderer::FrameAck { .. } => "FrameAck",
+            ToRenderer::Navigate { .. } => "Navigate",
+            ToRenderer::NavigateHtml { .. } => "NavigateHtml",
+            ToRenderer::NavigatePost { .. } => "NavigatePost",
+            ToRenderer::Stop => "Stop",
+            ToRenderer::Ping { .. } => "Ping",
+            ToRenderer::Resize { .. } => "Resize",
+            ToRenderer::SetHidden { .. } => "SetHidden",
+            ToRenderer::Scroll { .. } => "Scroll",
+            ToRenderer::PointerMove { .. } => "PointerMove",
+            ToRenderer::Click { .. } => "Click",
+            ToRenderer::MouseButton { .. } => "MouseButton",
+            ToRenderer::Key { .. } => "Key",
+            ToRenderer::Wheel { .. } => "Wheel",
+            ToRenderer::Edit { .. } => "Edit",
+            ToRenderer::ClipboardText { .. } => "ClipboardText",
+            ToRenderer::Find { .. } => "Find",
+            ToRenderer::StopFind => "StopFind",
+            ToRenderer::Shutdown => "Shutdown",
+            ToRenderer::Embedder { .. } => "Embedder",
+            ToRenderer::LoadHtml { .. } => "LoadHtml",
+            ToRenderer::EvaluateJs { .. } => "EvaluateJs",
+            ToRenderer::HostReply { .. } => "HostReply",
+            ToRenderer::PostMessage { .. } => "PostMessage",
+            ToRenderer::FillCredentials { .. } => "FillCredentials",
+            ToRenderer::FillGeneratedPassword { .. } => "FillGeneratedPassword",
+            ToRenderer::Reload { .. } => "Reload",
+            ToRenderer::Broker { .. } => "Broker",
+            ToRenderer::Media { .. } => "Media",
+            ToRenderer::PageReply { .. } => "PageReply",
+            ToRenderer::Permissions { .. } => "Permissions",
+            ToRenderer::PrintMedia { .. } => "PrintMedia",
+            ToRenderer::Trace { .. } => "Trace",
+            ToRenderer::TaskStats => "TaskStats",
+            ToRenderer::UpdateInternalPage { .. } => "UpdateInternalPage",
+            ToRenderer::DropFiles { .. } => "DropFiles",
+        };
+        (name, input)
     }
 }
 

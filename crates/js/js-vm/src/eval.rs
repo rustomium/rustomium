@@ -43,6 +43,7 @@ impl Vm {
         let code = match self.code_cache.script(source) {
             Some(c) => c,
             None => {
+                let traced = crate::trace::active().map(|h| (h, std::time::Instant::now()));
                 let program = match oxide_js_parser::parse_script(source) {
                     Ok(p) => p,
                     Err(e) => return Err(ScriptError::Syntax(e.describe(source))),
@@ -55,6 +56,15 @@ impl Vm {
                 };
                 if cacheable {
                     self.code_cache.insert_script(text, &code);
+                }
+                if let Some((h, start)) = traced {
+                    (h.record)(
+                        crate::trace::EngineWork::CompileScript,
+                        start,
+                        std::time::Instant::now(),
+                        &self.script_path,
+                        source.len(),
+                    );
                 }
                 code
             }

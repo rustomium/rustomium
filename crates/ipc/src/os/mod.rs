@@ -491,6 +491,12 @@ pub fn child_link() -> io::Result<LinkEnd> {
     })
 }
 
+/// The calling thread's OS id (for traces: `rustomium_base::trace`
+/// takes it through `set_thread_id_source`).
+pub fn current_thread_id() -> u64 {
+    sys::current_thread_id()
+}
+
 /// Whether this process was started by [`spawn`] (has a bootstrap link).
 pub fn is_child() -> bool {
     std::env::var_os(CHANNEL_ENV).is_some()

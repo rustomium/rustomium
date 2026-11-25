@@ -156,6 +156,9 @@ pub enum ToMedia {
     /// Report which OS decoders work in this process
     /// ([`FromMedia::Decoders`]).
     ProbeDecoders,
+    /// Performance tracing: start, or send what was recorded as
+    /// [`FromMedia::Trace`] chunks.
+    Trace(rustomium_base::trace::Control),
     /// Exit now.
     Shutdown,
 }
@@ -207,6 +210,8 @@ pub enum FromMedia {
     Idle,
     /// Exiting: the renderer's link closed (the renderer is gone).
     RendererGone,
+    /// What the process recorded, answering [`ToMedia::Trace`].
+    Trace(Box<rustomium_base::trace::ProcessTrace>),
 }
 
 impl Validate for FromMedia {
@@ -230,6 +235,7 @@ impl Validate for FromMedia {
             FromMedia::RendererViolation(reason) => {
                 check(reason.len() <= MAX_MESSAGE, "violation report too long")
             }
+            FromMedia::Trace(t) => t.check().map_err(ValidationError::new),
         }
     }
 }

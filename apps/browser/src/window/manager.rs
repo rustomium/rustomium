@@ -201,6 +201,10 @@ impl App {
                 w.shell.set_drop_marker(None);
             }
         }
+        if self.windows.is_empty() {
+            // `RUSTOMIUM_TRACE`: collect while the renderers still run.
+            crate::tracing::before_exit();
+        }
         for tab in state.tabs {
             tab.close();
         }

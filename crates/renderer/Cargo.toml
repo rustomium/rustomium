@@ -12,6 +12,7 @@ publish = false
 workspace = true
 
 [dependencies]
+rustomium-base.workspace = true
 rustomium-ipc.workspace = true
 rustomium-net.workspace = true
 rustomium-url.workspace = true

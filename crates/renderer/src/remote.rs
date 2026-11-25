@@ -324,6 +324,8 @@ pub(crate) struct Pump {
     pub(crate) broken: Arc<AtomicBool>,
     /// The video players the browser created for this renderer.
     pub(crate) players: VideoPlayers,
+    /// The renderer's process id (trace chunks are attributed to it).
+    pub(crate) pid: Option<u32>,
 }
 
 impl Pump {
@@ -331,6 +333,14 @@ impl Pump {
         let mut decoder = ListDecoder::with_players(self.players.clone());
         let trace = std::env::var_os("RUSTOMIUM_TRACE_FRAMES").is_some();
         while let Ok(msg) = self.receiver.recv() {
+            // Trace chunks go to the browser's tracing session, not to the tab.
+            let msg = match msg {
+                FromRenderer::Trace(chunk) => {
+                    rustomium_base::trace::deliver_from(*chunk, self.pid);
+                    continue;
+                }
+                msg => msg,
+            };
             let FromRenderer::Frame(data) = msg else {
                 if self.forward.send(msg).is_err() {
                     return;
@@ -341,6 +351,8 @@ impl Pump {
                 continue;
             };
             let start = Instant::now();
+            let mut span =
+                rustomium_base::trace::span(rustomium_base::trace::Category::Ipc, "Receive frame");
             let (bytes, shared) = match data {
                 FrameData::Shared { frame, len } => {
                     let bytes = usize::try_from(len)
@@ -435,6 +447,8 @@ impl Pump {
                 s.held_bytes = d.held_bytes;
                 s.resent = d.resent;
             }
+            span.arg("frame", frame.id).arg("bytes", len);
+            drop(span);
             self.slot.put(Arc::new(frame));
         }
     }

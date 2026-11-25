@@ -387,7 +387,18 @@ impl Vm {
 
     fn jit_compile(&mut self, backend: &Rc<dyn JitBackend>, code: &CodeBlock) -> Option<u32> {
         let ok = !code.is_async && !code.is_generator && code.insns.len() <= MAX_INSNS;
-        match ok.then(|| backend.compile(code)).flatten() {
+        let traced = crate::trace::active().map(|h| (h, std::time::Instant::now()));
+        let compiled = ok.then(|| backend.compile(code)).flatten();
+        if let Some((h, start)) = traced {
+            (h.record)(
+                crate::trace::EngineWork::JitCompile,
+                start,
+                std::time::Instant::now(),
+                &code.name.to_rust_string(),
+                code.insns.len(),
+            );
+        }
+        match compiled {
             Some(f) => {
                 code.jit
                     .state

@@ -920,7 +920,35 @@ impl<'a> MatchingContext<'a> {
                 Combinator::Slot => return false,
             }
         }
-        // General case: test every candidate in scope.
+        // General case. The compound next to the anchor must match a child
+        // (`>`) or a descendant (` `) of `el` for anything to match: check
+        // that first (memoized per subtree), instead of matching the whole
+        // selector at every descendant (`:has(> .host [role=dialog])` on
+        // every ancestor of a change scanned the whole document).
+        let leftmost_start = compound
+            .iter()
+            .rposition(|c| matches!(c, Component::Combinator(_)))
+            .map_or(0, |i| i + 1);
+        let leftmost = &compound[leftmost_start..];
+        if !simple && !leftmost.iter().any(uses_anchor) {
+            let possible = match rel.combinator {
+                Combinator::Child => self
+                    .dom
+                    .element_children(el)
+                    .any(|c| leftmost.iter().all(|s| self.matches_simple(s, c, Some(el)))),
+                // Keyed apart from the relative selector's own memo (the
+                // pointer is aligned, so `| 1` names no other selector).
+                Combinator::Descendant => {
+                    let id = (rel as *const RelativeSelector as usize) | 1;
+                    self.subtree_has_compound(id, leftmost, el)
+                }
+                _ => true,
+            };
+            if !possible {
+                return false;
+            }
+        }
+        // Test every candidate in scope.
         let candidates: Box<dyn Iterator<Item = NodeId>> = match rel.combinator {
             Combinator::Descendant | Combinator::Child => {
                 Box::new(self.dom.descendants(el).skip(1))
@@ -952,10 +980,14 @@ impl<'a> MatchingContext<'a> {
     /// Whether any descendant of `el` matches `compound` (memoized bottom-up
     /// per node, so nested subjects share the work).
     fn subtree_has(&self, rel: &RelativeSelector, compound: &[Component], el: NodeId) -> bool {
+        self.subtree_has_compound(rel as *const RelativeSelector as usize, compound, el)
+    }
+
+    /// [`Self::subtree_has`] with the memo named by `id`.
+    fn subtree_has_compound(&self, id: usize, compound: &[Component], el: NodeId) -> bool {
         const UNKNOWN: u8 = 0;
         const NO: u8 = 1;
         const YES: u8 = 2;
-        let id = rel as *const RelativeSelector as usize;
         let ix = |n: NodeId| n.index() as usize;
         // Taken out of the map while in use: matching a compound can
         // evaluate other `:has()` selectors.

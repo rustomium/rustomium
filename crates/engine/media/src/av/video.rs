@@ -511,7 +511,13 @@ impl<'a> Worker<'a> {
                 self.track_end(epoch, &packet);
                 self.inflight
                     .push_back((packet.pts_us, packet.duration_us, epoch));
+                let mut span = rustomium_base::trace::span(
+                    rustomium_base::trace::Category::Media,
+                    "Decode video frame",
+                );
+                span.arg("bytes", packet.data.len());
                 let result = self.decoder.decode(&packet.data, packet.pts_us);
+                drop(span);
                 let frames = self.convert(result.as_deref().unwrap_or_default(), epoch);
                 let key = packet.keyframe;
                 let item = VItem::Packet { packet, epoch };

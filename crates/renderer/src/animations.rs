@@ -21,6 +21,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use rustomium_base::trace::{self, Category};
 use rustomium_dom::{Dom, NodeId};
 use rustomium_layout::PseudoElement as LayoutPseudo;
 use rustomium_style::computed::{ComputedValues, StyleLookup};
@@ -55,6 +56,19 @@ fn style_for(
     }
 }
 
+/// `<tag id class>` of `n`, for traces.
+fn describe(dom: &Dom, n: NodeId) -> String {
+    match dom.element(n) {
+        Some(e) => format!(
+            "<{} id={:?} class={:?}>",
+            e.local_name,
+            e.attribute_ns(None, "id").unwrap_or(""),
+            e.attribute_ns(None, "class").unwrap_or("")
+        ),
+        None => format!("{n:?}"),
+    }
+}
+
 /// What a frame tick did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tick {
@@ -70,11 +84,21 @@ impl Engine {
     /// Advances the timeline to `now` (ms on the page clock) and updates
     /// styles and fragments for the next paint.
     pub(crate) fn tick_animations(&mut self, dom: &Dom, document: NodeId, now: f64) -> Tick {
+        let mut span = trace::span(Category::Style, "Animation tick");
         let update = {
             let mut tl = self.timeline.borrow_mut();
             tl.set_time(now);
             tl.update()
         };
+        if span.is_recording() {
+            span.arg("changing", update.changing.len())
+                .arg("structure_changed", update.structure_changed)
+                .arg("layout", update.layout)
+                .arg("inherited", update.inherited);
+            if let Some((n, _)) = update.changing.first() {
+                span.arg("first", describe(dom, *n));
+            }
+        }
         if !self.layout_is_current(dom) {
             // A restyle and relayout is due anyway, but it may be an
             // incremental one that only visits what the DOM changes reach:
@@ -108,12 +132,20 @@ impl Engine {
             self.restyle_without_layout(dom, document);
             return Tick::Repaint;
         }
-        self.patch_animated(dom, &update.changing);
-        Tick::Repaint
+        // Elements without boxes (inside `display: none`) or outside the
+        // painted tree change nothing on screen: no repaint.
+        let patched = self.patch_animated(dom, &update.changing);
+        span.arg("patched_fragments", patched);
+        if patched == 0 {
+            Tick::Idle
+        } else {
+            Tick::Repaint
+        }
     }
 
-    /// Re-samples `keys` and patches their styles and fragments.
-    fn patch_animated(&mut self, dom: &Dom, keys: &[AnimKey]) {
+    /// Re-samples `keys` and patches their styles and fragments; returns
+    /// the number of fragments patched.
+    fn patch_animated(&mut self, dom: &Dom, keys: &[AnimKey]) -> usize {
         let samples: Vec<(AnimKey, Arc<ComputedValues>)> = {
             let tl = self.timeline.borrow();
             keys.iter()
@@ -121,7 +153,7 @@ impl Engine {
                 .collect()
         };
         let Some((styles, layout)) = self.styles_and_layout_mut() else {
-            return;
+            return 0;
         };
         let mut changed: HashMap<AnimKey, (Arc<ComputedValues>, Arc<ComputedValues>)> =
             HashMap::new();
@@ -134,10 +166,14 @@ impl Engine {
         }
         // Text fragments holding the element's values follow too (later
         // in-place patches find fragments by the values they hold).
+        let mut patched = 0;
         rustomium_layout::restyle_fragments(layout, dom, &mut |node, pseudo, _text, current| {
             let (old, new) = changed.get(&(node, style_pseudo(pseudo)?))?;
-            Arc::ptr_eq(old, current).then(|| new.clone())
+            let hit = Arc::ptr_eq(old, current);
+            patched += usize::from(hit);
+            hit.then(|| new.clone())
         });
+        patched
     }
 
     /// Restyles the whole document (with the animations at the current

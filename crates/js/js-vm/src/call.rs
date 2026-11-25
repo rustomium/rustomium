@@ -83,10 +83,20 @@ impl Vm {
         let Some(lazy) = &stub.lazy else {
             return Ok(stub.clone());
         };
+        let traced = crate::trace::active().map(|h| (h, std::time::Instant::now()));
         let code = match lazy.compile() {
             Ok(c) => c,
             Err(e) => return Err(self.throw_error(crate::vm::ErrorType::Syntax, &e.message)),
         };
+        if let Some((h, start)) = traced {
+            (h.record)(
+                crate::trace::EngineWork::CompileFunction,
+                start,
+                std::time::Instant::now(),
+                &stub.name.to_rust_string(),
+                (stub.span.1.saturating_sub(stub.span.0)) as usize,
+            );
+        }
         if let ObjectKind::Function(fd) = &mut self.obj_mut(func).kind {
             fd.code = code.clone();
         }

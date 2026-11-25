@@ -272,6 +272,8 @@ struct Inner {
     lock: std::sync::OnceLock<crate::SiteLock>,
     /// The service's OS process id (out-of-process control connections).
     pid: Option<u32>,
+    /// Registration with the browser's tracing (service processes).
+    _trace: Option<rustomium_base::trace::RemoteControl>,
 }
 
 impl Drop for Inner {
@@ -299,6 +301,7 @@ fn dispatch(
     pending: &Pending,
     connections: &SharedConnections,
     schemes: &Arc<Schemes>,
+    pid: Option<u32>,
 ) {
     loop {
         let msg = match receiver.recv() {
@@ -307,6 +310,20 @@ fn dispatch(
             Err(_) => continue,
         };
         let Some(id) = msg.id() else {
+            if let FromNetwork::Trace(bytes) = &msg {
+                // What the service recorded, for the browser's tracing session.
+                let chunk =
+                    rustomium_ipc::wire::decode::<rustomium_base::trace::ProcessTrace>(bytes)
+                        .unwrap_or_else(|_| rustomium_base::trace::ProcessTrace {
+                            pid: 0,
+                            name: String::new(),
+                            labels: Vec::new(),
+                            threads: Vec::new(),
+                            last: true,
+                        });
+                rustomium_base::trace::deliver_from(chunk, pid);
+                continue;
+            }
             if msg.validate().is_ok()
                 && let FromNetwork::SchemeRequest { id, request } = msg
             {
@@ -393,7 +410,8 @@ fn dispatch(
                 | FromNetwork::Traffic(_)
                 | FromNetwork::HttpCacheLookup { .. }
                 | FromNetwork::HttpCacheStore { .. }
-                | FromNetwork::HttpCacheRemove { .. } => {
+                | FromNetwork::HttpCacheRemove { .. }
+                | FromNetwork::Trace(_) => {
                     continue;
                 }
             },
@@ -435,11 +453,18 @@ impl NetClient {
         let connections: SharedConnections = Arc::default();
         let schemes = Schemes::new(sender.clone());
         let (routes, conns, sch) = (pending.clone(), connections.clone(), schemes.clone());
+        // A service process records traces of its own.
+        let trace = child.is_out_of_process().then(|| {
+            let sender = sender.clone();
+            rustomium_base::trace::register_remote(move |c| {
+                sender.send(ToNetwork::Trace(c)).is_ok()
+            })
+        });
         let dispatcher = std::thread::Builder::new()
             .name("rustomium-net-client".into())
             .spawn(move || {
                 let child: ChildProcess<ToNetwork, FromNetwork> = child;
-                dispatch(&child.endpoint.receiver, &routes, &conns, &sch);
+                dispatch(&child.endpoint.receiver, &routes, &conns, &sch, pid);
                 child.join()
             })
             .map_err(|e| LaunchError::new(e.to_string()))?;
@@ -454,6 +479,7 @@ impl NetClient {
                 schemes,
                 lock: std::sync::OnceLock::new(),
                 pid,
+                _trace: trace,
             }),
         })
     }
@@ -469,7 +495,7 @@ impl NetClient {
         let dispatcher = std::thread::Builder::new()
             .name("rustomium-net-client".into())
             .spawn(move || {
-                dispatch(&receiver, &routes, &conns, &sch);
+                dispatch(&receiver, &routes, &conns, &sch, None);
                 ChildExit::Normal
             })?;
         Ok(NetClient {
@@ -483,6 +509,7 @@ impl NetClient {
                 schemes,
                 lock: std::sync::OnceLock::new(),
                 pid: None,
+                _trace: None,
             }),
         })
     }

@@ -163,8 +163,43 @@ libraries have their own changelogs and versions.
   elements removed and re-inserted, classes, ids, siblings and text toggled)
   and `cargo xtask wpt --verify-style` (after each event loop round) list
   the tests with mismatches.
+- **Performance traces.** Every process (browser, renderers, network
+  service, media processes) records spans into per-thread ring buffers,
+  collected by the browser over IPC into one Chrome Trace Event file for
+  <https://ui.perfetto.dev> or `chrome://tracing`, with real process and
+  thread ids and names and the renderers' URLs: script tasks (with the
+  script URL; timers with their function), microtasks, animation frame
+  callbacks, HTML parsing, restyles (incremental or not and why; rule
+  collection, invalidation, matching and cascade with element counts),
+  layout (boxes laid out and reused, why a kept layout was dropped),
+  paint, IPC messages and frames, scene encoding, raster and present,
+  network requests, input, garbage collections, compilations and video
+  decoding. Record from startup to exit with `RUSTOMIUM_TRACE=file.json`,
+  from `rustomium://tracing` (Start, Stop and save), with Ctrl+Shift+Alt+T,
+  or with the automation commands `trace start` / `trace stop <file>`.
+  Off, a trace point costs one relaxed atomic load. The older
+  `RUSTOMIUM_TRACE_*` diagnostics keep working (listed in the README).
 
 ### Changed
+
+- **Faster restyles on script-heavy pages.** On the YouTube watch page
+  most restyles fell back to restyling the whole document; now 93 % are
+  incremental (was 54 %) and style time over a load with some hovering
+  and clicking fell from 11.7 to 4.6 s, the longest restyle from 256 to
+  33 ms. What changed:
+  - Upgrading a custom element is logged as a change of that element
+    (it changes what `:defined` matches) instead of erasing the DOM
+    change log, which forced the next restyle to start over.
+  - A full change log forgets only its older half.
+  - A changed element whose nearer ancestors have no styles because an
+    ancestor is `display: none` no longer forces a full restyle.
+  - `:has()` invalidation checks compounds that only look a few levels
+    down (`:has(> .x)`) only near the change, walks each ancestor once,
+    and matches complex relative selectors (`:has(> .a [role=dialog])`)
+    only where the compound next to the anchor can match.
+- **No repaints for invisible animations.** An animation of an element
+  without a box (such as one with `display: contents`) no longer
+  repaints the page every frame (341 frames in 10 s, now 2).
 
 - **Less memory per tab.** Four idle tabs (ansa.it, a Wikipedia article,
   github.com/rust-lang/rust, a DuckDuckGo results page) in a real window:

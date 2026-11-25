@@ -19,6 +19,8 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
+use rustomium_base::trace::{self, Category};
+
 use rustomium_dom::{DocumentMode, Dom, DomChange, ElementData, Namespace, NodeData, NodeId};
 
 use crate::cascade::{ApplicableBlock, CascadeKey, ComputeInputs, CustomProperties, compute};
@@ -472,6 +474,29 @@ struct HasSubjects {
     /// Each compound with `:has()` (as a selector of its own) and the key
     /// its elements have.
     compounds: Vec<(HasKey, Selector)>,
+    /// For each compound, how far below its subject a change can affect
+    /// it: `Some(n)` when its relative selectors only look `n` levels
+    /// down through child combinators at elements' own names, IDs, classes
+    /// and attributes (`:has(> .x)`: 1); `None` when unbounded.
+    reach: Vec<Option<usize>>,
+}
+
+/// How many levels below the anchor `r` looks (see [`HasSubjects::reach`]).
+fn relative_reach(r: &RelativeSelector) -> Option<usize> {
+    let mut depth = 0;
+    for c in &r.selector.components {
+        match c {
+            Component::Combinator(Combinator::Child) => depth += 1,
+            Component::LocalName { .. }
+            | Component::Namespace(_)
+            | Component::Id(_)
+            | Component::Class(_)
+            | Component::Attribute(_)
+            | Component::RelativeAnchor => {}
+            _ => return None,
+        }
+    }
+    Some(depth)
 }
 
 /// The most selective simple selector of a `:has()` compound (ASCII
@@ -557,7 +582,12 @@ impl HasSubjects {
             specificity: 0,
             pseudo_element: None,
         };
+        let reach = relative
+            .iter()
+            .map(relative_reach)
+            .try_fold(0, |max, r| r.map(|r| max.max(r)));
         self.compounds.push((key, selector));
+        self.reach.push(reach);
     }
 
     /// The `:has()` compounds `element` matches now.
@@ -594,23 +624,27 @@ impl HasSubjects {
     /// Whether `e` may be the subject of a `:has()` compound (compared
     /// ASCII case-insensitively, which only widens the set).
     fn may_match(&self, e: &ElementData) -> bool {
-        if self.any
-            || self
-                .tags
-                .contains(e.local_name.to_ascii_lowercase().as_str())
-        {
+        // Most names are lowercase already: no allocation for them.
+        fn lower(s: &str) -> std::borrow::Cow<'_, str> {
+            if s.bytes().any(|b| b.is_ascii_uppercase()) {
+                std::borrow::Cow::Owned(s.to_ascii_lowercase())
+            } else {
+                std::borrow::Cow::Borrowed(s)
+            }
+        }
+        if self.any || (!self.tags.is_empty() && self.tags.contains(&*lower(&e.local_name))) {
             return true;
         }
         if !self.ids.is_empty()
             && e.attribute_ns(None, "id")
-                .is_some_and(|v| self.ids.contains(v.to_ascii_lowercase().as_str()))
+                .is_some_and(|v| self.ids.contains(&*lower(v)))
         {
             return true;
         }
         !self.classes.is_empty()
             && e.attribute_ns(None, "class").is_some_and(|v| {
                 v.split_ascii_whitespace()
-                    .any(|c| self.classes.contains(c.to_ascii_lowercase().as_str()))
+                    .any(|c| self.classes.contains(&*lower(c)))
             })
     }
 }
@@ -1227,7 +1261,9 @@ impl Stylist {
             device: *device,
             scripting,
         };
+        let collect_span = trace::span(Category::Style, "Collect rules");
         let data = self.collect(dom, document, &media, quirks);
+        drop(collect_span);
         let mut out = ComputedStyles {
             cascade: Some(data.clone()),
             ..ComputedStyles::default()
@@ -1241,7 +1277,9 @@ impl Stylist {
         };
         out.root = Some(root);
         // Shadow trees in the document get their own rule maps.
+        let shadow_span = trace::span(Category::Style, "Shadow tree rule maps");
         let shadow = self.shadow_cascades(dom, document, &media, quirks);
+        drop(shadow_span);
         out.shadow = shadow.clone();
         let mctx = MatchingContext::new(dom, quirks, options.state);
         let mut resolver = Resolver {
@@ -1260,9 +1298,12 @@ impl Stylist {
         if let Some(t) = options.timeline {
             t.borrow_mut().begin_resolve();
         }
+        let span = MatchSpan::start("Match and cascade (all elements)");
         resolver.run(root, &mut out);
+        span.end(resolver.share.len());
         out.distinct_styles = resolver.share.len();
         if matches!(dom.data(document), NodeData::Document(_)) {
+            let _span = trace::span(Category::Style, ":has() matches (all elements)");
             out.has_matches = Arc::new(data.features.has.all_matches(&mctx, document));
         }
         if let Some(t) = options.timeline {
@@ -1280,7 +1321,67 @@ fn fallback<T>(reason: &str) -> Option<T> {
     if *TRACE {
         eprintln!("rustomium-style: full restyle: {reason}");
     }
+    if trace::enabled() {
+        trace::instant(
+            Category::Style,
+            "Incremental restyle not possible",
+            rustomium_base::trace_args![("reason", reason.to_owned())],
+        );
+    }
     None
+}
+
+thread_local! {
+    /// `:has()` compounds evaluated by incremental restyles on this thread
+    /// (tests check that invalidation stays near the changes).
+    static HAS_EVALUATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// `:has()` compounds evaluated by incremental restyles on this thread.
+#[cfg(test)]
+pub(crate) fn has_evaluations() -> u64 {
+    HAS_EVALUATIONS.get()
+}
+
+/// Time spent matching selectors and computing values in one style pass,
+/// for traces (counted only while tracing).
+#[derive(Debug, Default, Clone, Copy)]
+struct MatchCounters {
+    elements: u64,
+    shared: u64,
+    match_ns: u64,
+    cascade_ns: u64,
+}
+
+thread_local! {
+    static COUNTERS: std::cell::Cell<MatchCounters> = const {
+        std::cell::Cell::new(MatchCounters { elements: 0, shared: 0, match_ns: 0, cascade_ns: 0 })
+    };
+}
+
+/// A traced matching and cascade pass: its span carries the counters.
+struct MatchSpan(trace::Span);
+
+impl MatchSpan {
+    fn start(name: &'static str) -> MatchSpan {
+        let span = trace::span(Category::Style, name);
+        if span.is_recording() {
+            COUNTERS.set(MatchCounters::default());
+        }
+        MatchSpan(span)
+    }
+
+    fn end(mut self, distinct: usize) {
+        if self.0.is_recording() {
+            let c = COUNTERS.get();
+            self.0
+                .arg("elements", c.elements)
+                .arg("shared", c.shared)
+                .arg("distinct_styles", distinct)
+                .arg("matching_ms", c.match_ns as f64 / 1e6)
+                .arg("cascade_ms", c.cascade_ns as f64 / 1e6);
+        }
+    }
 }
 
 /// Most logged DOM changes an incremental restyle takes on.
@@ -1313,9 +1414,11 @@ impl Stylist {
         previous: &ComputedStyles,
         since: u64,
     ) -> Option<ComputedStyles> {
+        let mut invalidation = trace::span(Category::Style, "Invalidation");
         let Some(changes) = dom.changes_since(since) else {
             return fallback("the change log does not reach back");
         };
+        invalidation.arg("dom_changes", changes.len());
         if changes.len() > MAX_INCREMENTAL_CHANGES {
             return fallback("too many changes or not a document");
         }
@@ -1430,11 +1533,17 @@ impl Stylist {
         let mctx = MatchingContext::new(dom, quirks, options.state);
         let mut has_matches = previous.has_matches.clone();
         if !data.features.has.is_empty() {
+            let mut span = trace::span(Category::Style, ":has() invalidation");
             // The elements a `:has()` compound may match whose descendants
             // (or later siblings) changed: restyled where a compound's
             // match changed.
             let has = &data.features.has;
             let mut candidates = Vec::new();
+            // Candidates with their distance above the nearest change
+            // (compounds that only look a few levels down skip the farther
+            // ones). Ancestors already walked at that distance or closer
+            // (with their ancestors and previous siblings) end the walk.
+            let mut walked: crate::fxhash::FxHashMap<NodeId, usize> = Default::default();
             for &(_, change) in changes {
                 let (DomChange::Data(n) | DomChange::Inserted(n) | DomChange::Children(n)) = change;
                 if !in_document(n) {
@@ -1445,36 +1554,48 @@ impl Stylist {
                 } else {
                     dom.parent_element(n)
                 };
+                let mut distance = 0;
                 while let Some(a) = at {
+                    if walked.get(&a).is_some_and(|&d| d <= distance) {
+                        break;
+                    }
+                    walked.insert(a, distance);
                     if dom.element(a).is_some_and(|e| has.may_match(e)) {
-                        candidates.push(a);
+                        candidates.push((a, distance));
                     }
                     if has.siblings {
                         let mut prev = dom.previous_sibling(a);
                         while let Some(p) = prev {
                             if dom.element(p).is_some_and(|e| has.may_match(e)) {
-                                candidates.push(p);
+                                candidates.push((p, distance));
                             }
                             prev = dom.previous_sibling(p);
                         }
                     }
                     at = dom.parent_element(a);
+                    distance += 1;
                 }
             }
+            // Nearest distance first, so each candidate is checked once at
+            // its smallest distance.
+            candidates.sort_by_key(|&(_, d)| d);
+            span.arg("walked", walked.len())
+                .arg("candidates", candidates.len());
             let mut checked = crate::fxhash::FxHashSet::default();
             let updated = Arc::make_mut(&mut has_matches);
-            for a in candidates {
+            let mut evaluated = 0u64;
+            for (a, distance) in candidates {
                 if !checked.insert(a) {
                     continue;
                 }
                 let Some(e) = dom.element(a) else { continue };
-                let now: Vec<usize> = has.matches_of(&mctx, a, e).collect();
                 let mut changed = false;
-                for (i, (key, _)) in has.compounds.iter().enumerate() {
-                    if !key.matches(e) {
+                for (i, (key, sel)) in has.compounds.iter().enumerate() {
+                    if !key.matches(e) || has.reach[i].is_some_and(|r| r < distance) {
                         continue;
                     }
-                    let matched = now.contains(&i);
+                    evaluated += 1;
+                    let matched = mctx.matches(sel, a);
                     if matched != updated.contains(&(i, a)) {
                         changed = true;
                         if matched {
@@ -1488,6 +1609,11 @@ impl Stylist {
                     roots.push(a);
                 }
             }
+            HAS_EVALUATIONS.set(HAS_EVALUATIONS.get() + evaluated);
+            span.arg("checked", checked.len())
+                .arg("evaluated", evaluated)
+                .arg("compounds", has.compounds.len())
+                .arg("any", has.any);
         }
         if features.validity {
             // A form or fieldset matches `:valid` / `:invalid` from its
@@ -1532,6 +1658,8 @@ impl Stylist {
         if roots.contains(root) {
             return fallback("the root element changed");
         }
+        invalidation.arg("roots", roots.len());
+        drop(invalidation);
         self.restyle_roots(dom, device, options, previous, env, has_matches, roots)
     }
 
@@ -1598,7 +1726,9 @@ impl Stylist {
             device: *device,
             scripting,
         };
+        let collect_span = trace::span(Category::Style, "Collect rules");
         let data = self.collect(dom, document, &media, quirks);
+        drop(collect_span);
         if !previous
             .cascade
             .as_ref()
@@ -1606,7 +1736,9 @@ impl Stylist {
         {
             return fallback("rule maps changed");
         }
+        let shadow_span = trace::span(Category::Style, "Shadow tree rule maps");
         let shadow = self.shadow_cascades(dom, document, &media, quirks);
+        drop(shadow_span);
         let mut features = data.features.clone();
         let mut has_hosts = std::collections::HashSet::new();
         for (r, d) in shadow.iter() {
@@ -1730,21 +1862,65 @@ impl Stylist {
                 remove_subtree(&mut out, r);
                 continue;
             };
+            // Ancestors inside a `display: none` subtree have no styles:
+            // only a missing style above every hidden ancestor is unexpected.
             let mut hidden = false;
+            let mut missing = false;
             for &a in &ancestors {
-                let Some(styles) = out.element_styles(a) else {
-                    return fallback("an ancestor without styles");
-                };
-                if styles.primary.display == Display::None {
-                    hidden = true;
+                match out.element_styles(a) {
+                    None => missing = true,
+                    Some(styles) => hidden |= styles.primary.display == Display::None,
                 }
+            }
+            if missing && !hidden {
+                if trace::enabled() {
+                    let describe = |n: NodeId| {
+                        dom.element(n).map_or_else(
+                            || format!("{n:?}"),
+                            |e| {
+                                format!(
+                                    "<{} class={:?}>",
+                                    e.local_name,
+                                    e.attribute_ns(None, "class").unwrap_or("")
+                                )
+                            },
+                        )
+                    };
+                    let first = ancestors
+                        .iter()
+                        .position(|&a| out.element_styles(a).is_none());
+                    trace::instant(
+                        Category::Style,
+                        "Ancestor without styles",
+                        rustomium_base::trace_args![
+                            ("root", describe(r)),
+                            (
+                                "ancestor",
+                                first.map(|i| describe(ancestors[i])).unwrap_or_default()
+                            ),
+                            ("depth", first.unwrap_or(0)),
+                            ("ancestors", ancestors.len()),
+                            ("root_had_styles", previous.element_styles(r).is_some()),
+                        ],
+                    );
+                }
+                return fallback("an ancestor without styles");
             }
             if hidden {
                 // Unrendered subtrees keep no styles, except where SVG
                 // elements can still be used (see `Resolver::run`).
                 let svg =
                     |n: NodeId| dom.element(n).map(|e| &e.namespace) == Some(&Some(Namespace::Svg));
-                if svg(r) || dom.descendants(r).any(svg) {
+                // A full restyle also styles everything under `display:
+                // none` ancestors whose subtrees all contain SVG.
+                let styled_anyway = ancestors
+                    .iter()
+                    .filter(|&&a| {
+                        out.element_styles(a)
+                            .is_some_and(|s| s.primary.display == Display::None)
+                    })
+                    .all(|&a| dom.descendants(a).any(svg));
+                if svg(r) || dom.descendants(r).any(svg) || styled_anyway {
                     return fallback("SVG in a hidden subtree");
                 }
                 remove_subtree(&mut out, r);
@@ -1755,6 +1931,8 @@ impl Stylist {
         if let Some(t) = options.timeline {
             t.borrow_mut().begin_resolve();
         }
+        let span = MatchSpan::start("Match and cascade (restyled subtrees)");
+        let subtrees = work.len();
         for (r, ancestors) in work {
             // The size containers around the subtree, outermost first.
             resolver.containers.clear();
@@ -1765,6 +1943,11 @@ impl Stylist {
                 }
             }
             resolver.restyle_subtree(r, &ancestors, &mut out, ctx_root);
+        }
+        if span.0.is_recording() {
+            let mut span = span;
+            span.0.arg("subtrees", subtrees);
+            span.end(resolver.share.len());
         }
         out.distinct_styles = out.distinct_styles.max(resolver.share.len());
         if let Some(t) = options.timeline {
@@ -2387,6 +2570,7 @@ impl<'a> Resolver<'a, '_> {
             );
         };
         let data = self.data;
+        let timed = trace::enabled().then(std::time::Instant::now);
         let mut blocks: Vec<ApplicableBlock<'_>> = Vec::new();
         self.collect_tree_blocks(element, e, &mut blocks);
         // Presentational hints (author level, below all author rules).
@@ -2481,6 +2665,8 @@ impl<'a> Resolver<'a, '_> {
             pseudo: None,
             container: self.container_units(),
         };
+        let matched = timed.map(|t| (t, std::time::Instant::now()));
+        let shared = matched.is_some() && self.share.contains_key(&key);
         let (mut primary, mut custom) = if let Some(hit) = self.share.get(&key) {
             hit.clone()
         } else {
@@ -2489,6 +2675,14 @@ impl<'a> Resolver<'a, '_> {
             self.share.insert(key, v.clone());
             v
         };
+        if let Some((start, matched)) = matched {
+            let mut c = COUNTERS.get();
+            c.elements += 1;
+            c.shared += u64::from(shared);
+            c.match_ns += (matched - start).as_nanos() as u64;
+            c.cascade_ns += matched.elapsed().as_nanos() as u64;
+            COUNTERS.set(c);
+        }
         // CSS Animations and Transitions on the document timeline.
         if self.timeline.is_some() {
             primary = self.animate((element, None), primary, &blocks, &inputs);

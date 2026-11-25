@@ -662,3 +662,28 @@ mod ranges {
         assert!(!dom.is_modal(g) && !dom.is_inert(o));
     }
 }
+
+#[test]
+fn a_full_change_log_forgets_only_its_older_half() {
+    let mut dom = Dom::new();
+    let document = dom.create_document();
+    let e = dom.create_element(document, Some(Namespace::Html), None, "div", Vec::new());
+    dom.append_child(document, e).expect("appended");
+    let start = dom.version();
+    let mut recent = start;
+    for i in 0..120_000u32 {
+        if i == 110_000 {
+            recent = dom.version();
+        }
+        dom.set_attribute(e, "data-n", &i.to_string());
+    }
+    // The oldest changes are gone, but a consumer that caught up recently
+    // still sees exactly what changed since (no full restyle).
+    assert!(dom.changes_since(start).is_none());
+    let since_recent = dom.changes_since(recent).expect("recent changes kept");
+    assert_eq!(since_recent.len(), 10_000);
+    assert!(
+        dom.changes_since(dom.version())
+            .is_some_and(<[_]>::is_empty)
+    );
+}

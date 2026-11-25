@@ -240,6 +240,12 @@ pub(crate) fn child_main(args: &[String]) -> Option<ExitCode> {
     };
     let logging = args.iter().any(|a| a == LOGGING_SWITCH);
     let media = rustomium_sandbox::child_process_role(args) == Some(MEDIA_PROCESS_TYPE);
+    rustomium_base::trace::set_process_name(match kind {
+        ProcessKind::Renderer => "Renderer",
+        ProcessKind::Network => "Network",
+        _ if media => "Media",
+        _ => "Utility",
+    });
     if let Some(limits) = args
         .iter()
         .find_map(|a| a.strip_prefix(SCRIPT_LIMITS_SWITCH))

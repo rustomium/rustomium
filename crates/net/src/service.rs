@@ -228,6 +228,14 @@ impl Connection {
                 self.ctx.http_cache.clear(*since_ms);
                 return true;
             }
+            ToNetwork::Trace(control) => {
+                for chunk in rustomium_base::trace::handle_control(*control) {
+                    if let Ok(bytes) = rustomium_ipc::wire::encode(&chunk) {
+                        let _ = self.sender.send(FromNetwork::Trace(bytes));
+                    }
+                }
+                return true;
+            }
             ToNetwork::SetHttpAuth {
                 origin,
                 realm,
@@ -421,6 +429,21 @@ impl Connection {
                 }
                 // The task removes itself when done. It cannot do so before it
                 // is inserted below because we hold the lock until then.
+                let traced = rustomium_base::trace::enabled().then(|| {
+                    static NEXT: std::sync::atomic::AtomicU64 =
+                        std::sync::atomic::AtomicU64::new(1);
+                    let trace_id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    rustomium_base::trace::async_begin(
+                        rustomium_base::trace::Category::Net,
+                        "Request",
+                        trace_id,
+                        rustomium_base::trace_args![
+                            ("url", rustomium_base::trace::short(&request.url, 2048)),
+                            ("method", request.method.clone()),
+                        ],
+                    );
+                    trace_id
+                });
                 let task = self.runtime.spawn(async move {
                     let events = sender.clone();
                     let mut emit = move |event: Event| {
@@ -448,6 +471,14 @@ impl Connection {
                         .unwrap_or_else(PoisonError::into_inner)
                         .remove(&id)
                         .is_some();
+                    if let Some(trace_id) = traced {
+                        rustomium_base::trace::async_end(
+                            rustomium_base::trace::Category::Net,
+                            "Request",
+                            trace_id,
+                            rustomium_base::trace_args![("ok", result.is_ok())],
+                        );
+                    }
                     if still_running {
                         let _ = sender.send(match result {
                             Ok(()) => FromNetwork::Done { id },
@@ -526,6 +557,10 @@ impl Connection {
             | ToNetwork::ClearHttpCache { .. }
             | ToNetwork::HttpCacheEntry { .. } => match self.lock {
                 Some(_) => Next::Violation("cache management on a renderer connection".into()),
+                None => Next::Continue,
+            },
+            ToNetwork::Trace(_) => match self.lock {
+                Some(_) => Next::Violation("tracing on a renderer connection".into()),
                 None => Next::Continue,
             },
             ToNetwork::SetHttpAuth { .. } | ToNetwork::ClearHttpAuth => match self.lock {

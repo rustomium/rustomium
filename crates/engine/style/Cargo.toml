@@ -12,6 +12,7 @@ publish = false
 workspace = true
 
 [dependencies]
+rustomium-base.workspace = true
 rustomium-dom.workspace = true
 rustomium-css-parser.workspace = true
 rustomium-url.workspace = true

@@ -782,3 +782,9 @@ pub(crate) fn process_usage(pid: u32) -> Option<super::ProcessUsage> {
         working_set: counters.WorkingSetSize as u64,
     })
 }
+
+/// The calling thread's id.
+pub(super) fn current_thread_id() -> u64 {
+    // SAFETY: GetCurrentThreadId has no preconditions.
+    u64::from(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() })
+}

@@ -154,6 +154,7 @@ impl<T: Message> Sender<T> {
     /// it blocks only while the pipe buffer is full (the receiving side
     /// drains it on a dedicated thread).
     pub fn send(&self, msg: T) -> Result<(), SendError> {
+        let mut span = trace_span::<T>("IPC send ");
         match &self.inner {
             SendInner::Typed { tx, transport } => {
                 let payload = match transport {
@@ -164,21 +165,51 @@ impl<T: Message> Sender<T> {
                 };
                 tx.send(payload).map_err(|_| SendError::Disconnected)
             }
-            SendInner::Bytes(tx) => tx
-                .send(wire::encode(&msg).map_err(SendError::Encode)?)
-                .map_err(|_| SendError::Disconnected),
-            SendInner::Os(writer) => writer
-                .write_frame(&wire::encode(&msg).map_err(SendError::Encode)?)
-                .map_err(|_| SendError::Disconnected),
+            SendInner::Bytes(tx) => {
+                let bytes = wire::encode(&msg).map_err(SendError::Encode)?;
+                span.arg("bytes", bytes.len());
+                tx.send(bytes).map_err(|_| SendError::Disconnected)
+            }
+            SendInner::Os(writer) => {
+                let bytes = wire::encode(&msg).map_err(SendError::Encode)?;
+                span.arg("bytes", bytes.len());
+                writer
+                    .write_frame(&bytes)
+                    .map_err(|_| SendError::Disconnected)
+            }
         }
     }
+}
+
+/// The last path segment of `T`'s name (`FromRenderer`), without
+/// generic arguments.
+fn short_type_name<T>() -> &'static str {
+    let full = std::any::type_name::<T>();
+    let base = full.split('<').next().unwrap_or(full);
+    base.rsplit("::").next().unwrap_or(base)
+}
+
+/// A span for a message of type `T` crossing a channel (`ipc` category).
+fn trace_span<T>(what: &'static str) -> rustomium_base::trace::Span {
+    if !rustomium_base::trace::enabled() {
+        return rustomium_base::trace::Span::none();
+    }
+    rustomium_base::trace::span_with(rustomium_base::trace::Category::Ipc, || {
+        format!("{what}{}", short_type_name::<T>())
+    })
+}
+
+fn decode_traced<T: Message>(bytes: &[u8]) -> Result<T, wire::DecodeError> {
+    let mut span = trace_span::<T>("IPC receive ");
+    span.arg("bytes", bytes.len());
+    wire::decode(bytes)
 }
 
 impl<T: Message> Receiver<T> {
     fn open(payload: Payload<T>) -> Result<T, RecvError> {
         match payload {
             Payload::Value(v) => Ok(v),
-            Payload::Bytes(b) => wire::decode(&b).map_err(RecvError::Decode),
+            Payload::Bytes(b) => decode_traced(&b).map_err(RecvError::Decode),
         }
     }
 
@@ -188,7 +219,7 @@ impl<T: Message> Receiver<T> {
             RecvInner::Typed(rx) => Self::open(rx.recv().map_err(|_| RecvError::Disconnected)?),
             RecvInner::Bytes(rx) => {
                 let bytes = rx.recv().map_err(|_| RecvError::Disconnected)?;
-                wire::decode(&bytes).map_err(RecvError::Decode)
+                decode_traced(&bytes).map_err(RecvError::Decode)
             }
         }
     }

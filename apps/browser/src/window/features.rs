@@ -164,6 +164,15 @@ impl App {
             MenuCommand::Passwords => self.open_page("rustomium://passwords/"),
             MenuCommand::Settings => self.open_page("rustomium://settings/"),
             MenuCommand::TaskManager => self.open_task_manager(),
+            MenuCommand::ToggleTracing => {
+                if crate::tracing::recording() {
+                    self.open_page("rustomium://tracing/stop");
+                } else {
+                    // No page: it would be part of the trace.
+                    crate::tracing::start();
+                    eprintln!("rustomium: tracing (Ctrl+Shift+Alt+T again stops and saves)");
+                }
+            }
             MenuCommand::SavePage => self.save_page(),
             MenuCommand::Print => {
                 if let Some(state) = self.windows.get_mut(self.current)

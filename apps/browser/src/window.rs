@@ -156,6 +156,8 @@ pub(crate) fn run(options: WindowOptions) -> ExitCode {
         eprintln!("rustomium: event loop error: {e}");
         return ExitCode::FAILURE;
     }
+    // `RUSTOMIUM_TRACE`: collect while the renderers still run.
+    crate::tracing::before_exit();
     app.save_session();
     for state in app.windows.drain(..) {
         for tab in state.tabs {
@@ -268,9 +270,13 @@ impl App {
         state
             .shell
             .set_time(self.options.start.elapsed().as_secs_f64());
+        let _span = rustomium_base::trace::span(rustomium_base::trace::Category::Gpu, "Redraw");
         let started = Instant::now();
         let scale = state.window.scale_factor() as f32;
+        let paint_span =
+            rustomium_base::trace::span(rustomium_base::trace::Category::Paint, "Shell paint");
         let list = state.shell.paint();
+        drop(paint_span);
         let background = state.shell.background();
         // Report the composited scroll offset so scripts see it.
         if let Some(id) = state
@@ -473,6 +479,8 @@ impl App {
 
     /// Drains the current window's tabs' renderer messages into its shell.
     fn poll_renderers(&mut self) {
+        let _span =
+            rustomium_base::trace::span(rustomium_base::trace::Category::Browser, "Poll renderers");
         let renderer_options = self.options.renderer;
         let viewport = self.viewport();
         let net = self.net();
@@ -877,6 +885,18 @@ impl App {
     }
 
     fn input(&mut self, event_loop: &ActiveEventLoop, event: InputEvent) {
+        let _span = rustomium_base::trace::span(
+            rustomium_base::trace::Category::Input,
+            match &event {
+                InputEvent::PointerMove(_) => "Input: pointer move",
+                InputEvent::PointerDown { .. } => "Input: pointer down",
+                InputEvent::PointerUp { .. } => "Input: pointer up",
+                InputEvent::Wheel { .. } => "Input: wheel",
+                InputEvent::Key(_) => "Input: key down",
+                InputEvent::KeyUp(_) => "Input: key up",
+                _ => "Input",
+            },
+        );
         let Some(state) = self.windows.get_mut(self.current) else {
             return;
         };

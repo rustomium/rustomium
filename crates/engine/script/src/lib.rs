@@ -401,6 +401,40 @@ impl TaskTrace {
     }
 }
 
+/// Reports the JS engine's garbage collections and compilations to the
+/// performance trace (`rustomium_base::trace`).
+fn install_engine_trace_hook() {
+    use oxide_js::raw::vm::trace::{EngineWork, TraceHook, set_trace_hook};
+    use rustomium_base::trace::{Arg, Category};
+    fn record(work: EngineWork, start: Instant, end: Instant, detail: &str, size: usize) {
+        // Pages compile hundreds of thousands of tiny functions (most of
+        // them instantly, from shared code): only the slower ones would
+        // not flood the buffers.
+        if work == EngineWork::CompileFunction && end - start < Duration::from_micros(20) {
+            return;
+        }
+        let (cat, name) = match work {
+            EngineWork::MinorGc => (Category::Gc, "Minor GC"),
+            EngineWork::FullGc => (Category::Gc, "Full GC"),
+            EngineWork::CompileScript => (Category::Jit, "Compile script"),
+            EngineWork::CompileFunction => (Category::Jit, "Compile function"),
+            EngineWork::JitCompile => (Category::Jit, "JIT compile"),
+        };
+        let mut args = Vec::new();
+        if !detail.is_empty() {
+            args.push(("name".into(), Arg::from(detail.to_owned())));
+        }
+        if size > 0 {
+            args.push(("size".into(), Arg::from(size)));
+        }
+        rustomium_base::trace::complete(cat, name, start, end, args);
+    }
+    set_trace_hook(TraceHook {
+        enabled: rustomium_base::trace::enabled,
+        record,
+    });
+}
+
 /// Tasks between periodic garbage collections (see `Page::periodic_gc_due`).
 const GC_TASKS: u32 = 64;
 /// Wake-up alignment of the timers of a hidden page, in ms (see
@@ -451,6 +485,7 @@ impl Page {
     }
 
     fn new_with(options: PageOptions, worker: bool) -> Page {
+        install_engine_trace_hook();
         let mut builder = Runtime::builder().print(false);
         if !jit_enabled() {
             builder = builder.jit(false);
@@ -738,6 +773,9 @@ impl Page {
     /// Pushes a chunk of the document's markup and parses (running scripts)
     /// as far as possible.
     pub fn feed(&mut self, chunk: &str) {
+        let mut span =
+            rustomium_base::trace::span(rustomium_base::trace::Category::Js, "Parse HTML");
+        span.arg("bytes", chunk.len());
         self.guard(|vm, s| loader::feed(vm, s, chunk));
     }
 
@@ -981,6 +1019,10 @@ impl Page {
         type_: &str,
         init: &[(&str, InitValue)],
     ) -> bool {
+        let _span =
+            rustomium_base::trace::span_with(rustomium_base::trace::Category::Input, || {
+                format!("Dispatch {type_}")
+            });
         let mut result = true;
         self.guard(|vm, s| {
             if !s.env.dom.borrow().contains(target) {

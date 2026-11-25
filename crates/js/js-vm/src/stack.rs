@@ -173,7 +173,7 @@ impl Vm {
         }))
     }
 
-    fn function_debug_name(&self, func: ObjRef, code: &CodeBlock) -> JsStr {
+    pub(crate) fn function_debug_name(&self, func: ObjRef, code: &CodeBlock) -> JsStr {
         if let Some(Value::String(s)) = self
             .ordinary_get_own(func, &PropertyKey::from_static("name"))
             .and_then(|d| d.value)
@@ -184,7 +184,7 @@ impl Vm {
         code.name.clone()
     }
 
-    fn script_or_module_path(&self, sm: u32) -> Rc<str> {
+    pub(crate) fn script_or_module_path(&self, sm: u32) -> Rc<str> {
         if sm & 0x8000_0000 != 0 {
             self.scripts
                 .get((sm & 0x7fff_ffff) as usize)

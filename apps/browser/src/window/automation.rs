@@ -22,6 +22,9 @@
 //! - `field <n> <text>`: sets the text of its field `n`
 //! - `tasks`: the task manager's rows and per-process peaks (JSON; see
 //!   `rustomium_features::tasks::json`)
+//! - `trace start`: start a performance trace in every process;
+//!   `trace stop <file>`: stop it and write it to `<file>` (Chrome Trace
+//!   Event JSON; replies `{"file":…,"events":n}`). See `crate::tracing`.
 //! - `quit`: close the browser (as closing its windows would)
 //!
 //! End of input also closes the browser, so a harness that dies does not
@@ -55,6 +58,8 @@ enum Command {
     Answer(Option<usize>),
     Field(usize, String),
     Tasks,
+    /// `trace start` (`None`) or `trace stop <file>`.
+    Trace(Option<String>),
     Quit,
 }
 
@@ -156,7 +161,10 @@ impl App {
         // Input goes to the first window (where new tabs open).
         self.current = 0;
         if self.windows.is_empty()
-            && !matches!(command, Command::State | Command::Quit | Command::Tasks)
+            && !matches!(
+                command,
+                Command::State | Command::Quit | Command::Tasks | Command::Trace(_)
+            )
         {
             return "error no window".into();
         }
@@ -253,6 +261,16 @@ impl App {
                 if let Some(s) = self.windows.first_mut() {
                     s.shell.set_page_prompt_field(index, &text);
                 }
+            }
+            Command::Trace(None) => crate::tracing::start(),
+            Command::Trace(Some(file)) => {
+                return match crate::tracing::stop_and_save(Some(std::path::Path::new(&file))) {
+                    Ok((file, events)) => format!(
+                        "{{\"file\":{},\"events\":{events}}}",
+                        json_str(&file.display().to_string())
+                    ),
+                    Err(e) => format!("error {e}"),
+                };
             }
             Command::Quit => {
                 event_loop.exit();
@@ -424,6 +442,11 @@ fn parse(line: &str) -> Result<Command, String> {
                 text.to_owned(),
             )
         }
+        "trace" => match rest.trim().split_once(' ').unwrap_or((rest.trim(), "")) {
+            ("start", "") => Command::Trace(None),
+            ("stop", file) if !file.trim().is_empty() => Command::Trace(Some(file.trim().into())),
+            _ => return Err("use trace start or trace stop <file>".into()),
+        },
         "quit" => Command::Quit,
         "tasks" => Command::Tasks,
         _ => return Err(format!("unknown command {verb:?}")),
@@ -491,6 +514,13 @@ mod tests {
         assert_eq!(parse("answer 1"), Ok(Command::Answer(Some(1))));
         assert_eq!(parse("answer close"), Ok(Command::Answer(None)));
         assert_eq!(parse("field 1 a b"), Ok(Command::Field(1, "a b".into())));
+        assert_eq!(parse("trace start"), Ok(Command::Trace(None)));
+        assert_eq!(
+            parse("trace stop C:/t/a b.json"),
+            Ok(Command::Trace(Some("C:/t/a b.json".into())))
+        );
+        assert!(parse("trace stop").is_err());
+        assert!(parse("trace").is_err());
         assert!(parse("answer x").is_err());
         assert!(parse("click 1").is_err());
         assert!(parse("click 1 NaN").is_err());

@@ -19,6 +19,11 @@ First public pre-release.
   `JsError` with stacks.
 - Optional features: `intl` (ECMA-402 on ICU4X), `temporal`, `serde_json`.
 - C API (`oxide-js-capi`) with `include/oxide_js.h`.
+- Tracing hook (`oxide_js_vm::trace::set_trace_hook`): an embedder learns of every garbage
+  collection (minor or full), script compilation, lazy function compilation and baseline JIT
+  compilation, with its start and end time and what was compiled; while the hook reports itself
+  disabled a report costs one load. `Vm::function_origin` names a function and its script for
+  traces, `Vm::has_pending_jobs` tells whether microtasks are queued.
 
 ### Performance
 

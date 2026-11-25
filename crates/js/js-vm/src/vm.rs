@@ -709,6 +709,13 @@ impl Vm {
             CollectionKind::Minor => self.gc_pauses.minor.add(ns),
             CollectionKind::Full => self.gc_pauses.full.add(ns),
         }
+        if let Some(h) = crate::trace::active() {
+            let work = match kind {
+                CollectionKind::Minor => crate::trace::EngineWork::MinorGc,
+                CollectionKind::Full => crate::trace::EngineWork::FullGc,
+            };
+            (h.record)(work, start, std::time::Instant::now(), "", 0);
+        }
         if self.gc_verify && kind == CollectionKind::Minor {
             let (_, bad) = self.gc_pass(&mut hooks, None);
             assert!(

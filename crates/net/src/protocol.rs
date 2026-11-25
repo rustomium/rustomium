@@ -346,6 +346,9 @@ pub enum ToNetwork {
     /// Stops the service (on the control connection) or closes this
     /// connection (on a renderer connection).
     Shutdown,
+    /// Performance tracing (control connection only): start, or send
+    /// what was recorded as [`FromNetwork::Trace`] chunks.
+    Trace(rustomium_base::trace::Control),
     /// The answer to [`FromNetwork::SchemeRequest`] (`None`: the scheme
     /// handler failed or has no resource; the fetch fails). Only honoured
     /// on the control connection; on a renderer connection it is a
@@ -601,6 +604,10 @@ pub enum FromNetwork {
         /// The cache key.
         key: String,
     },
+    /// A chunk of what the service recorded (a postcard-encoded
+    /// `rustomium_base::trace::ProcessTrace`), answering
+    /// [`ToNetwork::Trace`].
+    Trace(Vec<u8>),
     /// The answer to [`ToNetwork::GetScriptCookies`].
     ScriptCookies {
         /// The id of the request.
@@ -627,7 +634,8 @@ impl FromNetwork {
             | FromNetwork::Traffic(_)
             | FromNetwork::HttpCacheLookup { .. }
             | FromNetwork::HttpCacheStore { .. }
-            | FromNetwork::HttpCacheRemove { .. } => None,
+            | FromNetwork::HttpCacheRemove { .. }
+            | FromNetwork::Trace(_) => None,
         }
     }
 }
@@ -788,6 +796,7 @@ impl Validate for ToNetwork {
             ToNetwork::Connect { lock, .. } => lock.validate(),
             ToNetwork::Credit { bytes, .. } => check(*bytes <= MAX_CREDIT, "credit too large"),
             ToNetwork::Cancel { .. }
+            | ToNetwork::Trace(_)
             | ToNetwork::Shutdown
             | ToNetwork::ClearCookies { .. }
             | ToNetwork::FlushCookies
@@ -867,6 +876,8 @@ impl Validate for FromNetwork {
                 "violation report too long",
             ),
             FromNetwork::Done { .. } | FromNetwork::Failed { .. } => Ok(()),
+            // Decoded and checked by the client (`ProcessTrace::check`).
+            FromNetwork::Trace(_) => Ok(()),
             FromNetwork::SchemeRequest { request, .. } => {
                 let url = validate_url(&request.url, "URL")?;
                 check(is_custom_scheme(url.scheme()), "not a custom scheme")?;

@@ -752,6 +752,8 @@ impl GpuSurface {
         videos: &dyn VideoFrames,
     ) -> Result<(), GfxError> {
         let start = std::time::Instant::now();
+        let prepare_span =
+            rustomium_base::trace::span(rustomium_base::trace::Category::Gpu, "Encode scene");
         let stats = prepare_scene(
             &mut self.scene,
             &mut self.cache,
@@ -766,6 +768,7 @@ impl GpuSurface {
                 renderer: &mut dev.renderer,
             },
         );
+        drop(prepare_span);
         let prepared = std::time::Instant::now();
         let result = self.draw(
             dev,
@@ -797,6 +800,10 @@ impl GpuSurface {
         videos: &dyn VideoFrames,
         stats: crate::SceneStats,
     ) -> Result<(), GfxError> {
+        let acquire = rustomium_base::trace::span(
+            rustomium_base::trace::Category::Gpu,
+            "Acquire surface texture",
+        );
         let surface_texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
@@ -812,6 +819,10 @@ impl GpuSurface {
             }
             other => return Err(GfxError::Gpu(format!("surface error: {other:?}"))),
         };
+        drop(acquire);
+        let mut raster =
+            rustomium_base::trace::span(rustomium_base::trace::Category::Gpu, "Raster");
+        raster.arg("gpu", stats.fits_gpu());
         if stats.fits_gpu() {
             dev.renderer
                 .render_to_texture(
@@ -841,6 +852,8 @@ impl GpuSurface {
             let image = cpu.render_with_videos(list, width, height, scale, background, videos);
             write_rgba(&dev.queue, &self.target, &image);
         }
+        drop(raster);
+        let _present = rustomium_base::trace::span(rustomium_base::trace::Category::Gpu, "Present");
         let mut encoder = dev
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -923,7 +936,11 @@ impl CpuSurface {
             width.min(u32::from(u16::MAX)),
             height.min(u32::from(u16::MAX)),
         );
+        let raster =
+            rustomium_base::trace::span(rustomium_base::trace::Category::Gpu, "Raster (CPU)");
         let image = cpu.render_with_videos(list, w, h, scale, background, videos);
+        drop(raster);
+        let _present = rustomium_base::trace::span(rustomium_base::trace::Category::Gpu, "Present");
         let err = |e: softbuffer::SoftBufferError| GfxError::Gpu(format!("softbuffer: {e}"));
         let mut buffer = self.surface.buffer_mut().map_err(err)?;
         // softbuffer pixels are 0x00RRGGBB; the image is opaque (cleared to

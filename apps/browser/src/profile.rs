@@ -520,6 +520,10 @@ pub(crate) fn internal_page(url: &str) -> Option<Internal> {
         return Some(page);
     }
     let (host, path) = host_and_path(url)?;
+    if host == "tracing" {
+        let message = pages::query_param(url, "message");
+        return Some(crate::tracing::internal_page(path, message.as_deref()));
+    }
     if !matches!(
         host,
         "history" | "bookmarks" | "settings" | "welcome" | "downloads" | "passwords"

@@ -8,6 +8,7 @@ use std::rc::{Rc, Weak};
 
 use oxide_js::vm::eval::ScriptError;
 use oxide_js::vm::{ErrorType, JsResult, Throw, Value, Vm};
+use rustomium_base::trace::{self, Category};
 use rustomium_bindings::Env;
 use rustomium_bindings::dom::events;
 use rustomium_dom::{Dom, DomHolder, GenericDomSink, NodeId};
@@ -1033,7 +1034,10 @@ fn run_pending(
     if p.module {
         return match p.source {
             Some(src) => {
+                let mut span = trace::span(Category::Js, "Evaluate module");
+                span.arg_with("url", || p.url.clone());
                 execute_module(vm, s, p.element, &src, &p.url)?;
+                drop(span);
                 if p.fetch.is_some() {
                     fire_element_event(vm, p.element, "load")?;
                 }
@@ -1106,6 +1110,9 @@ fn execute_script(
 
 /// Evaluates a classic script, reporting exceptions (halts propagate).
 fn run_classic(vm: &mut Vm, source: &str, url: &str) -> JsResult<()> {
+    let mut span = trace::span(Category::Js, "Evaluate script");
+    span.arg_with("url", || trace::short(url, 2048));
+    span.arg("bytes", source.len());
     vm.script_path = url.to_owned();
     let realm = vm.realm;
     match vm.eval_script_in(source, realm) {
@@ -1121,6 +1128,11 @@ fn run_classic(vm: &mut Vm, source: &str, url: &str) -> JsResult<()> {
 /// Runs a microtask checkpoint (promise jobs, `queueMicrotask`, mutation
 /// observers).
 pub(crate) fn microtask_checkpoint(vm: &mut Vm, _s: &Rc<Shared>) -> JsResult<()> {
+    let _span = if trace::enabled() && vm.has_pending_jobs() {
+        trace::span(Category::Js, "Microtasks")
+    } else {
+        trace::Span::none()
+    };
     loop {
         match vm.run_jobs() {
             Ok(()) => {
@@ -1416,6 +1428,18 @@ pub(crate) fn run_one_task(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<bool> {
         pos.and_then(|i| st.tasks.remove(i))
     };
     if let Some(task) = task {
+        let mut span = trace::span(
+            Category::Js,
+            match &task {
+                Task::Script(_) => "Task: script",
+                Task::FrameLoad(_) => "Task: frame load event",
+                Task::Net(..) => "Task: network response",
+                Task::Load => "Task: load event",
+            },
+        );
+        if let Task::Script(p) = &task {
+            span.arg_with("url", || p.url.clone());
+        }
         match task {
             Task::Script(p) => run_pending(vm, s, p, false)?,
             Task::FrameLoad(frame) => {
@@ -1475,6 +1499,13 @@ pub(crate) fn run_one_task(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<bool> {
     let Some(t) = timer else {
         return Ok(false);
     };
+    let mut span = trace::span(Category::Js, "Task: timer");
+    if span.is_recording() {
+        if let Some((name, url)) = vm.function_origin(&t.callback) {
+            span.arg("function", name).arg("url", url.to_string());
+        }
+        span.arg("repeat", t.repeat.is_some());
+    }
     vm.root(&t.callback);
     for a in &t.args {
         vm.root(a);
@@ -1494,6 +1525,8 @@ pub(crate) fn run_one_task(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<bool> {
 
 pub(crate) fn run_animation_frame(vm: &mut Vm, s: &Rc<Shared>, now: f64) -> JsResult<()> {
     let callbacks = std::mem::take(&mut s.env.state.borrow_mut().animation_frame_callbacks);
+    let mut span = trace::span(Category::Js, "Animation frame callbacks");
+    span.arg("callbacks", callbacks.len());
     for (_, cb) in &callbacks {
         vm.root(cb);
     }

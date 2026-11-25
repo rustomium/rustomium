@@ -43,6 +43,7 @@ pub mod proxy;
 pub mod realm;
 pub mod shape;
 pub mod stack;
+pub mod trace;
 pub mod typed;
 pub mod value;
 pub mod vm;

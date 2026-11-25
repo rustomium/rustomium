@@ -129,7 +129,10 @@ pub fn renderer_main(endpoint: Endpoint<FromRenderer, ToRenderer>) {
             options,
             ..
         }) => match crate::remote::claim(remote, sender.clone()) {
-            Ok(r) => (r, options),
+            Ok(r) => {
+                rustomium_base::trace::set_process_name("Renderer");
+                (r, options)
+            }
             Err(_) => return,
         },
         Ok(ToRenderer::Init { token, options, .. }) => match crate::claim(token) {
@@ -600,6 +603,19 @@ impl Renderer {
     }
 
     fn browser_message(&mut self, msg: ToRenderer) {
+        let _span = rustomium_base::trace::enabled().then(|| {
+            let (name, input) = msg.trace_name();
+            let cat = if input {
+                rustomium_base::trace::Category::Input
+            } else {
+                rustomium_base::trace::Category::Ipc
+            };
+            rustomium_base::trace::span(cat, name)
+        });
+        if let ToRenderer::Trace(control) = msg {
+            self.trace_control(control);
+            return;
+        }
         // File chooser, permissions, fullscreen (page_requests.rs).
         let Some(msg) = self.page_message(msg) else {
             return;
@@ -611,6 +627,7 @@ impl Renderer {
             | ToRenderer::PageReply { .. }
             | ToRenderer::Permissions(_)
             | ToRenderer::PrintMedia(_)
+            | ToRenderer::Trace(_)
             | ToRenderer::DropFiles { .. } => {}
             ToRenderer::Navigate { id, url } => self.navigate(id, &url),
             ToRenderer::Reload {
@@ -779,6 +796,17 @@ impl Renderer {
         doc.after_script();
         self.process_outbox();
         r
+    }
+
+    /// Starts tracing, or sends what was recorded (labelled with the
+    /// document's URL).
+    fn trace_control(&mut self, control: rustomium_base::trace::Control) {
+        if let Some(doc) = &self.doc {
+            rustomium_base::trace::set_process_labels(vec![doc.url.href()]);
+        }
+        for chunk in rustomium_base::trace::handle_control(control) {
+            self.send(FromRenderer::Trace(Box::new(chunk)));
+        }
     }
 
     fn evaluate_js(&mut self, id: u64, script: String) {
@@ -1967,6 +1995,14 @@ impl Renderer {
         if doc.first_paint_done && doc.animation_due().is_some_and(|t| t <= now) {
             doc.tick_animations(now);
             self.discover();
+            // A tick that changed nothing visible (animations of elements
+            // without boxes) waits a frame interval for the next one.
+            if let Some(doc) = self.doc.as_mut()
+                && !doc.dirty
+                && !doc.anim_dirty
+            {
+                doc.next_render_at = now + MIN_FRAME_INTERVAL;
+            }
         }
         let Some(doc) = self.doc.as_mut() else { return };
         if !doc.dirty && !doc.anim_dirty {
@@ -1974,9 +2010,12 @@ impl Renderer {
         }
         let started = Instant::now();
         let parse_done = doc.parse_done();
+        let mut span = rustomium_base::trace::span(rustomium_base::trace::Category::Paint, "Frame");
+        span.arg("frame", self.frame_id + 1);
         let Some(rendered) = doc.render(viewport) else {
             return;
         };
+        span.arg("display_items", rendered.list.len());
         let cost = started.elapsed();
         // Events of transitions and animations the restyle started or
         // cancelled (`transitionrun`, `animationcancel`, ...).

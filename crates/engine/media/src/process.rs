@@ -171,6 +171,11 @@ impl MediaProcess {
             ToMedia::ProbeDecoders => {
                 let _ = self.control.send(FromMedia::Decoders(probe_decoders()));
             }
+            ToMedia::Trace(control) => {
+                for chunk in rustomium_base::trace::handle_control(control) {
+                    let _ = self.control.send(FromMedia::Trace(Box::new(chunk)));
+                }
+            }
             ToMedia::Shutdown => return Next::Exit,
         }
         Next::Continue

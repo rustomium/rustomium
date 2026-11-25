@@ -21,6 +21,7 @@ mod process;
 mod profile;
 mod tab;
 mod taskmgr;
+mod tracing;
 mod video;
 mod window;
 
@@ -196,6 +197,8 @@ fn parse_num<T: std::str::FromStr>(s: &str, name: &str) -> Result<T, String> {
 
 fn main() -> ExitCode {
     let start = Instant::now();
+    // Traces name threads by their OS ids.
+    rustomium_base::trace::set_thread_id_source(rustomium_ipc::os::current_thread_id);
     let raw: Vec<String> = std::env::args().skip(1).collect();
     // Renderer and network processes re-execute this binary: dispatch them
     // before anything else (the sandbox is entered before threads start).
@@ -203,6 +206,7 @@ fn main() -> ExitCode {
         return code;
     }
     let parsed = parse_args(&raw);
+    tracing::init();
     crash::init(parsed.as_ref().map_or(true, Args::is_cli));
     crash::run(|| browser_main(start, parsed))
 }

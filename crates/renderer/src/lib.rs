@@ -312,6 +312,8 @@ pub struct RendererHandle {
     players: rustomium_gfx::transfer::VideoPlayers,
     /// Its connection to the network service (site-locked renderers).
     net_connection: Option<rustomium_net::ConnectionId>,
+    /// Its registration with the browser's tracing (renderer processes).
+    _trace: Option<rustomium_base::trace::RemoteControl>,
 }
 
 /// Terminates a renderer (see [`RendererHandle::terminator`]).
@@ -529,6 +531,7 @@ fn handle(child: ChildProcess<ToRenderer, FromRenderer>, frames: FrameSlot) -> R
         id: NEXT_RENDERER_ID.fetch_add(1, Ordering::Relaxed),
         players: Default::default(),
         net_connection: None,
+        _trace: None,
     }
 }
 
@@ -673,6 +676,7 @@ pub fn spawn_site_renderer_with_storage(
             stats: stats.clone(),
             broken: broken.clone(),
             players: players.clone(),
+            pid: child.pid(),
         };
         std::thread::Builder::new()
             .name("rustomium-renderer-pump".into())
@@ -725,6 +729,12 @@ pub fn spawn_site_renderer_with_storage(
         }
         None
     };
+    // Renderer processes record traces of their own (threads share this
+    // process's buffers).
+    let trace = child.is_out_of_process().then(|| {
+        let sender = child.endpoint.sender.clone();
+        rustomium_base::trace::register_remote(move |c| sender.send(ToRenderer::Trace(c)).is_ok())
+    });
     Ok(RendererHandle {
         child,
         frames,
@@ -735,5 +745,6 @@ pub fn spawn_site_renderer_with_storage(
         id: NEXT_RENDERER_ID.fetch_add(1, Ordering::Relaxed),
         players,
         net_connection,
+        _trace: trace,
     })
 }

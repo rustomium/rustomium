@@ -125,6 +125,9 @@ pub enum MenuCommand {
     Settings,
     /// The task manager (Shift+Esc, UI-051).
     TaskManager,
+    /// Start a performance trace, or stop and save it (Ctrl+Shift+Alt+T; not
+    /// in the menu).
+    ToggleTracing,
 }
 
 const MENU: &[(MenuCommand, &str, &str)] = &[

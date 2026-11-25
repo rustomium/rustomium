@@ -426,8 +426,9 @@ pub enum DomChange {
     Inserted(NodeId),
 }
 
-/// Most entries kept in the change log; older changes are forgotten (and
-/// [`Dom::changes_since`] answers `None` for versions before them).
+/// Most entries kept in the change log; when it is full the older half is
+/// forgotten (and [`Dom::changes_since`] answers `None` for versions
+/// before them).
 const MAX_CHANGES: usize = 100_000;
 
 /// An arena holding DOM nodes, possibly of several documents (so nodes can
@@ -493,8 +494,17 @@ impl Dom {
     /// bumped automatically by every mutating accessor). Incremental
     /// consumers cannot tell what changed: [`Dom::changes_since`] answers
     /// `None` for earlier versions.
+    #[track_caller]
     pub fn bump_version(&mut self) {
         self.version = self.version.wrapping_add(1);
+        if rustomium_base::trace::enabled() {
+            let at = std::panic::Location::caller();
+            rustomium_base::trace::instant(
+                rustomium_base::trace::Category::Style,
+                "DOM change log reset",
+                rustomium_base::trace_args![("at", format!("{}:{}", at.file(), at.line()))],
+            );
+        }
         self.forget_changes();
     }
 
@@ -515,10 +525,21 @@ impl Dom {
         self.changes_floor = self.version;
     }
 
+    /// Records a change of `id`'s own state kept outside the node (custom
+    /// element state, which `:defined` matches): incremental consumers see
+    /// it like an attribute change, instead of losing the change log.
+    pub(crate) fn record_data_change(&mut self, id: NodeId) {
+        self.version = self.version.wrapping_add(1);
+        self.record_change(DomChange::Data(id));
+    }
+
     pub(crate) fn record_change(&mut self, change: DomChange) {
         if self.changes.len() >= MAX_CHANGES {
-            self.forget_changes();
-            return;
+            // Forget the older half only: consumers that caught up recently
+            // (the next restyle, live collections) stay incremental.
+            let drop = MAX_CHANGES / 2;
+            self.changes_floor = self.changes[drop - 1].0;
+            self.changes.drain(..drop);
         }
         self.changes.push((self.version, change));
     }

@@ -938,6 +938,8 @@ impl Tab {
                     self.probe.next = Some(Instant::now() + PROBE_INTERVAL);
                 }
             }
+            // Renderer processes' trace chunks are taken by the pump thread.
+            FromRenderer::Trace(_) => {}
             FromRenderer::HistoryGo(delta) => out.push(TabUpdate::HistoryGo(delta)),
             FromRenderer::Download {
                 url,

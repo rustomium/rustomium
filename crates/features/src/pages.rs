@@ -441,9 +441,54 @@ pub fn welcome_page(providers: &[&Provider]) -> String {
     page("Welcome to rustOmium", &body)
 }
 
+/// `rustomium://tracing`: start and stop a performance trace of every
+/// process. `recording` is how long the current session has run;
+/// `saved` lists the files written in this run.
+pub fn tracing_page(
+    recording: Option<std::time::Duration>,
+    saved: &[String],
+    message: Option<&str>,
+) -> String {
+    let mut body = note(message);
+    body.push_str(
+ "<p>A trace records what every process (browser, renderers, network, media) spends its time on: script tasks, style, layout, paint, IPC, compositing, network requests, garbage collection and JIT compilation. Open the file in <a href=\"https://ui.perfetto.dev\">ui.perfetto.dev</a> or <code>chrome://tracing</code>.</p>",
+    );
+    match recording {
+        Some(d) => body.push_str(&format!(
+            "<p class=warn>Recording for {:.0} s.</p><p><a class=choice id=stop href=\"rustomium://tracing/stop\">Stop and save</a></p>",
+            d.as_secs_f64()
+        )),
+        None => body.push_str(
+            "<p><a class=choice id=start href=\"rustomium://tracing/start\">Start recording</a></p>",
+        ),
+    }
+    body.push_str(
+ "<p class=detail>Ctrl+Shift+Alt+T starts and stops recording from any page; <code>RUSTOMIUM_TRACE=file.json</code> records from startup to exit.</p>",
+    );
+    if !saved.is_empty() {
+        body.push_str("<h2>Saved traces</h2><ul class=list>");
+        for f in saved.iter().rev() {
+            body.push_str(&format!("<li><code>{}</code></li>", escape(f)));
+        }
+        body.push_str("</ul>");
+    }
+    page("Tracing", &body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tracing_page_states() {
+        let idle = tracing_page(None, &["C:/t<1>.json".into()], Some("Saved"));
+        assert!(idle.contains("rustomium://tracing/start"));
+        assert!(idle.contains("t&lt;1&gt;.json"));
+        assert!(idle.contains("Saved"));
+        let on = tracing_page(Some(std::time::Duration::from_secs(3)), &[], None);
+        assert!(on.contains("rustomium://tracing/stop"));
+        assert!(on.contains("Recording for 3 s"));
+    }
 
     #[test]
     fn query_parsing() {
