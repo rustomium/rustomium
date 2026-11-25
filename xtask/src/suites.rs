@@ -133,12 +133,24 @@ pub(crate) const WASM_TESTSUITE: Suite = Suite {
     sparse: &[],
 };
 
+/// V8's JavaScript tests (BSD-3-Clause), from the read-only GitHub mirror of
+/// chromium.googlesource.com/v8/v8. V8 is large, so only the test
+/// directories we run and the licence are checked out (partial clone plus
+/// sparse checkout). Run with `cargo xtask mjsunit`.
+pub(crate) const V8: Suite = Suite {
+    name: "v8",
+    url: "https://github.com/v8/v8.git",
+    revision: "2acc430e0d801093e42e2a73455ecc11ecefc2b3",
+    sparse: &["/LICENSE", "/test/mjsunit/"],
+};
+
 pub(crate) const ALL: &[&Suite] = &[
     &TEST262,
     &HTML5LIB,
     &WPT,
     &CSS_PARSING_TESTS,
     &WASM_TESTSUITE,
+    &V8,
 ];
 
 pub(crate) fn workspace_root() -> PathBuf {
