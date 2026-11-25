@@ -601,3 +601,28 @@ fn computed_style_has_custom_properties() {
     assert_eq!(out.title, "12px,2,24px;36px");
     let _ = r.shutdown();
 }
+
+/// Layout and style queries from a frame's scripts are answered by the
+/// frame's engine (Speedometer's React-Stockcharts sizes its chart from
+/// `getComputedStyle(parent).width` inside the benchmark iframe).
+#[test]
+fn frame_scripts_get_computed_styles_and_geometry() {
+    let r = renderer(true);
+    let url = page_url("iframe-layout.html");
+    r.send(ToRenderer::Resize(VIEWPORT));
+    r.send(ToRenderer::Navigate {
+        id: NavigationId(1),
+        url,
+    });
+    let (msgs, _) = wait_for(
+        &r,
+        Duration::from_secs(30),
+        |m| matches!(m, FromRenderer::Title(t) if t.starts_with("frame:")),
+    );
+    assert_eq!(
+        title_of(&msgs).as_deref(),
+        Some("frame: 160px 4px 164 164"),
+        "{msgs:?}"
+    );
+    let _ = r.shutdown();
+}

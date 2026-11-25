@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>loading</title>
+<style>html, body { margin: 0; } iframe { width: 300px; height: 150px; border: 0; }</style>
+</head>
+<body>
+<iframe srcdoc="<!doctype html>
+  <style>body { margin: 0; } #b { width: 160px; height: 50px; padding-left: 4px; }</style>
+  <div id=b>box</div>
+  <script>
+    function report() {
+      const b = document.getElementById('b');
+      const cs = getComputedStyle(b);
+      parent.postMessage([cs.width, cs.paddingLeft, b.getBoundingClientRect().width, b.offsetWidth].join(' '), '*');
+    }
+    addEventListener('load', () => setTimeout(report, 100));
+  </script>"></iframe>
+<script>
+  addEventListener('message', (e) => { document.title = 'frame: ' + e.data; });
+</script>
+</body>
+</html>

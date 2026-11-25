@@ -476,6 +476,14 @@ fn document(vm: &Vm) -> Option<NodeId> {
     env(vm).document()
 }
 
+/// Whether `node` is in the page's document `doc` or in the document of
+/// one of its (same-renderer) frames; the embedder answers layout and
+/// style queries about frame documents with the frame's engine.
+fn in_page(env: &crate::state::Env, dom: &Dom, node: NodeId, doc: NodeId) -> bool {
+    let d = dom.node_document(node);
+    d == doc || crate::frames::window_for_document(env, d).is_some_and(|w| w.frame.is_some())
+}
+
 fn n_viewport(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
     let mut v = host(vm).map(|h| h.viewport()).unwrap_or_default();
     // A nested browsing context's viewport is its frame's content box.
@@ -562,7 +570,7 @@ fn n_metrics(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         (Some(h), Some(doc)) => {
             let env = env(vm);
             let dom = env.dom.borrow();
-            if dom.contains(node) && dom.is_connected(node) && dom.node_document(node) == doc {
+            if dom.contains(node) && dom.is_connected(node) && in_page(&env, &dom, node, doc) {
                 h.element_metrics(&dom, doc, node)
             } else {
                 None
@@ -631,7 +639,7 @@ fn n_style(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         (Some(h), Some(doc)) => {
             let env = env(vm);
             let dom = env.dom.borrow();
-            if dom.contains(node) && dom.is_connected(node) && dom.node_document(node) == doc {
+            if dom.contains(node) && dom.is_connected(node) && in_page(&env, &dom, node, doc) {
                 if layout {
                     h.computed_style(&dom, doc, node, pseudo.as_deref())
                 } else {
@@ -668,7 +676,7 @@ fn n_style_prop(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         (Some(h), Some(doc)) => {
             let env = env(vm);
             let dom = env.dom.borrow();
-            if dom.contains(node) && dom.is_connected(node) && dom.node_document(node) == doc {
+            if dom.contains(node) && dom.is_connected(node) && in_page(&env, &dom, node, doc) {
                 h.computed_style_property(&dom, doc, node, pseudo.as_deref(), &name, layout)
             } else {
                 None

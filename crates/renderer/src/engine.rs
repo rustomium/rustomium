@@ -1471,6 +1471,15 @@ impl Engine {
         layout: bool,
         custom: bool,
     ) -> Vec<(String, String)> {
+        // Nodes of frame documents are styled by the frame's engine.
+        if dom.contains(node) {
+            let doc = dom.node_document(node);
+            if doc != document
+                && let Some((engine, _)) = self.engine_for(doc)
+            {
+                return engine.computed_style_with(dom, doc, node, pseudo, layout, custom);
+            }
+        }
         let laid_out = layout || (self.layout.is_some() && self.key == Some(self.key(dom)));
         let styles = if laid_out {
             self.ensure_layout(dom, document);
