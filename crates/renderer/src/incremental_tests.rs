@@ -489,3 +489,35 @@ fn text_follows_animated_and_patched_styles() {
     });
     assert!(reports.is_empty(), "{reports:#?}");
 }
+
+#[test]
+fn custom_element_definition_restyles() {
+    // `customElements.define()` upgrading elements already in the page
+    // makes `:defined` match: their styles must follow.
+    let reports = verified(|| {
+        let mut p = Page::new(
+            "<style>x-card:not(:defined) { display: none } x-card { display: block; color: red }</style>
+             <x-card id=c>card</x-card><p>after</p>",
+        );
+        let c = p.id("c");
+        p.dom
+            .set_custom_element_state(c, rustomium_dom::CustomElementState::Undefined);
+        p.engine.invalidate_style();
+        p.engine.paint(&p.dom, p.document);
+        p.dom
+            .set_custom_element_state(c, rustomium_dom::CustomElementState::Custom);
+        p.engine.paint(&p.dom, p.document);
+        use rustomium_style::computed::StyleLookup;
+        let display = p
+            .engine
+            .styles()
+            .and_then(|s| s.element_styles(c))
+            .map(|s| s.primary.display);
+        assert_ne!(
+            display,
+            Some(rustomium_style::computed::Display::None),
+            "defined: shown"
+        );
+    });
+    assert!(reports.is_empty(), "{reports:#?}");
+}

@@ -149,6 +149,20 @@ libraries have their own changelogs and versions.
   strings, DOM, decoded images) when a page completes and at shutdown.
   `cargo xtask bench memory` records it per renderer, reports private
   memory, and takes `--page <id>` (heavy corpus pages such as `ansa`).
+- `RUSTOMIUM_VERIFY_STYLE=1` / `RUSTOMIUM_VERIFY_LAYOUT=1`: a checker for
+  invalidation bugs. Every incremental restyle, and paints that did not
+  restyle, are compared with a full restyle computed on the side; kept and
+  incremental layouts with a full layout. Each mismatch is logged once as a
+  `rustomium-verify:` line naming the element (path, id, classes), the
+  pseudo-element, the differing properties (incremental vs full value) and
+  what changed before it (DOM mutations with old and new attribute values,
+  marked by their relation to the element; `:hover` / `:focus` changes;
+  style invalidations; animations), with totals at shutdown. Off by default
+  at no cost. `cargo xtask browse --verify` lists the mismatches in its
+  report; `cargo xtask reftest --verify-style` (reftests made dynamic:
+  elements removed and re-inserted, classes, ids, siblings and text toggled)
+  and `cargo xtask wpt --verify-style` (after each event loop round) list
+  the tests with mismatches.
 
 ### Changed
 
@@ -178,6 +192,12 @@ libraries have their own changelogs and versions.
   delete, bookmark import and export, every Settings form): GET forms to
   schemes the HTML spec's table does not list now add their query to the
   action URL, as Chrome does.
+- Elements could stay frozen mid-transition (YouTube's player overlay and
+  progress-bar scrubber, half-faded dialogs) when the transition ended in a
+  frame that also had DOM changes: the incremental restyle did not visit
+  them, so their end value was never applied.
+- Text kept stale styles after an in-place animation update (carousels),
+  which could make later paint-only updates of the same element miss it.
 - Pages with cross-site iframes that make requests (ads, embeds) could
   get their whole tab killed ("Aw, Snap!" on a CNBC article): the network
   service saw the frame's origin as a site-lock violation. Requests of

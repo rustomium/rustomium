@@ -15,8 +15,16 @@ fn close(a: f32, b: f32) -> bool {
     a == b || (a - b).abs() <= 0.01_f32.max(a.abs().max(b.abs()) * 1e-6)
 }
 
+/// Rects compare within their coordinates' precision: a size computed as
+/// the difference of two positions far down a long page carries the
+/// rounding of those positions (a few f32 ulps at y = 33 000 is 0.01 px).
 fn close_rect(a: Rect, b: Rect) -> bool {
-    close(a.x, b.x) && close(a.y, b.y) && close(a.width, b.width) && close(a.height, b.height)
+    let magnitude = [a.x, a.y, a.width, a.height, b.x, b.y, b.width, b.height]
+        .iter()
+        .fold(0.0_f32, |m, v| m.max(v.abs()));
+    let tolerance = 0.01_f32.max(magnitude * 4e-6);
+    let near = |p: f32, q: f32| p == q || (p - q).abs() <= tolerance;
+    near(a.x, b.x) && near(a.y, b.y) && near(a.width, b.width) && near(a.height, b.height)
 }
 
 fn close_edges(a: Edges, b: Edges) -> bool {
