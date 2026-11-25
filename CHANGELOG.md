@@ -160,6 +160,38 @@ libraries have their own changelogs and versions.
 - `TextDecoder` supports UTF-16LE and UTF-16BE.
 - ES modules are kept per realm: a page in a reused frame no longer gets
   modules (and their stylesheets) from the previous page.
+- **Discarded frame windows are released.** When a frame navigates to
+  another document or is removed, its window's timers, animation frame
+  callbacks and queued messages are dropped, and its realm, global object
+  and document become garbage once nothing else refers to them. They used
+  to stay alive (and their timers kept running) for the rest of the page's
+  life, so every navigation added to memory and garbage collection time:
+  Speedometer, which runs all suites in one reused frame, got slower with
+  every iteration (TodoMVC-jQuery: 2.4 s in a single iteration, 9.8 s on
+  average over ten). CodeMirror's leftover timers also threw "There is no
+  document." after the frame had moved on. What other windows still hold
+  of a discarded window keeps working, and its `document` stays its own.
+- Frame navigations behave as in browsers again now that a navigated
+  frame gets a new `Window`: a navigation started before the previous one
+  completed replaces it (a document that has not fired its frame's `load`
+  yet is replaced in the same Window, as if it had never been installed;
+  later navigations complete in a later task); `location.href = '#x'` in a
+  frame is a fragment navigation
+  (same document, `hashchange`); a discarded or replaced window is no
+  longer a service worker client (a controlled frame's next document is
+  one, with its own controller); `document.fullscreenEnabled` follows the
+  `fullscreen` permissions policy in frames (`allow`, `allowfullscreen`,
+  same-origin by default, also after the frame navigated elsewhere).
+- **Range geometry is no longer quadratic.** `Range.getClientRects()` and
+  `getBoundingClientRect()` (and copying and painting a selection) visit
+  only the text inside the range instead of comparing every text box of
+  the document with the range's ends by walking sibling lists, and
+  boundary-point comparisons are O(depth). Speedometer's Editor-CodeMirror
+  spent 16–18 s per iteration there.
+- A node's index among its siblings is cached per parent (computed once
+  after a change that moves children, kept by appends and removals of the
+  last child), so live range and selection bookkeeping on every insertion
+  and removal no longer walks long child lists.
 
 ## [0.1.0-alpha.6] - 2026-11-25
 
