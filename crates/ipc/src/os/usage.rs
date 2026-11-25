@@ -125,13 +125,19 @@ mod tests {
     fn this_process_has_usage() {
         let me = std::process::id();
         if cfg!(any(windows, target_os = "linux")) {
-            // Burn a little CPU so the time is not zero.
+            // Burn CPU until the OS counts some (Windows counts CPU time in
+            // ~15.6 ms ticks, so a fixed short loop can still read zero).
+            let start = std::time::Instant::now();
             let mut x = 0u64;
-            for i in 0..2_000_000u64 {
-                x = x.wrapping_mul(31).wrapping_add(i);
-            }
-            assert!(x != 1);
-            let u = process_usage(me).expect("usage of this process");
+            let u = loop {
+                for i in 0..1_000_000u64 {
+                    x = std::hint::black_box(x.wrapping_mul(31).wrapping_add(i));
+                }
+                let u = process_usage(me).expect("usage of this process");
+                if u.cpu_time > Duration::ZERO || start.elapsed() > Duration::from_secs(5) {
+                    break u;
+                }
+            };
             assert!(u.working_set > 1024 * 1024, "{u:?}");
             assert!(u.private_bytes > 0, "{u:?}");
             assert!(u.cpu_time > Duration::ZERO, "{u:?}");
