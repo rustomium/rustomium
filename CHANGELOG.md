@@ -174,6 +174,10 @@ libraries have their own changelogs and versions.
 
 ### Fixed
 
+- Forms on internal pages did nothing when submitted (history search and
+  delete, bookmark import and export, every Settings form): GET forms to
+  schemes the HTML spec's table does not list now add their query to the
+  action URL, as Chrome does.
 - Pages with cross-site iframes that make requests (ads, embeds) could
   get their whole tab killed ("Aw, Snap!" on a CNBC article): the network
   service saw the frame's origin as a site-lock violation. Requests of

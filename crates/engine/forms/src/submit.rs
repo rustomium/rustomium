@@ -389,8 +389,24 @@ pub fn plan(
         .to_owned();
     let entries = entry_list(dom, form, submitter);
     let scheme = url.scheme().to_ascii_lowercase();
+    // Schemes the table in the spec does not list behave "in a manner
+    // analogous" to similar ones: GET mutates the action URL as for http
+    // (as Chrome does, e.g. `rustomium:` internal pages' forms). Whether
+    // the navigation is allowed is decided by the browser, not here.
+    let other_get = method == Method::Get
+        && !matches!(scheme.as_str(), "http" | "https" | "javascript" | "mailto");
     match (scheme.as_str(), method) {
-        ("http" | "https" | "data" | "file", Method::Get) | ("data" | "file", Method::Post) => {
+        _ if other_get => {
+            url.set_search(&urlencode(&entries));
+            Some(Submission {
+                url: url.href(),
+                method: Method::Get,
+                body: None,
+                content_type: None,
+                target,
+            })
+        }
+        ("http" | "https", Method::Get) | ("data" | "file", Method::Post) => {
             // "Mutate action URL" (POST to file:/data: just gets the action).
             if method == Method::Get {
                 let q = urlencode(&entries);

@@ -255,6 +255,18 @@ fn entry_list_and_submission() {
     );
     assert!(plan.url.contains("t=a%0D%0Ab"));
 
+    // Internal pages' GET forms (a scheme the spec's table does not list)
+    // mutate the action URL like http; javascript: GET does not submit.
+    dom.set_attribute(f, "action", "rustomium://settings/gpu");
+    let plan = submit::plan(&dom, f, None, &base, &base).expect("plan");
+    assert_eq!(plan.method, Method::Get);
+    assert!(
+        plan.url
+            .starts_with("rustomium://settings/gpu?q=rust+lang&c1=on")
+    );
+    dom.set_attribute(f, "action", "javascript:void(0)");
+    assert!(submit::plan(&dom, f, None, &base, &base).is_none());
+
     dom.set_attribute(f, "method", "post");
     dom.set_attribute(f, "action", "https://example.com/post");
     let plan = submit::plan(&dom, f, None, &base, &base).expect("plan");
