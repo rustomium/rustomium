@@ -10,6 +10,7 @@ mod html5lib;
 mod icons;
 mod mjsunit;
 mod notices;
+mod pool;
 mod reftest;
 mod release;
 mod report;
@@ -42,12 +43,13 @@ commands:
   html5lib [filter] [opts]   run html5lib-tests against the HTML parser
   css [filter] [opts]        run css-parsing-tests against the CSS parser and colour parser
   url [filter] [opts]        run WPT URL, IDNA and data: URL tests (url, net crates)
-  wpt [filter] [opts]        run WPT testharness tests headlessly (dom/nodes, dom/events)
+  wpt [filter] [opts]        run WPT testharness tests headlessly (css/, svg/, dom/, html/dom,
+                             Interop areas, forms, workers, storage, ...; pass rates per area)
   wasm-spec [filter] [opts]  run the WebAssembly spec test suite (.wast) against oxide-js,
                              interpreter and compiled tier (`--tier interp|jit|both`)
   mjsunit [filter] [opts]    run V8's mjsunit tests against oxide-js (d8 shell shims, natives
                              rewritten to no-ops; skipped tests count as unimplemented)
-  reftest [filter] [opts]    run WPT CSS reftests through layout and paint (800x600, Ahem);
+  reftest [filter] [opts]    run WPT css/ and svg/ reftests through layout and paint (800x600, Ahem);
                              with -v, failing test/ref/diff PNGs go to target/reftest-failures/
   bench <cmd> [opts]         compare rustOmium with Chrome (startup, pageload, js, memory,
                              render, jsspeed, all); release build; results in target/bench/
@@ -62,6 +64,7 @@ commands:
 runner options:
   --update-expectations      record currently passing tests in tests/expectations/
   --verbose, -v              print every failure
+  XTASK_JOBS=<n>             wpt and reftest: number of worker processes (default: cores)
   --parse-only               test262 only: parse each test file (no harness) and check
                              early errors; results go to the test262-parse expectations
   --jit, --no-jit            test262 and mjsunit: run with the baseline JIT on / off (default:

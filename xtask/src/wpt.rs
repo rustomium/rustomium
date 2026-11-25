@@ -15,8 +15,15 @@
 //! `.xml`, `.svg`) are parsed with the XML parser and their scripts run in
 //! document order after parsing. Expectations:
 //! `tests/expectations/wpt.txt`.
+//!
+//! Tests come from [`DIRS`] and, recursively, [`TREES`] (all of `css/`,
+//! `svg/`, `dom/`, `html/dom` and the Interop focus areas). They run in
+//! worker processes (see [`crate::pool`]), so a native crash or hang costs
+//! one test file, not the run. The summary
+//! (`target/conformance/wpt.json`) and the printed tables give pass rates
+//! per area ([`report::area_of`]) and per Interop focus area; crashes are
+//! listed in `target/conformance/wpt-crashes.txt`.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Mutex;
@@ -196,6 +203,62 @@ const DIRS: &[&str] = &[
     "html/canvas/offscreen/transformations",
     "html/canvas/offscreen/wide-gamut-canvas",
 ];
+
+/// Directory trees run by default, recursively (in addition to [`DIRS`]):
+/// all of CSS (parsing, computed values, CSSOM, `cssom-view` and the
+/// script tests of every `css-*` spec), SVG, DOM, `html/dom` and the
+/// Interop focus areas outside them (see [`report::INTEROP_AREAS`]).
+/// Subdirectories named as in [`SKIP_DIRS`] hold helpers, not tests.
+const TREES: &[&str] = &[
+    "css",
+    "svg",
+    "dom",
+    "html/dom",
+    "urlpattern",
+    "navigation-api",
+    "scroll-animations",
+    "html/semantics/scripting-1/the-script-element/json-module",
+    "html/semantics/scripting-1/the-script-element/css-module",
+];
+
+/// Directory names never searched below [`TREES`] (as in the WPT
+/// manifest: helper pages, references and tooling, not tests).
+const SKIP_DIRS: &[&str] = &[
+    "support",
+    "resources",
+    "reference",
+    "references",
+    "tools",
+    "crashtests",
+];
+
+/// The directories to collect tests from: [`DIRS`], then every directory
+/// below [`TREES`], each once.
+fn test_dirs(root: &Path) -> Result<Vec<String>, String> {
+    fn walk(root: &Path, dir: &str, out: &mut Vec<String>) -> Result<(), String> {
+        out.push(dir.to_owned());
+        let full = root.join(dir);
+        let mut subdirs: Vec<String> = std::fs::read_dir(&full)
+            .map_err(|e| format!("cannot read {}: {e}", full.display()))?
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| !n.starts_with('.') && !SKIP_DIRS.contains(&n.as_str()))
+            .collect();
+        subdirs.sort();
+        for d in subdirs {
+            walk(root, &format!("{dir}/{d}"), out)?;
+        }
+        Ok(())
+    }
+    let mut out: Vec<String> = DIRS.iter().map(|d| (*d).to_owned()).collect();
+    for tree in TREES {
+        walk(root, tree, &mut out)?;
+    }
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|d| seen.insert(d.clone()));
+    Ok(out)
+}
 
 /// Directories whose `.any.js` tests also run in their worker globals
 /// (`.any.worker.html`, `.any.sharedworker.html`) and whose `.worker.js`
@@ -626,19 +689,52 @@ impl rustomium_bindings::workers::WorkerEnvironment for WptWorkerEnv {
     }
 }
 
+/// Collects the tests of every test directory, reading the directories on
+/// all cores (tens of thousands of files: the reads dominate).
 fn collect(
     root: &Path,
     opts: &Options,
     jobs: &mut Vec<Job>,
     skipped: &mut usize,
 ) -> Result<(), String> {
-    for dir in DIRS {
+    let dirs = test_dirs(root)?;
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    type DirJobs = Result<(Vec<Job>, usize), String>;
+    let found: Mutex<Vec<Option<DirJobs>>> = Mutex::new((0..dirs.len()).map(|_| None).collect());
+    std::thread::scope(|s| {
+        for _ in 0..crate::pool::worker_count() {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(dir) = dirs.get(i) else { break };
+                    let r = collect_dir(root, dir, opts);
+                    if let Ok(mut f) = found.lock() {
+                        f[i] = Some(r);
+                    }
+                }
+            });
+        }
+    });
+    for r in found.into_inner().unwrap_or_default().into_iter().flatten() {
+        let (mut j, n) = r?;
+        jobs.append(&mut j);
+        *skipped += n;
+    }
+    Ok(())
+}
+
+/// The tests of one directory (not recursive) and the number of skipped
+/// XML files without testharness.js.
+fn collect_dir(root: &Path, dir: &str, opts: &Options) -> Result<(Vec<Job>, usize), String> {
+    let mut jobs = Vec::new();
+    let mut skipped = 0;
+    {
         let full = root.join(dir);
         let mut entries: Vec<PathBuf> = std::fs::read_dir(&full)
             .map_err(|e| format!("cannot read {}: {e}", full.display()))?
             .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| !t.is_dir()))
             .map(|e| e.path())
-            .filter(|p| p.is_file())
             .collect();
         entries.sort();
         for path in entries {
@@ -699,7 +795,7 @@ fn collect(
                     String::from_utf8_lossy(&std::fs::read(&path).map_err(|e| e.to_string())?)
                         .into_owned();
                 if !src.contains("testharness.js") {
-                    *skipped += 1;
+                    skipped += 1;
                     continue;
                 }
                 (rel, src)
@@ -709,7 +805,7 @@ fn collect(
             jobs.push(Job { id, html });
         }
     }
-    Ok(())
+    Ok((jobs, skipped))
 }
 
 /// The subtest results of one test file (by job index).
@@ -749,12 +845,7 @@ fn run_test(root: &Path, job: &Job) -> Vec<(String, Outcome)> {
         view: Some(view_host),
     });
     // `<meta name=timeout content=long>` (WPT's long timeout: 6x).
-    let long = {
-        let h = job.html.to_ascii_lowercase();
-        h.contains("name=timeout content=long")
-            || h.contains("name=\"timeout\" content=\"long\"")
-            || h.contains("name='timeout' content='long'")
-    };
+    let long = is_long(&job.html);
     page.set_step_limit(Some(if long { STEP_BUDGET * 6 } else { STEP_BUDGET }));
     // The wall-clock limit scales with the step budget, or long tests that
     // are slow but finite run out of time before their steps.
@@ -884,7 +975,126 @@ fn run_test(root: &Path, job: &Job) -> Vec<(String, Outcome)> {
     out
 }
 
+/// Whether a test asks for WPT's long timeout (6x).
+fn is_long(html: &str) -> bool {
+    let h = html.to_ascii_lowercase();
+    h.contains("name=timeout content=long")
+        || h.contains("name=\"timeout\" content=\"long\"")
+        || h.contains("name='timeout' content='long'")
+}
+
+/// The worker process side of [`run_jobs`] (`xtask wpt --worker`).
+fn worker() -> ExitCode {
+    let root = match suites::require(&WPT) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("xtask: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let trace = std::env::var_os("WPT_TRACE_JOBS").is_some();
+    crate::pool::serve(
+        move |job| {
+            let job = Job {
+                id: job["id"].as_str().unwrap_or("").to_owned(),
+                html: job["html"].as_str().unwrap_or("").to_owned(),
+            };
+            let started = std::time::Instant::now();
+            if trace {
+                eprintln!("start {}", job.id);
+            }
+            let r = run_test(&root, &job);
+            if trace {
+                eprintln!("end {} {:?}", job.id, started.elapsed());
+            }
+            let list: Vec<Value> = r
+                .iter()
+                .map(|(id, o)| serde_json::json!([id, report::outcome_to_json(o)]))
+                .collect();
+            (Value::Array(list), false)
+        },
+        |job, panic| {
+            let id = job["id"].as_str().unwrap_or("");
+            serde_json::json!([[id, ["crash", format!("panic: {panic}")]]])
+        },
+    )
+}
+
+/// Runs `jobs` (indices into `all`) in `workers` worker processes (crash
+/// and hang isolation, see [`crate::pool`]); results by index into `all`.
+fn run_jobs(all: &[Job], jobs: &[usize], workers: usize) -> Vec<FileResults> {
+    let payloads: Vec<Value> = jobs
+        .iter()
+        .map(|&i| serde_json::json!({ "id": all[i].id, "html": all[i].html }))
+        .collect();
+    let args = vec!["wpt".to_owned(), "--worker".to_owned()];
+    // The in-process limits (step budget, wall clock) end a test well
+    // before this; only a hang in native code reaches it.
+    let deadline = |k: usize| {
+        let limit = if is_long(&all[jobs[k]].html) {
+            file_timeout() * 6
+        } else {
+            file_timeout()
+        };
+        limit + std::time::Duration::from_secs(90)
+    };
+    let label = |k: usize| all[jobs[k]].id.clone();
+    let results = crate::pool::run(&args, &payloads, workers, 1, &deadline, &label);
+    results
+        .into_iter()
+        .enumerate()
+        .map(|(k, r)| {
+            let id = &all[jobs[k]].id;
+            let list = match r {
+                crate::pool::JobResult::Done(v) => v
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .map(|e| {
+                                (
+                                    e[0].as_str().unwrap_or("").to_owned(),
+                                    report::outcome_from_json(&e[1]),
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                crate::pool::JobResult::Died(m) => vec![(id.clone(), Outcome::Crash(m))],
+                crate::pool::JobResult::Killed(m) => vec![(id.clone(), Outcome::Fail(m))],
+            };
+            (jobs[k], list)
+        })
+        .collect()
+}
+
+/// `--verify-style` runs in process (the style checker's records are
+/// process-global), without crash isolation.
+fn run_in_process(root: &Path, jobs: &[Job]) -> Vec<FileResults> {
+    let results: Mutex<Vec<FileResults>> = Mutex::new(Vec::new());
+    let crashes = report::run_parallel(jobs, |job| {
+        let r = run_test(root, job);
+        let i = jobs
+            .iter()
+            .position(|j| std::ptr::eq(j, job))
+            .unwrap_or(usize::MAX);
+        if let Ok(mut v) = results.lock() {
+            v.push((i, r));
+        }
+        Outcome::Pass
+    });
+    let mut results = results.into_inner().unwrap_or_default();
+    for (i, c) in crashes.into_iter().enumerate() {
+        if let Outcome::Crash(m) = c {
+            results.push((i, vec![(jobs[i].id.clone(), Outcome::Crash(m))]));
+        }
+    }
+    results
+}
+
 pub(crate) fn run(args: &[String]) -> ExitCode {
+    if args.iter().any(|a| a == "--worker") {
+        return worker();
+    }
     let opts = match Options::parse(args) {
         Ok(o) => o,
         Err(e) => {
@@ -902,6 +1112,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let started = std::time::Instant::now();
     let mut jobs = Vec::new();
     let mut skipped = 0;
     if let Err(e) = collect(&root, &opts, &mut jobs, &mut skipped) {
@@ -909,42 +1120,27 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
     eprintln!(
-        "xtask: collected {} WPT test files ({skipped} non-testharness XML files skipped)",
-        jobs.len()
+        "xtask: collected {} WPT test files ({skipped} non-testharness XML files skipped) in {:.1}s",
+        jobs.len(),
+        started.elapsed().as_secs_f64()
     );
-    let results: Mutex<Vec<FileResults>> = Mutex::new(Vec::new());
-    let trace = std::env::var_os("WPT_TRACE_JOBS").is_some();
-    let crashes = report::run_parallel(&jobs, |job| {
-        let started = std::time::Instant::now();
-        if trace {
-            eprintln!("start {}", job.id);
-        }
-        let r = run_test(&root, job);
-        if trace {
-            eprintln!("end {} {:?}", job.id, started.elapsed());
-        }
-        let i = jobs
-            .iter()
-            .position(|j| std::ptr::eq(j, job))
-            .unwrap_or(usize::MAX);
-        if let Ok(mut v) = results.lock() {
-            v.push((i, r));
-        }
-        Outcome::Pass
-    });
-    let mut results = results.into_inner().unwrap_or_default();
-    for (i, c) in crashes.into_iter().enumerate() {
-        if let Outcome::Crash(m) = c {
-            results.push((i, vec![(jobs[i].id.clone(), Outcome::Crash(m))]));
-        }
-    }
+    let mut results = if opts.verify_style {
+        run_in_process(&root, &jobs)
+    } else {
+        let all: Vec<usize> = (0..jobs.len()).collect();
+        run_jobs(&jobs, &all, crate::pool::worker_count())
+    };
     results.sort_by_key(|(i, _)| *i);
     let run = report::Run {
         name: "wpt",
         command: "cargo xtask wpt",
         sources: &[&WPT],
     };
-    retry_regressions(&run, &root, &jobs, &mut results);
+    if !opts.verify_style {
+        retry_regressions(&run, &jobs, &mut results);
+    }
+    let seconds = started.elapsed().as_secs_f64();
+    eprintln!("xtask: wpt finished in {seconds:.1}s");
     let mut ids = Vec::new();
     let mut outcomes = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -972,26 +1168,12 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             "xtask: warning: {duplicates} subtests had duplicate names (each counted separately with a \" (n)\" suffix)"
         );
     }
-    let mut per_dir: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
-    for (id, o) in ids.iter().zip(&outcomes) {
-        let dir = DIRS
-            .iter()
-            .find(|d| id.starts_with(&format!("{d}/")))
-            .copied()
-            .unwrap_or("other");
-        let e = per_dir.entry(dir).or_default();
-        e.1 += 1;
-        if matches!(o, Outcome::Pass) {
-            e.0 += 1;
-        }
-    }
-    for (dir, (pass, total)) in &per_dir {
-        println!(
-            "  {dir}: {pass}/{total} subtests ({:.2}%)",
-            *pass as f64 * 100.0 / (*total).max(1) as f64
-        );
-    }
-    let code = report::finish(&run, &ids, &outcomes, &opts);
+    let crashed = report::write_crashes("wpt", &ids, &outcomes);
+    let mut extra = report::area_report("wpt", &ids, &outcomes);
+    extra["files"] = jobs.len().into();
+    extra["crashed_tests"] = crashed.into();
+    extra["seconds"] = seconds.round().into();
+    let code = report::finish_with(&run, &ids, &outcomes, &opts, extra);
     if opts.verify_style && crate::stylecheck::summarize("wpt") > 0 {
         return ExitCode::FAILURE;
     }
@@ -1003,12 +1185,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
 /// counts as regressed only if it fails twice. Timing-sensitive tests
 /// (workers, virtual time racing real threads) can fail under the load of
 /// a parallel run without being broken.
-fn retry_regressions(
-    run: &report::Run<'_>,
-    root: &Path,
-    jobs: &[Job],
-    results: &mut [FileResults],
-) {
+fn retry_regressions(run: &report::Run<'_>, jobs: &[Job], results: &mut [FileResults]) {
+    const MAX_RETRIES: usize = 200;
     let Ok(expected) = report::load_expectations(run) else {
         // `report::finish` reports the error.
         return;
@@ -1026,6 +1204,16 @@ fn retry_regressions(
     if to_retry.is_empty() {
         return;
     }
+    // Retries run one at a time; thousands of "regressions" mean the
+    // expectations do not describe this set of tests (e.g. newly added
+    // directories), not flakiness.
+    if to_retry.len() > MAX_RETRIES {
+        eprintln!(
+            "xtask: {} test files have regressions; not retrying more than {MAX_RETRIES} (expectations out of date?)",
+            to_retry.len()
+        );
+        return;
+    }
     eprintln!(
         "xtask: retrying {} test file(s) with regressions, one at a time",
         to_retry.len()
@@ -1034,22 +1222,11 @@ fn retry_regressions(
         eprintln!("xtask: retry  pending       {}", jobs[results[k].0].id);
     }
     let (mut recovered, mut still) = (0usize, 0usize);
-    for k in to_retry {
+    let indices: Vec<usize> = to_retry.iter().map(|&k| results[k].0).collect();
+    // One worker: the files run one at a time.
+    let retries = run_jobs(jobs, &indices, 1);
+    for (k, (_, retry)) in to_retry.into_iter().zip(retries) {
         let job = &jobs[results[k].0];
-        let slot = Mutex::new(Vec::new());
-        let crash = report::run_parallel(std::slice::from_ref(job), |job| {
-            let r = run_test(root, job);
-            *slot
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = r;
-            Outcome::Pass
-        });
-        let mut retry = slot
-            .into_inner()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(Outcome::Crash(m)) = crash.into_iter().next() {
-            retry = vec![(job.id.clone(), Outcome::Crash(m))];
-        }
         if regressed(&retry) {
             still += 1;
             eprintln!("xtask: retry  FAILED again  {}", job.id);

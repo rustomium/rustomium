@@ -306,6 +306,23 @@ pub(crate) fn finish_with(
                 out_dir.join(format!("{}-failures.txt", run.name)),
                 &failures,
             )
+        })
+        .and_then(|()| {
+            // Every id with its status (for comparing runs).
+            let mut all = String::new();
+            for (id, outcome) in ids.iter().zip(outcomes) {
+                let status = match outcome {
+                    Outcome::Pass => "PASS",
+                    Outcome::Fail(_) => "FAIL",
+                    Outcome::Unimplemented => "UNIMPL",
+                    Outcome::Crash(_) => "CRASH",
+                };
+                all.push_str(status);
+                all.push('\t');
+                all.push_str(id);
+                all.push('\n');
+            }
+            std::fs::write(out_dir.join(format!("{}-results.tsv", run.name)), all)
         });
     if let Err(e) = written {
         eprintln!("xtask: cannot write reports to {}: {e}", out_dir.display());
@@ -392,4 +409,277 @@ pub(crate) fn finish_with(
         );
     }
     ExitCode::SUCCESS
+}
+
+/// Lists the crashed tests (panics with their location, dead worker
+/// processes) on stderr and in `target/conformance/<run>-crashes.txt`;
+/// returns how many there are.
+pub(crate) fn write_crashes(run: &str, ids: &[String], outcomes: &[Outcome]) -> usize {
+    let mut text = String::new();
+    for (id, o) in ids.iter().zip(outcomes) {
+        if let Outcome::Crash(m) = o {
+            text.push_str(&format!("{id}: {m}\n"));
+        }
+    }
+    let count = text.lines().count();
+    let path = workspace_root()
+        .join("target")
+        .join("conformance")
+        .join(format!("{run}-crashes.txt"));
+    let written = std::fs::create_dir_all(path.parent().expect("has a parent"))
+        .and_then(|()| std::fs::write(&path, &text));
+    if let Err(e) = written {
+        eprintln!("xtask: cannot write {}: {e}", path.display());
+    }
+    if count > 0 {
+        eprintln!("{run}: {count} crashed tests (list: {}):", path.display());
+        for line in text.lines().take(50) {
+            eprintln!("  CRASH {line}");
+        }
+    }
+    count
+}
+
+/// An [`Outcome`] as JSON (between worker processes and the runner).
+pub(crate) fn outcome_to_json(o: &Outcome) -> serde_json::Value {
+    match o {
+        Outcome::Pass => serde_json::json!(["pass"]),
+        Outcome::Fail(m) => serde_json::json!(["fail", m]),
+        Outcome::Unimplemented => serde_json::json!(["unimplemented"]),
+        Outcome::Crash(m) => serde_json::json!(["crash", m]),
+    }
+}
+
+/// The inverse of [`outcome_to_json`].
+pub(crate) fn outcome_from_json(v: &serde_json::Value) -> Outcome {
+    let msg = || v[1].as_str().unwrap_or("").to_owned();
+    match v[0].as_str() {
+        Some("pass") => Outcome::Pass,
+        Some("unimplemented") => Outcome::Unimplemented,
+        Some("crash") => Outcome::Crash(msg()),
+        Some("fail") => Outcome::Fail(msg()),
+        _ => Outcome::Crash(format!("malformed result from worker: {v}")),
+    }
+}
+
+/// The reporting area of a test id: `css/<spec>`, `svg/<dir>`,
+/// `dom/<dir>`, `html/<dir>` (`html/semantics/<dir>`), else the top-level
+/// directory. Files directly in such a directory get `<dir>/(root)`.
+pub(crate) fn area_of(id: &str) -> String {
+    let file = id.split('#').next().unwrap_or(id);
+    let parts: Vec<&str> = file.split('/').collect();
+    let dirs = &parts[..parts.len().saturating_sub(1)];
+    let depth = match dirs.first() {
+        Some(&("css" | "svg" | "dom")) => 2,
+        Some(&"html") if dirs.get(1) == Some(&"semantics") => 3,
+        Some(&"html") => 2,
+        _ => 1,
+    };
+    if dirs.is_empty() {
+        return "(root)".to_owned();
+    }
+    if dirs.len() < depth {
+        return format!("{}/(root)", dirs.join("/"));
+    }
+    dirs[..depth].join("/")
+}
+
+/// Interop focus areas, as path prefixes of test ids (directories end in
+/// `/`; other prefixes match file names). The Interop 2025 areas
+/// (<https://wpt.fyi/interop-2025>) that the checkout covers, plus areas
+/// carried forward or proposed for Interop 2026. The authoritative labels
+/// live in wpt-metadata (`interop-*`), not in the WPT checkout, so this is
+/// a hand-maintained approximation.
+pub(crate) const INTEROP_AREAS: &[(&str, &[&str])] = &[
+    ("anchor positioning", &["css/css-anchor-position/"]),
+    ("backdrop-filter", &["css/filter-effects/backdrop-filter"]),
+    (
+        "<details> element",
+        &[
+            "html/semantics/interactive-elements/the-details-element/",
+            "css/css-pseudo/details-",
+        ],
+    ),
+    ("layout: flexbox", &["css/css-flexbox/"]),
+    ("layout: grid", &["css/css-grid/"]),
+    ("subgrid", &["css/css-grid/subgrid/"]),
+    (
+        "modules (JSON/CSS)",
+        &[
+            "html/semantics/scripting-1/the-script-element/json-module/",
+            "html/semantics/scripting-1/the-script-element/css-module/",
+        ],
+    ),
+    ("navigation API", &["navigation-api/"]),
+    ("scrollend", &["dom/events/scrolling/"]),
+    ("text-decoration", &["css/css-text-decor/"]),
+    ("URLPattern", &["urlpattern/"]),
+    ("view transitions", &["css/css-view-transitions/"]),
+    ("writing modes", &["css/css-writing-modes/"]),
+    ("WebAssembly", &["wasm/"]),
+    (
+        ":has()",
+        &["css/selectors/has-", "css/selectors/invalidation/has-"],
+    ),
+    (
+        "container queries",
+        &["css/css-conditional/container-queries/"],
+    ),
+    ("CSS nesting", &["css/css-nesting/"]),
+    ("@scope", &["css/css-cascade/scope-"]),
+    (
+        "text-wrap",
+        &[
+            "css/css-text/white-space/text-wrap",
+            "css/css-text/text-wrap-style/",
+        ],
+    ),
+    ("popover", &["html/semantics/popovers/"]),
+    (
+        "<dialog>",
+        &["html/semantics/interactive-elements/the-dialog-element/"],
+    ),
+    ("scroll-driven animations", &["scroll-animations/"]),
+    ("scroll snap", &["css/css-scroll-snap/"]),
+    ("custom highlights", &["css/css-highlight-api/"]),
+    (
+        "CSS zoom",
+        &[
+            "css/css-viewport/zoom/",
+            "css/css-viewport/computedStyle-zoom",
+        ],
+    ),
+    ("attr()", &["css/css-values/attr-"]),
+    ("shape()", &["css/css-shapes/shape-functions/"]),
+    (
+        "contrast-color()",
+        &[
+            "css/css-color/contrast-color",
+            "css/css-color/parsing/contrast-color",
+        ],
+    ),
+];
+
+#[derive(Debug, Default, Clone, Copy)]
+struct Tally {
+    files: usize,
+    files_passed: usize,
+    subtests: usize,
+    passed: usize,
+}
+
+/// Per-area pass rates of a run (subtests and test files; a file passes
+/// when all of its results pass): printed as tables sorted by the number of
+/// failing subtests (the biggest gaps first) and returned as JSON for the
+/// summary (`areas`, `interop`).
+pub(crate) fn area_report(run: &str, ids: &[String], outcomes: &[Outcome]) -> serde_json::Value {
+    use std::collections::BTreeMap;
+    // Per file: (subtests, passed).
+    let mut files: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    for (id, o) in ids.iter().zip(outcomes) {
+        let file = id.split('#').next().unwrap_or(id);
+        let e = files.entry(file).or_default();
+        e.0 += 1;
+        if matches!(o, Outcome::Pass) {
+            e.1 += 1;
+        }
+    }
+    let mut areas: BTreeMap<String, Tally> = BTreeMap::new();
+    let mut interop: Vec<Tally> = vec![Tally::default(); INTEROP_AREAS.len()];
+    for (file, (n, p)) in &files {
+        let add = |t: &mut Tally| {
+            t.files += 1;
+            t.subtests += n;
+            t.passed += p;
+            if n == p {
+                t.files_passed += 1;
+            }
+        };
+        add(areas.entry(area_of(file)).or_default());
+        for (k, (_, prefixes)) in INTEROP_AREAS.iter().enumerate() {
+            if prefixes.iter().any(|pre| file.starts_with(pre)) {
+                add(&mut interop[k]);
+            }
+        }
+    }
+    let rows = |mut list: Vec<(String, Tally)>| -> (String, serde_json::Value) {
+        list.sort_by(|a, b| {
+            (b.1.subtests - b.1.passed)
+                .cmp(&(a.1.subtests - a.1.passed))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        let mut text = format!(
+            "  {:<44} {:>13} {:>17} {:>8} {:>8}\n",
+            "area", "files pass", "subtests pass", "rate", "failing"
+        );
+        let mut json = Vec::new();
+        for (name, t) in &list {
+            let rate = t.passed as f64 * 100.0 / t.subtests.max(1) as f64;
+            text.push_str(&format!(
+                "  {:<44} {:>6}/{:<6} {:>8}/{:<8} {:>7.2}% {:>8}\n",
+                name,
+                t.files_passed,
+                t.files,
+                t.passed,
+                t.subtests,
+                rate,
+                t.subtests - t.passed
+            ));
+            json.push(serde_json::json!({
+                "area": name,
+                "files": t.files,
+                "files_passed": t.files_passed,
+                "subtests": t.subtests,
+                "passed": t.passed,
+                "failing": t.subtests - t.passed,
+                "pass_rate": (rate * 100.0).round() / 100.0,
+            }));
+        }
+        (text, serde_json::Value::Array(json))
+    };
+    let (area_text, area_json) = rows(areas.into_iter().collect());
+    let (interop_text, interop_json) = rows(
+        INTEROP_AREAS
+            .iter()
+            .zip(interop)
+            .filter(|(_, t)| t.files > 0)
+            .map(|((name, _), t)| ((*name).to_owned(), t))
+            .collect(),
+    );
+    println!("{run}: pass rates by area (biggest gaps first):\n{area_text}");
+    println!("{run}: Interop focus areas (biggest gaps first):\n{interop_text}");
+    serde_json::json!({ "areas": area_json, "interop": interop_json })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn areas() {
+        assert_eq!(area_of("css/css-grid/subgrid/a.html#x"), "css/css-grid");
+        assert_eq!(area_of("css/a.html"), "css/(root)");
+        assert_eq!(area_of("dom/historical.html#x"), "dom/(root)");
+        assert_eq!(area_of("dom/nodes/a.html"), "dom/nodes");
+        assert_eq!(area_of("html/dom/elements/a.html"), "html/dom");
+        assert_eq!(
+            area_of("html/semantics/forms/the-input-element/a.html"),
+            "html/semantics/forms"
+        );
+        assert_eq!(area_of("workers/a/b.html"), "workers");
+        assert_eq!(area_of("svg/painting/reftests/a.svg"), "svg/painting");
+    }
+
+    #[test]
+    fn outcomes_round_trip() {
+        for o in [
+            Outcome::Pass,
+            Outcome::Fail("x".into()),
+            Outcome::Unimplemented,
+            Outcome::Crash("y".into()),
+        ] {
+            let back = outcome_from_json(&outcome_to_json(&o));
+            assert_eq!(format!("{o:?}"), format!("{back:?}"));
+        }
+    }
 }

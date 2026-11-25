@@ -33,9 +33,11 @@
 //! Fonts come only from [`FontSource::BundledOnly`] plus `fonts/Ahem.ttf`,
 //! registered as a system font, so results do not depend on the machine.
 //!
-//! Each test runs on its own thread with a time limit ([`TIME_LIMIT`]);
-//! panics are reported as crashes. With `-v`, images of failing tests are
-//! written to `target/reftest-failures/`. Expectations:
+//! Tests run in worker processes (see [`crate::pool`]: a crash or hang
+//! costs one test, not the run), each test on its own thread with a time
+//! limit ([`TIME_LIMIT`]); panics are reported as crashes (with their
+//! location). With `-v`, images of failing tests are written to
+//! `target/reftest-failures/`. Expectations:
 //! `tests/expectations/reftest.txt`.
 
 use std::collections::{BTreeMap, HashMap};
@@ -62,51 +64,16 @@ use rustomium_url::Url;
 use crate::report::{self, Options, Outcome};
 use crate::suites::{self, WPT, workspace_root};
 
-/// Directories run by default (a curated set that finishes in a few minutes).
+/// Directories run by default, recursively: every reftest in `css/` and
+/// `svg/` (including proposals such as `css/css-grid/grid-lanes`), and the
+/// Canvas 2D reftests. Not run, everywhere: [`SKIP_DIRS`], print reftests
+/// (`-print.`), manual tests, testharness.js tests and references.
 const DIRS: &[&str] = &[
-    "css/CSS2/normal-flow",
-    "css/CSS2/floats",
-    "css/CSS2/floats-clear",
-    "css/CSS2/margin-padding-clear",
-    "css/CSS2/box-display",
-    "css/CSS2/linebox",
-    "css/CSS2/positioning",
-    "css/CSS2/visudet",
-    "css/CSS2/visuren",
-    "css/CSS2/colors",
-    "css/CSS2/backgrounds",
-    "css/CSS2/borders",
-    "css/CSS2/text",
-    "css/CSS2/tables",
-    "css/css-flexbox",
-    "css/css-tables",
-    "css/css-text/white-space",
-    "css/css-backgrounds",
-    "css/css-grid",
-    "css/css-transforms",
-    "css/css-sizing/aspect-ratio",
-    "svg/painting/reftests",
-    "svg/shapes/reftests",
-    "svg/struct/reftests",
-    "svg/coordinate-systems",
-    "svg/pservers/reftests",
-    "svg/render/reftests",
-    "svg/geometry/reftests",
-    "svg/path/reftests",
-    "svg/linking/reftests",
+    "css",
+    "svg",
     // Canvas 2D reftests (drawing compared with static references).
     "html/canvas/element",
-    "html/canvas/element/compositing",
-    "html/canvas/element/fill-and-stroke-styles",
-    "html/canvas/element/path-objects",
-    "html/canvas/element/reset",
-    "html/canvas/element/text",
 ];
-
-/// Subtrees of [`DIRS`] left out of the default run: `grid-lanes` tests
-/// the masonry-style "grid lanes" proposal, not CSS Grid 2 (run them with
-/// a filter).
-const DEFAULT_SKIP: &[&str] = &["css/css-grid/grid-lanes/"];
 
 /// Searched (instead of [`DIRS`]) when a filter is given.
 const FILTER_ROOTS: &[&str] = &["css", "svg"];
@@ -125,7 +92,9 @@ const MAX_CHAIN: usize = 4;
 /// Deepest `@import` chain followed.
 const MAX_IMPORT_DEPTH: usize = 8;
 
-/// Directories never searched for tests.
+/// Directories never searched for tests: support files and references,
+/// tooling, print reftests (need paged media output) and crash tests (no
+/// reference to compare with).
 const SKIP_DIRS: &[&str] = &[
     "support",
     "reference",
@@ -278,6 +247,9 @@ impl Failure {
 }
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
+    if args.iter().any(|a| a == "--worker") {
+        return worker(args.iter().any(|a| a == "-v" || a == "--verbose"));
+    }
     let opts = match Options::parse(args) {
         Ok(o) => o,
         Err(e) => {
@@ -318,9 +290,6 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    if opts.filter.is_none() {
-        jobs.retain(|j| !DEFAULT_SKIP.iter().any(|p| j.id.starts_with(p)));
-    }
     jobs.sort_by(|a, b| a.id.cmp(&b.id));
     jobs.dedup_by(|a, b| a.id == b.id);
 
@@ -343,45 +312,169 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         jobs.len(),
         start.elapsed().as_secs_f64()
     );
-    let outcomes = report::run_parallel(&jobs, |job| run_with_limit(&ctx, job));
-    eprintln!(
-        "xtask reftest: finished in {:.1}s",
-        start.elapsed().as_secs_f64()
-    );
+    let outcomes = if opts.verify_style {
+        // The style checker's records are process-global: in process,
+        // without crash isolation.
+        report::run_parallel(&jobs, |job| run_with_limit(&ctx, job).0)
+    } else {
+        run_isolated(&jobs, opts.verbose)
+    };
+    let seconds = start.elapsed().as_secs_f64();
+    eprintln!("xtask reftest: finished in {seconds:.1}s");
 
     let ids: Vec<String> = jobs.into_iter().map(|j| j.id).collect();
-    print_directory_summary(&ids, &outcomes);
+    write_directory_summary(&ids, &outcomes);
     let run = report::Run {
         name: "reftest",
         command: "cargo xtask reftest",
         sources: &[&WPT],
     };
     report_uniform_passes();
-    let code = report::finish(&run, &ids, &outcomes, &opts);
+    let crashed = report::write_crashes("reftest", &ids, &outcomes);
+    let mut extra = report::area_report("reftest", &ids, &outcomes);
+    extra["crashed_tests"] = crashed.into();
+    extra["seconds"] = seconds.round().into();
+    let code = report::finish_with(&run, &ids, &outcomes, &opts, extra);
     if opts.verify_style && crate::stylecheck::summarize("reftest") > 0 {
         return ExitCode::FAILURE;
     }
     code
 }
 
-/// Finds reftests under `dir` (relative to the WPT root), recursively.
+/// The worker process side of [`run_isolated`] (`xtask reftest --worker`):
+/// runs the tests it is sent with a reference cache of its own.
+fn worker(verbose: bool) -> ExitCode {
+    let root = match suites::require(&WPT) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("xtask reftest: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let ahem = match std::fs::read(root.join("fonts").join("Ahem.ttf")) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("xtask reftest: cannot read fonts/Ahem.ttf: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let ctx = Arc::new(Ctx {
+        root,
+        ahem,
+        pages: Mutex::new(HashMap::new()),
+        failures_dir: verbose.then(|| workspace_root().join("target").join("reftest-failures")),
+    });
+    crate::pool::serve(
+        move |job| {
+            let id = job.as_str().unwrap_or("").to_owned();
+            let (outcome, timed_out) = run_with_limit(&ctx, &Job { id: id.clone() });
+            let uniform = take_uniform_pass(&id);
+            // A timed-out test thread cannot be stopped: the worker exits
+            // and a fresh one continues.
+            (
+                serde_json::json!({ "outcome": report::outcome_to_json(&outcome), "uniform": uniform }),
+                timed_out,
+            )
+        },
+        |_, panic| serde_json::json!({ "outcome": ["crash", format!("panic: {panic}")] }),
+    )
+}
+
+/// Runs `jobs` in worker processes (crash and hang isolation, see
+/// [`crate::pool`]). Neighbouring tests go to the same worker in chunks,
+/// so they share its reference cache.
+fn run_isolated(jobs: &[Job], verbose: bool) -> Vec<Outcome> {
+    let payloads: Vec<serde_json::Value> = jobs.iter().map(|j| j.id.clone().into()).collect();
+    let mut args = vec!["reftest".to_owned(), "--worker".to_owned()];
+    if verbose {
+        args.push("-v".to_owned());
+    }
+    let deadline = |_| TIME_LIMIT + Duration::from_secs(60);
+    let label = |i: usize| jobs[i].id.clone();
+    let results = crate::pool::run(
+        &args,
+        &payloads,
+        crate::pool::worker_count(),
+        16,
+        &deadline,
+        &label,
+    );
+    results
+        .into_iter()
+        .zip(jobs)
+        .map(|(r, job)| match r {
+            crate::pool::JobResult::Done(v) => {
+                if v["uniform"].as_bool() == Some(true) {
+                    record_uniform_pass(&job.id);
+                }
+                report::outcome_from_json(&v["outcome"])
+            }
+            crate::pool::JobResult::Died(m) => Outcome::Crash(m),
+            crate::pool::JobResult::Killed(m) => Outcome::Fail(m),
+        })
+        .collect()
+}
+
+/// Finds reftests under `dir` (relative to the WPT root), recursively:
+/// candidates by name, then their contents are checked on all cores.
 fn collect(root: &Path, dir: &str, opts: &Options, jobs: &mut Vec<Job>) -> Result<(), String> {
+    let mut candidates = Vec::new();
+    candidates_in(root, dir, opts, &mut candidates)?;
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let keep: Vec<std::sync::atomic::AtomicBool> = candidates
+        .iter()
+        .map(|_| std::sync::atomic::AtomicBool::new(false))
+        .collect();
+    std::thread::scope(|s| {
+        for _ in 0..crate::pool::worker_count() {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some((path, _)) = candidates.get(i) else {
+                        break;
+                    };
+                    let Ok(bytes) = std::fs::read(path) else {
+                        continue;
+                    };
+                    let text = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
+                    if !text.contains("testharness.js") && has_reference_link(&text) {
+                        keep[i].store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            });
+        }
+    });
+    for ((_, rel), k) in candidates.into_iter().zip(keep) {
+        if k.into_inner() {
+            jobs.push(Job { id: rel });
+        }
+    }
+    Ok(())
+}
+
+/// The files under `dir` that may be reftests (by name): (path, id).
+fn candidates_in(
+    root: &Path,
+    dir: &str,
+    opts: &Options,
+    out: &mut Vec<(PathBuf, String)>,
+) -> Result<(), String> {
     let full = root.join(dir);
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(&full)
+    let mut entries: Vec<(PathBuf, bool)> = std::fs::read_dir(&full)
         .map_err(|e| format!("cannot read {}: {e}", full.display()))?
         .flatten()
-        .map(|e| e.path())
+        .map(|e| (e.path(), e.file_type().is_ok_and(|t| t.is_dir())))
         .collect();
     entries.sort();
-    for path in entries {
+    for (path, is_dir) in entries {
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let rel = format!("{dir}/{name}");
-        if path.is_dir() {
+        if is_dir {
             if !SKIP_DIRS.contains(&name.as_str()) && !name.starts_with('.') {
-                collect(root, &rel, opts, jobs)?;
+                candidates_in(root, &rel, opts, out)?;
             }
             continue;
         }
@@ -402,14 +495,7 @@ fn collect(root: &Path, dir: &str, opts: &Options, jobs: &mut Vec<Job>) -> Resul
         {
             continue;
         }
-        let Ok(bytes) = std::fs::read(&path) else {
-            continue;
-        };
-        let text = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
-        if text.contains("testharness.js") || !has_reference_link(&text) {
-            continue;
-        }
-        jobs.push(Job { id: rel });
+        out.push((path, rel));
     }
     Ok(())
 }
@@ -430,8 +516,9 @@ fn has_reference_link(lower: &str) -> bool {
     false
 }
 
-/// Runs one test on its own thread, giving up after [`TIME_LIMIT`].
-fn run_with_limit(ctx: &Arc<Ctx>, job: &Job) -> Outcome {
+/// Runs one test on its own thread, giving up after [`TIME_LIMIT`] (the
+/// flag is set then: the thread is still running).
+fn run_with_limit(ctx: &Arc<Ctx>, job: &Job) -> (Outcome, bool) {
     let (tx, rx) = mpsc::channel();
     let ctx = ctx.clone();
     let id = job.id.clone();
@@ -439,22 +526,31 @@ fn run_with_limit(ctx: &Arc<Ctx>, job: &Job) -> Outcome {
         .name(format!("reftest {id}"))
         .stack_size(64 * 1024 * 1024)
         .spawn(move || {
-            let outcome = catch_unwind(AssertUnwindSafe(|| run_test(&ctx, &id)))
-                .unwrap_or_else(|p| Outcome::Crash(panic_message(&*p)));
+            let outcome =
+                catch_unwind(AssertUnwindSafe(|| run_test(&ctx, &id))).unwrap_or_else(|p| {
+                    Outcome::Crash(
+                        crate::pool::take_last_panic().unwrap_or_else(|| panic_message(&*p)),
+                    )
+                });
             let _ = tx.send(outcome);
         });
     if let Err(e) = spawned {
-        return Outcome::Crash(format!("cannot spawn test thread: {e}"));
+        return (
+            Outcome::Crash(format!("cannot spawn test thread: {e}")),
+            false,
+        );
     }
     match rx.recv_timeout(TIME_LIMIT) {
-        Ok(outcome) => outcome,
+        Ok(outcome) => (outcome, false),
         // The thread is left running; it cannot be stopped from outside.
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            Outcome::Fail(format!("timed out after {}s", TIME_LIMIT.as_secs()))
-        }
-        Err(mpsc::RecvTimeoutError::Disconnected) => {
-            Outcome::Crash("test thread exited without a result".into())
-        }
+        Err(mpsc::RecvTimeoutError::Timeout) => (
+            Outcome::Fail(format!("timed out after {}s", TIME_LIMIT.as_secs())),
+            true,
+        ),
+        Err(mpsc::RecvTimeoutError::Disconnected) => (
+            Outcome::Crash("test thread exited without a result".into()),
+            false,
+        ),
     }
 }
 
@@ -514,6 +610,17 @@ fn record_uniform_pass(id: &str) {
     if let Ok(mut v) = UNIFORM_PASSES.lock() {
         v.push(id.to_owned());
     }
+}
+
+/// Whether `id` was recorded as a uniform pass (in a worker process),
+/// forgetting it.
+fn take_uniform_pass(id: &str) -> bool {
+    let Ok(mut v) = UNIFORM_PASSES.lock() else {
+        return false;
+    };
+    let before = v.len();
+    v.retain(|x| x != id);
+    v.len() != before
 }
 
 /// Prints and writes (to `target/conformance/reftest-blank-passes.txt`) the
@@ -673,34 +780,24 @@ fn save_failure(dir: &Path, id: &str, test: &RgbaImage, reference: &RgbaImage) {
     }
 }
 
-fn print_directory_summary(ids: &[String], outcomes: &[Outcome]) {
+/// Writes `target/conformance/reftest-directories.json` (pass counts by
+/// area; the printed tables come from [`report::area_report`]).
+fn write_directory_summary(ids: &[String], outcomes: &[Outcome]) {
     let mut dirs: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     for (id, outcome) in ids.iter().zip(outcomes) {
-        let dir = DIRS
-            .iter()
-            .filter(|d| id.starts_with(&format!("{d}/")))
-            .max_by_key(|d| d.len())
-            .map_or_else(
-                || id.rsplit_once('/').map_or("", |(d, _)| d).to_owned(),
-                |d| (*d).to_owned(),
-            );
-        let e = dirs.entry(dir).or_default();
+        let e = dirs.entry(report::area_of(id)).or_default();
         e.1 += 1;
         if matches!(outcome, Outcome::Pass) {
             e.0 += 1;
         }
     }
-    let mut text = String::new();
     let mut json = serde_json::Map::new();
     for (dir, (pass, total)) in &dirs {
-        let rate = *pass as f64 * 100.0 / (*total).max(1) as f64;
-        let _ = writeln!(text, "  {dir:<40} {pass:>5}/{total:<5} {rate:>6.2}%");
         json.insert(
             dir.clone(),
             serde_json::json!({ "passed": pass, "total": total }),
         );
     }
-    println!("reftest pass rates by directory:\n{text}");
     let out = workspace_root().join("target").join("conformance");
     let written = std::fs::create_dir_all(&out).and_then(|()| {
         std::fs::write(
