@@ -46,6 +46,11 @@ libraries have their own changelogs and versions.
   `new Response(stream.pipeThrough(new DecompressionStream('gzip'))).json()`
   works.
 
+- `cargo xtask bench js` runs Speedometer 3.1 and JetStream 2.2 to the end
+  and reports per-subtest scores and the ratio to Chrome;
+  `rustomium-sampler` (`tools/sampler`) is a sampling CPU profiler for
+  Windows that needs no administrator rights (follows JIT frames).
+
 ### Changed
 
 - On Windows the window has a drop shadow while it is not maximized (as
@@ -98,6 +103,19 @@ libraries have their own changelogs and versions.
   loading indicator spinning after Stop (on cnn.com, for good), and
   everything the stopped page requested afterwards (`fetch()`, images,
   scripts) was cancelled and never answered.
+- Frames: `document.open()`/`write()`/`close()` on a same-origin frame's
+  document from its parent works (it was ignored); a frame navigated away
+  from a loaded page gets a new `Window` (the old page's globals and load
+  listeners used to run against the next one); scripts in frames get real
+  computed styles and element geometry (they read `""` and 0), and their
+  `fetch()`/XHR resolve relative URLs against the frame's own document.
+- `data:` URLs of scripts and of `fetch()`/XHR are decoded in the renderer,
+  so large ones (over 2 MiB) load.
+- Element geometry queries (`getBoundingClientRect`, `offset*`) no longer
+  walk the whole fragment tree each time.
+- `TextDecoder` supports UTF-16LE and UTF-16BE.
+- ES modules are kept per realm: a page in a reused frame no longer gets
+  modules (and their stylesheets) from the previous page.
 
 ## [0.1.0-alpha.6] - 2026-11-25
 
