@@ -20,9 +20,19 @@
 //!   rope once (iteratively, so deep ropes cannot overflow the native
 //!   stack) and caches the result.
 //!
+//! * a *slice* of another string: the parent (a flat heap string) and an
+//!   offset. [`JsStr::slice`] makes one for results longer than
+//!   [`INLINE_LEN`] units that are at least a quarter of the parent
+//!   ([`MAX_SLICE_RETAIN`]), so `s = s.slice(n)` loops (tokenizers) are
+//!   linear while a short piece never keeps a much larger buffer alive.
+//!   The slice's units are read from the parent's buffer in place; slices
+//!   of slices point at the root buffer. Smaller results are copied;
+//! * text produced on first use (*lazy*, see [`JsStr::lazy`]), used for
+//!   error stack traces: the length is not known until then either.
+//!
 //! Strings of one code unit below 256 are shared.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -36,6 +46,19 @@ const MIN_ROPE_LEN: usize = 64;
 /// Rope leaves grow by merging short appends up to this length.
 const MAX_LEAF_LEN: usize = 256;
 
+/// A slice shares its parent's buffer only if the parent is at most this
+/// many times longer (otherwise the units are copied).
+pub const MAX_SLICE_RETAIN: usize = 4;
+
+/// `Inner::len` of a lazy string whose text was not produced yet.
+const LAZY_LEN: usize = usize::MAX;
+
+/// The producer of a lazy string's text (see [`JsStr::lazy`]).
+pub trait LazyText {
+    /// The code units of the string. Called at most once.
+    fn produce(&self) -> Vec<u16>;
+}
+
 enum Data {
     Inline([u16; INLINE_LEN]),
     Heap {
@@ -43,10 +66,22 @@ enum Data {
         /// The halves of an unflattened rope (dropped once flattened).
         rope: RefCell<Option<(JsStr, JsStr)>>,
     },
+    /// `Inner::len` units of `parent`, which is a flat `Heap` string,
+    /// from `start`.
+    Slice {
+        parent: JsStr,
+        start: usize,
+    },
+    /// Text produced on first use.
+    Lazy {
+        flat: OnceCell<Box<[u16]>>,
+        thunk: RefCell<Option<Box<dyn LazyText>>>,
+    },
 }
 
 struct Inner {
-    len: usize,
+    /// Code units; `LAZY_LEN` for a lazy string not produced yet.
+    len: Cell<usize>,
     data: Data,
 }
 
@@ -55,14 +90,14 @@ impl Inner {
     fn take_halves(&mut self) -> Option<(JsStr, JsStr)> {
         match &mut self.data {
             Data::Heap { rope, .. } => rope.get_mut().take(),
-            Data::Inline(_) => None,
+            _ => None,
         }
     }
 
     fn is_rope(&self) -> bool {
         match &self.data {
             Data::Heap { flat, .. } => flat.get().is_none(),
-            Data::Inline(_) => false,
+            _ => false,
         }
     }
 }
@@ -111,7 +146,7 @@ impl JsStr {
             let mut a = [0u16; INLINE_LEN];
             a[..units.len()].copy_from_slice(units);
             return JsStr(Rc::new(Inner {
-                len: units.len(),
+                len: Cell::new(units.len()),
                 data: Data::Inline(a),
             }));
         }
@@ -126,7 +161,7 @@ impl JsStr {
         let flat = OnceCell::new();
         let _ = flat.set(units);
         JsStr(Rc::new(Inner {
-            len,
+            len: Cell::new(len),
             data: Data::Heap {
                 flat,
                 rope: RefCell::new(None),
@@ -146,8 +181,41 @@ impl JsStr {
     pub fn heap_bytes(&self) -> usize {
         let header = std::mem::size_of::<Inner>() + 16;
         match &self.0.data {
-            Data::Inline(_) => header,
-            Data::Heap { flat, .. } => header + flat.get().map_or(0, |f| f.len() * 2),
+            Data::Inline(_) | Data::Slice { .. } => header,
+            Data::Heap { flat, .. } | Data::Lazy { flat, .. } => {
+                header + flat.get().map_or(0, |f| f.len() * 2)
+            }
+        }
+    }
+
+    /// A string whose text `thunk` produces the first time anything needs
+    /// its units or its length (error stack traces, which are rarely read).
+    pub fn lazy(thunk: Box<dyn LazyText>) -> JsStr {
+        JsStr(Rc::new(Inner {
+            len: Cell::new(LAZY_LEN),
+            data: Data::Lazy {
+                flat: OnceCell::new(),
+                thunk: RefCell::new(Some(thunk)),
+            },
+        }))
+    }
+
+    /// Whether this is a lazy string whose text was not produced yet.
+    pub fn is_pending_lazy(&self) -> bool {
+        self.0.len.get() == LAZY_LEN
+    }
+
+    /// Whether this string shares the buffer of a larger string (see the
+    /// module docs; diagnostics and tests).
+    pub fn is_slice(&self) -> bool {
+        matches!(self.0.data, Data::Slice { .. })
+    }
+
+    /// The string whose buffer a slice shares.
+    pub fn slice_parent(&self) -> Option<&JsStr> {
+        match &self.0.data {
+            Data::Slice { parent, .. } => Some(parent),
+            _ => None,
         }
     }
 
@@ -186,10 +254,15 @@ impl JsStr {
     #[inline]
     pub fn units(&self) -> &[u16] {
         match &self.0.data {
-            Data::Inline(a) => &a[..self.0.len],
+            Data::Inline(a) => &a[..self.0.len.get()],
             Data::Heap { flat, .. } => match flat.get() {
                 Some(u) => u,
                 None => self.flatten(),
+            },
+            Data::Slice { parent, start } => &parent.units()[*start..*start + self.0.len.get()],
+            Data::Lazy { flat, .. } => match flat.get() {
+                Some(u) => u,
+                None => self.produce_lazy(),
             },
         }
     }
@@ -198,9 +271,25 @@ impl JsStr {
     #[inline]
     fn flat_units(&self) -> Option<&[u16]> {
         match &self.0.data {
-            Data::Inline(a) => Some(&a[..self.0.len]),
+            Data::Inline(a) => Some(&a[..self.0.len.get()]),
             Data::Heap { flat, .. } => flat.get().map(|u| &u[..]),
+            Data::Slice { .. } | Data::Lazy { .. } => Some(self.units()),
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn produce_lazy(&self) -> &[u16] {
+        let Data::Lazy { flat, thunk } = &self.0.data else {
+            return &[];
+        };
+        let t = thunk.borrow_mut().take();
+        if let Some(t) = t {
+            let units = t.produce();
+            self.0.len.set(units.len());
+            let _ = flat.set(units.into_boxed_slice());
+        }
+        flat.get().map_or(&[], |u| u)
     }
 
     #[cold]
@@ -209,7 +298,7 @@ impl JsStr {
         let Data::Heap { flat, rope } = &self.0.data else {
             return &[];
         };
-        let mut out = Vec::with_capacity(self.0.len);
+        let mut out = Vec::with_capacity(self.0.len.get());
         let mut stack = vec![self.clone()];
         while let Some(s) = stack.pop() {
             if let Some(u) = s.flat_units() {
@@ -232,13 +321,18 @@ impl JsStr {
     /// Number of code units (the `length` property).
     #[inline]
     pub fn len(&self) -> usize {
-        self.0.len
+        let n = self.0.len.get();
+        if n != LAZY_LEN {
+            n
+        } else {
+            self.produce_lazy().len()
+        }
     }
 
     /// Whether the string is empty.
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.0.len == 0
+        self.len() == 0
     }
 
     /// Converts to a Rust string, replacing lone surrogates with U+FFFD.
@@ -290,7 +384,7 @@ impl JsStr {
 
     fn rope(len: usize, a: JsStr, b: JsStr) -> JsStr {
         JsStr(Rc::new(Inner {
-            len,
+            len: Cell::new(len),
             data: Data::Heap {
                 flat: OnceCell::new(),
                 rope: RefCell::new(Some((a, b))),
@@ -346,12 +440,31 @@ impl JsStr {
         (n < u64::from(u32::MAX)).then_some(n as u32)
     }
 
-    /// A substring by code unit range (clamped).
+    /// A substring by code unit range (clamped). Long results share the
+    /// buffer of `self` (see the module docs).
     pub fn slice(&self, start: usize, end: usize) -> JsStr {
         let end = end.min(self.len());
         let start = start.min(end);
         if start == 0 && end == self.len() {
             return self.clone();
+        }
+        let n = end - start;
+        if n > INLINE_LEN {
+            let (root, base) = match &self.0.data {
+                Data::Slice { parent, start } => (parent, *start),
+                _ => (self, 0),
+            };
+            if matches!(root.0.data, Data::Heap { .. }) && n * MAX_SLICE_RETAIN >= root.len() {
+                // Flatten a rope parent once; the slice reads its buffer.
+                root.units();
+                return JsStr(Rc::new(Inner {
+                    len: Cell::new(n),
+                    data: Data::Slice {
+                        parent: root.clone(),
+                        start: base + start,
+                    },
+                }));
+            }
         }
         JsStr::from_units(&self.units()[start..end])
     }
@@ -497,5 +610,138 @@ mod tests {
             t = piece.concat(&t);
         }
         assert_eq!(t.units().len(), MAX_LEAF_LEN * 20_001);
+    }
+}
+
+#[cfg(test)]
+mod slice_tests {
+    use super::*;
+
+    fn units_of(s: &str) -> Vec<u16> {
+        s.encode_utf16().collect()
+    }
+
+    #[test]
+    fn long_slices_share_the_parent_buffer() {
+        let text: String = (0..200)
+            .map(|i| char::from(b'a' + (i % 26) as u8))
+            .collect();
+        let s = JsStr::from(text.as_str());
+        let t = s.slice(10, 190);
+        assert!(t.is_slice());
+        assert!(t.slice_parent().unwrap().ptr_eq(&s));
+        assert_eq!(t.to_rust_string(), &text[10..190]);
+        assert_eq!(t.heap_bytes(), JsStr::from("").heap_bytes());
+        // A slice of a slice points at the root buffer.
+        let u = t.slice(5, 100);
+        assert!(u.is_slice() && u.slice_parent().unwrap().ptr_eq(&s));
+        assert_eq!(u.to_rust_string(), &text[15..110]);
+        // Equality, hashing and ordering see the units only.
+        let copy = JsStr::from(&text[15..110]);
+        assert!(!copy.is_slice());
+        assert_eq!(u, copy);
+        let hash = |x: &JsStr| {
+            use std::collections::hash_map::DefaultHasher;
+            let mut h = DefaultHasher::new();
+            x.hash(&mut h);
+            h.finish()
+        };
+        assert_eq!(hash(&u), hash(&copy));
+        assert_eq!(u.cmp(&copy), std::cmp::Ordering::Equal);
+    }
+
+    #[test]
+    fn short_slices_and_small_fractions_are_copied() {
+        let s = JsStr::from("x".repeat(400).as_str());
+        // Inline-sized results are always copies.
+        let a = s.slice(3, 3 + INLINE_LEN);
+        assert!(!a.is_slice());
+        // Less than 1/MAX_SLICE_RETAIN of the parent: copied, so a short
+        // piece never retains a large buffer.
+        let b = s.slice(0, 400 / MAX_SLICE_RETAIN - 1);
+        assert!(!b.is_slice());
+        let c = s.slice(0, 400 / MAX_SLICE_RETAIN);
+        assert!(c.is_slice());
+        // The ratio is checked against the root: a small slice of a
+        // slice is copied.
+        let d = c.slice(0, 50);
+        assert!(!d.is_slice());
+        assert_eq!(d.to_rust_string(), "x".repeat(50));
+        // Dropping the parent handle keeps the slice valid.
+        drop(s);
+        assert_eq!(c.to_rust_string(), "x".repeat(100));
+    }
+
+    #[test]
+    fn slices_keep_surrogates_and_split_pairs() {
+        // "😀" is the pair D83D DE00.
+        let text = format!("{}😀{}", "a".repeat(30), "b".repeat(30));
+        let s = JsStr::from(text.as_str());
+        let full = units_of(&text);
+        // Cut through the middle of the pair on both ends.
+        let left = s.slice(0, 31);
+        let right = s.slice(31, full.len());
+        assert!(left.is_slice() && right.is_slice());
+        assert_eq!(left.units(), &full[..31]);
+        assert_eq!(*left.units().last().unwrap(), 0xD83D);
+        assert_eq!(right.units()[0], 0xDE00);
+        assert_eq!(right.units(), &full[31..]);
+        // Joining the halves restores the pair.
+        assert_eq!(left.concat(&right).to_rust_string(), text);
+    }
+
+    #[test]
+    fn ropes_of_slices_and_slices_of_ropes() {
+        let base = JsStr::from("0123456789".repeat(20).as_str());
+        let mut rope = JsStr::empty();
+        let mut expect = String::new();
+        for i in 0..50 {
+            let piece = base.slice(i, 100 + i);
+            assert!(piece.is_slice());
+            expect.push_str(&piece.to_rust_string());
+            rope = rope.concat(&piece);
+        }
+        assert!(rope.flat_units().is_none());
+        // Slicing a rope flattens it once and shares the flat buffer.
+        let s = rope.slice(7, 4000);
+        assert!(s.is_slice());
+        assert!(rope.flat_units().is_some());
+        assert_eq!(s.to_rust_string(), &expect[7..4000]);
+        assert_eq!(rope.to_rust_string(), expect);
+        // A tokenizer loop: each step is a slice of the same root.
+        let mut rest = rope.clone();
+        let mut out = String::new();
+        while rest.len() > 3 {
+            out.push_str(&rest.slice(0, 3).to_rust_string());
+            rest = rest.slice(3, rest.len());
+        }
+        out.push_str(&rest.to_rust_string());
+        assert_eq!(out, expect);
+    }
+
+    #[test]
+    fn lazy_strings_produce_their_text_once() {
+        use std::rc::Rc;
+        struct T(Rc<Cell<u32>>);
+        impl LazyText for T {
+            fn produce(&self) -> Vec<u16> {
+                self.0.set(self.0.get() + 1);
+                "produced text, longer than inline".encode_utf16().collect()
+            }
+        }
+        let calls = Rc::new(Cell::new(0));
+        let s = JsStr::lazy(Box::new(T(calls.clone())));
+        let t = s.clone();
+        assert!(s.is_pending_lazy());
+        assert_eq!(calls.get(), 0);
+        assert_eq!(t.len(), 33);
+        assert!(!s.is_pending_lazy());
+        assert_eq!(s.to_rust_string(), "produced text, longer than inline");
+        assert_eq!(s, JsStr::from("produced text, longer than inline"));
+        assert_eq!(s.slice(9, 13).to_rust_string(), "text");
+        assert_eq!(calls.get(), 1);
+        let other = JsStr::lazy(Box::new(T(calls.clone())));
+        assert!(!other.is_empty());
+        assert_eq!(calls.get(), 2);
     }
 }
