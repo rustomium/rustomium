@@ -2377,9 +2377,7 @@ impl Stylist {
                     2
                 };
                 sizes[kind] += size;
-                if kind == 0 {
-                    largest.push((size, r));
-                }
+                largest.push((size, r));
             }
             largest.sort_by_key(|a| std::cmp::Reverse(a.0));
             invalidation
@@ -2387,16 +2385,25 @@ impl Stylist {
                 .arg("elements_inserted", sizes[1])
                 .arg("elements_other", sizes[2])
                 .arg("elements_in_later_siblings", sizes[3]);
-            invalidation.arg_with("largest_changed", || {
+            invalidation.arg_with("largest_roots", || {
                 largest
                     .iter()
                     .take(4)
                     .map(|&(size, n)| {
                         let e = dom.element(n);
                         format!(
-                            "{size} <{} class={:?}>",
+                            "{size} <{} class={:?}>{}",
                             e.map_or("?", |e| &*e.local_name),
-                            e.and_then(|e| e.attribute_ns(None, "class")).unwrap_or("")
+                            e.and_then(|e| e.attribute_ns(None, "class")).unwrap_or(""),
+                            if data.contains(&n) {
+                                " (changed)"
+                            } else if inserted.contains(&n) {
+                                " (inserted)"
+                            } else if soft.contains(&n) {
+                                " (alone)"
+                            } else {
+                                ""
+                            }
                         )
                     })
                     .collect::<Vec<_>>()
