@@ -254,6 +254,10 @@ const UNSUPPORTED_HOST_APIS: &[(&str, &str)] = &[
     ("testRunner.", "uses testRunner"),
 ];
 
+/// d8 globals that are not provided: a `ReferenceError` for one of them
+/// (from a file loaded at run time) makes the test unimplemented.
+const MISSING_D8_GLOBALS: &[&str] = &["Realm", "Worker", "os", "testRunner", "readline"];
+
 /// `d8.*` members that are provided; any other `d8.` use skips the test.
 const D8_SUPPORTED: &[&str] = &["d8.file.execute", "d8.file.read"];
 
@@ -378,8 +382,9 @@ impl Header {
     /// Flag names without leading dashes and value (`--a-b=1` → `a-b`),
     /// with `_` normalized to `-`.
     fn flag_names(&self) -> impl Iterator<Item = String> + '_ {
-        self.flags.iter().filter(|f| f.starts_with("--")).map(|f| {
-            let f = &f[2..];
+        // V8 accepts `-flag` as well as `--flag`.
+        self.flags.iter().filter(|f| f.starts_with('-')).map(|f| {
+            let f = f.trim_start_matches('-');
             f.split_once('=').map_or(f, |(n, _)| n).replace('_', "-")
         })
     }
@@ -706,11 +711,13 @@ const D8_PRELUDE: &str = r#"
   const log = (...args) => hostPrint(...args);
   define('console', {
     log, error: log, warn: log, info: log, debug: log, trace: log,
-    assert: (c, ...args) => { if (!c) log('Assertion failed', ...args); },
+    // d8's console.assert throws.
+    assert: (c, ...args) => { if (!c) throw new Error(args.map(String).join(' ')); },
     time() {}, timeEnd() {}, timeLog() {}, count() {}, countReset() {},
     group() {}, groupEnd() {}, profile() {}, profileEnd() {},
   });
   define('version', () => 'oxide-js (mjsunit runner)');
+  define('arguments', []);  // d8's script arguments
   define('performance', { now: () => Date.now() });
   const file = { execute: (p) => hostLoad(p), read: (p) => hostRead(p) };
   define('d8', { file });
@@ -949,6 +956,17 @@ fn run_test(v8_root: &Path, id: &str, jit: JitOpts) -> TestResult {
         Err(JsError::Thrown { ref message, .. }) if message == "natives syntax not allowed" => {
             TestResult::Unimplemented("native %GetOptimizationStatus (in a loaded file)".into())
         }
+        // d8 globals that are not provided, used from a loaded file.
+        Err(JsError::Thrown {
+            ref name,
+            ref message,
+            ..
+        }) if name == "ReferenceError"
+            && let Some(global) = message.strip_suffix(" is not defined")
+            && MISSING_D8_GLOBALS.contains(&global) =>
+        {
+            TestResult::Unimplemented(format!("uses {global} (in a loaded file)"))
+        }
         Err(JsError::Halted(msg)) => {
             if timed_out.load(Ordering::SeqCst) {
                 TestResult::Fail(format!("timeout ({}s)", TIME_LIMIT.as_secs()))
@@ -963,7 +981,11 @@ fn run_test(v8_root: &Path, id: &str, jit: JitOpts) -> TestResult {
         Err(e) => TestResult::Fail(one_line(&e, v8_root)),
         Ok(()) => match unhandled {
             Some(u) if u.contains(UNSUPPORTED_NATIVE_ERROR) => {
-                TestResult::Unimplemented(u.replace("unhandled promise rejection: uncaught ", ""))
+                let native = u
+                    .split_whitespace()
+                    .find(|w| w.starts_with('%'))
+                    .unwrap_or("%?");
+                TestResult::Unimplemented(format!("native {native} (in a loaded file)"))
             }
             Some(u) if !header.has_flag("ignore-unhandled-promises") => {
                 if expect_throw {

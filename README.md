@@ -33,7 +33,7 @@ Measured against the standard test suites. The test runners are part of this rep
 | Suite | Result |
 |---|---|
 | [test262](https://github.com/tc39/test262) (JavaScript) | **98.7%**: 99,300 / 100,569 (parse-only: 100%) |
-| [V8 mjsunit](https://github.com/v8/v8/tree/main/test/mjsunit) (V8's JavaScript tests) | **87.5%** of the tests that run: 5,965 / 6,818 (another 3,442 are skipped: V8 internals, d8-only APIs, unshipped proposals, slow tests) |
+| [V8 mjsunit](https://github.com/v8/v8/tree/main/test/mjsunit) (V8's JavaScript tests) | **87.7%** of the tests that run: 5,966 / 6,806 (another 3,454 are skipped: V8 internals, d8-only APIs, unshipped proposals, slow tests) |
 | [html5lib-tests](https://github.com/html5lib/html5lib-tests) (HTML parsing) | **100%**: 9,019 / 9,019 |
 | WPT URL, IDNA and `data:` URLs | **100%**: 4,276 / 4,276 |
 | [css-parsing-tests](https://github.com/SimonSapin/css-parsing-tests) | **100%**: 8,366 / 8,366 |

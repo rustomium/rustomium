@@ -318,7 +318,6 @@ compiler/regress-crbug-1344965.js
 compiler/regress-crbug-1399490.js
 compiler/regress-crbug-1457532.js
 compiler/regress-crbug-1474379.js
-compiler/regress-crbug-1486048.js
 compiler/regress-crbug-1507662.js
 compiler/regress-crbug-1520697.js
 compiler/regress-crbug-965513.js
