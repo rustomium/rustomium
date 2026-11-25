@@ -224,6 +224,14 @@ impl Host for Adapter<'_> {
         t.pending_navigation()
     }
 
+    fn stop_loading(&mut self, tab: u64) -> bool {
+        let Some(t) = self.browser.tab_mut(tab) else {
+            return false;
+        };
+        t.stop();
+        true
+    }
+
     fn history_go(&mut self, tab: u64, delta: i32) -> bool {
         let Some(t) = self.browser.tab_mut(tab) else {
             return false;

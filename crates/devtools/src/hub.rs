@@ -94,6 +94,10 @@ pub trait Host {
     fn navigate(&mut self, tab: u64, url: &str) -> Option<u64>;
     /// Reloads a tab; returns the navigation id.
     fn reload(&mut self, tab: u64, ignore_cache: bool) -> Option<u64>;
+    /// Stops loading in a tab (the toolbar's Stop); `false`: no such tab.
+    fn stop_loading(&mut self, _tab: u64) -> bool {
+        false
+    }
     /// Goes back (`-1`) or forward in the tab's history.
     fn history_go(&mut self, tab: u64, delta: i32) -> bool;
     /// The tab's history: the entries' URLs and titles and the current index.
@@ -337,7 +341,6 @@ const STUBS: &[&str] = &[
     "Page.setPrerenderingAllowed",
     "Page.setSPCTransactionMode",
     "Page.setWebLifecycleState",
-    "Page.stopLoading",
     "Performance.disable",
     "Performance.enable",
     "PerformanceTimeline.enable",
@@ -1252,6 +1255,17 @@ impl Hub {
                         Ok(json!({}))
                     }
                     None => Err(RpcError::server("Cannot reload")),
+                }
+            }
+            "Page.stopLoading" => {
+                let tab = match self.session_tab(origin) {
+                    Ok(t) => t,
+                    Err(e) => return Some(Err(e)),
+                };
+                if host.stop_loading(tab) {
+                    Ok(json!({}))
+                } else {
+                    Err(RpcError::server("No target with given id found"))
                 }
             }
             "Page.getNavigationHistory" => {

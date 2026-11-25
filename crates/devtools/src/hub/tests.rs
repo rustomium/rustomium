@@ -17,6 +17,7 @@ struct FakeHost {
     sent: Vec<(u64, u64, u64, String, String)>,
     observed: Vec<NetObserve>,
     navigations: Vec<(u64, String)>,
+    stopped: Vec<u64>,
     renderer: bool,
 }
 
@@ -47,6 +48,10 @@ impl Host for FakeHost {
     }
     fn reload(&mut self, _tab: u64, _ignore_cache: bool) -> Option<u64> {
         Some(99)
+    }
+    fn stop_loading(&mut self, tab: u64) -> bool {
+        self.stopped.push(tab);
+        true
     }
     fn history_go(&mut self, _tab: u64, _delta: i32) -> bool {
         false
@@ -371,6 +376,15 @@ fn browser_connection_targets_and_sessions() {
     assert_eq!(r["sessionId"], session.as_str());
     assert_eq!(r["result"]["frameId"], target.as_str());
     assert_eq!(host.navigations, [(1, "https://b.example/".to_owned())]);
+    let r = c.call(
+        &mut hub,
+        &mut host,
+        "Page.stopLoading",
+        json!({}),
+        Some(&session),
+    );
+    assert!(r["result"].is_object(), "{r}");
+    assert_eq!(host.stopped, [1]);
     let loader = 1;
     hub.tab_event(
         &mut host,
