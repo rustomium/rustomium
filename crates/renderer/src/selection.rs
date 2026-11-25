@@ -163,6 +163,50 @@ fn selected_bytes(dom: &Dom, b: &RangeBounds, n: NodeId) -> Option<(usize, usize
     (end > start).then_some((start, end))
 }
 
+/// The next node after `n` in tree order, skipping `n`'s descendants.
+fn next_skipping_children(dom: &Dom, mut n: NodeId) -> Option<NodeId> {
+    loop {
+        if let Some(s) = dom.next_sibling(n) {
+            return Some(s);
+        }
+        n = dom.parent(n)?;
+    }
+}
+
+/// The selected byte ranges of the text nodes in range `b` (by text
+/// node). Visits only the nodes inside the range, so the cost is linear in
+/// the size of the range, not of the document.
+pub(crate) fn selected_texts(dom: &Dom, b: &RangeBounds) -> HashMap<NodeId, (usize, usize)> {
+    let mut out = HashMap::new();
+    if !dom.contains(b.start.node) || !dom.contains(b.end.node) || b.is_collapsed() {
+        return out;
+    }
+    // The first node in tree order at or after the start point.
+    let first = if matches!(dom.data(b.start.node), NodeData::Text(_)) {
+        Some(b.start.node)
+    } else {
+        match dom.children(b.start.node).nth(b.start.offset as usize) {
+            Some(c) => Some(c),
+            None => next_skipping_children(dom, b.start.node),
+        }
+    };
+    let mut cur = first;
+    while let Some(n) = cur {
+        if dom.compare_points(BoundaryPoint::new(n, 0), b.end) != Ordering::Less {
+            break;
+        }
+        if matches!(dom.data(n), NodeData::Text(_))
+            && let Some(r) = selected_bytes(dom, b, n)
+        {
+            out.insert(n, r);
+        }
+        cur = dom
+            .first_child(n)
+            .or_else(|| next_skipping_children(dom, n));
+    }
+    out
+}
+
 /// The part `[x0, x1)` (fragment-relative) of a text box covering data
 /// bytes `[s, e)`.
 fn span_x(b: &TextBox<'_>, s: usize, e: usize) -> Option<(f32, f32)> {
@@ -192,8 +236,12 @@ pub(crate) fn range_rects(tree: &FragmentTree, dom: &Dom, b: &RangeBounds) -> Ve
         }
         return out;
     }
+    let selected = selected_texts(dom, b);
+    if selected.is_empty() {
+        return out;
+    }
     for tb in text_boxes(tree) {
-        if let Some((s, e)) = selected_bytes(dom, b, tb.node)
+        if let Some(&(s, e)) = selected.get(&tb.node)
             && let Some((x0, x1)) = span_x(&tb, s, e)
         {
             out.push(Rect::new(tb.abs.x + x0, tb.abs.y, x1 - x0, tb.abs.height));
@@ -312,8 +360,9 @@ fn content_origin(tree: &FragmentTree, el: NodeId) -> Option<(f32, f32)> {
 pub(crate) fn rendered_text(tree: &FragmentTree, dom: &Dom, b: &RangeBounds) -> String {
     let mut out = String::new();
     let mut last: Option<Rect> = None;
+    let selected = selected_texts(dom, b);
     for tb in text_boxes(tree) {
-        let Some((s, e)) = selected_bytes(dom, b, tb.node) else {
+        let Some(&(s, e)) = selected.get(&tb.node) else {
             continue;
         };
         let (d0, d1) = tb.frag.offsets.data_range();
@@ -471,15 +520,15 @@ impl Highlights {
         if b.is_collapsed() {
             return;
         }
-        let mut seen: Vec<NodeId> = Vec::new();
+        let selected = selected_texts(dom, b);
+        let mut seen: std::collections::HashSet<NodeId> = std::collections::HashSet::new();
         for tb in text_boxes(tree) {
-            if seen.contains(&tb.node) {
-                continue;
-            }
-            seen.push(tb.node);
-            let Some((s, e)) = selected_bytes(dom, b, tb.node) else {
+            let Some(&(s, e)) = selected.get(&tb.node) else {
                 continue;
             };
+            if !seen.insert(tb.node) {
+                continue;
+            }
             let parent = dom.parent_element(tb.node);
             let (bg, fg) = match parent.and_then(&selection_style) {
                 Some(cv) => {
@@ -804,4 +853,111 @@ pub(crate) fn paint_caret(
         GRect::new(r.x.round(), r.y, r.x.round() + 1.0, r.y + r.height),
         color,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use rustomium_text::FontContext;
+
+    use super::*;
+    use crate::engine::Engine;
+    use crate::protocol::Viewport;
+
+    /// A document of `n` lines (`<div>line i</div>`), laid out.
+    fn lines(n: usize) -> (Engine, Dom, NodeId, Vec<NodeId>) {
+        let mut html = String::from("<!doctype html><body style='margin:0'>");
+        for i in 0..n {
+            html.push_str(&format!("<div>line {i}</div>"));
+        }
+        let mut dom = Dom::new();
+        let document =
+            rustomium_dom::parse_document(&mut dom, &html, rustomium_dom::ParseOptions::default());
+        let fonts = Rc::new(RefCell::new(FontContext::bundled_only()));
+        let mut engine = Engine::new(
+            fonts,
+            Viewport {
+                width: 800.0,
+                height: 600.0,
+                scale: 1.0,
+                dark: false,
+            },
+        );
+        engine.ensure_layout(&dom, document);
+        let texts = dom
+            .descendants(document)
+            .filter(|&n| matches!(dom.data(n), NodeData::Text(_)))
+            .collect();
+        (engine, dom, document, texts)
+    }
+
+    #[test]
+    fn range_rects_cover_exactly_the_range() {
+        let (mut engine, dom, document, texts) = lines(50);
+        let tree = engine.ensure_layout(&dom, document);
+        // Part of one text node: one rect, narrower than the line.
+        let one = RangeBounds {
+            start: BoundaryPoint::new(texts[3], 1),
+            end: BoundaryPoint::new(texts[3], 4),
+        };
+        let r = range_rects(tree, &dom, &one);
+        assert_eq!(r.len(), 1);
+        let whole = range_rects(
+            tree,
+            &dom,
+            &RangeBounds {
+                start: BoundaryPoint::new(texts[3], 0),
+                end: BoundaryPoint::new(texts[3], 6),
+            },
+        );
+        assert!(r[0].width > 0.0 && r[0].width < whole[0].width);
+        assert_eq!(r[0].y, whole[0].y);
+        // From the middle of line 10 to the start of line 20 (an element
+        // boundary point): lines 10..=19.
+        let body = dom.parent(dom.parent(texts[0]).unwrap()).unwrap();
+        let b = RangeBounds {
+            start: BoundaryPoint::new(texts[10], 2),
+            end: BoundaryPoint::new(body, 20),
+        };
+        let r = range_rects(tree, &dom, &b);
+        assert_eq!(r.len(), 10);
+        assert!(r.windows(2).all(|w| w[0].y < w[1].y));
+        // A range starting after the last child of an element.
+        let b = RangeBounds {
+            start: BoundaryPoint::new(dom.parent(texts[47]).unwrap(), 1),
+            end: BoundaryPoint::new(texts[49], 3),
+        };
+        assert_eq!(range_rects(tree, &dom, &b).len(), 2);
+        assert_eq!(rendered_text(tree, &dom, &b), "line 48\nlin");
+    }
+
+    #[test]
+    fn range_rects_of_long_documents_are_linear() {
+        // Every text box used to be compared with both ends of the range
+        // by walking sibling lists: quadratic in the number of lines.
+        const N: usize = 4000;
+        let (mut engine, dom, document, texts) = lines(N);
+        let tree = engine.ensure_layout(&dom, document);
+        let all = RangeBounds {
+            start: BoundaryPoint::new(texts[0], 0),
+            end: BoundaryPoint::new(texts[N - 1], 2),
+        };
+        let work = dom.index_work();
+        assert_eq!(range_rects(tree, &dom, &all).len(), N);
+        assert_eq!(selected_texts(&dom, &all).len(), N);
+        for &t in texts.iter().step_by(97) {
+            let one = RangeBounds {
+                start: BoundaryPoint::new(t, 0),
+                end: BoundaryPoint::new(t, 4),
+            };
+            assert_eq!(range_rects(tree, &dom, &one).len(), 1);
+        }
+        assert!(
+            dom.index_work() - work <= 2 * N as u64,
+            "sibling index work {}",
+            dom.index_work() - work
+        );
+    }
 }
