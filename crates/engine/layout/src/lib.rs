@@ -537,6 +537,9 @@ pub fn container_sizes(tree: &FragmentTree) -> std::collections::HashMap<NodeId,
         if let Some(n) = b.node
             && b.pseudo.is_none()
             && b.style.container.ty.is_container()
+            // Size containment does not apply to non-atomic inline boxes:
+            // they are never size containers.
+            && b.kind != BoxFragmentKind::Inline
         {
             let c = b.content_rect();
             // Only the contained axes can be queried: an inline-size

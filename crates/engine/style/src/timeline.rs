@@ -680,13 +680,16 @@ impl Timeline {
     }
 
     /// Updates `key`'s animations from its base style and returns its
-    /// animated style. `keyframes` looks up `@keyframes` rules by name;
+    /// animated style. `before_change` is the element's previous style,
+    /// for an element not tracked yet (its transitions start from it).
+    /// `keyframes` looks up `@keyframes` rules by name;
     /// `compute` computes the element's style with extra declaration
     /// blocks applied on top of its cascade (for keyframes).
     pub fn resolve_element(
         &mut self,
         key: AnimKey,
         base: &Arc<ComputedValues>,
+        before_change: Option<Arc<ComputedValues>>,
         keyframes: &dyn Fn(&str) -> Option<Arc<KeyframesRule>>,
         compute: &mut dyn FnMut(&[&DeclarationBlock]) -> Arc<ComputedValues>,
     ) -> Arc<ComputedValues> {
@@ -772,7 +775,7 @@ impl Timeline {
         entry.css = css;
 
         // Transitions.
-        let prev_base = entry.base.replace(base.clone());
+        let prev_base = entry.base.replace(base.clone()).or(before_change);
         if let Some(prev) = prev_base.filter(|p| !Arc::ptr_eq(p, base) && **p != **base)
             && (base.animations.has_transitions() || !entry.transitions.is_empty())
         {

@@ -263,6 +263,8 @@
       // https://www.w3.org/TR/SVG2/types.html#__svg__SVGGraphicsElement__getBBox
       // Approximation: the rendered box relative to the nearest <svg>.
       method(GP, 'getBBox', function getBBox() {
+        // Not rendered (no box): an empty box at the origin.
+        if (this.getClientRects().length === 0) return new DOMRect(0, 0, 0, 0);
         const r = this.getBoundingClientRect();
         const svg = this.localName === 'svg' ? null : owner(this);
         const o = svg ? svg.getBoundingClientRect() : { left: r.left, top: r.top };

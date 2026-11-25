@@ -1076,6 +1076,10 @@ pub struct ResolveOptions<'a> {
     /// Content-box sizes (width, height) of the size containers from the
     /// last layout, for `@container` queries and `cq*` units.
     pub container_sizes: Option<&'a HashMap<NodeId, (f32, f32)>>,
+    /// The document's styles from the previous resolve: the before-change
+    /// styles that start transitions on elements the timeline does not
+    /// track yet (whose old style had no transition properties).
+    pub previous: Option<&'a ComputedStyles>,
 }
 
 impl Default for ResolveOptions<'_> {
@@ -1085,6 +1089,7 @@ impl Default for ResolveOptions<'_> {
             scripting: None,
             timeline: None,
             container_sizes: None,
+            previous: None,
         }
     }
 }
@@ -1527,6 +1532,7 @@ impl Stylist {
             candidates: Vec::new(),
             timeline: options.timeline,
             container_sizes: options.container_sizes,
+            previous: options.previous,
             containers: Vec::new(),
         };
         if let Some(t) = options.timeline {
@@ -2673,6 +2679,7 @@ impl Stylist {
             candidates: Vec::new(),
             timeline: options.timeline,
             container_sizes: options.container_sizes,
+            previous: Some(previous),
             containers: Vec::new(),
         };
         let remove_subtree = |out: &mut ComputedStyles, r: NodeId| {
@@ -2882,6 +2889,8 @@ struct Resolver<'a, 'd> {
     candidates: Vec<usize>,
     timeline: Option<&'a std::cell::RefCell<crate::timeline::Timeline>>,
     container_sizes: Option<&'a HashMap<NodeId, (f32, f32)>>,
+    /// The previous styles (see [`ResolveOptions::previous`]).
+    previous: Option<&'a ComputedStyles>,
     /// The size containers enclosing the element being styled, outermost
     /// first.
     containers: Vec<crate::container::ContainerInfo>,
@@ -3463,7 +3472,17 @@ impl<'a> Resolver<'a, '_> {
             b.sort_by_key(|b| b.key);
             Arc::new(compute(&b, inputs).0)
         };
-        tl.resolve_element(key, &base, &lookup, &mut compute_kf)
+        // The old style of an element the timeline did not track.
+        let before_change = self.previous.and_then(|p| {
+            let s = p.element_styles(key.0)?;
+            match key.1 {
+                None => Some(s.primary.clone()),
+                Some(PseudoElement::Before) => s.before.clone(),
+                Some(PseudoElement::After) => s.after.clone(),
+                Some(_) => None,
+            }
+        });
+        tl.resolve_element(key, &base, before_change, &lookup, &mut compute_kf)
     }
 
     /// The keyframe blocks that the element's finished animations leave

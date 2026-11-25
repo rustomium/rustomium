@@ -428,6 +428,12 @@ impl Engine {
                 },
                 timeline: Some(&self.timeline),
                 container_sizes: Some(&self.container_sizes),
+                // The newest styles: transitions start from them.
+                previous: self
+                    .style_only
+                    .as_ref()
+                    .map(|(_, s)| s)
+                    .or(self.styles.as_ref()),
                 ..ResolveOptions::default()
             },
         )
@@ -896,6 +902,31 @@ impl Engine {
         dom: &Dom,
         document: NodeId,
     ) -> HashMap<NodeId, crate::frames::FramePaint> {
+        let mine = self.sync_children(dom, document);
+        let mut out = HashMap::new();
+        for (frame, doc) in mine {
+            let Some(child) = self.children.get_mut(&frame) else {
+                continue;
+            };
+            child.engine.canvas_images = self.canvas_images.clone();
+            let r = child.engine.paint(dom, doc);
+            child.document_size = (r.width, r.height);
+            out.insert(
+                frame,
+                crate::frames::FramePaint {
+                    list: r.list,
+                    background: r.canvas,
+                    scroll: child.engine.scroll,
+                },
+            );
+        }
+        out
+    }
+
+    /// Creates or updates the engines of the frames whose element is in
+    /// `document` (sized to the iframe's content box in the last layout)
+    /// and returns them as (frame element, its document).
+    fn sync_children(&mut self, dom: &Dom, document: NodeId) -> Vec<(NodeId, NodeId)> {
         let mine = crate::frames::frames_of(dom, document, &self.frame_docs);
         let ids: Vec<NodeId> = mine.iter().map(|f| f.0).collect();
         let boxes = match self.layout.as_ref() {
@@ -904,7 +935,7 @@ impl Engine {
         };
         self.children.retain(|k, _| boxes.contains_key(k));
         let inputs_generation = self.inputs_generation();
-        let mut out = HashMap::new();
+        let mut out = Vec::new();
         for (frame, doc) in mine {
             let Some(content) = boxes.get(&frame).copied() else {
                 continue;
@@ -953,19 +984,44 @@ impl Engine {
                 child.engine.css_images.clone_from(&self.css_images);
                 child.engine.invalidate_style();
             }
-            child.engine.canvas_images = self.canvas_images.clone();
-            let r = child.engine.paint(dom, doc);
-            child.document_size = (r.width, r.height);
-            out.insert(
-                frame,
-                crate::frames::FramePaint {
-                    list: r.list,
-                    background: r.canvas,
-                    scroll: child.engine.scroll,
-                },
-            );
+            out.push((frame, doc));
         }
         out
+    }
+
+    /// The engine of the frame document `doc` (nested at any depth) for a
+    /// query: the frame engines are brought up to date first (a script
+    /// may ask before the frame was ever painted).
+    fn frame_engine(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        doc: NodeId,
+    ) -> Option<(&mut Engine, (f32, f32))> {
+        if !self.frame_docs.iter().any(|&(_, d)| d == doc) {
+            return None;
+        }
+        self.sync_frame_engines(dom, document, 0);
+        self.engine_for(doc)
+    }
+
+    /// Lays out this document and syncs its frame engines, recursively.
+    fn sync_frame_engines(&mut self, dom: &Dom, document: NodeId, depth: u32) {
+        if depth > 16 {
+            return;
+        }
+        self.ensure_layout(dom, document);
+        for (frame, doc) in self.sync_children(dom, document) {
+            if let Some(child) = self.children.get_mut(&frame)
+                && child
+                    .engine
+                    .frame_docs
+                    .iter()
+                    .any(|&(f, _)| dom.contains(f) && dom.node_document(f) == doc)
+            {
+                child.engine.sync_frame_engines(dom, doc, depth + 1);
+            }
+        }
     }
 
     /// The innermost frame (by element) containing the document point.
@@ -994,7 +1050,7 @@ impl Engine {
         // Nodes of frame documents scroll in the frame's engine.
         let doc = dom.node_document(node);
         if doc != document
-            && let Some((engine, _)) = self.engine_for(doc)
+            && let Some((engine, _)) = self.frame_engine(dom, document, doc)
         {
             return engine.scroll_element_to(dom, doc, node, x, y);
         }
@@ -1123,7 +1179,7 @@ impl Engine {
         }
         let doc = dom.node_document(frame);
         if doc != document {
-            let (engine, _) = self.engine_for(doc)?;
+            let (engine, _) = self.frame_engine(dom, document, doc)?;
             return engine.frame_content_box(dom, doc, frame);
         }
         let tree = self.ensure_layout(dom, document);
@@ -1342,7 +1398,7 @@ impl Engine {
         if dom.contains(node) {
             let doc = dom.node_document(node);
             if doc != document
-                && let Some((engine, _)) = self.engine_for(doc)
+                && let Some((engine, _)) = self.frame_engine(dom, document, doc)
             {
                 return engine.metrics(dom, doc, node);
             }
@@ -1475,12 +1531,21 @@ impl Engine {
         if dom.contains(node) {
             let doc = dom.node_document(node);
             if doc != document
-                && let Some((engine, _)) = self.engine_for(doc)
+                && let Some((engine, _)) = self.frame_engine(dom, document, doc)
             {
                 return engine.computed_style_with(dom, doc, node, pseudo, layout, custom);
             }
         }
-        let laid_out = layout || (self.layout.is_some() && self.key == Some(self.key(dom)));
+        let mut laid_out = layout || (self.layout.is_some() && self.key == Some(self.key(dom)));
+        // Inside a size container, computed values depend on its size
+        // (container query units, `@container` rules): measured by a
+        // layout, or else resolved against the viewport.
+        if !laid_out
+            && let Some(styles) = self.ensure_styles(dom, document)
+            && in_size_container(dom, styles, node)
+        {
+            laid_out = true;
+        }
         let styles = if laid_out {
             self.ensure_layout(dom, document);
             self.styles.as_ref()
@@ -1537,6 +1602,25 @@ impl Engine {
         out.extend(custom);
         out
     }
+}
+
+/// Whether an ancestor of `node` is a size container (its styles depend
+/// on the container's laid-out size).
+fn in_size_container(dom: &Dom, styles: &ComputedStyles, node: NodeId) -> bool {
+    if !dom.contains(node) {
+        return false;
+    }
+    let mut n = dom.parent_element(node);
+    while let Some(a) = n {
+        if styles
+            .element_styles(a)
+            .is_some_and(|s| s.primary.container.ty.is_container())
+        {
+            return true;
+        }
+        n = dom.parent_element(a);
+    }
+    false
 }
 
 fn empty_tree(viewport: Viewport) -> FragmentTree {
@@ -2222,5 +2306,25 @@ mod tests {
                 .expect("new"),
         );
         assert!(Arc::ptr_eq(&old.primary, &new.primary), "styles were kept");
+    }
+
+    #[test]
+    fn transitions_start_when_set_together_with_the_new_value() {
+        // CSS Transitions §3: the before-change style is the old style even
+        // when it had no transition properties (WPT's interpolation tests
+        // set `transition-*` and the new value in one go).
+        let (mut engine, mut dom, document) =
+            engine_for("<div id=t style='margin-left: 10px'></div>");
+        let t = by_id(&dom, document, "t");
+        let left = |e: &mut Engine, dom: &Dom| {
+            e.computed_style_property(dom, document, t, None, "margin-left", false)
+        };
+        assert_eq!(left(&mut engine, &dom).as_deref(), Some("10px"));
+        dom.set_attribute(
+            t,
+            "style",
+            "margin-left: 20px; transition: margin-left 100s -50s linear",
+        );
+        assert_eq!(left(&mut engine, &dom).as_deref(), Some("15px"));
     }
 }

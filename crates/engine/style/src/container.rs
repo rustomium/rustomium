@@ -222,9 +222,11 @@ fn uses_block_axis(c: &MediaCondition) -> bool {
     }
 }
 
-/// Evaluates a size query against a container of `size`. Unknown or
-/// non-size features are false.
-fn eval(c: &MediaCondition, size: (f32, f32)) -> bool {
+/// Evaluates a size query against a container of `size`, in three-valued
+/// logic: `None` is "unknown" (unknown or non-size features,
+/// `<general-enclosed>`), which `not` keeps and which only a false `and`
+/// operand or a true `or` operand overrides (Media Queries 4 §3.2).
+fn eval(c: &MediaCondition, size: (f32, f32)) -> Option<bool> {
     match c {
         MediaCondition::Feature(f) => {
             let mut f = f.clone();
@@ -232,7 +234,7 @@ fn eval(c: &MediaCondition, size: (f32, f32)) -> bool {
                 "inline-size" | "width" => "width".into(),
                 "block-size" | "height" => "height".into(),
                 "aspect-ratio" | "orientation" => f.name.clone(),
-                _ => return false,
+                _ => return None,
             };
             let ctx = MediaContext {
                 device: Device {
@@ -243,12 +245,32 @@ fn eval(c: &MediaCondition, size: (f32, f32)) -> bool {
                 },
                 scripting: true,
             };
-            f.evaluate(&ctx)
+            Some(f.evaluate(&ctx))
         }
-        MediaCondition::Not(c) => !eval(c, size),
-        MediaCondition::And(cs) => cs.iter().all(|c| eval(c, size)),
-        MediaCondition::Or(cs) => cs.iter().any(|c| eval(c, size)),
-        MediaCondition::Unknown => false,
+        MediaCondition::Not(c) => eval(c, size).map(|b| !b),
+        MediaCondition::And(cs) => {
+            let mut unknown = false;
+            for c in cs {
+                match eval(c, size) {
+                    Some(false) => return Some(false),
+                    None => unknown = true,
+                    Some(true) => {}
+                }
+            }
+            (!unknown).then_some(true)
+        }
+        MediaCondition::Or(cs) => {
+            let mut unknown = false;
+            for c in cs {
+                match eval(c, size) {
+                    Some(true) => return Some(true),
+                    None => unknown = true,
+                    Some(false) => {}
+                }
+            }
+            (!unknown).then_some(false)
+        }
+        MediaCondition::Unknown => None,
     }
 }
 
@@ -273,7 +295,7 @@ impl ContainerCondition {
                     .is_none_or(|n| c.names.iter().any(|m| m == n))
         });
         match found.and_then(|c| c.size) {
-            Some(size) => eval(q, size),
+            Some(size) => eval(q, size) == Some(true),
             None => false,
         }
     }

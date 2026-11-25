@@ -770,7 +770,8 @@ fn named_get_own(
     for f in frames {
         if let Some(fr) = f.frame
             && crate::dom::node::with_dom(vm, |d| {
-                d.get_attribute(fr, "name") == Some(name.as_str())
+                // A removed frame's element may already be collected.
+                d.contains(fr) && d.get_attribute(fr, "name") == Some(name.as_str())
             })
         {
             let value = window_value(vm, f.global);
