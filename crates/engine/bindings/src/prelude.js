@@ -105,14 +105,14 @@
   const EP = Element.prototype;
   const HP = HTMLElement.prototype;
   method(EP, 'getBoundingClientRect', function getBoundingClientRect() {
-    const m = N.metrics(this);
+    const m = N.metrics(this, 'getBoundingClientRect');
     if (!m || m.boxes.length === 0) return new DOMRect(0, 0, 0, 0);
     const [sx, sy] = clientOffset(m);
     const u = union(m.boxes);
     return new DOMRect(u[0] - sx, u[1] - sy, u[2], u[3]);
   });
   method(EP, 'getClientRects', function getClientRects() {
-    const m = N.metrics(this);
+    const m = N.metrics(this, 'getClientRects');
     if (!m) return new DOMRectList(TOKEN, []);
     const [sx, sy] = clientOffset(m);
     return new DOMRectList(TOKEN, m.boxes.map((b) => new DOMRect(b[0] - sx, b[1] - sy, b[2], b[3])));
@@ -131,62 +131,62 @@
   function offsetOrigin(el, m) {
     const p = offsetParentOf(el, m);
     if (!p || p === el.ownerDocument.body) return [0, 0];
-    const pm = N.metrics(p);
+    const pm = N.metrics(p, 'offsetTop/offsetLeft');
     if (!pm || pm.boxes.length === 0) return [0, 0];
     const b = pm.boxes[0];
     return [b[0] + pm.border[3], b[1] + pm.border[0]];
   }
-  getter(HP, 'offsetParent', function () { return offsetParentOf(this, N.metrics(this)); });
+  getter(HP, 'offsetParent', function () { return offsetParentOf(this, N.metrics(this, 'offsetParent')); });
   getter(HP, 'offsetTop', function () {
-    const m = N.metrics(this);
+    const m = N.metrics(this, 'offsetTop');
     if (!m || m.boxes.length === 0) return 0;
     return Math.round(m.boxes[0][1] - offsetOrigin(this, m)[1]);
   });
   getter(HP, 'offsetLeft', function () {
-    const m = N.metrics(this);
+    const m = N.metrics(this, 'offsetLeft');
     if (!m || m.boxes.length === 0) return 0;
     return Math.round(m.boxes[0][0] - offsetOrigin(this, m)[0]);
   });
   getter(HP, 'offsetWidth', function () {
-    const m = N.metrics(this);
+    const m = N.metrics(this, 'offsetWidth');
     return m && m.boxes.length ? Math.round(union(m.boxes)[2]) : 0;
   });
   getter(HP, 'offsetHeight', function () {
-    const m = N.metrics(this);
+    const m = N.metrics(this, 'offsetHeight');
     return m && m.boxes.length ? Math.round(union(m.boxes)[3]) : 0;
   });
   getter(EP, 'clientTop', function () {
-    const m = N.metrics(this);
+    const m = N.metrics(this, 'clientTop');
     return m && !m.inline ? Math.round(m.border[0]) : 0;
   });
   getter(EP, 'clientLeft', function () {
-    const m = N.metrics(this);
+    const m = N.metrics(this, 'clientLeft');
     return m && !m.inline ? Math.round(m.border[3]) : 0;
   });
   getter(EP, 'clientWidth', function () {
     if (scrollingRoot(this)) return Math.floor(N.viewport()[0]);
-    const m = N.metrics(this);
+    const m = N.metrics(this, 'clientWidth');
     return m && !m.inline && m.padding ? Math.floor(m.padding[2]) : 0;
   });
   getter(EP, 'clientHeight', function () {
     if (scrollingRoot(this)) return Math.floor(N.viewport()[1]);
-    const m = N.metrics(this);
+    const m = N.metrics(this, 'clientHeight');
     return m && !m.inline && m.padding ? Math.floor(m.padding[3]) : 0;
   });
   getter(EP, 'scrollWidth', function () {
-    if (scrollingRoot(this)) return Math.round(N.docSize()[0]);
-    const m = N.metrics(this);
+    if (scrollingRoot(this)) return Math.round(N.docSize('scrollWidth')[0]);
+    const m = N.metrics(this, 'scrollWidth');
     return m && !m.inline ? Math.round(m.scroll[0]) : 0;
   });
   getter(EP, 'scrollHeight', function () {
-    if (scrollingRoot(this)) return Math.round(N.docSize()[1]);
-    const m = N.metrics(this);
+    if (scrollingRoot(this)) return Math.round(N.docSize('scrollHeight')[1]);
+    const m = N.metrics(this, 'scrollHeight');
     return m && !m.inline ? Math.round(m.scroll[1]) : 0;
   });
   // Scroll containers (overflow other than visible/clip) scroll their
   // contents; other elements stay at 0.
   function elementScroll(el) {
-    const m = N.metrics(el);
+    const m = N.metrics(el, 'scrollTop/scrollLeft');
     return m && !m.inline && m.scrollPos ? m.scrollPos : [0, 0];
   }
   getter(EP, 'scrollTop', function () {
@@ -240,7 +240,7 @@
     }
   });
   method(EP, 'scrollIntoView', function scrollIntoView(arg) {
-    let m = N.metrics(this);
+    let m = N.metrics(this, 'scrollIntoView');
     if (!m || m.boxes.length === 0) return;
     let u = union(m.boxes);
     let block = 'start';
@@ -249,7 +249,7 @@
     // Scroll containers on the way up first, innermost first.
     for (let a = this.parentElement; a; a = a.parentElement) {
       if (scrollingRoot(a)) break;
-      const am = N.metrics(a);
+      const am = N.metrics(a, 'scrollIntoView');
       if (!am || am.inline || !am.padding || !am.scrollPos) continue;
       const port = am.padding;
       if (am.scroll[1] <= port[3] + 0.5) continue;
@@ -263,7 +263,7 @@
         to = top < 0 ? am.scrollPos[1] + top : am.scrollPos[1] + top + u[3] - ph;
       }
       N.scrollElement(a, am.scrollPos[0], to);
-      m = N.metrics(this);
+      m = N.metrics(this, 'scrollIntoView');
       if (!m || m.boxes.length === 0) return;
       u = union(m.boxes);
     }
@@ -321,7 +321,7 @@
     const [sx, sy] = scroll();
     const vp = N.viewport();
     if (x < 0 || y < 0 || x > vp[0] || y > vp[1]) return null;
-    let n = N.hit(x + sx, y + sy);
+    let n = N.hit(x + sx, y + sy, 'elementFromPoint');
     while (n && n.nodeType !== 1) n = n.parentNode;
     return n;
   }
@@ -1744,7 +1744,7 @@
       st.scheduled = false;
       const entries = [];
       for (const [el, last] of st.targets) {
-        const m = N.metrics(el);
+        const m = N.metrics(el, 'ResizeObserver');
         const w = m && m.padding ? m.padding[2] : 0, h = m && m.padding ? m.padding[3] : 0;
         if (last && last[0] === w && last[1] === h) continue;
         st.targets.set(el, [w, h]);

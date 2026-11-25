@@ -1396,6 +1396,7 @@ impl Renderer {
     }
 
     fn update_hover(&mut self) {
+        let _forced = rustomium_base::trace::forced_by(|| "hover update".into());
         let link = match (self.input.pointer, self.doc.as_ref()) {
             (Some((x, y)), Some(doc)) => doc.link_at(x, y),
             _ => None,

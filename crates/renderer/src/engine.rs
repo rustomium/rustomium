@@ -317,6 +317,9 @@ impl Engine {
         let (styles, incremental) = self.resolve_styles_inner(dom, document);
         span.arg("incremental", incremental)
             .arg("forced", !self.painting);
+        if let Some(by) = trace::forcing() {
+            span.arg("forced_by", by.into_owned());
+        }
         crate::stats::add(crate::stats::Kind::Style, t.elapsed());
         crate::stats::count_restyle(incremental);
         styles
@@ -783,6 +786,9 @@ impl Engine {
     fn layout_pass(&self, dom: &Dom, document: NodeId, styles: &ComputedStyles) -> FragmentTree {
         let mut span = trace::span(Category::Layout, "Layout");
         span.arg("forced", !self.painting);
+        if let Some(by) = trace::forcing() {
+            span.arg("forced_by", by.into_owned());
+        }
         let t = std::time::Instant::now();
         let incremental = reuse_layouts();
         let tree = self.layout_pass_inner(dom, document, styles, incremental);

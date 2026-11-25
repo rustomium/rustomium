@@ -531,7 +531,17 @@ fn n_scroll_element(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Undefined)
 }
 
-fn n_document_size(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+/// Marks the web API (argument `i`, else `default`) that forces the style
+/// or layout work of a query, for traces.
+fn forced(c: &CallCtx<'_>, i: usize, default: &'static str) -> rustomium_base::trace::ForcedBy {
+    rustomium_base::trace::forced_by(|| match c.arg(i) {
+        Value::String(s) => std::borrow::Cow::Owned(s.to_rust_string()),
+        _ => std::borrow::Cow::Borrowed(default),
+    })
+}
+
+fn n_document_size(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let _forced = forced(c, 0, "document size");
     let size = match (host(vm), document(vm)) {
         (Some(h), Some(doc)) => {
             let env = env(vm);
@@ -547,6 +557,7 @@ fn n_metrics(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let Some(node) = node_arg(vm, &c.arg(0)) else {
         return Ok(Value::Null);
     };
+    let _forced = forced(c, 1, "element metrics");
     let m = match (host(vm), document(vm)) {
         (Some(h), Some(doc)) => {
             let env = env(vm);
@@ -590,6 +601,7 @@ fn n_metrics(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 fn n_hit(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let x = num(vm, &c.arg(0))?;
     let y = num(vm, &c.arg(1))?;
+    let _forced = forced(c, 2, "hit test");
     let hit = match (host(vm), document(vm)) {
         (Some(h), Some(doc)) => {
             let env = env(vm);
@@ -614,6 +626,7 @@ fn n_style(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     };
     // Third argument `false`: no layout-dependent value is needed.
     let layout = !matches!(c.arg(2), Value::Bool(false));
+    let _forced = rustomium_base::trace::forced_by(|| "getComputedStyle".into());
     let pairs = match (host(vm), document(vm)) {
         (Some(h), Some(doc)) => {
             let env = env(vm);
@@ -650,6 +663,7 @@ fn n_style_prop(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     };
     let layout = !matches!(c.arg(2), Value::Bool(false));
     let name = string(vm, &c.arg(3))?;
+    let _forced = rustomium_base::trace::forced_by(|| format!("getComputedStyle: {name}").into());
     let value = match (host(vm), document(vm)) {
         (Some(h), Some(doc)) => {
             let env = env(vm);

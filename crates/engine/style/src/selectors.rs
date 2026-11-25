@@ -295,6 +295,143 @@ pub struct Selector {
     pub pseudo_element: Option<PseudoElement>,
 }
 
+impl Selector {
+    /// Approximate CSS text of the selector, for diagnostics (traces);
+    /// not a CSSOM serialization.
+    pub fn describe(&self) -> String {
+        let mut out = String::new();
+        describe_components(&self.components, &mut out);
+        out
+    }
+}
+
+/// Writes right-to-left `components` as left-to-right CSS text.
+fn describe_components(components: &[Component], out: &mut String) {
+    let mut parts: Vec<(&[Component], Option<Combinator>)> = Vec::new();
+    let mut rest = components;
+    loop {
+        match rest.iter().position(Component::is_combinator) {
+            Some(i) => {
+                let Component::Combinator(c) = &rest[i] else {
+                    break;
+                };
+                parts.push((&rest[..i], Some(*c)));
+                rest = &rest[i + 1..];
+            }
+            None => {
+                parts.push((rest, None));
+                break;
+            }
+        }
+    }
+    // Each compound's combinator is the one on its left.
+    for (compound, combinator) in parts.iter().rev() {
+        match combinator {
+            Some(Combinator::Descendant) => out.push(' '),
+            Some(Combinator::Child) => out.push_str(" > "),
+            Some(Combinator::NextSibling) => out.push_str(" + "),
+            Some(Combinator::LaterSibling) => out.push_str(" ~ "),
+            Some(Combinator::Slot) => out.push_str(" <slot> "),
+            None => {}
+        }
+        for c in compound.iter() {
+            describe_simple(c, out);
+        }
+    }
+}
+
+fn describe_list(name: &str, list: &[Selector], out: &mut String) {
+    out.push_str(name);
+    out.push('(');
+    for (i, s) in list.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        describe_components(&s.components, out);
+    }
+    out.push(')');
+}
+
+fn describe_simple(c: &Component, out: &mut String) {
+    use std::fmt::Write as _;
+    match c {
+        Component::Combinator(_) | Component::Namespace(_) => {}
+        Component::LocalName { name, .. } => out.push_str(name),
+        Component::Id(id) => {
+            let _ = write!(out, "#{id}");
+        }
+        Component::Class(class) => {
+            let _ = write!(out, ".{class}");
+        }
+        Component::Attribute(a) => {
+            let op = match a.operator {
+                AttrOperator::Exists => "",
+                AttrOperator::Equals => "=",
+                AttrOperator::Includes => "~=",
+                AttrOperator::DashMatch => "|=",
+                AttrOperator::Prefix => "^=",
+                AttrOperator::Suffix => "$=",
+                AttrOperator::Substring => "*=",
+            };
+            if op.is_empty() {
+                let _ = write!(out, "[{}]", a.lower_name);
+            } else {
+                let _ = write!(out, "[{}{op}{:?}]", a.lower_name, a.value);
+            }
+        }
+        Component::RelativeAnchor => out.push_str(":scope"),
+        Component::Is(l) => describe_list(":is", l, out),
+        Component::Where(l) => describe_list(":where", l, out),
+        Component::Not(l) => describe_list(":not", l, out),
+        Component::Host(Some(l)) => describe_list(":host", l, out),
+        Component::HostContext(l) => describe_list(":host-context", l, out),
+        Component::Slotted(l) => describe_list("::slotted", l, out),
+        Component::Has(rels) => {
+            out.push_str(":has(");
+            for (i, r) in rels.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                // The anchor and the leading combinator are implied.
+                let comps = &r.selector.components;
+                let end = comps.len().saturating_sub(2);
+                match r.combinator {
+                    Combinator::Child => out.push_str("> "),
+                    Combinator::NextSibling => out.push_str("+ "),
+                    Combinator::LaterSibling => out.push_str("~ "),
+                    _ => {}
+                }
+                describe_components(&comps[..end], out);
+            }
+            out.push(')');
+        }
+        Component::Nth(n) => {
+            let kind = match n.kind {
+                NthKind::Child => "nth-child",
+                NthKind::LastChild => "nth-last-child",
+                NthKind::OfType => "nth-of-type",
+                NthKind::LastOfType => "nth-last-of-type",
+            };
+            let _ = write!(out, ":{kind}({}n+{})", n.a, n.b);
+        }
+        other => {
+            let name = format!("{other:?}");
+            let name = name.split(['(', ' ', '{']).next().unwrap_or("");
+            out.push(':');
+            for (i, ch) in name.chars().enumerate() {
+                if ch.is_ascii_uppercase() {
+                    if i > 0 {
+                        out.push('-');
+                    }
+                    out.push(ch.to_ascii_lowercase());
+                } else {
+                    out.push(ch);
+                }
+            }
+        }
+    }
+}
+
 /// `(a, b, c)` specificity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, PartialOrd, Ord)]
 pub struct Specificity {

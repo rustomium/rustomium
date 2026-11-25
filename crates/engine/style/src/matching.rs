@@ -125,6 +125,9 @@ pub struct MatchingContext<'a> {
     /// (by address) and node index: 0 unknown, 1 no, 2 yes.
     has_subtree: RefCell<FxHashMap<usize, Vec<u8>>>,
     has_budget: Cell<u64>,
+    /// While tracing: `:has()` arguments computed (not from the cache), by
+    /// relative selector address: (text, computations, nanoseconds).
+    has_stats: Option<RefCell<FxHashMap<usize, HasStat>>>,
     /// The shadow root whose style rules are being matched (`None` for
     /// the document's): its host is featureless and the top of the
     /// ancestor chain for combinators.
@@ -214,8 +217,20 @@ impl<'a> MatchingContext<'a> {
             has_cache: RefCell::new(FxHashMap::default()),
             has_subtree: RefCell::new(FxHashMap::default()),
             has_budget: Cell::new(HAS_BUDGET),
+            has_stats: rustomium_base::trace::enabled().then(RefCell::default),
             scope: Cell::new(None),
         }
+    }
+
+    /// While tracing: the `:has()` arguments computed so far (selector
+    /// text, computations, nanoseconds), most expensive first.
+    pub fn has_stats(&self) -> Vec<HasStat> {
+        let Some(stats) = &self.has_stats else {
+            return Vec::new();
+        };
+        let mut v: Vec<HasStat> = stats.borrow().values().cloned().collect();
+        v.sort_by(|a, b| b.2.cmp(&a.2));
+        v
     }
 
     /// Sets the tree scope of the rules matched next (a shadow root, or
@@ -872,7 +887,24 @@ impl<'a> MatchingContext<'a> {
         if let Some(&r) = self.has_cache.borrow().get(&key) {
             return r;
         }
-        let r = self.compute_has(rel, el);
+        let r = match &self.has_stats {
+            None => self.compute_has(rel, el),
+            Some(stats) => {
+                let t = std::time::Instant::now();
+                let r = self.compute_has(rel, el);
+                let ns = t.elapsed().as_nanos() as u64;
+                let mut stats = stats.borrow_mut();
+                let entry = stats.entry(key.0).or_insert_with(|| {
+                    let mut text = String::from(":has(");
+                    text.push_str(&describe_relative(rel));
+                    text.push(')');
+                    (text, 0, 0)
+                });
+                entry.1 += 1;
+                entry.2 += ns;
+                r
+            }
+        };
         self.has_cache.borrow_mut().insert(key, r);
         r
     }
@@ -1035,6 +1067,23 @@ impl<'a> MatchingContext<'a> {
         self.has_subtree.borrow_mut().insert(id, memo);
         r
     }
+}
+
+/// `:has()` work while tracing: (argument text, computations, nanoseconds).
+pub type HasStat = (String, u64, u64);
+
+/// The text of a relative selector (for traces).
+fn describe_relative(rel: &RelativeSelector) -> String {
+    let has = Selector {
+        components: vec![Component::Has(Box::new([rel.clone()]))],
+        specificity: 0,
+        pseudo_element: None,
+    };
+    let text = has.describe();
+    text.strip_prefix(":has(")
+        .and_then(|t| t.strip_suffix(')'))
+        .unwrap_or(&text)
+        .to_owned()
 }
 
 fn uses_anchor(c: &Component) -> bool {

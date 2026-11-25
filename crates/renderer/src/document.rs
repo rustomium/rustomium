@@ -1650,6 +1650,7 @@ impl Document {
                 return Vec::new();
             };
             let mut engine = self.engine.borrow_mut();
+            let _forced = rustomium_base::trace::forced_by(|| "web font discovery".into());
             engine.ensure_layout(&dom, document);
             if new_rules {
                 // The base URL of each rule: the sheet it came from, else the

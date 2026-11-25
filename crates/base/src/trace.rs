@@ -478,6 +478,45 @@ pub fn span_with(cat: Category, name: impl FnOnce() -> String) -> Span {
     }))
 }
 
+thread_local! {
+    /// What forced the synchronous work in progress on this thread (see
+    /// [`forced_by`]).
+    static FORCED_BY: RefCell<Option<Cow<'static, str>>> = const { RefCell::new(None) };
+}
+
+/// Marks what is forcing the work done until the guard drops (the
+/// web API a script called that needs current styles or layout, such as
+/// `offsetWidth` or `getComputedStyle`): style and layout spans recorded
+/// meanwhile carry it ([`forcing`]). Free while tracing is off.
+pub fn forced_by(what: impl FnOnce() -> Cow<'static, str>) -> ForcedBy {
+    if !enabled() {
+        return ForcedBy(None);
+    }
+    let previous = FORCED_BY.with(|f| f.borrow_mut().replace(what()));
+    ForcedBy(Some(previous))
+}
+
+/// The innermost [`forced_by`] in effect on this thread, if tracing.
+pub fn forcing() -> Option<Cow<'static, str>> {
+    if !enabled() {
+        return None;
+    }
+    FORCED_BY.with(|f| f.borrow().clone())
+}
+
+/// Restores the previous [`forced_by`] mark when dropped.
+#[must_use = "the mark lasts until the guard drops"]
+#[derive(Debug)]
+pub struct ForcedBy(Option<Option<Cow<'static, str>>>);
+
+impl Drop for ForcedBy {
+    fn drop(&mut self) {
+        if let Some(previous) = self.0.take() {
+            FORCED_BY.with(|f| *f.borrow_mut() = previous);
+        }
+    }
+}
+
 /// Records a span that already happened (from `start` to `end`).
 pub fn complete(
     cat: Category,
@@ -1073,6 +1112,16 @@ mod tests {
             let mut s = span(Category::Style, "Restyle");
             s.arg("elements", 12usize).arg("incremental", true);
         }
+        assert_eq!(forcing(), None);
+        {
+            let _outer = forced_by(|| "offsetWidth".into());
+            {
+                let _inner = forced_by(|| "getComputedStyle".into());
+                assert_eq!(forcing().as_deref(), Some("getComputedStyle"));
+            }
+            assert_eq!(forcing().as_deref(), Some("offsetWidth"));
+        }
+        assert_eq!(forcing(), None);
         instant(Category::Input, "click", trace_args![("x", 3.5f64)]);
         async_begin(
             Category::Net,
@@ -1093,6 +1142,8 @@ mod tests {
         stop();
         {
             let _s = span(Category::Paint, "after stop");
+            let _f = forced_by(|| unreachable!("not built while tracing is off"));
+            assert_eq!(forcing(), None);
         }
         let chunks = collect();
         assert_eq!(chunks.len(), 1);
