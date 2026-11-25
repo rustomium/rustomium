@@ -496,9 +496,7 @@ impl Dependencies {
         let name = &*e.local_name;
         if matches!(
             name,
-            "html"
-                | "body"
-                | "table"
+            "table"
                 | "thead"
                 | "tbody"
                 | "tfoot"

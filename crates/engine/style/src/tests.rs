@@ -2799,3 +2799,75 @@ fn stylesheet_and_dom_changes_in_one_restyle() {
         dom.set_attribute(last, "class", "c z");
     });
 }
+
+#[test]
+fn body_class_changes_restyle_the_body_alone() {
+    let mut html = String::from(
+        "<style>.locked { overflow: hidden } .dark p { color: white }</style><body><main>",
+    );
+    for i in 0..200 {
+        html.push_str(&format!("<p>{i}</p>"));
+    }
+    html.push_str("</main></body>");
+    let styled = styled_by_incremental(&html, |dom, d| {
+        let body = dom.parent(by_id_tag(dom, d, "main")).unwrap();
+        dom.set_attribute(body, "class", "locked");
+    });
+    assert!(styled <= 3, "{styled} elements restyled");
+    check_incremental(&html, |dom, d| {
+        let body = dom.parent(by_id_tag(dom, d, "main")).unwrap();
+        dom.set_attribute(body, "class", "dark");
+        dom.set_attribute(body, "text", "red");
+    });
+}
+
+fn by_id_tag(dom: &Dom, d: NodeId, tag: &str) -> NodeId {
+    dom.descendants(d)
+        .find(|&n| dom.element(n).is_some_and(|e| &*e.local_name == tag))
+        .unwrap()
+}
+
+#[test]
+fn removals_restyle_subtrees_whose_read_positions_changed() {
+    let mut list = String::from(
+        "<style>li:nth-child(3n) b { color: red } li:last-child b { margin: 1px }</style><ul id=u>",
+    );
+    for i in 0..200 {
+        list.push_str(&format!("<li><b>{i}</b></li>"));
+    }
+    list.push_str("</ul>");
+    // The last child goes: forward positions stay, the new last child's
+    // subtree is restyled.
+    let styled = styled_by_incremental(&list, |dom, d| {
+        let u = by_id(dom, d, "u");
+        let last = dom.last_child(u).unwrap();
+        dom.remove_child(u, last).unwrap();
+    });
+    assert!(styled < 210, "{styled} elements restyled");
+    // One in the middle: those after it.
+    check_incremental(&list, |dom, d| {
+        let u = by_id(dom, d, "u");
+        let mid = dom.children(u).nth(100).unwrap();
+        dom.remove_child(u, mid).unwrap();
+    });
+    // Twice in a row (positions recorded by the incremental restyle).
+    let (mut dom, d) = doc(&list);
+    let mut stylist = Stylist::new();
+    let mut styles = stylist.resolve(&dom, d, &DEVICE);
+    for at in [5, 50, 0] {
+        let since = dom.version();
+        let u = by_id(&dom, d, "u");
+        let n = dom.children(u).nth(at).unwrap();
+        dom.remove_child(u, n).unwrap();
+        styles = stylist
+            .resolve_incremental(&dom, d, &DEVICE, ResolveOptions::default(), &styles, since)
+            .expect("incremental");
+        let full = Stylist::new().resolve(&dom, d, &DEVICE);
+        for n in dom.descendants(d) {
+            assert!(
+                styles.element_styles(n) == full.element_styles(n),
+                "after removing {at}"
+            );
+        }
+    }
+}

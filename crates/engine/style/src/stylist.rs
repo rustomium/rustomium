@@ -60,6 +60,13 @@ pub struct ComputedStyles {
     sigs: Vec<Signature>,
     /// The [`Dependencies::stamp`] the signatures were computed with.
     sig_stamp: u64,
+    /// Each element's position among its element siblings, counted from
+    /// the first and from the last, with its node generation (recorded
+    /// when selectors read positions: a removal then restyles only the
+    /// siblings whose positions changed).
+    positions: Vec<(u32, [u32; 2])>,
+    /// Whether `positions` are recorded.
+    positions_recorded: bool,
     /// Number of distinct `ComputedValues` allocated for primary styles.
     pub distinct_styles: usize,
     /// Number of styled elements.
@@ -122,6 +129,28 @@ impl ComputedStyles {
             self.sigs.resize(i + 1, [0, 0]);
         }
         self.sigs[i] = sig;
+    }
+
+    /// Records the positions of the element children of `parent`.
+    fn record_positions(&mut self, dom: &Dom, parent: NodeId) {
+        let kids: Vec<NodeId> = dom.element_children(parent).collect();
+        let n = kids.len();
+        for (i, &k) in kids.iter().enumerate() {
+            let at = k.index() as usize;
+            if self.positions.len() <= at {
+                self.positions.resize(at + 1, (u32::MAX, [0, 0]));
+            }
+            let clamp = |v: usize| u32::try_from(v).unwrap_or(u32::MAX);
+            self.positions[at] = (k.generation(), [clamp(i), clamp(n - 1 - i)]);
+        }
+    }
+
+    /// The position recorded for `id` (see [`ComputedStyles::positions`]).
+    fn position(&self, id: NodeId) -> Option<[u32; 2]> {
+        match self.positions.get(id.index() as usize)? {
+            (generation, p) if *generation == id.generation() => Some(*p),
+            _ => None,
+        }
     }
 
     /// The signature `id` had when it was styled.
@@ -1509,6 +1538,15 @@ impl Stylist {
         trace_has_work(&mctx, "full restyle");
         out.distinct_styles = resolver.share.len();
         out.sig_stamp = data.features.deps.stamp;
+        let deps = &data.features.deps;
+        if deps.ancestor.positions() || deps.sibling.positions() {
+            for n in dom.descendants(root) {
+                if dom.element(n).is_some() {
+                    out.record_positions(dom, n);
+                }
+            }
+            out.positions_recorded = true;
+        }
         if matches!(dom.data(document), NodeData::Document(_)) {
             let _span = trace::span(Category::Style, ":has() matches (all elements)");
             out.has_matches = Arc::new(data.features.has.all_matches(&mctx, document));
@@ -1618,6 +1656,14 @@ struct MatchCounters {
     candidates: u64,
     filtered: u64,
     matched: u64,
+    /// Elements restyled alone: kept their descendants' styles, and why
+    /// the others did not (values changed: primary, pseudo-elements, custom
+    /// properties; no previous styles).
+    alone_kept: u64,
+    alone_primary: u64,
+    alone_pseudo: u64,
+    alone_custom: u64,
+    alone_new: u64,
 }
 
 thread_local! {
@@ -1630,6 +1676,11 @@ thread_local! {
             candidates: 0,
             filtered: 0,
             matched: 0,
+            alone_kept: 0,
+            alone_primary: 0,
+            alone_pseudo: 0,
+            alone_custom: 0,
+            alone_new: 0,
         })
     };
 }
@@ -1658,6 +1709,14 @@ impl MatchSpan {
                 .arg("candidates", c.candidates)
                 .arg("filtered", c.filtered)
                 .arg("matched", c.matched);
+            if c.alone_kept + c.alone_primary + c.alone_pseudo + c.alone_custom + c.alone_new > 0 {
+                self.0
+                    .arg("alone_kept", c.alone_kept)
+                    .arg("alone_changed_values", c.alone_primary)
+                    .arg("alone_changed_pseudo", c.alone_pseudo)
+                    .arg("alone_changed_custom", c.alone_custom)
+                    .arg("alone_new", c.alone_new);
+            }
         }
     }
 }
@@ -1751,6 +1810,7 @@ impl Stylist {
         // changed (see `crate::dependencies`). Not with shadow trees (slots
         // and host rules), and only with signatures of these rule maps.
         let deps = &data.features.deps;
+        let deps_positions = deps.ancestor.positions() || deps.sibling.positions();
         let shortcuts = !dom.has_shadow_roots() && deps.stamp != 0;
         // Signatures are compared only with those of the same references
         // (with changed rules, the elements they match are restyled whole).
@@ -1857,6 +1917,24 @@ impl Stylist {
                 }
                 // Insertions only: their `Inserted` changes tell.
                 None if only_insertions.get(&p).is_some_and(|&c| c <= 0) => {}
+                // Removals: the children whose recorded positions changed.
+                None if previous.positions_recorded => {
+                    let kids: Vec<NodeId> = dom.element_children(p).collect();
+                    let n = kids.len();
+                    for (i, &k) in kids.iter().enumerate() {
+                        let now = [i as u32, (n - 1 - i) as u32];
+                        let changed = previous.position(k).is_none_or(|old| {
+                            (refs.forward && old[0] != now[0])
+                                || (refs.backward && old[1] != now[1])
+                                || (refs.edges
+                                    && ((old[0] == 0) != (now[0] == 0)
+                                        || (old[1] == 0) != (now[1] == 0)))
+                        });
+                        if changed && positioned(&k) {
+                            out.push(k);
+                        }
+                    }
+                }
                 None if refs.forward || refs.backward => {
                     out.extend(dom.children(p).filter(positioned));
                 }
@@ -2326,7 +2404,7 @@ impl Stylist {
             });
         }
         drop(invalidation);
-        self.restyle_roots(
+        let mut out = self.restyle_roots(
             dom,
             device,
             options,
@@ -2335,7 +2413,27 @@ impl Stylist {
             has_matches,
             roots,
             soft,
-        )
+        )?;
+        // Positions changed only among the children of these.
+        if deps_positions {
+            if out.positions_recorded {
+                for &(_, change) in changes {
+                    if let DomChange::Children(p) = change
+                        && in_document(p)
+                    {
+                        out.record_positions(dom, p);
+                    }
+                }
+            } else {
+                for n in dom.descendants(document) {
+                    if dom.element(n).is_some() {
+                        out.record_positions(dom, n);
+                    }
+                }
+                out.positions_recorded = true;
+            }
+        }
+        Some(out)
     }
 
     /// Restyles what is inside the size containers `containers` (whose
@@ -3024,15 +3122,29 @@ impl<'a> Resolver<'a, '_> {
             if let Some(e) = dom.element(child) {
                 out.set_sig(child, deps.signature(e));
             }
-            if alone
-                && !prune.above.contains(&child)
-                && out.element_styles(child) == Some(&styles)
-                && out
+            if alone && !prune.above.contains(&child) {
+                let old = out.element_styles(child);
+                let same_primary = old.is_some_and(|o| o.primary == styles.primary);
+                let same = same_primary && old == Some(&styles);
+                let same_custom = out
                     .custom_of(child)
-                    .is_some_and(|c| Arc::ptr_eq(c, &custom) || c.same_values(&custom))
-            {
-                // Same values: its descendants inherit and match as before.
-                continue;
+                    .is_some_and(|c| Arc::ptr_eq(c, &custom) || c.same_values(&custom));
+                if trace::enabled() {
+                    let mut c = COUNTERS.get();
+                    match (old.is_some(), same_primary, same, same_custom) {
+                        (false, ..) => c.alone_new += 1,
+                        (_, false, ..) => c.alone_primary += 1,
+                        (_, _, false, _) => c.alone_pseudo += 1,
+                        (_, _, _, false) => c.alone_custom += 1,
+                        _ => c.alone_kept += 1,
+                    }
+                    COUNTERS.set(c);
+                }
+                if same && same_custom {
+                    // Same values: its descendants inherit and match as
+                    // before.
+                    continue;
+                }
             }
             let descend = styles.primary.display != Display::None
                 || dom
