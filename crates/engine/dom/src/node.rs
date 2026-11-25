@@ -3,6 +3,7 @@
 //! <https://dom.spec.whatwg.org/#nodes>
 
 use std::fmt;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
 /// A generational reference to a node in a [`Dom`].
 ///
@@ -405,6 +406,14 @@ pub(crate) struct Node {
     pub(crate) node_document: NodeId,
     pub(crate) reflector: Option<Reflector>,
     pub(crate) data: NodeData,
+    /// Cached index among the siblings, valid while `index_stamp` equals
+    /// the parent's `child_stamp` (see [`Dom::index`]).
+    pub(crate) index: AtomicU32,
+    pub(crate) index_stamp: AtomicU32,
+    /// Stamp of the children's cached indices (0: none are valid).
+    pub(crate) child_stamp: AtomicU32,
+    /// The number of children.
+    pub(crate) child_count: u32,
 }
 
 #[derive(Debug)]
@@ -452,6 +461,11 @@ pub struct Dom {
     pub(crate) ranges: crate::range::RangeRegistry,
     /// Top layer, popovers and modal dialogs (see [`crate::toplayer`]).
     pub(crate) top_layer: crate::toplayer::TopLayerState,
+    /// The last stamp handed out for cached child indices (see
+    /// [`Dom::index`]).
+    index_stamp: AtomicU32,
+    /// Children visited computing cached indices (see [`Dom::index_work`]).
+    index_work: AtomicU64,
 }
 
 impl Dom {
@@ -600,6 +614,10 @@ impl Dom {
             node_document: node_document.unwrap_or(id),
             reflector: None,
             data,
+            index: AtomicU32::new(0),
+            index_stamp: AtomicU32::new(0),
+            child_stamp: AtomicU32::new(0),
+            child_count: 0,
         };
         if let Some(index) = self.free.pop() {
             let slot = &mut self.slots[index as usize];
@@ -921,15 +939,169 @@ impl Dom {
 
     /// The index of `id` among its siblings.
     ///
+    /// O(1) amortized: the indices of a parent's children are computed
+    /// together on the first query after a change that moved some of them
+    /// (inserting before a child, removing a child that is not the last)
+    /// and cached until the next such change; appending and removing the
+    /// last child keep the cache.
+    ///
     /// <https://dom.spec.whatwg.org/#concept-tree-index>
     pub fn index(&self, id: NodeId) -> usize {
-        let mut n = 0;
-        let mut cur = self.previous_sibling(id);
-        while let Some(c) = cur {
-            n += 1;
-            cur = self.previous_sibling(c);
+        let n = self.node(id);
+        let Some(parent) = n.parent else {
+            return 0;
+        };
+        let stamp = self.node(parent).child_stamp.load(Relaxed);
+        if stamp != 0 && n.index_stamp.load(Relaxed) == stamp {
+            return n.index.load(Relaxed) as usize;
         }
-        n
+        if n.prev_sibling.is_none() {
+            return 0;
+        }
+        self.index_children(parent);
+        n.index.load(Relaxed) as usize
+    }
+
+    /// Whether the index of `id` among its siblings is below `offset`
+    /// (`false` without a parent). From the cache when it is up to date,
+    /// else by walking towards both ends of the child list at once, which
+    /// costs O(min(offset, children - offset)): live range bookkeeping only
+    /// compares the index with boundary offsets.
+    pub fn index_is_below(&self, id: NodeId, offset: u32) -> bool {
+        let n = self.node(id);
+        let Some(parent) = n.parent else {
+            return false;
+        };
+        let p = self.node(parent);
+        let stamp = p.child_stamp.load(Relaxed);
+        if stamp != 0 && n.index_stamp.load(Relaxed) == stamp {
+            return n.index.load(Relaxed) < offset;
+        }
+        let count = p.child_count;
+        if offset == 0 {
+            return false;
+        }
+        if offset >= count {
+            return true;
+        }
+        // index < offset  <=>  previous siblings < offset
+        //                 <=>  next siblings > count - 1 - offset
+        let after_max = count - 1 - offset;
+        let (mut back, mut fwd) = (n.prev_sibling, n.next_sibling);
+        let (mut before, mut after) = (0u32, 0u32);
+        let result = loop {
+            match back {
+                Some(c) => {
+                    before += 1;
+                    if before >= offset {
+                        break false;
+                    }
+                    back = self.node(c).prev_sibling;
+                }
+                None => break true,
+            }
+            match fwd {
+                Some(c) => {
+                    after += 1;
+                    if after > after_max {
+                        break true;
+                    }
+                    fwd = self.node(c).next_sibling;
+                }
+                None => break false,
+            }
+        };
+        self.index_work.store(
+            self.index_work.load(Relaxed) + u64::from(before + after),
+            Relaxed,
+        );
+        result
+    }
+
+    /// The number of children of `id`.
+    pub fn child_count(&self, id: NodeId) -> usize {
+        self.node(id).child_count as usize
+    }
+
+    /// Computes and caches the indices of `parent`'s children.
+    fn index_children(&self, parent: NodeId) {
+        let stamp = self.next_index_stamp();
+        self.node(parent).child_stamp.store(stamp, Relaxed);
+        let mut i = 0u32;
+        let mut cur = self.first_child(parent);
+        while let Some(c) = cur {
+            let n = self.node(c);
+            n.index.store(i, Relaxed);
+            n.index_stamp.store(stamp, Relaxed);
+            i += 1;
+            cur = n.next_sibling;
+        }
+        self.index_work
+            .store(self.index_work.load(Relaxed) + u64::from(i), Relaxed);
+    }
+
+    /// The number of children visited so far computing sibling indices
+    /// (for tests that check [`Dom::index`] and [`Dom::tree_order`] stay
+    /// O(1) amortized).
+    pub fn index_work(&self) -> u64 {
+        self.index_work.load(Relaxed)
+    }
+
+    /// A stamp not used by any cached index (stamps are unique until the
+    /// counter wraps, when every cache is dropped).
+    fn next_index_stamp(&self) -> u32 {
+        let mut s = self.index_stamp.load(Relaxed).wrapping_add(1);
+        if s == 0 {
+            for n in self.slots.iter().filter_map(|s| s.node.as_ref()) {
+                n.index_stamp.store(0, Relaxed);
+                n.child_stamp.store(0, Relaxed);
+            }
+            s = 1;
+        }
+        self.index_stamp.store(s, Relaxed);
+        s
+    }
+
+    /// Cache bookkeeping after `node` was linked into `parent` (before
+    /// `child`, or appended).
+    pub(crate) fn index_linked(&self, node: NodeId, parent: NodeId, appended: bool) {
+        let n = self.node(node);
+        let p = self.node(parent);
+        n.index_stamp.store(0, Relaxed);
+        if !appended {
+            p.child_stamp.store(0, Relaxed);
+            return;
+        }
+        let stamp = p.child_stamp.load(Relaxed);
+        match n.prev_sibling {
+            None => {
+                let stamp = if stamp == 0 {
+                    let s = self.next_index_stamp();
+                    p.child_stamp.store(s, Relaxed);
+                    s
+                } else {
+                    stamp
+                };
+                n.index.store(0, Relaxed);
+                n.index_stamp.store(stamp, Relaxed);
+            }
+            Some(prev) => {
+                let prev = self.node(prev);
+                if stamp != 0 && prev.index_stamp.load(Relaxed) == stamp {
+                    n.index.store(prev.index.load(Relaxed) + 1, Relaxed);
+                    n.index_stamp.store(stamp, Relaxed);
+                }
+            }
+        }
+    }
+
+    /// Cache bookkeeping after `node` was unlinked from `parent`; `last`:
+    /// it was the last child (the other indices are unchanged).
+    pub(crate) fn index_unlinked(&self, node: NodeId, parent: NodeId, last: bool) {
+        self.node(node).index_stamp.store(0, Relaxed);
+        if !last {
+            self.node(parent).child_stamp.store(0, Relaxed);
+        }
     }
 
     /// Element data, if `id` is an element.

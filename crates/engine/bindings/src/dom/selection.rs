@@ -567,7 +567,7 @@ impl SelectionMethods for Imp {
         if !in_document(vm, doc, node) {
             return Ok(());
         }
-        let n = with_dom(vm, |d| d.children(node).count() as u32);
+        let n = with_dom(vm, |d| d.child_count(node) as u32);
         set_new_range(
             vm,
             doc,

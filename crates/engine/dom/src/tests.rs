@@ -687,3 +687,203 @@ fn a_full_change_log_forgets_only_its_older_half() {
             .is_some_and(<[_]>::is_empty)
     );
 }
+
+// ----------------------------------------------------------------------
+// Cached sibling indices and tree order
+// ----------------------------------------------------------------------
+
+/// The index by walking the previous siblings (the definition).
+fn naive_index(dom: &Dom, n: crate::NodeId) -> usize {
+    let mut i = 0;
+    let mut cur = dom.previous_sibling(n);
+    while let Some(c) = cur {
+        i += 1;
+        cur = dom.previous_sibling(c);
+    }
+    i
+}
+
+#[test]
+fn cached_indices_follow_every_kind_of_mutation() {
+    let mut dom = Dom::new();
+    let d = dom.create_document();
+    let a = dom.create_html_element(d, "div");
+    let b = dom.create_html_element(d, "div");
+    dom.append_child(d, a).unwrap();
+    dom.append_child(a, b).unwrap();
+    let mut nodes = Vec::new();
+    // A deterministic pseudo-random mix of appends, inserts, removals and
+    // moves between two parents, checking every index after each step.
+    let mut seed = 0x2545_f491u32;
+    let mut rnd = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as usize % n.max(1)
+    };
+    for step in 0..2000 {
+        let parent = if rnd(3) == 0 { b } else { a };
+        match rnd(5) {
+            0 | 1 => {
+                let t = dom.create_text(d, "x");
+                dom.append_child(parent, t).unwrap();
+                nodes.push(t);
+            }
+            2 => {
+                let t = dom.create_text(d, "y");
+                let kids: Vec<_> = dom.children(parent).collect();
+                let before = (!kids.is_empty()).then(|| kids[rnd(kids.len())]);
+                dom.insert_before(parent, t, before).unwrap();
+                nodes.push(t);
+            }
+            3 if !nodes.is_empty() => {
+                let n = nodes[rnd(nodes.len())];
+                dom.remove(n);
+            }
+            _ if !nodes.is_empty() => {
+                // Move a node (possibly to the other parent).
+                let n = nodes[rnd(nodes.len())];
+                dom.append_child(parent, n).unwrap();
+            }
+            _ => {}
+        }
+        for &n in &nodes {
+            assert_eq!(dom.index(n), naive_index(&dom, n), "step {step}");
+        }
+        assert_eq!(dom.child_count(a), dom.children(a).count());
+        assert_eq!(dom.child_count(b), dom.children(b).count());
+    }
+}
+
+#[test]
+fn sibling_index_is_constant_time_amortized() {
+    // Appending N children and asking each new child's index (what live
+    // range bookkeeping and Range offsets do) must not walk the siblings
+    // every time.
+    const N: usize = 20_000;
+    let mut dom = Dom::new();
+    let d = dom.create_document();
+    let list = dom.create_html_element(d, "ul");
+    dom.append_child(d, list).unwrap();
+    let mut items = Vec::new();
+    for i in 0..N {
+        let li = dom.create_html_element(d, "li");
+        dom.append_child(list, li).unwrap();
+        assert_eq!(dom.index(li), i);
+        assert_eq!(dom.child_count(list), i + 1);
+        items.push(li);
+    }
+    // Removing from the end keeps the cache too.
+    for _ in 0..N / 2 {
+        let last = items.pop().unwrap();
+        dom.remove(last);
+        assert_eq!(dom.index(*items.last().unwrap()), items.len() - 1);
+    }
+    // One insertion at the front invalidates the cache once: the next
+    // queries cost one pass over the children, then O(1) each.
+    let first = dom.create_html_element(d, "li");
+    dom.insert_before(list, first, Some(items[0])).unwrap();
+    for (i, &li) in items.iter().enumerate() {
+        assert_eq!(dom.index(li), i + 1);
+    }
+    assert!(
+        dom.index_work() < 4 * N as u64,
+        "sibling index work {} for {N} children",
+        dom.index_work()
+    );
+}
+
+#[test]
+fn tree_order_is_cheap_on_long_sibling_lists() {
+    const N: usize = 20_000;
+    let mut dom = Dom::new();
+    let d = dom.create_document();
+    let root = dom.create_html_element(d, "div");
+    dom.append_child(d, root).unwrap();
+    let mut texts = Vec::new();
+    for _ in 0..N {
+        let line = dom.create_html_element(d, "div");
+        let t = dom.create_text(d, "line");
+        dom.append_child(line, t).unwrap();
+        dom.append_child(root, line).unwrap();
+        texts.push(t);
+    }
+    let work0 = dom.index_work();
+    // Comparing every text node with the first and the last (what range
+    // geometry does per text box) was quadratic with sibling walks.
+    let (first, last) = (texts[0], texts[N - 1]);
+    for &t in &texts[1..N - 1] {
+        assert_eq!(dom.tree_order(first, t), std::cmp::Ordering::Less);
+        assert_eq!(dom.tree_order(t, last), std::cmp::Ordering::Less);
+        let p = crate::BoundaryPoint::new(t, 0);
+        assert_eq!(
+            dom.compare_points(crate::BoundaryPoint::new(root, 0), p),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            dom.compare_points(crate::BoundaryPoint::new(root, N as u32), p),
+            std::cmp::Ordering::Greater
+        );
+    }
+    assert!(
+        dom.index_work() - work0 <= 2 * N as u64,
+        "tree order work {}",
+        dom.index_work() - work0
+    );
+    // Ancestors first; different trees are consistent.
+    assert_eq!(dom.tree_order(root, first), std::cmp::Ordering::Less);
+    assert_eq!(dom.tree_order(first, root), std::cmp::Ordering::Greater);
+    let other = dom.create_html_element(d, "p");
+    let o = dom.tree_order(other, first);
+    assert_ne!(o, std::cmp::Ordering::Equal);
+    assert_eq!(dom.tree_order(first, other), o.reverse());
+}
+
+#[test]
+fn live_range_bookkeeping_does_not_walk_long_child_lists() {
+    // A selection in a long list, and children inserted before the last one
+    // and removed (an editor rendering lines): each insertion and removal
+    // used to find the child's index by walking its previous siblings.
+    const N: usize = 20_000;
+    let mut dom = Dom::new();
+    let d = dom.create_document();
+    let list = dom.create_html_element(d, "div");
+    dom.append_child(d, list).unwrap();
+    let end = dom.create_html_element(d, "span");
+    dom.append_child(list, end).unwrap();
+    let range = dom.create_live_range(crate::RangeBounds {
+        start: crate::BoundaryPoint::new(list, 0),
+        end: crate::BoundaryPoint::new(list, 1),
+    });
+    let work = dom.index_work();
+    let mut kids = Vec::new();
+    for _ in 0..N {
+        let line = dom.create_html_element(d, "div");
+        dom.insert_before(list, line, Some(end)).unwrap();
+        kids.push(line);
+    }
+    // The range's end (after the span) moved with every insertion.
+    assert_eq!(range.get().end.offset, N as u32 + 1);
+    assert_eq!(range.get().start.offset, 0);
+    for &k in kids.iter().rev() {
+        dom.remove(k);
+    }
+    assert_eq!(range.get().end.offset, 1);
+    assert!(
+        dom.index_work() - work < 4 * N as u64,
+        "index work {}",
+        dom.index_work() - work
+    );
+    // A point inside a removed node moves to the parent at its index.
+    let a = dom.create_html_element(d, "b");
+    let b = dom.create_html_element(d, "i");
+    let t = dom.create_text(d, "text");
+    dom.insert_before(list, a, Some(end)).unwrap();
+    dom.insert_before(list, b, Some(end)).unwrap();
+    dom.append_child(b, t).unwrap();
+    let r2 = dom.create_live_range(crate::RangeBounds::collapsed_at(crate::BoundaryPoint::new(
+        t, 2,
+    )));
+    dom.remove(b);
+    assert_eq!(r2.get().start, crate::BoundaryPoint::new(list, 1));
+}

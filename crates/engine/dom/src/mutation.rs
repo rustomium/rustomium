@@ -351,6 +351,8 @@ impl Dom {
             Some(c) => self.node_mut_unrecorded(c).prev_sibling = Some(node),
             None => self.node_mut_unrecorded(parent).last_child = Some(node),
         }
+        self.node_mut_unrecorded(parent).child_count += 1;
+        self.index_linked(node, parent, child.is_none());
         self.record_change(crate::node::DomChange::Children(parent));
         self.record_change(crate::node::DomChange::Inserted(node));
     }
@@ -375,6 +377,8 @@ impl Dom {
             Some(n) => self.node_mut_unrecorded(n).prev_sibling = prev,
             None => self.node_mut_unrecorded(parent).last_child = prev,
         }
+        self.node_mut_unrecorded(parent).child_count -= 1;
+        self.index_unlinked(node, parent, next.is_none());
         self.record_change(crate::node::DomChange::Children(parent));
     }
 

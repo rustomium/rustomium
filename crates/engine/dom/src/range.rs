@@ -190,6 +190,11 @@ impl Dom {
         self.ranges.selections.entry(document).or_default()
     }
 
+    /// Forgets the selection of `document` (a discarded document).
+    pub fn remove_selection(&mut self, document: NodeId) {
+        self.ranges.selections.remove(&document);
+    }
+
     /// The selection of `document`, if any was ever made.
     pub fn selection(&self, document: NodeId) -> Option<&SelectionData> {
         self.ranges.selections.get(&document)
@@ -224,47 +229,46 @@ impl Dom {
             NodeData::DocumentType { .. } | NodeData::Attr(_) => 0,
             NodeData::Text(s) | NodeData::Comment(s) => utf16_len(s),
             NodeData::ProcessingInstruction { data, .. } => utf16_len(data),
-            _ => self.children(node).count() as u32,
+            _ => self.child_count(node) as u32,
         }
     }
 
     /// Tree order of two nodes with the same root (`Less`: `a` precedes
     /// `b`). Nodes in different trees compare by their roots' ids, which is
     /// arbitrary but consistent.
+    ///
+    /// O(depth): the deeper node is lifted to the other's depth, both climb
+    /// to the children of their lowest common ancestor and those compare by
+    /// their (cached, see [`Dom::index`]) indices.
     pub fn tree_order(&self, a: NodeId, b: NodeId) -> Ordering {
         if a == b {
             return Ordering::Equal;
         }
-        let chain = |n: NodeId| {
-            let mut v: Vec<NodeId> = std::iter::once(n).chain(self.ancestors(n)).collect();
-            v.reverse();
-            v
-        };
-        let ca = chain(a);
-        let cb = chain(b);
-        if ca[0] != cb[0] {
-            return ca[0].to_bits().cmp(&cb[0].to_bits());
+        let depth = |n: NodeId| self.ancestors(n).count();
+        let (da, db) = (depth(a), depth(b));
+        let (mut x, mut y) = (a, b);
+        for _ in db..da {
+            x = self.parent(x).unwrap_or(x);
         }
-        let mut i = 0;
-        while i < ca.len() && i < cb.len() && ca[i] == cb[i] {
-            i += 1;
+        for _ in da..db {
+            y = self.parent(y).unwrap_or(y);
         }
-        if i == ca.len() {
-            return Ordering::Less; // a is an ancestor of b
+        if x == y {
+            // One is an ancestor of the other; ancestors come first.
+            return da.cmp(&db);
         }
-        if i == cb.len() {
-            return Ordering::Greater;
-        }
-        // ca[i] and cb[i] are siblings.
-        let (x, y) = (ca[i], cb[i]);
-        let mut cur = self.next_sibling(x);
-        while let Some(c) = cur {
-            if c == y {
-                return Ordering::Less;
+        loop {
+            match (self.parent(x), self.parent(y)) {
+                (Some(px), Some(py)) if px == py => break,
+                (Some(px), Some(py)) => {
+                    x = px;
+                    y = py;
+                }
+                // Different roots.
+                _ => return x.to_bits().cmp(&y.to_bits()),
             }
-            cur = self.next_sibling(c);
         }
-        Ordering::Greater
+        self.index(x).cmp(&self.index(y))
     }
 
     /// The position of boundary point `a` relative to `b` (same root).
@@ -396,23 +400,27 @@ impl Dom {
         if !self.has_live_ranges() {
             return;
         }
-        let mut index: Option<u32> = None;
+        // Appending never moves a boundary point (offsets are at most the
+        // number of children).
+        let Some(child) = child else {
+            return;
+        };
+        // Only points in `parent` past the child's index move; comparing
+        // the index with their offsets needs no full index computation.
         for r in self.ranges.each() {
             let b = r.get();
             if b.start.node != parent && b.end.node != parent {
                 continue;
             }
-            let i = *index.get_or_insert_with(|| match child {
-                Some(c) => self.index(c) as u32,
-                None => self.children(parent).count() as u32,
-            });
-            r.update(|b| {
-                for p in [&mut b.start, &mut b.end] {
-                    if p.node == parent && p.offset > i {
-                        p.offset += 1;
-                    }
+            let mut nb = b;
+            for p in [&mut nb.start, &mut nb.end] {
+                if p.node == parent && self.index_is_below(child, p.offset) {
+                    p.offset += 1;
                 }
-            });
+            }
+            if nb != b {
+                r.set(nb);
+            }
         }
     }
 
@@ -424,15 +432,20 @@ impl Dom {
         if !self.has_live_ranges() {
             return;
         }
-        let index = self.index(node) as u32;
+        // The node's index is computed only if a point is inside the node;
+        // points in `parent` only compare it with their offsets.
+        let mut index: Option<u32> = None;
         for r in self.ranges.each() {
             let b = r.get();
             let mut nb = b;
             for p in [&mut nb.start, &mut nb.end] {
-                if self.contains(p.node) && self.is_inclusive_ancestor(node, p.node) {
-                    *p = BoundaryPoint::new(parent, index);
-                } else if p.node == parent && p.offset > index {
-                    p.offset -= 1;
+                if p.node == parent {
+                    if self.index_is_below(node, p.offset) {
+                        p.offset -= 1;
+                    }
+                } else if self.contains(p.node) && self.is_inclusive_ancestor(node, p.node) {
+                    let i = *index.get_or_insert_with(|| self.index(node) as u32);
+                    *p = BoundaryPoint::new(parent, i);
                 }
             }
             if nb != b {
