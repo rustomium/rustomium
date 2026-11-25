@@ -80,7 +80,7 @@ jobs:
       # in target/test-artifacts/ when they fail.
       - name: Upload test artifacts
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-artifacts-${{ matrix.os }}
           path: target/test-artifacts/
@@ -152,7 +152,7 @@ jobs:
         run: cargo run --release --locked -p xtask -- reftest
       - name: Upload reports
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: conformance-reports
           path: target/conformance/
@@ -187,7 +187,7 @@ jobs:
       - run: bash packaging/linux/build-appimage.sh --install-prereqs
       - name: Smoke test
         run: ./target/package/rustOmium-*-x86_64.AppImage --appimage-extract-and-run --version
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: rustomium-appimage
           path: target/package/*.AppImage
@@ -206,7 +206,7 @@ jobs:
         run: choco install nasm --no-progress -y
       # Inno Setup 6 is preinstalled on the GitHub Windows images.
       - run: powershell -ExecutionPolicy Bypass -File packaging/windows/package.ps1
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: rustomium-windows
           path: |
