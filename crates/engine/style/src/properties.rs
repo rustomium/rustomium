@@ -730,6 +730,9 @@ macro_rules! shorthands {
         pub enum ShorthandId { $($id,)* }
 
         impl ShorthandId {
+            /// All shorthands.
+            pub const ALL: &'static [ShorthandId] = &[$(ShorthandId::$id,)*];
+
             /// The property name.
             pub fn name(self) -> &'static str {
                 match self { $(ShorthandId::$id => $name,)* }
@@ -935,70 +938,95 @@ impl ShorthandId {
     }
 }
 
-/// Legacy aliases and widely used prefixed names.
-fn alias(name: &str) -> &str {
-    match name {
-        "-webkit-box-sizing" | "-moz-box-sizing" => "box-sizing",
-        "-webkit-appearance" | "-moz-appearance" => "appearance",
-        "-webkit-user-select" | "-moz-user-select" | "-ms-user-select" => "user-select",
-        "-webkit-text-decoration" => "text-decoration",
-        "-webkit-text-decoration-line" => "text-decoration-line",
-        "-webkit-text-decoration-color" => "text-decoration-color",
-        "-webkit-text-decoration-style" => "text-decoration-style",
-        "-webkit-border-radius" => "border-radius",
-        "-webkit-opacity" => "opacity",
-        "grid-gap" => "gap",
-        "grid-row-gap" => "row-gap",
-        "grid-column-gap" => "column-gap",
-        "-webkit-transform" | "-ms-transform" | "-moz-transform" => "transform",
-        "-webkit-transform-origin" | "-ms-transform-origin" | "-moz-transform-origin" => {
-            "transform-origin"
+macro_rules! aliases {
+    ($($($from:literal)|+ => $to:literal,)*) => {
+        /// Legacy aliases and widely used prefixed names.
+        fn alias(name: &str) -> &str {
+            match name {
+                $($($from)|+ => $to,)*
+                other => other,
+            }
         }
-        "-webkit-justify-self" => "justify-self",
-        "-webkit-justify-items" => "justify-items",
-        "-webkit-flex" => "flex",
-        "-webkit-flex-direction" => "flex-direction",
-        "-webkit-flex-wrap" => "flex-wrap",
-        "-webkit-flex-flow" => "flex-flow",
-        "-webkit-flex-grow" => "flex-grow",
-        "-webkit-flex-shrink" => "flex-shrink",
-        "-webkit-flex-basis" => "flex-basis",
-        "-webkit-order" => "order",
-        "-webkit-justify-content" => "justify-content",
-        "-webkit-align-items" => "align-items",
-        "-webkit-align-self" => "align-self",
-        "-webkit-align-content" => "align-content",
-        "word-wrap" => "overflow-wrap",
-        "-webkit-mask" => "mask",
-        "-webkit-mask-image" => "mask-image",
-        "-webkit-mask-position" => "mask-position",
-        "-webkit-mask-size" => "mask-size",
-        "-webkit-mask-repeat" => "mask-repeat",
-        "-webkit-mask-origin" => "mask-origin",
-        "-webkit-mask-clip" => "mask-clip",
-        "-webkit-mask-composite" => "mask-composite",
-        "-webkit-mask-mode" => "mask-mode",
-        "-webkit-box-shadow" | "-moz-box-shadow" => "box-shadow",
-        "-webkit-background-clip" => "background-clip",
-        "-webkit-background-size" => "background-size",
-        "-webkit-background-origin" => "background-origin",
-        "-webkit-box-decoration-break" => "box-decoration-break",
-        "-webkit-animation" | "-moz-animation" => "animation",
-        "-webkit-animation-name" => "animation-name",
-        "-webkit-animation-duration" => "animation-duration",
-        "-webkit-animation-timing-function" => "animation-timing-function",
-        "-webkit-animation-delay" => "animation-delay",
-        "-webkit-animation-iteration-count" => "animation-iteration-count",
-        "-webkit-animation-direction" => "animation-direction",
-        "-webkit-animation-fill-mode" => "animation-fill-mode",
-        "-webkit-animation-play-state" => "animation-play-state",
-        "-webkit-transition" | "-moz-transition" | "-o-transition" => "transition",
-        "-webkit-transition-property" => "transition-property",
-        "-webkit-transition-duration" => "transition-duration",
-        "-webkit-transition-timing-function" => "transition-timing-function",
-        "-webkit-transition-delay" => "transition-delay",
-        other => other,
-    }
+
+        /// The names [`alias`] maps.
+        const ALIASES: &[&str] = &[$($($from,)+)*];
+    };
+}
+
+aliases! {
+    "-webkit-box-sizing" | "-moz-box-sizing" => "box-sizing",
+    "-webkit-appearance" | "-moz-appearance" => "appearance",
+    "-webkit-user-select" | "-moz-user-select" | "-ms-user-select" => "user-select",
+    "-webkit-text-decoration" => "text-decoration",
+    "-webkit-text-decoration-line" => "text-decoration-line",
+    "-webkit-text-decoration-color" => "text-decoration-color",
+    "-webkit-text-decoration-style" => "text-decoration-style",
+    "-webkit-border-radius" => "border-radius",
+    "-webkit-opacity" => "opacity",
+    "grid-gap" => "gap",
+    "grid-row-gap" => "row-gap",
+    "grid-column-gap" => "column-gap",
+    "-webkit-transform" | "-ms-transform" | "-moz-transform" => "transform",
+    "-webkit-transform-origin" | "-ms-transform-origin" | "-moz-transform-origin" => "transform-origin",
+    "-webkit-justify-self" => "justify-self",
+    "-webkit-justify-items" => "justify-items",
+    "-webkit-flex" => "flex",
+    "-webkit-flex-direction" => "flex-direction",
+    "-webkit-flex-wrap" => "flex-wrap",
+    "-webkit-flex-flow" => "flex-flow",
+    "-webkit-flex-grow" => "flex-grow",
+    "-webkit-flex-shrink" => "flex-shrink",
+    "-webkit-flex-basis" => "flex-basis",
+    "-webkit-order" => "order",
+    "-webkit-justify-content" => "justify-content",
+    "-webkit-align-items" => "align-items",
+    "-webkit-align-self" => "align-self",
+    "-webkit-align-content" => "align-content",
+    "word-wrap" => "overflow-wrap",
+    "-webkit-mask" => "mask",
+    "-webkit-mask-image" => "mask-image",
+    "-webkit-mask-position" => "mask-position",
+    "-webkit-mask-size" => "mask-size",
+    "-webkit-mask-repeat" => "mask-repeat",
+    "-webkit-mask-origin" => "mask-origin",
+    "-webkit-mask-clip" => "mask-clip",
+    "-webkit-mask-composite" => "mask-composite",
+    "-webkit-mask-mode" => "mask-mode",
+    "-webkit-box-shadow" | "-moz-box-shadow" => "box-shadow",
+    "-webkit-background-clip" => "background-clip",
+    "-webkit-background-size" => "background-size",
+    "-webkit-background-origin" => "background-origin",
+    "-webkit-box-decoration-break" => "box-decoration-break",
+    "-webkit-animation" | "-moz-animation" => "animation",
+    "-webkit-animation-name" => "animation-name",
+    "-webkit-animation-duration" => "animation-duration",
+    "-webkit-animation-timing-function" => "animation-timing-function",
+    "-webkit-animation-delay" => "animation-delay",
+    "-webkit-animation-iteration-count" => "animation-iteration-count",
+    "-webkit-animation-direction" => "animation-direction",
+    "-webkit-animation-fill-mode" => "animation-fill-mode",
+    "-webkit-animation-play-state" => "animation-play-state",
+    "-webkit-transition" | "-moz-transition" | "-o-transition" => "transition",
+    "-webkit-transition-property" => "transition-property",
+    "-webkit-transition-duration" => "transition-duration",
+    "-webkit-transition-timing-function" => "transition-timing-function",
+    "-webkit-transition-delay" => "transition-delay",
+}
+
+/// Every property name the parser accepts (longhands, shorthands and
+/// their legacy aliases), sorted; custom properties aside. This is the
+/// property list of `CSS.supports()` and of `CSSStyleDeclaration`'s
+/// attributes.
+pub fn property_names() -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = LonghandId::ALL
+        .iter()
+        .map(|l| l.name())
+        .chain(ShorthandId::ALL.iter().map(|s| s.name()))
+        .chain(ALIASES.iter().copied())
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
 }
 
 /// Whether `name` is a property we support (for `@supports`).

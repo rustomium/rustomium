@@ -712,6 +712,33 @@ fn n_media(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Bool(MediaQueryList::parse_str(&q).evaluate(&media)))
 }
 
+/// `N.cssSupports(property, value)`: `CSS.supports()` with two arguments,
+/// by the style crate's parser.
+fn n_css_supports(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let property = string(vm, &c.arg(0))?;
+    let value = string(vm, &c.arg(1))?;
+    Ok(Value::Bool(
+        rustomium_style::stylesheet::supports_property_value(&property, &value),
+    ))
+}
+
+/// `N.cssSupportsCondition(text)`: `CSS.supports(conditionText)`.
+fn n_css_supports_condition(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let text = string(vm, &c.arg(0))?;
+    Ok(Value::Bool(
+        rustomium_style::stylesheet::supports_condition_text(&text),
+    ))
+}
+
+/// `N.cssProperties()`: every property name the style crate parses.
+fn n_css_properties(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+    let names: Vec<Value> = rustomium_style::properties::property_names()
+        .into_iter()
+        .map(Value::str)
+        .collect();
+    Ok(Value::Object(vm.new_array(names)))
+}
+
 fn n_resolve(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let input = string(vm, &c.arg(0))?;
     let base = match c.arg(1) {
@@ -1428,6 +1455,9 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("style", 2, n_style),
     ("styleProp", 4, n_style_prop),
     ("media", 1, n_media),
+    ("cssSupports", 2, n_css_supports),
+    ("cssSupportsCondition", 1, n_css_supports_condition),
+    ("cssProperties", 0, n_css_properties),
     ("resolve", 2, n_resolve),
     ("parseUrl", 2, n_parse_url),
     ("setUrlPart", 3, n_set_url_part),

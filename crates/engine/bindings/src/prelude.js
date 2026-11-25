@@ -338,43 +338,9 @@
 
   // ------------------------------------------------------------ CSS
 
-  const CSS_PROPERTIES = (
-    'align-content align-items align-self all animation animation-delay animation-direction ' +
-    'animation-duration animation-fill-mode animation-iteration-count animation-name ' +
-    'animation-play-state animation-timing-function appearance aspect-ratio backface-visibility ' +
-    'background background-attachment background-blend-mode background-clip background-color ' +
-    'background-image background-origin background-position background-position-x ' +
-    'background-position-y background-repeat background-size block-size border border-bottom ' +
-    'border-bottom-color border-bottom-left-radius border-bottom-right-radius border-bottom-style ' +
-    'border-bottom-width border-collapse border-color border-image border-left border-left-color ' +
-    'border-left-style border-left-width border-radius border-right border-right-color ' +
-    'border-right-style border-right-width border-spacing border-style border-top border-top-color ' +
-    'border-top-left-radius border-top-right-radius border-top-style border-top-width border-width ' +
-    'bottom box-shadow box-sizing break-after break-before break-inside caption-side caret-color ' +
-    'clear clip clip-path color column-count column-gap column-width columns contain content ' +
-    'counter-increment counter-reset cursor direction display empty-cells fill filter flex ' +
-    'flex-basis flex-direction flex-flow flex-grow flex-shrink flex-wrap float font font-family ' +
-    'font-feature-settings font-kerning font-size font-stretch font-style font-variant ' +
-    'font-variant-numeric font-weight gap grid grid-area grid-auto-columns grid-auto-flow ' +
-    'grid-auto-rows grid-column grid-column-end grid-column-start grid-row grid-row-end ' +
-    'grid-row-start grid-template grid-template-areas grid-template-columns grid-template-rows ' +
-    'height hyphens image-rendering inline-size inset isolation justify-content justify-items ' +
-    'justify-self left letter-spacing line-height list-style list-style-image list-style-position ' +
-    'list-style-type margin margin-block margin-bottom margin-inline margin-left margin-right ' +
-    'margin-top mask max-height max-width min-height min-width mix-blend-mode object-fit ' +
-    'object-position opacity order outline outline-color outline-offset outline-style ' +
-    'outline-width overflow overflow-wrap overflow-x overflow-y overscroll-behavior padding ' +
-    'padding-block padding-bottom padding-inline padding-left padding-right padding-top ' +
-    'perspective perspective-origin place-content place-items pointer-events position quotes ' +
-    'resize right rotate row-gap scale scroll-behavior scroll-margin scroll-padding stroke ' +
-    'stroke-width tab-size table-layout text-align text-align-last text-decoration ' +
-    'text-decoration-color text-decoration-line text-decoration-style text-indent text-overflow ' +
-    'text-rendering text-shadow text-transform top touch-action transform transform-origin ' +
-    'transform-style transition transition-delay transition-duration transition-property ' +
-    'transition-timing-function translate unicode-bidi user-select vertical-align visibility ' +
-    'white-space width will-change word-break word-spacing word-wrap writing-mode z-index zoom'
-  ).split(' ');
-  const PREFIXED = 'transform transition animation user-select appearance box-shadow filter'.split(' ');
+  // The properties the style crate parses (longhands, shorthands, legacy
+  // aliases): `CSS.supports()` and the attributes of CSSStyleDeclaration.
+  const CSS_PROPERTIES = N.cssProperties();
   const camel = (k) => k.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
   const UNITLESS = new Set(
     'opacity z-index line-height flex flex-grow flex-shrink order font-weight zoom orphans widows column-count fill-opacity'.split(' '),
@@ -582,6 +548,9 @@
       if (priority !== '' && priority !== 'important') return;
       if (/[;{}]/.test(value) && !b.readonly) return;
       if (!b.readonly && !name.startsWith('--')) value = canonNumbers(value);
+      // CSSOM setProperty: unsupported properties and values that do not
+      // parse for the property are ignored (the previous value stays).
+      if (!b.readonly && value !== '' && !N.cssSupports(name, value)) return;
       b.set(name, value, priority);
     }
     removeProperty(name) {
@@ -603,13 +572,13 @@
       this.setProperty(prop, v);
     });
   }
+  // CSSOM: the camel-cased attribute of every supported property
+  // (`-moz-x` → `MozX`), the webkit-cased one of `-webkit-x` (`webkitX`),
+  // and the dashed one of names with a dash.
   for (const prop of CSS_PROPERTIES) {
     styleAccessor(prop, camel(prop));
+    if (prop.startsWith('-webkit-')) styleAccessor(prop, camel(prop.slice(1)));
     if (prop.includes('-')) styleAccessor(prop, prop);
-  }
-  for (const prop of PREFIXED) {
-    styleAccessor(`-webkit-${prop}`, `webkit${camel('-' + prop)}`);
-    styleAccessor(`-webkit-${prop}`, `Webkit${camel('-' + prop)}`);
   }
   global('CSSStyleDeclaration', CSSStyleDeclaration);
   global('CSS2Properties', CSSStyleDeclaration);
@@ -638,9 +607,12 @@
   });
 
   const CSSNS = {
+    // WebIDL overloads: `supports(conditionText)` with one argument,
+    // `supports(property, value)` with two (parsed by the style crate).
     supports(prop, value) {
-      if (value === undefined) return /:/.test(String(prop));
-      return CSS_PROPERTIES.includes(normName(prop)) || String(prop).startsWith('--');
+      if (arguments.length === 0) throw new TypeError("Failed to execute 'supports' on 'CSS': 1 argument required, but only 0 present.");
+      if (arguments.length === 1) return N.cssSupportsCondition(`${prop}`);
+      return N.cssSupports(`${prop}`, `${value}`);
     },
     escape(s) {
       return String(s).replace(/([\0-\x1f\x7f]|^-?\d)|^-$|[^\x80-￿\w-]/g, (ch, code) =>

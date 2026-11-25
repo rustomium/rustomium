@@ -2871,3 +2871,70 @@ fn removals_restyle_subtrees_whose_read_positions_changed() {
         }
     }
 }
+
+#[test]
+fn css_supports_parses_the_value() {
+    use crate::stylesheet::{supports_condition_text as cond, supports_property_value as pv};
+    // Two arguments: the property's own grammar.
+    assert!(pv("color", "red"));
+    assert!(pv("COLOR", " red "));
+    assert!(!pv("color", "blah"));
+    assert!(!pv(" color", "red"), "property names are not trimmed");
+    assert!(!pv("color", "red !important"));
+    assert!(!pv("color", "red; color: blue"));
+    assert!(!pv("unknownproperty", "blah"));
+    assert!(
+        !pv("unicode-range", "U+0-7F"),
+        "a descriptor is not a property"
+    );
+    assert!(pv("width", "calc(10px + 1em)"));
+    assert!(!pv("width", "blah"));
+    assert!(pv("-webkit-transform", "none"));
+    assert!(pv("color", "something-pointless var(--foo)"));
+    // Custom properties: any <declaration-value>, case-sensitive names.
+    assert!(pv("--foo", "blah"));
+    assert!(pv("--Foo", "{ a } [b]"));
+    assert!(!pv("--foo", "a ! b"));
+    assert!(!pv("--foo", "a)"));
+    // One argument: a <supports-condition>, else a bare declaration.
+    assert!(cond("(color: red)"));
+    assert!(cond("color: red"));
+    assert!(cond("color: red !important"));
+    assert!(cond("(color: red) and (width: 1px)"));
+    assert!(!cond("(color: red) and (width: blah)"));
+    assert!(cond("not (foobar)"));
+    assert!(!cond("unknownproperty: blah"));
+    assert!(!cond("(color: red) and (width: 1px) or (color: blue)"));
+    assert!(cond("selector(div + .c)"));
+    assert!(!cond("selector(div, div)"));
+    assert!(cond("font-format(woff2)"));
+    assert!(!cond("font-format('woff2')"));
+    assert!(!cond("font-format(opentype, truetype)"));
+    assert!(cond("font-tech(features-opentype)"));
+    assert!(!cond("font-tech(color-COLRv1)"));
+    assert!(cond("at-rule(@media)"));
+    assert!(!cond("at-rule(@charset)"));
+}
+
+#[test]
+fn property_names_come_from_the_property_table() {
+    let names = crate::properties::property_names();
+    for n in [
+        "color",
+        "margin",
+        "-webkit-transform",
+        "grid-gap",
+        "container-type",
+    ] {
+        assert!(names.contains(&n), "{n}");
+    }
+    assert!(
+        names.windows(2).all(|w| w[0] < w[1]),
+        "sorted, no duplicates"
+    );
+    assert!(
+        names
+            .iter()
+            .all(|n| crate::properties::is_supported_property(n))
+    );
+}

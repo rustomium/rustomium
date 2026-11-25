@@ -15,13 +15,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use rustomium_css_parser::{
     AtRule, BlockItem, BlockKind, ComponentValue, QualifiedRule, Rule, SourceLocation, Token,
-    parse_block_contents_from, parse_rule_list_from, parse_stylesheet, parse_urange,
+    parse_block_contents_from, parse_component_values, parse_rule_list_from, parse_stylesheet,
+    parse_urange,
 };
 use rustomium_dom::Namespace;
 
 use crate::input::{Input, split_commas};
 use crate::media::MediaQueryList;
-use crate::properties::{DeclarationBlock, is_supported_declaration};
+use crate::properties::{DeclarationBlock, is_supported_declaration, is_supported_property};
 use crate::selectors::{Selector, SelectorContext, parse_selector_list};
 
 /// A cascade origin.
@@ -556,18 +557,133 @@ fn supports_declaration(values: &[ComponentValue]) -> Option<bool> {
     if !matches!(input.next()?.token()?, Token::Colon) {
         return None;
     }
-    let mut value: Vec<ComponentValue> = input.rest().to_vec();
-    // Strip `!important` and surrounding whitespace.
-    while value.last().is_some_and(ComponentValue::is_whitespace) {
-        value.pop();
-    }
-    if value.len() >= 2
-        && value[value.len() - 1].is_ident("important")
-        && value[value.len() - 2].is_delim('!')
+    let mut value: &[ComponentValue] = trim_whitespace(input.rest());
+    // A declaration may end in `!important` (`!` and `important` may be
+    // separated by whitespace).
+    if let [rest @ .., last] = value
+        && last.is_ident("important")
     {
-        value.truncate(value.len() - 2);
+        let rest = trim_whitespace(rest);
+        if let [rest @ .., bang] = rest
+            && bang.is_delim('!')
+        {
+            value = trim_whitespace(rest);
+        }
     }
-    Some(is_supported_declaration(name, &value))
+    Some(is_declaration_value(value) && is_supported_declaration(name, value))
+}
+
+/// `values` without leading and trailing whitespace.
+fn trim_whitespace(mut values: &[ComponentValue]) -> &[ComponentValue] {
+    while let [first, rest @ ..] = values
+        && first.is_whitespace()
+    {
+        values = rest;
+    }
+    while let [rest @ .., last] = values
+        && last.is_whitespace()
+    {
+        values = rest;
+    }
+    values
+}
+
+/// Whether `values` match `<declaration-value>?`: no bad strings or URLs,
+/// no unmatched closing brackets, and no top-level `;` or `!`
+/// (css-syntax-3 §8.2).
+fn is_declaration_value(values: &[ComponentValue]) -> bool {
+    fn ok(values: &[ComponentValue], top: bool) -> bool {
+        values.iter().all(|v| match v {
+            ComponentValue::Token(t, _) => match t {
+                Token::BadString
+                | Token::BadUrl
+                | Token::CloseParen
+                | Token::CloseSquare
+                | Token::CloseCurly => false,
+                Token::Semicolon | Token::Delim('!') => !top,
+                _ => true,
+            },
+            ComponentValue::Function(f) => ok(&f.arguments, false),
+            ComponentValue::Block(b) => ok(&b.contents, false),
+        })
+    }
+    ok(values, true)
+}
+
+/// `CSS.supports(property, value)`: whether `property` (not trimmed;
+/// ASCII case-insensitive except custom properties) is a supported
+/// property and `value` parses as a value of it. `!important` is not part
+/// of any property's grammar, so a value with it is rejected.
+///
+/// <https://drafts.csswg.org/css-conditional-3/#dom-css-supports>
+pub fn supports_property_value(property: &str, value: &str) -> bool {
+    if !is_supported_property(property) {
+        return false;
+    }
+    let values = parse_component_values(value).output;
+    let values = trim_whitespace(&values);
+    if !is_declaration_value(values) {
+        return false;
+    }
+    is_supported_declaration(property, values)
+}
+
+/// `CSS.supports(conditionText)`: `conditionText` as a
+/// `<supports-condition>`, or else, wrapped in parentheses, as a
+/// declaration (`CSS.supports("color: red")`).
+///
+/// <https://drafts.csswg.org/css-conditional-3/#dom-css-supports-conditiontext>
+pub fn supports_condition_text(text: &str) -> bool {
+    let values = parse_component_values(text).output;
+    let mut input = Input::new(&values);
+    if let Some(r) = input.try_parse(|i| {
+        let r = parse_supports_condition(i)?;
+        i.is_exhausted().then_some(r)
+    }) {
+        return r;
+    }
+    supports_declaration(&values).unwrap_or(false)
+}
+
+/// The `font-format()` keywords whose fonts can be loaded.
+fn supported_font_format(name: &str) -> bool {
+    ["collection", "opentype", "truetype", "woff", "woff2"]
+        .iter()
+        .any(|f| name.eq_ignore_ascii_case(f))
+}
+
+/// The `font-tech()` keywords the text engine supports: OpenType layout
+/// features and variable fonts (no colour font formats, palettes or
+/// incremental loading).
+fn supported_font_tech(name: &str) -> bool {
+    ["features-opentype", "variations"]
+        .iter()
+        .any(|f| name.eq_ignore_ascii_case(f))
+}
+
+/// The at-rules the stylesheet parser implements (`at-rule()`).
+fn supported_at_rule(name: &str) -> bool {
+    [
+        "media",
+        "container",
+        "supports",
+        "layer",
+        "font-face",
+        "keyframes",
+        "-webkit-keyframes",
+        "import",
+        "namespace",
+    ]
+    .iter()
+    .any(|r| name.eq_ignore_ascii_case(r))
+}
+
+/// The single identifier argument of a function, if that is all it has.
+fn single_ident(args: &[ComponentValue]) -> Option<&str> {
+    match trim_whitespace(args) {
+        [v] => v.ident(),
+        _ => None,
+    }
 }
 
 fn supports_in_parens(input: &mut Input<'_>) -> Option<bool> {
@@ -588,6 +704,12 @@ fn supports_in_parens(input: &mut Input<'_>) -> Option<bool> {
             Some(match name.as_str() {
                 "selector" => parse_selector_list(&f.arguments, &SelectorContext::default())
                     .is_some_and(|l| l.len() == 1),
+                "font-format" => single_ident(&f.arguments).is_some_and(supported_font_format),
+                "font-tech" => single_ident(&f.arguments).is_some_and(supported_font_tech),
+                "at-rule" => match trim_whitespace(&f.arguments) {
+                    [ComponentValue::Token(Token::AtKeyword(name), _)] => supported_at_rule(name),
+                    _ => false,
+                },
                 _ => false,
             })
         }
