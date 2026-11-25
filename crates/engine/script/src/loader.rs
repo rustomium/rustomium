@@ -101,6 +101,12 @@ pub(crate) struct Shared {
     modules: RefCell<std::collections::HashMap<String, Option<String>>>,
     /// The import map's `imports` (specifier or prefix, URL).
     import_map: RefCell<Vec<(String, String)>>,
+    /// Script-created parsers of same-origin frame documents
+    /// (`frameDocument.open()` / `write()`), by document.
+    frame_parsers: RefCell<std::collections::HashMap<NodeId, Parser>>,
+    /// Frame documents whose parser is running one of their scripts, with
+    /// the text those scripts `document.write()` meanwhile.
+    frame_writes: RefCell<std::collections::HashMap<NodeId, String>>,
 }
 
 impl Shared {
@@ -139,6 +145,8 @@ impl Shared {
             halted: Cell::new(false),
             modules: RefCell::new(std::collections::HashMap::new()),
             import_map: RefCell::new(Vec::new()),
+            frame_parsers: RefCell::new(std::collections::HashMap::new()),
+            frame_writes: RefCell::new(std::collections::HashMap::new()),
         })
     }
 
@@ -448,7 +456,7 @@ impl rustomium_bindings::ScriptHooks for PageHooks {
             return Ok(());
         };
         if document != s.document {
-            return Ok(());
+            return write_frame_document(vm, &s, document, text);
         }
         let (insertion_point, blocked, ended) = {
             let st = s.state.borrow();
@@ -497,7 +505,11 @@ impl rustomium_bindings::ScriptHooks for PageHooks {
         let Some(s) = self.shared.upgrade() else {
             return Ok(());
         };
-        if document != s.document || s.state.borrow().script_nesting > 0 {
+        if document != s.document {
+            open_frame_document(vm, &s, document);
+            return Ok(());
+        }
+        if s.state.borrow().script_nesting > 0 {
             return Ok(());
         }
         open_document(vm, &s);
@@ -508,7 +520,10 @@ impl rustomium_bindings::ScriptHooks for PageHooks {
         let Some(s) = self.shared.upgrade() else {
             return Ok(());
         };
-        if document != s.document || s.state.borrow().script_nesting > 0 {
+        if document != s.document {
+            return close_frame_document(vm, &s, document);
+        }
+        if s.state.borrow().script_nesting > 0 {
             return Ok(());
         }
         let outcome = {
@@ -719,6 +734,182 @@ fn run_frame_script(
         fire_element_event(vm, el, "load")?;
     }
     Ok(())
+}
+
+/// The window of a same-origin frame document of this page (not the
+/// page's own document).
+fn frame_window(s: &Shared, doc: NodeId) -> Option<rustomium_bindings::state::WindowInfo> {
+    rustomium_bindings::frames::window_for_document(&s.env, doc).filter(|w| w.frame.is_some())
+}
+
+/// `document.open()` on a frame's document: replaces its children and
+/// starts a script-created parser for it. Ignored while that parser runs
+/// one of the document's scripts.
+fn open_frame_document(vm: &mut Vm, s: &Rc<Shared>, doc: NodeId) {
+    if frame_window(s, doc).is_none() || s.frame_writes.borrow().contains_key(&doc) {
+        return;
+    }
+    let children: Vec<NodeId> = s.env.dom.borrow().children(doc).collect();
+    for c in children {
+        rustomium_bindings::dom::mutation::remove(vm, c);
+    }
+    let sink = GenericDomSink::new(EnvDom(s.env.clone()), doc).with_declarative_shadow_roots(true);
+    let opts = TreeBuilderOptions {
+        scripting: s.scripting,
+        iframe_srcdoc: false,
+        pause_on_scripts: s.scripting,
+    };
+    s.frame_parsers
+        .borrow_mut()
+        .insert(doc, HtmlParser::for_document(sink, opts));
+}
+
+/// `document.write()` on a frame's document (e.g. a harness writing a
+/// whole test document into an `about:blank` iframe): parses the text
+/// with the document's script-created parser (an implicit `open()` first)
+/// and runs the scripts it completes, in the frame's realm.
+fn write_frame_document(vm: &mut Vm, s: &Rc<Shared>, doc: NodeId, text: &str) -> JsResult<()> {
+    let Some(w) = frame_window(s, doc) else {
+        return Ok(());
+    };
+    // Written by one of the document's own scripts: inserted when it ends.
+    if let Some(buf) = s.frame_writes.borrow_mut().get_mut(&doc) {
+        buf.push_str(text);
+        return Ok(());
+    }
+    if !s.frame_parsers.borrow().contains_key(&doc) {
+        open_frame_document(vm, s, doc);
+    }
+    let Some(mut parser) = s.frame_parsers.borrow_mut().remove(&doc) else {
+        return Ok(());
+    };
+    let outcome = parser.write(text);
+    drive_frame_parser(vm, s, doc, &w, parser, outcome)
+}
+
+/// `document.close()` on a frame's document: ends its script-created
+/// parser (the document then fires `DOMContentLoaded` and `load`).
+fn close_frame_document(vm: &mut Vm, s: &Rc<Shared>, doc: NodeId) -> JsResult<()> {
+    let Some(w) = frame_window(s, doc) else {
+        return Ok(());
+    };
+    if s.frame_writes.borrow().contains_key(&doc) {
+        return Ok(());
+    }
+    let Some(mut parser) = s.frame_parsers.borrow_mut().remove(&doc) else {
+        return Ok(());
+    };
+    let outcome = parser.end();
+    drive_frame_parser(vm, s, doc, &w, parser, outcome)
+}
+
+/// Where a frame document's scripts run.
+struct FrameScripts<'a> {
+    doc: NodeId,
+    realm: oxide_js::vm::RealmId,
+    base: &'a str,
+    doc_url: &'a str,
+}
+
+/// Processes a frame document's parser output until it needs input or
+/// finishes: each script it pauses on runs with the rest of the input
+/// held, and the text the script wrote is parsed (scripts included)
+/// before that input, at the insertion point.
+fn pump_frame_parser(
+    vm: &mut Vm,
+    s: &Rc<Shared>,
+    f: &FrameScripts<'_>,
+    parser: &mut Parser,
+    mut outcome: RunOutcome,
+) -> JsResult<RunOutcome> {
+    loop {
+        rustomium_bindings::frames::connect_frames_in(vm, f.doc);
+        rustomium_bindings::dom::custom_elements::upgrade_parsed(vm, f.doc);
+        if outcome != RunOutcome::Paused {
+            return Ok(outcome);
+        }
+        rustomium_bindings::media::connect_media_in(vm, f.doc);
+        if let Some(el) = parser.builder_mut().take_pending_script() {
+            let held = parser.hold();
+            let r = run_frame_script(vm, s, el, f.base, f.doc_url, f.realm);
+            let written = s
+                .frame_writes
+                .borrow_mut()
+                .get_mut(&f.doc)
+                .map(std::mem::take)
+                .unwrap_or_default();
+            let r = r.and_then(|()| {
+                if written.is_empty() {
+                    return Ok(());
+                }
+                let o = parser.write(&written);
+                pump_frame_parser(vm, s, f, parser, o).map(drop)
+            });
+            parser.release(held);
+            r?;
+        }
+        outcome = parser.resume();
+    }
+}
+
+/// Runs a frame document's script-created parser until it needs input
+/// or finishes, executing the scripts it pauses on.
+fn drive_frame_parser(
+    vm: &mut Vm,
+    s: &Rc<Shared>,
+    doc: NodeId,
+    w: &rustomium_bindings::state::WindowInfo,
+    mut parser: Parser,
+    outcome: RunOutcome,
+) -> JsResult<()> {
+    let base = s
+        .env
+        .dom
+        .borrow()
+        .document_data(doc)
+        .and_then(|d| d.url.as_deref().map(str::to_owned))
+        .filter(|u| !u.starts_with("about:"))
+        .unwrap_or_else(|| s.url.clone());
+    let doc_url = s
+        .env
+        .dom
+        .borrow()
+        .document_data(doc)
+        .and_then(|d| d.url.as_deref().map(str::to_owned))
+        .unwrap_or_else(|| "about:blank".into());
+    s.frame_writes.borrow_mut().insert(doc, String::new());
+    let saved = vm.realm;
+    vm.realm = w.realm;
+    let ctx = FrameScripts {
+        doc,
+        realm: w.realm,
+        base: &base,
+        doc_url: &doc_url,
+    };
+    let r = pump_frame_parser(vm, s, &ctx, &mut parser, outcome)
+        .map(|o| matches!(o, RunOutcome::Finished));
+    s.frame_writes.borrow_mut().remove(&doc);
+    let finished = match r {
+        Ok(f) => f,
+        Err(e) => {
+            vm.realm = saved;
+            return Err(e);
+        }
+    };
+    if !finished {
+        vm.realm = saved;
+        s.frame_parsers.borrow_mut().insert(doc, parser);
+        return Ok(());
+    }
+    let r = (|| -> JsResult<()> {
+        let d = rustomium_bindings::rt::wrap_node(vm, doc);
+        events::fire_event(vm, d, "DOMContentLoaded", true, false)?;
+        microtask_checkpoint(vm, s)?;
+        events::fire_event(vm, w.global, "load", false, false)?;
+        microtask_checkpoint(vm, s)
+    })();
+    vm.realm = saved;
+    r
 }
 
 /// `document.open()`: replaces the document's children and starts a new

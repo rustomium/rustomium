@@ -262,3 +262,49 @@ fn dynamically_inserted_cross_origin_frame_loads() {
     );
     assert_eq!(log(&mut p), ["added"]);
 }
+
+/// `frameDocument.open()` / `write()` / `close()` from the parent (the
+/// JetStream harness writes each benchmark into a nested `about:blank`
+/// frame): the written scripts run synchronously in the frame's realm,
+/// external ones included, and `document.write()` from a written script
+/// lands after it.
+#[test]
+fn writing_a_frame_document_from_the_parent_runs_its_scripts() {
+    let mut p = page(
+        "https://a.test/",
+        &[(
+            "/ext.js",
+            "var ext = 'external'; parent.console.log('ext ' + (window !== parent))",
+        )],
+        &[],
+    );
+    p.load(
+        r#"<body><iframe id=outer></iframe><script>
+          const outer = document.getElementById('outer');
+          outer.contentDocument.body.innerHTML = '<iframe id="inner" frameborder="0">';
+          const inner = outer.contentDocument.getElementById('inner');
+          var results = [];
+          inner.contentDocument.open();
+          inner.contentDocument.write('<!DOCTYPE html><head><title>payload</title></head><body>\n'
+            + '<script>top.results.push("first " + (window !== top))<\/script>'
+            + '<script src="/ext.js"><\/script>'
+            + '<script>top.results.push(ext); document.write("<p id=w>written</p>")<\/script>'
+            + '<p id=after>after</p></body></html>');
+          const d = inner.contentDocument;
+          console.log(results.join(), d.title, !!d.getElementById('w'), !!d.getElementById('after'));
+          let loaded = false;
+          inner.contentWindow.addEventListener('load', () => { loaded = true; });
+          d.close();
+          console.log('closed', loaded, [...d.body.children].map((e) => e.localName + (e.id ? '#' + e.id : '')).join());
+        </script>"#,
+        1000.0,
+    );
+    assert_eq!(
+        log(&mut p),
+        [
+            "ext true",
+            "first true,external payload true true",
+            "closed true script,script,script,p#w,p#after"
+        ]
+    );
+}
