@@ -807,7 +807,32 @@ fn run_test(root: &Path, job: &Job) -> Vec<(String, Outcome)> {
             page.finish();
         }
     }
-    drive(&mut page, &view, 120_000.0);
+    // `--verify-style`: incremental restyles after each round of the event
+    // loop are checked against full ones (see `crate::stylecheck`).
+    let mut stylist = rustomium_style::Stylist::new();
+    let mut checker = crate::stylecheck::enabled().then(|| {
+        crate::stylecheck::StyleChecker::new(
+            &mut stylist,
+            rustomium_style::computed::Device {
+                viewport_width: 800.0,
+                viewport_height: 600.0,
+                device_pixel_ratio: 1.0,
+                color_scheme: rustomium_style::computed::ColorScheme::Light,
+            },
+        )
+    });
+    let mut check = |page: &Page| {
+        if let Some(c) = checker.as_mut() {
+            page.with_dom(|dom, document| {
+                c.check(dom, document);
+            });
+        }
+    };
+    check(&page);
+    drive(&mut page, &view, 120_000.0, &mut check);
+    if let Some(c) = &checker {
+        crate::stylecheck::record(&job.id, c, 0, Vec::new());
+    }
     let console = page.take_console();
     rustomium_bindings::storage::set_backend(page.env(), None);
     let results = console
@@ -867,6 +892,9 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if opts.verify_style {
+        crate::stylecheck::enable();
+    }
     let root = match suites::require(&WPT) {
         Ok(r) => r,
         Err(e) => {
@@ -963,7 +991,11 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             *pass as f64 * 100.0 / (*total).max(1) as f64
         );
     }
-    report::finish(&run, &ids, &outcomes, &opts)
+    let code = report::finish(&run, &ids, &outcomes, &opts);
+    if opts.verify_style && crate::stylecheck::summarize("wpt") > 0 {
+        return ExitCode::FAILURE;
+    }
+    code
 }
 
 /// Re-runs each test file with a regression once more, alone (no parallel
@@ -1034,8 +1066,13 @@ fn retry_regressions(
 /// [`Page::run_virtual`] does), delivering the view host's network
 /// responses and image events whenever the page is idle; the window `load`
 /// event is released after the first round (the images found at parse
-/// time have loaded by then).
-fn drive(page: &mut Page, view: &crate::wpt_serve::WptView, max_ms: f64) {
+/// time have loaded by then). `after_round` runs after each round.
+fn drive(
+    page: &mut Page,
+    view: &crate::wpt_serve::WptView,
+    max_ms: f64,
+    after_round: &mut dyn FnMut(&Page),
+) {
     let mut released = false;
     loop {
         let now = page.time();
@@ -1043,6 +1080,7 @@ fn drive(page: &mut Page, view: &crate::wpt_serve::WptView, max_ms: f64) {
         if page.is_halted() {
             return;
         }
+        after_round(page);
         let delivered = view.pump(page);
         if !released {
             released = true;

@@ -29,6 +29,9 @@ pub(crate) struct Options {
     pub(crate) filter: Option<String>,
     pub(crate) update_expectations: bool,
     pub(crate) verbose: bool,
+    /// `--verify-style`: check incremental restyles against full ones
+    /// (see [`crate::stylecheck`]).
+    pub(crate) verify_style: bool,
 }
 
 impl Options {
@@ -38,6 +41,7 @@ impl Options {
             match arg.as_str() {
                 "--update-expectations" => opts.update_expectations = true,
                 "--verbose" | "-v" => opts.verbose = true,
+                "--verify-style" => opts.verify_style = true,
                 flag if flag.starts_with('-') => return Err(format!("unknown option {flag}")),
                 filter => {
                     if opts.filter.replace(filter.replace('\\', "/")).is_some() {

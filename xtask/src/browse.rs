@@ -50,6 +50,9 @@ options:
   --load-timeout <s>       page load timeout (default 45)
   --out <dir>              results directory (default target/browse/<date>-<time>)
   --keep-profile           keep the temporary profile
+  --verify                 check every restyle and relayout against full ones
+                           (RUSTOMIUM_VERIFY_STYLE / RUSTOMIUM_VERIFY_LAYOUT)
+                           and list the mismatches in the report
 
 sites: duckduckgo, ansa, wikipedia, github, corriere, mdn, rust-lang,
 hackernews, bbc, guardian";
@@ -72,6 +75,7 @@ struct Opts {
     load_timeout: u64,
     out: Option<PathBuf>,
     keep_profile: bool,
+    verify: bool,
 }
 
 fn parse_opts(args: &[String]) -> Result<Opts, String> {
@@ -87,6 +91,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
         load_timeout: 45,
         out: None,
         keep_profile: false,
+        verify: false,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -109,6 +114,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
             "--load-timeout" => o.load_timeout = num::<u64>(value()?, a)?.max(1),
             "--out" => o.out = Some(PathBuf::from(value()?)),
             "--keep-profile" => o.keep_profile = true,
+            "--verify" => o.verify = true,
             "--help" | "-h" => return Err(String::new()),
             other => return Err(format!("unknown option {other}")),
         }
@@ -691,6 +697,10 @@ struct Findings {
     warnings: Vec<String>,
     /// What the window drew with (the browser's "window ... on ..." line).
     compositor: Option<String>,
+    /// `--verify`: the renderers' `rustomium-verify:` mismatch lines and
+    /// their `totals` lines.
+    verify: Vec<String>,
+    verify_totals: Vec<String>,
 }
 
 struct Session<'a> {
@@ -730,6 +740,10 @@ fn session(opts: &Opts, exe: &Path, out: &Path) -> Result<Report, String> {
         .env("RUSTOMIUM_AUTOMATION", "stdin")
         .env("RUSTOMIUM_LOG_DIR", out.join("crash-logs"))
         .stderr(Stdio::from(log));
+    if opts.verify {
+        cmd.env("RUSTOMIUM_VERIFY_STYLE", "1")
+            .env("RUSTOMIUM_VERIFY_LAYOUT", "1");
+    }
     eprintln!("xtask browse: starting {}", frozen.display());
     let proc = LineChild::spawn(cmd)?;
     let pid = proc.child.id();
@@ -1500,6 +1514,13 @@ impl Session<'_> {
                 }
                 self.findings.compositor = Some(on);
             }
+            if let Some(rest) = line.trim().strip_prefix("rustomium-verify: ") {
+                if let Some(totals) = rest.strip_prefix("totals: ") {
+                    self.findings.verify_totals.push(totals.to_owned());
+                } else {
+                    self.findings.verify.push(rest.to_owned());
+                }
+            }
             if PATTERNS.iter().any(|p| line.contains(p)) {
                 seen += 1;
                 if seen <= 5 {
@@ -1666,6 +1687,18 @@ fn sanitize(s: &str) -> String {
         .join("-")
 }
 
+/// `s` cut to at most `max` bytes (at a character boundary).
+fn short_line(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_owned();
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &s[..end])
+}
+
 fn report(
     opts: &Opts,
     sites: &[SiteResult],
@@ -1712,6 +1745,28 @@ fn report(
             "\n## Idle processes (after {} s, over {} s; limits: browser {} %, others {} %, browser private {} MB)\n\n{procs_table}",
             opts.settle, opts.idle, opts.cpu_limit, opts.child_cpu_limit, opts.memory_limit_mb
         ));
+    }
+    if opts.verify {
+        t.push_str(&format!(
+            "\n## Restyle and relayout verification ({} distinct mismatches)\n\n",
+            findings.verify.len()
+        ));
+        for totals in &findings.verify_totals {
+            t.push_str(&format!("- renderer totals: {totals}\n"));
+        }
+        if findings.verify_totals.is_empty() {
+            t.push_str("- no renderer totals (renderers did not shut down cleanly)\n");
+        }
+        t.push('\n');
+        for line in findings.verify.iter().take(100) {
+            t.push_str(&format!("- {}\n", short_line(line, 600)));
+        }
+        if findings.verify.len() > 100 {
+            t.push_str(&format!(
+                "- ... {} more in browser.log\n",
+                findings.verify.len() - 100
+            ));
+        }
     }
     let loaded = sites.iter().filter(|s| s.status == "ok").count();
     let skipped = sites
@@ -1828,8 +1883,7 @@ mod tests {
         ));
         let f = Findings {
             failures: vec!["crash".into()],
-            warnings: vec![],
-            compositor: None,
+            ..Findings::default()
         };
         assert!(matches!(
             report(&opts, &net, &[], &f, None).verdict,

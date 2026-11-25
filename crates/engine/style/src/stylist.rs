@@ -141,7 +141,7 @@ impl ComputedStyles {
     }
 
     /// The custom properties of a styled element.
-    fn custom_of(&self, id: NodeId) -> Option<&Arc<CustomProperties>> {
+    pub(crate) fn custom_of(&self, id: NodeId) -> Option<&Arc<CustomProperties>> {
         self.element_styles(id)?;
         self.custom.get(id.index() as usize)?.as_ref()
     }

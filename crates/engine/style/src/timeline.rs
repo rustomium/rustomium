@@ -521,6 +521,49 @@ impl Timeline {
             && self.script.iter().all(|s| s.anim.is_none())
     }
 
+    /// The elements with CSS animations, transitions or script animations
+    /// (on themselves or a pseudo-element): their values depend on when
+    /// they were sampled (restyle verification leaves them out).
+    pub fn animated_elements(&self) -> HashSet<rustomium_dom::NodeId> {
+        self.elements
+            .iter()
+            .filter(|(_, a)| !a.is_empty())
+            .map(|(k, _)| k.0)
+            .chain(
+                self.script
+                    .iter()
+                    .filter_map(|s| s.anim.as_ref().map(|a| a.target.0)),
+            )
+            .collect()
+    }
+
+    /// What the timeline holds for `node` (restyle verification reports):
+    /// the timeline time, and per key its animations and transitions.
+    pub fn describe(&self, node: rustomium_dom::NodeId) -> Option<String> {
+        let mut parts = Vec::new();
+        for (k, a) in &self.elements {
+            if k.0 != node {
+                continue;
+            }
+            let mut s = format!(
+                "{:?}: base {}",
+                k.1,
+                if a.base.is_some() { "kept" } else { "none" }
+            );
+            for c in &a.css {
+                s.push_str(&format!(", animation {} from {:.0} ms", c.name, c.start));
+            }
+            for t in &a.transitions {
+                s.push_str(&format!(
+                    ", transition of {:?} from {:.0} ms for {:.0} ms ({:?})",
+                    t.prop, t.start, t.timing.duration, t.last_phase
+                ));
+            }
+            parts.push(s);
+        }
+        (!parts.is_empty()).then(|| format!("timeline at {:.0} ms: {}", self.now, parts.join("; ")))
+    }
+
     // ----- script animations -----
 
     /// Adds or replaces a script animation (by id).

@@ -2105,3 +2105,52 @@ fn incremental_restyles_with_has_in_shadow_trees() {
         ":host(:has()) and a light-DOM change",
     );
 }
+
+#[test]
+fn verify_reports_differing_properties_and_changes() {
+    let (mut dom, d) = doc(
+        "<style>.on { color: red } .on::before { content: 'x'; margin-left: 3px }</style>\
+         <div id=a class=x><span id=b>t</span></div>",
+    );
+    let mut stylist = Stylist::new();
+    let mut journal = crate::verify::ChangeJournal::new();
+    assert!(
+        journal.describe(&dom, d).is_empty(),
+        "the first call takes a snapshot"
+    );
+    let before = stylist.resolve(&dom, d, &DEVICE);
+    let a = by_id(&dom, d, "a");
+    dom.set_attribute(a, "class", "x on");
+    let after = stylist.resolve(&dom, d, &DEVICE);
+    let changes = journal.describe(&dom, d);
+    assert_eq!(
+        changes,
+        vec![r#"attribute class of div#a.x.on: "x" -> "x on""#]
+    );
+    // The stale styles against the right ones: `#a` (color, ::before) and
+    // `#b` (inherited color).
+    let found = crate::verify::compare_styles(&dom, d, &before, &after, &|_| false);
+    let lines: Vec<String> = found.iter().map(|m| m.to_string()).collect();
+    assert_eq!(found.len(), 3, "{lines:#?}");
+    assert_eq!(found[0].path, "html > body > div#a.x.on");
+    assert_eq!(found[0].pseudo, None);
+    assert!(
+        found[0].differences.iter().any(|p| p.property == "color"),
+        "{lines:#?}"
+    );
+    assert_eq!(found[1].pseudo, Some("::before"));
+    assert_eq!(found[1].differences[0].property, "(generated)");
+    assert_eq!(found[2].path, "html > body > div#a.x.on > span#b");
+    assert!(
+        found[2].signature().starts_with("span#b ["),
+        "{}",
+        found[2].signature()
+    );
+    assert!(
+        found[2].signature().contains("color"),
+        "{}",
+        found[2].signature()
+    );
+    // Equal styles: nothing.
+    assert!(crate::verify::compare_styles(&dom, d, &after, &after, &|_| false).is_empty());
+}

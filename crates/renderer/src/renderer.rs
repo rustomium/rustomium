@@ -237,6 +237,7 @@ pub fn renderer_main(endpoint: Endpoint<FromRenderer, ToRenderer>) {
     renderer.slow_script = Some(slow_script);
     renderer.run(&events);
     crate::stats::print_shutdown();
+    crate::style_check::print_totals();
     renderer.print_mem_stats("shutdown", false);
     renderer.print_mem_stats("shutdown-after-gc", true);
     // Pages are gone with the renderer: stop their service workers too.
@@ -1440,6 +1441,7 @@ impl Renderer {
             return;
         };
         crate::stats::reset();
+        crate::style_check::set_page(&url.href());
         // The document is about to go: credentials typed into it may be saved.
         self.capture_credentials();
         self.send(FromRenderer::LoadState {

@@ -86,6 +86,7 @@ mod renderer;
 mod selection;
 pub mod srcset;
 mod stats;
+mod style_check;
 pub mod svg;
 mod view;
 mod webfonts;

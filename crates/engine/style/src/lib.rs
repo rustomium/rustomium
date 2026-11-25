@@ -40,6 +40,7 @@ pub mod timeline;
 pub mod transform;
 pub mod ui;
 pub mod values;
+pub mod verify;
 
 #[cfg(test)]
 mod tests;

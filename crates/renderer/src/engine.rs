@@ -55,10 +55,10 @@ fn incremental_styles() -> bool {
     *ON
 }
 
+/// `RUSTOMIUM_VERIFY_STYLE=1`: restyles are checked against full ones
+/// (see [`crate::style_check`]).
 fn verify_styles() -> bool {
-    static VERIFY: std::sync::LazyLock<bool> =
-        std::sync::LazyLock::new(|| std::env::var_os("RUSTOMIUM_VERIFY_STYLE").is_some());
-    *VERIFY
+    crate::style_check::style_enabled()
 }
 
 /// `RUSTOMIUM_FULL_LAYOUT=1` relays out everything after every DOM change
@@ -72,9 +72,7 @@ fn reuse_layouts() -> bool {
 /// `RUSTOMIUM_VERIFY_LAYOUT=1`: kept and incremental layouts are compared
 /// with full ones.
 fn verify_layouts() -> bool {
-    static VERIFY: std::sync::LazyLock<bool> =
-        std::sync::LazyLock::new(|| std::env::var_os("RUSTOMIUM_VERIFY_LAYOUT").is_some());
-    *VERIFY
+    crate::style_check::layout_enabled()
 }
 
 fn trace_enabled() -> bool {
@@ -172,6 +170,9 @@ pub(crate) struct Engine {
     computed_cache: ComputedCache,
     /// Inside [`Engine::paint`] (layouts there are not forced by scripts).
     painting: bool,
+    /// Restyle / relayout verification bookkeeping (see
+    /// [`crate::style_check`]; empty unless enabled).
+    check: crate::style_check::Journal,
 }
 
 /// Serialized computed styles by (element, pseudo-element, laid out), for
@@ -256,12 +257,15 @@ impl Engine {
             layout_cache: RefCell::new(rustomium_layout::LayoutCache::new()),
             computed_cache: ComputedCache::default(),
             painting: false,
+            check: crate::style_check::Journal::default(),
         }
     }
 
     /// Stylesheets or image sizes changed: the next layout restyles.
     pub(crate) fn invalidate_style(&mut self) {
         self.style_generation += 1;
+        self.check
+            .note(|| "styles invalidated (stylesheets, state or images)".into());
     }
 
     /// Something layout depends on but styles do not changed (image sizes
@@ -315,6 +319,8 @@ impl Engine {
     }
 
     fn resolve_styles_inner(&mut self, dom: &Dom, document: NodeId) -> (ComputedStyles, bool) {
+        self.check.restyled = true;
+        self.check.begin_restyle(dom, document);
         let key = self.key(dom);
         let same_inputs = |k: &LayoutKey| {
             k.style_generation == key.style_generation && k.viewport == key.viewport
@@ -346,7 +352,7 @@ impl Engine {
             );
             if let Some(styles) = incremental {
                 if verify_styles() {
-                    self.verify_incremental(dom, document, &styles);
+                    self.verify_styles("incremental restyle", dom, document, &styles);
                 }
                 return (styles, true);
             }
@@ -407,12 +413,17 @@ impl Engine {
         )
     }
 
-    /// `RUSTOMIUM_VERIFY_STYLE=1`: compares an incremental restyle with a
-    /// full one (without animations) and reports the elements that differ.
-    fn verify_incremental(&mut self, dom: &Dom, document: NodeId, styles: &ComputedStyles) {
-        if !self.timeline.borrow().is_empty() {
-            return;
-        }
+    /// `RUSTOMIUM_VERIFY_STYLE=1`: compares `styles` (after an incremental
+    /// restyle, or in use at a paint) with a full resolve, done on the side
+    /// (a copy of the timeline; nothing live changes), and reports the
+    /// elements that differ (see [`crate::style_check`]).
+    fn verify_styles(&mut self, what: &str, dom: &Dom, document: NodeId, styles: &ComputedStyles) {
+        let journal = &mut self.check;
+        journal.update(dom, document);
+        journal.observe(dom, ":hover", self.element_state.hover);
+        journal.observe(dom, ":active", self.element_state.active);
+        journal.observe(dom, ":focus", self.forms.focused);
+        let timeline = RefCell::new(self.timeline.borrow().clone());
         let device = crate::document::device(self.viewport);
         let full = self.stylist.resolve_with(
             dom,
@@ -424,32 +435,32 @@ impl Engine {
                     dom,
                     ui: &self.forms,
                 },
-                timeline: None,
+                timeline: Some(&timeline),
                 container_sizes: Some(&self.container_sizes),
                 ..ResolveOptions::default()
             },
         );
-        use rustomium_style::computed::StyleLookup;
-        let mut bad = 0;
-        for n in dom.descendants(document) {
-            if dom.element(n).is_none() {
-                continue;
-            }
-            if full.element_styles(n) != styles.element_styles(n) {
-                bad += 1;
-                if bad <= 5 {
-                    let e = dom.element(n).map(|e| e.local_name.to_string());
-                    eprintln!(
-                        "rustomium-renderer: incremental restyle differs for {n:?} <{}> (full: {}, incremental: {})",
-                        e.unwrap_or_default(),
-                        full.element_styles(n).is_some(),
-                        styles.element_styles(n).is_some()
-                    );
-                }
-            }
+        let animated =
+            crate::style_check::animated_subtrees(dom, &self.timeline.borrow().animated_elements());
+        let (skipped, mut real): (Vec<_>, Vec<_>) =
+            rustomium_style::verify::compare_styles(dom, document, styles, &full, &|_| false)
+                .into_iter()
+                .partition(|m| animated(m.node));
+        for m in &mut real {
+            m.note = self.timeline.borrow().describe(m.node);
         }
-        if bad > 0 {
-            eprintln!("rustomium-renderer: incremental restyle: {bad} elements differ");
+        self.check.report_styles(dom, what, &real, skipped.len());
+    }
+
+    /// `RUSTOMIUM_VERIFY_STYLE=1` at a paint that did not restyle: the
+    /// styles in use must still be what a full resolve gives (state changes
+    /// that invalidated nothing show up here).
+    fn verify_styles_in_use(&mut self, dom: &Dom, document: NodeId) {
+        if !self.check.wants_stale_check() {
+            return;
+        }
+        if let Some(styles) = self.styles.clone() {
+            self.verify_styles("a paint without restyle", dom, document, &styles);
         }
     }
 
@@ -460,6 +471,7 @@ impl Engine {
         dom: &Dom,
         document: NodeId,
     ) -> ComputedStyles {
+        self.check.restyled = true;
         let t = std::time::Instant::now();
         let styles = self.resolve_all_styles(dom, document);
         crate::stats::add(crate::stats::Kind::Style, t.elapsed());
@@ -606,7 +618,7 @@ impl Engine {
                         None => (self.resolve_all_styles(dom, document), false),
                     };
                 if incremental && verify_styles() {
-                    self.verify_incremental(dom, document, &restyled);
+                    self.verify_styles("container query restyle", dom, document, &restyled);
                 }
                 crate::layout_reuse::adopt_equal_values(dom, document, &styles, &mut restyled);
                 styles = restyled;
@@ -729,20 +741,24 @@ impl Engine {
             };
             let kept_styles = fragment_styles(self.layout.as_mut().expect("checked"));
             let fresh_styles = fragment_styles(&mut full);
-            if let Some(i) = kept_styles
+            let style_difference = kept_styles
                 .iter()
                 .zip(&fresh_styles)
                 .position(|(a, b)| a.0 != b.0 || *a.1 != *b.1)
-            {
-                eprintln!(
-                    "rustomium-renderer: kept layout has a different style for fragment {i} ({:?})",
-                    kept_styles[i].0
-                );
-            }
-            let kept = self.layout.as_ref().expect("checked");
-            if let Some(d) = rustomium_layout::first_difference(kept, &full, dom) {
-                eprintln!("rustomium-renderer: kept layout differs from a full layout: {d}");
-            }
+                .map(|i| {
+                    format!(
+                        "fragment {i} of {} has other computed values",
+                        rustomium_style::verify::element_path(dom, kept_styles[i].0)
+                    )
+                });
+            // The kept layout has its scroll containers scrolled.
+            let mut kept = self.layout.clone().expect("checked");
+            rustomium_layout::apply_scroll_offsets(&mut kept, &self.element_scroll);
+            rustomium_layout::apply_scroll_offsets(&mut full, &self.element_scroll);
+            let difference =
+                rustomium_layout::first_difference(&kept, &full, dom).or(style_difference);
+            self.check.update(dom, document);
+            self.check.report_layout(dom, "a kept layout", difference);
         }
         self.styles = Some(std::mem::take(styles));
         self.key = Some(key);
@@ -777,11 +793,11 @@ impl Engine {
             }
             if verify_layouts() && stats.incremental {
                 let full = self.layout_pass_inner(dom, document, styles, false);
-                if let Some(d) = rustomium_layout::first_difference(&tree, &full, dom) {
-                    eprintln!(
-                        "rustomium-renderer: incremental layout differs from a full layout: {d}"
-                    );
-                }
+                self.check.report_layout(
+                    dom,
+                    "an incremental layout",
+                    rustomium_layout::first_difference(&tree, &full, dom),
+                );
             }
         }
         tree
@@ -1082,6 +1098,9 @@ impl Engine {
         self.painting = true;
         self.ensure_layout(dom, document);
         self.painting = false;
+        if verify_styles() {
+            self.verify_styles_in_use(dom, document);
+        }
         let frames = self.paint_frames(dom, document);
         let paint_started = std::time::Instant::now();
         let tree = self.layout.get_or_insert_with(|| empty_tree(self.viewport));
@@ -1163,6 +1182,7 @@ impl Engine {
             .chain(scroll_regions(tree))
             .collect();
         crate::stats::add(crate::stats::Kind::Paint, paint_started.elapsed());
+        self.check.end_frame();
         Rendered {
             list: Arc::new(list),
             width: size.width,

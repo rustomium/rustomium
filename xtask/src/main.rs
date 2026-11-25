@@ -13,6 +13,7 @@ mod reftest;
 mod release;
 mod report;
 mod sitecompat;
+mod stylecheck;
 mod suites;
 mod test262;
 mod testbench;

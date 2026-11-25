@@ -285,6 +285,9 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if opts.verify_style {
+        crate::stylecheck::enable();
+    }
     let root = match suites::require(&WPT) {
         Ok(r) => r,
         Err(e) => {
@@ -354,7 +357,11 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         sources: &[&WPT],
     };
     report_uniform_passes();
-    report::finish(&run, &ids, &outcomes, &opts)
+    let code = report::finish(&run, &ids, &outcomes, &opts);
+    if opts.verify_style && crate::stylecheck::summarize("reftest") > 0 {
+        return ExitCode::FAILURE;
+    }
+    code
 }
 
 /// Finds reftests under `dir` (relative to the WPT root), recursively.
@@ -811,7 +818,7 @@ impl Ctx {
         let xml = [".xht", ".xhtml", ".xml", ".svg"]
             .iter()
             .any(|e| lower.ends_with(e));
-        let (dom, document, doc_encoding) = if xml {
+        let (mut dom, document, doc_encoding) = if xml {
             let enc = encoding::bom(&bytes).unwrap_or(encoding_rs::UTF_8);
             let (text, _, _) = enc.decode(&bytes);
             let text = expand_xhtml_entities(&text);
@@ -1090,6 +1097,20 @@ impl Ctx {
         let mix = |c: f32| ch(c * a + (1.0 - a));
         let background = Color::rgba(mix(bg.r), mix(bg.g), mix(bg.b), 255);
         let image = CpuRenderer::deterministic().render(&list, WIDTH, HEIGHT, 1.0, background);
+        if crate::stylecheck::enabled() {
+            let mut fonts = painter.fonts.into_inner();
+            verify_page(
+                url,
+                &mut dom,
+                document,
+                &mut stylist,
+                device,
+                &container_sizes,
+                &images,
+                &ratio_only,
+                &mut fonts,
+            );
+        }
         Ok(Page {
             image: Arc::new(image),
             refs,
@@ -1276,6 +1297,69 @@ fn percent_decode(s: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// `--verify-style`: makes the page dynamic (removes and re-inserts
+/// elements, clears and restores classes; see
+/// [`crate::stylecheck::mutate_and_check`]), checking each incremental
+/// restyle and incremental layout against full ones.
+#[allow(clippy::too_many_arguments)]
+fn verify_page(
+    url: &str,
+    dom: &mut Dom,
+    document: NodeId,
+    stylist: &mut Stylist,
+    device: Device,
+    container_sizes: &HashMap<NodeId, (f32, f32)>,
+    images: &HashMap<NodeId, (Image, Size)>,
+    ratio_only: &HashMap<NodeId, f32>,
+    fonts: &mut FontContext,
+) {
+    let id = url
+        .strip_prefix(ORIGIN)
+        .unwrap_or(url)
+        .trim_start_matches('/');
+    let mut checker = crate::stylecheck::StyleChecker::new(stylist, device);
+    checker.set_container_sizes(container_sizes.clone());
+    let mut cache = rustomium_layout::LayoutCache::new();
+    let mut layouts = 0;
+    let mut reports: Vec<String> = Vec::new();
+    let mut lay = |dom: &Dom, styles: &rustomium_style::ComputedStyles, what: &str| {
+        let mut widgets = HashMap::new();
+        for n in dom.descendants(document) {
+            if let Some(w) = rustomium_forms::widget::widget_for(dom, n)
+                && let Some(es) = rustomium_style::computed::StyleLookup::element_styles(styles, n)
+            {
+                let m = rustomium_forms::widget::measure(dom, n, w, &es.primary, fonts);
+                widgets.insert(
+                    n,
+                    rustomium_layout::WidgetSize {
+                        size: Size::new(m.width, m.height),
+                        baseline: m.baseline,
+                    },
+                );
+            }
+        }
+        let sizes = ImageSizes(images, &widgets, ratio_only);
+        let options = LayoutOptions {
+            viewport: Size::new(WIDTH as f32, HEIGHT as f32),
+            intrinsic_sizes: Some(&sizes),
+        };
+        let incremental =
+            rustomium_layout::layout_incremental(dom, document, styles, fonts, options, &mut cache);
+        if what == "initial" {
+            return;
+        }
+        layouts += 1;
+        let full = rustomium_layout::layout_with_options(dom, document, styles, fonts, options);
+        if let Some(d) = rustomium_layout::first_difference(&incremental, &full, dom)
+            && reports.len() < 5
+        {
+            reports.push(format!("layout after {what}: {d}"));
+        }
+    };
+    crate::stylecheck::mutate_and_check(&mut checker, dom, document, &mut lay);
+    crate::stylecheck::record(id, &checker, layouts, reports);
 }
 
 struct ImageSizes<'a>(

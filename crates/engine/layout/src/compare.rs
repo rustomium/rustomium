@@ -223,7 +223,13 @@ fn text_difference(a: &TextFragment, b: &TextFragment, path: &[String]) -> Optio
         ));
     }
     if style_differs(&a.style, &b.style) {
-        return Some(at(path, "text computed values"));
+        return Some(at(
+            path,
+            &format!(
+                "text computed values ({})",
+                value_difference(&a.style, &b.style)
+            ),
+        ));
     }
     if a.decorations != b.decorations || a.metrics != b.metrics {
         return Some(at(path, "text decorations or metrics"));
