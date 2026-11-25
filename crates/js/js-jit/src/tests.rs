@@ -630,14 +630,95 @@ fn lazy_closure_prototypes_keep_their_semantics() {
     .0;
     assert_eq!(
         r,
-        "string [\"length\",\"name\",\"prototype\"];[\"length\",\"name\",\"prototype\",\"x\"];\
-         [\"length\",\"name\",\"prototype\",\"y\"];[\"length\",\"prototype\"];\
-         [\"length\",\"name\",\"prototype\"];[true,true,[\"constructor\"],true];\
+        "string [\"length\",\"name\",\"arguments\",\"caller\",\"prototype\"];\
+         [\"length\",\"name\",\"arguments\",\"caller\",\"prototype\",\"x\"];\
+         [\"length\",\"name\",\"arguments\",\"caller\",\"prototype\",\"y\"];\
+         [\"length\",\"arguments\",\"caller\",\"prototype\"];\
+         [\"length\",\"name\",\"arguments\",\"caller\",\"prototype\"];\
+         [true,true,[\"constructor\"],true];\
          [true,false,false];[true,true,false];[true,[],true];[true,true,true];\
-         [true,1,[\"length\",\"name\",\"prototype\"]];[[\"prototype\"],\"object\"];\
-         [true,\"object\"];[\"object\",[\"length\",\"name\",\"prototype\"]];\
-         [\"length\",\"name\",\"prototype\"];true;\"TypeError\";25260"
+         [true,1,[\"length\",\"name\",\"arguments\",\"caller\",\"prototype\"]];\
+         [[\"prototype\"],\"object\"];[true,\"object\"];\
+         [\"object\",[\"length\",\"name\",\"arguments\",\"caller\",\"prototype\"]];\
+         [\"length\",\"name\",\"arguments\",\"caller\",\"prototype\"];true;\"TypeError\";25860"
     );
+}
+
+#[test]
+fn sloppy_functions_have_caller_and_arguments() {
+    // Sloppy ordinary functions have own `arguments` and `caller` (null,
+    // non-writable, non-configurable, as in V8); strict functions, arrows,
+    // methods, classes, generators and async functions only inherit the
+    // throwing accessors of Function.prototype.
+    let r = check(
+        "var out = [];
+         function t(x) { out.push(JSON.stringify(x)); }
+         function own(f) { return [f.hasOwnProperty('caller'), f.hasOwnProperty('arguments')]; }
+         function thr(f) { try { f.caller; return 'no'; } catch (e) { return e.name; } }
+         function Agg() { var c = arguments.callee.caller; this.c = c; var a = Agg.arguments;
+                          this.a = [a.length, a[0], a.callee === Agg, Object.prototype.toString.call(a)]; }
+         var o = new Agg(5, 6); t([o.c, o.a, Agg.caller, Agg.arguments]);
+         function inner() { return inner.caller; }
+         function outer() { return inner(); }
+         function strictOuter() { 'use strict'; return inner(); }
+         function viaMap() { return inner(); }
+         t([outer() === outer, strictOuter(), inner(), [1].map(viaMap)[0] === viaMap]);
+         function rec(n) { if (n) return rec(n - 1); return [rec.arguments[0], rec.caller === rec]; }
+         t(rec(3));
+         // [[GetOwnProperty]] keeps reporting the stored null (invariants).
+         function h() { return [Object.getOwnPropertyDescriptor(h, 'arguments').value,
+                                Reflect.getOwnPropertyDescriptor(h, 'caller').value, h.arguments.length]; }
+         t((function () { return h(1); })());
+         function g(i) { return g.arguments[0] + (g.caller === sum ? 1000 : 0); }
+         function sum() { var s = 0; for (var i = 0; i < 100; i++) s += g(i); return s; }
+         t([sum(), g.arguments]);
+         t(Object.getOwnPropertyNames(function () {}));
+         var d = Object.getOwnPropertyDescriptor(function () {}, 'caller');
+         t([d.value, d.writable, d.enumerable, d.configurable, 'get' in d]);
+         d = Object.getOwnPropertyDescriptor(function () {}, 'arguments');
+         t([d.value, d.writable, d.enumerable, d.configurable]);
+         var f = function () {};
+         t([delete f.caller, f.caller,
+            (function () { 'use strict'; try { f.caller = 1; } catch (e) { return e.name; } })()]);
+         f.arguments = 5; t(f.arguments);
+         t(own(Function('return 1')));
+         t(own(function () { 'use strict'; }));
+         t(own(() => 1));
+         t(own({ m() {} }.m));
+         t(own(class {}));
+         t(own(function* () {}));
+         t(own(async function () {}));
+         t(own(function () {}.bind(null)));
+         t([thr(function () { 'use strict'; }), thr(() => 1), thr(class {}), thr({ m() {} }.m),
+            thr(function* () {}), thr(async function () {})]);
+         // An access site seeing pending and created functions.
+         var s = 0;
+         for (var i = 0; i < 100; i++) {
+           var h = function () {};
+           if (i % 3 == 0) h.prototype;
+           s += (h.caller === null) + (h.arguments === null) + Object.getOwnPropertyNames(h).length;
+         }
+         t(s);
+         out.join(';')",
+    )
+    .0;
+    assert_eq!(
+        r,
+        "string [null,[2,5,true,\"[object Arguments]\"],null,null];[true,null,null,true];[0,true];\
+         [null,null,1];[104950,null];\
+         [\"length\",\"name\",\"arguments\",\"caller\",\"prototype\"];\
+         [null,false,false,false,false];[null,false,false,false];\
+         [false,null,\"TypeError\"];null;[true,true];[false,false];[false,false];\
+         [false,false];[false,false];[false,false];[false,false];[false,false];\
+         [\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\"];700"
+    );
+    // Creating one keeps all three pending.
+    let mut vm = new_vm();
+    let realm = vm.realm;
+    match vm.eval_script_in("(function () {})", realm) {
+        Ok(Value::Object(o)) => assert!(vm.prototype_pending(o)),
+        _ => panic!("not a function"),
+    }
 }
 
 /// Installs `fullGC()`, `minorGC()` and `needsBarrier(o)` on the global

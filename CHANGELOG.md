@@ -32,6 +32,16 @@ libraries have their own changelogs and versions.
 - On Windows the window has a drop shadow while it is not maximized (as
   Chrome), so its edge no longer blends into what is behind it.
 
+### Fixed
+
+- Scripts reading `arguments.callee.caller`, `f.caller` or `f.arguments`
+  of a non-strict function no longer throw "'caller', 'callee', and
+  'arguments' properties may not be accessed": they get the running call's
+  arguments and caller, or `null`, as in Chrome (ansa.it's date code reads
+  `Agg.arguments.length`).
+- A crash ("already borrowed") when a script appended a medium-length
+  string built by concatenation to itself (`s + s`).
+
 ## [0.1.0-alpha.6] - 2026-11-25
 
 ### Added

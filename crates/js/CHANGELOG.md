@@ -25,6 +25,20 @@ First public pre-release.
   disabled a report costs one load. `Vm::function_origin` names a function and its script for
   traces, `Vm::has_pending_jobs` tells whether microtasks are queued.
 
+### Web compatibility
+
+- Sloppy-mode ordinary functions have own `arguments` and `caller` properties (non-writable,
+  non-enumerable, non-configurable data properties after `length` and `name` in key order), as
+  in V8, so `f.caller`, `f.arguments` and `arguments.callee.caller` no longer throw from
+  Function.prototype's %ThrowTypeError% accessors (pages such as ansa.it failed on this). While
+  `f` runs, `f.arguments` is an arguments object with the arguments of its innermost activation
+  and `f.caller` the calling function if that is sloppy too; otherwise both are `null` (a strict
+  caller is never revealed; `[[GetOwnProperty]]` keeps reporting `null`, so the invariants of
+  non-writable, non-configurable properties hold). Strict functions, arrows, methods, classes, generators and async
+  functions still have none (ECMAScript §17.1 allows the extension for sloppy functions only).
+  The properties are created lazily together with the pending `prototype`, and inline caches do
+  not cache them; 23 more test262 tests pass (`caller` feature, `arguments.callee.caller`).
+
 ### Performance
 
 The interpreter is about 3–4× faster than in the first import (`cargo xtask bench jsspeed`, oxjs:

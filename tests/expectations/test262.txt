@@ -243,27 +243,6 @@ test/built-ins/Atomics/waitAsync/waiterlist-block-indexedposition-wake.js
 test/built-ins/Atomics/waitAsync/waiterlist-block-indexedposition-wake.js (strict)
 test/built-ins/Atomics/waitAsync/was-woken-before-timeout.js
 test/built-ins/Atomics/waitAsync/was-woken-before-timeout.js (strict)
-test/built-ins/Function/15.3.5.4_2-12gs.js
-test/built-ins/Function/15.3.5.4_2-14gs.js
-test/built-ins/Function/15.3.5.4_2-75gs.js
-test/built-ins/Function/15.3.5.4_2-76gs.js
-test/built-ins/Function/15.3.5.4_2-77gs.js
-test/built-ins/Function/15.3.5.4_2-78gs.js
-test/built-ins/Function/15.3.5.4_2-79gs.js
-test/built-ins/Function/15.3.5.4_2-80gs.js
-test/built-ins/Function/15.3.5.4_2-81gs.js
-test/built-ins/Function/15.3.5.4_2-82gs.js
-test/built-ins/Function/15.3.5.4_2-83gs.js
-test/built-ins/Function/15.3.5.4_2-84gs.js
-test/built-ins/Function/15.3.5.4_2-85gs.js
-test/built-ins/Function/15.3.5.4_2-86gs.js
-test/built-ins/Function/15.3.5.4_2-87gs.js
-test/built-ins/Function/15.3.5.4_2-88gs.js
-test/built-ins/Function/15.3.5.4_2-89gs.js
-test/built-ins/Function/15.3.5.4_2-90gs.js
-test/built-ins/Function/15.3.5.4_2-91gs.js
-test/built-ins/Function/15.3.5.4_2-92gs.js
-test/built-ins/Function/15.3.5.4_2-93gs.js
 test/built-ins/Function/S15.3.2.1_A3_T1.js
 test/built-ins/Function/S15.3.2.1_A3_T1.js (strict)
 test/built-ins/Function/S15.3.2.1_A3_T3.js
@@ -632,8 +611,6 @@ test/intl402/Temporal/ZonedDateTime/prototype/equals/canonical-not-equal.js
 test/intl402/Temporal/ZonedDateTime/prototype/equals/canonical-not-equal.js (strict)
 test/intl402/Temporal/ZonedDateTime/prototype/toLocaleString/offset-time-zones.js
 test/intl402/Temporal/ZonedDateTime/prototype/toLocaleString/offset-time-zones.js (strict)
-test/language/arguments-object/10.6-13-a-2.js
-test/language/arguments-object/10.6-13-a-3.js
 test/language/destructuring/binding/keyed-destructuring-property-reference-target-evaluation-order-with-bindings.js
 test/language/eval-code/direct/arrow-fn-body-cntns-arguments-func-decl-arrow-func-declare-arguments-assign-incl-def-param-arrow-arguments.js
 test/language/eval-code/direct/arrow-fn-body-cntns-arguments-func-decl-arrow-func-declare-arguments-assign.js

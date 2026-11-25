@@ -176,6 +176,8 @@ pub(crate) struct CommonKeys {
     pub name: PropertyKey,
     pub prototype: PropertyKey,
     pub constructor: PropertyKey,
+    pub caller: PropertyKey,
+    pub arguments: PropertyKey,
     pub value: PropertyKey,
     pub done: PropertyKey,
 }
@@ -187,6 +189,8 @@ impl Default for CommonKeys {
             name: PropertyKey::from_static("name"),
             prototype: PropertyKey::from_static("prototype"),
             constructor: PropertyKey::from_static("constructor"),
+            caller: PropertyKey::from_static("caller"),
+            arguments: PropertyKey::from_static("arguments"),
             value: PropertyKey::from_static("value"),
             done: PropertyKey::from_static("done"),
         }
@@ -224,6 +228,13 @@ pub struct Vm {
     /// properties `(length, name)` like a plain closure, but a distinct
     /// shape (see `Vm::proto_pending`). `ShapeId::MAX` until created.
     pub(crate) lazy_proto_shape: ShapeId,
+    /// Like `lazy_proto_shape`, for sloppy ordinary functions, whose own
+    /// `arguments` and `caller` properties are pending too (see
+    /// `Vm::proto_pending`). `ShapeId::MAX` until created.
+    pub(crate) lazy_sloppy_shape: ShapeId,
+    /// Shapes of materialized sloppy functions: `(length, name,
+    /// arguments)`, `(.., caller)` and `(.., prototype)`.
+    pub(crate) sloppy_shapes: (ShapeId, ShapeId, ShapeId),
     /// Shapes of unmapped / mapped arguments objects (learned from the
     /// first one created).
     pub(crate) arguments_shapes: [Option<ShapeId>; 2],
@@ -364,6 +375,8 @@ impl Vm {
             keys: CommonKeys::default(),
             closure_shapes: None,
             lazy_proto_shape: ShapeId::MAX,
+            lazy_sloppy_shape: ShapeId::MAX,
+            sloppy_shapes: (ShapeId::MAX, ShapeId::MAX, ShapeId::MAX),
             arguments_shapes: [None; 2],
             iter_result_shape: None,
             mega: Vec::new(),

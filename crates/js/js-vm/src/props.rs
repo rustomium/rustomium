@@ -551,11 +551,14 @@ impl Vm {
                 _ => {}
             }
             if self.proto_pending_key(cur, key) {
-                return Ok(Value::Object(self.materialize_proto(cur)));
+                let p = self.materialize_proto(cur);
+                if *key == self.keys.prototype {
+                    return Ok(Value::Object(p));
+                }
             }
             if let Some(desc) = self.ordinary_get_own(cur, key) {
                 if let Some(v) = desc.value {
-                    return Ok(v);
+                    return Ok(self.sloppy_function_property(cur, key).unwrap_or(v));
                 }
                 return match desc.get {
                     Some(Value::Object(g)) => {
@@ -713,6 +716,7 @@ impl Vm {
             if self.proto_pending_key(cur, &key) {
                 if let Value::Object(r) = receiver
                     && *r == cur
+                    && key == self.keys.prototype
                 {
                     // The pending property is a writable data property:
                     // create it with the new value directly.

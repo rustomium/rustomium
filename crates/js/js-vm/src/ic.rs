@@ -564,6 +564,9 @@ impl Vm {
             return;
         };
         if let Some((slot, a)) = ob.props.shaped_slot(&self.shapes, key) {
+            if self.dynamic_function_key(&ob.kind, key) {
+                return;
+            }
             let k = if a & attrs::ACCESSOR == 0 {
                 kind::OWN_DATA
             } else {
@@ -596,6 +599,9 @@ impl Vm {
             shapes[depth] = ps;
             depth += 1;
             if let Some((slot, a)) = po.props.shaped_slot(&self.shapes, key) {
+                if self.dynamic_function_key(&po.kind, key) {
+                    return;
+                }
                 let k = if a & attrs::ACCESSOR == 0 {
                     kind::PROTO_DATA
                 } else {

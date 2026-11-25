@@ -239,8 +239,13 @@ impl Vm {
                 return Ok(self.materialize_proto(ctor));
             }
             let ob = self.obj(ctor);
-            if ob.props.shape() == Some(ctor_shape)
-                && let Some(Value::Object(p)) = ob.props.slot_value(2)
+            let slot = match ob.props.shape() {
+                Some(s) if s == ctor_shape => Some(2),
+                Some(s) if s == self.sloppy_shapes.2 => Some(4),
+                _ => None,
+            };
+            if let Some(slot) = slot
+                && let Some(Value::Object(p)) = ob.props.slot_value(slot)
             {
                 return Ok(*p);
             }
@@ -316,8 +321,10 @@ impl Vm {
             );
         let (plain_shape, _, _) = self.closure_shapes();
         // Functions with a `prototype` property get it on first use (see
-        // `proto_pending`): most never use it.
+        // `proto_pending`): most never use it. So do the `arguments` and
+        // `caller` properties of sloppy ordinary functions.
         let with_proto = gen_proto.is_some() || is_ctor;
+        let sloppy = is_sloppy_function(&code);
         let slots = vec![
             Slot::Data(Value::Number(f64::from(length))),
             Slot::Data(Value::String(name)),
@@ -335,7 +342,9 @@ impl Vm {
             })),
         );
         obj.props = PropertyMap::from_shape(
-            if with_proto {
+            if sloppy {
+                self.lazy_sloppy_shape
+            } else if with_proto {
                 self.lazy_proto_shape
             } else {
                 plain_shape
@@ -362,9 +371,19 @@ impl Vm {
     /// these paths ran, and the pending shape has no transitions (stores
     /// that add properties materialize first), so cached accesses of other
     /// keys on pending closures are correct as they are.
+    ///
+    /// Sloppy ordinary functions (not strict, not arrows, methods, classes,
+    /// generators or async) have the pending shape `lazy_sloppy_shape`
+    /// instead: besides `prototype`, they get the non-writable,
+    /// non-configurable own data properties `arguments` and `caller` (value
+    /// null) that web pages expect of them (as in V8 and SpiderMonkey; an
+    /// extension ECMAScript allows for sloppy functions only, §17.1). The
+    /// lookup of either key materializes all three, in the order `length`,
+    /// `name`, `arguments`, `caller`, `prototype`.
     #[inline]
     pub(crate) fn proto_pending(&self, o: ObjRef) -> bool {
-        self.obj(o).props.shape() == Some(self.lazy_proto_shape)
+        let s = self.obj(o).props.shape();
+        s == Some(self.lazy_proto_shape) || s == Some(self.lazy_sloppy_shape)
     }
 
     /// Whether the `prototype` object of closure `f` has not been created
@@ -377,7 +396,14 @@ impl Vm {
     /// `prototype`.
     #[inline]
     pub(crate) fn proto_pending_key(&self, o: ObjRef, key: &PropertyKey) -> bool {
-        self.proto_pending(o) && *key == self.keys.prototype
+        let s = self.obj(o).props.shape();
+        if s == Some(self.lazy_proto_shape) {
+            *key == self.keys.prototype
+        } else if s == Some(self.lazy_sloppy_shape) {
+            *key == self.keys.prototype || *key == self.keys.caller || *key == self.keys.arguments
+        } else {
+            false
+        }
     }
 
     /// Creates the pending `prototype` property of closure `f` (see
@@ -418,10 +444,64 @@ impl Vm {
             }
         };
         let lazy = self.lazy_proto_shape;
-        self.obj_mut(f)
-            .props
-            .push_shaped(lazy, ctor_shape, Slot::Data(v.clone()));
+        let lazy_sloppy = self.lazy_sloppy_shape;
+        let (args_shape, caller_shape, sloppy_shape) = self.sloppy_shapes;
+        let props = &mut self.obj_mut(f).props;
+        if !props.push_shaped(lazy, ctor_shape, Slot::Data(v.clone()))
+            && props.push_shaped(lazy_sloppy, args_shape, Slot::Data(Value::Null))
+        {
+            props.push_shaped(args_shape, caller_shape, Slot::Data(Value::Null));
+            props.push_shaped(caller_shape, sloppy_shape, Slot::Data(v.clone()));
+        }
         v
+    }
+
+    /// The current value of the own `caller` or `arguments` property of
+    /// sloppy function `f` (see [`Vm::proto_pending`]), `None` for other
+    /// objects and keys. While `f` runs, `f.arguments` is a new arguments
+    /// object with the arguments of its innermost activation and
+    /// `f.caller` the function that called it, if that is a sloppy
+    /// function too (never a strict one, ECMAScript §17.1); `null`
+    /// otherwise, as in V8. Only `[[Get]]` sees these values:
+    /// `[[GetOwnProperty]]` reports the properties' stored `null`, keeping
+    /// the invariant that a non-writable, non-configurable data property
+    /// never changes its value (test262
+    /// `built-ins/Object/internals/DefineOwnProperty/consistent-value-*`).
+    /// Inline caches do not cache these properties (see
+    /// `Vm::dynamic_function_key`).
+    pub(crate) fn sloppy_function_property(
+        &mut self,
+        f: ObjRef,
+        key: &PropertyKey,
+    ) -> Option<Value> {
+        match &self.obj(f).kind {
+            ObjectKind::Function(fd) if is_sloppy_function(&fd.code) => {}
+            _ => return None,
+        }
+        let is_args = *key == self.keys.arguments;
+        if !is_args && *key != self.keys.caller {
+            return None;
+        }
+        let Some(fi) = self.frames.iter().rposition(|fr| fr.func == Some(f)) else {
+            return Some(Value::Null);
+        };
+        if is_args {
+            let o = self.create_arguments_object(fi, None);
+            self.define_value(o, "callee", Value::Object(f), attrs::WC);
+            return Some(Value::Object(o));
+        }
+        let caller = fi
+            .checked_sub(1)
+            .and_then(|i| self.frames[i].func)
+            .filter(|&g| matches!(&self.obj(g).kind, ObjectKind::Function(fd) if !fd.code.strict));
+        Some(caller.map_or(Value::Null, Value::Object))
+    }
+
+    /// Whether loads of `key` from an object of `kind` must not be cached:
+    /// the `caller` and `arguments` of functions change while they run.
+    pub(crate) fn dynamic_function_key(&self, kind: &ObjectKind, key: &PropertyKey) -> bool {
+        matches!(kind, ObjectKind::Function(fd) if is_sloppy_function(&fd.code))
+            && (*key == self.keys.caller || *key == self.keys.arguments)
     }
 
     /// Creates the pending `prototype` object of closure `f` (see
@@ -449,6 +529,13 @@ impl Vm {
         let s = (plain, ctor, proto);
         self.closure_shapes = Some(s);
         self.lazy_proto_shape = self.shapes.fork(plain);
+        self.lazy_sloppy_shape = self.shapes.fork(plain);
+        let args = self.shapes.transition_to(plain, &k.arguments, 0);
+        let caller = self.shapes.transition_to(args, &k.caller, 0);
+        let sloppy = self
+            .shapes
+            .transition_to(caller, &k.prototype, attrs::WRITABLE);
+        self.sloppy_shapes = (args, caller, sloppy);
         s
     }
 
@@ -1058,4 +1145,15 @@ fn add_private_method(list: &mut Vec<(Symbol, PrivateElement)>, name: Symbol, el
         return;
     }
     list.push((name, el));
+}
+
+/// Whether functions of `code` are sloppy ordinary functions: not strict,
+/// not arrows, methods, classes, generators or async functions. They have
+/// own `arguments` and `caller` properties (see [`Vm::proto_pending`]).
+fn is_sloppy_function(code: &CodeBlock) -> bool {
+    code.kind == CodeKind::Normal
+        && code.is_constructor
+        && !code.strict
+        && !code.is_generator
+        && !code.is_async
 }

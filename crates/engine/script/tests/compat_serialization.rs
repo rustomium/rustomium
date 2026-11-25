@@ -67,3 +67,40 @@ fn probed_interfaces() {
         ]
     );
 }
+
+/// Ad scripts (ansa.it) read `arguments.callee.caller` and `f.caller` /
+/// `f.arguments` of sloppy functions (the running activation's arguments
+/// and caller, or null, as in Chrome), not the %ThrowTypeError% of
+/// Function.prototype (strict functions keep it).
+#[test]
+fn sloppy_function_caller_and_arguments() {
+    let mut page = Page::new(PageOptions {
+        url: "https://site.test/".into(),
+        ..PageOptions::default()
+    });
+    page.feed(
+        r#"<!doctype html><body><script>
+    function Agg() {
+      this.length = Agg.arguments.length;
+      for (var i = 0; i < this.length; i++) this[i + 1] = Agg.arguments[i];
+      this.c = arguments.callee.caller;
+    }
+    var gg = new Agg();
+    var mm = new Agg('a', 'b');
+    function make() { return new Agg(); }
+    console.log(gg.length, mm.length, mm[2], gg.c, make().c === make, Agg.caller, Agg.arguments,
+      Object.getOwnPropertyNames(Agg).join());
+    try { (function () { 'use strict'; }).caller; } catch (e) { console.log(e.name); }
+    </script>"#,
+    );
+    page.finish();
+    page.run_virtual(10.0);
+    let out: Vec<String> = page.take_console().into_iter().map(|m| m.text).collect();
+    assert_eq!(
+        out,
+        [
+            "0 2 b null true null null length,name,arguments,caller,prototype",
+            "TypeError"
+        ]
+    );
+}
