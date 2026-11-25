@@ -33,7 +33,8 @@ use oxide_js_bytecode::code::InlineCache;
 use oxide_js_vm::Vm;
 use oxide_js_vm::ic::{self, FLAG_LENGTH};
 use oxide_js_vm::jit::{
-    CELL_OBJECT, ELEMENTS_DENSE, ENTER_BASE, JitLayout, NAMED_SHAPED, SLOT_DATA,
+    CELL_OBJECT, ELEMENTS_DENSE, ENTER_BASE, JitCallOp, JitLayout, NAMED_SHAPED, RETURN_BIT,
+    SLOT_DATA,
 };
 use oxide_js_vm::object::kind_tags;
 use oxide_js_vm::shape::Slot;
@@ -64,6 +65,9 @@ pub(crate) struct Ctx {
     vm: *mut Vm,
     /// The backend running this code (to find callees' compiled code).
     jit: *const Jit,
+    /// The lowest native stack address compiled code calls compiled code
+    /// directly at (see `Vm::jit_native_stack_floor`).
+    stack_floor: usize,
     panic: Option<Box<dyn Any + Send>>,
 }
 
@@ -75,6 +79,7 @@ pub(crate) const OFF_ACC: i32 = offset_of!(Ctx, acc) as i32;
 pub(crate) const OFF_BUDGET: i32 = offset_of!(Ctx, budget) as i32;
 pub(crate) const OFF_THIS: i32 = offset_of!(Ctx, this) as i32;
 pub(crate) const OFF_VM: i32 = offset_of!(Ctx, vm) as i32;
+pub(crate) const OFF_STACK_FLOOR: i32 = offset_of!(Ctx, stack_floor) as i32;
 
 /// Signature of compiled code: `(ctx, pc) -> exit code`.
 type Entry = unsafe extern "C" fn(*mut Ctx, u32) -> i64;
@@ -86,7 +91,7 @@ pub(crate) struct Helpers {
     pub(crate) exec: i64,
     /// [`h_exec_light`]: as `exec`, for some instructions.
     pub(crate) exec_light: i64,
-    /// [`h_call`]: as `exec`, for `Call`.
+    /// [`h_call`]: `(ctx, call site) -> next pc or exit code`, for `Call`.
     pub(crate) call: i64,
     /// [`h_safepoint`]: `(ctx, pc) -> 0 or exit code`.
     pub(crate) safepoint: i64,
@@ -94,6 +99,11 @@ pub(crate) struct Helpers {
     pub(crate) truthy: i64,
     /// [`h_drop`]: `(value ptr)`.
     pub(crate) drop: i64,
+    /// [`h_clone_raw`]: `(dst ptr, src ptr)`.
+    pub(crate) clone_raw: i64,
+    /// [`h_finish`]: `(ctx, call site, depth, exit code) -> next pc or
+    /// exit code`.
+    pub(crate) finish: i64,
     /// [`h_assign`]: `(dst ptr, src ptr)`.
     pub(crate) assign: i64,
     /// [`h_strict_eq`]: `(ptr, ptr) -> 0 / 1`.
@@ -136,6 +146,8 @@ impl Helpers {
             safepoint: h_safepoint as *const () as i64,
             truthy: h_truthy as *const () as i64,
             drop: h_drop as *const () as i64,
+            clone_raw: h_clone_raw as *const () as i64,
+            finish: h_finish as *const () as i64,
             assign: h_assign as *const () as i64,
             strict_eq: h_strict_eq as *const () as i64,
             get_named_fast: h_get_named_fast as *const () as i64,
@@ -179,6 +191,7 @@ pub(crate) fn run(jit: &Jit, code: *const u8, vm: &mut Vm, pc: u32) -> i64 {
         quantum,
         vm: null_mut(),
         jit,
+        stack_floor: vm.jit_native_stack_floor(),
         panic: None,
     };
     refresh(&mut ctx, vm);
@@ -259,7 +272,7 @@ unsafe fn with_vm_light(ctx: *mut Ctx, f: impl FnOnce(&mut Vm) -> i64) -> i64 {
 /// [`with_vm`] for a helper of instruction `pc` that may push a frame:
 /// when the VM asks for it ([`ENTER_BASE`]), runs the callee's compiled
 /// code directly with the same context block (the budget continues) and
-/// finishes the call with [`Vm::jit_return`].
+/// finishes the call (see [`finish_call`]).
 ///
 /// # Safety
 ///
@@ -272,13 +285,29 @@ unsafe fn vm_call(ctx: *mut Ctx, pc: u32, f: impl FnOnce(&mut Vm) -> i64) -> i64
     }
     let func = (ENTER_BASE - r) as u32;
     // SAFETY: the context block is live (see above) and no reference into
-    // it or to the VM is held while these short borrows exist.
-    let (jit, depth) = unsafe { (&*(*ctx).jit, (*(*ctx).vm).jit_depth()) };
-    let Some(code) = jit.entry(func) else {
-        // Not reachable (the VM only names functions of the running
-        // backend); the interpreter can run the callee anyway.
-        return oxide_js_vm::jit::EXIT_FRAMES;
+    // it is held while this short borrow exists.
+    let jit = unsafe { &*(*ctx).jit };
+    // SAFETY: as for `with_vm`.
+    unsafe { enter_callee(ctx, pc, jit.entry(func)) }
+}
+
+/// Runs the compiled code `entry` of the frame a call instruction at `pc`
+/// just pushed (the top frame, which the context block points at) and
+/// finishes the call; with `None` (its machine code is not ready), runs the
+/// frame in a nested interpreter loop instead.
+///
+/// # Safety
+///
+/// As for [`with_vm`]; `entry` must be a finalized entry of the running
+/// backend compiled from the top frame's code block.
+unsafe fn enter_callee(ctx: *mut Ctx, pc: u32, entry: Option<*const u8>) -> i64 {
+    let Some(code) = entry else {
+        // SAFETY: forwarded from the caller.
+        return unsafe { with_vm(ctx, Vm::jit_run_top_nested) };
     };
+    // SAFETY: the context block is live and no reference into it or to
+    // the VM is held while this short borrow exists.
+    let depth = unsafe { (*(*ctx).vm).jit_depth() };
     // SAFETY: `code` is a finalized entry of the running backend, compiled
     // from the code of the frame just pushed (the top frame, which the
     // context block points at after `with_vm`); see `run`.
@@ -286,11 +315,193 @@ unsafe fn vm_call(ctx: *mut Ctx, pc: u32, f: impl FnOnce(&mut Vm) -> i64) -> i64
         let entry = std::mem::transmute::<*const u8, Entry>(code);
         entry(ctx, 0)
     };
+    // SAFETY: forwarded from the caller.
+    unsafe { finish_call(ctx, depth, pc, r) }
+}
+
+/// Finishes a direct call: the callee's compiled code (whose frame was the
+/// top one, `depth` frames deep) returned `r`. A return (the common case)
+/// pops the callee's frame without any other VM work; everything else goes
+/// through [`Vm::jit_return`].
+///
+/// # Safety
+///
+/// As for [`with_vm`].
+unsafe fn finish_call(ctx: *mut Ctx, depth: usize, pc: u32, r: i64) -> i64 {
     if r == EXIT_PANIC {
         return r;
     }
+    if r >= 0 && r & RETURN_BIT != 0 {
+        // SAFETY: as for `with_vm_light`; the pop drops values (no
+        // JavaScript runs) and shrinks the stacks, so the frame pointers
+        // are refreshed (the budget lives in the context block throughout).
+        unsafe {
+            let done = with_vm_light(ctx, |vm| {
+                if vm.jit_depth() != depth {
+                    return 0;
+                }
+                vm.jit_pop_return();
+                1
+            });
+            if done == 1 {
+                refresh(&mut *ctx, &mut *(*ctx).vm);
+                return i64::from(pc) + 1;
+            }
+            if done == EXIT_PANIC {
+                return EXIT_PANIC;
+            }
+        }
+    }
     // SAFETY: as for `with_vm`.
     unsafe { with_vm(ctx, |vm| vm.jit_return(depth, pc, r)) }
+}
+
+/// Words of a frame template in a [`CallSite`] (frame records are smaller,
+/// see [`probe`]).
+pub(crate) const TEMPLATE_WORDS: usize = 32;
+
+/// A call site of compiled code: the instruction's operands, the compiled
+/// entry of the callee it called last (the cache of [`h_call`]) and, once
+/// such a callee was called, a template of the callee's frame record:
+/// compiled code then pushes and pops the frames of calls of the same
+/// callee code itself (see `codegen::calls` and
+/// [`oxide_js_vm::jit::JitFrameLayout`]). The backend keeps the sites
+/// alive as long as the code (compiled code embeds their addresses); only
+/// the thread running the code uses them.
+#[derive(Debug)]
+#[repr(C)]
+pub(crate) struct CallSite {
+    /// 1 when the template below is valid.
+    ready: std::cell::Cell<u64>,
+    /// The callee's compiled entry (valid with `ready`).
+    entry: std::cell::Cell<*const u8>,
+    /// The callee code's register count.
+    num_regs: std::cell::Cell<u64>,
+    /// 1: `this` is passed as is; 0: sloppy (see
+    /// `Vm::jit_template_this_mode`).
+    this_mode: std::cell::Cell<u64>,
+    /// The handle of the callee realm's global `this` (sloppy callees).
+    global_this: std::cell::Cell<u64>,
+    /// The backend's function index of the cached entry (`u32::MAX`: none).
+    func: std::cell::Cell<u32>,
+    pub(crate) op: JitCallOp,
+    template: [std::cell::Cell<u64>; TEMPLATE_WORDS],
+}
+
+/// Field offsets of [`CallSite`] for the code generator.
+pub(crate) const SITE_READY: i32 = offset_of!(CallSite, ready) as i32;
+pub(crate) const SITE_ENTRY: i32 = offset_of!(CallSite, entry) as i32;
+pub(crate) const SITE_NUM_REGS: i32 = offset_of!(CallSite, num_regs) as i32;
+pub(crate) const SITE_THIS_MODE: i32 = offset_of!(CallSite, this_mode) as i32;
+pub(crate) const SITE_GLOBAL_THIS: i32 = offset_of!(CallSite, global_this) as i32;
+pub(crate) const SITE_TEMPLATE: i32 = offset_of!(CallSite, template) as i32;
+
+impl CallSite {
+    pub(crate) fn new(op: JitCallOp) -> CallSite {
+        CallSite {
+            ready: std::cell::Cell::new(0),
+            entry: std::cell::Cell::new(std::ptr::null()),
+            num_regs: std::cell::Cell::new(0),
+            this_mode: std::cell::Cell::new(0),
+            global_this: std::cell::Cell::new(0),
+            func: std::cell::Cell::new(u32::MAX),
+            op,
+            template: std::array::from_fn(|_| std::cell::Cell::new(0)),
+        }
+    }
+
+    /// Records the top frame (just pushed for this site's call of a callee
+    /// with compiled entry `entry`) as the site's frame template, if the VM
+    /// allows it.
+    ///
+    /// # Safety
+    ///
+    /// `ctx` must be the context block of a live [`run`] whose backend has
+    /// the checked layout `o`; no mutable reference to the VM may be live.
+    unsafe fn capture(&self, ctx: *mut Ctx, o: &ObjLayout, entry: *const u8) {
+        let f = &o.f;
+        // SAFETY: as documented; the frame and value vectors are read in
+        // place through the VM's offsets and the measured `Vec` layout, and
+        // the top frame exists (it was just pushed).
+        unsafe {
+            let vm = &*(*ctx).vm;
+            let Some((strict, global_this)) = vm.jit_template_this_mode() else {
+                return;
+            };
+            let base = std::ptr::from_ref(vm).cast::<u8>();
+            let frames = base.add(f.frames);
+            let fptr = frames.add(o.vec_ptr as usize).cast::<*const u8>().read();
+            let flen = frames.add(o.vec_len as usize).cast::<usize>().read();
+            let stack = base.add(f.stack);
+            let slen = stack.add(o.vec_len as usize).cast::<usize>().read();
+            let top = fptr.add((flen - 1) * f.frame_size);
+            let regs = top.add(f.frame_regs).cast::<usize>().read();
+            for (i, w) in self.template.iter().enumerate().take(f.frame_size / 8) {
+                w.set(top.add(i * 8).cast::<u64>().read_unaligned());
+            }
+            self.entry.set(entry);
+            self.num_regs.set((slen - regs) as u64);
+            self.this_mode.set(u64::from(strict));
+            self.global_this.set(global_this);
+            self.ready.set(1);
+        }
+    }
+}
+
+/// `Call` through call site `site` ([`Vm::jit_call_op`]) when compiled
+/// code could not push the frame itself: a callee compiled by this backend
+/// runs directly, its entry taken from the site's cache (guarded by the
+/// function index), and its frame becomes the site's template.
+extern "C" fn h_call(ctx: *mut Ctx, site: *const CallSite) -> i64 {
+    // SAFETY: only called by compiled code, with its context block and one
+    // of its call sites (alive as long as the code, only used on this
+    // thread).
+    unsafe {
+        let site = &*site;
+        let pc = site.op.pc;
+        let r = with_vm(ctx, |vm| vm.jit_call_op(&site.op));
+        if r > ENTER_BASE {
+            return r;
+        }
+        let func = (ENTER_BASE - r) as u32;
+        let jit = &*(*ctx).jit;
+        let entry = if site.func.get() == func {
+            Some(site.entry.get())
+        } else {
+            // Installs finished background compilations (the VM's fast
+            // path does not ask the backend whether the callee is ready).
+            if jit.entry(func).is_none() {
+                let _ = crate::JitBackend::ready(jit, func);
+            }
+            let e = jit.entry(func);
+            if let Some(e) = e {
+                site.func.set(func);
+                site.entry.set(e);
+            }
+            e
+        };
+        if let (Some(e), Some(o)) = (entry, jit.layout()) {
+            site.capture(ctx, &o, e);
+        }
+        enter_callee(ctx, pc, entry)
+    }
+}
+
+/// Finishes a call that compiled code pushed itself (see `codegen::calls`)
+/// when the callee did not simply return: [`finish_call`].
+extern "C" fn h_finish(ctx: *mut Ctx, site: *const CallSite, depth: u64, r: i64) -> i64 {
+    // SAFETY: only called by compiled code, with its context block and one
+    // of its call sites.
+    unsafe { finish_call(ctx, depth as usize, (*site).op.pc, r) }
+}
+
+/// `ptr::write(dst, (*src).clone())`: copies an argument into the value
+/// stack's spare capacity (compiled code pushing a frame).
+extern "C" fn h_clone_raw(dst: *mut Value, src: *const Value) {
+    // SAFETY: compiled code passes a valid value at `src` and the address
+    // of uninitialized spare capacity of the value stack at `dst` (it
+    // becomes part of the stack once compiled code sets its length).
+    unsafe { dst.write((*src).clone()) };
 }
 
 /// Executes instruction `pc` in the VM ([`Vm::jit_exec`]).
@@ -439,12 +650,6 @@ extern "C" fn h_sta_env(
     }
 }
 
-/// `Call` ([`Vm::jit_call`]): may run the callee's compiled code nested.
-extern "C" fn h_call(ctx: *mut Ctx, pc: u32) -> i64 {
-    // SAFETY: only called by compiled code, with its context block.
-    unsafe { vm_call(ctx, pc, |vm| vm.jit_call(pc)) }
-}
-
 /// A safepoint at a loop back-edge to `pc` ([`Vm::jit_safepoint`]):
 /// returns 0 or an exit code.
 extern "C" fn h_safepoint(ctx: *mut Ctx, pc: u32) -> i64 {
@@ -559,6 +764,10 @@ pub(crate) struct ObjLayout {
     /// Offsets of a `Some`'s handle index and generation (`u32`s).
     pub(crate) opt_index: i32,
     pub(crate) opt_generation: i32,
+    /// Offset of a `Vec`'s capacity.
+    pub(crate) vec_cap: i32,
+    /// The frame stack layout (calls in compiled code).
+    pub(crate) f: oxide_js_vm::jit::JitFrameLayout,
 }
 
 /// The `usize`-sized words of `v`.
@@ -601,6 +810,27 @@ pub(crate) fn probe(vm: &Vm) -> Option<ObjLayout> {
     if vec_offsets(&b)? != (vec_ptr, vec_len) {
         return None;
     }
+    // Frame records (`Vec<[u64; 15]>` stands in for them: `Vec`'s layout
+    // does not depend on the element type).
+    let mut c: Vec<[u64; 15]> = Vec::with_capacity(7);
+    c.extend([[0; 15]; 3]);
+    if vec_offsets(&c)? != (vec_ptr, vec_len) {
+        return None;
+    }
+    let vec_cap = (0..3)
+        .map(|i| i * 8)
+        .find(|&w| w != vec_ptr && w != vec_len)?;
+    if words(&c)[vec_cap as usize / 8] != c.capacity() {
+        return None;
+    }
+    let f = vm.jit_frame_layout();
+    if f.frame_size > TEMPLATE_WORDS * 8
+        || !f.frame_size.is_multiple_of(8)
+        || f.kind_box != 8
+        || !rc_ok()
+    {
+        return None;
+    }
     // `Option<ObjRef>`: three `u32`s, the handle's index and generation
     // and a discriminant word.
     if std::mem::size_of::<Option<ObjRef>>() != 12 {
@@ -632,8 +862,32 @@ pub(crate) fn probe(vm: &Vm) -> Option<ObjLayout> {
         opt_some,
         opt_index: (index * 4) as i32,
         opt_generation: (generation * 4) as i32,
+        vec_cap,
+        f,
     };
     check(vm, &layout).then_some(layout)
+}
+
+/// Whether an `Rc`'s strong count is the first word of what it points to
+/// (compiled code increments and decrements frame records' code counts,
+/// see [`oxide_js_vm::jit::JitFrameLayout`]).
+fn rc_ok() -> bool {
+    use std::rc::Rc;
+    if std::mem::size_of::<Rc<[u64; 4]>>() != 8 {
+        return false;
+    }
+    let a = Rc::new([7u64; 4]);
+    // SAFETY: an `Rc` is one non-null pointer (checked by size); reading it
+    // as a `usize` copies that pointer.
+    let p = unsafe { std::mem::transmute_copy::<Rc<[u64; 4]>, usize>(&a) } as *const usize;
+    // SAFETY: the pointer refers to the live allocation of `a`, whose
+    // first word is initialized (the strong count, as checked).
+    let count = || unsafe { p.read() };
+    let one = count() == 1;
+    let b = a.clone();
+    let two = count() == 2;
+    drop(b);
+    one && two && count() == 1
 }
 
 /// Reads the global object's prototype in place, the way compiled code

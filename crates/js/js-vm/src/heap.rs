@@ -32,10 +32,14 @@ pub struct DeclEnv {
 }
 
 /// Environment record kinds ([§9.1](https://tc39.es/ecma262/#sec-environment-records)).
+///
+/// The layout is defined (`repr(u8)`) for the baseline JIT, which reads
+/// declarative environments in place (see [`crate::jit::JitIcLayout`]).
 #[derive(Debug)]
+#[repr(u8)]
 pub enum EnvKind {
     /// Declarative (function, block, module, eval…).
-    Decl(DeclEnv),
+    Decl(DeclEnv) = 0,
     /// Object environment (`with`).
     Object(ObjRef),
     /// The realm's global environment.

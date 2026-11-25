@@ -290,7 +290,8 @@ struct Dict {
     entries: Vec<Option<(PropertyKey, u8, Slot)>>,
     index: HashMap<PropertyKey, usize>,
     /// Changes whenever entry positions change (inline caches keep
-    /// positions).
+    /// positions), and when an entry is removed or changes its attributes
+    /// or kind (compiled code reads an entry guarded by the epoch alone).
     epoch: u32,
 }
 
@@ -410,6 +411,32 @@ impl PropertyMap {
 /// Offsets within [`PropertyMap`] for the baseline JIT (see
 /// [`crate::jit::JitLayout`]): `(named, shape, shaped slots, elements,
 /// dense elements)`, the last ones relative to their enums.
+/// Offsets for the baseline JIT's global-variable fast path within a
+/// dictionary: `(entries, epoch, entry size, slot within an entry, attributes
+/// within an entry)`; the dictionary is boxed at offset 8 of dictionary
+/// storage (`repr(u8)`).
+pub(crate) fn jit_dict_offsets() -> (usize, usize, usize, usize, usize) {
+    let e: Option<(PropertyKey, u8, Slot)> = Some((
+        PropertyKey::Index(0),
+        attrs::WEC,
+        Slot::Data(Value::Undefined),
+    ));
+    let (slot, a) = match &e {
+        Some((_, a, s)) => (
+            std::ptr::from_ref(s) as usize - std::ptr::from_ref(&e) as usize,
+            std::ptr::from_ref(a) as usize - std::ptr::from_ref(&e) as usize,
+        ),
+        None => (0, 0),
+    };
+    (
+        std::mem::offset_of!(Dict, entries),
+        std::mem::offset_of!(Dict, epoch),
+        std::mem::size_of::<Option<(PropertyKey, u8, Slot)>>(),
+        slot,
+        a,
+    )
+}
+
 pub(crate) fn jit_offsets() -> (usize, usize, usize, usize, usize) {
     let named = Named::Shaped {
         shape: 0,
@@ -555,7 +582,17 @@ impl PropertyMap {
                 self.set(shapes, key, a, slot);
             }
             Named::Dict(d) => match d.index.get(&key) {
-                Some(&i) => d.entries[i] = Some((key, a, slot)),
+                Some(&i) => {
+                    // Compiled code reads cached entries guarded by the
+                    // epoch only: a change of attributes or of the kind
+                    // of slot invalidates them.
+                    let same = matches!(&d.entries[i], Some((_, old, Slot::Data(_)))
+                        if *old == a && matches!(slot, Slot::Data(_)));
+                    if !same {
+                        d.epoch = d.epoch.wrapping_add(1);
+                    }
+                    d.entries[i] = Some((key, a, slot));
+                }
                 None => {
                     d.index.insert(key.clone(), d.entries.len());
                     d.entries.push(Some((key, a, slot)));
@@ -634,6 +671,9 @@ impl PropertyMap {
             && let Some(i) = d.index.remove(key)
         {
             d.entries[i] = None;
+            // Cached positions stay valid, but compiled code relies on the
+            // epoch alone (see `set`).
+            d.epoch = d.epoch.wrapping_add(1);
             d.compact();
         }
     }

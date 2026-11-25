@@ -796,3 +796,148 @@ fn compiled_code_under_generational_stress() {
     assert_eq!(eval(&mut vm, src), expected);
     assert!(vm.heap_stats().minor_collections > 10);
 }
+
+// ------------------------------------------------- calls in compiled code
+
+#[test]
+fn compiled_calls_bind_this_and_arguments() {
+    // The same call sites see strict and sloppy callees, primitive and
+    // object receivers, missing and extra arguments, string arguments
+    // (reference-counted), closures of one code with different
+    // environments, and callees replaced between calls.
+    check_compiled(
+        "'use strict'; var out = []; \
+         function sloppyThis() { return Function('return this')(); } \
+         var G = sloppyThis(); \
+         var sl = Function('a', 'b', 'return [this === globalThis, typeof this, a, b, arguments.length]'); \
+         function st(a, b) { return [this === undefined, typeof this, a, b, arguments.length]; } \
+         function mk(k) { return function (x) { return k + x; }; } \
+         var fs = [mk('a'), mk('b'), mk(1), st, sl]; \
+         function call(f, t, a, b, c) { return f.call(t, a, b, c); } \
+         function direct(f, a) { return f(a, 'second'); } \
+         for (var i = 0; i < 60; i++) { \
+           var f = fs[i % fs.length]; \
+           out.push(String(direct(f, 's' + i))); \
+           out.push(String(call(f, i % 2 ? 'str' : {o: 1}, i, 'x' + i))); \
+         } \
+         var o = { m(a) { return this.v + a; }, v: 10 }; var t = 0; \
+         for (var i = 0; i < 100; i++) t += o.m(i); \
+         out.push(t); out.join(';')",
+    );
+}
+
+#[test]
+fn exceptions_unwind_through_compiled_calls() {
+    let r = check_compiled(
+        "function thrower(n) { if (n % 7 == 3) throw new Error('e' + n); return n; } \
+         function mid(n) { return thrower(n) + 1; } \
+         function mid2(n) { try { return mid(n); } finally { fin++; } } \
+         var fin = 0, caught = 0, s = 0; \
+         for (var i = 0; i < 100; i++) { try { s += mid2(i); } catch (e) { caught++; s += e.message.length; } } \
+         function deep(n) { if (n == 0) throw new TypeError('deep'); return deep(n - 1) + 1; } \
+         var msg; try { deep(200); } catch (e) { msg = e.constructor.name + ':' + e.message; } \
+         [s, caught, fin, msg].join()",
+    );
+    assert_eq!(r, "string 4398,14,100,TypeError:deep");
+}
+
+#[test]
+fn deep_compiled_recursion_throws_range_error() {
+    // Past the native stack budget of direct calls the VM takes over; past
+    // its frame limit the call throws a RangeError (not a native crash).
+    let r = check_compiled(
+        "function down(n) { return n == 0 ? 0 : 1 + down(n - 1); } \
+         function inf(n) { return inf(n + 1) + 1; } \
+         function infm(n) { return this.f(n + 1) + 1; } var o = { f: infm }; \
+         var a, b; try { inf(0); } catch (x) { a = x instanceof RangeError; } \
+         try { o.f(0); } catch (x) { b = x instanceof RangeError; } \
+         [down(15000), a, b, down(10)].join()",
+    );
+    assert_eq!(r, "string 15000,true,true,10");
+}
+
+#[test]
+fn stacks_and_caller_through_compiled_calls() {
+    let r = check_compiled(
+        "function c(n) { return new Error('x').stack.split('\\n').slice(1, 4).map(l => l.trim().split(' ')[1]).join('<'); } \
+         function b(n) { return c(n); } function a(n) { return b(n); } \
+         var s; for (var i = 0; i < 20; i++) s = a(i); \
+         var o = {}; function cap() { Error.captureStackTrace(o); } function cap2() { cap(); } \
+         for (var i = 0; i < 20; i++) cap2(); \
+         function inner() { return inner.caller === outer ? inner.arguments[0] : -1; } \
+         function outer(x) { return inner(x * 2); } var t = 0; \
+         for (var i = 0; i < 50; i++) t += outer(i); \
+         [s, o.stack.split('\\n')[1].trim().split(' ')[1], t].join()",
+    );
+    assert_eq!(r, "string c<b<a,cap,2450");
+}
+
+#[test]
+fn compiled_calls_to_other_callees() {
+    // Native, bound, uncompiled (generator, class constructor), proxy and
+    // non-callable callees at a site that also calls compiled code, and
+    // constructors.
+    let r = check_compiled(
+        "function add(a, b) { return a + b; } \
+         var bound = add.bind(null, 100); \
+         function* g() { yield 1; } class K { constructor() { this.k = 1; } } \
+         var px = new Proxy(add, {}); \
+         var fs = [add, Math.max, bound, px, add]; \
+         function callIt(f, a, b) { return f(a, b); } var s = 0; \
+         for (var i = 0; i < 100; i++) s += callIt(fs[i % fs.length], i, 1); \
+         var errs = []; \
+         for (var f of [g, K, 5, undefined]) { try { var v = callIt(f, 1, 2); errs.push(typeof v); } catch (e) { errs.push(e.constructor.name); } } \
+         function P(x) { this.x = x; } var q = 0; for (var i = 0; i < 50; i++) q += new P(i).x; \
+         [s, errs.join('/'), q].join()",
+    );
+    assert_eq!(r, "string 7010,object/TypeError/TypeError/TypeError,1225");
+}
+
+#[test]
+fn deopt_in_compiled_callee() {
+    // The callee leaves its compiled code mid-function (a `with` body runs
+    // in the interpreter, a getter frame, a type change in a hot loop).
+    check_compiled(
+        "function leaf(o, k) { var r = 0; for (var i = 0; i < 3; i++) r += o[k] + i; return r; } \
+         function viaEval(x) { return eval('x + 1'); } \
+         function viaWith(o) { with (o) { return a + 1; } } \
+         var o = { get g() { return 5; }, n: 1 }; var s = 0; \
+         function mid(i) { return leaf(o, i % 3 == 0 ? 'g' : 'n') + viaEval(i) + viaWith({a: i}); } \
+         for (var i = 0; i < 90; i++) { if (i == 60) o.n = 'str'; s += mid(i); } \
+         s",
+    );
+}
+
+#[test]
+fn gc_during_compiled_calls() {
+    // Collections at every safepoint while compiled code pushes and pops
+    // frames itself (arguments and `this` must stay rooted), verified.
+    let src = "function Node(v, l, r) { this.v = v; this.l = l; this.r = r; } \
+         function mk(d, s) { return d == 0 ? new Node(s, null, null) : new Node('n' + d, mk(d - 1, s + 'L'), mk(d - 1, s + 'R')); } \
+         function walk(n, acc) { return n.l ? walk(n.l, acc + 1) + walk(n.r, acc) : acc + n.v.length; } \
+         var keep = mk(6, ''); var t = 0; \
+         for (var i = 0; i < 10; i++) t += walk(mk(4, 'x' + i), 0) + walk(keep, i); t";
+    let expected = eval(&mut new_vm(), src);
+    let (mut vm, _) = gc_test_vm();
+    vm.set_gc_stress(true);
+    assert_eq!(eval(&mut vm, src), expected);
+}
+
+#[test]
+fn interrupt_stops_compiled_method_recursion() {
+    // Method calls (inline frame pushes) without loops.
+    let (mut vm, _) = jit_vm(0);
+    let flag = vm.interrupt_handle();
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        flag.store(true, Ordering::Relaxed);
+    });
+    let r = eval(
+        &mut vm,
+        "var o = { t(n) { return n < 1 ? 1 : this.t(n - 1) + this.t(n - 2); } }; o.t(60)",
+    );
+    t.join().expect("timer thread");
+    assert_eq!(r, format!("halt {:?}", Halt::Interrupted));
+    vm.interrupt_handle().store(false, Ordering::Relaxed);
+    assert_eq!(eval(&mut vm, "o.t(5)"), "13");
+}

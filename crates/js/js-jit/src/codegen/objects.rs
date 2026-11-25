@@ -36,7 +36,7 @@ fn off(x: usize) -> i32 {
 
 impl Tx<'_, '_> {
     /// Continues in a new block if `cond`, else jumps to `slow`.
-    fn guard(&mut self, cond: V, slow: Block) {
+    pub(super) fn guard(&mut self, cond: V, slow: Block) {
         let go = self.b.create_block();
         self.b.ins().brif(cond, go, &[], slow, &[]);
         self.b.switch_to_block(go);
@@ -49,7 +49,13 @@ impl Tx<'_, '_> {
     /// barrier (see [`oxide_js_vm::jit::JitLayout`]): the object is old and
     /// not remembered, and the value is a young object. The slower tiers
     /// apply the barrier.
-    fn value_object(&mut self, o: &ObjLayout, a: V, slow: Block, stored: Option<V>) -> V {
+    pub(super) fn value_object(
+        &mut self,
+        o: &ObjLayout,
+        a: V,
+        slow: Block,
+        stored: Option<V>,
+    ) -> V {
         let l = &o.l;
         let is_obj = self.tag_is(a, L::TAG_OBJECT);
         self.guard(is_obj, slow);

@@ -18,7 +18,11 @@
 //! returns one of:
 //!
 //! * a pc `>= 0`: the interpreter continues the frame at that pc (an
-//!   instruction the compiled code does not execute, such as `Return`);
+//!   instruction the compiled code does not execute);
+//! * [`RETURN_BIT`] `| pc`: the frame returns (it reached `Return` at `pc`,
+//!   or its end), with the result in the accumulator; the frame is still
+//!   on the stack (the interpreter, or the backend for a direct call, pops
+//!   it);
 //! * [`EXIT_FRAMES`]: the frame stack changed (a call pushed a frame), the
 //!   interpreter continues with the new top frame;
 //! * [`EXIT_THROW`]: an instruction threw; the interpreter unwinds from the
@@ -59,6 +63,21 @@ pub const EXIT_THROW: i64 = -2;
 /// function `ENTER_BASE - r`; the backend runs it directly (nested) and
 /// then calls [`Vm::jit_return`].
 pub const ENTER_BASE: i64 = -(1 << 32);
+/// Set in an exit code `>= 0` when the frame returns (see the module docs).
+pub const RETURN_BIT: i64 = 1 << 40;
+
+/// The operands of a `Call` instruction at `pc`, for [`Vm::jit_call_op`]
+/// (the backend keeps one per call site, so the VM need not decode the
+/// instruction).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct JitCallOp {
+    pub pc: u32,
+    pub callee: u32,
+    pub this: u32,
+    pub args: u32,
+    pub argc: u32,
+}
 
 /// A baseline JIT backend (see the module docs).
 pub trait JitBackend {
@@ -160,6 +179,111 @@ pub struct JitLayout {
     pub dense: usize,
 }
 
+/// Where compiled code finds the frame stack, for calls between compiled
+/// functions in machine code (see [`Vm::jit_frame_layout`]). Offsets are
+/// within `Vm` (`frames`, `stack`: the `Vec`s of frame records and values;
+/// `realm`: the current realm, a `u32`; `max_frames`: a `usize`), within a
+/// frame record (`frame_*`; `frame_size` bytes each) or within a bytecode
+/// function's [`FunctionData`](crate::object::FunctionData) (`fn_*`), which
+/// the function object's kind holds boxed (the box pointer at `kind_box`
+/// within the kind).
+///
+/// Compiled code may push a frame record by copying one the VM pushed for
+/// the same callee code (a *template*: `code` is an `Rc` whose strong count
+/// is the first word it points to, which compiled code increments), with
+/// `base`, `argc`, `regs`, `this`, `env`, `func` and `script_or_module`
+/// replaced, and pop it again (dropping the values above `base` and
+/// decrementing the count) when the callee returns, as long as nothing
+/// else changed the frame stack. Templates come from
+/// [`Vm::jit_template_this_mode`]-approved frames only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct JitFrameLayout {
+    pub frames: usize,
+    pub stack: usize,
+    pub realm: usize,
+    pub max_frames: usize,
+    pub frame_size: usize,
+    pub frame_code: usize,
+    pub frame_pc: usize,
+    pub frame_base: usize,
+    pub frame_argc: usize,
+    pub frame_regs: usize,
+    pub frame_env: usize,
+    pub frame_this: usize,
+    pub frame_func: usize,
+    pub frame_realm: usize,
+    pub frame_sm: usize,
+    pub kind_box: usize,
+    pub fn_code: usize,
+    pub fn_env: usize,
+    pub fn_realm: usize,
+    pub fn_sm: usize,
+}
+
+/// Where compiled code finds what its inline caches read in place, beyond
+/// [`JitLayout`] (see [`Vm::jit_ic_layout`]):
+///
+/// * environments: the [`Env`](crate::heap::Env) at `env` within a cell
+///   tagged [`CELL_ENV`], its `Option<EnvRef>` parent at `env_parent`
+///   (laid out like an `Option<ObjRef>`), its kind (a tag byte, [`ENV_DECL`]
+///   for declarative records) at `env_kind`, and a declarative record's
+///   slot and import vectors at `env_slots` / `env_imports` (relative to
+///   the kind). A frame record's environment is at `frame_env`
+///   ([`JitFrameLayout`]).
+/// * globals: the realms (`Vec<Realm>` at `realms` within `Vm`, each
+///   `realm_size` bytes) with the global object's handle at `realm_global`
+///   and the lexical bindings (`Vec`, `lex_size` bytes each, the value at
+///   `lex_value`, the `const` flag byte at `lex_const`) at `realm_lex`;
+///   dictionary storage (tag [`NAMED_DICT`]) boxes its dictionary at 8,
+///   whose entry vector is at `dict_entries` (`dict_entry` bytes each, the
+///   slot at `dict_slot` and the attribute byte at `dict_attrs` within a
+///   present entry) and epoch (`u32`) at `dict_epoch`. Global sites are
+///   described in [`crate::ic`]; a dictionary entry the site's epoch
+///   guards is present, and only replaced by one with the same attributes
+///   and slot kind.
+/// * typed arrays: the kind's box (at [`JitFrameLayout::kind_box`]) holds
+///   the [`TypedArrayData`](crate::object::TypedArrayData): element type
+///   (a [`TypedKind`](crate::object::TypedKind) byte) at `ta_kind`, buffer
+///   handle at `ta_buffer`, byte offset (`usize`) at `ta_offset` and the
+///   `Option<usize>` length at `ta_length`; an ArrayBuffer's box holds the
+///   [`ArrayBufferData`](crate::object::ArrayBufferData) with its
+///   `Option<Vec<u8>>` bytes at `ab_bytes` (the backend measures that
+///   option's layout).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct JitIcLayout {
+    pub env: usize,
+    pub env_parent: usize,
+    pub env_kind: usize,
+    pub env_slots: usize,
+    pub env_imports: usize,
+    pub realms: usize,
+    pub realm_size: usize,
+    pub realm_global: usize,
+    pub realm_lex: usize,
+    pub lex_size: usize,
+    pub lex_value: usize,
+    pub lex_const: usize,
+    pub dict_entries: usize,
+    pub dict_epoch: usize,
+    pub dict_entry: usize,
+    pub dict_slot: usize,
+    pub dict_attrs: usize,
+    pub ta_kind: usize,
+    pub ta_buffer: usize,
+    pub ta_offset: usize,
+    pub ta_length: usize,
+    pub ab_bytes: usize,
+}
+
+/// Tag of a [`Cell`](crate::heap::Cell) holding an environment.
+pub const CELL_ENV: u8 = 1;
+/// Tag of a declarative [`EnvKind`](crate::heap::EnvKind).
+pub const ENV_DECL: u8 = 0;
+/// Tag of dictionary named-property storage.
+pub const NAMED_DICT: u8 = 1;
+
 /// Tag of a [`Cell`](crate::heap::Cell) holding an object.
 pub const CELL_OBJECT: u8 = 0;
 /// Tag of shaped named-property storage.
@@ -248,6 +372,131 @@ impl Vm {
             elements: props + elements,
             dense,
         })
+    }
+
+    /// The layout of what inline caches in compiled code read in place
+    /// (see [`JitIcLayout`]); `None` if it cannot be measured.
+    pub fn jit_ic_layout(&self) -> Option<JitIcLayout> {
+        use crate::heap::{Cell, DeclEnv, Env, EnvKind};
+        use crate::object::{ArrayBufferData, TypedArrayData};
+        use crate::realm::{LexBinding, Realm};
+        use std::mem::offset_of;
+        let genv = self.realms.first()?.global_env;
+        let cell = self.heap.get(genv.0);
+        let env = match cell {
+            Cell::Env(e) => std::ptr::from_ref(e) as usize - std::ptr::from_ref(cell) as usize,
+            Cell::Object(_) => return None,
+        };
+        // A declarative record's payload follows the kind's tag byte at its
+        // alignment (`repr(u8)`).
+        let decl = std::mem::align_of::<DeclEnv>().max(1);
+        let (dict_entries, dict_epoch, dict_entry, dict_slot, dict_attrs) =
+            crate::shape::jit_dict_offsets();
+        Some(JitIcLayout {
+            env,
+            env_parent: offset_of!(Env, parent),
+            env_kind: offset_of!(Env, kind),
+            env_slots: decl + offset_of!(DeclEnv, slots),
+            env_imports: decl + offset_of!(DeclEnv, imports),
+            realms: offset_of!(Vm, realms),
+            realm_size: std::mem::size_of::<Realm>(),
+            realm_global: offset_of!(Realm, global),
+            realm_lex: offset_of!(Realm, global_lex_values),
+            lex_size: std::mem::size_of::<LexBinding>(),
+            lex_value: offset_of!(LexBinding, value),
+            lex_const: offset_of!(LexBinding, is_const),
+            dict_entries,
+            dict_epoch,
+            dict_entry,
+            dict_slot,
+            dict_attrs,
+            ta_kind: offset_of!(TypedArrayData, kind),
+            ta_buffer: offset_of!(TypedArrayData, buffer),
+            ta_offset: offset_of!(TypedArrayData, offset),
+            ta_length: offset_of!(TypedArrayData, length),
+            ab_bytes: offset_of!(ArrayBufferData, bytes),
+        })
+        .filter(|_| std::mem::size_of::<EnvKind>() > decl)
+    }
+
+    /// The frame stack layout compiled code may rely on to push and pop
+    /// frames itself (see [`JitFrameLayout`]).
+    pub fn jit_frame_layout(&self) -> JitFrameLayout {
+        use crate::interp::ActiveFrame;
+        use crate::object::{FunctionData, ObjectKind, TypedArrayData, TypedKind};
+        use std::mem::offset_of;
+        // The box of a boxed kind (`repr(u8)`: the payload follows the tag
+        // at its alignment); measured on a kind that is cheap to make.
+        let kind = ObjectKind::TypedArray(Box::new(TypedArrayData {
+            kind: TypedKind::Uint8,
+            buffer: self
+                .realms
+                .first()
+                .map_or(crate::value::ObjRef::from_bits(0), |r| r.global),
+            offset: 0,
+            length: None,
+        }));
+        let kind_box = match &kind {
+            ObjectKind::TypedArray(b) => {
+                std::ptr::from_ref(b) as usize - std::ptr::from_ref(&kind) as usize
+            }
+            _ => 0,
+        };
+        JitFrameLayout {
+            frames: offset_of!(Vm, frames),
+            stack: offset_of!(Vm, stack),
+            realm: offset_of!(Vm, realm),
+            max_frames: offset_of!(Vm, max_frames),
+            frame_size: std::mem::size_of::<ActiveFrame>(),
+            frame_code: offset_of!(ActiveFrame, code),
+            frame_pc: offset_of!(ActiveFrame, pc),
+            frame_base: offset_of!(ActiveFrame, base),
+            frame_argc: offset_of!(ActiveFrame, argc),
+            frame_regs: offset_of!(ActiveFrame, regs),
+            frame_env: offset_of!(ActiveFrame, env),
+            frame_this: offset_of!(ActiveFrame, this),
+            frame_func: offset_of!(ActiveFrame, func),
+            frame_realm: offset_of!(ActiveFrame, realm),
+            frame_sm: offset_of!(ActiveFrame, script_or_module),
+            kind_box,
+            fn_code: offset_of!(FunctionData, code),
+            fn_env: offset_of!(FunctionData, env),
+            fn_realm: offset_of!(FunctionData, realm),
+            fn_sm: offset_of!(FunctionData, script_or_module),
+        }
+    }
+
+    /// Whether the top frame (just pushed for a call by compiled code) may
+    /// serve as a frame template (see [`JitFrameLayout`]): a plain call
+    /// (not `[[Construct]]`) of a bytecode function compiled by the running
+    /// backend. Returns how its `this` is bound: `Some(true)` as passed
+    /// (strict code and arrows), `Some(false)` sloppy (objects as passed,
+    /// `undefined` / `null` as the realm's global `this`, which is returned
+    /// as a handle too), or `None` if it may not.
+    pub fn jit_template_this_mode(&self) -> Option<(bool, u64)> {
+        use oxide_js_bytecode::code::CodeKind;
+        let f = self.frames.last()?;
+        let state = f.code.jit.state.get();
+        if f.construct
+            || !f.new_target.is_undefined()
+            || f.func.is_none()
+            || f.code.lazy.is_some()
+            || state == 0
+            || (state >> 32) as u32 != self.jit_running
+        {
+            return None;
+        }
+        let strict = f.code.kind == CodeKind::Arrow || f.code.strict;
+        let global_this = self.realms.get(f.realm as usize)?.global_this.to_bits();
+        Some((strict, global_this))
+    }
+
+    /// The lowest native stack address compiled code may call down to
+    /// before calls between compiled functions go through the VM (which
+    /// then bounds native recursion, see `jit_callee`).
+    pub fn jit_native_stack_floor(&self) -> usize {
+        let budget = (self.stack_limit / 4).min(crate::interp::DIRECT_CALL_STACK);
+        self.stack_base.saturating_sub(budget)
     }
 
     /// The prototype of object `o` (for checking the backend's view of
@@ -476,7 +725,8 @@ impl Vm {
                 None => Resume::Throw(self.type_error("internal error: lost JIT exception")),
             },
             pc if pc >= 0 => {
-                let pc = pc as usize;
+                // A return is executed by the interpreter (it pops the frame).
+                let pc = (pc & !RETURN_BIT) as usize;
                 if let Some(f) = self.frames.last_mut() {
                     f.pc = pc;
                 }

@@ -143,6 +143,7 @@ pub(crate) enum ArgSrc<'a> {
 pub(crate) const QUANTUM: u32 = 1024;
 
 mod jit_exec;
+pub(crate) use jit_exec::DIRECT_CALL_STACK;
 
 /// Whether bytecode of this kind runs inline (pushed frame) when called.
 pub(crate) fn runs_inline(code: &CodeBlock) -> bool {

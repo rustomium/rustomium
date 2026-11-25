@@ -36,6 +36,7 @@ use oxide_js_vm::value::{Value, layout as L};
 
 use crate::rt::{self, Helpers, ObjLayout};
 
+mod calls;
 mod objects;
 
 const PTR: Type = types::I64;
@@ -160,6 +161,12 @@ struct Tx<'a, 'b> {
     sig_prop: SigRef,
     sig_strict_eq: SigRef,
     sig_fast: SigRef,
+    sig_call: SigRef,
+    sig_entry: SigRef,
+    sig_finish: SigRef,
+    /// Address of the call sites and the site index of each `Call`.
+    calls: i64,
+    call_index: Vec<u32>,
     /// Run length (instructions up to the next leader) at each leader pc,
     /// 0 elsewhere (see [`run_lengths`]).
     runs: Vec<u32>,
@@ -394,6 +401,32 @@ fn is_comparison(op: BinOp) -> bool {
 pub(crate) struct Data {
     pub(crate) pool: usize,
     pub(crate) obj: Option<(ObjLayout, usize)>,
+    /// Address of the code block's call sites (see [`call_sites`]).
+    pub(crate) calls: usize,
+}
+
+/// The call sites of a compiled code block, one per `Call` instruction in
+/// order (compiled code passes the address of its site to `rt::h_call`).
+pub(crate) fn call_sites(code: &CodeBlock) -> Box<[rt::CallSite]> {
+    code.insns
+        .iter()
+        .enumerate()
+        .filter_map(|(pc, insn)| match *insn {
+            Insn::Call {
+                callee,
+                this,
+                args,
+                argc,
+            } => Some(rt::CallSite::new(oxide_js_vm::jit::JitCallOp {
+                pc: pc as u32,
+                callee,
+                this,
+                args,
+                argc,
+            })),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Translates `code` into `func` (whose signature is already set), with
@@ -424,6 +457,25 @@ pub(crate) fn translate(
     ));
     let sig_strict_eq = b.import_signature(sig(cc, &[PTR, PTR], Some(types::I32)));
     let sig_fast = b.import_signature(sig(cc, &[PTR, PTR, PTR, PTR], Some(types::I32)));
+    let sig_call = b.import_signature(sig(cc, &[PTR, PTR], Some(types::I64)));
+    let sig_entry = b.import_signature(entry_signature(cc));
+    let sig_finish = b.import_signature(sig(
+        cc,
+        &[PTR, PTR, types::I64, types::I64],
+        Some(types::I64),
+    ));
+    let mut ncalls = 0u32;
+    let call_index = code
+        .insns
+        .iter()
+        .map(|i| {
+            let k = ncalls;
+            if matches!(i, Insn::Call { .. }) {
+                ncalls += 1;
+            }
+            k
+        })
+        .collect();
 
     let entry = b.create_block();
     b.append_block_params_for_function_params(entry);
@@ -459,6 +511,11 @@ pub(crate) fn translate(
         obj: data.obj.map(|(o, _)| o),
         obj_addr: data.obj.map_or(0, |(_, a)| a as i64),
         sig_fast,
+        sig_call,
+        sig_entry,
+        sig_finish,
+        calls: data.calls as i64,
+        call_index,
         pending_edges: Vec::new(),
     };
     tx.emit_dispatch(n);
@@ -477,11 +534,12 @@ pub(crate) fn translate(
             tx.backedge(from, target);
         }
     }
-    // Past the last instruction: the interpreter performs the implicit
-    // `return undefined`.
+    // Past the last instruction: the implicit `return undefined`.
     let block = tx.blocks[n];
     tx.b.switch_to_block(block);
-    tx.exit_at(n);
+    let acc = tx.acc_addr();
+    tx.store_tag(acc, L::TAG_UNDEFINED);
+    tx.exit_return(n);
     tx.b.seal_all_blocks();
     tx.b.finalize(config);
     Some(())
@@ -671,6 +729,16 @@ impl Tx<'_, '_> {
 
     fn exit_at(&mut self, pc: usize) {
         let v = self.b.ins().iconst(types::I64, pc as i64);
+        self.b.ins().return_(&[v]);
+    }
+
+    /// Returns from the frame (the result is in the accumulator): the
+    /// caller pops it (see `oxide_js_vm::jit::RETURN_BIT`).
+    fn exit_return(&mut self, pc: usize) {
+        let v = self
+            .b
+            .ins()
+            .iconst(types::I64, oxide_js_vm::jit::RETURN_BIT | pc as i64);
         self.b.ins().return_(&[v]);
     }
 
@@ -1178,13 +1246,9 @@ impl Tx<'_, '_> {
                 self.prop(pc, self.helpers.sta_global, 0, name, ic);
             }
             Insn::Call { .. } => {
-                let p = self.iconst32(pc as i64);
-                let (sig, addr) = (self.sig_exec, self.helpers.call);
-                let ctx = self.ctx();
-                let r = self
-                    .call(sig, addr, &[ctx, p])
-                    .expect("call returns a value");
-                self.resume(pc, r);
+                let site = self.calls
+                    + i64::from(self.call_index[pc]) * std::mem::size_of::<rt::CallSite>() as i64;
+                self.call_insn(pc, site);
             }
             Insn::GetKeyed { obj } => {
                 if !self.get_keyed_inline(pc, obj) {
@@ -1202,9 +1266,11 @@ impl Tx<'_, '_> {
             Insn::StaEnv { depth, slot } => {
                 self.operand_call(pc, self.helpers.sta_env, depth, slot, 0);
             }
-            // The interpreter handles returns (it pops the frame) and
-            // suspensions (generator code is never compiled anyway).
-            Insn::Return | Insn::GeneratorStart | Insn::Yield | Insn::YieldRaw | Insn::Await => {
+            // The caller pops the frame (the interpreter, or `rt` for a
+            // direct call).
+            Insn::Return => self.exit_return(pc),
+            // Suspensions: generator code is never compiled anyway.
+            Insn::GeneratorStart | Insn::Yield | Insn::YieldRaw | Insn::Await => {
                 self.exit_at(pc);
             }
             _ => self.exec(pc),

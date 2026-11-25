@@ -9,14 +9,16 @@ use oxide_js_bytecode::code::{BinOp, InlineCache, Insn};
 
 use super::{Flow, Outcome, number_binary};
 use crate::ic;
-use crate::jit::{ENTER_BASE, EXIT_FRAMES, EXIT_THROW};
+use oxide_js_bytecode::code::CodeKind;
+
+use crate::jit::{ENTER_BASE, EXIT_FRAMES, EXIT_THROW, JitCallOp, RETURN_BIT};
 use crate::object::ObjectKind;
 use crate::value::Value;
 use crate::vm::{JsResult, Vm};
 
 /// Native stack (bytes above the VM's base) that direct calls between
 /// compiled functions may use before falling back to the interpreter.
-const DIRECT_CALL_STACK: usize = 512 * 1024;
+pub(crate) const DIRECT_CALL_STACK: usize = 512 * 1024;
 
 impl Vm {
     /// Executes instruction `pc` of the top frame for compiled code.
@@ -201,6 +203,130 @@ impl Vm {
         }
     }
 
+    /// `Call` for compiled code, with the operands of the instruction
+    /// (see [`JitCallOp`]). A callee the running backend compiled gets a
+    /// lean frame push (no instruction decoding, no state checks beyond
+    /// the code block's JIT state) and [`ENTER_BASE`] minus its function
+    /// index is returned: the backend runs its code directly and finishes
+    /// the call with [`Vm::jit_pop_return`] (or [`Vm::jit_return`]). Every
+    /// other callee takes the generic path of [`Vm::jit_call`].
+    pub fn jit_call_op(&mut self, op: &JitCallOp) -> i64 {
+        let fi = self.frames.len() - 1;
+        let rb = self.frames[fi].regs;
+        self.frames[fi].pc = op.pc as usize + 1;
+        if let Some(r) = self.jit_push_compiled(rb, op) {
+            return r;
+        }
+        match self.op_call(rb, op.callee, op.this, op.args, op.argc) {
+            Ok(false) => i64::from(op.pc) + 1,
+            Ok(true) => self.jit_callee(),
+            Err(e) => self.jit_throw(e),
+        }
+    }
+
+    /// The fast path of [`Vm::jit_call_op`]: pushes the frame of a callee
+    /// compiled by the running backend and returns its exit code, or
+    /// `None` (nothing done) when anything is unusual: not such a callee, a
+    /// lazily compiled or class constructor one, a sloppy callee with a
+    /// primitive `this`, the frame or native stack limits.
+    #[inline]
+    fn jit_push_compiled(&mut self, rb: usize, op: &JitCallOp) -> Option<i64> {
+        let Value::Object(o) = self.stack[rb + op.callee as usize] else {
+            return None;
+        };
+        let ObjectKind::Function(fd) = &self.obj(o).kind else {
+            return None;
+        };
+        let code = &fd.code;
+        let state = code.jit.state.get();
+        if state == 0
+            || (state >> 32) as u32 != self.jit_running
+            || code.lazy.is_some()
+            || matches!(
+                code.kind,
+                CodeKind::ClassConstructor | CodeKind::DerivedConstructor
+            )
+            || self.frames.len() >= self.max_frames
+        {
+            return None;
+        }
+        // Native recursion is bounded (see `jit_callee`).
+        let budget = (self.stack_limit / 4).min(DIRECT_CALL_STACK);
+        if crate::vm::stack_position().abs_diff(self.stack_base) > budget {
+            return None;
+        }
+        // OrdinaryCallBindThis without conversions.
+        let this = match &self.stack[rb + op.this as usize] {
+            t if code.kind == CodeKind::Arrow || code.strict => t.clone(),
+            Value::Object(t) => Value::Object(*t),
+            Value::Undefined | Value::Null => {
+                Value::Object(self.realms[fd.realm as usize].global_this)
+            }
+            _ => return None,
+        };
+        let code = code.clone();
+        let (env, realm, sm) = (fd.env, fd.realm, fd.script_or_module);
+        let num_regs = code.num_regs as usize;
+        let argc = op.argc as usize;
+        let start = rb + op.args as usize;
+        let base = self.stack.len();
+        self.stack.reserve(argc + num_regs);
+        self.stack.extend_from_within(start..start + argc);
+        let regs = base + argc;
+        self.stack.resize(regs + num_regs, Value::Undefined);
+        self.realm = realm;
+        self.frames.push(super::ActiveFrame {
+            code,
+            pc: 0,
+            base,
+            argc: op.argc,
+            regs,
+            env,
+            env_depth: 0,
+            this,
+            new_target: Value::Undefined,
+            func: Some(o),
+            realm,
+            construct: false,
+            resume_return: false,
+            script_or_module: sm,
+        });
+        // Recursion without loops never reaches a back-edge safepoint: check
+        // the budget at calls too.
+        if self.jit_budget <= 0
+            && let Err(e) = self.jit_charge()
+        {
+            return Some(self.jit_throw(e));
+        }
+        Some(ENTER_BASE - i64::from(state as u32))
+    }
+
+    /// Finishes a direct call whose callee's compiled code returned (exit
+    /// code with [`RETURN_BIT`]): pops the callee's frame (the top one) and
+    /// leaves the result in the accumulator.
+    pub fn jit_pop_return(&mut self) {
+        let v = std::mem::take(&mut self.acc);
+        let Some(f) = self.frames.pop() else {
+            return;
+        };
+        self.stack.truncate(f.base);
+        self.acc = if f.construct && !v.is_object() {
+            f.this
+        } else {
+            v
+        };
+        if let Some(caller) = self.frames.last() {
+            self.realm = caller.realm;
+        }
+    }
+
+    /// Runs the top frame (just pushed by a call of compiled code whose
+    /// callee's machine code is not ready) in a nested interpreter loop;
+    /// see `jit_interpret_nested`.
+    pub fn jit_run_top_nested(&mut self) -> i64 {
+        self.jit_interpret_nested(self.frames.len() - 1)
+    }
+
     /// After an instruction of compiled code pushed a frame (a call): asks
     /// the backend to run the callee's compiled code directly, nested in
     /// the caller's native call ([`ENTER_BASE`] minus the function index),
@@ -293,7 +419,8 @@ impl Vm {
     /// the top one, `depth` frames deep) returned `r`, and the call
     /// instruction was at `pc` of the caller. If the callee reached its
     /// `Return` (or its end), pops its frame, leaves the result in the
-    /// accumulator and returns `pc + 1`; otherwise returns the exit code
+    /// accumulator and returns `pc + 1` (compiled code reports a return
+    /// with [`RETURN_BIT`]); otherwise returns the exit code
     /// for the caller's compiled code ([`EXIT_FRAMES`] when the callee or
     /// a frame it pushed continues in the interpreter).
     pub fn jit_return(&mut self, depth: usize, pc: u32, r: i64) -> i64 {
@@ -305,35 +432,17 @@ impl Vm {
         if r < 0 {
             return r;
         }
-        let p = r as usize;
         if self.frames.len() != depth {
             return EXIT_FRAMES;
         }
+        if r & RETURN_BIT != 0 {
+            self.jit_pop_return();
+            return i64::from(pc) + 1;
+        }
+        // The callee continues in the interpreter at `r`.
         let fi = depth - 1;
-        let insn = self.frames[fi].code.insns.get(p).copied();
-        if insn.is_some_and(|i| i != Insn::Return) {
-            // The callee continues in the interpreter at `p`.
-            self.frames[fi].pc = p;
-            return self.jit_interpret_nested(fi);
-        }
-        let v = if insn.is_some() {
-            std::mem::take(&mut self.acc)
-        } else {
-            Value::Undefined
-        };
-        let Some(f) = self.frames.pop() else {
-            return EXIT_FRAMES;
-        };
-        self.stack.truncate(f.base);
-        self.acc = if f.construct && !v.is_object() {
-            f.this
-        } else {
-            v
-        };
-        if let Some(caller) = self.frames.last() {
-            self.realm = caller.realm;
-        }
-        i64::from(pc) + 1
+        self.frames[fi].pc = r as usize;
+        self.jit_interpret_nested(fi)
     }
 
     /// Finishes a property or global instruction at `pc` (see [`Vm::jit_exec`]).

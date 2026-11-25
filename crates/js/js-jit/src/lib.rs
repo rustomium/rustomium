@@ -24,10 +24,16 @@
 //!   instruction's inline-cache site), and small helpers read prototype
 //!   properties, polymorphic sites, Array `length` and dense elements the
 //!   same way; only misses enter the VM, which refills the sites.
-//! * **Calls.** When an instruction of compiled code pushes a frame (a
-//!   call, `new`, a getter or setter) whose code is compiled, the callee's
-//!   compiled code runs directly (nested on the native stack, with the
-//!   caller's context block) and returns to the caller's compiled code.
+//! * **Calls.** A `Call` between compiled functions stays in machine code:
+//!   the call site keeps a template of the callee's frame record, and
+//!   compiled code guards the callee (same code and realm), pushes the
+//!   frame from the template, calls the callee's compiled entry directly
+//!   and pops the frame when it returns (the `codegen::calls` module).
+//!   Other calls, and other instructions that push a frame (`new`, a
+//!   getter or setter) whose code is compiled, run the callee's compiled
+//!   code directly too, through the VM's frame push (nested on the native
+//!   stack, with the caller's context block); a callee's `Return` hands
+//!   the result back without leaving compiled code.
 //!   Everything unusual falls back to the interpreter, whose loop does not
 //!   recurse: an uncompiled callee, native stack use past 512 KiB (or a
 //!   quarter of the VM's stack limit), a callee that leaves compiled code,
@@ -123,6 +129,8 @@ struct Inner {
     /// Constant pools of the compiled functions (compiled code embeds
     /// their addresses).
     pools: Vec<Box<[oxide_js_vm::value::Value]>>,
+    /// Call sites of the compiled functions (likewise).
+    calls: Vec<Box<[rt::CallSite]>>,
     /// Instructions compiled so far (statistics).
     insns: usize,
 }
@@ -238,6 +246,7 @@ impl Jit {
                 done_tx,
                 done_rx,
                 pools: Vec::new(),
+                calls: Vec::new(),
                 layout: None,
                 insns: 0,
             })),
@@ -278,6 +287,14 @@ impl Jit {
             .as_ref()
             .and_then(|i| i.funcs.get(func as usize).copied())
             .filter(|p| !p.is_null())
+    }
+
+    /// The checked object layout, if compiled code reads objects in place.
+    fn layout(&self) -> Option<rt::ObjLayout> {
+        self.inner
+            .borrow()
+            .as_ref()
+            .and_then(|i| i.layout.as_deref().copied())
     }
 
     /// What this JIT compiled so far.
@@ -322,8 +339,10 @@ impl Inner {
         let id = m.module.declare_anonymous_function(&sig).ok()?;
         let config = m.module.target_config();
         let pool = codegen::pool(code);
+        let calls = codegen::call_sites(code);
         let data = codegen::Data {
             pool: pool.as_ptr() as usize,
+            calls: calls.as_ptr() as usize,
             obj: self
                 .layout
                 .as_deref()
@@ -349,6 +368,7 @@ impl Inner {
                     self.ids.push(id);
                     self.failed.push(false);
                     self.pools.push(pool);
+                    self.calls.push(calls);
                     self.pending += 1;
                     self.insns += code.insns.len();
                     return Some(index);
@@ -375,6 +395,7 @@ impl Inner {
         self.ids.push(id);
         self.failed.push(false);
         self.pools.push(pool);
+        self.calls.push(calls);
         self.insns += code.insns.len();
         Some(index)
     }

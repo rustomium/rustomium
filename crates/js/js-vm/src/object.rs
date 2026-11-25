@@ -334,7 +334,11 @@ pub struct ArrayBufferData {
 }
 
 /// Typed array element types.
+///
+/// The discriminants are fixed (`repr(u8)`, declaration order from 0) for
+/// the baseline JIT, which reads typed arrays in place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub enum TypedKind {
     /// Int8Array.
     Int8,
