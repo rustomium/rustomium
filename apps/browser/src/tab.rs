@@ -129,24 +129,39 @@ struct Probe {
     next: Option<Instant>,
     /// The renderer reported a slow script (it has its own notice).
     slow_script: bool,
-    /// When Stop was sent for the slow script.
+    /// When Stop was sent to a renderer running a slow script or not
+    /// answering probes (cleared once it is back).
     stop_sent: Option<Instant>,
+    /// When the renderer last sent anything (a busy renderer that still
+    /// reports progress is not stuck).
+    heard: Option<Instant>,
     /// The unresponsive notice is shown.
     shown: bool,
 }
 
 impl Probe {
+    /// Whether the renderer has neither answered the probe nor sent
+    /// anything for [`UNRESPONSIVE_AFTER`].
+    fn silent(&self, now: Instant) -> bool {
+        let long = |t: Instant| now.saturating_duration_since(t) >= UNRESPONSIVE_AFTER;
+        self.sent.is_some_and(long) && self.heard.is_none_or(long)
+    }
+
     /// Whether the renderer counts as unresponsive at `now`.
     fn unresponsive(&self, now: Instant) -> bool {
-        let silent = self
-            .sent
-            .is_some_and(|t| now.duration_since(t) >= UNRESPONSIVE_AFTER);
-        // A slow script has its own notice, whose Stop normally ends it.
-        let script_notice = self.slow_script
-            && self
-                .stop_sent
-                .is_none_or(|t| now.duration_since(t) < STOP_GRACE);
-        silent && !script_notice
+        // A Stop sent meanwhile gets [`STOP_GRACE`] to end the busy task
+        // (a slow script has its own notice, whose Stop normally ends it).
+        let stopping = self
+            .stop_sent
+            .is_some_and(|t| now.saturating_duration_since(t) < STOP_GRACE);
+        let script_notice = self.slow_script && self.stop_sent.is_none();
+        self.silent(now) && !script_notice && !stopping
+    }
+
+    /// Whether Stop should end the renderer instead of the load: it was
+    /// already asked to stop, and stayed silent through the grace period.
+    fn stop_terminates(&self, now: Instant) -> bool {
+        self.stop_sent.is_some() && self.unresponsive(now)
     }
 }
 
@@ -537,11 +552,15 @@ impl Tab {
         self.send_existing(ToRenderer::FillGeneratedPassword { origin, password });
     }
 
-    /// Stops loading. An unresponsive renderer is terminated instead (the
-    /// tab then shows its crash page; reloading starts a new renderer).
+    /// Stops loading (and a running script). A renderer that has been
+    /// silent for long gets the Stop first: only one that stays silent for
+    /// [`STOP_GRACE`] after it is terminated, by a later Stop (the tab then
+    /// shows its crash page; reloading starts a new renderer). A renderer
+    /// that is merely busy (one script task after another, a slow restyle)
+    /// must not lose its page to the Stop button.
     pub(crate) fn stop(&mut self) {
         let now = Instant::now();
-        if self.probe.unresponsive(now) {
+        if self.probe.stop_terminates(now) {
             if let Some(r) = self.renderer.as_ref() {
                 eprintln!(
                     "rustomium: terminating the unresponsive renderer of tab {}",
@@ -551,7 +570,7 @@ impl Tab {
             }
             return;
         }
-        if self.probe.slow_script && self.probe.stop_sent.is_none() {
+        if (self.probe.slow_script || self.probe.silent(now)) && self.probe.stop_sent.is_none() {
             self.probe.stop_sent = Some(now);
         }
         self.send(ToRenderer::Stop);
@@ -778,6 +797,7 @@ impl Tab {
                     break;
                 }
             };
+            self.probe.heard = Some(Instant::now());
             self.message(msg, &mut out);
         }
         self.probe(&mut out);
@@ -966,6 +986,9 @@ impl Tab {
                 if seq == self.probe.seq {
                     self.probe.sent = None;
                     self.probe.next = Some(Instant::now() + PROBE_INTERVAL);
+                    // Back in its event loop: a Stop sent meanwhile was
+                    // handled.
+                    self.probe.stop_sent = None;
                 }
             }
             // Renderer processes' trace chunks are taken by the pump thread.
@@ -1330,5 +1353,42 @@ mod tests {
         p.stop_sent = Some(now + Duration::from_secs(6));
         assert!(!p.unresponsive(now + Duration::from_secs(7)));
         assert!(p.unresponsive(now + Duration::from_secs(6) + STOP_GRACE));
+        // Messages from the renderer show that it is busy, not stuck.
+        let p = Probe {
+            sent: Some(now),
+            heard: Some(now + Duration::from_secs(4)),
+            ..Probe::default()
+        };
+        assert!(!p.unresponsive(now + Duration::from_secs(8)));
+        assert!(p.unresponsive(now + Duration::from_secs(9)));
+    }
+
+    /// Stop on a silent renderer is sent to it first; only a Stop after the
+    /// grace period, with the renderer still silent, terminates it. (Stop
+    /// pressed twice on a page busy with one script task after another
+    /// used to replace the page with the crash page.)
+    #[test]
+    fn stop_terminates_only_a_renderer_silent_after_a_stop() {
+        let now = Instant::now();
+        let s = Duration::from_secs;
+        let mut p = Probe {
+            sent: Some(now),
+            ..Probe::default()
+        };
+        // Busy for 6 s without a slow-script notice (shorter tasks).
+        assert!(p.silent(now + s(6)) && !p.stop_terminates(now + s(6)));
+        p.stop_sent = Some(now + s(6));
+        assert!(!p.unresponsive(now + s(7)) && !p.stop_terminates(now + s(7)));
+        // Still silent after the grace period: stuck.
+        assert!(p.stop_terminates(now + s(6) + STOP_GRACE));
+        // The stopped slow script ended (its notice went away, clearing the
+        // Stop) and the next task runs: a Stop then is sent, not fatal.
+        let p = Probe {
+            sent: Some(now),
+            heard: Some(now + s(7)),
+            ..Probe::default()
+        };
+        assert!(!p.stop_terminates(now + s(10)));
+        assert!(!p.stop_terminates(now + s(13)));
     }
 }
