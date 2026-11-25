@@ -167,6 +167,8 @@ pub enum TabEvent {
     },
     /// The title changed.
     Title(String),
+    /// The page rendered a new frame (screencasts).
+    Frame,
     /// A reply of the renderer to a [`Host::to_renderer`] command.
     Reply {
         /// The request id.
@@ -200,6 +202,9 @@ struct Domains {
     extra_headers: Vec<(String, String)>,
     /// `Page.addScriptToEvaluateOnNewDocument` scripts (id, source).
     scripts: Vec<(u64, String)>,
+    /// `Page.startScreencast`: the largest frame size, and whether a
+    /// frame waits for its acknowledgement.
+    screencast: Option<Screencast>,
 }
 
 #[derive(Debug)]
@@ -228,6 +233,18 @@ struct Target {
     /// The current navigation id.
     loader: u64,
     loading: bool,
+}
+
+/// A session's screencast (`Page.startScreencast`).
+#[derive(Debug, Default, Clone, Copy)]
+struct Screencast {
+    max_width: f32,
+    max_height: f32,
+    /// A frame was sent and not acknowledged yet.
+    waiting: bool,
+    /// A new frame arrived while waiting.
+    stale: bool,
+    next_frame: u64,
 }
 
 /// A command waiting for a renderer.
@@ -409,6 +426,9 @@ const IMPLEMENTED: &[(&str, &[&str])] = &[
             "navigateToHistoryEntry",
             "setLifecycleEventsEnabled",
             "captureScreenshot",
+            "startScreencast",
+            "stopScreencast",
+            "screencastFrameAck",
             "getLayoutMetrics",
             "addScriptToEvaluateOnNewDocument",
             "removeScriptToEvaluateOnNewDocument",
@@ -1382,6 +1402,51 @@ impl Hub {
                 // No isolated worlds: the main world's context serves.
                 return self.forward(host, origin, c);
             }
+            "Page.startScreencast" => {
+                let tab = match self.session_tab(origin) {
+                    Ok(t) => t,
+                    Err(e) => return Some(Err(e)),
+                };
+                let num =
+                    |n: &str, d: f64| c.params.get(n).and_then(Value::as_f64).unwrap_or(d) as f32;
+                if let Some(d) = self.domains(origin) {
+                    d.screencast = Some(Screencast {
+                        max_width: num("maxWidth", 1600.0).max(16.0),
+                        max_height: num("maxHeight", 1200.0).max(16.0),
+                        ..Screencast::default()
+                    });
+                }
+                let session = origin
+                    .session
+                    .and_then(|i| self.sessions.get(i))
+                    .map(|s| s.number);
+                if let Some(n) = session {
+                    self.screencast_frame(host, tab, n);
+                }
+                Ok(json!({}))
+            }
+            "Page.stopScreencast" => {
+                if let Some(d) = self.domains(origin) {
+                    d.screencast = None;
+                }
+                Ok(json!({}))
+            }
+            "Page.screencastFrameAck" => {
+                let tab = self.session_tab(origin).ok();
+                let session = origin
+                    .session
+                    .and_then(|i| self.sessions.get(i))
+                    .map(|s| s.number);
+                let mut again = false;
+                if let Some(sc) = self.domains(origin).and_then(|d| d.screencast.as_mut()) {
+                    sc.waiting = false;
+                    again = std::mem::take(&mut sc.stale);
+                }
+                if again && let (Some(tab), Some(n)) = (tab, session) {
+                    self.screencast_frame(host, tab, n);
+                }
+                Ok(json!({}))
+            }
             "Page.bringToFront" => match self.session_tab(origin) {
                 Ok(tab) => {
                     host.activate_tab(tab);
@@ -1467,7 +1532,13 @@ impl Hub {
         }
         let (tab, number) = (session.tab, session.number);
         let request = self.request_id();
-        if !host.to_renderer(tab, number, request, &c.method, c.params.to_string()) {
+        if !host.to_renderer(
+            tab,
+            number,
+            request,
+            &c.method,
+            self.renderer_params(tab, &c.method, &c.params),
+        ) {
             // No renderer (before the first navigation, after a crash):
             // enabling succeeds and takes effect with the next renderer.
             return Some(match c.method.as_str() {
@@ -1544,10 +1615,88 @@ impl Hub {
             ] {
                 if on {
                     let request = self.request_id();
-                    host.to_renderer(tab, number, request, method, "{}".into());
+                    host.to_renderer(
+                        tab,
+                        number,
+                        request,
+                        method,
+                        self.renderer_params(tab, method, &json!({})),
+                    );
                 }
             }
         }
+    }
+
+    /// Sends session `number` a screencast frame of `tab`, unless the last
+    /// one is not acknowledged yet (then one follows the acknowledgement).
+    fn screencast_frame(&mut self, host: &mut dyn Host, tab: u64, number: u64) {
+        let Some(s) = self.sessions.iter_mut().find(|s| s.number == number) else {
+            return;
+        };
+        let Some(sc) = s.domains.screencast.as_mut() else {
+            return;
+        };
+        if sc.waiting {
+            sc.stale = true;
+            return;
+        }
+        let sc = *sc;
+        let Some(m) = host.layout_metrics(tab) else {
+            return;
+        };
+        let scale = (sc.max_width / m.viewport_width.max(1.0))
+            .min(sc.max_height / m.viewport_height.max(1.0))
+            .min(1.0)
+            / m.scale.max(0.25);
+        let clip = Clip {
+            x: m.scroll_x,
+            y: m.scroll_y,
+            width: m.viewport_width,
+            height: m.viewport_height,
+            scale,
+        };
+        let Ok(png) = host.screenshot(tab, Some(clip), false) else {
+            return;
+        };
+        let wall = self.wall();
+        let Some(s) = self.sessions.iter_mut().find(|s| s.number == number) else {
+            return;
+        };
+        let Some(state) = s.domains.screencast.as_mut() else {
+            return;
+        };
+        state.waiting = true;
+        state.next_frame += 1;
+        let frame = state.next_frame;
+        let params = json!({
+            "data": crate::base64::encode(&png),
+            "metadata": {
+                "offsetTop": 0,
+                "pageScaleFactor": 1,
+                "deviceWidth": m.viewport_width,
+                "deviceHeight": m.viewport_height,
+                "scrollOffsetX": m.scroll_x,
+                "scrollOffsetY": m.scroll_y,
+                "timestamp": wall,
+            },
+            "sessionId": frame,
+        });
+        self.server.send(
+            s.client,
+            rpc::event("Page.screencastFrame", params, s.wire.as_deref()),
+        );
+    }
+
+    /// A command's params for the renderer: enabling a domain tells it the
+    /// main frame's id (the target id), which its events must carry.
+    fn renderer_params(&self, tab: u64, method: &str, params: &Value) -> String {
+        let mut params = params.clone();
+        if matches!(method, "Runtime.enable" | "DOM.enable")
+            && let Value::Object(o) = &mut params
+        {
+            o.insert("frameId".into(), Value::String(self.target_id(tab)));
+        }
+        params.to_string()
     }
 
     fn frame_json(&self, tab: u64) -> Value {
@@ -1721,6 +1870,17 @@ impl Hub {
                         json!({ "frameId": frame }),
                         false,
                     );
+                }
+            }
+            TabEvent::Frame => {
+                let casting: Vec<u64> = self
+                    .sessions
+                    .iter()
+                    .filter(|s| s.tab == tab && s.domains.screencast.is_some())
+                    .map(|s| s.number)
+                    .collect();
+                for n in casting {
+                    self.screencast_frame(host, tab, n);
                 }
             }
             TabEvent::Title(title) => {

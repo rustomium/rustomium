@@ -991,6 +991,21 @@ impl Page {
         out
     }
 
+    /// Runs `f` with the VM as a DevTools task (step limits and watchdog
+    /// apply; temporaries are unrooted afterwards). `None` if the page's
+    /// scripts are halted or `f` was stopped.
+    pub fn devtools_task<R>(
+        &mut self,
+        f: impl FnOnce(&mut Vm) -> Result<R, oxide_js::vm::Throw>,
+    ) -> Option<R> {
+        let mut out = None;
+        self.guard(|vm, _| {
+            out = Some(f(vm)?);
+            Ok(())
+        });
+        out
+    }
+
     /// Turns DevTools reporting (console calls, exceptions) on for the
     /// execution context `context`, or off.
     pub fn devtools_enable(&mut self, context: Option<u64>) {

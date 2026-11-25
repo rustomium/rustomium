@@ -727,7 +727,7 @@ fn value_preview(vm: &mut Vm, v: &Value) -> Json {
         _ => {
             let ty = type_of(vm, v);
             let description = match v {
-                Value::String(s) => format!("\"{}\"", s.to_rust_string()),
+                Value::String(s) => s.to_rust_string(),
                 Value::Object(o) => function_description(vm, *o),
                 other => short_value(vm, other).0,
             };
@@ -1461,6 +1461,108 @@ pub fn console_type(method: &str) -> &'static str {
         "timeEnd" => "timeEnd",
         _ => "log",
     }
+}
+
+// ------------------------------------------------------------ DOM helpers
+
+/// A `RemoteObject` for the wrapper of DOM node `node` (`DOM.resolveNode`).
+pub fn node_object(vm: &mut Vm, node: u64, group: Option<&str>) -> Option<Json> {
+    let id = rustomium_dom::NodeId::from_bits(node);
+    if !env(vm).dom.borrow().contains(id) {
+        return None;
+    }
+    let o = crate::rt::wrap_node(vm, id);
+    Some(remote_object(
+        vm,
+        &Value::Object(o),
+        Options {
+            group,
+            ..Options::default()
+        },
+    ))
+}
+
+/// The DOM node behind a remote object (`DOM.requestNode`).
+pub fn object_node(vm: &Vm, object_id: &str) -> Option<u64> {
+    let v = lookup(vm, object_id)?;
+    crate::rt::wrap::node_of_value(vm, &v).map(rustomium_dom::NodeId::to_bits)
+}
+
+fn call_method(vm: &mut Vm, this: &Value, name: &str, args: &[Value]) -> JsResult<Value> {
+    let f = vm.get_v(this, &PropertyKey::from_str_value(name.into()))?;
+    vm.call(&f, this.clone(), args)
+}
+
+fn thrown_text(vm: &mut Vm, t: Throw) -> Result<Throw, String> {
+    match t {
+        Throw::Value(v) => Err(crate::dom::events::describe(vm, &v)),
+        halt => Ok(halt),
+    }
+}
+
+/// `querySelectorAll(selector)` (or the first match) on node `node`.
+/// `Err(Ok(halt))` when the script engine stopped.
+pub fn query_selector(
+    vm: &mut Vm,
+    node: u64,
+    selector: &str,
+    all: bool,
+) -> Result<Vec<u64>, Result<Throw, String>> {
+    let id = rustomium_dom::NodeId::from_bits(node);
+    let el = Value::Object(crate::rt::wrap_node(vm, id));
+    let list = call_method(vm, &el, "querySelectorAll", &[Value::str(selector)])
+        .map_err(|t| thrown_text(vm, t))?;
+    vm.root(&list);
+    let len = vm
+        .get_v(&list, &PropertyKey::from_static("length"))
+        .map_err(|t| thrown_text(vm, t))?;
+    let len = match len {
+        Value::Number(n) => n as u32,
+        _ => 0,
+    };
+    let mut out = Vec::new();
+    for i in 0..len.min(if all { 100_000 } else { 1 }) {
+        let item = vm
+            .get_v(&list, &PropertyKey::Index(i))
+            .map_err(|t| thrown_text(vm, t))?;
+        if let Some(n) = crate::rt::wrap::node_of_value(vm, &item) {
+            out.push(n.to_bits());
+        }
+    }
+    Ok(out)
+}
+
+/// The computed style of element `node` (`getComputedStyle`): property
+/// names and values.
+pub fn computed_style(
+    vm: &mut Vm,
+    node: u64,
+) -> Result<Vec<(String, String)>, Result<Throw, String>> {
+    let id = rustomium_dom::NodeId::from_bits(node);
+    let el = Value::Object(crate::rt::wrap_node(vm, id));
+    let Some(global) = env(vm).global.get() else {
+        return Ok(Vec::new());
+    };
+    let global = Value::Object(global);
+    let style =
+        call_method(vm, &global, "getComputedStyle", &[el]).map_err(|t| thrown_text(vm, t))?;
+    vm.root(&style);
+    let len = match vm
+        .get_v(&style, &PropertyKey::from_static("length"))
+        .map_err(|t| thrown_text(vm, t))?
+    {
+        Value::Number(n) => n as u32,
+        _ => 0,
+    };
+    let mut out = Vec::new();
+    for i in 0..len.min(2000) {
+        let name = call_method(vm, &style, "item", &[Value::Number(f64::from(i))])
+            .map_err(|t| thrown_text(vm, t))?;
+        let value = call_method(vm, &style, "getPropertyValue", std::slice::from_ref(&name))
+            .map_err(|t| thrown_text(vm, t))?;
+        out.push((js_string(vm, &name), js_string(vm, &value)));
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
