@@ -124,7 +124,7 @@ impl<'a> Iterator for Boxes<'a> {
 }
 
 /// The first child box of type `kind`.
-fn find<'a>(data: &'a [u8], kind: &[u8; 4]) -> Result<Option<&'a [u8]>, DemuxError> {
+pub(crate) fn find<'a>(data: &'a [u8], kind: &[u8; 4]) -> Result<Option<&'a [u8]>, DemuxError> {
     for b in Boxes::new(data) {
         let (k, payload) = b?;
         if &k == kind {
@@ -135,17 +135,17 @@ fn find<'a>(data: &'a [u8], kind: &[u8; 4]) -> Result<Option<&'a [u8]>, DemuxErr
 }
 
 /// Big-endian reads from a box payload; running out is `Corrupt`.
-struct Bytes<'a> {
+pub(crate) struct Bytes<'a> {
     data: &'a [u8],
     pos: usize,
 }
 
 impl<'a> Bytes<'a> {
-    fn new(data: &'a [u8]) -> Self {
+    pub(crate) fn new(data: &'a [u8]) -> Self {
         Bytes { data, pos: 0 }
     }
 
-    fn take(&mut self, n: usize) -> Result<&'a [u8], DemuxError> {
+    pub(crate) fn take(&mut self, n: usize) -> Result<&'a [u8], DemuxError> {
         let end = self
             .pos
             .checked_add(n)
@@ -156,25 +156,25 @@ impl<'a> Bytes<'a> {
         Ok(s)
     }
 
-    fn skip(&mut self, n: usize) -> Result<(), DemuxError> {
+    pub(crate) fn skip(&mut self, n: usize) -> Result<(), DemuxError> {
         self.take(n).map(|_| ())
     }
 
-    fn u8(&mut self) -> Result<u8, DemuxError> {
+    pub(crate) fn u8(&mut self) -> Result<u8, DemuxError> {
         Ok(self.take(1)?[0])
     }
 
-    fn u16(&mut self) -> Result<u16, DemuxError> {
+    pub(crate) fn u16(&mut self) -> Result<u16, DemuxError> {
         let b = self.take(2)?;
         Ok(u16::from_be_bytes([b[0], b[1]]))
     }
 
-    fn u32(&mut self) -> Result<u32, DemuxError> {
+    pub(crate) fn u32(&mut self) -> Result<u32, DemuxError> {
         let b = self.take(4)?;
         Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
     }
 
-    fn u64(&mut self) -> Result<u64, DemuxError> {
+    pub(crate) fn u64(&mut self) -> Result<u64, DemuxError> {
         let b = self.take(8)?;
         let mut a = [0u8; 8];
         a.copy_from_slice(b);
@@ -182,7 +182,7 @@ impl<'a> Bytes<'a> {
     }
 
     /// A FullBox's version (the flags are dropped).
-    fn version(&mut self) -> Result<u8, DemuxError> {
+    pub(crate) fn version(&mut self) -> Result<u8, DemuxError> {
         let v = self.u8()?;
         self.skip(3)?;
         Ok(v)
@@ -190,7 +190,7 @@ impl<'a> Bytes<'a> {
 
     /// An entry count, checked against the bytes left for `entry_size`-byte
     /// entries (so a count never makes us allocate more than the box has).
-    fn count(&mut self, entry_size: usize) -> Result<usize, DemuxError> {
+    pub(crate) fn count(&mut self, entry_size: usize) -> Result<usize, DemuxError> {
         let n = self.u32()? as usize;
         let left = self.data.len() - self.pos;
         if n.checked_mul(entry_size).is_none_or(|b| b > left) {
@@ -199,7 +199,7 @@ impl<'a> Bytes<'a> {
         Ok(n)
     }
 
-    fn rest(&self) -> &'a [u8] {
+    pub(crate) fn rest(&self) -> &'a [u8] {
         &self.data[self.pos..]
     }
 }
@@ -1046,6 +1046,7 @@ impl Demuxer for Mp4Demuxer {
             keyframe: track.is_sync(i),
             data,
             discard_padding_us: 0,
+            config: None,
         }))
     }
 

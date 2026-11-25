@@ -98,7 +98,7 @@ pub enum TrackKind {
 }
 
 /// One track of a container.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TrackInfo {
     /// WebM TrackNumber / MP4 track_ID (what [`Packet::track`] refers to).
     pub id: u64,
@@ -185,6 +185,10 @@ pub struct Packet {
     pub data: Vec<u8>,
     /// WebM DiscardPadding in µs: audio to drop at the end (0 otherwise).
     pub discard_padding_us: i64,
+    /// The track's configuration changed at this packet (MSE: a new
+    /// initialization segment or `changeType()`): the decoder is set up
+    /// again for it when the codec or its setup data differ.
+    pub config: Option<std::sync::Arc<TrackInfo>>,
 }
 
 /// Why a container cannot be read.
@@ -265,6 +269,9 @@ pub trait Demuxer: Send {
     /// Next packet of any supported track in file order; `Ok(None)` at the
     /// end (or where a truncated file stops).
     fn next_packet(&mut self) -> Result<Option<Packet>, DemuxError>;
+    /// Restricts [`Demuxer::next_packet`] to these tracks (the ones the
+    /// player plays). The file demuxers read every supported track anyway.
+    fn select(&mut self, _tracks: &[u64]) {}
     /// Positions so the next packets start at the last video keyframe (or,
     /// with no video track, the last packet) at or before `target_us`;
     /// returns that keyframe's time (the caller decodes from there and

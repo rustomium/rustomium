@@ -30,6 +30,8 @@ pub struct LoadParams {
     pub referrer: Option<String>,
     /// The element is a `<video>`.
     pub video: bool,
+    /// The URL is a `MediaSource` object URL (nothing is fetched).
+    pub mse: bool,
 }
 
 #[derive(Debug)]
@@ -246,6 +248,7 @@ impl MediaClient {
                 preload,
                 video: params.video,
                 play,
+                mse: params.mse,
             },
             Command::Reset => RendererToMedia::Reset { key },
             Command::Play => RendererToMedia::Play { key },
@@ -264,6 +267,7 @@ impl MediaClient {
             Command::Preload(preload) => RendererToMedia::SetPreload { key, preload },
             Command::Loop(looping) => RendererToMedia::SetLoop { key, looping },
             Command::GrabFrame(request) => RendererToMedia::GrabFrame { key, request },
+            Command::Mse { load, cmd } => RendererToMedia::Mse { key, load, cmd },
         };
         // Commands the media process would reject (an over-long URL) are
         // not sent at all: the element's load then never progresses, as

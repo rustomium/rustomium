@@ -418,6 +418,7 @@ fn sandboxed_media_process_serves_its_renderer() {
         preload: Preload::Auto,
         video: false,
         play: false,
+        mse: false,
     }));
     loop {
         match client.recv_timeout(WAIT) {

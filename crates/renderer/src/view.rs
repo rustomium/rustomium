@@ -404,6 +404,10 @@ impl ViewHost for RendererView {
         active
     }
 
+    fn has_sticky_activation(&self) -> bool {
+        self.outbox.borrow().sticky_activation
+    }
+
     fn has_user_activation(&self) -> bool {
         self.outbox
             .borrow()

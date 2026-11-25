@@ -333,7 +333,7 @@ pub(crate) struct OpenedVideo {
 }
 
 #[cfg(feature = "native")]
-pub(crate) use native::{AvOpen, RunContext, open, run};
+pub(crate) use native::{AvOpen, RunContext, open, open_demuxer, run};
 
 #[cfg(feature = "native")]
 mod native {
@@ -352,9 +352,9 @@ mod native {
     use crate::demux::{
         self, Container, DemuxError, Demuxer, Packet, ReadSeek, TrackCodec, TrackInfo, TrackKind,
     };
+    use crate::player::Feed;
     use crate::player::{DECODE_AHEAD, DecodeShared, DecoderNote, Note, Opened, Queue};
     use crate::ring::video::MAX_SIDE;
-    use crate::source::SourceHandle;
 
     /// How long the demux thread sleeps between checks of the clock while
     /// it waits for playback to consume what it read.
@@ -374,8 +374,8 @@ mod native {
     /// An opened A/V resource.
     pub(crate) struct Setup {
         demuxer: Box<dyn Demuxer>,
-        video: VideoTrack,
-        decoder: Decoder,
+        /// The video track and its decoder (a media source may have none).
+        video: Option<(VideoTrack, Decoder)>,
         audio: Option<AudioTrack>,
     }
 
@@ -383,6 +383,10 @@ mod native {
     struct AudioTrack {
         id: u64,
         decoder: PacketDecoder,
+        /// The configuration the decoder was made for (a media source may
+        /// change it).
+        codec: TrackCodec,
+        private: Vec<u8>,
         /// Codec delay: decoded samples start this much before the packet's
         /// time (WebM `CodecDelay`, the Opus pre-skip).
         delay_us: i64,
@@ -398,6 +402,26 @@ mod native {
 
         fn channels(&self) -> usize {
             self.decoder.format().channels.max(1) as usize
+        }
+
+        /// A media source changed the track's configuration: a new decoder
+        /// if the codec or its setup differ and it decodes to the same
+        /// format (the PCM ring's format is fixed for the load).
+        fn reconfigure(&mut self, info: &TrackInfo) {
+            if info.codec == self.codec && info.codec_private == self.private {
+                return;
+            }
+            match PacketDecoder::for_track(info) {
+                Ok(d) if d.format() == self.decoder.format() => {
+                    self.decoder = d;
+                    self.codec = info.codec.clone();
+                    self.private = info.codec_private.clone();
+                }
+                Ok(_) => eprintln!(
+                    "rustomium: media: an audio configuration change to another sample format is not supported"
+                ),
+                Err(e) => eprintln!("rustomium: media: cannot switch the audio decoder: {e}"),
+            }
         }
 
         /// Decodes one packet: `Ok(None)` if nothing is left to play (all
@@ -493,14 +517,28 @@ mod native {
             Err(e) => return AvOpen::Failed(DecodeError::Unsupported(e.to_string())),
         };
         let video = VideoTrack::from_info(vtrack);
-        let audio = match pick(tracks, TrackKind::Audio) {
+        let audio = audio_track(tracks, |_| container);
+        AvOpen::Av(Box::new(Setup {
+            demuxer,
+            video: Some((video, decoder)),
+            audio,
+        }))
+    }
+
+    /// The audio track to play among `tracks` (`container_of` names the
+    /// container a track came in), with its decoder.
+    fn audio_track(
+        tracks: &[TrackInfo],
+        container_of: impl Fn(u64) -> Option<Container>,
+    ) -> Option<AudioTrack> {
+        match pick(tracks, TrackKind::Audio) {
             Some(t) => match PacketDecoder::for_track(t) {
                 Ok(decoder) => {
                     let pre_skip = crate::decode::opus_layout(&t.codec_private)
                         .map_or(0, |l| i64::from(l.4) * 1_000_000 / 48_000);
                     // WebM shifts by CodecDelay (the pre-skip, if a muxer
                     // left it out); MP4's edit list already did.
-                    let delay_us = match (container, &t.codec) {
+                    let delay_us = match (container_of(t.id), &t.codec) {
                         (Some(Container::WebM), TrackCodec::Opus) if t.codec_delay_us <= 0 => {
                             pre_skip
                         }
@@ -509,6 +547,8 @@ mod native {
                     Some(AudioTrack {
                         id: t.id,
                         decoder,
+                        codec: t.codec.clone(),
+                        private: t.codec_private.clone(),
                         delay_us,
                         skip_until: None,
                         bad: 0,
@@ -528,11 +568,49 @@ mod native {
                 }
                 None
             }
+        }
+    }
+
+    /// Opens a media source's demuxer: its video track (if `want_video`
+    /// and it has one) and audio track. `containers` names the container
+    /// of each track.
+    pub(crate) fn open_demuxer(
+        mut demuxer: Box<dyn Demuxer>,
+        containers: &[(u64, Container)],
+        want_video: bool,
+    ) -> AvOpen {
+        let tracks = demuxer.tracks().to_vec();
+        let video = match want_video
+            .then(|| pick(&tracks, TrackKind::Video))
+            .flatten()
+        {
+            Some(t) => {
+                let TrackCodec::Video(codec) = t.codec else {
+                    return AvOpen::NotAv;
+                };
+                match Decoder::new(codec) {
+                    Ok(d) => Some((VideoTrack::from_info(t), d)),
+                    Err(e) => return AvOpen::Failed(DecodeError::Unsupported(e.to_string())),
+                }
+            }
+            None => None,
         };
+        let audio = audio_track(&tracks, |id| {
+            containers.iter().find(|(t, _)| *t == id).map(|(_, c)| *c)
+        });
+        if video.is_none() && audio.is_none() {
+            return AvOpen::Failed(DecodeError::Unsupported("no playable track".into()));
+        }
+        let selected: Vec<u64> = video
+            .as_ref()
+            .map(|(v, _)| v.id)
+            .into_iter()
+            .chain(audio.as_ref().map(|a| a.id))
+            .collect();
+        demuxer.select(&selected);
         AvOpen::Av(Box::new(Setup {
             demuxer,
             video,
-            decoder,
             audio,
         }))
     }
@@ -559,8 +637,8 @@ mod native {
     pub(crate) struct RunContext {
         /// The player's audio queue (and seek/stop requests).
         pub shared: Arc<DecodeShared>,
-        /// The download (to resume after interrupts).
-        pub handle: SourceHandle,
+        /// The download or media source (to resume after interrupts).
+        pub handle: Feed,
         /// This load's clock.
         pub clock: Arc<MediaClock>,
         /// The player's frame output.
@@ -577,7 +655,6 @@ mod native {
         let Setup {
             demuxer,
             video,
-            decoder,
             audio,
         } = setup;
         let vshared = Arc::new(VideoShared::new(cx.hidden));
@@ -585,23 +662,27 @@ mod native {
             .duration_us()
             .filter(|&d| d > 0)
             .map(|d| d as f64 / 1e6);
-        let size = video.display;
-        let thread = {
-            let (v, clock, out, note) = (
-                vshared.clone(),
-                cx.clock.clone(),
-                cx.out.clone(),
-                cx.note.clone(),
-            );
-            std::thread::Builder::new()
-                .name("rustomium-media-video".into())
-                .spawn(move || super::video::run(&v, decoder, video, &clock, &out, &note))
-        };
-        let Ok(thread) = thread else {
-            (cx.note)(DecoderNote::Failed(DecodeError::Corrupt(
-                "cannot start the video thread".into(),
-            )));
-            return;
+        let video_info = video.as_ref().map(|(v, _)| (v.id, v.display));
+        let thread = match video {
+            Some((video, decoder)) => {
+                let (v, clock, out, note) = (
+                    vshared.clone(),
+                    cx.clock.clone(),
+                    cx.out.clone(),
+                    cx.note.clone(),
+                );
+                let t = std::thread::Builder::new()
+                    .name("rustomium-media-video".into())
+                    .spawn(move || super::video::run(&v, decoder, video, &clock, &out, &note));
+                let Ok(t) = t else {
+                    (cx.note)(DecoderNote::Failed(DecodeError::Corrupt(
+                        "cannot start the video thread".into(),
+                    )));
+                    return;
+                };
+                Some(t)
+            }
+            None => None,
         };
         cx.shared.lock().max_frames = audio
             .as_ref()
@@ -609,8 +690,8 @@ mod native {
         (cx.note)(DecoderNote::Opened(Opened {
             audio: audio.as_ref().map(|a| a.decoder.format()),
             duration,
-            has_video: true,
-            video: Some(OpenedVideo {
+            has_video: video_info.is_some(),
+            video: video_info.map(|(_, size)| OpenedVideo {
                 shared: vshared.clone(),
                 size: (size.0.clamp(1, MAX_SIDE), size.1.clamp(1, MAX_SIDE)),
             }),
@@ -618,7 +699,7 @@ mod native {
         let mut demux = Demux {
             demuxer,
             audio,
-            video_id: video.id,
+            video_id: video_info.map(|(id, _)| id),
             duration,
             cx: &cx,
             v: &vshared,
@@ -626,13 +707,16 @@ mod native {
         };
         demux.run();
         vshared.update(|v| v.stop = true);
-        let _ = thread.join();
+        if let Some(thread) = thread {
+            let _ = thread.join();
+        }
     }
 
     struct Demux<'a> {
         demuxer: Box<dyn Demuxer>,
         audio: Option<AudioTrack>,
-        video_id: u64,
+        /// The video track (`None`: audio only).
+        video_id: Option<u64>,
         duration: Option<f64>,
         cx: &'a RunContext,
         v: &'a VideoShared,
@@ -662,6 +746,9 @@ mod native {
                 return false;
             }
             let audio_wants = audio && q.frames < q.max_frames;
+            if self.video_id.is_none() {
+                return audio_wants;
+            }
             let v = self.v.lock();
             let now = self.cx.clock.now();
             let video_wants = v.bytes < VIDEO_MAX_BYTES
@@ -822,9 +909,14 @@ mod native {
         /// Reads the next packet and decodes it if it is audio.
         fn read(&mut self) -> Read {
             match self.demuxer.next_packet() {
-                Ok(Some(p)) if p.track == self.video_id => Read::Video(p),
+                Ok(Some(p)) if Some(p.track) == self.video_id => Read::Video(p),
                 Ok(Some(p)) => match &mut self.audio {
-                    Some(a) if a.id == p.track => Read::Audio(a.decode(p)),
+                    Some(a) if a.id == p.track => {
+                        if let Some(info) = &p.config {
+                            a.reconfigure(info);
+                        }
+                        Read::Audio(a.decode(p))
+                    }
                     _ => Read::Other,
                 },
                 Ok(None) => Read::End,

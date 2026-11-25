@@ -111,6 +111,27 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "mse_webm"
+path = "fuzz_targets/mse_webm.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mse_fmp4"
+path = "fuzz_targets/mse_fmp4.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mse_append"
+path = "fuzz_targets/mse_append.rs"
+test = false
+doc = false
+bench = false
+
 # The video decoders (vpx_decode, av1_decode) are not re-exported by rustomium-media.
 [dependencies.rustomium-media-native]
 path = "../crates/engine/media-native"

@@ -245,6 +245,10 @@ pub trait ViewHost: std::fmt::Debug {
     fn has_user_activation(&self) -> bool {
         false
     }
+    /// Whether the page ever had user activation (sticky activation).
+    fn has_sticky_activation(&self) -> bool {
+        false
+    }
     /// The DOM position (node, UTF-16 offset) nearest to a document point
     /// (`document.caretPositionFromPoint`), forcing layout.
     fn caret_position(

@@ -129,6 +129,39 @@ pub(crate) async fn fetch(
     emit: &mut Emit<'_>,
 ) -> Result<(), NetError> {
     let url = Url::parse(&request.url).map_err(|_| NetError::InvalidUrl(request.url.clone()))?;
+    // Playback statistics pings carry the page player's state in full.
+    let limit = if request.url.contains("/stats/qoe") {
+        4000
+    } else {
+        160
+    };
+    let log = net_log().then(|| request.url.chars().take(limit).collect::<String>());
+    if let Some(u) = &log {
+        eprintln!(
+            "rustomium: net: {} {u} ({:?})",
+            request.method, request.mode
+        );
+    }
+    let result = fetch_url(ctx, request, url, lock, emit).await;
+    if let (Some(u), Err(e)) = (&log, &result) {
+        eprintln!("rustomium: net: failed {u}: {e}");
+    }
+    result
+}
+
+/// Whether `RUSTOMIUM_NET_LOG` asks for a log of fetches (standard error).
+fn net_log() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("RUSTOMIUM_NET_LOG").is_some_and(|v| !v.is_empty()))
+}
+
+async fn fetch_url(
+    ctx: &FetchContext,
+    request: FetchRequest,
+    url: Url,
+    lock: Option<&SiteLock>,
+    emit: &mut Emit<'_>,
+) -> Result<(), NetError> {
     // https://fetch.spec.whatwg.org/#main-fetch step 12: data: URLs are
     // basic; other cross-origin non-HTTP URLs are network errors for CORS
     // and same-origin requests.
@@ -787,6 +820,10 @@ async fn deliver(
     } = response;
     let mut headers = raw_headers.clone();
     let cached = matches!(body, BodySource::Cached(_));
+    if net_log() {
+        let u: String = request.url.chars().take(160).collect();
+        eprintln!("rustomium: net: {status} {u} (cached: {cached}, taint {taint:?})");
+    }
     // Decoding uses the real headers (CORS filtering may hide them).
     let content_encoding = if cached {
         None
@@ -885,6 +922,10 @@ async fn deliver(
                     let out = d.finish()?;
                     keep_bytes(&mut keep, &out);
                     emit_body(emit, out)?;
+                }
+                if net_log() {
+                    let u: String = request.url.chars().take(100).collect();
+                    eprintln!("rustomium: net: {received} bytes of {u}");
                 }
             }
         }

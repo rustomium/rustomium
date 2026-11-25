@@ -27,3 +27,11 @@ frames from the decoders' conformance vectors in
 `av1-1-b8-01-size-16x16.ivf`; provenance and licenses in that directory's
 README), repeated at 30 fps with each repetition starting at its keyframe,
 and the Opus packets of `tone.webm` as audio. Nothing extra is checked in.
+
+The Media Source Extensions tests build their segments the same way:
+`src/mse/tests.rs` splits `WebmWriter` files at their clusters
+(`testmux::split_webm`) and writes fragmented MP4 with
+`Mp4Writer::finish_fragmented` (fake payloads, Opus TOC bytes for
+durations); `crates/renderer/tests/mse.rs` serves WebM (8×8 VP9 vector,
+`tone.webm`'s Opus packets) and fragmented MP4 (16×16 AV1 vector)
+segments to a page that appends them. Nothing extra is checked in.

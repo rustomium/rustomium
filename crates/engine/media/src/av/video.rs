@@ -91,6 +91,8 @@ impl Decoder {
 pub(crate) struct VideoTrack {
     /// The track number packets refer to.
     pub id: u64,
+    /// The codec (a media source may switch it).
+    pub codec: Option<VideoCodec>,
     /// Coded size, for the pixel aspect ratio.
     pub coded: (u32, u32),
     /// Display size (coded size if unknown).
@@ -108,6 +110,10 @@ impl VideoTrack {
         };
         VideoTrack {
             id: t.id,
+            codec: match t.codec {
+                crate::demux::TrackCodec::Video(c) => Some(c),
+                _ => None,
+            },
             coded: (t.width, t.height),
             display,
             color: t.color,
@@ -499,6 +505,9 @@ impl<'a> Worker<'a> {
         drop(st);
         match item {
             VItem::Packet { packet, epoch } => {
+                if let Some(info) = &packet.config {
+                    self.reconfigure(info);
+                }
                 self.track_end(epoch, &packet);
                 self.inflight
                     .push_back((packet.pts_us, packet.duration_us, epoch));
@@ -546,6 +555,25 @@ impl<'a> Worker<'a> {
                 st
             }
         }
+    }
+
+    /// A media source changed the track's configuration at this packet: a
+    /// new decoder when the codec changed (the packet is a keyframe).
+    fn reconfigure(&mut self, info: &TrackInfo) {
+        let track = VideoTrack::from_info(info);
+        if track.codec.is_some()
+            && track.codec != self.track.codec
+            && let Some(codec) = track.codec
+        {
+            match Decoder::new(codec) {
+                Ok(d) => {
+                    self.decoder = d;
+                    self.inflight.clear();
+                }
+                Err(e) => eprintln!("rustomium: media: cannot switch the video decoder: {e}"),
+            }
+        }
+        self.track = track;
     }
 
     /// Keeps a decoded packet in the group of pictures (no end tracking:
@@ -684,6 +712,7 @@ mod tests {
             let decoder = Decoder::new(codec).unwrap();
             let track = VideoTrack {
                 id: 1,
+                codec: Some(codec),
                 coded: (8, 8),
                 display: (8, 8),
                 color: ColorInfo::default(),

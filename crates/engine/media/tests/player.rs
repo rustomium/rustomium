@@ -209,6 +209,7 @@ impl Page {
             preload,
             video: false,
             play,
+            mse: false,
         }));
     }
 

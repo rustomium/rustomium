@@ -113,6 +113,7 @@ impl Page {
             preload: Preload::Auto,
             video: true,
             play,
+            mse: false,
         }));
     }
 

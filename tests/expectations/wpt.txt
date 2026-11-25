@@ -42475,7 +42475,6 @@ fullscreen/api/element-request-fullscreen-timing.html#Timing of fullscreenerror 
 fullscreen/api/element-request-fullscreen-top.html#     Element#requestFullscreen() for top element in fullscreen element stack 
 fullscreen/api/element-request-fullscreen-twice.html#requestFullscreen() multiple times after going fullscreen
 fullscreen/api/element-request-fullscreen-two-elements.html#Element#requestFullscreen() on two elements in the same document
-fullscreen/api/element-request-fullscreen-without-user-activation.tentative.https.html#Element#requestFullscreen() rejects without user activation by default
 fullscreen/api/element-request-fullscreen-without-user-activation.tentative.https.html#Element#requestFullscreen() resolves without user activation with permission
 fullscreen/api/element-request-fullscreen.html#Element#requestFullscreen()
 fullscreen/api/fullscreen-change-event-shape.html#fullscreenchange: bubbles + composed + target when element is connected

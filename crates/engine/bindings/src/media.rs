@@ -140,6 +140,11 @@ struct Entry {
     tracks: Vec<NodeId>,
     /// The cue text shown (see [`sync_captions`]).
     captions: Vec<String>,
+    /// The `MediaSource` attached by the current load (media.js object)
+    /// and the hook of the realm that made it.
+    media_source: Option<MediaSourceRef>,
+    /// `srcObject` (a `MediaSource`, as the object URL standing for it).
+    src_object: Option<String>,
 }
 
 /// The media elements of one realm (in [`crate::Env`]).
@@ -160,7 +165,18 @@ pub struct MediaRegistry {
     fullscreen: Option<Value>,
     /// media.js's text track hook: `(kind, node, arg)` (see [`TrackHook`]).
     track_hook: Option<Value>,
+    /// `MediaSource` object URLs (`URL.createObjectURL(mediaSource)`).
+    mse_urls: HashMap<String, MediaSourceRef>,
+    /// media.js's media source state tables, shared by the page's realms
+    /// (a page may use one realm's `MediaSource` with another's `URL` or
+    /// media element).
+    mse_shared: Option<Value>,
 }
+
+/// A `MediaSource` object and media.js's media source hook of its realm
+/// (`(kind, mediaSource, ...args)`; the realms of a page share this
+/// registry, so the hook travels with the object).
+type MediaSourceRef = (Value, Value);
 
 impl std::fmt::Debug for MediaRegistry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -189,6 +205,19 @@ pub(crate) fn trace_roots(env: &crate::Env, marker: &mut oxide_js::vm::GcMarker<
     }
     if let Some(f) = &reg.track_hook {
         marker.mark(f);
+    }
+    if let Some(v) = &reg.mse_shared {
+        marker.mark(v);
+    }
+    for (ms, hook) in reg.mse_urls.values() {
+        marker.mark(ms);
+        marker.mark(hook);
+    }
+    for e in reg.elements.values() {
+        if let Some((ms, hook)) = &e.media_source {
+            marker.mark(ms);
+            marker.mark(hook);
+        }
     }
     for (node, e) in &reg.elements {
         if e.state.busy() {
@@ -248,6 +277,8 @@ fn ensure(vm: &mut Vm, el: NodeId) -> Option<u64> {
             has_tracks: false,
             tracks: Vec::new(),
             captions: Vec::new(),
+            media_source: None,
+            src_object: None,
         },
     );
     reg.by_id.insert(id, el);
@@ -281,6 +312,15 @@ fn resolve_url(vm: &Vm, value: &str) -> Option<String> {
 /// The element's resource candidates now, and its `<source>` children.
 fn candidates(vm: &Vm, el: NodeId) -> (Candidates, Vec<NodeId>) {
     let env = env(vm);
+    if let Some(url) = env
+        .media
+        .borrow()
+        .elements
+        .get(&el)
+        .and_then(|e| e.src_object.clone())
+    {
+        return (Candidates::Attribute(Some(url)), Vec::new());
+    }
     let (src, sources) = {
         let dom = env.dom.borrow();
         if !dom.contains(el) {
@@ -352,6 +392,7 @@ fn load_params(vm: &Vm, el: NodeId) -> LoadParams {
         },
         referrer,
         video,
+        mse: false,
     }
 }
 
@@ -507,9 +548,48 @@ fn apply(vm: &mut Vm, el: NodeId, actions: Vec<Action>) {
     for action in actions {
         match action {
             Action::Send(cmd) => {
+                let mut params = load_params(vm, el);
+                match &cmd {
+                    MediaCommand::Load { url, load, .. } => {
+                        detach_media_source(vm, el);
+                        let ms = env(vm).media.borrow().mse_urls.get(url).cloned();
+                        if media_log() {
+                            let u: String = url.chars().take(120).collect();
+                            eprintln!(
+                                "rustomium: media element: load {load} of {u} (media source: {})",
+                                ms.is_some()
+                            );
+                        }
+                        if let Some(ms) = ms {
+                            if attach_media_source(vm, el, ms) {
+                                params.mse = true;
+                            } else {
+                                // The media source is attached elsewhere
+                                // (or ended): the load fails.
+                                let (load, t) = (*load, now(vm));
+                                let a = with_state(vm, el, |s| {
+                                    s.player_event(
+                                        load,
+                                        PlayerEvent::Error {
+                                            code: rustomium_media::MediaErrorCode::SrcNotSupported,
+                                            message: "the MediaSource is not closed".into(),
+                                        },
+                                        t,
+                                        &|_| false,
+                                    )
+                                });
+                                if let Some(a) = a {
+                                    apply(vm, el, a);
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                    MediaCommand::Reset => detach_media_source(vm, el),
+                    _ => {}
+                }
                 let id = env(vm).media.borrow().elements.get(&el).map(|e| e.id);
                 if let (Some(id), Some(host)) = (id, crate::view::host_of(vm)) {
-                    let params = load_params(vm, el);
                     host.media_command(id, cmd, params);
                 }
             }
@@ -565,7 +645,33 @@ fn settle(vm: &mut Vm, ids: Vec<u64>, error: Option<&'static str>) {
 }
 
 /// Runs one queued action.
+/// Whether `RUSTOMIUM_MEDIA_LOG` asks for a log of media element events
+/// and media source operations (standard error).
+fn media_log() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("RUSTOMIUM_MEDIA_LOG").is_some_and(|v| !v.is_empty()))
+}
+
 fn run(vm: &mut Vm, el: NodeId, action: Action) {
+    if media_log() {
+        match &action {
+            Action::Fire(name) => {
+                let error = env(vm)
+                    .media
+                    .borrow()
+                    .elements
+                    .get(&el)
+                    .and_then(|e| e.state.error().map(|e| e.1.clone()));
+                eprintln!(
+                    "rustomium: media element: {name} {}",
+                    error.unwrap_or_default()
+                );
+            }
+            Action::Resolve(_) => eprintln!("rustomium: media element: play() resolved"),
+            Action::Reject(_, n) => eprintln!("rustomium: media element: play() rejected ({n})"),
+            _ => {}
+        }
+    }
     match action {
         Action::Fire(name) => {
             if env(vm).dom.borrow().contains(el) {
@@ -871,6 +977,10 @@ pub fn deliver(vm: &mut Vm, id: u64, load: u64, event: PlayerEvent) {
     let event = match event {
         PlayerEvent::FrameGrab { request, frame } => {
             frame_answer(vm, el, load, request, frame);
+            return;
+        }
+        PlayerEvent::Mse(report) => {
+            mse_report(vm, el, load, report);
             return;
         }
         e => e,
@@ -1199,6 +1309,7 @@ pub fn players_lost(vm: &mut Vm, ids: &[u64]) {
         if let Some(a) = with_state(vm, el, |s| s.player_lost(t)) {
             apply(vm, el, a);
         }
+        detach_media_source(vm, el);
     }
 }
 
@@ -1382,6 +1493,9 @@ fn n_play(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     };
     let muted = with_state(vm, el, |s| s.muted() || s.volume() == 0.0).unwrap_or(false);
     let allowed = autoplay_allowed(vm, muted);
+    if media_log() {
+        eprintln!("rustomium: media element: play() muted={muted} allowed={allowed}");
+    }
     if !allowed {
         crate::dom::window::console_message(
             vm,
@@ -1660,7 +1774,351 @@ fn n_set_fullscreen_toggle(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Undefined)
 }
 
+// ------------------------------------------------------------ media sources
+
+/// Calls media.js's media source hook.
+fn call_mse_hook(vm: &mut Vm, kind: &str, src: &MediaSourceRef, args: Vec<Value>) -> Value {
+    let (ms, f) = src;
+    let mut all = vec![Value::str(kind), ms.clone()];
+    all.extend(args);
+    match vm.call(f, Value::Undefined, &all) {
+        Ok(v) => v,
+        Err(t) => {
+            let _ = crate::dom::events::report_exception(vm, t);
+            Value::Undefined
+        }
+    }
+}
+
+/// The load of `el` attaches media source `ms` (its `readyState` becomes
+/// "open"); `false` if it cannot (not closed).
+fn attach_media_source(vm: &mut Vm, el: NodeId, ms: MediaSourceRef) -> bool {
+    let w = crate::rt::wrap_node(vm, el);
+    let ok = call_mse_hook(vm, "attach", &ms, vec![Value::Object(w)]).to_boolean();
+    if media_log() {
+        eprintln!("rustomium: media source: attach {el:?} {:?} -> {ok}", ms.0);
+    }
+    if ok && let Some(e) = env(vm).media.borrow_mut().elements.get_mut(&el) {
+        e.media_source = Some(ms);
+    }
+    ok
+}
+
+/// The element's media source (if any) is detached ("closed").
+fn detach_media_source(vm: &mut Vm, el: NodeId) {
+    let ms = env(vm)
+        .media
+        .borrow_mut()
+        .elements
+        .get_mut(&el)
+        .and_then(|e| e.media_source.take());
+    if let Some(ms) = ms {
+        call_mse_hook(vm, "detach", &ms, Vec::new());
+    }
+}
+
+/// A media source report for `el`'s load `load`: handed to its
+/// `MediaSource` object.
+fn mse_report(vm: &mut Vm, el: NodeId, load: u64, r: rustomium_media::protocol::MseReport) {
+    let ms = {
+        let env = env(vm);
+        let reg = env.media.borrow();
+        let Some(e) = reg.elements.get(&el) else {
+            return;
+        };
+        if e.state.load_id() != load {
+            return;
+        }
+        e.media_source.clone()
+    };
+    let Some(ms) = ms else { return };
+    if media_log() {
+        eprintln!("rustomium: media source: report for {el:?} {:?}", ms.0);
+    }
+    if media_log() {
+        eprintln!(
+            "rustomium: media source: report {:?} error {:?} duration {}",
+            r.done, r.error, r.duration
+        );
+    }
+    let buffers: Vec<Value> = r
+        .buffers
+        .iter()
+        .map(|b| {
+            let mut v = vec![
+                Value::Number(f64::from(b.id)),
+                Value::Number(b.timestamp_offset),
+                Value::Number(b.bytes as f64),
+                Value::Number(b.evictable as f64),
+                Value::Number(b.quota as f64),
+                Value::Bool(b.initialized),
+                Value::Number(b.highest_end),
+            ];
+            v.extend(
+                b.ranges
+                    .iter()
+                    .flat_map(|&(s, e)| [Value::Number(s), Value::Number(e)]),
+            );
+            Value::Object(vm.new_array(v))
+        })
+        .collect();
+    let buffers = Value::Object(vm.new_array(buffers));
+    let (done_id, done_seq) = match r.done {
+        Some((id, seq)) => (Value::Number(f64::from(id)), Value::Number(seq as f64)),
+        None => (Value::Null, Value::Null),
+    };
+    let error = r.error.as_deref().map_or(Value::Null, Value::str);
+    call_mse_hook(
+        vm,
+        "report",
+        &ms,
+        vec![done_id, done_seq, error, Value::Number(r.duration), buffers],
+    );
+}
+
+/// `N.mediaLog()`: whether `RUSTOMIUM_MEDIA_LOG` is set.
+fn n_media_log(_vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+    Ok(Value::Bool(media_log()))
+}
+
+/// `N.debugLog(text)`: a line on standard error (`RUSTOMIUM_MEDIA_LOG`).
+fn n_debug_log(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    if media_log() {
+        let t = vm.to_string(&c.arg(0))?.to_rust_string();
+        eprintln!(
+            "rustomium: media js: {}",
+            t.chars().take(300).collect::<String>()
+        );
+    }
+    Ok(Value::Undefined)
+}
+
+/// `N.activation()`: `[isActive, hasBeenActive, autoplayWithSound]`
+/// (`navigator.userActivation`, `navigator.getAutoplayPolicy()`).
+fn n_activation(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+    let host = crate::view::host_of(vm);
+    let active = host.as_ref().is_some_and(|h| h.has_user_activation());
+    let sticky = active || host.as_ref().is_some_and(|h| h.has_sticky_activation());
+    let sound = autoplay_allowed(vm, false);
+    Ok(Value::Object(vm.new_array(vec![
+        Value::Bool(active),
+        Value::Bool(sticky),
+        Value::Bool(sound),
+    ])))
+}
+
+/// `N.mseShared(tables?)`: the page's shared media source tables (set by
+/// the first realm that asks).
+fn n_mse_shared(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let env = env(vm);
+    let mut reg = env.media.borrow_mut();
+    if reg.mse_shared.is_none() && matches!(c.arg(0), Value::Object(_)) {
+        reg.mse_shared = Some(c.arg(0));
+    }
+    Ok(reg.mse_shared.clone().unwrap_or(Value::Undefined))
+}
+
+/// `N.mseRegister(url, mediaSource, hook)` / `N.mseRegister(url)` (revoke).
+fn n_mse_register(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let url = vm.to_string(&c.arg(0))?.to_rust_string();
+    let (ms, hook) = (c.arg(1), c.arg(2));
+    let env = env(vm);
+    let mut reg = env.media.borrow_mut();
+    if matches!(ms, Value::Object(_)) && matches!(hook, Value::Object(_)) {
+        // Bounded: a page creating URLs in a loop without revoking them.
+        if reg.mse_urls.len() < 1024 {
+            reg.mse_urls.insert(url, (ms, hook));
+        }
+    } else {
+        reg.mse_urls.remove(&url);
+    }
+    Ok(Value::Undefined)
+}
+
+/// `N.setSrcObject(el, url | null)`: `srcObject` (then the load runs).
+fn n_set_src_object(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(el) = el_arg(vm, &c.arg(0)) else {
+        return Ok(Value::Undefined);
+    };
+    let url = match c.arg(1) {
+        Value::String(s) => Some(s.to_rust_string()),
+        _ => None,
+    };
+    if let Some(e) = env(vm).media.borrow_mut().elements.get_mut(&el) {
+        e.src_object = url;
+    }
+    load(vm, el);
+    Ok(Value::Undefined)
+}
+
+/// `N.isTypeSupported(type)`.
+fn n_is_type_supported(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let t = vm.to_string(&c.arg(0))?.to_rust_string();
+    Ok(Value::Bool(rustomium_media::mse::is_type_supported(&t)))
+}
+
+/// `N.videoDecoding(type, width, height, framerate)`: `[supported, smooth]`.
+fn n_video_decoding(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let t = vm.to_string(&c.arg(0))?.to_rust_string();
+    let dim = |v: f64| {
+        if v.is_finite() {
+            v.clamp(0.0, 1e6) as u32
+        } else {
+            0
+        }
+    };
+    let w = dim(vm.to_number(&c.arg(1))?);
+    let h = dim(vm.to_number(&c.arg(2))?);
+    let fps = vm.to_number(&c.arg(3))?;
+    let (supported, smooth) = rustomium_media::mse::support::video_decoding(&t, w, h, fps);
+    Ok(Value::Object(vm.new_array(vec![
+        Value::Bool(supported),
+        Value::Bool(smooth),
+    ])))
+}
+
+/// `N.mseSend(el, kind, ...)`: a media source command for the element's
+/// load (see media.js for the kinds). Returns whether it was sent (the
+/// media source is attached to `el`).
+fn n_mse_send(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    use rustomium_media::protocol::{AppendMode, EndOfStreamError, MAX_APPEND_CHUNK, MseCommand};
+    let Some(el) = el_arg(vm, &c.arg(0)) else {
+        return Ok(Value::Bool(false));
+    };
+    let (id, load, attached) = {
+        let env = env(vm);
+        let reg = env.media.borrow();
+        let Some(e) = reg.elements.get(&el) else {
+            return Ok(Value::Bool(false));
+        };
+        (e.id, e.state.load_id(), e.media_source.is_some())
+    };
+    if !attached || load == 0 {
+        return Ok(Value::Bool(false));
+    }
+    let kind = vm.to_number(&c.arg(1))? as u32;
+    if media_log() {
+        eprintln!("rustomium: media source: command {kind} for load {load}");
+    }
+    let num = |vm: &mut Vm, i: usize| vm.to_number(&c.arg(i));
+    let sb = |vm: &mut Vm| -> JsResult<u32> { Ok(vm.to_number(&c.arg(2))? as u32) };
+    let mut cmds = Vec::new();
+    match kind {
+        0 => cmds.push(MseCommand::AddSourceBuffer {
+            id: sb(vm)?,
+            mime: vm.to_string(&c.arg(3))?.to_rust_string(),
+        }),
+        1 => cmds.push(MseCommand::RemoveSourceBuffer { id: sb(vm)? }),
+        2 => {
+            // (buffer, seq, arrayBuffer, offset, length)
+            let id = sb(vm)?;
+            let seq = num(vm, 3)? as u64;
+            let offset = num(vm, 5)?.max(0.0) as usize;
+            let len = num(vm, 6)?.max(0.0) as usize;
+            let bytes = {
+                let Value::Object(o) = c.arg(4) else {
+                    return Ok(Value::Bool(false));
+                };
+                match &vm.obj(o).kind {
+                    oxide_js::vm::ObjectKind::ArrayBuffer(b) => b
+                        .bytes
+                        .as_ref()
+                        .and_then(|b| b.get(offset..offset.checked_add(len)?))
+                        .map(<[u8]>::to_vec),
+                    _ => None,
+                }
+            };
+            let Some(bytes) = bytes else {
+                return Ok(Value::Bool(false));
+            };
+            let chunks: Vec<&[u8]> = if bytes.is_empty() {
+                vec![&[]]
+            } else {
+                bytes.chunks(MAX_APPEND_CHUNK).collect()
+            };
+            let n = chunks.len();
+            for (i, chunk) in chunks.into_iter().enumerate() {
+                cmds.push(MseCommand::Append {
+                    id,
+                    seq,
+                    data: chunk.to_vec(),
+                    last: i + 1 == n,
+                });
+            }
+        }
+        3 => cmds.push(MseCommand::Abort { id: sb(vm)? }),
+        4 => cmds.push(MseCommand::Remove {
+            id: sb(vm)?,
+            seq: num(vm, 3)? as u64,
+            start: num(vm, 4)?,
+            end: num(vm, 5)?,
+        }),
+        5 => cmds.push(MseCommand::SetMode {
+            id: sb(vm)?,
+            mode: if vm.to_string(&c.arg(3))?.to_rust_string() == "sequence" {
+                AppendMode::Sequence
+            } else {
+                AppendMode::Segments
+            },
+        }),
+        6 => cmds.push(MseCommand::SetTimestampOffset {
+            id: sb(vm)?,
+            offset: num(vm, 3)?,
+        }),
+        7 => cmds.push(MseCommand::SetAppendWindow {
+            id: sb(vm)?,
+            start: num(vm, 3)?,
+            end: num(vm, 4)?,
+        }),
+        8 => cmds.push(MseCommand::ChangeType {
+            id: sb(vm)?,
+            mime: vm.to_string(&c.arg(3))?.to_rust_string(),
+        }),
+        9 => cmds.push(MseCommand::SetDuration {
+            duration: num(vm, 2)?,
+            seq: num(vm, 3)? as u64,
+        }),
+        10 => {
+            let e = match c.arg(2) {
+                Value::String(s) if s.to_rust_string() == "network" => {
+                    Some(EndOfStreamError::Network)
+                }
+                Value::String(s) if s.to_rust_string() == "decode" => {
+                    Some(EndOfStreamError::Decode)
+                }
+                _ => None,
+            };
+            cmds.push(MseCommand::EndOfStream(e));
+        }
+        11 => {
+            let range = match c.arg(2) {
+                Value::Undefined | Value::Null => None,
+                _ => Some((num(vm, 2)?, num(vm, 3)?)),
+            };
+            cmds.push(MseCommand::LiveSeekable(range));
+        }
+        _ => return Ok(Value::Bool(false)),
+    }
+    let Some(host) = crate::view::host_of(vm) else {
+        return Ok(Value::Bool(false));
+    };
+    let params = load_params(vm, el);
+    for cmd in cmds {
+        host.media_command(id, MediaCommand::Mse { load, cmd }, params.clone());
+    }
+    Ok(Value::Bool(true))
+}
+
 const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
+    ("mediaLog", 0, n_media_log),
+    ("activation", 0, n_activation),
+    ("mseShared", 1, n_mse_shared),
+    ("debugLog", 1, n_debug_log),
+    ("mseRegister", 3, n_mse_register),
+    ("mseSend", 7, n_mse_send),
+    ("setSrcObject", 2, n_set_src_object),
+    ("isTypeSupported", 1, n_is_type_supported),
+    ("videoDecoding", 4, n_video_decoding),
     ("get", 2, n_get),
     ("ranges", 2, n_ranges),
     ("play", 3, n_play),

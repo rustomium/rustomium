@@ -949,6 +949,143 @@ impl Mp4Writer {
     }
 }
 
+impl Mp4Writer {
+    /// A fragmented MP4 for MSE: the initialization segment (`ftyp` and a
+    /// `moov` with `mvex` and empty sample tables) and media segments
+    /// (`moof` + `mdat`), a new one whenever a sample's decode time reaches
+    /// the next multiple of `segment_us` (at a video keyframe if there is
+    /// a video track). Each segment has one `traf` per track with a `tfdt`
+    /// and a `trun` listing every sample's duration, size, flags and
+    /// composition offset; data offsets are from the `moof`
+    /// (`default-base-is-moof`).
+    pub fn finish_fragmented(self, segment_us: i64) -> (Vec<u8>, Vec<Vec<u8>>) {
+        let ftyp = mp4_box(b"ftyp", b"iso6\0\0\0\0iso6mp41");
+        let mut init = self.clone();
+        init.samples.clear();
+        init.mvex = true;
+        let init = cat(&[ftyp, init.moov(&[])]);
+        let has_video = self.tracks.iter().any(|t| t.kind == TrackKind::Video);
+        // Per-sample durations: to the track's next sample (the last
+        // repeats the previous one).
+        let mut durations = vec![0u32; self.samples.len()];
+        for ti in 0..self.tracks.len() {
+            let idx: Vec<usize> = (0..self.samples.len())
+                .filter(|&i| self.samples[i].track == ti)
+                .collect();
+            for w in idx.windows(2) {
+                durations[w[0]] = (self.samples[w[1]].dts - self.samples[w[0]].dts) as u32;
+            }
+            if let Some(&last) = idx.last() {
+                durations[last] = if idx.len() > 1 {
+                    durations[idx[idx.len() - 2]]
+                } else {
+                    self.timescale / 30
+                };
+            }
+        }
+        let seg_ticks =
+            (i128::from(segment_us.max(1)) * i128::from(self.timescale) / 1_000_000) as i64;
+        let mut groups: Vec<Vec<usize>> = Vec::new();
+        let mut next_cut = seg_ticks;
+        for (i, s) in self.samples.iter().enumerate() {
+            let at_key = !has_video || (s.sync && self.tracks[s.track].kind == TrackKind::Video);
+            if groups.is_empty() || (s.dts >= next_cut && at_key) {
+                if !groups.is_empty() {
+                    while next_cut <= s.dts {
+                        next_cut += seg_ticks.max(1);
+                    }
+                }
+                groups.push(Vec::new());
+            }
+            if let Some(g) = groups.last_mut() {
+                g.push(i);
+            }
+        }
+        let mut segments = Vec::new();
+        for (seq, group) in groups.iter().enumerate() {
+            let build = |data_start: u64| -> Vec<u8> {
+                let mut trafs = Vec::new();
+                let mut offset = data_start;
+                for (ti, t) in self.tracks.iter().enumerate() {
+                    let mine: Vec<usize> = group
+                        .iter()
+                        .copied()
+                        .filter(|&i| self.samples[i].track == ti)
+                        .collect();
+                    let Some(&first) = mine.first() else { continue };
+                    let tfhd = full_box(b"tfhd", 0, 0x2_0000, &be32(t.id as u32));
+                    let tfdt = full_box(
+                        b"tfdt",
+                        1,
+                        0,
+                        &(self.samples[first].dts as u64).to_be_bytes(),
+                    );
+                    let mut p = be32(mine.len() as u32).to_vec();
+                    p.extend_from_slice(&be32(offset as u32));
+                    for &i in &mine {
+                        let s = &self.samples[i];
+                        p.extend_from_slice(&be32(durations[i]));
+                        p.extend_from_slice(&be32(s.data.len() as u32));
+                        p.extend_from_slice(&be32(if s.sync { 0x0200_0000 } else { 0x0101_0000 }));
+                        p.extend_from_slice(&s.cts.to_be_bytes());
+                        offset += s.data.len() as u64;
+                    }
+                    let trun = full_box(b"trun", 1, 0x1 | 0x100 | 0x200 | 0x400 | 0x800, &p);
+                    trafs.push(mp4_box(b"traf", &cat(&[tfhd, tfdt, trun])));
+                }
+                let mfhd = full_box(b"mfhd", 0, 0, &be32(seq as u32 + 1));
+                let mut parts = vec![mfhd];
+                parts.extend(trafs);
+                mp4_box(b"moof", &cat(&parts))
+            };
+            // Data offsets do not change the moof's size.
+            let probe = build(0);
+            let moof = build(probe.len() as u64 + 8);
+            // Sample data in traf order (track by track).
+            let mut payload = Vec::new();
+            for ti in 0..self.tracks.len() {
+                for &i in group.iter().filter(|&&i| self.samples[i].track == ti) {
+                    payload.extend_from_slice(&self.samples[i].data);
+                }
+            }
+            segments.push(cat(&[moof, mp4_box(b"mdat", &payload)]));
+        }
+        (init, segments)
+    }
+}
+
+/// Splits a WebM file (as [`WebmWriter::finish`] writes it, known sizes)
+/// into the MSE initialization segment (everything before the first
+/// `Cluster`) and its `Cluster`s (Cues and other level-1 elements after the
+/// clusters are dropped).
+pub fn split_webm(file: &[u8]) -> (Vec<u8>, Vec<Vec<u8>>) {
+    use super::ebml::element_header;
+    let mut pos = 0;
+    let mut init_end = None;
+    let mut clusters = Vec::new();
+    // EBML header.
+    if let Ok(Some(h)) = element_header(file) {
+        pos = h.header_len + h.size.unwrap_or(0) as usize;
+    }
+    // Segment header: step into it.
+    if let Ok(Some(h)) = element_header(&file[pos..]) {
+        pos += h.header_len;
+    }
+    while pos < file.len() {
+        let Ok(Some(h)) = element_header(&file[pos..]) else {
+            break;
+        };
+        let len = h.header_len + h.size.unwrap_or(0) as usize;
+        if h.id == ID_CLUSTER {
+            init_end.get_or_insert(pos);
+            clusters.push(file[pos..pos + len].to_vec());
+        }
+        pos += len;
+    }
+    let init = file[..init_end.unwrap_or(file.len())].to_vec();
+    (init, clusters)
+}
+
 /// A source that fails one read with `io::ErrorKind::Interrupted` (as the
 /// player's `NetSource` does when a seek interrupts it), after
 /// `after_reads` successful reads.

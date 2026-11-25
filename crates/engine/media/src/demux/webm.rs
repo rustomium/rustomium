@@ -1090,6 +1090,7 @@ impl WebmDemuxer {
                 } else {
                     0
                 },
+                config: None,
             });
         }
     }

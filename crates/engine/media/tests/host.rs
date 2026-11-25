@@ -135,6 +135,7 @@ fn players_are_brokered_and_keys_are_capabilities() {
         preload: Preload::Auto,
         video: false,
         play: false,
+        mse: false,
     }));
     loop {
         match r.client.recv_timeout(WAIT) {

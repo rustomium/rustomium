@@ -78,6 +78,14 @@ pub enum Command {
     /// [`PlayerEvent::FrameGrab`] echoing this request id, which the
     /// bindings handle themselves.
     GrabFrame(u64),
+    /// A `MediaSource` command for load `load` (from the `MediaSource`
+    /// and `SourceBuffer` objects, not the state machine).
+    Mse {
+        /// The load the media source is attached to.
+        load: u64,
+        /// The command.
+        cmd: crate::protocol::MseCommand,
+    },
 }
 
 /// What the bindings must do after an input, in order.
@@ -1009,6 +1017,8 @@ impl MediaElement {
             // Frame grabs answer canvas reads (`drawImage(video)`), which
             // the bindings route themselves.
             PlayerEvent::FrameGrab { .. } => {}
+            // Media source reports go to the `MediaSource` object.
+            PlayerEvent::Mse(_) => {}
             PlayerEvent::Looped => {
                 // HTML: at the end with `loop`, seek to the start.
                 self.position = 0.0;

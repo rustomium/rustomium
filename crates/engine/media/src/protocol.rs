@@ -312,6 +312,19 @@ pub enum RendererToMedia {
         /// Play once enough data is there (autoplay, or `play()` before the
         /// load).
         play: bool,
+        /// `url` is a `MediaSource` object URL: nothing is fetched, the
+        /// page appends the media ([`RendererToMedia::Mse`]).
+        mse: bool,
+    },
+    /// A `MediaSource` command of the load `load` (ignored for other
+    /// loads, and when the load is not a `MediaSource` one).
+    Mse {
+        /// The player.
+        key: PlayerKey,
+        /// The load the media source is attached to.
+        load: u64,
+        /// The command.
+        cmd: MseCommand,
     },
     /// Forget the resource (the element was emptied).
     Reset {
@@ -401,7 +414,8 @@ impl RendererToMedia {
             | RendererToMedia::SetPreload { key, .. }
             | RendererToMedia::SetLoop { key, .. }
             | RendererToMedia::SetVisible { key, .. }
-            | RendererToMedia::GrabFrame { key, .. } => *key,
+            | RendererToMedia::GrabFrame { key, .. }
+            | RendererToMedia::Mse { key, .. } => *key,
         }
     }
 }
@@ -438,6 +452,7 @@ impl Validate for RendererToMedia {
             RendererToMedia::Seek { seconds, .. } => {
                 check(seconds.is_finite() && *seconds >= 0.0, "bad seek time")
             }
+            RendererToMedia::Mse { cmd, .. } => cmd.validate(),
             RendererToMedia::SetVolume { volume, .. } => {
                 check((0.0..=1.0).contains(volume), "bad volume")
             }
@@ -596,6 +611,8 @@ pub enum PlayerEvent {
         /// The frame.
         frame: Option<GrabbedFrame>,
     },
+    /// The media source's state after a command (`MediaSource` loads).
+    Mse(MseReport),
     /// Loading or decoding failed.
     Error {
         /// The `MediaError` code.
@@ -672,11 +689,239 @@ impl Validate for MediaToRenderer {
                 }),
                 "bad grabbed frame",
             ),
+            PlayerEvent::Mse(report) => report.validate(),
             PlayerEvent::ReadyState(_)
             | PlayerEvent::Looped
             | PlayerEvent::Ended
             | PlayerEvent::Network(_) => Ok(()),
         }
+    }
+}
+
+// ------------------------------------------------------------------ Media Source Extensions
+
+/// Most bytes of one [`MseCommand::Append`] chunk (larger appends are
+/// split by the renderer).
+pub const MAX_APPEND_CHUNK: usize = 4 << 20;
+/// Longest MIME type accepted in MSE commands.
+pub const MAX_MIME: usize = 256;
+/// Most source buffers of one media source.
+pub const MAX_SOURCE_BUFFERS: usize = 8;
+
+/// `SourceBuffer.mode` (<https://w3c.github.io/media-source/#dom-appendmode>).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AppendMode {
+    /// `"segments"`: the media's timestamps place the frames.
+    #[default]
+    Segments,
+    /// `"sequence"`: frames follow each other in append order.
+    Sequence,
+}
+
+/// The error of `MediaSource.endOfStream(error)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum EndOfStreamError {
+    /// `"network"`.
+    Network,
+    /// `"decode"`.
+    Decode,
+}
+
+/// A `MediaSource`/`SourceBuffer` operation for the media process (W3C
+/// Media Source Extensions); source buffers are numbered by the renderer.
+/// Bytes are parsed (and all untrusted media handled) in the media
+/// process; it answers with [`PlayerEvent::Mse`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum MseCommand {
+    /// `addSourceBuffer(type)` (the renderer checked the type).
+    AddSourceBuffer {
+        /// The new buffer's number.
+        id: u32,
+        /// Its MIME type with `codecs`.
+        mime: String,
+    },
+    /// `removeSourceBuffer()`.
+    RemoveSourceBuffer {
+        /// The buffer.
+        id: u32,
+    },
+    /// Bytes of `appendBuffer()`; one append may come in several chunks,
+    /// answered (with `seq`) after the last.
+    Append {
+        /// The buffer.
+        id: u32,
+        /// The append's number (echoed in the answer).
+        seq: u64,
+        /// At most [`MAX_APPEND_CHUNK`] bytes.
+        data: Vec<u8>,
+        /// The last chunk of the append.
+        last: bool,
+    },
+    /// `abort()`: the parser drops partial input.
+    Abort {
+        /// The buffer.
+        id: u32,
+    },
+    /// `remove(start, end)`, answered with `seq`.
+    Remove {
+        /// The buffer.
+        id: u32,
+        /// The operation's number.
+        seq: u64,
+        /// Start, seconds.
+        start: f64,
+        /// End, seconds (may be +∞).
+        end: f64,
+    },
+    /// `mode` changed.
+    SetMode {
+        /// The buffer.
+        id: u32,
+        /// The mode.
+        mode: AppendMode,
+    },
+    /// `timestampOffset` was set.
+    SetTimestampOffset {
+        /// The buffer.
+        id: u32,
+        /// Seconds.
+        offset: f64,
+    },
+    /// `appendWindowStart`/`appendWindowEnd` changed (or were reset by
+    /// `abort()`).
+    SetAppendWindow {
+        /// The buffer.
+        id: u32,
+        /// Start, seconds.
+        start: f64,
+        /// End, seconds (may be +∞).
+        end: f64,
+    },
+    /// `changeType(type)`.
+    ChangeType {
+        /// The buffer.
+        id: u32,
+        /// The new MIME type.
+        mime: String,
+    },
+    /// `MediaSource.duration` was set (finite ≥ 0, or +∞); answered with
+    /// `done = (u32::MAX, seq)`.
+    SetDuration {
+        /// Seconds.
+        duration: f64,
+        /// The operation's number.
+        seq: u64,
+    },
+    /// `endOfStream()`, with its error if any.
+    EndOfStream(Option<EndOfStreamError>),
+    /// `setLiveSeekableRange()` (`None`: `clearLiveSeekableRange()`).
+    LiveSeekable(Option<(f64, f64)>),
+}
+
+fn mse_time_ok(t: f64) -> bool {
+    !t.is_nan() && t >= 0.0
+}
+
+impl Validate for MseCommand {
+    fn validate(&self) -> Result<(), ValidationError> {
+        match self {
+            MseCommand::AddSourceBuffer { mime, .. } | MseCommand::ChangeType { mime, .. } => {
+                check(mime.len() <= MAX_MIME, "MIME type too long")
+            }
+            MseCommand::Append { data, .. } => {
+                check(data.len() <= MAX_APPEND_CHUNK, "append chunk too large")
+            }
+            MseCommand::Remove { start, end, .. } => check(
+                start.is_finite() && mse_time_ok(*start) && mse_time_ok(*end) && start <= end,
+                "bad remove range",
+            ),
+            MseCommand::SetTimestampOffset { offset, .. } => {
+                check(offset.is_finite(), "bad timestamp offset")
+            }
+            MseCommand::SetAppendWindow { start, end, .. } => check(
+                start.is_finite() && mse_time_ok(*start) && mse_time_ok(*end) && start < end,
+                "bad append window",
+            ),
+            MseCommand::SetDuration { duration, .. } => {
+                check(mse_time_ok(*duration), "bad duration")
+            }
+            MseCommand::LiveSeekable(Some((a, b))) => check(
+                a.is_finite() && b.is_finite() && *a >= 0.0 && a <= b,
+                "bad live seekable range",
+            ),
+            MseCommand::RemoveSourceBuffer { .. }
+            | MseCommand::Abort { .. }
+            | MseCommand::SetMode { .. }
+            | MseCommand::EndOfStream(_)
+            | MseCommand::LiveSeekable(None) => Ok(()),
+        }
+    }
+}
+
+/// One source buffer's state in an [`MseReport`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SourceBufferReport {
+    /// The buffer's number.
+    pub id: u32,
+    /// `buffered` (seconds, sorted, disjoint).
+    pub ranges: Vec<(f64, f64)>,
+    /// `timestampOffset` (sequence mode moves it).
+    pub timestamp_offset: f64,
+    /// Bytes of media buffered.
+    pub bytes: u64,
+    /// Of those, bytes the eviction may remove at the current position.
+    pub evictable: u64,
+    /// The quota (bytes).
+    pub quota: u64,
+    /// The first initialization segment arrived.
+    pub initialized: bool,
+    /// The highest presentation end time buffered (seconds, 0 if none).
+    pub highest_end: f64,
+}
+
+/// A media source's state, sent after each MSE command
+/// ([`PlayerEvent::Mse`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MseReport {
+    /// The append or remove this answers: (buffer, seq).
+    pub done: Option<(u32, u64)>,
+    /// The append failed (a parse error or unsupported content): the
+    /// append error algorithm runs.
+    pub error: Option<String>,
+    /// `MediaSource.duration` (NaN before the first initialization
+    /// segment).
+    pub duration: f64,
+    /// Every source buffer.
+    pub buffers: Vec<SourceBufferReport>,
+}
+
+impl Validate for MseReport {
+    fn validate(&self) -> Result<(), ValidationError> {
+        check(self.buffers.len() <= MAX_SOURCE_BUFFERS, "too many buffers")?;
+        check(
+            self.error.as_ref().is_none_or(|e| e.len() <= MAX_MESSAGE),
+            "error too long",
+        )?;
+        check(
+            self.duration.is_nan() || mse_time_ok(self.duration),
+            "bad duration",
+        )?;
+        for b in &self.buffers {
+            check(b.ranges.len() <= MAX_RANGES, "too many ranges")?;
+            let mut last = 0.0;
+            for &(a, e) in &b.ranges {
+                check(
+                    time_ok(a) && time_ok(e) && a <= e && a >= last,
+                    "bad ranges",
+                )?;
+                last = e;
+            }
+            check(
+                b.timestamp_offset.is_finite() && time_ok(b.highest_end),
+                "bad buffer state",
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -697,6 +942,7 @@ mod tests {
             preload: Preload::Auto,
             video: false,
             play: false,
+            mse: false,
         };
         assert!(load("https://example.com/a.mp3").validate().is_ok());
         assert!(load("data:audio/wav;base64,AAAA").validate().is_ok());

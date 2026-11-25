@@ -166,10 +166,8 @@
     const l = v.toLowerCase();
     return l === 'none' || l === 'metadata' ? l : (l === '' || l === 'auto' ? 'auto' : 'metadata');
   }, function (v) { this.setAttribute('preload', String(v)); });
-  // No MediaStream / MediaSource yet.
-  getter(P, 'srcObject', function () { brand(this); return null; }, function (v) {
-    if (v !== null && v !== undefined) throw new TypeError("Failed to set the 'srcObject' property on 'HTMLMediaElement': The provided value is not of type 'MediaProvider'.");
-  });
+  // srcObject: a MediaSource (MediaStream does not exist yet); defined
+  // with the media source code below.
 
   // https://html.spec.whatwg.org/multipage/media.html#dom-video-videowidth
   if (G.HTMLVideoElement) {
@@ -805,4 +803,627 @@
     const p = current === el ? fs.exit.value.call(doc) : fs.request.value.call(el);
     if (p && typeof p.catch === 'function') p.catch(() => {});
   });
+
+  // ------------------------------------------------------------ Media Source Extensions
+  // https://w3c.github.io/media-source/ — MediaSource, SourceBuffer,
+  // SourceBufferList, URL.createObjectURL(mediaSource) and srcObject. The
+  // script-visible state lives here; appended bytes go to the media
+  // process (N.mseSend), which parses them, runs the coded frame
+  // processing and answers with reports (the 'report' hook) carrying each
+  // buffer's ranges, the duration and the end of appends and removals.
+  // Events the API itself starts are fired from a microtask (after the
+  // current script); events of reports are fired in the report's task.
+  const task = (f) => G.queueMicrotask ? G.queueMicrotask(f) : Promise.resolve().then(f);
+  // RUSTOMIUM_MEDIA_LOG: the errors the API throws go to the console.
+  const debug = N.mediaLog();
+  const domError = (message, name) => {
+    if (debug) N.debugLog(`throw ${name}: ${message}`);
+    return new DOMException(message, name);
+  };
+  // The state tables are the page's, shared by its realms: a page may
+  // create a MediaSource in one realm and use another realm's URL or
+  // media element with it.
+  const shared = N.mseShared() || N.mseShared({ ms: new WeakMap(), sb: new WeakMap(), list: new WeakMap() });
+  const msData = shared.ms;
+  const sbData = shared.sb;
+  const listData2 = shared.list;
+  const isMs = (v) => v !== null && typeof v === 'object' && msData.has(v);
+  const msOf = (o) => {
+    const d = msData.get(o);
+    if (!d) throw new TypeError('Illegal invocation');
+    return d;
+  };
+  const sbOf = (o) => {
+    const d = sbData.get(o);
+    if (!d) throw new TypeError('Illegal invocation');
+    return d;
+  };
+  const K = { add: 0, removeBuffer: 1, append: 2, abort: 3, remove: 4, mode: 5, offset: 6, window: 7, changeType: 8, duration: 9, eos: 10, live: 11 };
+
+  class SourceBufferList extends EventTarget {
+    constructor(token) {
+      if (token !== TOKEN) illegal();
+      super();
+      listData2.set(this, { items: [] });
+    }
+    get length() { return listData2.get(this).items.length; }
+  }
+  handlers(SourceBufferList.prototype, ['addsourcebuffer', 'removesourcebuffer']);
+  tag(SourceBufferList, 'SourceBufferList');
+  const listSet = (list, items) => {
+    const d = listData2.get(list);
+    const prev = d.items.length;
+    d.items = items;
+    setIndices(list, items, prev);
+  };
+
+  const anyUpdating = (d) => listData2.get(d.list).items.some((sb) => sbData.get(sb).updating);
+  // Appending or removing in an ended media source opens it again.
+  const reopen = (ms, d) => {
+    if (d.readyState === 'ended') {
+      d.readyState = 'open';
+      task(() => fire(ms, 'sourceopen'));
+    }
+  };
+  const send = (d, ...args) => (d.el ? N.mseSend(d.el, ...args) : false);
+
+  class MediaSource extends EventTarget {
+    constructor() {
+      super();
+      msData.set(this, {
+        readyState: 'closed', duration: NaN, list: new SourceBufferList(TOKEN), active: new SourceBufferList(TOKEN),
+        el: null, nextId: 1, durSeq: 0, durAck: 0, live: null,
+      });
+    }
+    get sourceBuffers() { return msOf(this).list; }
+    get activeSourceBuffers() { return msOf(this).active; }
+    get readyState() { return msOf(this).readyState; }
+    get duration() {
+      const d = msOf(this);
+      return d.readyState === 'closed' ? NaN : d.duration;
+    }
+    set duration(v) {
+      const d = msOf(this);
+      const x = Number(v);
+      if (Number.isNaN(x) || x < 0) throw new TypeError(`Failed to set the 'duration' property on 'MediaSource': The value provided (${v}) is negative or NaN.`);
+      if (d.readyState !== 'open') throw domError("Failed to set the 'duration' property on 'MediaSource': The MediaSource's readyState is not 'open'.", 'InvalidStateError');
+      if (anyUpdating(d)) throw domError("Failed to set the 'duration' property on 'MediaSource': The 'updating' attribute is true on one or more of this MediaSource's SourceBuffers.", 'InvalidStateError');
+      const highest = Math.max(0, ...listData2.get(d.list).items.map((sb) => sbData.get(sb).highest));
+      if (x < highest) throw domError(`Failed to set the 'duration' property on 'MediaSource': Setting duration below highest presentation timestamp of any buffered coded frames is disallowed. Instead, first do asynchronous remove(newDuration, oldDuration) on all sourceBuffers, where newDuration < oldDuration.`, 'InvalidStateError');
+      if (x === d.duration) return;
+      d.duration = x;
+      d.durSeq++;
+      send(d, K.duration, x, d.durSeq);
+    }
+    addSourceBuffer(type) {
+      const d = msOf(this);
+      if (arguments.length < 1) throw new TypeError("Failed to execute 'addSourceBuffer' on 'MediaSource': 1 argument required, but only 0 present.");
+      const t = String(type);
+      if (t === '') throw new TypeError("Failed to execute 'addSourceBuffer' on 'MediaSource': The type provided is empty.");
+      if (!N.isTypeSupported(t)) throw domError(`Failed to execute 'addSourceBuffer' on 'MediaSource': The type provided ('${t}') is unsupported.`, 'NotSupportedError');
+      if (d.readyState !== 'open') throw domError("Failed to execute 'addSourceBuffer' on 'MediaSource': The MediaSource's readyState is not 'open'.", 'InvalidStateError');
+      const items = listData2.get(d.list).items;
+      // One buffer per kind of track (and after the metadata, none).
+      const ready = d.el ? N.get(d.el, F.ready) : 0;
+      if (items.length >= 4 || ready > 0) throw domError("Failed to execute 'addSourceBuffer' on 'MediaSource': This MediaSource has reached the limit of SourceBuffer objects it can handle. No additional SourceBuffer objects may be added.", 'QuotaExceededError');
+      const sb = new SourceBuffer(TOKEN, this, d.nextId++, t);
+      send(d, K.add, sbData.get(sb).id, t);
+      listSet(d.list, items.concat([sb]));
+      listSet(d.active, listData2.get(d.active).items.concat([sb]));
+      task(() => fire(d.list, 'addsourcebuffer'));
+      task(() => fire(d.active, 'addsourcebuffer'));
+      return sb;
+    }
+    removeSourceBuffer(sb) {
+      const d = msOf(this);
+      if (!sbData.has(sb)) throw new TypeError("Failed to execute 'removeSourceBuffer' on 'MediaSource': parameter 1 is not of type 'SourceBuffer'.");
+      const items = listData2.get(d.list).items;
+      if (!items.includes(sb)) throw domError("Failed to execute 'removeSourceBuffer' on 'MediaSource': The SourceBuffer provided is not contained in this MediaSource.", 'NotFoundError');
+      const b = sbData.get(sb);
+      if (b.updating) {
+        b.updating = false;
+        b.pending = null;
+        task(() => { fire(sb, 'abort'); fire(sb, 'updateend'); });
+      }
+      b.removed = true;
+      send(d, K.removeBuffer, b.id);
+      listSet(d.list, items.filter((x) => x !== sb));
+      const act = listData2.get(d.active).items;
+      if (act.includes(sb)) {
+        listSet(d.active, act.filter((x) => x !== sb));
+        task(() => fire(d.active, 'removesourcebuffer'));
+      }
+      task(() => fire(d.list, 'removesourcebuffer'));
+    }
+    endOfStream(error) {
+      const d = msOf(this);
+      if (d.readyState !== 'open') throw domError("Failed to execute 'endOfStream' on 'MediaSource': The MediaSource's readyState is not 'open'.", 'InvalidStateError');
+      if (anyUpdating(d)) throw domError("Failed to execute 'endOfStream' on 'MediaSource': The 'updating' attribute is true on one or more of this MediaSource's SourceBuffers.", 'InvalidStateError');
+      if (error !== undefined && error !== 'network' && error !== 'decode') throw new TypeError(`Failed to execute 'endOfStream' on 'MediaSource': The provided value '${error}' is not a valid enum value of type EndOfStreamError.`);
+      endOfStream(this, d, error);
+    }
+    setLiveSeekableRange(start, end) {
+      const d = msOf(this);
+      if (d.readyState !== 'open') throw domError("Failed to execute 'setLiveSeekableRange' on 'MediaSource': The MediaSource's readyState is not 'open'.", 'InvalidStateError');
+      const s = Number(start);
+      const e = Number(end);
+      if (!Number.isFinite(s) || !Number.isFinite(e)) throw new TypeError("Failed to execute 'setLiveSeekableRange' on 'MediaSource': The provided double value is non-finite.");
+      if (s < 0 || s > e) throw new TypeError("Failed to execute 'setLiveSeekableRange' on 'MediaSource': The start provided is outside the range [0, end].");
+      d.live = [s, e];
+      send(d, K.live, s, e);
+    }
+    clearLiveSeekableRange() {
+      const d = msOf(this);
+      if (d.readyState !== 'open') throw domError("Failed to execute 'clearLiveSeekableRange' on 'MediaSource': The MediaSource's readyState is not 'open'.", 'InvalidStateError');
+      d.live = null;
+      send(d, K.live);
+    }
+    static isTypeSupported(type) {
+      if (arguments.length < 1) throw new TypeError("Failed to execute 'isTypeSupported' on 'MediaSource': 1 argument required, but only 0 present.");
+      return N.isTypeSupported(String(type));
+    }
+    static get canConstructInDedicatedWorker() { return false; }
+  }
+  handlers(MediaSource.prototype, ['sourceopen', 'sourceended', 'sourceclose']);
+  tag(MediaSource, 'MediaSource');
+
+  // https://w3c.github.io/media-source/#end-of-stream-algorithm
+  const endOfStream = (ms, d, error) => {
+    d.readyState = 'ended';
+    if (error === undefined) {
+      // The duration becomes the highest end buffered (the media process
+      // does the same).
+      const items = listData2.get(d.list).items;
+      if (items.length) d.duration = Math.max(...items.map((sb) => sbData.get(sb).highest));
+    }
+    task(() => fire(ms, 'sourceended'));
+    send(d, K.eos, error);
+  };
+
+  class SourceBuffer extends EventTarget {
+    constructor(token, ms, id, type) {
+      if (token !== TOKEN) illegal();
+      super();
+      sbData.set(this, {
+        ms, id, type, mode: 'segments', updating: false, removed: false, ranges: [], offset: 0,
+        windowStart: 0, windowEnd: Infinity, seq: 0, pending: null, bytes: 0, evictable: 0,
+        quota: Infinity, highest: 0, initialized: false,
+      });
+    }
+    get mode() { return sbOf(this).mode; }
+    set mode(v) {
+      const b = sbOf(this);
+      const m = String(v);
+      if (m !== 'segments' && m !== 'sequence') return; // WebIDL enum: invalid values are ignored
+      if (b.removed) throw domError("Failed to set the 'mode' property on 'SourceBuffer': This SourceBuffer has been removed from the parent media source.", 'InvalidStateError');
+      if (b.updating) throw domError("Failed to set the 'mode' property on 'SourceBuffer': This SourceBuffer is still processing an 'appendBuffer' or 'remove' operation.", 'InvalidStateError');
+      reopen(b.ms, msData.get(b.ms));
+      b.mode = m;
+      send(msData.get(b.ms), K.mode, b.id, m);
+    }
+    get updating() { return sbOf(this).updating; }
+    get buffered() {
+      const b = sbOf(this);
+      if (b.removed) throw domError("Failed to read the 'buffered' property from 'SourceBuffer': This SourceBuffer has been removed from the parent media source.", 'InvalidStateError');
+      return new TimeRanges(TOKEN, b.ranges.slice());
+    }
+    get timestampOffset() { return sbOf(this).offset; }
+    set timestampOffset(v) {
+      const b = sbOf(this);
+      const x = Number(v);
+      if (!Number.isFinite(x)) throw new TypeError("Failed to set the 'timestampOffset' property on 'SourceBuffer': The provided double value is non-finite.");
+      if (b.removed) throw domError("Failed to set the 'timestampOffset' property on 'SourceBuffer': This SourceBuffer has been removed from the parent media source.", 'InvalidStateError');
+      if (b.updating) throw domError("Failed to set the 'timestampOffset' property on 'SourceBuffer': This SourceBuffer is still processing an 'appendBuffer' or 'remove' operation.", 'InvalidStateError');
+      reopen(b.ms, msData.get(b.ms));
+      b.offset = x;
+      send(msData.get(b.ms), K.offset, b.id, x);
+    }
+    get appendWindowStart() { return sbOf(this).windowStart; }
+    set appendWindowStart(v) {
+      const b = sbOf(this);
+      const x = Number(v);
+      if (!Number.isFinite(x)) throw new TypeError("Failed to set the 'appendWindowStart' property on 'SourceBuffer': The provided double value is non-finite.");
+      if (b.removed) throw domError("Failed to set the 'appendWindowStart' property on 'SourceBuffer': This SourceBuffer has been removed from the parent media source.", 'InvalidStateError');
+      if (b.updating) throw domError("Failed to set the 'appendWindowStart' property on 'SourceBuffer': This SourceBuffer is still processing an 'appendBuffer' or 'remove' operation.", 'InvalidStateError');
+      if (x < 0 || x >= b.windowEnd) throw new TypeError(`Failed to set the 'appendWindowStart' property on 'SourceBuffer': The value provided (${x}) is outside the range [0, ${b.windowEnd}).`);
+      b.windowStart = x;
+      send(msData.get(b.ms), K.window, b.id, b.windowStart, b.windowEnd);
+    }
+    get appendWindowEnd() { return sbOf(this).windowEnd; }
+    set appendWindowEnd(v) {
+      const b = sbOf(this);
+      const x = Number(v);
+      if (Number.isNaN(x)) throw new TypeError("Failed to set the 'appendWindowEnd' property on 'SourceBuffer': The value provided is NaN.");
+      if (b.removed) throw domError("Failed to set the 'appendWindowEnd' property on 'SourceBuffer': This SourceBuffer has been removed from the parent media source.", 'InvalidStateError');
+      if (b.updating) throw domError("Failed to set the 'appendWindowEnd' property on 'SourceBuffer': This SourceBuffer is still processing an 'appendBuffer' or 'remove' operation.", 'InvalidStateError');
+      if (x <= b.windowStart) throw new TypeError(`Failed to set the 'appendWindowEnd' property on 'SourceBuffer': The value provided (${x}) is less than or equal to the start (${b.windowStart}).`);
+      b.windowEnd = x;
+      send(msData.get(b.ms), K.window, b.id, b.windowStart, b.windowEnd);
+    }
+    get audioTracks() { return []; }
+    get videoTracks() { return []; }
+    get textTracks() { return []; }
+    appendBuffer(data) {
+      const b = sbOf(this);
+      if (arguments.length < 1) throw new TypeError("Failed to execute 'appendBuffer' on 'SourceBuffer': 1 argument required, but only 0 present.");
+      let view;
+      if (data instanceof ArrayBuffer) view = new Uint8Array(data);
+      else if (ArrayBuffer.isView(data)) view = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+      else {
+        if (debug) N.debugLog(`appendBuffer with ${Object.prototype.toString.call(data)}`);
+        throw new TypeError("Failed to execute 'appendBuffer' on 'SourceBuffer': The provided value is not of type '(ArrayBuffer or ArrayBufferView)'.");
+      }
+      if (debug) N.debugLog(`appendBuffer ${b.id} ${view.byteLength} bytes, updating ${b.updating}`);
+      // https://w3c.github.io/media-source/#sourcebuffer-prepare-append
+      if (b.removed) throw domError("Failed to execute 'appendBuffer' on 'SourceBuffer': This SourceBuffer has been removed from the parent media source.", 'InvalidStateError');
+      if (b.updating) throw domError("Failed to execute 'appendBuffer' on 'SourceBuffer': This SourceBuffer is still processing an 'appendBuffer' or 'remove' operation.", 'InvalidStateError');
+      const d = msData.get(b.ms);
+      if (d.el && N.get(d.el, F.errorCode)) throw domError("Failed to execute 'appendBuffer' on 'SourceBuffer': The HTMLMediaElement.error attribute is not null.", 'InvalidStateError');
+      reopen(b.ms, d);
+      // The coded frame eviction runs in the media process; refuse what it
+      // could not make room for.
+      if (b.bytes - b.evictable + view.byteLength > b.quota) {
+        throw domError("Failed to execute 'appendBuffer' on 'SourceBuffer': The SourceBuffer is full, and cannot free space to append additional buffers.", 'QuotaExceededError');
+      }
+      b.updating = true;
+      b.seq++;
+      b.pending = { kind: 'append', seq: b.seq };
+      const sb = this;
+      task(() => fire(sb, 'updatestart'));
+      if (!send(d, K.append, b.id, b.seq, view.buffer, view.byteOffset, view.byteLength)) {
+        // Not attached anymore: nothing will answer.
+        b.updating = false;
+        b.pending = null;
+        task(() => { fire(sb, 'error'); fire(sb, 'updateend'); });
+      }
+    }
+    abort() {
+      const b = sbOf(this);
+      if (b.removed) throw domError("Failed to execute 'abort' on 'SourceBuffer': This SourceBuffer has been removed from the parent media source.", 'InvalidStateError');
+      const d = msData.get(b.ms);
+      if (d.readyState !== 'open') throw domError("Failed to execute 'abort' on 'SourceBuffer': The MediaSource's readyState is not 'open'.", 'InvalidStateError');
+      if (b.pending && b.pending.kind === 'remove') throw domError("Failed to execute 'abort' on 'SourceBuffer': Aborting asynchronous remove() operation is disallowed.", 'InvalidStateError');
+      if (b.updating) {
+        b.updating = false;
+        b.pending = null;
+        const sb = this;
+        task(() => { fire(sb, 'abort'); fire(sb, 'updateend'); });
+      }
+      send(d, K.abort, b.id);
+      b.windowStart = 0;
+      b.windowEnd = Infinity;
+      send(d, K.window, b.id, 0, Infinity);
+    }
+    remove(start, end) {
+      const b = sbOf(this);
+      if (arguments.length < 2) throw new TypeError(`Failed to execute 'remove' on 'SourceBuffer': 2 arguments required, but only ${arguments.length} present.`);
+      const s = Number(start);
+      const e = Number(end);
+      if (!Number.isFinite(s)) throw new TypeError("Failed to execute 'remove' on 'SourceBuffer': The provided double value is non-finite.");
+      if (b.removed) throw domError("Failed to execute 'remove' on 'SourceBuffer': This SourceBuffer has been removed from the parent media source.", 'InvalidStateError');
+      if (b.updating) throw domError("Failed to execute 'remove' on 'SourceBuffer': This SourceBuffer is still processing an 'appendBuffer' or 'remove' operation.", 'InvalidStateError');
+      const d = msData.get(b.ms);
+      if (Number.isNaN(d.duration)) throw new TypeError("Failed to execute 'remove' on 'SourceBuffer': The MediaSource's duration is NaN.");
+      if (s < 0 || s > d.duration) throw new TypeError(`Failed to execute 'remove' on 'SourceBuffer': The start provided (${s}) is outside the range (0, ${d.duration}).`);
+      if (Number.isNaN(e) || e <= s) throw new TypeError(`Failed to execute 'remove' on 'SourceBuffer': The end value provided (${e}) must be greater than the start value provided (${s}).`);
+      reopen(b.ms, d);
+      b.updating = true;
+      b.seq++;
+      b.pending = { kind: 'remove', seq: b.seq };
+      const sb = this;
+      task(() => fire(sb, 'updatestart'));
+      if (!send(d, K.remove, b.id, b.seq, s, e)) {
+        b.updating = false;
+        b.pending = null;
+        task(() => { fire(sb, 'update'); fire(sb, 'updateend'); });
+      }
+    }
+    changeType(type) {
+      const b = sbOf(this);
+      if (arguments.length < 1) throw new TypeError("Failed to execute 'changeType' on 'SourceBuffer': 1 argument required, but only 0 present.");
+      const t = String(type);
+      if (t === '') throw new TypeError("Failed to execute 'changeType' on 'SourceBuffer': The type provided is empty.");
+      if (b.removed) throw domError("Failed to execute 'changeType' on 'SourceBuffer': This SourceBuffer has been removed from the parent media source.", 'InvalidStateError');
+      if (b.updating) throw domError("Failed to execute 'changeType' on 'SourceBuffer': This SourceBuffer is still processing an 'appendBuffer' or 'remove' operation.", 'InvalidStateError');
+      if (!N.isTypeSupported(t)) throw domError(`Failed to execute 'changeType' on 'SourceBuffer': Changing to the type provided ('${t}') is not supported.`, 'NotSupportedError');
+      const d = msData.get(b.ms);
+      reopen(b.ms, d);
+      b.type = t;
+      send(d, K.changeType, b.id, t);
+    }
+  }
+  handlers(SourceBuffer.prototype, ['updatestart', 'update', 'updateend', 'error', 'abort']);
+  tag(SourceBuffer, 'SourceBuffer');
+
+  // The hook media.rs calls: 'attach' (a load of `el` uses the media
+  // source; returns whether it could), 'detach', 'report'.
+  const hook = (kind, ms, a, b, c, dur, buffers) => {
+    if (debug) N.debugLog(`hook ${kind} (known media source: ${msData.has(ms)})`);
+    try {
+      return mseHook(kind, ms, a, b, c, dur, buffers);
+    } catch (e) {
+      if (debug) N.debugLog(`hook ${kind} threw ${e && e.stack ? e.stack : e}`);
+      throw e;
+    }
+  };
+  function mseHook(kind, ms, a, b, c, dur, buffers) {
+    const d = msData.get(ms);
+    if (!d) return false;
+    if (kind === 'attach') {
+      if (d.readyState !== 'closed') return false;
+      d.el = a;
+      d.readyState = 'open';
+      d.durSeq = 0;
+      d.durAck = 0;
+      task(() => fire(ms, 'sourceopen'));
+      return true;
+    }
+    if (kind === 'detach') {
+      // https://w3c.github.io/media-source/#mediasource-detach
+      d.readyState = 'closed';
+      d.duration = NaN;
+      d.el = null;
+      const act = listData2.get(d.active).items;
+      const all = listData2.get(d.list).items;
+      for (const sb of all) {
+        const s = sbData.get(sb);
+        s.removed = true;
+        s.updating = false;
+        s.pending = null;
+      }
+      listSet(d.active, []);
+      listSet(d.list, []);
+      for (let i = 0; i < act.length; i++) fire(d.active, 'removesourcebuffer');
+      for (let i = 0; i < all.length; i++) fire(d.list, 'removesourcebuffer');
+      fire(ms, 'sourceclose');
+      return true;
+    }
+    if (kind !== 'report') return false;
+    // (doneId, doneSeq, error, duration, buffers)
+    const doneId = a;
+    const doneSeq = b;
+    const error = c;
+    if (doneId === 0xFFFFFFFF && doneSeq !== null) d.durAck = Math.max(d.durAck, doneSeq);
+    if (d.durAck >= d.durSeq && !Number.isNaN(dur) && d.readyState !== 'closed') d.duration = dur;
+    const items = listData2.get(d.list).items;
+    let finished = null;
+    for (const r of buffers) {
+      const sb = items.find((x) => sbData.get(x).id === r[0]);
+      if (!sb) continue;
+      const s = sbData.get(sb);
+      s.bytes = r[2];
+      s.evictable = r[3];
+      s.quota = r[4];
+      s.initialized = r[5];
+      s.highest = r[6];
+      s.ranges = r.slice(7);
+      if (doneId === s.id && s.pending && s.pending.seq === doneSeq) {
+        // Sequence mode moves timestampOffset as frames are appended.
+        if (s.pending.kind === 'append' && s.mode === 'sequence') s.offset = r[1];
+        finished = [sb, s];
+      }
+    }
+    if (debug) N.debugLog(`report ${doneId}/${doneSeq} finished ${!!finished} error ${error}`);
+    if (finished) {
+      const [sb, s] = finished;
+      const append = s.pending.kind === 'append';
+      s.updating = false;
+      s.pending = null;
+      if (append && error !== null) {
+        // https://w3c.github.io/media-source/#sourcebuffer-append-error
+        fire(sb, 'error');
+        fire(sb, 'updateend');
+        if (d.readyState === 'open') endOfStream(ms, d, 'decode');
+      } else {
+        fire(sb, 'update');
+        fire(sb, 'updateend');
+      }
+    }
+    return true;
+  }
+
+  // RUSTOMIUM_MEDIA_LOG: which media API members the page uses.
+  if (debug) {
+    const seen = new Map();
+    const trace = (proto, label, limit) => {
+      for (const name of Object.getOwnPropertyNames(proto)) {
+        const d = Object.getOwnPropertyDescriptor(proto, name);
+        if (!d || !d.configurable || name === 'constructor') continue;
+        const note = (what) => {
+          const k = label + '.' + name + what;
+          const n = (seen.get(k) || 0) + 1;
+          seen.set(k, n);
+          if (n <= limit) N.debugLog(k);
+        };
+        if (typeof d.value === 'function') {
+          const f = d.value;
+          d.value = function (...args) { note('()'); return f.apply(this, args); };
+        } else if (d.get) {
+          const g = d.get;
+          const st = d.set;
+          d.get = function () { note(''); return g.call(this); };
+          if (st) d.set = function (v) { note(' = ' + String(v).slice(0, 60)); return st.call(this, v); };
+        } else continue;
+        Object.defineProperty(proto, name, d);
+      }
+    };
+    trace(MediaSource.prototype, 'MediaSource', 20);
+    trace(SourceBuffer.prototype, 'SourceBuffer', 20);
+    trace(SourceBufferList.prototype, 'SourceBufferList', 5);
+    trace(P, 'HTMLMediaElement', 20);
+    if (G.HTMLVideoElement) trace(G.HTMLVideoElement.prototype, 'HTMLVideoElement', 20);
+    trace(TimeRanges.prototype, 'TimeRanges', 5);
+  }
+
+  global('MediaSource', MediaSource);
+  global('SourceBuffer', SourceBuffer);
+  global('SourceBufferList', SourceBufferList);
+
+  // URL.createObjectURL(mediaSource): a blob: URL naming the media source
+  // for a media element's load.
+  if (G.URL) {
+    const create = G.URL.createObjectURL;
+    const revoke = G.URL.revokeObjectURL;
+    let seqUrl = 0;
+    const origin = () => {
+      try { return G.location.origin; } catch (e) { return 'null'; }
+    };
+    const uuid = () => {
+      const hex = '0123456789abcdef';
+      let s = '';
+      for (let i = 0; i < 32; i++) s += hex[Math.floor(Math.random() * 16)];
+      return `${s.slice(0, 8)}-${s.slice(8, 12)}-4${s.slice(13, 16)}-a${s.slice(17, 20)}-${s.slice(20, 32)}`;
+    };
+    const newUrl = (ms) => {
+      seqUrl++;
+      const url = `blob:${origin()}/${uuid()}`;
+      N.mseRegister(url, ms, hook);
+      return url;
+    };
+    Object.defineProperty(G.URL, 'createObjectURL', {
+      value: function createObjectURL(obj) {
+        if (isMs(obj)) return newUrl(obj);
+        if (typeof create === 'function') return create.call(this, obj);
+        throw new TypeError("Failed to execute 'createObjectURL' on 'URL': Overload resolution failed.");
+      },
+      writable: true, configurable: true,
+    });
+    Object.defineProperty(G.URL, 'revokeObjectURL', {
+      value: function revokeObjectURL(url) {
+        const u = String(url);
+        // A load started by setting `src` before the revocation still
+        // finds the media source (its resource selection runs as a later
+        // task), as in other engines.
+        if (u.startsWith('blob:')) later(() => N.mseRegister(u), 0);
+        if (typeof revoke === 'function') return revoke.call(this, url);
+        return undefined;
+      },
+      writable: true, configurable: true,
+    });
+    // srcObject = mediaSource: loads it like a src (the URL is internal).
+    const srcObjects = new WeakMap();
+    getter(P, 'srcObject', function () {
+      brand(this);
+      const o = srcObjects.get(this);
+      return o ? o.obj : null;
+    }, function (v) {
+      const el = brand(this);
+      if (v === null || v === undefined) {
+        const o = srcObjects.get(el);
+        if (o) N.mseRegister(o.url);
+        srcObjects.delete(el);
+        N.setSrcObject(el, null);
+        return;
+      }
+      if (!isMs(v)) throw new TypeError("Failed to set the 'srcObject' property on 'HTMLMediaElement': The provided value is not of type '(MediaSourceHandle or MediaStream)'.");
+      const old = srcObjects.get(el);
+      if (old) N.mseRegister(old.url);
+      const url = newUrl(v);
+      srcObjects.set(el, { obj: v, url });
+      N.setSrcObject(el, url);
+    });
+  }
+
+  // ------------------------------------------------------------ Media Capabilities
+  // https://w3c.github.io/media-capabilities/ — decodingInfo() answers from
+  // what this build decodes and what software decoding keeps up with;
+  // encodingInfo() supports nothing (no encoders).
+  if (G.Navigator && !('mediaCapabilities' in G.Navigator.prototype)) {
+    const validMime = (t, kind) => {
+      if (typeof t !== 'string' || !/^[a-z]+\/[a-z0-9.+-]+(\s*;.*)?$/i.test(t.trim())) return false;
+      return t.trim().toLowerCase().startsWith(kind + '/');
+    };
+    const checkConfig = (config, name, encoding) => {
+      const fail = (m) => { throw new TypeError(`Failed to execute '${name}' on 'MediaCapabilities': ${m}`); };
+      if (config === null || typeof config !== 'object') fail("parameter 1 is not of type 'MediaConfiguration'.");
+      const types = encoding ? ['record', 'webrtc'] : ['file', 'media-source', 'webrtc'];
+      if (config.type === undefined) fail("required member type is undefined.");
+      if (!types.includes(String(config.type))) fail(`The provided value '${config.type}' is not a valid enum value of type ${encoding ? 'MediaEncodingType' : 'MediaDecodingType'}.`);
+      if (!config.video && !config.audio) fail("The configuration dictionary has neither |video| nor |audio| specified.");
+      if (config.video) {
+        const v = config.video;
+        for (const k of ['contentType', 'width', 'height', 'bitrate', 'framerate']) {
+          if (v[k] === undefined) fail(`required member ${k} is undefined.`);
+        }
+        if (!validMime(String(v.contentType), 'video')) fail(`The provided contentType '${v.contentType}' is not a valid video MIME type.`);
+        if (!(Number(v.framerate) > 0) || !Number.isFinite(Number(v.framerate))) fail('The provided framerate is not a positive finite number.');
+      }
+      if (config.audio) {
+        if (config.audio.contentType === undefined) fail('required member contentType is undefined.');
+        if (!validMime(String(config.audio.contentType), 'audio')) fail(`The provided contentType '${config.audio.contentType}' is not a valid audio MIME type.`);
+      }
+    };
+    const supportedType = (type, t) => (type === 'media-source' ? N.isTypeSupported(t) : N.canPlayType(t) !== '');
+    class MediaCapabilities {
+      constructor(token) { if (token !== TOKEN) illegal(); }
+      decodingInfo(config) {
+        try {
+          if (arguments.length < 1) throw new TypeError("Failed to execute 'decodingInfo' on 'MediaCapabilities': 1 argument required, but only 0 present.");
+          checkConfig(config, 'decodingInfo', false);
+        } catch (e) { return Promise.reject(e); }
+        const type = String(config.type);
+        let supported = true;
+        let smooth = true;
+        let efficient = true;
+        if (config.video) {
+          const v = config.video;
+          const t = String(v.contentType);
+          const [ok, fast] = N.videoDecoding(t, Number(v.width), Number(v.height), Number(v.framerate));
+          const playable = ok && (type === 'media-source' || N.canPlayType(t) !== '');
+          supported = supported && playable;
+          smooth = smooth && playable && fast;
+          // Software decoding.
+          efficient = false;
+        }
+        if (config.audio) {
+          const ok = supportedType(type, String(config.audio.contentType));
+          supported = supported && ok;
+          smooth = smooth && ok;
+          efficient = efficient && ok;
+        }
+        if (type === 'webrtc') supported = false;
+        if (!supported) { smooth = false; efficient = false; }
+        return Promise.resolve({ supported, smooth, powerEfficient: efficient, configuration: config });
+      }
+      encodingInfo(config) {
+        try {
+          if (arguments.length < 1) throw new TypeError("Failed to execute 'encodingInfo' on 'MediaCapabilities': 1 argument required, but only 0 present.");
+          checkConfig(config, 'encodingInfo', true);
+        } catch (e) { return Promise.reject(e); }
+        return Promise.resolve({ supported: false, smooth: false, powerEfficient: false, configuration: config });
+      }
+    }
+    tag(MediaCapabilities, 'MediaCapabilities');
+    global('MediaCapabilities', MediaCapabilities);
+    const caps = new MediaCapabilities(TOKEN);
+    getter(G.Navigator.prototype, 'mediaCapabilities', function () { return caps; });
+  }
+  // https://html.spec.whatwg.org/multipage/interaction.html#the-useractivation-interface
+  if (G.Navigator && !('userActivation' in G.Navigator.prototype)) {
+    class UserActivation {
+      constructor(token) { if (token !== TOKEN) illegal(); }
+      get isActive() { return N.activation()[0]; }
+      get hasBeenActive() { return N.activation()[1]; }
+    }
+    tag(UserActivation, 'UserActivation');
+    global('UserActivation', UserActivation);
+    const ua = new UserActivation(TOKEN);
+    getter(G.Navigator.prototype, 'userActivation', function () { return ua; });
+  }
+  // https://w3c.github.io/autoplay/: media may play with sound after a
+  // user gesture (or for allowed sites), muted otherwise.
+  if (G.Navigator && !('getAutoplayPolicy' in G.Navigator.prototype)) {
+    method(G.Navigator.prototype, 'getAutoplayPolicy', function getAutoplayPolicy(what) {
+      const ok = ['mediaelement', 'audiocontext'];
+      const isMedia = G.HTMLMediaElement && what instanceof G.HTMLMediaElement;
+      if (!isMedia && !ok.includes(what)) {
+        throw new TypeError("Failed to execute 'getAutoplayPolicy' on 'Navigator': The provided value is not a valid enum value of type AutoplayPolicyMediaType.");
+      }
+      return N.activation()[2] ? 'allowed' : 'allowed-muted';
+    });
+  }
+  // Picture-in-picture is not offered (the API's feature check).
+  if (G.Document && !('pictureInPictureEnabled' in G.Document.prototype)) {
+    getter(G.Document.prototype, 'pictureInPictureEnabled', function () { return false; });
+  }
 })

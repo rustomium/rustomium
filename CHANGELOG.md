@@ -38,6 +38,24 @@ libraries have their own changelogs and versions.
   `textTracks`, `TextTrack` (`mode`, `cues`, `activeCues`, `cuechange`),
   `VTTCue`, `addTextTrack()`; showing cues are drawn centred at the
   bottom of the video (cue positioning and regions are not applied yet).
+- **Media Source Extensions.** `MediaSource`, `SourceBuffer` and
+  `SourceBufferList` (`appendBuffer`, `remove`, `abort`, `changeType`,
+  `segments` and `sequence` modes, `timestampOffset`, append windows,
+  `endOfStream`, live seekable ranges), attached with
+  `URL.createObjectURL(mediaSource)` or `srcObject`. WebM and fragmented
+  MP4 streams with VP8/VP9/AV1 and Opus/Vorbis; appended bytes are parsed
+  only in the sandboxed media process, buffers are capped (150 MB video,
+  12 MB audio, with eviction and `QuotaExceededError`), and seeking into
+  media not appended yet waits for it. `MediaSource.isTypeSupported()`
+  answers honestly (no H.264, HEVC or AAC), so streaming sites pick
+  VP9/AV1 and Opus. YouTube's watch page plays (VP9 and Opus), including
+  starting at a time; it currently stops after about 45 seconds, and with
+  autoplay blocked its play button does not start playback yet.
+- **Media Capabilities.** `navigator.mediaCapabilities.decodingInfo()`
+  reports what plays and what software decoding keeps up with (smooth up
+  to 1080p; never power-efficient); `encodingInfo()` reports no encoders.
+- **User activation.** `navigator.userActivation` (`isActive`,
+  `hasBeenActive`) and `navigator.getAutoplayPolicy()`.
 - **Video on canvas.** `drawImage(video)`, `createPattern(video)` and
   `createImageBitmap(video)` draw the current frame; cross-origin video
   without CORS taints the canvas.

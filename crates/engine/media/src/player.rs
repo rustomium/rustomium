@@ -38,6 +38,8 @@ use crate::audio::resample::Resampler;
 use crate::audio::stretch::Stretch;
 use crate::av::{MediaClock, OpenedVideo, VideoOut};
 use crate::decode::{AudioDecoder, DecodeError, Decoded};
+use crate::mse::MseShared;
+use crate::protocol::MseCommand;
 use crate::protocol::{
     GrabbedFrame, MAX_GRAB_BYTES, MAX_RANGES, MediaErrorCode, NetworkActivity, PlayerEvent,
     Preload, ReadyState, RendererToMedia,
@@ -180,7 +182,7 @@ fn decode_thread(shared: &Arc<DecodeShared>, cx: DecodeContext) {
                     *setup,
                     crate::av::RunContext {
                         shared: shared.clone(),
-                        handle,
+                        handle: Feed::Net(handle),
                         clock,
                         out,
                         hidden,
@@ -308,6 +310,71 @@ fn decode_thread(shared: &Arc<DecodeShared>, cx: DecodeContext) {
     }
 }
 
+/// Whether `RUSTOMIUM_MEDIA_LOG` asks for a log of media source
+/// operations (on standard error).
+fn mse_log() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("RUSTOMIUM_MEDIA_LOG").is_some_and(|v| !v.is_empty()))
+}
+
+/// What a media source's decode thread works with.
+struct MseContext {
+    mse: Arc<MseShared>,
+    /// The element is a `<video>` (its video track is decoded).
+    video: bool,
+    clock: Arc<MediaClock>,
+    out: Arc<Mutex<VideoOut>>,
+    hidden: bool,
+    note: Note,
+}
+
+/// The decode thread of a media source: the A/V pipeline over the
+/// media source's demuxer.
+fn mse_decode_thread(shared: &Arc<DecodeShared>, cx: MseContext) {
+    #[cfg(feature = "native")]
+    {
+        let containers: Vec<(u64, crate::demux::Container)> = cx
+            .mse
+            .lock()
+            .engine
+            .tracks()
+            .into_iter()
+            .map(|(t, c)| (t.id, c))
+            .collect();
+        let demuxer = crate::mse::MseDemuxer::new(cx.mse.clone());
+        match crate::av::open_demuxer(Box::new(demuxer), &containers, cx.video) {
+            crate::av::AvOpen::Av(setup) => crate::av::run(
+                *setup,
+                crate::av::RunContext {
+                    shared: shared.clone(),
+                    handle: Feed::Mse(cx.mse),
+                    clock: cx.clock,
+                    out: cx.out,
+                    hidden: cx.hidden,
+                    note: cx.note,
+                },
+            ),
+            crate::av::AvOpen::Failed(e) => {
+                if !shared.lock().stop {
+                    (cx.note)(DecoderNote::Failed(e));
+                }
+            }
+            crate::av::AvOpen::NotAv => {
+                (cx.note)(DecoderNote::Failed(DecodeError::Unsupported(
+                    "no playable track".into(),
+                )));
+            }
+        }
+    }
+    #[cfg(not(feature = "native"))]
+    {
+        let _ = (shared, cx.mse, cx.video, cx.clock, cx.out, cx.hidden);
+        (cx.note)(DecoderNote::Failed(DecodeError::Unsupported(
+            "this build has no MediaSource decoders".into(),
+        )));
+    }
+}
+
 /// A run of ring frames and the media time they play.
 #[derive(Debug, Clone, Copy)]
 struct Segment {
@@ -375,10 +442,75 @@ struct VideoPipe {
     quality: (u64, u64),
 }
 
+/// Where a load's bytes come from: a download, or the page's appends to a
+/// `MediaSource`.
+#[derive(Debug, Clone)]
+pub(crate) enum Feed {
+    /// A progressive download.
+    Net(SourceHandle),
+    /// A media source.
+    Mse(Arc<MseShared>),
+}
+
+impl Feed {
+    /// Makes blocked and later reads fail with `Interrupted` (a seek).
+    pub(crate) fn interrupt(&self) {
+        match self {
+            Feed::Net(h) => h.interrupt(),
+            Feed::Mse(m) => m.interrupt(),
+        }
+    }
+
+    /// Lets reads proceed again.
+    #[cfg_attr(not(feature = "native"), allow(dead_code))]
+    pub(crate) fn resume(&self) {
+        match self {
+            Feed::Net(h) => h.resume(),
+            Feed::Mse(m) => m.resume(),
+        }
+    }
+
+    fn close(&self) {
+        match self {
+            Feed::Net(h) => h.close(),
+            Feed::Mse(m) => m.close(),
+        }
+    }
+
+    fn set_preload(&self, preload: Preload) {
+        if let Feed::Net(h) = self {
+            h.set_preload(preload);
+        }
+    }
+
+    fn total(&self) -> Option<u64> {
+        match self {
+            Feed::Net(h) => h.total(),
+            Feed::Mse(_) => None,
+        }
+    }
+
+    fn seekable(&self) -> bool {
+        match self {
+            Feed::Net(h) => h.seekable(),
+            Feed::Mse(_) => true,
+        }
+    }
+
+    fn set_bytes_per_second(&self, bps: f64) {
+        if let Feed::Net(h) = self {
+            h.set_bytes_per_second(bps);
+        }
+    }
+}
+
 /// One load: its download and decoder.
 struct Session {
     load: u64,
-    source: SourceHandle,
+    source: Feed,
+    /// The media source's pipeline was started (`MediaSource` loads start
+    /// it once every source buffer has its initialization segment).
+    mse_started: bool,
     decode: Arc<DecodeShared>,
     /// This load's media clock (shared with the video thread).
     clock: Arc<MediaClock>,
@@ -546,6 +678,7 @@ impl Player {
             preload,
             video,
             play,
+            mse,
             ..
         } = cmd
         else {
@@ -557,6 +690,10 @@ impl Player {
         self.preload = if play { Preload::Auto } else { preload };
         if let Some(r) = &mut self.ring {
             r.set_hold(true);
+        }
+        if mse {
+            self.load_mse(load, video);
+            return;
         }
         let Some(net) = self.net.clone() else {
             (self.events)(
@@ -615,7 +752,8 @@ impl Player {
             .spawn(move || decode_thread(&d, cx));
         self.session = Some(Session {
             load,
-            source: handle,
+            source: Feed::Net(handle),
+            mse_started: false,
             decode,
             clock,
             opened: None,
@@ -630,6 +768,149 @@ impl Player {
             last_stall_check: Instant::now(),
             complete: false,
         });
+    }
+
+    /// A `MediaSource` load: nothing is fetched; the pipeline starts once
+    /// every source buffer has its initialization segment.
+    fn load_mse(&mut self, load: u64, video: bool) {
+        let decode = Arc::new(DecodeShared {
+            queue: Mutex::new(Queue {
+                looping: self.looping,
+                max_frames: 48_000,
+                ..Queue::default()
+            }),
+            cv: Condvar::new(),
+        });
+        self.session = Some(Session {
+            load,
+            source: Feed::Mse(MseShared::new()),
+            mse_started: false,
+            decode,
+            clock: Arc::new(MediaClock::new(self.rate)),
+            opened: None,
+            video: None,
+            video_element: video,
+            metadata_sent: false,
+            seek_seq: 0,
+            seeking: false,
+            seek_reached: None,
+            had_data: false,
+            failed: false,
+            last_stall_check: Instant::now(),
+            complete: false,
+        });
+    }
+
+    /// A `MediaSource` command of load `load`.
+    fn mse_command(&mut self, load: u64, cmd: MseCommand) {
+        if mse_log() {
+            match &cmd {
+                MseCommand::Append {
+                    id,
+                    seq,
+                    data,
+                    last,
+                } => eprintln!(
+                    "rustomium: mse: append buffer {id} #{seq}: {} bytes{}",
+                    data.len(),
+                    if *last { "" } else { " (more)" }
+                ),
+                other => eprintln!("rustomium: mse: {other:?} at {:.3}", self.current_time()),
+            }
+        } else if let MseCommand::AddSourceBuffer { mime, .. }
+        | MseCommand::ChangeType { mime, .. } = &cmd
+        {
+            eprintln!("rustomium: media: source buffer of type {mime}");
+        }
+        let current = crate::mse::micros(self.current_time());
+        let Some(s) = &mut self.session else { return };
+        if s.load != load || s.failed {
+            return;
+        }
+        let Feed::Mse(shared) = &s.source else { return };
+        let shared = shared.clone();
+        let eos_error = match &cmd {
+            MseCommand::EndOfStream(e) => *e,
+            _ => None,
+        };
+        let changes = !matches!(cmd, MseCommand::Append { last: false, .. });
+        let (report, duration, initialized) = {
+            let mut st = shared.lock();
+            let report = st.engine.command(cmd, current);
+            (report, st.engine.duration(), st.engine.initialized())
+        };
+        shared.notify();
+        // The element's buffered ranges and duration first, so that the
+        // page's `updateend` handlers see them.
+        if changes {
+            self.report_buffered();
+        }
+        if let Some(s) = &mut self.session
+            && s.metadata_sent
+            && !duration.is_nan()
+            && let Some(o) = &mut s.opened
+        {
+            let new = duration.is_finite().then_some(duration);
+            if new != o.duration {
+                o.duration = new;
+                self.emit(PlayerEvent::Duration(duration));
+            }
+        }
+        if let Some(r) = report {
+            if let Some(e) = &r.error {
+                eprintln!("rustomium: media: append error: {e}");
+            }
+            if mse_log() {
+                for b in &r.buffers {
+                    eprintln!(
+                        "rustomium: mse: buffer {} {:?} {} bytes, duration {}",
+                        b.id, b.ranges, b.bytes, r.duration
+                    );
+                }
+            }
+            self.emit(PlayerEvent::Mse(r));
+        }
+        if let Some(e) = eos_error {
+            let metadata = self.session.as_ref().is_some_and(|s| s.metadata_sent);
+            let code = match (metadata, e) {
+                (false, _) => MediaErrorCode::SrcNotSupported,
+                (true, crate::protocol::EndOfStreamError::Network) => MediaErrorCode::Network,
+                (true, crate::protocol::EndOfStreamError::Decode) => MediaErrorCode::Decode,
+            };
+            self.fail(code, "MediaSource.endOfStream() reported an error".into());
+            return;
+        }
+        if initialized {
+            self.start_mse();
+        }
+        self.pump();
+    }
+
+    /// Starts the A/V pipeline of a media source (once).
+    fn start_mse(&mut self) {
+        let Some(s) = &mut self.session else { return };
+        if s.mse_started {
+            return;
+        }
+        let Feed::Mse(shared) = &s.source else { return };
+        s.mse_started = true;
+        let load = s.load;
+        let tx = self.tx.clone();
+        let note: Note = Arc::new(move |n| {
+            let _ = tx.send(Input::Decoder(load, n));
+        });
+        let cx = MseContext {
+            mse: shared.clone(),
+            video: s.video_element,
+            clock: s.clock.clone(),
+            out: self.video_out.clone(),
+            hidden: !self.visible,
+            note,
+        };
+        let d = s.decode.clone();
+        let _ = std::thread::Builder::new()
+            .name("rustomium-media-decode".into())
+            .spawn(move || mse_decode_thread(&d, cx));
     }
 
     fn fail(&mut self, code: MediaErrorCode, message: String) {
@@ -726,6 +1007,7 @@ impl Player {
                 }
             }
             RendererToMedia::GrabFrame { request, .. } => self.grab_frame(request),
+            RendererToMedia::Mse { load, cmd, .. } => self.mse_command(load, cmd),
             RendererToMedia::SetLoop { looping, .. } => {
                 self.looping = looping;
                 if let Some(s) = &self.session {
@@ -820,6 +1102,12 @@ impl Player {
 
     fn set_ready(&mut self, state: ReadyState) {
         if state != self.ready {
+            if mse_log() {
+                eprintln!(
+                    "rustomium: mse: ready state {state:?} at {:.3}",
+                    self.current_time()
+                );
+            }
             self.ready = state;
             self.emit(PlayerEvent::ReadyState(state));
         }
@@ -922,6 +1210,11 @@ impl Player {
     /// its share of the duration: exact for constant bit rates).
     fn report_buffered(&self) {
         let Some(s) = &self.session else { return };
+        if let Feed::Mse(m) = &s.source {
+            let ranges = m.lock().engine.buffered();
+            self.emit(PlayerEvent::Buffered(ranges));
+            return;
+        }
         let (Some(duration), Some(total)) = (self.duration(), s.source.total()) else {
             return;
         };
@@ -929,7 +1222,8 @@ impl Player {
             return;
         }
         let mut ranges: Vec<(f64, f64)> = Vec::new();
-        for (a, b) in s.source.buffered() {
+        let Feed::Net(net) = &s.source else { return };
+        for (a, b) in net.buffered() {
             let ta = a as f64 / total as f64 * duration;
             let tb = (b as f64 / total as f64 * duration).min(duration);
             match ranges.last_mut() {
@@ -1359,9 +1653,11 @@ impl Player {
             s.last_stall_check = Instant::now();
             let tx = self.tx.clone();
             let load = s.load;
-            source::check_stall(&s.source, &|e| {
-                let _ = tx.send(Input::Source(load, e));
-            });
+            if let Feed::Net(net) = &s.source {
+                source::check_stall(net, &|e| {
+                    let _ = tx.send(Input::Source(load, e));
+                });
+            }
         }
     }
 
