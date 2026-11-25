@@ -195,6 +195,29 @@ fn headers_of(r: &Response) -> Vec<(String, String)> {
 
 /// Turns a network response (already filtered by the service's CORS layer)
 /// into what the script may see.
+/// The response to a prepared `data:` request, decoded here: `data:` URLs
+/// need no network, and the network protocol caps URLs at 2 MiB, which
+/// the `data:` URL of a large `Blob` (`URL.createObjectURL`) exceeds.
+/// `None` for other schemes; an error for a malformed `data:` URL.
+pub(crate) fn data_response(p: &Prepared) -> Option<Result<NetResponse, String>> {
+    let url = Url::parse(&p.request.url).ok()?;
+    if url.scheme() != "data" {
+        return None;
+    }
+    Some(match rustomium_net::data_url::process(&url) {
+        None => Err("invalid data: URL".into()),
+        Some(d) => Ok(NetResponse {
+            status: 200,
+            status_text: "OK".into(),
+            url: p.request.url.clone(),
+            redirected: false,
+            kind: "basic".into(),
+            headers: vec![("content-type".into(), d.mime_type.to_string())],
+            body: d.body,
+        }),
+    })
+}
+
 pub(crate) fn finish(p: &Prepared, r: Response) -> Result<NetResponse, String> {
     let kind = match r.response_type {
         _ if p.local => "basic",
@@ -257,6 +280,22 @@ mod tests {
             response_type: ty,
             body: b"hi".to_vec(),
         }
+    }
+
+    #[test]
+    fn data_urls_are_answered_locally_whatever_their_length() {
+        let doc = Url::parse("https://a.test/").expect("url");
+        let body = "x".repeat(3 << 20);
+        let r = req(&format!("data:text/plain,{body}"), "GET", &[], "cors");
+        let p = prepare(&doc, &r).expect("prepared");
+        let resp = data_response(&p).expect("data:").expect("decoded");
+        assert_eq!((resp.status, resp.body.len()), (200, 3 << 20));
+        assert_eq!(
+            resp.headers,
+            [("content-type".to_owned(), "text/plain".to_owned())]
+        );
+        let p = prepare(&doc, &req("https://a.test/x", "GET", &[], "cors")).expect("prepared");
+        assert!(data_response(&p).is_none());
     }
 
     #[test]

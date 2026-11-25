@@ -416,6 +416,9 @@ impl ViewHost for RendererView {
 
     fn net_request_sync(&self, request: NetRequest) -> Result<NetResponse, String> {
         let prepared = crate::netapi::prepare(&self.document, &request)?;
+        if let Some(r) = crate::netapi::data_response(&prepared) {
+            return r;
+        }
         let response = self
             .net
             .fetch(prepared.request.clone())

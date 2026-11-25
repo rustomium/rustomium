@@ -1834,10 +1834,15 @@ impl Renderer {
             }
             for (id, request) in net {
                 match crate::netapi::prepare(&doc.url, &request) {
-                    Ok(prepared) => {
-                        doc.net_inflight.insert(id);
-                        self.loader.fetch_api(generation, id, prepared);
-                    }
+                    Ok(prepared) => match crate::netapi::data_response(&prepared) {
+                        Some(r) => {
+                            doc.with_page(|p| p.net_response(id, r));
+                        }
+                        None => {
+                            doc.net_inflight.insert(id);
+                            self.loader.fetch_api(generation, id, prepared);
+                        }
+                    },
                     Err(e) => {
                         doc.with_page(|p| p.net_response(id, Err(e)));
                     }

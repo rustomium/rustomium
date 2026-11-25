@@ -183,6 +183,9 @@ impl WorkerEnvironment for RendererWorkerEnvironment {
         }
         let client = Url::parse(client_url).map_err(|_| "invalid client URL".to_owned())?;
         let prepared = crate::netapi::prepare(&client, &request)?;
+        if let Some(r) = crate::netapi::data_response(&prepared) {
+            return r;
+        }
         let response = self
             .net
             .fetch(prepared.request.clone())
