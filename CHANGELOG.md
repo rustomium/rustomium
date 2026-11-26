@@ -67,6 +67,21 @@ libraries have their own changelogs and versions.
 
 ### Changed
 
+- **Allocation-heavy JavaScript is faster: cheaper garbage collection**
+  (oxide-js). Most objects die young, and sweeping them cost a cache miss
+  or two each because the nursery (cells allocated between minor
+  collections) was as large as the live heap and at least 64 Ki cells.
+  It now adapts between 8 Ki and 256 Ki cells: small enough to stay in
+  the processor's caches, larger when minor collections have many roots
+  (including the DOM nodes they trace) or many survivors. Dead objects'
+  property, element and binding buffers are recycled for new objects
+  instead of going back to the system allocator, and mapped `arguments`
+  objects share their parameter map with the code. In oxjs (median time
+  per iteration, interleaved runs): raytrace 560 → 431 ms, Air 135 →
+  107 ms, SunSpider binary-trees 14 → 9 ms, Basic, UniPoker, pdfjs,
+  splay, delta-blue 3–7% faster, cdjs and hash-map 1–2% slower
+  (within noise); a loop allocating 3M five-property objects 1.7×
+  faster.
 - **Faster JavaScript in the baseline JIT** (oxide-js): calls between
   compiled functions and their returns stay in machine code (the frame is
   pushed and popped by the compiled code from a per-call-site template
