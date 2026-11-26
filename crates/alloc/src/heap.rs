@@ -368,7 +368,7 @@ impl Heap {
         // again).
         self.rescue_full();
         for (c, bin) in self.bins.iter().enumerate() {
-            let large = class::block_size(c) >= 16 << 10;
+            let big = class::block_size(c) > class::MAX_SMALL_PAGE_BLOCK;
             let mut cur = bin.head.get();
             while let Some(page) = cur {
                 cur = page.next.get();
@@ -379,9 +379,13 @@ impl Heap {
                 if page.used() == 0 {
                     bin.remove(page);
                     self.free_page(page);
-                } else if large {
-                    // Free blocks of 16 KiB and more give back their insides.
-                    page.purge_free_blocks();
+                } else {
+                    // Memory committed ahead of the carved blocks goes, and
+                    // free blocks over 4 KiB give back their insides.
+                    page.purge_tail();
+                    if big {
+                        page.purge_free_blocks();
+                    }
                 }
             }
         }

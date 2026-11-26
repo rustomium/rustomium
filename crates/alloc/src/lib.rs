@@ -19,7 +19,7 @@
 //!   to 4 KiB), 512 KiB pages (up to 32 KiB) or one page per segment (up to
 //!   512 KiB). A page holds blocks of one class with a local free list; the
 //!   segment header holds the page descriptors, so a block's page is found
-//!   by masking its address. Page memory is committed in 16 KiB steps as
+//!   by masking its address. Page memory is committed in 4 KiB steps as
 //!   blocks are carved, and pages that stay free for a moment are
 //!   decommitted (purged); [`trim`] purges at once.
 //! - **Thread-local heaps** (`heap.rs`): each thread allocates from its own
@@ -88,6 +88,9 @@ pub struct Stats {
     /// Committed bytes of segment pages for small (up to 4 KiB), medium (up
     /// to 32 KiB) and large (up to 512 KiB) blocks, in use or free.
     pub committed: [usize; 3],
+    /// Estimated bytes of the blocks in use in those pages (read from other
+    /// threads' pages while they run; abandoned segments not included).
+    pub in_use: [usize; 3],
     /// The highest total of `committed` so far.
     pub committed_peak: usize,
     /// Bytes mapped for live huge blocks.
@@ -98,7 +101,7 @@ pub struct Stats {
     pub heaps: usize,
 }
 
-/// Current [`Stats`] (a few atomic loads and a lock).
+/// Current [`Stats`] (walks every segment's page descriptors).
 pub fn stats() -> Stats {
     use std::sync::atomic::Ordering::Relaxed;
     let c = &meta::COMMITTED;
@@ -106,6 +109,7 @@ pub fn stats() -> Stats {
         mapped: os::mapped(),
         segments: meta::SEGMENTS.load(Relaxed),
         committed: [c[0].load(Relaxed), c[1].load(Relaxed), c[3].load(Relaxed)],
+        in_use: meta::in_use(),
         committed_peak: meta::COMMITTED_PEAK.load(Relaxed),
         huge_live: huge::LIVE.load(Relaxed),
         huge_cached: huge::cached(),

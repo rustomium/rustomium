@@ -59,9 +59,10 @@ const LARGE_PAGE_SHIFT: u32 = SEG_SHIFT;
 /// (the OS page size; fine enough to decommit nearly all of a free large
 /// block).
 const COMMIT_SHIFT: u32 = 12;
-/// Carving commits ahead to a multiple of this, so fresh pages do not cost
-/// a system call per 4 KiB.
-const COMMIT_AHEAD: usize = 16 << 10;
+/// Carving commits ahead of the carved blocks by as much as the page has
+/// carved so far, up to this: a page that holds a few blocks commits only
+/// what they need, a page that fills up takes few system calls.
+const COMMIT_AHEAD_MAX: usize = 64 << 10;
 /// Commit units per segment.
 const COMMIT_UNITS: usize = SEG_SIZE >> COMMIT_SHIFT;
 
@@ -158,6 +159,9 @@ pub(crate) struct Segment {
     committed: [Cell<u64>; COMMIT_UNITS / 64],
     /// Whether some free page may still hold committed memory.
     dirty: Cell<bool>,
+    /// Link of the list of all segments (`ALL_SEGMENTS`), written once
+    /// before the segment is published.
+    all_next: AtomicPtr<Segment>,
     /// Links of the heap list or global list the segment is in.
     pub(crate) next: Cell<Option<&'static Segment>>,
     pub(crate) prev: Cell<Option<&'static Segment>>,
@@ -279,6 +283,17 @@ impl Page {
         self.used.store(self.used.load(Relaxed) + 1, Relaxed);
         checks::on_alloc(self, b);
         Some(b)
+    }
+
+    /// Decommits the committed memory after the carved blocks (committed
+    /// ahead by `extend`; owner only).
+    pub(crate) fn purge_tail(&self) {
+        let seg = self.segment();
+        let base = seg as *const Segment as usize;
+        let (start, end) = self.area();
+        let carved = start + self.capacity.get() as usize * self.block_size();
+        let from = (carved - base).div_ceil(1 << COMMIT_SHIFT);
+        seg.decommit_units(from, (end - base) >> COMMIT_SHIFT);
     }
 
     /// Decommits the inside of the free blocks on the local free list
@@ -408,8 +423,9 @@ impl Page {
             return false;
         }
         let first = self.start() + cap as usize * bs;
-        let end = (first + n as usize * bs)
-            .next_multiple_of(COMMIT_AHEAD)
+        let ahead = (cap as usize * bs).min(COMMIT_AHEAD_MAX);
+        let end = (first + n as usize * bs + ahead)
+            .next_multiple_of(1 << COMMIT_SHIFT)
             .min(self.area().1);
         if self.segment().commit_range(first, end).is_none() {
             return false;
@@ -732,7 +748,21 @@ pub(crate) fn new_segment(kind: u8) -> Option<&'static Segment> {
             // all-zero bytes are a valid `Segment` (atomics, integer and
             // pointer cells, `None` links). It is never unmapped, so the
             // reference may be `'static`.
-            unsafe { &*(p.as_ptr() as *const Segment) }
+            let seg = unsafe { &*(p.as_ptr() as *const Segment) };
+            let mut head = ALL_SEGMENTS.load(Relaxed);
+            loop {
+                seg.all_next.store(head, Relaxed);
+                match ALL_SEGMENTS.compare_exchange_weak(
+                    head,
+                    seg as *const Segment as *mut Segment,
+                    Release,
+                    Relaxed,
+                ) {
+                    Ok(_) => break,
+                    Err(h) => head = h,
+                }
+            }
+            seg
         }
     };
     seg.init(kind);
@@ -748,6 +778,33 @@ pub(crate) fn release_segment(seg: &'static Segment) {
 
 /// The highest sum of [`COMMITTED`] so far.
 pub(crate) static COMMITTED_PEAK: AtomicUsize = AtomicUsize::new(0);
+/// Every segment ever mapped (linked through `all_next`; never unmapped).
+static ALL_SEGMENTS: AtomicPtr<Segment> = AtomicPtr::new(null_mut());
+
+/// Bytes of the blocks in use in segments, by kind (small, medium, large):
+/// an estimate read from page descriptors while their owners run.
+pub(crate) fn in_use() -> [usize; 3] {
+    let mut out = [0; 3];
+    let mut p = ALL_SEGMENTS.load(Acquire);
+    while !p.is_null() {
+        // SAFETY: segments in the list are never unmapped, and their
+        // headers are valid (zeroed or initialized) at all times.
+        let seg = unsafe { &*p };
+        let k = match seg.kind() {
+            KIND_SMALL => 0,
+            KIND_MEDIUM => 1,
+            _ => 2,
+        };
+        for page in &seg.pages[..seg.page_count()] {
+            if !page.heap.load(Relaxed).is_null() {
+                out[k] += page.used.load(Relaxed) as usize * page.block_size();
+            }
+        }
+        p = seg.all_next.load(Relaxed);
+    }
+    out
+}
+
 /// Heaps created.
 pub(crate) static HEAPS: AtomicUsize = AtomicUsize::new(0);
 /// Segments mapped (they are never unmapped).
