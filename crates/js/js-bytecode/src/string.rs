@@ -392,6 +392,13 @@ impl JsStr {
         }))
     }
 
+    /// The number of handles to this string (reading it brings the
+    /// string's header into the cache, for code about to drop many).
+    #[inline]
+    pub fn ref_count(&self) -> usize {
+        Rc::strong_count(&self.0)
+    }
+
     /// An address identifying this string's buffer while it is alive
     /// (for identity-keyed caches that keep the string alive).
     #[inline]

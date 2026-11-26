@@ -996,7 +996,13 @@ impl Vm {
         let t1 = std::time::Instant::now();
         let bufs = &mut shapes.bufs;
         bufs.start_cycle();
-        collection.finish_with(|cell| bufs.reclaim(cell));
+        if kind == CollectionKind::Full {
+            collection.finish_with(|cell| bufs.defer(cell));
+            bufs.flush();
+        } else {
+            // Young cells are still in the caches.
+            collection.finish_with(|cell| bufs.reclaim(cell));
+        }
         let t2 = std::time::Instant::now();
         // Detached realms nothing reachable belongs to are gone.
         for id in detached {

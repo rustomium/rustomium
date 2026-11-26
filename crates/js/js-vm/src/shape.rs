@@ -851,6 +851,39 @@ impl PropertyMap {
         }
     }
 
+    /// Reads the map's slot and element buffers, one value per cache line,
+    /// and returns a value derived from them (see `Bufs::defer`).
+    pub(crate) fn touch_buffers(&self) -> usize {
+        let mut sum = 0;
+        if let Named::Shaped { slots, .. } = &self.named {
+            // Slots are 24 bytes: one in three is one per 64-byte line.
+            for s in slots.iter().step_by(3) {
+                sum += usize::from(matches!(s, Slot::Data(_)));
+            }
+        }
+        if let Elements::Dense(v) = &self.elements {
+            sum += crate::pool::touch_values(v);
+        }
+        sum
+    }
+
+    /// Reads the reference counts of the strings the map's buffers hold
+    /// (see `Bufs::defer`).
+    pub(crate) fn touch_strings(&self) -> usize {
+        let mut sum = 0;
+        if let Named::Shaped { slots, .. } = &self.named {
+            for s in slots {
+                if let Slot::Data(Value::String(s)) = s {
+                    sum += s.ref_count();
+                }
+            }
+        }
+        if let Elements::Dense(v) = &self.elements {
+            sum += crate::pool::touch_strings(v);
+        }
+        sum
+    }
+
     /// Gives the map's slot and element buffers to the recycled buffers,
     /// dropping their contents (the map is left empty; used when its object
     /// is freed).

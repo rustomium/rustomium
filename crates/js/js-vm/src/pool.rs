@@ -148,6 +148,29 @@ impl<E> VecPool<E> {
     }
 }
 
+/// Dead cells handled together by [`Bufs::defer`].
+const BATCH: usize = 32;
+
+/// Reads `values`, one per 64-byte cache line (see [`Bufs::defer`]).
+pub(crate) fn touch_values(values: &[crate::value::Value]) -> usize {
+    values
+        .iter()
+        .step_by(4)
+        .map(|v| usize::from(matches!(v, crate::value::Value::String(_))))
+        .sum()
+}
+
+/// Reads the reference counts of the strings among `values`.
+pub(crate) fn touch_strings(values: &[crate::value::Value]) -> usize {
+    values
+        .iter()
+        .map(|v| match v {
+            crate::value::Value::String(s) => s.ref_count(),
+            _ => 0,
+        })
+        .sum()
+}
+
 /// The pools of a VM.
 #[derive(Debug, Default)]
 pub(crate) struct Bufs {
@@ -155,6 +178,8 @@ pub(crate) struct Bufs {
     pub(crate) slots: VecPool<crate::shape::Slot>,
     /// Dense elements, environment bindings, argument lists.
     pub(crate) values: VecPool<crate::value::Value>,
+    /// Dead cells waiting for [`Bufs::flush`].
+    batch: Vec<crate::heap::Cell>,
 }
 
 impl Bufs {
@@ -175,6 +200,50 @@ impl Bufs {
                 }
             }
         }
+    }
+
+    /// Like [`Bufs::reclaim`], for the many cold cells of a full
+    /// collection: cells are reclaimed in batches, first reading every
+    /// buffer of the batch, then the headers of the strings they hold, then
+    /// dropping them. Freeing a dead cell reads memory that has long left
+    /// the caches, in a chain (cell, buffer, string); reading the cells'
+    /// buffers in a separate pass lets those misses overlap instead of
+    /// following one another. Call [`Bufs::flush`] at the end.
+    pub(crate) fn defer(&mut self, cell: crate::heap::Cell) {
+        self.batch.push(cell);
+        if self.batch.len() >= BATCH {
+            self.flush();
+        }
+    }
+
+    /// Reclaims the cells passed to [`Bufs::defer`].
+    pub(crate) fn flush(&mut self) {
+        use crate::heap::{Cell, EnvKind};
+        let mut batch = std::mem::take(&mut self.batch);
+        let mut sum = 0usize;
+        for c in &batch {
+            sum = sum.wrapping_add(match c {
+                Cell::Object(o) => o.props.touch_buffers(),
+                Cell::Env(e) => match &e.kind {
+                    EnvKind::Decl(d) => touch_values(&d.slots),
+                    _ => 0,
+                },
+            });
+        }
+        for c in &batch {
+            sum = sum.wrapping_add(match c {
+                Cell::Object(o) => o.props.touch_strings(),
+                Cell::Env(e) => match &e.kind {
+                    EnvKind::Decl(d) => touch_strings(&d.slots),
+                    _ => 0,
+                },
+            });
+        }
+        std::hint::black_box(sum);
+        for c in batch.drain(..) {
+            self.reclaim(c);
+        }
+        self.batch = batch;
     }
 
     /// Bytes held by the pools.
