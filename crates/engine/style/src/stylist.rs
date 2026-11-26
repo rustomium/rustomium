@@ -2085,6 +2085,11 @@ impl Stylist {
                             {
                                 add_children_alone(p, Some(n), &mut roots, &mut soft);
                             }
+                            // What the later siblings match through `+` / `~`
+                            // may change with the new element, and with it
+                            // what their descendants match (`a + b c`): not a
+                            // change of position, so restyle them whole.
+                            own_change_siblings(n, &mut roots);
                         } else {
                             let (alone, siblings) = own_change(n);
                             if alone {
