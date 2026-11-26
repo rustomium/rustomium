@@ -113522,9 +113522,6 @@ css/selectors/invalidation/input-in-range-in-has-with-readonly.html#:out-of-rang
 css/selectors/invalidation/input-pseudo-classes-in-has.html#:checked & :indeterminate invalidation on <input>
 css/selectors/invalidation/input-pseudo-classes-in-has.html#:default invalidation with input[type=checkbox] and assignment to .checked
 css/selectors/invalidation/input-pseudo-classes-in-has.html#:out-of-range invalidation
-css/selectors/invalidation/insert-sibling-002.html#Remove/Insert adjacent sibling of parent
-css/selectors/invalidation/insert-sibling-003.html#Remove/Insert earlier sibling of ancestor
-css/selectors/invalidation/insert-sibling-004.html#Remove/Insert earlier sibling of parent
 css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .blue:has(~ #indirect_next:is(.p + .f_has_scope ~ .g)) ] #direct_next.classList.remove('f_has_scope') : check #has_scope color
 css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .blue:has(~ #indirect_next:is(.p + .f_has_scope ~ .g)) ] #previous.classList.add('f_has_scope') : check #has_scope color
 css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .blue:has(~ #indirect_next:is(.p + .f_has_scope ~ .g)) ] #previous.classList.remove('f_has_scope') : check #has_scope color

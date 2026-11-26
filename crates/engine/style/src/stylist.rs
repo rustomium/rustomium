@@ -258,7 +258,7 @@ impl ComputedStyles {
     }
 
     /// What a focus change can restyle with the rule maps these styles
-    /// were resolved with ([`FocusReach::Everything`] without them, or
+    /// were resolved with ([`crate::FocusReach::EVERYTHING`] without them, or
     /// with shadow trees, whose rule maps are not summarized).
     pub fn focus_reach(&self) -> crate::FocusReach {
         match &self.cascade {
