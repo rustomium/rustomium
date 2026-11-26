@@ -2285,7 +2285,6 @@ regress/regress-crbug-430846.js
 regress/regress-crbug-435825.js
 regress/regress-crbug-444254187.js
 regress/regress-crbug-465564.js
-regress/regress-crbug-482998.js
 regress/regress-crbug-484077.js
 regress/regress-crbug-485548-1.js
 regress/regress-crbug-485548-2.js
