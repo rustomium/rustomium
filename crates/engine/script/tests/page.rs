@@ -190,6 +190,35 @@ fn wrappers_keep_identity_and_nodes_are_collected() {
 }
 
 #[test]
+fn garbage_nodes_of_animation_frames_are_reclaimed() {
+    // Content rebuilt in animation frame callbacks (no tasks in between,
+    // little JS garbage) is collected once enough nodes were created, so
+    // the arena does not keep growing.
+    let mut p = page_with(&[]);
+    p.load(
+        "<div id=list></div><script>
+          var list = document.getElementById('list');
+          var html = '';
+          for (var i = 0; i < 1000; i++) html += '<p><b>x</b> <i>y</i></p>';
+          function frame() {
+            for (var k = 0; k < 4; k++) list.innerHTML = html;
+            requestAnimationFrame(frame);
+          }
+          requestAnimationFrame(frame);
+        </script>",
+        0.0,
+    );
+    let mut most = 0;
+    for f in 1..60 {
+        p.run_animation_frame(f64::from(f) * 16.0);
+        most = most.max(p.with_dom(|d, _| d.slot_count()));
+    }
+    // About 24,000 nodes per frame, 1.4 million in all.
+    assert!(p.with_dom(|d, _| d.allocated()) > 1_000_000);
+    assert!(most < 200_000, "{most} slots");
+}
+
+#[test]
 fn dynamically_inserted_and_inner_html_scripts() {
     let mut p = page_with(&[]);
     p.load(

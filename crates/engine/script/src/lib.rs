@@ -443,6 +443,11 @@ const GC_TASKS: u32 = 64;
 pub const HIDDEN_TIMER_ALIGNMENT_MS: f64 = 1000.0;
 /// Tasks after which the periodic collection runs regardless of allocation.
 const GC_TASKS_MAX: u32 = 1024;
+/// DOM nodes created since the last collection after which the next task
+/// boundary or animation frame collects (at least; twice the nodes that
+/// survived the last collection when that is more). See
+/// `Page::dom_gc_due`.
+const DOM_GC_NODES: u64 = 50_000;
 
 /// Tasks stopped by the time budget before the page's scripts are halted
 /// for good.
@@ -460,6 +465,9 @@ pub struct Page {
     shared: Rc<Shared>,
     last_version: u64,
     tasks_since_gc: u32,
+    /// [`Dom::allocated`] and the live node count after the last
+    /// collection that could reclaim nodes (see [`Page::dom_gc_due`]).
+    dom_gc_mark: (u64, usize),
     watchdog: Option<Watchdog>,
     task_steps: Option<u64>,
     aborted_tasks: u32,
@@ -530,6 +538,7 @@ impl Page {
             shared,
             last_version: 0,
             tasks_since_gc: 0,
+            dom_gc_mark: (0, 0),
             watchdog: None,
             task_steps: None,
             aborted_tasks: 0,
@@ -924,7 +933,7 @@ impl Page {
                 break;
             }
             self.tasks_since_gc += 1;
-            if self.tasks_since_gc >= GC_TASKS && self.periodic_gc_due() {
+            if (self.tasks_since_gc >= GC_TASKS && self.periodic_gc_due()) || self.dom_gc_due() {
                 self.collect_garbage();
             }
         }
@@ -955,6 +964,9 @@ impl Page {
     pub fn run_animation_frame(&mut self, now: f64) {
         self.set_time(now);
         self.guard(|vm, s| loader::run_animation_frame(vm, s, now));
+        if self.dom_gc_due() {
+            self.collect_garbage();
+        }
     }
 
     /// Evaluates a classic script in the page's global scope (like an inline
@@ -1367,10 +1379,25 @@ impl Page {
         self.rt.trim_memory(!full)
     }
 
+    /// Whether enough DOM nodes were created since the last collection
+    /// that could reclaim nodes to run one now, whatever the JS heap did.
+    /// Scripts that rebuild content (`innerHTML` in a loop, frameworks
+    /// re-rendering lists) create garbage nodes much faster than JS
+    /// objects; left to the heap-driven policy they pile up in the arena,
+    /// whose slots (and every table indexed by node index) stay as large
+    /// as that peak for the rest of the page's life.
+    fn dom_gc_due(&self) -> bool {
+        let (allocated_then, live_then) = self.dom_gc_mark;
+        let allocated = self.env.dom.borrow().allocated();
+        allocated.saturating_sub(allocated_then) >= DOM_GC_NODES.max(2 * live_then as u64)
+    }
+
     /// Runs a garbage collection that may also reclaim DOM nodes.
     pub fn collect_garbage(&mut self) {
         self.tasks_since_gc = 0;
         rustomium_bindings::collect_garbage(self.rt.vm_mut(), &self.env);
+        let dom = self.env.dom.borrow();
+        self.dom_gc_mark = (dom.allocated(), dom.len());
     }
 
     /// The document's `readyState`.
