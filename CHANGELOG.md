@@ -67,6 +67,17 @@ libraries have their own changelogs and versions.
 
 ### Changed
 
+- **Fewer allocations in common built-ins** (oxide-js). String methods no
+  longer format their possible TypeError text on every call; mapped
+  `arguments` objects and the argument lists of `apply`, `call` and
+  `Reflect.apply` reuse recycled storage (and `apply` with `arguments`
+  copies it directly); typed-array accesses by name no longer convert the
+  key to a number and back; spread and other native iteration over arrays
+  skip the iterator result objects, and iterator states are recycled. In
+  oxjs (allocations; median time per iteration, interleaved): cdjs 7.3M →
+  2.5M, 498 → 443 ms; raytrace 5.0M → 0.13M, 451 → 411 ms; gbemu 19.4M →
+  0.44M, 490 → 385 ms; Air 4.0M → 1.0M, 111 → 84 ms; UniPoker 3.5M →
+  2.2M, 135 → 129 ms.
 - **Allocation-heavy JavaScript is faster: cheaper garbage collection**
   (oxide-js). Most objects die young, and sweeping them cost a cache miss
   or two each because the nursery (cells allocated between minor
