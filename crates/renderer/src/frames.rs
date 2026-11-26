@@ -52,6 +52,8 @@ pub(crate) struct ChildFrame {
     /// copied: a change of only these relays the frame out without
     /// restyling it.
     pub(crate) parent_layout_generation: u64,
+    /// The parent's rules generation (author stylesheets) last copied.
+    pub(crate) parent_rules_generation: u64,
 }
 
 impl ChildFrame {

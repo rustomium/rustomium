@@ -86,6 +86,9 @@ fn trace_enabled() -> bool {
 struct LayoutKey {
     dom_version: u64,
     style_generation: u64,
+    /// Bumped when author stylesheets changed (see
+    /// [`Engine::invalidate_rules`]).
+    rules_generation: u64,
     /// Bumped when something only layout depends on changed (image sizes).
     layout_generation: u64,
     viewport: Viewport,
@@ -96,6 +99,7 @@ impl LayoutKey {
     fn same_styles(&self, other: &LayoutKey) -> bool {
         self.dom_version == other.dom_version
             && self.style_generation == other.style_generation
+            && self.rules_generation == other.rules_generation
             && self.viewport == other.viewport
     }
 }
@@ -139,6 +143,7 @@ pub(crate) struct Engine {
     /// were last applied to.
     element_scroll_applied: Option<(u64, u64)>,
     style_generation: u64,
+    rules_generation: u64,
     layout_generation: u64,
     styles: Option<ComputedStyles>,
     /// Styles resolved for a query without a layout (see
@@ -247,6 +252,7 @@ impl Engine {
             element_scroll_epoch: 0,
             element_scroll_applied: None,
             style_generation: 0,
+            rules_generation: 0,
             layout_generation: 0,
             styles: None,
             style_only: None,
@@ -266,6 +272,14 @@ impl Engine {
         }
     }
 
+    /// What a focus change can restyle with the current styles' rule maps
+    /// (see [`rustomium_style::FocusReach`]).
+    pub(crate) fn focus_reach(&self) -> rustomium_style::FocusReach {
+        self.styles
+            .as_ref()
+            .map_or(rustomium_style::FocusReach::Everything, |s| s.focus_reach())
+    }
+
     /// Stylesheets or image sizes changed: the next layout restyles.
     #[track_caller]
     pub(crate) fn invalidate_style(&mut self) {
@@ -282,6 +296,14 @@ impl Engine {
             .note(|| "styles invalidated (stylesheets, state or images)".into());
     }
 
+    /// Author stylesheets were added, replaced or removed: the next layout
+    /// restyles, incrementally where the stylist can tell what the changed
+    /// rules match (it diffs the rule maps; see `rustomium_style::Stylist::resolve_incremental`).
+    pub(crate) fn invalidate_rules(&mut self) {
+        self.rules_generation += 1;
+        self.check.note(|| "author stylesheets changed".into());
+    }
+
     /// Something layout depends on but styles do not changed (image sizes
     /// arrived): the next layout relays out with the current styles.
     pub(crate) fn invalidate_layout(&mut self) {
@@ -292,6 +314,7 @@ impl Engine {
         LayoutKey {
             dom_version: dom.version(),
             style_generation: self.style_generation,
+            rules_generation: self.rules_generation,
             layout_generation: self.layout_generation,
             viewport: self.viewport,
         }
@@ -688,6 +711,7 @@ impl Engine {
         };
         if !reuse_layouts()
             || prev.style_generation != key.style_generation
+            || prev.rules_generation != key.rules_generation
             || prev.layout_generation != key.layout_generation
             || prev.viewport != key.viewport
             || prev.dom_version == key.dom_version
@@ -947,6 +971,7 @@ impl Engine {
                     document_size: (0.0, 0.0),
                     parent_generation: u64::MAX,
                     parent_layout_generation: u64::MAX,
+                    parent_rules_generation: u64::MAX,
                 });
             if child.document != doc {
                 child.document = doc;
@@ -959,9 +984,11 @@ impl Engine {
             if child.engine.element_state != self.element_state {
                 child.engine.set_element_state(self.element_state);
             }
+            let rules_changed = child.parent_rules_generation != self.rules_generation;
             if child.parent_generation != self.style_generation {
                 child.parent_generation = self.style_generation;
                 child.parent_layout_generation = self.layout_generation;
+                child.parent_rules_generation = self.rules_generation;
                 // `<link>` stylesheets of the frame document are loaded by
                 // the document into the top engine's stylist.
                 for ds in self.stylist.document_stylesheets(dom, doc) {
@@ -976,7 +1003,21 @@ impl Engine {
                 child.engine.ratio_only.clone_from(&self.ratio_only);
                 child.engine.css_images.clone_from(&self.css_images);
                 child.engine.invalidate_style();
-            } else if child.parent_layout_generation != self.layout_generation {
+            } else if rules_changed {
+                // A stylesheet of the parent's loads finished (the frame's
+                // own `<link>`s are among them): incremental restyle.
+                child.parent_rules_generation = self.rules_generation;
+                for ds in self.stylist.document_stylesheets(dom, doc) {
+                    if dom.is_html_element(ds.owner, "link") {
+                        child
+                            .engine
+                            .stylist
+                            .set_external_stylesheet_parsed(ds.owner, ds.sheet);
+                    }
+                }
+                child.engine.invalidate_rules();
+            }
+            if child.parent_layout_generation != self.layout_generation {
                 // Only images or frames changed: styles stay valid.
                 child.parent_layout_generation = self.layout_generation;
                 child.engine.images.clone_from(&self.images);

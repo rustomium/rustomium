@@ -1553,7 +1553,7 @@ impl Document {
                 if let Some(built) = self.build_sheet(root, 0) {
                     let mut engine = self.engine.borrow_mut();
                     engine.stylist.set_external_stylesheet_parsed(owner, built);
-                    engine.invalidate_style();
+                    engine.invalidate_rules();
                 }
                 self.dirty = true;
             }

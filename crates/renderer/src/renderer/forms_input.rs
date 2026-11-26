@@ -105,6 +105,50 @@ impl Renderer {
         }
     }
 
+    /// Restyles for a focus change from `old` to `new`: only the elements
+    /// whose focus changed (and their ancestors, with `:focus-within`)
+    /// when the selectors read the focus of the element they style only;
+    /// everything otherwise, or for a focus in a frame document.
+    fn restyle_focus_change(&mut self, old: Option<NodeId>, new: Option<NodeId>) {
+        use rustomium_style::FocusReach;
+        let Some(doc) = self.doc.as_mut() else { return };
+        let reach = doc.engine.borrow().focus_reach();
+        let scoped = reach != FocusReach::Everything
+            && doc
+                .with_dom_mut(|dom, document| {
+                    let changed: Vec<NodeId> = [old, new]
+                        .into_iter()
+                        .flatten()
+                        .filter(|&n| dom.contains(n))
+                        .collect();
+                    if changed.iter().any(|&n| dom.node_document(n) != document) {
+                        return false;
+                    }
+                    for n in changed {
+                        dom.note_state_change(n);
+                        if reach == FocusReach::Ancestors {
+                            let mut at = dom.flat_tree_parent(n);
+                            while let Some(a) = at {
+                                if dom.element(a).is_some() {
+                                    dom.note_state_change(a);
+                                }
+                                at = dom.flat_tree_parent(a);
+                            }
+                        }
+                    }
+                    true
+                })
+                .unwrap_or(false);
+        if !scoped {
+            self.invalidate_forms_style();
+            return;
+        }
+        let Some(doc) = self.doc.as_mut() else { return };
+        doc.dirty = true;
+        doc.next_render_at = Instant::now();
+        doc.with_page(|p| p.invalidate_layout());
+    }
+
     // ------------------------------------------------------------ focus
 
     /// Moves the focus (`None`: blur). `keyboard` makes the focus ring
@@ -187,7 +231,7 @@ impl Renderer {
             if report {
                 self.send(FromRenderer::TakesKeys(takes_keys));
             }
-            self.invalidate_forms_style();
+            self.restyle_focus_change(old, now);
             self.login_focus_changed(now);
         }
     }
