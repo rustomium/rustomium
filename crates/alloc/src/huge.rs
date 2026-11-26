@@ -25,11 +25,11 @@ use crate::{checks, fatal, os};
 pub(crate) const MAX_ALIGN: usize = 1 << 20;
 
 /// Largest mapping the cache keeps.
-const CACHE_MAX_ENTRY: usize = 4 << 20;
+const CACHE_MAX_ENTRY: usize = 1 << 20;
 /// Bytes the cache keeps at most.
-const CACHE_MAX_TOTAL: usize = 32 << 20;
+const CACHE_MAX_TOTAL: usize = 4 << 20;
 /// Entries of the cache.
-const CACHE_ENTRIES: usize = 16;
+const CACHE_ENTRIES: usize = 8;
 
 #[repr(C)]
 struct Header {

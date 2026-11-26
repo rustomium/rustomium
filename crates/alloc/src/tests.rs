@@ -280,3 +280,16 @@ fn thread_churn_abandons_and_reclaims() {
     survivors.iter().for_each(check);
     survivors.into_iter().for_each(free);
 }
+
+#[test]
+fn emptied_segments_are_reused() {
+    // Enough blocks for several segments of each kind, all freed (the
+    // segments go to the cache, most decommitted), then allocated again
+    // from the cached segments (pages committed again as they are taken).
+    for round in 0..3u8 {
+        let blocks: Vec<Block> = (0..40_000)
+            .map(|i| alloc(if i % 4 == 0 { 6000 } else { 200 }, 8, round))
+            .collect();
+        blocks.into_iter().for_each(free);
+    }
+}

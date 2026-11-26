@@ -1,6 +1,10 @@
-//! Memory from the operating system: aligned, committed, zeroed mappings
+//! Memory from the operating system: aligned, zeroed mappings
 //! (`VirtualAlloc` on Windows, `mmap` elsewhere), their release, and
-//! decommitting/recommitting ranges of a mapping.
+//! committing/decommitting ranges of a mapping.
+//!
+//! On Windows a mapping made by [`reserve`] only takes address space; its
+//! ranges count against the commit limit once [`commit`]ted. Elsewhere the
+//! kernel backs pages on first touch, so committing is a no-op.
 //!
 //! Every size passed here is a multiple of [`GRANULARITY`] and every
 //! alignment a power of two.
@@ -19,7 +23,16 @@ pub(crate) const GRANULARITY: usize = 64 << 10;
 /// space.
 pub(crate) fn map(size: usize, align: usize) -> Option<NonNull<u8>> {
     debug_assert!(size.is_multiple_of(GRANULARITY) && align.is_power_of_two());
-    let p = imp::map(size, align)?;
+    let p = imp::map(size, align, true)?;
+    MAPPED.fetch_add(size, Relaxed);
+    Some(p)
+}
+
+/// Like [`map`], but on Windows the memory must be [`commit`]ted before
+/// use.
+pub(crate) fn reserve(size: usize, align: usize) -> Option<NonNull<u8>> {
+    debug_assert!(size.is_multiple_of(GRANULARITY) && align.is_power_of_two());
+    let p = imp::map(size, align, false)?;
     MAPPED.fetch_add(size, Relaxed);
     Some(p)
 }
@@ -46,43 +59,51 @@ pub(crate) unsafe fn unmap(ptr: NonNull<u8>, size: usize) {
 }
 
 /// Releases the physical memory of `[ptr, ptr + size)`, keeping the address
-/// range reserved; [`recommit`] makes it usable again (zeroed).
+/// range reserved; [`commit`] makes it usable again (zeroed).
 ///
 /// # Safety
 ///
 /// The range must lie inside a live mapping from [`map`], be page-aligned,
-/// and nothing may access it until it is recommitted.
+/// and nothing may access it until it is committed again.
 pub(crate) unsafe fn decommit(ptr: NonNull<u8>, size: usize) {
     // SAFETY: forwarded from the caller.
     unsafe { imp::decommit(ptr, size) }
 }
 
-/// Makes a range released by [`decommit`] usable again; `false` when the
-/// system is out of memory (the range stays decommitted).
+/// Makes a range of a [`reserve`]d mapping (or one released by
+/// [`decommit`]) usable; already committed parts keep their contents.
+/// `false` when the system is out of memory.
 ///
 /// # Safety
 ///
-/// The range must be one passed to [`decommit`] (inside a live mapping).
-pub(crate) unsafe fn recommit(ptr: NonNull<u8>, size: usize) -> bool {
+/// The range must be page-aligned and inside a live mapping.
+pub(crate) unsafe fn commit(ptr: NonNull<u8>, size: usize) -> bool {
     // SAFETY: forwarded from the caller.
-    unsafe { imp::recommit(ptr, size) }
+    unsafe { imp::commit(ptr, size) }
 }
 
 #[cfg(windows)]
 mod imp {
     use std::ffi::c_void;
     use std::ptr::{NonNull, null};
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering::Relaxed;
 
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEM_DECOMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, PAGE_READWRITE,
         VirtualAlloc, VirtualFree,
     };
 
-    fn commit_at(addr: *const c_void, size: usize) -> *mut c_void {
+    fn map_at(addr: *const c_void, size: usize, commit: bool) -> *mut c_void {
+        let (kind, protect) = if commit {
+            (MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)
+        } else {
+            (MEM_RESERVE, PAGE_NOACCESS)
+        };
         // SAFETY: VirtualAlloc either maps new memory (at `addr`, which must
         // be free address space, or anywhere when null) or fails; it never
         // touches existing mappings, so it has no memory-safety preconditions.
-        unsafe { VirtualAlloc(addr, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) }
+        unsafe { VirtualAlloc(addr, size, kind, protect) }
     }
 
     fn release(p: *mut c_void) {
@@ -91,8 +112,32 @@ mod imp {
         unsafe { VirtualFree(p, 0, MEM_RELEASE) };
     }
 
-    pub(super) fn map(size: usize, align: usize) -> Option<NonNull<u8>> {
-        let p = commit_at(null(), size);
+    /// Where to try the next aligned mapping: just after the last one,
+    /// which is usually free (one system call instead of five).
+    static HINT: AtomicUsize = AtomicUsize::new(0);
+
+    pub(super) fn map(size: usize, align: usize, commit: bool) -> Option<NonNull<u8>> {
+        let aligned = map_aligned(size, align, commit)?;
+        if align > super::GRANULARITY {
+            let next = (aligned.as_ptr() as usize).checked_add(size).unwrap_or(0);
+            HINT.store(next.next_multiple_of(align), Relaxed);
+        }
+        Some(aligned)
+    }
+
+    fn map_aligned(size: usize, align: usize, commit: bool) -> Option<NonNull<u8>> {
+        let hint = HINT.load(Relaxed);
+        if align > super::GRANULARITY && hint != 0 && hint.is_multiple_of(align) {
+            // Fails (null) unless the whole range is free address space.
+            let p = map_at(hint as *const c_void, size, commit);
+            if p as usize == hint {
+                return NonNull::new(p.cast());
+            }
+            if !p.is_null() {
+                release(p);
+            }
+        }
+        let p = map_at(null(), size, commit);
         if p.is_null() {
             return None;
         }
@@ -105,14 +150,13 @@ mod imp {
         // so retry a few times.
         let over = size.checked_add(align)?;
         for _ in 0..16 {
-            // SAFETY: as in `commit_at` (a reservation of new address space).
-            let r = unsafe { VirtualAlloc(null(), over, MEM_RESERVE, PAGE_NOACCESS) };
+            let r = map_at(null(), over, false);
             if r.is_null() {
                 return None;
             }
             let aligned = (r as usize).next_multiple_of(align);
             release(r);
-            let p = commit_at(aligned as *const c_void, size);
+            let p = map_at(aligned as *const c_void, size, commit);
             if p as usize == aligned {
                 return NonNull::new(p.cast());
             }
@@ -135,7 +179,7 @@ mod imp {
         unsafe { VirtualFree(ptr.as_ptr().cast(), size, MEM_DECOMMIT) };
     }
 
-    pub(super) unsafe fn recommit(ptr: NonNull<u8>, size: usize) -> bool {
+    pub(super) unsafe fn commit(ptr: NonNull<u8>, size: usize) -> bool {
         // SAFETY: committing an already reserved range of our own mapping
         // makes it readable and writable (zeroed); it does not move memory.
         let p = unsafe { VirtualAlloc(ptr.as_ptr().cast(), size, MEM_COMMIT, PAGE_READWRITE) };
@@ -152,7 +196,7 @@ mod imp {
         munmap,
     };
 
-    pub(super) fn map(size: usize, align: usize) -> Option<NonNull<u8>> {
+    pub(super) fn map(size: usize, align: usize, _commit: bool) -> Option<NonNull<u8>> {
         let over = size.checked_add(align)?;
         // SAFETY: an anonymous private mapping at a kernel-chosen address
         // does not affect any existing memory.
@@ -208,7 +252,7 @@ mod imp {
         };
     }
 
-    pub(super) unsafe fn recommit(_ptr: NonNull<u8>, _size: usize) -> bool {
+    pub(super) unsafe fn commit(_ptr: NonNull<u8>, _size: usize) -> bool {
         true
     }
 }
@@ -217,12 +261,12 @@ mod imp {
 mod imp {
     use std::ptr::NonNull;
 
-    pub(super) fn map(_size: usize, _align: usize) -> Option<NonNull<u8>> {
+    pub(super) fn map(_size: usize, _align: usize, _commit: bool) -> Option<NonNull<u8>> {
         None
     }
     pub(super) unsafe fn unmap(_ptr: NonNull<u8>, _size: usize) {}
     pub(super) unsafe fn decommit(_ptr: NonNull<u8>, _size: usize) {}
-    pub(super) unsafe fn recommit(_ptr: NonNull<u8>, _size: usize) -> bool {
+    pub(super) unsafe fn commit(_ptr: NonNull<u8>, _size: usize) -> bool {
         false
     }
 }

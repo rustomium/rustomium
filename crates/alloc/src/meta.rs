@@ -1,6 +1,7 @@
 //! Segments and pages: the memory layout and every raw access to it.
 //!
-//! A *segment* is a [`SEG_SIZE`]-aligned 4 MiB mapping. Its first
+//! A *segment* is a [`SEG_SIZE`]-aligned 4 MiB mapping (on Windows only
+//! its header is committed up front, each page when it is first taken). Its first
 //! [`META_SIZE`] bytes hold the [`Segment`] header with the descriptors of
 //! its pages; the rest is split into pages: 64 small pages of 64 KiB or 8
 //! medium pages of 512 KiB (page 0 starts after the header). A page holds
@@ -76,7 +77,7 @@ const EXTEND_BYTES: usize = 4096;
 
 /// Empty segments kept committed in the cache; further ones are
 /// decommitted (their header stays mapped).
-const CACHE_COMMITTED: usize = 4;
+const CACHE_COMMITTED: usize = 1;
 
 /// The descriptor of a page.
 ///
@@ -134,8 +135,9 @@ pub(crate) struct Segment {
     used_pages: Cell<u32>,
     /// Whether the segment is in its heap's list of segments with free pages.
     pub(crate) in_avail: Cell<bool>,
-    /// Whether the page area is decommitted (cached segments only).
-    decommitted: Cell<bool>,
+    /// Bit `i` set: the page area in `[i * 64 KiB, (i + 1) * 64 KiB)` is
+    /// committed (Windows; the header is always committed).
+    committed: Cell<u64>,
     /// Links of the heap list or global list the segment is in.
     pub(crate) next: Cell<Option<&'static Segment>>,
     pub(crate) prev: Cell<Option<&'static Segment>>,
@@ -420,9 +422,33 @@ impl Segment {
             return None;
         }
         let i = free.trailing_zeros() as usize;
+        if !self.commit_page(i) {
+            return None;
+        }
         self.free_pages.set(free & !(1 << i));
         self.used_pages.set(self.used_pages.get() + 1);
         Some(&self.pages[i])
+    }
+
+    /// Commits the area of page `i` unless it is (owner only).
+    fn commit_page(&self, i: usize) -> bool {
+        let shift = u32::from(self.page_shift.load(Relaxed));
+        let units = shift - SMALL_PAGE_SHIFT;
+        let mask = ((1u64 << (1 << units)) - 1) << (i << units);
+        if self.committed.get() & mask == mask {
+            return true;
+        }
+        let base = self as *const Segment as usize;
+        let start = (base + (i << shift)).max(base + META_SIZE);
+        let end = base + ((i + 1) << shift);
+        // SAFETY: a page-aligned range of this segment's page area, which
+        // holds no live block (the page is free); committing keeps any
+        // committed part as it is.
+        let ok = unsafe { os::commit(NonNull::new_unchecked(start as *mut u8), end - start) };
+        if ok {
+            self.committed.set(self.committed.get() | mask);
+        }
+        ok
     }
 
     /// Returns an empty page (owner only).
@@ -498,7 +524,8 @@ impl SegStack {
     }
 }
 
-/// Empty segments: `.0` committed, `.1` decommitted.
+/// Empty segments: `.0` with their pages committed as used, `.1`
+/// decommitted.
 static CACHE: Mutex<(SegStack, SegStack)> = Mutex::new((SegStack::new(), SegStack::new()));
 /// Segments of exited threads that still have blocks in use.
 static ABANDONED: Mutex<SegStack> = Mutex::new(SegStack::new());
@@ -514,25 +541,21 @@ pub(crate) fn new_segment(kind: u8) -> Option<&'static Segment> {
         c.0.pop().or_else(|| c.1.pop())
     };
     let seg = match cached {
-        Some(seg) => {
-            if seg.decommitted.get() {
-                let (p, len) = seg.data();
-                // SAFETY: the page area of a cached segment, decommitted by
-                // `release_segment`.
-                if !unsafe { os::recommit(p, len) } {
-                    lock(&CACHE).1.push(seg);
-                    return None;
-                }
-                seg.decommitted.set(false);
-            }
-            seg
-        }
+        Some(seg) => seg,
         None => {
-            let p = os::map(SEG_SIZE, SEG_SIZE)?;
-            // SAFETY: a fresh mapping of SEG_SIZE zeroed bytes, aligned for
-            // `Segment` and larger than it; all-zero bytes are a valid
-            // `Segment` (atomics, integer and pointer cells, `None` links).
-            // It is never unmapped, so the reference may be `'static`.
+            // Pages are committed when taken (`commit_page`).
+            let p = os::reserve(SEG_SIZE, SEG_SIZE)?;
+            // SAFETY: the start of the fresh reservation just made.
+            if !unsafe { os::commit(p, META_SIZE) } {
+                // SAFETY: the reservation just made, never handed out.
+                unsafe { os::unmap(p, SEG_SIZE) };
+                return None;
+            }
+            // SAFETY: a fresh mapping of SEG_SIZE bytes whose first
+            // META_SIZE bytes are committed and zeroed, aligned for `Segment`;
+            // all-zero bytes are a valid `Segment` (atomics, integer and
+            // pointer cells, `None` links). It is never unmapped, so the
+            // reference may be `'static`.
             unsafe { &*(p.as_ptr() as *const Segment) }
         }
     };
@@ -551,7 +574,7 @@ pub(crate) fn release_segment(seg: &'static Segment) {
         // SAFETY: the page area of an empty segment: no block in it is live
         // and the header (where stale readers look) is not part of it.
         unsafe { os::decommit(p, len) };
-        seg.decommitted.set(true);
+        seg.committed.set(0);
         c.1.push(seg);
     }
 }
