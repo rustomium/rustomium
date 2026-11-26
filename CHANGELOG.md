@@ -67,6 +67,16 @@ libraries have their own changelogs and versions.
 
 ### Changed
 
+- **Faster JavaScript in the baseline JIT** (oxide-js): calls between
+  compiled functions and their returns stay in machine code (the frame is
+  pushed and popped by the compiled code from a per-call-site template
+  instead of by the VM), and the common inline-cache cases run in machine
+  code instead of helpers: method loads from prototypes, global and
+  closure variables, dense array elements and typed array elements. In
+  oxjs, compared with the previous JIT: a JavaScript call costs about half
+  as much (51 → 26 ns), Octane richards 1.2×, delta-blue, navier-stokes
+  and mandreel about 1.3×, float-mm and octane-zlib 1.3–1.4× and
+  gaussian-blur 1.7× faster.
 - **Scripts that create many errors or slice long strings are much
   faster** (oxide-js): `Error.captureStackTrace` no longer formats the
   stack text until something reads it (the JetStream chai test: one

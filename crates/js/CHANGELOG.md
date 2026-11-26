@@ -308,6 +308,37 @@ add 76 ms of script time to the Wikipedia article.
   budget is shared by all compiled activations, so step limits stop compiled code about where
   they stop the interpreter (test262 results no longer depend on the JIT). Safepoints (GC,
   interrupts, the step limit) at loop back-edges and calls.
+- Compiled calls and returns: a `Call` between compiled functions no longer goes through the
+  VM. Each call site keeps a template of the callee's frame record (taken from a frame the VM
+  pushed for it); compiled code checks that the callee has the template's code and realm, that
+  `this` binds without conversion, the step budget, the native stack and the room in the frame
+  and value stacks, then pushes the frame from the template, copies the arguments
+  (reference-counted ones through a helper), calls the callee's machine code directly and pops
+  the frame when it returns. `Return` no longer leaves compiled code (it reports
+  `oxide_js_vm::jit::RETURN_BIT`). Frames are complete `ActiveFrame` records, so stack traces,
+  `Error.captureStackTrace`, `arguments`, sloppy `f.caller` / `f.arguments`, exceptions,
+  interrupts, the frame limit (RangeError) and the GC behave as before; other calls (natives,
+  bound functions, proxies, `new`, getters, uncompiled callees) take a leaner VM path with a
+  per-site entry cache. Per call (oxjs microbenchmark, plain function / method): 51 → 26 ns /
+  58 → 35 ns.
+- Inline caches in machine code: prototype data properties (method loads; receiver shape and
+  each prototype level's object and shape), global variables (lexical bindings with TDZ and
+  `const` checks, the global object's shaped slots and dictionary entries, guarded by the
+  site's realm, the lexical binding count and the shape or dictionary epoch; a dictionary's
+  epoch now also changes when an entry is removed or changes attributes), closure variables
+  (`LdaEnv` / `StaEnv`: the environment chain walked by depth), dense elements (bounds and
+  holes; stores into existing elements of extensible Arrays) and fixed-length typed arrays of
+  the integer, `Uint8Clamped`, `Float32` and `Float64` kinds (the view inside a non-detached
+  buffer; stores convert like the VM). Stores check the GC write barrier inline. The layouts
+  are described by the VM (`JitFrameLayout`, `JitIcLayout`; `EnvKind` and `TypedKind` are now
+  `repr(u8)`) and checked when the JIT is installed.
+  Together (oxjs, interpreter / previous JIT / new JIT, min of 2 interleaved runs of the
+  median iteration): richards 296 / 185 / 150 ms, delta-blue 249 / 177 / 133 ms,
+  navier-stokes 129 / 83 / 61 ms, gaussian-blur 701 / 282 / 168 ms, mandreel 4.5 / 3.1 /
+  2.3 s, float-mm.c 60 / 26 / 19 s, octane-zlib 23 / 13.4 / 9.2 s, microbenchmark `calls`
+  108 / 68 / 41 ms. On richards, compiled code is now 86% of the main thread's time, with
+  about 9% left in the VM's call path (sites whose callee changes) and 3% in property helpers
+  (previously 39% / 34% / 21%).
 - x86-64 and AArch64; other targets keep interpreting. The JIT is the only engine code with
   `unsafe`, all of it in one module of `oxide-js-jit`; the VM reaches it through the safe
   `oxide_js_vm::jit::JitBackend` trait.
