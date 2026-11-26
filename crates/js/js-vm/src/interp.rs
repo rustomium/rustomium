@@ -1013,12 +1013,9 @@ impl Vm {
                 self.acc = Value::Object(o);
             }
             Insn::CreateRest(i) => {
-                let rest: Vec<Value> = self
-                    .frame_args(fi)
-                    .iter()
-                    .skip(i as usize)
-                    .cloned()
-                    .collect();
+                let n = self.frame_args(fi).len().saturating_sub(i as usize);
+                let mut rest = self.shapes.bufs.values.take(n);
+                rest.extend_from_slice(self.frame_args(fi).get(i as usize..).unwrap_or_default());
                 let a = self.new_array(rest);
                 self.acc = Value::Object(a);
             }
@@ -1697,7 +1694,7 @@ impl Vm {
     /// One step of the built-in array values iterator `it` over an Array
     /// (`Some(None)` when done), or `None` when the generic protocol is
     /// needed (other kinds, holes, non-arrays).
-    fn array_iter_step(&mut self, it: ObjRef) -> Option<Option<Value>> {
+    pub(crate) fn array_iter_step(&mut self, it: ObjRef) -> Option<Option<Value>> {
         let ObjectKind::Slots(crate::object::tags::ARRAY_ITERATOR, s) = &self.obj(it).kind else {
             return None;
         };

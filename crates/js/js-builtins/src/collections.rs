@@ -377,17 +377,13 @@ fn create_coll_iterator(
     let p = vm
         .intrinsic(pname)
         .unwrap_or(vm.intrinsics().iterator_prototype);
-    let it = vm.alloc(JsObject::new(
-        Some(p),
-        ObjectKind::Slots(
-            tag,
-            vec![
-                Value::Object(o),
-                Value::Number(0.0),
-                Value::Number(f64::from(kind)),
-            ],
-        ),
-    ));
+    let mut slots = vm.take_values(3);
+    slots.extend([
+        Value::Object(o),
+        Value::Number(0.0),
+        Value::Number(f64::from(kind)),
+    ]);
+    let it = vm.alloc(JsObject::new(Some(p), ObjectKind::Slots(tag, slots)));
     Ok(Value::Object(it))
 }
 

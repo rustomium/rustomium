@@ -915,3 +915,37 @@ fn creating_and_throwing_errors_formats_no_traces() {
     assert_eq!(frames_formatted(), before + 2);
     assert_eq!(rt.take_printed(), ["2500 11 true", "true true"]);
 }
+
+#[test]
+fn allocation_fast_paths_keep_semantics() {
+    // `apply` with mapped arguments reads the parameters' current values.
+    assert_eq!(
+        run("function g() { return [].join.call(arguments, ','); }
+             function f(a, b) { a = 5; arguments[1] = 7; return g.apply(null, arguments); }
+             print(f(1, 2, 3));
+             function h(a) { delete arguments[0]; return g.apply(null, arguments); }
+             print(h(1, 2));
+             function k(a) { Object.defineProperty(arguments, 0, { get() { return 'got'; } }); return g.apply(null, arguments); }
+             print(k(1), g.call(null, 'x', 'y'), Reflect.apply(g, null, [8, 9]))"),
+        ["5,7,3", ",2", "got x,y 8,9"]
+    );
+    // Canonical numeric index strings on typed arrays.
+    assert_eq!(
+        run("let t = new Int8Array(4); t['1'] = 9; t['01'] = 5; t['-0'] = 6; t['1.5'] = 6; t['Infinity'] = 1;
+             print(t[1], t['01'], t['-0'], t['1.5'], t.length, Object.keys(t).join())"),
+        ["9 5 undefined undefined 4 0,1,2,3,01"]
+    );
+    // Spread over array iterators, with holes and with a replaced `next`.
+    assert_eq!(
+        run("let a = [1, , 3]; print([...a].length, [...a][1]);
+             let p = Object.getPrototypeOf([][Symbol.iterator]()); let n = p.next;
+             p.next = function () { let r = n.call(this); if (!r.done) r.value *= 2; return r; };
+             print([...[1, 2]].join()); p.next = n; print([...[1, 2]].join())"),
+        ["3 undefined", "2,4", "1,2"]
+    );
+    // String methods on null throw, with the method name.
+    assert_eq!(
+        run("try { String.prototype.charAt.call(null, 0) } catch (e) { print(e.message) }"),
+        ["String.prototype.charAt called on null or undefined"]
+    );
+}

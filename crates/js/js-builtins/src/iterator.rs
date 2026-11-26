@@ -52,19 +52,19 @@ pub(crate) fn init(vm: &mut Vm) {
 /// CreateArrayIterator (kind: 0 keys, 1 values, 2 entries).
 pub(crate) fn create_array_iterator(vm: &mut Vm, o: Value, kind: u8) -> Value {
     let p = vm.intrinsics().array_iterator_prototype;
-    let it = vm.alloc(JsObject::new(
-        Some(p),
-        ObjectKind::Slots(
-            ARRAY_ITER,
-            vec![o, Value::Number(0.0), Value::Number(f64::from(kind))],
-        ),
-    ));
+    let mut slots = vm.take_values(3);
+    slots.extend([o, Value::Number(0.0), Value::Number(f64::from(kind))]);
+    let it = vm.alloc(JsObject::new(Some(p), ObjectKind::Slots(ARRAY_ITER, slots)));
     Value::Object(it)
 }
 
-fn slots(vm: &Vm, o: ObjRef, tag: u32) -> Option<Vec<Value>> {
+/// The first `N` internal slots of an iterator object with tag `tag`
+/// (copied without allocating; missing ones are `undefined`).
+fn slots<const N: usize>(vm: &Vm, o: ObjRef, tag: u32) -> Option<[Value; N]> {
     match &vm.obj(o).kind {
-        ObjectKind::Slots(t, v) if *t == tag => Some(v.clone()),
+        ObjectKind::Slots(t, v) if *t == tag => Some(std::array::from_fn(|i| {
+            v.get(i).cloned().unwrap_or_default()
+        })),
         _ => None,
     }
 }
@@ -79,7 +79,7 @@ fn array_iter_next(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let Some(o) = c.this.as_object() else {
         return Err(vm.type_error("next called on incompatible receiver"));
     };
-    let Some(s) = slots(vm, o, ARRAY_ITER) else {
+    let Some(s) = slots::<3>(vm, o, ARRAY_ITER) else {
         return Err(vm.type_error("next called on incompatible receiver"));
     };
     let target = s[0].clone();
@@ -137,7 +137,7 @@ fn string_iter_next(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let Some(o) = c.this.as_object() else {
         return Err(vm.type_error("next called on incompatible receiver"));
     };
-    let Some(s) = slots(vm, o, STRING_ITER) else {
+    let Some(s) = slots::<2>(vm, o, STRING_ITER) else {
         return Err(vm.type_error("next called on incompatible receiver"));
     };
     let Value::String(st) = &s[0] else {

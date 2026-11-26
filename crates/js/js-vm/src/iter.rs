@@ -89,6 +89,15 @@ impl Vm {
 
     /// IteratorStep + IteratorValue: `None` when done.
     pub fn iterator_step_value(&mut self, it: &Value, next: &Value) -> JsResult<Option<Value>> {
+        // Built-in array iterators over dense arrays (spread, `Array.from`,
+        // destructuring in native code): the step without the result
+        // object, which nothing could observe (as `IterStep` does).
+        if let (Value::Object(ito), Value::Object(nf)) = (it, next)
+            && *nf == self.intrinsics().array_iterator_next
+            && let Some(step) = self.array_iter_step(*ito)
+        {
+            return Ok(step);
+        }
         let r = self.call(next, it.clone(), &[])?;
         let Value::Object(ro) = r else {
             return Err(self.type_error("Iterator result is not an object"));
@@ -145,13 +154,10 @@ impl Vm {
         };
         let p = self.intrinsics().object_prototype;
         let mut obj = crate::object::JsObject::new(Some(p), crate::object::ObjectKind::Ordinary);
-        obj.props = crate::shape::PropertyMap::from_shape(
-            shape,
-            vec![
-                crate::shape::Slot::Data(value),
-                crate::shape::Slot::Data(Value::Bool(done)),
-            ],
-        );
+        let mut slots = self.shapes.bufs.slots.take(2);
+        slots.push(crate::shape::Slot::Data(value));
+        slots.push(crate::shape::Slot::Data(Value::Bool(done)));
+        obj.props = crate::shape::PropertyMap::from_shape(shape, slots);
         Value::Object(self.alloc(obj))
     }
 
