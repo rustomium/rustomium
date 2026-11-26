@@ -170,7 +170,7 @@ pub(crate) struct FormStates {
 
 impl FormStates {
     pub(crate) fn remove(&mut self, id: NodeId) -> Option<ControlState> {
-        self.map.as_mut()?.remove(&id)
+        self.map.as_mut().filter(|m| !m.is_empty())?.remove(&id)
     }
 
     fn get(&self, id: NodeId) -> Option<&ControlState> {

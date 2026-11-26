@@ -1,7 +1,7 @@
 use crate::testing::{dump, tree_construction};
 use crate::{
-    DocumentMode, Dom, DomException, Namespace, NodeData, NodeType, ParseOptions, parse_document,
-    parse_fragment, serialize_children, serialize_node,
+    DocumentMode, Dom, DomException, Namespace, NodeData, NodeId, NodeType, ParseOptions,
+    parse_document, parse_fragment, serialize_children, serialize_node,
 };
 
 fn doc(input: &str) -> String {
@@ -569,6 +569,41 @@ fn garbage_collection_frees_unreachable_nodes() {
     let mut edges = Vec::new();
     dom.trace_node(span, &mut |n| edges.push(n));
     assert_eq!(edges, vec![document]);
+}
+
+#[test]
+fn freed_slots_are_reused_lowest_index_first() {
+    let mut dom = Dom::new();
+    let document = dom.create_document();
+    let body = dom.create_html_element(document, "body");
+    dom.append_child(document, body).unwrap();
+    let garbage: Vec<NodeId> = (0..100)
+        .map(|_| dom.create_html_element(document, "div"))
+        .collect();
+    let lowest = garbage.iter().map(|n| n.index()).min().unwrap();
+    let slots = dom.slot_count();
+    assert_eq!(dom.collect_garbage([document]), 100);
+    // New nodes take the lowest free indices (not the most recently freed
+    // ones), so live indices stay compact and the arena does not grow.
+    let fresh: Vec<NodeId> = (0..10)
+        .map(|_| dom.create_html_element(document, "p"))
+        .collect();
+    let indices: Vec<u32> = fresh.iter().map(|n| n.index()).collect();
+    assert_eq!(indices, (lowest..lowest + 10).collect::<Vec<_>>());
+    assert_eq!(dom.slot_count(), slots);
+    assert!(dom.allocated() >= 112);
+}
+
+#[test]
+fn html_image_count_follows_creation_and_collection() {
+    let mut dom = Dom::new();
+    let document = parse_document(&mut dom, "<img><svg><g/></svg>", ParseOptions::default());
+    assert_eq!(dom.html_image_count(), 1);
+    let detached = dom.create_html_element(document, "img");
+    assert_eq!(dom.html_image_count(), 2);
+    dom.collect_garbage([document]);
+    assert!(!dom.contains(detached));
+    assert_eq!(dom.html_image_count(), 1);
 }
 
 mod ranges {

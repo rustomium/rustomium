@@ -125,14 +125,23 @@ pub(crate) struct ShadowStates {
 
 impl ShadowStates {
     pub(crate) fn remove(&mut self, id: NodeId) {
-        if let Some(r) = self.roots.remove(&id) {
+        // Called for every freed node: skip hashing for the (usually
+        // empty) maps.
+        fn take<V>(map: &mut HashMap<NodeId, V>, id: NodeId) -> Option<V> {
+            if map.is_empty() {
+                None
+            } else {
+                map.remove(&id)
+            }
+        }
+        if let Some(r) = take(&mut self.roots, id) {
             self.host_root.remove(&r.host);
         }
-        self.custom.remove(&id);
-        self.cssom.remove(&id);
-        self.manual.remove(&id);
-        self.assigned.remove(&id);
-        self.adopted.remove(&id);
+        take(&mut self.custom, id);
+        take(&mut self.cssom, id);
+        take(&mut self.manual, id);
+        take(&mut self.assigned, id);
+        take(&mut self.adopted, id);
     }
 }
 

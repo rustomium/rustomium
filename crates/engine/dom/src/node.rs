@@ -445,8 +445,17 @@ const MAX_CHANGES: usize = 100_000;
 #[derive(Debug, Default)]
 pub struct Dom {
     slots: Vec<Slot>,
-    free: Vec<u32>,
+    /// Free slot indices; the lowest is reused first, so the indices of
+    /// live nodes stay close to the number of live nodes. Consumers keep
+    /// tables indexed by node index (styles, selector caches), whose size
+    /// would otherwise follow the arena's high-water mark — garbage of
+    /// earlier documents included — rather than the document's size.
+    free: std::collections::BinaryHeap<std::cmp::Reverse<u32>>,
     live: usize,
+    /// Nodes created so far (see [`Dom::allocated`]).
+    allocated: u64,
+    /// Live HTML `img` elements (see [`Dom::html_image_count`]).
+    html_images: usize,
     version: u64,
     /// Recent changes with the version they produced (oldest first), for
     /// incremental consumers such as style resolution.
@@ -468,6 +477,11 @@ pub struct Dom {
     index_work: AtomicU64,
 }
 
+/// Whether `data` is an HTML `img` element (see [`Dom::html_image_count`]).
+fn is_html_image(data: &NodeData) -> bool {
+    matches!(data, NodeData::Element(e) if e.namespace == Some(Namespace::Html) && &*e.local_name == "img")
+}
+
 impl Dom {
     /// An empty arena.
     pub fn new() -> Self {
@@ -482,6 +496,21 @@ impl Dom {
     /// True if there are no live nodes.
     pub fn is_empty(&self) -> bool {
         self.live == 0
+    }
+
+    /// Number of nodes created in this arena so far (never decreases):
+    /// the event loop compares it across collections to reclaim garbage
+    /// nodes before they pile up.
+    pub fn allocated(&self) -> u64 {
+        self.allocated
+    }
+
+    /// Number of live HTML `img` elements in the arena, in any document,
+    /// connected or not: lets a consumer that finds images by walking
+    /// document trees know whether disconnected ones exist without
+    /// visiting every node of the arena.
+    pub fn html_image_count(&self) -> usize {
+        self.html_images
     }
 
     /// Number of node slots (live and free) in the arena.
@@ -605,6 +634,10 @@ impl Dom {
 
     fn alloc(&mut self, node_document: Option<NodeId>, data: NodeData) -> NodeId {
         self.live += 1;
+        self.allocated += 1;
+        if is_html_image(&data) {
+            self.html_images += 1;
+        }
         let make = |id: NodeId| Node {
             parent: None,
             first_child: None,
@@ -619,7 +652,7 @@ impl Dom {
             child_stamp: AtomicU32::new(0),
             child_count: 0,
         };
-        if let Some(index) = self.free.pop() {
+        if let Some(std::cmp::Reverse(index)) = self.free.pop() {
             let slot = &mut self.slots[index as usize];
             let id = NodeId {
                 index,
@@ -644,12 +677,15 @@ impl Dom {
     pub(crate) fn free_node(&mut self, id: NodeId) {
         if let Some(slot) = self.slots.get_mut(id.index as usize)
             && slot.generation == id.generation
-            && slot.node.take().is_some()
+            && let Some(node) = slot.node.take()
         {
+            if is_html_image(&node.data) {
+                self.html_images -= 1;
+            }
             slot.generation = slot.generation.wrapping_add(1);
             self.forms.remove(id);
             self.shadow.remove(id);
-            self.free.push(id.index);
+            self.free.push(std::cmp::Reverse(id.index));
             self.live -= 1;
         }
     }
