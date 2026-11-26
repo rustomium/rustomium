@@ -86,6 +86,24 @@ iteration; see the README's testbench section for the comparison with Chrome).
   rope parents are flattened once, shorter results are still copied. `units()` reads the parent's
   buffer in place. A lexer loop `str = str.slice(n)` over 178k units: 3151 → 84 ms;
   OfflineAssembler: 10.7 s → 3.7 s (5 iterations). Memory reports count a slice's parent buffer.
+- RegExp prefilter: a compiled pattern records, for up to 8 offsets from a match start, the
+  ASCII code units the character there can be (from the matcher program: alternations,
+  classes, case folding, optional parts and loops; lookarounds consume nothing) and the
+  minimum match length. `find_from` skips start positions that fail on an ASCII unit without
+  running the backtracking matcher and stops when too few units are left; non-ASCII units
+  always go to the matcher, so surrogate pairs and case folding into ASCII are unaffected.
+  oxjs, ms per iteration: regex-dna 117 → 33, Octane regexp 168 → 124, coffeescript-wtb
+  3830 → 2840.
+- Deferred scope analysis: `scope::resolve_deferring` (used for lazily compiled scripts and
+  eval code) leaves out the bodies of functions met at the top level (listed in
+  `Resolution::deferred`) and `scope::resolve_deferred` analyses one before its first
+  compilation, also after a released syntax tree was parsed again. Exact while the top-level
+  scope has no bindings (scripts, sloppy indirect eval without top-level lexical
+  declarations); otherwise everything is analysed up front as before. `lazy::Tree::res` is a
+  `RefCell`. JetStream first-/multi-inspector-code-load (a 2 MB eval defining one function):
+  33.8 → 24.4 ms per iteration.
+- `JsStr::to_rust_string` narrows runs of ASCII 16 code units at a time (new
+  `string::utf16_to_string_lossy`); it converts the source of every `eval` and `new Function`.
 
 ### Page-load script time
 

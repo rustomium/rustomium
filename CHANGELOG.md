@@ -77,6 +77,13 @@ libraries have their own changelogs and versions.
   as much (51 → 26 ns), Octane richards 1.2×, delta-blue, navier-stokes
   and mandreel about 1.3×, float-mm and octane-zlib 1.3–1.4× and
   gaussian-blur 1.7× faster.
+- **Faster regular expressions and code loading** (oxide-js): a regular
+  expression scan skips start positions where no match can begin (from the
+  characters the first few positions of a match can hold), and functions
+  defined at the top level of a script or `eval` are only scope-analysed
+  when first called. In oxjs: SunSpider regex-dna 3.5×, Octane regexp and
+  coffeescript-wtb 1.35×, JetStream's first- and multi-inspector-code-load
+  1.4× faster.
 - **Scripts that create many errors or slice long strings are much
   faster** (oxide-js): `Error.captureStackTrace` no longer formats the
   stack text until something reads it (the JetStream chai test: one
