@@ -807,7 +807,7 @@ impl Computer<'_, '_> {
                 return;
             }
         };
-        let src = if inherit { &**parent } else { &*initial };
+        let src = if inherit { &**parent } else { initial };
         match id {
             LonghandId::FontFamily => font.family = src.family.clone(),
             LonghandId::FontStyle => font.style = src.style,
