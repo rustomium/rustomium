@@ -109,49 +109,48 @@ impl Renderer {
     /// focus changed, with their ancestors (`:focus-within`) and subtrees
     /// (`.menu:focus .item`) when the selectors read those; everything when
     /// a selector reads the focus of an earlier sibling or inside `:has()`,
-    /// with shadow trees, or for a focus in a frame document.
+    /// or with shadow trees. Elements of frame documents are only noted as
+    /// changed: frame engines do not match focus pseudo-classes (their
+    /// form UI state has no focus), so nothing else of theirs changes.
     fn restyle_focus_change(&mut self, old: Option<NodeId>, new: Option<NodeId>) {
         /// Most elements noted for a scoped restyle (beyond, restyle all).
         const MAX_NOTED: usize = 2000;
         let Some(doc) = self.doc.as_mut() else { return };
         let reach = doc.engine.borrow().focus_reach();
-        let scoped = !reach.everything
-            && doc
-                .with_dom_mut(|dom, document| {
-                    let changed: Vec<NodeId> = [old, new]
-                        .into_iter()
-                        .flatten()
-                        .filter(|&n| dom.contains(n))
-                        .collect();
-                    if dom.has_shadow_roots()
-                        || changed.iter().any(|&n| dom.node_document(n) != document)
-                    {
+        let scoped = doc
+            .with_dom_mut(|dom, document| {
+                let (changed, framed): (Vec<NodeId>, Vec<NodeId>) = [old, new]
+                    .into_iter()
+                    .flatten()
+                    .filter(|&n| dom.contains(n))
+                    .partition(|&n| dom.node_document(n) == document);
+                if !changed.is_empty() && (reach.everything || dom.has_shadow_roots()) {
+                    return false;
+                }
+                let mut noted = framed;
+                for &n in &changed {
+                    noted.push(n);
+                    if reach.ancestors {
+                        noted.extend(dom.ancestors(n).filter(|&a| dom.element(a).is_some()));
+                    }
+                    if reach.subtrees {
+                        noted.extend(
+                            dom.descendants(n)
+                                .skip(1)
+                                .filter(|&d| dom.element(d).is_some())
+                                .take(MAX_NOTED + 1),
+                        );
+                    }
+                    if noted.len() > MAX_NOTED {
                         return false;
                     }
-                    let mut noted = Vec::new();
-                    for &n in &changed {
-                        noted.push(n);
-                        if reach.ancestors {
-                            noted.extend(dom.ancestors(n).filter(|&a| dom.element(a).is_some()));
-                        }
-                        if reach.subtrees {
-                            noted.extend(
-                                dom.descendants(n)
-                                    .skip(1)
-                                    .filter(|&d| dom.element(d).is_some())
-                                    .take(MAX_NOTED + 1),
-                            );
-                        }
-                        if noted.len() > MAX_NOTED {
-                            return false;
-                        }
-                    }
-                    for n in noted {
-                        dom.note_state_change(n);
-                    }
-                    true
-                })
-                .unwrap_or(false);
+                }
+                for n in noted {
+                    dom.note_state_change(n);
+                }
+                true
+            })
+            .unwrap_or(false);
         if !scoped {
             self.invalidate_forms_style();
             return;
