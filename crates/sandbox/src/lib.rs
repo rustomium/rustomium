@@ -290,17 +290,54 @@ impl OsProcessLauncher {
     }
 }
 
+/// Attempts to start a child again after a transient "file not found"
+/// (see `OsProcessLauncher::launch`).
+const LAUNCH_RETRIES: u64 = 3;
+
 impl ProcessLauncher for OsProcessLauncher {
     fn launch<ToChild: Message, FromChild: Message>(
         &self,
         kind: ProcessKind,
         _main: ChildMain<ToChild, FromChild>,
     ) -> Result<ChildProcess<ToChild, FromChild>, LaunchError> {
-        let err = |e: io::Error| LaunchError::new(format!("{} process: {e}", kind.switch_value()));
-        let (parent, child) = os::os_link().map_err(err)?;
-        let cmd = self.command(kind).map_err(err)?;
-        let (process, transferer) = os::spawn(cmd, child).map_err(err)?;
-        let endpoint = parent.into_endpoint().map_err(err)?;
+        let err = |step: &'static str| {
+            move |e: io::Error| {
+                LaunchError::new(format!("{} process: {step}: {e}", kind.switch_value()))
+            }
+        };
+        let mut attempt = 0;
+        let (parent, process, transferer) = loop {
+            let (parent, child) = os::os_link().map_err(err("link"))?;
+            let cmd = self.command(kind).map_err(err("sandbox"))?;
+            match os::spawn(cmd, child) {
+                Ok((process, transferer)) => break (parent, process, transferer),
+                // Windows deletes an AppContainer's object directory once
+                // no token of the container is left; while that deletion
+                // completes, starting a process into the container fails
+                // with "file not found" although the executable exists.
+                // The browser keeps its first child's token for its
+                // lifetime (see `os::spawn`), which covers its own
+                // children; another browser closing its last renderer at
+                // the moment of a first launch is retried.
+                Err(e)
+                    if cfg!(windows)
+                        && e.raw_os_error() == Some(2)
+                        && attempt < LAUNCH_RETRIES
+                        && self.exe.is_file() =>
+                {
+                    attempt += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(50 * attempt));
+                }
+                Err(e) => {
+                    return Err(LaunchError::new(format!(
+                        "{} process: start {}: {e}",
+                        kind.switch_value(),
+                        self.exe.display()
+                    )));
+                }
+            }
+        };
+        let endpoint = parent.into_endpoint().map_err(err("link"))?;
         Ok(ChildProcess::from_os(
             kind,
             endpoint,

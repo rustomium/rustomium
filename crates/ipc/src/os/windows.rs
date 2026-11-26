@@ -126,6 +126,30 @@ fn duplicate(
     Ok(out as u64)
 }
 
+/// Keeps the token of the first AppContainer child started by this process
+/// for the rest of its life. Windows deletes a container's object
+/// directory once no token of the container is left, and until that
+/// deletion completes, starting a process into the container fails with
+/// "file not found": a browser whose renderers all exited (a navigation
+/// swapping the last one) would race its next launch against the
+/// deletion. The token only refers to the container; nothing runs with it
+/// and it is never used for access checks or impersonation.
+fn keep_appcontainer_alive(process: &OwnedHandle) {
+    use std::sync::OnceLock;
+    use windows_sys::Win32::Security::TOKEN_QUERY;
+    use windows_sys::Win32::System::Threading::OpenProcessToken;
+    static TOKEN: OnceLock<Option<OwnedHandle>> = OnceLock::new();
+    TOKEN.get_or_init(|| {
+        let mut token: HANDLE = ptr::null_mut();
+        // SAFETY: `process` is a valid process handle we created (full
+        // access); `token` is a valid out-pointer.
+        let ok =
+            unsafe { OpenProcessToken(process.as_raw_handle() as HANDLE, TOKEN_QUERY, &mut token) };
+        // SAFETY: OpenProcessToken succeeded, so the handle is fresh and ours.
+        (ok != 0).then(|| unsafe { own(token) })
+    });
+}
+
 /// The target of handle transfers: a child process.
 #[derive(Debug)]
 pub(crate) struct Target {
@@ -603,6 +627,9 @@ pub(crate) fn spawn(
     check(ok)?;
     // SAFETY: CreateProcess succeeded; both handles are ours.
     let (process, thread) = unsafe { (own(pi.hProcess), own(pi.hThread)) };
+    if options.appcontainer.is_some() {
+        keep_appcontainer_alive(&process);
+    }
     let job_port = options.job.as_ref().and_then(job_port);
     if let Some(job) = &options.job {
         // SAFETY: both handles are valid; the process has not run yet.

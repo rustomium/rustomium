@@ -185,6 +185,18 @@ libraries have their own changelogs and versions.
 
 ### Fixed
 
+- Windows: a renderer sometimes failed to start ("cannot launch process:
+  ... The system cannot find the file specified") when several browsers
+  started and closed renderers at the same moment, leaving the tab blank
+  (DevTools sessions then saw no Page/Network/Runtime events; the DevTools
+  tests failed about one run in five). Windows deletes an AppContainer's
+  object directory once no token of the container is left, and starting a
+  process into the container fails until that completes. The browser now
+  keeps the token of its first sandboxed renderer for its lifetime, so the
+  directory stays; a launch that still meets the deletion (another
+  browser's last renderer exiting at that moment) is retried briefly.
+  Launch errors name the failing step and the executable.
+
 - **Pages that rebuild content got slower the longer they ran**, and so did
   every later document in the same tab (Speedometer's later suites ran up
   to tens of times slower than on their own). Garbage DOM nodes were
