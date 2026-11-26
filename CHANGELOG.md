@@ -87,6 +87,12 @@ libraries have their own changelogs and versions.
   half as many collections), and full collections free dead objects in
   batches so that their cache misses overlap (splay: full-collection
   sweeps about 10% shorter).
+- Cheaper forced layouts for scripts that read geometry after each DOM
+  change (`getBoundingClientRect()` after every click, as in Speedometer's
+  NewsSite suites): the first query of a layout walks the fragment tree
+  for its element instead of indexing every node, initial computed values
+  are built once instead of per element, and building and matching box
+  trees allocates less.
 - Focus changes and stylesheet loads restyle incrementally: a focus
   change restyles the elements that lost and gained the focus (and their
   ancestors with `:focus-within`) unless a selector reads the focus of
