@@ -512,10 +512,14 @@ impl Vm {
 
     /// The host no longer uses realm `id` (a discarded window): its global
     /// object, intrinsics and modules stop being roots of full
-    /// collections. The realm stays alive while anything reachable belongs
-    /// to it (a function, an object inheriting from its prototypes, its
-    /// global object, a frame running in it); the first full collection
-    /// that finds it unreachable frees it.
+    /// collections. The realm stays alive while anything reachable refers
+    /// to it: every marked cell that stores a realm id reports it (closures,
+    /// built-in functions, global environments, suspended generator and
+    /// async frames, module namespaces through their module), as do running
+    /// frames, the current realm, and objects inheriting from its
+    /// `Object.prototype`/`Function.prototype` or holding its global. The
+    /// first full collection that finds none of these frees it, so a freed
+    /// realm can never be reached again.
     pub fn detach_realm(&mut self, id: RealmId) {
         if let Some(r) = self.realms.get_mut(id as usize) {
             r.detached = true;
@@ -876,6 +880,9 @@ impl Vm {
         }
         let active =
             |i: usize| i == current_realm as usize || frames.iter().any(|f| f.realm as usize == i);
+        // Detached realms that a marked cell refers to (a function, scope,
+        // suspended frame or module namespace of the realm).
+        let mut referred: Vec<usize> = Vec::new();
         // Fix-point over the embedder's external references, the
         // ephemeron tables (WeakMap / WeakSet; a weak entry's value is
         // marked once its key is found reachable) and the detached realms
@@ -884,11 +891,25 @@ impl Vm {
         let mut to_mark = Vec::new();
         loop {
             let mut progress = false;
+            for (kind, id) in collection.take_referred() {
+                let realm = match kind {
+                    crate::heap::REFER_REALM => Some(id as usize),
+                    _ => modules.get(id as usize).map(|m| m.realm as usize),
+                };
+                if let Some(r) = realm
+                    && detached.contains(&r)
+                {
+                    referred.push(r);
+                }
+            }
             let mut i = 0;
             while i < detached.len() {
                 let id = detached[i];
                 let r = &realms[id];
-                if active(id) || r.anchors().iter().any(|&h| collection.is_marked(h)) {
+                if active(id)
+                    || referred.contains(&id)
+                    || r.anchors().iter().any(|&h| collection.is_marked(h))
+                {
                     collection.with_tracer(|t| {
                         r.trace(t);
                         for m in modules.iter().filter(|m| m.realm as usize == id) {

@@ -42,6 +42,8 @@ mod math;
 mod number;
 mod object;
 mod promise;
+#[cfg(test)]
+mod realm_gc_tests;
 mod reflect;
 mod regexp;
 mod string;

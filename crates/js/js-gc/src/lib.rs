@@ -192,6 +192,10 @@ pub struct Tracer {
     /// in a minor collection.
     done: u8,
     externals: Vec<u64>,
+    /// Owner-defined ids (realms, modules) referred to by marked cells,
+    /// tagged by kind (see [`Tracer::refer`]), each reported once.
+    referred: Vec<(u8, u32)>,
+    referred_seen: [Vec<u64>; REFER_KINDS],
     /// The cell whose [`Trace::trace`] is running (index `u32::MAX` while
     /// roots are traced).
     current: Handle,
@@ -207,12 +211,17 @@ impl Default for Tracer {
             flags: Vec::new(),
             done: MARK,
             externals: Vec::new(),
+            referred: Vec::new(),
+            referred_seen: Default::default(),
             current: NO_CELL,
             weak: Vec::new(),
             stale: None,
         }
     }
 }
+
+/// Number of kinds of owner-defined objects [`Tracer::refer`] tracks.
+pub const REFER_KINDS: usize = 2;
 
 impl Tracer {
     /// Reports an *external* reference: an embedder-defined id (for example
@@ -221,6 +230,25 @@ impl Tracer {
     /// iterating to a fix-point (see the crate docs).
     pub fn external(&mut self, id: u64) {
         self.externals.push(id);
+    }
+
+    /// Reports that a marked cell refers to the owner-defined object
+    /// `(kind, id)` (for example the realm of a function). The owner drains
+    /// these with [`Collection::take_referred`] and keeps those objects
+    /// (and what they hold) alive, to a fix-point. Each pair is reported
+    /// once per collection.
+    /// `kind` must be below [`REFER_KINDS`].
+    #[inline]
+    pub fn refer(&mut self, kind: u8, id: u32) {
+        let seen = &mut self.referred_seen[kind as usize];
+        let (w, b) = ((id / 64) as usize, id % 64);
+        if seen.len() <= w {
+            seen.resize(w + 1, 0);
+        }
+        if seen[w] & (1 << b) == 0 {
+            seen[w] |= 1 << b;
+            self.referred.push((kind, id));
+        }
     }
 
     /// Reports that the cell being traced is a *weak container* (for
@@ -844,6 +872,8 @@ impl<T: Trace> Heap<T> {
             flags: std::mem::take(&mut self.flags),
             done: if minor { MARK | OLD } else { MARK },
             externals: Vec::new(),
+            referred: Vec::new(),
+            referred_seen: Default::default(),
             current: NO_CELL,
             weak: Vec::new(),
             stale: verify.then(Vec::new),
@@ -1008,6 +1038,12 @@ impl<T: Trace> Collection<'_, T> {
     pub fn with_tracer(&mut self, f: impl FnOnce(&mut Tracer)) {
         f(&mut self.tracer);
         self.drain();
+    }
+
+    /// Drains the owner-defined objects referred to by marked cells so far
+    /// ([`Tracer::refer`]).
+    pub fn take_referred(&mut self) -> Vec<(u8, u32)> {
+        std::mem::take(&mut self.tracer.referred)
     }
 
     /// Drains the external references reported so far by marked cells

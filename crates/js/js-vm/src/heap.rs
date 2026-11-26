@@ -77,13 +77,21 @@ fn trace_obj(o: &Option<ObjRef>, t: &mut Tracer) {
 }
 
 pub(crate) fn trace_active_frame(f: &ActiveFrame, t: &mut Tracer) {
+    t.refer(REFER_REALM, f.realm);
     trace_value(&f.this, t);
     trace_value(&f.new_target, t);
     trace_obj(&f.func, t);
     t.mark(f.env.0);
 }
 
+/// [`Tracer::refer`] kind of a realm id (a cell that runs or belongs to a
+/// realm keeps it alive, see [`crate::vm::Vm::detach_realm`]).
+pub(crate) const REFER_REALM: u8 = 0;
+/// [`Tracer::refer`] kind of a module record index.
+pub(crate) const REFER_MODULE: u8 = 1;
+
 pub(crate) fn trace_frame(f: &Frame, t: &mut Tracer) {
+    t.refer(REFER_REALM, f.realm);
     trace_value(&f.acc, t);
     for v in &f.regs {
         trace_value(v, t);
@@ -142,7 +150,7 @@ impl Trace for Cell {
                         }
                     }
                     EnvKind::Object(o) => t.mark(o.0),
-                    EnvKind::Global(_) => {}
+                    EnvKind::Global(r) => t.refer(REFER_REALM, *r),
                 }
             }
             Cell::Object(o) => {
@@ -163,6 +171,7 @@ impl Trace for Cell {
                     | ObjectKind::Date(_)
                     | ObjectKind::RegExp(_) => {}
                     ObjectKind::Function(f) => {
+                        t.refer(REFER_REALM, f.realm);
                         t.mark(f.env.0);
                         trace_obj(&f.home, t);
                         trace_obj(&f.fields, t);
@@ -171,6 +180,7 @@ impl Trace for Cell {
                         }
                     }
                     ObjectKind::Native(n) => {
+                        t.refer(REFER_REALM, n.realm);
                         for v in &n.slots {
                             trace_value(v, t);
                         }
@@ -250,7 +260,7 @@ impl Trace for Cell {
                     ObjectKind::ForIn(f) => {
                         trace_obj(&f.object, t);
                     }
-                    ObjectKind::Namespace(_) => {}
+                    ObjectKind::Namespace(n) => t.refer(REFER_MODULE, n.module),
                     ObjectKind::Slots(_, vs) => {
                         for v in vs {
                             trace_value(v, t);

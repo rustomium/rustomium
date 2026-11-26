@@ -626,3 +626,73 @@ fn frame_navigations_replace_pending_ones_and_fragments_stay() {
         ]
     );
 }
+
+/// A discarded window's realm stays alive while anything reachable belongs
+/// to it, also when nothing reaches its prototypes or scopes: a built-in
+/// function with a null prototype, a bound function of one, an object the
+/// frame made (kept by the parent after the frame navigated away).
+#[test]
+fn a_discarded_realm_lives_while_any_of_its_cells_is_reachable() {
+    let one = r#"<!doctype html><script>
+        window.makeObj = () => {
+          const o = Object.create(null);
+          o.get = () => [1, 2, 3].map((x) => x + 1).join('-') + ' ' + typeof document;
+          return o;
+        };
+        parent.postMessage('one', '*');
+      </script>"#;
+    let two = "<!doctype html><script>parent.postMessage('two', '*');</script>";
+    let mut p = page(
+        "https://a.test/",
+        &[("/one.html", one), ("/two.html", two)],
+        &[],
+    );
+    p.load(
+        r#"<body><iframe id=f src="/one.html"></iframe><script>
+          addEventListener('message', (e) => {
+            if (e.data !== 'one') return;
+            const w = f.contentWindow;
+            // Nothing below reaches the frame's global, scopes or prototypes.
+            window.native = w.Math.max;
+            Object.setPrototypeOf(native, null);
+            window.bound = Function.prototype.bind.call(w.Math.min, null, 5);
+            Object.setPrototypeOf(bound, null);
+            f.src = '/two.html';
+          });
+        </script>"#,
+        1000.0,
+    );
+    p.run_until_idle();
+    for _ in 0..10 {
+        p.run_virtual(20.0);
+    }
+    p.collect_garbage();
+    p.collect_garbage();
+    let with_natives = p.with_vm(|vm| vm.live_realm_count());
+    p.eval("console.log(Reflect.apply(native, null, [3, 9, 4]), Reflect.apply(bound, null, [7]))")
+        .unwrap();
+    p.eval("native = null; bound = null;").unwrap();
+    p.collect_garbage();
+    p.collect_garbage();
+    let released = p.with_vm(|vm| vm.live_realm_count());
+    assert_eq!(log(&mut p), ["9 5"]);
+    assert_eq!((with_natives, released), (3, 2));
+
+    // An object made by the frame, kept by the parent alone.
+    p.eval(
+        "f.onload = () => { f.onload = null; window.kept = f.contentWindow.makeObj(); f.src = '/two.html'; };
+         f.src = '/one.html';",
+    )
+    .unwrap();
+    p.run_until_idle();
+    for _ in 0..10 {
+        p.run_virtual(20.0);
+    }
+    for _ in 0..3 {
+        p.collect_garbage();
+    }
+    p.eval("console.log(kept.get())").unwrap();
+    p.collect_garbage();
+    p.eval("console.log(kept.get())").unwrap();
+    assert_eq!(log(&mut p), ["2-3-4 object", "2-3-4 object"]);
+}

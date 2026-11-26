@@ -212,9 +212,10 @@ impl Realm {
         self.global_lex_values.push(b);
     }
 
-    /// Cells whose reachability keeps a detached realm alive: every
-    /// object, function and environment of the realm reaches one of them
-    /// (through prototypes or the scope chain).
+    /// Cells whose reachability keeps a detached realm alive, besides the
+    /// realm ids that marked cells report (functions, built-ins, global
+    /// environments, suspended frames, module namespaces; see
+    /// `heap::REFER_REALM`): objects inheriting from its prototypes.
     pub(crate) fn anchors(&self) -> [oxide_js_gc::Handle; 5] {
         [
             self.global.0,
