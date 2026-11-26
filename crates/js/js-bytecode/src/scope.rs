@@ -210,6 +210,9 @@ pub struct Resolution {
     pub annex_b_names: Vec<Atom>,
     /// Hidden binding index of each computed class field key.
     pub hidden_keys: HashMap<(ClassId, u32), u32>,
+    /// Top-level functions whose bodies are not analysed yet (with the
+    /// name of a named function expression), see [`resolve_deferring`].
+    pub deferred: HashMap<FuncId, Option<Atom>>,
 }
 
 impl Resolution {
@@ -582,10 +585,59 @@ pub fn resolve(
     strict: bool,
     extra_functions: &[FuncId],
 ) -> Resolution {
+    resolve_with(ast, body, top, strict, extra_functions, false)
+}
+
+/// [`resolve`] for code whose functions are compiled lazily: the bodies of
+/// functions directly at the top level of a script or eval code are left
+/// out (listed in [`Resolution::deferred`]) and analysed by
+/// [`resolve_deferred`] before the function is first compiled, so a
+/// function that never runs costs no scope analysis. Bundles and the
+/// `eval`ed code of some libraries define large functions that are never
+/// called.
+///
+/// Deferring is exact only while the top-level scope has no bindings
+/// (global bindings of scripts and sloppy indirect evals are resolved by
+/// name at run time): then nothing a function body does (references,
+/// `eval`, `arguments`) can change the analysis of the code around it.
+/// Otherwise every deferred function is analysed right away.
+pub fn resolve_deferring(ast: &Ast, body: &[StmtId], top: TopLevel, strict: bool) -> Resolution {
+    let defer = matches!(top, TopLevel::Script | TopLevel::Eval { .. });
+    resolve_with(ast, body, top, strict, &[], defer)
+}
+
+/// Analyses the body of `func` if [`resolve_deferring`] deferred it
+/// (no-op otherwise). The result is the same as if it had been analysed
+/// with the rest of the program.
+pub fn resolve_deferred(ast: &Ast, res: &mut Resolution, func: FuncId) {
+    let Some(name) = res.deferred.remove(&func) else {
+        return;
+    };
+    let mut r = Resolver {
+        ast,
+        res: std::mem::take(res),
+        current: 0,
+        defer: false,
+    };
+    let start = r.res.scopes.len();
+    r.function(func, name);
+    r.finish_from(start);
+    *res = r.res;
+}
+
+fn resolve_with(
+    ast: &Ast,
+    body: &[StmtId],
+    top: TopLevel,
+    strict: bool,
+    extra_functions: &[FuncId],
+    defer: bool,
+) -> Resolution {
     let mut r = Resolver {
         ast,
         res: Resolution::default(),
         current: 0,
+        defer: false,
     };
     let ty = match top {
         TopLevel::Script => ScopeType::Script,
@@ -692,13 +744,27 @@ pub fn resolve(
             }
         }
     }
+    r.defer = defer;
     for &s in body {
         r.stmt(s);
+    }
+    r.defer = false;
+    if !r.res.deferred.is_empty() && !r.res.scopes[root as usize].bindings.is_empty() {
+        // Not exact with top-level bindings (see `resolve_deferring`).
+        let mut fs: Vec<FuncId> = r.res.deferred.keys().copied().collect();
+        fs.sort_unstable();
+        for f in fs {
+            if let Some(name) = r.res.deferred.remove(&f) {
+                r.current = root;
+                r.function(f, name);
+            }
+        }
+        r.current = root;
     }
     for &f in extra_functions {
         r.function(f, None);
     }
-    r.finish();
+    r.finish_from(0);
     r.res
 }
 
@@ -706,6 +772,9 @@ struct Resolver<'a> {
     ast: &'a Ast,
     res: Resolution,
     current: u32,
+    /// Defer the bodies of functions met at the top level (see
+    /// [`resolve_deferring`]).
+    defer: bool,
 }
 
 impl Resolver<'_> {
@@ -909,8 +978,9 @@ impl Resolver<'_> {
         }
     }
 
-    fn finish(&mut self) {
-        for scope in &mut self.res.scopes {
+    /// Assigns environment slots in the scopes from index `start` on.
+    fn finish_from(&mut self, start: usize) {
+        for scope in self.res.scopes.iter_mut().skip(start) {
             if scope.arguments == ArgumentsKind::Mapped {
                 // Mapped arguments alias parameter bindings, which must
                 // therefore live in the environment.
@@ -943,6 +1013,10 @@ impl Resolver<'_> {
     // ------------------------------------------------------------- walking
 
     fn function(&mut self, fid: FuncId, expr_name: Option<Atom>) {
+        if self.defer && self.current == 0 {
+            self.res.deferred.insert(fid, expr_name);
+            return;
+        }
         let ast = self.ast;
         let f = &ast[fid];
         let outer = self.current;

@@ -42,13 +42,60 @@ use oxide_js_parser::{EvalContext, Goal, ParseOptions, Program};
 
 use super::{CResult, Compiler, err};
 use crate::code::{CodeBlock, CodeKind, EvalInfo};
-use crate::scope::{Resolution, TopLevel, resolve};
+use crate::scope::{Resolution, ScopeKey, TopLevel, resolve, resolve_deferred, resolve_deferring};
 use crate::string::JsStr;
 
-/// A program's syntax tree and scope analysis.
+/// A program's syntax tree and scope analysis (completed function by
+/// function for the bodies [`resolve_deferring`] left out).
 pub(crate) struct Tree {
     pub(crate) program: Program,
-    pub(crate) res: Resolution,
+    pub(crate) res: RefCell<Resolution>,
+}
+
+impl Tree {
+    /// Completes the scope analysis for compiling function `func`: the
+    /// deferred top-level function that is or contains it (a tree parsed
+    /// again defers its top-level functions again, also when one of their
+    /// nested functions is compiled next). Deferred functions never nest.
+    fn resolve_for(&self, func: FuncId) {
+        let target = {
+            let res = self.res.borrow();
+            if res.deferred.is_empty() {
+                return;
+            }
+            if res.deferred.contains_key(&func) {
+                Some(func)
+            } else if res.scope(ScopeKey::FuncParams(func)).is_some() {
+                None
+            } else {
+                let ast = &self.program.ast;
+                let span = ast[func].span;
+                res.deferred.keys().copied().find(|&d| {
+                    let s = ast[d].span;
+                    s.start <= span.start && span.end <= s.end
+                })
+            }
+        };
+        if let Some(f) = target {
+            resolve_deferred(&self.program.ast, &mut self.res.borrow_mut(), f);
+        }
+    }
+}
+
+/// The scope analysis of a lazily compiled unit's top level: function
+/// bodies are analysed when first compiled, unless every body is compiled
+/// with its script (`OXJS_LAZY_COMPILE=0`).
+pub(crate) fn resolve_unit(
+    program: &Program,
+    body: &[oxide_js_parser::ast::StmtId],
+    top: TopLevel,
+    strict: bool,
+) -> Resolution {
+    if enabled() {
+        resolve_deferring(&program.ast, body, top, strict)
+    } else {
+        resolve(&program.ast, body, top, strict, &[])
+    }
 }
 
 /// What a unit was compiled from, to parse and analyse it again.
@@ -110,7 +157,10 @@ impl Unit {
         origin: Origin,
     ) -> Rc<Unit> {
         let unit = Rc::new(Unit {
-            tree: RefCell::new(Some(Rc::new(Tree { program, res }))),
+            tree: RefCell::new(Some(Rc::new(Tree {
+                program,
+                res: RefCell::new(res),
+            }))),
             source,
             top,
             eval_ctx,
@@ -176,31 +226,26 @@ impl Unit {
         };
         let program = parsed.map_err(|e| err(format!("cannot parse again: {}", e.message)))?;
         let res = match self.origin {
-            Origin::Script => resolve(
-                &program.ast,
-                &program.body,
-                TopLevel::Script,
-                program.strict,
-                &[],
-            ),
+            Origin::Script => {
+                resolve_unit(&program, &program.body, TopLevel::Script, program.strict)
+            }
             Origin::Module => resolve(&program.ast, &program.body, TopLevel::Module, true, &[]),
-            Origin::Eval { strict, .. } => resolve(
-                &program.ast,
-                &program.body,
-                TopLevel::Eval { strict },
-                strict,
-                &[],
-            ),
+            Origin::Eval { strict, .. } => {
+                resolve_unit(&program, &program.body, TopLevel::Eval { strict }, strict)
+            }
             Origin::FunctionBody(f) => resolve(&program.ast, &[], TopLevel::Script, false, &[f]),
         };
-        Ok(Tree { program, res })
+        Ok(Tree {
+            program,
+            res: RefCell::new(res),
+        })
     }
 
     /// Approximate bytes of the tree, if kept.
     fn tree_bytes(&self) -> usize {
         self.tree.borrow().as_ref().map_or(0, |t| {
-            let scopes: usize = t
-                .res
+            let res = t.res.borrow();
+            let scopes: usize = res
                 .scopes
                 .iter()
                 .map(|s| {
@@ -208,7 +253,7 @@ impl Unit {
                         + s.bindings.capacity() * std::mem::size_of::<crate::scope::Binding>()
                 })
                 .sum();
-            t.program.heap_bytes() + scopes + t.res.by_key.capacity() * 16
+            t.program.heap_bytes() + scopes + res.by_key.capacity() * 16
         })
     }
 }
@@ -302,9 +347,11 @@ impl LazyCode {
         }
         let unit = self.unit.clone();
         let tree = unit.tree()?;
+        tree.resolve_for(self.func);
+        let res = tree.res.borrow();
         let mut c = Compiler::new(
             &tree.program,
-            &tree.res,
+            &res,
             unit.source.clone(),
             unit.top,
             CodeKind::Normal,
@@ -313,6 +360,7 @@ impl LazyCode {
         c.eval_ctx = unit.eval_ctx.clone();
         let code = c.compile_function_now(self.func, self.name.clone(), self.span);
         drop(c);
+        drop(res);
         drop(tree);
         unit.after_use();
         let code = code?;
@@ -477,6 +525,44 @@ mod tests {
         assert!(r.kept >= 1 && r.released == 0, "{r:?}");
         let r = super::release_syntax_trees(true);
         assert!(r.kept == 0 && r.released >= 1, "{r:?}");
+    }
+
+    #[test]
+    fn deferred_functions_resolve_on_first_compile() {
+        if !super::enabled() {
+            return;
+        }
+        // Top-level function bodies are analysed when first compiled, also
+        // when the tree was parsed again and a nested function compiles
+        // first.
+        let src = "function a(x) { var y = x; return function b() { return () => y + x; }; }
+                   var e = function named() { return named; };
+                   (function () { eval('1'); })();";
+        let mut eager = Vec::new();
+        let p = oxide_js_parser::parse_script(src).expect("parses");
+        compile_all(
+            &crate::compile_script(&p, Rc::from(src)).expect("compiles"),
+            &mut eager,
+        );
+        let top = script(src);
+        let a = functions(&top)[0].clone();
+        let a_code = a.lazy.as_ref().expect("stub").compile().expect("compiles");
+        let b = functions(&a_code)[0].clone();
+        super::release_syntax_trees(false);
+        let b_code = b.lazy.as_ref().expect("stub").compile().expect("compiles");
+        let mut lazy = Vec::new();
+        compile_all(&top, &mut lazy);
+        assert_eq!(eager.len(), lazy.len());
+        for (x, y) in eager.iter().zip(&lazy) {
+            assert_eq!(x.name, y.name);
+            assert_eq!(x.num_regs, y.num_regs);
+            assert_eq!(x.insns, y.insns, "{}", x.name);
+        }
+        let eager_b = eager
+            .iter()
+            .find(|c| c.name.to_rust_string() == "b")
+            .expect("b");
+        assert_eq!(eager_b.insns, b_code.insns);
     }
 
     #[test]

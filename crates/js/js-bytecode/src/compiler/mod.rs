@@ -245,13 +245,7 @@ pub fn compile_script(program: &Program, source: Rc<str>) -> CResult<Rc<CodeBloc
 /// Compiles a classic script; nested function bodies are compiled on their
 /// first call (see [`LazyCode`]).
 pub fn compile_script_lazy(program: Program, source: Rc<str>) -> CResult<Rc<CodeBlock>> {
-    let res = resolve(
-        &program.ast,
-        &program.body,
-        TopLevel::Script,
-        program.strict,
-        &[],
-    );
+    let res = lazy::resolve_unit(&program, &program.body, TopLevel::Script, program.strict);
     let unit = lazy::Unit::new(
         program,
         res,
@@ -261,7 +255,8 @@ pub fn compile_script_lazy(program: Program, source: Rc<str>) -> CResult<Rc<Code
         lazy::Origin::Script,
     );
     let tree = unit.tree()?;
-    let mut c = Compiler::for_unit(&unit, &tree, CodeKind::Script);
+    let res = tree.res.borrow();
+    let mut c = Compiler::for_unit(&unit, &tree, &res, CodeKind::Script);
     c.script_body(&tree.program.body)?;
     let code = c.finish_function(JsStr::empty(), 0, (0, tree.program.span.end), false);
     unit.after_use();
@@ -306,13 +301,7 @@ pub fn compile_eval_lazy(
     ctx: Rc<crate::code::EvalInfo>,
     direct: bool,
 ) -> CResult<Rc<CodeBlock>> {
-    let res = resolve(
-        &program.ast,
-        &program.body,
-        TopLevel::Eval { strict },
-        strict,
-        &[],
-    );
+    let res = lazy::resolve_unit(&program, &program.body, TopLevel::Eval { strict }, strict);
     let unit = lazy::Unit::new(
         program,
         res,
@@ -322,7 +311,8 @@ pub fn compile_eval_lazy(
         lazy::Origin::Eval { strict, direct },
     );
     let tree = unit.tree()?;
-    let mut c = Compiler::for_unit(&unit, &tree, CodeKind::Eval);
+    let res = tree.res.borrow();
+    let mut c = Compiler::for_unit(&unit, &tree, &res, CodeKind::Eval);
     c.fs.strict = strict;
     c.eval_body(&tree.program.body, strict)?;
     let code = c.finish_function(JsStr::empty(), 0, (0, tree.program.span.end), false);
@@ -358,7 +348,8 @@ pub fn compile_function_body_lazy(
         lazy::Origin::FunctionBody(func),
     );
     let tree = unit.tree()?;
-    let mut c = Compiler::for_unit(&unit, &tree, CodeKind::Script);
+    let res = tree.res.borrow();
+    let mut c = Compiler::for_unit(&unit, &tree, &res, CodeKind::Script);
     let code = c.compile_function_now(func, Some(JsStr::from("anonymous")), None);
     unit.after_use();
     code
@@ -390,7 +381,8 @@ pub fn compile_module_lazy(
         lazy::Origin::Module,
     );
     let tree = unit.tree()?;
-    let mut c = Compiler::for_unit(&unit, &tree, CodeKind::Module);
+    let res = tree.res.borrow();
+    let mut c = Compiler::for_unit(&unit, &tree, &res, CodeKind::Module);
     c.fs.strict = true;
     let info = c.module_body(&tree.program.body)?;
     let code = c.finish_function(JsStr::empty(), 0, (0, tree.program.span.end), false);
@@ -424,14 +416,13 @@ impl<'a> Compiler<'a> {
 
     /// A compiler for `unit` whose nested functions are compiled lazily
     /// (unless `OXJS_LAZY_COMPILE=0`).
-    fn for_unit(unit: &Rc<lazy::Unit>, tree: &'a lazy::Tree, kind: CodeKind) -> Self {
-        let mut c = Compiler::new(
-            &tree.program,
-            &tree.res,
-            unit.source.clone(),
-            unit.top,
-            kind,
-        );
+    fn for_unit(
+        unit: &Rc<lazy::Unit>,
+        tree: &'a lazy::Tree,
+        res: &'a Resolution,
+        kind: CodeKind,
+    ) -> Self {
+        let mut c = Compiler::new(&tree.program, res, unit.source.clone(), unit.top, kind);
         if lazy::enabled() {
             c.unit = Some(unit.clone());
         }
