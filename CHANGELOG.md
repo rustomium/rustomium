@@ -82,6 +82,13 @@ libraries have their own changelogs and versions.
   splay, delta-blue 3–7% faster, cdjs and hash-map 1–2% slower
   (within noise); a loop allocating 3M five-property objects 1.7×
   faster.
+- Less work per restyle and per collection: incremental restyles copy
+  only the chunks of the style tables they change (the tables were copied
+  whole), frame documents are no longer restyled from scratch when only
+  the parent's images or frame list change, garbage collections find
+  wrapped DOM nodes and record marks in bitsets instead of visiting every
+  node slot, and text boxes are built without copying the text twice.
+
 - **Faster JavaScript in the baseline JIT** (oxide-js): calls between
   compiled functions and their returns stay in machine code (the frame is
   pushed and popped by the compiled code from a per-call-site template
@@ -156,6 +163,9 @@ libraries have their own changelogs and versions.
   into empty side tables. A synthetic test (a new frame after 100 tasks of
   `innerHTML` churn) went from 36 s to 0.12 s; TodoMVC-jQuery alone, 10
   iterations: 2.3 s → 1.7 s per iteration.
+- Inserting an element now restyles its later siblings and their
+  subtrees when selectors use `+` or `~` (`a + b > c` kept stale styles
+  until the next full restyle).
 - `CSS.supports(property, value)` parses the value with the style
   engine's parser (it ignored the value and checked a hand-written list of
   names), with custom properties, `!important` and case rules as the spec
