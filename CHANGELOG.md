@@ -9,12 +9,13 @@ libraries have their own changelogs and versions.
 
 - **Our own memory allocator** (`rustomium-alloc`, `crates/alloc`), off by default: the
   Cargo feature `custom-alloc` of `rustomium`, `oxjs` and `xtask` makes it the global
-  allocator in place of the system heap. Thread-local heaps with 104 size classes up to
+  allocator in place of the system heap. Thread-local heaps with 76 size classes up to
   512 KiB in pages of 4 MiB OS segments, lock-free frees from other threads, memory
-  committed in 16 KiB steps and handed back to the OS when pages empty (and by
-  `rustomium_alloc::trim()`, which the renderer calls after its memory trim), in-place
-  `realloc`; the `checks` feature is a debug mode that catches double frees, overflows and
-  writes after free.
+  committed in 4 KiB steps as needed and handed back to the OS when pages and large
+  blocks are free (and by `rustomium_alloc::trim()`, which the renderer calls after its
+  memory trim), in-place `realloc`; `RUSTOMIUM_ALLOC_STATS=<ms>` prints its statistics;
+  the `checks` feature is a debug mode that catches double frees, overflows and writes
+  after free.
 - **V8's mjsunit tests** as a conformance suite for oxide-js: `cargo xtask fetch v8`
   (sparse, partial clone of V8 at a pinned commit; BSD-3-Clause) and `cargo xtask mjsunit`
   (`--no-jit`, `--jit --jit-threshold 0`), with d8 shell shims, `%Native` calls rewritten to
