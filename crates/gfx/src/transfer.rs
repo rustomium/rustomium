@@ -39,6 +39,17 @@ pub const RELEASE_AFTER_FRAMES: u64 = 120;
 /// current frame uses: older unused images are released first (animated
 /// images and canvases make a new image per frame).
 pub const MAX_UNUSED_IMAGE_BYTES: u64 = 64 << 20;
+/// Most bytes of new image pixels one frame carries. Images beyond it
+/// are left out of that frame and sent with the next ones
+/// ([`ListEncoder::deferred`]): a page with many large images (or the
+/// first frame after the caches started over) would otherwise need one
+/// message larger than the IPC limit, and no frame would ever be sent
+/// again.
+pub const MAX_FRAME_IMAGE_BYTES: u64 = 24 << 20;
+/// Largest image (pixel bytes) sent at all: the first new image of a frame
+/// may exceed [`MAX_FRAME_IMAGE_BYTES`] up to this, leaving room in the
+/// message for the frame's items. Larger images are never shown.
+pub const MAX_SENT_IMAGE_BYTES: u64 = 56 << 20;
 /// Deepest nesting of embedded lists accepted.
 pub const MAX_NESTING: usize = 32;
 /// Most items (all nesting levels) accepted in one list.
@@ -243,6 +254,10 @@ pub struct ListEncoder {
     last_items: Vec<WireItem>,
     /// The last frame's items equal the previous frame's.
     unchanged: bool,
+    /// Bytes of new image pixels the frame being encoded carries.
+    frame_image_bytes: u64,
+    /// The last frame left out images over its budget.
+    deferred: bool,
 }
 
 impl fmt::Debug for ListEncoder {
@@ -274,6 +289,8 @@ impl ListEncoder {
 
     fn encode_with(&mut self, list: &DisplayList, new_document: bool) -> WireList {
         self.frame += 1;
+        self.frame_image_bytes = 0;
+        self.deferred = false;
         let mut out = WireList::default();
         let items = self.items(list, &mut out);
         // Send only what changed since the previous frame.
@@ -353,67 +370,77 @@ impl ListEncoder {
         self.unchanged
     }
 
+    /// Whether the last encoded frame left out images to stay within
+    /// [`MAX_FRAME_IMAGE_BYTES`]: the next frame sends more of them, so
+    /// the caller should encode another one soon even if nothing changed.
+    pub fn deferred(&self) -> bool {
+        self.deferred
+    }
+
     fn items(&mut self, list: &DisplayList, out: &mut WireList) -> Vec<WireItem> {
         list.items()
             .iter()
-            .map(|item| match item {
-                DisplayItem::Fill { shape, brush, rule } => WireItem::Fill {
-                    shape: shape.clone(),
-                    brush: brush.clone(),
-                    rule: *rule,
-                },
-                DisplayItem::Stroke {
-                    shape,
-                    brush,
-                    style,
-                } => WireItem::Stroke {
-                    shape: shape.clone(),
-                    brush: brush.clone(),
-                    style: style.clone(),
-                },
-                DisplayItem::Border(b) => WireItem::Border(b.clone()),
-                DisplayItem::BoxShadow(s) => WireItem::BoxShadow(s.clone()),
-                DisplayItem::Glyphs(run) => WireItem::Glyphs {
-                    font: self.font(&run.font, out),
-                    size: run.size,
-                    origin: run.origin,
-                    glyphs: run.glyphs.clone(),
-                    brush: run.brush.clone(),
-                },
-                DisplayItem::Image { image, dest } => WireItem::Image {
-                    image: self.image(image, out),
-                    dest: *dest,
-                },
-                DisplayItem::TiledImage {
-                    image,
-                    tile,
-                    area,
-                    smoothing,
-                } => WireItem::TiledImage {
-                    image: self.image(image, out),
-                    tile: *tile,
-                    area: *area,
-                    smoothing: *smoothing,
-                },
-                DisplayItem::Video {
-                    player,
-                    dest,
-                    src,
-                    natural,
-                    smoothing,
-                } => WireItem::Video {
-                    player: *player,
-                    dest: *dest,
-                    src: *src,
-                    natural: *natural,
-                    smoothing: *smoothing,
-                },
-                DisplayItem::PushClip(s) => WireItem::PushClip(s.clone()),
-                DisplayItem::PushMask(s) => WireItem::PushMask(s.clone()),
-                DisplayItem::PushOpacity(o) => WireItem::PushOpacity(*o),
-                DisplayItem::PushTransform(t) => WireItem::PushTransform(*t),
-                DisplayItem::Pop => WireItem::Pop,
-                DisplayItem::List(inner) => WireItem::List(self.items(inner, out)),
+            .filter_map(|item| {
+                Some(match item {
+                    DisplayItem::Fill { shape, brush, rule } => WireItem::Fill {
+                        shape: shape.clone(),
+                        brush: brush.clone(),
+                        rule: *rule,
+                    },
+                    DisplayItem::Stroke {
+                        shape,
+                        brush,
+                        style,
+                    } => WireItem::Stroke {
+                        shape: shape.clone(),
+                        brush: brush.clone(),
+                        style: style.clone(),
+                    },
+                    DisplayItem::Border(b) => WireItem::Border(b.clone()),
+                    DisplayItem::BoxShadow(s) => WireItem::BoxShadow(s.clone()),
+                    DisplayItem::Glyphs(run) => WireItem::Glyphs {
+                        font: self.font(&run.font, out),
+                        size: run.size,
+                        origin: run.origin,
+                        glyphs: run.glyphs.clone(),
+                        brush: run.brush.clone(),
+                    },
+                    // Images not sent in this frame are left out of it.
+                    DisplayItem::Image { image, dest } => WireItem::Image {
+                        image: self.image(image, out)?,
+                        dest: *dest,
+                    },
+                    DisplayItem::TiledImage {
+                        image,
+                        tile,
+                        area,
+                        smoothing,
+                    } => WireItem::TiledImage {
+                        image: self.image(image, out)?,
+                        tile: *tile,
+                        area: *area,
+                        smoothing: *smoothing,
+                    },
+                    DisplayItem::Video {
+                        player,
+                        dest,
+                        src,
+                        natural,
+                        smoothing,
+                    } => WireItem::Video {
+                        player: *player,
+                        dest: *dest,
+                        src: *src,
+                        natural: *natural,
+                        smoothing: *smoothing,
+                    },
+                    DisplayItem::PushClip(s) => WireItem::PushClip(s.clone()),
+                    DisplayItem::PushMask(s) => WireItem::PushMask(s.clone()),
+                    DisplayItem::PushOpacity(o) => WireItem::PushOpacity(*o),
+                    DisplayItem::PushTransform(t) => WireItem::PushTransform(*t),
+                    DisplayItem::Pop => WireItem::Pop,
+                    DisplayItem::List(inner) => WireItem::List(self.items(inner, out)),
+                })
             })
             .collect()
     }
@@ -485,22 +512,39 @@ impl ListEncoder {
         key
     }
 
-    fn image(&mut self, image: &Image, out: &mut WireList) -> ResourceKey {
+    /// The key of `image`, adding its pixels to `out` if the decoder does
+    /// not hold them. `None`: not sent in this frame (over the frame's
+    /// budget, or too large to send at all).
+    fn image(&mut self, image: &Image, out: &mut WireList) -> Option<ResourceKey> {
         let pixels = image.data.data.data();
         let key = *self
             .image_keys
             .entry(image.id())
             .or_insert_with(|| hash_bytes(b'i', pixels));
-        if !self.touch(key) {
-            self.image_bytes.insert(key, pixels.len() as u64);
-            out.images.push(WireImage {
-                key,
-                width: image.width(),
-                height: image.height(),
-                rgba: pixels.to_vec(),
-            });
+        if self.sent.contains_key(&key) {
+            self.touch(key);
+            return Some(key);
         }
-        key
+        let bytes = pixels.len() as u64;
+        if bytes > MAX_SENT_IMAGE_BYTES {
+            return None;
+        }
+        // The first new image of a frame always goes, so every frame makes
+        // progress.
+        if self.frame_image_bytes > 0 && self.frame_image_bytes + bytes > MAX_FRAME_IMAGE_BYTES {
+            self.deferred = true;
+            return None;
+        }
+        self.frame_image_bytes += bytes;
+        self.touch(key);
+        self.image_bytes.insert(key, bytes);
+        out.images.push(WireImage {
+            key,
+            width: image.width(),
+            height: image.height(),
+            rgba: pixels.to_vec(),
+        });
+        Some(key)
     }
 }
 
@@ -1107,6 +1151,88 @@ mod tests {
             );
         }
         assert_eq!(dec.stats().resent, 0);
+    }
+
+    #[test]
+    fn many_large_images_cross_over_several_frames() {
+        // A news page: 40 decoded 1280x720 photos (3.5 MiB each, 140 MiB in
+        // all) appear at once. One frame carrying all of them exceeds the
+        // IPC message limit; the encoder spreads them over frames.
+        let images: Vec<Image> = (0..40u8)
+            .map(|i| {
+                Image::from_rgba(RgbaImage {
+                    width: 1280,
+                    height: 720,
+                    data: vec![i; 1280 * 720 * 4],
+                })
+            })
+            .collect();
+        let mut page = DisplayList::new();
+        page.fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), Color::BLACK);
+        for (i, image) in images.iter().enumerate() {
+            let y = i as f32 * 800.0;
+            page.image(image.clone(), Rect::new(0.0, y, 1280.0, y + 720.0));
+        }
+        let mut enc = ListEncoder::new();
+        let mut dec = ListDecoder::new();
+        let mut frames = 0;
+        let decoded = loop {
+            frames += 1;
+            let wire = enc.encode(&page);
+            let bytes = postcard::to_allocvec(&wire).unwrap();
+            assert!(
+                bytes.len() as u64 <= MAX_FRAME_IMAGE_BYTES + 4096,
+                "frame {frames}: {} bytes",
+                bytes.len()
+            );
+            let list = dec.decode(postcard::from_bytes(&bytes).unwrap()).unwrap();
+            // The frame shows the images sent so far, in order.
+            let shown = list
+                .items()
+                .iter()
+                .filter(|i| matches!(i, DisplayItem::Image { .. }))
+                .count();
+            assert!(shown > 0 && shown <= images.len());
+            if !enc.deferred() {
+                break list;
+            }
+            assert!(frames < 40, "no progress");
+        };
+        assert!(frames > 1);
+        assert_eq!(decoded.len(), page.len());
+        for (got, want) in decoded.items().iter().zip(page.items()) {
+            match (got, want) {
+                (
+                    DisplayItem::Image { image: g, dest: a },
+                    DisplayItem::Image { image: w, dest: b },
+                ) => {
+                    assert_eq!(a, b);
+                    assert_eq!(g.data.data.data(), w.data.data.data());
+                }
+                (DisplayItem::Image { .. }, _) | (_, DisplayItem::Image { .. }) => {
+                    panic!("{got:?}")
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(dec.stats().resent, 0);
+        // Then frames are deltas again.
+        assert!(enc.encode(&page).introduces_nothing() && enc.unchanged());
+
+        // An image too large to send at all is left out without holding
+        // back the others.
+        let side = 4096 + 8;
+        let huge = Image::from_rgba(RgbaImage {
+            width: side,
+            height: side,
+            data: vec![7; (side * side * 4) as usize],
+        });
+        let mut list = image_list(&huge);
+        list.image(images[0].clone(), Rect::new(0.0, 0.0, 2.0, 2.0));
+        let mut enc = ListEncoder::new();
+        let wire = enc.encode(&list);
+        assert_eq!((wire.images.len(), wire.items.len()), (1, 1));
+        assert!(!enc.deferred());
     }
 
     #[test]

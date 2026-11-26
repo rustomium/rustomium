@@ -195,6 +195,21 @@ libraries have their own changelogs and versions.
 
 ### Fixed
 
+- **Pages with many large images stopped updating after their first
+  frame** (repubblica.it, cnn.com): images, icons, logos and later style
+  changes never appeared, cookie banners stayed invisible though they took
+  the clicks, and screenshots (`--screenshot`, DevTools) showed whatever the
+  first frame held, so results changed from run to run. A frame carries
+  every image the renderer process has not sent the browser yet; once
+  dozens of decoded photos arrived at once (1280x720 is 3.5 MiB each), the
+  frame was larger than the 64 MiB IPC message limit, the renderer dropped
+  it and started its resource caches over, and every following frame,
+  which then had to carry all images again, failed the same way. A frame
+  now carries at most 24 MiB of new image pixels; images over that budget
+  are left out of it and the renderer sends another frame right away with
+  the next ones (images larger than 56 MiB alone are not shown). The page
+  reports itself complete once all of them are out.
+
 - Windows: a renderer sometimes failed to start ("cannot launch process:
   ... The system cannot find the file specified") when several browsers
   started and closed renderers at the same moment, leaving the tab blank

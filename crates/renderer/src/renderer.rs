@@ -2120,6 +2120,13 @@ impl Renderer {
                 frame: self.frame_id,
             });
         }
+        // Images left out of that frame (too many new pixels for one
+        // message) go with the next one.
+        if self.resources.frames.images_pending()
+            && let Some(doc) = self.doc.as_mut()
+        {
+            doc.dirty = true;
+        }
         // "Update the rendering": intersection and resize observations
         // follow the layout that was just painted.
         if let Some(doc) = self.doc.as_mut() {

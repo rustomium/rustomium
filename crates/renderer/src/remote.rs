@@ -199,6 +199,14 @@ impl RemoteFrames {
 }
 
 impl RemoteFrames {
+    /// See [`crate::FrameSink::images_pending`].
+    pub(crate) fn images_pending(&self) -> bool {
+        self.encoder
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .deferred()
+    }
+
     /// Lets the browser release the fonts and images it holds for this
     /// renderer (a page hidden for a while): the caches start over
     /// ([`FrameData::Reset`]) and the last frame is sent again without its

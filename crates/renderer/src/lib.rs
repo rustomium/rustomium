@@ -249,6 +249,16 @@ impl FrameSink {
         }
     }
 
+    /// Whether the last frame left out images to stay within the size of
+    /// one message (see [`rustomium_gfx::transfer::ListEncoder::deferred`]):
+    /// another frame must follow to send them.
+    pub(crate) fn images_pending(&self) -> bool {
+        match self {
+            FrameSink::Slot(_) => false,
+            FrameSink::Remote(remote) => remote.images_pending(),
+        }
+    }
+
     /// Where frame acknowledgements go (renderer processes).
     pub(crate) fn acks(&self) -> Option<Arc<AtomicU64>> {
         match self {
