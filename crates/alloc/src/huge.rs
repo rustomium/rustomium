@@ -56,6 +56,11 @@ static CACHE: Mutex<Cache> = Mutex::new(Cache {
     total: 0,
 });
 
+/// Bytes in the cache.
+pub(crate) fn cached() -> usize {
+    lock().total
+}
+
 /// Unmaps every cached mapping (see [`crate::trim`]).
 pub(crate) fn trim_cache() {
     let mut c = lock();

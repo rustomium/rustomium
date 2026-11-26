@@ -115,8 +115,6 @@ pub(crate) struct Page {
     class: Cell<u8>,
     /// Index in the segment.
     index: Cell<u8>,
-    /// When the page was last freed (`ticks()`), for delayed purging.
-    retired: Cell<u32>,
     /// Whether blocks on the local free list may have decommitted memory
     /// (see `purge_free_blocks`).
     purged: Cell<bool>,
@@ -495,10 +493,18 @@ impl Segment {
     }
 
     fn set_units(&self, from: usize, to: usize, on: bool) {
+        let mut changed = 0;
         for u in from..to {
             let w = &self.committed[u / 64];
             let bit = 1u64 << (u % 64);
+            changed += usize::from((w.get() & bit != 0) != on);
             w.set(if on { w.get() | bit } else { w.get() & !bit });
+        }
+        let counter = &COMMITTED[usize::from(self.kind()).clamp(1, 4) - 1];
+        if on {
+            counter.fetch_add(changed << COMMIT_SHIFT, Relaxed);
+        } else {
+            counter.fetch_sub(changed << COMMIT_SHIFT, Relaxed);
         }
     }
 
@@ -572,26 +578,19 @@ impl Segment {
         }
     }
 
-    /// Returns the memory of the free pages that were freed at least
-    /// `delay` ticks before `now` to the OS (owner only).
-    pub(crate) fn purge(&'static self, now: u32, delay: u32) {
+    /// Returns the memory of the free pages to the OS (owner only).
+    pub(crate) fn purge(&'static self) {
         if !self.dirty.get() {
             return;
         }
-        let mut dirty = false;
         let free = self.free_pages.get();
         for (i, page) in self.pages[..self.page_count()].iter().enumerate() {
-            if free & (1 << i) == 0 {
-                continue;
-            }
-            if now.wrapping_sub(page.retired.get()) >= delay {
+            if free & (1 << i) != 0 {
                 let (s, e) = page.area();
                 self.decommit_range(s, e);
-            } else {
-                dirty = true;
             }
         }
-        self.dirty.set(dirty);
+        self.dirty.set(false);
     }
 
     /// Decommits the whole page area of an empty segment.
@@ -600,9 +599,7 @@ impl Segment {
         // SAFETY: the page area of an empty segment: no block in it is live
         // and the header (where stale readers look) is not part of it.
         unsafe { os::decommit(p, len) };
-        for w in &self.committed {
-            w.set(0);
-        }
+        self.set_units(0, COMMIT_UNITS, false);
         self.dirty.set(false);
     }
 
@@ -612,7 +609,6 @@ impl Segment {
         page.set_heap(None);
         page.in_full.store(false, Relaxed);
         let i = page.index.get();
-        page.retired.set(ticks());
         self.dirty.set(true);
         self.free_pages.set(self.free_pages.get() | (1 << i));
         self.used_pages.set(self.used_pages.get() - 1);
@@ -698,6 +694,7 @@ pub(crate) fn new_segment(kind: u8) -> Option<&'static Segment> {
         None => {
             // Page memory is committed as blocks are carved (`extend`).
             let p = os::reserve(SEG_SIZE, SEG_SIZE)?;
+            SEGMENTS.fetch_add(1, Relaxed);
             // SAFETY: the start of the fresh reservation just made.
             if !unsafe { os::commit(p, META_SIZE) } {
                 // SAFETY: the reservation just made, never handed out.
@@ -722,6 +719,12 @@ pub(crate) fn release_segment(seg: &'static Segment) {
     seg.decommit_all();
     lock(&CACHE).push(seg);
 }
+
+/// Segments mapped (they are never unmapped).
+pub(crate) static SEGMENTS: AtomicUsize = AtomicUsize::new(0);
+/// Committed bytes of segment page areas (headers not included), by kind:
+/// small, medium, huge (unused), large.
+pub(crate) static COMMITTED: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
 
 /// Milliseconds since the first call (wraps after 49 days; only
 /// differences are used).

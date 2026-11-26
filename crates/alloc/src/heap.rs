@@ -143,9 +143,9 @@ pub(crate) struct Heap {
     last_purge: Cell<u32>,
 }
 
-/// Free pages give their memory back to the OS once they have been free
-/// this long (milliseconds), so pages freed and reused in quick succession
-/// are not decommitted and committed over and over.
+/// A heap purges its free memory (see `Heap::purge`) when pages are freed,
+/// at most once in this many milliseconds, which bounds the cost of pages
+/// that are freed and reused over and over.
 const PURGE_DELAY: u32 = 250;
 
 impl std::fmt::Debug for Heap {
@@ -188,6 +188,7 @@ impl Heap {
 
     #[inline(never)]
     fn alloc_slow(&'static self, class: usize) -> Option<NonNull<u8>> {
+        self.maybe_purge();
         let bin = &self.bins[class];
         loop {
             let mut cur = bin.head.get();
@@ -304,6 +305,7 @@ impl Heap {
         if page.used() == 0 && !self.bins[page.class()].is_head(page) {
             self.bins[page.class()].remove(page);
             self.free_page(page);
+            self.maybe_purge();
         } else if page.block_size() > class::MAX_MEDIUM_PAGE_BLOCK {
             self.maybe_purge();
         }
@@ -329,37 +331,50 @@ impl Heap {
             seg.in_avail.set(true);
             self.avail[kind_index(seg.kind())].push(seg);
         }
-        self.maybe_purge();
     }
 
-    /// Purges the free pages that have been free for [`PURGE_DELAY`], at
-    /// most every [`PURGE_DELAY`] (called when pages are freed).
+    /// Purges, at most every [`PURGE_DELAY`]. Called at the start of a slow
+    /// allocation and at the end of a local free, never while a list of the
+    /// heap is being walked (purging frees pages).
     fn maybe_purge(&'static self) {
         let now = meta::ticks();
         if now.wrapping_sub(self.last_purge.get()) < PURGE_DELAY {
             return;
         }
-        self.last_purge.set(now);
-        self.purge(now, PURGE_DELAY);
+        self.purge(now);
     }
 
-    fn purge(&'static self, now: u32, delay: u32) {
-        // Free blocks of large classes give back their insides.
+    /// Returns free memory to the OS: empty current pages are retired, the
+    /// insides of free large blocks and the free pages are decommitted.
+    fn purge(&'static self, now: u32) {
+        self.last_purge.set(now);
+        // Blocks other threads freed come back, so pages they emptied can
+        // go (otherwise they wait until this heap allocates in their class
+        // again).
+        self.rescue_full();
         for (c, bin) in self.bins.iter().enumerate() {
-            if class::block_size(c) <= class::MAX_MEDIUM_PAGE_BLOCK {
-                continue;
-            }
+            let large = class::block_size(c) > class::MAX_MEDIUM_PAGE_BLOCK;
             let mut cur = bin.head.get();
             while let Some(page) = cur {
                 cur = page.next.get();
-                page.purge_free_blocks();
+                page.collect_remote();
+                // Empty pages go, the current one too (it is kept when it
+                // empties, so a class used in bursts does not take a fresh
+                // page every time).
+                if page.used() == 0 {
+                    bin.remove(page);
+                    self.free_page(page);
+                } else if large {
+                    // Free blocks of large classes give back their insides.
+                    page.purge_free_blocks();
+                }
             }
         }
         for list in &self.avail {
             let mut cur = list.head.get();
             while let Some(seg) = cur {
                 cur = seg.next.get();
-                seg.purge(now, delay);
+                seg.purge();
             }
         }
     }
@@ -422,7 +437,7 @@ impl Heap {
                     page.next.set(None);
                     page.prev.set(None);
                 }
-                seg.purge(meta::ticks(), 0);
+                seg.purge();
                 meta::abandon(seg);
             }
         }
@@ -526,10 +541,10 @@ fn init() -> Option<&'static Heap> {
 /// heap to the OS now.
 pub(crate) fn trim() {
     if let Some(heap) = current_if_any() {
-        heap.purge(meta::ticks(), 0);
+        heap.purge(meta::ticks());
     }
     let _guard = lock(&GLOBAL_LOCK);
-    GLOBAL.purge(meta::ticks(), 0);
+    GLOBAL.purge(meta::ticks());
 }
 
 /// Allocates from the global heap (threads without a heap).

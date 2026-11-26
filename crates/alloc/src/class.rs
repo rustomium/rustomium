@@ -1,14 +1,14 @@
-//! Size classes: 56 block sizes from 16 bytes to 512 KiB.
+//! Size classes: 104 block sizes from 16 bytes to 512 KiB.
 //!
 //! Classes 0-7 step by 16 bytes (16..=128); above that every power of two
-//! is split into four classes (160, 192, 224, 256, 320, ...), so a block
-//! wastes at most a quarter of its size (12.5% on average). Every block
+//! is split into eight classes (144, 160, ..., 256, 288, 320, ...), so a
+//! block wastes at most an eighth of its size (about 6% on average). Every block
 //! size is a multiple of 16, so every block is 16-byte aligned.
 
 #![forbid(unsafe_code)]
 
 /// Number of size classes.
-pub(crate) const CLASSES: usize = 56;
+pub(crate) const CLASSES: usize = 104;
 
 /// The largest block size (class `CLASSES - 1`).
 pub(crate) const MAX_SIZE: usize = 512 << 10;
@@ -30,9 +30,9 @@ pub(crate) const fn block_size(c: usize) -> usize {
     if c < 8 {
         16 * (c + 1)
     } else {
-        let b = 7 + (c - 8) / 4;
-        let k = (c - 8) % 4 + 1;
-        (1 << b) + k * (1 << (b - 2))
+        let b = 7 + (c - 8) / 8;
+        let k = (c - 8) % 8 + 1;
+        (1 << b) + k * (1 << (b - 3))
     }
 }
 
@@ -45,9 +45,9 @@ pub(crate) fn class_of(size: usize) -> usize {
     } else {
         // size is in (2^b, 2^(b+1)], b >= 7.
         let b = (usize::BITS - 1 - (size - 1).leading_zeros()) as usize;
-        let step = 1 << (b - 2);
+        let step = 1 << (b - 3);
         let k = (size - (1 << b)).div_ceil(step);
-        8 + (b - 7) * 4 + k - 1
+        8 + (b - 7) * 8 + k - 1
     }
 }
 
@@ -79,7 +79,7 @@ mod tests {
     fn classes_are_increasing_multiples_of_16() {
         assert_eq!(block_size(0), 16);
         assert_eq!(block_size(7), 128);
-        assert_eq!(block_size(8), 160);
+        assert_eq!(block_size(8), 144);
         assert_eq!(block_size(CLASSES - 1), MAX_SIZE);
         for c in 1..CLASSES {
             assert!(block_size(c) > block_size(c - 1));

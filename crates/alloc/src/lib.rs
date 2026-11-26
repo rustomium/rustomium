@@ -12,8 +12,8 @@
 //!
 //! # Design
 //!
-//! - **Size classes** (`class.rs`): 56 classes from 16 bytes to 512 KiB,
-//!   four per power of two above 128 bytes.
+//! - **Size classes** (`class.rs`): 104 classes from 16 bytes to 512 KiB,
+//!   eight per power of two above 128 bytes.
 //! - **Segments and pages** (`meta.rs`): 4 MiB-aligned segments from the OS
 //!   (`os.rs`: `VirtualAlloc` / `mmap`), split into 64 KiB pages (classes up
 //!   to 4 KiB), 512 KiB pages (up to 32 KiB) or one page per segment (up to
@@ -74,6 +74,34 @@ pub struct RustomiumAlloc;
 pub fn trim() {
     heap::trim();
     huge::trim_cache();
+}
+
+/// Memory statistics of the allocator (a diagnostic; see [`stats`]).
+#[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
+pub struct Stats {
+    /// Bytes mapped from the OS (address space: segments, huge blocks,
+    /// heaps).
+    pub mapped: usize,
+    /// Segments mapped (4 MiB each; never unmapped, only decommitted).
+    pub segments: usize,
+    /// Committed bytes of segment pages for small (up to 4 KiB), medium (up
+    /// to 32 KiB) and large (up to 512 KiB) blocks, in use or free.
+    pub committed: [usize; 3],
+    /// Bytes of freed huge blocks kept for reuse.
+    pub huge_cached: usize,
+}
+
+/// Current [`Stats`] (a few atomic loads and a lock).
+pub fn stats() -> Stats {
+    use std::sync::atomic::Ordering::Relaxed;
+    let c = &meta::COMMITTED;
+    Stats {
+        mapped: os::mapped(),
+        segments: meta::SEGMENTS.load(Relaxed),
+        committed: [c[0].load(Relaxed), c[1].load(Relaxed), c[3].load(Relaxed)],
+        huge_cached: huge::cached(),
+    }
 }
 
 /// Bytes currently mapped from the operating system: segments (including
