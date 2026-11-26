@@ -300,6 +300,38 @@ pub const DEFAULT_THRESHOLD: u32 = 500;
 /// Largest code block (in instructions) the VM offers to the backend.
 pub const MAX_INSNS: usize = 50_000;
 
+/// Code blocks up to this many instructions tier up after the threshold
+/// of [`Vm::set_jit`]; a larger one needs that many calls plus loop
+/// iterations per `SIZE_STEP` instructions (a 1000-instruction function
+/// about 8×). Compiling costs about 60–100 µs per instruction (on a
+/// background thread) and its gain grows with how often the code runs,
+/// not with its size: a large function run a few hundred times while a
+/// page starts is not worth its compile time, a loop-heavy one still
+/// reaches the threshold within its first calls. `OXJS_JIT_SIZE_STEP=0`
+/// turns the scaling off.
+pub const SIZE_STEP: usize = 128;
+
+/// The `SIZE_STEP` in effect (`OXJS_JIT_SIZE_STEP`, 0: no scaling).
+fn size_step() -> usize {
+    static STEP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *STEP.get_or_init(|| {
+        std::env::var("OXJS_JIT_SIZE_STEP")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(SIZE_STEP)
+    })
+}
+
+/// The tier-up threshold of a code block of `insns` instructions.
+pub fn tier_up_threshold(threshold: u32, insns: usize) -> u32 {
+    let step = size_step();
+    if step == 0 || insns < 2 * step {
+        return threshold;
+    }
+    let factor = u32::try_from(insns / step).unwrap_or(u32::MAX);
+    threshold.saturating_mul(factor)
+}
+
 /// How the interpreter continues after compiled code returned.
 pub(crate) enum Resume {
     /// Interpret the frame from this pc.
@@ -678,7 +710,7 @@ impl Vm {
             }
             let h = code.jit.hotness.get().saturating_add(1);
             code.jit.hotness.set(h);
-            if h < self.jit_threshold {
+            if h < tier_up_threshold(self.jit_threshold, code.insns.len()) {
                 return None;
             }
             let backend = backend.clone();
@@ -750,5 +782,28 @@ impl Vm {
             return true;
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SIZE_STEP, tier_up_threshold};
+
+    #[test]
+    fn large_code_blocks_need_more_heat() {
+        if std::env::var_os("OXJS_JIT_SIZE_STEP").is_some() {
+            return;
+        }
+        // Small blocks: the plain threshold; 0 stays "compile at once".
+        assert_eq!(tier_up_threshold(500, 10), 500);
+        assert_eq!(tier_up_threshold(500, 2 * SIZE_STEP - 1), 500);
+        assert_eq!(tier_up_threshold(0, 10_000), 0);
+        // Larger ones: one threshold per `SIZE_STEP` instructions.
+        assert_eq!(tier_up_threshold(500, 2 * SIZE_STEP), 1000);
+        assert_eq!(
+            tier_up_threshold(500, 1000),
+            500 * (1000 / SIZE_STEP) as u32
+        );
+        assert_eq!(tier_up_threshold(u32::MAX, 10_000), u32::MAX);
     }
 }
