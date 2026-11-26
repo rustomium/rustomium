@@ -46,8 +46,12 @@ pub(crate) struct ChildFrame {
     pub(crate) content: Rect,
     /// Scrollable size of the frame document.
     pub(crate) document_size: (f32, f32),
-    /// The parent's style generation last seen (stylesheets / images).
+    /// The parent's style generation last seen (stylesheets).
     pub(crate) parent_generation: u64,
+    /// The parent's layout generation (images) the frame engine last
+    /// copied: a change of only these relays the frame out without
+    /// restyling it.
+    pub(crate) parent_layout_generation: u64,
 }
 
 impl ChildFrame {

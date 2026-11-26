@@ -288,14 +288,6 @@ impl Engine {
         self.layout_generation += 1;
     }
 
-    /// Changes whenever the style or layout inputs (other than the DOM)
-    /// change: frames copy the parent's images and stylesheets then.
-    fn inputs_generation(&self) -> u64 {
-        self.style_generation
-            .wrapping_mul(1 << 32)
-            .wrapping_add(self.layout_generation)
-    }
-
     fn key(&self, dom: &Dom) -> LayoutKey {
         LayoutKey {
             dom_version: dom.version(),
@@ -934,7 +926,6 @@ impl Engine {
             None => HashMap::new(),
         };
         self.children.retain(|k, _| boxes.contains_key(k));
-        let inputs_generation = self.inputs_generation();
         let mut out = Vec::new();
         for (frame, doc) in mine {
             let Some(content) = boxes.get(&frame).copied() else {
@@ -955,6 +946,7 @@ impl Engine {
                     content,
                     document_size: (0.0, 0.0),
                     parent_generation: u64::MAX,
+                    parent_layout_generation: u64::MAX,
                 });
             if child.document != doc {
                 child.document = doc;
@@ -967,8 +959,9 @@ impl Engine {
             if child.engine.element_state != self.element_state {
                 child.engine.set_element_state(self.element_state);
             }
-            if child.parent_generation != inputs_generation {
-                child.parent_generation = inputs_generation;
+            if child.parent_generation != self.style_generation {
+                child.parent_generation = self.style_generation;
+                child.parent_layout_generation = self.layout_generation;
                 // `<link>` stylesheets of the frame document are loaded by
                 // the document into the top engine's stylist.
                 for ds in self.stylist.document_stylesheets(dom, doc) {
@@ -983,6 +976,13 @@ impl Engine {
                 child.engine.ratio_only.clone_from(&self.ratio_only);
                 child.engine.css_images.clone_from(&self.css_images);
                 child.engine.invalidate_style();
+            } else if child.parent_layout_generation != self.layout_generation {
+                // Only images or frames changed: styles stay valid.
+                child.parent_layout_generation = self.layout_generation;
+                child.engine.images.clone_from(&self.images);
+                child.engine.ratio_only.clone_from(&self.ratio_only);
+                child.engine.css_images.clone_from(&self.css_images);
+                child.engine.invalidate_layout();
             }
             out.push((frame, doc));
         }
@@ -2194,6 +2194,32 @@ mod tests {
         // A removed node has no boxes.
         dom.remove(a);
         assert_eq!(top(&mut engine, &dom, b), Some((0.0, 10.0)));
+    }
+
+    #[test]
+    fn frames_keep_their_styles_when_only_parent_layout_inputs_change() {
+        let (mut engine, mut dom, document) =
+            engine_for("<iframe id=f style='width:300px;height:200px'></iframe>");
+        let frame = by_id(&dom, document, "f");
+        let doc = rustomium_dom::parse_document(
+            &mut dom,
+            "<p id=x>frame text</p>",
+            rustomium_dom::ParseOptions::default(),
+        );
+        let x = by_id(&dom, doc, "x");
+        engine.frame_docs = vec![(frame, doc)];
+        assert!(engine.metrics(&dom, document, x).is_some());
+        let generation = |e: &Engine| e.children[&frame].engine.style_generation;
+        let before = generation(&engine);
+        // Images or frames changed in the parent: the frame relays out
+        // with its styles.
+        engine.invalidate_layout();
+        assert!(engine.metrics(&dom, document, x).is_some());
+        assert_eq!(generation(&engine), before);
+        // Stylesheets or element state changed: the frame restyles.
+        engine.invalidate_style();
+        assert!(engine.metrics(&dom, document, x).is_some());
+        assert_ne!(generation(&engine), before);
     }
 
     #[test]
