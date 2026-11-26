@@ -121,6 +121,13 @@ iteration; see the README's testbench section for the comparison with Chrome).
   1.61 s with an unchanged main thread; the Octane call and arithmetic tests are unchanged.
   `GetKeyed` no longer calls `h_get_keyed_fast` after its inline paths (it could never succeed
   there); `OXJS_JIT_STATS` also reports machine code bytes.
+- Interpreter feedback for the JIT: warm code (from a quarter of its tier-up threshold) records
+  per instruction whether it ran, whether a `Call` pushed a bytecode frame and whether
+  `GetKeyed` / `SetKeyed` hit a typed array (`JitInfo::watch` / `note` / `feedback`); the
+  JIT leaves out the inline call sequence and the typed-array paths at sites that ran without
+  them (`OXJS_JIT_NO_FEEDBACK=1` ignores the feedback). Machine code: regexp −17%,
+  navier-stokes −17%, crypto −11%, ansa.it 5.46 → 4.10 MB; compile time ansa.it 1.94 → 1.45 s;
+  steady state unchanged (float-mm.c and gaussian-blur compile identical code).
 
 ### Page-load script time
 
