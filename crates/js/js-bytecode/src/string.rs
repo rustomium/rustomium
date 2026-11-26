@@ -337,7 +337,7 @@ impl JsStr {
 
     /// Converts to a Rust string, replacing lone surrogates with U+FFFD.
     pub fn to_rust_string(&self) -> String {
-        String::from_utf16_lossy(self.units())
+        utf16_to_string_lossy(self.units())
     }
 
     /// Concatenates two strings (in O(1) for long results: see the module
@@ -531,6 +531,40 @@ impl fmt::Display for JsStr {
     }
 }
 
+/// `String::from_utf16_lossy` with a fast path for runs of ASCII (most
+/// source text and most strings), which are narrowed 16 units at a time
+/// instead of being decoded character by character.
+pub fn utf16_to_string_lossy(units: &[u16]) -> String {
+    const BLOCK: usize = 16;
+    let n = units.len();
+    let mut out: Vec<u8> = Vec::with_capacity(n);
+    let mut i = 0;
+    while i < n {
+        while let Some(block) = units.get(i..i + BLOCK) {
+            if block.iter().fold(0, |a, &u| a | u) >= 0x80 {
+                break;
+            }
+            out.extend(block.iter().map(|&u| u as u8));
+            i += BLOCK;
+        }
+        let Some(&u) = units.get(i) else { break };
+        if u < 0x80 {
+            out.push(u as u8);
+            i += 1;
+            continue;
+        }
+        let (c, len) = match char::decode_utf16(units[i..].iter().copied()).next() {
+            Some(Ok(c)) => (c, c.len_utf16()),
+            _ => (char::REPLACEMENT_CHARACTER, 1),
+        };
+        let mut buf = [0u8; 4];
+        out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+        i += len;
+    }
+    // Only whole characters were appended, so this never fails.
+    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -717,6 +751,31 @@ mod slice_tests {
         }
         out.push_str(&rest.to_rust_string());
         assert_eq!(out, expect);
+    }
+
+    #[test]
+    fn utf16_to_string_matches_std() {
+        let mut cases: Vec<Vec<u16>> = vec![
+            Vec::new(),
+            "a".encode_utf16().collect(),
+            "x".repeat(40).encode_utf16().collect(),
+            format!("{}é{}😀{}", "a".repeat(17), "b".repeat(31), "c".repeat(5))
+                .encode_utf16()
+                .collect(),
+            "日本語のテキスト and some ASCII text after it"
+                .encode_utf16()
+                .collect(),
+        ];
+        // Lone surrogates, at block boundaries and at the end.
+        let mut lone: Vec<u16> = "y".repeat(15).encode_utf16().collect();
+        lone.extend([0xD83D, 0x41, 0xDE00, 0xD83D]);
+        cases.push(lone);
+        let mut split: Vec<u16> = "z".repeat(16).encode_utf16().collect();
+        split.extend([0xD83D, 0xDE00, 0xDE00, 0xD800]);
+        cases.push(split);
+        for c in &cases {
+            assert_eq!(super::utf16_to_string_lossy(c), String::from_utf16_lossy(c));
+        }
     }
 
     #[test]
