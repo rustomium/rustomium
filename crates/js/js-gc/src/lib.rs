@@ -411,6 +411,13 @@ pub struct Heap<T> {
     full_pacing: bool,
     /// Generational: the root work of the last minor collection.
     minor_work: usize,
+    /// Generational: cells promoted by minor collections since the last
+    /// full collection.
+    promoted_since_full: usize,
+    /// Generational: factor of the adaptive nursery, raised while full
+    /// collections find that most promoted cells died soon after their
+    /// promotion (see [`Collection::finish`]).
+    nursery_boost: usize,
     generational: bool,
     stress: bool,
     limit: Option<usize>,
@@ -464,6 +471,9 @@ const NURSERY_MAX: usize = 256 * 1024;
 /// and reported work, see [`Tracer::add_work`]), so that this work stays
 /// small per allocated cell.
 const NURSERY_WORK_FACTOR: usize = 4;
+/// Upper bound of the factor for premature promotion (see
+/// `Heap::nursery_boost`): with it the smallest nursery reaches the largest.
+const NURSERY_BOOST_MAX: usize = NURSERY_MAX / NURSERY_MIN;
 /// Old cells below which no full collection is started by the heap (old
 /// garbage up to this much is left for later, as the full collector left
 /// up to twice the live heap).
@@ -491,6 +501,8 @@ impl<T: Trace> Heap<T> {
             old_limit: OLD_LIMIT_MIN,
             full_pacing: false,
             minor_work: 0,
+            promoted_since_full: 0,
+            nursery_boost: 1,
             generational: true,
             stress: false,
             limit: None,
@@ -552,8 +564,9 @@ impl<T: Trace> Heap<T> {
     /// Fixes the number of young cells that triggers a minor collection
     /// (`None`: adaptive; between 8 Ki and 256 Ki cells: four times the
     /// root work of the last minor collection plus twice its survivors, but
-    /// no more than the live heap; or twice the live heap while most young
-    /// cells survive).
+    /// no more than the live heap, and up to 32 times that while full
+    /// collections find most recently promoted cells dead; or twice the
+    /// live heap while most young cells survive).
     /// Small nurseries make minor collections frequent, for tests.
     pub fn set_nursery(&mut self, cells: Option<usize>) {
         self.fixed_nursery = cells.map(|n| n.max(1));
@@ -1144,6 +1157,8 @@ impl<T: Trace> Collection<'_, T> {
             let young = std::mem::take(&mut heap.young);
             let remembered = std::mem::take(&mut heap.remembered);
             let mut promoted = 0;
+            // Old cells freed by a full collection.
+            let mut old_freed = 0;
             let log = match (&mut heap.minor_freed, kind) {
                 (Some(v), k) => {
                     v.clear();
@@ -1198,6 +1213,7 @@ impl<T: Trace> Collection<'_, T> {
                         };
                         let f = sw.flags[iu];
                         if f & MARK == 0 {
+                            old_freed += usize::from(f & OLD != 0);
                             let g = *generation;
                             sw.free(slot, iu, g);
                         } else {
@@ -1236,8 +1252,27 @@ impl<T: Trace> Collection<'_, T> {
             s.last_freed = freed;
             s.last_promoted = promoted;
             match kind {
-                CollectionKind::Minor => s.minor_collections += 1,
+                CollectionKind::Minor => {
+                    s.minor_collections += 1;
+                    heap.promoted_since_full += promoted;
+                }
                 CollectionKind::Full => {
+                    // Premature promotion: if most cells that minor
+                    // collections promoted since the last full collection
+                    // are dead already, they lived longer than a nursery
+                    // cycle but not much longer, and are swept from the
+                    // old generation, cold, at a much higher cost. Give
+                    // the next ones more time to die young (and shrink
+                    // back once promoted cells live on).
+                    let p = heap.promoted_since_full;
+                    if p >= NURSERY_MIN {
+                        if old_freed * 2 > p {
+                            heap.nursery_boost = (heap.nursery_boost * 4).min(NURSERY_BOOST_MAX);
+                        } else if old_freed * 4 < p {
+                            heap.nursery_boost = (heap.nursery_boost / 2).max(1);
+                        }
+                    }
+                    heap.promoted_since_full = 0;
                     s.full_collections += 1;
                     s.allocated_since_full = 0;
                     s.live_after_full = s.live;
@@ -1262,12 +1297,15 @@ impl<T: Trace> Collection<'_, T> {
                 // cells survive (a larger nursery gives them time to die);
                 // never more garbage between collections than the live
                 // heap, as the single-generation collector allowed.
+                // Then raised while cells are promoted prematurely.
                 None => heap
                     .minor_work
                     .saturating_mul(NURSERY_WORK_FACTOR)
                     .saturating_add(promoted * 2)
                     .clamp(NURSERY_MIN, NURSERY_MAX)
-                    .min(s.live.max(NURSERY_MIN)),
+                    .min(s.live.max(NURSERY_MIN))
+                    .saturating_mul(heap.nursery_boost)
+                    .min(NURSERY_MAX),
             };
             freed
         };
@@ -1844,6 +1882,44 @@ mod tests {
         // Never more than the live heap.
         heap.collect_minor(|t| t.add_work(1_000_000));
         assert_eq!(heap.nursery, heap.stats().live);
+    }
+
+    #[test]
+    fn premature_promotion_grows_the_nursery() {
+        let mut heap: Heap<Gen> = Heap::new();
+        let keep: Vec<Handle> = (0..20_000).map(|_| gen_node(&mut heap, vec![])).collect();
+        heap.collect(|t| keep.iter().for_each(|&h| t.mark(h)));
+        // Cells that survive one minor collection (with as much garbage)
+        // and die soon after.
+        let promote = |heap: &mut Heap<Gen>| {
+            let short: Vec<Handle> = (0..NURSERY_MIN)
+                .map(|_| {
+                    gen_node(heap, vec![]);
+                    gen_node(heap, vec![])
+                })
+                .collect();
+            heap.collect_minor(|t| short.iter().for_each(|&h| t.mark(h)));
+        };
+        promote(&mut heap);
+        let before = heap.nursery;
+        heap.collect(|t| keep.iter().for_each(|&h| t.mark(h)));
+        assert_eq!(heap.nursery_boost, 4);
+        promote(&mut heap);
+        assert!(heap.nursery >= before * 4, "{} {before}", heap.nursery);
+        // Promoted cells that live on: back to the small nursery.
+        let mut all = keep.clone();
+        for _ in 0..3 {
+            let more: Vec<Handle> = (0..NURSERY_MIN)
+                .map(|_| gen_node(&mut heap, vec![]))
+                .collect();
+            for _ in 0..NURSERY_MIN {
+                gen_node(&mut heap, vec![]);
+            }
+            heap.collect_minor(|t| all.iter().chain(&more).for_each(|&h| t.mark(h)));
+            all.extend(more);
+            heap.collect(|t| all.iter().for_each(|&h| t.mark(h)));
+        }
+        assert_eq!(heap.nursery_boost, 1);
     }
 
     #[test]
