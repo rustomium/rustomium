@@ -294,7 +294,7 @@ pub struct Env {
     /// quiescent points, when no native code holds node ids).
     pub(crate) quiescent: Cell<bool>,
     /// Nodes marked during the current collection.
-    pub(crate) gc_marks: RefCell<HashSet<NodeId>>,
+    pub(crate) gc_marks: RefCell<NodeMarks>,
     /// The document URL used for `location` and `document.URL`.
     pub url: RefCell<String>,
     /// The (main) global object.
@@ -338,4 +338,36 @@ impl Env {
 pub fn env(vm: &Vm) -> Rc<Env> {
     vm.embedder::<Env>()
         .expect("the DOM bindings are installed in this runtime")
+}
+
+/// A set of nodes of the arena as a bitset by node index (the nodes marked
+/// during a collection: no node is freed until its end, so an index names
+/// one node).
+#[derive(Debug, Default)]
+pub(crate) struct NodeMarks {
+    bits: Vec<u64>,
+}
+
+impl NodeMarks {
+    /// Empties the set, keeping its storage.
+    pub(crate) fn clear(&mut self) {
+        self.bits.fill(0);
+    }
+
+    /// Adds `id`; returns whether it was not in the set.
+    pub(crate) fn insert(&mut self, id: NodeId) -> bool {
+        let (word, bit) = ((id.index() / 64) as usize, id.index() % 64);
+        if self.bits.len() <= word {
+            self.bits.resize(word + 1, 0);
+        }
+        let had = self.bits[word] & (1 << bit) != 0;
+        self.bits[word] |= 1 << bit;
+        !had
+    }
+
+    /// Whether `id`'s index is in the set.
+    pub(crate) fn contains(&self, id: &NodeId) -> bool {
+        let (word, bit) = ((id.index() / 64) as usize, id.index() % 64);
+        self.bits.get(word).is_some_and(|w| w & (1 << bit) != 0)
+    }
 }

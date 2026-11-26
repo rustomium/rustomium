@@ -200,7 +200,7 @@ impl GcHooks for DomGc {
         let quiescent = self.quiescent(&env, &env.state.borrow());
         // Clear reflector slots whose wrapper was collected.
         let stale: Vec<NodeId> = dom
-            .all_nodes()
+            .reflected_nodes()
             .filter(|&n| {
                 dom.reflector(n)
                     .is_some_and(|Reflector(b)| !is_live(ObjRef::from_bits(b)))

@@ -98,7 +98,7 @@ impl Dom {
     pub fn collect_garbage(&mut self, roots: impl IntoIterator<Item = NodeId>) -> usize {
         let mut marked: std::collections::HashSet<NodeId> = std::collections::HashSet::new();
         let mut work: Vec<NodeId> = roots.into_iter().filter(|&r| self.contains(r)).collect();
-        work.extend(self.all_nodes().filter(|&n| self.reflector(n).is_some()));
+        work.extend(self.reflected_nodes());
         while let Some(n) = work.pop() {
             if !marked.insert(n) {
                 continue;

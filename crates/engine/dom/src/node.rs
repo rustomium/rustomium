@@ -456,6 +456,9 @@ pub struct Dom {
     allocated: u64,
     /// Live HTML `img` elements (see [`Dom::html_image_count`]).
     html_images: usize,
+    /// Bit `i` set: the node in slot `i` has a reflector (see
+    /// [`Dom::reflected_nodes`]).
+    reflected: Vec<u64>,
     version: u64,
     /// Recent changes with the version they produced (oldest first), for
     /// incremental consumers such as style resolution.
@@ -681,6 +684,9 @@ impl Dom {
         {
             if is_html_image(&node.data) {
                 self.html_images -= 1;
+            }
+            if node.reflector.is_some() {
+                set_bit(&mut self.reflected, id.index, false);
             }
             slot.generation = slot.generation.wrapping_add(1);
             self.forms.remove(id);
@@ -1388,7 +1394,40 @@ impl Dom {
             .and_then(|s| s.node.as_mut())
         {
             n.reflector = reflector;
+            set_bit(&mut self.reflected, id.index, reflector.is_some());
         }
+    }
+
+    /// The nodes that have a reflector, in index order. Visits one bit per
+    /// arena slot, not the slots themselves.
+    pub fn reflected_nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.reflected
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| **w != 0)
+            .flat_map(|(i, &w)| {
+                let base = i as u32 * 64;
+                (0..64u32)
+                    .filter(move |b| w & (1 << b) != 0)
+                    .map(move |b| base + b)
+            })
+            .map(|index| NodeId {
+                index,
+                generation: self.slots[index as usize].generation,
+            })
+    }
+}
+
+/// Sets or clears bit `index` of a bitset.
+fn set_bit(bits: &mut Vec<u64>, index: u32, on: bool) {
+    let (word, bit) = ((index / 64) as usize, index % 64);
+    if on {
+        if bits.len() <= word {
+            bits.resize(word + 1, 0);
+        }
+        bits[word] |= 1 << bit;
+    } else if let Some(w) = bits.get_mut(word) {
+        *w &= !(1 << bit);
     }
 }
 
