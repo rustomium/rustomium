@@ -268,19 +268,38 @@ pub(crate) struct Dependencies {
 
 /// What a change of the focused element (or of whether its focus is
 /// visible) can restyle, from the focus pseudo-classes the selectors use.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum FocusReach {
-    /// Nothing (no focus pseudo-class).
-    #[default]
-    None,
+/// Nothing when all are false.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FocusReach {
     /// The elements that gain or lose the focus (`:focus`,
     /// `:focus-visible` in subject compounds).
-    Elements,
-    /// Those and their ancestors (`:focus-within` in subject compounds).
-    Ancestors,
-    /// Anything (a focus pseudo-class matched against another element than
-    /// the one styled: `:focus + label`, `:focus-within .x`, `:has(:focus)`).
-    Everything,
+    pub elements: bool,
+    /// Their ancestors (`:focus-within` in subject compounds).
+    pub ancestors: bool,
+    /// Their descendants (`.menu:focus .item`).
+    pub subtrees: bool,
+    /// Anything (a focus pseudo-class matched against an earlier sibling,
+    /// inside `:has()`, or `:focus-within` of an ancestor).
+    pub everything: bool,
+}
+
+impl FocusReach {
+    /// Anything may be restyled.
+    pub const EVERYTHING: FocusReach = FocusReach {
+        elements: true,
+        ancestors: true,
+        subtrees: true,
+        everything: true,
+    };
+
+    fn union(self, o: FocusReach) -> FocusReach {
+        FocusReach {
+            elements: self.elements || o.elements,
+            ancestors: self.ancestors || o.ancestors,
+            subtrees: self.subtrees || o.subtrees,
+            everything: self.everything || o.everything,
+        }
+    }
 }
 
 /// Whether `components` (or a selector nested in them) use a focus
@@ -368,25 +387,29 @@ impl Dependencies {
     }
 
     fn simple(&mut self, c: &Component, dirs: Dirs, key: Option<&Key>) {
-        let reach = match c {
-            _ if dirs != Dirs::Subject => {
-                if mentions_focus(std::slice::from_ref(c)) {
-                    FocusReach::Everything
-                } else {
-                    FocusReach::None
-                }
-            }
-            Component::Focus | Component::FocusVisible => FocusReach::Elements,
-            Component::FocusWithin => FocusReach::Ancestors,
-            // Arguments of `:has()` (and `:nth-*(of S)`) are matched
-            // against other elements.
-            Component::Has(_) | Component::Nth(_) if mentions_focus(std::slice::from_ref(c)) => {
-                FocusReach::Everything
-            }
-            // `:is()`, `:not()`, ... are scanned as nested selectors.
-            _ => FocusReach::None,
+        let none = FocusReach::default();
+        let reach = match (c, dirs) {
+            // `:is()`, `:not()`, `:where()` are scanned as nested selectors
+            // (with the same direction).
+            (Component::Is(_) | Component::Where(_) | Component::Not(_), _) => none,
+            (Component::Focus | Component::FocusVisible, Dirs::Subject) => FocusReach {
+                elements: true,
+                ..none
+            },
+            (Component::FocusWithin, Dirs::Subject) => FocusReach {
+                ancestors: true,
+                ..none
+            },
+            (Component::Focus | Component::FocusVisible, Dirs::Ancestor) => FocusReach {
+                subtrees: true,
+                ..none
+            },
+            // Earlier siblings, `:focus-within` of ancestors, `:has()`
+            // and `:nth-*(of S)` arguments, shadow references.
+            _ if mentions_focus(std::slice::from_ref(c)) => FocusReach::EVERYTHING,
+            _ => none,
         };
-        self.focus = self.focus.max(reach);
+        self.focus = self.focus.union(reach);
         match c {
             Component::Checked
             | Component::Indeterminate
@@ -661,21 +684,21 @@ mod tests {
         assert!(d.ancestor.attrs.contains("data-on"));
         assert!(!d.state_anywhere);
         assert!(deps(&["input:checked"]).state_anywhere);
-        let focus = |s: &[&str]| deps(s).focus;
-        assert_eq!(focus(&["a.b"]), FocusReach::None);
+        let focus = |s: &[&str]| {
+            let f = deps(s).focus;
+            (f.elements, f.ancestors, f.subtrees, f.everything)
+        };
+        assert_eq!(focus(&["a.b"]), (false, false, false, false));
         assert_eq!(
             focus(&["input:focus", ":focus-visible"]),
-            FocusReach::Elements
+            (true, false, false, false)
         );
-        assert_eq!(focus(&["a:not(:focus)"]), FocusReach::Elements);
-        assert_eq!(focus(&["form:focus-within"]), FocusReach::Ancestors);
-        for s in [
-            ":focus + label",
-            ":focus-within .x",
-            "a:has(:focus)",
-            ":is(.a:focus .b)",
-        ] {
-            assert_eq!(focus(&[s]), FocusReach::Everything, "{s}");
+        assert_eq!(focus(&["a:not(:focus)"]), (true, false, false, false));
+        assert_eq!(focus(&["form:focus-within"]), (false, true, false, false));
+        assert_eq!(focus(&[".menu:focus .item"]), (false, false, true, false));
+        assert_eq!(focus(&[":is(.a:focus .b)"]), (false, false, true, false));
+        for s in [":focus + label", ":focus-within .x", "a:has(:focus)"] {
+            assert!(focus(&[s]).3, "{s}");
         }
         let d = deps(&[".toggle + label", "h1 ~ p"]);
         let e = |html: &str| {

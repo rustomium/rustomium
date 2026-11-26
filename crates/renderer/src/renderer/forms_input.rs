@@ -105,15 +105,17 @@ impl Renderer {
         }
     }
 
-    /// Restyles for a focus change from `old` to `new`: only the elements
-    /// whose focus changed (and their ancestors, with `:focus-within`)
-    /// when the selectors read the focus of the element they style only;
-    /// everything otherwise, or for a focus in a frame document.
+    /// Restyles for a focus change from `old` to `new`: the elements whose
+    /// focus changed, with their ancestors (`:focus-within`) and subtrees
+    /// (`.menu:focus .item`) when the selectors read those; everything when
+    /// a selector reads the focus of an earlier sibling or inside `:has()`,
+    /// with shadow trees, or for a focus in a frame document.
     fn restyle_focus_change(&mut self, old: Option<NodeId>, new: Option<NodeId>) {
-        use rustomium_style::FocusReach;
+        /// Most elements noted for a scoped restyle (beyond, restyle all).
+        const MAX_NOTED: usize = 2000;
         let Some(doc) = self.doc.as_mut() else { return };
         let reach = doc.engine.borrow().focus_reach();
-        let scoped = reach != FocusReach::Everything
+        let scoped = !reach.everything
             && doc
                 .with_dom_mut(|dom, document| {
                     let changed: Vec<NodeId> = [old, new]
@@ -121,20 +123,31 @@ impl Renderer {
                         .flatten()
                         .filter(|&n| dom.contains(n))
                         .collect();
-                    if changed.iter().any(|&n| dom.node_document(n) != document) {
+                    if dom.has_shadow_roots()
+                        || changed.iter().any(|&n| dom.node_document(n) != document)
+                    {
                         return false;
                     }
-                    for n in changed {
-                        dom.note_state_change(n);
-                        if reach == FocusReach::Ancestors {
-                            let mut at = dom.flat_tree_parent(n);
-                            while let Some(a) = at {
-                                if dom.element(a).is_some() {
-                                    dom.note_state_change(a);
-                                }
-                                at = dom.flat_tree_parent(a);
-                            }
+                    let mut noted = Vec::new();
+                    for &n in &changed {
+                        noted.push(n);
+                        if reach.ancestors {
+                            noted.extend(dom.ancestors(n).filter(|&a| dom.element(a).is_some()));
                         }
+                        if reach.subtrees {
+                            noted.extend(
+                                dom.descendants(n)
+                                    .skip(1)
+                                    .filter(|&d| dom.element(d).is_some())
+                                    .take(MAX_NOTED + 1),
+                            );
+                        }
+                        if noted.len() > MAX_NOTED {
+                            return false;
+                        }
+                    }
+                    for n in noted {
+                        dom.note_state_change(n);
                     }
                     true
                 })

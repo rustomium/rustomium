@@ -87,6 +87,12 @@ libraries have their own changelogs and versions.
   half as many collections), and full collections free dead objects in
   batches so that their cache misses overlap (splay: full-collection
   sweeps about 10% shorter).
+- Focus changes and stylesheet loads restyle incrementally: a focus
+  change restyles the elements that lost and gained the focus (and their
+  ancestors with `:focus-within`) unless a selector reads the focus of
+  another element; a loaded `<link>` stylesheet restyles what its rules
+  match (frame documents too). Both restyled the whole document. The box
+  tree builder no longer allocates a vector per element.
 - Less work per restyle and per collection: incremental restyles copy
   only the chunks of the style tables they change (the tables were copied
   whole), frame documents are no longer restyled from scratch when only
@@ -175,9 +181,10 @@ libraries have their own changelogs and versions.
   into empty side tables. A synthetic test (a new frame after 100 tasks of
   `innerHTML` churn) went from 36 s to 0.12 s; TodoMVC-jQuery alone, 10
   iterations: 2.3 s → 1.7 s per iteration.
-- Inserting an element now restyles its later siblings and their
-  subtrees when selectors use `+` or `~` (`a + b > c` kept stale styles
-  until the next full restyle).
+- Inserting or removing an element now restyles its later siblings and
+  their subtrees when selectors use `+` or `~` (`a + b > c` kept stale
+  styles until the next full restyle); removals do so only when the
+  removed element may match the compound left of the combinator.
 - `CSS.supports(property, value)` parses the value with the style
   engine's parser (it ignored the value and checked a hand-written list of
   names), with custom properties, `!important` and case rules as the spec

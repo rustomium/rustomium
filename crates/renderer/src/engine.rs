@@ -277,7 +277,7 @@ impl Engine {
     pub(crate) fn focus_reach(&self) -> rustomium_style::FocusReach {
         self.styles
             .as_ref()
-            .map_or(rustomium_style::FocusReach::Everything, |s| s.focus_reach())
+            .map_or(rustomium_style::FocusReach::EVERYTHING, |s| s.focus_reach())
     }
 
     /// Stylesheets or image sizes changed: the next layout restyles.

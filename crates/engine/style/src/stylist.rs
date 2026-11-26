@@ -263,7 +263,7 @@ impl ComputedStyles {
     pub fn focus_reach(&self) -> crate::FocusReach {
         match &self.cascade {
             Some(c) if self.shadow.is_empty() => c.features.deps.focus,
-            _ => crate::FocusReach::Everything,
+            _ => crate::FocusReach::EVERYTHING,
         }
     }
 
