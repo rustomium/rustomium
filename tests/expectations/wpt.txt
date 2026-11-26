@@ -114615,7 +114615,6 @@ custom-elements/upgrading/upgrade-custom-element-error-event.html#customized bui
 custom-elements/upgrading/upgrading-parser-created-element.html#HTMLElement constructor must throw an TypeError when the top of the construction stack is marked AlreadyConstructed due to a custom element constructor constructing itself after super() call
 custom-elements/upgrading/upgrading-parser-created-element.html#HTMLElement constructor must throw an TypeError when the top of the construction stack is marked AlreadyConstructed due to a custom element constructor constructing itself before super() call
 dom/abort/abort-signal-any.any.html#Abort events for AbortSignal.any() signals fire in the right order (using AbortController)
-dom/abort/abort-signal-timeout.html#Signal returned by AbortSignal.timeout() is not aborted after frame detach
 dom/events/Event-dispatch-click.html
 dom/events/Event-dispatch-click.html#pick the first with activation behavior <a href>
 dom/events/Event-dispatch-on-disabled-elements.html
