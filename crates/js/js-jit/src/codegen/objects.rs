@@ -421,20 +421,6 @@ impl Tx<'_, '_> {
         self.b.switch_to_block(vm_path);
     }
 
-    /// `GetKeyed`: the fast helper (dense elements), then the VM.
-    pub(super) fn get_keyed_inline(&mut self, pc: usize, obj: u32) -> bool {
-        if self.obj.is_none() {
-            return false;
-        }
-        let vm_path = self.cold_block();
-        let ra = self.reg_addr(obj);
-        let acc = self.acc_addr();
-        self.fast_helper(pc, self.helpers.get_keyed_fast, ra, acc, vm_path);
-        self.b.switch_to_block(vm_path);
-        self.operand_call(pc, self.helpers.get_keyed, obj, 0, 0);
-        true
-    }
-
     /// `SetKeyed`: the fast helper (dense Array elements), then the VM.
     pub(super) fn set_keyed_inline(&mut self, pc: usize, obj: u32, key: u32) -> bool {
         if self.obj.is_none() {

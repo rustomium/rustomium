@@ -108,12 +108,10 @@ pub(crate) struct Helpers {
     pub(crate) assign: i64,
     /// [`h_strict_eq`]: `(ptr, ptr) -> 0 / 1`.
     pub(crate) strict_eq: i64,
-    /// [`h_get_named_fast`], [`h_set_named_fast`], [`h_get_keyed_fast`],
-    /// [`h_set_keyed_fast`]: `(ctx, object ptr, site or key ptr, layout)
-    /// -> 1 if done / 0`.
+    /// [`h_get_named_fast`], [`h_set_named_fast`], [`h_set_keyed_fast`]:
+    /// `(ctx, object ptr, site or key ptr, layout) -> 1 if done / 0`.
     pub(crate) get_named_fast: i64,
     pub(crate) set_named_fast: i64,
-    pub(crate) get_keyed_fast: i64,
     pub(crate) set_keyed_fast: i64,
     /// [`h_lda_global_fast`], [`h_sta_global_fast`]: the same signature,
     /// with the site in place of the object.
@@ -152,7 +150,6 @@ impl Helpers {
             strict_eq: h_strict_eq as *const () as i64,
             get_named_fast: h_get_named_fast as *const () as i64,
             set_named_fast: h_set_named_fast as *const () as i64,
-            get_keyed_fast: h_get_keyed_fast as *const () as i64,
             set_keyed_fast: h_set_keyed_fast as *const () as i64,
             lda_global_fast: h_lda_global_fast as *const () as i64,
             sta_global_fast: h_sta_global_fast as *const () as i64,
@@ -1468,43 +1465,6 @@ extern "C" fn h_sta_global_fast(
     unsafe {
         let site = self::site(site);
         u32::from(with_vm_light(ctx, |vm| i64::from(vm.jit_sta_global_hit(site))) == 1)
-    }
-}
-
-/// `GetKeyed` fast path: an existing dense element of an ordinary object
-/// or Array, with a Number key in the accumulator (1 if done).
-extern "C" fn h_get_keyed_fast(
-    ctx: *mut Ctx,
-    obj: *const Value,
-    _key: *const Value,
-    layout: *const ObjLayout,
-) -> u32 {
-    // SAFETY: as for `h_get_named_fast`.
-    unsafe {
-        let raw = Raw::new(ctx, &*layout);
-        let Some(ob) = raw.value_object(obj) else {
-            return 0;
-        };
-        let k = raw.kind(ob);
-        if k != kind_tags::ORDINARY && k != kind_tags::ARRAY {
-            return 0;
-        }
-        let acc = (*ctx).acc;
-        let Some(i) = index_of(&*acc) else {
-            return 0;
-        };
-        let Some((ptr, len)) = raw.dense(ob) else {
-            return 0;
-        };
-        if i >= len {
-            return 0;
-        }
-        let e = &*ptr.add(i);
-        if matches!(e, Value::Empty) {
-            return 0;
-        }
-        *acc = e.clone();
-        1
     }
 }
 

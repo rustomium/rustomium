@@ -1264,10 +1264,10 @@ impl Tx<'_, '_> {
                 self.call_insn(pc, site);
             }
             Insn::GetKeyed { obj } => {
+                // A miss of the inline paths (dense elements, typed
+                // arrays) goes to the VM.
                 self.get_keyed_paths(pc, obj);
-                if !self.get_keyed_inline(pc, obj) {
-                    self.operand_call(pc, self.helpers.get_keyed, obj, 0, 0);
-                }
+                self.operand_call(pc, self.helpers.get_keyed, obj, 0, 0);
             }
             Insn::SetKeyed { obj, key } => {
                 self.set_keyed_paths(pc, obj, key);

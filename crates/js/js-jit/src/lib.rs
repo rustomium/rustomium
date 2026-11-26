@@ -147,6 +147,8 @@ struct FuncStats {
     name: String,
     insns: usize,
     time: std::time::Duration,
+    /// Machine code bytes.
+    bytes: usize,
 }
 
 fn stats_enabled() -> bool {
@@ -393,6 +395,7 @@ impl Inner {
                 name: code.name.to_rust_string(),
                 insns: code.insns.len(),
                 time: std::time::Duration::ZERO,
+                bytes: 0,
             });
         }
         let mut job = Box::new(worker::Job {
@@ -434,6 +437,10 @@ impl Inner {
             return None;
         };
         let ok = m.module.define_function(id, &mut self.ctx).is_ok();
+        let bytes = self
+            .ctx
+            .compiled_code()
+            .map_or(0, |c| c.code_buffer().len());
         m.module.clear_context(&mut self.ctx);
         if !ok {
             return None;
@@ -441,6 +448,7 @@ impl Inner {
         m.module.finalize_definitions().ok()?;
         if let Some(f) = self.stats.as_mut().and_then(|s| s.last_mut()) {
             f.time = start.elapsed();
+            f.bytes = bytes;
         }
         self.funcs.push(m.module.get_finalized_function(id));
         self.ids.push(id);
@@ -462,6 +470,7 @@ impl Inner {
             let i = done.index as usize;
             if let Some(f) = self.stats.as_mut().and_then(|s| s.get_mut(i)) {
                 f.time = done.time;
+                f.bytes = done.code.as_ref().map_or(0, |(b, _)| b.len());
             }
             let ok = done.code.is_some_and(|(bytes, align)| {
                 m.module
@@ -547,10 +556,12 @@ impl Drop for Jit {
 fn print_stats(st: &[FuncStats], failed: &[bool]) {
     let total: std::time::Duration = st.iter().map(|f| f.time).sum();
     let insns: usize = st.iter().map(|f| f.insns).sum();
+    let bytes: usize = st.iter().map(|f| f.bytes).sum();
     eprintln!(
-        "oxjs-jit-stats: {} functions, {} instructions, {} failed, {:.1} ms compiling",
+        "oxjs-jit-stats: {} functions, {} instructions, {} bytes of code, {} failed, {:.1} ms compiling",
         st.len(),
         insns,
+        bytes,
         failed.iter().filter(|&&f| f).count(),
         total.as_secs_f64() * 1e3
     );
