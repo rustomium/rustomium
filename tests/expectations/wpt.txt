@@ -157419,7 +157419,6 @@ service-workers/service-worker/client-navigate.https.html#Navigating to differen
 service-workers/service-worker/client-navigate.https.html#Redirecting to another origin should resolve with null
 service-workers/service-worker/client-navigate.https.html#Return value should be instance of WindowClient
 service-workers/service-worker/client-url-creation-url.https.html
-service-workers/service-worker/client-url-creation-url.https.html#Fragment only navigation doesn't change creation URL
 service-workers/service-worker/client-url-creation-url.https.html#Going back over pushstate to creation URL
 service-workers/service-worker/client-url-creation-url.https.html#Going back to new document changes creation URL
 service-workers/service-worker/client-url-creation-url.https.html#Query navigation changes creation URL
