@@ -403,6 +403,30 @@ impl PropertyKey {
             PropertyKey::Index(i) => Some(f64::from(*i)),
             PropertyKey::Symbol(_) => None,
             PropertyKey::String(s) => {
+                let u = s.units();
+                let digit = |c: &u16| (0x30..=0x39).contains(c);
+                // ToString of a Number starts with a digit, `-`, `I`
+                // (Infinity) or `N` (NaN): any other key (`length`, method
+                // names) is not a numeric index, without converting.
+                match u.first() {
+                    Some(c)
+                        if digit(c)
+                            || *c == u16::from(b'-')
+                            || *c == u16::from(b'I')
+                            || *c == u16::from(b'N') => {}
+                    _ => return None,
+                }
+                // Canonical non-negative integers below 2^53: digits only, no
+                // leading zero (other than "0" itself).
+                if u.len() <= 15 && u.iter().all(digit) {
+                    if u.len() > 1 && u[0] == u16::from(b'0') {
+                        return None;
+                    }
+                    return Some(
+                        u.iter()
+                            .fold(0.0, |n, &d| n * 10.0 + f64::from(d - u16::from(b'0'))),
+                    );
+                }
                 if s.eq_str("-0") {
                     return Some(-0.0);
                 }
