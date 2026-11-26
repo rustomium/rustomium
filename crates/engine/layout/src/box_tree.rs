@@ -1298,13 +1298,12 @@ impl Builder<'_> {
         // a slot's are its assigned nodes.
         let dom = self.dom;
         for c in dom.flat_children(parent) {
-            match self.dom.data(c) {
+            match dom.data(c) {
                 NodeData::Text(t) => {
                     if t.is_empty() {
                         continue;
                     }
-                    let t = t.clone();
-                    let id = self.text_box(Some(c), None, &t, parent_style, decor);
+                    let id = self.text_box(Some(c), None, t, parent_style, decor);
                     let item = Item::Inline(id);
                     if self.is_significant(&item) {
                         seen_inline = true;
