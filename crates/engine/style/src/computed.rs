@@ -1943,6 +1943,18 @@ impl ComputedValues {
     /// Initial values of every property (as used for the root's parent).
     /// The initial font is 16px `serif`, weight 400.
     pub fn initial() -> ComputedValues {
+        Self::initial_ref().clone()
+    }
+
+    /// The initial values, built once (each [`ComputedValues::initial`]
+    /// is a clone: shared parts are reference-counted).
+    pub fn initial_ref() -> &'static ComputedValues {
+        static INITIAL: std::sync::LazyLock<ComputedValues> =
+            std::sync::LazyLock::new(ComputedValues::build_initial);
+        &INITIAL
+    }
+
+    fn build_initial() -> ComputedValues {
         ComputedValues {
             display: Display::INLINE,
             position: Position::Static,

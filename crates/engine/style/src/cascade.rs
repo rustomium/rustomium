@@ -764,7 +764,7 @@ impl Computer<'_, '_> {
 
     fn apply_font(&mut self, id: LonghandId, r: &Resolved, font: &mut Font) {
         let parent = &self.inputs.parent.font;
-        let initial = ComputedValues::initial().font;
+        let initial = &ComputedValues::initial_ref().font;
         let inherit = match r {
             Resolved::Inherit | Resolved::Unset => true,
             Resolved::Initial => false,
