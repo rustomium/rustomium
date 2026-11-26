@@ -41,13 +41,82 @@ pub const UA_STYLESHEET: &str = include_str!("../../../../resources/css/ua.css")
 /// Quirks-mode additions (`resources/css/quirks.css`).
 pub const QUIRKS_STYLESHEET: &str = include_str!("../../../../resources/css/quirks.css");
 
+/// Entries per chunk of a [`NodeTable`].
+const NODE_TABLE_CHUNK: usize = 256;
+
+/// A table indexed by node index, stored as shared chunks: cloning it (an
+/// incremental restyle starts from a copy of the previous styles) copies
+/// one pointer per chunk, and writing to a shared chunk copies only that
+/// chunk. Unwritten entries read as `T::default()`.
+#[derive(Debug, Clone)]
+struct NodeTable<T> {
+    chunks: Vec<Option<Arc<Vec<T>>>>,
+}
+
+impl<T> Default for NodeTable<T> {
+    fn default() -> Self {
+        Self { chunks: Vec::new() }
+    }
+}
+
+impl<T: Clone + Default> NodeTable<T> {
+    fn get(&self, i: usize) -> Option<&T> {
+        self.chunks
+            .get(i / NODE_TABLE_CHUNK)?
+            .as_ref()
+            .map(|c| &c[i % NODE_TABLE_CHUNK])
+    }
+
+    /// The entry at `i` for writing, if its chunk exists.
+    fn get_mut(&mut self, i: usize) -> Option<&mut T> {
+        let chunk = self.chunks.get_mut(i / NODE_TABLE_CHUNK)?.as_mut()?;
+        Some(&mut Arc::make_mut(chunk)[i % NODE_TABLE_CHUNK])
+    }
+
+    fn set(&mut self, i: usize, value: T) {
+        let c = i / NODE_TABLE_CHUNK;
+        if self.chunks.len() <= c {
+            self.chunks.resize_with(c + 1, || None);
+        }
+        let chunk =
+            self.chunks[c].get_or_insert_with(|| Arc::new(vec![T::default(); NODE_TABLE_CHUNK]));
+        Arc::make_mut(chunk)[i % NODE_TABLE_CHUNK] = value;
+    }
+}
+
+#[cfg(test)]
+mod node_table_tests {
+    use super::*;
+
+    #[test]
+    fn copies_share_chunks_until_written() {
+        let mut a: NodeTable<u32> = NodeTable::default();
+        assert_eq!(a.get(5), None);
+        a.set(5, 7);
+        a.set(1000, 9);
+        assert_eq!(
+            (a.get(5), a.get(6), a.get(1000)),
+            (Some(&7), Some(&0), Some(&9))
+        );
+        assert_eq!(a.get(300), None);
+        let mut b = a.clone();
+        let shared = |a: &NodeTable<u32>, b: &NodeTable<u32>, i: usize| {
+            Arc::ptr_eq(a.chunks[i].as_ref().unwrap(), b.chunks[i].as_ref().unwrap())
+        };
+        assert!(shared(&a, &b, 0) && shared(&a, &b, 3));
+        *b.get_mut(5).unwrap() = 8;
+        assert_eq!((a.get(5), b.get(5)), (Some(&7), Some(&8)));
+        assert!(!shared(&a, &b, 0) && shared(&a, &b, 3));
+    }
+}
+
 /// Resolved styles of a document.
 #[derive(Debug, Default, Clone)]
 pub struct ComputedStyles {
-    styles: Vec<Option<(u32, ElementStyles)>>,
+    styles: NodeTable<Option<(u32, ElementStyles)>>,
     /// The custom properties of each styled element (inherited by its
     /// children; kept for incremental restyles).
-    custom: Vec<Option<Arc<CustomProperties>>>,
+    custom: NodeTable<Option<Arc<CustomProperties>>>,
     /// The rule maps the styles were resolved with.
     cascade: Option<Arc<CascadeData>>,
     /// The `:has()` compounds matched when the styles were resolved.
@@ -57,14 +126,14 @@ pub struct ComputedStyles {
     root: Option<NodeId>,
     /// Each styled element's tokens among the selectors' references, as
     /// of these styles (see [`crate::dependencies`]).
-    sigs: Vec<Signature>,
+    sigs: NodeTable<Signature>,
     /// The [`Dependencies::stamp`] the signatures were computed with.
     sig_stamp: u64,
     /// Each element's position among its element siblings, counted from
     /// the first and from the last, with its node generation (recorded
     /// when selectors read positions: a removal then restyles only the
     /// siblings whose positions changed).
-    positions: Vec<(u32, [u32; 2])>,
+    positions: NodeTable<Option<(u32, [u32; 2])>>,
     /// Whether `positions` are recorded.
     positions_recorded: bool,
     /// Number of distinct `ComputedValues` allocated for primary styles.
@@ -111,24 +180,14 @@ impl ComputedStyles {
 
     fn insert(&mut self, id: NodeId, styles: ElementStyles, custom: Arc<CustomProperties>) {
         let i = id.index() as usize;
-        if self.styles.len() <= i {
-            self.styles.resize_with(i + 1, || None);
-        }
-        if self.custom.len() <= i {
-            self.custom.resize_with(i + 1, || None);
-        }
-        self.styles[i] = Some((id.generation(), styles));
-        self.custom[i] = Some(custom);
+        self.styles.set(i, Some((id.generation(), styles)));
+        self.custom.set(i, Some(custom));
         self.styled_elements += 1;
     }
 
     /// Records the signature of a styled element.
     fn set_sig(&mut self, id: NodeId, sig: Signature) {
-        let i = id.index() as usize;
-        if self.sigs.len() <= i {
-            self.sigs.resize(i + 1, [0, 0]);
-        }
-        self.sigs[i] = sig;
+        self.sigs.set(id.index() as usize, sig);
     }
 
     /// Records the positions of the element children of `parent`.
@@ -136,19 +195,18 @@ impl ComputedStyles {
         let kids: Vec<NodeId> = dom.element_children(parent).collect();
         let n = kids.len();
         for (i, &k) in kids.iter().enumerate() {
-            let at = k.index() as usize;
-            if self.positions.len() <= at {
-                self.positions.resize(at + 1, (u32::MAX, [0, 0]));
-            }
             let clamp = |v: usize| u32::try_from(v).unwrap_or(u32::MAX);
-            self.positions[at] = (k.generation(), [clamp(i), clamp(n - 1 - i)]);
+            self.positions.set(
+                k.index() as usize,
+                Some((k.generation(), [clamp(i), clamp(n - 1 - i)])),
+            );
         }
     }
 
     /// The position recorded for `id` (see [`ComputedStyles::positions`]).
     fn position(&self, id: NodeId) -> Option<[u32; 2]> {
         match self.positions.get(id.index() as usize)? {
-            (generation, p) if *generation == id.generation() => Some(*p),
+            Some((generation, p)) if *generation == id.generation() => Some(*p),
             _ => None,
         }
     }
@@ -162,12 +220,13 @@ impl ComputedStyles {
     /// Forgets the styles of `id`.
     fn remove(&mut self, id: NodeId) {
         let i = id.index() as usize;
-        if let Some(slot @ Some(_)) = self.styles.get_mut(i) {
-            *slot = None;
+        // (Reads first: writing copies a shared chunk.)
+        if matches!(self.styles.get(i), Some(Some(_))) {
+            self.styles.set(i, None);
             self.styled_elements = self.styled_elements.saturating_sub(1);
         }
-        if let Some(c) = self.custom.get_mut(i) {
-            *c = None;
+        if matches!(self.custom.get(i), Some(Some(_))) {
+            self.custom.set(i, None);
         }
     }
 
