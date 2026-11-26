@@ -137,6 +137,21 @@ struct Inner {
     calls: Vec<Box<[rt::CallSite]>>,
     /// Instructions compiled so far (statistics).
     insns: usize,
+    /// Per-function statistics, kept with `OXJS_JIT_STATS=1` (printed to
+    /// stderr when the JIT is dropped).
+    stats: Option<Vec<FuncStats>>,
+}
+
+/// What `OXJS_JIT_STATS=1` records about one compiled function.
+struct FuncStats {
+    name: String,
+    insns: usize,
+    time: std::time::Duration,
+}
+
+fn stats_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OXJS_JIT_STATS").is_some_and(|v| v == "1"))
 }
 
 impl std::fmt::Debug for Jit {
@@ -162,12 +177,31 @@ pub struct JitStats {
     pub ready: usize,
 }
 
+/// Code blocks with at least this many instructions are compiled without
+/// Cranelift's optimization passes (`opt_level = "none"`). Translation is
+/// about 60 Cranelift instructions per bytecode instruction, and every
+/// instruction is an entry point (the interpreter can resume compiled
+/// code anywhere), so the e-graph pass finds little to improve in a
+/// baseline translation while costing a third of the compile time; on
+/// large functions (Octane regexp's `runBlock*`, 600–1200 instructions,
+/// 50–110 ms each) that only delays the machine code. Small hot functions
+/// (numeric loops) keep the optimizations, which there gain a few percent.
+pub const LARGE_FUNCTION: usize = 256;
+
 fn host_isa() -> Option<OwnedTargetIsa> {
+    host_isa_with(false)
+}
+
+/// The host ISA; `fast`: without optimization passes (see
+/// [`LARGE_FUNCTION`]).
+fn host_isa_with(fast: bool) -> Option<OwnedTargetIsa> {
     if !cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
         return None;
     }
     let mut flags = settings::builder();
-    flags.set("opt_level", "speed").ok()?;
+    flags
+        .set("opt_level", if fast { "none" } else { "speed" })
+        .ok()?;
     flags.set("use_colocated_libcalls", "false").ok()?;
     flags.set("is_pic", "false").ok()?;
     flags
@@ -253,6 +287,7 @@ impl Jit {
                 calls: Vec::new(),
                 layout: None,
                 insns: 0,
+                stats: stats_enabled().then(Vec::new),
             })),
         })
     }
@@ -353,11 +388,19 @@ impl Inner {
                 .map(|o| (*o, std::ptr::from_ref(o) as usize)),
         };
         let index = u32::try_from(self.funcs.len()).ok()?;
+        if let Some(st) = &mut self.stats {
+            st.push(FuncStats {
+                name: code.name.to_rust_string(),
+                insns: code.insns.len(),
+                time: std::time::Duration::ZERO,
+            });
+        }
         let mut job = Box::new(worker::Job {
             src,
             sig,
             data,
             helpers: self.helpers,
+            fast: code.insns.len() >= LARGE_FUNCTION,
             call_conv,
             config,
             index,
@@ -384,6 +427,7 @@ impl Inner {
                 }
             }
         }
+        let start = std::time::Instant::now();
         let func = job.translate(&mut self.fctx)?;
         self.ctx.func = func;
         let Some(Ok(m)) = self.module.as_mut() else {
@@ -395,6 +439,9 @@ impl Inner {
             return None;
         }
         m.module.finalize_definitions().ok()?;
+        if let Some(f) = self.stats.as_mut().and_then(|s| s.last_mut()) {
+            f.time = start.elapsed();
+        }
         self.funcs.push(m.module.get_finalized_function(id));
         self.ids.push(id);
         self.failed.push(false);
@@ -413,6 +460,9 @@ impl Inner {
         while let Ok(done) = self.done_rx.try_recv() {
             self.pending = self.pending.saturating_sub(1);
             let i = done.index as usize;
+            if let Some(f) = self.stats.as_mut().and_then(|s| s.get_mut(i)) {
+                f.time = done.time;
+            }
             let ok = done.code.is_some_and(|(bytes, align)| {
                 m.module
                     .define_function_bytes(self.ids[i], align, &bytes, &[])
@@ -479,9 +529,55 @@ impl JitBackend for Jit {
 
 impl Drop for Jit {
     fn drop(&mut self) {
-        if let Some(Some(Ok(m))) = self.inner.get_mut().take().map(|i| i.module) {
+        let Some(inner) = self.inner.get_mut().take() else {
+            return;
+        };
+        if let Some(st) = &inner.stats {
+            print_stats(st, &inner.failed);
+        }
+        if let Some(Ok(m)) = inner.module {
             rt::free(m.module);
         }
+    }
+}
+
+/// Prints what `OXJS_JIT_STATS=1` recorded: totals, the functions that
+/// took longest and the names compiled more than once (different code
+/// blocks with the same name: per-closure or per-evaluation copies).
+fn print_stats(st: &[FuncStats], failed: &[bool]) {
+    let total: std::time::Duration = st.iter().map(|f| f.time).sum();
+    let insns: usize = st.iter().map(|f| f.insns).sum();
+    eprintln!(
+        "oxjs-jit-stats: {} functions, {} instructions, {} failed, {:.1} ms compiling",
+        st.len(),
+        insns,
+        failed.iter().filter(|&&f| f).count(),
+        total.as_secs_f64() * 1e3
+    );
+    let mut by_time: Vec<&FuncStats> = st.iter().collect();
+    by_time.sort_by_key(|f| std::cmp::Reverse(f.time));
+    for f in by_time.iter().take(10) {
+        eprintln!(
+            "oxjs-jit-stats:   {:8.2} ms {:7} insns  {}",
+            f.time.as_secs_f64() * 1e3,
+            f.insns,
+            f.name
+        );
+    }
+    let mut counts: std::collections::HashMap<&str, (usize, std::time::Duration)> =
+        std::collections::HashMap::new();
+    for f in st {
+        let e = counts.entry(f.name.as_str()).or_default();
+        e.0 += 1;
+        e.1 += f.time;
+    }
+    let mut repeated: Vec<_> = counts.into_iter().filter(|(_, (n, _))| *n > 1).collect();
+    repeated.sort_by_key(|(_, (_, t))| std::cmp::Reverse(*t));
+    for (name, (n, t)) in repeated.iter().take(10) {
+        eprintln!(
+            "oxjs-jit-stats:   compiled {n}x ({:.2} ms): {name}",
+            t.as_secs_f64() * 1e3
+        );
     }
 }
 

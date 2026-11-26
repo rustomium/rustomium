@@ -33,6 +33,8 @@ pub(crate) struct Job {
     pub(crate) sig: Signature,
     pub(crate) data: codegen::Data,
     pub(crate) helpers: Helpers,
+    /// Compile without optimization passes (see [`crate::LARGE_FUNCTION`]).
+    pub(crate) fast: bool,
     pub(crate) call_conv: CallConv,
     pub(crate) config: TargetFrontendConfig,
     /// The JIT's function index.
@@ -64,6 +66,8 @@ impl Job {
 pub(crate) struct Done {
     pub(crate) index: u32,
     pub(crate) code: Option<(Vec<u8>, u64)>,
+    /// Time spent translating and compiling it.
+    pub(crate) time: std::time::Duration,
 }
 
 /// The job queue of the worker threads (`None` if none could start).
@@ -89,14 +93,15 @@ fn start() -> Option<Mutex<Sender<Box<Job>>>> {
     let n = std::thread::available_parallelism().map_or(1, |n| (n.get() / 4).clamp(1, 2));
     let mut started = 0;
     for i in 0..n {
-        let Some(isa) = crate::host_isa() else {
+        let (Some(isa), Some(fast)) = (crate::host_isa_with(false), crate::host_isa_with(true))
+        else {
             break;
         };
         let rx = rx.clone();
         let spawned = std::thread::Builder::new()
             .name(format!("oxide-js-jit-{i}"))
             .stack_size(8 << 20)
-            .spawn(move || work(&isa, &rx));
+            .spawn(move || work(&isa, &fast, &rx));
         if spawned.is_ok() {
             started += 1;
         }
@@ -105,7 +110,7 @@ fn start() -> Option<Mutex<Sender<Box<Job>>>> {
 }
 
 /// A worker thread: compiles jobs until the queue is gone.
-fn work(isa: &OwnedTargetIsa, rx: &Mutex<Receiver<Box<Job>>>) {
+fn work(isa: &OwnedTargetIsa, fast: &OwnedTargetIsa, rx: &Mutex<Receiver<Box<Job>>>) {
     let mut ctx = Context::new();
     let mut fctx = FunctionBuilderContext::new();
     loop {
@@ -119,8 +124,10 @@ fn work(isa: &OwnedTargetIsa, rx: &Mutex<Receiver<Box<Job>>>) {
             }
         };
         ctx.clear();
+        let start = std::time::Instant::now();
         let code = catch_unwind(AssertUnwindSafe(|| {
             ctx.func = job.translate(&mut fctx)?;
+            let isa = if job.fast { fast } else { isa };
             match ctx.compile(&**isa, &mut ControlPlane::default()) {
                 Ok(cc) if cc.buffer.relocs().is_empty() => Some((
                     cc.code_buffer().to_vec(),
@@ -139,6 +146,7 @@ fn work(isa: &OwnedTargetIsa, rx: &Mutex<Receiver<Box<Job>>>) {
         let _ = job.reply.send(Done {
             index: job.index,
             code,
+            time: start.elapsed(),
         });
     }
 }

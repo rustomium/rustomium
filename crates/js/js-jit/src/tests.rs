@@ -540,6 +540,38 @@ fn background_compilation_installs_code() {
 }
 
 #[test]
+fn large_functions_compile_without_optimizations() {
+    // A function past `LARGE_FUNCTION` instructions is compiled in the
+    // background without Cranelift's optimization passes: same results.
+    let mut body = String::new();
+    for k in 0..60 {
+        body.push_str(&format!(
+            "s = (s + o.a[i % 3] * {k} + g(i, {k})) | 0; if (s & {k}) {{ t += o.b; }} "
+        ));
+    }
+    let src = format!(
+        "function g(x, y) {{ return x ^ y; }} var o = {{ a: [1, 2, 3], b: 'x' }};          function big(n) {{ var s = 0, t = ''; for (var i = 0; i < n; i++) {{ {body} }} return s + t.length; }}          var r = 0; for (var j = 0; j < 30; j++) r = (r + big(50)) | 0; r"
+    );
+    let expected = eval(&mut new_vm(), &src);
+    let (mut vm, jit) = jit_vm(5);
+    jit.set_background(true);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        assert_eq!(eval(&mut vm, &src), expected);
+        let st = jit.stats();
+        if st.ready == st.functions && st.instructions >= crate::LARGE_FUNCTION {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "background compilation never finished"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(eval(&mut vm, &src), expected);
+}
+
+#[test]
 fn uncompiled_callees_run_nested() {
     // Callees that stay interpreted (`with` makes their names dynamic) and
     // getters, called from compiled code: results, exceptions and `this`

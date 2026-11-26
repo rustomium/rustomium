@@ -104,6 +104,15 @@ iteration; see the README's testbench section for the comparison with Chrome).
   33.8 → 24.4 ms per iteration.
 - `JsStr::to_rust_string` narrows runs of ASCII 16 code units at a time (new
   `string::utf16_to_string_lossy`); it converts the source of every `eval` and `new Function`.
+- Baseline JIT compile cost: code blocks of at least `oxide_js_jit::LARGE_FUNCTION` (256)
+  instructions are compiled in the background without Cranelift's optimization passes
+  (`opt_level = "none"`); translation emits about 60 Cranelift instructions per bytecode
+  instruction and the e-graph pass took a third of the compile time while gaining nothing
+  measurable on such functions. Smaller (hot loop) functions keep `speed`. Octane regexp, whose
+  nine `runBlock*` functions (560–1150 instructions) took 45–110 ms each: total process CPU
+  2.03 → 1.88 s for 10 iterations, main thread unchanged. `OXJS_JIT_STATS=1` prints, when the
+  JIT is dropped, the number of compiled functions, instructions, failures, total compile time,
+  the slowest functions and names compiled more than once.
 
 ### Page-load script time
 
