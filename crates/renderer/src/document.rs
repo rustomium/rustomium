@@ -1108,6 +1108,8 @@ impl Document {
         let mut title = None;
         let mut seen_now = Vec::new();
         let mut style_elements = 0;
+        // HTML `img` elements met walking the documents.
+        let mut images = 0;
         let frame_docs: Vec<NodeId> = self.frame_docs().into_iter().map(|(_, d)| d).collect();
         {
             let Some((dom, document)) = self.dom() else {
@@ -1172,6 +1174,7 @@ impl Document {
                         }
                     }
                     "img" => {
+                        images += 1;
                         let selected = select_image(dom, n, &media).map(|mut sel| {
                             // Frame documents resolve against their own base.
                             if dom.node_document(n) != document
@@ -1226,8 +1229,10 @@ impl Document {
             }
             // `<img>` elements that are not in the document still load
             // their image (`new Image()` preloading, HTML "update the image
-            // data"), so their `load` / `error` events fire.
-            for n in dom.all_nodes() {
+            // data"), so their `load` / `error` events fire. Visiting every
+            // node of the arena is skipped when all its images were met.
+            let disconnected = dom.html_image_count() > images;
+            for n in disconnected.then(|| dom.all_nodes()).into_iter().flatten() {
                 let Some(e) = dom.element(n) else { continue };
                 if e.namespace != Some(Namespace::Html)
                     || &*e.local_name != "img"

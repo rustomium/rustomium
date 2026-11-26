@@ -307,10 +307,11 @@ struct Renderer {
     /// The page is hidden ([`ToRenderer::SetHidden`]): no frames, no
     /// animation frames, throttled timers.
     hidden: bool,
-    /// While hidden: the document generation and DOM version subresource
-    /// discovery last ran for (it walks the whole DOM, and nothing renders
-    /// to clear `dirty` meanwhile).
-    discovered: Option<(u64, u64)>,
+    /// The document generation, DOM version and tree kind (scripted or
+    /// not) subresource discovery last ran for: it walks the whole DOM, and
+    /// runs again only after a change (the renderer calls it several times
+    /// per update, and while hidden nothing renders to clear `dirty`).
+    discovered: Option<(u64, u64, bool)>,
     /// When to give back memory next (see [`Renderer::trim_memory`]), and
     /// whether that trim is a full one (after loading, when hidden).
     trim_at: Option<Instant>,
@@ -1983,16 +1984,16 @@ impl Renderer {
     /// Starts fetches for new subresources and reports title changes.
     fn discover(&mut self) {
         let viewport = self.viewport;
-        let hidden = self.hidden;
         let Some(doc) = self.doc.as_mut() else { return };
-        // Hidden pages do not render, so `dirty` stays set: discover only
-        // after DOM changes.
-        let seen = (doc.generation, doc.dom_version().unwrap_or(0));
-        let fresh = !hidden || self.discovered != Some(seen);
-        if doc.dirty && fresh {
-            if hidden {
-                self.discovered = Some(seen);
-            }
+        // Discover only after DOM changes (a resize or showing the page
+        // resets `discovered`).
+        let seen = (
+            doc.generation,
+            doc.dom_version().unwrap_or(0),
+            doc.has_page(),
+        );
+        if doc.dirty && self.discovered != Some(seen) {
+            self.discovered = Some(seen);
             let generation = doc.loads;
             for r in doc.discover(viewport) {
                 self.loader
