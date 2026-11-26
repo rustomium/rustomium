@@ -12,8 +12,8 @@
 //!
 //! # Design
 //!
-//! - **Size classes** (`class.rs`): 104 classes from 16 bytes to 512 KiB,
-//!   eight per power of two above 128 bytes.
+//! - **Size classes** (`class.rs`): 76 classes from 16 bytes to 512 KiB,
+//!   eight per power of two from 128 bytes to 4 KiB, four above.
 //! - **Segments and pages** (`meta.rs`): 4 MiB-aligned segments from the OS
 //!   (`os.rs`: `VirtualAlloc` / `mmap`), split into 64 KiB pages (classes up
 //!   to 4 KiB), 512 KiB pages (up to 32 KiB) or one page per segment (up to
@@ -88,8 +88,14 @@ pub struct Stats {
     /// Committed bytes of segment pages for small (up to 4 KiB), medium (up
     /// to 32 KiB) and large (up to 512 KiB) blocks, in use or free.
     pub committed: [usize; 3],
+    /// The highest total of `committed` so far.
+    pub committed_peak: usize,
+    /// Bytes mapped for live huge blocks.
+    pub huge_live: usize,
     /// Bytes of freed huge blocks kept for reuse.
     pub huge_cached: usize,
+    /// Thread heaps created (heaps of exited threads are reused).
+    pub heaps: usize,
 }
 
 /// Current [`Stats`] (a few atomic loads and a lock).
@@ -100,7 +106,10 @@ pub fn stats() -> Stats {
         mapped: os::mapped(),
         segments: meta::SEGMENTS.load(Relaxed),
         committed: [c[0].load(Relaxed), c[1].load(Relaxed), c[3].load(Relaxed)],
+        committed_peak: meta::COMMITTED_PEAK.load(Relaxed),
+        huge_live: huge::LIVE.load(Relaxed),
         huge_cached: huge::cached(),
+        heaps: meta::HEAPS.load(Relaxed),
     }
 }
 

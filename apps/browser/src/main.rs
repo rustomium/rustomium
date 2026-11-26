@@ -36,6 +36,33 @@ use rustomium_ui::{ScreenshotOptions, Theme, render_screenshot};
 #[global_allocator]
 static GLOBAL: rustomium_alloc::RustomiumAlloc = rustomium_alloc::RustomiumAlloc;
 
+/// With `RUSTOMIUM_ALLOC_STATS=<ms>`, every process prints the allocator's
+/// statistics to stderr every `<ms>` milliseconds (a diagnostic).
+#[cfg(feature = "custom-alloc")]
+fn alloc_stats() {
+    let Some(ms) = std::env::var("RUSTOMIUM_ALLOC_STATS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    else {
+        return;
+    };
+    let kind = std::env::args()
+        .find_map(|a| a.strip_prefix("--process-type=").map(str::to_owned))
+        .unwrap_or_else(|| "browser".to_owned());
+    let pid = std::process::id();
+    let _ = std::thread::Builder::new()
+        .name("alloc-stats".into())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_millis(ms.max(100)));
+                eprintln!(
+                    "rustomium-alloc-stats {pid} {kind} {:?}",
+                    rustomium_alloc::stats()
+                );
+            }
+        });
+}
+
 const USAGE: &str = "\
 usage: rustomium [options] [url]
 
@@ -263,6 +290,8 @@ fn parse_num<T: std::str::FromStr>(s: &str, name: &str) -> Result<T, String> {
 
 fn main() -> ExitCode {
     let start = Instant::now();
+    #[cfg(feature = "custom-alloc")]
+    alloc_stats();
     // Traces name threads by their OS ids.
     rustomium_base::trace::set_thread_id_source(rustomium_ipc::os::current_thread_id);
     let raw: Vec<String> = std::env::args().skip(1).collect();

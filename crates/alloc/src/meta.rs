@@ -55,8 +55,13 @@ const SMALL_PAGE_SHIFT: u32 = 16;
 const MEDIUM_PAGE_SHIFT: u32 = 19;
 const LARGE_PAGE_SHIFT: u32 = SEG_SHIFT;
 
-/// log2 of the unit in which page areas are committed and decommitted.
-const COMMIT_SHIFT: u32 = 14;
+/// log2 of the unit in which page areas are committed and decommitted
+/// (the OS page size; fine enough to decommit nearly all of a free large
+/// block).
+const COMMIT_SHIFT: u32 = 12;
+/// Carving commits ahead to a multiple of this, so fresh pages do not cost
+/// a system call per 4 KiB.
+const COMMIT_AHEAD: usize = 16 << 10;
 /// Commit units per segment.
 const COMMIT_UNITS: usize = SEG_SIZE >> COMMIT_SHIFT;
 
@@ -105,8 +110,13 @@ pub(crate) struct Page {
     // --- Owner only.
     /// Local free list (linked through the blocks' first word).
     free: Cell<*mut u8>,
-    /// Blocks allocated and not freed (blocks on `thread_free` count as used).
-    used: Cell<u32>,
+    /// Blocks allocated and not freed (blocks on `thread_free` count as
+    /// used). Written by the owner only (plain loads and stores); other
+    /// threads read it to guess whether their frees emptied the page.
+    used: AtomicU32,
+    /// Blocks pushed onto `thread_free` and not yet collected (approximate:
+    /// a hint for other threads, see `push_remote`).
+    remote_pending: AtomicU32,
     /// Blocks carved from the area so far.
     capacity: Cell<u32>,
     /// Blocks that fit in the area.
@@ -161,7 +171,8 @@ unsafe impl Sync for Page {}
 // SAFETY: as for `Page`.
 unsafe impl Sync for Segment {}
 // SAFETY: as for `Page`: a heap's `Cell`s are used by its thread only (the
-// global heap's under its lock); other threads only set `remote_full`.
+// global heap's under its lock); other threads only set `remote_full` and
+// `purge_wanted`.
 unsafe impl Sync for Heap {}
 
 /// The `kind` byte of the segment or huge mapping at `base`.
@@ -223,7 +234,7 @@ impl Page {
     /// Blocks in use (allocated, not freed or freed remotely and not yet
     /// collected).
     pub(crate) fn used(&self) -> u32 {
-        self.used.get()
+        self.used.load(Relaxed)
     }
 
     pub(crate) fn start(&self) -> usize {
@@ -265,7 +276,7 @@ impl Page {
             }
         }
         self.free.set(next);
-        self.used.set(self.used.get() + 1);
+        self.used.store(self.used.load(Relaxed) + 1, Relaxed);
         checks::on_alloc(self, b);
         Some(b)
     }
@@ -311,7 +322,7 @@ impl Page {
         // the link.
         unsafe { b.as_ptr().cast::<*mut u8>().write(self.free.get()) };
         self.free.set(b.as_ptr());
-        self.used.set(self.used.get() - 1);
+        self.used.store(self.used.load(Relaxed) - 1, Relaxed);
     }
 
     /// Pushes a block freed by a thread that does not own the page.
@@ -338,13 +349,25 @@ impl Page {
         // A page in its heap's full list is not looked at until the heap is
         // told (the owner sets `in_full` before re-checking `thread_free`,
         // both SeqCst, so either it sees this block or we see the flag).
-        if self.in_full.load(SeqCst) {
+        let full = self.in_full.load(SeqCst);
+        // When (as far as we can tell) other threads have now freed every
+        // block of the page, ask the owner to purge, so the page goes back
+        // to the OS soon even if the owner rarely allocates.
+        let pending = self.remote_pending.fetch_add(1, Relaxed).wrapping_add(1);
+        let emptied = pending >= self.used.load(Relaxed);
+        if full || emptied {
             let heap = self.heap.load(Acquire);
             if !heap.is_null() {
                 // SAFETY: heaps are never freed (they are pooled), so even a
                 // stale pointer refers to a valid heap; a spurious flag only
-                // costs that heap a scan.
-                unsafe { (*heap).remote_full.store(true, Release) };
+                // costs that heap a scan or a purge.
+                let heap = unsafe { &*heap };
+                if full {
+                    heap.remote_full.store(true, Release);
+                }
+                if emptied {
+                    heap.purge_wanted.store(true, Relaxed);
+                }
             }
         }
     }
@@ -369,7 +392,8 @@ impl Page {
             }
             n += 1;
         }
-        self.used.set(self.used.get() - n);
+        self.remote_pending.fetch_sub(n, Relaxed);
+        self.used.store(self.used.load(Relaxed) - n, Relaxed);
     }
 
     /// Carves up to [`EXTEND_BYTES`] of not yet used area into the free list,
@@ -384,11 +408,10 @@ impl Page {
             return false;
         }
         let first = self.start() + cap as usize * bs;
-        if self
-            .segment()
-            .commit_range(first, first + n as usize * bs)
-            .is_none()
-        {
+        let end = (first + n as usize * bs)
+            .next_multiple_of(COMMIT_AHEAD)
+            .min(self.area().1);
+        if self.segment().commit_range(first, end).is_none() {
             return false;
         }
         for i in 0..n as usize {
@@ -428,7 +451,8 @@ impl Page {
         self.class.set(class as u8);
         self.reserved.set((area / bs) as u32);
         self.capacity.set(0);
-        self.used.set(0);
+        self.used.store(0, Relaxed);
+        self.remote_pending.store(0, Relaxed);
         self.free.set(null_mut());
         self.purged.set(false);
         self.next.set(None);
@@ -503,6 +527,8 @@ impl Segment {
         let counter = &COMMITTED[usize::from(self.kind()).clamp(1, 4) - 1];
         if on {
             counter.fetch_add(changed << COMMIT_SHIFT, Relaxed);
+            let total: usize = COMMITTED.iter().map(|c| c.load(Relaxed)).sum();
+            COMMITTED_PEAK.fetch_max(total, Relaxed);
         } else {
             counter.fetch_sub(changed << COMMIT_SHIFT, Relaxed);
         }
@@ -720,6 +746,10 @@ pub(crate) fn release_segment(seg: &'static Segment) {
     lock(&CACHE).push(seg);
 }
 
+/// The highest sum of [`COMMITTED`] so far.
+pub(crate) static COMMITTED_PEAK: AtomicUsize = AtomicUsize::new(0);
+/// Heaps created.
+pub(crate) static HEAPS: AtomicUsize = AtomicUsize::new(0);
 /// Segments mapped (they are never unmapped).
 pub(crate) static SEGMENTS: AtomicUsize = AtomicUsize::new(0);
 /// Committed bytes of segment page areas (headers not included), by kind:
@@ -758,6 +788,7 @@ pub(crate) fn new_heap() -> Option<&'static Heap> {
         at = p;
     }
     c.0 = at + size;
+    HEAPS.fetch_add(1, Relaxed);
     let p = at as *mut Heap;
     // SAFETY: `p` is aligned, inside a mapping of ours that is never
     // unmapped, and no other heap uses these bytes (the bump pointer moved

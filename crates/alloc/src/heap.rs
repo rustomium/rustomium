@@ -132,6 +132,13 @@ pub(crate) struct Heap {
     full: PageList,
     /// Set by other threads that freed into a page of the full list.
     pub(crate) remote_full: AtomicBool,
+    /// Set by other threads whose frees emptied a page of this heap, and by
+    /// `trim()`: purge at the next opportunity.
+    pub(crate) purge_wanted: AtomicBool,
+    /// Link of the list of all heaps (`ALL`): written once, under that
+    /// list's lock, before the heap is published, then only read (by any
+    /// thread).
+    all_next: Cell<Option<&'static Heap>>,
     /// Owned segments with free pages: `[0]` small, `[1]` medium, `[2]`
     /// large.
     avail: [SegList; 3],
@@ -168,6 +175,8 @@ impl Heap {
             bins: [const { PageList::new() }; CLASSES],
             full: PageList::new(),
             remote_full: AtomicBool::new(false),
+            purge_wanted: AtomicBool::new(false),
+            all_next: Cell::new(None),
             avail: [const { SegList::new() }; 3],
             seg_full: SegList::new(),
             pool_next: Cell::new(None),
@@ -306,7 +315,9 @@ impl Heap {
             self.bins[page.class()].remove(page);
             self.free_page(page);
             self.maybe_purge();
-        } else if page.block_size() > class::MAX_MEDIUM_PAGE_BLOCK {
+        } else if page.block_size() > class::MAX_MEDIUM_PAGE_BLOCK
+            || self.purge_wanted.load(Relaxed)
+        {
             self.maybe_purge();
         }
     }
@@ -338,8 +349,12 @@ impl Heap {
     /// heap is being walked (purging frees pages).
     fn maybe_purge(&'static self) {
         let now = meta::ticks();
-        if now.wrapping_sub(self.last_purge.get()) < PURGE_DELAY {
+        let wanted = self.purge_wanted.load(Relaxed);
+        if !wanted && now.wrapping_sub(self.last_purge.get()) < PURGE_DELAY {
             return;
+        }
+        if wanted {
+            self.purge_wanted.store(false, Relaxed);
         }
         self.purge(now);
     }
@@ -353,7 +368,7 @@ impl Heap {
         // again).
         self.rescue_full();
         for (c, bin) in self.bins.iter().enumerate() {
-            let large = class::block_size(c) > class::MAX_MEDIUM_PAGE_BLOCK;
+            let large = class::block_size(c) >= 16 << 10;
             let mut cur = bin.head.get();
             while let Some(page) = cur {
                 cur = page.next.get();
@@ -365,7 +380,7 @@ impl Heap {
                     bin.remove(page);
                     self.free_page(page);
                 } else if large {
-                    // Free blocks of large classes give back their insides.
+                    // Free blocks of 16 KiB and more give back their insides.
                     page.purge_free_blocks();
                 }
             }
@@ -482,6 +497,10 @@ impl Drop for ThreadExit {
     }
 }
 
+/// Every heap ever created (linked through `all_next`; heaps are never
+/// freed).
+static ALL: Mutex<Option<&'static Heap>> = Mutex::new(None);
+
 /// Heaps of exited threads, for reuse.
 static POOL: Mutex<Option<&'static Heap>> = Mutex::new(None);
 
@@ -532,7 +551,13 @@ fn init() -> Option<&'static Heap> {
         }
         heap
     };
-    let heap = pooled.or_else(meta::new_heap);
+    let heap = pooled.or_else(|| {
+        let heap = meta::new_heap()?;
+        let mut all = lock(&ALL);
+        heap.all_next.set(*all);
+        *all = Some(heap);
+        Some(heap)
+    });
     STATE.set(heap.map_or(State::Dead, State::Active));
     heap
 }
@@ -540,7 +565,15 @@ fn init() -> Option<&'static Heap> {
 /// Returns the free memory of the current thread's heap and of the global
 /// heap to the OS now.
 pub(crate) fn trim() {
+    // Other threads' heaps are theirs alone: ask them to purge at their next
+    // allocation or free.
+    let mut cur = *lock(&ALL);
+    while let Some(heap) = cur {
+        heap.purge_wanted.store(true, Relaxed);
+        cur = heap.all_next.get();
+    }
     if let Some(heap) = current_if_any() {
+        heap.purge_wanted.store(false, Relaxed);
         heap.purge(meta::ticks());
     }
     let _guard = lock(&GLOBAL_LOCK);

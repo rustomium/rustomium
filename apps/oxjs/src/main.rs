@@ -29,7 +29,13 @@ fn main() -> ExitCode {
     let handle = std::thread::Builder::new()
         .stack_size(STACK_SIZE)
         .spawn(move || run(&args));
-    match handle.map(|h| h.join()) {
+    let result = handle.map(|h| h.join());
+    // With `RUSTOMIUM_ALLOC_STATS` set, the allocator's statistics at exit.
+    #[cfg(feature = "custom-alloc")]
+    if std::env::var_os("RUSTOMIUM_ALLOC_STATS").is_some() {
+        eprintln!("rustomium-alloc-stats {:?}", rustomium_alloc::stats());
+    }
+    match result {
         Ok(Ok(code)) => code,
         _ => {
             eprintln!("oxjs: internal error");

@@ -218,3 +218,64 @@ fn strings_and_formatting() {
     let joined = words.join(" ");
     assert_eq!(joined.split(' ').count(), 20_000);
 }
+
+#[test]
+fn trim_races_thread_churn() {
+    // `trim()` in a loop while short-lived threads allocate, free blocks of
+    // each other (and of exited threads) and exit; every block keeps its
+    // contents.
+    use std::sync::atomic::AtomicBool;
+    let stop = Arc::new(AtomicBool::new(false));
+    let trimmer = {
+        let stop = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            let mut n = 0u32;
+            while !stop.load(Ordering::Relaxed) {
+                rustomium_alloc::trim();
+                n += 1;
+                let v = filled(20_000 + (n as usize % 50_000), n as u8);
+                verify(&v, n as u8);
+            }
+            n
+        })
+    };
+    type Shared = Mutex<Vec<(Vec<u8>, u8)>>;
+    let shared: Arc<Shared> = Arc::new(Mutex::new(Vec::new()));
+    for wave in 0..30u32 {
+        let handles: Vec<_> = (0..8u32)
+            .map(|t| {
+                let shared = Arc::clone(&shared);
+                std::thread::spawn(move || {
+                    let mut rng = Rng(u64::from(wave * 31 + t + 7));
+                    let mut mine = Vec::new();
+                    for i in 0..400u32 {
+                        let len = rng.below(if i % 7 == 0 { 300_000 } else { 3000 }) as usize;
+                        let seed = (i ^ t) as u8;
+                        mine.push((filled(len, seed), seed));
+                        if i % 3 == 0 {
+                            let (v, s) = mine.swap_remove(rng.below(mine.len() as u64) as usize);
+                            verify(&v, s);
+                        }
+                        if i % 50 == 0 {
+                            rustomium_alloc::trim();
+                        }
+                    }
+                    let mut s = shared.lock().unwrap();
+                    let n = s.len() / 2;
+                    for (v, seed) in s.drain(..n) {
+                        verify(&v, seed);
+                    }
+                    s.extend(mine.drain(..mine.len() / 2));
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    assert!(trimmer.join().unwrap() > 0);
+    for (v, seed) in shared.lock().unwrap().drain(..) {
+        verify(&v, seed);
+    }
+}

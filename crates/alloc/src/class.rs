@@ -1,14 +1,19 @@
-//! Size classes: 104 block sizes from 16 bytes to 512 KiB.
+//! Size classes: 76 block sizes from 16 bytes to 512 KiB.
 //!
-//! Classes 0-7 step by 16 bytes (16..=128); above that every power of two
-//! is split into eight classes (144, 160, ..., 256, 288, 320, ...), so a
-//! block wastes at most an eighth of its size (about 6% on average). Every block
-//! size is a multiple of 16, so every block is 16-byte aligned.
+//! Classes 0-7 step by 16 bytes (16..=128). Up to 4 KiB, where most blocks
+//! are, every power of two is split into eight classes (144, 160, ..., 256,
+//! 288, ...: a block wastes at most an eighth of its size, about 6% on
+//! average); above, into four (5120, 6144, 7168, 8192, 10240, ...: at most
+//! a quarter), so fewer half-used pages of rarely used sizes stay around.
+//! Every block size is a multiple of 16, so every block is 16-byte aligned.
 
 #![forbid(unsafe_code)]
 
 /// Number of size classes.
-pub(crate) const CLASSES: usize = 104;
+pub(crate) const CLASSES: usize = 76;
+
+/// The first class with four classes per power of two (blocks over 4 KiB).
+const COARSE: usize = 48;
 
 /// The largest block size (class `CLASSES - 1`).
 pub(crate) const MAX_SIZE: usize = 512 << 10;
@@ -29,10 +34,14 @@ pub(crate) const MAX_MEDIUM_PAGE_BLOCK: usize = 32 << 10;
 pub(crate) const fn block_size(c: usize) -> usize {
     if c < 8 {
         16 * (c + 1)
-    } else {
+    } else if c < COARSE {
         let b = 7 + (c - 8) / 8;
         let k = (c - 8) % 8 + 1;
         (1 << b) + k * (1 << (b - 3))
+    } else {
+        let b = 12 + (c - COARSE) / 4;
+        let k = (c - COARSE) % 4 + 1;
+        (1 << b) + k * (1 << (b - 2))
     }
 }
 
@@ -45,9 +54,13 @@ pub(crate) fn class_of(size: usize) -> usize {
     } else {
         // size is in (2^b, 2^(b+1)], b >= 7.
         let b = (usize::BITS - 1 - (size - 1).leading_zeros()) as usize;
-        let step = 1 << (b - 3);
-        let k = (size - (1 << b)).div_ceil(step);
-        8 + (b - 7) * 8 + k - 1
+        if b < 12 {
+            let k = (size - (1 << b)).div_ceil(1 << (b - 3));
+            8 + (b - 7) * 8 + k - 1
+        } else {
+            let k = (size - (1 << b)).div_ceil(1 << (b - 2));
+            COARSE + (b - 12) * 4 + k - 1
+        }
     }
 }
 

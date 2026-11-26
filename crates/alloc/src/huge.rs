@@ -25,9 +25,9 @@ use crate::{checks, fatal, os};
 pub(crate) const MAX_ALIGN: usize = 1 << 20;
 
 /// Largest mapping the cache keeps.
-const CACHE_MAX_ENTRY: usize = 2 << 20;
+const CACHE_MAX_ENTRY: usize = 1 << 20;
 /// Bytes the cache keeps at most.
-const CACHE_MAX_TOTAL: usize = 4 << 20;
+const CACHE_MAX_TOTAL: usize = 2 << 20;
 /// Entries of the cache.
 const CACHE_ENTRIES: usize = 8;
 
@@ -55,6 +55,9 @@ static CACHE: Mutex<Cache> = Mutex::new(Cache {
     count: 0,
     total: 0,
 });
+
+/// Bytes mapped for live huge blocks.
+pub(crate) static LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Bytes in the cache.
 pub(crate) fn cached() -> usize {
@@ -143,6 +146,7 @@ pub(crate) fn alloc(size: usize, align: usize) -> Option<(NonNull<u8>, bool)> {
         .checked_add(size)?
         .checked_next_multiple_of(os::GRANULARITY)?;
     let (base, len, zeroed) = get(len, align)?;
+    LIVE.fetch_add(len, std::sync::atomic::Ordering::Relaxed);
     let header = base as *mut Header;
     // SAFETY: `base` starts a mapping of `len >= offset + size` bytes that
     // we now own exclusively; the header fits before the block.
@@ -196,6 +200,7 @@ pub(crate) unsafe fn free(p: *mut u8, size: usize, align: usize) {
         let h = header(p, align);
         checks::check_huge_guard(p, size, (*h).len - (*h).offset);
         (*h).kind = KIND_FREED;
+        LIVE.fetch_sub((*h).len, std::sync::atomic::Ordering::Relaxed);
         put(h as usize, (*h).len);
     }
 }
