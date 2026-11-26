@@ -119,7 +119,10 @@ pub struct MatchingContext<'a> {
     pub quirks: bool,
     /// Dynamic state.
     pub state: &'a dyn ElementStateProvider,
-    nth_cache: RefCell<Vec<Option<NthInfo>>>,
+    /// Sibling positions by node index (a map, not a table: a context is
+    /// often made for a single query, and a table would be as long as the
+    /// highest node index of the whole arena).
+    nth_cache: RefCell<FxHashMap<u32, NthInfo>>,
     has_cache: RefCell<FxHashMap<(usize, NodeId), bool>>,
     /// "Some descendant matches the compound", per relative selector
     /// (by address) and node index: 0 unknown, 1 no, 2 yes.
@@ -213,7 +216,7 @@ impl<'a> MatchingContext<'a> {
             dom,
             quirks,
             state,
-            nth_cache: RefCell::new(Vec::new()),
+            nth_cache: RefCell::new(FxHashMap::default()),
             has_cache: RefCell::new(FxHashMap::default()),
             has_subtree: RefCell::new(FxHashMap::default()),
             has_budget: Cell::new(HAS_BUDGET),
@@ -609,8 +612,7 @@ impl<'a> MatchingContext<'a> {
     }
 
     fn nth_info(&self, el: NodeId) -> NthInfo {
-        let idx = el.index() as usize;
-        if let Some(Some(info)) = self.nth_cache.borrow().get(idx) {
+        if let Some(info) = self.nth_cache.borrow().get(&el.index()) {
             return *info;
         }
         // Fill the cache for all element siblings at once.
@@ -650,17 +652,10 @@ impl<'a> MatchingContext<'a> {
             info.type_last_index = total - info.type_index + 1;
         }
         let mut cache = self.nth_cache.borrow_mut();
-        let max = children
-            .iter()
-            .map(|c| c.index() as usize)
-            .max()
-            .unwrap_or(0);
-        if cache.len() <= max {
-            cache.resize(max + 1, None);
-        }
+        cache.reserve(children.len());
         let mut result = NthInfo::default();
         for (info, &c) in infos.iter().zip(&children) {
-            cache[c.index() as usize] = Some(*info);
+            cache.insert(c.index(), *info);
             if c == el {
                 result = *info;
             }
