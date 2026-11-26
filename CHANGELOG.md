@@ -82,6 +82,11 @@ libraries have their own changelogs and versions.
   splay, delta-blue 3–7% faster, cdjs and hash-map 1–2% slower
   (within noise); a loop allocating 3M five-property objects 1.7×
   faster.
+  Programs whose objects outlive a small nursery only briefly get a
+  larger one once full collections find most promoted objects dead (cdjs:
+  half as many collections), and full collections free dead objects in
+  batches so that their cache misses overlap (splay: full-collection
+  sweeps about 10% shorter).
 - Less work per restyle and per collection: incremental restyles copy
   only the chunks of the style tables they change (the tables were copied
   whole), frame documents are no longer restyled from scratch when only
