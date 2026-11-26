@@ -106,6 +106,9 @@ libraries have their own changelogs and versions.
   when first called. In oxjs: SunSpider regex-dna 3.5×, Octane regexp and
   coffeescript-wtb 1.35×, JetStream's first- and multi-inspector-code-load
   1.4× faster.
+- The baseline JIT compiles very large functions without Cranelift's
+  optimization passes, cutting background compile time (Octane regexp:
+  7% less CPU in total); `OXJS_JIT_STATS=1` reports what the JIT compiled.
 - **Scripts that create many errors or slice long strings are much
   faster** (oxide-js): `Error.captureStackTrace` no longer formats the
   stack text until something reads it (the JetStream chai test: one
