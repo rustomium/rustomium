@@ -16,5 +16,6 @@ oxide-js = { workspace = true, features = ["intl", "temporal", "jit", "wasm"] }
 rustomium-alloc = { workspace = true, optional = true }
 
 [features]
+default = ["custom-alloc"]
 # rustOmium's own global allocator (crates/alloc) instead of the system's.
 custom-alloc = ["dep:rustomium-alloc"]

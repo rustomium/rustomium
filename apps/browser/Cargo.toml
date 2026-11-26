@@ -46,7 +46,7 @@ oxide-js = { workspace = true, features = ["intl", "temporal"] }
 rustomium-alloc = { workspace = true, optional = true }
 
 [features]
-default = ["media"]
+default = ["media", "custom-alloc"]
 # rustOmium's own global allocator (crates/alloc) instead of the system's,
 # in every process (the browser, renderers, the network service, media).
 custom-alloc = ["dep:rustomium-alloc"]

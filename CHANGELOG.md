@@ -7,9 +7,10 @@ libraries have their own changelogs and versions.
 
 ### Added
 
-- **Our own memory allocator** (`rustomium-alloc`, `crates/alloc`), off by default: the
-  Cargo feature `custom-alloc` of `rustomium`, `oxjs` and `xtask` makes it the global
-  allocator in place of the system heap. Thread-local heaps with 76 size classes up to
+- **Our own memory allocator** (`rustomium-alloc`, `crates/alloc`) is the global
+  allocator of `rustomium` (every process) and `oxjs` in place of the system heap: the
+  Cargo feature `custom-alloc`, on by default there and opt-in for `xtask`; build with
+  `--no-default-features` to go back to the system allocator. Thread-local heaps with 76 size classes up to
   512 KiB in pages of 4 MiB OS segments, lock-free frees from other threads, memory
   committed in 4 KiB steps as needed and handed back to the OS when pages and large
   blocks are free (and by `rustomium_alloc::trim()`, which the renderer calls after its
