@@ -137,6 +137,13 @@ impl GcMarker<'_> {
     pub fn external(&mut self, id: u64) {
         self.tracer.external(id);
     }
+
+    /// Reports `units` of tracing work done by the embedder (for example
+    /// one per external object visited). Minor collections with much such
+    /// work get a larger nursery, so that it is done less often.
+    pub fn add_work(&mut self, units: usize) {
+        self.tracer.add_work(units);
+    }
 }
 
 /// Embedder hooks into garbage collection (installed in [`Vm::gc_hooks`]).

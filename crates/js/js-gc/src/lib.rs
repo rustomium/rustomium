@@ -202,6 +202,8 @@ pub struct Tracer {
     weak: Vec<Handle>,
     /// Verification passes: stale handles that were marked.
     stale: Option<Vec<Handle>>,
+    /// Marks, external references and [`Tracer::add_work`] units so far.
+    work: usize,
 }
 
 impl Default for Tracer {
@@ -216,6 +218,7 @@ impl Default for Tracer {
             current: NO_CELL,
             weak: Vec::new(),
             stale: None,
+            work: 0,
         }
     }
 }
@@ -229,6 +232,7 @@ impl Tracer {
     /// [`Collection::take_externals`] and marks whatever they keep alive,
     /// iterating to a fix-point (see the crate docs).
     pub fn external(&mut self, id: u64) {
+        self.work = self.work.wrapping_add(1);
         self.externals.push(id);
     }
 
@@ -263,6 +267,15 @@ impl Tracer {
         }
     }
 
+    /// Reports `units` of tracing work done outside this tracer (for
+    /// example one per embedder object visited while tracing external
+    /// references). The work of minor collections that does not come from
+    /// tracing young cells sizes the adaptive nursery (see
+    /// [`Heap::set_nursery`]).
+    pub fn add_work(&mut self, units: usize) {
+        self.work = self.work.saturating_add(units);
+    }
+
     /// Whether this is a minor collection (old cells are not traced).
     pub fn is_minor(&self) -> bool {
         self.done & OLD != 0
@@ -274,6 +287,7 @@ impl Tracer {
     /// handle it should have dropped).
     #[inline]
     pub fn mark(&mut self, handle: Handle) {
+        self.work = self.work.wrapping_add(1);
         if let Some(f) = self.flags.get_mut(handle.index as usize)
             && *f & self.done == 0
         {
@@ -395,6 +409,8 @@ pub struct Heap<T> {
     /// Generational: the last collection promoted most young cells, so the
     /// next one is full (see [`Collection::finish`]).
     full_pacing: bool,
+    /// Generational: the root work of the last minor collection.
+    minor_work: usize,
     generational: bool,
     stress: bool,
     limit: Option<usize>,
@@ -435,8 +451,19 @@ impl std::error::Error for HeapLimitExceeded {}
 /// Allocations before the first collection; minimum of every threshold.
 const INITIAL_THRESHOLD: usize = 64 * 1024;
 /// Bounds of the nursery (young cells that trigger a minor collection).
-const NURSERY_MIN: usize = 64 * 1024;
+/// The lower bound keeps the young cells (and the buffers they own) of a
+/// cycle small enough to stay in the processor's caches between their
+/// allocation and their sweep: with most cells dying young, sweeping a
+/// nursery that no longer fits costs a cache miss or two per dead cell,
+/// which dominated allocation-heavy programs with 64 Ki-cell nurseries.
+const NURSERY_MIN: usize = 8 * 1024;
 const NURSERY_MAX: usize = 256 * 1024;
+/// The adaptive nursery is at least this many times the work of the last
+/// minor collection that does not come from tracing young cells (marks of
+/// roots and from the remembered set, the embedder's external references
+/// and reported work, see [`Tracer::add_work`]), so that this work stays
+/// small per allocated cell.
+const NURSERY_WORK_FACTOR: usize = 4;
 /// Old cells below which no full collection is started by the heap (old
 /// garbage up to this much is left for later, as the full collector left
 /// up to twice the live heap).
@@ -463,6 +490,7 @@ impl<T: Trace> Heap<T> {
             fixed_nursery: None,
             old_limit: OLD_LIMIT_MIN,
             full_pacing: false,
+            minor_work: 0,
             generational: true,
             stress: false,
             limit: None,
@@ -522,8 +550,10 @@ impl<T: Trace> Heap<T> {
     }
 
     /// Fixes the number of young cells that triggers a minor collection
-    /// (`None`: adaptive; about the live heap, between 64 Ki and 256 Ki
-    /// cells, or twice the live heap while most young cells survive).
+    /// (`None`: adaptive; between 8 Ki and 256 Ki cells: four times the
+    /// root work of the last minor collection plus twice its survivors, but
+    /// no more than the live heap; or twice the live heap while most young
+    /// cells survive).
     /// Small nurseries make minor collections frequent, for tests.
     pub fn set_nursery(&mut self, cells: Option<usize>) {
         self.fixed_nursery = cells.map(|n| n.max(1));
@@ -877,6 +907,7 @@ impl<T: Trace> Heap<T> {
             current: NO_CELL,
             weak: Vec::new(),
             stale: verify.then(Vec::new),
+            work: 0,
         };
         roots(&mut tracer);
         if minor {
@@ -902,12 +933,14 @@ impl<T: Trace> Heap<T> {
             }
             tracer.current = NO_CELL;
         }
+        let root_work = tracer.work;
         let mut c = Collection {
             heap: self,
             tracer,
             kind,
             verify,
             restored: false,
+            root_work,
         };
         c.drain();
         c
@@ -939,6 +972,9 @@ pub struct Collection<'h, T> {
     verify: bool,
     /// Whether the flags are back in the heap.
     restored: bool,
+    /// Tracer work from roots, the remembered set and the owner (not from
+    /// tracing cells found reachable).
+    root_work: usize,
 }
 
 impl<T> fmt::Debug for Collection<'_, T> {
@@ -1022,6 +1058,7 @@ impl<T: Trace> Collection<'_, T> {
         if self.is_marked(handle) || !self.heap.contains(handle) {
             return false;
         }
+        self.root_work = self.root_work.wrapping_add(1);
         self.tracer.mark(handle);
         self.drain();
         true
@@ -1029,14 +1066,17 @@ impl<T: Trace> Collection<'_, T> {
 
     /// Marks everything a value traces (used for ephemeron values).
     pub fn mark_value(&mut self, value: &impl Trace) {
-        value.trace(&mut self.tracer);
-        self.drain();
+        self.with_tracer(|t| value.trace(t));
     }
 
     /// Runs `f` with the tracer (to mark more roots or values) and then
     /// marks everything reachable from what it marked.
     pub fn with_tracer(&mut self, f: impl FnOnce(&mut Tracer)) {
+        let w = self.tracer.work;
         f(&mut self.tracer);
+        self.root_work = self
+            .root_work
+            .wrapping_add(self.tracer.work.wrapping_sub(w));
         self.drain();
     }
 
@@ -1211,12 +1251,23 @@ impl<T: Trace> Collection<'_, T> {
             // single-generation collector until that changes (the next
             // collection is full, once twice the live heap is allocated).
             heap.full_pacing = heap.fixed_nursery.is_none() && promoted * 4 > young_len * 3;
+            if kind == CollectionKind::Minor {
+                heap.minor_work = self.root_work;
+            }
             heap.nursery = match heap.fixed_nursery {
                 Some(n) => n,
                 None if heap.full_pacing => (s.live * 2).max(NURSERY_MIN),
-                // About the live heap: no more garbage between collections
-                // than the single-generation collector allowed.
-                None => s.live.clamp(NURSERY_MIN, NURSERY_MAX),
+                // Small (see `NURSERY_MIN`) unless minor collections have
+                // many roots (amortized over the nursery) or most young
+                // cells survive (a larger nursery gives them time to die);
+                // never more garbage between collections than the live
+                // heap, as the single-generation collector allowed.
+                None => heap
+                    .minor_work
+                    .saturating_mul(NURSERY_WORK_FACTOR)
+                    .saturating_add(promoted * 2)
+                    .clamp(NURSERY_MIN, NURSERY_MAX)
+                    .min(s.live.max(NURSERY_MIN)),
             };
             freed
         };
@@ -1761,6 +1812,38 @@ mod tests {
         assert!(heap.is_old(b));
         assert_eq!(heap.collect_minor(|_| {}), 0);
         assert_eq!(heap.collect(|_| {}), 1);
+    }
+
+    #[test]
+    fn adaptive_nursery() {
+        let mut heap: Heap<Gen> = Heap::new();
+        let keep: Vec<Handle> = (0..100_000).map(|_| gen_node(&mut heap, vec![])).collect();
+        heap.collect(|t| keep.iter().for_each(|&h| t.mark(h)));
+        // Garbage and few roots: the smallest nursery.
+        for _ in 0..1000 {
+            gen_node(&mut heap, vec![]);
+        }
+        heap.collect_minor(|t| t.mark(keep[0]));
+        assert_eq!(heap.nursery, NURSERY_MIN);
+        // Many roots: amortized over a larger nursery.
+        for _ in 0..1000 {
+            gen_node(&mut heap, vec![]);
+        }
+        heap.collect_minor(|t| keep[..5000].iter().for_each(|&h| t.mark(h)));
+        assert_eq!(heap.nursery, 5000 * NURSERY_WORK_FACTOR);
+        // Survivors count too; tracing them does not (a young chain of
+        // 8000 cells: 8000 survivors, one root mark; as much garbage).
+        let mut last = gen_node(&mut heap, vec![]);
+        for _ in 0..7999 {
+            last = gen_node(&mut heap, vec![last]);
+            gen_node(&mut heap, vec![]);
+        }
+        gen_node(&mut heap, vec![]);
+        heap.collect_minor(|t| t.mark(last));
+        assert_eq!(heap.nursery, NURSERY_WORK_FACTOR + 2 * 8000);
+        // Never more than the live heap.
+        heap.collect_minor(|t| t.add_work(1_000_000));
+        assert_eq!(heap.nursery, heap.stats().live);
     }
 
     #[test]

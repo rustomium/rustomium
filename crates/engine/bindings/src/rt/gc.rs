@@ -165,6 +165,8 @@ impl GcHooks for DomGc {
             }
         }
         while let Some(n) = self.pending.pop() {
+            // Sizes the nursery: minor collections trace the DOM too.
+            marker.add_work(1);
             if let Some(Reflector(bits)) = dom.reflector(n) {
                 marker.mark_object(ObjRef::from_bits(bits));
             }
