@@ -361,3 +361,27 @@ fn deep_nesting_is_bounded() {
     let d = run(&html, "");
     assert!(d.tree.document_size().height > 0.0);
 }
+
+#[test]
+fn column_items_take_their_height_from_aspect_ratio() {
+    // CNN's lead images: a `<picture>` with `aspect-ratio: 16 / 9` and
+    // only an absolutely positioned image inside, in a column flexbox.
+    let d = run(
+        r#"<div style="display: flex; flex-direction: column; width: 400px">
+             <div id=a style="width: 100%; aspect-ratio: 16 / 9; overflow: hidden"><img style="position: absolute"></div>
+             <div id=b style="aspect-ratio: 2"></div>
+             <div id=c style="width: 200px; aspect-ratio: 1; padding: 10px"></div>
+             <div id=d style="aspect-ratio: 4"><div style="height: 300px"></div></div>
+             <div id=e style="aspect-ratio: 4; overflow: hidden"><div style="height: 300px"></div></div>
+           </div>"#,
+        "",
+    );
+    assert_approx!(d.rect("a").height, 225.0);
+    assert_approx!(d.rect("b").height, 200.0);
+    // The ratio applies to the content box (`box-sizing: content-box`).
+    assert_approx!(d.rect("c").height, 220.0);
+    // Taller contents grow the box (automatic minimum size)...
+    assert_approx!(d.rect("d").height, 300.0);
+    // ...unless it clips them.
+    assert_approx!(d.rect("e").height, 100.0);
+}

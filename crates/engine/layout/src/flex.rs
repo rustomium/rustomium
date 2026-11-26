@@ -847,7 +847,18 @@ fn base_and_hypothetical(
         } else {
             let w = column_width.unwrap_or(0.0);
             lay_out_item(ctx, it, w, None, false, cb);
-            let v = laid_content_extent(it);
+            let mut v = laid_content_extent(it);
+            // A preferred aspect ratio turns the (definite) cross size into
+            // the content-based height (CSS Flexbox §9.2.3 B, CSS Sizing 4
+            // §5.1); the contents can still make it taller with
+            // `min-height: auto` and visible overflow.
+            if let Some(r) = sizing::ratio_height(&it.style, w, it.bp_h(), it.bp_v(), None) {
+                v = if sizing::content_min_applies(&it.style) {
+                    v.max(r)
+                } else {
+                    r
+                };
+            }
             IntrinsicSizes { min: v, max: v }
         }
     };

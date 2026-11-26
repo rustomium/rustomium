@@ -210,6 +210,12 @@ libraries have their own changelogs and versions.
   the next ones (images larger than 56 MiB alone are not shown). The page
   reports itself complete once all of them are out.
 
+- Column flexboxes: an item with `aspect-ratio` and an `auto` height had
+  the height of its contents instead of the one its width and ratio give
+  (CSS Flexbox §9.2.3 B): CNN's lead images, a `<picture>` with
+  `aspect-ratio: 16 / 9` holding only an absolutely positioned `<img>`,
+  were zero pixels tall.
+
 - Windows: a renderer sometimes failed to start ("cannot launch process:
   ... The system cannot find the file specified") when several browsers
   started and closed renderers at the same moment, leaving the tab blank
