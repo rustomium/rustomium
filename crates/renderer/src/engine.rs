@@ -153,6 +153,10 @@ pub(crate) struct Engine {
     /// Where each node's fragments are in `layout` (built on the first
     /// element-geometry query after a layout; see [`MetricsIndex`]).
     metrics_index: Option<MetricsIndex>,
+    /// A query was answered by walking the current layout (the index is
+    /// built on the second query of a layout: scripts often read one
+    /// element's geometry between DOM changes).
+    metrics_walked: bool,
     key: Option<LayoutKey>,
     /// Number of layouts run (for tests: no relayout without changes).
     pub(crate) layout_count: u64,
@@ -258,6 +262,7 @@ impl Engine {
             style_only: None,
             layout: None,
             metrics_index: None,
+            metrics_walked: false,
             key: None,
             layout_count: 0,
             frame_docs: Vec::new(),
@@ -531,6 +536,7 @@ impl Engine {
         &mut self,
     ) -> Option<(&mut ComputedStyles, &mut FragmentTree)> {
         self.metrics_index = None;
+        self.metrics_walked = false;
         match (self.styles.as_mut(), self.layout.as_mut()) {
             (Some(s), Some(l)) => Some((s, l)),
             _ => None,
@@ -575,6 +581,7 @@ impl Engine {
             rustomium_layout::apply_scroll_offsets(tree, &self.element_scroll);
             self.element_scroll_applied = Some(current);
             self.metrics_index = None;
+            self.metrics_walked = false;
         }
         self.layout.get_or_insert_with(|| empty_tree(self.viewport))
     }
@@ -689,6 +696,7 @@ impl Engine {
                 .extend(crate::svg::image_hrefs(dom, document));
             self.layout = Some(tree);
             self.metrics_index = None;
+            self.metrics_walked = false;
         }
         self.layout.get_or_insert_with(|| empty_tree(self.viewport))
     }
@@ -739,6 +747,7 @@ impl Engine {
             }
         };
         self.metrics_index = None;
+        self.metrics_walked = false;
         let tree = self.layout.as_mut().expect("checked");
         if !diff.paint_only.is_empty() {
             let changed = &diff.paint_only;
@@ -1445,12 +1454,20 @@ impl Engine {
             }
         }
         self.ensure_layout(dom, document);
-        if self.metrics_index.is_none() {
-            let tree = self.layout.as_ref()?;
-            self.metrics_index = Some(MetricsIndex::build(tree));
-        }
+        let walked;
+        let entry = match &self.metrics_index {
+            Some(index) => index.nodes.get(&node)?,
+            None if !self.metrics_walked => {
+                self.metrics_walked = true;
+                walked = MetricsIndex::find(self.layout.as_ref()?, node)?;
+                &walked
+            }
+            None => {
+                let index = MetricsIndex::build(self.layout.as_ref()?);
+                self.metrics_index.insert(index).nodes.get(&node)?
+            }
+        };
         let tree = self.layout.as_ref()?;
-        let entry = self.metrics_index.as_ref()?.nodes.get(&node)?;
         let mut boxes = entry.rects.clone();
         let first: Option<(&BoxFragment, Rect)> = entry
             .first
@@ -1704,41 +1721,65 @@ struct NodeFragments {
 impl MetricsIndex {
     fn build(tree: &FragmentTree) -> MetricsIndex {
         let mut nodes: HashMap<NodeId, NodeFragments> = HashMap::new();
-        // Same order as `walk`: pre-order, children in order.
-        let mut stack: Vec<(&Fragment, Point, Vec<u32>)> = tree
+        Self::visit(tree, |n, is_box, path, abs| {
+            let e = nodes.entry(n).or_default();
+            e.rects.push(abs);
+            if is_box && e.first.is_none() {
+                e.first = Some((path.to_vec(), abs));
+            }
+        });
+        MetricsIndex { nodes }
+    }
+
+    /// The fragments of `node` alone (one walk, no index).
+    fn find(tree: &FragmentTree, node: NodeId) -> Option<NodeFragments> {
+        let mut out = NodeFragments::default();
+        Self::visit(tree, |n, is_box, path, abs| {
+            if n == node {
+                out.rects.push(abs);
+                if is_box && out.first.is_none() {
+                    out.first = Some((path.to_vec(), abs));
+                }
+            }
+        });
+        (!out.rects.is_empty()).then_some(out)
+    }
+
+    /// Calls `f(node, is_box, path, absolute rect)` for every box and text
+    /// fragment of a node (pseudo-elements excluded), in the order of
+    /// `walk` (pre-order, children in order); `path` is the child-index
+    /// path from the root.
+    fn visit(tree: &FragmentTree, mut f: impl FnMut(NodeId, bool, &[u32], Rect)) {
+        let mut path: Vec<u32> = Vec::new();
+        let mut stack: Vec<(&Fragment, Point, usize, u32)> = tree
             .root
             .children
             .iter()
             .enumerate()
             .rev()
-            .map(|(i, c)| (c, Point::ZERO, vec![i as u32]))
+            .map(|(i, c)| (c, Point::ZERO, 0, i as u32))
             .collect();
-        while let Some((frag, origin, path)) = stack.pop() {
+        while let Some((frag, origin, depth, i)) = stack.pop() {
+            path.truncate(depth);
+            path.push(i);
             let abs = frag.rect().translate(origin.x, origin.y);
             match frag {
                 Fragment::Box(b) if b.pseudo.is_none() => {
                     if let Some(n) = b.node {
-                        let e = nodes.entry(n).or_default();
-                        e.rects.push(abs);
-                        if e.first.is_none() {
-                            e.first = Some((path.clone(), abs));
-                        }
+                        f(n, true, &path, abs);
                     }
                 }
                 Fragment::Text(t) if t.pseudo.is_none() => {
                     if let Some(n) = t.node {
-                        nodes.entry(n).or_default().rects.push(abs);
+                        f(n, false, &path, abs);
                     }
                 }
                 _ => {}
             }
-            for (i, c) in frag.children().iter().enumerate().rev() {
-                let mut p = path.clone();
-                p.push(i as u32);
-                stack.push((c, abs.origin(), p));
+            for (ci, c) in frag.children().iter().enumerate().rev() {
+                stack.push((c, abs.origin(), depth + 1, ci as u32));
             }
         }
-        MetricsIndex { nodes }
     }
 
     fn box_at<'a>(tree: &'a FragmentTree, path: &[u32]) -> Option<&'a BoxFragment> {
