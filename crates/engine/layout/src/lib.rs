@@ -173,7 +173,13 @@ pub fn layout_incremental(
     cache: &mut LayoutCache,
 ) -> FragmentTree {
     let t0 = std::time::Instant::now();
-    let mut tree = BoxTree::build(dom, document, styles, options.intrinsic_sizes);
+    let mut tree = BoxTree::build_sized(
+        dom,
+        document,
+        styles,
+        options.intrinsic_sizes,
+        cache.previous_boxes(),
+    );
     let t1 = std::time::Instant::now();
     let font_generation = fonts.generation();
     let prev = cache.take_previous(font_generation);

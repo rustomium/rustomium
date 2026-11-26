@@ -327,11 +327,26 @@ impl BoxTree {
         styles: &dyn StyleLookup,
         intrinsic: Option<&dyn IntrinsicSizes>,
     ) -> BoxTree {
+        Self::build_sized(dom, document, styles, intrinsic, 0)
+    }
+
+    /// [`BoxTree::build`] with room for `capacity` boxes (the size of the
+    /// previous tree of the document, for relayouts).
+    pub fn build_sized(
+        dom: &Dom,
+        document: NodeId,
+        styles: &dyn StyleLookup,
+        intrinsic: Option<&dyn IntrinsicSizes>,
+        capacity: usize,
+    ) -> BoxTree {
         let mut builder = Builder {
             dom,
             styles,
             intrinsic,
-            tree: BoxTree::default(),
+            tree: BoxTree {
+                boxes: Vec::with_capacity(capacity),
+                root: None,
+            },
             no_decor: Arc::from([]),
         };
         let root_element = if dom.contains(document) {

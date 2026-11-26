@@ -155,6 +155,12 @@ impl LayoutCache {
         self.prev = None;
     }
 
+    /// The number of boxes of the kept box tree (0 if none): a size hint
+    /// for the next one.
+    pub(crate) fn previous_boxes(&self) -> usize {
+        self.prev.as_ref().map_or(0, |p| p.tree.len())
+    }
+
     /// Whether a previous layout is kept.
     pub fn is_empty(&self) -> bool {
         self.prev.is_none()
@@ -356,10 +362,11 @@ fn match_box(
         return false;
     }
     let old_children = &old.get(o).children;
-    let new_children = new.get(n).children.clone();
     let mut j = 0;
     let mut skipped = false;
-    for &nc in &new_children {
+    // (By index: the recursion borrows `new` mutably.)
+    for i in 0..new.get(n).children.len() {
+        let nc = new.get(n).children[i];
         let found = (j..old_children.len().min(j + LOOKAHEAD))
             .find(|&k| same_key(old.get(old_children[k]), new.get(nc)));
         match found {
