@@ -114,6 +114,10 @@ libraries have their own changelogs and versions.
 - The baseline JIT compiles very large functions without Cranelift's
   optimization passes, cutting background compile time (Octane regexp:
   7% less CPU in total); `OXJS_JIT_STATS=1` reports what the JIT compiled.
+  Large functions must also run proportionally more often before they are
+  compiled: on ansa.it the JIT compiles 40% less (1.1 s instead of 1.9–2.4 s
+  of background CPU, 5.4 instead of 8.5 MB of machine code) and the page
+  loads slightly faster.
 - **Scripts that create many errors or slice long strings are much
   faster** (oxide-js): `Error.captureStackTrace` no longer formats the
   stack text until something reads it (the JetStream chai test: one

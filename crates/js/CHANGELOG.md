@@ -113,6 +113,14 @@ iteration; see the README's testbench section for the comparison with Chrome).
   2.03 → 1.88 s for 10 iterations, main thread unchanged. `OXJS_JIT_STATS=1` prints, when the
   JIT is dropped, the number of compiled functions, instructions, failures, total compile time,
   the slowest functions and names compiled more than once.
+- Size-scaled tier-up (`oxide_js_vm::jit::tier_up_threshold`, `SIZE_STEP` = 128): a code block
+  of n ≥ 256 instructions is compiled after `threshold × n / 128` calls plus loop iterations
+  (`OXJS_JIT_SIZE_STEP=0` restores the flat threshold). Large functions run only a few hundred
+  times while a page starts are no longer compiled: ansa.it load, JIT compile time 1.9–2.4 →
+  1.1–1.2 s, machine code 8.5 → 5.4 MB, load 2618 → 2514 ms; Octane regexp process CPU 2.06 →
+  1.61 s with an unchanged main thread; the Octane call and arithmetic tests are unchanged.
+  `GetKeyed` no longer calls `h_get_keyed_fast` after its inline paths (it could never succeed
+  there); `OXJS_JIT_STATS` also reports machine code bytes.
 
 ### Page-load script time
 
