@@ -113714,7 +113714,6 @@ css/selectors/old-tests/css3-modsel-64.xml#a:active
 css/selectors/old-tests/css3-modsel-64.xml#button:active
 css/selectors/old-tests/css3-modsel-65.xml#NEGATED :focus pseudo-class
 css/selectors/old-tests/css3-modsel-66.xml#NEGATED :target pseudo-class
-css/selectors/old-tests/css3-modsel-d2.xml#Dynamic handling of combinators
 css/selectors/open-pseudo.html#The details element should support :open.
 css/selectors/open-pseudo.html#The dialog element should support :open.
 css/selectors/open-pseudo.html#The select element should support :open.
