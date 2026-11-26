@@ -647,11 +647,9 @@ impl Vm {
             return false;
         }
         let new_shape = ic.0[7].get() as u32;
-        self.obj_mut_storing(o, v).props.push_shaped(
-            head_shape(h),
-            new_shape,
-            Slot::Data(v.clone()),
-        )
+        let (ob, shapes) = self.obj_mut_storing_shapes(o, v);
+        ob.props
+            .push_shaped(shapes, head_shape(h), new_shape, Slot::Data(v.clone()))
     }
 
     /// Records how a store of `key` on `recv` resolved. `before` is the

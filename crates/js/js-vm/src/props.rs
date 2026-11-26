@@ -985,10 +985,7 @@ impl Vm {
             return None;
         };
         match &self.obj(o).kind {
-            ObjectKind::Arguments(Some(a)) => {
-                let slot = *a.map.get(*i as usize)?;
-                (slot != u32::MAX).then_some((a.env, slot))
-            }
+            ObjectKind::Arguments(Some(a)) => a.slot(*i).map(|slot| (a.env, slot)),
             _ => None,
         }
     }
@@ -1013,9 +1010,8 @@ impl Vm {
     fn arguments_unmap(&mut self, o: ObjRef, key: &PropertyKey) {
         if let PropertyKey::Index(i) = key
             && let ObjectKind::Arguments(Some(a)) = &mut self.obj_mut(o).kind
-            && let Some(s) = a.map.get_mut(*i as usize)
         {
-            *s = u32::MAX;
+            a.unmap(*i);
         }
     }
 

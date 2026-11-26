@@ -601,6 +601,33 @@ impl Vm {
         }
     }
 
+    /// [`Vm::obj_mut_storing`], with the shape table.
+    pub(crate) fn obj_mut_storing_shapes(
+        &mut self,
+        r: ObjRef,
+        v: &Value,
+    ) -> (&mut JsObject, &mut Shapes) {
+        let stored = match v {
+            Value::Object(s) => Some(s.0),
+            _ => None,
+        };
+        match self.heap.get_mut_storing(r.0, stored) {
+            Cell::Object(o) => (o, &mut self.shapes),
+            Cell::Env(_) => unreachable!("object handle refers to an environment"),
+        }
+    }
+
+    /// Makes room for one more named slot of object `r` (the baseline
+    /// JIT's property-add fast path appends it). The caller has run the
+    /// write barrier.
+    pub fn jit_reserve_named_slot(&mut self, r: ObjRef) {
+        if self.heap.contains(r.0)
+            && let Cell::Object(o) = self.heap.get_mut_storing(r.0, None)
+        {
+            o.props.reserve_named_slot(&mut self.shapes);
+        }
+    }
+
     /// Mutably borrows an object to store `v` into it (and no other
     /// object): the write barrier only records `o` if `v` is a young object
     /// (see `Heap::get_mut_storing`).
@@ -646,23 +673,20 @@ impl Vm {
         parent: Option<EnvRef>,
         scope: std::rc::Rc<oxide_js_bytecode::code::ScopeInfo>,
     ) -> EnvRef {
-        let slots = scope
-            .kinds
-            .iter()
-            .map(|k| {
-                if k.is_lexical()
-                    || matches!(
-                        k,
-                        oxide_js_bytecode::code::BindKind::ClassInner
-                            | oxide_js_bytecode::code::BindKind::Import
-                    )
-                {
-                    Value::Empty
-                } else {
-                    Value::Undefined
-                }
-            })
-            .collect();
+        let mut slots = self.shapes.bufs.values.take(scope.kinds.len());
+        slots.extend(scope.kinds.iter().map(|k| {
+            if k.is_lexical()
+                || matches!(
+                    k,
+                    oxide_js_bytecode::code::BindKind::ClassInner
+                        | oxide_js_bytecode::code::BindKind::Import
+                )
+            {
+                Value::Empty
+            } else {
+                Value::Undefined
+            }
+        }));
         self.alloc_env(Env {
             parent,
             kind: EnvKind::Decl(DeclEnv {
@@ -790,6 +814,7 @@ impl Vm {
             host_data,
             unhandled_rejections,
             realm: current_realm,
+            shapes,
             ..
         } = self;
         let current_realm = *current_realm;
@@ -962,7 +987,9 @@ impl Vm {
             return (kind, collection.finish_verification());
         }
         let t1 = std::time::Instant::now();
-        collection.finish();
+        let bufs = &mut shapes.bufs;
+        bufs.start_cycle();
+        collection.finish_with(|cell| bufs.reclaim(cell));
         let t2 = std::time::Instant::now();
         // Detached realms nothing reachable belongs to are gone.
         for id in detached {

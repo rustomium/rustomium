@@ -37,6 +37,7 @@ pub mod jit;
 pub mod memreport;
 pub mod module;
 pub mod object;
+mod pool;
 pub mod promise;
 pub mod props;
 pub mod proxy;

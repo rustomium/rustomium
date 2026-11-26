@@ -120,6 +120,9 @@ pub struct Shapes {
     /// Set while the interpreter performs a store of a property named in
     /// the source (raises the shaped-mode limit to `MAX_SHAPED_NAMED`).
     pub named_store: std::cell::Cell<bool>,
+    /// Recycled slot and element buffers (kept here because every change
+    /// of a property map has the shape table at hand).
+    pub(crate) bufs: crate::pool::Bufs,
 }
 
 impl std::fmt::Debug for Shapes {
@@ -142,6 +145,7 @@ impl Default for Shapes {
             chains: vec![Chain::default()],
             cache: std::cell::RefCell::new(vec![None; LOOKUP_CACHE].into_boxed_slice()),
             named_store: std::cell::Cell::new(false),
+            bufs: crate::pool::Bufs::default(),
         }
     }
 }
@@ -255,12 +259,13 @@ impl Shapes {
 
     /// Approximate bytes held by the shape table: the shapes and their
     /// transition tables, the shared property lists and their key indexes,
-    /// and the lookup cache.
+    /// the lookup cache, and the recycled slot and element buffers.
     pub fn heap_bytes(&self) -> usize {
         use std::mem::size_of;
         let mut bytes = self.shapes.capacity() * size_of::<Shape>()
             + self.chains.capacity() * size_of::<Chain>()
-            + LOOKUP_CACHE * size_of::<LookupEntry>();
+            + LOOKUP_CACHE * size_of::<LookupEntry>()
+            + self.bufs.held_bytes();
         for sh in &self.shapes {
             bytes += hash_bytes(
                 sh.transitions.capacity(),
@@ -549,6 +554,7 @@ impl PropertyMap {
                         unreachable!()
                     };
                     if i >= v.len() {
+                        shapes.bufs.values.reserve(v, i + 1 - v.len());
                         v.resize(i + 1, Value::Empty);
                     }
                     v[i] = val;
@@ -575,6 +581,7 @@ impl PropertyMap {
                 {
                     let ns = shapes.transition(*shape, &key, a);
                     *shape = ns;
+                    shapes.bufs.slots.reserve(slots, 1);
                     slots.push(slot);
                     return;
                 }
@@ -817,14 +824,42 @@ impl PropertyMap {
     /// Appends a slot in shaped mode, moving from shape `from` to `to`
     /// (which must be `from` plus one property). Returns false (and does
     /// nothing) unless the object has shape `from`.
-    pub fn push_shaped(&mut self, from: ShapeId, to: ShapeId, slot: Slot) -> bool {
+    pub fn push_shaped(
+        &mut self,
+        shapes: &mut Shapes,
+        from: ShapeId,
+        to: ShapeId,
+        slot: Slot,
+    ) -> bool {
         match &mut self.named {
             Named::Shaped { shape, slots } if *shape == from => {
                 *shape = to;
+                shapes.bufs.slots.reserve(slots, 1);
                 slots.push(slot);
                 true
             }
             _ => false,
+        }
+    }
+
+    /// Makes room for one more named slot in shaped mode (through the
+    /// recycled buffers), for code that appends slots itself (the baseline
+    /// JIT's property-add fast path).
+    pub fn reserve_named_slot(&mut self, shapes: &mut Shapes) {
+        if let Named::Shaped { slots, .. } = &mut self.named {
+            shapes.bufs.slots.reserve(slots, 1);
+        }
+    }
+
+    /// Gives the map's slot and element buffers to the recycled buffers,
+    /// dropping their contents (the map is left empty; used when its object
+    /// is freed).
+    pub(crate) fn recycle_buffers(&mut self, bufs: &mut crate::pool::Bufs) {
+        if let Named::Shaped { slots, .. } = &mut self.named {
+            bufs.slots.give(std::mem::take(slots));
+        }
+        if let Elements::Dense(v) = &mut self.elements {
+            bufs.values.give(std::mem::take(v));
         }
     }
 

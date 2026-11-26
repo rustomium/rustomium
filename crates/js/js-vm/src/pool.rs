@@ -1,0 +1,235 @@
+//! Recycled buffers for the out-of-line storage of heap cells.
+//!
+//! Objects keep their named property slots and dense elements, and
+//! declarative environments their bindings, in `Vec`s. Most cells die young,
+//! so without recycling every short-lived object costs one or more calls to
+//! the system allocator to create its buffers and as many to free them when
+//! the collector sweeps it (on Windows, the process heap: a large share of
+//! allocation-heavy benchmarks). Instead, the sweep hands dead cells to the
+//! VM ([`oxide_js_gc::Collection::finish_with`]), which clears their buffers
+//! and keeps them here by capacity, and allocation sites take buffers from
+//! here first.
+//!
+//! The pool keeps at most about as many bytes as were taken from it (or
+//! allocated because it was empty) during the previous collection cycle,
+//! within fixed bounds: a program that stops allocating gives the memory
+//! back to the system allocator at the next collection.
+
+/// Capacities the pool keeps buffers of (the standard library's growth
+/// from an empty `Vec` gives 4, 8, 16, 32, 64; exact small sizes come from
+/// environments and literals). Sorted.
+const CLASSES: [usize; 14] = [1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 24, 32, 48, 64];
+
+/// Bounds of a pool's byte budget per collection cycle.
+const MIN_BUDGET: usize = 256 * 1024;
+const MAX_BUDGET: usize = 32 * 1024 * 1024;
+
+/// The class index of the smallest class holding `n` elements.
+fn class_for(n: usize) -> Option<usize> {
+    CLASSES.iter().position(|&c| c >= n)
+}
+
+/// The class index of capacity `cap`, if it is exactly a class.
+fn class_of(cap: usize) -> Option<usize> {
+    CLASSES.binary_search(&cap).ok()
+}
+
+/// Empty buffers of element type `E`, by capacity class.
+#[derive(Debug)]
+pub(crate) struct VecPool<E> {
+    bins: [Vec<Vec<E>>; CLASSES.len()],
+    /// Bytes held in `bins`.
+    held: usize,
+    /// Bytes the bins may hold (see the module docs).
+    budget: usize,
+    /// Bytes handed out by [`VecPool::take`] since the last
+    /// [`VecPool::start_cycle`].
+    demand: usize,
+}
+
+impl<E> Default for VecPool<E> {
+    fn default() -> Self {
+        VecPool {
+            bins: Default::default(),
+            held: 0,
+            budget: MIN_BUDGET,
+            demand: 0,
+        }
+    }
+}
+
+impl<E> VecPool<E> {
+    const ELEM: usize = std::mem::size_of::<E>();
+
+    /// An empty buffer with room for at least `n` elements (exactly `n`
+    /// when `n` is above every class).
+    #[inline]
+    pub(crate) fn take(&mut self, n: usize) -> Vec<E> {
+        if n == 0 {
+            return Vec::new();
+        }
+        let Some(c) = class_for(n) else {
+            return Vec::with_capacity(n);
+        };
+        let bytes = CLASSES[c] * Self::ELEM;
+        self.demand += bytes;
+        match self.bins[c].pop() {
+            Some(v) => {
+                self.held -= bytes;
+                v
+            }
+            None => Vec::with_capacity(CLASSES[c]),
+        }
+    }
+
+    /// Makes room in `v` for `extra` more elements, growing like
+    /// `Vec::reserve` (at least doubling) through the pool.
+    #[inline]
+    pub(crate) fn reserve(&mut self, v: &mut Vec<E>, extra: usize) {
+        let need = v.len() + extra;
+        if need <= v.capacity() {
+            return;
+        }
+        self.grow(v, need);
+    }
+
+    #[cold]
+    fn grow(&mut self, v: &mut Vec<E>, need: usize) {
+        let want = need.max(v.capacity() * 2).max(4);
+        let mut new = self.take(want);
+        new.append(v);
+        self.give(std::mem::replace(v, new));
+    }
+
+    /// Takes back a buffer: drops its elements and keeps it if its capacity
+    /// is a class and the budget allows, else frees it.
+    #[inline]
+    pub(crate) fn give(&mut self, mut v: Vec<E>) {
+        let cap = v.capacity();
+        if cap == 0 {
+            return;
+        }
+        v.clear();
+        let bytes = cap * Self::ELEM;
+        if self.held + bytes <= self.budget
+            && let Some(c) = class_of(cap)
+        {
+            self.held += bytes;
+            self.bins[c].push(v);
+        }
+    }
+
+    /// Starts a collection cycle: the budget becomes the demand of the
+    /// cycle that ends (bounded), and buffers beyond it are freed.
+    pub(crate) fn start_cycle(&mut self) {
+        self.budget = self.demand.clamp(MIN_BUDGET, MAX_BUDGET);
+        self.demand = 0;
+        if self.held > self.budget {
+            // Free the largest buffers first.
+            for c in (0..CLASSES.len()).rev() {
+                while self.held > self.budget {
+                    let Some(v) = self.bins[c].pop() else {
+                        break;
+                    };
+                    self.held -= v.capacity() * Self::ELEM;
+                }
+            }
+        }
+    }
+
+    /// Bytes held (for memory reports).
+    pub(crate) fn held_bytes(&self) -> usize {
+        self.held
+            + self
+                .bins
+                .iter()
+                .map(|b| b.capacity() * std::mem::size_of::<Vec<E>>())
+                .sum::<usize>()
+    }
+}
+
+/// The pools of a VM.
+#[derive(Debug, Default)]
+pub(crate) struct Bufs {
+    /// Named property slots of shaped objects.
+    pub(crate) slots: VecPool<crate::shape::Slot>,
+    /// Dense elements, environment bindings, argument lists.
+    pub(crate) values: VecPool<crate::value::Value>,
+}
+
+impl Bufs {
+    /// See [`VecPool::start_cycle`].
+    pub(crate) fn start_cycle(&mut self) {
+        self.slots.start_cycle();
+        self.values.start_cycle();
+    }
+
+    /// Takes the buffers of a freed cell; drops the rest of it.
+    pub(crate) fn reclaim(&mut self, cell: crate::heap::Cell) {
+        use crate::heap::{Cell, EnvKind};
+        match cell {
+            Cell::Object(mut o) => o.props.recycle_buffers(self),
+            Cell::Env(e) => {
+                if let EnvKind::Decl(d) = e.kind {
+                    self.values.give(d.slots);
+                }
+            }
+        }
+    }
+
+    /// Bytes held by the pools.
+    pub(crate) fn held_bytes(&self) -> usize {
+        self.slots.held_bytes() + self.values.held_bytes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn buffers_are_reused_by_class() {
+        let mut p: VecPool<u64> = VecPool::default();
+        let mut v = p.take(3);
+        assert_eq!(v.capacity(), 3);
+        v.extend([1, 2, 3]);
+        let addr = v.as_ptr();
+        p.give(v);
+        let w = p.take(3);
+        assert!(w.is_empty());
+        assert_eq!(w.as_ptr(), addr);
+        // Growth goes through the pool and returns the old buffer.
+        let mut w = w;
+        w.extend([1, 2, 3]);
+        p.reserve(&mut w, 1);
+        assert_eq!(w.capacity(), 6);
+        assert_eq!(w, [1, 2, 3]);
+        let again = p.take(3);
+        assert_eq!(again.as_ptr(), addr);
+        // Capacities that are not a class are freed.
+        p.give(Vec::with_capacity(9));
+        assert_eq!(p.held, 0);
+        // Above every class: exact.
+        assert_eq!(p.take(100).capacity(), 100);
+    }
+
+    #[test]
+    fn the_budget_follows_demand() {
+        let mut p: VecPool<u64> = VecPool::default();
+        for _ in 0..100_000 {
+            let v = p.take(8);
+            p.give(v);
+        }
+        p.start_cycle();
+        assert_eq!(p.budget, 100_000 * 64);
+        let many: Vec<_> = (0..100_000).map(|_| p.take(8)).collect();
+        for v in many {
+            p.give(v);
+        }
+        assert_eq!(p.held, 100_000 * 64);
+        p.start_cycle();
+        p.start_cycle();
+        assert_eq!(p.budget, MIN_BUDGET);
+        assert!(p.held <= MIN_BUDGET);
+    }
+}

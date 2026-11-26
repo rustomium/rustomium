@@ -446,12 +446,13 @@ impl Vm {
         let lazy = self.lazy_proto_shape;
         let lazy_sloppy = self.lazy_sloppy_shape;
         let (args_shape, caller_shape, sloppy_shape) = self.sloppy_shapes;
-        let props = &mut self.obj_mut(f).props;
-        if !props.push_shaped(lazy, ctor_shape, Slot::Data(v.clone()))
-            && props.push_shaped(lazy_sloppy, args_shape, Slot::Data(Value::Null))
+        let (o, shapes) = self.obj_mut_storing_shapes(f, &v);
+        let props = &mut o.props;
+        if !props.push_shaped(shapes, lazy, ctor_shape, Slot::Data(v.clone()))
+            && props.push_shaped(shapes, lazy_sloppy, args_shape, Slot::Data(Value::Null))
         {
-            props.push_shaped(args_shape, caller_shape, Slot::Data(Value::Null));
-            props.push_shaped(caller_shape, sloppy_shape, Slot::Data(v.clone()));
+            props.push_shaped(shapes, args_shape, caller_shape, Slot::Data(Value::Null));
+            props.push_shaped(shapes, caller_shape, sloppy_shape, Slot::Data(v.clone()));
         }
         v
     }
@@ -958,7 +959,8 @@ impl Vm {
 
     /// Creates an arguments object for frame `fi`.
     pub(crate) fn create_arguments_object(&mut self, fi: usize, map: Option<Rc<[u32]>>) -> ObjRef {
-        let args = self.frame_args(fi).to_vec();
+        let mut args = self.shapes.bufs.values.take(self.frame_args(fi).len());
+        args.extend_from_slice(self.frame_args(fi));
         let proto = self.intrinsics().object_prototype;
         // After the first one, build arguments objects directly in their
         // shape: `length`, `@@iterator`, `callee` (see below).
@@ -966,14 +968,11 @@ impl Vm {
         if let Some(shape) = self.arguments_shapes[usize::from(mapped)] {
             let n = args.len();
             let kind = match &map {
-                Some(m) => {
-                    let mut slots: Vec<u32> = m.iter().copied().collect();
-                    slots.truncate(n);
-                    ObjectKind::Arguments(Some(Box::new(crate::object::ArgumentsData {
-                        env: self.frames[fi].env,
-                        map: slots,
-                    })))
-                }
+                Some(m) => ObjectKind::Arguments(Some(Box::new(crate::object::ArgumentsData {
+                    env: self.frames[fi].env,
+                    len: n.min(m.len()) as u32,
+                    map: m.clone(),
+                }))),
                 None => ObjectKind::Arguments(None),
             };
             let values = self.intrinsics().array_proto_values;
@@ -984,26 +983,22 @@ impl Vm {
                 Slot::Accessor(Some(t), Some(t))
             };
             let mut obj = JsObject::new(Some(proto), kind);
-            obj.props = PropertyMap::from_shape(
-                shape,
-                vec![
-                    Slot::Data(Value::Number(n as f64)),
-                    Slot::Data(Value::Object(values)),
-                    callee,
-                ],
-            );
+            let mut slots = self.shapes.bufs.slots.take(3);
+            slots.extend([
+                Slot::Data(Value::Number(n as f64)),
+                Slot::Data(Value::Object(values)),
+                callee,
+            ]);
+            obj.props = PropertyMap::from_shape(shape, slots);
             obj.props.elements = crate::shape::Elements::Dense(args);
             return self.alloc(obj);
         }
         let kind = match &map {
-            Some(m) => {
-                let mut slots: Vec<u32> = m.iter().copied().collect();
-                slots.truncate(args.len());
-                ObjectKind::Arguments(Some(Box::new(crate::object::ArgumentsData {
-                    env: self.frames[fi].env,
-                    map: slots,
-                })))
-            }
+            Some(m) => ObjectKind::Arguments(Some(Box::new(crate::object::ArgumentsData {
+                env: self.frames[fi].env,
+                len: args.len().min(m.len()) as u32,
+                map: m.clone(),
+            }))),
             None => ObjectKind::Arguments(None),
         };
         let o = self.alloc(JsObject::new(Some(proto), kind));

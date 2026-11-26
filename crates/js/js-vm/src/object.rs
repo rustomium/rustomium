@@ -98,8 +98,35 @@ pub enum PrivateElement {
 pub struct ArgumentsData {
     /// The function's environment holding the parameters.
     pub env: EnvRef,
-    /// Environment slot per argument index (`u32::MAX` = unmapped).
-    pub map: Vec<u32>,
+    /// Environment slot per argument index (`u32::MAX` = unmapped); only
+    /// the first `len` entries apply. Shared with the function's code and
+    /// copied on the first unmapping.
+    pub map: Rc<[u32]>,
+    /// Number of mapped argument indices (at most the number of arguments).
+    pub len: u32,
+}
+
+impl ArgumentsData {
+    /// The environment slot of argument `i`, if it is mapped.
+    pub fn slot(&self, i: u32) -> Option<u32> {
+        if i >= self.len {
+            return None;
+        }
+        self.map.get(i as usize).copied().filter(|&s| s != u32::MAX)
+    }
+
+    /// Unmaps argument `i`.
+    pub fn unmap(&mut self, i: u32) {
+        if self.slot(i).is_none() {
+            return;
+        }
+        if Rc::get_mut(&mut self.map).is_none() {
+            self.map = Rc::from(&self.map[..]);
+        }
+        if let Some(m) = Rc::get_mut(&mut self.map) {
+            m[i as usize] = u32::MAX;
+        }
+    }
 }
 
 /// Map/Set storage preserving insertion order with tombstones (so

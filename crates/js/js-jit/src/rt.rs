@@ -1206,10 +1206,12 @@ impl Raw<'_> {
     ///
     /// # Safety
     ///
-    /// As for [`Raw::kind`]; `ctx` is the helper's context block.
+    /// As for [`Raw::kind`]; `ctx` is the helper's context block and
+    /// `value` the object value whose cell is `obj`.
     unsafe fn add_property(
         &self,
         ctx: *mut Ctx,
+        value: *const Value,
         obj: *mut u8,
         w: &[std::cell::Cell<u64>; 8],
         h: u64,
@@ -1217,7 +1219,10 @@ impl Raw<'_> {
         let l = &self.o.l;
         // SAFETY: as documented. The slot vector is the `Vec<Slot>` of the
         // object's shaped storage (checked by `shape`), borrowed mutably
-        // only for the push; no other reference to it exists.
+        // only for the push; no other reference to it exists. The VM call
+        // that grows a full vector runs while no reference into the heap
+        // is held, and it does not move the cell array (it allocates no
+        // cells), so `obj` is still the object's cell afterwards.
         unsafe {
             if self.shape(obj) != Some(ic::head_shape(h))
                 || !receiver_ok(self.kind(obj), h)
@@ -1236,6 +1241,23 @@ impl Raw<'_> {
                 return false;
             }
             let named = obj.add(l.named);
+            let full = {
+                let slots = &*named.add(l.named_slots).cast::<Vec<Slot>>();
+                slots.len() == slots.capacity()
+            };
+            if full {
+                // Grow through the VM's recycled buffers. That changes
+                // only the object's slot vector, never the cell array, so
+                // `obj` stays valid; no reference into the heap is live
+                // during the call.
+                let Value::Object(r) = *value else {
+                    return false;
+                };
+                with_vm_light(ctx, |vm| {
+                    vm.jit_reserve_named_slot(r);
+                    0
+                });
+            }
             let slots = &mut *named.add(l.named_slots).cast::<Vec<Slot>>();
             slots.push(Slot::Data((*(*ctx).acc).clone()));
             named
@@ -1382,7 +1404,7 @@ extern "C" fn h_set_named_fast(
         let w = &(*site).0;
         let h = w[0].get();
         if ic::head_kind(h) == ic::kind::ADD {
-            return u32::from(raw.add_property(ctx, ob, w, h));
+            return u32::from(raw.add_property(ctx, obj, ob, w, h));
         }
         let h = match raw.shape(ob) {
             Some(s) if s == ic::head_shape(h) => h,

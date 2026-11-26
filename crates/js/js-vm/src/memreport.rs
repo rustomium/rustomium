@@ -216,7 +216,11 @@ fn kind_bytes(kind: &ObjectKind, w: &mut Walk) -> usize {
             w.string(&r.flags);
             boxed(size_of_val(&**r)) + r.matcher.as_ref().map_or(0, |_| 256)
         }
-        ObjectKind::Arguments(Some(a)) => boxed(size_of_val(&**a)) + a.map.capacity() * 4,
+        ObjectKind::Arguments(Some(a)) => {
+            // The map is shared with the code until an argument is unmapped.
+            let own = std::rc::Rc::strong_count(&a.map) == 1;
+            boxed(size_of_val(&**a)) + if own { a.map.len() * 4 } else { 0 }
+        }
         ObjectKind::Map(m)
         | ObjectKind::Set(m)
         | ObjectKind::WeakMap(m)

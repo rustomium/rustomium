@@ -1083,7 +1083,16 @@ impl<T: Trace> Collection<'_, T> {
     /// Frees every unmarked cell (in a minor collection: every unmarked
     /// young cell) and promotes the survivors. Returns the number of cells
     /// freed.
-    pub fn finish(mut self) -> usize {
+    pub fn finish(self) -> usize {
+        self.finish_with(drop)
+    }
+
+    /// Like [`Collection::finish`], but hands each freed cell's value to
+    /// `reclaim` instead of dropping it in place, so that the owner can
+    /// keep its out-of-line buffers for later allocations (freeing them
+    /// one allocation at a time is a large part of the cost of a sweep).
+    /// `reclaim` must not panic.
+    pub fn finish_with(mut self, reclaim: impl FnMut(T)) -> usize {
         if self.verify {
             self.restore(true);
             return 0;
@@ -1108,6 +1117,7 @@ impl<T: Trace> Collection<'_, T> {
                 stress: heap.stress,
                 log,
                 freed: 0,
+                reclaim,
             };
             match kind {
                 CollectionKind::Minor => {
@@ -1216,19 +1226,28 @@ impl<T: Trace> Collection<'_, T> {
 }
 
 /// Sweeping state: frees slots.
-struct Sweep<'a> {
+struct Sweep<'a, R> {
     flags: &'a mut [u8],
     free: &'a mut Vec<u32>,
     stress: bool,
     log: Option<&'a mut Vec<Handle>>,
     freed: usize,
+    /// Receives the values of freed cells.
+    reclaim: R,
 }
 
-impl Sweep<'_> {
+impl<R> Sweep<'_, R> {
     /// Frees slot `i`, which holds a cell of generation `generation`.
-    fn free<T>(&mut self, slot: &mut Slot<T>, i: usize, generation: u32) {
+    fn free<T>(&mut self, slot: &mut Slot<T>, i: usize, generation: u32)
+    where
+        R: FnMut(T),
+    {
         let next = generation.wrapping_add(1);
-        *slot = Slot::Free { generation: next };
+        if let Slot::Occupied { value, .. } =
+            std::mem::replace(slot, Slot::Free { generation: next })
+        {
+            (self.reclaim)(value);
+        }
         self.flags[i] = 0;
         if !self.stress {
             self.free.push(i as u32);
