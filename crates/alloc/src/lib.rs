@@ -1,0 +1,237 @@
+//! rustOmium's global memory allocator: thread-local heaps with size
+//! classes, carved from 4 MiB OS segments.
+//!
+//! Turn it on in a binary with
+//!
+//! ```ignore
+//! #[global_allocator]
+//! static GLOBAL: rustomium_alloc::RustomiumAlloc = rustomium_alloc::RustomiumAlloc;
+//! ```
+//!
+//! (the `custom-alloc` feature of `rustomium`, `oxjs` and `xtask`).
+//!
+//! # Design
+//!
+//! - **Size classes** (`class.rs`): 40 classes from 16 bytes to 32 KiB,
+//!   four per power of two above 128 bytes.
+//! - **Segments and pages** (`meta.rs`): 4 MiB-aligned segments from the OS
+//!   (`os.rs`: `VirtualAlloc` / `mmap`), split into 64 KiB pages (classes up
+//!   to 4 KiB) or 512 KiB pages (larger classes). A page holds blocks of one
+//!   class with a local free list; the segment header holds the page
+//!   descriptors, so a block's page is found by masking its address.
+//! - **Thread-local heaps** (`heap.rs`): each thread allocates from its own
+//!   pages without locks or atomics. Frees by the owner thread go to the
+//!   page's local list; frees by other threads go to the page's lock-free
+//!   remote list, which the owner collects when it runs out of blocks.
+//!   Exited threads abandon their non-empty segments, which other threads
+//!   take over.
+//! - **Huge blocks** (`huge.rs`): over 32 KiB (or alignment over 4 KiB)
+//!   get a mapping of their own; small freed mappings are cached.
+//! - `realloc` keeps the block when the new size still fits it and uses at
+//!   least half of it.
+//!
+//! The `checks` feature adds a debug mode (`checks.rs`): free-block fills,
+//! guard bytes after each block, and a live-block bitmap that turns double
+//! frees and invalid frees into an abort with a message.
+//!
+//! # Unsafe code
+//!
+//! This crate is one of the few allowed to use `unsafe`; every block needs
+//! a `// SAFETY:` comment. It is confined to `os.rs` (system calls),
+//! `meta.rs` (the segment layout and free-list links), `huge.rs` (huge
+//! block headers), `checks.rs` (debug fills) and the [`GlobalAlloc`]
+//! implementation here; `class.rs` and `heap.rs` forbid it.
+
+#![deny(unsafe_code)]
+
+mod checks;
+mod class;
+mod heap;
+mod huge;
+mod meta;
+mod os;
+
+use std::alloc::{GlobalAlloc, Layout};
+use std::ptr::{NonNull, null_mut};
+
+use meta::{KIND_HUGE, KIND_MEDIUM, KIND_SMALL, SEG_SIZE};
+
+/// The allocator. Zero-sized: all state is global or thread-local.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RustomiumAlloc;
+
+/// Bytes currently mapped from the operating system: segments (including
+/// empty cached ones) and huge blocks. A diagnostic; cheap to call.
+pub fn mapped_bytes() -> usize {
+    os::mapped()
+}
+
+/// Writes `msg` to stderr and aborts (heap corruption or misuse).
+#[cold]
+pub(crate) fn fatal(msg: &str) -> ! {
+    use std::io::Write;
+    let mut e = std::io::stderr();
+    let _ = e.write_all(b"rustomium-alloc: fatal: ");
+    let _ = e.write_all(msg.as_bytes());
+    let _ = e.write_all(b"\n");
+    std::process::abort()
+}
+
+/// Allocates `size` bytes aligned to `align`; also says whether the memory
+/// is known to be zeroed.
+#[allow(unsafe_code)]
+#[inline]
+fn alloc_impl(size: usize, align: usize) -> (*mut u8, bool) {
+    match class::class_for(size, align) {
+        Some(c) => {
+            let b = match heap::current() {
+                Some(h) => h.alloc(c),
+                None => heap::alloc_global(c),
+            };
+            match b {
+                Some(b) => {
+                    // SAFETY: a fresh block of class `c`, owned by us.
+                    unsafe { checks::set_guard(b.as_ptr(), size, class::block_size(c)) };
+                    (b.as_ptr(), false)
+                }
+                None => (null_mut(), false),
+            }
+        }
+        None => huge::alloc(size, align).map_or((null_mut(), false), |(p, z)| (p.as_ptr(), z)),
+    }
+}
+
+/// Frees a block of `size` requested bytes aligned to `align`.
+///
+/// # Safety
+///
+/// `p` must be a live block from [`alloc_impl`] with this size and
+/// alignment (as `GlobalAlloc::dealloc` requires).
+#[allow(unsafe_code)]
+#[inline]
+unsafe fn dealloc_impl(p: *mut u8, size: usize, align: usize) {
+    if align > huge::MAX_ALIGN {
+        // SAFETY: forwarded from the caller (such blocks are always huge).
+        unsafe { huge::free(p, size, align) };
+        return;
+    }
+    let base = p as usize & !(SEG_SIZE - 1);
+    // SAFETY: a live block's segment or huge mapping starts at `base`.
+    match unsafe { meta::kind_at(base) } {
+        KIND_SMALL | KIND_MEDIUM => {
+            // SAFETY: `p` is a live block of a segment (its kind says so).
+            let page = unsafe { meta::page_of(p) };
+            checks::validate(page, p);
+            // SAFETY: the block holds `block_size` bytes and is ours to free.
+            unsafe { checks::check_guard(p, size, page.block_size()) };
+            // SAFETY: a live, non-null block of `page` that the caller gives up.
+            let b = unsafe { NonNull::new_unchecked(p) };
+            match heap::current_if_any() {
+                Some(h) if page.owned_by(h) => {
+                    // SAFETY: as above, and the page is owned by this
+                    // thread's heap.
+                    unsafe { page.push_local(b) };
+                    h.after_local_free(page);
+                }
+                // SAFETY: as above.
+                _ => unsafe { page.push_remote(b) },
+            }
+        }
+        // SAFETY: forwarded from the caller (the kind says huge).
+        KIND_HUGE => unsafe { huge::free(p, size, align) },
+        meta::KIND_FREED => fatal("double free of a huge block"),
+        _ => fatal("free of a pointer this allocator did not allocate"),
+    }
+}
+
+/// Whether a block can stay where it is for `new_size` bytes: the result,
+/// if any, is the block's capacity and whether it is huge.
+///
+/// # Safety
+///
+/// As for [`dealloc_impl`].
+#[allow(unsafe_code)]
+unsafe fn fits_in_place(p: *mut u8, new_size: usize, align: usize) -> Option<(usize, bool)> {
+    if align > huge::MAX_ALIGN {
+        return None;
+    }
+    let base = p as usize & !(SEG_SIZE - 1);
+    // SAFETY: a live block's segment or huge mapping starts at `base`.
+    match unsafe { meta::kind_at(base) } {
+        KIND_SMALL | KIND_MEDIUM => {
+            // SAFETY: `p` is a live block of a segment.
+            let bs = unsafe { meta::page_of(p) }.block_size();
+            let same = class::class_for(new_size, align).map(class::block_size) == Some(bs);
+            (new_size <= bs && (new_size >= bs / 2 || same)).then_some((bs, false))
+        }
+        KIND_HUGE => {
+            // SAFETY: `p` is a live huge block.
+            let cap = unsafe { huge::capacity(p, align) };
+            // Stay huge: a size that has a class must not keep a huge block
+            // (dealloc does not care, but the memory would be wasted).
+            (new_size <= cap && new_size >= cap / 2 && class::class_for(new_size, align).is_none())
+                .then_some((cap, true))
+        }
+        _ => None,
+    }
+}
+
+// SAFETY: blocks are valid for their layout (size classes and huge
+// mappings cover at least the requested size at the requested alignment),
+// distinct live blocks never overlap, and `dealloc`/`realloc` accept exactly
+// the blocks this allocator returned (see the module documentation).
+#[allow(unsafe_code)]
+unsafe impl GlobalAlloc for RustomiumAlloc {
+    #[inline]
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        alloc_impl(layout.size(), layout.align()).0
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        let (p, zeroed) = alloc_impl(layout.size(), layout.align());
+        if !p.is_null() && !zeroed {
+            // SAFETY: a fresh block of at least `layout.size()` bytes.
+            unsafe { p.write_bytes(0, layout.size()) };
+        }
+        p
+    }
+
+    #[inline]
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: GlobalAlloc's contract: `ptr` is a live block of ours
+        // allocated with `layout`.
+        unsafe { dealloc_impl(ptr, layout.size(), layout.align()) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let (size, align) = (layout.size(), layout.align());
+        // SAFETY: GlobalAlloc's contract: `ptr` is a live block of ours
+        // allocated with `layout`.
+        if let Some((cap, is_huge)) = unsafe { fits_in_place(ptr, new_size, align) } {
+            // SAFETY: as above; the block holds `cap` bytes.
+            unsafe {
+                if is_huge {
+                    huge::resize(ptr, size, new_size, align);
+                } else {
+                    checks::check_guard(ptr, size, cap);
+                    checks::set_guard(ptr, new_size, cap);
+                }
+            }
+            return ptr;
+        }
+        let (new, _) = alloc_impl(new_size, align);
+        if !new.is_null() {
+            // SAFETY: both blocks are live, distinct and at least
+            // `min(size, new_size)` bytes long; then the old one is freed
+            // with its layout.
+            unsafe {
+                std::ptr::copy_nonoverlapping(ptr, new, size.min(new_size));
+                dealloc_impl(ptr, size, align);
+            }
+        }
+        new
+    }
+}
+
+#[cfg(test)]
+mod tests;

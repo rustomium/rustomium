@@ -1,0 +1,282 @@
+//! Unit tests: the allocator called directly (the test harness itself runs
+//! on the system allocator; `tests/global.rs` runs everything on ours).
+
+#![allow(unsafe_code, clippy::undocumented_unsafe_blocks)]
+
+use std::alloc::{GlobalAlloc, Layout};
+use std::sync::mpsc;
+
+use super::RustomiumAlloc;
+use crate::class;
+
+const A: RustomiumAlloc = RustomiumAlloc;
+
+/// A small deterministic PRNG (xorshift64*).
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+    /// A size biased to small blocks, sometimes huge.
+    fn size(&mut self) -> usize {
+        match self.below(100) {
+            0..=69 => 1 + self.below(256) as usize,
+            70..=94 => 1 + self.below(8192) as usize,
+            95..=98 => 1 + self.below(40_000) as usize,
+            _ => 1 + self.below(300_000) as usize,
+        }
+    }
+    fn align(&mut self) -> usize {
+        match self.below(20) {
+            0 => 1 << self.below(13),
+            1 => 1 << (13 + self.below(9)),
+            _ => 8,
+        }
+    }
+}
+
+/// A live block: pointer, layout and the byte it is filled with.
+struct Block(*mut u8, Layout, u8);
+// SAFETY: blocks are plain memory handed between test threads.
+unsafe impl Send for Block {}
+
+fn alloc(size: usize, align: usize, fill: u8) -> Block {
+    let layout = Layout::from_size_align(size, align).unwrap();
+    let p = unsafe { A.alloc(layout) };
+    assert!(!p.is_null(), "out of memory for {layout:?}");
+    assert_eq!(p as usize % align, 0, "misaligned {layout:?}");
+    unsafe { p.write_bytes(fill, size) };
+    Block(p, layout, fill)
+}
+
+fn check(b: &Block) {
+    let s = unsafe { std::slice::from_raw_parts(b.0, b.1.size()) };
+    if let Some(i) = s.iter().position(|&x| x != b.2) {
+        panic!("block {:?} {:?} corrupted at {i}", b.0, b.1);
+    }
+}
+
+fn free(b: Block) {
+    check(&b);
+    unsafe { A.dealloc(b.0, b.1) };
+}
+
+fn realloc(b: &mut Block, new_size: usize, fill: u8) {
+    let keep = b.1.size().min(new_size);
+    let p = unsafe { A.realloc(b.0, b.1, new_size) };
+    assert!(!p.is_null());
+    let s = unsafe { std::slice::from_raw_parts(p, keep) };
+    assert!(s.iter().all(|&x| x == b.2), "realloc lost data");
+    assert_eq!(p as usize % b.1.align(), 0);
+    unsafe { p.write_bytes(fill, new_size) };
+    b.0 = p;
+    b.1 = Layout::from_size_align(new_size, b.1.align()).unwrap();
+    b.2 = fill;
+}
+
+#[test]
+fn every_size_and_alignment() {
+    for shift in 0..=23 {
+        let align = 1usize << shift;
+        let sizes: Vec<usize> = (0..=600)
+            .chain((600..=70_000).step_by(997))
+            .chain([
+                class::MAX_SIZE - 1,
+                class::MAX_SIZE,
+                class::MAX_SIZE + 1,
+                1 << 20,
+                5 << 20,
+            ])
+            .collect();
+        let blocks: Vec<Block> = sizes
+            .iter()
+            .filter(|&&s| shift < 20 || s % 7 == 0)
+            .map(|&s| alloc(s, align, (s % 251) as u8))
+            .collect();
+        for b in blocks {
+            free(b);
+        }
+    }
+}
+
+#[test]
+fn zero_size_and_zeroed() {
+    let b = alloc(0, 1, 0);
+    free(b);
+    for &size in &[1, 16, 100, 3000, 32 << 10, 100 << 10, 3 << 20] {
+        // Dirty a block, free it, and check alloc_zeroed clears its reuse.
+        let b = alloc(size, 16, 0xFF);
+        free(b);
+        let layout = Layout::from_size_align(size, 16).unwrap();
+        let p = unsafe { A.alloc_zeroed(layout) };
+        let s = unsafe { std::slice::from_raw_parts(p, size) };
+        assert!(s.iter().all(|&x| x == 0), "alloc_zeroed({size}) not zeroed");
+        unsafe { A.dealloc(p, layout) };
+    }
+}
+
+#[test]
+fn realloc_keeps_contents() {
+    let mut rng = Rng(7);
+    for align in [1, 8, 16, 64, 4096, 8192, 1 << 21] {
+        let mut b = alloc(1, align, 1);
+        // Grow geometrically past the huge threshold, then shrink.
+        let mut size = 1;
+        let mut fill = 1u8;
+        while size < 3 << 20 {
+            size = size * 3 / 2 + 1;
+            fill = fill.wrapping_add(1);
+            realloc(&mut b, size, fill);
+        }
+        while size > 1 {
+            size /= 3;
+            fill = fill.wrapping_add(1);
+            realloc(&mut b, size, fill);
+        }
+        for _ in 0..2000 {
+            let s = rng.size();
+            fill = fill.wrapping_add(1);
+            realloc(&mut b, s, fill);
+        }
+        free(b);
+    }
+}
+
+#[test]
+fn in_place_realloc() {
+    // Within a class the block must not move.
+    let mut b = alloc(100, 8, 1);
+    let p = b.0;
+    realloc(&mut b, 112, 2);
+    assert_eq!(b.0, p);
+    realloc(&mut b, 60, 3);
+    assert_eq!(b.0, p);
+    realloc(&mut b, 1000, 4);
+    assert_ne!(b.0, p);
+    free(b);
+    // A huge block shrinks and grows in place within its mapping.
+    let mut b = alloc(1 << 20, 8, 5);
+    let p = b.0;
+    realloc(&mut b, (1 << 20) - 4096, 6);
+    assert_eq!(b.0, p);
+    realloc(&mut b, 1 << 20, 7);
+    assert_eq!(b.0, p);
+    free(b);
+}
+
+#[test]
+fn random_churn_no_overlap() {
+    let mut rng = Rng(0x1234_5678);
+    let mut live: Vec<Block> = Vec::new();
+    for round in 0..200_000u32 {
+        if live.len() < 2000 && rng.below(3) != 0 {
+            let fill = (round % 251) as u8;
+            live.push(alloc(rng.size(), rng.align(), fill));
+        } else if !live.is_empty() {
+            let i = rng.below(live.len() as u64) as usize;
+            let b = live.swap_remove(i);
+            if rng.below(4) == 0 {
+                let mut b = b;
+                check(&b);
+                realloc(&mut b, rng.size(), (round % 199) as u8);
+                live.push(b);
+            } else {
+                free(b);
+            }
+        }
+    }
+    live.iter().for_each(check);
+    live.into_iter().for_each(free);
+}
+
+#[test]
+fn cross_thread_frees() {
+    // Producers allocate and fill, consumers verify and free; each
+    // consumer also allocates and returns blocks to its producer.
+    const THREADS: usize = 4;
+    std::thread::scope(|s| {
+        for t in 0..THREADS {
+            let (to_consumer, from_producer) = mpsc::sync_channel::<Block>(256);
+            let (to_producer, from_consumer) = mpsc::sync_channel::<Block>(256);
+            s.spawn(move || {
+                let mut rng = Rng(t as u64 + 1);
+                for i in 0..60_000u32 {
+                    let b = alloc(rng.size(), rng.align(), (i % 253) as u8);
+                    to_consumer.send(b).unwrap();
+                    while let Ok(b) = from_consumer.try_recv() {
+                        free(b);
+                    }
+                }
+                drop(to_consumer);
+                for b in from_consumer {
+                    free(b);
+                }
+            });
+            s.spawn(move || {
+                let mut rng = Rng(t as u64 + 100);
+                for mut b in from_producer {
+                    check(&b);
+                    match rng.below(3) {
+                        0 => free(b),
+                        1 => {
+                            realloc(&mut b, rng.size(), 9);
+                            to_producer.send(b).unwrap();
+                        }
+                        _ => {
+                            free(b);
+                            let b = alloc(rng.size(), 8, 3);
+                            to_producer.send(b).unwrap();
+                        }
+                    }
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn thread_churn_abandons_and_reclaims() {
+    // Short-lived threads leave live blocks behind (abandoned segments);
+    // the main thread frees them later, other threads take the segments
+    // over.
+    let mut survivors: Vec<Block> = Vec::new();
+    for wave in 0..20u32 {
+        let handles: Vec<_> = (0..8u32)
+            .map(|t| {
+                std::thread::spawn(move || {
+                    let mut rng = Rng(u64::from(wave * 8 + t + 1));
+                    let mut keep = Vec::new();
+                    let mut tmp = Vec::new();
+                    for i in 0..3000u32 {
+                        let b = alloc(rng.size(), rng.align(), (i % 241) as u8);
+                        if i % 10 == 0 {
+                            keep.push(b);
+                        } else {
+                            tmp.push(b);
+                        }
+                        if tmp.len() > 100 {
+                            tmp.drain(..).for_each(free);
+                        }
+                    }
+                    tmp.into_iter().for_each(free);
+                    keep
+                })
+            })
+            .collect();
+        for h in handles {
+            survivors.extend(h.join().unwrap());
+        }
+        // Free half of what the exited threads left.
+        let half = survivors.len() / 2;
+        survivors.drain(..half).for_each(free);
+    }
+    survivors.iter().for_each(check);
+    survivors.into_iter().for_each(free);
+}

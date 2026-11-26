@@ -1,0 +1,24 @@
+[package]
+name = "rustomium-alloc"
+description = "rustOmium's global memory allocator: thread-local size-class heaps over OS segments (opt-in, feature `custom-alloc` of the binaries)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# Debug mode: free-block fills, guard bytes after blocks and a live-block
+# bitmap; double frees, invalid frees, overflows and writes after free abort
+# with a message. Slow; for tests.
+checks = []
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
