@@ -1940,6 +1940,9 @@ impl Renderer {
             Some(t) if t <= now => {
                 let full = std::mem::take(&mut self.trim_full);
                 let (released, kept) = doc.trim_memory(full);
+                // Hand what the trim freed back to the OS (a no-op unless
+                // rustomium-alloc is the global allocator).
+                rustomium_alloc::trim();
                 if full && self.hidden && !self.images_released {
                     // The browser keeps a hidden page's last picture for
                     // instant switching; after a while it keeps it without

@@ -13,6 +13,8 @@ workspace = true
 
 [dependencies]
 rustomium-base.workspace = true
+# `trim()` after the post-load memory trim (when it is the global allocator).
+rustomium-alloc.workspace = true
 rustomium-ipc.workspace = true
 rustomium-net.workspace = true
 rustomium-url.workspace = true
