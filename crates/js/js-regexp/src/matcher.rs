@@ -185,7 +185,14 @@ pub(crate) struct Program {
     first_unit: Option<u16>,
     /// Matches can only start at index 0 (`^` without multiline).
     anchored: bool,
+    /// `prefilter[k]`: the ASCII code units a match can have at offset `k`
+    /// from its start (see [`prefilter`]); every match is at least this
+    /// many characters long.
+    prefilter: Vec<u128>,
 }
+
+/// Offsets from a match start that [`prefilter`] describes at most.
+const MAX_PREFILTER: usize = 8;
 
 struct Compiler<'a> {
     insts: Vec<Inst>,
@@ -214,7 +221,7 @@ pub(crate) fn compile(
     c.node(node, false)?;
     c.insts.push(Inst::Match);
     let (first_unit, anchored) = start_info(node, unicode);
-    Ok(Program {
+    let mut prog = Program {
         insts: c.insts,
         sets: c.sets,
         unicode,
@@ -222,7 +229,122 @@ pub(crate) fn compile(
         regs: c.regs,
         first_unit,
         anchored,
-    })
+        prefilter: Vec::new(),
+    };
+    if !anchored {
+        prog.prefilter = prefilter(&prog);
+    }
+    Ok(prog)
+}
+
+/// For each offset `k` from a match start (up to [`MAX_PREFILTER`]), the
+/// set of ASCII code units the character at that offset can be, as a
+/// bitmap. The result stops at the first offset where a match may already
+/// have ended or where nothing is known (back references, unknown
+/// instructions). It is a superset: every successful match consumes at
+/// least `len` characters and its `k`-th character, if ASCII, is in
+/// `sets[k]`. Non-ASCII characters are never excluded, so as long as the
+/// characters before an offset are ASCII it also counts code units.
+///
+/// `find_from` uses it to skip start positions without running the
+/// matcher (scans such as regex-dna's try a pattern at every position).
+fn prefilter(prog: &Program) -> Vec<u128> {
+    let mut sets = [0u128; MAX_PREFILTER];
+    let mut limit = MAX_PREFILTER;
+    // The ASCII units each consuming instruction accepts (memoized).
+    let mut bits: Vec<Option<u128>> = vec![None; prog.insts.len()];
+    let mut ascii_bits = |pc: usize, test: Test| -> u128 {
+        bits.get_mut(pc).map_or(u128::MAX, |b| {
+            *b.get_or_insert_with(|| {
+                (0..128u32)
+                    .filter(|&c| prog.test_char(test, c))
+                    .fold(0u128, |acc, c| acc | 1 << c)
+            })
+        })
+    };
+    // States: (pc, offset, iterations of the `Repeat1` at `pc` so far).
+    let mut seen = std::collections::HashSet::new();
+    let mut stack = vec![(0usize, 0usize, 0u64)];
+    while let Some(state) = stack.pop() {
+        let (pc, d, n) = state;
+        if d >= limit || !seen.insert(state) {
+            continue;
+        }
+        match prog.insts.get(pc) {
+            Some(&Inst::One { test, back: false }) => {
+                sets[d] |= ascii_bits(pc, test);
+                stack.push((pc + 1, d + 1, 0));
+            }
+            Some(&Inst::Repeat1 {
+                test,
+                back: false,
+                min,
+                max,
+                ..
+            }) => {
+                if n >= min {
+                    stack.push((pc + 1, d, 0));
+                }
+                if max.is_none_or(|m| n < m) {
+                    sets[d] |= ascii_bits(pc, test);
+                    stack.push((pc, d + 1, n + 1));
+                }
+            }
+            Some(Inst::Switch {
+                table,
+                ic,
+                back: false,
+            }) => {
+                for &(key, target) in table {
+                    for c in 0..128u32 {
+                        let k = if *ic {
+                            canonicalize(c, prog.unicode)
+                        } else {
+                            c
+                        };
+                        if k == key {
+                            sets[d] |= 1 << c;
+                        }
+                    }
+                    stack.push((target, d + 1, 0));
+                }
+            }
+            Some(
+                Inst::Bol { .. }
+                | Inst::Eol { .. }
+                | Inst::WordBoundary { .. }
+                | Inst::GroupOpen { .. }
+                | Inst::GroupClose { back: false, .. }
+                | Inst::LoopInit { .. }
+                | Inst::LoopEnter { .. },
+            ) => stack.push((pc + 1, d, 0)),
+            Some(&Inst::Split { first, second }) => {
+                stack.push((first, d, 0));
+                stack.push((second, d, 0));
+            }
+            Some(&Inst::Jmp(t)) => stack.push((t, d, 0)),
+            // A lookaround consumes nothing: matching continues after it.
+            Some(&Inst::LookStart { end, .. }) => stack.push((end, d, 0)),
+            Some(&Inst::LoopHead { enter, exit, .. }) => {
+                stack.push((enter, d, 0));
+                stack.push((exit, d, 0));
+            }
+            Some(&Inst::LoopTail { head, .. }) => stack.push((head, d, 0)),
+            // A match may end here (or nothing is known from here on).
+            _ => limit = d,
+        }
+    }
+    sets[..limit].to_vec()
+}
+
+/// What the prefilter says about a start position.
+enum Start {
+    /// No match can start here.
+    Skip,
+    /// A match may start here.
+    Try,
+    /// No match can start here or later (too few units left).
+    End,
 }
 
 /// Finds a literal first code unit / a leading `^` for `find_from`.
@@ -723,6 +845,16 @@ impl Program {
                     None => return Ok(None),
                 }
             }
+            if !self.prefilter.is_empty() {
+                loop {
+                    match self.prefilter_at(input, start) {
+                        // Only ASCII units are skipped (never half a pair).
+                        Start::Skip => start += 1,
+                        Start::Try => break,
+                        Start::End => return Ok(None),
+                    }
+                }
+            }
             if let Some(m) = ex.run(start)? {
                 return Ok(Some(m));
             }
@@ -737,6 +869,39 @@ impl Program {
             {
                 start += 1;
             }
+        }
+    }
+}
+
+impl Program {
+    /// What [`prefilter`] says about a match starting at `start`.
+    #[inline]
+    fn prefilter_at(&self, input: &[u16], start: usize) -> Start {
+        for (k, &set) in self.prefilter.iter().enumerate() {
+            let Some(&u) = input.get(start + k) else {
+                return Start::End;
+            };
+            if u >= 128 {
+                return Start::Try;
+            }
+            if set & (1 << u) == 0 {
+                return Start::Skip;
+            }
+        }
+        Start::Try
+    }
+
+    /// Whether character `c` passes `t`.
+    #[inline]
+    fn test_char(&self, t: Test, c: u32) -> bool {
+        match t {
+            Test::Char(x) => c == x,
+            Test::CharIc(x) => canonicalize(c, self.unicode) == x,
+            Test::Set { idx, invert, ic } => {
+                let c = if ic { canonicalize(c, self.unicode) } else { c };
+                self.sets.get(idx).is_some_and(|s| s.contains(c)) != invert
+            }
+            Test::Dot { all } => all || !is_line_terminator(c),
         }
     }
 }
@@ -799,19 +964,7 @@ impl<'a> Exec<'a> {
 
     #[inline]
     fn test(&self, t: Test, c: u32) -> bool {
-        match t {
-            Test::Char(x) => c == x,
-            Test::CharIc(x) => canonicalize(c, self.prog.unicode) == x,
-            Test::Set { idx, invert, ic } => {
-                let c = if ic {
-                    canonicalize(c, self.prog.unicode)
-                } else {
-                    c
-                };
-                self.prog.sets.get(idx).is_some_and(|s| s.contains(c)) != invert
-            }
-            Test::Dot { all } => all || !is_line_terminator(c),
-        }
+        self.prog.test_char(t, c)
     }
 
     #[inline]

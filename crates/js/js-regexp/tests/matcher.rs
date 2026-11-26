@@ -599,65 +599,67 @@ fn long_inputs() {
     assert!(re.find_from(&u16s(&s), 0, &mut budget).unwrap().is_some());
 }
 
+/// Pattern pieces for the random tests.
+const TOKENS: &[&str] = &[
+    "a",
+    "b",
+    "A",
+    "(",
+    ")",
+    "(?:",
+    "(?=",
+    "(?!",
+    "(?<=",
+    "(?<!",
+    "(?<n>",
+    "(?i:",
+    "(?-i:",
+    r"\k<n>",
+    "|",
+    "*",
+    "+",
+    "?",
+    "{2}",
+    "{1,3}",
+    "{0}",
+    "*?",
+    "[",
+    "]",
+    "[^",
+    "^",
+    "$",
+    "-",
+    r"\",
+    r"\1",
+    r"\2",
+    r"\b",
+    r"\B",
+    r"\d",
+    r"\W",
+    r"\s",
+    r"\p{L}",
+    r"\P{Lu}",
+    r"\p{RGI_Emoji}",
+    r"\q{ab|c}",
+    "&&",
+    "--",
+    ".",
+    "\u{FFFD}",
+    "😀",
+    "{",
+    "}",
+    r"\u{1F600}",
+    r"\uD83D",
+    r"\c",
+    r"\0",
+    r"\07",
+    "ſ",
+    "K",
+];
+
 /// Random token soup: compiling and matching must never panic.
 #[test]
 fn fuzz_no_panic() {
-    const TOKENS: &[&str] = &[
-        "a",
-        "b",
-        "A",
-        "(",
-        ")",
-        "(?:",
-        "(?=",
-        "(?!",
-        "(?<=",
-        "(?<!",
-        "(?<n>",
-        "(?i:",
-        "(?-i:",
-        r"\k<n>",
-        "|",
-        "*",
-        "+",
-        "?",
-        "{2}",
-        "{1,3}",
-        "{0}",
-        "*?",
-        "[",
-        "]",
-        "[^",
-        "^",
-        "$",
-        "-",
-        r"\",
-        r"\1",
-        r"\2",
-        r"\b",
-        r"\B",
-        r"\d",
-        r"\W",
-        r"\s",
-        r"\p{L}",
-        r"\P{Lu}",
-        r"\p{RGI_Emoji}",
-        r"\q{ab|c}",
-        "&&",
-        "--",
-        ".",
-        "\u{FFFD}",
-        "😀",
-        "{",
-        "}",
-        r"\u{1F600}",
-        r"\uD83D",
-        r"\c",
-        r"\0",
-        r"\07",
-        "ſ",
-        "K",
-    ];
     const FLAGS: &[&str] = &["", "i", "u", "v", "iu", "iv", "ms", "imsu"];
     const INPUTS: &[&str] = &["", "aab", "AbAb😀a", "ab\nba", "ſK k_-12"];
     let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
@@ -698,4 +700,116 @@ fn fuzz_no_panic() {
         }
     }
     assert!(compiled > 1_000, "only {compiled} patterns compiled");
+}
+
+/// `find_from` (which skips start positions with its prefilter) finds
+/// the same match as trying `match_at` at every start position.
+#[test]
+fn find_from_agrees_with_match_at_every_position() {
+    const FLAGS: &[&str] = &["", "i", "u", "v", "iu", "m", "is"];
+    const INPUTS: &[&str] = &[
+        "",
+        "aab",
+        "AbAb😀a",
+        "ab\nba",
+        "ſK k_-12",
+        "xxAAbbaa😀Ab ba\u{212A}k",
+        "gggtaaaGGTAAAtttaccc",
+    ];
+    let mut state: u64 = 0x2545_F491_4F6C_DD1D;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut compiled = 0;
+    for _ in 0..20_000 {
+        let len = 1 + (next() % 8) as usize;
+        let mut p = String::new();
+        for _ in 0..len {
+            p.push_str(TOKENS[(next() % TOKENS.len() as u64) as usize]);
+        }
+        let f = FLAGS[(next() % FLAGS.len() as u64) as usize];
+        let flags = Flags::parse(f).unwrap();
+        let Ok(re) = Regex::new(&u16s(&p), flags) else {
+            continue;
+        };
+        compiled += 1;
+        let unicode = flags.unicode || flags.unicode_sets;
+        for s in INPUTS {
+            let input = u16s(s);
+            let mut budget = 1_000_000;
+            let Ok(found) = re.find_from(&input, 0, &mut budget) else {
+                continue;
+            };
+            // The reference: every start position in order (AdvanceStringIndex).
+            let mut expect = None;
+            let mut pos = 0;
+            let mut limited = false;
+            while pos <= input.len() {
+                let mut budget = 1_000_000;
+                match re.match_at(&input, pos, &mut budget) {
+                    Ok(Some(m)) => {
+                        expect = Some(m);
+                        break;
+                    }
+                    Ok(None) => {}
+                    Err(_) => {
+                        limited = true;
+                        break;
+                    }
+                }
+                pos += 1;
+                if unicode
+                    && (0xD800..0xDC00).contains(&input.get(pos - 1).copied().unwrap_or(0))
+                    && (0xDC00..0xE000).contains(&input.get(pos).copied().unwrap_or(0))
+                {
+                    pos += 1;
+                }
+            }
+            if !limited {
+                assert_eq!(found, expect, "/{p}/{f} on {s:?}");
+            }
+        }
+    }
+    assert!(compiled > 1_000, "only {compiled} patterns compiled");
+}
+
+#[test]
+fn prefilter_cases() {
+    // Case-insensitive alternations of literals (regex-dna).
+    let dna = "GGTAAAcgtagggtaaacgTTTACCCAgggtaaa";
+    assert_eq!(
+        m0("agggtaaa|tttaccct", "i", dna).as_deref(),
+        Some("agggtaaa")
+    );
+    assert_eq!(
+        m0("[cgt]gggtaaa|tttaccc[acg]", "i", dna).as_deref(),
+        Some("TTTACCCA")
+    );
+    // A match needs more units than are left.
+    assert_eq!(m0("abc", "", "xxab"), None);
+    assert_eq!(m0("a.c", "s", "abc"), Some("abc".into()));
+    // Optional parts: the shortest match bounds the filter.
+    assert_eq!(m0("ab?", "", "xxa").as_deref(), Some("a"));
+    assert_eq!(m0("(?:ab)*c", "", "xxc").as_deref(), Some("c"));
+    // Non-ASCII units are never skipped; case folding into ASCII.
+    assert_eq!(m0("k", "iu", "xx\u{212A}").as_deref(), Some("\u{212A}"));
+    assert_eq!(m0("s", "iu", "xx\u{17F}").as_deref(), Some("\u{17F}"));
+    assert_eq!(m0("😀a", "u", "xa😀a").as_deref(), Some("😀a"));
+    assert_eq!(m0(".a", "u", "x😀a").as_deref(), Some("😀a"));
+    // Lookarounds consume nothing.
+    assert_eq!(m0("(?=b)\\w", "", "aab").as_deref(), Some("b"));
+    assert_eq!(m0("(?<=a)b", "", "cbab").as_deref(), Some("b"));
+    // Back references may match the empty string.
+    assert_eq!(m0("(a)?\\1b", "", "xxb").as_deref(), Some("b"));
+    // Global scans from a later position.
+    let re = compile("ab|cd", "");
+    let input = u16s("abxxcdab");
+    let mut budget = 1000;
+    assert_eq!(
+        re.find_from(&input, 1, &mut budget).unwrap().unwrap()[0],
+        Some((4, 6))
+    );
 }
