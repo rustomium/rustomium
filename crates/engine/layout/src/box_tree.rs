@@ -332,6 +332,7 @@ impl BoxTree {
             styles,
             intrinsic,
             tree: BoxTree::default(),
+            no_decor: Arc::from([]),
         };
         let root_element = if dom.contains(document) {
             match dom.data(document) {
@@ -359,7 +360,7 @@ impl BoxTree {
                     let mut anon = ComputedValues::inherited_from(&style);
                     anon.display = Display::BLOCK;
                     let anon = Arc::new(anon);
-                    let items = builder.wrap_table_parts(items, &anon, &empty, false);
+                    let items = builder.wrap_table_parts(items.into_vec(), &anon, &empty, false);
                     Some(builder.finish_container(None, None, anon, items, &empty))
                 }
             };
@@ -502,6 +503,52 @@ enum Item {
     TablePart(BoxId),
 }
 
+/// The items an element generates: usually one box, kept without a
+/// vector.
+enum Items {
+    None,
+    One(Item),
+    Many(Vec<Item>),
+}
+
+impl From<Vec<Item>> for Items {
+    fn from(v: Vec<Item>) -> Items {
+        Items::Many(v)
+    }
+}
+
+impl Items {
+    fn as_slice(&self) -> &[Item] {
+        match self {
+            Items::None => &[],
+            Items::One(i) => std::slice::from_ref(i),
+            Items::Many(v) => v,
+        }
+    }
+
+    fn into_vec(self) -> Vec<Item> {
+        match self {
+            Items::None => Vec::new(),
+            Items::One(i) => vec![i],
+            Items::Many(v) => v,
+        }
+    }
+}
+
+impl IntoIterator for Items {
+    type Item = Item;
+    type IntoIter = std::iter::Chain<std::option::IntoIter<Item>, std::vec::IntoIter<Item>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        let (one, many) = match self {
+            Items::None => (None, Vec::new()),
+            Items::One(i) => (Some(i), Vec::new()),
+            Items::Many(v) => (None, v),
+        };
+        one.into_iter().chain(many)
+    }
+}
+
 impl Item {
     fn id(self) -> BoxId {
         match self {
@@ -564,6 +611,8 @@ struct Builder<'a> {
     styles: &'a dyn StyleLookup,
     intrinsic: Option<&'a dyn IntrinsicSizes>,
     tree: BoxTree,
+    /// No text decorations (shared, not allocated per box).
+    no_decor: Arc<[TextDecoration]>,
 }
 
 fn content_text(content: &Content) -> Option<String> {
@@ -918,9 +967,9 @@ impl Builder<'_> {
         parent_decor: &Arc<[TextDecoration]>,
         markers: &mut Vec<BoxId>,
         counter: &mut ListCounter,
-    ) -> Vec<Item> {
+    ) -> Items {
         let Some(es) = self.styles.element_styles(node) else {
-            return Vec::new();
+            return Items::None;
         };
         let es = es.clone();
         let mut style = es.primary.clone();
@@ -942,21 +991,16 @@ impl Builder<'_> {
             style = visible_overflow(&style);
         }
         match style.display {
-            Display::None => return Vec::new(),
+            Display::None => return Items::None,
             Display::Contents => {
-                return self.children_items(
-                    node,
-                    Some(&es),
-                    &style,
-                    depth + 1,
-                    parent_decor,
-                    markers,
-                );
+                return self
+                    .children_items(node, Some(&es), &style, depth + 1, parent_decor, markers)
+                    .into();
             }
             _ => {}
         }
         let Some(el) = self.dom.element(node) else {
-            return Vec::new();
+            return Items::None;
         };
         let html = el.namespace == Some(Namespace::Html);
         let local = el.local_name.clone();
@@ -964,7 +1008,7 @@ impl Builder<'_> {
         let oof = is_out_of_flow(&style);
         // Decorations do not propagate into atomic inlines or out-of-flow boxes.
         let inherited_decor: Arc<[TextDecoration]> = if oof || level == Level::Atomic {
-            Arc::from([])
+            self.no_decor.clone()
         } else {
             parent_decor.clone()
         };
@@ -988,7 +1032,7 @@ impl Builder<'_> {
                 Vec::new(),
                 decor,
             );
-            return vec![Item::Inline(id)];
+            return Items::One(Item::Inline(id));
         }
         let widget = if html {
             self.intrinsic.and_then(|p| p.widget(node))
@@ -1070,12 +1114,12 @@ impl Builder<'_> {
                 Vec::new(),
                 decor,
             );
-            return vec![wrap(id)];
+            return Items::One(wrap(id));
         }
 
         if depth >= MAX_DEPTH {
             // Flatten the rest of the subtree into inline text.
-            return self.flatten_text(node, &style, &decor);
+            return self.flatten_text(node, &style, &decor).into();
         }
 
         // Flex containers, tables and internal table boxes.
@@ -1088,7 +1132,7 @@ impl Builder<'_> {
                 let items =
                     self.children_items(node, Some(&es), &style, depth + 1, &decor, &mut none);
                 let id = self.build_flex(Some(node), style, items, &decor, BoxKind::Flex);
-                return vec![wrap(id)];
+                return Items::One(wrap(id));
             }
             Display::Normal {
                 inside: DisplayInside::Grid,
@@ -1098,7 +1142,7 @@ impl Builder<'_> {
                 let items =
                     self.children_items(node, Some(&es), &style, depth + 1, &decor, &mut none);
                 let id = self.build_flex(Some(node), style, items, &decor, BoxKind::Grid);
-                return vec![wrap(id)];
+                return Items::One(wrap(id));
             }
             Display::Normal {
                 inside: DisplayInside::Table,
@@ -1108,7 +1152,7 @@ impl Builder<'_> {
                 let items =
                     self.children_items(node, Some(&es), &style, depth + 1, &decor, &mut none);
                 let id = self.build_table(Some(node), style, items, &decor);
-                return vec![wrap(id)];
+                return Items::One(wrap(id));
             }
             Display::Internal(internal) => {
                 let mut none = Vec::new();
@@ -1170,7 +1214,7 @@ impl Builder<'_> {
                         _ => {}
                     }
                 }
-                return vec![Item::TablePart(id)];
+                return Items::One(Item::TablePart(id));
             }
             _ => {}
         }
@@ -1200,7 +1244,7 @@ impl Builder<'_> {
                 items.insert(0, Item::Inline(m));
             }
             let items = self.wrap_table_parts(items, &style, &decor, true);
-            return self.inline_box_items(node, style, items, decor);
+            return self.inline_box_items(node, style, items, decor).into();
         }
 
         // Block container (block, inline-block, list-item, flow-root, degraded table/flex/grid).
@@ -1222,7 +1266,7 @@ impl Builder<'_> {
         }
         let items = self.wrap_table_parts(items, &style, &decor, false);
         let id = self.finish_container(Some(node), None, style, items, &decor);
-        vec![wrap(id)]
+        Items::One(wrap(id))
     }
 
     fn make_marker(
@@ -1380,7 +1424,7 @@ impl Builder<'_> {
         let level = level_of(style);
         let oof = is_out_of_flow(style);
         let inherited: Arc<[TextDecoration]> = if oof || level == Level::Atomic {
-            Arc::from([])
+            self.no_decor.clone()
         } else {
             parent_decor.clone()
         };
