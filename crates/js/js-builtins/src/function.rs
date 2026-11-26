@@ -32,15 +32,21 @@ pub(crate) fn init(vm: &mut Vm) {
         } else {
             list_from_array_like(vm, &a)?
         };
-        vm.call(&c.this, c.arg(0), &args)
+        let r = vm.call(&c.this, c.arg(0), &args);
+        vm.recycle_values(args);
+        r
     });
     vm.define_method(proto, "bind", 1, bind);
     vm.define_method(proto, "call", 1, |vm, c| {
         if !vm.is_callable(&c.this) {
             return Err(vm.type_error("Function.prototype.call called on non-function"));
         }
-        let rest = c.args.get(1..).unwrap_or_default().to_vec();
-        vm.call(&c.this, c.arg(0), &rest)
+        let rest = c.args.get(1..).unwrap_or_default();
+        let mut args = vm.take_values(rest.len());
+        args.extend_from_slice(rest);
+        let r = vm.call(&c.this, c.arg(0), &args);
+        vm.recycle_values(args);
+        r
     });
     vm.define_method(proto, "toString", 0, to_string);
     let hi = PropertyKey::Symbol(vm.symbols.has_instance.clone());

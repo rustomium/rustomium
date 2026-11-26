@@ -980,6 +980,60 @@ impl Vm {
 
     // ------------------------------------------------- arguments exotic
 
+    /// An empty vector with room for `n` values, from the recycled buffers
+    /// (give it back with [`Vm::recycle_values`] when done, e.g. after
+    /// a call with it as the argument list).
+    pub fn take_values(&mut self, n: usize) -> Vec<Value> {
+        self.shapes.bufs.values.take(n)
+    }
+
+    /// Returns a vector from [`Vm::take_values`] (or any other) to the
+    /// recycled buffers.
+    pub fn recycle_values(&mut self, v: Vec<Value>) {
+        self.shapes.bufs.values.give(v);
+    }
+
+    /// Appends the values of the indices `0..len` of `o` to `out` if that
+    /// cannot run any code (no getters, no proxies): Arrays and arguments
+    /// objects whose first `len` elements are dense data properties
+    /// (mapped arguments read their parameters). Returns whether it did;
+    /// `out` is unchanged otherwise.
+    pub fn dense_values_into(&self, o: ObjRef, len: usize, out: &mut Vec<Value>) -> bool {
+        let ob = self.obj(o);
+        let Some(d) = ob.props.dense() else {
+            return false;
+        };
+        if d.len() < len || d[..len].iter().any(|x| matches!(x, Value::Empty)) {
+            return false;
+        }
+        match &ob.kind {
+            ObjectKind::Array { .. } | ObjectKind::Arguments(None) => {
+                out.extend_from_slice(&d[..len]);
+                true
+            }
+            ObjectKind::Arguments(Some(a)) => {
+                let EnvKind::Decl(env) = &self.env(a.env).kind else {
+                    return false;
+                };
+                let start = out.len();
+                for (i, v) in d[..len].iter().enumerate() {
+                    match a.slot(i as u32) {
+                        Some(s) => match env.slots.get(s as usize) {
+                            Some(p) => out.push(p.clone()),
+                            None => {
+                                out.truncate(start);
+                                return false;
+                            }
+                        },
+                        None => out.push(v.clone()),
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn arguments_slot(&self, o: ObjRef, key: &PropertyKey) -> Option<(crate::value::EnvRef, u32)> {
         let PropertyKey::Index(i) = key else {
             return None;

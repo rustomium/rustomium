@@ -968,11 +968,13 @@ impl Vm {
         if let Some(shape) = self.arguments_shapes[usize::from(mapped)] {
             let n = args.len();
             let kind = match &map {
-                Some(m) => ObjectKind::Arguments(Some(Box::new(crate::object::ArgumentsData {
-                    env: self.frames[fi].env,
-                    len: n.min(m.len()) as u32,
-                    map: m.clone(),
-                }))),
+                Some(m) => ObjectKind::Arguments(Some(self.shapes.bufs.arguments(
+                    crate::object::ArgumentsData {
+                        env: self.frames[fi].env,
+                        len: n.min(m.len()) as u32,
+                        map: m.clone(),
+                    },
+                ))),
                 None => ObjectKind::Arguments(None),
             };
             let values = self.intrinsics().array_proto_values;
@@ -994,11 +996,13 @@ impl Vm {
             return self.alloc(obj);
         }
         let kind = match &map {
-            Some(m) => ObjectKind::Arguments(Some(Box::new(crate::object::ArgumentsData {
-                env: self.frames[fi].env,
-                len: args.len().min(m.len()) as u32,
-                map: m.clone(),
-            }))),
+            Some(m) => ObjectKind::Arguments(Some(self.shapes.bufs.arguments(
+                crate::object::ArgumentsData {
+                    env: self.frames[fi].env,
+                    len: args.len().min(m.len()) as u32,
+                    map: m.clone(),
+                },
+            ))),
             None => ObjectKind::Arguments(None),
         };
         let o = self.alloc(JsObject::new(Some(proto), kind));

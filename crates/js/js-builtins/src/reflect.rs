@@ -23,7 +23,9 @@ pub(crate) fn init(vm: &mut Vm) {
             return Err(vm.type_error("Reflect.apply target is not callable"));
         }
         let args = list_from_array_like(vm, &c.arg(2))?;
-        vm.call(&c.arg(0), c.arg(1), &args)
+        let r = vm.call(&c.arg(0), c.arg(1), &args);
+        vm.recycle_values(args);
+        r
     });
     vm.define_method(r, "construct", 2, |vm, c| {
         let t = c.arg(0);

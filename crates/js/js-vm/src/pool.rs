@@ -180,7 +180,16 @@ pub(crate) struct Bufs {
     pub(crate) values: VecPool<crate::value::Value>,
     /// Dead cells waiting for [`Bufs::flush`].
     batch: Vec<crate::heap::Cell>,
+    /// Boxes of mapped arguments objects (their maps reset to `empty_map`);
+    /// the boxes themselves are what is recycled.
+    #[allow(clippy::vec_box)]
+    args: Vec<Box<crate::object::ArgumentsData>>,
+    /// A shared empty map, for the boxes in `args`.
+    empty_map: Option<std::rc::Rc<[u32]>>,
 }
+
+/// Boxes of mapped arguments objects kept by [`Bufs`].
+const MAX_ARGS_BOXES: usize = 4096;
 
 impl Bufs {
     /// See [`VecPool::start_cycle`].
@@ -193,12 +202,51 @@ impl Bufs {
     pub(crate) fn reclaim(&mut self, cell: crate::heap::Cell) {
         use crate::heap::{Cell, EnvKind};
         match cell {
-            Cell::Object(mut o) => o.props.recycle_buffers(self),
+            Cell::Object(mut o) => {
+                o.props.recycle_buffers(self);
+                match &mut o.kind {
+                    crate::object::ObjectKind::Arguments(a @ Some(_)) => {
+                        if let Some(b) = a.take() {
+                            self.give_arguments(b);
+                        }
+                    }
+                    // Iterator states and other internal slot lists.
+                    crate::object::ObjectKind::Slots(_, v) => self.values.give(std::mem::take(v)),
+                    _ => {}
+                }
+            }
             Cell::Env(e) => {
                 if let EnvKind::Decl(d) = e.kind {
                     self.values.give(d.slots);
                 }
             }
+        }
+    }
+
+    /// The state of a mapped arguments object, boxed (in a recycled box
+    /// when there is one).
+    pub(crate) fn arguments(
+        &mut self,
+        data: crate::object::ArgumentsData,
+    ) -> Box<crate::object::ArgumentsData> {
+        match self.args.pop() {
+            Some(mut b) => {
+                *b = data;
+                b
+            }
+            None => Box::new(data),
+        }
+    }
+
+    fn give_arguments(&mut self, mut b: Box<crate::object::ArgumentsData>) {
+        if self.args.len() < MAX_ARGS_BOXES {
+            // Do not keep the dead function's map alive.
+            let empty = self
+                .empty_map
+                .get_or_insert_with(|| std::rc::Rc::from(Vec::new()))
+                .clone();
+            b.map = empty;
+            self.args.push(b);
         }
     }
 
@@ -248,7 +296,10 @@ impl Bufs {
 
     /// Bytes held by the pools.
     pub(crate) fn held_bytes(&self) -> usize {
-        self.slots.held_bytes() + self.values.held_bytes()
+        self.slots.held_bytes()
+            + self.values.held_bytes()
+            + self.args.capacity() * std::mem::size_of::<Box<crate::object::ArgumentsData>>()
+            + self.args.len() * std::mem::size_of::<crate::object::ArgumentsData>()
     }
 }
 
