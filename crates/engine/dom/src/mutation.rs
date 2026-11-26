@@ -380,6 +380,7 @@ impl Dom {
         self.node_mut_unrecorded(parent).child_count -= 1;
         self.index_unlinked(node, parent, next.is_none());
         self.record_change(crate::node::DomChange::Children(parent));
+        self.record_change(crate::node::DomChange::Removed { node, parent, next });
     }
 
     /// Frees `root` and all its inclusive descendants (and their template

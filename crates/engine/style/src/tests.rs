@@ -1913,6 +1913,38 @@ fn element(dom: &mut Dom, d: NodeId, name: &str, attrs: &[(&str, &str)]) -> Node
 }
 
 #[test]
+fn incremental_restyles_follow_sibling_combinators_across_insertions_and_removals() {
+    let page = "<style>.a + div > p { color: red } .a ~ section p { color: blue }</style>
+         <div id=w><div id=first class=a></div><div id=d><p id=p>x</p></div><section><p id=q>y</p></section></div>";
+    // Inserting before a later sibling: what it matches through `+` changes.
+    check_incremental(page, |dom, d| {
+        let w = by_id(dom, d, "w");
+        let x = element(dom, d, "div", &[]);
+        let before = by_id(dom, d, "d");
+        dom.insert_before(w, x, Some(before)).unwrap();
+    });
+    // Removing the referenced sibling.
+    check_incremental(page, |dom, d| {
+        let w = by_id(dom, d, "w");
+        let first = by_id(dom, d, "first");
+        dom.remove_child(w, first).unwrap();
+    });
+    // Removing an element no `+` / `~` reference can match does not
+    // restyle the subtrees after it (the list items are restyled alone for
+    // their positions; their 98 descendants are not).
+    let list: String = (0..50)
+        .map(|i| format!("<li><input class=toggle><label>{i}</label></li>"))
+        .collect();
+    let html = format!("<style>.toggle + label {{ color: red }}</style><ul id=u>{list}</ul>");
+    let styled = styled_by_incremental(&html, |dom, d| {
+        let u = by_id(dom, d, "u");
+        let li = dom.first_child(u).unwrap();
+        dom.remove_child(u, li).unwrap();
+    });
+    assert!(styled <= 50, "{styled} elements restyled");
+}
+
+#[test]
 fn incremental_restyles_match_full_restyles() {
     // Attribute change: descendants inherit, descendant selectors.
     check_incremental(

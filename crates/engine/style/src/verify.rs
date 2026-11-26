@@ -570,7 +570,8 @@ impl ChangeJournal {
                         format!("children of {} changed", element_label(dom, p)),
                         &mut out,
                     );
-                }
+                } // Described by the `Children` change before it.
+                DomChange::Removed { .. } => {}
             }
         }
         for n in touched {

@@ -238,6 +238,8 @@ pub(crate) fn layout_change(
                     }
                 }
             }
+            // Judged with the `Children` change logged before it.
+            DomChange::Removed { .. } => {}
             DomChange::Inserted(n) => {
                 if !here(n) {
                     continue;

@@ -257,6 +257,16 @@ impl ComputedStyles {
         self.custom.get(id.index() as usize)?.as_ref()
     }
 
+    /// What a focus change can restyle with the rule maps these styles
+    /// were resolved with ([`FocusReach::Everything`] without them, or
+    /// with shadow trees, whose rule maps are not summarized).
+    pub fn focus_reach(&self) -> crate::FocusReach {
+        match &self.cascade {
+            Some(c) if self.shadow.is_empty() => c.features.deps.focus,
+            _ => crate::FocusReach::Everything,
+        }
+    }
+
     /// The root element's styles.
     pub fn root_styles(&self) -> Option<&ElementStyles> {
         self.root.and_then(|r| self.element_styles(r))
@@ -1658,6 +1668,8 @@ fn sheet_list_current(dom: &Dom, root: NodeId, version: u64, list: &[DocumentSty
                     return false;
                 }
             }
+            // Removed owners are checked below.
+            DomChange::Removed { .. } => {}
         }
     }
     // Removed owners (an insertion elsewhere could not have moved one
@@ -1916,7 +1928,7 @@ impl Stylist {
                             *only_insertions.entry(p).or_default() -= 1;
                         }
                     }
-                    DomChange::Data(_) => {}
+                    DomChange::Data(_) | DomChange::Removed { .. } => {}
                 }
             }
         }
@@ -2070,6 +2082,38 @@ impl Stylist {
         };
         for &(_, change) in changes {
             match change {
+                // What later siblings matched through `+` / `~` with the
+                // removed element (positions are `Children` changes).
+                DomChange::Removed { node, parent, next } => {
+                    if !features.sibling_combinators || !in_document(parent) {
+                        continue;
+                    }
+                    // (Shadow trees' rule maps count too.)
+                    // Only elements are matched; a node freed since is
+                    // assumed to have been one.
+                    let referenced = !dom.contains(node)
+                        || dom.element(node).is_some_and(|e| {
+                            deps.may_be_sibling_reference(e)
+                                || shadow
+                                    .values()
+                                    .any(|d| d.features.deps.may_be_sibling_reference(e))
+                        });
+                    if !referenced {
+                        continue;
+                    }
+                    match next.filter(|&n| dom.contains(n) && dom.parent(n) == Some(parent)) {
+                        Some(n) => {
+                            let mut at = Some(n);
+                            while let Some(s) = at {
+                                if dom.element(s).is_some() {
+                                    roots.push(s);
+                                }
+                                at = dom.next_sibling(s);
+                            }
+                        }
+                        None => add_children(parent, &mut roots),
+                    }
+                }
                 DomChange::Data(n) | DomChange::Inserted(n) => {
                     if !in_document(n) {
                         continue;
@@ -2163,7 +2207,10 @@ impl Stylist {
             };
             let mut extra = Vec::new();
             for &(_, change) in changes {
-                let (DomChange::Data(n) | DomChange::Inserted(n) | DomChange::Children(n)) = change;
+                let (DomChange::Data(n)
+                | DomChange::Inserted(n)
+                | DomChange::Children(n)
+                | DomChange::Removed { parent: n, .. }) = change;
                 if !in_document(n) {
                     continue;
                 }
@@ -2223,7 +2270,10 @@ impl Stylist {
             // (with their ancestors and previous siblings) end the walk.
             let mut walked: crate::fxhash::FxHashMap<NodeId, usize> = Default::default();
             for &(_, change) in changes {
-                let (DomChange::Data(n) | DomChange::Inserted(n) | DomChange::Children(n)) = change;
+                let (DomChange::Data(n)
+                | DomChange::Inserted(n)
+                | DomChange::Children(n)
+                | DomChange::Removed { parent: n, .. }) = change;
                 if !in_document(n) {
                     continue;
                 }
@@ -2381,7 +2431,10 @@ impl Stylist {
         if !has_hosts.is_empty() {
             // `:has()` in shadow trees: the hosts around each change.
             for &(_, change) in changes {
-                let (DomChange::Data(n) | DomChange::Inserted(n) | DomChange::Children(n)) = change;
+                let (DomChange::Data(n)
+                | DomChange::Inserted(n)
+                | DomChange::Children(n)
+                | DomChange::Removed { parent: n, .. }) = change;
                 if !in_document(n) {
                     continue;
                 }
@@ -2413,7 +2466,7 @@ impl Stylist {
                     DomChange::Inserted(n) => {
                         inserted.insert(n);
                     }
-                    DomChange::Children(_) => {}
+                    DomChange::Children(_) | DomChange::Removed { .. } => {}
                 }
             }
             let mut sizes = [0usize; 4];

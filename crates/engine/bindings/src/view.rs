@@ -882,7 +882,8 @@ fn base_element(dom: &rustomium_dom::Dom, doc: NodeId) -> Option<NodeId> {
                 let unaffected = changes.len() <= 1024
                     && changes.iter().all(|(_, ch)| match *ch {
                         rustomium_dom::DomChange::Data(n) => c.base != Some(n) && !base_tag(n),
-                        rustomium_dom::DomChange::Children(_) => true,
+                        rustomium_dom::DomChange::Children(_)
+                        | rustomium_dom::DomChange::Removed { .. } => true,
                         rustomium_dom::DomChange::Inserted(n) => {
                             !dom.contains(n) || !dom.descendants(n).any(&base_tag)
                         }

@@ -254,9 +254,53 @@ pub(crate) struct Dependencies {
     /// Some selector uses a state pseudo-class anywhere (`:disabled` reads
     /// fieldset ancestors, `:checked` a control's state).
     pub(crate) state_anywhere: bool,
+    /// How far a change of the focused element reaches (see
+    /// [`FocusReach`]).
+    pub(crate) focus: FocusReach,
+    /// What the compounds matched against earlier siblings (left of `+`,
+    /// `~`) require of their element: removing an element that matches
+    /// none of them changes nothing for its later siblings.
+    sibling_compounds: Keys,
     /// Identifies the token sets (signatures computed with other sets are
     /// not comparable).
     pub(crate) stamp: u64,
+}
+
+/// What a change of the focused element (or of whether its focus is
+/// visible) can restyle, from the focus pseudo-classes the selectors use.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FocusReach {
+    /// Nothing (no focus pseudo-class).
+    #[default]
+    None,
+    /// The elements that gain or lose the focus (`:focus`,
+    /// `:focus-visible` in subject compounds).
+    Elements,
+    /// Those and their ancestors (`:focus-within` in subject compounds).
+    Ancestors,
+    /// Anything (a focus pseudo-class matched against another element than
+    /// the one styled: `:focus + label`, `:focus-within .x`, `:has(:focus)`).
+    Everything,
+}
+
+/// Whether `components` (or a selector nested in them) use a focus
+/// pseudo-class.
+fn mentions_focus(components: &[Component]) -> bool {
+    components.iter().any(|c| match c {
+        Component::Focus | Component::FocusVisible | Component::FocusWithin => true,
+        Component::Is(l)
+        | Component::Where(l)
+        | Component::Not(l)
+        | Component::HostContext(l)
+        | Component::Slotted(l)
+        | Component::Host(Some(l)) => l.iter().any(|s| mentions_focus(&s.components)),
+        Component::Has(rels) => rels.iter().any(|r| mentions_focus(&r.selector.components)),
+        Component::Nth(n) => {
+            n.of.as_ref()
+                .is_some_and(|l| l.iter().any(|s| mentions_focus(&s.components)))
+        }
+        _ => false,
+    })
 }
 
 /// An element's tokens among the references: (ancestor, sibling).
@@ -268,12 +312,20 @@ impl Dependencies {
         self.scan_in(selector, Dirs::Subject, None);
     }
 
+    /// Whether `e` may be the earlier sibling a `+` / `~` reference
+    /// matches.
+    pub(crate) fn may_be_sibling_reference(&self, e: &ElementData) -> bool {
+        self.sibling_compounds.may_match(e)
+    }
+
     /// Computes the stamp once every selector was scanned.
     pub(crate) fn finish(&mut self) {
         let mut h = FxHasher::default();
         self.ancestor.stamp(&mut h);
         self.sibling.stamp(&mut h);
         self.state_anywhere.hash(&mut h);
+        self.focus.hash(&mut h);
+        self.sibling_compounds.stamp(&mut h);
         self.stamp = h.finish() | 1;
     }
 
@@ -298,6 +350,9 @@ impl Dependencies {
             for c in compound {
                 self.simple(c, dirs, key);
             }
+            if matches!(dirs, Dirs::Sibling | Dirs::Both) {
+                self.sibling_compounds.add(key);
+            }
             if let Some(c) = combinator {
                 let d = match c {
                     Combinator::NextSibling | Combinator::LaterSibling => Dirs::Sibling,
@@ -313,6 +368,25 @@ impl Dependencies {
     }
 
     fn simple(&mut self, c: &Component, dirs: Dirs, key: Option<&Key>) {
+        let reach = match c {
+            _ if dirs != Dirs::Subject => {
+                if mentions_focus(std::slice::from_ref(c)) {
+                    FocusReach::Everything
+                } else {
+                    FocusReach::None
+                }
+            }
+            Component::Focus | Component::FocusVisible => FocusReach::Elements,
+            Component::FocusWithin => FocusReach::Ancestors,
+            // Arguments of `:has()` (and `:nth-*(of S)`) are matched
+            // against other elements.
+            Component::Has(_) | Component::Nth(_) if mentions_focus(std::slice::from_ref(c)) => {
+                FocusReach::Everything
+            }
+            // `:is()`, `:not()`, ... are scanned as nested selectors.
+            _ => FocusReach::None,
+        };
+        self.focus = self.focus.max(reach);
         match c {
             Component::Checked
             | Component::Indeterminate
@@ -587,6 +661,35 @@ mod tests {
         assert!(d.ancestor.attrs.contains("data-on"));
         assert!(!d.state_anywhere);
         assert!(deps(&["input:checked"]).state_anywhere);
+        let focus = |s: &[&str]| deps(s).focus;
+        assert_eq!(focus(&["a.b"]), FocusReach::None);
+        assert_eq!(
+            focus(&["input:focus", ":focus-visible"]),
+            FocusReach::Elements
+        );
+        assert_eq!(focus(&["a:not(:focus)"]), FocusReach::Elements);
+        assert_eq!(focus(&["form:focus-within"]), FocusReach::Ancestors);
+        for s in [
+            ":focus + label",
+            ":focus-within .x",
+            "a:has(:focus)",
+            ":is(.a:focus .b)",
+        ] {
+            assert_eq!(focus(&[s]), FocusReach::Everything, "{s}");
+        }
+        let d = deps(&[".toggle + label", "h1 ~ p"]);
+        let e = |html: &str| {
+            let mut dom = rustomium_dom::Dom::new();
+            let doc = rustomium_dom::parse_document(&mut dom, html, Default::default());
+            let n = dom.descendants(doc).find(|&n| {
+                dom.element(n)
+                    .is_some_and(|e| e.attribute("id") == Some("t"))
+            });
+            dom.element(n.expect("element")).expect("element").clone()
+        };
+        assert!(d.may_be_sibling_reference(&e("<input id=t class=toggle>")));
+        assert!(d.may_be_sibling_reference(&e("<h1 id=t>")));
+        assert!(!d.may_be_sibling_reference(&e("<li id=t>")));
         assert!(deps(&["li:first-child a"]).ancestor.edges);
         assert!(!deps(&["li:first-child a"]).ancestor.forward);
         assert!(deps(&["li:nth-child(2n) a"]).ancestor.forward);

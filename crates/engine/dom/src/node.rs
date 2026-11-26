@@ -433,6 +433,17 @@ pub enum DomChange {
     Children(NodeId),
     /// The node was inserted into a parent.
     Inserted(NodeId),
+    /// `node` was removed from `parent`, where `next` (if any) followed it
+    /// (logged after `Children(parent)`; consumers that only need the
+    /// parent can rely on that).
+    Removed {
+        /// The removed node.
+        node: NodeId,
+        /// Its parent before the removal.
+        parent: NodeId,
+        /// Its next sibling before the removal.
+        next: Option<NodeId>,
+    },
 }
 
 /// Most entries kept in the change log; when it is full the older half is
@@ -577,6 +588,15 @@ impl Dom {
     pub(crate) fn record_data_change(&mut self, id: NodeId) {
         self.version = self.version.wrapping_add(1);
         self.record_change(DomChange::Data(id));
+    }
+
+    /// Records that state of `id` kept outside the DOM changed (the
+    /// embedder's focus): incremental consumers see it like an attribute
+    /// change. Ignored for stale ids.
+    pub fn note_state_change(&mut self, id: NodeId) {
+        if self.contains(id) {
+            self.record_data_change(id);
+        }
     }
 
     pub(crate) fn record_change(&mut self, change: DomChange) {

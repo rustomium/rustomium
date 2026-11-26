@@ -82,7 +82,7 @@ impl IdMap {
         };
         changes.iter().all(|(_, c)| match *c {
             DomChange::Data(n) => consistent(n),
-            DomChange::Children(_) => true,
+            DomChange::Children(_) | DomChange::Removed { .. } => true,
             DomChange::Inserted(n) => {
                 !d.contains(n)
                     || !d
