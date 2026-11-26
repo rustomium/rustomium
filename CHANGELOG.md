@@ -124,6 +124,23 @@ libraries have their own changelogs and versions.
 
 ### Fixed
 
+- **Pages that rebuild content got slower the longer they ran**, and so did
+  every later document in the same tab (Speedometer's later suites ran up
+  to tens of times slower than on their own). Garbage DOM nodes were
+  reclaimed only by the periodic collection between tasks, which rarely
+  runs while a page renders frames, so the node arena grew to millions of
+  slots; freed slots were then reused highest index first, which spread
+  each new document over the whole arena, and the tables indexed by node
+  index (computed styles, selector caches) and the renderer's per-update
+  scans of the whole arena grew with it. Now nodes are reclaimed after a
+  task or animation frame once 50,000 were created since the last
+  collection (or twice the survivors), freed slots are reused lowest index
+  first, `:nth-*` matching caches positions in a map, subresource
+  discovery runs only after DOM changes and skips the arena scan when
+  every image is in a document, and freeing a node no longer hashes it
+  into empty side tables. A synthetic test (a new frame after 100 tasks of
+  `innerHTML` churn) went from 36 s to 0.12 s; TodoMVC-jQuery alone, 10
+  iterations: 2.3 s → 1.7 s per iteration.
 - `CSS.supports(property, value)` parses the value with the style
   engine's parser (it ignored the value and checked a hand-written list of
   names), with custom properties, `!important` and case rules as the spec
