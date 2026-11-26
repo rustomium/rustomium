@@ -141,8 +141,20 @@ pub(crate) fn make_str(vm: &mut Vm, v: Vec<u16>) -> JsResult<Value> {
 
 /// RequireObjectCoercible(this) followed by ToString(this).
 fn this_str(vm: &mut Vm, c: &CallCtx<'_>, method: &str) -> JsResult<JsStr> {
-    require_coercible(vm, &c.this, &format!("String.prototype.{method}"))?;
+    if let Value::String(s) = &c.this {
+        return Ok(s.clone());
+    }
+    require_string_coercible(vm, &c.this, method)?;
     vm.to_string(&c.this)
+}
+
+/// RequireObjectCoercible for the receiver of `String.prototype.{method}`
+/// (the error text is only built when it is thrown).
+fn require_string_coercible(vm: &mut Vm, v: &Value, method: &str) -> JsResult<()> {
+    if v.is_nullish() {
+        return require_coercible(vm, v, &format!("String.prototype.{method}"));
+    }
+    Ok(())
 }
 
 /// StringIndexOf ([§6.1.4.1](https://tc39.es/ecma262/#sec-stringindexof)).
@@ -463,7 +475,7 @@ fn regexp_delegate(
     sym: PropertyKey,
     flags: Option<&str>,
 ) -> JsResult<Value> {
-    require_coercible(vm, &c.this, &format!("String.prototype.{method}"))?;
+    require_string_coercible(vm, &c.this, method)?;
     let rx = c.arg(0);
     if rx.is_object() {
         let m = vm.get_method(&rx, &sym)?;
