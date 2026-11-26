@@ -31,7 +31,9 @@ use cranelift_codegen::ir::{
 };
 use cranelift_codegen::isa::{CallConv, TargetFrontendConfig};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
-use oxide_js_bytecode::code::{BinOp, CodeBlock, Constant, Handler, InlineCache, Insn, UnOp};
+use oxide_js_bytecode::code::{
+    BinOp, CodeBlock, Constant, Handler, InlineCache, Insn, JitInfo, UnOp,
+};
 use oxide_js_vm::value::{Value, layout as L};
 
 use crate::rt::{self, Helpers, ObjLayout};
@@ -86,6 +88,10 @@ pub(crate) struct Source {
     /// Each inline-cache site's head word (see `oxide_js_vm::ic`) when the
     /// code was submitted for compilation.
     ic_heads: Vec<u64>,
+    /// The interpreter's feedback per instruction (`JitInfo` bits) when
+    /// the code was submitted, if it recorded any: paths an instruction
+    /// never took are left out (they go through the VM).
+    feedback: Option<Vec<u8>>,
 }
 
 /// The kind of a constant, for `LdaConst`.
@@ -114,7 +120,23 @@ impl Source {
                 .collect(),
             ics: code.ics.as_ptr() as usize,
             ic_heads: code.ics.iter().map(|s| s.0[0].get()).collect(),
+            feedback: if std::env::var_os("OXJS_JIT_NO_FEEDBACK").is_some() {
+                None
+            } else {
+                code.jit.feedback()
+            },
         }
+    }
+
+    /// Whether the instruction at `pc` may see case `bit`: true without
+    /// feedback (code compiled before it ran, e.g. a threshold of 0) or
+    /// if the instruction did not run while the code was watched, else
+    /// whether the interpreter saw that case.
+    pub(crate) fn may_see(&self, pc: usize, bit: u8) -> bool {
+        self.feedback.as_ref().is_none_or(|f| {
+            f.get(pc)
+                .is_none_or(|&b| b & JitInfo::SEEN == 0 || b & bit != 0)
+        })
     }
 
     /// The kind of site `i`'s head when the code was submitted.

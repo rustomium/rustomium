@@ -702,11 +702,43 @@ pub struct JitInfo {
     pub hotness: Cell<u32>,
     /// Compilation state (see the type docs).
     pub state: Cell<u64>,
+    /// What the interpreter saw at each instruction (see [`JitInfo::note`]).
+    feedback: std::cell::OnceCell<Box<[Cell<u8>]>>,
 }
 
 impl JitInfo {
     /// `state` of code that cannot be compiled.
     pub const FAILED: u64 = u64::MAX;
+    /// Feedback bit: this `Call` pushed a frame for a bytecode function.
+    pub const SEEN_BYTECODE_CALL: u8 = 1;
+    /// Feedback bit: this `GetKeyed` / `SetKeyed` accessed a typed array.
+    pub const SEEN_TYPED_ARRAY: u8 = 2;
+    /// Feedback bit: the instruction ran (the other bits are meaningful).
+    pub const SEEN: u8 = 4;
+
+    /// Starts recording feedback for a code block of `len` instructions
+    /// (the VM does this once the code is warm): from then on, an
+    /// instruction whose bit is clear has not seen that case.
+    pub fn watch(&self, len: usize) {
+        self.feedback
+            .get_or_init(|| (0..len).map(|_| Cell::new(0)).collect());
+    }
+
+    /// Records feedback `bit` for the instruction at `pc` if the code is
+    /// watched.
+    #[inline]
+    pub fn note(&self, pc: usize, bit: u8) {
+        if let Some(c) = self.feedback.get().and_then(|f| f.get(pc)) {
+            c.set(c.get() | bit);
+        }
+    }
+
+    /// The feedback recorded per instruction, if the code is watched.
+    pub fn feedback(&self) -> Option<Vec<u8>> {
+        self.feedback
+            .get()
+            .map(|f| f.iter().map(Cell::get).collect())
+    }
 }
 
 /// A compiled function, script, module or eval body.

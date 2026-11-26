@@ -710,7 +710,13 @@ impl Vm {
             }
             let h = code.jit.hotness.get().saturating_add(1);
             code.jit.hotness.set(h);
-            if h < tier_up_threshold(self.jit_threshold, code.insns.len()) {
+            let threshold = tier_up_threshold(self.jit_threshold, code.insns.len());
+            if h < threshold {
+                // Warm code records what its calls and element accesses
+                // see, so the backend can leave out paths never taken.
+                if h == threshold / 4 {
+                    code.jit.watch(code.insns.len());
+                }
                 return None;
             }
             let backend = backend.clone();

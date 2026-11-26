@@ -572,6 +572,18 @@ fn large_functions_compile_without_optimizations() {
 }
 
 #[test]
+fn feedback_omitted_paths_still_work() {
+    // Warm with dense arrays and native callees only: the compiled code
+    // leaves out the typed-array and inline-call paths; a typed array and
+    // a bytecode callee arriving afterwards take the VM path, same results.
+    let src = "function f(a, g) { var s = 0; for (var i = 0; i < a.length; i++) { a[i] = a[i] + 1; s += a[i] + g(i); } return s; }                var plain = [1, 2, 3, 4], r = 0;                for (var k = 0; k < 300; k++) r = (r + f(plain, Math.abs)) | 0;                var ta = new Float64Array([1.5, 2.5, 3.5]);                for (var k = 0; k < 50; k++) r = (r + f(ta, function (x) { return x * 2; })) | 0;                r + ' ' + ta[0] + ' ' + plain[3]";
+    let expected = eval(&mut new_vm(), src);
+    let (mut vm, jit) = jit_vm(40);
+    assert_eq!(eval(&mut vm, src), expected);
+    assert!(jit.stats().functions > 0, "nothing was compiled");
+}
+
+#[test]
 fn uncompiled_callees_run_nested() {
     // Callees that stay interpreted (`with` makes their names dynamic) and
     // getters, called from compiled code: results, exceptions and `this`

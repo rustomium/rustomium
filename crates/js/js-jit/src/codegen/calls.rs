@@ -42,7 +42,11 @@ impl Tx<'_, '_> {
     /// `Call` at `pc` through the call site at address `site_addr`.
     pub(super) fn call_insn(&mut self, pc: usize, site_addr: i64) {
         let slow = self.cold_block();
-        if let (Some(o), Insn::Call { .. }) = (self.obj, self.code.insns[pc]) {
+        if let (Some(o), Insn::Call { .. }) = (self.obj, self.code.insns[pc])
+            && self
+                .code
+                .may_see(pc, oxide_js_bytecode::code::JitInfo::SEEN_BYTECODE_CALL)
+        {
             self.call_inline(pc, site_addr, &o, slow);
         } else {
             self.b.ins().jump(slow, &[]);

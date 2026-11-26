@@ -17,6 +17,7 @@ use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
     Block, BlockArg, InstBuilder, JumpTableData, MemFlagsData, Type, Value as V, types,
 };
+use oxide_js_bytecode::code::JitInfo;
 use oxide_js_vm::jit::{CELL_OBJECT, ELEMENTS_DENSE};
 use oxide_js_vm::object::kind_tags;
 use oxide_js_vm::value::layout as L;
@@ -97,7 +98,9 @@ impl Tx<'_, '_> {
         self.copy(acc, e);
         self.next(pc);
         self.b.switch_to_block(other);
-        match o.ic {
+        // Typed arrays inline only where the interpreter saw one.
+        let typed = self.code.may_see(pc, JitInfo::SEEN_TYPED_ARRAY);
+        match o.ic.filter(|_| typed) {
             Some(icl) => {
                 let ta =
                     self.b
@@ -187,7 +190,9 @@ impl Tx<'_, '_> {
         self.copy(e, acc);
         self.next(pc);
         self.b.switch_to_block(other);
-        match o.ic {
+        // Typed arrays inline only where the interpreter saw one.
+        let typed = self.code.may_see(pc, JitInfo::SEEN_TYPED_ARRAY);
+        match o.ic.filter(|_| typed) {
             Some(icl) => {
                 let ta =
                     self.b

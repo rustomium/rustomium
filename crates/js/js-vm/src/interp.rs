@@ -32,7 +32,7 @@
 use std::rc::Rc;
 
 use oxide_js_bytecode::code::{
-    BinOp, CodeBlock, CodeKind, Constant, ErrorKind, InlineCache, Insn, UnOp,
+    BinOp, CodeBlock, CodeKind, Constant, ErrorKind, InlineCache, Insn, JitInfo, UnOp,
 };
 
 use crate::bigint::BigInt;
@@ -838,6 +838,7 @@ impl Vm {
                         }
                     }
                     Insn::GetKeyed { obj } => {
+                        code.jit.note(pc - 1, JitInfo::SEEN);
                         if let (Value::Object(o), Value::Number(n)) =
                             (&self.stack[rb + obj as usize], &self.acc)
                         {
@@ -857,6 +858,7 @@ impl Vm {
                                     }
                                 } else if let Some(v) = self.typed_get_fast(ob, i) {
                                     self.acc = v;
+                                    code.jit.note(pc - 1, JitInfo::SEEN_TYPED_ARRAY);
                                     continue;
                                 }
                             }
@@ -870,6 +872,7 @@ impl Vm {
                         }
                     }
                     Insn::SetKeyed { obj, key } => {
+                        code.jit.note(pc - 1, JitInfo::SEEN);
                         if let (Value::Object(o), Value::Number(n)) = (
                             &self.stack[rb + obj as usize],
                             &self.stack[rb + key as usize],
@@ -881,6 +884,7 @@ impl Vm {
                                 if let Value::Number(x) = self.acc
                                     && self.typed_set_fast(o, i, x)
                                 {
+                                    code.jit.note(pc - 1, JitInfo::SEEN_TYPED_ARRAY);
                                     continue;
                                 }
                                 let v = self.acc.clone();
@@ -914,8 +918,12 @@ impl Vm {
                     } => {
                         self.frames[fi].pc = pc;
                         match self.op_call(rb, callee, this, args, argc) {
-                            Ok(true) => continue 'frames,
-                            Ok(false) => {}
+                            Ok(true) => {
+                                code.jit
+                                    .note(pc - 1, JitInfo::SEEN | JitInfo::SEEN_BYTECODE_CALL);
+                                continue 'frames;
+                            }
+                            Ok(false) => code.jit.note(pc - 1, JitInfo::SEEN),
                             Err(e) => break e,
                         }
                     }
