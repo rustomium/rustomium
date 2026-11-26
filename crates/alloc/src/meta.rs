@@ -53,6 +53,12 @@ pub(crate) const SEG_SIZE: usize = 1 << SEG_SHIFT;
 pub(crate) const MAX_PAGES: usize = SEG_SIZE >> SMALL_PAGE_SHIFT;
 const SMALL_PAGE_SHIFT: u32 = 16;
 const MEDIUM_PAGE_SHIFT: u32 = 19;
+const LARGE_PAGE_SHIFT: u32 = SEG_SHIFT;
+
+/// log2 of the unit in which page areas are committed and decommitted.
+const COMMIT_SHIFT: u32 = 14;
+/// Commit units per segment.
+const COMMIT_UNITS: usize = SEG_SIZE >> COMMIT_SHIFT;
 
 /// Bytes of the segment header (a multiple of 4096 so page 0's area keeps
 /// [`crate::class::MAX_CLASS_ALIGN`] alignment and can be decommitted on
@@ -68,16 +74,14 @@ pub(crate) const KIND_SMALL: u8 = 1;
 pub(crate) const KIND_MEDIUM: u8 = 2;
 /// `kind` of a huge allocation (`huge.rs`).
 pub(crate) const KIND_HUGE: u8 = 3;
+/// `kind` of a segment that is a single page (large classes).
+pub(crate) const KIND_LARGE: u8 = 4;
 /// `kind` written into a huge allocation's header when it is freed.
 pub(crate) const KIND_FREED: u8 = 0xEE;
 
 /// Bytes of blocks a page carves from its unused area at a time (so a
 /// fresh page touches its memory gradually).
 const EXTEND_BYTES: usize = 4096;
-
-/// Empty segments kept committed in the cache; further ones are
-/// decommitted (their header stays mapped).
-const CACHE_COMMITTED: usize = 1;
 
 /// The descriptor of a page.
 ///
@@ -111,6 +115,11 @@ pub(crate) struct Page {
     class: Cell<u8>,
     /// Index in the segment.
     index: Cell<u8>,
+    /// When the page was last freed (`ticks()`), for delayed purging.
+    retired: Cell<u32>,
+    /// Whether blocks on the local free list may have decommitted memory
+    /// (see `purge_free_blocks`).
+    purged: Cell<bool>,
     /// Links of the heap list the page is in (a class queue or the full list).
     pub(crate) next: Cell<Option<&'static Page>>,
     pub(crate) prev: Cell<Option<&'static Page>>,
@@ -135,9 +144,12 @@ pub(crate) struct Segment {
     used_pages: Cell<u32>,
     /// Whether the segment is in its heap's list of segments with free pages.
     pub(crate) in_avail: Cell<bool>,
-    /// Bit `i` set: the page area in `[i * 64 KiB, (i + 1) * 64 KiB)` is
-    /// committed (Windows; the header is always committed).
-    committed: Cell<u64>,
+    /// Bit `i` set: the page area in commit unit `i` is committed (the
+    /// header is always committed). Kept on every OS, so purging knows what
+    /// it has already released.
+    committed: [Cell<u64>; COMMIT_UNITS / 64],
+    /// Whether some free page may still hold committed memory.
+    dirty: Cell<bool>,
     /// Links of the heap list or global list the segment is in.
     pub(crate) next: Cell<Option<&'static Segment>>,
     pub(crate) prev: Cell<Option<&'static Segment>>,
@@ -245,10 +257,46 @@ impl Page {
         // first word is the link written by `push_local`, `extend` or
         // `collect_remote`.
         let next = unsafe { b.as_ptr().cast::<*mut u8>().read() };
+        if self.purged.get() {
+            let (s, bs) = (b.as_ptr() as usize, self.block_size());
+            match self.segment().commit_range(s, s + bs) {
+                None => return None,
+                // The checks expect the free fill in the recommitted part.
+                Some(true) => checks::on_carve(b.as_ptr(), bs),
+                Some(false) => {}
+            }
+        }
         self.free.set(next);
         self.used.set(self.used.get() + 1);
         checks::on_alloc(self, b);
         Some(b)
+    }
+
+    /// Decommits the inside of the free blocks on the local free list
+    /// (large classes; owner only): every commit unit a block covers
+    /// except the one holding its link word. `pop` commits a block again
+    /// before handing it out.
+    pub(crate) fn purge_free_blocks(&self) {
+        let bs = self.block_size();
+        let unit = 1usize << COMMIT_SHIFT;
+        if bs < 2 * unit {
+            return;
+        }
+        let seg = self.segment();
+        let base = seg as *const Segment as usize;
+        let mut b = self.free.get();
+        while !b.is_null() {
+            let s = b as usize - base;
+            let from = (s + std::mem::size_of::<*mut u8>()).div_ceil(unit);
+            let to = (s + bs) / unit;
+            if from < to {
+                seg.decommit_units(from, to);
+                self.purged.set(true);
+            }
+            // SAFETY: a free block of this page whose link word lies in a
+            // commit unit that was not decommitted.
+            b = unsafe { b.cast::<*mut u8>().read() };
+        }
     }
 
     /// Returns a block to the local free list (owner only).
@@ -326,17 +374,25 @@ impl Page {
         self.used.set(self.used.get() - n);
     }
 
-    /// Carves up to [`EXTEND_BYTES`] of not yet used area into the free list
-    /// (owner only; the free list must be empty).
-    pub(crate) fn extend(&self) {
+    /// Carves up to [`EXTEND_BYTES`] of not yet used area into the free list,
+    /// committing it as needed (owner only; the free list must be empty).
+    /// `false` when there is none or the system is out of memory.
+    pub(crate) fn extend(&self) -> bool {
         debug_assert!(self.free.get().is_null());
         let bs = self.block_size();
         let cap = self.capacity.get();
         let n = (self.reserved.get() - cap).min((EXTEND_BYTES / bs).max(1) as u32);
         if n == 0 {
-            return;
+            return false;
         }
         let first = self.start() + cap as usize * bs;
+        if self
+            .segment()
+            .commit_range(first, first + n as usize * bs)
+            .is_none()
+        {
+            return false;
+        }
         for i in 0..n as usize {
             let b = (first + i * bs) as *mut u8;
             let next = if i + 1 < n as usize {
@@ -352,16 +408,22 @@ impl Page {
         }
         self.free.set(first as *mut u8);
         self.capacity.set(cap + n);
+        true
+    }
+
+    /// The page's address range `[start, end)`.
+    fn area(&self) -> (usize, usize) {
+        let seg = self.segment();
+        let shift = seg.page_shift.load(Relaxed);
+        let base = seg as *const Segment as usize + ((self.index.get() as usize) << shift);
+        (self.start(), base + (1 << shift))
     }
 
     /// Sets up a free page for blocks of class `class`, owned by `heap`.
     pub(crate) fn init(&self, class: usize, heap: &Heap) {
         let bs = crate::class::block_size(class);
-        let seg = self.segment();
-        let shift = seg.page_shift.load(Relaxed);
-        let base = seg as *const Segment as usize + ((self.index.get() as usize) << shift);
-        let end = base + (1 << shift);
-        let area = end - self.start();
+        let (start, end) = self.area();
+        let area = end - start;
         checks::on_page_init(self);
         debug_assert!(self.thread_free.load(Relaxed).is_null());
         self.block_size.store(bs as u32, Relaxed);
@@ -370,6 +432,7 @@ impl Page {
         self.capacity.set(0);
         self.used.set(0);
         self.free.set(null_mut());
+        self.purged.set(false);
         self.next.set(None);
         self.prev.set(None);
         self.in_full.store(false, Relaxed);
@@ -422,33 +485,125 @@ impl Segment {
             return None;
         }
         let i = free.trailing_zeros() as usize;
-        if !self.commit_page(i) {
-            return None;
-        }
         self.free_pages.set(free & !(1 << i));
         self.used_pages.set(self.used_pages.get() + 1);
         Some(&self.pages[i])
     }
 
-    /// Commits the area of page `i` unless it is (owner only).
-    fn commit_page(&self, i: usize) -> bool {
-        let shift = u32::from(self.page_shift.load(Relaxed));
-        let units = shift - SMALL_PAGE_SHIFT;
-        let mask = ((1u64 << (1 << units)) - 1) << (i << units);
-        if self.committed.get() & mask == mask {
-            return true;
+    fn unit_committed(&self, u: usize) -> bool {
+        self.committed[u / 64].get() & (1 << (u % 64)) != 0
+    }
+
+    fn set_units(&self, from: usize, to: usize, on: bool) {
+        for u in from..to {
+            let w = &self.committed[u / 64];
+            let bit = 1u64 << (u % 64);
+            w.set(if on { w.get() | bit } else { w.get() & !bit });
         }
+    }
+
+    /// The address range of commit units `[from, to)`, without the header.
+    fn unit_range(&self, from: usize, to: usize) -> (usize, usize) {
         let base = self as *const Segment as usize;
-        let start = (base + (i << shift)).max(base + META_SIZE);
-        let end = base + ((i + 1) << shift);
-        // SAFETY: a page-aligned range of this segment's page area, which
-        // holds no live block (the page is free); committing keeps any
-        // committed part as it is.
-        let ok = unsafe { os::commit(NonNull::new_unchecked(start as *mut u8), end - start) };
-        if ok {
-            self.committed.set(self.committed.get() | mask);
+        let start = (base + (from << COMMIT_SHIFT)).max(base + META_SIZE);
+        (start, base + (to << COMMIT_SHIFT))
+    }
+
+    /// Commits the units overlapping `[start, end)` (inside the page area)
+    /// that are not committed yet (owner only): whether it committed any,
+    /// `None` when out of memory.
+    fn commit_range(&self, start: usize, end: usize) -> Option<bool> {
+        let mut any = false;
+        let base = self as *const Segment as usize;
+        let last = (end - 1 - base) >> COMMIT_SHIFT;
+        let mut u = (start - base) >> COMMIT_SHIFT;
+        while u <= last {
+            if self.unit_committed(u) {
+                u += 1;
+                continue;
+            }
+            let from = u;
+            while u <= last && !self.unit_committed(u) {
+                u += 1;
+            }
+            let (s, e) = self.unit_range(from, u);
+            // SAFETY: a page-aligned range of this segment's page area (not
+            // the header) that is not committed, so it holds no live block.
+            if s < e && !unsafe { os::commit(NonNull::new_unchecked(s as *mut u8), e - s) } {
+                return None;
+            }
+            self.set_units(from, u, true);
+            any = true;
         }
-        ok
+        Some(any)
+    }
+
+    /// Decommits the committed units of a free page's area `[start, end)`
+    /// (owner only). Page areas begin and end at unit boundaries, except
+    /// page 0, whose first unit is shared only with the header (which
+    /// `unit_range` leaves out).
+    fn decommit_range(&self, start: usize, end: usize) {
+        let base = self as *const Segment as usize;
+        self.decommit_units((start - base) >> COMMIT_SHIFT, (end - base) >> COMMIT_SHIFT);
+    }
+
+    /// Decommits the committed units in `[from, last)` (owner only; they
+    /// must hold no live block, and the header is left out).
+    fn decommit_units(&self, from: usize, last: usize) {
+        let mut u = from;
+        while u < last {
+            if !self.unit_committed(u) {
+                u += 1;
+                continue;
+            }
+            let from = u;
+            while u < last && self.unit_committed(u) {
+                u += 1;
+            }
+            let (s, e) = self.unit_range(from, u);
+            if s < e {
+                // SAFETY: a page-aligned range of free page area or of the
+                // inside of free blocks (not the header): nothing in it is
+                // live, and it is committed again (`commit_range`) before
+                // any block in it is handed out.
+                unsafe { os::decommit(NonNull::new_unchecked(s as *mut u8), e - s) };
+            }
+            self.set_units(from, u, false);
+        }
+    }
+
+    /// Returns the memory of the free pages that were freed at least
+    /// `delay` ticks before `now` to the OS (owner only).
+    pub(crate) fn purge(&'static self, now: u32, delay: u32) {
+        if !self.dirty.get() {
+            return;
+        }
+        let mut dirty = false;
+        let free = self.free_pages.get();
+        for (i, page) in self.pages[..self.page_count()].iter().enumerate() {
+            if free & (1 << i) == 0 {
+                continue;
+            }
+            if now.wrapping_sub(page.retired.get()) >= delay {
+                let (s, e) = page.area();
+                self.decommit_range(s, e);
+            } else {
+                dirty = true;
+            }
+        }
+        self.dirty.set(dirty);
+    }
+
+    /// Decommits the whole page area of an empty segment.
+    fn decommit_all(&self) {
+        let (p, len) = self.data();
+        // SAFETY: the page area of an empty segment: no block in it is live
+        // and the header (where stale readers look) is not part of it.
+        unsafe { os::decommit(p, len) };
+        for w in &self.committed {
+            w.set(0);
+        }
+        self.dirty.set(false);
     }
 
     /// Returns an empty page (owner only).
@@ -457,6 +612,8 @@ impl Segment {
         page.set_heap(None);
         page.in_full.store(false, Relaxed);
         let i = page.index.get();
+        page.retired.set(ticks());
+        self.dirty.set(true);
         self.free_pages.set(self.free_pages.get() | (1 << i));
         self.used_pages.set(self.used_pages.get() - 1);
     }
@@ -464,10 +621,10 @@ impl Segment {
     /// Sets up an empty segment for pages of `kind`. Uses only field
     /// stores, as other threads may still read stale page atomics.
     fn init(&self, kind: u8) {
-        let shift = if kind == KIND_SMALL {
-            SMALL_PAGE_SHIFT
-        } else {
-            MEDIUM_PAGE_SHIFT
+        let shift = match kind {
+            KIND_SMALL => SMALL_PAGE_SHIFT,
+            KIND_MEDIUM => MEDIUM_PAGE_SHIFT,
+            _ => LARGE_PAGE_SHIFT,
         };
         self.kind.store(kind, Relaxed);
         self.page_shift.store(shift as u8, Relaxed);
@@ -524,9 +681,8 @@ impl SegStack {
     }
 }
 
-/// Empty segments: `.0` with their pages committed as used, `.1`
-/// decommitted.
-static CACHE: Mutex<(SegStack, SegStack)> = Mutex::new((SegStack::new(), SegStack::new()));
+/// Empty segments, decommitted except for their header.
+static CACHE: Mutex<SegStack> = Mutex::new(SegStack::new());
 /// Segments of exited threads that still have blocks in use.
 static ABANDONED: Mutex<SegStack> = Mutex::new(SegStack::new());
 
@@ -536,14 +692,11 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// An empty segment for pages of `kind`, from the cache or the OS.
 pub(crate) fn new_segment(kind: u8) -> Option<&'static Segment> {
-    let cached = {
-        let mut c = lock(&CACHE);
-        c.0.pop().or_else(|| c.1.pop())
-    };
+    let cached = lock(&CACHE).pop();
     let seg = match cached {
         Some(seg) => seg,
         None => {
-            // Pages are committed when taken (`commit_page`).
+            // Page memory is committed as blocks are carved (`extend`).
             let p = os::reserve(SEG_SIZE, SEG_SIZE)?;
             // SAFETY: the start of the fresh reservation just made.
             if !unsafe { os::commit(p, META_SIZE) } {
@@ -566,17 +719,16 @@ pub(crate) fn new_segment(kind: u8) -> Option<&'static Segment> {
 /// Gives an empty segment back (to the cache).
 pub(crate) fn release_segment(seg: &'static Segment) {
     debug_assert!(seg.is_empty());
-    let mut c = lock(&CACHE);
-    if c.0.len < CACHE_COMMITTED {
-        c.0.push(seg);
-    } else {
-        let (p, len) = seg.data();
-        // SAFETY: the page area of an empty segment: no block in it is live
-        // and the header (where stale readers look) is not part of it.
-        unsafe { os::decommit(p, len) };
-        seg.committed.set(0);
-        c.1.push(seg);
-    }
+    seg.decommit_all();
+    lock(&CACHE).push(seg);
+}
+
+/// Milliseconds since the first call (wraps after 49 days; only
+/// differences are used).
+pub(crate) fn ticks() -> u32 {
+    static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let epoch = *EPOCH.get_or_init(std::time::Instant::now);
+    epoch.elapsed().as_millis() as u32
 }
 
 /// Publishes a segment whose owner thread exits.

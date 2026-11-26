@@ -31,7 +31,7 @@ fn misuse_child() {
         return;
     };
     let small = Layout::from_size_align(40, 8).unwrap();
-    let huge = Layout::from_size_align(100_000, 8).unwrap();
+    let huge = Layout::from_size_align(1_000_000, 8).unwrap();
     unsafe {
         match case.as_str() {
             "double-free" => {
@@ -46,6 +46,12 @@ fn misuse_child() {
                 A.dealloc(p, huge);
                 A.dealloc(p, huge);
             }
+            "double-free-large" => {
+                let large = Layout::from_size_align(100_000, 8).unwrap();
+                let p = A.alloc(large);
+                A.dealloc(p, large);
+                A.dealloc(p, large);
+            }
             "overflow" => {
                 let p = A.alloc(small);
                 p.add(40).write(1);
@@ -53,7 +59,7 @@ fn misuse_child() {
             }
             "overflow-huge" => {
                 let p = A.alloc(huge);
-                p.add(100_000).write(1);
+                p.add(1_000_000).write(1);
                 A.dealloc(p, huge);
             }
             "write-after-free" => {
@@ -85,6 +91,7 @@ fn misuse_aborts_with_a_message() {
     for (case, msg) in [
         ("double-free", "double free"),
         ("double-free-huge", "double free of a huge block"),
+        ("double-free-large", "double free"),
         ("overflow", "heap buffer overflow"),
         ("overflow-huge", "heap buffer overflow"),
         ("write-after-free", "write after free"),

@@ -25,7 +25,7 @@ use crate::{checks, fatal, os};
 pub(crate) const MAX_ALIGN: usize = 1 << 20;
 
 /// Largest mapping the cache keeps.
-const CACHE_MAX_ENTRY: usize = 1 << 20;
+const CACHE_MAX_ENTRY: usize = 2 << 20;
 /// Bytes the cache keeps at most.
 const CACHE_MAX_TOTAL: usize = 4 << 20;
 /// Entries of the cache.
@@ -55,6 +55,18 @@ static CACHE: Mutex<Cache> = Mutex::new(Cache {
     count: 0,
     total: 0,
 });
+
+/// Unmaps every cached mapping (see [`crate::trim`]).
+pub(crate) fn trim_cache() {
+    let mut c = lock();
+    while c.count > 0 {
+        c.count -= 1;
+        let (b, l) = c.entries[c.count];
+        c.total -= l;
+        // SAFETY: cached mappings are unused huge mappings of ours.
+        unsafe { os::unmap(NonNull::new_unchecked(b as *mut u8), l) };
+    }
+}
 
 fn lock() -> std::sync::MutexGuard<'static, Cache> {
     CACHE

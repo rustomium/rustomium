@@ -32,7 +32,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, SeqCst};
 
 use crate::class::{self, CLASSES};
-use crate::meta::{self, KIND_MEDIUM, KIND_SMALL, Page, Segment};
+use crate::meta::{self, KIND_LARGE, KIND_MEDIUM, KIND_SMALL, Page, Segment};
 
 /// A doubly linked list of pages (through `Page::next` / `prev`).
 struct PageList {
@@ -132,13 +132,21 @@ pub(crate) struct Heap {
     full: PageList,
     /// Set by other threads that freed into a page of the full list.
     pub(crate) remote_full: AtomicBool,
-    /// Owned segments with free pages: `[0]` small, `[1]` medium.
-    avail: [SegList; 2],
+    /// Owned segments with free pages: `[0]` small, `[1]` medium, `[2]`
+    /// large.
+    avail: [SegList; 3],
     /// Owned segments without free pages.
     seg_full: SegList,
     /// Link of the heap pool.
     pool_next: Cell<Option<&'static Heap>>,
+    /// When free pages were last purged (`meta::ticks()`).
+    last_purge: Cell<u32>,
 }
+
+/// Free pages give their memory back to the OS once they have been free
+/// this long (milliseconds), so pages freed and reused in quick succession
+/// are not decommitted and committed over and over.
+const PURGE_DELAY: u32 = 250;
 
 impl std::fmt::Debug for Heap {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -147,7 +155,11 @@ impl std::fmt::Debug for Heap {
 }
 
 fn kind_index(kind: u8) -> usize {
-    usize::from(kind == KIND_MEDIUM)
+    match kind {
+        KIND_SMALL => 0,
+        KIND_MEDIUM => 1,
+        _ => 2,
+    }
 }
 
 impl Heap {
@@ -156,9 +168,10 @@ impl Heap {
             bins: [const { PageList::new() }; CLASSES],
             full: PageList::new(),
             remote_full: AtomicBool::new(false),
-            avail: [const { SegList::new() }; 2],
+            avail: [const { SegList::new() }; 3],
             seg_full: SegList::new(),
             pool_next: Cell::new(None),
+            last_purge: Cell::new(0),
         }
     }
 
@@ -200,8 +213,7 @@ impl Heap {
                 if let Some(b) = page.pop() {
                     return Some(b);
                 }
-                page.extend();
-                return page.pop();
+                return if page.extend() { page.pop() } else { None };
             }
             if self.remote_full.swap(false, Acquire) && self.rescue_full() {
                 continue;
@@ -236,10 +248,13 @@ impl Heap {
     /// A page set up for `class` (not in any list), or `None` when out of
     /// memory. May first adopt an abandoned segment.
     fn fresh_page(&'static self, class: usize) -> Option<&'static Page> {
-        let kind = if class::block_size(class) <= class::MAX_SMALL_PAGE_BLOCK {
+        let bs = class::block_size(class);
+        let kind = if bs <= class::MAX_SMALL_PAGE_BLOCK {
             KIND_SMALL
-        } else {
+        } else if bs <= class::MAX_MEDIUM_PAGE_BLOCK {
             KIND_MEDIUM
+        } else {
+            KIND_LARGE
         };
         let avail = &self.avail[kind_index(kind)];
         let seg = match avail.head.get() {
@@ -289,6 +304,8 @@ impl Heap {
         if page.used() == 0 && !self.bins[page.class()].is_head(page) {
             self.bins[page.class()].remove(page);
             self.free_page(page);
+        } else if page.block_size() > class::MAX_MEDIUM_PAGE_BLOCK {
+            self.maybe_purge();
         }
     }
 
@@ -311,6 +328,39 @@ impl Heap {
             self.seg_full.remove(seg);
             seg.in_avail.set(true);
             self.avail[kind_index(seg.kind())].push(seg);
+        }
+        self.maybe_purge();
+    }
+
+    /// Purges the free pages that have been free for [`PURGE_DELAY`], at
+    /// most every [`PURGE_DELAY`] (called when pages are freed).
+    fn maybe_purge(&'static self) {
+        let now = meta::ticks();
+        if now.wrapping_sub(self.last_purge.get()) < PURGE_DELAY {
+            return;
+        }
+        self.last_purge.set(now);
+        self.purge(now, PURGE_DELAY);
+    }
+
+    fn purge(&'static self, now: u32, delay: u32) {
+        // Free blocks of large classes give back their insides.
+        for (c, bin) in self.bins.iter().enumerate() {
+            if class::block_size(c) <= class::MAX_MEDIUM_PAGE_BLOCK {
+                continue;
+            }
+            let mut cur = bin.head.get();
+            while let Some(page) = cur {
+                cur = page.next.get();
+                page.purge_free_blocks();
+            }
+        }
+        for list in &self.avail {
+            let mut cur = list.head.get();
+            while let Some(seg) = cur {
+                cur = seg.next.get();
+                seg.purge(now, delay);
+            }
         }
     }
 
@@ -372,6 +422,7 @@ impl Heap {
                     page.next.set(None);
                     page.prev.set(None);
                 }
+                seg.purge(meta::ticks(), 0);
                 meta::abandon(seg);
             }
         }
@@ -469,6 +520,16 @@ fn init() -> Option<&'static Heap> {
     let heap = pooled.or_else(meta::new_heap);
     STATE.set(heap.map_or(State::Dead, State::Active));
     heap
+}
+
+/// Returns the free memory of the current thread's heap and of the global
+/// heap to the OS now.
+pub(crate) fn trim() {
+    if let Some(heap) = current_if_any() {
+        heap.purge(meta::ticks(), 0);
+    }
+    let _guard = lock(&GLOBAL_LOCK);
+    GLOBAL.purge(meta::ticks(), 0);
 }
 
 /// Allocates from the global heap (threads without a heap).

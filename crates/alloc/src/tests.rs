@@ -293,3 +293,49 @@ fn emptied_segments_are_reused() {
         blocks.into_iter().for_each(free);
     }
 }
+
+#[test]
+fn purged_pages_are_reused() {
+    // Free pages are decommitted by `trim` (at once) and by the delayed
+    // purge; blocks carved from them later must be usable.
+    for round in 0..4u8 {
+        let blocks: Vec<Block> = (0..6000)
+            .map(|i| {
+                alloc(
+                    [24, 3000, 20_000, 300_000][i % 4] / if i % 16 == 3 { 1 } else { 4 },
+                    8,
+                    round,
+                )
+            })
+            .collect();
+        blocks.into_iter().for_each(free);
+        if round % 2 == 0 {
+            crate::trim();
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            // Emptying another page runs the delayed purge.
+            let b = alloc(5000, 8, 1);
+            free(b);
+        }
+    }
+}
+
+#[test]
+fn purged_free_blocks_keep_neighbours() {
+    // Free blocks of a large class lose their insides on `trim`; the live
+    // blocks next to them must keep their contents, and the purged blocks
+    // must be usable again.
+    for size in [40_000, 100_000, 300_000, 512 << 10] {
+        let mut blocks: Vec<Option<Block>> =
+            (0..12).map(|i| Some(alloc(size, 8, i as u8))).collect();
+        for b in blocks.iter_mut().step_by(2) {
+            free(b.take().unwrap());
+        }
+        crate::trim();
+        blocks.iter().flatten().for_each(check);
+        let again: Vec<Block> = (0..6).map(|i| alloc(size, 8, 100 + i as u8)).collect();
+        blocks.iter().flatten().for_each(check);
+        again.into_iter().for_each(free);
+        blocks.into_iter().flatten().for_each(free);
+    }
+}

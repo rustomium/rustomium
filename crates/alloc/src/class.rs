@@ -1,4 +1,4 @@
-//! Size classes: 40 block sizes from 16 bytes to 32 KiB.
+//! Size classes: 56 block sizes from 16 bytes to 512 KiB.
 //!
 //! Classes 0-7 step by 16 bytes (16..=128); above that every power of two
 //! is split into four classes (160, 192, 224, 256, 320, ...), so a block
@@ -8,10 +8,10 @@
 #![forbid(unsafe_code)]
 
 /// Number of size classes.
-pub(crate) const CLASSES: usize = 40;
+pub(crate) const CLASSES: usize = 56;
 
 /// The largest block size (class `CLASSES - 1`).
-pub(crate) const MAX_SIZE: usize = 32 << 10;
+pub(crate) const MAX_SIZE: usize = 512 << 10;
 
 /// The largest alignment the classes serve; larger alignments go to the
 /// huge path. Page areas start at multiples of this.
@@ -20,6 +20,10 @@ pub(crate) const MAX_CLASS_ALIGN: usize = 4096;
 /// The largest block size served from small (64 KiB) pages; larger
 /// classes use medium (512 KiB) pages.
 pub(crate) const MAX_SMALL_PAGE_BLOCK: usize = 4096;
+
+/// The largest block size served from medium pages; larger classes use a
+/// whole segment as their page.
+pub(crate) const MAX_MEDIUM_PAGE_BLOCK: usize = 32 << 10;
 
 /// The block size of class `c` (`c < CLASSES`).
 pub(crate) const fn block_size(c: usize) -> usize {

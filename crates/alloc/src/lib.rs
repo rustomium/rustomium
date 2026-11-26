@@ -12,21 +12,24 @@
 //!
 //! # Design
 //!
-//! - **Size classes** (`class.rs`): 40 classes from 16 bytes to 32 KiB,
+//! - **Size classes** (`class.rs`): 56 classes from 16 bytes to 512 KiB,
 //!   four per power of two above 128 bytes.
 //! - **Segments and pages** (`meta.rs`): 4 MiB-aligned segments from the OS
 //!   (`os.rs`: `VirtualAlloc` / `mmap`), split into 64 KiB pages (classes up
-//!   to 4 KiB) or 512 KiB pages (larger classes). A page holds blocks of one
-//!   class with a local free list; the segment header holds the page
-//!   descriptors, so a block's page is found by masking its address.
+//!   to 4 KiB), 512 KiB pages (up to 32 KiB) or one page per segment (up to
+//!   512 KiB). A page holds blocks of one class with a local free list; the
+//!   segment header holds the page descriptors, so a block's page is found
+//!   by masking its address. Page memory is committed in 16 KiB steps as
+//!   blocks are carved, and pages that stay free for a moment are
+//!   decommitted (purged); [`trim`] purges at once.
 //! - **Thread-local heaps** (`heap.rs`): each thread allocates from its own
 //!   pages without locks or atomics. Frees by the owner thread go to the
 //!   page's local list; frees by other threads go to the page's lock-free
 //!   remote list, which the owner collects when it runs out of blocks.
 //!   Exited threads abandon their non-empty segments, which other threads
 //!   take over.
-//! - **Huge blocks** (`huge.rs`): over 32 KiB (or alignment over 4 KiB)
-//!   get a mapping of their own; small freed mappings are cached.
+//! - **Huge blocks** (`huge.rs`): over 512 KiB (or alignment over 4 KiB)
+//!   get a mapping of their own; a few freed mappings are cached.
 //! - `realloc` keeps the block when the new size still fits it and uses at
 //!   least half of it.
 //!
@@ -54,11 +57,24 @@ mod os;
 use std::alloc::{GlobalAlloc, Layout};
 use std::ptr::{NonNull, null_mut};
 
-use meta::{KIND_HUGE, KIND_MEDIUM, KIND_SMALL, SEG_SIZE};
+use meta::{KIND_HUGE, KIND_LARGE, KIND_MEDIUM, KIND_SMALL, SEG_SIZE};
 
 /// The allocator. Zero-sized: all state is global or thread-local.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct RustomiumAlloc;
+
+/// Returns free memory to the operating system now: the free pages of the
+/// calling thread's heap, including the insides of its free large blocks
+/// (other threads return theirs shortly after freeing them), and the cached
+/// huge blocks. Cheap when there is nothing to return; a no-op when this
+/// allocator is not the global allocator.
+///
+/// For callers that just released a lot of memory, e.g. the renderer's
+/// post-load memory trim.
+pub fn trim() {
+    heap::trim();
+    huge::trim_cache();
+}
 
 /// Bytes currently mapped from the operating system: segments (including
 /// empty cached ones) and huge blocks. A diagnostic; cheap to call.
@@ -118,7 +134,7 @@ unsafe fn dealloc_impl(p: *mut u8, size: usize, align: usize) {
     let base = p as usize & !(SEG_SIZE - 1);
     // SAFETY: a live block's segment or huge mapping starts at `base`.
     match unsafe { meta::kind_at(base) } {
-        KIND_SMALL | KIND_MEDIUM => {
+        KIND_SMALL | KIND_MEDIUM | KIND_LARGE => {
             // SAFETY: `p` is a live block of a segment (its kind says so).
             let page = unsafe { meta::page_of(p) };
             checks::validate(page, p);
@@ -158,7 +174,7 @@ unsafe fn fits_in_place(p: *mut u8, new_size: usize, align: usize) -> Option<(us
     let base = p as usize & !(SEG_SIZE - 1);
     // SAFETY: a live block's segment or huge mapping starts at `base`.
     match unsafe { meta::kind_at(base) } {
-        KIND_SMALL | KIND_MEDIUM => {
+        KIND_SMALL | KIND_MEDIUM | KIND_LARGE => {
             // SAFETY: `p` is a live block of a segment.
             let bs = unsafe { meta::page_of(p) }.block_size();
             let same = class::class_for(new_size, align).map(class::block_size) == Some(bs);
