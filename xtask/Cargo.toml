@@ -38,3 +38,9 @@ serde_json = "1.0.154"
 # `cargo xtask wasm-spec`: parses the WebAssembly spec test suite (.wast) and
 # encodes its text-format modules (Apache-2.0 WITH LLVM-exception).
 wast = { version = "263.0.0", default-features = false, features = ["wasm-module"] }
+rustomium-alloc = { workspace = true, optional = true }
+
+[features]
+# rustOmium's own global allocator (crates/alloc) for the in-process
+# runners (test262, mjsunit, wpt, the bench web view).
+custom-alloc = ["dep:rustomium-alloc"]

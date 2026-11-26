@@ -2971,6 +2971,7 @@ name = "oxjs"
 version = "0.0.0"
 dependencies = [
  "oxide-js",
+ "rustomium-alloc",
 ]
 
 [[package]]
@@ -3581,6 +3582,7 @@ dependencies = [
  "oxide-js",
  "rfd",
  "ring",
+ "rustomium-alloc",
  "rustomium-base",
  "rustomium-canvas",
  "rustomium-devtools",
@@ -5707,6 +5709,7 @@ dependencies = [
  "encoding_rs",
  "oxide-js",
  "oxide-js-wasm",
+ "rustomium-alloc",
  "rustomium-bindings",
  "rustomium-css-parser",
  "rustomium-dom",

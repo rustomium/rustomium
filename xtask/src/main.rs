@@ -26,6 +26,10 @@ mod wpt_serve;
 
 use std::process::{Command, ExitCode};
 
+#[cfg(feature = "custom-alloc")]
+#[global_allocator]
+static GLOBAL: rustomium_alloc::RustomiumAlloc = rustomium_alloc::RustomiumAlloc;
+
 const HELP: &str = "\
 usage: cargo xtask <command> [args]
 

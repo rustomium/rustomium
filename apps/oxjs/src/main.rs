@@ -16,6 +16,10 @@ use std::process::ExitCode;
 
 use oxide_js::{FsLoader, Runtime};
 
+#[cfg(feature = "custom-alloc")]
+#[global_allocator]
+static GLOBAL: rustomium_alloc::RustomiumAlloc = rustomium_alloc::RustomiumAlloc;
+
 /// Stack of the interpreter thread; the engine's native stack budget is
 /// set well below it.
 const STACK_SIZE: usize = 256 * 1024 * 1024;

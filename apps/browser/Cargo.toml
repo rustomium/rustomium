@@ -42,9 +42,14 @@ ring.workspace = true
 tokio.workspace = true
 # Page JavaScript gets `Intl` and `Temporal` (the engine crates enable none).
 oxide-js = { workspace = true, features = ["intl", "temporal"] }
+# Our own global allocator (feature `custom-alloc`).
+rustomium-alloc = { workspace = true, optional = true }
 
 [features]
 default = ["media"]
+# rustOmium's own global allocator (crates/alloc) instead of the system's,
+# in every process (the browser, renderers, the network service, media).
+custom-alloc = ["dep:rustomium-alloc"]
 # Audio/video (D-24, D14): audio output on the system's device and the
 # native codec/OS decoder code (`rustomium-media-native`). Without it media
 # processes still run, with the null audio sink and no OS decoders.

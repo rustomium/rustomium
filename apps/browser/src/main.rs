@@ -32,6 +32,10 @@ use std::time::{Duration, Instant};
 use rustomium_gfx::RenderPath;
 use rustomium_ui::{ScreenshotOptions, Theme, render_screenshot};
 
+#[cfg(feature = "custom-alloc")]
+#[global_allocator]
+static GLOBAL: rustomium_alloc::RustomiumAlloc = rustomium_alloc::RustomiumAlloc;
+
 const USAGE: &str = "\
 usage: rustomium [options] [url]
 
