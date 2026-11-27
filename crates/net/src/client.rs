@@ -964,6 +964,11 @@ impl NetClient {
         let _ = self.inner.lock.set(lock);
     }
 
+    /// The site lock set with [`NetClient::set_site_lock`], if any.
+    pub fn site_lock(&self) -> Option<&crate::SiteLock> {
+        self.inner.lock.get()
+    }
+
     /// Starts a fetch.
     pub fn start(&self, mut request: FetchRequest) -> FetchHandle {
         if let (Some(lock), Some(origin)) = (self.inner.lock.get(), &request.origin)

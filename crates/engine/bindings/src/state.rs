@@ -129,6 +129,12 @@ pub struct WindowInfo {
     /// it in the same Window (in browsers it would not have been installed
     /// yet; hosts may deliver a frame's first document synchronously).
     pub provisional: Cell<bool>,
+    /// The window's id across renderer processes (0: not allocated yet;
+    /// see [`crate::oopif`]).
+    pub id: Cell<u64>,
+    /// The window id of an out-of-process frame (0: the frame's document
+    /// is in this renderer): its document runs in another process.
+    pub remote: Cell<u64>,
 }
 
 /// A console message.
@@ -185,6 +191,8 @@ impl Timer {
 /// State of the event loop that native functions touch.
 #[derive(Debug, Default)]
 pub struct LoopState {
+    /// Out-of-process iframes (see [`crate::oopif`]).
+    pub oopif: crate::oopif::Oopif,
     /// Current host time in ms (set by the event loop).
     pub now: f64,
     /// The last value of the high-resolution clock (`performance.now()`,

@@ -94,6 +94,8 @@ impl ChildFrame {
 pub(crate) struct FramePainter<'a> {
     pub(crate) inner: &'a dyn WidgetPainter,
     pub(crate) frames: &'a HashMap<NodeId, FramePaint>,
+    /// Out-of-process frames: a placeholder for the browser to fill.
+    pub(crate) remote: &'a HashMap<NodeId, u64>,
 }
 
 impl WidgetPainter for FramePainter<'_> {
@@ -105,6 +107,12 @@ impl WidgetPainter for FramePainter<'_> {
         content_box: GRect,
         list: &mut DisplayList,
     ) -> bool {
+        if let Some(&id) = self.remote.get(&node) {
+            if !content_box.is_empty() {
+                list.remote_frame(id, content_box);
+            }
+            return true;
+        }
         let Some(f) = self.frames.get(&node) else {
             return self
                 .inner

@@ -621,6 +621,28 @@ pub fn spawn_site_renderer_with_storage(
     options: RendererOptions,
     waker: Option<Waker>,
 ) -> Result<RendererHandle, LaunchError> {
+    spawn_frame_renderer(launcher, net, storage, lock, None, options, waker)
+}
+
+/// [`spawn_site_renderer_with_storage`] for a renderer that runs an
+/// out-of-process iframe (docs/design-oopif.md): its network and storage
+/// connections are bound to `lock` *and* the tab's top-level site
+/// `top_level` (`None`: a top-level renderer), so a cross-site frame's
+/// requests claim its own origin but stay third-party (no cookies, cache
+/// and storage partitioned by the top-level site).
+pub fn spawn_frame_renderer(
+    launcher: &impl ProcessLauncher,
+    net: &NetClient,
+    storage: Option<(&rustomium_storage::StorageHandle, u64)>,
+    lock: SiteLock,
+    top_level: Option<SiteLock>,
+    options: RendererOptions,
+    waker: Option<Waker>,
+) -> Result<RendererHandle, LaunchError> {
+    let bound = match top_level.clone() {
+        Some(top) => rustomium_net::BoundLock::frame(lock.clone(), top),
+        None => rustomium_net::BoundLock::top(lock.clone()),
+    };
     let err = |e: std::io::Error| LaunchError::new(e.to_string());
     let mut child =
         launcher.launch::<ToRenderer, FromRenderer>(ProcessKind::Renderer, renderer_main)?;
@@ -657,14 +679,18 @@ pub fn spawn_site_renderer_with_storage(
     };
     let net_connection;
     let local = if child.is_out_of_process() {
-        let (connection, link) = net.connect_link(lock.clone()).map_err(err)?;
+        let (connection, link) = net.connect_link_bound(bound.clone()).map_err(err)?;
         net_connection = Some(connection);
         watch(connection);
         let transferer = child.transferer().clone();
         let shm = SharedMemory::create(remote::FRAME_BUFFER_SIZE).map_err(err)?;
         let storage = match storage {
             Some((handle, session)) => {
-                let (connection, link) = handle.connect_link(lock.clone(), session).map_err(err)?;
+                let (connection, link) = match top_level.clone() {
+                    Some(top) => handle.connect_link_partitioned(lock.clone(), top, session),
+                    None => handle.connect_link(lock.clone(), session),
+                }
+                .map_err(err)?;
                 watch_storage(connection, handle);
                 Some((transferer.link(link).map_err(err)?, lock.clone()))
             }
@@ -709,13 +735,17 @@ pub fn spawn_site_renderer_with_storage(
         }
         Some(rx)
     } else {
-        let (connection, client) = net.connect(lock.clone()).map_err(err)?;
+        let (connection, client) = net.connect_bound(bound.clone()).map_err(err)?;
         net_connection = Some(connection);
         client.set_site_lock(lock.clone());
         watch(connection);
         let storage = match storage {
             Some((handle, session)) => {
-                let (connection, client) = handle.connect(lock.clone(), session).map_err(err)?;
+                let (connection, client) = match top_level.clone() {
+                    Some(top) => handle.connect_partitioned(lock.clone(), top, session),
+                    None => handle.connect(lock.clone(), session),
+                }
+                .map_err(err)?;
                 watch_storage(connection, handle);
                 Some(client)
             }

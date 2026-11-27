@@ -1042,6 +1042,84 @@ impl Cluster {
         self.emit(out);
     }
 
+    /// Moves `ports` (already shipped by their agent) to another renderer
+    /// without a message port of their own: a window `postMessage` to a
+    /// window in another process (out-of-process iframes, D-26). Returns
+    /// one new link per port, in order; the broker entangles each with a
+    /// port in the receiving renderer ([`Cluster::import_links`]).
+    pub fn export_ports(&self, ports: &[PortId]) -> Vec<u64> {
+        let mut out = Vec::new();
+        let links = {
+            let mut st = lock(&self.state);
+            let mut links = Vec::with_capacity(ports.len());
+            let mut later = Vec::new();
+            for p in ports {
+                let l = self.next_id.fetch_add(1, Ordering::Relaxed);
+                links.push(l);
+                let pending = match st.ports.get_mut(p) {
+                    Some(e) => {
+                        e.owner = None;
+                        e.enabled = false;
+                        e.away = Some((l, true));
+                        std::mem::take(&mut e.pending)
+                    }
+                    None => {
+                        later.push((l, None));
+                        continue;
+                    }
+                };
+                st.links.insert(l, *p);
+                for m in pending {
+                    later.push((l, Some(m)));
+                }
+            }
+            for (l, m) in later {
+                match m {
+                    Some(m) => st.send_link(l, m, &self.next_id, &mut out),
+                    None => out.push(RelayOut::LinkClose { link: l }),
+                }
+            }
+            links
+        };
+        self.emit(out);
+        links
+    }
+
+    /// Ports for links the broker assigned to this renderer (the ports a
+    /// window message from another process transferred, see
+    /// [`Cluster::export_ports`]); they are claimed by the agent the
+    /// message is delivered to.
+    pub fn import_links(&self, links: &[u64]) -> Vec<PortId> {
+        let mut st = lock(&self.state);
+        let mut ports = Vec::with_capacity(links.len());
+        for &l in links {
+            let p = PortId(self.next_id());
+            st.ports.insert(
+                p,
+                PortEntry {
+                    peer_link: Some(l),
+                    ..PortEntry::default()
+                },
+            );
+            st.links.insert(l, p);
+            ports.push(p);
+        }
+        ports
+    }
+
+    /// Closes ports made by [`Cluster::import_links`] whose message was
+    /// not delivered (the other ends learn it).
+    pub fn close_imported(&self, ports: &[PortId]) {
+        let mut out = Vec::new();
+        {
+            let mut st = lock(&self.state);
+            for p in ports {
+                st.remove_port(*p, &mut out);
+            }
+        }
+        self.emit(out);
+    }
+
     /// Notes that the broker knows this renderer hosts the shared worker
     /// `entry`.
     pub(crate) fn mark_hosted(&self, entry: &SharedWorkerEntry) {

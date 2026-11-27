@@ -1,0 +1,228 @@
+//! Out-of-process iframes in the renderer (docs/design-oopif.md, D-26).
+//!
+//! Two roles, possibly at once:
+//!
+//! - **Embedder.** After [`ToRenderer::FrameSetup`], cross-site frames of
+//!   this renderer's documents go to other processes: the script side
+//!   (`rustomium_bindings::oopif`) queues requests ([`OopifOut`]) that are
+//!   sent here after each task, and the frame paints a placeholder.
+//! - **Frame.** With a [`ToRenderer::FrameContext`], this renderer's
+//!   document is a frame of a document in another process: its windows
+//!   see their parent and top as remote proxies, its background is
+//!   transparent, unused wheel input goes back to the browser, and
+//!   `X-Frame-Options` is checked against the top-level origin.
+
+use rustomium_bindings::oopif::{self as bind, OopifOut};
+
+use super::Renderer;
+use crate::protocol::{CrossMessage, FrameContext, FromRenderer, ReplicatedFrame, ToRenderer};
+
+/// What the browser told this renderer about out-of-process iframes.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct OopifState {
+    /// The first window id of this renderer's range (`None`: OOPIF off).
+    pub(crate) id_base: Option<u64>,
+    /// This renderer runs a frame of a document in another process.
+    pub(crate) context: Option<FrameContext>,
+    /// The tab's out-of-process frames.
+    pub(crate) tree: Vec<ReplicatedFrame>,
+    /// The visible part of this frame (see [`ToRenderer::FrameVisibility`]):
+    /// for IntersectionObserver roots of frame documents.
+    pub(crate) visibility: Option<[f32; 4]>,
+}
+
+/// What a new page needs (see `Document::new`).
+#[derive(Debug, Clone)]
+pub(crate) struct PageOopif {
+    pub(crate) id_base: u64,
+    pub(crate) site: Option<String>,
+    pub(crate) context: Option<FrameContext>,
+    pub(crate) tree: Vec<ReplicatedFrame>,
+}
+
+fn bind_context(c: &FrameContext) -> bind::FrameContext {
+    bind::FrameContext {
+        window: c.window,
+        parent: c.parent,
+        top: c.top,
+        name: c.name.clone(),
+        sandbox: c.sandbox.clone(),
+    }
+}
+
+fn bind_tree(tree: &[ReplicatedFrame]) -> Vec<bind::ReplicatedFrame> {
+    tree.iter()
+        .map(|f| bind::ReplicatedFrame {
+            window: f.window,
+            parent: f.parent,
+            name: f.name.clone(),
+            origin: f.origin.clone(),
+        })
+        .collect()
+}
+
+/// Sets up a new page of a renderer with OOPIF on (before its scripts run).
+pub(crate) fn setup_page(page: &mut rustomium_script::Page, o: &PageOopif) {
+    page.with_vm(|vm| {
+        let env = rustomium_bindings::state::env(vm);
+        bind::enable(&env, o.id_base, o.site.clone());
+        if let Some(c) = &o.context {
+            bind::set_context(vm, bind_context(c));
+        }
+        bind::set_tree(&env, bind_tree(&o.tree));
+    });
+}
+
+/// Whether a frame's `sandbox` attribute keeps its scripts from running.
+pub(crate) fn sandbox_blocks_scripts(c: &FrameContext) -> bool {
+    let s = rustomium_bindings::state::Sandbox::parse(c.sandbox.as_deref());
+    s.active && !s.allows_scripts()
+}
+
+/// Whether `X-Frame-Options` (`value`) forbids showing the document at
+/// `url` in a frame of a page whose top-level origin is `top_origin`.
+pub(crate) fn frame_options_block(value: &str, url: &rustomium_url::Url, top_origin: &str) -> bool {
+    let v = value.trim().to_ascii_lowercase();
+    v == "deny" || (v == "sameorigin" && url.origin().ascii_serialization() != top_origin)
+}
+
+impl Renderer {
+    /// What a new page of this renderer needs for OOPIF.
+    pub(crate) fn page_oopif(&self) -> Option<PageOopif> {
+        let id_base = self.oopif.id_base?;
+        let site = match self.resources.net.site_lock() {
+            Some(rustomium_net::SiteLock::Site(s)) => Some(s.clone()),
+            _ => None,
+        };
+        Some(PageOopif {
+            id_base,
+            site,
+            context: self.oopif.context.clone(),
+            tree: self.oopif.tree.clone(),
+        })
+    }
+
+    /// Whether this renderer runs an out-of-process iframe.
+    pub(crate) fn is_frame(&self) -> bool {
+        self.oopif.context.is_some()
+    }
+
+    /// Handles the OOPIF messages of the browser; returns the message if it
+    /// is another one.
+    pub(crate) fn oopif_message(&mut self, msg: ToRenderer) -> Option<ToRenderer> {
+        match msg {
+            ToRenderer::FrameSetup { id_base } => {
+                self.oopif.id_base = Some(id_base);
+            }
+            ToRenderer::FrameContext(c) => {
+                self.oopif.context = Some(c.clone());
+                if let Some(doc) = self.doc.as_mut() {
+                    doc.with_page(|p| p.with_vm(|vm| bind::set_context(vm, bind_context(&c))));
+                }
+            }
+            ToRenderer::FrameTree(tree) => {
+                let t = bind_tree(&tree);
+                self.oopif.tree = tree;
+                if let Some(doc) = self.doc.as_mut() {
+                    doc.with_page(|p| bind::set_tree(p.env(), t));
+                }
+            }
+            ToRenderer::FrameMessage(m) => {
+                let m = bind::CrossMessage {
+                    target: m.target,
+                    source: m.source,
+                    source_origin: m.source_origin,
+                    target_origin: m.target_origin,
+                    payload: m.payload,
+                    links: m.links,
+                };
+                self.oopif_task(move |vm| bind::deliver(vm, m));
+            }
+            ToRenderer::RemoteFrameLoaded { frame } => {
+                self.oopif_task(move |vm| bind::remote_loaded(vm, frame));
+            }
+            ToRenderer::RemoteFrameRefused { frame } => {
+                self.oopif_task(move |vm| bind::remote_refused(vm, frame));
+            }
+            ToRenderer::FrameNavigateLocal { frame, url } => {
+                self.oopif_task(move |vm| bind::navigate_local(vm, frame, &url));
+            }
+            ToRenderer::FrameVisibility { intersection } => {
+                self.oopif.visibility = intersection;
+            }
+            other => return Some(other),
+        }
+        None
+    }
+
+    /// Runs an OOPIF event in the page, then sends what it queued.
+    fn oopif_task(&mut self, f: impl FnOnce(&mut rustomium_script::Vm)) {
+        let Some(doc) = self.doc.as_mut() else {
+            return;
+        };
+        doc.with_page(|p| p.oopif_task(f));
+        doc.after_script();
+        self.process_outbox();
+    }
+
+    /// Sends the page's OOPIF requests to the browser.
+    pub(crate) fn send_oopif(&mut self) {
+        let Some(doc) = self.doc.as_ref() else {
+            return;
+        };
+        for out in doc.oopif_out() {
+            self.send(match out {
+                OopifOut::CreateFrame {
+                    frame,
+                    parent,
+                    url,
+                    name,
+                    sandbox,
+                } => FromRenderer::CreateRemoteFrame {
+                    frame,
+                    parent,
+                    url,
+                    name,
+                    sandbox,
+                },
+                OopifOut::Navigate {
+                    target,
+                    url,
+                    replace,
+                } => FromRenderer::NavigateWindow {
+                    target,
+                    url,
+                    replace,
+                },
+                OopifOut::Detach { frame } => FromRenderer::RemoteFrameDetached { frame },
+                OopifOut::Post(m) => FromRenderer::FrameMessage(CrossMessage {
+                    target: m.target,
+                    source: m.source,
+                    source_origin: m.source_origin,
+                    target_origin: m.target_origin,
+                    payload: m.payload,
+                    links: m.links,
+                }),
+            });
+        }
+    }
+
+    /// A link or form of a frame renderer targets `_top` or `_parent`:
+    /// that window is in another process. Returns whether it was sent.
+    pub(crate) fn navigate_ancestor(&mut self, target: &str, url: &str) -> bool {
+        let Some(c) = &self.oopif.context else {
+            return false;
+        };
+        let window = match target.to_ascii_lowercase().as_str() {
+            "_top" => c.top,
+            "_parent" => c.parent,
+            _ => return false,
+        };
+        self.send(FromRenderer::NavigateWindow {
+            target: window,
+            url: url.to_owned(),
+            replace: false,
+        });
+        true
+    }
+}

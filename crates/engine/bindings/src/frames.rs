@@ -182,6 +182,10 @@ pub fn same_origin(env: &Env, a: ObjRef, b: ObjRef) -> bool {
 /// directly (otherwise only the cross-origin subset is available).
 pub fn can_access(vm: &Vm, target: ObjRef) -> bool {
     let env = env(vm);
+    // Windows in other processes (out-of-process iframes, proxies).
+    if crate::oopif::remote_object(&env, target).is_some() {
+        return false;
+    }
     match current_window(vm) {
         Some(w) => same_origin(&env, w.global, target),
         None => true,
@@ -300,6 +304,8 @@ pub fn connect_frame(vm: &mut Vm, frame: NodeId) {
         origin: std::cell::RefCell::new(parent_origin),
         sandbox: std::cell::Cell::new(crate::state::Sandbox::default()),
         provisional: std::cell::Cell::new(false),
+        id: std::cell::Cell::new(0),
+        remote: std::cell::Cell::new(0),
     });
     define_frame_index(vm, parent.global, index);
     process_frame_attributes(vm, frame, true);
@@ -347,6 +353,8 @@ pub fn process_frame_attributes(vm: &mut Vm, frame: NodeId, initial: bool) {
         parent_origin
     };
     if let Some(text) = srcdoc {
+        // `srcdoc` documents are in-process (a remote frame comes back).
+        crate::oopif::navigate_frame(vm, &w, frame, "about:srcdoc");
         let doc = srcdoc_document(vm, &text, sandbox.allows_scripts());
         set_frame_document(vm, frame, doc, &creator, sandbox);
         if let Some(h) = env.hooks() {
@@ -362,6 +370,11 @@ pub fn process_frame_attributes(vm: &mut Vm, frame: NodeId, initial: bool) {
         .map(|u| u.href());
     match url {
         Some(u) if u != "about:blank" => {
+            // A cross-site document loads in its own process.
+            if crate::oopif::navigate_frame(vm, &w, frame, &u) {
+                update_window(&env, w.global, |w| w.sandbox.set(sandbox));
+                return;
+            }
             update_window(&env, w.global, |w| {
                 w.sandbox.set(sandbox);
                 // The initial `about:blank` shown until the document
@@ -389,6 +402,7 @@ pub fn process_frame_attributes(vm: &mut Vm, frame: NodeId, initial: bool) {
             }
         }
         _ => {
+            crate::oopif::navigate_frame(vm, &w, frame, "about:blank");
             if !initial {
                 let doc = about_blank(vm);
                 set_frame_document(vm, frame, doc, &creator, sandbox);
@@ -702,6 +716,7 @@ pub fn disconnect_frames(vm: &mut Vm) {
         reindex_frames(vm, p);
     }
     for w in &discarded {
+        crate::oopif::discarded(&env, w);
         discard_window(vm, w);
     }
 }
@@ -792,6 +807,9 @@ pub fn navigate_frame_to(vm: &mut Vm, frame: NodeId, url: &str) {
         && strip_fragment(&current) == strip_fragment(&href)
     {
         navigate_frame_fragment(vm, &w, &current, &href);
+        return;
+    }
+    if crate::oopif::navigate_frame(vm, &w, frame, &href) {
         return;
     }
     if href == "about:blank" {
@@ -1064,8 +1082,45 @@ fn n_register_realm_hook(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Undefined)
 }
 
+/// The child windows (by window id) of the window in another process
+/// `id`, from the replicated frame tree.
+fn remote_children(vm: &Vm, id: u64) -> Vec<(u64, String)> {
+    crate::oopif::tree_children(&env(vm), id)
+}
+
+/// The value for the window with id `id` as the current realm sees it.
+fn window_by_id(vm: &mut Vm, id: u64) -> Value {
+    let o = crate::oopif::object_for(vm, id);
+    Value::Object(window_value(vm, o))
+}
+
+/// The local window (an embedder's out-of-process frame) `v`, if any.
+fn local_global(vm: &Vm, v: &Value) -> Option<WindowInfo> {
+    match v {
+        Value::Object(o) => window_for_global(&env(vm), *o),
+        _ => None,
+    }
+}
+
+/// `N.isRemote(win)`: whether `win` is a window in another process.
+fn n_is_remote(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    Ok(Value::Bool(
+        crate::oopif::remote_id(vm, &c.arg(0)).is_some(),
+    ))
+}
+
 /// `N.child(win, i)`: the `i`-th child window (wrapped), or `undefined`.
 fn n_child(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    if let Some(id) = crate::oopif::remote_id(vm, &c.arg(0)) {
+        let i = vm.to_number(&c.arg(1))?;
+        if !(i >= 0.0 && i.fract() == 0.0) {
+            return Ok(Value::Undefined);
+        }
+        return Ok(match remote_children(vm, id).get(i as usize) {
+            Some((child, _)) => window_by_id(vm, *child),
+            None => Value::Undefined,
+        });
+    }
     let Some(g) = global_arg(vm, &c.arg(0)) else {
         return Ok(Value::Undefined);
     };
@@ -1085,6 +1140,19 @@ fn n_child(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 /// their children by name (HTML, the WindowProxy's \[\[GetOwnProperty\]\]:
 /// "document-tree child navigable target name property set").
 fn n_child_named(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    if let Some(id) = crate::oopif::remote_id(vm, &c.arg(0)) {
+        let name = vm.to_string(&c.arg(1))?.to_rust_string();
+        if name.is_empty() {
+            return Ok(Value::Undefined);
+        }
+        let child = remote_children(vm, id)
+            .into_iter()
+            .find(|(_, n)| *n == name);
+        return Ok(match child {
+            Some((child, _)) => window_by_id(vm, child),
+            None => Value::Undefined,
+        });
+    }
     let Some(g) = global_arg(vm, &c.arg(0)) else {
         return Ok(Value::Undefined);
     };
@@ -1113,6 +1181,9 @@ fn n_child_named(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 
 /// `N.count(win)`: number of child windows.
 fn n_count(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    if let Some(id) = crate::oopif::remote_id(vm, &c.arg(0)) {
+        return Ok(Value::Number(remote_children(vm, id).len() as f64));
+    }
     let Some(g) = global_arg(vm, &c.arg(0)) else {
         return Ok(Value::Number(0.0));
     };
@@ -1128,10 +1199,22 @@ fn n_count(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 
 /// `N.parent(win)` (wrapped).
 fn n_parent(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    if let Some(id) = crate::oopif::remote_id(vm, &c.arg(0)) {
+        // An embedder's own remote frame: its parent is local.
+        if let Some(p) = local_global(vm, &c.arg(0)).and_then(|w| w.parent) {
+            return Ok(opt_window(vm, Some(p)));
+        }
+        let p = crate::oopif::tree_parent(&env(vm), id).unwrap_or(id);
+        return Ok(window_by_id(vm, p));
+    }
     let Some(g) = global_arg(vm, &c.arg(0)) else {
         return Ok(Value::Null);
     };
-    let p = window_for_global(&env(vm), g)
+    let env = env(vm);
+    if let Some(p) = crate::oopif::root_parent(&env, g) {
+        return Ok(window_by_id(vm, p));
+    }
+    let p = window_for_global(&env, g)
         .and_then(|w| w.parent)
         .unwrap_or(g);
     Ok(opt_window(vm, Some(p)))
@@ -1139,10 +1222,16 @@ fn n_parent(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 
 /// `N.top(win)` (wrapped).
 fn n_top(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let env = env(vm);
+    let remote = crate::oopif::remote_id(vm, &c.arg(0)).is_some();
+    if (remote || crate::oopif::context(&env).is_some())
+        && let Some(top) = crate::oopif::top_id(&env)
+    {
+        return Ok(window_by_id(vm, top));
+    }
     let Some(mut g) = global_arg(vm, &c.arg(0)) else {
         return Ok(Value::Null);
     };
-    let env = env(vm);
     for _ in 0..=MAX_FRAME_DEPTH + 1 {
         match window_for_global(&env, g).and_then(|w| w.parent) {
             Some(p) => g = p,
@@ -1154,6 +1243,9 @@ fn n_top(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 
 /// `N.wrap(win)`: the window as the current realm may see it.
 fn n_wrap(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    if let Some(id) = crate::oopif::remote_id(vm, &c.arg(0)) {
+        return Ok(window_by_id(vm, id));
+    }
     let g = global_arg(vm, &c.arg(0));
     Ok(opt_window(vm, g))
 }
@@ -1162,6 +1254,9 @@ fn n_wrap(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 /// undefined: the current window's).
 fn n_origin(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let env = env(vm);
+    if let Some(id) = crate::oopif::remote_id(vm, &c.arg(0)) {
+        return Ok(Value::str(&crate::oopif::tree_origin(&env, id)));
+    }
     let g = global_arg(vm, &c.arg(0)).or_else(|| current_window(vm).map(|w| w.global));
     let o = g
         .map(|g| window_origin(&env, g))
@@ -1172,6 +1267,17 @@ fn n_origin(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 /// `N.navigate(win, url)`: navigates a window (cross-origin `location`
 /// setter).
 fn n_navigate(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    if let Some(id) = crate::oopif::remote_id(vm, &c.arg(0)) {
+        let url = vm.to_string(&c.arg(1))?.to_rust_string();
+        let replace = c.arg(2).to_boolean();
+        // An embedder's own remote frame navigates like an in-process one
+        // (the embedder decides where its document goes).
+        match local_global(vm, &c.arg(0)).and_then(|w| w.frame) {
+            Some(f) => navigate_frame_to(vm, f, &url),
+            None => crate::oopif::navigate_remote(vm, id, &url, replace),
+        }
+        return Ok(Value::Undefined);
+    }
     let Some(g) = global_arg(vm, &c.arg(0)) else {
         return Ok(Value::Undefined);
     };
@@ -1292,6 +1398,10 @@ pub(crate) fn script_path_for_document(vm: &Vm, doc: NodeId) -> Option<String> {
 /// unknown URLs mean the top-level window. Functions run in their own
 /// realm, so the current realm cannot tell (a same-origin
 /// `parent.postMessage` runs the parent's function).
+pub(crate) fn incumbent(vm: &Vm) -> Option<WindowInfo> {
+    incumbent_window(vm)
+}
+
 fn incumbent_window(vm: &Vm) -> Option<WindowInfo> {
     let env = env(vm);
     let path = vm.capture_stack(None).and_then(|st| {
@@ -1326,7 +1436,8 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("top", 1, n_top),
     ("wrap", 1, n_wrap),
     ("origin", 1, n_origin),
-    ("navigate", 2, n_navigate),
+    ("navigate", 3, n_navigate),
+    ("isRemote", 1, n_is_remote),
     ("post", 3, n_post),
     ("trusted", 1, crate::view::n_trusted),
     ("dispatch", 2, crate::view::n_dispatch),

@@ -44,6 +44,7 @@ mod devtools;
 mod features;
 mod forms_input;
 mod media;
+pub(crate) mod oopif;
 mod page_requests;
 mod task_manager;
 
@@ -352,6 +353,8 @@ struct Renderer {
     media_state: media::MediaState,
     /// DevTools sessions' state (see `devtools.rs`).
     devtools: devtools::DevToolsState,
+    /// Out-of-process iframes (see `oopif.rs`).
+    oopif: oopif::OopifState,
 }
 
 fn keycode(key: &str) -> u32 {
@@ -427,6 +430,7 @@ impl Renderer {
             media: rustomium_media::MediaClient::new(),
             media_state: media::MediaState::default(),
             devtools: devtools::DevToolsState::default(),
+            oopif: oopif::OopifState::default(),
         }
     }
 
@@ -435,12 +439,19 @@ impl Renderer {
             fonts: self.fonts.clone(),
             viewport: self.viewport,
             net: self.resources.net.clone(),
-            javascript: self.options.javascript,
+            // A sandboxed frame without `allow-scripts` runs none.
+            javascript: self.options.javascript
+                && !self
+                    .oopif
+                    .context
+                    .as_ref()
+                    .is_some_and(oopif::sandbox_blocks_scripts),
             logging: self.options.logging,
             embedder: self.embedder.clone(),
             storage: self.resources.storage.clone(),
             slow_script: self.slow_script.clone(),
             hidden: self.hidden,
+            oopif: self.page_oopif(),
         }
     }
 
@@ -653,6 +664,10 @@ impl Renderer {
         let Some(msg) = self.page_message(msg) else {
             return;
         };
+        // Out-of-process iframes (oopif.rs).
+        let Some(msg) = self.oopif_message(msg) else {
+            return;
+        };
         match msg {
             ToRenderer::Init { .. }
             | ToRenderer::FrameAck { .. }
@@ -661,7 +676,15 @@ impl Renderer {
             | ToRenderer::Permissions(_)
             | ToRenderer::PrintMedia(_)
             | ToRenderer::Trace(_)
-            | ToRenderer::DropFiles { .. } => {}
+            | ToRenderer::DropFiles { .. }
+            | ToRenderer::FrameSetup { .. }
+            | ToRenderer::FrameContext(_)
+            | ToRenderer::FrameTree(_)
+            | ToRenderer::FrameMessage(_)
+            | ToRenderer::RemoteFrameLoaded { .. }
+            | ToRenderer::RemoteFrameRefused { .. }
+            | ToRenderer::FrameNavigateLocal { .. }
+            | ToRenderer::FrameVisibility { .. } => {}
             ToRenderer::Navigate { id, url } => self.navigate(id, &url),
             ToRenderer::Reload {
                 id,
@@ -1229,6 +1252,19 @@ impl Renderer {
         let Some((url, target_attr)) = link else {
             return;
         };
+        let ancestor = button == MouseButton::Primary
+            && !modifiers.command
+            && !modifiers.shift
+            && self.is_frame()
+            && matches!(
+                target_attr.trim().to_ascii_lowercase().as_str(),
+                "_top" | "_parent"
+            );
+        if ancestor {
+            self.navigate_ancestor(target_attr.trim(), &url);
+            return;
+        }
+        let Some(doc) = self.doc.as_ref() else { return };
         if button == MouseButton::Primary && !modifiers.command && !modifiers.shift {
             let t = target_attr.trim();
             let frame = match t.to_ascii_lowercase().as_str() {
@@ -1402,6 +1438,23 @@ impl Renderer {
             let Some(doc) = self.doc.as_mut() else { return };
             doc.with_page(|p| p.dispatch_simple_event(scrolled, "scroll", false));
             doc.after_script();
+        } else if self.oopif.context.is_some() {
+            // An out-of-process iframe scrolls its document itself (the
+            // browser shows the offset it reports); at its edge the parent
+            // scrolls.
+            let to = doc.dom().map(|(dom, document)| {
+                let mut engine = doc.engine.borrow_mut();
+                let (sx, sy) = engine.scroll;
+                engine.clamp_scroll(&dom, document, sx + dx, sy + dy)
+            });
+            match to {
+                Some((sx, sy)) if (sx, sy) != doc.engine.borrow().scroll => {
+                    doc.engine.borrow_mut().scroll = (sx, sy);
+                    self.input.scrolled = true;
+                    self.send(FromRenderer::ScrollTo { x: sx, y: sy });
+                }
+                _ => self.send(FromRenderer::WheelUnhandled { dx, dy }),
+            }
         } else if doc.in_scroll_region(x, y) {
             // The browser left the page alone over the scroll container,
             // which cannot move further that way: the page scrolls
@@ -1601,8 +1654,14 @@ impl Renderer {
             generation,
         });
         let request = {
-            let request = FetchRequest::navigate(url.href())
+            let mut request = FetchRequest::navigate(url.href())
                 .with_cache(self.features.next_cache.unwrap_or_default());
+            // A frame's navigations: the embedding page is the referrer.
+            if let Some(c) = &self.oopif.context
+                && !c.referrer.is_empty()
+            {
+                request.referrer = Some(c.referrer.clone());
+            }
             match post {
                 Some((body, content_type)) => request
                     .with_method("POST")
@@ -1736,6 +1795,21 @@ impl Renderer {
             self.request_download_of_response(p.id, &url);
             return;
         }
+        // A frame of another process's page: `X-Frame-Options` as for
+        // in-process frames (against the top-level origin).
+        if let Some(c) = &self.oopif.context
+            && let Some(xfo) = head.headers.get("x-frame-options")
+            && oopif::frame_options_block(&xfo, &url, &c.top_origin)
+        {
+            let ctx = self.context();
+            let generation = self.new_generation();
+            let html = pages::error_page(&url.href(), &NetError::Blocked("X-Frame-Options".into()));
+            self.commit(
+                Document::from_html(p.id, generation, url, &html, &ctx),
+                true,
+            );
+            return;
+        }
         let ctx = self.context();
         if kind == BodyKind::Ignore {
             // Not displayable as a document: show an internal page and
@@ -1817,6 +1891,7 @@ impl Renderer {
         }
         self.send_page_requests();
         self.send_media();
+        self.send_oopif();
         for id in reads {
             self.send(FromRenderer::ReadClipboard { id });
         }
@@ -2151,7 +2226,13 @@ impl Renderer {
             document_width: rendered.width,
             document_height: rendered.height,
             viewport,
-            background: rendered.background,
+            // A frame's document is transparent where it paints nothing
+            // (the embedder shows through, as for in-process frames).
+            background: if self.is_frame() {
+                rendered.canvas.unwrap_or(rustomium_gfx::Color::TRANSPARENT)
+            } else {
+                rendered.background
+            },
             scroll_regions: rendered
                 .scroll_regions
                 .iter()

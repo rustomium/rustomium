@@ -226,6 +226,13 @@
       if (options.targetOrigin !== undefined) targetOrigin = String(options.targetOrigin);
       if (options.transfer !== undefined) transfer = options.transfer;
     } else if (options !== undefined && options !== null) targetOrigin = String(options);
+    // A window in another renderer process (out-of-process iframes): the
+    // messaging prelude serializes it, ports included.
+    if (N.isRemote(win)) {
+      void G.MessageChannel;
+      G.__rustomiumRemotePost(win, message, targetOrigin, transfer);
+      return;
+    }
     const ports = [];
     const buffers = [];
     if (transfer !== undefined && transfer !== null) {
@@ -294,7 +301,7 @@
   function locationWrapper(win) {
     const target = Object.create(null);
     const methods = {
-      replace: (url) => N.navigate(win, String(url)),
+      replace: (url) => N.navigate(win, String(url), true),
     };
     return new Proxy(target, {
       get(t, k) {

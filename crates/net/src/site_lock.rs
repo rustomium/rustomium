@@ -195,6 +195,23 @@ impl BoundLock {
         !self.third_party() && self.lock.allows_cookies_for(url)
     }
 
+    /// [`SiteLock::apply`], except that a frame renderer may also send the
+    /// top-level site as its referrer (reduced to its origin, as the
+    /// default referrer policy does across sites): the page that embeds
+    /// it. Other cross-site referrers are dropped.
+    pub fn apply(&self, request: &mut FetchRequest) -> Result<(), String> {
+        let referrer = request.referrer.clone();
+        self.lock.apply(request)?;
+        if request.referrer.is_none()
+            && let (Some(r), Some(top)) = (referrer, &self.top_level)
+            && let Ok(u) = Url::parse(&r)
+            && top.contains(&u)
+        {
+            request.referrer = Some(format!("{}/", u.origin().ascii_serialization()));
+        }
+        Ok(())
+    }
+
     /// Checks that a binding received in a message is well-formed.
     pub fn validate(&self) -> Result<(), ValidationError> {
         self.lock.validate()?;
@@ -300,6 +317,15 @@ mod tests {
         assert!(same.allows_cookies_for(&u("https://www.google.com/")));
         let top = BoundLock::top(lock("https://example.com/"));
         assert!(top.allows_cookies_for(&u("https://example.com/")));
+        // The embedding page may be the referrer (its origin only).
+        let mut r = FetchRequest::navigate("https://www.google.com/recaptcha/api2/anchor");
+        r.referrer = Some("https://a.github.io/page?secret".into());
+        frame.apply(&mut r).unwrap();
+        assert_eq!(r.referrer.as_deref(), Some("https://a.github.io/"));
+        let mut r = FetchRequest::navigate("https://www.google.com/");
+        r.referrer = Some("https://evil.test/".into());
+        frame.apply(&mut r).unwrap();
+        assert_eq!(r.referrer, None);
         assert!(frame.validate().is_ok());
     }
 

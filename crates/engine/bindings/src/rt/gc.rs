@@ -125,6 +125,9 @@ impl GcHooks for DomGc {
         if let Some(g) = env.global.get() {
             marker.mark_object(g);
         }
+        for (_, token) in &state.oopif.proxies {
+            marker.mark_object(*token);
+        }
         for w in env.windows.borrow().iter() {
             marker.mark_object(w.global);
             if let Some(d) = w.document.get() {

@@ -1104,6 +1104,67 @@ fn n_port_post(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Undefined)
 }
 
+/// `N.remotePost(win, record, portIds, targetOrigin)`: `postMessage` to a
+/// window in another renderer process (out-of-process iframes, D-26):
+/// the value travels encoded and the transferred ports move to links.
+fn n_remote_post(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let agent = need_agent(vm)?;
+    let Some(target) = crate::oopif::remote_id(vm, &c.arg(0)) else {
+        return Ok(Value::Undefined);
+    };
+    let target_origin = vm.to_string(&c.arg(3))?.to_rust_string();
+    let target_origin = crate::oopif::check_target_origin(vm, &target_origin)?;
+    let message = message_from(vm, &agent, &c.arg(1), &c.arg(2))?;
+    let links = agent.cluster().export_ports(&message.ports);
+    let payload = clone::encode(&message.value);
+    crate::oopif::post(vm, target, payload, links, target_origin);
+    Ok(Value::Undefined)
+}
+
+/// Delivers a window message from another renderer process to the window
+/// of `realm` (see [`crate::oopif::deliver`]): `ports` were imported from
+/// the message's links. Returns `false` if nothing could take it (no
+/// agent, or the prelude is not loaded), after closing the ports.
+pub(crate) fn deliver_remote_message(
+    vm: &mut Vm,
+    realm: RealmId,
+    value: clone::SerializedValue,
+    ports: Vec<PortId>,
+    origin: &str,
+    source: Value,
+) -> bool {
+    let Some(agent) = agent(vm) else {
+        return false;
+    };
+    let saved = vm.realm;
+    vm.realm = realm;
+    // The messaging prelude handles the event (and the ports).
+    lazy::load(vm, lazy::Lazy::Workers);
+    vm.realm = saved;
+    let Some(hook) = deliver_hook(vm, realm) else {
+        agent.cluster().close_imported(&ports);
+        return false;
+    };
+    let message = SerializedMessage { value, ports };
+    let (record, ports) = message_args(vm, &agent, realm, &message);
+    let saved = vm.realm;
+    vm.realm = realm;
+    queue_task(
+        vm,
+        hook,
+        vec![
+            Value::str("remote-message"),
+            Value::Number(0.0),
+            record,
+            ports,
+            Value::str(origin),
+            source,
+        ],
+    );
+    vm.realm = saved;
+    true
+}
+
 /// `N.portStart(id)`: enables the port message queue.
 fn n_port_start(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let agent = need_agent(vm)?;
@@ -1310,6 +1371,7 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("close", 0, n_close),
     ("channel", 0, n_channel),
     ("portPost", 3, n_port_post),
+    ("remotePost", 4, n_remote_post),
     ("portStart", 1, n_port_start),
     ("portClose", 1, n_port_close),
     ("portEntangled", 1, n_port_entangled),
