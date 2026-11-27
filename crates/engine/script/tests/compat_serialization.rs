@@ -104,3 +104,32 @@ fn sloppy_function_caller_and_arguments() {
         ]
     );
 }
+
+#[test]
+fn console_text_applies_format_specifiers() {
+    let mut page = Page::new(PageOptions {
+        url: "https://site.test/".into(),
+        ..PageOptions::default()
+    });
+    page.feed(
+        "<!doctype html><script>\
+         console.log('%c Loaded %s', 'color: red', 'ok');\
+         console.log('%d items, %i%% done', 3.7, 50, 'extra');\
+         console.log('%s and %s', 'one');\
+         console.log('%o', {a: 1});\
+         console.log('no format', 'b');\
+         </script>",
+    );
+    page.finish();
+    let out: Vec<String> = page.take_console().into_iter().map(|m| m.text).collect();
+    assert_eq!(
+        out,
+        [
+            " Loaded ok",
+            "3 items, 50% done extra",
+            "one and %s",
+            "{a: 1}",
+            "no format b",
+        ]
+    );
+}

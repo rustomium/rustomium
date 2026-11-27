@@ -309,22 +309,71 @@ fn url(vm: &Vm) -> String {
     env(vm).url.borrow().clone()
 }
 
+/// The plain text of a console message: the console's formatter applied
+/// when the first argument is a string (`%s %d %i %f %o %O` take the next
+/// argument, `%c` takes its CSS and shows nothing, `%%` is `%`), then the
+/// remaining arguments separated by spaces.
 fn format_args(vm: &mut Vm, data: &[Value]) -> String {
     let mut parts = Vec::new();
-    for v in data {
-        parts.push(match v {
-            Value::String(s) => s.to_rust_string(),
-            Value::Object(o) if matches!(vm.obj(*o).kind, ObjectKind::Error(_)) => {
-                crate::dom::events::describe(vm, v)
+    let mut rest = data;
+    if let [Value::String(f), tail @ ..] = data
+        && !tail.is_empty()
+    {
+        let fmt = f.to_rust_string();
+        if fmt.contains('%') {
+            let mut out = String::new();
+            let mut args = tail.iter();
+            let mut chars = fmt.chars().peekable();
+            while let Some(c) = chars.next() {
+                let spec = match (c, chars.peek()) {
+                    ('%', Some(&d)) if "sdifoOc%".contains(d) => d,
+                    _ => {
+                        out.push(c);
+                        continue;
+                    }
+                };
+                chars.next();
+                if spec == '%' {
+                    out.push('%');
+                    continue;
+                }
+                let Some(a) = args.next() else {
+                    out.push('%');
+                    out.push(spec);
+                    continue;
+                };
+                match spec {
+                    'c' => {}
+                    'd' | 'i' => match a {
+                        Value::Number(n) if n.is_finite() => out.push_str(&n.trunc().to_string()),
+                        other => out.push_str(&arg_text(vm, other)),
+                    },
+                    _ => out.push_str(&arg_text(vm, a)),
+                }
             }
-            Value::Object(o) => crate::inspector::console_object_text(vm, *o),
-            other => vm
-                .to_string(other)
-                .map(|s| s.to_rust_string())
-                .unwrap_or_default(),
-        });
+            parts.push(out);
+            rest = args.as_slice();
+        }
+    }
+    for v in rest {
+        parts.push(arg_text(vm, v));
     }
     parts.join(" ")
+}
+
+/// One console argument as plain text.
+fn arg_text(vm: &mut Vm, v: &Value) -> String {
+    match v {
+        Value::String(s) => s.to_rust_string(),
+        Value::Object(o) if matches!(vm.obj(*o).kind, ObjectKind::Error(_)) => {
+            crate::dom::events::describe(vm, v)
+        }
+        Value::Object(o) => crate::inspector::console_object_text(vm, *o),
+        other => vm
+            .to_string(other)
+            .map(|s| s.to_rust_string())
+            .unwrap_or_default(),
+    }
 }
 
 impl WindowMethods for Imp {
