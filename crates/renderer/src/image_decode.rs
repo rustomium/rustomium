@@ -1,7 +1,8 @@
 //! Image sniffing and decoding with size limits (ENG-067, first part).
 //!
 //! Formats: PNG (`png`), JPEG (`zune-jpeg`), GIF (`gif`, first frame) and
-//! WebP (`image-webp`, first frame), plus SVG documents (rendered by
+//! WebP (`image-webp`, first frame), BMP and ICO/CUR icons (`bmp`), plus
+//! SVG documents (rendered by
 //! `rustomium-svg`; [`decode_image`] also keeps their vector source for
 //! crisp painting, see [`crate::svg`]). The format is sniffed from the bytes
 //! (<https://mimesniff.spec.whatwg.org/#matching-an-image-type-pattern>),
@@ -15,6 +16,8 @@ use std::fmt;
 use std::io::Cursor;
 
 use rustomium_gfx::{Image, RgbaImage};
+
+mod bmp;
 
 /// Largest accepted width or height.
 pub const MAX_DIMENSION: u32 = 16_384;
@@ -32,6 +35,10 @@ pub enum ImageFormat {
     Gif,
     /// WebP (first frame).
     WebP,
+    /// BMP.
+    Bmp,
+    /// ICO or CUR icon (the largest image).
+    Ico,
 }
 
 impl ImageFormat {
@@ -42,6 +49,8 @@ impl ImageFormat {
             ImageFormat::Jpeg => "image/jpeg",
             ImageFormat::Gif => "image/gif",
             ImageFormat::WebP => "image/webp",
+            ImageFormat::Bmp => "image/bmp",
+            ImageFormat::Ico => "image/x-icon",
         }
     }
 }
@@ -58,6 +67,9 @@ pub fn is_supported_mime_type(mime: &str) -> bool {
         "image/webp",
         "image/apng",
         "image/svg+xml",
+        "image/bmp",
+        "image/x-icon",
+        "image/vnd.microsoft.icon",
     ]
     .iter()
     .any(|m| essence.eq_ignore_ascii_case(m))
@@ -103,6 +115,10 @@ pub fn sniff(bytes: &[u8]) -> Option<ImageFormat> {
         Some(ImageFormat::Gif)
     } else if bytes.len() >= 14 && &bytes[..4] == b"RIFF" && &bytes[8..14] == b"WEBPVP" {
         Some(ImageFormat::WebP)
+    } else if bmp::is_bmp(bytes) {
+        Some(ImageFormat::Bmp)
+    } else if bmp::is_icon(bytes) {
+        Some(ImageFormat::Ico)
     } else {
         None
     }
@@ -156,7 +172,20 @@ pub fn decode(bytes: &[u8]) -> Result<RgbaImage, ImageError> {
         ImageFormat::Jpeg => decode_jpeg(bytes),
         ImageFormat::Gif => decode_gif(bytes),
         ImageFormat::WebP => decode_webp(bytes),
+        ImageFormat::Bmp => bmp::decode_bmp(bytes),
+        ImageFormat::Ico => bmp::decode_icon(bytes, None),
     }
+}
+
+/// Decodes the image of an ICO/CUR file closest to `want` pixels (the
+/// smallest at least that large, else the largest).
+pub fn decode_icon(bytes: &[u8], want: u32) -> Result<RgbaImage, ImageError> {
+    bmp::decode_icon(bytes, Some(want))
+}
+
+/// Whether `bytes` are an ICO or CUR file.
+pub fn is_icon(bytes: &[u8]) -> bool {
+    bmp::is_icon(bytes)
 }
 
 /// Memory budget for decoder-internal allocations.
