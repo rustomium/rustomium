@@ -90,13 +90,14 @@ impl CacheService {
         &self,
         request: &FetchRequest,
         url: &Url,
-        lock: Option<&SiteLock>,
+        lock: Option<&crate::site_lock::BoundLock>,
     ) -> Option<String> {
         if !self.enabled() || !matches!(url.scheme(), "http" | "https") {
             return None;
         }
-        let top = match lock {
-            // The lock, never what the renderer claims.
+        let top = match lock.map(crate::site_lock::BoundLock::top_level) {
+            // The connection's top-level site, never what the renderer
+            // claims.
             Some(SiteLock::Site(s)) => s.clone(),
             Some(SiteLock::File | SiteLock::Opaque) => return None,
             None => match &request.origin {

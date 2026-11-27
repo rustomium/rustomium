@@ -207,6 +207,7 @@ impl StorageHandle {
     fn connect_with(
         &self,
         lock: SiteLock,
+        top_level: Option<SiteLock>,
         session: u64,
         os: bool,
     ) -> io::Result<(ConnectionId, LinkEnd)> {
@@ -225,6 +226,7 @@ impl StorageHandle {
             .send(ToStorage::Connect {
                 connection,
                 lock,
+                top_level,
                 session,
                 link,
             })
@@ -239,7 +241,35 @@ impl StorageHandle {
         lock: SiteLock,
         session: u64,
     ) -> io::Result<(ConnectionId, LinkEnd)> {
-        self.connect_with(lock, session, true)
+        self.connect_with(lock, None, session, true)
+    }
+
+    /// [`StorageHandle::connect_link`] for an out-of-process iframe: its
+    /// origins are keyed by the tab's top-level site `top_level` (D-26).
+    pub fn connect_link_partitioned(
+        &self,
+        lock: SiteLock,
+        top_level: SiteLock,
+        session: u64,
+    ) -> io::Result<(ConnectionId, LinkEnd)> {
+        let top = (top_level != lock).then_some(top_level);
+        self.connect_with(lock, top, session, true)
+    }
+
+    /// [`StorageHandle::connect`] for an out-of-process iframe (see
+    /// [`StorageHandle::connect_link_partitioned`]).
+    pub fn connect_partitioned(
+        &self,
+        lock: SiteLock,
+        top_level: SiteLock,
+        session: u64,
+    ) -> io::Result<(ConnectionId, StorageClient)> {
+        let top = (top_level != lock).then_some(top_level);
+        let (id, end) = self.connect_with(lock.clone(), top, session, false)?;
+        Ok((
+            id,
+            StorageClient::from_endpoint(end.into_endpoint()?, lock)?,
+        ))
     }
 
     /// Opens a connection and returns a client for it in this process.
@@ -248,7 +278,7 @@ impl StorageHandle {
         lock: SiteLock,
         session: u64,
     ) -> io::Result<(ConnectionId, StorageClient)> {
-        let (id, end) = self.connect_with(lock.clone(), session, false)?;
+        let (id, end) = self.connect_with(lock.clone(), None, session, false)?;
         Ok((
             id,
             StorageClient::from_endpoint(end.into_endpoint()?, lock)?,

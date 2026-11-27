@@ -36,6 +36,7 @@ pub mod host_bridge;
 pub mod inspector;
 pub mod media;
 pub mod observers;
+pub mod oopif;
 pub mod rt;
 pub mod state;
 pub mod storage;
@@ -137,6 +138,8 @@ fn install_with(
         origin: std::cell::RefCell::new(frames::origin_of_url(url, None)),
         sandbox: std::cell::Cell::new(state::Sandbox::default()),
         provisional: std::cell::Cell::new(false),
+        id: std::cell::Cell::new(0),
+        remote: std::cell::Cell::new(0),
     });
     crypto::apply_secure_context(vm, realm);
     env

@@ -172,6 +172,9 @@ pub(crate) struct Engine {
     /// The observed boxes of an intersection observation step in progress
     /// (see [`crate::observers`]): one walk for all its observers.
     pub(crate) observation: Option<crate::observers::Observed>,
+    /// The page's out-of-process frames: frame element → window id (they
+    /// paint a placeholder the browser fills, see docs/design-oopif.md).
+    pub(crate) remote_frames: HashMap<NodeId, u64>,
     /// Engines of the frames whose element is in this engine's document.
     pub(crate) children: HashMap<NodeId, crate::frames::ChildFrame>,
     /// Text selection, caret and find-in-page state (see
@@ -297,6 +300,7 @@ impl Engine {
             layout_count: 0,
             frame_docs: Vec::new(),
             observation: None,
+            remote_frames: HashMap::new(),
             children: HashMap::new(),
             selection: crate::selection::EngineSelection::default(),
             timeline: RefCell::new(rustomium_style::timeline::Timeline::new()),
@@ -1047,6 +1051,7 @@ impl Engine {
             child.content = content;
             child.engine.viewport = viewport;
             child.engine.frame_docs.clone_from(&self.frame_docs);
+            child.engine.remote_frames.clone_from(&self.remote_frames);
             if child.engine.element_state != self.element_state {
                 child.engine.set_element_state(self.element_state);
             }
@@ -1332,6 +1337,7 @@ impl Engine {
         let frame_painter = crate::frames::FramePainter {
             inner: &painter,
             frames: &frames,
+            remote: &self.remote_frames,
         };
         // Selection and find-in-page highlights (crate::selection).
         let highlights =

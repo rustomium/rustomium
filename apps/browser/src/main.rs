@@ -13,6 +13,7 @@ mod crash;
 mod devtools;
 mod downloads;
 mod fixup;
+mod frame_tree;
 mod headless;
 mod history;
 mod media;

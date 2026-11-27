@@ -175,6 +175,9 @@ impl App {
                     tab.end_renderer();
                     return format!("Ended renderer process {pid} (tab \u{201c}{title}\u{201d})");
                 }
+                if let Some(url) = tab.end_frame_renderer(pid) {
+                    return format!("Ended frame renderer process {pid} ({url})");
+                }
             }
         }
         if crate::media::terminate_media(pid) {
@@ -240,6 +243,30 @@ impl App {
                     .map_or(NetSource::None, |c| NetSource::Connections(vec![c.0]));
                 p.can_end = r.pid().is_some();
                 out.push(p);
+                // Its out-of-process iframes (docs/design-oopif.md).
+                for (fr, url, stats) in tab.frame_renderers() {
+                    let site = fr
+                        .site_lock()
+                        .map_or_else(|| url.to_owned(), ToString::to_string);
+                    let frame_info = TaskTab {
+                        id: tab.id,
+                        title: format!("Subframe: {site}"),
+                        url: url.to_owned(),
+                    };
+                    tabs_of.entry(fr.id()).or_default().push(frame_info.clone());
+                    let mut p = ProcessInfo::new(ProcessType::Renderer, fr.pid());
+                    p.thread_id = fr.id();
+                    p.tabs = vec![frame_info];
+                    if let Some((heap, frames)) = stats {
+                        p.js_heap = *heap;
+                        p.frames.clone_from(frames);
+                    }
+                    p.net = fr
+                        .net_connection()
+                        .map_or(NetSource::None, |c| NetSource::Connections(vec![c.0]));
+                    p.can_end = fr.pid().is_some();
+                    out.push(p);
+                }
             }
         }
         for (renderer, pid, connection) in crate::media::media_processes() {

@@ -584,6 +584,9 @@ fn encode_list(
                     transform,
                 );
             }
+            // Replaced by the browser before compositing (out-of-process
+            // iframes); one left over draws nothing.
+            DisplayItem::RemoteFrame { .. } => {}
             // The player's current frame, from the compositor's frame store.
             DisplayItem::Video {
                 player,

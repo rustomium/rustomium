@@ -118,6 +118,8 @@ pub(crate) struct DocumentContext {
     pub(crate) slow_script: Option<rustomium_script::SlowScriptNotice>,
     /// The page is hidden (see [`crate::protocol::ToRenderer::SetHidden`]).
     pub(crate) hidden: bool,
+    /// Out-of-process iframes (`None`: frames stay in this renderer).
+    pub(crate) oopif: Option<crate::renderer::oopif::PageOopif>,
 }
 
 enum StaticTree {
@@ -363,6 +365,9 @@ impl Document {
             if let Some(storage) = &ctx.storage {
                 let backend: Rc<dyn rustomium_storage::StorageBackend> = Rc::new(storage.clone());
                 rustomium_bindings::storage::set_backend(page.env(), Some(backend));
+            }
+            if let Some(o) = &ctx.oopif {
+                crate::renderer::oopif::setup_page(&mut page, o);
             }
             crate::workers::setup_page(&mut page, generation, &url);
             let limits = crate::ScriptLimits::current();
@@ -2042,14 +2047,39 @@ impl Document {
             .windows
             .borrow()
             .iter()
+            // Out-of-process frames render elsewhere.
+            .filter(|w| w.remote.get() == 0)
             .filter_map(|w| Some((w.frame?, w.document.get()?)))
             .collect()
+    }
+
+    /// The page's out-of-process frames (frame element → window id).
+    fn remote_frames(&self) -> HashMap<NodeId, u64> {
+        let Tree::Scripted(p) = &self.tree else {
+            return HashMap::new();
+        };
+        rustomium_bindings::oopif::remote_frames(p.env())
+            .into_iter()
+            .collect()
+    }
+
+    /// Requests for the browser about out-of-process frames.
+    pub(crate) fn oopif_out(&self) -> Vec<rustomium_bindings::oopif::OopifOut> {
+        let Tree::Scripted(p) = &self.tree else {
+            return Vec::new();
+        };
+        rustomium_bindings::oopif::take_out(p.env())
     }
 
     /// Hands the current frames to the engine (before layout / hit tests).
     pub(crate) fn sync_frames(&self) {
         let frames = self.frame_docs();
+        let remote = self.remote_frames();
         let mut engine = self.engine.borrow_mut();
+        if engine.remote_frames != remote {
+            engine.remote_frames = remote;
+            engine.invalidate_layout();
+        }
         if engine.frame_docs != frames {
             engine.frame_docs = frames;
             // Frame documents are laid out (and styled) by their own

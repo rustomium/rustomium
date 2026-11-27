@@ -144,6 +144,97 @@ impl SiteLock {
     }
 }
 
+/// A connection's binding: the renderer's [`SiteLock`] and the site of the
+/// tab's top-level document it works for. An out-of-process iframe
+/// (docs/design-oopif.md, D-26) runs in a renderer locked to the frame's
+/// own site, so its requests may claim its own origin, but it stays a
+/// *third party* of the page that embeds it: its cookies stay blocked and
+/// its cache entries (and storage) are partitioned by the top-level site.
+///
+/// Dereferences to the lock, so the origin rules ([`SiteLock::apply`],
+/// [`SiteLock::allows_origin`]) are the lock's; [`BoundLock::allows_cookies_for`]
+/// adds the third-party rule.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct BoundLock {
+    /// What the renderer may act as.
+    pub lock: SiteLock,
+    /// The top-level site (`None`: the lock itself, a top-level renderer).
+    pub top_level: Option<SiteLock>,
+}
+
+impl BoundLock {
+    /// A top-level renderer's binding.
+    pub fn top(lock: SiteLock) -> BoundLock {
+        BoundLock {
+            lock,
+            top_level: None,
+        }
+    }
+
+    /// A frame renderer's binding: `lock` embedded under `top_level`.
+    pub fn frame(lock: SiteLock, top_level: SiteLock) -> BoundLock {
+        let top_level = (top_level != lock).then_some(top_level);
+        BoundLock { lock, top_level }
+    }
+
+    /// Whether the renderer's documents are third parties of the
+    /// top-level document (another site embeds them).
+    pub fn third_party(&self) -> bool {
+        self.top_level.as_ref().is_some_and(|t| *t != self.lock)
+    }
+
+    /// The top-level site's lock.
+    pub fn top_level(&self) -> &SiteLock {
+        self.top_level.as_ref().unwrap_or(&self.lock)
+    }
+
+    /// Whether cookies may be sent to or set by `url` for requests on this
+    /// connection: only first-party URLs of a first-party renderer
+    /// (third-party cookies are blocked, NET-004).
+    pub fn allows_cookies_for(&self, url: &Url) -> bool {
+        !self.third_party() && self.lock.allows_cookies_for(url)
+    }
+
+    /// [`SiteLock::apply`], except that a frame renderer may also send the
+    /// top-level site as its referrer (reduced to its origin, as the
+    /// default referrer policy does across sites): the page that embeds
+    /// it. Other cross-site referrers are dropped.
+    pub fn apply(&self, request: &mut FetchRequest) -> Result<(), String> {
+        let referrer = request.referrer.clone();
+        self.lock.apply(request)?;
+        if request.referrer.is_none()
+            && let (Some(r), Some(top)) = (referrer, &self.top_level)
+            && let Ok(u) = Url::parse(&r)
+            && top.contains(&u)
+        {
+            request.referrer = Some(format!("{}/", u.origin().ascii_serialization()));
+        }
+        Ok(())
+    }
+
+    /// Checks that a binding received in a message is well-formed.
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        self.lock.validate()?;
+        if let Some(t) = &self.top_level {
+            t.validate()?;
+        }
+        Ok(())
+    }
+}
+
+impl std::ops::Deref for BoundLock {
+    type Target = SiteLock;
+    fn deref(&self) -> &SiteLock {
+        &self.lock
+    }
+}
+
+impl From<SiteLock> for BoundLock {
+    fn from(lock: SiteLock) -> BoundLock {
+        BoundLock::top(lock)
+    }
+}
+
 impl std::fmt::Display for SiteLock {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -203,6 +294,39 @@ mod tests {
         assert!(l.allows_cookies_for(&u("https://cdn.example.com/x")));
         assert!(!l.allows_cookies_for(&u("https://tracker.test/")));
         assert!(!SiteLock::Opaque.allows_cookies_for(&u("https://example.com/")));
+    }
+
+    /// A frame renderer locked to its own site under another top-level
+    /// site may claim its origin but gets no cookies (third party).
+    #[test]
+    fn frame_bindings_are_third_parties() {
+        let u = |s: &str| Url::parse(s).unwrap();
+        let frame = BoundLock::frame(
+            lock("https://www.google.com/"),
+            lock("https://a.github.io/"),
+        );
+        assert!(frame.third_party());
+        assert!(frame.allows_origin("https://www.google.com"));
+        assert!(!frame.allows_origin("https://a.github.io"));
+        assert!(!frame.allows_cookies_for(&u("https://www.google.com/recaptcha")));
+        assert_eq!(*frame.top_level(), lock("https://a.github.io/"));
+        // Embedded under its own site: first party.
+        let same = BoundLock::frame(lock("https://www.google.com/"), lock("https://google.com/"));
+        assert!(!same.third_party());
+        assert_eq!(same.top_level, None);
+        assert!(same.allows_cookies_for(&u("https://www.google.com/")));
+        let top = BoundLock::top(lock("https://example.com/"));
+        assert!(top.allows_cookies_for(&u("https://example.com/")));
+        // The embedding page may be the referrer (its origin only).
+        let mut r = FetchRequest::navigate("https://www.google.com/recaptcha/api2/anchor");
+        r.referrer = Some("https://a.github.io/page?secret".into());
+        frame.apply(&mut r).unwrap();
+        assert_eq!(r.referrer.as_deref(), Some("https://a.github.io/"));
+        let mut r = FetchRequest::navigate("https://www.google.com/");
+        r.referrer = Some("https://evil.test/".into());
+        frame.apply(&mut r).unwrap();
+        assert_eq!(r.referrer, None);
+        assert!(frame.validate().is_ok());
     }
 
     #[test]

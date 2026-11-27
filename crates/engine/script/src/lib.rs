@@ -68,7 +68,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use oxide_js::Runtime;
-use oxide_js::vm::{Halt, JsResult, PropertyKey, Throw, Value, Vm};
+/// The script VM (for embedder calls into the bindings, see
+/// [`Page::with_vm`]).
+pub use oxide_js::vm::Vm;
+use oxide_js::vm::{Halt, JsResult, PropertyKey, Throw, Value};
 use rustomium_bindings::Env;
 pub use rustomium_bindings::fonts::FontDescriptors;
 pub use rustomium_bindings::{
@@ -1271,6 +1274,16 @@ impl Page {
         let url = url.to_owned();
         self.guard(|vm, s| {
             rustomium_bindings::frames::navigate_frame_to(vm, frame, &url);
+            loader::microtask_checkpoint(vm, s)
+        });
+    }
+
+    /// Runs `f` (an out-of-process iframe event, see
+    /// [`rustomium_bindings::oopif`]) as a task: under the task budget,
+    /// with a microtask checkpoint after it.
+    pub fn oopif_task(&mut self, f: impl FnOnce(&mut Vm)) {
+        self.guard(|vm, s| {
+            f(vm);
             loader::microtask_checkpoint(vm, s)
         });
     }

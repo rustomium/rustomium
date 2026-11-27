@@ -460,7 +460,106 @@ pub enum ToRenderer {
         /// The parameters (a JSON object).
         params: String,
     },
+    /// Out-of-process iframes (D-26, docs/design-oopif.md): cross-site
+    /// frames of this renderer's documents go to other processes, and its
+    /// window ids are allocated from `id_base` up. Sent once, right after
+    /// the renderer starts; renderers that never get it keep every frame.
+    FrameSetup {
+        /// The first window id of this renderer's range.
+        id_base: u64,
+    },
+    /// This renderer runs a frame embedded by a document in another
+    /// process (sent before its first navigation).
+    FrameContext(FrameContext),
+    /// The tab's out-of-process frames (sent to every renderer of the tab
+    /// whenever they change).
+    FrameTree(Vec<ReplicatedFrame>),
+    /// A window message from a renderer of another process.
+    FrameMessage(CrossMessage),
+    /// The out-of-process frame `frame` (a window id of this renderer)
+    /// fired `load`.
+    RemoteFrameLoaded {
+        /// The frame's window id.
+        frame: u64,
+    },
+    /// The browser starts no process for the frame `frame` (process
+    /// limits): it loads in this renderer.
+    RemoteFrameRefused {
+        /// The frame's window id.
+        frame: u64,
+    },
+    /// The out-of-process frame `frame` navigated itself to `url`, of this
+    /// renderer's site: it loads here now (its process ends).
+    FrameNavigateLocal {
+        /// The frame's window id.
+        frame: u64,
+        /// The URL.
+        url: String,
+    },
+    /// What of this renderer's frame shows (out-of-process iframes): the
+    /// part of its viewport inside the tab's viewport and its ancestors'
+    /// clips, in document coordinates of this renderer's document (`None`:
+    /// nothing). For IntersectionObserver and throttling.
+    FrameVisibility {
+        /// The visible part (`[x, y, width, height]`).
+        intersection: Option<[f32; 4]>,
+    },
 }
+
+/// Where an out-of-process iframe sits (see [`ToRenderer::FrameContext`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FrameContext {
+    /// The window id of this renderer's top-level window (the frame).
+    pub window: u64,
+    /// The window id of its parent window.
+    pub parent: u64,
+    /// The window id of the tab's top-level window.
+    pub top: u64,
+    /// The frame's name (its `<iframe name>`).
+    pub name: String,
+    /// The `<iframe sandbox>` attribute, if any.
+    pub sandbox: Option<String>,
+    /// The origin of the tab's top-level document (X-Frame-Options).
+    pub top_origin: String,
+    /// The referrer of the frame's navigations (the embedding page's
+    /// origin, as the default referrer policy sends across sites).
+    pub referrer: String,
+}
+
+/// An out-of-process frame as every renderer of the tab knows it (see
+/// [`ToRenderer::FrameTree`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplicatedFrame {
+    /// The frame's window id.
+    pub window: u64,
+    /// Its parent's window id.
+    pub parent: u64,
+    /// Its name.
+    pub name: String,
+    /// Its document's origin (`null` for opaque).
+    pub origin: String,
+}
+
+/// A window message between renderer processes (`postMessage` to a window
+/// in another process; see `rustomium_bindings::oopif`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrossMessage {
+    /// The target window id.
+    pub target: u64,
+    /// The sender's window id.
+    pub source: u64,
+    /// The sender's origin (checked by the browser against its lock).
+    pub source_origin: String,
+    /// `*` or the origin the target must have.
+    pub target_origin: String,
+    /// The value (structured clone wire format).
+    pub payload: Vec<u8>,
+    /// One broker link per transferred `MessagePort`.
+    pub links: Vec<u64>,
+}
+
+/// Most message ports one window message may transfer.
+pub const MAX_MESSAGE_LINKS: usize = 256;
 
 /// What a renderer sends for the DevTools protocol (see
 /// [`ToRenderer::DevTools`]). Payloads are JSON the browser forwards to the
@@ -889,6 +988,47 @@ pub enum FromRenderer {
         /// The `WWW-Authenticate` header value(s), comma-joined.
         challenge: String,
     },
+    /// Out-of-process iframes (after [`ToRenderer::FrameSetup`]): start a
+    /// process for the cross-site frame `frame` (a new window id of this
+    /// renderer's range) of window `parent` and load `url` in it.
+    CreateRemoteFrame {
+        /// The frame's window id.
+        frame: u64,
+        /// The window id of the iframe's document.
+        parent: u64,
+        /// The URL (HTTP(S), another site).
+        url: String,
+        /// The iframe's `name`.
+        name: String,
+        /// The iframe's `sandbox` attribute.
+        sandbox: Option<String>,
+    },
+    /// Navigate the window `target` of another process (the renderer's own
+    /// remote frame, the tab's top window, its parent) to `url`.
+    NavigateWindow {
+        /// The window id.
+        target: u64,
+        /// The URL.
+        url: String,
+        /// Replace the current entry.
+        replace: bool,
+    },
+    /// The out-of-process frame `frame` is gone (removed, or in-process
+    /// now).
+    RemoteFrameDetached {
+        /// The frame's window id.
+        frame: u64,
+    },
+    /// A window message for a window in another process.
+    FrameMessage(CrossMessage),
+    /// Wheel input this renderer's frame did not use (an out-of-process
+    /// iframe that cannot scroll that way): the parent scrolls.
+    WheelUnhandled {
+        /// Horizontal delta (CSS px).
+        dx: f32,
+        /// Vertical delta.
+        dy: f32,
+    },
 }
 
 /// A renderer's message for the browser's broker, which relays
@@ -1120,6 +1260,28 @@ pub const MAX_TASK_FRAMES: usize = 64;
 impl Validate for FromRenderer {
     fn validate(&self) -> Result<(), ValidationError> {
         match self {
+            FromRenderer::CreateRemoteFrame {
+                url, name, sandbox, ..
+            } => {
+                check_url(url)?;
+                if name.len() > 2048 || sandbox.as_ref().is_some_and(|s| s.len() > 2048) {
+                    return Err(ValidationError::new("frame attributes too long"));
+                }
+                Ok(())
+            }
+            FromRenderer::NavigateWindow { url, .. } => check_url(url),
+            FromRenderer::FrameMessage(m) => {
+                if m.links.len() > MAX_MESSAGE_LINKS
+                    || m.source_origin.len() > 2048
+                    || m.target_origin.len() > 2048
+                {
+                    return Err(ValidationError::new("bad window message"));
+                }
+                Ok(())
+            }
+            FromRenderer::WheelUnhandled { dx, dy } if !dx.is_finite() || !dy.is_finite() => {
+                Err(ValidationError::new("bad wheel delta"))
+            }
             FromRenderer::TaskStats { frames, .. }
                 if frames.len() > MAX_TASK_FRAMES || frames.iter().any(|f| f.len() > 2048) =>
             {
@@ -1321,6 +1483,14 @@ impl ToRenderer {
             ToRenderer::UpdateInternalPage { .. } => "UpdateInternalPage",
             ToRenderer::DropFiles { .. } => "DropFiles",
             ToRenderer::DevTools { .. } => "DevTools",
+            ToRenderer::FrameSetup { .. } => "FrameSetup",
+            ToRenderer::FrameContext(_) => "FrameContext",
+            ToRenderer::FrameTree(_) => "FrameTree",
+            ToRenderer::FrameMessage(_) => "FrameMessage",
+            ToRenderer::RemoteFrameLoaded { .. } => "RemoteFrameLoaded",
+            ToRenderer::RemoteFrameRefused { .. } => "RemoteFrameRefused",
+            ToRenderer::FrameNavigateLocal { .. } => "FrameNavigateLocal",
+            ToRenderer::FrameVisibility { .. } => "FrameVisibility",
         };
         (name, input)
     }

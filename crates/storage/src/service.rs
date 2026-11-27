@@ -53,11 +53,14 @@ pub fn storage_service_main(endpoint: Endpoint<FromStorage, ToStorage>) {
             Ok(ToStorage::Connect {
                 connection,
                 lock,
+                top_level,
                 session,
                 link,
             }) => {
-                if lock.validate().is_ok() {
-                    open_connection(&core, &sender, connection, lock, session, link);
+                let valid = lock.validate().is_ok()
+                    && top_level.as_ref().is_none_or(|t| t.validate().is_ok());
+                if valid {
+                    open_connection(&core, &sender, connection, (lock, top_level), session, link);
                 }
             }
             Ok(ToStorage::Shutdown) | Err(RecvError::Disconnected) => break,
@@ -75,7 +78,7 @@ fn open_connection(
     core: &Shared,
     control: &Sender<FromStorage>,
     connection: ConnectionId,
-    lock: rustomium_net::SiteLock,
+    (lock, top_level): (rustomium_net::SiteLock, Option<rustomium_net::SiteLock>),
     session: u64,
     link: rustomium_ipc::os::TransferToken,
 ) {
@@ -104,6 +107,11 @@ fn open_connection(
                 let _ = events.send(FromStorage::Event(e));
             }),
         );
+    if let Some(top) = top_level {
+        core.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .set_top_level(client, top);
+    }
     let core = core.clone();
     let _ = std::thread::Builder::new()
         .name("rustomium-storage-connection".into())

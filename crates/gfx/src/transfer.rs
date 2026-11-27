@@ -106,6 +106,10 @@ pub enum WireItem {
         natural: (u32, u32),
         smoothing: ImageSmoothing,
     },
+    RemoteFrame {
+        frame: u64,
+        rect: Rect,
+    },
     PushClip(Shape),
     PushMask(Shape),
     PushOpacity(f32),
@@ -436,6 +440,10 @@ impl ListEncoder {
                         src: *src,
                         natural: *natural,
                         smoothing: *smoothing,
+                    },
+                    DisplayItem::RemoteFrame { frame, rect } => WireItem::RemoteFrame {
+                        frame: *frame,
+                        rect: *rect,
                     },
                     DisplayItem::PushClip(s) => WireItem::PushClip(s.clone()),
                     DisplayItem::PushMask(s) => WireItem::PushMask(s.clone()),
@@ -952,6 +960,10 @@ impl ListDecoder {
                     smoothing,
                 }
             }
+            // Only ids the browser knows for this renderer's frames are
+            // ever replaced (see the browser's frame tree): any other id
+            // draws nothing.
+            WireItem::RemoteFrame { frame, rect } => DisplayItem::RemoteFrame { frame, rect },
             WireItem::PushClip(s) => DisplayItem::PushClip(s),
             WireItem::PushMask(s) => DisplayItem::PushMask(s),
             WireItem::PushOpacity(o) => DisplayItem::PushOpacity(o),
@@ -1276,6 +1288,21 @@ mod tests {
             ..WireList::default()
         };
         assert!(ListDecoder::new().decode(bad).is_err());
+    }
+
+    /// Out-of-process iframe placeholders cross unchanged (the browser
+    /// replaces them, see docs/design-oopif.md §7).
+    #[test]
+    fn remote_frame_placeholders_round_trip() {
+        let mut list = DisplayList::new();
+        list.push_clip(Shape::Rect(Rect::new(0.0, 0.0, 50.0, 50.0)));
+        list.remote_frame(7 << 32 | 3, Rect::new(10.0, 20.0, 310.0, 170.0));
+        list.pop();
+        let mut enc = ListEncoder::new();
+        let mut dec = ListDecoder::new();
+        let decoded = dec.decode(round_trip(&enc.encode(&list))).unwrap();
+        assert_eq!(decoded.items(), list.items());
+        assert_eq!(decoded.remote_frames(), vec![7 << 32 | 3]);
     }
 
     #[test]

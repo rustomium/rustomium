@@ -411,6 +411,13 @@ impl WindowMethods for Imp {
     fn name(vm: &mut Vm, this: ObjRef) -> JsResult<String> {
         // A nested browsing context is named by its frame's `name`.
         let env = env(vm);
+        if let Some(w) = crate::frames::window_for_global(&env, this)
+            && crate::oopif::is_frame_root(&env, &w)
+        {
+            return Ok(crate::oopif::context(&env)
+                .map(|c| c.name)
+                .unwrap_or_default());
+        }
         Ok(crate::frames::window_for_global(&env, this)
             .and_then(|w| w.frame)
             .and_then(|f| env.dom.borrow().get_attribute(f, "name").map(str::to_owned))
@@ -446,6 +453,13 @@ impl WindowMethods for Imp {
     }
     fn top(vm: &mut Vm, this: ObjRef) -> JsResult<Option<ObjRef>> {
         let env = env(vm);
+        // An out-of-process iframe: the tab's top window is elsewhere.
+        if crate::oopif::context(&env).is_some()
+            && let Some(top) = crate::oopif::top_id(&env)
+        {
+            let o = crate::oopif::object_for(vm, top);
+            return Ok(Some(crate::frames::window_value(vm, o)));
+        }
         let mut cur = this;
         for _ in 0..=crate::frames::MAX_FRAME_DEPTH + 1 {
             match crate::frames::window_for_global(&env, cur).and_then(|w| w.parent) {
@@ -463,6 +477,10 @@ impl WindowMethods for Imp {
     }
     fn parent(vm: &mut Vm, this: ObjRef) -> JsResult<Option<ObjRef>> {
         let env = env(vm);
+        if let Some(p) = crate::oopif::root_parent(&env, this) {
+            let o = crate::oopif::object_for(vm, p);
+            return Ok(Some(crate::frames::window_value(vm, o)));
+        }
         let p = crate::frames::window_for_global(&env, this)
             .and_then(|w| w.parent)
             .unwrap_or(this);

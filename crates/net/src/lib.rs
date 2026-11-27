@@ -81,4 +81,4 @@ pub use protocol::{
     WebSocketMessage, WebSocketRequest, is_custom_scheme,
 };
 pub use service::network_service_main;
-pub use site_lock::SiteLock;
+pub use site_lock::{BoundLock, SiteLock};

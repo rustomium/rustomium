@@ -633,6 +633,11 @@
       case 'global-message':
         if (!closing) deliverMessage(G, a, b, { origin: '' });
         return;
+      case 'remote-message':
+        // A window message from another renderer process (out-of-process
+        // iframes): `c` is the sender's origin, `d` its WindowProxy.
+        deliverMessage(G, a, b, { origin: c, source: d });
+        return;
       case 'port-message': {
         const p = portsById.get(id);
         if (p && !PORTS.get(p).closed) deliverMessage(p, a, b, { origin: '' });
@@ -653,6 +658,21 @@
         if (typeof serviceDeliver === 'function') serviceDeliver(kind, id, a, b, c, d);
     }
   });
+
+  // postMessage to a window in another renderer process (frames.js calls
+  // this for remote WindowProxies): serialized here so that transferred
+  // MessagePorts move with the message.
+  if (AGENT === 'window') {
+    Object.defineProperty(G, '__rustomiumRemotePost', {
+      value: function remotePost(win, message, targetOrigin, transfer) {
+        const { record, ports } = serialize(message, transfer);
+        const ids = ports.map((p) => PORTS.get(p).id);
+        N.remotePost(win, record, ids, targetOrigin);
+        for (const p of ports) shipLocal(p);
+      },
+      configurable: true,
+    });
+  }
 
   // ------------------------------------------------------------ worker global scopes
 
