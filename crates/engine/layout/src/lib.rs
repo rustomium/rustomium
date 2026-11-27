@@ -19,7 +19,9 @@
 //!    scrollable [`FragmentTree::document_size`], and a text
 //!    [`FragmentTree::dump`] for golden tests.
 //! 4. [`apply_scroll_offsets`] scrolls the contents of scroll containers
-//!    (`overflow: auto` boxes and the like) after layout.
+//!    (`overflow: auto` boxes and the like) after layout, and
+//!    [`apply_sticky_offsets`] moves `position: sticky` boxes for those and
+//!    the document's scroll offset (module `sticky`).
 //!
 //! Supported: block layout with margin collapsing and clearance (CSS 2
 //! §8.3.1, §9.5.2, §10.3, §10.6), min/max sizes and `box-sizing`, floats,
@@ -27,7 +29,7 @@
 //! breaking with `overflow-wrap` fallback, inline box edges across lines,
 //! `line-height`, `vertical-align`, `text-align` incl. `justify`,
 //! `text-indent`, basic bidi), inline-blocks with shrink-to-fit widths,
-//! relative/absolute/fixed positioning, `overflow` clip boxes, flex layout
+//! relative/absolute/fixed/sticky positioning, `overflow` clip boxes, flex layout
 //! (CSS Flexbox 1 §9, module `flex`) and table layout (CSS 2 §17 with the
 //! HTML table rules: anonymous table objects, automatic and fixed column
 //! widths, `colspan`/`rowspan`, separated and collapsed borders, captions,
@@ -42,8 +44,7 @@
 //! rounded to whole pixels as in Blink, so `line-height: normal` is integral.
 //!
 //! Not yet: subgrid (laid out as `none`), 3D rendering of transforms
-//! (flattened to 2D), `writing-mode`,
-//! `position: sticky` offsets, inline boxes as
+//! (flattened to 2D), `writing-mode`, inline boxes as
 //! containing blocks for absolutely positioned descendants, fragmentation.
 //!
 //! Robustness: layout never panics on malformed input, box nesting is
@@ -70,6 +71,7 @@ mod positioned;
 mod replaced;
 mod scroll;
 mod sizing;
+mod sticky;
 mod table;
 pub mod testing;
 mod transform;
@@ -96,6 +98,7 @@ pub use replaced::IMAGE_PLACEHOLDER;
 pub use scroll::{
     ScrollContainer, WHEEL_MIN_OVERFLOW, apply_scroll_offsets, max_scroll, scroll_containers,
 };
+pub use sticky::{StickyPass, StickyState, StickyView, apply_sticky_offsets};
 
 use block::{Cb, offset_pending};
 use context::LayoutContext;
@@ -238,6 +241,7 @@ fn layout_with_context(ctx: &mut LayoutContext<'_>, dom: &Dom, viewport: Size) -
         borders_collapsed: false,
         collapsed_borders: None,
         scroll_offset: Point::ZERO,
+        sticky: None,
     };
     let mut canvas_background = Rgba::TRANSPARENT;
     if let Some(root) = tree.root() {
@@ -296,14 +300,18 @@ fn layout_with_context(ctx: &mut LayoutContext<'_>, dom: &Dom, viewport: Size) -
     for c in &vp.children {
         scroll_extent(c, Point::ZERO, &transform::IDENTITY, &mut extent, 0);
     }
-    FragmentTree {
+    let mut tree = FragmentTree {
         root: vp,
         viewport,
         document_size: Size::new(extent.0, extent.1),
         canvas_background,
         legend_gaps: std::mem::take(&mut ctx.legend_gaps),
         top_layer: dom.top_layer(),
-    }
+    };
+    // Sticky boxes for the unscrolled document (the scrollable overflow
+    // counts them at their in-flow positions).
+    apply_sticky_offsets(&mut tree, Point::ZERO);
+    tree
 }
 
 /// Recomputes the scrollable size of the document (after

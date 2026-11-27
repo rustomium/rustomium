@@ -90,6 +90,10 @@ pub struct BoxFragment {
     /// child fragments are shifted by minus this (see
     /// [`crate::apply_scroll_offsets`]); zero for other boxes.
     pub scroll_offset: Point,
+    /// The offset of a `position: sticky` box, included in `rect` (see
+    /// [`crate::apply_sticky_offsets`]); `None` for other boxes and sticky
+    /// boxes that are not offset.
+    pub sticky: Option<Box<crate::StickyState>>,
 }
 
 impl BoxFragment {

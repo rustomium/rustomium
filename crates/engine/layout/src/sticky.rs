@@ -1,0 +1,365 @@
+//! `position: sticky` offsets (CSS Positioned Layout 3 §3.4,
+//! <https://www.w3.org/TR/css-position-3/#stickypos-insets>).
+//!
+//! Layout places a sticky box like a relatively positioned one without an
+//! offset. [`apply_sticky_offsets`] then shifts each sticky box (with its
+//! subtree) to stay within its *sticky view rectangle*: the scrollport of
+//! its nearest scroll container (the viewport for the document scroller),
+//! less that container's padding, inset by the box's `top` / `right` /
+//! `bottom` / `left`, but never so far that its margin box leaves its
+//! containing block's content box (the table, for table parts). As in
+//! Chrome, `left` / `top` win over `right` / `bottom` when both apply.
+//!
+//! The pass runs on the laid-out tree after the scroll containers were
+//! scrolled ([`crate::apply_scroll_offsets`]) and whenever the document
+//! scroll offset changes, without relayout: the offset is recorded in
+//! [`BoxFragment::sticky`] (and undone before it is computed again), and
+//! only the child lists on the paths to sticky boxes are copied. Layout
+//! itself applies it once for the unscrolled document.
+//!
+//! Boxes stuck to the document scroller also record the constraint
+//! ([`StickyView`]), so that the painted display list can move them while
+//! the browser's compositor scrolls the page (see `rustomium_paint` and
+//! `rustomium_gfx::sticky`).
+//!
+//! Gaps: transforms between a sticky box and its scroll container are
+//! ignored (the offsets are computed in untransformed coordinates), and
+//! vertical writing modes are not considered.
+
+use rustomium_style::computed::{
+    ComputedValues, Display, DisplayInside, DisplayInternal, Position,
+};
+
+use crate::fragment::{BoxFragment, BoxFragmentKind, Fragment, FragmentList, FragmentTree};
+use crate::geom::{Edges, Point, Rect, Size};
+use crate::scroll::is_scroll_container;
+use crate::sizing;
+
+/// Deepest nesting searched (layout already bounds box depth).
+const MAX_DEPTH: usize = 4096;
+
+/// The sticky offset of a `position: sticky` box fragment.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StickyState {
+    /// The offset included in the fragment's `rect`.
+    pub offset: Point,
+    /// For a box stuck to the document scroller: how the offset changes
+    /// when the document scrolls.
+    pub view: Option<StickyView>,
+}
+
+/// The sticky constraint of a box stuck to the document scroller, in
+/// document coordinates (see the module documentation).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StickyView {
+    /// Where the box's border box must stay: its containing block's
+    /// content box less the box's margins.
+    pub limit: Rect,
+    /// Whether the containing block is inside the nearest enclosing box
+    /// stuck to the document scroller (so `limit` moves with it).
+    pub limit_moves: bool,
+    /// The resolved `top`, `right`, `bottom` and `left` insets (`None`:
+    /// `auto`).
+    pub insets: [Option<f32>; 4],
+    /// The document scroll offset the offset was computed for.
+    pub scroll: Point,
+    /// The viewport size (the document's scrollport).
+    pub viewport: Size,
+}
+
+impl StickyView {
+    /// The box's offset if its border box without a sticky offset were
+    /// `rect` with the document scrolled to `scroll` (document
+    /// coordinates; `limit` is as given).
+    pub fn offset_at(&self, rect: Rect, limit: Rect, scroll: Point) -> Point {
+        let port = Rect::new(
+            scroll.x,
+            scroll.y,
+            self.viewport.width,
+            self.viewport.height,
+        );
+        sticky_offset(rect, limit, port, self.insets)
+    }
+}
+
+/// The offset of a box with border box `rect` that must stay within
+/// `limit`, in scrollport `port`, for insets `[top, right, bottom, left]`
+/// (Chrome's `StickyPositionScrollingConstraints::ComputeStickyOffset`).
+pub(crate) fn sticky_offset(
+    rect: Rect,
+    limit: Rect,
+    port: Rect,
+    insets: [Option<f32>; 4],
+) -> Point {
+    let [top, right, bottom, left] = insets;
+    let mut r = rect;
+    if let Some(v) = right {
+        let delta = (port.right() - v) - r.right();
+        let room = limit.x - r.x;
+        if delta < 0.0 && room < 0.0 {
+            r = r.translate(delta.max(room), 0.0);
+        }
+    }
+    if let Some(v) = left {
+        let delta = (port.x + v) - r.x;
+        let room = limit.right() - r.right();
+        if delta > 0.0 && room > 0.0 {
+            r = r.translate(delta.min(room), 0.0);
+        }
+    }
+    if let Some(v) = bottom {
+        let delta = (port.bottom() - v) - r.bottom();
+        let room = limit.y - r.y;
+        if delta < 0.0 && room < 0.0 {
+            r = r.translate(0.0, delta.max(room));
+        }
+    }
+    if let Some(v) = top {
+        let delta = (port.y + v) - r.y;
+        let room = limit.bottom() - r.bottom();
+        if delta > 0.0 && room > 0.0 {
+            r = r.translate(0.0, delta.min(room));
+        }
+    }
+    let (dx, dy) = (r.x - rect.x, r.y - rect.y);
+    if dx.is_finite() && dy.is_finite() {
+        Point::new(dx, dy)
+    } else {
+        Point::ZERO
+    }
+}
+
+/// What [`apply_sticky_offsets`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StickyPass {
+    /// The tree has sticky boxes (if not, later passes on it can be
+    /// skipped until it is laid out again).
+    pub any: bool,
+    /// Some sticky box moved.
+    pub moved: bool,
+}
+
+/// Shifts the sticky boxes of `tree` for the document scroll offset
+/// `scroll` (after [`crate::apply_scroll_offsets`]; see the module
+/// documentation).
+pub fn apply_sticky_offsets(tree: &mut FragmentTree, scroll: Point) -> StickyPass {
+    let mut paths = Vec::new();
+    let mut path = Vec::new();
+    find(&tree.root.children, &mut path, &mut paths, 0);
+    let mut pass = StickyPass {
+        any: !paths.is_empty(),
+        moved: false,
+    };
+    let scroll = Point::new(
+        if scroll.x.is_finite() { scroll.x } else { 0.0 },
+        if scroll.y.is_finite() { scroll.y } else { 0.0 },
+    );
+    let viewport = tree.viewport;
+    // Preorder: an enclosing sticky box moves before the ones inside it.
+    for path in &paths {
+        pass.moved |= apply_one(&mut tree.root.children, path, scroll, viewport);
+    }
+    pass
+}
+
+fn find(children: &[Fragment], path: &mut Vec<usize>, out: &mut Vec<Vec<usize>>, depth: usize) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    for (i, c) in children.iter().enumerate() {
+        path.push(i);
+        if let Fragment::Box(b) = c
+            && (b.style.position == Position::Sticky || b.sticky.is_some())
+        {
+            out.push(path.clone());
+        }
+        find(c.children(), path, out, depth + 1);
+        path.pop();
+    }
+}
+
+/// An ancestor box on the path to a sticky box.
+struct Ancestor {
+    /// Content box (absolute).
+    content: Rect,
+    /// Scrollport less padding (absolute), for scroll containers.
+    scrollport: Option<Rect>,
+    /// A table box (the containing block of table parts).
+    table: bool,
+    /// A block-level box (or atomic inline): a containing block for
+    /// in-flow content.
+    block: bool,
+    /// A box stuck to the document scroller.
+    stuck_to_document: bool,
+}
+
+fn is_table_part(style: &ComputedValues) -> bool {
+    matches!(
+        style.display,
+        Display::Internal(
+            DisplayInternal::TableCell
+                | DisplayInternal::TableRow
+                | DisplayInternal::TableRowGroup
+                | DisplayInternal::TableHeaderGroup
+                | DisplayInternal::TableFooterGroup
+        )
+    )
+}
+
+fn is_table_box(b: &BoxFragment) -> bool {
+    matches!(
+        b.style.display,
+        Display::Normal {
+            inside: DisplayInside::Table,
+            ..
+        }
+    ) && b.node.is_some()
+}
+
+fn children_mut(f: &mut Fragment) -> Option<&mut FragmentList> {
+    match f {
+        Fragment::Box(b) => Some(&mut b.children),
+        Fragment::Line(l) => Some(&mut l.children),
+        Fragment::Text(_) => None,
+    }
+}
+
+/// Recomputes the offset of the sticky box at `path`; returns whether it
+/// moved.
+fn apply_one(root: &mut FragmentList, path: &[usize], scroll: Point, viewport: Size) -> bool {
+    let Some((&last, init)) = path.split_last() else {
+        return false;
+    };
+    let mut ancestors: Vec<Ancestor> = Vec::new();
+    let mut origin = Point::ZERO;
+    let mut list = root;
+    for &i in init {
+        let Some(f) = list.get_mut(i) else {
+            return false;
+        };
+        let abs = f.rect().translate(origin.x, origin.y);
+        if let Fragment::Box(b) = &*f {
+            let padding_box = abs.deflate(b.border);
+            ancestors.push(Ancestor {
+                content: padding_box.deflate(b.padding),
+                scrollport: is_scroll_container(b).then(|| padding_box.deflate(b.padding)),
+                table: is_table_box(b),
+                block: b.kind != BoxFragmentKind::Inline,
+                stuck_to_document: b.sticky.as_ref().is_some_and(|s| s.view.is_some()),
+            });
+        }
+        origin = abs.origin();
+        let Some(next) = children_mut(f) else {
+            return false;
+        };
+        list = next;
+    }
+    let Some(Fragment::Box(b)) = list.get_mut(last) else {
+        return false;
+    };
+    let old = b.sticky.as_ref().map_or(Point::ZERO, |s| s.offset);
+    let unshifted = b.rect.translate(-old.x, -old.y);
+    let sticky = b.style.position == Position::Sticky;
+    let state = sticky
+        .then(|| {
+            compute(
+                b,
+                unshifted.translate(origin.x, origin.y),
+                &ancestors,
+                scroll,
+                viewport,
+            )
+        })
+        .flatten();
+    let offset = state.as_ref().map_or(Point::ZERO, |s| s.offset);
+    b.rect = unshifted.translate(offset.x, offset.y);
+    b.sticky = state.map(Box::new);
+    offset != old
+}
+
+fn compute(
+    b: &BoxFragment,
+    abs: Rect,
+    ancestors: &[Ancestor],
+    scroll: Point,
+    viewport: Size,
+) -> Option<StickyState> {
+    let style = &b.style;
+    // The nearest scroll container, else the document scroller.
+    let container = ancestors.iter().rposition(|a| a.scrollport.is_some());
+    let port = match container {
+        Some(i) => ancestors[i].scrollport?,
+        None => Rect::new(scroll.x, scroll.y, viewport.width, viewport.height),
+    };
+    let resolve = |v, basis: f32| sizing::lpa(v, basis.max(0.0));
+    let insets = [
+        resolve(style.inset.top, port.height),
+        resolve(style.inset.right, port.width),
+        resolve(style.inset.bottom, port.height),
+        resolve(style.inset.left, port.width),
+    ];
+    if insets.iter().all(Option::is_none) {
+        return None;
+    }
+    // The containing block: the table for table parts, else the nearest
+    // block container (not an inline box).
+    let table_part = is_table_part(style);
+    let cb = ancestors
+        .iter()
+        .rposition(|a| if table_part { a.table } else { a.block })?;
+    let cb_rect = ancestors[cb].content;
+    let basis = cb_rect.width.max(0.0);
+    let margin = |v| sizing::lpa(v, basis).unwrap_or(0.0);
+    let m = &style.margin;
+    let limit = cb_rect.deflate(Edges::new(
+        margin(m.top),
+        margin(m.right),
+        margin(m.bottom),
+        margin(m.left),
+    ));
+    let offset = sticky_offset(abs, limit, port, insets);
+    let view = container.is_none().then(|| {
+        let outer = ancestors.iter().rposition(|a| a.stuck_to_document);
+        StickyView {
+            limit,
+            limit_moves: outer.is_some_and(|o| cb >= o),
+            insets,
+            scroll,
+            viewport,
+        }
+    });
+    Some(StickyState { offset, view })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offsets_follow_chrome() {
+        let port = Rect::new(0.0, 100.0, 800.0, 600.0);
+        let limit = Rect::new(0.0, 0.0, 800.0, 1000.0);
+        let top = [Some(10.0), None, None, None];
+        let r = Rect::new(0.0, 50.0, 100.0, 20.0);
+        assert_eq!(sticky_offset(r, limit, port, top), Point::new(0.0, 60.0));
+        // Stops at the end of the containing block.
+        let small = Rect::new(0.0, 0.0, 800.0, 90.0);
+        assert_eq!(sticky_offset(r, small, port, top), Point::new(0.0, 20.0));
+        // Bottom: moves up, not above the containing block's start.
+        let r = Rect::new(0.0, 900.0, 100.0, 20.0);
+        let bottom = [None, None, Some(0.0), None];
+        assert_eq!(
+            sticky_offset(r, limit, port, bottom),
+            Point::new(0.0, -220.0)
+        );
+        let late = Rect::new(0.0, 800.0, 800.0, 1000.0);
+        assert_eq!(
+            sticky_offset(r, late, port, bottom),
+            Point::new(0.0, -100.0)
+        );
+        // Over-constrained: top wins.
+        let r = Rect::new(0.0, 50.0, 100.0, 20.0);
+        let both = [Some(0.0), None, Some(590.0), None];
+        assert_eq!(sticky_offset(r, limit, port, both), Point::new(0.0, 50.0));
+    }
+}

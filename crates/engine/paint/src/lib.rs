@@ -14,8 +14,11 @@
 //!    in tree order, then positive `z-index` stacking contexts.
 //!
 //! Stacking contexts are created by positioned boxes with a `z-index`
-//! other than `auto`, `position: fixed`, and `opacity` < 1 (painted inside
-//! an opacity group). Positioned boxes with `z-index: auto` are painted as
+//! other than `auto`, `position: fixed` and `sticky`, and `opacity` < 1
+//! (painted inside an opacity group). A sticky box stuck to the document
+//! scroller paints inside a `PushSticky` group carrying its constraint
+//! (`rustomium_layout::StickyView`), so the browser's compositor moves it
+//! while scrolling the page without a new display list. Positioned boxes with `z-index: auto` are painted as
 //! pseudo stacking contexts; their positioned descendants are hoisted to
 //! the enclosing stacking context.
 //!
@@ -55,7 +58,7 @@ pub use background::css_image_urls;
 use rustomium_dom::NodeId;
 use rustomium_gfx::{
     Affine, Border, Color, CornerRadii, DisplayList, Glyph, GlyphRun, Image, Insets, LineCap, Path,
-    Point as GPoint, Rect as GRect, Shape, StrokeStyle,
+    Point as GPoint, Rect as GRect, Shape, Size as GSize, StickyConstraint, StrokeStyle, Vec2,
 };
 use rustomium_layout::{
     BoxFragment, BoxFragmentKind, Fragment, FragmentTree, Point, Rect, TextFragment,
@@ -328,12 +331,27 @@ fn box_transform(b: &BoxFragment, abs: Rect) -> Option<Affine> {
     ]))
 }
 
+/// The compositor's constraint for a sticky box stuck to the document
+/// scroller at absolute border box `abs` (see `rustomium_gfx::sticky`).
+fn sticky_constraint(b: &BoxFragment, abs: Rect, viewport: Rect) -> Option<StickyConstraint> {
+    let s = b.sticky.as_deref()?;
+    let v = s.view?;
+    Some(StickyConstraint {
+        rect: grect(abs.translate(-s.offset.x, -s.offset.y)),
+        limit: grect(v.limit),
+        limit_moves: v.limit_moves,
+        insets: v.insets,
+        viewport: GSize::new(viewport.width, viewport.height),
+        painted_scroll: Vec2::new(v.scroll.x, v.scroll.y),
+    })
+}
+
 fn creates_stacking_context(b: &BoxFragment) -> bool {
     b.kind != BoxFragmentKind::Inline
         && (b.style.opacity < 1.0
             || b.transform.is_some()
             || background::has_mask(&b.style)
-            || b.style.position == Position::Fixed
+            || matches!(b.style.position, Position::Fixed | Position::Sticky)
             || ((b.style.position != Position::Static || b.is_flex_or_grid_item())
                 && b.style.z_index.is_some()))
 }
@@ -452,6 +470,10 @@ impl Painter<'_, '_> {
         let mut pushes = 0;
         if let Some(c) = clip {
             self.list.push_clip(Shape::Rect(grect(c)));
+            pushes += 1;
+        }
+        if let Some(c) = sticky_constraint(sc, abs, self.viewport) {
+            self.list.push_sticky(c);
             pushes += 1;
         }
         // CSS Transforms 1 §6: the box and its descendants paint in the

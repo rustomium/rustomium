@@ -224,3 +224,77 @@ fn outlines_are_stroked_outside_the_border_box() {
         ));
     }
 }
+
+/// Draws a page's list as the browser's compositor does at document scroll
+/// offset `y` (translated, with the scroll offset for sticky groups).
+fn composite(page: DisplayList, y: f32) -> RgbaImage {
+    let mut ui = DisplayList::new();
+    ui.push_transform(rustomium_gfx::Affine::translate(0.0, -y));
+    ui.push_scroll_offset(rustomium_gfx::Vec2::new(0.0, y));
+    ui.push_list(std::sync::Arc::new(page));
+    ui.pop();
+    ui.pop();
+    CpuRenderer::deterministic().render(&ui, 400, 300, 1.0, Color::WHITE)
+}
+
+const STICKY_PAGE: &str = r#"<div id=p style="height: 1000px; background: blue">
+    <div style="height: 100px"></div>
+    <div style="position: sticky; top: 10px; height: 40px; background: lime"></div></div>
+    <div style="height: 2000px"></div>"#;
+
+#[test]
+fn compositor_moves_sticky_boxes_with_the_document_scroll() {
+    let css = "body { margin: 0 } div { display: block }";
+    // Painted unscrolled, drawn scrolled by 300px: stuck at 10px.
+    let page = rustomium_paint::paint(&tree(STICKY_PAGE, css, 400.0, 300.0));
+    let img = composite(page.clone(), 300.0);
+    assert_eq!(img.pixel(5, 30), [0, 255, 0, 255]);
+    assert_eq!(img.pixel(5, 5), [0, 0, 255, 255]);
+    assert_eq!(img.pixel(5, 60), [0, 0, 255, 255]);
+    // The same as painting after the renderer applied the scroll offset.
+    let mut t = tree(STICKY_PAGE, css, 400.0, 300.0);
+    rustomium_layout::apply_sticky_offsets(&mut t, rustomium_layout::Point::new(0.0, 300.0));
+    let repainted = composite(rustomium_paint::paint(&t), 300.0);
+    assert_eq!(
+        img.compare(&repainted, 0)
+            .expect("same size")
+            .differing_pixels,
+        0
+    );
+    // A list painted at 300 drawn at 0: back in flow (100px).
+    let at_top = composite(rustomium_paint::paint(&t), 0.0);
+    assert_eq!(at_top.pixel(5, 120), [0, 255, 0, 255]);
+    assert_eq!(at_top.pixel(5, 30), [0, 0, 255, 255]);
+    // Un-sticks at the end of its parent (1000px): 960..1000 at 980.
+    let end = composite(page, 980.0);
+    assert_eq!(end.pixel(5, 0), [0, 255, 0, 255]);
+    assert_eq!(end.pixel(5, 15), [0, 255, 0, 255]);
+    assert_eq!(end.pixel(5, 25), [255, 255, 255, 255]);
+    // Without a scroll offset (headless screenshots) it draws as painted.
+    let plain = CpuRenderer::deterministic().render(
+        &rustomium_paint::paint(&t),
+        400,
+        300,
+        1.0,
+        Color::WHITE,
+    );
+    assert_eq!(plain.pixel(5, 120), [0, 0, 255, 255]);
+}
+
+#[test]
+fn sticky_boxes_are_stacking_contexts() {
+    // A sticky box with z-index 1 paints above a later positioned sibling,
+    // and its z-index: -1 child stays above its own background.
+    let l = list(
+        r#"<div style="position: sticky; top: 0; z-index: 1; height: 50px; background: lime">
+             <div style="position: relative; z-index: -1; height: 20px; background: blue"></div></div>
+           <div style="position: relative; margin-top: -50px; height: 50px; background: red"></div>"#,
+        "body { margin: 0 } div { display: block }",
+    );
+    let (lime, blue, red) = (
+        fill_index(&l, LIME).expect("lime"),
+        fill_index(&l, BLUE).expect("blue"),
+        fill_index(&l, RED).expect("red"),
+    );
+    assert!(red < lime && lime < blue, "{red} {lime} {blue}");
+}

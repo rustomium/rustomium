@@ -53,7 +53,7 @@ fn creates_stacking_context(b: &BoxFragment) -> bool {
         && (b.style.opacity < 1.0
             || b.transform.is_some()
             || !b.style.backgrounds.mask.layers.is_none()
-            || b.style.position == Position::Fixed
+            || matches!(b.style.position, Position::Fixed | Position::Sticky)
             || ((b.style.position != Position::Static || b.is_flex_or_grid_item())
                 && b.style.z_index.is_some()))
 }

@@ -62,7 +62,7 @@ impl ScrollContainer {
 }
 
 /// Whether `b` is a scroll container (it clips and may be scrolled).
-fn is_scroll_container(b: &BoxFragment) -> bool {
+pub(crate) fn is_scroll_container(b: &BoxFragment) -> bool {
     b.clips_overflow()
         && b.pseudo.is_none()
         && b.node.is_some()

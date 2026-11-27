@@ -1403,6 +1403,7 @@ pub(crate) fn layout_table(
         borders_collapsed: false,
         collapsed_borders: None,
         scroll_offset: Point::ZERO,
+        sticky: None,
     };
     let pending = positioned::resolve_pending(ctx, &mut wrapper, pending);
     (wrapper, pending)
@@ -1462,6 +1463,7 @@ fn anon_fragment(parent: &ComputedValues, rect: Rect) -> BoxFragment {
         borders_collapsed: true,
         collapsed_borders: None,
         scroll_offset: Point::ZERO,
+        sticky: None,
     }
 }
 
