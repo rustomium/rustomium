@@ -5,7 +5,7 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
-## [0.1.0-alpha.7] - 2026-11-27
+## [0.1.0-alpha.7] - 2026-11-28
 
 ### Added
 
