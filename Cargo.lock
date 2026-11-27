@@ -3946,6 +3946,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustomium-webgl"
+version = "0.0.0"
+dependencies = [
+ "naga",
+ "serde",
+]
+
+[[package]]
+name = "rustomium-webgl-gpu"
+version = "0.0.0"
+dependencies = [
+ "pollster",
+ "rustomium-ipc",
+ "rustomium-webgl",
+ "wgpu",
+]
+
+[[package]]
 name = "rustomium-webidl-codegen"
 version = "0.0.0"
 

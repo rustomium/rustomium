@@ -1,0 +1,21 @@
+[package]
+name = "rustomium-webgl-gpu"
+description = "The WebGL GL service: validates and executes command batches with wgpu."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+rustomium-webgl.workspace = true
+rustomium-ipc.workspace = true
+wgpu.workspace = true
+pollster.workspace = true
+
+[dev-dependencies]
+rustomium-webgl.workspace = true
