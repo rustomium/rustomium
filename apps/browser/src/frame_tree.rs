@@ -13,11 +13,36 @@ use rustomium_gfx::{Affine, Color, DisplayItem, DisplayList, Point, Rect, Shape}
 
 /// Window ids a renderer allocates start at `renderer id << ID_SHIFT`.
 pub(crate) const ID_SHIFT: u32 = 32;
-/// Most out-of-process frames one tab may have (beyond, frames stay in
-/// their embedder's process).
-pub(crate) const MAX_TAB_FRAMES: usize = 16;
-/// Most frame processes in the whole browser.
-pub(crate) const MAX_FRAME_PROCESSES: usize = 48;
+/// What one renderer process is budgeted to use (Chrome's estimate of a
+/// renderer's footprint on 64-bit systems is of the same order).
+pub(crate) const RENDERER_BUDGET_BYTES: u64 = 80 << 20;
+/// Fewest and most renderer processes the budget allows (Chrome clamps
+/// its renderer process limit to 3..=82).
+pub(crate) const MIN_RENDERER_PROCESSES: usize = 4;
+pub(crate) const MAX_RENDERER_PROCESSES: usize = 82;
+/// The budget when the physical memory is unknown (as for 8 GiB).
+const FALLBACK_RENDERER_PROCESSES: usize = 51;
+
+/// The renderer process budget for `physical` bytes of installed memory
+/// (decision D-26/Q2, like Chrome's `GetMaxRendererProcessCount`): half of
+/// the physical memory divided by [`RENDERER_BUDGET_BYTES`], clamped to
+/// [`MIN_RENDERER_PROCESSES`]..=[`MAX_RENDERER_PROCESSES`].
+pub(crate) fn renderer_process_budget(physical: Option<u64>) -> usize {
+    match physical {
+        Some(bytes) => usize::try_from(bytes / 2 / RENDERER_BUDGET_BYTES)
+            .unwrap_or(usize::MAX)
+            .clamp(MIN_RENDERER_PROCESSES, MAX_RENDERER_PROCESSES),
+        None => FALLBACK_RENDERER_PROCESSES,
+    }
+}
+
+/// Most out-of-process frame processes in the whole browser: half of the
+/// renderer process budget (the other half is for tabs' own renderers),
+/// at least 2. Beyond, new cross-site frames stay in their embedder's
+/// process (the P3 behaviour). 16 GiB: 41; 8 GiB: 25; 4 GiB: 12; 2 GiB: 6.
+pub(crate) fn max_frame_processes(physical: Option<u64>) -> usize {
+    (renderer_process_budget(physical) / 2).max(2)
+}
 /// Deepest nesting of out-of-process frames.
 pub(crate) const MAX_FRAME_DEPTH: usize = 8;
 
@@ -596,6 +621,22 @@ mod tests {
             name: String::new(),
             origin: "null".into(),
         }
+    }
+
+    #[test]
+    fn process_budget_follows_physical_memory() {
+        let gib = |n: u64| Some(n << 30);
+        assert_eq!(max_frame_processes(gib(16)), 41);
+        assert_eq!(max_frame_processes(gib(8)), 25);
+        assert_eq!(max_frame_processes(gib(4)), 12);
+        assert_eq!(max_frame_processes(gib(2)), 6);
+        // Clamped at both ends.
+        assert_eq!(
+            renderer_process_budget(Some(256 << 20)),
+            MIN_RENDERER_PROCESSES
+        );
+        assert_eq!(renderer_process_budget(gib(256)), MAX_RENDERER_PROCESSES);
+        assert_eq!(max_frame_processes(None), 25);
     }
 
     #[test]

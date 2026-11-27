@@ -56,7 +56,7 @@ mod usage;
 #[cfg(windows)]
 mod windows;
 
-pub use usage::{ProcessUsage, process_usage};
+pub use usage::{ProcessUsage, physical_memory, process_usage};
 
 #[cfg(unix)]
 use unix as sys;

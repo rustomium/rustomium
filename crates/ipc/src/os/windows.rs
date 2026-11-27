@@ -754,6 +754,22 @@ impl Child {
 
 /// CPU time and memory of process `pid` (see `super::usage`); `None` if it
 /// cannot be opened or has exited.
+/// Installed physical memory in bytes (`GetPerformanceInfo`).
+pub(crate) fn physical_memory() -> Option<u64> {
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetPerformanceInfo, PERFORMANCE_INFORMATION,
+    };
+    let size = std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32;
+    // SAFETY: all-zero is a valid value of this plain C struct.
+    let mut info: PERFORMANCE_INFORMATION = unsafe { std::mem::zeroed() };
+    info.cb = size;
+    // SAFETY: `info` is a valid, writable struct of the size passed.
+    if unsafe { K32GetPerformanceInfo(&mut info, size) } == 0 {
+        return None;
+    }
+    (info.PhysicalTotal as u64).checked_mul(info.PageSize as u64)
+}
+
 pub(crate) fn process_usage(pid: u32) -> Option<super::ProcessUsage> {
     use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::System::ProcessStatus::{

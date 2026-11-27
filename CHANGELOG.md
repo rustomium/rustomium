@@ -33,9 +33,12 @@ libraries have their own changelogs and versions.
   `frames[name]`, `length` and `location` of remote windows working as for cross-origin
   frames. A crashed frame shows a sad frame in its box, not a sad tab; frame processes
   are listed in `rustomium://tasks` ("Subframe: site") and can be ended there. Same-site,
-  `srcdoc`, `about:blank` and `data:` frames stay in the page's process. At most 16
-  frame processes per tab and 48 in all (beyond, frames stay in-process as before);
-  `RUSTOMIUM_OOPIF=0` turns the feature off. Not yet: frames as DevTools targets,
+  `srcdoc`, `about:blank` and `data:` frames stay in the page's process. The number of
+  frame processes follows the installed memory, as in Chrome: half of a renderer
+  budget of (physical memory / 2) / 80 MiB, clamped to 4–82 renderers (16 GiB: 41
+  frame processes, 8 GiB: 25, 4 GiB: 12); beyond it frames stay in-process as before
+  (`RUSTOMIUM_MAX_FRAME_PROCESSES` overrides it). `RUSTOMIUM_OOPIF=0` turns the
+  feature off. Not yet: frames as DevTools targets,
   Tab-key focus across processes, find in page inside frames, session history for frame
   navigations, permission prompts from frames (denied).
 - **H.264 and AAC video and audio (Windows)**: most `.mp4` on the web now plays:

@@ -18,10 +18,7 @@ use rustomium_renderer::{
 };
 
 use super::{Tab, TabUpdate, allowed_page_navigation, retire};
-use crate::frame_tree::{
-    self, Composer, FrameContent, FrameNode, MAX_FRAME_DEPTH, MAX_FRAME_PROCESSES, MAX_TAB_FRAMES,
-    Placement,
-};
+use crate::frame_tree::{self, Composer, FrameContent, FrameNode, MAX_FRAME_DEPTH, Placement};
 
 /// A renderer's answer to the task manager: script heap, frame origins.
 pub(crate) type TaskStats = (Option<u64>, Vec<String>);
@@ -41,6 +38,21 @@ pub(crate) fn enabled() -> bool {
 pub(crate) fn tracing() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("RUSTOMIUM_TRACE_OOPIF").is_some_and(|v| !v.is_empty()))
+}
+
+/// Most frame processes for this machine (see
+/// [`frame_tree::max_frame_processes`]); `RUSTOMIUM_MAX_FRAME_PROCESSES`
+/// overrides it (tests, low-memory experiments).
+pub(crate) fn frame_process_limit() -> usize {
+    static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        std::env::var("RUSTOMIUM_MAX_FRAME_PROCESSES")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or_else(
+                || frame_tree::max_frame_processes(rustomium_ipc::os::physical_memory()),
+            )
+    })
 }
 
 /// One out-of-process frame of the tab.
@@ -216,8 +228,7 @@ impl Tab {
             }
             d
         };
-        let full = self.frames.len() >= MAX_TAB_FRAMES
-            || FRAME_PROCESSES.load(Ordering::Relaxed) >= MAX_FRAME_PROCESSES
+        let full = FRAME_PROCESSES.load(Ordering::Relaxed) >= frame_process_limit()
             || depth >= MAX_FRAME_DEPTH;
         if full {
             eprintln!(
