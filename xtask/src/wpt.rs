@@ -257,6 +257,11 @@ fn test_dirs(root: &Path) -> Result<Vec<String>, String> {
     }
     let mut out: Vec<String> = DIRS.iter().map(|d| (*d).to_owned()).collect();
     for tree in TREES {
+        // A checkout made before a tree was added to the sparse list.
+        if !root.join(tree).is_dir() {
+            eprintln!("xtask: {tree} is not checked out; run `cargo xtask fetch wpt`");
+            continue;
+        }
         walk(root, tree, &mut out)?;
     }
     let mut seen = std::collections::HashSet::new();
