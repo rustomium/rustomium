@@ -4536,7 +4536,11 @@ impl Context {
         }
         // Every enabled array needs a buffer (WebGL), used by the program
         // or not.
-        if vao.attribs.iter().any(|a| a.enabled && a.buffer.is_none_or(|b| !self.buffers.contains_key(&b))) {
+        if vao
+            .attribs
+            .iter()
+            .any(|a| a.enabled && a.buffer.is_none_or(|b| !self.buffers.contains_key(&b)))
+        {
             self.err(INVALID_OPERATION);
             return;
         }

@@ -34,8 +34,9 @@ libraries have their own changelogs and versions.
   `OES_element_index_uint`, `OES_texture_(half_)float(_linear)`, `WEBGL_depth_texture`,
   `EXT_texture_filter_anisotropic`, `EXT_color_buffer_float`, `WEBGL_debug_renderer_info`
   with a generic renderer string). get.webgl.org, webglreport.com and three.js examples
-  render. Not yet: uniform buffer objects and transform feedback, point sprites
-  (`gl_PointSize`), compressed textures, WebGL in workers (`OffscreenCanvas`), WebGL on the
+  render, and so do MapLibre GL maps (uniform buffer objects). Point sprites
+  (`gl_PointSize`, `gl_PointCoord`) are emulated with quads. Not yet: transform feedback,
+  queries, compressed textures, WebGL in workers (`OffscreenCanvas`), WebGL on the
   CPU rendering path. `cargo xtask webgl-cts` runs the Khronos conformance suite
   (`cargo xtask fetch webgl`) in process.
 - **Out-of-process iframes** (site isolation for frames, D-26): a cross-site
