@@ -255,6 +255,9 @@ pub(crate) struct Document {
     font_layout_seen: u64,
     /// Number of `<style>` elements seen by the last discovery.
     style_elements: usize,
+    /// The `<link rel=icon>` elements of the document, as of the last
+    /// discovery (see [`Document::favicon_url`]).
+    icon_links: Vec<crate::favicon::IconLink>,
     /// Stylesheets that finished loading.
     sheets_loaded: usize,
     /// The speculative preload scanner (scripted HTTP(S) documents).
@@ -425,6 +428,7 @@ impl Document {
             font_rules_key: None,
             font_layout_seen: 0,
             style_elements: 0,
+            icon_links: Vec::new(),
             sheets_loaded: 0,
             preload,
             preloads: Vec::new(),
@@ -600,6 +604,18 @@ impl Document {
     }
 
     /// Whether parsing finished (all input parsed, scripts included).
+    /// The URL of the page's icon: its best `<link rel=icon>`, else (once
+    /// the document is parsed) `/favicon.ico` of an HTTP(S) page.
+    pub(crate) fn favicon_url(&self) -> Option<Url> {
+        if let Some(link) = crate::favicon::best_icon_link(&self.icon_links) {
+            return self.base.join(&link.href).ok();
+        }
+        if !matches!(self.url.scheme(), "http" | "https") || !self.parse_done() {
+            return None;
+        }
+        self.url.join("/favicon.ico").ok()
+    }
+
     pub(crate) fn parse_done(&self) -> bool {
         match &self.tree {
             Tree::Static(StaticTree::Parsing(_)) => false,
@@ -1137,6 +1153,7 @@ impl Document {
         let mut title = None;
         let mut seen_now = Vec::new();
         let mut style_elements = 0;
+        let mut icon_links = Vec::new();
         // HTML `img` elements met walking the documents.
         let mut images = 0;
         let frame_docs: Vec<NodeId> = self.frame_docs().into_iter().map(|(_, d)| d).collect();
@@ -1175,6 +1192,19 @@ impl Document {
                             rel.split_ascii_whitespace()
                                 .any(|r| r.eq_ignore_ascii_case(t))
                         };
+                        // The page's icon (`icon`, also in `shortcut icon`;
+                        // not `apple-touch-icon`).
+                        if has("icon")
+                            && dom.node_document(n) == document
+                            && let Some(href) = e.attribute("href").map(str::trim)
+                            && !href.is_empty()
+                        {
+                            icon_links.push(crate::favicon::IconLink {
+                                href: href.to_owned(),
+                                sizes: e.attribute("sizes").map(str::to_owned),
+                                mime: e.attribute("type").map(str::to_owned),
+                            });
+                        }
                         if has("stylesheet")
                             && !has("alternate")
                             && let Some(href) = e.attribute("href").filter(|h| !h.trim().is_empty())
@@ -1289,6 +1319,7 @@ impl Document {
             self.seen.insert(n, key);
         }
         self.style_elements = style_elements;
+        self.icon_links = icon_links;
         if let Some(t) = title {
             self.title = t;
         }

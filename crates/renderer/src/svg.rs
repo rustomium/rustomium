@@ -75,6 +75,22 @@ pub fn rasterize(bytes: &[u8]) -> Option<RgbaImage> {
     raster_of(&svg)
 }
 
+/// Rasterizes an SVG document to fit a `size`×`size` pixel square (keeping
+/// its aspect ratio), e.g. a page icon.
+pub fn rasterize_fit(bytes: &[u8], size: u32) -> Option<RgbaImage> {
+    let svg = SvgImage::parse(bytes)?;
+    let (w, h) = svg.raster_size();
+    if !(w > 0.0 && h > 0.0) {
+        return None;
+    }
+    let loader = DataUrls;
+    let options = RenderOptions {
+        images: Some(&loader),
+        ..RenderOptions::default()
+    };
+    svg.rasterize(w, h, size as f32 / w.max(h), &options)
+}
+
 fn raster_of(svg: &SvgImage) -> Option<RgbaImage> {
     let (w, h) = svg.raster_size();
     // A natural size that rounds to nothing (an extreme ratio) paints

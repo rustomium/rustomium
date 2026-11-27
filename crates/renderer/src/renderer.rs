@@ -315,6 +315,8 @@ struct Renderer {
     cursor: crate::protocol::PageCursor,
     input: InputState,
     last_title: Option<String>,
+    /// The page icon URL last fetched for the current document.
+    last_favicon: Option<String>,
     /// Embedder settings ([`ToRenderer::Embedder`]).
     embedder: crate::protocol::EmbedderSettings,
     /// Downloads, reload cache modes and password hooks (`features.rs`).
@@ -413,6 +415,7 @@ impl Renderer {
             cursor: crate::protocol::PageCursor::Default,
             input: InputState::default(),
             last_title: None,
+            last_favicon: None,
             embedder: crate::protocol::EmbedderSettings::default(),
             features: features::FeatureState::default(),
             slow_script: None,
@@ -588,6 +591,23 @@ impl Renderer {
                         self.loader
                             .fetch_resource(generation, r.key, r.request, r.kind);
                     }
+                }
+            }
+            Event::Favicon {
+                generation,
+                url,
+                image,
+            } => {
+                let current = self.doc.as_ref().is_some_and(|d| d.loads == generation);
+                if current
+                    && self.last_favicon.as_deref() == Some(url.as_str())
+                    && let Some(image) = image
+                {
+                    self.send(FromRenderer::Favicon(crate::protocol::FaviconImage {
+                        width: image.width,
+                        height: image.height,
+                        rgba: image.data,
+                    }));
                 }
             }
             Event::Script {
@@ -1654,6 +1674,7 @@ impl Renderer {
             error,
         });
         self.last_title = None;
+        self.last_favicon = None;
         if self.hover.take().is_some() {
             self.send(FromRenderer::Hover(None));
         }
@@ -2044,6 +2065,16 @@ impl Renderer {
             for r in doc.discover(viewport) {
                 self.loader
                     .fetch_resource(generation, r.key, r.request, r.kind);
+            }
+        }
+        // The page icon: fetched again when its URL changes (pages that
+        // swap their `<link rel=icon>`).
+        if let Some(url) = doc.favicon_url()
+            && self.last_favicon.as_deref() != Some(url.href().as_str())
+        {
+            self.last_favicon = Some(url.href());
+            if let Some(request) = doc.request_for(&url, rustomium_net::Destination::Image) {
+                self.loader.fetch_favicon(doc.loads, request);
             }
         }
         let title = doc.title().to_owned();

@@ -38,6 +38,8 @@ pub(crate) enum TabUpdate {
     Url(String),
     /// The title changed (already falls back to the URL).
     Title(String),
+    /// The page's icon changed (`None`: none yet for the new page).
+    Favicon(Option<rustomium_ui::Favicon>),
     /// Loading started or stopped.
     Loading(bool),
     /// A new frame.
@@ -877,11 +879,25 @@ impl Tab {
                     self.reset_scroll_for = Some(id);
                     self.title.clear();
                     out.push(TabUpdate::Title(url.clone()));
+                    // A page of the same site keeps the previous page's
+                    // icon until its own arrives.
+                    if !same_origin(&self.url, &url) {
+                        out.push(TabUpdate::Favicon(None));
+                    }
                     crate::profile::record_visit(&url, "");
                 }
                 self.url = url.clone();
                 out.push(TabUpdate::Url(url));
                 out.push(TabUpdate::TakesKeys(false));
+            }
+            FromRenderer::Favicon(icon) => {
+                out.push(TabUpdate::Favicon(Some(rustomium_ui::Favicon::from_rgba(
+                    rustomium_gfx::RgbaImage {
+                        width: icon.width,
+                        height: icon.height,
+                        data: icon.rgba,
+                    },
+                ))));
             }
             FromRenderer::Title(title) => {
                 crate::profile::set_title(&self.url, &title);

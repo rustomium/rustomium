@@ -631,6 +631,20 @@ pub enum LoadState {
     Complete,
 }
 
+/// A page icon: non-premultiplied RGBA8 pixels, row-major.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FaviconImage {
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// `width * height * 4` bytes.
+    pub rgba: Vec<u8>,
+}
+
+/// Largest side of a [`FromRenderer::Favicon`].
+pub const MAX_FAVICON_SIZE: u32 = 64;
+
 /// Messages from a renderer to the browser.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum FromRenderer {
@@ -646,6 +660,9 @@ pub enum FromRenderer {
     },
     /// The document title changed.
     Title(String),
+    /// The page's icon (decoded by the renderer, at most
+    /// [`MAX_FAVICON_SIZE`] pixels per side).
+    Favicon(FaviconImage),
     /// The load state changed.
     LoadState {
         /// The navigation.
@@ -1113,6 +1130,15 @@ impl Validate for FromRenderer {
             FromRenderer::Title(t) if t.len() > MAX_TITLE_LEN => {
                 Err(ValidationError::new("title too long"))
             }
+            FromRenderer::Favicon(f)
+                if f.width == 0
+                    || f.height == 0
+                    || f.width > MAX_FAVICON_SIZE
+                    || f.height > MAX_FAVICON_SIZE
+                    || f.rgba.len() != (f.width * f.height * 4) as usize =>
+            {
+                Err(ValidationError::new("bad favicon"))
+            }
             FromRenderer::ScrollTo { x, y } if !x.is_finite() || !y.is_finite() => {
                 Err(ValidationError::new("non-finite scroll offset"))
             }
@@ -1437,6 +1463,17 @@ b"
     #[test]
     fn validation() {
         assert!(FromRenderer::Title("x".repeat(5000)).validate().is_err());
+        let icon = |width, height, len| {
+            FromRenderer::Favicon(FaviconImage {
+                width,
+                height,
+                rgba: vec![0; len],
+            })
+        };
+        assert!(icon(16, 16, 16 * 16 * 4).validate().is_ok());
+        assert!(icon(16, 16, 10).validate().is_err());
+        assert!(icon(0, 0, 0).validate().is_err());
+        assert!(icon(65, 1, 65 * 4).validate().is_err());
         assert!(
             FromRenderer::OpenUrl {
                 url: "javascript:alert(1)".into(),
