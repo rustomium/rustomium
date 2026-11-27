@@ -7,6 +7,17 @@ libraries have their own changelogs and versions.
 
 ### Added
 
+- **`position: sticky`**: sticky boxes now stick. A sticky box stays inside its
+  nearest scroll container's scrollport (the viewport for the page; an `overflow`
+  box's padding box less its padding), inset by `top`/`right`/`bottom`/`left`, and
+  never leaves its containing block (the whole table for `thead th` and other table
+  parts), so headers un-stick at the end of their section; both axes, nested sticky
+  boxes and bottom-sticky footers work, and sticky boxes are stacking contexts as in
+  Chrome. The offsets follow scrolling without relayout: the renderer moves the stuck
+  boxes in the laid-out tree (scripts, `getBoundingClientRect()`, `offsetTop` and hit
+  testing see them where they are drawn), and boxes stuck to the page carry their
+  constraint in the display list, so the browser moves them in every frame while it
+  scrolls the page, without waiting for the renderer.
 - **Developer tools (F12)**: F12, Ctrl+Shift+I or Ctrl+Shift+J (and "Developer tools"
   in the app menu) open our own developer tools for the active tab, in a window of their
   own next to the browser window (F12 again, in either window, closes them; they stay

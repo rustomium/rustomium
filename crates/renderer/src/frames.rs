@@ -121,7 +121,10 @@ impl WidgetPainter for FramePainter<'_> {
             content_box.x0 - f.scroll.0,
             content_box.y0 - f.scroll.1,
         ));
+        // The frame's sticky boxes stick to its own scroll offset.
+        list.push_scroll_offset(rustomium_gfx::Vec2::new(f.scroll.0, f.scroll.1));
         list.push_list(f.list.clone());
+        list.pop();
         list.pop();
         list.pop();
         true

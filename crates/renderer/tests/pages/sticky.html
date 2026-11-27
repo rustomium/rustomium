@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>loading</title>
+<style>
+html, body { margin: 0; }
+#sec { height: 1500px; }
+#hdr { position: sticky; top: 0; height: 40px; background: rgb(0, 200, 0); }
+#sc { overflow: auto; height: 200px; }
+#ish { position: sticky; top: 0; height: 20px; background: blue; }
+table { border-spacing: 0; }
+td, th { height: 30px; padding: 0; width: 100px; }
+th { position: sticky; top: 40px; background: rgb(255, 128, 0); }
+#foot { position: sticky; bottom: 0; height: 30px; background: black; }
+#after { height: 1500px; }
+</style>
+</head>
+<body>
+<div id="sec">
+  <div id="hdr"></div>
+  <div style="height: 200px"></div>
+  <div id="sc"><div style="height: 100px"></div><div id="ish"></div><div style="height: 500px"></div></div>
+  <table id="t"><thead><tr><th id="th"></th></tr></thead><tbody id="rows"></tbody></table>
+</div>
+<div id="foot"></div>
+<div id="after"></div>
+<script>
+  const rows = document.getElementById('rows');
+  for (let i = 0; i < 30; i++) rows.insertRow().insertCell();
+  const topOf = (id) => Math.round(document.getElementById(id).getBoundingClientRect().top);
+  const sc = document.getElementById('sc');
+  function report(what) {
+    const hit = document.elementFromPoint(5, 5);
+    document.title = what + ' y=' + Math.round(scrollY) + ' hdr=' + topOf('hdr') + ' th=' + topOf('th') +
+      ' foot=' + topOf('foot') + ' ish=' + (topOf('ish') - topOf('sc')) +
+      ' offsetTop=' + document.getElementById('hdr').offsetTop + ' hit=' + (hit && hit.id);
+  }
+  addEventListener('scroll', () => report('scroll'));
+  document.getElementById('hdr').addEventListener('click', () => report('clicked'));
+  addEventListener('load', () => {
+    sc.scrollTop = 150;
+    report('ready');
+  });
+</script>
+</body>
+</html>

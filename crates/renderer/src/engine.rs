@@ -142,6 +142,12 @@ pub(crate) struct Engine {
     /// The layout (`layout_count`) and `element_scroll_epoch` the offsets
     /// were last applied to.
     element_scroll_applied: Option<(u64, u64)>,
+    /// The layout, `element_scroll_epoch` and document scroll offset the
+    /// sticky offsets were last computed for (see
+    /// [`rustomium_layout::apply_sticky_offsets`]).
+    sticky_applied: Option<(u64, u64, (f32, f32))>,
+    /// A layout (`layout_count`) without sticky boxes.
+    no_sticky_layout: Option<u64>,
     style_generation: u64,
     rules_generation: u64,
     layout_generation: u64,
@@ -255,6 +261,8 @@ impl Engine {
             element_scroll: HashMap::new(),
             element_scroll_epoch: 0,
             element_scroll_applied: None,
+            sticky_applied: None,
+            no_sticky_layout: None,
             style_generation: 0,
             rules_generation: 0,
             layout_generation: 0,
@@ -589,6 +597,23 @@ impl Engine {
             self.metrics_index = None;
             self.metrics_walked = false;
         }
+        // Sticky boxes follow the scroll offsets (no relayout).
+        let sticky = (self.layout_count, self.element_scroll_epoch, self.scroll);
+        if self.sticky_applied != Some(sticky) {
+            self.sticky_applied = Some(sticky);
+            if self.no_sticky_layout != Some(self.layout_count) {
+                let tree = self.layout.get_or_insert_with(|| empty_tree(self.viewport));
+                let (x, y) = self.scroll;
+                let pass = rustomium_layout::apply_sticky_offsets(tree, Point::new(x, y));
+                if !pass.any {
+                    self.no_sticky_layout = Some(self.layout_count);
+                }
+                if pass.moved {
+                    self.metrics_index = None;
+                    self.metrics_walked = false;
+                }
+            }
+        }
         self.layout.get_or_insert_with(|| empty_tree(self.viewport))
     }
 
@@ -820,8 +845,11 @@ impl Engine {
                 });
             // The kept layout has its scroll containers scrolled.
             let mut kept = self.layout.clone().expect("checked");
-            rustomium_layout::apply_scroll_offsets(&mut kept, &self.element_scroll);
-            rustomium_layout::apply_scroll_offsets(&mut full, &self.element_scroll);
+            let (x, y) = self.scroll;
+            for tree in [&mut kept, &mut full] {
+                rustomium_layout::apply_scroll_offsets(tree, &self.element_scroll);
+                rustomium_layout::apply_sticky_offsets(tree, Point::new(x, y));
+            }
             let difference =
                 rustomium_layout::first_difference(&kept, &full, dom).or(style_difference);
             self.check.update(dom, document);
