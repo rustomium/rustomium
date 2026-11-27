@@ -6,7 +6,8 @@
 //! which share one encoder so both paths produce the same picture.
 //!
 //! Coordinates are logical pixels; the renderer applies the device scale factor.
-//! Stack items (`PushClip`, `PushMask`, `PushOpacity`, `PushTransform`) must be balanced by `Pop`.
+//! Stack items (`PushClip`, `PushMask`, `PushOpacity`, `PushTransform`,
+//! `PushScrollOffset`, `PushSticky`) must be balanced by `Pop`.
 
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -16,6 +17,7 @@ use rustomium_text::{Font, ShapedText};
 use crate::geom::{Affine, Color, CornerRadii, Insets, Point, Rect, Vec2};
 use crate::image::Image;
 use crate::path::Path;
+use crate::sticky::StickyConstraint;
 
 /// A geometric shape that can be filled, stroked or used as a clip.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -360,6 +362,15 @@ pub enum DisplayItem {
     PushOpacity(f32),
     /// Apply a transform to subsequent items.
     PushTransform(Affine),
+    /// The document scroll offset that the items up to the matching `Pop`
+    /// are drawn at (the browser's compositor scrolls the page's list by
+    /// it): [`DisplayItem::PushSticky`] groups inside resolve against it.
+    /// Draws nothing. Without one, sticky groups draw as painted.
+    PushScrollOffset(Vec2),
+    /// Translate subsequent items by the scroll-dependent offset of a
+    /// `position: sticky` box (see [`crate::sticky`]), resolved against the
+    /// innermost [`DisplayItem::PushScrollOffset`].
+    PushSticky(Box<StickyConstraint>),
     /// End the innermost `Push*`.
     Pop,
     /// Draw another (balanced) display list with the current transform,
@@ -413,7 +424,9 @@ impl DisplayList {
             DisplayItem::PushClip(_)
             | DisplayItem::PushMask(_)
             | DisplayItem::PushOpacity(_)
-            | DisplayItem::PushTransform(_) => {
+            | DisplayItem::PushTransform(_)
+            | DisplayItem::PushScrollOffset(_)
+            | DisplayItem::PushSticky(_) => {
                 self.depth += 1;
             }
             DisplayItem::Pop => {
@@ -640,6 +653,18 @@ impl DisplayList {
     /// Transforms subsequent items.
     pub fn push_transform(&mut self, transform: Affine) {
         self.push(DisplayItem::PushTransform(transform));
+    }
+
+    /// Draws subsequent items at document scroll offset `scroll` (see
+    /// [`DisplayItem::PushScrollOffset`]).
+    pub fn push_scroll_offset(&mut self, scroll: Vec2) {
+        self.push(DisplayItem::PushScrollOffset(scroll));
+    }
+
+    /// Moves subsequent items with a sticky box (see
+    /// [`DisplayItem::PushSticky`]).
+    pub fn push_sticky(&mut self, constraint: StickyConstraint) {
+        self.push(DisplayItem::PushSticky(Box::new(constraint)));
     }
 
     /// Ends the innermost push.

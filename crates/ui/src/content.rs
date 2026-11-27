@@ -179,11 +179,13 @@ impl Widget for ContentView {
             let scroll = state.scroll(cx.time);
             cx.list.fill_rect(rect, page.background);
             cx.list.push_clip(Shape::Rect(rect));
-            cx.list.push_transform(Affine::translate(
-                (rect.x0 - scroll.x).round(),
-                (rect.y0 - scroll.y).round(),
-            ));
+            let (tx, ty) = ((rect.x0 - scroll.x).round(), (rect.y0 - scroll.y).round());
+            cx.list.push_transform(Affine::translate(tx, ty));
+            // Sticky boxes follow the offset the page is drawn at.
+            cx.list
+                .push_scroll_offset(Vec2::new(rect.x0 - tx, rect.y0 - ty));
             cx.list.push_list(page.list.clone());
+            cx.list.pop();
             cx.list.pop();
             cx.list.pop();
             let wide = self.thumb_hover || self.dragging;

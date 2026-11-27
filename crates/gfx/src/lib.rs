@@ -37,6 +37,7 @@ mod gpu;
 mod gpu_video;
 mod image;
 mod path;
+pub mod sticky;
 pub mod transfer;
 pub mod video;
 #[cfg(feature = "window")]
@@ -53,6 +54,7 @@ pub use geom::{Affine, Color, CornerRadii, Insets, Point, Rect, Size, Vec2};
 pub use gpu::TextureRenderer;
 pub use image::{Image, ImageDiff, RgbaImage};
 pub use path::{Path, PathEl};
+pub use sticky::StickyConstraint;
 pub use video::{NoVideo, VideoFrame, VideoFrames, YuvFormat, YuvPlane, YuvToRgb};
 /// The `wgpu` version this crate renders with (hosts that pass their own
 /// devices and textures to [`TextureRenderer`] must use the same one).

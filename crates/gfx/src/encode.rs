@@ -8,9 +8,10 @@ use crate::display_list::{
     Border, BoxShadow, Brush, DisplayItem, DisplayList, FillRule, GlyphRun, GradientKind,
     ImageSmoothing, LineCap, LineJoin, Shape, StrokeStyle,
 };
-use crate::geom::{Affine, Color, CornerRadii, Point, Rect};
+use crate::geom::{Affine, Color, CornerRadii, Point, Rect, Vec2};
 use crate::image::Image;
 use crate::path::{Path, PathEl};
+use crate::sticky::StickyConstraint;
 
 /// Raster operations implemented by each backend. All geometry is in the
 /// local coordinate space mapped to device pixels by `transform`.
@@ -74,10 +75,32 @@ pub(crate) trait Backend {
 /// `Pop`.
 enum Frame {
     Transform(kurbo::Affine),
+    /// A scroll offset or sticky group: the transform and sticky context
+    /// to restore.
+    Sticky(kurbo::Affine, StickyCx),
     Layer(kurbo::Rect),
     /// A group that needs no layer (an opaque group, a clip covering the
     /// visible area).
     Plain(kurbo::Rect),
+}
+
+/// What [`DisplayItem::PushSticky`] groups resolve against: the innermost
+/// [`DisplayItem::PushScrollOffset`] (`None`: sticky groups draw as
+/// painted) and how far the enclosing sticky groups moved.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct StickyCx {
+    scroll: Option<Vec2>,
+    moved: Vec2,
+}
+
+impl StickyCx {
+    /// The translation of a sticky group (zero without a scroll offset).
+    fn delta(&self, c: &StickyConstraint) -> Vec2 {
+        match self.scroll {
+            Some(scroll) => c.delta(scroll, self.moved),
+            None => Vec2::ZERO,
+        }
+    }
 }
 
 pub(crate) fn to_kurbo_affine(a: Affine) -> kurbo::Affine {
@@ -238,7 +261,7 @@ pub(crate) fn encode_with_videos(
 ) {
     let (w, h) = (f64::from(device_size.0), f64::from(device_size.1));
     let view = kurbo::Rect::new(-1.0, -1.0, w + 1.0, h + 1.0);
-    encode_list(list, root, view, backend, videos, 0);
+    encode_list(list, root, view, backend, videos, 0, StickyCx::default());
 }
 
 /// Maps a frame `image` (of a video laid out at `natural` size) so that
@@ -380,8 +403,16 @@ fn group_bounds(
                 stack.push(Some(transform));
                 transform *= to_kurbo_affine(*t);
             }
-            DisplayItem::PushClip(_) | DisplayItem::PushMask(_) | DisplayItem::PushOpacity(_) => {
+            DisplayItem::PushClip(_)
+            | DisplayItem::PushMask(_)
+            | DisplayItem::PushOpacity(_)
+            | DisplayItem::PushScrollOffset(_) => {
                 stack.push(None);
+            }
+            // Moves with the scroll offset: may draw anywhere.
+            DisplayItem::PushSticky(_) => {
+                stack.push(None);
+                add(view, &mut bounds);
             }
             DisplayItem::List(_) => {
                 if nesting < MAX_LIST_NESTING {
@@ -414,6 +445,7 @@ fn encode_list(
     backend: &mut impl Backend,
     videos: &mut VideoResolver<'_>,
     nesting: usize,
+    mut sticky: StickyCx,
 ) {
     let mut transform = root;
     let mut stack: Vec<Frame> = Vec::new();
@@ -427,7 +459,9 @@ fn encode_list(
                 DisplayItem::PushClip(_)
                 | DisplayItem::PushMask(_)
                 | DisplayItem::PushOpacity(_)
-                | DisplayItem::PushTransform(_) => skip_depth += 1,
+                | DisplayItem::PushTransform(_)
+                | DisplayItem::PushScrollOffset(_)
+                | DisplayItem::PushSticky(_) => skip_depth += 1,
                 DisplayItem::Pop => skip_depth -= 1,
                 _ => {}
             }
@@ -592,13 +626,30 @@ fn encode_list(
                 stack.push(Frame::Transform(transform));
                 transform *= to_kurbo_affine(*t);
             }
+            DisplayItem::PushScrollOffset(scroll) => {
+                stack.push(Frame::Sticky(transform, sticky));
+                sticky = StickyCx {
+                    scroll: Some(*scroll),
+                    moved: Vec2::ZERO,
+                };
+            }
+            DisplayItem::PushSticky(c) => {
+                stack.push(Frame::Sticky(transform, sticky));
+                let d = sticky.delta(c);
+                transform *= kurbo::Affine::translate((f64::from(d.x), f64::from(d.y)));
+                sticky.moved = Vec2::new(sticky.moved.x + d.x, sticky.moved.y + d.y);
+            }
             DisplayItem::List(sub) => {
                 if nesting < MAX_LIST_NESTING {
-                    encode_list(sub, transform, view, backend, videos, nesting + 1);
+                    encode_list(sub, transform, view, backend, videos, nesting + 1, sticky);
                 }
             }
             DisplayItem::Pop => match stack.pop() {
                 Some(Frame::Transform(prev)) => transform = prev,
+                Some(Frame::Sticky(prev, cx)) => {
+                    transform = prev;
+                    sticky = cx;
+                }
                 Some(Frame::Layer(v)) => {
                     backend.pop_layer();
                     view = v;

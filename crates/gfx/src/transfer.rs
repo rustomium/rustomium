@@ -30,8 +30,9 @@ use crate::display_list::{
     Border, BoxShadow, Brush, DisplayItem, DisplayList, FillRule, Glyph, GlyphRun, ImageSmoothing,
     Shape, StrokeStyle,
 };
-use crate::geom::{Affine, Point, Rect};
+use crate::geom::{Affine, Point, Rect, Vec2};
 use crate::image::{Image, RgbaImage};
+use crate::sticky::StickyConstraint;
 
 /// Resources unused for this many frames are released.
 pub const RELEASE_AFTER_FRAMES: u64 = 120;
@@ -109,6 +110,8 @@ pub enum WireItem {
     PushMask(Shape),
     PushOpacity(f32),
     PushTransform(Affine),
+    PushScrollOffset(Vec2),
+    PushSticky(Box<StickyConstraint>),
     Pop,
     List(Vec<WireItem>),
 }
@@ -438,6 +441,8 @@ impl ListEncoder {
                     DisplayItem::PushMask(s) => WireItem::PushMask(s.clone()),
                     DisplayItem::PushOpacity(o) => WireItem::PushOpacity(*o),
                     DisplayItem::PushTransform(t) => WireItem::PushTransform(*t),
+                    DisplayItem::PushScrollOffset(v) => WireItem::PushScrollOffset(*v),
+                    DisplayItem::PushSticky(c) => WireItem::PushSticky(c.clone()),
                     DisplayItem::Pop => WireItem::Pop,
                     DisplayItem::List(inner) => WireItem::List(self.items(inner, out)),
                 })
@@ -951,6 +956,8 @@ impl ListDecoder {
             WireItem::PushMask(s) => DisplayItem::PushMask(s),
             WireItem::PushOpacity(o) => DisplayItem::PushOpacity(o),
             WireItem::PushTransform(t) => DisplayItem::PushTransform(t),
+            WireItem::PushScrollOffset(v) => DisplayItem::PushScrollOffset(v),
+            WireItem::PushSticky(c) => DisplayItem::PushSticky(c),
             WireItem::Pop => DisplayItem::Pop,
             WireItem::List(_) => return Err(TransferError::new("misplaced list")),
         })
