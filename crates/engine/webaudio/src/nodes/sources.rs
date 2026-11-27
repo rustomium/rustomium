@@ -245,6 +245,8 @@ impl Processor for Oscillator {
             } else {
                 freq.at(i) * 2f32.powf(detune.at(i) / 1200.0)
             };
+            // At or above the Nyquist frequency an oscillator is silent.
+            let audible = f.is_finite() && f.abs() < nyquist;
             let f = if f.is_finite() {
                 f.clamp(-nyquist, nyquist)
             } else {
@@ -259,7 +261,7 @@ impl Processor for Oscillator {
                 (Some(_), Some(t)) if constant => periodic::lookup(t, self.phase),
                 (Some(t), _) => periodic::lookup(t.table_for(f, nyquist), self.phase),
             };
-            out.ch[0][i] = v;
+            out.ch[0][i] = if audible { v } else { 0.0 };
             self.phase += f64::from(f) / sr;
             self.phase -= self.phase.floor();
         }

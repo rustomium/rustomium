@@ -20,7 +20,7 @@ const CHUNK: usize = 256;
 /// Converts one stream's frames from its rate and channel count to the
 /// output's. Push input, pull output; the converter buffers what is in
 /// between.
-pub(crate) struct Resampler {
+pub struct Resampler {
     in_channels: usize,
     out_channels: usize,
     /// `None`: same rate, channels only.
@@ -66,7 +66,7 @@ fn engine(ratio: f64, max_relative: f64, channels: usize) -> Option<Async<f32>> 
 }
 
 impl Resampler {
-    pub(crate) fn new(in_rate: u32, in_channels: u32, out_rate: u32, out_channels: u32) -> Self {
+    pub fn new(in_rate: u32, in_channels: u32, out_rate: u32, out_channels: u32) -> Self {
         let in_channels = in_channels.clamp(1, 8) as usize;
         let ratio = f64::from(out_rate.max(1)) / f64::from(in_rate.max(1));
         let engine = if in_rate == out_rate {
@@ -124,7 +124,7 @@ impl Resampler {
 
     /// Input frames to add before `out_frames` output frames can be made
     /// (an estimate that errs on the side of more).
-    pub(crate) fn input_needed(&self, out_frames: usize) -> usize {
+    pub fn input_needed(&self, out_frames: usize) -> usize {
         let missing = out_frames.saturating_sub(self.buffered_out());
         if missing == 0 {
             return 0;
@@ -140,7 +140,7 @@ impl Resampler {
 
     /// Appends input frames (interleaved, the input's channel count) and
     /// converts what it can.
-    pub(crate) fn push(&mut self, input: &[f32]) {
+    pub fn push(&mut self, input: &[f32]) {
         let ic = self.in_channels;
         let whole = input.len() / ic * ic;
         if self.engine.is_none() {
@@ -155,7 +155,7 @@ impl Resampler {
 
     /// Converts the input that is left, padding with silence (the end of
     /// a stream).
-    pub(crate) fn flush(&mut self) {
+    pub fn flush(&mut self) {
         if self.engine.is_some() && self.buffered_in() > 0 {
             let n = self.buffered_in();
             self.run(Some(n));
@@ -218,7 +218,7 @@ impl Resampler {
 
     /// Writes up to `out.len() / out_channels` output frames into `out`
     /// (interleaved) and returns how many it made.
-    pub(crate) fn pull(&mut self, out: &mut [f32]) -> usize {
+    pub fn pull(&mut self, out: &mut [f32]) -> usize {
         let oc = self.out_channels;
         let frames = (out.len() / oc).min(self.buffered_out());
         for (o, v) in out[..frames * oc]
@@ -231,12 +231,12 @@ impl Resampler {
     }
 
     /// Output frames ready to pull.
-    pub(crate) fn ready(&self) -> usize {
+    pub fn ready(&self) -> usize {
         self.buffered_out()
     }
 
     /// Forgets buffered input and output (a seek).
-    pub(crate) fn reset(&mut self) {
+    pub fn reset(&mut self) {
         self.input.clear();
         self.output.clear();
         if let Some(e) = &mut self.engine {

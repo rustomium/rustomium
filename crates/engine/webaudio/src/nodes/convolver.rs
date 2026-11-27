@@ -198,9 +198,16 @@ impl Processor for Convolver {
                     self.convolve(c, 0, b, &mut re, &mut im);
                 }
             }
-            (2, 1) | (4, 1) => {
+            (2, 1) => {
                 self.convolve(0, 0, &mut blocks[0], &mut re, &mut im);
                 self.convolve(0, 1, &mut blocks[1], &mut re, &mut im);
+            }
+            (4, 1) => {
+                // A mono input is up-mixed to stereo for true stereo.
+                self.convolve(0, 0, &mut blocks[0], &mut re, &mut im);
+                self.convolve(0, 2, &mut blocks[0], &mut re, &mut im);
+                self.convolve(0, 1, &mut blocks[1], &mut re, &mut im);
+                self.convolve(0, 3, &mut blocks[1], &mut re, &mut im);
             }
             (2, _) => {
                 self.convolve(0, 0, &mut blocks[0], &mut re, &mut im);

@@ -139,7 +139,7 @@ fn offline_rendering_produces_the_graph_output() {
             "state running",
             "state closed",
             "rendered 2 4800 0.1 true",
-            "complete true closed 0.1",
+            "complete true closed 0.10133333333333333",
             "again InvalidStateError",
         ]
     );

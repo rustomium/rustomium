@@ -16,7 +16,7 @@ use crate::mix::{ChannelConfig, CountMode, Interpretation};
 use crate::param::{Param, Rate};
 use crate::periodic::WaveTables;
 
-pub use basic::Oversample;
+pub use basic::{External, Oversample};
 pub use filters::BiquadType;
 pub use panner::{DistanceModel, PannerSettings};
 pub use sources::OscType;
@@ -70,6 +70,10 @@ pub enum NodeKind {
     },
     /// `WaveShaperNode`.
     WaveShaper,
+    /// A source fed from outside the graph (`MediaElementAudioSourceNode`:
+    /// an element's decoded audio); silent until
+    /// [`crate::Context::set_external`] gives it its [`External`].
+    External,
     /// `IIRFilterNode` (coefficients checked by the caller).
     Iir {
         /// `feedforward`.
@@ -236,6 +240,13 @@ pub(crate) fn build(kind: NodeKind, sample_rate: f32) -> Parts {
             Vec::new(),
         ),
         NodeKind::WaveShaper => parts(Box::<basic::WaveShaper>::default(), 1, 1, MAX_2, Vec::new()),
+        NodeKind::External => parts(
+            Box::<basic::ExternalSource>::default(),
+            0,
+            1,
+            MAX_2,
+            Vec::new(),
+        ),
         NodeKind::Iir {
             feedforward,
             feedback,

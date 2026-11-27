@@ -1476,6 +1476,15 @@ pub fn playing_count(vm: &Vm) -> usize {
 
 // ------------------------------------------------------------ natives
 
+/// The renderer-wide id of the media element `v` and whether its media
+/// is origin-clean (for `createMediaElementSource()`).
+pub(crate) fn element_for_capture(vm: &mut Vm, v: &Value) -> Option<(u64, bool)> {
+    let n = crate::rt::wrap::node_of_value(vm, v)?;
+    let id = ensure(vm, n)?;
+    let src = with_state(vm, n, |s| s.current_src().to_owned()).unwrap_or_default();
+    Some((id, src.is_empty() || video_origin_clean(vm, n, &src)))
+}
+
 fn el_arg(vm: &mut Vm, v: &Value) -> Option<NodeId> {
     let n = crate::rt::wrap::node_of_value(vm, v)?;
     ensure(vm, n).map(|_| n)

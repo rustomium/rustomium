@@ -50,7 +50,8 @@ mod task_manager;
 
 pub use media::AUTOPLAY_POLICY_ENV;
 pub(crate) use media::{
-    autoplay_unrestricted, grab_frame_blocking, register_audio_output, register_decode,
+    autoplay_unrestricted, grab_frame_blocking, register_audio_output, register_capture,
+    register_decode,
 };
 mod selection_input;
 

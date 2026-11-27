@@ -163,7 +163,9 @@ pub(crate) fn from_renderer(
                 }));
                 return Ok(());
             }
-            MediaRequest::DestroyAudioOutput { .. } => return Ok(()),
+            MediaRequest::DestroyAudioOutput { .. } | MediaRequest::CaptureAudio { .. } => {
+                return Ok(());
+            }
             MediaRequest::DestroyPlayer { .. } => {}
         }
         return Err("media request from a renderer without media".into());
@@ -216,7 +218,8 @@ pub(crate) fn from_renderer(
             MediaRequest::DestroyPlayer { key } => Some(key.0),
             MediaRequest::CreatePlayer { .. }
             | MediaRequest::CreateAudioOutput { .. }
-            | MediaRequest::DestroyAudioOutput { .. } => None,
+            | MediaRequest::DestroyAudioOutput { .. }
+            | MediaRequest::CaptureAudio { .. } => None,
         };
         host.handle(request).map_err(|e| e.reason().to_owned())?;
         if let Some(key) = destroyed {

@@ -41,7 +41,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use oxide_js::vm::object::{ArrayBufferData, ObjectKind, TypedKind};
 use oxide_js::vm::{CallCtx, JsResult, ObjRef, PropertyKey, RealmId, Value, Vm};
-use rustomium_media::ring::pcm::PcmRingWriter;
+use rustomium_media::audio::resample::Resampler;
+use rustomium_media::ring::pcm::{PcmRingReader, PcmRingWriter};
 pub use rustomium_webaudio::AudioData;
 use rustomium_webaudio::{
     Automation, BiquadType, ChannelConfig, Context, CountMode, DistanceModel, Error, Event,
@@ -112,6 +113,68 @@ pub type DecodeDone = Box<dyn FnOnce(Result<AudioData, String>) + Send>;
 /// Receives an `AudioContext`'s PCM ring (on any thread) and the output
 /// latency of the audio service in seconds.
 pub type OutputDone = Box<dyn FnOnce(PcmRingWriter, f64) + Send>;
+
+/// Receives the PCM rings of a captured media element (on any thread).
+pub type CaptureSink = Arc<dyn Fn(PcmRingReader) + Send + Sync>;
+
+/// A captured element's audio for its `MediaElementAudioSourceNode`: the
+/// player's PCM ring read at the context's pace and rate.
+struct RingSource {
+    reader: PcmRingReader,
+    resampler: Option<Resampler>,
+    channels: usize,
+    /// Cross-origin media without CORS: silence (but still consumed, so
+    /// the element plays on).
+    silent: bool,
+    input: Vec<f32>,
+    output: Vec<f32>,
+}
+
+impl RingSource {
+    fn new(reader: PcmRingReader, rate: f32, silent: bool) -> RingSource {
+        let f = reader.layout().format;
+        let rate = rate as u32;
+        RingSource {
+            resampler: (f.sample_rate != rate)
+                .then(|| Resampler::new(f.sample_rate, f.channels, rate, f.channels)),
+            channels: f.channels as usize,
+            reader,
+            silent,
+            input: Vec::new(),
+            output: Vec::new(),
+        }
+    }
+}
+
+impl rustomium_webaudio::External for RingSource {
+    fn render(&mut self, out: &mut Vec<[f32; rustomium_webaudio::QUANTUM]>) -> bool {
+        const Q: usize = rustomium_webaudio::QUANTUM;
+        let ch = self.channels.max(1);
+        self.output.resize(Q * ch, 0.0);
+        let got = match &mut self.resampler {
+            None => self.reader.read(&mut self.output),
+            Some(r) => {
+                let need = r.input_needed(Q);
+                self.input.resize(need * ch, 0.0);
+                let n = self.reader.read(&mut self.input);
+                r.push(&self.input[..n * ch]);
+                r.pull(&mut self.output)
+            }
+        };
+        if got == 0 || self.silent {
+            return false;
+        }
+        self.output[got * ch..].fill(0.0);
+        let gain = self.reader.gain();
+        out.resize(ch, [0.0; Q]);
+        for (i, frame) in self.output.chunks_exact(ch).enumerate() {
+            for (c, v) in frame.iter().enumerate() {
+                out[c][i] = v * gain;
+            }
+        }
+        true
+    }
+}
 
 struct NodeEntry {
     obj: ObjRef,
@@ -529,6 +592,7 @@ fn n_node(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             inputs: index(vm, &a)?.unwrap_or(6).clamp(1, 32),
         },
         "shaper" => NodeKind::WaveShaper,
+        "external" => NodeKind::External,
         "iir" => NodeKind::Iir {
             feedforward: floats(vm, &a).unwrap_or_else(|| vec![1.0]),
             feedback: floats(vm, &b).unwrap_or_else(|| vec![1.0]),
@@ -756,6 +820,28 @@ fn n_loop(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let start = num(vm, &c.arg(3))?;
     let end = num(vm, &c.arg(4))?;
     with_ctx(vm, ctx, |e| e.ctx.set_loop(node, looping, start, end));
+    Ok(Value::Undefined)
+}
+
+/// `N.capture(ctx, node, element)`: routes the media element's audio into
+/// the node (`MediaElementAudioSourceNode`).
+fn n_capture(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let ctx = id_of(vm, &c.arg(0))?;
+    let node = node_arg(vm, &c.arg(1))?;
+    let Some((element, clean)) = crate::media::element_for_capture(vm, &c.arg(2)) else {
+        return Ok(Value::Undefined);
+    };
+    let Some((handle, rate)) = with_ctx(vm, ctx, |e| (e.ctx.output(), e.ctx.sample_rate())) else {
+        return Ok(Value::Undefined);
+    };
+    let Some(host) = crate::view::host_of(vm) else {
+        return Ok(Value::Undefined);
+    };
+    let handle = Arc::new(handle);
+    let sink: CaptureSink = Arc::new(move |reader| {
+        handle.set_external(node, Some(Box::new(RingSource::new(reader, rate, !clean))));
+    });
+    host.webaudio_capture(element, sink);
     Ok(Value::Undefined)
 }
 
@@ -1102,6 +1188,7 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("buffer", 4, n_buffer),
     ("loop", 5, n_loop),
     ("osc", 4, n_osc),
+    ("capture", 3, n_capture),
     ("wave", 4, n_wave),
     ("biquad", 3, n_biquad),
     ("response", 6, n_response),

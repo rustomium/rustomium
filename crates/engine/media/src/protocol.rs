@@ -85,6 +85,13 @@ pub enum MediaRequest {
         /// The [`MediaRequest::CreateAudioOutput`] request.
         request: u64,
     },
+    /// `createMediaElementSource()`: the player's audio goes to the
+    /// renderer's audio graph instead of the audio service, from now on
+    /// (each of its PCM rings arrives as [`MediaReply::CapturedAudio`]).
+    CaptureAudio {
+        /// The element's player.
+        key: PlayerKey,
+    },
 }
 
 impl Validate for MediaRequest {
@@ -142,6 +149,14 @@ pub enum MediaReply {
     AudioOutputRefused {
         /// The request.
         request: u64,
+    },
+    /// A PCM ring of a captured player ([`MediaRequest::CaptureAudio`]):
+    /// the renderer reads it (replacing any earlier one of the player).
+    CapturedAudio {
+        /// The player.
+        key: PlayerKey,
+        /// The ring's shared memory (the renderer is its consumer).
+        ring: TransferToken,
     },
 }
 

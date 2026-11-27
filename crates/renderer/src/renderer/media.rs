@@ -237,6 +237,22 @@ thread_local! {
     static NEXT_AUDIO_REQUEST: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
 }
 
+thread_local! {
+    /// Captured media elements (`createMediaElementSource()`): element ->
+    /// where its player's PCM rings go.
+    static CAPTURES: RefCell<HashMap<u64, rustomium_bindings::webaudio::CaptureSink>> =
+        RefCell::new(HashMap::new());
+}
+
+/// Routes element `element`'s audio to `sink` from now on.
+pub(crate) fn register_capture(element: u64, sink: rustomium_bindings::webaudio::CaptureSink) {
+    CAPTURES.with(|c| c.borrow_mut().insert(element, sink));
+}
+
+fn captured(element: u64) -> bool {
+    CAPTURES.with(|c| c.borrow().contains_key(&element))
+}
+
 fn next_audio_request() -> u64 {
     NEXT_AUDIO_REQUEST.with(|n| {
         let id = n.get();
@@ -310,6 +326,10 @@ impl Renderer {
                     self.media_state.keys.remove(&element);
                     self.media.destroy(element)
                 }
+                MediaOp::Capture(element) => self
+                    .media
+                    .player_of(element)
+                    .map(|key| MediaRequest::CaptureAudio { key }),
                 MediaOp::AudioOutput(request, format) => {
                     Some(MediaRequest::CreateAudioOutput { request, format })
                 }
@@ -373,6 +393,12 @@ impl Renderer {
                 self.media_state.keys.remove(&element);
             } else {
                 self.media_state.keys.insert(element, key);
+                // A captured element's new player is captured too.
+                if captured(element) {
+                    self.send(FromRenderer::Media(MediaRequest::CaptureAudio {
+                        key: PlayerKey(key),
+                    }));
+                }
                 if self.hidden {
                     self.media.send_raw(RendererToMedia::SetVisible {
                         key: rustomium_media::protocol::PlayerKey(key),
@@ -453,6 +479,23 @@ impl Renderer {
             }
             MediaReply::AudioOutputRefused { request } => {
                 OUTPUTS.with(|o| o.borrow_mut().remove(request));
+                return;
+            }
+            MediaReply::CapturedAudio { key, ring } => {
+                let sink = self
+                    .media
+                    .element_of_key(*key)
+                    .and_then(|e| CAPTURES.with(|c| c.borrow().get(&e).cloned()));
+                if let Some(sink) = sink
+                    && let Ok(shm) = rustomium_ipc::os::SharedMemory::claim(*ring)
+                    && let Ok(header) =
+                        shm.read(0, rustomium_media::ring::pcm::HEADER_SIZE.min(shm.len()))
+                    && let Ok(layout) =
+                        rustomium_media::ring::pcm::PcmLayout::parse(&header, shm.len())
+                    && let Ok(reader) = rustomium_media::ring::pcm::PcmRingReader::new(shm, layout)
+                {
+                    sink(reader);
+                }
                 return;
             }
             _ => {}

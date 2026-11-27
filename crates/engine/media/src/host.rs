@@ -84,6 +84,10 @@ static NEXT_KEY: AtomicU64 = AtomicU64::new(1);
 struct PlayerResources {
     stream: Option<StreamId>,
     video: Option<VideoRingReader>,
+    /// The current PCM ring (to hand to the renderer when captured).
+    ring: Option<rustomium_ipc::os::SharedMemory>,
+    /// The audio goes to the renderer's Web Audio graph.
+    captured: bool,
 }
 
 struct Running {
@@ -195,6 +199,31 @@ impl MediaHost {
             MediaRequest::CreateAudioOutput { request, format } => {
                 let reply = self.create_output(request, format);
                 (self.shared.port.deliver)(reply);
+                Ok(())
+            }
+            MediaRequest::CaptureAudio { key } => {
+                let mut state = self.shared.lock();
+                let Some(p) = state.players.get_mut(&key) else {
+                    return Err(ValidationError::new(format!(
+                        "unknown player key {}",
+                        key.0
+                    )));
+                };
+                if p.captured {
+                    return Ok(());
+                }
+                p.captured = true;
+                let stream = p.stream.take();
+                let ring = p.ring.clone();
+                drop(state);
+                if let (Some(id), Some(audio)) = (stream, &self.shared.audio) {
+                    audio().remove_stream(id);
+                }
+                if let Some(shm) = ring
+                    && let Ok(ring) = self.shared.port.transferer.shared_memory(&shm)
+                {
+                    (self.shared.port.deliver)(MediaReply::CapturedAudio { key, ring });
+                }
                 Ok(())
             }
             MediaRequest::DestroyAudioOutput { request } => {
@@ -537,11 +566,21 @@ fn media_message(shared: &Shared, generation: u64, msg: FromMedia) -> Result<(),
                 PcmLayout::for_duration(format, PCM_RING_SECONDS).map_err(|e| e.to_string())?;
             let (shm, reader) = pcm::create(layout).map_err(|e| e.to_string())?;
             let ring = transferer.shared_memory(&shm).map_err(|e| e.to_string())?;
-            let stream = shared
-                .audio
-                .as_ref()
-                .map(|audio| audio().add_stream(shared.config.group, reader));
+            let captured = state.players.get(&key).is_some_and(|p| p.captured);
+            // A captured player's audio goes to the renderer's graph.
+            let stream = if captured {
+                None
+            } else {
+                shared
+                    .audio
+                    .as_ref()
+                    .map(|audio| audio().add_stream(shared.config.group, reader))
+            };
+            if captured && let Ok(token) = shared.port.transferer.shared_memory(&shm) {
+                (shared.port.deliver)(MediaReply::CapturedAudio { key, ring: token });
+            }
             if let Some(p) = state.players.get_mut(&key) {
+                p.ring = Some(shm);
                 let old = std::mem::replace(&mut p.stream, stream);
                 if let (Some(old), Some(audio)) = (old, &shared.audio) {
                     audio().remove_stream(old);

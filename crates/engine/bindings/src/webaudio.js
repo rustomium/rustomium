@@ -495,7 +495,7 @@
       const o = dict(options);
       const type = o.type === undefined ? 'sine' : enumValue(o.type, OSC_TYPES, 'OscillatorType');
       let wave = null;
-      if (o.periodicWave !== undefined && o.periodicWave !== null) {
+      if (o.periodicWave !== undefined) {
         if (!(o.periodicWave instanceof PeriodicWave)) throw new TypeError(`${where}: member periodicWave is not of type 'PeriodicWave'.`);
         wave = o.periodicWave;
       }
@@ -578,8 +578,6 @@
       if (off < 0) throw new RangeError(what(c) + `The offset provided (${off}) is less than the minimum bound (0).`);
       if (duration !== undefined && d < 0) throw new RangeError(what(c) + `The duration provided (${d}) is less than the minimum bound (0).`);
       s.started = true;
-      // "Acquire the content" of the buffer as it is now.
-      sendBuffer(s);
       autoResume(s.cs);
       N.start(s.cs.id, s.id, t, off, d);
     }
@@ -994,9 +992,8 @@
   }
   iface(ChannelMergerNode, 'ChannelMergerNode');
 
-  // An element's audio routed into a graph. The media pipeline does not
-  // deliver an element's PCM to the renderer yet: the node is silent and
-  // the element keeps playing to the speakers.
+  // An element's audio routed into a graph: from now on the element's
+  // player sends its PCM to this context instead of the speakers.
   class MediaElementAudioSourceNode extends AudioNode {
     constructor(context, options) {
       const where = "Failed to construct 'MediaElementAudioSourceNode'";
@@ -1008,8 +1005,9 @@
       if (cs.offline) throw new TypeError(`${where}: parameter 1 is not of type 'AudioContext'.`);
       if (SOURCES.has(o.mediaElement)) throw fail(`${where}: HTMLMediaElement already connected previously to a different MediaElementSourceNode.`, 'InvalidStateError');
       SOURCES.add(o.mediaElement);
-      const s = initNode(this, context, 'constant', 0, 0, { inputs: 0, outputs: 1 }, undefined, where);
+      const s = initNode(this, context, 'external', 0, 0, { inputs: 0, outputs: 1 }, undefined, where);
       s.element = o.mediaElement;
+      N.capture(cs.id, s.id, o.mediaElement);
     }
     get mediaElement() { return state(this).element; }
   }
@@ -1222,20 +1220,21 @@
       if (s.state === 'running' && !s.suspending) return Promise.resolve();
       return new Promise((resolve, reject) => {
         s.resumes.push({ resolve, reject });
-        if (N.autoplay()) N.state(s.id, 'resume');
+        if (N.autoplay()) { s.resumeSent = true; N.state(s.id, 'resume'); }
       });
     }
     suspend() {
       const s = state(this);
       if (s.state === 'closed') return Promise.reject(fail("Failed to execute 'suspend' on 'AudioContext': Cannot suspend a closed AudioContext.", 'InvalidStateError'));
       s.wantRunning = false;
-      // Resumes waiting for a gesture are rejected.
-      for (const r of s.resumes.splice(0)) r.reject(fail('The AudioContext was suspended.', 'AbortError'));
-      if (s.state === 'suspended') return Promise.resolve();
+      // A resume on its way runs first (the context starts, then stops).
+      const starting = s.resumes.length > 0 && s.resumeSent;
+      if (s.state === 'suspended' && !starting) return Promise.resolve();
       return new Promise((resolve) => {
         s.suspends.push(resolve);
         s.suspending = true;
-        N.state(s.id, 'suspend');
+        if (starting) s.suspendAfterResume = true;
+        else N.state(s.id, 'suspend');
       });
     }
     close() {
@@ -1294,7 +1293,7 @@
           reject(fail('Rendering failed.', 'InvalidStateError'));
           return;
         }
-        setState(this, s, 'running');
+        queueMicrotask(() => { if (s.state === 'suspended') setState(this, s, 'running'); });
       });
     }
     resume() {
@@ -1352,9 +1351,11 @@
       }
       case 'state': {
         if (a === 'running') {
-          s.suspending = false;
+          s.resumeSent = false;
+          if (!s.suspendAfterResume) s.suspending = false;
           if (s.state !== 'closed') setState(ctx, s, 'running');
           for (const r of s.resumes.splice(0)) r.resolve();
+          if (s.suspendAfterResume) { s.suspendAfterResume = false; N.state(s.id, 'suspend'); }
         } else if (a === 'suspended') {
           s.suspending = false;
           if (s.state !== 'closed') setState(ctx, s, 'suspended');

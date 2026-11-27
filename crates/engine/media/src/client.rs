@@ -183,7 +183,9 @@ impl MediaClient {
             }
             // Audio outputs are the Web Audio bindings' (the renderer
             // routes them).
-            MediaReply::AudioOutput { .. } | MediaReply::AudioOutputRefused { .. } => None,
+            MediaReply::AudioOutput { .. }
+            | MediaReply::AudioOutputRefused { .. }
+            | MediaReply::CapturedAudio { .. } => None,
             MediaReply::ProcessGone { crashed } => {
                 self.link = None;
                 self.sender = None;
@@ -201,6 +203,11 @@ impl MediaClient {
                 Some(ClientNotice::Lost(lost, *crashed))
             }
         }
+    }
+
+    /// The element whose player is `key`.
+    pub fn element_of_key(&self, key: PlayerKey) -> Option<u64> {
+        self.by_key.get(&key).copied()
     }
 
     /// Whether the browser created `key` for this renderer.

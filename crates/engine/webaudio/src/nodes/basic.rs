@@ -2,7 +2,7 @@
 //! channel splitter and merger, delay and wave shaper.
 
 use std::any::Any;
-use std::f32::consts::FRAC_PI_2;
+use std::f64::consts::FRAC_PI_2;
 use std::sync::Arc;
 
 use super::sources::Schedule;
@@ -17,6 +17,52 @@ pub(crate) struct Destination;
 impl Processor for Destination {
     fn process(&mut self, cx: &mut ProcessCx<'_>) -> bool {
         cx.outputs[0].copy_from(&cx.inputs[0]);
+        true
+    }
+    fn as_any(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
+/// Audio from outside the graph, one render quantum at a time (on the
+/// render thread).
+pub trait External: Send {
+    /// Fills `out` with the next quantum (resizing it to the channels
+    /// produced); returns `false` for silence.
+    fn render(&mut self, out: &mut Vec<[f32; QUANTUM]>) -> bool;
+}
+
+/// A node whose output comes from an [`External`].
+#[derive(Default)]
+pub(crate) struct ExternalSource {
+    pub source: Option<Box<dyn External>>,
+    buf: Vec<[f32; QUANTUM]>,
+}
+
+impl std::fmt::Debug for ExternalSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExternalSource")
+            .field("attached", &self.source.is_some())
+            .finish()
+    }
+}
+
+impl Processor for ExternalSource {
+    fn process(&mut self, cx: &mut ProcessCx<'_>) -> bool {
+        let out = &mut cx.outputs[0];
+        let Some(src) = self.source.as_mut() else {
+            out.make_silent();
+            return false;
+        };
+        if !src.render(&mut self.buf) || self.buf.is_empty() {
+            out.make_silent();
+            return true;
+        }
+        out.reset(self.buf.len());
+        out.silent = false;
+        for (o, b) in out.ch.iter_mut().zip(&self.buf) {
+            o.copy_from_slice(b);
+        }
         true
     }
     fn as_any(&mut self) -> &mut dyn Any {
@@ -103,23 +149,24 @@ impl Processor for StereoPanner {
         out.silent = false;
         let pan = cx.params[0];
         let stereo = input.channels() >= 2;
+        // Gains in f64: cos(pi/2) must come out as (practically) zero.
         for i in 0..QUANTUM {
-            let p = pan.at(i).clamp(-1.0, 1.0);
+            let p = f64::from(pan.at(i).clamp(-1.0, 1.0));
             if !stereo {
                 let x = (p + 1.0) / 2.0;
-                let s = input.ch[0][i];
-                out.ch[0][i] = s * (x * FRAC_PI_2).cos();
-                out.ch[1][i] = s * (x * FRAC_PI_2).sin();
+                let s = f64::from(input.ch[0][i]);
+                out.ch[0][i] = (s * (x * FRAC_PI_2).cos()) as f32;
+                out.ch[1][i] = (s * (x * FRAC_PI_2).sin()) as f32;
             } else {
-                let (l, r) = (input.ch[0][i], input.ch[1][i]);
+                let (l, r) = (f64::from(input.ch[0][i]), f64::from(input.ch[1][i]));
                 if p <= 0.0 {
                     let x = p + 1.0;
-                    out.ch[0][i] = l + r * (x * FRAC_PI_2).cos();
-                    out.ch[1][i] = r * (x * FRAC_PI_2).sin();
+                    out.ch[0][i] = (l + r * (x * FRAC_PI_2).cos()) as f32;
+                    out.ch[1][i] = (r * (x * FRAC_PI_2).sin()) as f32;
                 } else {
                     let x = p;
-                    out.ch[0][i] = l * (x * FRAC_PI_2).cos();
-                    out.ch[1][i] = r + l * (x * FRAC_PI_2).sin();
+                    out.ch[0][i] = (l * (x * FRAC_PI_2).cos()) as f32;
+                    out.ch[1][i] = (r + l * (x * FRAC_PI_2).sin()) as f32;
                 }
             }
         }
@@ -420,15 +467,14 @@ impl Processor for WaveShaper {
             out.copy_from(input);
             return !input.silent;
         };
-        if input.silent {
-            if self.tail == 0 {
-                out.make_silent();
-                return false;
-            }
+        // A curve shapes silence too (its value at 0 can be non-zero).
+        let active = if input.silent {
             self.tail = self.tail.saturating_sub(QUANTUM);
+            self.tail > 0
         } else {
             self.tail = 2 * HALF_BAND;
-        }
+            true
+        };
         let n = input.channels();
         out.reset(n);
         out.silent = false;
@@ -439,7 +485,7 @@ impl Processor for WaveShaper {
                     out.ch[c][i] = shape(&curve, x);
                 }
             }
-            return true;
+            return active;
         }
         while self.stages.len() < n {
             self.stages.push([Stage::new(), Stage::new()]);
@@ -470,7 +516,7 @@ impl Processor for WaveShaper {
             st[0].down(&self.taps, &a, &mut b);
             out.ch[c].copy_from_slice(&b[..QUANTUM]);
         }
-        true
+        active
     }
     fn as_any(&mut self) -> &mut dyn Any {
         self

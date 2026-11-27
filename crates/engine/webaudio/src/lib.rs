@@ -39,7 +39,9 @@ use std::time::{Duration, Instant};
 pub use graph::{LISTENER_BASE, NodeId, ParamId};
 pub use mix::{ChannelConfig, CountMode, Interpretation};
 pub use nodes::convolver::Response;
-pub use nodes::{BiquadType, DistanceModel, NodeKind, OscType, Oversample, PannerSettings};
+pub use nodes::{
+    BiquadType, DistanceModel, External, NodeKind, OscType, Oversample, PannerSettings,
+};
 pub use param::{ParamError, Rate};
 pub use periodic::WaveTables;
 
@@ -224,6 +226,14 @@ impl std::fmt::Debug for OutputHandle {
 }
 
 impl OutputHandle {
+    /// Feeds an [`NodeKind::External`] node, from any thread.
+    pub fn set_external(&self, node: NodeId, source: Option<Box<dyn External>>) {
+        let mut g = self.shared.lock();
+        if let Some(p) = g.graph.proc::<nodes::basic::ExternalSource>(node) {
+            p.source = source;
+        }
+    }
+
     /// Gives the context its output (replacing any earlier one).
     pub fn set_sink(&self, mut sink: Box<dyn Sink>) {
         self.shared
@@ -592,7 +602,8 @@ impl Context {
             let Some(p) = g.param_mut(param) else {
                 return Ok(());
             };
-            p.current = value;
+            // The value reads back clamped to the nominal range.
+            p.current = value.clamp(p.min, p.max);
             if !p.timeline.has_events() {
                 p.timeline.set_intrinsic(value);
                 return Ok(());
@@ -605,7 +616,7 @@ impl Context {
     pub fn init_param(&self, param: ParamId, value: f32) {
         self.with(|g| {
             if let Some(p) = g.param_mut(param) {
-                p.current = value;
+                p.current = value.clamp(p.min, p.max);
                 p.timeline.set_intrinsic(value);
             }
         });
@@ -793,6 +804,11 @@ impl Context {
                 p.settings = settings;
             }
         });
+    }
+
+    /// Feeds an [`NodeKind::External`] node (`None`: silence).
+    pub fn set_external(&self, node: NodeId, source: Option<Box<dyn External>>) {
+        self.output().set_external(node, source);
     }
 
     /// `DynamicsCompressorNode.reduction`.
@@ -991,7 +1007,9 @@ fn offline_thread(shared: &Arc<Shared>, length: usize) {
             (shared.events)(e);
         }
     }
-    shared.frames.store(length as u64, Ordering::Release);
+    // The current time ends at the last quantum rendered.
+    let rendered = length.div_ceil(QUANTUM) * QUANTUM;
+    shared.frames.store(rendered as u64, Ordering::Release);
     (shared.events)(Event::Complete(out));
 }
 

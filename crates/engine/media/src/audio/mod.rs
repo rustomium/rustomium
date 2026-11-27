@@ -18,7 +18,7 @@
 //! ring reader: the privileged process parses nothing untrusted. Moving
 //! the service into its own process later keeps the same rings.
 
-pub(crate) mod resample;
+pub mod resample;
 pub(crate) mod stretch;
 
 use std::collections::{HashMap, VecDeque};

@@ -86,6 +86,8 @@ pub(crate) enum MediaOp {
     AudioOutputClosed(u64),
     /// A `decodeAudioData` file (request id, bytes).
     DecodeAudio(u64, Vec<u8>),
+    /// A media element's audio goes to the page's Web Audio graph.
+    Capture(u64),
 }
 
 thread_local! {
@@ -605,6 +607,14 @@ impl ViewHost for RendererView {
             .media
             .push(MediaOp::AudioOutput(request, format));
         request
+    }
+
+    fn webaudio_capture(&self, element: u64, sink: rustomium_bindings::webaudio::CaptureSink) {
+        crate::renderer::register_capture(element, sink);
+        self.outbox
+            .borrow_mut()
+            .media
+            .push(MediaOp::Capture(element));
     }
 
     fn webaudio_output_closed(&self, id: u64) {

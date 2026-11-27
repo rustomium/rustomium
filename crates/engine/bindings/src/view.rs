@@ -533,6 +533,11 @@ pub trait ViewHost: std::fmt::Debug {
     }
     /// The context of output `id` closed or went away.
     fn webaudio_output_closed(&self, _id: u64) {}
+    /// `createMediaElementSource()`: from now on media element `element`'s
+    /// audio goes to `sink` (each PCM ring of its player, from any thread)
+    /// instead of the speakers. The default captures nothing (the element
+    /// keeps playing to the speakers).
+    fn webaudio_capture(&self, _element: u64, _sink: crate::webaudio::CaptureSink) {}
     /// `decodeAudioData`: decodes the file `bytes` (in the media process,
     /// never in the renderer) and calls `done` with planar `f32` channels
     /// at the file's rate (from any thread). `Err(done)`: no decoder here.
