@@ -1924,8 +1924,7 @@ fn extra_elements_are_restyled_alone() {
 
 #[test]
 fn global_stylesheet_changes_restyle_everything() {
-    // A new `@font-face` (or cascade layer) is not limited to the elements
-    // of its rules.
+    // A new cascade layer is not limited to the elements of its rules.
     let (mut dom, d) = doc(&many(10, ".a { color: red }", ""));
     let mut stylist = Stylist::new();
     let before = stylist.resolve(&dom, d, &DEVICE);
@@ -1935,7 +1934,7 @@ fn global_stylesheet_changes_restyle_everything() {
         s,
         Some((
             ".a { color: red }".into(),
-            ".a { color: red } @font-face { font-family: x; src: local(x) }".into(),
+            ".a { color: red } @layer x { .a { color: blue } }".into(),
         )),
     );
     assert!(

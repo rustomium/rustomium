@@ -2700,6 +2700,19 @@ impl Stylist {
                                 " (inserted)"
                             } else if soft.contains(&n) {
                                 " (alone)"
+                            } else if dom.contains(n)
+                                && dom.parent(n).is_some_and(|p| {
+                                    changes.iter().any(|&(_, c)| match c {
+                                        DomChange::Children(q) => q == p,
+                                        DomChange::Inserted(x) => {
+                                            dom.contains(x) && dom.parent(x) == Some(p)
+                                        }
+                                        DomChange::Removed { parent, .. } => parent == p,
+                                        DomChange::Data(_) => false,
+                                    })
+                                })
+                            {
+                                " (siblings changed)"
                             } else {
                                 ""
                             }

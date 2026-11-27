@@ -10,9 +10,10 @@
 //! structurally) changed. Every other sheet in the middle counts as changed
 //! as a whole. A changed `@import` counts with the rules of the sheet it
 //! imports, a changed `@keyframes` rule by its name (the caller restyles
-//! the elements whose animations use it). Changes whose effect is not
-//! limited to the elements their selectors match (`@font-face`, cascade
-//! layers) are reported as such: the caller then restyles everything.
+//! the elements whose animations use it); `@font-face` rules change no
+//! computed value. Changes whose effect is not limited to the elements
+//! their selectors match (cascade layers) are reported as such: the
+//! caller then restyles everything.
 
 use std::sync::Arc;
 
@@ -127,7 +128,9 @@ fn selectors_of(
                 }
             }
         }
-        CssRule::FontFace(_) => return Err("an @font-face rule changed"),
+        // Computed values do not depend on font faces (the relayout that
+        // follows any rule change picks them up).
+        CssRule::FontFace(_) => {}
         CssRule::Keyframes(k) => {
             if !out.keyframes.contains(&k.name) {
                 out.keyframes.push(k.name.clone());
@@ -229,10 +232,7 @@ mod tests {
     #[test]
     fn global_rules_are_not_limited() {
         let a = sheet(".a { color: red }");
-        for text in [
-            "@font-face { font-family: x; src: local(x) }",
-            "@layer x { .a { color: red } }",
-        ] {
+        for text in ["@layer x { .a { color: red } }", "@layer x;"] {
             let b = sheet(&format!(".a {{ color: red }} {text}"));
             assert!(
                 changed_selectors(std::slice::from_ref(&a), &[b]).is_err(),
@@ -248,6 +248,14 @@ mod tests {
                 .selectors
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn font_faces_change_no_selector() {
+        let a = sheet(".a { color: red }");
+        let b = sheet(".a { color: red } @font-face { font-family: x; src: local(x) }");
+        let changed = changed_selectors(std::slice::from_ref(&a), &[b]).unwrap();
+        assert!(changed.selectors.is_empty() && changed.keyframes.is_empty());
     }
 
     #[test]
