@@ -5746,6 +5746,7 @@ dependencies = [
  "rustomium-gfx",
  "rustomium-html-parser",
  "rustomium-layout",
+ "rustomium-media",
  "rustomium-net",
  "rustomium-paint",
  "rustomium-renderer",
