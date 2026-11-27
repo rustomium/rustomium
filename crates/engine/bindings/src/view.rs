@@ -265,6 +265,13 @@ pub trait ViewHost: std::fmt::Debug {
     ) -> Vec<IntersectionGeometry> {
         vec![IntersectionGeometry::default(); query.targets.len()]
     }
+    /// Starts an intersection observation step that will ask
+    /// [`ViewHost::intersections`] about (some of) `nodes`: the host may
+    /// measure them all at once. The page's layout does not change until
+    /// [`ViewHost::end_observation`].
+    fn begin_observation(&self, _dom: &Dom, _document: NodeId, _nodes: &[NodeId]) {}
+    /// Ends the step started by [`ViewHost::begin_observation`].
+    fn end_observation(&self) {}
     /// The ResizeObserver box sizes of each node; `None` for nodes that
     /// are not rendered (forces layout if stale).
     fn box_sizes(&self, _dom: &Dom, _document: NodeId, nodes: &[NodeId]) -> Vec<Option<BoxSizes>> {
@@ -1576,11 +1583,14 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("log", 2, n_log),
     ("setHook", 2, n_set_hook),
     ("observerTargets", 3, crate::observers::n_observer_targets),
+    ("observerTarget", 4, crate::observers::n_observer_target),
     ("observers", 1, crate::observers::n_observers),
     ("observerHook", 1, crate::observers::n_observer_hook),
     ("observationsDue", 0, crate::observers::n_observations_due),
     ("intersections", 5, crate::observers::n_intersections),
     ("boxSizes", 1, crate::observers::n_box_sizes),
+    ("beginObservation", 1, crate::observers::n_begin_observation),
+    ("endObservation", 0, crate::observers::n_end_observation),
     ("observerLoopError", 1, crate::observers::n_loop_error),
     ("queueTask", 1, crate::storage::n_queue_task),
     ("microtasks", 0, crate::storage::n_microtasks),

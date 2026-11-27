@@ -163,6 +163,9 @@ pub(crate) struct Engine {
     /// All nested browsing contexts of the page: (frame element, its
     /// document), set by the document before rendering.
     pub(crate) frame_docs: Vec<(NodeId, NodeId)>,
+    /// The observed boxes of an intersection observation step in progress
+    /// (see [`crate::observers`]): one walk for all its observers.
+    pub(crate) observation: Option<crate::observers::Observed>,
     /// Engines of the frames whose element is in this engine's document.
     pub(crate) children: HashMap<NodeId, crate::frames::ChildFrame>,
     /// Text selection, caret and find-in-page state (see
@@ -266,6 +269,7 @@ impl Engine {
             key: None,
             layout_count: 0,
             frame_docs: Vec::new(),
+            observation: None,
             children: HashMap::new(),
             selection: crate::selection::EngineSelection::default(),
             timeline: RefCell::new(rustomium_style::timeline::Timeline::new()),

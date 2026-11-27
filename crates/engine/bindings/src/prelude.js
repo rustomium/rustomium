@@ -1784,12 +1784,12 @@
       if (!isElement(target)) throw new TypeError("Failed to execute 'observe' on 'IntersectionObserver': parameter 1 is not of type 'Element'.");
       if (s.targets.has(target)) return;
       s.targets.set(target, [-1, false]);
-      N.observerTargets(this, 0, [...s.targets.keys()]);
+      N.observerTarget(this, 0, target, true);
     }
     unobserve(target) {
       const s = ioState(this);
       if (!isElement(target)) throw new TypeError("Failed to execute 'unobserve' on 'IntersectionObserver': parameter 1 is not of type 'Element'.");
-      if (s.targets.delete(target)) N.observerTargets(this, 0, [...s.targets.keys()]);
+      if (s.targets.delete(target)) N.observerTarget(this, 0, target, false);
     }
     disconnect() {
       const s = ioState(this);
@@ -1829,7 +1829,30 @@
   function updateIntersections() {
     const time = performance.now();
     let queued = false;
-    for (const o of N.observers(0)) {
+    const observers = N.observers(0);
+    // One measurement of every target and root of the step.
+    const nodes = [];
+    for (const o of observers) {
+      const s = hidden.get(o);
+      if (!s || s.targets.size === 0) continue;
+      for (const t of s.targets.keys()) nodes.push(t);
+      if (s.root !== null && isElement(s.root)) nodes.push(s.root);
+    }
+    if (nodes.length === 0) return;
+    N.beginObservation(nodes);
+    try {
+      queued = updateObservers(observers, time);
+    } finally {
+      N.endObservation();
+    }
+    if (queued && !ioTaskQueued) {
+      ioTaskQueued = true;
+      N.queueTask(notifyIntersectionObservers);
+    }
+  }
+  function updateObservers(observers, time) {
+    let queued = false;
+    for (const o of observers) {
       const s = hidden.get(o);
       if (!s || s.targets.size === 0) continue;
       const targets = [...s.targets.keys()];
@@ -1877,10 +1900,7 @@
         queued = true;
       }
     }
-    if (queued && !ioTaskQueued) {
-      ioTaskQueued = true;
-      N.queueTask(notifyIntersectionObservers);
-    }
+    return queued;
   }
 
   class ResizeObserverSize {
@@ -1933,12 +1953,12 @@
       // The last reported size starts at -1 x -1: every observation
       // starts with a notification, also for 0 x 0 and unrendered targets.
       s.targets.set(target, { box, last: [-1, -1] });
-      N.observerTargets(this, 1, [...s.targets.keys()]);
+      N.observerTarget(this, 1, target, true);
     }
     unobserve(target) {
       const s = roState(this);
       if (!isElement(target)) throw new TypeError("Failed to execute 'unobserve' on 'ResizeObserver': parameter 1 is not of type 'Element'.");
-      if (s.targets.delete(target)) N.observerTargets(this, 1, [...s.targets.keys()]);
+      if (s.targets.delete(target)) N.observerTarget(this, 1, target, false);
     }
     disconnect() {
       const s = roState(this);
@@ -2001,19 +2021,27 @@
   // are active.
   function gatherResize(observers, depth) {
     let any = false;
+    // One measurement of every target of every observer.
+    const all = new Set();
     for (const o of observers) {
       const s = hidden.get(o);
       s.active = [];
       s.skipped = false;
-      if (s.targets.size === 0) continue;
-      const targets = [...s.targets.keys()];
-      const sizes = measure(targets);
-      for (let i = 0; i < targets.length; i++) {
-        const obs = s.targets.get(targets[i]);
-        const size = sizeFor(sizes[i], obs.box);
+      for (const t of s.targets.keys()) all.add(t);
+    }
+    if (all.size === 0) return false;
+    const list = [...all];
+    const measured = measure(list);
+    const sizes = new Map();
+    for (let i = 0; i < list.length; i++) sizes.set(list[i], measured[i]);
+    for (const o of observers) {
+      const s = hidden.get(o);
+      for (const [target, obs] of s.targets) {
+        const m = sizes.get(target);
+        const size = sizeFor(m, obs.box);
         if (size[0] === obs.last[0] && size[1] === obs.last[1]) continue;
-        if (depthOf(targets[i]) > depth) {
-          s.active.push([targets[i], obs, sizes[i]]);
+        if (depthOf(target) > depth) {
+          s.active.push([target, obs, m]);
           any = true;
         } else {
           s.skipped = true;

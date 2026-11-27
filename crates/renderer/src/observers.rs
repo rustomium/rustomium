@@ -23,7 +23,9 @@ use rustomium_layout::{ObservedBox, Rect};
 use crate::engine::Engine;
 
 /// The observed boxes of one document and of the frames below it.
-struct Observed {
+pub(crate) struct Observed {
+    /// The nodes asked for (top level only).
+    requested: HashSet<NodeId>,
     document: NodeId,
     boxes: HashMap<NodeId, ObservedBox>,
     scroll: (f32, f32),
@@ -74,6 +76,7 @@ fn observe(engine: &mut Engine, dom: &Dom, document: NodeId, nodes: &[NodeId]) -
         }
     }
     Observed {
+        requested: nodes.iter().copied().collect(),
         document,
         boxes,
         scroll: engine.scroll,
@@ -212,7 +215,28 @@ impl Observed {
     }
 }
 
+impl std::fmt::Debug for Observed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Observed")
+            .field("document", &self.document)
+            .field("boxes", &self.boxes.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl Engine {
+    /// Starts an observation step: measures `nodes` (all the targets and
+    /// roots of the step's observers) with one walk, for the
+    /// [`Engine::intersections`] calls until [`Engine::end_observation`].
+    pub(crate) fn begin_observation(&mut self, dom: &Dom, document: NodeId, nodes: &[NodeId]) {
+        self.observation = Some(observe(self, dom, document, nodes));
+    }
+
+    /// Ends the observation step.
+    pub(crate) fn end_observation(&mut self) {
+        self.observation = None;
+    }
+
     /// IntersectionObserver geometry of `query`'s targets (see the module
     /// docs), for the page's document `document`.
     pub(crate) fn intersections(
@@ -226,9 +250,16 @@ impl Engine {
             IntersectionRoot::Element(r) => nodes.push(r),
             IntersectionRoot::Document(_) | IntersectionRoot::Implicit => {}
         }
-        let all = observe(self, dom, document, &nodes);
+        // The step's walk, when it measured these nodes.
+        let (all, cached) = match self.observation.take() {
+            Some(o) if nodes.iter().all(|n| o.requested.contains(n)) => (o, true),
+            other => {
+                self.observation = other;
+                (observe(self, dom, document, &nodes), false)
+            }
+        };
         let sm = &query.scroll_margin;
-        query
+        let out = query
             .targets
             .iter()
             .enumerate()
@@ -310,7 +341,11 @@ impl Engine {
                 }
                 g
             })
-            .collect()
+            .collect();
+        if cached {
+            self.observation = Some(all);
+        }
+        out
     }
 
     /// ResizeObserver box sizes of `nodes` (`None`: no box, or an inline

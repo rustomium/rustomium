@@ -370,6 +370,16 @@ impl ViewHost for RendererView {
         self.engine.borrow_mut().intersections(dom, document, query)
     }
 
+    fn begin_observation(&self, dom: &Dom, document: NodeId, nodes: &[NodeId]) {
+        self.engine
+            .borrow_mut()
+            .begin_observation(dom, document, nodes);
+    }
+
+    fn end_observation(&self) {
+        self.engine.borrow_mut().end_observation();
+    }
+
     fn box_sizes(
         &self,
         dom: &Dom,

@@ -102,6 +102,46 @@ pub(crate) fn n_observer_targets(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value
     Ok(Value::Undefined)
 }
 
+/// `N.observerTarget(observer, kind, target, add)`: adds (once) or
+/// removes one target of a registered observer.
+pub(crate) fn n_observer_target(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let observer = c.arg(0);
+    let (Some(o), Some(target)) = (observer.as_object(), node_arg(vm, &c.arg(2))) else {
+        return Ok(Value::Undefined);
+    };
+    let kind = kind_arg(&c.arg(1));
+    let add = c.arg(3).to_boolean();
+    let realm = vm.realm;
+    let env = env(vm);
+    let mut st = env.state.borrow_mut();
+    let i = match st
+        .layout_observers
+        .iter()
+        .position(|e| e.observer.as_object() == Some(o))
+    {
+        Some(i) => i,
+        None => {
+            st.layout_observers.push(LayoutObserver {
+                realm,
+                kind,
+                observer: observer.clone(),
+                targets: Vec::new(),
+            });
+            st.layout_observers.len() - 1
+        }
+    };
+    let targets = &mut st.layout_observers[i].targets;
+    if add {
+        if !targets.contains(&target) {
+            targets.push(target);
+        }
+    } else {
+        targets.retain(|&t| t != target);
+    }
+    st.observations_due = true;
+    Ok(Value::Undefined)
+}
+
 /// `N.observers(kind)`: the current window's live observers of a kind,
 /// in creation order.
 pub(crate) fn n_observers(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
@@ -250,6 +290,34 @@ pub(crate) fn n_intersections(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         out.push(numbers(vm, &v));
     }
     Ok(Value::Object(vm.new_array(out)))
+}
+
+/// `N.beginObservation(nodes)`: the intersection step will measure these
+/// nodes (see [`crate::view::ViewHost::begin_observation`]).
+pub(crate) fn n_begin_observation(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let values = array_values(vm, &c.arg(0), 1 << 24)?;
+    let nodes: Vec<NodeId> = values.iter().filter_map(|v| node_arg(vm, v)).collect();
+    if let (Some(h), Some(d)) = (host(vm), document(vm)) {
+        let env = env(vm);
+        let dom = env.dom.borrow();
+        let nodes: Vec<NodeId> = nodes
+            .into_iter()
+            .filter(|&n| dom.contains(n) && dom.is_connected(n) && in_page(&env, &dom, n, d))
+            .collect();
+        if !nodes.is_empty() {
+            let _forced = rustomium_base::trace::forced_by(|| "IntersectionObserver".into());
+            h.begin_observation(&dom, d, &nodes);
+        }
+    }
+    Ok(Value::Undefined)
+}
+
+/// `N.endObservation()`.
+pub(crate) fn n_end_observation(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+    if let Some(h) = host(vm) {
+        h.end_observation();
+    }
+    Ok(Value::Undefined)
 }
 
 /// `N.boxSizes(targets)`: per target `null` (not rendered) or `[borderW,
