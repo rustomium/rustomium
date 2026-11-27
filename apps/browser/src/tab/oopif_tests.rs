@@ -1,0 +1,396 @@
+//! Out-of-process iframes end to end (docs/design-oopif.md): a tab on one
+//! site (`127.0.0.1`) embedding a frame of another (`localhost`), both
+//! served by a small local HTTP server; renderers run on threads.
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use rustomium_gfx::{DisplayItem, DisplayList};
+use rustomium_net::{NetClient, NetConfig, SiteLock};
+use rustomium_renderer::protocol::CrossMessage;
+use rustomium_renderer::{ClickModifiers, FromRenderer, MouseButton, RendererOptions, Viewport};
+
+use super::{NavAction, Tab, TabUpdate};
+
+/// Requests seen by the server: (host header, path, origin header).
+type Log = Arc<Mutex<Vec<(String, String, String)>>>;
+
+const TOP: &str = r#"<!doctype html><title>top</title>
+<style>body{margin:0} iframe{display:block;border:0;width:200px;height:100px;margin:50px 0 0 30px}</style>
+<p id=out>-</p>
+<iframe id=f name=kid src="http://localhost:PORT/child.html"></iframe>
+<script>
+  const f = document.getElementById('f');
+  const notes = [];
+  const note = (s) => { notes.push(s); document.title = notes.join(' | '); };
+  // The embedder cannot reach into the cross-site frame.
+  let reach;
+  try { reach = f.contentWindow.document ? 'readable' : 'none'; } catch (e) { reach = e.name; }
+  note('doc ' + reach + ' ' + (f.contentDocument === null));
+  window.addEventListener('message', (e) => {
+    note('msg ' + e.data + ' from ' + e.origin + ' ' + (e.source === f.contentWindow));
+    if (e.data === 'ready') {
+      const ch = new MessageChannel();
+      ch.port1.onmessage = (m) => note('port ' + m.data);
+      f.contentWindow.postMessage('ping', 'http://localhost:PORT', [ch.port2]);
+    }
+    if (e.data === 'clicked') document.body.removeChild(f);
+  });
+  f.addEventListener('load', () => note('load'));
+</script>"#;
+
+const CHILD: &str = r#"<!doctype html><title>child</title>
+<style>html,body{margin:0;height:100%;background:rgb(255,0,0)}</style>
+<script>
+  const info = [window.parent !== window, window.top === window.parent, window.name,
+    window.frameElement === null, parent.frames.kid === window];
+  fetch('/data').then((r) => r.text()).then((t) => {
+    parent.postMessage('ready', '*');
+    window.addEventListener('message', (e) => {
+      const p = e.ports[0];
+      p.postMessage(e.data + ' ' + e.origin + ' ' + t + ' ' + info.join(','));
+    });
+  }, (e) => parent.postMessage('fetch failed ' + e, '*'));
+  document.addEventListener('click', () => parent.postMessage('clicked', '*'));
+</script>"#;
+
+fn respond(stream: &mut TcpStream, ct: &str, body: &str) {
+    let out = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(out.as_bytes());
+}
+
+fn serve(listener: TcpListener, port: u16, log: Log) {
+    for stream in listener.incoming() {
+        let Ok(mut stream) = stream else { continue };
+        let log = log.clone();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut line = String::new();
+            if reader.read_line(&mut line).is_err() {
+                return;
+            }
+            let path = line.split_whitespace().nth(1).unwrap_or("").to_owned();
+            let (mut host, mut origin) = (String::new(), String::new());
+            loop {
+                let mut h = String::new();
+                if reader.read_line(&mut h).is_err() || h.trim().is_empty() {
+                    break;
+                }
+                let (k, v) = h.split_once(':').unwrap_or((&h, ""));
+                match k.trim().to_ascii_lowercase().as_str() {
+                    "host" => host = v.trim().to_owned(),
+                    "origin" => origin = v.trim().to_owned(),
+                    _ => {}
+                }
+            }
+            log.lock()
+                .unwrap()
+                .push((host.clone(), path.clone(), origin));
+            let p = port.to_string();
+            match path.as_str() {
+                "/top.html" => respond(&mut stream, "text/html", &TOP.replace("PORT", &p)),
+                "/child.html" => respond(&mut stream, "text/html", CHILD),
+                "/data" => respond(&mut stream, "text/plain", "same-origin-ok"),
+                _ => respond(&mut stream, "text/plain", ""),
+            }
+        });
+    }
+}
+
+fn server() -> (u16, Log) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().unwrap().port();
+    let log: Log = Arc::default();
+    let l = log.clone();
+    std::thread::spawn(move || serve(listener, port, l));
+    (port, log)
+}
+
+fn tab() -> Tab {
+    let net = NetClient::launch_in_process(NetConfig::default()).unwrap();
+    let options = RendererOptions {
+        system_fonts: false,
+        ..RendererOptions::default()
+    };
+    let viewport = Viewport {
+        width: 400.0,
+        height: 300.0,
+        scale: 1.0,
+        dark: false,
+    };
+    Tab::new(1, net, None, options, viewport)
+}
+
+/// Polls `tab` until `done` holds for the title, at most `secs` seconds.
+fn pump_until(tab: &mut Tab, secs: u64, mut done: impl FnMut(&str, &Tab) -> bool) -> String {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    let mut title = String::new();
+    while Instant::now() < deadline {
+        for u in tab.poll() {
+            if let TabUpdate::Title(t) = u {
+                title = t;
+            }
+        }
+        if done(&title, tab) {
+            return title;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    title
+}
+
+fn has_placeholder(list: &DisplayList) -> bool {
+    !list.remote_frames().is_empty()
+}
+
+/// Whether `list` (nested lists included) fills something pure red.
+fn has_red(list: &DisplayList) -> bool {
+    list.items().iter().any(|i| match i {
+        DisplayItem::Fill {
+            brush: rustomium_gfx::Brush::Solid(c),
+            ..
+        } => c.r == 255 && c.g == 0 && c.b == 0 && c.a == 255,
+        DisplayItem::List(l) => has_red(l),
+        _ => false,
+    })
+}
+
+/// A cross-site frame runs in its own renderer locked to its site: it
+/// renders inside the page's picture, makes same-origin requests, talks to
+/// the page with postMessage (a MessagePort included), takes input, and
+/// goes away with its element. The page cannot read its document.
+#[test]
+fn cross_site_frame_runs_in_its_own_process() {
+    let (port, log) = server();
+    let mut tab = tab();
+    tab.navigate(
+        &format!("http://127.0.0.1:{port}/top.html"),
+        NavAction::Push,
+        0.0,
+    );
+    let title = pump_until(&mut tab, 30, |t, _| t.contains("port "));
+    assert!(title.contains("doc SecurityError true"), "{title}");
+    assert!(
+        title.contains("msg ready from http://localhost:"),
+        "the frame's message has its origin and source: {title}"
+    );
+    assert!(
+        title.contains(" true"),
+        "e.source is the frame's WindowProxy: {title}"
+    );
+    assert!(
+        title.contains("port ping http://127.0.0.1:"),
+        "the frame answers through the transferred port: {title}"
+    );
+    assert!(
+        title.contains("same-origin-ok true,true,kid,true,true"),
+        "same-origin fetch, parent/top/name/frameElement/frames[name]: {title}"
+    );
+    // Its same-origin request was same-origin: no `null` origin.
+    let data = log
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(_, p, _)| p == "/data")
+        .cloned()
+        .expect("the frame fetched /data");
+    assert!(data.0.starts_with("localhost:"), "{data:?}");
+    assert_ne!(data.2, "null", "{data:?}");
+    // One frame process, locked to the frame's site.
+    assert_eq!(tab.frame_count(), 1);
+    let lock = tab.frames[0]
+        .renderer
+        .as_ref()
+        .and_then(|r| r.site_lock().cloned());
+    assert_eq!(lock, Some(SiteLock::Site("http://localhost".into())));
+    assert_ne!(
+        tab.frames[0].renderer.as_ref().map(|r| r.id()),
+        tab.renderer.as_ref().map(|r| r.id())
+    );
+    // Its picture is spliced into the page's at the iframe's content box.
+    pump_until(&mut tab, 20, |_, t| {
+        t.last_frame.as_ref().is_some_and(|f| has_red(&f.list)) && !t.placements.is_empty()
+    });
+    let frame = tab.last_frame.clone().expect("a frame");
+    assert!(!has_placeholder(&frame.list));
+    assert!(
+        has_red(&frame.list),
+        "the child's background is in the page's picture"
+    );
+    let p = tab.placements[0].1;
+    assert_eq!(p.size, (200.0, 100.0));
+    assert!(title.contains("load"), "the iframe fired load: {title}");
+    // A click inside the frame reaches the frame (which tells the page,
+    // which removes it): the frame process ends.
+    let (cx, cy) = (p.visible.x0 + 50.0, p.visible.y0 + 50.0);
+    tab.mouse_button(
+        true,
+        cx,
+        cy,
+        MouseButton::Primary,
+        ClickModifiers::default(),
+    );
+    tab.mouse_button(
+        false,
+        cx,
+        cy,
+        MouseButton::Primary,
+        ClickModifiers::default(),
+    );
+    tab.click(cx, cy, MouseButton::Primary, ClickModifiers::default());
+    let title = pump_until(&mut tab, 20, |_, t| t.frame_count() == 0);
+    assert!(title.contains("msg clicked"), "{title}");
+    assert_eq!(tab.frame_count(), 0, "the removed frame's process ended");
+    tab.close();
+}
+
+const CRASH_TOP: &str = r#"<!doctype html><title>top</title>
+<style>body{margin:0} iframe{border:0;width:120px;height:80px}</style>
+<iframe src="http://localhost:PORT/child.html"></iframe>"#;
+
+/// A frame renderer that crashes leaves a sad frame; the page keeps its
+/// renderer. Frame renderers that lie about the windows or origins they
+/// act for are terminated.
+#[test]
+fn crashed_and_lying_frames_end_alone() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            loop {
+                let mut h = String::new();
+                if reader.read_line(&mut h).is_err() || h.trim().is_empty() {
+                    break;
+                }
+            }
+            if line.contains("/top.html") {
+                respond(
+                    &mut stream,
+                    "text/html",
+                    &CRASH_TOP.replace("PORT", &port.to_string()),
+                );
+            } else {
+                respond(&mut stream, "text/html", CHILD);
+            }
+        }
+    });
+    let mut tab = tab();
+    tab.navigate(
+        &format!("http://127.0.0.1:{port}/top.html"),
+        NavAction::Push,
+        0.0,
+    );
+    pump_until(&mut tab, 30, |_, t| {
+        t.frame_count() == 1 && t.last_frame.as_ref().is_some_and(|f| has_red(&f.list))
+    });
+    assert_eq!(tab.frame_count(), 1);
+    let main = tab.renderer.as_ref().map(|r| r.id());
+    let child = tab.frames[0].renderer.as_ref().unwrap().id();
+    let window = tab.frames[0].node.window;
+
+    // A window message claiming the page's origin: terminated.
+    let mut out = Vec::new();
+    let lie = FromRenderer::FrameMessage(CrossMessage {
+        target: tab.top_window(),
+        source: window,
+        source_origin: format!("http://127.0.0.1:{port}"),
+        target_origin: "*".into(),
+        payload: Vec::new(),
+        links: Vec::new(),
+    });
+    assert!(tab.frame_request(child, lie, &mut out).is_err());
+    // Creating a frame with an id outside its range, or for a parent that
+    // is not its own: terminated.
+    let forged = FromRenderer::CreateRemoteFrame {
+        frame: main.unwrap() << 32 | 77,
+        parent: window,
+        url: "http://example.test/".into(),
+        name: String::new(),
+        sandbox: None,
+    };
+    assert!(tab.frame_request(child, forged, &mut out).is_err());
+    let foreign_parent = FromRenderer::CreateRemoteFrame {
+        frame: child << 32 | 5,
+        parent: main.unwrap() << 32,
+        url: "http://example.test/".into(),
+        name: String::new(),
+        sandbox: None,
+    };
+    assert!(tab.frame_request(child, foreign_parent, &mut out).is_err());
+    // Messages it may send pass.
+    let ok = FromRenderer::FrameMessage(CrossMessage {
+        target: tab.top_window(),
+        source: window,
+        source_origin: format!("http://localhost:{port}"),
+        target_origin: "*".into(),
+        payload: Vec::new(),
+        links: Vec::new(),
+    });
+    assert!(tab.frame_request(child, ok, &mut out).is_ok());
+
+    // The frame's renderer crashes: a sad frame, the page lives on.
+    tab.frames[0].renderer.as_ref().unwrap().terminate();
+    pump_until(&mut tab, 10, |_, t| {
+        t.frames.first().is_some_and(|f| f.renderer.is_none())
+    });
+    assert!(tab.frames[0].renderer.is_none());
+    assert_eq!(tab.renderer.as_ref().map(|r| r.id()), main, "no sad tab");
+    let frame = tab.last_frame.clone().expect("a frame");
+    assert!(!has_red(&frame.list), "the frame's picture is gone");
+    assert!(
+        !has_placeholder(&frame.list),
+        "the sad frame is drawn instead"
+    );
+    tab.close();
+}
+
+const SAME_SITE_TOP: &str = r#"<!doctype html><title>top</title>
+<iframe id=f src="/inner.html"></iframe>
+<script>
+  f.onload = () => { document.title = 'inner ' + f.contentDocument.body.textContent; };
+</script>"#;
+
+/// Same-site frames stay in the page's renderer (direct access works).
+#[test]
+fn same_site_frames_stay_in_process() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            loop {
+                let mut h = String::new();
+                if reader.read_line(&mut h).is_err() || h.trim().is_empty() {
+                    break;
+                }
+            }
+            if line.contains("/top.html") {
+                respond(&mut stream, "text/html", SAME_SITE_TOP);
+            } else {
+                respond(&mut stream, "text/html", "<p>same-site</p>");
+            }
+        }
+    });
+    let mut tab = tab();
+    tab.navigate(
+        &format!("http://127.0.0.1:{port}/top.html"),
+        NavAction::Push,
+        0.0,
+    );
+    let title = pump_until(&mut tab, 30, |t, _| t.starts_with("inner"));
+    assert_eq!(title, "inner same-site");
+    assert_eq!(tab.frame_count(), 0);
+    tab.close();
+}

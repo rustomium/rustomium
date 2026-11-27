@@ -7,6 +7,27 @@ libraries have their own changelogs and versions.
 
 ### Added
 
+- **Out-of-process iframes** (site isolation for frames, D-26): a cross-site
+  `<iframe>` now runs in its own sandboxed renderer process, locked to the frame's own
+  site, instead of in the page's renderer. Its requests carry its own origin again, so
+  same-origin XHR, `fetch()` and `same-origin` workers work in embedded frames
+  (Google reCAPTCHA on any site, YouTube embeds), while it stays a third party of the
+  page: its cookies stay blocked and its storage, HTTP cache entries, broadcast
+  channels and shared workers are partitioned by the top-level site. The page paints a
+  placeholder that the browser fills with the frame's picture, so clipping,
+  transforms, opacity, sticky headers and page scrolling apply as before; the browser
+  routes pointer, wheel (scrolling the frame, then the page at its end) and keyboard
+  input to the frame under the pointer or with the focus, sizes the frame to its box,
+  forwards its cursor and link status, and relays `postMessage` between processes
+  (structured clone, `MessagePort`s included) with `parent`, `top`, `frames[i]`,
+  `frames[name]`, `length` and `location` of remote windows working as for cross-origin
+  frames. A crashed frame shows a sad frame in its box, not a sad tab; frame processes
+  are listed in `rustomium://tasks` ("Subframe: site") and can be ended there. Same-site,
+  `srcdoc`, `about:blank` and `data:` frames stay in the page's process. At most 16
+  frame processes per tab and 48 in all (beyond, frames stay in-process as before);
+  `RUSTOMIUM_OOPIF=0` turns the feature off. Not yet: frames as DevTools targets,
+  Tab-key focus across processes, find in page inside frames, session history for frame
+  navigations, permission prompts from frames (denied).
 - **`position: sticky`**: sticky boxes now stick. A sticky box stays inside its
   nearest scroll container's scrollport (the viewport for the page; an `overflow`
   box's padding box less its padding), inset by `top`/`right`/`bottom`/`left`, and

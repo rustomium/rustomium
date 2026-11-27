@@ -591,6 +591,12 @@ impl App {
                     TabUpdate::ScrollTo(x, y) => {
                         state.shell.scroll_page_to(id, Vec2::new(x, y), false);
                     }
+                    TabUpdate::ScrollBy(dx, dy) => {
+                        let at = state.shell.page_scroll(id);
+                        state
+                            .shell
+                            .scroll_page_to(id, Vec2::new(at.x + dx, at.y + dy), true);
+                    }
                     TabUpdate::Hover(link) => {
                         if let Some(a) = self.automation.as_mut() {
                             a.hovered(id, link.as_deref());

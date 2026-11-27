@@ -73,6 +73,11 @@ type SharedKey = (String, String, String, String);
 #[derive(Default)]
 pub(crate) struct Broker {
     peers: HashMap<u64, Peer>,
+    /// The top-level site of renderers that run out-of-process iframes of
+    /// another site (D-26): their broadcasts and shared workers are keyed
+    /// by it too (storage partitioning), so a frame never talks to the
+    /// frame site's own tabs.
+    partitions: HashMap<u64, String>,
     /// (renderer, its link id) → (other renderer, its link id).
     links: HashMap<(u64, u64), (u64, u64)>,
     hosts: HashMap<SharedKey, u64>,
@@ -134,10 +139,16 @@ impl Broker {
         deliver: impl FnOnce() -> Deliver,
         request: BrokerRequest,
     ) -> Result<(), String> {
-        let site = match lock {
+        let real = match lock {
             Some(SiteLock::Site(s)) => s.clone(),
             // Only site-locked renderers are told about the broker.
             _ => return Err("broker message from a renderer without a site lock".into()),
+        };
+        // Peers and shared workers are keyed by the partition; origins are
+        // checked against the lock.
+        let site = match self.partitions.get(&from) {
+            Some(top) => format!("{real}^{top}"),
+            None => real.clone(),
         };
         self.peers.entry(from).or_insert_with(|| Peer {
             deliver: deliver(),
@@ -147,7 +158,7 @@ impl Broker {
         });
         match request {
             BrokerRequest::Subscribe { origin, name } => {
-                Self::check_origin(&site, &origin)?;
+                Self::check_origin(&real, &origin)?;
                 let peer = self.peers.get_mut(&from).ok_or("unknown renderer")?;
                 if peer.subscriptions.len() >= MAX_SUBSCRIPTIONS {
                     return Err("too many broadcast channels".into());
@@ -155,7 +166,7 @@ impl Broker {
                 peer.subscriptions.insert((origin, name));
             }
             BrokerRequest::Unsubscribe { origin, name } => {
-                Self::check_origin(&site, &origin)?;
+                Self::check_origin(&real, &origin)?;
                 if let Some(p) = self.peers.get_mut(&from) {
                     p.subscriptions.remove(&(origin, name));
                 }
@@ -165,7 +176,7 @@ impl Broker {
                 name,
                 payload,
             } => {
-                Self::check_origin(&site, &origin)?;
+                Self::check_origin(&real, &origin)?;
                 let key = (origin, name);
                 if !self
                     .peers
@@ -192,7 +203,7 @@ impl Broker {
                 credentials,
                 link,
             } => {
-                Self::check_origin(&site, &origin)?;
+                Self::check_origin(&real, &origin)?;
                 let same_origin = rustomium_url::Url::parse(&url)
                     .is_ok_and(|u| u.origin().ascii_serialization() == origin);
                 if !same_origin {
@@ -229,7 +240,7 @@ impl Broker {
                 }
             }
             BrokerRequest::SharedHosted { origin, url, name } => {
-                Self::check_origin(&site, &origin)?;
+                Self::check_origin(&real, &origin)?;
                 let alive = |h: &u64| self.peers.contains_key(h);
                 let key = (site, origin, url, name);
                 if !self.hosts.get(&key).is_some_and(alive) {
@@ -237,7 +248,7 @@ impl Broker {
                 }
             }
             BrokerRequest::SharedGone { origin, url, name } => {
-                Self::check_origin(&site, &origin)?;
+                Self::check_origin(&real, &origin)?;
                 let key = (site, origin, url, name);
                 if self.hosts.get(&key) == Some(&from) {
                     self.hosts.remove(&key);
@@ -288,9 +299,56 @@ impl Broker {
         Ok(())
     }
 
+    /// Registers renderer `id` (so that window messages from other
+    /// processes can hand it message ports) with its event sink.
+    fn ensure_peer(&mut self, id: u64, site: String, deliver: impl FnOnce() -> Deliver) {
+        let site = match self.partitions.get(&id) {
+            Some(top) => format!("{site}^{top}"),
+            None => site,
+        };
+        self.peers.entry(id).or_insert_with(|| Peer {
+            deliver: deliver(),
+            site,
+            subscriptions: HashSet::new(),
+            used: HashSet::new(),
+        });
+    }
+
+    /// Entangles the message ports a window message from renderer `from`
+    /// transfers to renderer `to` (out-of-process iframes): `links` are
+    /// the sender's new link ids; returns the receiver's. `Err`: the
+    /// sender reused or forged a link id (terminate it). If the receiver
+    /// is not registered, the sender's ports are closed and nothing is
+    /// returned.
+    fn entangle(&mut self, from: u64, links: &[u64], to: u64) -> Result<Vec<u64>, String> {
+        // A renderer without a broker (`file:` and opaque documents): its
+        // ports cannot travel (they stay closed on its side).
+        if !self.peers.contains_key(&from) {
+            return Ok(Vec::new());
+        }
+        for l in links {
+            self.introduce(from, *l)?;
+        }
+        if !self.peers.contains_key(&to) {
+            for l in links {
+                self.send(from, BrokerEvent::LinkClose { link: *l });
+            }
+            return Ok(Vec::new());
+        }
+        let mut theirs = Vec::with_capacity(links.len());
+        for &l in links {
+            let t = self.new_link();
+            self.links.insert((from, l), (to, t));
+            self.links.insert((to, t), (from, l));
+            theirs.push(t);
+        }
+        Ok(theirs)
+    }
+
     /// A renderer exited or was retired: its links close and it hosts
     /// nothing any more.
     pub(crate) fn renderer_gone(&mut self, id: u64) {
+        self.partitions.remove(&id);
         if self.peers.remove(&id).is_none() {
             return;
         }
@@ -347,6 +405,49 @@ pub(crate) fn from_renderer(
     })
 }
 
+fn sink_for(renderer: &rustomium_renderer::RendererHandle) -> impl FnOnce() -> Deliver + use<> {
+    let sender = renderer.sender();
+    move || {
+        let sender = std::sync::Mutex::new(sender);
+        Box::new(move |event| {
+            let _ = sender
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .send(rustomium_renderer::ToRenderer::Broker(event));
+        })
+    }
+}
+
+/// Registers a renderer that takes part in out-of-process iframes (window
+/// messages may hand it message ports); `top_level` is the tab's
+/// top-level site for a frame renderer of another site (its partition).
+pub(crate) fn register_frame_renderer(
+    renderer: &rustomium_renderer::RendererHandle,
+    top_level: Option<&SiteLock>,
+) {
+    let Some(SiteLock::Site(site)) = renderer.site_lock().cloned() else {
+        return;
+    };
+    let id = renderer.id();
+    let deliver = sink_for(renderer);
+    with_broker(|b| {
+        if let Some(SiteLock::Site(top)) = top_level
+            && *top != site
+        {
+            b.partitions.insert(id, top.clone());
+        }
+        b.ensure_peer(id, site, deliver);
+    });
+}
+
+/// Entangles the ports of a window message (see [`Broker::entangle`]).
+pub(crate) fn entangle(from: u64, links: &[u64], to: u64) -> Result<Vec<u64>, String> {
+    if links.is_empty() {
+        return Ok(Vec::new());
+    }
+    with_broker(|b| b.entangle(from, links, to))
+}
+
 /// The renderer `id` is gone.
 pub(crate) fn renderer_gone(id: u64) {
     with_broker(|b| b.renderer_gone(id));
@@ -382,6 +483,69 @@ mod tests {
 
     fn take(inbox: &Inbox) -> Vec<BrokerEvent> {
         std::mem::take(&mut *inbox.lock().unwrap())
+    }
+
+    /// Out-of-process iframes: a frame renderer of c.test inside a page of
+    /// a.test is partitioned (it never hears c.test's own tabs), and the
+    /// ports a window message transfers are entangled across sites.
+    #[test]
+    fn frame_renderers_are_partitioned_and_ports_cross_sites() {
+        let mut b = Broker::default();
+        let (top, frame, tab) = (Inbox::default(), Inbox::default(), Inbox::default());
+        let lock_a = site("https://a.test");
+        let lock_c = site("https://c.test");
+        b.partitions.insert(2, "https://a.test".into());
+        b.ensure_peer(1, "https://a.test".into(), sink(&top));
+        b.ensure_peer(2, "https://c.test".into(), sink(&frame));
+        let sub = |o: &str| BrokerRequest::Subscribe {
+            origin: o.into(),
+            name: "ch".into(),
+        };
+        b.handle(2, Some(&lock_c), sink(&frame), sub("https://c.test"))
+            .unwrap();
+        b.handle(3, Some(&lock_c), sink(&tab), sub("https://c.test"))
+            .unwrap();
+        b.handle(
+            3,
+            Some(&lock_c),
+            sink(&tab),
+            BrokerRequest::Broadcast {
+                origin: "https://c.test".into(),
+                name: "ch".into(),
+                payload: vec![1],
+            },
+        )
+        .unwrap();
+        assert!(
+            take(&frame).is_empty(),
+            "the partitioned frame hears nothing"
+        );
+        // A port from the page to the frame: a link the frame can post on.
+        let theirs = b.entangle(1, &[5], 2).unwrap();
+        assert_eq!(theirs.len(), 1);
+        b.handle(
+            2,
+            Some(&lock_c),
+            sink(&frame),
+            BrokerRequest::LinkPost {
+                link: theirs[0],
+                payload: vec![9],
+                links: vec![],
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            take(&top).as_slice(),
+            [BrokerEvent::LinkPost { link: 5, .. }]
+        ));
+        // Reusing a link id is a violation; an unknown receiver closes it.
+        assert!(b.entangle(1, &[5], 2).is_err());
+        assert!(b.entangle(1, &[6], 99).unwrap().is_empty());
+        assert!(matches!(
+            take(&top).as_slice(),
+            [BrokerEvent::LinkClose { link: 6 }]
+        ));
+        let _ = lock_a;
     }
 
     #[test]

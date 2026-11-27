@@ -14,6 +14,10 @@ use rustomium_renderer::protocol::{DevToolsOut, EditCommand, EmbedderSettings};
 
 use crate::history::History;
 
+mod frames;
+#[cfg(test)]
+mod oopif_tests;
+
 /// What a navigation does to the session history when it commits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NavAction {
@@ -44,6 +48,9 @@ pub(crate) enum TabUpdate {
     Frame(Arc<Frame>),
     /// Scroll to this offset (fragment, restored position, new document).
     ScrollTo(f32, f32),
+    /// Scroll the page by this much (wheel input an out-of-process iframe
+    /// at its scroll end did not use: scroll chaining).
+    ScrollBy(f32, f32),
     /// The hovered link changed.
     Hover(Option<String>),
     /// A page script has been running for long (`true`; show the "page is
@@ -243,6 +250,21 @@ pub(crate) struct Tab {
     /// The tab shows the built-in developer tools: its renderers get the
     /// host bridge, and it only ever shows `rustomium://devtools`.
     frontend: bool,
+    /// Out-of-process iframes (see `tab/frames.rs`).
+    frames: Vec<frames::ChildFrame>,
+    /// Where they landed in the last composed picture.
+    placements: Vec<(u64, crate::frame_tree::Placement)>,
+    /// The main renderer's last picture (before frames are spliced in).
+    main_frame: Option<Arc<Frame>>,
+    /// The video players of the main renderer's last picture.
+    video_players_main: Vec<u64>,
+    /// The frame (window id) under the pointer, with the keyboard focus,
+    /// and holding the pointer while a button is down.
+    hovered_frame: Option<u64>,
+    focused_frame: Option<u64>,
+    captured_frame: Option<u64>,
+    /// A new composed picture is due (see `Tab::compose_now`).
+    compose_pending: bool,
 }
 
 impl std::fmt::Debug for Tab {
@@ -330,6 +352,14 @@ impl Tab {
             last_frame: None,
             devtools: Vec::new(),
             frontend: false,
+            frames: Vec::new(),
+            placements: Vec::new(),
+            main_frame: None,
+            video_players_main: Vec::new(),
+            hovered_frame: None,
+            focused_frame: None,
+            captured_frame: None,
+            compose_pending: false,
         };
         // The renderer starts with the first navigation, locked to its site.
         tab
@@ -376,6 +406,9 @@ impl Tab {
             };
         }
         if self.renderer.is_none() {
+            // Frames of the previous renderer's document go with it.
+            self.retire_all_frames();
+            self.main_frame = None;
             match crate::process::spawn_tab_renderer(
                 &self.net,
                 lock,
@@ -397,6 +430,8 @@ impl Tab {
                     if let Some(m) = crate::broadcast::connect_message(r.site_lock()) {
                         r.send(m);
                     }
+                    // Cross-site frames in their own processes.
+                    self.setup_main_renderer(&r);
                     r.send(ToRenderer::Resize(self.viewport));
                     if self.hidden {
                         r.send(ToRenderer::SetHidden(true));
@@ -434,6 +469,7 @@ impl Tab {
         if self.hidden != hidden {
             self.hidden = hidden;
             self.send(ToRenderer::SetHidden(hidden));
+            self.frames_hidden(hidden);
         }
     }
 
@@ -558,6 +594,7 @@ impl Tab {
         if let Some(r) = self.renderer.take() {
             retire(r);
         }
+        self.retire_all_frames();
         self.loading = false;
         self.pending = None;
     }
@@ -642,6 +679,9 @@ impl Tab {
 
     /// The pointer moved over the page (document coordinates).
     pub(crate) fn pointer(&mut self, pos: Option<(f32, f32)>) {
+        if self.route_pointer(pos) {
+            return;
+        }
         self.send(ToRenderer::PointerMove(pos));
     }
 
@@ -684,6 +724,9 @@ impl Tab {
     /// A click on the page.
     pub(crate) fn click(&mut self, x: f32, y: f32, button: MouseButton, modifiers: ClickModifiers) {
         self.last_input = Some(Instant::now());
+        if self.route_click(x, y, button, modifiers) {
+            return;
+        }
         self.send(ToRenderer::Click {
             x,
             y,
@@ -703,6 +746,9 @@ impl Tab {
     ) {
         if down {
             self.last_input = Some(Instant::now());
+        }
+        if self.route_button(down, x, y, button, modifiers) {
+            return;
         }
         self.send(ToRenderer::MouseButton {
             down,
@@ -727,14 +773,18 @@ impl Tab {
         if down && key != "Escape" {
             self.last_input = Some(Instant::now());
         }
-        self.send(ToRenderer::Key {
+        let msg = ToRenderer::Key {
             down,
             key,
             code,
             text,
             modifiers,
             repeat,
-        });
+        };
+        if self.route_focused(&msg) {
+            return;
+        }
+        self.send(msg);
     }
 
     /// Sends `msg` only if a renderer is running (no renderer is started
@@ -761,7 +811,11 @@ impl Tab {
 
     /// An editing command (copy, cut, paste, select all).
     pub(crate) fn edit(&mut self, cmd: EditCommand) {
-        self.send_existing(ToRenderer::Edit(cmd));
+        let msg = ToRenderer::Edit(cmd);
+        if self.route_focused(&msg) {
+            return;
+        }
+        self.send_existing(msg);
     }
 
     /// The answer to a clipboard read request.
@@ -771,6 +825,9 @@ impl Tab {
 
     /// Wheel scrolling over the page.
     pub(crate) fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32, modifiers: ClickModifiers) {
+        if self.route_wheel(x, y, dx, dy, modifiers) {
+            return;
+        }
         self.send(ToRenderer::Wheel {
             x,
             y,
@@ -785,6 +842,7 @@ impl Tab {
         if (x, y) != self.last_scroll {
             self.last_scroll = (x, y);
             self.send(ToRenderer::Scroll { x, y });
+            self.update_frame_visibility();
         }
     }
 
@@ -813,6 +871,8 @@ impl Tab {
                             reason.is_some_and(|r| r.starts_with(rustomium_ipc::OUT_OF_MEMORY));
                     }
                     self.loading = false;
+                    self.retire_all_frames();
+                    self.main_frame = None;
                     self.devtools_event(rustomium_devtools::TabEvent::RendererGone {
                         crashed: true,
                     });
@@ -824,11 +884,31 @@ impl Tab {
             self.probe.heard = Some(Instant::now());
             self.message(msg, &mut out);
         }
+        self.poll_frames(&mut out);
+        if self.compose_pending {
+            self.compose_now(&mut out);
+        }
         self.probe(&mut out);
         out
     }
 
     fn message(&mut self, msg: FromRenderer, out: &mut Vec<TabUpdate>) {
+        // Out-of-process iframes (tab/frames.rs).
+        let Some(main) = self.renderer.as_ref().map(RendererHandle::id) else {
+            return;
+        };
+        let msg = match self.frame_request(main, msg, out) {
+            Ok(Some(m)) => m,
+            Ok(None) => return,
+            Err(reason) => {
+                self.kill_renderer(&reason);
+                out.push(TabUpdate::Loading(false));
+                out.push(TabUpdate::Crashed {
+                    out_of_memory: false,
+                });
+                return;
+            }
+        };
         match msg {
             FromRenderer::Committed { id, url, error } => {
                 let Some((pid, action, _)) = self.pending.clone() else {
@@ -874,6 +954,8 @@ impl Tab {
                     }
                 });
                 if !same_doc {
+                    // The previous document's frames are gone.
+                    self.retire_all_frames();
                     self.reset_scroll_for = Some(id);
                     self.title.clear();
                     out.push(TabUpdate::Title(url.clone()));
@@ -933,6 +1015,13 @@ impl Tab {
             }
             // Consumed by the renderer handle (renderer processes).
             FromRenderer::Frame(_) => {}
+            // A frame of the page renders in its own process; these come
+            // from frame renderers (tab/frames.rs).
+            FromRenderer::WheelUnhandled { .. } => {}
+            FromRenderer::CreateRemoteFrame { .. }
+            | FromRenderer::NavigateWindow { .. }
+            | FromRenderer::RemoteFrameDetached { .. }
+            | FromRenderer::FrameMessage(_) => {}
             FromRenderer::FrameReady { .. } => {
                 let Some(frame) = self.renderer.as_ref().and_then(|r| r.frames().take()) else {
                     return;
@@ -942,7 +1031,7 @@ impl Tab {
                 };
                 // Video items may only name this renderer's players.
                 match crate::video::check_list(renderer.id(), &frame.list) {
-                    Ok(players) => self.video_players = players,
+                    Ok(players) => self.video_players_main = players,
                     Err(e) => {
                         eprintln!("rustomium: renderer terminated: {e}");
                         renderer.terminate();
@@ -954,9 +1043,10 @@ impl Tab {
                     out.push(TabUpdate::ScrollTo(0.0, 0.0));
                 }
                 self.frames_presented += 1;
-                self.last_frame = Some(frame.clone());
+                self.main_frame = Some(frame);
                 self.devtools_event(rustomium_devtools::TabEvent::Frame);
-                out.push(TabUpdate::Frame(frame));
+                // Frames are spliced in (and the window gets the result).
+                self.recompose(out);
             }
             FromRenderer::ScrollTo { x, y } => out.push(TabUpdate::ScrollTo(x, y)),
             FromRenderer::Hover(link) => out.push(TabUpdate::Hover(link)),
@@ -1293,6 +1383,7 @@ impl Tab {
     /// [`Tab::poll`]).
     pub(crate) fn request_task_stats(&mut self) {
         self.send_existing(ToRenderer::TaskStats);
+        self.request_frame_stats();
     }
 
     /// Replaces the content of element `element` of the page, if the tab
@@ -1325,6 +1416,7 @@ impl Tab {
 
     /// Shuts the renderer down without blocking the caller.
     pub(crate) fn close(mut self) {
+        self.retire_all_frames();
         if let Some(r) = self.renderer.take() {
             retire(r);
         }

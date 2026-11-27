@@ -225,6 +225,41 @@ pub(crate) fn spawn_tab_renderer(
     }
 }
 
+/// Starts the renderer of an out-of-process iframe of tab `session`:
+/// locked to `lock` and bound to the tab's top-level site `top_level`
+/// (docs/design-oopif.md).
+pub(crate) fn spawn_frame_renderer(
+    net: &NetClient,
+    lock: SiteLock,
+    top_level: SiteLock,
+    options: RendererOptions,
+    waker: Option<Waker>,
+    session: u64,
+) -> Result<RendererHandle, LaunchError> {
+    let storage = crate::profile::storage();
+    let storage = storage.as_ref().map(|s| (s, session));
+    match model() {
+        Model::SingleProcess => rustomium_renderer::spawn_frame_renderer(
+            &ThreadLauncher::default(),
+            net,
+            storage,
+            lock,
+            Some(top_level),
+            options,
+            waker,
+        ),
+        Model::MultiProcess(launcher) => rustomium_renderer::spawn_frame_renderer(
+            &*renderer_launcher(launcher),
+            net,
+            storage,
+            lock,
+            Some(top_level),
+            options,
+            waker,
+        ),
+    }
+}
+
 /// If this process was started as a child (`--process-type=...`), runs it
 /// and returns its exit code. Must run before anything else in `main`: the
 /// sandbox is entered before any thread starts.
