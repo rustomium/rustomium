@@ -394,3 +394,55 @@ fn same_site_frames_stay_in_process() {
     assert_eq!(tab.frame_count(), 0);
     tab.close();
 }
+
+const PORT_TOP: &str = r#"<!doctype html><title>top</title>
+<iframe src="http://localhost:PORT/pchild.html"></iframe>
+<script>
+  addEventListener('message', (e) => {
+    if (e.ports.length) e.ports[0].postMessage('reply to ' + e.data);
+    else document.title = 'final ' + e.data;
+  });
+</script>"#;
+
+const PORT_CHILD: &str = r#"<!doctype html><script>
+  const ch = new MessageChannel();
+  ch.port1.onmessage = (m) => parent.postMessage(m.data, '*');
+  parent.postMessage('hello', 'http://127.0.0.1:PORT', [ch.port2]);
+</script>"#;
+
+/// A frame hands the page a port; the page answers on it (reCAPTCHA's
+/// anchor does this).
+#[test]
+fn frames_can_hand_ports_to_the_page() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            loop {
+                let mut h = String::new();
+                if reader.read_line(&mut h).is_err() || h.trim().is_empty() {
+                    break;
+                }
+            }
+            let p = port.to_string();
+            if line.contains("/top.html") {
+                respond(&mut stream, "text/html", &PORT_TOP.replace("PORT", &p));
+            } else {
+                respond(&mut stream, "text/html", &PORT_CHILD.replace("PORT", &p));
+            }
+        }
+    });
+    let mut tab = tab();
+    tab.navigate(
+        &format!("http://127.0.0.1:{port}/top.html"),
+        NavAction::Push,
+        0.0,
+    );
+    let title = pump_until(&mut tab, 30, |t, _| t.starts_with("final"));
+    assert_eq!(title, "final reply to hello");
+    tab.close();
+}

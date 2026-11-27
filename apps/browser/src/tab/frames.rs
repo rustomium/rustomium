@@ -36,6 +36,13 @@ pub(crate) fn enabled() -> bool {
     *ON.get_or_init(|| std::env::var_os("RUSTOMIUM_OOPIF").is_none_or(|v| v != "0"))
 }
 
+/// Whether `RUSTOMIUM_TRACE_OOPIF` asks for a trace of frame processes,
+/// frame messages and navigations on standard error.
+pub(crate) fn tracing() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("RUSTOMIUM_TRACE_OOPIF").is_some_and(|v| !v.is_empty()))
+}
+
 /// One out-of-process frame of the tab.
 pub(crate) struct ChildFrame {
     pub(crate) node: FrameNode,
@@ -178,6 +185,11 @@ impl Tab {
         name: String,
         sandbox: Option<String>,
     ) -> Result<(), String> {
+        if tracing() {
+            eprintln!(
+                "rustomium oopif: renderer {sender} creates frame {frame:#x} ({name:?}) of {parent:#x}: {url}"
+            );
+        }
         let nodes = self.nodes();
         let sender_root = self.root_of(sender);
         frame_tree::check_create(&nodes, sender, sender_root, frame, parent, &url)?;
@@ -347,6 +359,9 @@ impl Tab {
     /// Ends the process of frame `window` and of the frames inside it, and
     /// forgets them (`keep`: the frame itself stays, without a process).
     fn retire_frames(&mut self, window: u64, keep: bool) {
+        if tracing() {
+            eprintln!("rustomium oopif: frame {window:#x} retired");
+        }
         let nodes = self.nodes();
         let renderer_of = |w: u64| {
             self.frames
@@ -404,6 +419,9 @@ impl Tab {
     /// or the frame navigated itself): in its process if the site stays,
     /// back in its embedder for the embedder's site, else in a new process.
     fn navigate_frame(&mut self, window: u64, url: &str) {
+        if tracing() {
+            eprintln!("rustomium oopif: frame {window:#x} navigates to {url}");
+        }
         if !(url.starts_with("http://") || url.starts_with("https://")) {
             // `data:`/`about:` documents are not cross-site: the embedder
             // takes the frame back.
@@ -495,6 +513,17 @@ impl Tab {
 
     /// A window message between renderers. `Err`: the sender lied.
     fn route_message(&mut self, sender: u64, m: CrossMessage) -> Result<(), String> {
+        if tracing() {
+            eprintln!(
+                "rustomium oopif: message {:#x} ({}) -> {:#x} (target origin {}, {} bytes, {} ports)",
+                m.source,
+                m.source_origin,
+                m.target,
+                m.target_origin,
+                m.payload.len(),
+                m.links.len()
+            );
+        }
         let owns_source =
             frame_tree::range_owner(m.source) == sender || self.root_of(sender) == Some(m.source);
         if !owns_source {
@@ -522,7 +551,20 @@ impl Tab {
             crate::broadcast::entangle(sender, &m.links, u64::MAX)?;
             return Ok(());
         };
+        let sent = m.links.clone();
         let links = crate::broadcast::entangle(sender, &m.links, target)?;
+        if !links.is_empty() {
+            // The sender's ports may carry messages now (they waited for
+            // their links to exist, see `Cluster::export_ports`).
+            for link in sent {
+                self.send_to(
+                    sender,
+                    ToRenderer::Broker(
+                        rustomium_renderer::protocol::BrokerEvent::SharedConnected { link },
+                    ),
+                );
+            }
+        }
         self.send_to(
             target,
             ToRenderer::FrameMessage(CrossMessage { links, ..m }),

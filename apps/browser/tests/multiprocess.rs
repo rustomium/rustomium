@@ -596,3 +596,90 @@ fn task_manager_rows_and_end_process() {
     b.shutdown();
     net.shutdown();
 }
+
+/// Out-of-process iframes (D-26): a sandboxed frame renderer is locked to
+/// the frame's own site and bound to the top-level site. Its requests carry
+/// its own origin (not `null`), it gets no cookies (third party), and it
+/// still cannot leave its lock.
+#[test]
+fn frame_renderer_processes_are_bound_to_their_site_and_the_top_level_site() {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for s in listener.incoming() {
+            let Ok(mut s) = s else { continue };
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut head = String::new();
+            loop {
+                let mut l = String::new();
+                if r.read_line(&mut l).is_err() || l.trim().is_empty() {
+                    break;
+                }
+                head.push_str(&l);
+            }
+            log.lock().unwrap().push(head.clone());
+            let body = if head.starts_with("GET /f.html") {
+                "<!doctype html><title>t</title><script>fetch('/x', {method: 'POST', body: 'b', credentials: 'include'})\
+                 .then(r => r.text()).then(t => document.title = 'done ' + t)</script>"
+            } else {
+                "ok"
+            };
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: c=1; Path=/\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    let launcher = OsProcessLauncher::new(exe());
+    let net = NetClient::launch(&launcher, NetConfig::default()).unwrap();
+    let renderer = rustomium_renderer::spawn_frame_renderer(
+        &launcher,
+        &net,
+        None,
+        SiteLock::for_url_str("http://localhost/"),
+        Some(SiteLock::for_url_str("http://127.0.0.1/")),
+        options(),
+        None,
+    )
+    .unwrap();
+    assert!(renderer.is_out_of_process());
+    renderer.send(rustomium_renderer::ToRenderer::Navigate {
+        id: NavigationId(1),
+        url: format!("http://localhost:{port}/f.html"),
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut title = String::new();
+    while Instant::now() < deadline && !title.starts_with("done") {
+        if let Ok(Some(FromRenderer::Title(t))) = renderer.recv_timeout(Duration::from_millis(50)) {
+            title = t;
+        }
+    }
+    assert_eq!(title, "done ok");
+    let heads = seen.lock().unwrap().clone();
+    let x = heads
+        .iter()
+        .find(|h| h.starts_with("POST /x"))
+        .expect("fetched /x");
+    assert!(
+        x.to_ascii_lowercase()
+            .contains(&format!("origin: http://localhost:{port}")),
+        "its own origin: {x}"
+    );
+    assert!(
+        !heads
+            .iter()
+            .any(|h| h.to_ascii_lowercase().contains("\ncookie:")),
+        "no third-party cookies: {heads:?}"
+    );
+    // Leaving the lock (a local file) still ends it.
+    renderer.send(rustomium_renderer::ToRenderer::Navigate {
+        id: NavigationId(2),
+        url: "file:///".into(),
+    });
+    assert!(wait_gone(&renderer), "renderer still running");
+    net.shutdown();
+}

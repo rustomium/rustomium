@@ -15,6 +15,7 @@ use rustomium_renderer::protocol::{DevToolsOut, EditCommand, EmbedderSettings};
 use crate::history::History;
 
 mod frames;
+pub(crate) use frames::tracing as oopif_tracing;
 #[cfg(test)]
 mod oopif_tests;
 

@@ -1046,36 +1046,26 @@ impl Cluster {
     /// without a message port of their own: a window `postMessage` to a
     /// window in another process (out-of-process iframes, D-26). Returns
     /// one new link per port, in order; the broker entangles each with a
-    /// port in the receiving renderer ([`Cluster::import_links`]).
+    /// port in the receiving renderer ([`Cluster::import_links`]). The
+    /// window message carrying the links reaches the browser after this
+    /// returns, so messages for the ports wait (as for a shared worker
+    /// connection) until the broker confirms each link
+    /// ([`RelayIn::SharedConnected`]).
     pub fn export_ports(&self, ports: &[PortId]) -> Vec<u64> {
         let mut out = Vec::new();
         let links = {
             let mut st = lock(&self.state);
             let mut links = Vec::with_capacity(ports.len());
-            let mut later = Vec::new();
             for p in ports {
                 let l = self.next_id.fetch_add(1, Ordering::Relaxed);
                 links.push(l);
-                let pending = match st.ports.get_mut(p) {
+                match st.ports.get_mut(p) {
                     Some(e) => {
                         e.owner = None;
                         e.enabled = false;
-                        e.away = Some((l, true));
-                        std::mem::take(&mut e.pending)
+                        e.away = Some((l, false));
+                        st.links.insert(l, *p);
                     }
-                    None => {
-                        later.push((l, None));
-                        continue;
-                    }
-                };
-                st.links.insert(l, *p);
-                for m in pending {
-                    later.push((l, Some(m)));
-                }
-            }
-            for (l, m) in later {
-                match m {
-                    Some(m) => st.send_link(l, m, &self.next_id, &mut out),
                     None => out.push(RelayOut::LinkClose { link: l }),
                 }
             }

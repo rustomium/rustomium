@@ -259,6 +259,13 @@ impl Broker {
                 payload,
                 links,
             } => {
+                if crate::tab::oopif_tracing() {
+                    eprintln!(
+                        "rustomium oopif: port message from renderer {from} on link {link:#x} ({} bytes) -> {:?}",
+                        payload.len(),
+                        self.links.get(&(from, link))
+                    );
+                }
                 for l in &links {
                     self.introduce(from, *l)?;
                 }
@@ -290,6 +297,9 @@ impl Broker {
                 }
             }
             BrokerRequest::LinkClose { link } => {
+                if crate::tab::oopif_tracing() {
+                    eprintln!("rustomium oopif: renderer {from} closes link {link:#x}");
+                }
                 if let Some((to, their_link)) = self.links.remove(&(from, link)) {
                     self.links.remove(&(to, their_link));
                     self.send(to, BrokerEvent::LinkClose { link: their_link });
