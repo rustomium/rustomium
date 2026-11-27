@@ -32,6 +32,7 @@ members = [
     "crates/engine/media-native",
     "crates/engine/webaudio",
     "crates/engine/forms",
+    "crates/engine/accessibility",
     "crates/engine/svg",
     "crates/engine/canvas",
     "crates/engine/webgl",
@@ -82,6 +83,11 @@ wgpu = { version = "30.0.2", default-features = false, features = ["std", "parki
 # the same crate wgpu already uses).
 naga = { version = "30.0.2", default-features = false }
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+# Accessibility (FEA-020, docs/design-accessibility.md): the AccessKit schema (ui,
+# browser) and its winit adapter (browser process only): UI Automation on Windows,
+# AT-SPI over D-Bus on Linux (zbus, pure Rust), NSAccessibility on macOS. MIT OR Apache-2.0.
+accesskit = { version = "0.25.2", default-features = false }
+accesskit_winit = { version = "0.34.2", default-features = false, features = ["accesskit_unix", "async-io", "rwh_06"] }
 # CPU presentation fallback for windows without a usable GPU (gfx); raw-window-handle
 # is the handle interface shared by wgpu, softbuffer and winit.
 raw-window-handle = "0.6.2"
@@ -181,6 +187,7 @@ rustomium-media = { path = "crates/engine/media", version = "0.0.0" }
 rustomium-media-native = { path = "crates/engine/media-native", version = "0.0.0" }
 rustomium-webaudio = { path = "crates/engine/webaudio", version = "0.0.0" }
 rustomium-forms = { path = "crates/engine/forms", version = "0.0.0" }
+rustomium-accessibility = { path = "crates/engine/accessibility", version = "0.0.0" }
 rustomium-svg = { path = "crates/engine/svg", version = "0.0.0" }
 rustomium-canvas = { path = "crates/engine/canvas", version = "0.0.0" }
 rustomium-webgl = { path = "crates/engine/webgl", version = "0.0.0" }

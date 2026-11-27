@@ -18,6 +18,7 @@ rustomium-webgl.workspace = true
 rustomium-text.workspace = true
 rustomium-dom.workspace = true
 rustomium-forms.workspace = true
+rustomium-accessibility.workspace = true
 rustomium-style.workspace = true
 rustomium-url.workspace = true
 # HTMLMediaElement's state machine and player commands (no codecs: those

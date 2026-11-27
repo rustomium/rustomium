@@ -22,6 +22,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod accessibility;
 pub mod browser;
 pub mod canvas;
 pub mod compat;

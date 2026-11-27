@@ -185,7 +185,15 @@ pub(crate) fn serve(root: &Path, url: &str) -> Option<Served> {
         // This runner automates no user input: `test_driver.click()` and
         // `send_keys()` fail at once instead of waiting for a person
         // (wptrunner's vendor files set the flag for what they automate).
+        // Computed roles and names come from the engine's accessibility
+        // code (`__rustomium_ax`, installed by the runner).
         b"window.test_driver_internal.in_automation = true;
+if (window.__rustomium_ax) {
+  const ax = window.__rustomium_ax;
+  window.test_driver_internal.get_computed_role = async (el) => ax.role(el);
+  window.test_driver_internal.get_computed_label = async (el) => ax.label(el);
+  window.test_driver_internal.get_computed_name = async (el) => ax.label(el);
+}
 "
         .to_vec()
     } else {

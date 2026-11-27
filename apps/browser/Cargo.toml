@@ -36,6 +36,9 @@ rustomium-devtools.workspace = true
 # Media processes, the media broker and the audio service (docs/design-media.md).
 rustomium-media.workspace = true
 winit.workspace = true
+accesskit.workspace = true
+accesskit_winit.workspace = true
+rustomium-accessibility.workspace = true
 arboard.workspace = true
 # The file chooser of <input type=file>.
 rfd.workspace = true

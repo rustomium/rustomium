@@ -98,6 +98,10 @@ pub(crate) const WPT: Suite = Suite {
         "/resize-observer/",
         // Web Audio.
         "/webaudio/",
+        // Accessibility: computed roles and names (`test_driver`).
+        "/accname/",
+        "/wai-aria/",
+        "/html-aam/",
     ],
 };
 

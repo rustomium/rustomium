@@ -1,0 +1,24 @@
+[package]
+name = "rustomium-accessibility"
+description = "The accessibility tree of web content: roles, names, states (HTML-AAM, WAI-ARIA 1.2, accname 1.2) and its incremental serialization to the browser."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+rustomium-dom.workspace = true
+rustomium-style.workspace = true
+rustomium-layout.workspace = true
+rustomium-forms.workspace = true
+rustomium-url.workspace = true
+rustomium-ipc.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+postcard.workspace = true

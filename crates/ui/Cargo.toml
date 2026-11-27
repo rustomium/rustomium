@@ -14,3 +14,4 @@ workspace = true
 [dependencies]
 rustomium-gfx.workspace = true
 rustomium-text.workspace = true
+accesskit.workspace = true

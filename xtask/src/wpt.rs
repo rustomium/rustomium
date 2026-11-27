@@ -225,6 +225,11 @@ const TREES: &[&str] = &[
     "resize-observer",
     // Web Audio (OfflineAudioContext renders on a thread; the page waits).
     "webaudio",
+    // Accessibility: computed roles and names through
+    // `test_driver.get_computed_role/label` (`rustomium-accessibility`).
+    "accname",
+    "wai-aria",
+    "html-aam",
 ];
 
 /// Directory names never searched below [`TREES`] (as in the WPT
@@ -862,6 +867,10 @@ fn run_test(root: &Path, job: &Job) -> Vec<(String, Outcome)> {
         view: Some(view_host),
     });
     view.set_env(page.env());
+    // `test_driver.get_computed_role/label` (see `wpt_serve::serve`).
+    if std::env::var_os("WPT_NO_AX").is_none() {
+        page.with_vm(rustomium_bindings::accessibility::install_test_hooks);
+    }
     // `<meta name=timeout content=long>` (WPT's long timeout: 6x).
     let long = is_long(&job.html);
     page.set_step_limit(Some(if long { STEP_BUDGET * 6 } else { STEP_BUDGET }));
