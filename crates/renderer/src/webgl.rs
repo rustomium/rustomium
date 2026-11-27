@@ -147,6 +147,10 @@ impl Transport for LinkTransport {
         }
     }
 
+    fn requeue(&self, msgs: Vec<FromGl>) {
+        self.pending.borrow_mut().extend(msgs);
+    }
+
     fn poll(&self) -> Vec<FromGl> {
         let mut out = std::mem::take(&mut *self.pending.borrow_mut());
         loop {

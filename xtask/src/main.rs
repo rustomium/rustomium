@@ -21,6 +21,7 @@ mod test262;
 mod testbench;
 mod url;
 mod wasm_spec;
+mod webgl_cts;
 mod wpt;
 mod wpt_serve;
 
@@ -93,6 +94,7 @@ fn main() -> ExitCode {
         Some("css") => css::run(rest),
         Some("url") => url::run(rest),
         Some("wpt") => wpt::run(rest),
+        Some("webgl-cts") => webgl_cts::run(rest),
         Some("wasm-spec") => wasm_spec::run(rest),
         Some("mjsunit") => mjsunit::run(rest),
         Some("reftest") => reftest::run(rest),

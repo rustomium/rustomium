@@ -34,6 +34,7 @@ pub(crate) struct Checker<'a> {
     loops: u32,
     switches: u32,
     struct_names: HashSet<String>,
+    blocks: Vec<BlockInfo>,
 }
 
 type R<T> = Result<T, ()>;
@@ -164,6 +165,7 @@ impl<'a> Checker<'a> {
             loops: 0,
             switches: 0,
             struct_names: HashSet::new(),
+            blocks: Vec::new(),
         }
     }
 
@@ -246,6 +248,7 @@ impl<'a> Checker<'a> {
             main,
             reachable,
             used_globals: used,
+            blocks: self.blocks,
         })
     }
 
@@ -702,6 +705,11 @@ impl<'a> Checker<'a> {
                 });
             }
         }
+        if self.blocks.iter().any(|x| x.name == b.name) {
+            self.error(b.line, &format!("'{}' : duplicate uniform block", b.name));
+            return Err(());
+        }
+        let first = self.globals.len();
         match &b.instance {
             None => {
                 for f in fields {
@@ -744,6 +752,11 @@ impl<'a> Checker<'a> {
                 self.declare(inst, Sym::Var(VarRef::Global(g)), b.line);
             }
         }
+        self.blocks.push(BlockInfo {
+            name: b.name.clone(),
+            globals: (first..self.globals.len()).collect(),
+            instance: b.instance.is_some(),
+        });
         Ok(())
     }
 

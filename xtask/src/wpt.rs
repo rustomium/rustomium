@@ -287,7 +287,7 @@ fn worker_variants(dir: &str) -> bool {
 }
 
 /// Steps per test file (the per-test timeout).
-const STEP_BUDGET: u64 = 400_000_000;
+pub(crate) const STEP_BUDGET: u64 = 400_000_000;
 
 /// Wall-clock limit per test file (`WPT_FILE_TIMEOUT_SECS` overrides it).
 /// The step budget alone does not bound a test whose tasks are cheap but
@@ -303,7 +303,7 @@ fn file_timeout() -> std::time::Duration {
 
 /// Sets `flag` once `limit` has elapsed, unless the returned guard is
 /// dropped first.
-fn watchdog(
+pub(crate) fn watchdog(
     flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
     limit: std::time::Duration,
 ) -> std::sync::mpsc::Sender<()> {
@@ -316,7 +316,7 @@ fn watchdog(
     tx
 }
 
-const ORIGIN: &str = "http://web-platform.test:8000";
+pub(crate) const ORIGIN: &str = "http://web-platform.test:8000";
 /// Tests named `*.https.*` run in a secure context (as wptserve serves
 /// them over HTTPS); nothing is actually encrypted here.
 const HTTPS_ORIGIN: &str = "https://web-platform.test:8443";
@@ -1267,7 +1267,7 @@ const FRAME_MS: f64 = 16.0;
 /// observations, while nothing else is due (until the harness reported
 /// its results). `after_round` runs after
 /// each round. Returns the console messages.
-fn drive(
+pub(crate) fn drive(
     page: &mut Page,
     view: &crate::wpt_serve::WptView,
     max_ms: f64,

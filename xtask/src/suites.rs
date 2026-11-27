@@ -127,6 +127,16 @@ pub(crate) const V8: Suite = Suite {
     sparse: &["/LICENSE", "/test/mjsunit/"],
 };
 
+/// The Khronos WebGL conformance suite (MIT-style Khronos licence). Only the
+/// test tree and the licence are checked out. Run with `cargo xtask
+/// webgl-cts`.
+pub(crate) const WEBGL_CTS: Suite = Suite {
+    name: "webgl",
+    url: "https://github.com/KhronosGroup/WebGL.git",
+    revision: "39443210f7f81db4773eb104facadfb85d05dfa4",
+    sparse: &["/LICENSE.txt", "/sdk/tests/"],
+};
+
 pub(crate) const ALL: &[&Suite] = &[
     &TEST262,
     &HTML5LIB,
@@ -134,6 +144,7 @@ pub(crate) const ALL: &[&Suite] = &[
     &CSS_PARSING_TESTS,
     &WASM_TESTSUITE,
     &V8,
+    &WEBGL_CTS,
 ];
 
 pub(crate) fn workspace_root() -> PathBuf {

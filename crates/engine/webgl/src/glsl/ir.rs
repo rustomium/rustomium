@@ -175,4 +175,15 @@ pub(crate) struct Module {
     pub(crate) reachable: BTreeSet<usize>,
     /// Globals referenced by reachable functions.
     pub(crate) used_globals: BTreeSet<usize>,
+    /// Uniform blocks (lowered to default-block uniforms).
+    pub(crate) blocks: Vec<BlockInfo>,
+}
+
+/// A `uniform Name { … } [instance];` block.
+#[derive(Clone, Debug)]
+pub(crate) struct BlockInfo {
+    pub(crate) name: String,
+    /// The member globals, or the one struct global of an instance block.
+    pub(crate) globals: Vec<usize>,
+    pub(crate) instance: bool,
 }

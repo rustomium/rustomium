@@ -806,20 +806,47 @@
     bindBufferBase(target, index, buffer) {
       const st = S(this); const h = live(st); if (!h) return;
       const id = idOf(st, buffer, 'buffer', 'bindBufferBase'); if (id < 0) return;
-      N.bindBuffer(h, u32(target), id);
+      N.bindBufferRange(h, u32(target), u32(index), id, 0, 0, false);
     },
     bindBufferRange(target, index, buffer, offset, size) {
       const st = S(this); const h = live(st); if (!h) return;
       const id = idOf(st, buffer, 'buffer', 'bindBufferRange'); if (id < 0) return;
-      N.bindBuffer(h, u32(target), id);
+      N.bindBufferRange(h, u32(target), u32(index), id, i64(offset), i64(size), true);
     },
-    getIndexedParameter(target, index) { return null; },
-    getUniformIndices(program, names) { return Array.from(names, () => 0xFFFFFFFF); },
-    getActiveUniforms(program, indices, pname) { return Array.from(indices, () => 0); },
-    getUniformBlockIndex(program, name) { return 0xFFFFFFFF; },
-    getActiveUniformBlockParameter() { return null; },
-    getActiveUniformBlockName() { return null; },
-    uniformBlockBinding() {},
+    getIndexedParameter(target, index) {
+      const st = S(this); if (st.lost) return null;
+      return conv(st, N.getIndexedParameter(st.h, u32(target), u32(index)));
+    },
+    getUniformIndices(program, names) {
+      const st = S(this); if (st.lost) return null;
+      const p = idOf(st, program, 'program', 'getUniformIndices'); if (p <= 0) return null;
+      return N.getUniformIndices(st.h, p, ...Array.from(names, String));
+    },
+    getActiveUniforms(program, indices, pname) {
+      const st = S(this); if (st.lost) return null;
+      const p = idOf(st, program, 'program', 'getActiveUniforms'); if (p <= 0) return null;
+      const r = conv(st, N.getActiveUniforms(st.h, p, u32(pname), ...Array.from(indices, u32)));
+      return r === null ? null : Array.from(r);
+    },
+    getUniformBlockIndex(program, name) {
+      const st = S(this); if (st.lost) return 0xFFFFFFFF;
+      const p = idOf(st, program, 'program', 'getUniformBlockIndex'); if (p <= 0) return 0xFFFFFFFF;
+      return N.getUniformBlockIndex(st.h, p, String(name));
+    },
+    getActiveUniformBlockParameter(program, index, pname) {
+      const st = S(this); if (st.lost) return null;
+      const p = idOf(st, program, 'program', 'getActiveUniformBlockParameter'); if (p <= 0) return null;
+      return conv(st, N.getActiveUniformBlockParameter(st.h, p, u32(index), u32(pname)));
+    },
+    getActiveUniformBlockName(program, index) {
+      const st = S(this); if (st.lost) return null;
+      const p = idOf(st, program, 'program', 'getActiveUniformBlockName'); if (p <= 0) return null;
+      return N.getActiveUniformBlockName(st.h, p, u32(index));
+    },
+    uniformBlockBinding(program, index, binding) {
+      const st = S(this); const h = live(st); if (!h) return;
+      const p = idOf(st, program, 'program', 'uniformBlockBinding'); if (p > 0) N.uniformBlockBinding(h, p, u32(index), u32(binding));
+    },
     createVertexArray() { return this._create('vertexArray'); },
     deleteVertexArray(v) { this._delete('vertexArray', v, 'deleteVertexArray'); },
     isVertexArray(v) { return this._is('vertexArray', v); },

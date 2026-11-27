@@ -24,6 +24,15 @@ use rustomium_dom::{Dom, Namespace, NodeData, NodeId};
 use rustomium_script::{Page, ViewHost};
 use rustomium_text::{FontContext, WebFontFace};
 
+/// A WebGL transport (`cargo xtask webgl-cts`).
+struct GlLink(Rc<dyn rustomium_webgl::context::Transport>);
+
+impl std::fmt::Debug for GlLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GlLink")
+    }
+}
+
 /// A response of the in-process server.
 #[derive(Debug, Clone)]
 pub(crate) struct Served {
@@ -441,6 +450,8 @@ pub(crate) struct WptView {
     pending: std::cell::Cell<usize>,
     /// The source attribute value of each loaded image.
     raw: RefCell<HashMap<NodeId, String>>,
+    /// The GL link (`cargo xtask webgl-cts`); WebGL is unavailable without.
+    webgl: RefCell<Option<GlLink>>,
 }
 
 impl WptView {
@@ -465,7 +476,13 @@ impl WptView {
             raw: RefCell::default(),
             intercepted: std::sync::Arc::default(),
             pending: std::cell::Cell::new(0),
+            webgl: RefCell::default(),
         }
+    }
+
+    /// Gives pages WebGL through `transport`.
+    pub(crate) fn set_webgl(&self, transport: Option<Rc<dyn rustomium_webgl::context::Transport>>) {
+        *self.webgl.borrow_mut() = transport.map(GlLink);
     }
 
     /// Registers the faces of the `@font-face` rules of a page's inline
@@ -956,6 +973,10 @@ impl WptView {
 }
 
 impl ViewHost for WptView {
+    fn webgl_transport(&self) -> Option<Rc<dyn rustomium_webgl::context::Transport>> {
+        self.webgl.borrow().as_ref().map(|l| l.0.clone())
+    }
+
     fn viewport(&self) -> rustomium_script::ViewportInfo {
         self.layout.viewport()
     }

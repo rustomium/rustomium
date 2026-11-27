@@ -189,6 +189,84 @@ pub struct ActiveUniform {
     pub targets: Vec<UniformTarget>,
     /// For samplers: index into [`Program::samplers`] of element 0.
     pub sampler: Option<usize>,
+    /// For members of uniform blocks: where the data is in the buffer.
+    pub block: Option<BlockMember>,
+}
+
+/// A uniform-block member's std140 placement in the bound buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockMember {
+    /// Index into [`Program::blocks`].
+    pub block: usize,
+    pub offset: u32,
+    pub array_stride: u32,
+    pub matrix_stride: u32,
+}
+
+/// An active uniform block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UniformBlock {
+    pub name: String,
+    /// std140 size of the block's data.
+    pub data_size: u32,
+    pub vertex: bool,
+    pub fragment: bool,
+}
+
+/// std140 alignment and size.
+fn std140(ty: &Ty, structs: &[StructDef]) -> (u32, u32) {
+    match ty {
+        Ty::Scalar(_) => (4, 4),
+        Ty::Vec(_, 2) => (8, 8),
+        Ty::Vec(_, 3) => (16, 12),
+        Ty::Vec(_, _) => (16, 16),
+        Ty::Mat(c, _) => (16, *c as u32 * 16),
+        Ty::Array(e, n) => {
+            let (a, sz) = std140(e, structs);
+            let stride = types::round_up(types::round_up(sz, a), 16);
+            (a.max(16), n * stride)
+        }
+        Ty::Struct(id) => {
+            let mut off = 0;
+            let mut align = 16;
+            for f in &structs[*id].fields {
+                let (a, sz) = std140(&f.ty, structs);
+                off = types::round_up(off, a) + sz;
+                align = align.max(a);
+            }
+            (align, types::round_up(off, align))
+        }
+        _ => (4, 0),
+    }
+}
+
+/// std140 (offset, array stride, matrix stride) of each uniform leaf, in
+/// the order of [`uniform_leaves`].
+fn std140_leaves(ty: &Ty, structs: &[StructDef], offset: u32, out: &mut Vec<(u32, u32, u32)>) {
+    let mstride = |t: &Ty| if matches!(t, Ty::Mat(..)) { 16 } else { 0 };
+    match ty {
+        Ty::Struct(id) => {
+            let mut off = offset;
+            for f in &structs[*id].fields {
+                let (a, sz) = std140(&f.ty, structs);
+                off = types::round_up(off, a);
+                std140_leaves(&f.ty, structs, off, out);
+                off += sz;
+            }
+        }
+        Ty::Array(e, n) => {
+            let (a, sz) = std140(e, structs);
+            let stride = types::round_up(types::round_up(sz, a), 16);
+            if matches!(**e, Ty::Struct(_)) {
+                for i in 0..*n {
+                    std140_leaves(e, structs, offset + i * stride, out);
+                }
+            } else {
+                out.push((offset, stride, mstride(e)));
+            }
+        }
+        t => out.push((offset, 0, mstride(t))),
+    }
 }
 
 /// A texture/sampler binding pair.
@@ -260,6 +338,7 @@ struct VaryingSlot {
 pub struct Program {
     pub attributes: Vec<ActiveAttrib>,
     pub uniforms: Vec<ActiveUniform>,
+    pub blocks: Vec<UniformBlock>,
     pub samplers: Vec<SamplerBinding>,
     pub vertex_uniform_size: u32,
     pub fragment_uniform_size: u32,
@@ -557,11 +636,45 @@ pub fn link(
     let mut samplers: Vec<SamplerBinding> = Vec::new();
     let mut sampler_index: HashMap<(String, Option<u32>), usize> = HashMap::new();
     let mut uniforms: Vec<ActiveUniform> = Vec::new();
+    let mut blocks: Vec<UniformBlock> = Vec::new();
     let mut uniform_index: HashMap<String, usize> = HashMap::new();
     let mut layouts = [StageLayout::default(), StageLayout::default()];
     let mut sizes = [0u32; 2];
     for (si, m) in [v, f].iter().enumerate() {
         let stage = m.stage;
+        // Uniform blocks of this stage: global -> (program block, std140
+        // base offset, instance block).
+        let mut block_of: HashMap<usize, (usize, u32, bool)> = HashMap::new();
+        for bi in &m.blocks {
+            if !bi.globals.iter().any(|g| m.used_globals.contains(g)) {
+                continue;
+            }
+            let b = match blocks.iter().position(|x| x.name == bi.name) {
+                Some(b) => b,
+                None => {
+                    blocks.push(UniformBlock {
+                        name: bi.name.clone(),
+                        data_size: 0,
+                        vertex: false,
+                        fragment: false,
+                    });
+                    blocks.len() - 1
+                }
+            };
+            if stage == Stage::Vertex {
+                blocks[b].vertex = true;
+            } else {
+                blocks[b].fragment = true;
+            }
+            let mut off = 0;
+            for &g in &bi.globals {
+                let (a, sz) = std140(&m.globals[g].ty, &m.structs);
+                off = types::round_up(off, a);
+                block_of.insert(g, (b, if bi.instance { 0 } else { off }, bi.instance));
+                off += sz;
+            }
+            blocks[b].data_size = blocks[b].data_size.max(types::round_up(off, 16));
+        }
         // The vertex block starts with the service's viewport header.
         let mut offset = if stage == Stage::Vertex { 16u32 } else { 0 };
         for (g, gl) in m.globals.iter().enumerate() {
@@ -632,6 +745,7 @@ pub fn link(
                         is_array: n.is_some(),
                         targets: Vec::new(),
                         sampler: first,
+                        block: None,
                     });
                 }
                 continue;
@@ -640,8 +754,27 @@ pub fn link(
             offset = types::round_up(offset, a);
             layouts[si].uniforms.push(g);
             let mut leaves = Vec::new();
-            uniform_leaves(&gl.ty, gl.name.clone(), &m.structs, offset, &mut leaves);
-            for (name, ty, is_array, size, off, stride) in leaves {
+            // Members of uniform blocks: GL names instance-block members
+            // `Block.member`, and their data comes from a buffer (std140).
+            let in_block = block_of.get(&g).cloned();
+            let api_name = match &in_block {
+                Some((b, _, true)) => blocks[*b].name.clone(),
+                _ => gl.name.clone(),
+            };
+            uniform_leaves(&gl.ty, api_name, &m.structs, offset, &mut leaves);
+            let mut std_leaves = Vec::new();
+            if let Some((_, base, _)) = &in_block {
+                std140_leaves(&gl.ty, &m.structs, *base, &mut std_leaves);
+            }
+            for (k, (name, ty, is_array, size, off, stride)) in leaves.into_iter().enumerate() {
+                let member = in_block.as_ref().and_then(|(b, _, _)| {
+                    std_leaves.get(k).map(|&(o, a, ms)| BlockMember {
+                        block: *b,
+                        offset: o,
+                        array_stride: a,
+                        matrix_stride: ms,
+                    })
+                });
                 let idx = *uniform_index.entry(name.clone()).or_insert_with(|| {
                     uniforms.push(ActiveUniform {
                         name,
@@ -651,6 +784,7 @@ pub fn link(
                         is_array,
                         targets: Vec::new(),
                         sampler: None,
+                        block: member,
                     });
                     uniforms.len() - 1
                 });
@@ -687,6 +821,7 @@ pub fn link(
     Ok(Program {
         attributes,
         uniforms,
+        blocks,
         samplers,
         vertex_uniform_size: sizes[0],
         fragment_uniform_size: sizes[1],

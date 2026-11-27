@@ -30,12 +30,18 @@ pub trait Transport {
     fn call(&self, msg: ToGl, want: &dyn Fn(&FromGl) -> bool) -> Option<FromGl>;
     /// Replies that arrived without being waited for (context loss).
     fn poll(&self) -> Vec<FromGl>;
+    /// Puts back replies for other contexts of the link.
+    fn requeue(&self, msgs: Vec<FromGl>);
 }
 
 /// Flush the batch beyond this many payload bytes.
 const BATCH_BYTES: usize = 4 << 20;
 /// … or this many draws.
 const BATCH_DRAWS: usize = 1000;
+/// `MAX_UNIFORM_BUFFER_BINDINGS`.
+const MAX_UBO_BINDINGS: usize = 24;
+/// Uploads above this size are split.
+const UPLOAD_CHUNK: usize = 4 << 20;
 
 /// Extensions offered (WebGL 1 / WebGL 2).
 const EXT1: &[&str] = &[
@@ -228,6 +234,8 @@ struct Linked {
     units: Vec<u32>,
     vertex_modules: HashMap<Vec<AttrInput>, u32>,
     fragment_modules: HashMap<Vec<Option<TargetKind>>, u32>,
+    /// Binding point of each uniform block.
+    block_bindings: Vec<u32>,
 }
 
 #[derive(Debug, Default)]
@@ -383,6 +391,9 @@ pub struct Context {
     copy_read: Option<u32>,
     copy_write: Option<u32>,
     uniform_buffer: Option<u32>,
+    /// `bindBufferBase/Range(UNIFORM_BUFFER, i, …)`: buffer, offset, size
+    /// (0: the whole buffer).
+    ubo_bindings: Vec<(Option<u32>, u64, u64)>,
     pixel_pack: Option<u32>,
     pixel_unpack: Option<u32>,
     units: Vec<Unit>,
@@ -621,6 +632,7 @@ impl Context {
             copy_read: None,
             copy_write: None,
             uniform_buffer: None,
+            ubo_bindings: vec![(None, 0, 0); MAX_UBO_BINDINGS],
             pixel_pack: None,
             pixel_unpack: None,
             units: vec![Unit::default(); 32],
@@ -711,6 +723,101 @@ impl Context {
         if self.lost {
             return;
         }
+        // Large uploads go in pieces so no message nears the IPC limit.
+        let c = match c {
+            Command::BufferData {
+                id,
+                size,
+                index,
+                data: Some(d),
+            } if d.len() > UPLOAD_CHUNK => {
+                self.push(Command::BufferData {
+                    id,
+                    size,
+                    index,
+                    data: None,
+                });
+                for (k, chunk) in d.chunks(UPLOAD_CHUNK).enumerate() {
+                    self.push(Command::BufferSubData {
+                        id,
+                        offset: (k * UPLOAD_CHUNK) as u64,
+                        data: chunk.to_vec(),
+                    });
+                }
+                return;
+            }
+            Command::BufferSubData { id, offset, data } if data.len() > UPLOAD_CHUNK => {
+                for (k, chunk) in data.chunks(UPLOAD_CHUNK).enumerate() {
+                    self.push(Command::BufferSubData {
+                        id,
+                        offset: offset + (k * UPLOAD_CHUNK) as u64,
+                        data: chunk.to_vec(),
+                    });
+                }
+                return;
+            }
+            Command::TexImage {
+                id,
+                level,
+                layer,
+                x,
+                y,
+                z,
+                width,
+                height,
+                depth,
+                data,
+            } if data.len() > UPLOAD_CHUNK && height > 0 && depth > 0 => {
+                let slice = data.len() / depth as usize;
+                let row = slice / height as usize;
+                if depth > 1 {
+                    for d in 0..depth as usize {
+                        let is_3d = self
+                            .textures
+                            .get(&id)
+                            .is_some_and(|t| t.target == TEXTURE_3D);
+                        let (l, zz) = if is_3d {
+                            (layer, z + d as u32)
+                        } else {
+                            (layer + d as u32, z)
+                        };
+                        self.push(Command::TexImage {
+                            id,
+                            level,
+                            layer: l,
+                            x,
+                            y,
+                            z: zz,
+                            width,
+                            height,
+                            depth: 1,
+                            data: data[d * slice..(d + 1) * slice].to_vec(),
+                        });
+                    }
+                } else {
+                    let rows = (UPLOAD_CHUNK / row.max(1)).max(1);
+                    let mut r = 0;
+                    while r < height as usize {
+                        let n = rows.min(height as usize - r);
+                        self.push(Command::TexImage {
+                            id,
+                            level,
+                            layer,
+                            x,
+                            y: y + r as u32,
+                            z,
+                            width,
+                            height: n as u32,
+                            depth: 1,
+                            data: data[r * row..(r + n) * row].to_vec(),
+                        });
+                        r += n;
+                    }
+                }
+                return;
+            }
+            c => c,
+        };
         let bytes = match &c {
             Command::BufferData { data: Some(d), .. }
             | Command::BufferSubData { data: d, .. }
@@ -719,6 +826,9 @@ impl Context {
             Command::Module { wgsl, .. } => wgsl.len(),
             _ => 64,
         };
+        if self.batch_bytes + bytes > BATCH_BYTES && !self.batch.is_empty() {
+            self.flush();
+        }
         if matches!(c, Command::Draw(_)) {
             self.batch_draws += 1;
         }
@@ -743,7 +853,7 @@ impl Context {
                 commands,
             })
         {
-            self.lose_now();
+            self.lose_now_because("the GL link is gone");
         }
     }
 
@@ -751,19 +861,31 @@ impl Context {
     /// lost by them (fire `webglcontextlost`).
     pub fn poll(&mut self) -> bool {
         let mut lost = false;
+        let mut others = Vec::new();
         for m in self.transport.poll() {
-            if let FromGl::Lost { context, reason } = m
-                && context == self.id
-                && !self.lost
-            {
-                if std::env::var_os("RUSTOMIUM_WEBGL_DEBUG").is_some() {
-                    eprintln!("rustomium: WebGL context lost: {reason}");
+            match m {
+                FromGl::Lost { context, reason } if context == self.id => {
+                    if !self.lost {
+                        self.lose_now_because(&format!("the GL service lost it: {reason}"));
+                        lost = true;
+                    }
                 }
-                self.lose_now();
-                lost = true;
+                FromGl::Lost { .. } => others.push(m),
+                // Stale answers of timed-out readbacks.
+                _ => {}
             }
         }
+        if !others.is_empty() {
+            self.transport.requeue(others);
+        }
         lost
+    }
+
+    fn lose_now_because(&mut self, why: &str) {
+        if std::env::var_os("RUSTOMIUM_WEBGL_DEBUG").is_some() {
+            eprintln!("rustomium: WebGL context {} lost: {why}", self.id);
+        }
+        self.lose_now();
     }
 
     fn lose_now(&mut self) {
@@ -784,7 +906,7 @@ impl Context {
         }
         self.flush();
         self.transport.send(ToGl::Destroy { context: self.id });
-        self.lose_now();
+        self.lose_now_because("WEBGL_lose_context.loseContext()");
         self.lost_by_extension = true;
         true
     }
@@ -3099,6 +3221,7 @@ impl Context {
                 let vs_data = vec![0; prog.vertex_uniform_size as usize];
                 let fs_data = vec![0; prog.fragment_uniform_size as usize];
                 let units = vec![0; prog.samplers.len()];
+                let nblocks = prog.blocks.len();
                 self.push(Command::Program {
                     id: service,
                     samplers: prog.samplers.clone(),
@@ -3117,6 +3240,7 @@ impl Context {
                     units,
                     vertex_modules: HashMap::new(),
                     fragment_modules: HashMap::new(),
+                    block_bindings: vec![0; nblocks],
                 });
             }
             Err(log) => {
@@ -3173,7 +3297,9 @@ impl Context {
             ATTACHED_SHADERS => Param::Int(p.shaders.len() as i64),
             ACTIVE_ATTRIBUTES => Param::Int(l.map_or(0, |l| l.attributes.len()) as i64),
             ACTIVE_UNIFORMS => Param::Int(l.map_or(0, |l| l.uniforms.len()) as i64),
-            ACTIVE_UNIFORM_BLOCKS if self.webgl2 => Param::Int(0),
+            ACTIVE_UNIFORM_BLOCKS if self.webgl2 => {
+                Param::Int(l.map_or(0, |l| l.blocks.len()) as i64)
+            }
             TRANSFORM_FEEDBACK_BUFFER_MODE if self.webgl2 => Param::Int(SEPARATE_ATTRIBS as i64),
             TRANSFORM_FEEDBACK_VARYINGS if self.webgl2 => Param::Int(0),
             COMPLETION_STATUS_KHR => Param::Bool(true),
@@ -3264,6 +3390,9 @@ impl Context {
         }
         let l = p.linked.as_ref()?;
         let (u, e) = l.program.uniform_location(name)?;
+        if l.program.uniforms[u].block.is_some() {
+            return None;
+        }
         Some(Location {
             program: id,
             link: l.generation,
@@ -4572,6 +4701,13 @@ impl Context {
             id
         });
         let service = l.service;
+        self.next_id = next;
+        self.apply_blocks(pid);
+        let l = self
+            .programs
+            .get_mut(&pid)
+            .and_then(|p| p.linked.as_mut())
+            .expect("linked");
         let mut uniform_cmds = Vec::new();
         if l.vs_dirty {
             l.vs_dirty = false;
@@ -4589,7 +4725,6 @@ impl Context {
                 data: l.fs_data.clone(),
             });
         }
-        self.next_id = next;
         for c in new_modules.into_iter().chain(uniform_cmds) {
             self.push(c);
         }
@@ -4616,6 +4751,293 @@ impl Context {
         self.push(Command::Draw(Box::new(d)));
         if self.draw_fb.is_none() {
             self.drawn = true;
+        }
+    }
+
+    // ---- uniform blocks (WebGL 2) ----
+
+    /// `bindBufferBase` / `bindBufferRange` (size 0 = whole buffer).
+    pub fn bind_buffer_range(
+        &mut self,
+        target: u32,
+        index: u32,
+        buffer: Option<u32>,
+        offset: i64,
+        size: i64,
+        ranged: bool,
+    ) {
+        if self.lost {
+            return;
+        }
+        if target != UNIFORM_BUFFER {
+            if target == TRANSFORM_FEEDBACK_BUFFER {
+                self.err(INVALID_OPERATION);
+            } else {
+                self.err(INVALID_ENUM);
+            }
+            return;
+        }
+        if index as usize >= MAX_UBO_BINDINGS
+            || offset < 0
+            || size < 0
+            || (ranged && buffer.is_some() && size == 0)
+        {
+            self.err(INVALID_VALUE);
+            return;
+        }
+        if ranged && offset % 256 != 0 {
+            self.err(INVALID_VALUE);
+            return;
+        }
+        self.bind_buffer(target, buffer);
+        if self.error != NO_ERROR && self.uniform_buffer != buffer {
+            return;
+        }
+        self.ubo_bindings[index as usize] =
+            (buffer, offset as u64, if ranged { size as u64 } else { 0 });
+    }
+
+    /// Copies the members of the program's uniform blocks from their bound
+    /// buffers (std140) into the uniform storage.
+    fn apply_blocks(&mut self, pid: u32) {
+        let Some(l) = self.programs.get(&pid).and_then(|p| p.linked.as_ref()) else {
+            return;
+        };
+        if l.program.blocks.is_empty() {
+            return;
+        }
+        let mut writes: Vec<(Stage, usize, Vec<u8>)> = Vec::new();
+        for u in &l.program.uniforms {
+            let Some(m) = u.block else { continue };
+            let binding = l.block_bindings.get(m.block).copied().unwrap_or(0) as usize;
+            let Some((Some(buf), base, _)) = self.ubo_bindings.get(binding).copied() else {
+                continue;
+            };
+            let Some(data) = self.buffers.get(&buf).map(|b| &b.data) else {
+                continue;
+            };
+            let (cols, rows) = match u.ty {
+                Ty::Mat(c, r) => (c as usize, r as usize),
+                ref t => (1, t.comps() as usize),
+            };
+            let bool_ty = u.ty.scalar() == Some(Scalar::Bool);
+            for t in &u.targets {
+                let our_col = if rows == 2 { 8 } else { 16 };
+                for e in 0..u.size as usize {
+                    for c in 0..cols {
+                        let src = base as usize
+                            + m.offset as usize
+                            + e * m.array_stride as usize
+                            + c * m.matrix_stride as usize;
+                        let dst = t.offset as usize + e * t.stride as usize + c * our_col;
+                        let Some(bytes) = data.get(src..src + rows * 4) else {
+                            continue;
+                        };
+                        let mut v = bytes.to_vec();
+                        if bool_ty {
+                            for w in v.as_chunks_mut::<4>().0 {
+                                let nz = w.iter().any(|b| *b != 0) as u32;
+                                w.copy_from_slice(&nz.to_le_bytes());
+                            }
+                        }
+                        writes.push((t.stage, dst, v));
+                    }
+                }
+            }
+        }
+        let l = self
+            .programs
+            .get_mut(&pid)
+            .and_then(|p| p.linked.as_mut())
+            .expect("linked");
+        for (stage, dst, v) in writes {
+            let (blob, dirty) = if stage == Stage::Vertex {
+                (&mut l.vs_data, &mut l.vs_dirty)
+            } else {
+                (&mut l.fs_data, &mut l.fs_dirty)
+            };
+            if let Some(slot) = blob.get_mut(dst..dst + v.len())
+                && slot != v.as_slice()
+            {
+                slot.copy_from_slice(&v);
+                *dirty = true;
+            }
+        }
+    }
+
+    fn linked_program(&mut self, program: u32) -> Option<&glsl::Program> {
+        let state = self.programs.get(&program).map(|p| p.linked.is_some());
+        match state {
+            None => {
+                self.err(INVALID_VALUE);
+                None
+            }
+            Some(false) => {
+                self.err(INVALID_OPERATION);
+                None
+            }
+            Some(true) => self
+                .programs
+                .get(&program)
+                .and_then(|p| p.linked.as_ref())
+                .map(|l| &l.program),
+        }
+    }
+
+    pub fn get_uniform_block_index(&mut self, program: u32, name: &str) -> u32 {
+        self.linked_program(program)
+            .and_then(|p| p.blocks.iter().position(|b| b.name == name))
+            .map_or(INVALID_INDEX, |i| i as u32)
+    }
+
+    pub fn get_active_uniform_block_name(&mut self, program: u32, index: u32) -> Option<String> {
+        let name = self
+            .linked_program(program)?
+            .blocks
+            .get(index as usize)
+            .map(|b| b.name.clone());
+        if name.is_none() {
+            self.err(INVALID_VALUE);
+        }
+        name
+    }
+
+    pub fn uniform_block_binding(&mut self, program: u32, index: u32, binding: u32) {
+        if binding as usize >= MAX_UBO_BINDINGS {
+            self.err(INVALID_VALUE);
+            return;
+        }
+        let Some(l) = self
+            .programs
+            .get_mut(&program)
+            .and_then(|p| p.linked.as_mut())
+        else {
+            self.err(INVALID_VALUE);
+            return;
+        };
+        match l.block_bindings.get_mut(index as usize) {
+            Some(b) => *b = binding,
+            None => self.err(INVALID_VALUE),
+        }
+    }
+
+    pub fn get_active_uniform_block_parameter(
+        &mut self,
+        program: u32,
+        index: u32,
+        pname: u32,
+    ) -> Param {
+        let binding = self
+            .programs
+            .get(&program)
+            .and_then(|p| p.linked.as_ref())
+            .and_then(|l| l.block_bindings.get(index as usize).copied());
+        let Some(p) = self.linked_program(program) else {
+            return Param::Null;
+        };
+        let Some(b) = p.blocks.get(index as usize).cloned() else {
+            self.err(INVALID_VALUE);
+            return Param::Null;
+        };
+        let members: Vec<u32> = p
+            .uniforms
+            .iter()
+            .enumerate()
+            .filter(|(_, u)| u.block.is_some_and(|m| m.block == index as usize))
+            .map(|(i, _)| i as u32)
+            .collect();
+        match pname {
+            UNIFORM_BLOCK_BINDING => Param::Int(binding.unwrap_or(0) as i64),
+            UNIFORM_BLOCK_DATA_SIZE => Param::Int(b.data_size as i64),
+            UNIFORM_BLOCK_ACTIVE_UNIFORMS => Param::Int(members.len() as i64),
+            UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES => Param::Uints(members),
+            UNIFORM_BLOCK_REFERENCED_BY_VERTEX_SHADER => Param::Bool(b.vertex),
+            UNIFORM_BLOCK_REFERENCED_BY_FRAGMENT_SHADER => Param::Bool(b.fragment),
+            _ => {
+                self.err(INVALID_ENUM);
+                Param::Null
+            }
+        }
+    }
+
+    pub fn get_uniform_indices(&mut self, program: u32, names: &[String]) -> Option<Vec<u32>> {
+        let p = self.linked_program(program)?;
+        Some(
+            names
+                .iter()
+                .map(|n| {
+                    p.uniforms
+                        .iter()
+                        .position(|u| {
+                            u.name == *n
+                                || (u.is_array && u.name.strip_suffix("[0]") == Some(n.as_str()))
+                        })
+                        .map_or(INVALID_INDEX, |i| i as u32)
+                })
+                .collect(),
+        )
+    }
+
+    pub fn get_active_uniforms(&mut self, program: u32, indices: &[u32], pname: u32) -> Param {
+        let Some(p) = self.linked_program(program) else {
+            return Param::Null;
+        };
+        let mut out = Vec::new();
+        for &i in indices {
+            let Some(u) = p.uniforms.get(i as usize) else {
+                self.err(INVALID_VALUE);
+                return Param::Null;
+            };
+            out.push(u.clone());
+        }
+        match pname {
+            UNIFORM_TYPE => Param::Uints(out.iter().map(|u| u.gl_type).collect()),
+            UNIFORM_SIZE => Param::Uints(out.iter().map(|u| u.size).collect()),
+            UNIFORM_BLOCK_INDEX => Param::Ints(
+                out.iter()
+                    .map(|u| u.block.map_or(-1, |m| m.block as i32))
+                    .collect(),
+            ),
+            UNIFORM_OFFSET => Param::Ints(
+                out.iter()
+                    .map(|u| u.block.map_or(-1, |m| m.offset as i32))
+                    .collect(),
+            ),
+            UNIFORM_ARRAY_STRIDE => Param::Ints(
+                out.iter()
+                    .map(|u| {
+                        u.block
+                            .map_or(-1, |m| if u.is_array { m.array_stride as i32 } else { 0 })
+                    })
+                    .collect(),
+            ),
+            UNIFORM_MATRIX_STRIDE => Param::Ints(
+                out.iter()
+                    .map(|u| u.block.map_or(-1, |m| m.matrix_stride as i32))
+                    .collect(),
+            ),
+            UNIFORM_IS_ROW_MAJOR => Param::Bools(out.iter().map(|_| false).collect()),
+            _ => {
+                self.err(INVALID_ENUM);
+                Param::Null
+            }
+        }
+    }
+
+    /// `getIndexedParameter(UNIFORM_BUFFER_BINDING|START|SIZE, i)`.
+    pub fn get_indexed_parameter(&mut self, pname: u32, index: u32) -> Param {
+        let Some(&(buf, off, size)) = self.ubo_bindings.get(index as usize) else {
+            self.err(INVALID_VALUE);
+            return Param::Null;
+        };
+        match pname {
+            UNIFORM_BUFFER_BINDING => buf.map_or(Param::Null, |b| Param::Object("buffer", b)),
+            UNIFORM_BUFFER_START => Param::Int(off as i64),
+            UNIFORM_BUFFER_SIZE => Param::Int(size as i64),
+            _ => {
+                self.err(INVALID_ENUM);
+                Param::Null
+            }
         }
     }
 
@@ -4719,7 +5141,7 @@ impl Context {
             ..
         }) = reply
         else {
-            self.lose_now();
+            self.lose_now_because("readPixels got no answer");
             return None;
         };
         if data.is_empty() {

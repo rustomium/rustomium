@@ -17,6 +17,27 @@ libraries have their own changelogs and versions.
   partition column). `Secure` cookies now also work on `http://localhost` and other
   loopback hosts, as in Chrome and Firefox; `cookieStore.set` always adds `Secure` in
   secure contexts, as the Cookie Store API requires.
+- **WebGL 1 and WebGL 2** (D-27, `docs/design-webgl.md`): `canvas.getContext('webgl')`,
+  `'experimental-webgl'` and `'webgl2'` now return working contexts (they returned `null`).
+  Shaders (GLSL ES 1.00 and 3.00) are translated to WGSL by our own compiler inside the
+  sandboxed renderer, which also runs the whole GL state machine, so `getError`,
+  `getParameter`, compile/link status and info logs never wait on another process. Draw
+  calls go as self-contained command batches to a GL service in the browser that
+  validates every handle, size and index range again and executes them on the GPU with
+  wgpu (shaders through wgpu's validator with bounds checks and loop bounding); the
+  canvas shows the result like a video frame, without repainting the page. Textures from
+  arrays, `ImageData`, `<img>`, `<video>`, canvases and `ImageBitmap` (flip-Y and
+  premultiply options), framebuffers, renderbuffers, MSAA, depth/stencil, instancing,
+  vertex array objects, float and half-float textures, `readPixels`, `toDataURL` /
+  `drawImage` of WebGL canvases, `WEBGL_lose_context` and the common extensions
+  (`ANGLE_instanced_arrays`, `OES_vertex_array_object`, `OES_standard_derivatives`,
+  `OES_element_index_uint`, `OES_texture_(half_)float(_linear)`, `WEBGL_depth_texture`,
+  `EXT_texture_filter_anisotropic`, `EXT_color_buffer_float`, `WEBGL_debug_renderer_info`
+  with a generic renderer string). get.webgl.org, webglreport.com and three.js examples
+  render. Not yet: uniform buffer objects and transform feedback, point sprites
+  (`gl_PointSize`), compressed textures, WebGL in workers (`OffscreenCanvas`), WebGL on the
+  CPU rendering path. `cargo xtask webgl-cts` runs the Khronos conformance suite
+  (`cargo xtask fetch webgl`) in process.
 - **Out-of-process iframes** (site isolation for frames, D-26): a cross-site
   `<iframe>` now runs in its own sandboxed renderer process, locked to the frame's own
   site, instead of in the page's renderer. Its requests carry its own origin again, so

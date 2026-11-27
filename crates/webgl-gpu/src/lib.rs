@@ -233,6 +233,9 @@ impl Service {
     }
 
     fn lose(&mut self, context: ContextId, reason: &str, out: &mut Vec<FromGl>) {
+        if std::env::var_os("RUSTOMIUM_WEBGL_DEBUG").is_some() {
+            eprintln!("rustomium: GL service: context {context} lost: {reason}");
+        }
         if let Some(c) = self.contexts.remove(&context) {
             self.surfaces.remove(c.surface_key);
             out.push(FromGl::Lost {

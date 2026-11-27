@@ -38,6 +38,9 @@ impl Transport for Direct {
     fn poll(&self) -> Vec<FromGl> {
         std::mem::take(&mut *self.pending.borrow_mut())
     }
+    fn requeue(&self, msgs: Vec<FromGl>) {
+        self.pending.borrow_mut().extend(msgs);
+    }
 }
 
 fn gpu() -> Option<Gpu> {
@@ -292,7 +295,9 @@ fn webgl2_render_to_float_texture_and_lose_context() {
     assert_eq!(c.get_error(), NO_ERROR);
     let d = c.read_pixels(0, 0, 1, 1, RGBA, FLOAT).unwrap();
     let f: Vec<f32> = d
-        .as_chunks::<4>().0.iter()
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
         .collect();
     assert_eq!(f, vec![2.5, -1.0, 0.25, 1.0]);
@@ -300,4 +305,53 @@ fn webgl2_render_to_float_texture_and_lose_context() {
     assert!(c.is_lost());
     assert_eq!(c.get_error(), CONTEXT_LOST_WEBGL);
     assert_eq!(c.get_error(), NO_ERROR);
+}
+
+#[test]
+fn uniform_blocks_read_std140_buffers() {
+    let Some((mut c, _t)) = context(true, 4, 4) else {
+        return;
+    };
+    let p = program(
+        &mut c,
+        "#version 300 es\nin vec2 pos; layout(std140) uniform Frame { float scale; vec3 tint; mat2 rot; } frame; void main() { gl_Position = vec4(frame.rot * pos * frame.scale, 0.0, 1.0); }",
+        "#version 300 es\nprecision highp float; layout(std140) uniform Frame { float scale; vec3 tint; mat2 rot; } frame; out vec4 o; void main() { o = vec4(frame.tint, 1.0); }",
+    );
+    let bi = c.get_uniform_block_index(p, "Frame");
+    assert_eq!(bi, 0);
+    c.uniform_block_binding(p, bi, 3);
+    // std140: scale @0, tint @16, rot @32 (columns at 32 and 48).
+    let mut data = vec![0f32; 16];
+    data[0] = 1.0;
+    data[4..7].copy_from_slice(&[0.0, 1.0, 0.0]);
+    data[8] = 1.0; // rot[0] = (1, 0)
+    data[13] = 1.0; // rot[1] = (0, 1)
+    let ubo = c.create_buffer();
+    c.bind_buffer(UNIFORM_BUFFER, Some(ubo));
+    c.buffer_data(UNIFORM_BUFFER, Ok(floats(&data)), DYNAMIC_DRAW);
+    c.bind_buffer_range(UNIFORM_BUFFER, 3, Some(ubo), 0, 0, false);
+    let b = c.create_buffer();
+    c.bind_buffer(ARRAY_BUFFER, Some(b));
+    c.buffer_data(
+        ARRAY_BUFFER,
+        Ok(floats(&[-1.0, -1.0, 3.0, -1.0, -1.0, 3.0])),
+        STATIC_DRAW,
+    );
+    c.enable_vertex_attrib_array(0, true);
+    c.vertex_attrib_pointer(0, 2, FLOAT, false, 0, 0, false);
+    c.draw_arrays(TRIANGLES, 0, 3, 1);
+    assert_eq!(c.get_error(), NO_ERROR);
+    let d = c.read_pixels(1, 1, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(d, vec![0, 255, 0, 255]);
+    // New buffer contents show up in the next draw.
+    data[4..7].copy_from_slice(&[1.0, 0.0, 1.0]);
+    c.buffer_sub_data(UNIFORM_BUFFER, 0, &floats(&data));
+    c.draw_arrays(TRIANGLES, 0, 3, 1);
+    let d = c.read_pixels(1, 1, 1, 1, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(d, vec![255, 0, 255, 255]);
+    assert_eq!(
+        c.get_uniform_indices(p, &["Frame.tint".into(), "nope".into()])
+            .unwrap(),
+        vec![1, INVALID_INDEX]
+    );
 }

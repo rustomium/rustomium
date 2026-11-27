@@ -157,7 +157,13 @@ fn glsl_es3() {
             .map(|a| a.location),
         Some(0)
     );
-    assert!(p.uniforms.iter().any(|u| u.name == "blk.mvp"));
+    assert!(
+        p.uniforms
+            .iter()
+            .any(|u| u.name == "Block.mvp" && u.block.is_some())
+    );
+    assert_eq!(p.blocks.len(), 1);
+    assert_eq!(p.blocks[0].data_size, 80);
 }
 
 #[test]

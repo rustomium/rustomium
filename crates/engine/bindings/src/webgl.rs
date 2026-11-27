@@ -529,6 +529,27 @@ natives! {
             None => Value::Null,
         })
     }
+    n_bind_buffer_range(g, vm, c) { let _ = vm; g.bind_buffer_range(u(c, 1), u(c, 2), obj(c, 3), i(c, 4), i(c, 5), b(c, 6)); undef() }
+    n_get_uniform_block_index(g, vm, c) { let s = string(vm, &c.arg(2))?; Ok(Value::Number(g.get_uniform_block_index(u(c, 1), &s) as f64)) }
+    n_get_active_uniform_block_name(g, vm, c) { let _ = vm; Ok(g.get_active_uniform_block_name(u(c, 1), u(c, 2)).map_or(Value::Null, |s| Value::str(&s))) }
+    n_uniform_block_binding(g, vm, c) { let _ = vm; g.uniform_block_binding(u(c, 1), u(c, 2), u(c, 3)); undef() }
+    n_get_active_uniform_block_parameter(g, vm, c) { let p = g.get_active_uniform_block_parameter(u(c, 1), u(c, 2), u(c, 3)); drop(g); Ok(param(vm, p)) }
+    n_get_uniform_indices(g, vm, c) {
+        let mut names = Vec::new();
+        for k in 2..c.args.len() {
+            names.push(string(vm, &c.arg(k))?);
+        }
+        let r = g.get_uniform_indices(u(c, 1), &names);
+        drop(g);
+        Ok(match r { Some(v) => { let vals = v.into_iter().map(|x| Value::Number(x as f64)).collect(); array(vm, vals) } None => Value::Null })
+    }
+    n_get_active_uniforms(g, vm, c) {
+        let idx: Vec<u32> = (3..c.args.len()).map(|k| u(c, k)).collect();
+        let p = g.get_active_uniforms(u(c, 1), &idx, u(c, 2));
+        drop(g);
+        Ok(param(vm, p))
+    }
+    n_get_indexed_parameter(g, vm, c) { let p = g.get_indexed_parameter(u(c, 1), u(c, 2)); drop(g); Ok(param(vm, p)) }
     n_unpack_flags(g, vm, c) {
         let (flip, premul) = g.unpack_flags();
         drop(g);
@@ -772,6 +793,22 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("shaderPrecision", 3, n_shader_precision),
     ("snapshot", 1, n_snapshot),
     ("unpackFlags", 1, n_unpack_flags),
+    ("bindBufferRange", 7, n_bind_buffer_range),
+    ("getUniformBlockIndex", 3, n_get_uniform_block_index),
+    (
+        "getActiveUniformBlockName",
+        3,
+        n_get_active_uniform_block_name,
+    ),
+    ("uniformBlockBinding", 4, n_uniform_block_binding),
+    (
+        "getActiveUniformBlockParameter",
+        4,
+        n_get_active_uniform_block_parameter,
+    ),
+    ("getUniformIndices", 2, n_get_uniform_indices),
+    ("getActiveUniforms", 3, n_get_active_uniforms),
+    ("getIndexedParameter", 3, n_get_indexed_parameter),
 ];
 
 /// Runs [`WEBGL_PRELUDE`] in the current realm (after the canvas prelude).

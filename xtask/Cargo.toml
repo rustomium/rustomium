@@ -32,6 +32,11 @@ rustomium-style.workspace = true
 rustomium-svg.workspace = true
 rustomium-text.workspace = true
 rustomium-url.workspace = true
+# `cargo xtask webgl-cts`: the GL service on a headless device.
+rustomium-webgl.workspace = true
+rustomium-webgl-gpu.workspace = true
+wgpu.workspace = true
+pollster.workspace = true
 # `cargo xtask bench`: drives the JS suites through the embeddable web view (CPU only).
 rustomium-webview = { workspace = true, default-features = false, features = ["network", "intl", "temporal"] }
 serde_json = "1.0.154"

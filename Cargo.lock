@@ -5732,6 +5732,7 @@ dependencies = [
  "encoding_rs",
  "oxide-js",
  "oxide-js-wasm",
+ "pollster",
  "rustomium-alloc",
  "rustomium-bindings",
  "rustomium-css-parser",
@@ -5749,9 +5750,12 @@ dependencies = [
  "rustomium-svg",
  "rustomium-text",
  "rustomium-url",
+ "rustomium-webgl",
+ "rustomium-webgl-gpu",
  "rustomium-webview",
  "serde_json",
  "wast",
+ "wgpu",
 ]
 
 [[package]]
