@@ -260,8 +260,8 @@ impl MediaHost {
             return refused;
         };
         let service = audio();
+        let stream = service.add_interactive_stream(self.shared.config.group, reader);
         let latency_us = service.latency().as_micros() as u64;
-        let stream = service.add_stream(self.shared.config.group, reader);
         state.outputs.insert(request, Some(stream));
         MediaReply::AudioOutput {
             request,

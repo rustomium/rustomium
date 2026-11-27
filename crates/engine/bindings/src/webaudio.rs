@@ -85,6 +85,8 @@ pub const GLOBALS: &[&str] = &[
     "ChannelMergerNode",
     "MediaElementAudioSourceNode",
     "PeriodicWave",
+    "ScriptProcessorNode",
+    "AudioProcessingEvent",
 ];
 
 /// The sample rate of an `AudioContext` without a `sampleRate` option
@@ -184,6 +186,10 @@ struct NodeEntry {
 
 struct CtxEntry {
     ctx: Context,
+    offline: bool,
+    /// A state change was asked for and not answered yet (the agent is
+    /// busy meanwhile, so the virtual-time harness waits for it).
+    pending: Arc<AtomicBool>,
     /// The embedder's output id (0: none).
     output: u64,
     obj: ObjRef,
@@ -207,6 +213,12 @@ impl std::fmt::Debug for WebAudio {
             .finish_non_exhaustive()
     }
 }
+
+/// Most real-time contexts a runtime may have open (each has a render
+/// thread and an output ring).
+pub const MAX_REALTIME_CONTEXTS: usize = 64;
+/// Most samples (frames x channels) an offline context may render.
+pub const MAX_OFFLINE_SAMPLES: usize = 1 << 28;
 
 /// Context ids are unique in the process (events travel through inboxes).
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -413,14 +425,17 @@ fn with_ctx<R>(vm: &Vm, id: u64, f: impl FnOnce(&mut CtxEntry) -> R) -> Option<R
 }
 
 /// The sink of events for context `id`: they go to this runtime's inbox.
-fn event_sink(vm: &Vm, id: u64) -> EventSink {
+fn event_sink(vm: &Vm, id: u64, pending: Arc<AtomicBool>) -> EventSink {
     let agent = crate::workers::agent(vm);
     let inbox = agent.as_ref().map(|a| a.inbox.clone());
     let cluster = agent.as_ref().map(|a| a.cluster());
     Arc::new(move |event: Event| {
-        if matches!(event, Event::Complete(_) | Event::Suspended { .. })
-            && let Some(c) = &cluster
-        {
+        let done = match event {
+            Event::Complete(_) | Event::Suspended { .. } => true,
+            Event::State(_) => pending.swap(false, Ordering::AcqRel),
+            _ => false,
+        };
+        if done && let Some(c) = &cluster {
             c.remove_busy();
         }
         if let Some(inbox) = &inbox {
@@ -486,8 +501,23 @@ fn n_ctx(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let rate = num(vm, &c.arg(2))? as f32;
     let channels = index(vm, &c.arg(3))?.unwrap_or(2);
     let length = index(vm, &c.arg(4))?.unwrap_or(1);
+    {
+        let env = env(vm);
+        let wa = env.webaudio.borrow();
+        let open = wa
+            .contexts
+            .values()
+            .filter(|e| e.rooted && !e.offline)
+            .count();
+        if (!offline && open >= MAX_REALTIME_CONTEXTS)
+            || (offline && length.saturating_mul(channels.max(1)) > MAX_OFFLINE_SAMPLES)
+        {
+            return Ok(Value::Null);
+        }
+    }
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let sink = event_sink(vm, id);
+    let pending = Arc::new(AtomicBool::new(false));
+    let sink = event_sink(vm, id, pending.clone());
     let ctx = if offline {
         Context::offline(rate, channels, length, sink)
     } else {
@@ -512,6 +542,8 @@ fn n_ctx(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         id,
         CtxEntry {
             ctx,
+            offline,
+            pending,
             output,
             obj,
             realm,
@@ -593,15 +625,26 @@ fn n_node(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         },
         "shaper" => NodeKind::WaveShaper,
         "external" => NodeKind::External,
+        "script" => {
+            let size = index(vm, &a)?.unwrap_or(1024);
+            let io = index(vm, &b)?.unwrap_or(202);
+            NodeKind::ScriptProcessor {
+                buffer_size: size,
+                inputs: (io / 100).min(32),
+                outputs: (io % 100).min(32),
+            }
+        }
         "iir" => NodeKind::Iir {
             feedforward: floats(vm, &a).unwrap_or_else(|| vec![1.0]),
             feedback: floats(vm, &b).unwrap_or_else(|| vec![1.0]),
         },
         _ => return Ok(Value::Undefined),
     };
+    // A script processor lives as long as its context (its handler runs).
+    let rooted = matches!(kind, NodeKind::ScriptProcessor { .. });
     let made = with_ctx(vm, ctx, |e| {
         let (id, params) = e.ctx.create(kind);
-        e.nodes.insert(id.0, NodeEntry { obj, rooted: false });
+        e.nodes.insert(id.0, NodeEntry { obj, rooted });
         (id, params)
     });
     let Some((id, params)) = made else {
@@ -845,6 +888,16 @@ fn n_capture(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Undefined)
 }
 
+/// `N.scriptOutput(ctx, node, channels)`: a script processor's
+/// `outputBuffer`.
+fn n_script_output(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let ctx = id_of(vm, &c.arg(0))?;
+    let node = node_arg(vm, &c.arg(1))?;
+    let chans = channels(vm, &c.arg(2))?.unwrap_or_default();
+    with_ctx(vm, ctx, |e| e.ctx.script_output(node, chans));
+    Ok(Value::Undefined)
+}
+
 /// `N.osc(ctx, node, type, wave)`.
 fn n_osc(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let ctx = id_of(vm, &c.arg(0))?;
@@ -1031,6 +1084,14 @@ fn n_analyser_get(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 fn n_state(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let ctx = id_of(vm, &c.arg(0))?;
     let op = text(vm, &c.arg(1))?;
+    let busy = with_ctx(vm, ctx, |e| {
+        !e.offline
+            && matches!(op.as_str(), "resume" | "suspend" | "close")
+            && !e.pending.swap(true, Ordering::AcqRel)
+    });
+    if busy == Some(true) {
+        add_busy(vm);
+    }
     let output = with_ctx(vm, ctx, |e| match op.as_str() {
         "resume" => {
             e.ctx.resume();
@@ -1188,6 +1249,7 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("buffer", 4, n_buffer),
     ("loop", 5, n_loop),
     ("osc", 4, n_osc),
+    ("scriptOutput", 3, n_script_output),
     ("capture", 3, n_capture),
     ("wave", 4, n_wave),
     ("biquad", 3, n_biquad),
@@ -1243,6 +1305,10 @@ pub(crate) fn deliver(vm: &mut Vm, id: u64, event: AudioEvent) {
                 }
                 None => return,
             },
+            AudioEvent::Engine(Event::AudioProcess { node, .. }) => match e.nodes.get(&node.0) {
+                Some(entry) => Some(entry.obj),
+                None => return,
+            },
             _ => None,
         };
         match &event {
@@ -1275,6 +1341,19 @@ pub(crate) fn deliver(vm: &mut Vm, id: u64, event: AudioEvent) {
                 State::Closed => "closed",
             }),
         ],
+        AudioEvent::Engine(Event::AudioProcess { input, time, .. }) => match planar(vm, &input) {
+            Ok(list) => vec![
+                Value::str("audioprocess"),
+                ctx,
+                node_obj.map_or(Value::Null, Value::Object),
+                list,
+                Value::Number(time),
+            ],
+            Err(_) => {
+                vm.realm = saved;
+                return;
+            }
+        },
         AudioEvent::Engine(Event::Suspended { frame }) => {
             vec![Value::str("suspended"), ctx, Value::Number(frame as f64)]
         }

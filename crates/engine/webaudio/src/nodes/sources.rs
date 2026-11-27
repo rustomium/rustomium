@@ -118,7 +118,10 @@ impl Processor for BufferSource {
             if !self.playing {
                 self.playing = true;
                 let offset = self.offset.clamp(0.0, len as f64 / bsr);
-                self.pos = offset * bsr + self.schedule.sub_sample(sr) * step;
+                let sub = self.schedule.sub_sample(sr);
+                self.pos = offset * bsr + sub * step;
+                // The duration counts from the start time, not the first frame.
+                self.played = sub * step.abs();
                 if self.looping && self.pos >= le && le > ls {
                     // An offset past the loop end wraps into the loop.
                     self.pos = ls + (self.pos - ls) % (le - ls);

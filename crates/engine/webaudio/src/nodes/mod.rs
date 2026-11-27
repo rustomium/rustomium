@@ -7,6 +7,7 @@ pub(crate) mod compressor;
 pub mod convolver;
 pub mod filters;
 pub mod panner;
+pub(crate) mod script;
 pub(crate) mod sources;
 
 use std::sync::Arc;
@@ -74,6 +75,15 @@ pub enum NodeKind {
     /// an element's decoded audio); silent until
     /// [`crate::Context::set_external`] gives it its [`External`].
     External,
+    /// `ScriptProcessorNode` (sizes checked by the caller).
+    ScriptProcessor {
+        /// `bufferSize` (256 to 16384, a power of two).
+        buffer_size: usize,
+        /// `numberOfInputChannels` (0 to 32).
+        inputs: usize,
+        /// `numberOfOutputChannels` (0 to 32).
+        outputs: usize,
+    },
     /// `IIRFilterNode` (coefficients checked by the caller).
     Iir {
         /// `feedforward`.
@@ -174,7 +184,7 @@ pub(crate) fn build(kind: NodeKind, sample_rate: f32) -> Parts {
                 p(350.0, 0.0, nyquist, a),
                 p(0.0, -DETUNE_MAX, DETUNE_MAX, a),
                 p(1.0, -FLT_MAX, FLT_MAX, a),
-                p(0.0, -FLT_MAX, 1541.0, a),
+                p(0.0, -FLT_MAX, 1_541.273_7, a),
             ],
         ),
         NodeKind::StereoPanner => parts(
@@ -240,6 +250,17 @@ pub(crate) fn build(kind: NodeKind, sample_rate: f32) -> Parts {
             Vec::new(),
         ),
         NodeKind::WaveShaper => parts(Box::<basic::WaveShaper>::default(), 1, 1, MAX_2, Vec::new()),
+        NodeKind::ScriptProcessor {
+            buffer_size,
+            inputs,
+            outputs,
+        } => parts(
+            Box::new(script::ScriptProcessor::new(buffer_size, inputs, outputs)),
+            1,
+            1,
+            ChannelConfig::new(inputs.max(1), CountMode::Explicit, Interpretation::Speakers),
+            Vec::new(),
+        ),
         NodeKind::External => parts(
             Box::<basic::ExternalSource>::default(),
             0,

@@ -1014,6 +1014,46 @@
   const SOURCES = new WeakSet();
   iface(MediaElementAudioSourceNode, 'MediaElementAudioSourceNode');
 
+  // ------------------------------------------------------------ ScriptProcessorNode (deprecated)
+
+  class AudioProcessingEvent extends Event {
+    constructor(type, eventInitDict) {
+      const where = "Failed to construct 'AudioProcessingEvent'";
+      if (arguments.length < 2) throw new TypeError(`${where}: 2 arguments required, but only ${arguments.length} present.`);
+      const o = dict(eventInitDict);
+      for (const k of ['inputBuffer', 'outputBuffer']) {
+        if (!(o[k] instanceof AudioBuffer)) throw new TypeError(`${where}: member ${k} is not of type 'AudioBuffer'.`);
+      }
+      if (o.playbackTime === undefined) throw new TypeError(`${where}: required member playbackTime is undefined.`);
+      super(type, o);
+      S.set(this, { input: o.inputBuffer, output: o.outputBuffer, time: double(o.playbackTime) });
+    }
+    get playbackTime() { return state(this).time; }
+    get inputBuffer() { return state(this).input; }
+    get outputBuffer() { return state(this).output; }
+  }
+  iface(AudioProcessingEvent, 'AudioProcessingEvent');
+
+  const SCRIPT_SIZES = [256, 512, 1024, 2048, 4096, 8192, 16384];
+
+  class ScriptProcessorNode extends AudioNode {
+    constructor(token, context, bufferSize, inputs, outputs) {
+      if (token !== TOKEN) illegal();
+      super(TOKEN);
+      const where = "Failed to execute 'createScriptProcessor' on 'BaseAudioContext'";
+      const s = initNode(this, context, 'script', bufferSize, inputs * 100 + outputs, {
+        inputs: 1, outputs: 1, count: Math.max(inputs, 1), mode: 'explicit',
+        rules: { countFixed: Math.max(inputs, 1), countError: 'NotSupportedError', modeFixed: 'explicit', modeError: 'NotSupportedError' },
+      }, undefined, where);
+      s.bufferSize = bufferSize;
+      s.inputChannels = inputs;
+      s.outputChannels = outputs;
+    }
+    get bufferSize() { return state(this).bufferSize; }
+  }
+  handler(ScriptProcessorNode.prototype, 'audioprocess');
+  iface(ScriptProcessorNode, 'ScriptProcessorNode');
+
   class AudioDestinationNode extends AudioNode {
     constructor(token) {
       if (token !== TOKEN) illegal();
@@ -1138,6 +1178,17 @@
     createChannelSplitter(numberOfOutputs = 6) { return new ChannelSplitterNode(this, { numberOfOutputs }); }
     createChannelMerger(numberOfInputs = 6) { return new ChannelMergerNode(this, { numberOfInputs }); }
     createOscillator() { return new OscillatorNode(this); }
+    createScriptProcessor(bufferSize = 0, numberOfInputChannels = 2, numberOfOutputChannels = 2) {
+      const where = "Failed to execute 'createScriptProcessor' on 'BaseAudioContext'";
+      let size = ulong(bufferSize);
+      const inputs = ulong(numberOfInputChannels), outputs = ulong(numberOfOutputChannels);
+      if (size === 0) size = 1024;
+      if (!SCRIPT_SIZES.includes(size)) throw fail(`${where}: buffer size (${size}) must be 0 or a power of two between 256 and 16384.`, 'IndexSizeError');
+      if (inputs === 0 && outputs === 0) throw fail(`${where}: number of input channels and output channels cannot both be zero.`, 'IndexSizeError');
+      if (inputs > MAX_CHANNELS) throw fail(`${where}: number of input channels (${inputs}) exceeds maximum (${MAX_CHANNELS}).`, 'IndexSizeError');
+      if (outputs > MAX_CHANNELS) throw fail(`${where}: number of output channels (${outputs}) exceeds maximum (${MAX_CHANNELS}).`, 'IndexSizeError');
+      return new ScriptProcessorNode(TOKEN, this, size, inputs, outputs);
+    }
     createPeriodicWave(real, imag, constraints) {
       if (arguments.length < 2) throw new TypeError(`Failed to execute 'createPeriodicWave' on 'BaseAudioContext': 2 arguments required, but only ${arguments.length} present.`);
       const o = dict(constraints);
@@ -1150,6 +1201,11 @@
   // Sets up the context state behind `ctx`.
   function initContext(ctx, offline, rate, channels, length) {
     const info = N.ctx(ctx, offline, rate, channels, length);
+    if (!info) {
+      throw fail(offline
+        ? `Failed to construct 'OfflineAudioContext': cannot allocate ${length} frames of ${channels} channels.`
+        : "Failed to construct 'AudioContext': too many AudioContexts are open; close() unused ones.", 'NotSupportedError');
+    }
     const cs = {
       id: info[0], offline, sampleRate: rate, length, state: 'suspended',
       nextRequest: 0, decodes: new Map(), resumes: [], suspends: [], closes: [],
@@ -1368,6 +1424,15 @@
         }
         break;
       }
+      case 'audioprocess': {
+        const ns = a && S.get(a);
+        if (!ns) break;
+        const input = b.length ? bufferFrom(b, s.sampleRate) : new AudioBuffer({ length: ns.bufferSize, sampleRate: s.sampleRate });
+        const output = new AudioBuffer({ numberOfChannels: Math.max(ns.outputChannels, 1), length: ns.bufferSize, sampleRate: s.sampleRate });
+        fire(a, new AudioProcessingEvent('audioprocess', { inputBuffer: input, outputBuffer: output, playbackTime: c }));
+        N.scriptOutput(s.id, ns.id, state(output).channels);
+        break;
+      }
       case 'suspended': {
         setState(ctx, s, 'suspended');
         const r = s.offlineSuspends.get(a);
@@ -1377,11 +1442,14 @@
       }
       case 'complete': {
         const buffer = bufferFrom(a, s.sampleRate);
-        setState(ctx, s, 'closed');
         const r = s.rendering;
         s.rendering = null;
+        // The promise settles first, then the state changes (spec order).
         if (r) r.resolve(buffer);
-        fire(ctx, new OfflineAudioCompletionEvent('complete', { renderedBuffer: buffer }));
+        queueMicrotask(() => {
+          setState(ctx, s, 'closed');
+          fire(ctx, new OfflineAudioCompletionEvent('complete', { renderedBuffer: buffer }));
+        });
         break;
       }
       case 'decoded': {

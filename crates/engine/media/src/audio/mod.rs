@@ -239,6 +239,10 @@ struct Shared {
     output: PcmFormat,
     sink: &'static str,
     target_frames: usize,
+    /// The queue target while an interactive (Web Audio) stream plays.
+    interactive_frames: usize,
+    /// The interactive streams.
+    interactive: Mutex<std::collections::HashSet<StreamId>>,
     next_id: AtomicU64,
     frames_played: AtomicU64,
     sink_underruns: AtomicU64,
@@ -249,6 +253,20 @@ struct Shared {
 }
 
 impl Shared {
+    /// The output queue's current target.
+    fn target(&self) -> usize {
+        let interactive = !self
+            .interactive
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty();
+        if interactive {
+            self.interactive_frames
+        } else {
+            self.target_frames
+        }
+    }
+
     fn lock_mixer(&self) -> std::sync::MutexGuard<'_, Mixer> {
         self.mixer.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -296,6 +314,11 @@ impl std::fmt::Debug for AudioService {
 /// Length of one mixer render.
 const PERIOD: Duration = Duration::from_millis(10);
 
+/// The output queue's target while a Web Audio context plays (games and
+/// instruments need sound soon after input; media playback uses the
+/// larger, power-friendlier [`AudioConfig::latency`]).
+pub const INTERACTIVE_LATENCY: Duration = Duration::from_millis(30);
+
 impl AudioService {
     /// Starts the service with `config`. Never fails: without a usable
     /// output device it runs the null sink.
@@ -332,6 +355,10 @@ impl AudioService {
             output,
             sink,
             target_frames,
+            interactive_frames:
+                ((f64::from(output.sample_rate) * INTERACTIVE_LATENCY.as_secs_f64()) as usize)
+                    .clamp(256, target_frames),
+            interactive: Mutex::new(std::collections::HashSet::new()),
             next_id: AtomicU64::new(1),
             frames_played: AtomicU64::new(0),
             sink_underruns: AtomicU64::new(0),
@@ -358,8 +385,21 @@ impl AudioService {
     /// output queue's target (plus the device's own buffer, not known).
     pub fn latency(&self) -> Duration {
         Duration::from_secs_f64(
-            self.shared.target_frames as f64 / f64::from(self.shared.output.sample_rate.max(1)),
+            self.shared.target() as f64 / f64::from(self.shared.output.sample_rate.max(1)),
         )
+    }
+
+    /// Like [`AudioService::add_stream`] for an interactive stream (an
+    /// `AudioContext`): while one is mixed, the output queue's target drops
+    /// to [`INTERACTIVE_LATENCY`].
+    pub fn add_interactive_stream(&self, group: u64, reader: PcmRingReader) -> StreamId {
+        let id = self.add_stream(group, reader);
+        self.shared
+            .interactive
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id);
+        id
     }
 
     /// `"device"` or `"null"`.
@@ -381,6 +421,11 @@ impl AudioService {
 
     /// Stops mixing a stream.
     pub fn remove_stream(&self, id: StreamId) {
+        self.shared
+            .interactive
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&id);
         self.shared.lock_mixer().streams.retain(|s| s.id != id);
     }
 
@@ -460,7 +505,7 @@ fn mixer_thread(weak: &Weak<Shared>) {
         let mut idle = false;
         loop {
             let queued = shared.lock_queue().len() / channels;
-            if queued >= shared.target_frames {
+            if queued >= shared.target() {
                 break;
             }
             let mut mixer = shared.lock_mixer();

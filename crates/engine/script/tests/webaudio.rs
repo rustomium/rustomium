@@ -137,8 +137,8 @@ fn offline_rendering_produces_the_graph_output() {
         [
             "suspended 4800 48000 2",
             "state running",
-            "state closed",
             "rendered 2 4800 0.1 true",
+            "state closed",
             "complete true closed 0.10133333333333333",
             "again InvalidStateError",
         ]
@@ -326,6 +326,32 @@ fn argument_checks() {
             "illegal TypeError",
             "1 4000 k-rate",
         ]
+    );
+}
+
+#[test]
+fn script_processor_gets_its_input() {
+    let mut h = Harness::new();
+    let logs = h.run(
+        r"
+        const ctx = new OfflineAudioContext(1, 2048, 8000);
+        const src = new ConstantSourceNode(ctx, { offset: 0.5 });
+        const sp = ctx.createScriptProcessor(256, 1, 1);
+        let calls = 0, first;
+        sp.onaudioprocess = (e) => {
+          if (!calls++) first = [e.inputBuffer.getChannelData(0)[10], e.outputBuffer.length, e.inputBuffer.numberOfChannels, e instanceof AudioProcessingEvent];
+          e.outputBuffer.getChannelData(0).fill(0.25);
+        };
+        src.connect(sp).connect(ctx.destination);
+        src.start();
+        await ctx.startRendering();
+        log('audioprocess', calls > 0, ...first, sp.bufferSize);
+        try { ctx.createScriptProcessor(100); } catch (e) { log(e.name); }
+        ",
+    );
+    assert_eq!(
+        logs,
+        ["audioprocess true 0.5 256 1 true 256", "IndexSizeError"]
     );
 }
 

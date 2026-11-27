@@ -100,6 +100,17 @@ pub enum Event {
     },
     /// An offline context finished: its rendered channels.
     Complete(Vec<Vec<f32>>),
+    /// A `ScriptProcessorNode` collected a buffer of input: the page's
+    /// `audioprocess` handler runs and answers with
+    /// [`Context::script_output`].
+    AudioProcess {
+        /// The node.
+        node: NodeId,
+        /// The input (one buffer per input channel).
+        input: Vec<Vec<f32>>,
+        /// When the answer will be heard (`playbackTime`).
+        time: f64,
+    },
 }
 
 /// Receives a context's events (on its render thread).
@@ -189,6 +200,9 @@ enum Want {
 struct Locked {
     graph: Graph,
     want: Want,
+    /// `resume`/`suspend`/`close` calls so far: each is answered by an
+    /// [`Event::State`] (calls the thread sees together share one).
+    requests: u64,
     /// Offline: frames to stop at.
     suspends: Vec<u64>,
     /// Offline: stopped at a suspend frame.
@@ -289,6 +303,7 @@ impl Context {
                 state: Mutex::new(Locked {
                     graph,
                     want: Want::Suspend,
+                    requests: 0,
                     suspends: Vec::new(),
                     paused: false,
                 }),
@@ -381,6 +396,7 @@ impl Context {
     /// Starts (or continues) rendering a real-time context.
     pub fn resume(&self) {
         let mut g = self.shared.lock();
+        g.requests += 1;
         if g.want != Want::Close {
             g.want = Want::Run;
         }
@@ -390,6 +406,7 @@ impl Context {
     /// Stops rendering a real-time context.
     pub fn suspend(&self) {
         let mut g = self.shared.lock();
+        g.requests += 1;
         if g.want != Want::Close {
             g.want = Want::Suspend;
         }
@@ -399,6 +416,7 @@ impl Context {
     /// Ends a real-time context for good (its thread exits).
     pub fn close(&self) {
         let mut g = self.shared.lock();
+        g.requests += 1;
         g.want = Want::Close;
         self.shared.cancel.store(true, Ordering::Release);
         self.shared.wake.notify_all();
@@ -806,6 +824,16 @@ impl Context {
         });
     }
 
+    /// A `ScriptProcessorNode`'s `outputBuffer` for its last
+    /// [`Event::AudioProcess`].
+    pub fn script_output(&self, node: NodeId, output: Vec<Vec<f32>>) {
+        self.with(|g| {
+            if let Some(p) = g.proc::<nodes::script::ScriptProcessor>(node) {
+                p.push_output(output);
+            }
+        });
+    }
+
     /// Feeds an [`NodeKind::External`] node (`None`: silence).
     pub fn set_external(&self, node: NodeId, source: Option<Box<dyn External>>) {
         self.output().set_external(node, source);
@@ -892,6 +920,8 @@ fn realtime_thread(shared: &Arc<Shared>) {
     let channels = shared.channels;
     let mut buf = vec![0f32; QUANTUM * channels];
     let mut running = false;
+    // The requests answered so far.
+    let mut acked = 0u64;
     let quantum = Duration::from_secs_f64(QUANTUM as f64 / f64::from(shared.sample_rate));
     let mut deadline = Instant::now();
     loop {
@@ -924,6 +954,10 @@ fn realtime_thread(shared: &Arc<Shared>) {
                             {
                                 s.set_running(false);
                             }
+                            acked = g.requests;
+                            (shared.events)(Event::State(State::Suspended));
+                        } else if acked < g.requests {
+                            acked = g.requests;
                             (shared.events)(Event::State(State::Suspended));
                         }
                         g = shared.wake.wait(g).unwrap_or_else(PoisonError::into_inner);
@@ -942,6 +976,10 @@ fn realtime_thread(shared: &Arc<Shared>) {
                 {
                     s.set_running(true);
                 }
+                acked = g.requests;
+                (shared.events)(Event::State(State::Running));
+            } else if acked < g.requests {
+                acked = g.requests;
                 (shared.events)(Event::State(State::Running));
             }
             let out = g.graph.render();
