@@ -277,6 +277,86 @@
       method(GP, 'getCTM', function getCTM() { return ctm(this); });
       method(GP, 'getScreenCTM', function getScreenCTM() { return ctm(this); });
     }
+    if (G.SVGTextContentElement) {
+      // https://www.w3.org/TR/SVG2/text.html#InterfaceSVGTextContentElement
+      // Approximation: advances measured with a 2D canvas in the element's
+      // computed font (SVG text has no layout boxes here); charts size their
+      // labels with these (d3: `text.node().getComputedTextLength()`).
+      const TP = SVGTextContentElement.prototype;
+      let ctx = null;
+      const rendered = (el) => {
+        if (!el.isConnected) return false;
+        for (let e = el; e && e.nodeType === 1; e = e.parentNode) {
+          if (getComputedStyle(e).display === 'none') return false;
+        }
+        return true;
+      };
+      const font = (el) => {
+        const cs = getComputedStyle(el);
+        const size = cs.fontSize || '16px';
+        return [cs.fontStyle, cs.fontWeight, size, cs.fontFamily || 'sans-serif'].filter(Boolean).join(' ');
+      };
+      const context = (el) => {
+        if (!ctx) ctx = document.createElement('canvas').getContext('2d');
+        if (ctx) ctx.font = font(el);
+        return ctx;
+      };
+      const measure = (el, s) => {
+        if (s === '' || !rendered(el)) return 0;
+        const c = context(el);
+        if (!c) return 0;
+        const ls = parseFloat(getComputedStyle(el).letterSpacing);
+        return c.measureText(s).width + (Number.isFinite(ls) ? ls * s.length : 0);
+      };
+      const chars = (el) => String(el.textContent);
+      const index = (el, n, what) => {
+        n = Number(n) >>> 0;
+        if (n >= chars(el).length) {
+          throw new DOMException(`Failed to execute '${what}' on 'SVGTextContentElement': The charnum provided (${n}) is greater than or equal to the maximum bound (${chars(el).length}).`, 'IndexSizeError');
+        }
+        return n;
+      };
+      method(TP, 'getNumberOfChars', function getNumberOfChars() { return chars(this).length; });
+      method(TP, 'getComputedTextLength', function getComputedTextLength() { return measure(this, chars(this)); });
+      method(TP, 'getSubStringLength', function getSubStringLength(charnum, nchars) {
+        const i = index(this, charnum, 'getSubStringLength');
+        return measure(this, chars(this).substr(i, Number(nchars) >>> 0));
+      });
+      const origin = (el) => {
+        const num = (a) => { const v = parseFloat(el.getAttribute(a)); return Number.isFinite(v) ? v : 0; };
+        return [num('x'), num('y')];
+      };
+      method(TP, 'getStartPositionOfChar', function getStartPositionOfChar(charnum) {
+        const i = index(this, charnum, 'getStartPositionOfChar');
+        const [x, y] = origin(this);
+        return new G.DOMPoint(x + measure(this, chars(this).slice(0, i)), y);
+      });
+      method(TP, 'getEndPositionOfChar', function getEndPositionOfChar(charnum) {
+        const i = index(this, charnum, 'getEndPositionOfChar');
+        const [x, y] = origin(this);
+        return new G.DOMPoint(x + measure(this, chars(this).slice(0, i + 1)), y);
+      });
+      method(TP, 'getRotationOfChar', function getRotationOfChar(charnum) { index(this, charnum, 'getRotationOfChar'); return 0; });
+      method(TP, 'selectSubString', function selectSubString() {});
+      // The box of the text from its advances and the font's ascent and
+      // descent, when layout has no box for it.
+      const bbox = SVGGraphicsElement.prototype.getBBox;
+      method(TP, 'getBBox', function getBBox() {
+        if (this.getClientRects().length > 0 || !rendered(this)) return bbox.call(this);
+        const s = chars(this);
+        const c = context(this);
+        const w = measure(this, s);
+        const m = c ? c.measureText(s || 'x') : null;
+        const size = parseFloat(getComputedStyle(this).fontSize) || 16;
+        const ascent = m && Number.isFinite(m.fontBoundingBoxAscent) ? m.fontBoundingBoxAscent : size * 0.9;
+        const descent = m && Number.isFinite(m.fontBoundingBoxDescent) ? m.fontBoundingBoxDescent : size * 0.25;
+        let [x, y] = origin(this);
+        const anchor = getComputedStyle(this).textAnchor || this.getAttribute('text-anchor');
+        if (anchor === 'middle') x -= w / 2;
+        else if (anchor === 'end') x -= w;
+        return new DOMRect(x, y - ascent, w, ascent + descent);
+      });
+    }
     if (G.SVGGeometryElement) {
       method(SVGGeometryElement.prototype, 'getTotalLength', function getTotalLength() {
         const r = this.getBoundingClientRect();

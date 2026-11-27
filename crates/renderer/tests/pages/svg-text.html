@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>loading</title>
+<svg id="s" width="400" height="100">
+  <text id="t" x="10" y="50" style="font: 20px sans-serif">Food for Peace</text>
+  <text id="big" x="10" y="80" style="font: 40px sans-serif">Food for Peace</text>
+  <text id="m" x="100" y="50" text-anchor="middle" style="font-size: 20px">Food for Peace</text>
+  <text id="h" style="display: none">hidden</text>
+</svg>
+<script>
+  // SVGTextContentElement measures its text (cnn.com graphics, made with
+  // d3, size their labels with getComputedTextLength()).
+  const out = [];
+  const log = (...a) => out.push(a.join(' '));
+  const t = document.getElementById('t');
+  const w = t.getComputedTextLength();
+  log(typeof w, w > 60 && w < 250, t.getNumberOfChars());
+  const big = document.getElementById('big').getComputedTextLength();
+  log(Math.abs(big - 2 * w) < 2);
+  const half = t.getSubStringLength(0, 4);
+  log(half > 0 && half < w, t.getSubStringLength(5, 100) < w);
+  try { t.getSubStringLength(99, 1); } catch (e) { log(e.name); }
+  log(document.getElementById('h').getComputedTextLength());
+  const n = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+  n.textContent = 'detached';
+  log(n.getComputedTextLength());
+  document.getElementById('s').append(n);
+  log(n.getComputedTextLength() > 0);
+  const b = t.getBBox();
+  log(Math.abs(b.width - w) < 1, b.x, b.y < 50 && b.y > 25, b.height > 15 && b.height < 35);
+  const p = t.getStartPositionOfChar(1);
+  log(p.x > 10, p.y, t.getEndPositionOfChar(0).x === p.x);
+  const mb = document.getElementById('m').getBBox();
+  log(Math.abs(mb.x + mb.width / 2 - 100) < 1);
+  document.title = out.join('|');
+</script>
