@@ -88,6 +88,32 @@ fn mapped(acc: &Option<Affine>, r: Rect) -> Rect {
     }
 }
 
+/// The transform taking document coordinates to transformed ones for the
+/// contents of box `b` (border box at `abs`), given that of its parent
+/// (`acc`); `None`: untransformed. As `getBoundingClientRect()` and the
+/// observers see boxes.
+pub fn accumulate_transform(
+    acc: Option<[f32; 6]>,
+    b: &crate::fragment::BoxFragment,
+    abs: Point,
+) -> Option<[f32; 6]> {
+    match &b.transform {
+        Some(m) => {
+            let own = transform::around(m, abs);
+            Some(match acc {
+                Some(a) => transform::mul(&a, &own),
+                None => own,
+            })
+        }
+        None => acc,
+    }
+}
+
+/// The bounding box of `r` mapped by an [`accumulate_transform`] matrix.
+pub fn map_rect(m: &[f32; 6], r: Rect) -> Rect {
+    transform::map_rect(m, r)
+}
+
 impl FragmentTree {
     /// The geometry of each element of `nodes` that generates a box
     /// (pseudo-element boxes excluded); one walk of the tree. Elements
@@ -165,16 +191,7 @@ impl FragmentTree {
                 continue;
             };
             let fixed = fixed || (in_root && b.style.position == Position::Fixed);
-            let acc = match &b.transform {
-                Some(m) => {
-                    let own = transform::around(m, abs.origin());
-                    Some(match acc {
-                        Some(a) => transform::mul(&a, &own),
-                        None => own,
-                    })
-                }
-                None => acc,
-            };
+            let acc = accumulate_transform(acc, b, abs.origin());
             let clips = b.clips_overflow();
             let scroll_container = clips
                 && b.style.overflow_x != Overflow::Clip

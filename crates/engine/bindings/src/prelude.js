@@ -108,14 +108,14 @@
     const m = N.metrics(this, 'getBoundingClientRect');
     if (!m || m.boxes.length === 0) return new DOMRect(0, 0, 0, 0);
     const [sx, sy] = clientOffset(m);
-    const u = union(m.boxes);
+    const u = union(m.clientBoxes);
     return new DOMRect(u[0] - sx, u[1] - sy, u[2], u[3]);
   });
   method(EP, 'getClientRects', function getClientRects() {
     const m = N.metrics(this, 'getClientRects');
     if (!m) return new DOMRectList(TOKEN, []);
     const [sx, sy] = clientOffset(m);
-    return new DOMRectList(TOKEN, m.boxes.map((b) => new DOMRect(b[0] - sx, b[1] - sy, b[2], b[3])));
+    return new DOMRectList(TOKEN, m.clientBoxes.map((b) => new DOMRect(b[0] - sx, b[1] - sy, b[2], b[3])));
   });
   if (G.Text) {
     // Range-less fallback used by some libraries.

@@ -51,6 +51,10 @@ pub struct RectF {
 pub struct ElementMetrics {
     /// Border boxes of all its fragments, in document coordinates.
     pub border_boxes: Vec<RectF>,
+    /// [`ElementMetrics::border_boxes`] with CSS transforms applied
+    /// (bounding boxes, as `getBoundingClientRect()` and
+    /// `getClientRects()` report them); `None` when not transformed.
+    pub client_boxes: Option<Vec<RectF>>,
     /// Border widths of the first fragment: top, right, bottom, left.
     pub border_widths: [f64; 4],
     /// Padding box of the first fragment.
@@ -668,7 +672,15 @@ fn n_metrics(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let o = vm.new_object();
     let boxes: Vec<Value> = m.border_boxes.iter().map(|&r| rect_array(vm, r)).collect();
     let boxes = Value::Object(vm.new_array(boxes));
-    set(vm, o, "boxes", boxes);
+    set(vm, o, "boxes", boxes.clone());
+    let client = match &m.client_boxes {
+        Some(c) => {
+            let list: Vec<Value> = c.iter().map(|&r| rect_array(vm, r)).collect();
+            Value::Object(vm.new_array(list))
+        }
+        None => boxes,
+    };
+    set(vm, o, "clientBoxes", client);
     let border = numbers(vm, &m.border_widths);
     set(vm, o, "border", border);
     let padding = match m.padding_box {
