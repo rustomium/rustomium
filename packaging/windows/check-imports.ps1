@@ -26,12 +26,14 @@ $ErrorActionPreference = 'Stop'
 # mmdevapi (Core Audio endpoints, imported by cpal's WASAPI backend) is part of
 # every edition, N editions included; Media Foundation (mfplat) is not, which is
 # why rustomium-media-native loads it at run time instead of importing it.
+# uiautomationcore (UI Automation, imported by accesskit's Windows adapter for
+# screen readers) has been part of every edition since Windows 7.
 $SystemDlls = @(
     'advapi32', 'bcrypt', 'bcryptprimitives', 'combase', 'comctl32', 'comdlg32', 'crypt32',
     'd3d11', 'd3d12', 'd3dcompiler_47', 'dbghelp', 'dcomp', 'dnsapi', 'dwmapi', 'dwrite', 'dxgi',
     'gdi32', 'imm32', 'iphlpapi', 'kernel32', 'kernelbase', 'mmdevapi', 'msimg32', 'ncrypt', 'ntdll',
     'ole32', 'oleaut32', 'opengl32', 'powrprof', 'propsys', 'psapi', 'rpcrt4', 'secur32',
-    'setupapi', 'shcore', 'shell32', 'shlwapi', 'user32', 'userenv', 'uxtheme', 'version',
+    'setupapi', 'shcore', 'shell32', 'shlwapi', 'uiautomationcore', 'user32', 'userenv', 'uxtheme', 'version',
     'winhttp', 'winmm', 'ws2_32', 'wtsapi32'
 )
 
