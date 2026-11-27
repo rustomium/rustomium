@@ -105,6 +105,11 @@ fn install_with(
     url: &str,
     setup: fn(&mut Vm, oxide_js::vm::RealmId) -> oxide_js::vm::ObjRef,
 ) -> Rc<Env> {
+    // The platform APIs written in JavaScript (the `rustomium:` preludes)
+    // read as native functions and stay out of stack traces, as Blink's
+    // bindings do in Chrome (pages and bot-protection scripts check
+    // `Function.prototype.toString` of platform functions).
+    vm.builtin_script_prefix = Some(Rc::from("rustomium:"));
     let env = Rc::new(Env {
         dom: std::cell::RefCell::new(dom),
         document: std::cell::Cell::new(None),

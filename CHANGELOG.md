@@ -229,7 +229,19 @@ libraries have their own changelogs and versions.
   ends, between two tasks, once a task asked for a fetch or a script, frame document or
   `fetch()` / XHR response arrived; web font discovery (a layout) waits for a rendering
   opportunity instead of following every task.
-
+- **Kasada bot protection (Twitch and many other sites) runs further.** Its scripts
+  assign objects to `error.stack`, which threw "Error.prototype.stack must be a
+  string": `stack` is now an own accessor of each error that keeps any value, as in
+  Chrome, and exceptions thrown by the platform (`DOMException`) have a `stack` too.
+  Platform functions written in JavaScript no longer reveal their source through
+  `Function.prototype.toString` (they read `function query() { [native code] }`, as in
+  Chrome) and their frames no longer appear in stack traces.
+  `navigator.hardwareConcurrency` reports the logical processors (it was always 1),
+  `navigator.mediaDevices` exists in secure contexts (it was missing everywhere),
+  `innerWidth`/`innerHeight`/`outerWidth`/`outerHeight` are whole pixels at fractional
+  zoom, `screen.isExtended` is `false`, and `FontFace` loads `local()` sources (an
+  installed font loads, a missing one fails with `NetworkError`; every `local()` source
+  failed with `SyntaxError`).
 - **Twitch live channels and VODs play, with chat.** The Amazon IVS player starts its
   wasm worker from an object URL and fetches the wasm cross-origin from a CDN that
   allows only twitch.tv (`Vary: Origin`). Object URLs are `data:` URLs in this engine,

@@ -236,7 +236,11 @@
     const geo = new Geolocation(TOKEN);
     getter(Navigator.prototype, 'geolocation', function () { return geo; });
   }
-  if (G.Navigator && G.EventTarget && !('mediaDevices' in Navigator.prototype) && G.isSecureContext) {
+  // [SecureContext]: whether the context is secure is only known after the
+  // preludes ran (`isSecureContext` was not set yet here, so no page had
+  // `navigator.mediaDevices`); the getter answers `undefined` in insecure
+  // contexts instead.
+  if (G.Navigator && G.EventTarget && !('mediaDevices' in Navigator.prototype)) {
     const notAllowed = () => Promise.reject(new DOMException('Permission denied', 'NotAllowedError'));
     class MediaDevices extends EventTarget {
       constructor(token) { if (token !== TOKEN) illegal(); super(); }
@@ -249,7 +253,7 @@
     tag(MediaDevices, 'MediaDevices');
     global('MediaDevices', MediaDevices);
     const devices = new MediaDevices(TOKEN);
-    getter(Navigator.prototype, 'mediaDevices', function () { return devices; });
+    getter(Navigator.prototype, 'mediaDevices', function () { return G.isSecureContext ? devices : undefined; });
   }
 
   // ------------------------------------------------------------ Notification

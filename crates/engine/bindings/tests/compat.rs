@@ -290,3 +290,30 @@ fn error_stack_accepts_any_value() {
         ]
     );
 }
+
+/// Platform functions written in JavaScript read as built-ins, as in
+/// Chrome, and the navigator and screen members bot-protection scripts
+/// probe answer as Chrome's do.
+#[test]
+fn platform_functions_read_as_native_code() {
+    let out = run(&format!(
+        "{LOG}
+        const ts = (f) => Function.prototype.toString.call(f);
+        log(ts(navigator.permissions.query), /native code/.test(ts(Object.getOwnPropertyDescriptor(Navigator.prototype, 'storage').get)));
+        log(ts(Permissions), /native code/.test(ts(document.createElement('canvas').getContext)));
+        log(ts(function mine() {{ return 1; }}));
+        log(navigator.hardwareConcurrency >= 1, Number.isInteger(innerHeight), Number.isInteger(outerWidth), screen.isExtended);
+        new FontFace('NoSuchFamily', 'local(\"No Such Font 123\")').load().then(null, (e) => log('font', e.name));
+        "
+    ));
+    assert_eq!(
+        out,
+        [
+            "function query() { [native code] } true",
+            "function Permissions() { [native code] } true",
+            "function mine() { return 1; }",
+            "true true true false",
+            "font NetworkError",
+        ]
+    );
+}

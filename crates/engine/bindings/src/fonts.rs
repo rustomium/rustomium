@@ -63,8 +63,23 @@ fn n_register(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     })
 }
 
+/// `N.registerLocal(family, localName)`: makes the installed font
+/// `localName` (a `local()` source) available as `family`; `false` if no
+/// such font is installed (or the document has no system fonts).
+fn n_register_local(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let family = string(vm, &c.arg(0))?;
+    let local = string(vm, &c.arg(1))?;
+    let Some(fonts) = crate::view::host_of(vm).and_then(|h| h.font_context()) else {
+        return Ok(Value::Bool(false));
+    };
+    let face = rustomium_text::WebFontFace::new(family);
+    let found = fonts.borrow_mut().register_local_font(&local, &face);
+    Ok(Value::Bool(found))
+}
+
 const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("register", 6, n_register),
+    ("registerLocal", 2, n_register_local),
     ("setHook", 2, crate::view::n_set_hook),
 ];
 

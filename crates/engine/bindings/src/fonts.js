@@ -50,6 +50,26 @@
     }
   };
 
+  // The sources of a `src` descriptor: `[{ local }, { url }]`, or `null`
+  // when it does not parse.
+  const parseSources = (text) => {
+    const out = [];
+    const re = /\s*(?:local\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*?))\s*\)|url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*?))\s*\)(?:\s*(?:format|tech)\([^)]*\))*)\s*(,|$)/y;
+    let i = 0;
+    while (i < text.length) {
+      re.lastIndex = i;
+      const m = re.exec(text);
+      if (!m || m[0].length === 0) return null;
+      if (m[1] !== undefined || m[2] !== undefined || m[3] !== undefined) {
+        out.push({ local: (m[1] ?? m[2] ?? m[3]).trim() });
+      } else {
+        out.push({ url: (m[4] ?? m[5] ?? m[6]).trim() });
+      }
+      i = re.lastIndex;
+    }
+    return out.length ? out : null;
+  };
+
   class FontFace {
     constructor(family, source, descriptors) {
       if (arguments.length < 2) throw new TypeError("Failed to construct 'FontFace': 2 arguments required");
@@ -91,19 +111,34 @@
         Promise.resolve().then(() => register(s.buffer)).catch(failLoad);
         return s.done.promise;
       }
-      // `url(...) format(...), local(...)`: the first url() source.
-      const m = /url\(\s*(['"]?)([^'")]+)\1\s*\)/i.exec(s.source || '');
-      if (!m || typeof G.fetch !== 'function') {
-        Promise.resolve().then(() => failLoad(fail('No supported font source', 'SyntaxError')));
+      // `src` descriptor: `local(name)` and `url(...) format(...)` sources,
+      // tried in order (as in Chrome, a missing local font or a failed
+      // fetch moves on to the next; none left is a NetworkError).
+      const sources = parseSources(s.source || '');
+      if (!sources) {
+        Promise.resolve().then(() => failLoad(fail('Failed to load the font: invalid source', 'SyntaxError')));
         return s.done.promise;
       }
-      G.fetch(m[2], { mode: 'cors', credentials: 'same-origin' })
-        .then((r) => {
-          if (!r.ok) throw fail('The font could not be fetched (HTTP ' + r.status + ')', 'NetworkError');
-          return r.arrayBuffer();
-        })
-        .then(register)
-        .catch(failLoad);
+      const tryFrom = (i) => {
+        if (i >= sources.length) return Promise.reject(fail('A network error occurred.', 'NetworkError'));
+        const src = sources[i];
+        if (src.local !== undefined) {
+          if (N.registerLocal(s.family, src.local)) {
+            setStatus(this, 'loaded');
+            s.done.resolve(this);
+            return Promise.resolve();
+          }
+          return tryFrom(i + 1);
+        }
+        if (typeof G.fetch !== 'function') return tryFrom(i + 1);
+        return G.fetch(src.url, { mode: 'cors', credentials: 'same-origin' })
+          .then((r) => {
+            if (!r.ok) throw fail('The font could not be fetched (HTTP ' + r.status + ')', 'NetworkError');
+            return r.arrayBuffer();
+          })
+          .then(register, () => tryFrom(i + 1));
+      };
+      Promise.resolve().then(() => tryFrom(0)).catch(failLoad);
       return s.done.promise;
     }
   }

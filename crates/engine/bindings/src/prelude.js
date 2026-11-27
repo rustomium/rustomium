@@ -283,10 +283,12 @@
     this.scrollIntoView({ block: 'nearest' });
   });
 
-  replaceable('innerWidth', () => N.viewport()[0]);
-  replaceable('innerHeight', () => N.viewport()[1]);
-  replaceable('outerWidth', () => N.viewport()[0]);
-  replaceable('outerHeight', () => N.viewport()[1]);
+  // `long` attributes: whole CSS pixels, as in Chrome (a viewport of
+  // 1457 device px at 1.5x is 971.67 CSS px; scripts read 972).
+  replaceable('innerWidth', () => Math.round(N.viewport()[0]));
+  replaceable('innerHeight', () => Math.round(N.viewport()[1]));
+  replaceable('outerWidth', () => Math.round(N.viewport()[0]));
+  replaceable('outerHeight', () => Math.round(N.viewport()[1]));
   replaceable('devicePixelRatio', () => N.viewport()[2]);
   replaceable('scrollX', () => scroll()[0]);
   replaceable('scrollY', () => scroll()[1]);
@@ -309,6 +311,8 @@
     get availTop() { return 0; }
     get colorDepth() { return 24; }
     get pixelDepth() { return 24; }
+    // Window Management API: one screen.
+    get isExtended() { return false; }
   }
   global('Screen', Screen);
   const screenObject = new Screen(TOKEN);

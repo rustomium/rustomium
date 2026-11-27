@@ -965,8 +965,11 @@ impl NavigatorMethods for Imp {
     fn cookie_enabled(_vm: &mut Vm, _this: ObjRef) -> JsResult<bool> {
         Ok(true)
     }
+    // https://html.spec.whatwg.org/multipage/workers.html#dom-navigator-hardwareconcurrency
+    // (the number of logical processors, as Chrome reports it; `1` stood
+    // out as a headless or automated browser to bot-protection scripts).
     fn hardware_concurrency(_vm: &mut Vm, _this: ObjRef) -> JsResult<u64> {
-        Ok(1)
+        Ok(logical_processors())
     }
     // https://w3c.github.io/pointerevents/#dom-navigator-maxtouchpoints
     // (no touch input is supported).
@@ -1078,4 +1081,10 @@ impl consoleMethods for Imp {
     fn time_end(_vm: &mut Vm, _label: String) -> JsResult<()> {
         Ok(())
     }
+}
+
+/// The number of logical processors (`navigator.hardwareConcurrency`).
+pub(crate) fn logical_processors() -> u64 {
+    static N: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *N.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get() as u64))
 }
