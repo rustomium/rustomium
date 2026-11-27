@@ -22,6 +22,11 @@ use crate::protocol::ToRenderer;
 /// Image downloads running at once (stylesheets and fonts are not limited).
 const MAX_CONCURRENT_SUBRESOURCES: usize = 8;
 
+/// How long an image download holds its turn: a slower one (a stalled ad
+/// server, a large photo on a slow link) goes on without it, so a few of
+/// them cannot hold up every other image of the page until they time out.
+const IMAGE_TURN: std::time::Duration = std::time::Duration::from_millis(1500);
+
 /// A step of the main document fetch.
 #[derive(Debug)]
 pub(crate) enum DocEvent {
@@ -122,6 +127,25 @@ async fn preloaded(mut rx: watch::Receiver<Option<Fetched>>) -> Fetched {
     match rx.wait_for(Option::is_some).await {
         Ok(v) => v.clone().expect("checked"),
         Err(_) => Err(NetError::Cancelled),
+    }
+}
+
+/// Runs `work` holding `permit` for at most `turn`; after that the permit
+/// goes back (the next waiting download starts) and `work` goes on.
+async fn with_turn<T>(
+    permit: tokio::sync::SemaphorePermit<'_>,
+    turn: std::time::Duration,
+    work: impl std::future::Future<Output = T>,
+) -> T {
+    tokio::pin!(work);
+    let out = tokio::select! {
+        r = &mut work => Some(r),
+        () = tokio::time::sleep(turn) => None,
+    };
+    drop(permit);
+    match out {
+        Some(r) => r,
+        None => work.await,
     }
 }
 
@@ -429,20 +453,27 @@ impl Loader {
                 // Images take turns; stylesheets and fonts (render-blocking,
                 // few) never wait behind them.
                 let permit = match kind {
-                    ResourceKind::Image => Some(permits.acquire().await),
+                    ResourceKind::Image => permits.acquire().await.ok(),
                     ResourceKind::Stylesheet(_) | ResourceKind::Font => None,
                 };
-                let fetched = match pre {
-                    Some(rx) => preloaded(rx).await,
-                    None => crate::workers::fetch(&net, sw.as_deref(), generation, request).await,
+                let fetch = async {
+                    match pre {
+                        Some(rx) => preloaded(rx).await,
+                        None => {
+                            crate::workers::fetch(&net, sw.as_deref(), generation, request).await
+                        }
+                    }
+                };
+                let fetched = match permit {
+                    Some(permit) => with_turn(permit, IMAGE_TURN, fetch).await,
+                    None => fetch.await,
                 };
                 let response = match fetched {
                     Ok(r) => r,
                     Err(e) => return Payload::Failed(e.to_string()),
                 };
-                // Decoding runs on the blocking pool; the next download may
-                // start meanwhile.
-                drop(permit);
+                // (Decoding runs on the blocking pool without a turn; the
+                // next download may start meanwhile.)
                 if !response.ok() {
                     return Payload::Failed(format!("HTTP {}", response.status));
                 }
@@ -496,6 +527,52 @@ impl Loader {
                 key,
                 payload,
             });
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_slow_download_gives_its_turn_back() {
+        runtime().block_on(async {
+            let permits = Semaphore::new(1);
+            let permit = permits.acquire().await.unwrap();
+            let slow = with_turn(permit, Duration::from_millis(30), async {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                "slow"
+            });
+            // The next download gets the permit while the slow one runs.
+            let next = async {
+                let started = std::time::Instant::now();
+                let _p = permits.acquire().await.unwrap();
+                started.elapsed()
+            };
+            let (slow, waited) = tokio::join!(slow, next);
+            assert_eq!(slow, "slow");
+            assert!(waited < Duration::from_millis(250), "waited {waited:?}");
+        });
+    }
+
+    #[test]
+    fn a_quick_download_returns_its_permit_when_done() {
+        runtime().block_on(async {
+            let permits = Semaphore::new(1);
+            let permit = permits.acquire().await.unwrap();
+            let r = with_turn(permit, Duration::from_secs(60), async { 7 }).await;
+            assert_eq!(r, 7);
+            assert_eq!(permits.available_permits(), 1);
         });
     }
 }

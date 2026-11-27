@@ -17,6 +17,11 @@ libraries have their own changelogs and versions.
   (285 of 286 after 11 s), cnn.com all images after 26 s (9.6 s). A covering index
   (`entries_lru`, added by a migration) now answers the sizes and the eviction order;
   traces show the lookups as `CacheLookup` spans.
+- **Stalled image downloads no longer hold up the page's other images.** At most 8
+  image downloads run at once, and each kept its turn until it finished, so 8 images
+  from a server that never answers (ad servers) stopped every other image of the page
+  until they timed out a minute later. A download now gives its turn to the next image
+  after 1.5 s and goes on alongside.
 
 ## [0.1.0-alpha.6] - 2026-11-27
 
