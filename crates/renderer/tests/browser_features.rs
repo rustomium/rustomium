@@ -99,6 +99,28 @@ fn server() -> (String, Hits) {
                         "",
                         b"<!doctype html><title>welcome</title>".to_vec(),
                     ),
+                    "/favicon.ico" => ("200 OK", "image/x-icon", "", red_icon()),
+                    "/noicon" => ("200 OK", "text/html", "", b"<!doctype html><title>plain</title>".to_vec()),
+                    "/iconpage" => (
+                        "200 OK",
+                        "text/html",
+                        "",
+                        b"<!doctype html><title>icons</title>                          <link rel=icon href=/small.png sizes=16x16>                          <link rel=\"shortcut icon\" href=/icon.svg sizes=any type=image/svg+xml>                          <link rel=apple-touch-icon href=/touch.png>"
+                            .to_vec(),
+                    ),
+                    "/icon.svg" => (
+                        "200 OK",
+                        "image/svg+xml",
+                        "",
+                        b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'><rect width='8' height='8' fill='#0000ff'/></svg>".to_vec(),
+                    ),
+                    "/swap" => (
+                        "200 OK",
+                        "text/html",
+                        "",
+                        b"<!doctype html><title>swap</title><link id=i rel=icon href=/icon.svg>                          <script>setTimeout(() => document.getElementById('i').href = '/favicon.ico', 300)</script>"
+                            .to_vec(),
+                    ),
                     _ => ("404 Not Found", "text/plain", "", b"nope".to_vec()),
                 };
                 let head = format!(
@@ -192,6 +214,41 @@ fn type_text(r: &RendererHandle, s: &str) {
                 repeat: false,
             });
         }
+    }
+}
+
+/// A 16×16 icon file of one opaque red 32-bit image.
+fn red_icon() -> Vec<u8> {
+    let mut dib = Vec::new();
+    for v in [40u32, 16, 32] {
+        dib.extend(v.to_le_bytes());
+    }
+    dib.extend(1u16.to_le_bytes());
+    dib.extend(32u16.to_le_bytes());
+    dib.extend([0u8; 24]);
+    for _ in 0..16 * 16 {
+        dib.extend([0, 0, 255, 255]);
+    }
+    dib.extend([0u8; 16 * 4]);
+    let mut v = vec![0, 0, 1, 0, 1, 0, 16, 16, 0, 0, 1, 0, 32, 0];
+    v.extend((dib.len() as u32).to_le_bytes());
+    v.extend(22u32.to_le_bytes());
+    v.extend(dib);
+    v
+}
+
+/// Navigates and waits for the page's icon; returns its size and first
+/// pixel.
+fn favicon_of(r: &RendererHandle, id: u64, url: &str) -> (u32, u32, Vec<u8>) {
+    r.send(ToRenderer::Resize(VIEWPORT));
+    r.send(ToRenderer::Navigate {
+        id: NavigationId(id),
+        url: url.to_owned(),
+    });
+    let msgs = wait_for(r, |m| matches!(m, FromRenderer::Favicon(_)));
+    match msgs.last() {
+        Some(FromRenderer::Favicon(i)) => (i.width, i.height, i.rgba[..4].to_vec()),
+        _ => panic!("no icon for {url}"),
     }
 }
 
@@ -424,4 +481,35 @@ fn generated_passwords_fill_new_password_and_confirmation() {
         |m| matches!(m, FromRenderer::Title(t) if t == "c:Gen-3rated!pw:Gen-3rated!pw"),
     );
     r.shutdown();
+}
+
+#[test]
+fn page_icons_from_links_and_favicon_ico() {
+    let (base, hits) = server();
+    let r = renderer(net(false));
+    // The best icon link (scalable), rasterized at the tab icon size.
+    assert_eq!(
+        favicon_of(&r, 1, &format!("{base}/iconpage")),
+        (32, 32, vec![0, 0, 255, 255])
+    );
+    // No icon link: /favicon.ico, an icon file.
+    assert_eq!(
+        favicon_of(&r, 2, &format!("{base}/noicon")),
+        (16, 16, vec![255, 0, 0, 255])
+    );
+    // A script changing the icon link: the new icon follows (whether or
+    // not the first one arrived before the change).
+    r.send(ToRenderer::Navigate {
+        id: NavigationId(3),
+        url: format!("{base}/swap"),
+    });
+    let msgs = wait_for(
+        &r,
+        |m| matches!(m, FromRenderer::Favicon(i) if i.rgba[..4] == [255, 0, 0, 255]),
+    );
+    assert!(
+        matches!(msgs.last(), Some(FromRenderer::Favicon(i)) if i.rgba[..4] == [255, 0, 0, 255])
+    );
+    let h = hits.lock().unwrap();
+    assert!(!h.contains_key("/small.png") && !h.contains_key("/touch.png"));
 }

@@ -228,6 +228,39 @@ pub struct TabInfo {
     pub omnibox: String,
     /// The speaker indicator.
     pub audio: TabAudio,
+    /// The page's icon (a globe without one).
+    pub favicon: Option<Favicon>,
+}
+
+/// A page icon shown in a tab. Equal when they share their pixels.
+#[derive(Clone, Debug)]
+pub struct Favicon(rustomium_gfx::Image);
+
+impl Favicon {
+    /// An icon from non-premultiplied RGBA8 pixels.
+    pub fn from_rgba(image: rustomium_gfx::RgbaImage) -> Self {
+        Favicon(rustomium_gfx::Image::from_rgba(image))
+    }
+}
+
+impl PartialEq for Favicon {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.id() == other.0.id()
+    }
+}
+
+impl Eq for Favicon {}
+
+/// Paints a page icon, scaled into its box.
+#[derive(Debug)]
+struct FaviconView(rustomium_gfx::Image);
+
+impl Widget for FaviconView {
+    fn paint(&mut self, cx: &mut PaintCx<'_>) {
+        cx.list.image(self.0.clone(), cx.rect);
+    }
+
+    impl_as_any!();
 }
 
 impl TabInfo {
@@ -245,6 +278,7 @@ impl TabInfo {
             url: url.into(),
             omnibox: url.into(),
             audio: TabAudio::None,
+            favicon: None,
         }
     }
 }
@@ -1195,6 +1229,16 @@ impl BrowserShell {
         }
     }
 
+    /// Sets a tab's icon (`None`: the globe).
+    pub fn set_tab_favicon(&mut self, id: u64, favicon: Option<Favicon>) {
+        if let Some(i) = self.tab_index(id)
+            && self.tabs[i].favicon != favicon
+        {
+            self.tabs[i].favicon = favicon;
+            self.rebuild_tabs();
+        }
+    }
+
     /// Sets a tab's speaker indicator (UI-002).
     pub fn set_tab_audio(&mut self, id: u64, audio: TabAudio) {
         if let Some(i) = self.tab_index(id)
@@ -1809,6 +1853,9 @@ impl BrowserShell {
             );
             if info.loading {
                 self.ui.add(tab, Spinner, Style::fixed(16.0, 16.0));
+            } else if let Some(Favicon(image)) = &info.favicon {
+                self.ui
+                    .add(tab, FaviconView(image.clone()), Style::fixed(16.0, 16.0));
             } else {
                 self.ui
                     .add(tab, IconView::new(Icon::Globe), Style::fixed(16.0, 16.0));

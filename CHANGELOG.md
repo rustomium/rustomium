@@ -7,6 +7,15 @@ libraries have their own changelogs and versions.
 
 ### Added
 
+- **Site icons in the tabs.** A tab shows its page's icon instead of the globe: the
+  best `<link rel=icon>` for a tab (a scalable one, else the size closest to 32 px; the
+  last of equals, as Chrome), else `/favicon.ico` once the page is parsed, and the new
+  icon when a script changes the link. The renderer fetches and decodes the icon (in its
+  sandbox) and sends the browser at most 32×32 pixels; a page of the same site keeps the
+  previous icon until its own arrives.
+- **ICO, CUR and BMP images** (also in pages: `<img src=x.ico>`, CSS backgrounds):
+  PNG and bitmap icon images, 1-, 4-, 8-, 16-, 24- and 32-bit bitmaps, palettes, bit
+  fields and transparency masks; compressed (RLE) bitmaps are not decoded.
 - **Developer tools (F12)**: F12, Ctrl+Shift+I or Ctrl+Shift+J (and "Developer tools"
   in the app menu) open our own developer tools for the active tab, in a window of their
   own next to the browser window (F12 again, in either window, closes them; they stay

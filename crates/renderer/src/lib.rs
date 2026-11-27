@@ -68,6 +68,7 @@ mod document;
 mod element_state;
 pub mod encoding;
 mod engine;
+mod favicon;
 mod forms;
 mod frames;
 mod headless;

@@ -81,6 +81,12 @@ pub(crate) enum Event {
         key: u64,
         payload: Payload,
     },
+    /// The page icon at `url` arrived, decoded (`None`: failed).
+    Favicon {
+        generation: u64,
+        url: String,
+        image: Option<rustomium_gfx::RgbaImage>,
+    },
     /// A classic script arrived (`None`: failed).
     Script {
         generation: u64,
@@ -526,6 +532,38 @@ impl Loader {
                 generation,
                 key,
                 payload,
+            });
+        });
+    }
+
+    /// Fetches and decodes the page icon (see [`crate::favicon`]); it
+    /// takes no image turn and does not go through service workers (as in
+    /// Chrome, where the browser fetches icons).
+    pub(crate) fn fetch_favicon(&self, generation: u64, request: FetchRequest) {
+        let net = self.net.clone();
+        let events = self.events.clone();
+        let cancel = self.generation.subscribe();
+        let url = request.url.clone();
+        self.runtime.spawn(async move {
+            let work = async {
+                let response = crate::workers::fetch(&net, None, generation, request)
+                    .await
+                    .ok()
+                    .filter(rustomium_net::Response::ok)?;
+                let body = response.body;
+                tokio::task::spawn_blocking(move || crate::favicon::decode(&body))
+                    .await
+                    .ok()
+                    .flatten()
+            };
+            let image = tokio::select! {
+                i = work => i,
+                () = cancelled(cancel, generation) => return,
+            };
+            let _ = events.send(Event::Favicon {
+                generation,
+                url,
+                image,
             });
         });
     }

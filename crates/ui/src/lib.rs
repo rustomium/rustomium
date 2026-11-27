@@ -31,7 +31,7 @@ pub use content::PageView;
 pub use event::{CursorKind, InputEvent, Key, KeyEvent, Modifiers, NamedKey, PointerButton};
 pub use shell::{
     AutofillItem, BrowserShell, DetachedTab, DownloadCommand, DownloadItemState, DownloadItemView,
-    MenuCommand, PagePromptView, PasswordPromptCommand, PasswordPromptView, PromptAnswer,
+    Favicon, MenuCommand, PagePromptView, PasswordPromptCommand, PasswordPromptView, PromptAnswer,
     PromptButton, PromptField, ResizeEdge, ScreenshotOptions, ShellCommand, ShellOptions, TabAudio,
     TabInfo, WindowRegion, render_screenshot, render_shell,
 };

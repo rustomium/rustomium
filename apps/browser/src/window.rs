@@ -570,6 +570,7 @@ impl App {
                         state.shell.set_tab_title(id, &title);
                     }
                     TabUpdate::Loading(loading) => state.shell.set_tab_loading(id, loading),
+                    TabUpdate::Favicon(icon) => state.shell.set_tab_favicon(id, icon),
                     TabUpdate::Frame(frame) => {
                         first_frame = true;
                         if state.shell.page_notice(id) == Some(OUT_OF_MEMORY_NOTICE) {
