@@ -1,0 +1,3 @@
+@import "imported.css";
+@import "missing-import.css";
+p { margin: 0; }

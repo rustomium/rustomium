@@ -196,6 +196,17 @@ fn layout_apis_see_the_renderer_layout() {
     let _ = r.shutdown();
 }
 
+/// Stylesheet `<link>`s fire `load` once the sheet and its imports are
+/// in, `error` when the sheet cannot be fetched (module loaders such as
+/// webpack's CSS chunks wait for them: twitch.tv's chat never appeared).
+#[test]
+fn stylesheet_links_fire_load_and_error() {
+    let r = renderer(true);
+    let out = load(&r, &page_url("link-events.html"));
+    assert_eq!(out.title, "dynamic load, missing error, parsed load");
+    let _ = r.shutdown();
+}
+
 #[test]
 fn fetch_and_xhr_load_local_files() {
     let r = renderer(true);

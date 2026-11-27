@@ -222,6 +222,8 @@ pub(crate) struct Document {
     decoded: HashMap<u64, Image>,
     /// Image resources that failed to load or decode.
     failed_images: HashSet<u64>,
+    /// Stylesheet resources (and imports) that failed to load.
+    failed_sheets: HashSet<u64>,
     /// Image resources from opaque (cross-origin, no CORS) responses.
     unclean: HashSet<u64>,
     /// Natural aspect ratios of decoded SVG images without a natural size.
@@ -419,6 +421,7 @@ impl Document {
             image_keys: HashMap::new(),
             decoded: HashMap::new(),
             failed_images: HashSet::new(),
+            failed_sheets: HashSet::new(),
             unclean: HashSet::new(),
             ratio_only: HashMap::new(),
             css: crate::css_images::CssImageLoader::default(),
@@ -1600,8 +1603,8 @@ impl Document {
         requests
     }
 
-    /// Fires `load` / `error` at `<img>` elements whose image resource
-    /// finished (HTML "update the image data").
+    /// Fires `load` / `error` at elements whose resource finished: `<img>`
+    /// (HTML "update the image data") and stylesheet `<link>`s.
     fn fire_image_events(&mut self, events: Vec<(NodeId, &'static str)>) {
         if events.is_empty() {
             return;
@@ -1697,6 +1700,12 @@ impl Document {
         }
         self.blocking.remove(&key);
         let mut requests = Vec::new();
+        // The `<link>` a stylesheet (or one of its imports) belongs to:
+        // `load` or `error` fires at it once the whole tree is done.
+        let sheet_root = match self.resources.get(&key) {
+            Some(Resource::Sheet(e)) => Some(e.root),
+            _ => None,
+        };
         if self.webfonts.owns(key) {
             let data = match payload {
                 Payload::Font(data) => Ok(data),
@@ -1821,6 +1830,9 @@ impl Document {
                 if std::env::var_os("RUSTOMIUM_TRACE_RENDERER").is_some() {
                     eprintln!("rustomium-renderer: subresource {key} failed: {reason}");
                 }
+                if sheet_root.is_some() {
+                    self.failed_sheets.insert(key);
+                }
                 // Missing stylesheets are ignored; missing images keep
                 // their placeholder (and fire `error`).
                 if let Some(Resource::Image { targets }) = self.resources.get(&key) {
@@ -1836,9 +1848,50 @@ impl Document {
                 self.dirty = true;
             }
         }
+        if let Some(root) = sheet_root {
+            self.sheet_events(root);
+        }
         self.with_page(|p| p.invalidate_layout());
         self.update_load_delay();
         requests
+    }
+
+    /// Fires `load` (or `error`, when the sheet itself failed) at the
+    /// `<link>` of the stylesheet `root` once it and all its imports are
+    /// done (HTML "the link element" fetch and process steps: the event
+    /// fires after the critical subresources; a failed import does not
+    /// make the sheet fail). Module loaders (webpack's CSS chunks) wait
+    /// for these events.
+    fn sheet_events(&mut self, root: u64) {
+        let Some(Resource::Sheet(entry)) = self.resources.get(&root) else {
+            return;
+        };
+        let owner = entry.owner;
+        let event = if self.failed_sheets.contains(&root) {
+            "error"
+        } else if self.sheet_tree_done(root, 0) {
+            "load"
+        } else {
+            return;
+        };
+        self.fire_image_events(vec![(owner, event)]);
+    }
+
+    /// Whether the sheet `key` and its imports finished loading (failed
+    /// ones count as finished).
+    fn sheet_tree_done(&self, key: u64, depth: u32) -> bool {
+        if self.failed_sheets.contains(&key) {
+            return true;
+        }
+        let Some(Resource::Sheet(entry)) = self.resources.get(&key) else {
+            return true;
+        };
+        entry.sheet.is_some()
+            && (depth > MAX_IMPORT_DEPTH
+                || entry
+                    .children
+                    .iter()
+                    .all(|&(_, c)| self.sheet_tree_done(c, depth + 1)))
     }
 
     /// Builds the sheet `key` with its loaded imports attached.

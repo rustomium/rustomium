@@ -1,0 +1,21 @@
+<!doctype html>
+<title>waiting</title>
+<!-- Stylesheet <link>s fire load / error (webpack's CSS chunk loader waits
+     for them): parser-inserted and script-inserted, with imports (a missing
+     import does not make the sheet fail), and a missing sheet. -->
+<link rel="stylesheet" href="link-events.css" onload="seen.push('parsed load')" onerror="seen.push('parsed error')">
+<script>
+  var seen = [];
+  function add(href, name) {
+    const l = document.createElement('link');
+    l.rel = 'stylesheet';
+    l.href = href;
+    l.onload = () => seen.push(name + ' load');
+    l.onerror = () => seen.push(name + ' error');
+    document.head.appendChild(l);
+  }
+  add('imported.css?dynamic', 'dynamic');
+  add('missing.css', 'missing');
+  addEventListener('load', () => { document.title = seen.sort().join(', '); });
+</script>
+<p>link events</p>
