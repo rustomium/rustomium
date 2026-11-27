@@ -8,6 +8,10 @@
 //! with negative `z-index`, then the stacking context's own box. Top-layer
 //! elements (modal dialogs, popovers, fullscreen) are above everything.
 //!
+//! Absolutely positioned boxes are hit as part of the stacking context
+//! of their parent, in tree order, where their parent's fragment has a slot
+//! for them (`BoxFragment::abspos_slots`), not where their fragment is.
+//!
 //! Overflow clips are respected (a clipped descendant is only hit inside
 //! its clipping ancestors' padding boxes), transforms map the point into
 //! the box's untransformed space, `visibility: hidden` and
@@ -18,8 +22,10 @@ use rustomium_dom::NodeId;
 use rustomium_style::computed::{Position, Visibility};
 use rustomium_style::ui::PointerEvents;
 
+use std::collections::HashMap;
+
 use crate::box_tree::PseudoElement;
-use crate::fragment::{BoxFragment, BoxFragmentKind, Fragment, HitTestResult};
+use crate::fragment::{AbsposSlot, BoxFragment, BoxFragmentKind, Fragment, HitTestResult};
 use crate::geom::{Point, Rect};
 use crate::transform;
 
@@ -29,9 +35,20 @@ const MAX_DEPTH: usize = 2048;
 /// The nearest box with a node: what a hit on an anonymous box reports.
 type Owner = Option<(NodeId, Option<PseudoElement>)>;
 
+/// An absolutely positioned box painted at its slot: its node and pseudo.
+pub(crate) type SlotKey = (NodeId, Option<PseudoElement>);
+
+/// What collecting a stacking context's layers yields, in tree order: a
+/// layer, or the slot of an absolutely positioned box (filled with the
+/// layers collected where its fragment is).
+pub(crate) enum Entry<'a> {
+    Layer(Layer<'a>),
+    Slot(SlotKey),
+}
+
 /// A positioned box or child stacking context, hoisted to its stacking
 /// context (as the painter's layers).
-struct Layer<'a> {
+pub(crate) struct Layer<'a> {
     frag: &'a BoxFragment,
     /// Absolute origin of the fragment's parent.
     origin: Point,
@@ -46,6 +63,9 @@ struct Layer<'a> {
 pub(crate) struct HitTester<'t> {
     pub(crate) point: Point,
     pub(crate) top_layer: &'t [NodeId],
+    /// Layers of absolutely positioned boxes painted at a slot that was
+    /// not reached yet (it is in a stacking context hit tested later).
+    pub(crate) stash: HashMap<SlotKey, Vec<Entry<'t>>>,
 }
 
 fn creates_stacking_context(b: &BoxFragment) -> bool {
@@ -78,7 +98,7 @@ fn result(o: Owner) -> Option<HitTestResult> {
     o.map(|(node, pseudo)| HitTestResult { node, pseudo })
 }
 
-impl HitTester<'_> {
+impl<'t> HitTester<'t> {
     /// The box's own area (border box), if it can be hit.
     fn own(&self, b: &BoxFragment, abs: Rect, owner: Owner) -> Option<HitTestResult> {
         (b.kind != BoxFragmentKind::Viewport && hittable(b) && abs.contains(self.point))
@@ -112,7 +132,7 @@ impl HitTester<'_> {
     /// coordinate space of `self.point`).
     pub(crate) fn stacking_context(
         &mut self,
-        sc: &BoxFragment,
+        sc: &'t BoxFragment,
         origin: Point,
         clip: Option<Rect>,
         owner: Owner,
@@ -141,21 +161,23 @@ impl HitTester<'_> {
 
     fn stacking_context_inner(
         &mut self,
-        sc: &BoxFragment,
+        sc: &'t BoxFragment,
         abs: Rect,
         owner: Owner,
         depth: usize,
     ) -> Option<HitTestResult> {
-        let mut layers = Vec::new();
-        collect(
-            self,
+        let mut entries = Vec::new();
+        self.collect(
             &sc.children,
+            sc.abspos_slots.as_deref().map(Vec::as_slice),
             abs.origin(),
             None,
             owner,
-            &mut layers,
+            &mut entries,
             depth,
         );
+        let mut layers = Vec::new();
+        self.fill_slots(entries, &mut layers, depth);
         let inside = self.inside_clip(sc, abs);
         if inside {
             // Positive z-index, highest (and, for equal values, last) first.
@@ -198,7 +220,7 @@ impl HitTester<'_> {
         self.own(sc, abs, owner)
     }
 
-    fn layer(&mut self, l: &Layer<'_>, depth: usize) -> Option<HitTestResult> {
+    fn layer(&mut self, l: &Layer<'t>, depth: usize) -> Option<HitTestResult> {
         if l.real {
             return self.stacking_context(l.frag, l.origin, l.clip, l.owner, depth + 1);
         }
@@ -415,79 +437,136 @@ impl HitTester<'_> {
         }
         None
     }
+
+    /// Collects the positioned descendants and child stacking contexts of a
+    /// stacking context, as the painter does (in tree order): `children`
+    /// of a box with `slots`.
+    #[allow(clippy::too_many_arguments)]
+    fn collect(
+        &mut self,
+        children: &'t [Fragment],
+        slots: Option<&[AbsposSlot]>,
+        origin: Point,
+        clip: Option<Rect>,
+        owner: Owner,
+        out: &mut Vec<Entry<'t>>,
+        depth: usize,
+    ) {
+        if depth > MAX_DEPTH {
+            return;
+        }
+        let slots = slots.unwrap_or(&[]);
+        for (i, c) in children.iter().enumerate() {
+            push_slots(slots, |index| index as usize == i, out);
+            match c {
+                Fragment::Box(b) => {
+                    if b.in_slot
+                        && b.is_abspos
+                        && let Some(node) = b.node
+                        && self.top_layer_index(b).is_none()
+                    {
+                        // Hit at its slot (stashed until the slot is reached).
+                        let mut own = Vec::new();
+                        self.collect_box(b, origin, clip, owner, &mut own, depth);
+                        self.stash.insert((node, b.pseudo), own);
+                        continue;
+                    }
+                    self.collect_box(b, origin, clip, owner, out, depth);
+                }
+                Fragment::Line(l) => {
+                    let abs = l.rect.translate(origin.x, origin.y);
+                    self.collect(&l.children, None, abs.origin(), clip, owner, out, depth + 1);
+                }
+                Fragment::Text(_) => {}
+            }
+        }
+        push_slots(slots, |index| index as usize >= children.len(), out);
+    }
+
+    fn collect_box(
+        &mut self,
+        b: &'t BoxFragment,
+        origin: Point,
+        clip: Option<Rect>,
+        owner: Owner,
+        out: &mut Vec<Entry<'t>>,
+        depth: usize,
+    ) {
+        if let Some(i) = self.top_layer_index(b) {
+            out.push(Entry::Layer(Layer {
+                frag: b,
+                origin,
+                clip: None,
+                z: i,
+                real: true,
+                owner,
+            }));
+            return;
+        }
+        if creates_stacking_context(b) {
+            out.push(Entry::Layer(Layer {
+                frag: b,
+                origin,
+                clip,
+                z: b.style.z_index.unwrap_or(0),
+                real: true,
+                owner,
+            }));
+            return;
+        }
+        if b.is_positioned() && b.kind != BoxFragmentKind::Inline {
+            out.push(Entry::Layer(Layer {
+                frag: b,
+                origin,
+                clip,
+                z: 0,
+                real: false,
+                owner,
+            }));
+        }
+        let abs = b.rect.translate(origin.x, origin.y);
+        let child_clip = if b.clips_overflow() {
+            let pr = abs.deflate(b.border);
+            Some(clip.map_or(pr, |c| c.intersect(&pr)))
+        } else {
+            clip
+        };
+        self.collect(
+            &b.children,
+            b.abspos_slots.as_deref().map(Vec::as_slice),
+            abs.origin(),
+            child_clip,
+            owner_of(b, owner),
+            out,
+            depth + 1,
+        );
+    }
+
+    /// The layers of `entries`, slots replaced by the stashed layers of
+    /// their boxes (the slot of a box not hit at its slot is dropped). A
+    /// box's fragment is in its containing block, which is collected before
+    /// or with the box's parent (the slot).
+    fn fill_slots(&mut self, entries: Vec<Entry<'t>>, out: &mut Vec<Layer<'t>>, depth: usize) {
+        for e in entries {
+            match e {
+                Entry::Layer(l) => out.push(l),
+                Entry::Slot(key) => {
+                    if depth < MAX_DEPTH
+                        && let Some(own) = self.stash.remove(&key)
+                    {
+                        self.fill_slots(own, out, depth + 1);
+                    }
+                }
+            }
+        }
+    }
 }
 
-/// Collects the positioned descendants and child stacking contexts of a
-/// stacking context, as the painter does (in tree order).
-fn collect<'a>(
-    t: &HitTester<'_>,
-    children: &'a [Fragment],
-    origin: Point,
-    clip: Option<Rect>,
-    owner: Owner,
-    out: &mut Vec<Layer<'a>>,
-    depth: usize,
-) {
-    if depth > MAX_DEPTH {
-        return;
-    }
-    for c in children {
-        match c {
-            Fragment::Box(b) => {
-                if let Some(i) = t.top_layer_index(b) {
-                    out.push(Layer {
-                        frag: b,
-                        origin,
-                        clip: None,
-                        z: i,
-                        real: true,
-                        owner,
-                    });
-                    continue;
-                }
-                if creates_stacking_context(b) {
-                    out.push(Layer {
-                        frag: b,
-                        origin,
-                        clip,
-                        z: b.style.z_index.unwrap_or(0),
-                        real: true,
-                        owner,
-                    });
-                    continue;
-                }
-                if b.is_positioned() && b.kind != BoxFragmentKind::Inline {
-                    out.push(Layer {
-                        frag: b,
-                        origin,
-                        clip,
-                        z: 0,
-                        real: false,
-                        owner,
-                    });
-                }
-                let abs = b.rect.translate(origin.x, origin.y);
-                let child_clip = if b.clips_overflow() {
-                    let pr = abs.deflate(b.border);
-                    Some(clip.map_or(pr, |c| c.intersect(&pr)))
-                } else {
-                    clip
-                };
-                collect(
-                    t,
-                    &b.children,
-                    abs.origin(),
-                    child_clip,
-                    owner_of(b, owner),
-                    out,
-                    depth + 1,
-                );
-            }
-            Fragment::Line(l) => {
-                let abs = l.rect.translate(origin.x, origin.y);
-                collect(t, &l.children, abs.origin(), clip, owner, out, depth + 1);
-            }
-            Fragment::Text(_) => {}
+/// Pushes the slots whose index matches.
+fn push_slots<'t>(slots: &[AbsposSlot], at: impl Fn(u32) -> bool, out: &mut Vec<Entry<'t>>) {
+    for s in slots {
+        if at(s.index) {
+            out.push(Entry::Slot((s.node, s.pseudo)));
         }
     }
 }

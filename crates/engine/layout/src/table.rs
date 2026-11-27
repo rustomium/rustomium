@@ -1200,6 +1200,9 @@ pub(crate) fn layout_table(
             static_pos: Point::new(content_x, content_y),
             fixed: ctx.tree.get(a).style.position == Position::Fixed,
             static_align: None,
+            slot: None,
+            in_slot: false,
+            crossed_clip: false,
         });
     }
     // Columns and column groups (backgrounds only; CSS 2 §17.5.1 layers).
@@ -1403,6 +1406,8 @@ pub(crate) fn layout_table(
         borders_collapsed: false,
         collapsed_borders: None,
         scroll_offset: Point::ZERO,
+        abspos_slots: None,
+        in_slot: false,
     };
     let pending = positioned::resolve_pending(ctx, &mut wrapper, pending);
     (wrapper, pending)
@@ -1462,6 +1467,8 @@ fn anon_fragment(parent: &ComputedValues, rect: Rect) -> BoxFragment {
         borders_collapsed: true,
         collapsed_borders: None,
         scroll_offset: Point::ZERO,
+        abspos_slots: None,
+        in_slot: false,
     }
 }
 

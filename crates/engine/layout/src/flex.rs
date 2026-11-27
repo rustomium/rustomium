@@ -558,6 +558,9 @@ pub(crate) fn layout_flex(
             static_pos: Point::new(content_x, content_y),
             fixed,
             static_align: None,
+            slot: None,
+            in_slot: false,
+            crossed_clip: false,
         });
     }
     let content_h = if row { cross_size } else { main_size };

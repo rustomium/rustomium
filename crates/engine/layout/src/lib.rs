@@ -87,8 +87,9 @@ pub use box_tree::{
 pub use compare::first_difference;
 pub use fonts::text_style;
 pub use fragment::{
-    BoxFragment, BoxFragmentKind, CollapsedBorderSegment, Fragment, FragmentList, FragmentTree,
-    HitTestResult, LegendGap, LineFragment, PositionedGlyph, TextFragment, TextOffsets, TextRun,
+    AbsposSlot, BoxFragment, BoxFragmentKind, CollapsedBorderSegment, Fragment, FragmentList,
+    FragmentTree, HitTestResult, LegendGap, LineFragment, PositionedGlyph, TextFragment,
+    TextOffsets, TextRun,
 };
 pub use geom::{Edges, Point, Rect, Size};
 pub use incremental::{IncrementalStats, LayoutCache};
@@ -238,6 +239,8 @@ fn layout_with_context(ctx: &mut LayoutContext<'_>, dom: &Dom, viewport: Size) -
         borders_collapsed: false,
         collapsed_borders: None,
         scroll_offset: Point::ZERO,
+        abspos_slots: None,
+        in_slot: false,
     };
     let mut canvas_background = Rgba::TRANSPARENT;
     if let Some(root) = tree.root() {

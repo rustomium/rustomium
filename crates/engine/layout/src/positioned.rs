@@ -36,18 +36,26 @@ pub(crate) fn resolve_pending(
     // and fixed descendants (CSS Transforms 1 §2).
     let transformed =
         crate::transform::is_transformed(&frag.style) && frag.kind != BoxFragmentKind::Inline;
+    // Boxes passed up through a clipping box that is not their containing
+    // block are not painted at their slot (see `BoxFragment::in_slot`).
+    let clips = frag.clips_overflow() || (frag.is_abspos && frag.style.clip.is_some());
+    let pass_up = |mut p: PendingAbs| {
+        p.crossed_clip |= clips;
+        p
+    };
     if pending.is_empty() || (frag.style.position == Position::Static && !transformed) {
-        return pending;
+        return pending.into_iter().map(pass_up).collect();
     }
     let cb = frag.padding_rect().translate(-frag.rect.x, -frag.rect.y);
     let mut rest = Vec::new();
     for p in pending {
         if p.fixed && !transformed {
-            rest.push(p);
+            rest.push(pass_up(p));
             continue;
         }
-        let (child, mut more) =
+        let (mut child, mut more) =
             layout_abspos_aligned(ctx, p.box_id, p.static_pos, p.static_align, cb);
+        child.in_slot = p.in_slot && !p.crossed_clip;
         frag.children.push(Fragment::Box(child));
         // Fixed descendants of the abspos box: relative to frag now.
         rest.append(&mut more);
@@ -70,8 +78,9 @@ pub(crate) fn resolve_all(
         }
         let mut next = Vec::new();
         for p in pending {
-            let (child, mut more) =
+            let (mut child, mut more) =
                 layout_abspos_aligned(ctx, p.box_id, p.static_pos, p.static_align, cb);
+            child.in_slot = p.in_slot && !p.crossed_clip;
             frag.children.push(Fragment::Box(child));
             next.append(&mut more);
         }

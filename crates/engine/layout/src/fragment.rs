@@ -7,6 +7,10 @@
 //! containing block is the initial containing block are children of the
 //! root ([`BoxFragmentKind::Viewport`]) fragment. So tree ancestry always
 //! follows the containing-block chain, which is what clipping needs.
+//! Painting order follows the element tree instead (an absolutely
+//! positioned box belongs to the stacking context of its nearest ancestor
+//! that makes one, in tree order): [`BoxFragment::abspos_slots`] records
+//! where such a box sits among its parent's children.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -90,6 +94,29 @@ pub struct BoxFragment {
     /// child fragments are shifted by minus this (see
     /// [`crate::apply_scroll_offsets`]); zero for other boxes.
     pub scroll_offset: Point,
+    /// Absolutely positioned children of this box whose fragments are
+    /// elsewhere (children of their containing block): where each sits in
+    /// tree order among [`Self::children`], for painting and hit testing.
+    /// Only boxes with [`Self::in_slot`] set are painted at their slot.
+    pub abspos_slots: Option<Box<Vec<AbsposSlot>>>,
+    /// An absolutely positioned box painted at its slot in its parent's
+    /// [`Self::abspos_slots`] (in its parent's stacking context, in tree
+    /// order) instead of where its fragment is. Not set when a box between
+    /// the containing block and the parent clips overflow (painting the box
+    /// inside such a box's stacking context would clip it).
+    pub in_slot: bool,
+}
+
+/// Where an absolutely positioned child sits among its parent's child
+/// fragments (see [`BoxFragment::abspos_slots`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AbsposSlot {
+    /// The child sits before the child fragment at this index (or last).
+    pub index: u32,
+    /// The absolutely positioned box's node.
+    pub node: NodeId,
+    /// And pseudo-element.
+    pub pseudo: Option<PseudoElement>,
 }
 
 impl BoxFragment {
@@ -450,6 +477,7 @@ impl FragmentTree {
         crate::hit::HitTester {
             point,
             top_layer: &self.top_layer,
+            stash: std::collections::HashMap::new(),
         }
         .stacking_context(&self.root, Point::ZERO, None, None, 0)
     }

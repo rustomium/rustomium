@@ -127,6 +127,16 @@ pub(crate) struct PendingAbs {
     /// Alignment within the static-position rectangle (CSS Align 3 §4.3,
     /// grid and flex containers), for axes whose insets are both `auto`.
     pub(crate) static_align: Option<StaticAlign>,
+    /// The box's parent (when a block container) and the index among the
+    /// parent's child fragments where the box sits in tree order: claimed
+    /// by [`claim_abspos_slots`] when the parent's fragment is made.
+    pub(crate) slot: Option<(BoxId, u32)>,
+    /// The parent's fragment has a slot for the box
+    /// ([`crate::fragment::BoxFragment::abspos_slots`]).
+    pub(crate) in_slot: bool,
+    /// The box was passed up through a box clipping overflow (or with a
+    /// `clip`) that is not its containing block: not painted at its slot.
+    pub(crate) crossed_clip: bool,
 }
 
 /// The static-position rectangle of an absolutely positioned child of a
@@ -235,6 +245,8 @@ pub(crate) fn new_box_fragment(
         borders_collapsed: false,
         collapsed_borders: None,
         scroll_offset: Point::ZERO,
+        abspos_slots: None,
+        in_slot: false,
     }
 }
 
@@ -430,6 +442,7 @@ fn layout_bfc_root_uncached(
     );
     frag.children = children.into();
     frag.baseline = baseline;
+    claim_abspos_slots(ctx, &mut frag, id, &mut pending);
     if let Some(legend) = ctx.tree.get(id).rendered_legend
         && forced_height.is_none()
     {
@@ -507,6 +520,43 @@ fn place_rendered_legend(
     }
 }
 
+/// Records in `frag` (the fragment of block container `id`) where its
+/// absolutely positioned children in `pending` sit among its child
+/// fragments (see [`BoxFragment::abspos_slots`]).
+fn claim_abspos_slots(
+    ctx: &LayoutContext<'_>,
+    frag: &mut BoxFragment,
+    id: BoxId,
+    pending: &mut [PendingAbs],
+) {
+    let clips = frag.clips_overflow();
+    let mut slots = Vec::new();
+    for p in pending.iter_mut() {
+        let Some((parent, index)) = p.slot else {
+            continue;
+        };
+        if parent != id {
+            continue;
+        }
+        p.slot = None;
+        let b = ctx.tree.get(p.box_id);
+        // Painted at a slot inside a clipping box, the box would be clipped.
+        if let Some(node) = b.node
+            && !clips
+        {
+            slots.push(crate::fragment::AbsposSlot {
+                index,
+                node,
+                pseudo: b.pseudo,
+            });
+            p.in_slot = true;
+        }
+    }
+    if !slots.is_empty() {
+        frag.abspos_slots = Some(Box::new(slots));
+    }
+}
+
 /// Lays out the children of block container `id` in the current BFC.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn layout_contents(
@@ -552,6 +602,9 @@ fn layout_block_children(
                 static_pos: Point::new(content_x, flow.hypothetical_y()),
                 fixed: cbox.style.position == Position::Fixed,
                 static_align: None,
+                slot: Some((id, u32::try_from(out.len()).unwrap_or(u32::MAX))),
+                in_slot: false,
+                crossed_clip: false,
             });
             continue;
         }
@@ -833,6 +886,7 @@ pub(crate) fn layout_in_flow_block(
     }
     frag.children = children.into();
     frag.baseline = baseline.map(|b| b - rect.y);
+    claim_abspos_slots(ctx, &mut frag, id, &mut pending);
     offset_pending(&mut pending, -rect.x, -rect.y);
     let mut pending = positioned::resolve_pending(ctx, &mut frag, pending);
     let (dx, dy) = relative_offset(&style, cb);

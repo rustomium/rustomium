@@ -527,6 +527,33 @@ fn iframes_render_receive_input_and_post_messages() {
 }
 
 #[test]
+fn clicks_reach_an_iframe_above_a_fixed_click_catcher() {
+    // reCAPTCHA's challenge bubble: clicks on the challenge iframe went to
+    // the fixed catcher (painted, and hit, outside the bubble's stacking
+    // context), which closed the challenge.
+    let r = renderer(true);
+    let out = load(&r, &page_url("iframe-bubble.html"));
+    assert_eq!(out.title, "bubble");
+    // Inside the tile (frame content box at 101,101).
+    click_at(&r, 101.0 + 50.0, 101.0 + 50.0);
+    let (msgs, _) = wait_for(
+        &r,
+        Duration::from_secs(10),
+        |m| matches!(m, FromRenderer::Title(t) if t != "bubble"),
+    );
+    assert_eq!(title_of(&msgs).as_deref(), Some("tile"));
+    // Outside the bubble the catcher is hit.
+    click_at(&r, 600.0, 400.0);
+    let (msgs, _) = wait_for(
+        &r,
+        Duration::from_secs(10),
+        |m| matches!(m, FromRenderer::Title(t) if t == "closed"),
+    );
+    assert_eq!(title_of(&msgs).as_deref(), Some("closed"));
+    let _ = r.shutdown();
+}
+
+#[test]
 fn img_load_and_error_events_and_preloading() {
     let r = renderer(true);
     let url = page_url("img-events.html");
