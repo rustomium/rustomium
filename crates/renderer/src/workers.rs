@@ -423,6 +423,7 @@ fn net_request(request: &FetchRequest) -> NetRequest {
         credentials: credentials_name(request.credentials).to_owned(),
         cache: cache_name(request.cache).to_owned(),
         client: String::new(),
+        origin: String::new(),
     }
 }
 

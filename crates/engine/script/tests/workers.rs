@@ -486,10 +486,46 @@ fn nested_and_data_url_workers() {
         "{}",
         lines(&out)
     );
+    // A data: URL worker has an opaque origin (HTML "set up a worker
+    // environment settings object").
+    assert!(out.contains(&"data null".to_owned()), "{}", lines(&out));
+}
+
+/// A worker started from an object URL has its creator's origin (object
+/// URLs stand for blob: URLs, which are data: URLs in this engine), one
+/// from a plain data: URL an opaque origin; both are secure contexts of a
+/// secure page, and their worker prelude runs to the end.
+#[test]
+fn object_url_workers_keep_the_creator_origin() {
+    let (mut page, _env) = page_with(&[]);
+    let probe = "postMessage([self.origin, isSecureContext, typeof caches, typeof PerformanceObserver, typeof performance.mark, typeof crypto.subtle].join(' '));";
+    let html = format!(
+        r#"<script>
+        const out = [];
+        const log = (what) => (e) => {{ out.push(what + ' ' + e.data); if (out.length === 3) {{ out.sort().forEach((l) => console.log(l)); console.log('DONE'); }} }};
+        const url = URL.createObjectURL(new Blob([{probe:?}], {{ type: 'text/javascript' }}));
+        new Worker(url).onmessage = log('blob');
+        // Revoking right after the constructor does not change the worker.
+        URL.revokeObjectURL(url);
+        new Worker('data:text/javascript,' + encodeURIComponent({probe:?})).onmessage = log('data');
+        // The same text as a revoked object URL is a plain data: URL.
+        new Worker(url).onmessage = log('revoked');
+        </script>"#
+    );
+    let out = run(&mut page, &html);
+    let text = lines(&out);
+    assert!(!text.contains("prelude failed"), "{text}");
     assert!(
-        out.contains(&"data https://a.test".to_owned()),
-        "{}",
-        lines(&out)
+        out.contains(&"blob https://a.test true object function function object".to_owned()),
+        "{text}"
+    );
+    assert!(
+        out.contains(&"data null true object function function object".to_owned()),
+        "{text}"
+    );
+    assert!(
+        out.contains(&"revoked null true object function function object".to_owned()),
+        "{text}"
     );
 }
 

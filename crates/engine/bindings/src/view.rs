@@ -200,6 +200,11 @@ pub struct NetRequest {
     /// unknown): the request client, for service worker interception of
     /// nested documents.
     pub client: String,
+    /// The origin of the realm that made the request (ASCII serialization,
+    /// `null` for opaque), when it is not the origin of the client URL the
+    /// embedder is given: a worker started from a `data:` URL has its
+    /// creator's or an opaque origin. Empty: the client URL's origin.
+    pub origin: String,
 }
 
 /// A response to a [`NetRequest`].
@@ -1163,6 +1168,7 @@ fn net_request_from_args(vm: &mut Vm, c: &CallCtx<'_>, cache_arg: usize) -> JsRe
         credentials,
         cache,
         client,
+        origin: String::new(),
     })
 }
 

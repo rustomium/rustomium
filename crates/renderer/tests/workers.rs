@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rustomium_ipc::{ThreadLauncher, Transport};
@@ -186,6 +186,93 @@ fn pwa_reload_works_offline_after_the_service_worker_cached_the_shell() {
         title_of(&storage, &url),
         "offline shell from the service worker"
     );
+    storage.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A cross-origin server that, like a CDN with `Vary: Origin`, allows only
+/// the origin in `allowed` (`Access-Control-Allow-Origin: <that origin>`)
+/// and answers every other `Origin` (`null` among them) without the header.
+/// Returns its base URL and the `Origin` headers it received.
+fn serve_cors(allowed: Arc<Mutex<String>>) -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            let mut origin = String::from("(none)");
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':')
+                    && k.eq_ignore_ascii_case("origin")
+                {
+                    origin = v.trim().to_owned();
+                }
+            }
+            log.lock().expect("log").push(origin.clone());
+            let acao = if origin == *allowed.lock().expect("allowed") {
+                format!("access-control-allow-origin: {origin}\r\n")
+            } else {
+                String::new()
+            };
+            let body = "cdn";
+            let mut s = stream;
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\nvary: Origin\r\n{acao}content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    (format!("http://127.0.0.1:{}/", addr.port()), seen)
+}
+
+/// A worker started from an object URL (a `blob:` URL elsewhere, a
+/// `data:` URL in this engine) fetches cross-origin with its creator's
+/// origin, so a CDN that allows that origin answers it (the Amazon IVS
+/// player of twitch.tv fetches its wasm like this); a worker from a plain
+/// `data:` URL has an opaque origin and sends `Origin: null`.
+#[test]
+fn object_url_workers_fetch_cross_origin_with_the_creator_origin() {
+    let allowed = Arc::new(Mutex::new(String::new()));
+    let (cdn, seen) = serve_cors(allowed.clone());
+    let worker = format!(
+        "fetch('{cdn}wasm').then((r) => r.text()).then((t) => postMessage(self.origin + ' ' + t), (e) => postMessage(self.origin + ' ' + e.name))"
+    );
+    let page = format!(
+        "<!doctype html><title>waiting</title><script>
+const t = setInterval(() => {{}}, 10);
+const out = [];
+const done = (what) => (e) => {{ out.push(what + ': ' + e.data); if (out.length === 2) {{ document.title = out.sort().join(' | '); clearInterval(t); }} }};
+const src = {worker:?};
+new Worker(URL.createObjectURL(new Blob([src], {{ type: 'text/javascript' }}))).onmessage = done('blob');
+new Worker('data:text/javascript,' + encodeURIComponent(src)).onmessage = done('data');
+</script>"
+    );
+    let page: &'static str = Box::leak(page.into_boxed_str());
+    let url = serve(
+        HashMap::from([("/", ("text/html", page))]),
+        Arc::new(AtomicBool::new(true)),
+    );
+    let origin = url.trim_end_matches('/').to_owned();
+    *allowed.lock().expect("allowed") = origin.clone();
+    let dir = temp_profile("object-url");
+    let storage = StorageHandle::launch_in_process(Config::new(Some(dir.join("Site Storage"))))
+        .expect("storage");
+    assert_eq!(
+        title_of(&storage, &url),
+        format!("blob: {origin} cdn | data: null TypeError")
+    );
+    let mut origins = seen.lock().expect("log").clone();
+    origins.sort();
+    assert_eq!(origins, vec![origin, "null".to_owned()]);
     storage.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }

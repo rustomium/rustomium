@@ -645,12 +645,26 @@
     global('Blob', Blob);
     global('File', File);
     global('FileReader', FileReader);
-    // Object URLs: blobs become `data:` URLs (no blob: URL store yet).
+    // Object URLs: blobs become `data:` URLs (no blob: URL store yet). They
+    // are registered (N.objectUrl) until revoked: a worker started from one
+    // has its creator's origin, as from a blob: URL, while other data:
+    // workers get an opaque origin.
     if (G.URL) {
+      const revoke = URL.revokeObjectURL;
       Object.defineProperty(URL, 'createObjectURL', {
         value: function createObjectURL(obj) {
           if (!(obj instanceof Blob)) throw new TypeError("Failed to execute 'createObjectURL' on 'URL': Overload resolution failed.");
-          return `data:${obj.type || 'application/octet-stream'};base64,${b64(blobBytes.get(obj))}`;
+          const url = `data:${obj.type || 'application/octet-stream'};base64,${b64(blobBytes.get(obj))}`;
+          N.objectUrl(url, true);
+          return url;
+        },
+        writable: true, configurable: true,
+      });
+      Object.defineProperty(URL, 'revokeObjectURL', {
+        value: function revokeObjectURL(url) {
+          N.objectUrl(String(url), false);
+          if (typeof revoke === 'function') return revoke.call(this, url);
+          return undefined;
         },
         writable: true, configurable: true,
       });

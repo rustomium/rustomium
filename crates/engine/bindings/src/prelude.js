@@ -1692,7 +1692,10 @@
     return s;
   };
   // Nodes of any window (targets and roots may be in other frames).
-  const nodeTypeOf = Object.getOwnPropertyDescriptor(G.Node.prototype, 'nodeType').get;
+  // (Worker realms run this prelude too: their `Node` is a member-less
+  // stub, and no value is a node there.)
+  const nodeTypeDesc = G.Node && Object.getOwnPropertyDescriptor(G.Node.prototype, 'nodeType');
+  const nodeTypeOf = nodeTypeDesc && nodeTypeDesc.get ? nodeTypeDesc.get : () => 0;
   const nodeType = (v) => {
     if (v === null || typeof v !== 'object') return 0;
     try { return nodeTypeOf.call(v); } catch (e) { return 0; }

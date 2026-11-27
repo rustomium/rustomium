@@ -191,6 +191,69 @@ impl WorkerEnvironment for DataUrlEnvironment {
     }
 }
 
+// ------------------------------------------------------------ object URLs
+
+/// The object URLs `URL.createObjectURL(blob)` minted in this process and
+/// not yet revoked (a hash of the URL → how many times it is minted).
+///
+/// Object URLs are `data:` URLs in this engine (there is no blob URL
+/// store), but they are not the same thing to a worker: HTML gives a
+/// worker started from a `data:` URL an opaque origin, while a worker
+/// started from a `blob:` URL has the blob's origin — its creator's. The
+/// registry tells the two apart (process-wide: a realm may start a worker
+/// from an object URL another thread minted).
+static OBJECT_URLS: std::sync::LazyLock<std::sync::Mutex<HashMap<u64, usize>>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn object_url_key(url: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    url.hash(&mut h);
+    h.finish()
+}
+
+/// Records that `URL.createObjectURL` returned `url` (`minted`), or that
+/// `URL.revokeObjectURL(url)` revoked it.
+pub fn note_object_url(url: &str, minted: bool) {
+    if !url.starts_with("data:") {
+        return;
+    }
+    let key = object_url_key(url);
+    let mut urls = OBJECT_URLS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if minted {
+        *urls.entry(key).or_default() += 1;
+    } else if let Some(n) = urls.get_mut(&key) {
+        *n -= 1;
+        if *n == 0 {
+            urls.remove(&key);
+        }
+    }
+}
+
+/// Whether `url` is a live object URL (see [`note_object_url`]).
+pub fn is_object_url(url: &str) -> bool {
+    url.starts_with("data:")
+        && OBJECT_URLS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(&object_url_key(url))
+}
+
+/// The origin of a worker the current realm starts from `url`: the
+/// creator's, except for a `data:` URL that is not an object URL, which
+/// gives the worker a new opaque origin (HTML "set up a worker environment
+/// settings object": "a unique opaque origin if worker global scope's url's
+/// scheme is data, and inherited origin otherwise").
+fn new_worker_origin(vm: &Vm, url: &str) -> String {
+    if url.starts_with("data:") && !is_object_url(url) {
+        crate::frames::opaque_origin()
+    } else {
+        realm_origin(vm)
+    }
+}
+
 /// Decodes a `data:` URL into (MIME type, bytes) (Fetch §4.5, without
 /// MIME parameter handling).
 pub fn decode_data_url(url: &str) -> Option<(String, Vec<u8>)> {
@@ -306,8 +369,12 @@ pub struct WorkerStart {
     pub name: String,
     /// Credentials mode for module script fetches.
     pub credentials: String,
-    /// The creator's origin (the worker's origin for `data:` URLs too).
+    /// The worker's origin: its creator's, or a new opaque one for a
+    /// `data:` URL that is not an object URL (see [`note_object_url`]).
     pub origin: String,
+    /// Whether the worker is a secure context (HTML: its owner's — a
+    /// `data:` worker of an `https:` page is one).
+    pub secure_context: bool,
     /// The creator's URL (the client of the script fetch).
     pub client_url: String,
     /// Where events for the `Worker` object go (dedicated workers).
@@ -530,6 +597,23 @@ thread_local! {
 /// deliver results asynchronously (e.g. storage events).
 pub fn set_current_thread_waker(waker: Option<Waker>) {
     THREAD_WAKER.with(|w| *w.borrow_mut() = waker);
+}
+
+thread_local! {
+    static THREAD_SECURE_CONTEXT: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+/// Sets whether the runtime of the calling (worker) thread is a secure
+/// context ([`WorkerStart::secure_context`]); call before the runtime is
+/// created. A worker's secure context is its owner's (HTML "secure
+/// context"), not its URL's: a `data:` worker of an `https:` page is one.
+pub fn set_current_thread_secure_context(secure: Option<bool>) {
+    THREAD_SECURE_CONTEXT.with(|s| s.set(secure));
+}
+
+/// The secure context set with [`set_current_thread_secure_context`].
+pub fn current_thread_secure_context() -> Option<bool> {
+    THREAD_SECURE_CONTEXT.with(Cell::get)
 }
 
 /// The calling thread's event loop waker, if set.
@@ -844,6 +928,8 @@ fn spawn_worker(
     let inbox = cluster.new_inbox();
     let control = WorkerControl::new(&inbox);
     let realm = vm.realm;
+    let origin = new_worker_origin(vm, &url);
+    let secure_context = crate::crypto::is_secure_context(vm, realm);
     let start = WorkerStart {
         id,
         url,
@@ -851,7 +937,8 @@ fn spawn_worker(
         module,
         name,
         credentials,
-        origin: realm_origin(vm),
+        origin,
+        secure_context,
         client_url: env(vm).url.borrow().clone(),
         parent: (kind == AgentKind::Dedicated).then(|| agent.inbox.clone()),
         inbox: inbox.clone(),
@@ -985,6 +1072,12 @@ fn start_and_connect(
                 name: p.name.clone(),
                 credentials: p.credentials.clone(),
                 origin: p.origin.clone(),
+                // A shared worker's URL is of its constructor's origin; a
+                // data: one is as secure as the page that asked for it.
+                secure_context: crate::crypto::url_is_secure(&p.url)
+                    .filter(|_| !p.url.starts_with("data:"))
+                    .or_else(|| crate::crypto::url_is_secure(&p.client_url))
+                    .unwrap_or(true),
                 client_url: p.client_url.clone(),
                 parent: None,
                 inbox: inbox.clone(),

@@ -173,7 +173,11 @@ pub(crate) fn prepare(document: &Url, req: &NetRequest) -> Result<Prepared, Stri
     if request.cache == rustomium_net::CacheMode::OnlyIfCached && mode != RequestMode::SameOrigin {
         return Err("'only-if-cached' can be set only with 'same-origin' mode".into());
     }
-    request.origin = Some(document.origin().ascii_serialization());
+    request.origin = Some(if req.origin.is_empty() {
+        document.origin().ascii_serialization()
+    } else {
+        rustomium_bindings::frames::display_origin(&req.origin).to_owned()
+    });
     Ok(Prepared {
         request,
         local: false,
@@ -262,6 +266,7 @@ mod tests {
             credentials: "same-origin".into(),
             cache: String::new(),
             client: String::new(),
+            origin: String::new(),
         }
     }
 

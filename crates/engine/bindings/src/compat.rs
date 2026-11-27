@@ -194,7 +194,19 @@ fn n_remove_animation(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Undefined)
 }
 
+/// `N.objectUrl(url, minted)`: `URL.createObjectURL` returned `url`
+/// (`minted`), or `URL.revokeObjectURL(url)` was called (see
+/// [`crate::workers::note_object_url`]).
+fn n_object_url(_vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    if let Value::String(s) = c.arg(0) {
+        let minted = c.arg(1).to_boolean();
+        crate::workers::note_object_url(&s.to_rust_string(), minted);
+    }
+    Ok(Value::Undefined)
+}
+
 const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
+    ("objectUrl", 2, n_object_url),
     ("imageStatus", 1, n_image_status),
     ("setCssom", 3, n_set_cssom),
     ("domVersion", 0, n_dom_version),

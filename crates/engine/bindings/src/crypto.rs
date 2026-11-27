@@ -669,6 +669,10 @@ pub fn url_is_secure(url: &str) -> Option<bool> {
 
 /// Whether the window of `realm` is a secure context.
 pub fn is_secure_context(vm: &Vm, realm: oxide_js::vm::RealmId) -> bool {
+    // A worker thread's runtime: its owner's (set when it started).
+    if let Some(secure) = crate::workers::current_thread_secure_context() {
+        return secure;
+    }
     let env = crate::state::env(vm);
     let mut window = crate::frames::window_for_realm(&env, realm);
     for _ in 0..crate::frames::MAX_FRAME_DEPTH + 1 {

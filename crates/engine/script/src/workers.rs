@@ -92,14 +92,22 @@ type NetResults = Arc<Mutex<Vec<(u64, Result<NetResponse, String>)>>>;
 #[derive(Debug)]
 struct WorkerView {
     environment: Arc<dyn WorkerEnvironment>,
+    /// The request client's URL (the request policy: mixed content,
+    /// referrer): the worker's, or its creator's for a `data:` worker.
     url: String,
+    /// The worker's origin (ASCII serialization): requests carry it, as
+    /// the client URL alone does not give it for a `data:` worker.
+    origin: String,
     results: NetResults,
     inflight: Arc<AtomicUsize>,
     inbox: Arc<w::Inbox>,
 }
 
 impl ViewHost for WorkerView {
-    fn net_request(&self, id: u64, request: NetRequest) -> bool {
+    fn net_request(&self, id: u64, mut request: NetRequest) -> bool {
+        if request.origin.is_empty() {
+            request.origin.clone_from(&self.origin);
+        }
         let environment = self.environment.clone();
         let url = self.url.clone();
         let results = self.results.clone();
@@ -124,7 +132,10 @@ impl ViewHost for WorkerView {
         true
     }
 
-    fn net_request_sync(&self, request: NetRequest) -> Result<NetResponse, String> {
+    fn net_request_sync(&self, mut request: NetRequest) -> Result<NetResponse, String> {
+        if request.origin.is_empty() {
+            request.origin.clone_from(&self.origin);
+        }
         self.environment.net(&self.url, request)
     }
 
@@ -321,9 +332,19 @@ fn run_worker(start: WorkerStart) {
 fn run_worker_inner(start: &WorkerStart, busy: &mut Busy<'_>) {
     let results: NetResults = Arc::default();
     let inflight = Arc::new(AtomicUsize::new(0));
+    // Before the runtime exists: its bindings ask while they install.
+    w::set_current_thread_secure_context(Some(start.secure_context));
+    // A data: worker's requests follow its creator's policy (its own URL
+    // has no origin, no secure context and is no referrer).
+    let policy_url = if start.url.starts_with("data:") && !start.client_url.is_empty() {
+        start.client_url.clone()
+    } else {
+        start.url.clone()
+    };
     let view = WorkerView {
         environment: start.environment.clone(),
-        url: start.url.clone(),
+        url: policy_url,
+        origin: start.origin.clone(),
         results: results.clone(),
         inflight: inflight.clone(),
         inbox: start.inbox.clone(),
@@ -361,8 +382,8 @@ fn run_worker_inner(start: &WorkerStart, busy: &mut Busy<'_>) {
         parent,
     );
     page.agent = agent.clone();
-    // A data: URL worker keeps its creator's origin here (object URLs are
-    // data: URLs in this engine).
+    // A data: URL worker has the origin it was given: its creator's for an
+    // object URL (object URLs are data: URLs in this engine), else opaque.
     if start.url.starts_with("data:")
         && let Some(win) = page.env.windows.borrow().first()
     {

@@ -498,8 +498,8 @@
     } catch (e) {
       throw fail(`Failed to construct '${what}': The URL '${text}' is invalid.`, 'SyntaxError');
     }
-    // Same origin only; data: URLs run with the creator's origin here
-    // (object URLs are data: URLs in this engine).
+    // Same origin only, or data: URLs (an opaque origin, or the creator's
+    // for object URLs, which are data: URLs in this engine).
     if (u.protocol !== 'data:' && u.origin !== N.origin()) {
       throw fail(`Failed to construct '${what}': Script at '${u.href}' cannot be accessed from origin '${N.origin()}'.`, 'SecurityError');
     }
