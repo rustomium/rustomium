@@ -91,6 +91,9 @@ struct LayoutKey {
     rules_generation: u64,
     /// Bumped when something only layout depends on changed (image sizes).
     layout_generation: u64,
+    /// Bumped when animation effects started or stopped applying to some
+    /// elements (see [`Engine::restyle_elements`]).
+    anim_generation: u64,
     viewport: Viewport,
 }
 
@@ -100,6 +103,7 @@ impl LayoutKey {
         self.dom_version == other.dom_version
             && self.style_generation == other.style_generation
             && self.rules_generation == other.rules_generation
+            && self.anim_generation == other.anim_generation
             && self.viewport == other.viewport
     }
 }
@@ -155,6 +159,11 @@ pub(crate) struct Engine {
     style_generation: u64,
     rules_generation: u64,
     layout_generation: u64,
+    anim_generation: u64,
+    /// Elements the next restyle visits as if their attributes changed
+    /// (their animations started or stopped applying; see
+    /// [`Engine::restyle_elements`]).
+    anim_restyle: Vec<NodeId>,
     styles: Option<ComputedStyles>,
     /// Styles resolved for a query without a layout (see
     /// [`Engine::ensure_styles`]), with their inputs.
@@ -303,6 +312,8 @@ impl Engine {
             style_generation: 0,
             rules_generation: 0,
             layout_generation: 0,
+            anim_generation: 0,
+            anim_restyle: Vec::new(),
             styles: None,
             style_only: None,
             layout: None,
@@ -357,6 +368,19 @@ impl Engine {
         self.check.note(|| "author stylesheets changed".into());
     }
 
+    /// The next layout restyles `elements` (with their descendants where
+    /// their values change) as if their attributes changed: their
+    /// animations started or stopped applying, or animate layout. An
+    /// incremental restyle then visits only them instead of the whole
+    /// document.
+    pub(crate) fn restyle_elements(&mut self, elements: impl IntoIterator<Item = NodeId>) {
+        let before = self.anim_restyle.len();
+        self.anim_restyle.extend(elements);
+        if self.anim_restyle.len() != before {
+            self.anim_generation += 1;
+        }
+    }
+
     /// Something layout depends on but styles do not changed (image sizes
     /// arrived): the next layout relays out with the current styles.
     pub(crate) fn invalidate_layout(&mut self) {
@@ -369,6 +393,7 @@ impl Engine {
             style_generation: self.style_generation,
             rules_generation: self.rules_generation,
             layout_generation: self.layout_generation,
+            anim_generation: self.anim_generation,
             viewport: self.viewport,
         }
     }
@@ -425,9 +450,12 @@ impl Engine {
             (_, Some(k), Some(s)) if same_inputs(&k) => Some((k.dom_version, s)),
             _ => None,
         };
+        // Elements the timeline asked to restyle: the restyle below covers
+        // them (a full one too).
+        let extra = std::mem::take(&mut self.anim_restyle);
         if let Some((since, previous)) = previous.filter(|_| incremental_styles()) {
             let device = crate::document::device(self.viewport);
-            let incremental = self.stylist.resolve_incremental(
+            let incremental = self.stylist.resolve_incremental_with(
                 dom,
                 document,
                 &device,
@@ -443,6 +471,7 @@ impl Engine {
                 },
                 previous,
                 since,
+                &extra,
             );
             if let Some(styles) = incremental {
                 if verify_styles() {

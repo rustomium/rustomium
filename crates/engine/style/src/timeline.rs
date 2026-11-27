@@ -386,6 +386,11 @@ pub struct Update {
     /// An effect started or stopped applying (or the keyframes changed):
     /// restyle and relayout.
     pub structure_changed: bool,
+    /// The elements whose effects started or stopped applying (or whose
+    /// animations changed): only these, and their descendants where their
+    /// values changed, need the restyle (every element when
+    /// `structure_changed` is set and this is empty).
+    pub restyle: Vec<AnimKey>,
     /// A running effect animates a property that affects layout.
     pub layout: bool,
     /// A running effect animates an inherited (paint-only) property:
@@ -405,7 +410,8 @@ pub struct Timeline {
     events: Vec<AnimationEvent>,
     /// Keys whose effects had an effect at the last update (structure).
     effective: HashSet<AnimKey>,
-    structure_dirty: bool,
+    /// Elements whose animations changed since the last update (structure).
+    structure_dirty: HashSet<AnimKey>,
 }
 
 /// The longhands a keyframe block declares (physical, animatable).
@@ -568,12 +574,15 @@ impl Timeline {
 
     /// Adds or replaces a script animation (by id).
     pub fn set_script_animation(&mut self, anim: ScriptAnimation) {
-        self.structure_dirty = true;
+        self.structure_dirty.insert(anim.target);
         if let Some(s) = self
             .script
             .iter_mut()
             .find(|s| s.anim.as_ref().is_some_and(|a| a.id == anim.id))
         {
+            if let Some(old) = &s.anim {
+                self.structure_dirty.insert(old.target);
+            }
             let same_frames = s.anim.as_ref().is_some_and(|a| {
                 a.target == anim.target
                     && a.keyframes.len() == anim.keyframes.len()
@@ -596,12 +605,14 @@ impl Timeline {
 
     /// Removes a script animation.
     pub fn remove_script_animation(&mut self, id: u64) {
-        let before = self.script.len();
-        self.script
-            .retain(|s| s.anim.as_ref().is_none_or(|a| a.id != id));
-        if self.script.len() != before {
-            self.structure_dirty = true;
-        }
+        let dirty = &mut self.structure_dirty;
+        self.script.retain(|s| match &s.anim {
+            Some(a) if a.id == id => {
+                dirty.insert(a.target);
+                false
+            }
+            _ => true,
+        });
     }
 
     /// Whether `key` is the target of a script animation.
@@ -664,9 +675,7 @@ impl Timeline {
             }
             false
         });
-        if !events.is_empty() {
-            self.structure_dirty = true;
-        }
+        self.structure_dirty.extend(events.iter().map(|e| e.target));
         self.events.extend(events);
     }
 
@@ -892,7 +901,7 @@ impl Timeline {
             }
         }
         if structure {
-            self.structure_dirty = true;
+            self.structure_dirty.insert(key);
         }
         self.events.extend(events);
 
@@ -964,10 +973,8 @@ impl Timeline {
     /// finished transitions, and reports what the next frame must redo.
     pub fn update(&mut self) -> Update {
         let now = self.now;
-        let mut out = Update {
-            structure_changed: std::mem::take(&mut self.structure_dirty),
-            ..Update::default()
-        };
+        let mut dirty = std::mem::take(&mut self.structure_dirty);
+        let mut out = Update::default();
         let mut effective = HashSet::new();
         let mut events = Vec::new();
         let note = |out: &mut Update, props: &mut dyn Iterator<Item = LonghandId>| {
@@ -1032,9 +1039,11 @@ impl Timeline {
             }
         }
         if effective != self.effective {
-            out.structure_changed = true;
+            dirty.extend(effective.symmetric_difference(&self.effective).copied());
             self.effective = effective;
         }
+        out.structure_changed = !dirty.is_empty();
+        out.restyle = dirty.into_iter().collect();
         self.events.extend(events);
         out
     }

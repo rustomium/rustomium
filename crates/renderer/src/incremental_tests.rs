@@ -662,3 +662,40 @@ fn hover_inside_shadow_trees() {
     });
     assert!(reports.is_empty(), "{reports:#?}");
 }
+
+#[test]
+fn transitions_starting_and_ending_restyle_only_their_elements() {
+    // A transition starts, runs and ends on one element of a long page:
+    // the restyles it needs visit that element, not the whole document
+    // (and match what a full restyle computes).
+    let reports = verified(|| {
+        let mut html = String::from(
+            "<style>#t { opacity: 1; transition: opacity 100ms linear }
+             #t.off { opacity: 0 } .wide { width: 10px }</style><div id=t>fading</div>",
+        );
+        for i in 0..200 {
+            html.push_str(&format!("<p class=wide>paragraph {i}</p>"));
+        }
+        let mut p = Page::new(&html);
+        let t = p.id("t");
+        let generation = p.engine.style_generation();
+        p.dom.set_attribute(t, "class", "off");
+        for now in [0.0, 50.0, 500.0] {
+            p.engine.tick_animations(&p.dom, p.document, now);
+            p.engine.paint(&p.dom, p.document);
+        }
+        assert_eq!(
+            p.engine.style_generation(),
+            generation,
+            "the transition restyled the whole document"
+        );
+        use rustomium_style::computed::StyleLookup;
+        let opacity = p
+            .engine
+            .styles()
+            .and_then(|s| s.element_styles(t))
+            .map(|s| s.primary.opacity);
+        assert_eq!(opacity, Some(0.0), "the transition's end value");
+    });
+    assert!(reports.is_empty(), "{reports:#?}");
+}

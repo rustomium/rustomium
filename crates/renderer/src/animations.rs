@@ -114,12 +114,12 @@ impl Engine {
         if !self.layout_is_current(dom) {
             // A restyle and relayout is due anyway, but it may be an
             // incremental one that only visits what the DOM changes reach:
-            // effects that started or ended (a finished transition's end
-            // value) or that animate layout need every element restyled.
-            // Paint-only values of running effects are re-sampled by the
-            // next tick.
+            // the elements whose effects started or ended (a finished
+            // transition's end value) or that animate layout are added to
+            // it. Paint-only values of running effects are re-sampled by
+            // the next tick.
             if update.structure_changed || update.layout {
-                self.invalidate_style();
+                self.restyle_animated(&update);
             }
             return Tick::Relayout;
         }
@@ -134,7 +134,7 @@ impl Engine {
             .iter()
             .any(|(n, _)| Some(*n) == root || Some(*n) == body);
         if update.structure_changed || update.layout || touches_canvas {
-            self.invalidate_style();
+            self.restyle_animated(&update);
             return Tick::Relayout;
         }
         if update.changing.is_empty() {
@@ -153,6 +153,26 @@ impl Engine {
         } else {
             Tick::Repaint
         }
+    }
+
+    /// Has the next layout restyle what `update` changed: the elements
+    /// whose effects started or ended and those animating (each with its
+    /// descendants where its values change), or everything when the
+    /// timeline cannot tell which elements changed.
+    fn restyle_animated(&mut self, update: &rustomium_style::timeline::Update) {
+        if update.structure_changed && update.restyle.is_empty() {
+            self.invalidate_style();
+            return;
+        }
+        let mut seen = std::collections::HashSet::new();
+        let nodes: Vec<NodeId> = update
+            .restyle
+            .iter()
+            .chain(&update.changing)
+            .map(|k| k.0)
+            .filter(|&n| seen.insert(n))
+            .collect();
+        self.restyle_elements(nodes);
     }
 
     /// Re-samples `keys` and patches their styles and fragments; returns

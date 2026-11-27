@@ -1876,9 +1876,43 @@ impl Stylist {
         previous: &ComputedStyles,
         since: u64,
     ) -> Option<ComputedStyles> {
+        self.resolve_incremental_with(dom, document, device, options, previous, since, &[])
+    }
+
+    /// [`Stylist::resolve_incremental`] that also restyles the elements
+    /// `extra` as if their attributes changed (state outside the DOM
+    /// changed, such as which animations apply to them).
+    #[allow(clippy::too_many_arguments)]
+    pub fn resolve_incremental_with(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        device: &Device,
+        options: ResolveOptions<'_>,
+        previous: &ComputedStyles,
+        since: u64,
+        extra: &[NodeId],
+    ) -> Option<ComputedStyles> {
         let mut invalidation = trace::span(Category::Style, "Invalidation");
-        let Some(changes) = dom.changes_since(since) else {
+        let Some(logged) = dom.changes_since(since) else {
             return fallback("the change log does not reach back");
+        };
+        let with_extra: Vec<(u64, DomChange)>;
+        let changes = if extra.is_empty() {
+            logged
+        } else {
+            invalidation.arg("extra", extra.len());
+            with_extra = logged
+                .iter()
+                .copied()
+                .chain(
+                    extra
+                        .iter()
+                        .filter(|&&n| dom.contains(n))
+                        .map(|&n| (dom.version(), DomChange::Data(n))),
+                )
+                .collect();
+            &with_extra
         };
         invalidation.arg("dom_changes", changes.len());
         if changes.len() > MAX_INCREMENTAL_CHANGES {
