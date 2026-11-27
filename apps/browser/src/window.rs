@@ -30,6 +30,7 @@ use crate::clipboard::SystemClipboard;
 use crate::fixup;
 use crate::tab::{NavAction, Tab, TabUpdate};
 
+mod accessibility;
 mod automation;
 mod devtools;
 mod features;
@@ -98,6 +99,9 @@ struct WindowState {
     /// a panel ([`BrowserShell::set_panel`]) with one tab showing
     /// `rustomium://devtools`.
     devtools_for: Option<u64>,
+    /// Accessibility (screen readers): the platform adapter and the
+    /// window's tree (`accessibility.rs`).
+    access: Option<accessibility::WindowAccess>,
 }
 
 struct App {
@@ -236,6 +240,12 @@ impl App {
                 .map_err(|e| format!("cannot create window: {e}"))?,
         );
         window.set_ime_allowed(true);
+        // Before the window is first shown (AccessKit's requirement).
+        let access = Some(accessibility::WindowAccess::new(
+            event_loop,
+            &window,
+            self.waker.clone(),
+        ));
         trace(&self.options, "window created");
         let size = window.inner_size();
         let surface = self
@@ -295,6 +305,7 @@ impl App {
             clipboard: SystemClipboard::default(),
             occluded: false,
             devtools_for: init.devtools_for,
+            access,
         })
     }
 
@@ -550,6 +561,13 @@ impl App {
             let id = tab.id;
             for update in tab.poll() {
                 match update {
+                    TabUpdate::Accessibility { frame, update } => {
+                        if let Some(a) = state.access.as_mut()
+                            && a.active
+                        {
+                            a.stitcher.content_update((id, frame), *update);
+                        }
+                    }
                     TabUpdate::DevTools(data) => self.devtools_inbox.push((id, Some(data))),
                     TabUpdate::Url(url) => {
                         if tab.is_devtools_frontend() {
@@ -1234,6 +1252,11 @@ impl ApplicationHandler<WakeUp> for App {
             return;
         };
         self.current = index;
+        if let Some(state) = self.windows.get_mut(index)
+            && let Some(a) = state.access.as_mut()
+        {
+            a.process_event(&state.window, &event);
+        }
         match event {
             WindowEvent::CloseRequested => self.close_window(event_loop, index),
             WindowEvent::Resized(size) => {
@@ -1358,6 +1381,7 @@ impl ApplicationHandler<WakeUp> for App {
             self.poll_all();
             self.run_automation(event_loop);
         }
+        self.sync_accessibility(event_loop);
         self.run_devtools(event_loop);
         if self.windows.is_empty() {
             return;

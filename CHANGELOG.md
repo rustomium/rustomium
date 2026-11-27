@@ -7,6 +7,31 @@ libraries have their own changelogs and versions.
 
 ### Added
 
+- **Accessibility for screen readers** (Narrator, NVDA, JAWS through UI Automation on
+  Windows; Orca through AT-SPI on Linux; VoiceOver through NSAccessibility on macOS, via
+  AccessKit). The browser's controls are exposed with roles, names and states: the tab
+  strip as a tab list (the selected tab, "Close tab" buttons), the toolbar's buttons
+  (Back, Forward, Reload/Stop, Downloads, Profile, the app menu), the address bar as an
+  editable combo box, the find bar, the app menu and its items with their shortcuts, the
+  downloads and password bubbles and page prompts as dialogs. Web pages are exposed as
+  well: headings with levels, links with their addresses, landmarks (banner, navigation,
+  main, footer, regions, forms, search), lists, tables with rows, cells and headers,
+  images with their alt text, form fields with labels, values and states (checked,
+  expanded, required, invalid, disabled), sliders and progress bars, and the text of the
+  page, following the HTML-AAM, WAI-ARIA 1.2 and accessible-name 1.2 rules (`role`,
+  `aria-label`, `aria-labelledby`, `aria-describedby`, `aria-hidden`, ...). Live regions
+  (`aria-live`, `role=alert`/`status`) are announced. A screen reader can move the focus,
+  click, set field values, step sliders, scroll content into view and expand
+  `<details>`; frames of other sites are part of the page's tree. Nothing of this costs
+  anything until an assistive technology asks for it. Passes 87 % of the WPT `accname`
+  tests, 90 % of `wai-aria` and 80 % of `html-aam` (computed roles and names).
+- **Keyboard access to the whole window**: every button, the tabs and the menu items can
+  be reached with Tab / Shift+Tab (tab strip, toolbar, find bar, then the page), F6 and
+  Shift+F6 move between the address bar, the page and the tab strip (as in Chrome),
+  Alt+Shift+T focuses the toolbar, arrow keys move between tabs (Enter selects, Delete
+  closes) and menu items, a menu opened from the keyboard gets the focus and gives it
+  back when closed, and keyboard focus is shown with a focus ring. Clicking a button
+  with the mouse still leaves the focus on the page.
 - **Web Audio** (milestone M5 of the media design): `AudioContext` (also as
   `webkitAudioContext`), `OfflineAudioContext`, `AudioBuffer`, `AudioParam` automation
   (set, linear and exponential ramps, targets, value curves, cancel and hold; a-rate and

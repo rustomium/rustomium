@@ -163,6 +163,11 @@ impl Tab {
         r.send(ToRenderer::FrameSetup {
             id_base: frame_tree::id_base(r.id()),
         });
+        if self.ax_enabled {
+            r.send(ToRenderer::Accessibility(
+                rustomium_accessibility::AxRequest::Enable(true),
+            ));
+        }
         crate::broadcast::register_frame_renderer(r, None);
     }
 
@@ -774,6 +779,10 @@ impl Tab {
             }
         };
         match msg {
+            FromRenderer::AxUpdate(update) => out.push(TabUpdate::Accessibility {
+                frame: Some(window),
+                update,
+            }),
             FromRenderer::FrameReady { .. } => {
                 let Some(f) = self.frame_mut(window) else {
                     return;
@@ -1273,6 +1282,22 @@ impl Tab {
         self.frames
             .iter()
             .filter_map(|f| Some((f.renderer.as_ref()?, f.url.as_str(), f.task_stats.as_ref())))
+    }
+
+    /// The renderer of the out-of-process frame `window`.
+    pub(crate) fn frame_renderer(&self, window: u64) -> Option<&RendererHandle> {
+        self.frames
+            .iter()
+            .find(|f| f.node.window == window)
+            .and_then(|f| f.renderer.as_ref())
+    }
+
+    /// The scroll offsets of the out-of-process frames' documents.
+    pub(crate) fn frame_scrolls(&self) -> std::collections::HashMap<u64, (f32, f32)> {
+        self.frames
+            .iter()
+            .map(|f| (f.node.window, f.scroll))
+            .collect()
     }
 
     /// Asks the frame renderers for their task manager figures.

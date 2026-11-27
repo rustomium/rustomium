@@ -35,6 +35,15 @@ pub(crate) enum NavAction {
 /// Something the window must reflect after [`Tab::poll`].
 #[derive(Debug)]
 pub(crate) enum TabUpdate {
+    /// An accessibility tree update of the main frame (`frame: None`) or
+    /// of an out-of-process frame (its window id); already validated as a
+    /// message (`docs/design-accessibility.md`).
+    Accessibility {
+        /// The frame.
+        frame: Option<u64>,
+        /// The update.
+        update: Box<rustomium_accessibility::AxTreeUpdate>,
+    },
     /// A message of the developer tools page this tab shows (tabs made
     /// with [`Tab::set_devtools_frontend`] only; see
     /// `crate::devtools::frontend`).
@@ -253,6 +262,9 @@ pub(crate) struct Tab {
     /// The tab shows the built-in developer tools: its renderers get the
     /// host bridge, and it only ever shows `rustomium://devtools`.
     frontend: bool,
+    /// An assistive technology uses the window: renderers build their
+    /// accessibility trees.
+    pub(crate) ax_enabled: bool,
     /// Out-of-process iframes (see `tab/frames.rs`).
     frames: Vec<frames::ChildFrame>,
     /// Where they landed in the last composed picture.
@@ -355,6 +367,7 @@ impl Tab {
             last_frame: None,
             devtools: Vec::new(),
             frontend: false,
+            ax_enabled: false,
             frames: Vec::new(),
             placements: Vec::new(),
             main_frame: None,
@@ -439,6 +452,11 @@ impl Tab {
                     if self.hidden {
                         r.send(ToRenderer::SetHidden(true));
                     }
+                    if self.ax_enabled {
+                        r.send(ToRenderer::Accessibility(
+                            rustomium_accessibility::AxRequest::Enable(true),
+                        ));
+                    }
                     // The permission store's decisions for its site.
                     self.permissions_sent = crate::profile::permissions_version();
                     r.send(ToRenderer::Permissions(
@@ -463,6 +481,40 @@ impl Tab {
     fn send(&mut self, msg: ToRenderer) {
         if let Some(r) = self.renderer.as_ref() {
             r.send(msg);
+        }
+    }
+
+    /// Starts or stops the accessibility trees of the tab's renderers
+    /// (new renderers learn the state when they start).
+    pub(crate) fn set_accessibility(&mut self, on: bool) {
+        if self.ax_enabled == on {
+            return;
+        }
+        self.ax_enabled = on;
+        let msg = || ToRenderer::Accessibility(rustomium_accessibility::AxRequest::Enable(on));
+        self.send(msg());
+        for (r, _, _) in self.frame_renderers() {
+            r.send(msg());
+        }
+    }
+
+    /// Sends an assistive technology's action to the renderer of `frame`
+    /// (`None`: the main frame).
+    pub(crate) fn accessibility_action(
+        &mut self,
+        frame: Option<u64>,
+        node: u64,
+        action: rustomium_accessibility::AxActionKind,
+    ) {
+        let msg =
+            ToRenderer::Accessibility(rustomium_accessibility::AxRequest::Action { node, action });
+        match frame {
+            None => self.send(msg),
+            Some(w) => {
+                if let Some(r) = self.frame_renderer(w) {
+                    r.send(msg);
+                }
+            }
         }
     }
 
@@ -913,6 +965,10 @@ impl Tab {
             }
         };
         match msg {
+            FromRenderer::AxUpdate(update) => out.push(TabUpdate::Accessibility {
+                frame: None,
+                update,
+            }),
             FromRenderer::Committed { id, url, error } => {
                 let Some((pid, action, _)) = self.pending.clone() else {
                     return;
