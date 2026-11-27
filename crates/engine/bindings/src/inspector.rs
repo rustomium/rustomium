@@ -621,6 +621,62 @@ fn short_value(vm: &mut Vm, v: &Value) -> (String, Option<&'static str>) {
     }
 }
 
+/// The text of a logged object in a console message's plain text (what
+/// `--enable-logging` prints and DevTools replays for messages logged
+/// before it connected), as Chrome writes it: `{a: 1, b: Array(2)}`,
+/// `(3) [1, 2, 3]`, `div#id.cls`. Built from the preview: no getters run.
+pub fn console_object_text(vm: &mut Vm, o: ObjRef) -> String {
+    if vm.is_callable(&Value::Object(o)) {
+        let d = function_description(vm, o);
+        return d.lines().next().unwrap_or("").chars().take(200).collect();
+    }
+    let (subtype, _, description) = describe_object(vm, o);
+    let array = matches!(subtype, Some("array" | "typedarray"));
+    if subtype.is_some() && !array && !matches!(subtype, Some("map" | "set")) {
+        return description;
+    }
+    let p = preview(vm, o, 0);
+    let mut parts: Vec<String> = Vec::new();
+    for e in p["entries"].as_array().into_iter().flatten() {
+        let v = e["value"]["description"].as_str().unwrap_or("");
+        parts.push(match e["key"]["description"].as_str() {
+            Some(k) => format!("{k} => {v}"),
+            None => v.to_owned(),
+        });
+    }
+    for prop in p["properties"].as_array().into_iter().flatten() {
+        let name = prop["name"].as_str().unwrap_or("");
+        let value = match (prop["type"].as_str(), prop["value"].as_str()) {
+            (Some("string"), Some(s)) => format!("'{s}'"),
+            (Some("function"), _) => "\u{192}".to_owned(),
+            (Some("accessor"), _) => "(...)".to_owned(),
+            (_, Some(s)) => s.to_owned(),
+            _ => String::new(),
+        };
+        parts.push(if array {
+            value
+        } else {
+            format!("{name}: {value}")
+        });
+    }
+    if p["overflow"] == true {
+        parts.push("\u{2026}".into());
+    }
+    let body = parts.join(", ");
+    if array {
+        let n = description
+            .split_once('(')
+            .map_or("", |(_, r)| r.trim_end_matches(')'));
+        return format!("({n}) [{body}]");
+    }
+    let prefix = if description == "Object" {
+        String::new()
+    } else {
+        format!("{description} ")
+    };
+    format!("{prefix}{{{body}}}")
+}
+
 /// An `ObjectPreview` of an object (`depth` 1 previews have no properties).
 fn preview(vm: &mut Vm, o: ObjRef, depth: u32) -> Json {
     let (subtype, _, description) = describe_object(vm, o);

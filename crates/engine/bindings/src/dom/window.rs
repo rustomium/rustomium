@@ -314,7 +314,10 @@ fn format_args(vm: &mut Vm, data: &[Value]) -> String {
     for v in data {
         parts.push(match v {
             Value::String(s) => s.to_rust_string(),
-            Value::Object(_) => crate::dom::events::describe(vm, v),
+            Value::Object(o) if matches!(vm.obj(*o).kind, ObjectKind::Error(_)) => {
+                crate::dom::events::describe(vm, v)
+            }
+            Value::Object(o) => crate::inspector::console_object_text(vm, *o),
             other => vm
                 .to_string(other)
                 .map(|s| s.to_rust_string())
