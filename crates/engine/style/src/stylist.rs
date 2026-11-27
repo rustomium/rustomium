@@ -2139,6 +2139,17 @@ impl Stylist {
                 }
             }
         };
+        // Whether element `n` may be the earlier sibling a `+` / `~`
+        // reference matches (any element without the shortcuts).
+        let may_reference_siblings = |n: NodeId| {
+            !shortcuts
+                || dom.element(n).is_none_or(|e| {
+                    deps.may_be_sibling_reference(e)
+                        || shadow
+                            .values()
+                            .any(|d| d.features.deps.may_be_sibling_reference(e))
+                })
+        };
         for &(_, change) in changes {
             match change {
                 // What later siblings matched through `+` / `~` with the
@@ -2191,8 +2202,17 @@ impl Stylist {
                             // What the later siblings match through `+` / `~`
                             // may change with the new element, and with it
                             // what their descendants match (`a + b c`): not a
-                            // change of position, so restyle them whole.
-                            own_change_siblings(n, &mut roots);
+                            // change of position, so restyle them whole. An
+                            // element no sibling reference can match only
+                            // comes between the next one and its earlier
+                            // siblings (`a + b`).
+                            if features.nth_of || may_reference_siblings(n) {
+                                own_change_siblings(n, &mut roots);
+                            } else if features.sibling_combinators
+                                && let Some(s) = element_sibling(n, true)
+                            {
+                                roots.push(s);
+                            }
                         } else {
                             let (alone, siblings) = own_change(n);
                             if alone {
@@ -2212,8 +2232,9 @@ impl Stylist {
                         } else {
                             roots.push(p);
                         }
-                        // `:empty` of `p` may change what its siblings match.
-                        if !shortcuts || deps.sibling.empty {
+                        // `:empty` of `p` may change what its siblings match
+                        // (when a sibling reference can match it).
+                        if !shortcuts || deps.sibling.empty && may_reference_siblings(p) {
                             own_change_siblings(p, &mut roots);
                         }
                     }
@@ -2249,8 +2270,9 @@ impl Stylist {
                         } else {
                             roots.push(p);
                         }
-                        // `:empty` of `p` may change what its siblings match.
-                        if !shortcuts || deps.sibling.empty {
+                        // `:empty` of `p` may change what its siblings match
+                        // (when a sibling reference can match it).
+                        if !shortcuts || deps.sibling.empty && may_reference_siblings(p) {
                             own_change_siblings(p, &mut roots);
                         }
                     }
