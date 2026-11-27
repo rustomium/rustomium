@@ -532,6 +532,8 @@ pub struct CookieInfo {
     pub secure: bool,
     /// `strict`, `lax` or `none`.
     pub same_site: String,
+    /// A `Partitioned` (CHIPS) cookie.
+    pub partitioned: bool,
 }
 
 /// Installs the embedder's services.

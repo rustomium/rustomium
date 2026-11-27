@@ -195,6 +195,25 @@ impl BoundLock {
         !self.third_party() && self.lock.allows_cookies_for(url)
     }
 
+    /// The cookie context of requests to `url` on this connection (`None`:
+    /// no cookies at all, `url` is not of the locked site). A frame
+    /// renderer of another site than the top-level one is a third party:
+    /// it only gets `Partitioned` cookies, in the partition of the
+    /// top-level site (CHIPS); first parties get their own cookies.
+    pub fn cookie_context(&self, url: &Url) -> Option<crate::cookies::CookieContext> {
+        if !self.lock.allows_cookies_for(url) {
+            return None;
+        }
+        let site = |l: &SiteLock| match l {
+            SiteLock::Site(s) => s.clone(),
+            other => other.to_string(),
+        };
+        Some(crate::cookies::CookieContext {
+            top_site: Some(site(self.top_level())),
+            third_party: self.third_party(),
+        })
+    }
+
     /// [`SiteLock::apply`], except that a frame renderer may also send the
     /// top-level site as its referrer (reduced to its origin, as the
     /// default referrer policy does across sites): the page that embeds

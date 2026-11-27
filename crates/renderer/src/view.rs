@@ -258,6 +258,7 @@ impl ViewHost for RendererView {
                 expires_ms: c.expires_ms,
                 secure: c.secure,
                 same_site: c.same_site,
+                partitioned: c.partitioned,
             })
             .collect()
     }

@@ -42,6 +42,9 @@ pub struct PersistentCookie {
     pub creation_ms: i64,
     /// Last access (ms since the epoch).
     pub last_access_ms: i64,
+    /// The top-level site of a `Partitioned` cookie (empty: none).
+    #[serde(default)]
+    pub partition: String,
 }
 
 fn to_ms(t: SystemTime) -> i64 {
@@ -66,6 +69,7 @@ impl PersistentCookie {
             && self.path.starts_with('/')
             && self.path.len() <= 1024
             && self.same_site <= 3
+            && self.partition.len() <= 300
             && !(self.name.is_empty() && self.value.is_empty())
             && !self
                 .name
@@ -99,6 +103,7 @@ impl CookieJar {
                     },
                     creation_ms: to_ms(c.creation),
                     last_access_ms: to_ms(c.last_access),
+                    partition: c.partition.clone().unwrap_or_default(),
                 })
             })
             .collect()
@@ -115,6 +120,7 @@ impl CookieJar {
                     && c.domain == p.domain
                     && c.host_only == p.host_only
                     && c.path == p.path
+                    && c.partition.as_deref().unwrap_or("") == p.partition
             });
             if duplicate {
                 continue;
@@ -134,6 +140,7 @@ impl CookieJar {
                     3 => SameSite::None,
                     _ => SameSite::Default,
                 },
+                partition: (!p.partition.is_empty()).then(|| p.partition.clone()),
                 creation: from_ms(p.creation_ms),
                 last_access: from_ms(p.last_access_ms),
             });
@@ -213,6 +220,7 @@ mod tests {
             same_site: 9,
             creation_ms: 0,
             last_access_ms: 0,
+            partition: String::new(),
         };
         let mut jar = CookieJar::new();
         jar.load_persistent(vec![bad], now);

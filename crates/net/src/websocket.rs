@@ -887,13 +887,16 @@ mod connection {
         headers.append("pragma", b"no-cache");
         headers.append("cache-control", b"no-cache");
         // Credentials mode "include", within the lock's first-party rule.
-        let cookies = lock.is_none_or(|l| l.allows_cookies_for(&url));
-        if cookies {
+        let cookies = match lock {
+            Some(l) => l.cookie_context(&url),
+            None => Some(crate::cookies::CookieContext::default()),
+        };
+        if let Some(cookie_ctx) = &cookies {
             let cookie = ctx
                 .cookies
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .cookie_header(&url, CookieSource::Http, SystemTime::now());
+                .cookie_header_in(&url, CookieSource::Http, SystemTime::now(), cookie_ctx);
             if let Some(c) = cookie {
                 headers.append("cookie", c.as_bytes());
             }
@@ -931,15 +934,16 @@ mod connection {
             status,
             headers: head.clone(),
         });
-        if cookies {
+        if let Some(cookie_ctx) = &cookies {
             let mut jar = ctx.cookies.lock().unwrap_or_else(PoisonError::into_inner);
             let now = SystemTime::now();
             for value in response.headers().get_all(http::header::SET_COOKIE) {
-                jar.set_cookie(
+                jar.set_cookie_in(
                     &url,
                     &String::from_utf8_lossy(value.as_bytes()),
                     CookieSource::Http,
                     now,
+                    cookie_ctx,
                 );
             }
         }

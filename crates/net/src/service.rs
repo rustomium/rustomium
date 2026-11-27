@@ -455,12 +455,16 @@ impl Connection {
     /// (the same first-party rule as for requests, so a renderer cannot
     /// read or write another site's cookies and third-party documents get
     /// none). `HttpOnly`, `Secure` and prefix rules are the jar's.
-    fn script_cookie_url(&self, url: &str) -> Option<rustomium_url::Url> {
+    fn script_cookie_url(
+        &self,
+        url: &str,
+    ) -> Option<(rustomium_url::Url, crate::cookies::CookieContext)> {
         let u = rustomium_url::Url::parse(url).ok()?;
-        match &self.lock {
-            Some(lock) if !lock.allows_cookies_for(&u) => None,
-            _ => Some(u),
-        }
+        let ctx = match &self.lock {
+            Some(lock) => lock.cookie_context(&u)?,
+            None => crate::cookies::CookieContext::default(),
+        };
+        Some((u, ctx))
     }
 
     /// Handles one message.
@@ -668,27 +672,30 @@ impl Connection {
                 None => Next::Continue,
             },
             ToNetwork::GetScriptCookies { id, url } => {
-                let cookies = self.script_cookie_url(&url).map_or_else(Vec::new, |u| {
-                    self.ctx
-                        .cookies
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .script_cookies(&u, std::time::SystemTime::now())
-                });
+                let cookies = self
+                    .script_cookie_url(&url)
+                    .map_or_else(Vec::new, |(u, ctx)| {
+                        self.ctx
+                            .cookies
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .script_cookies_in(&u, std::time::SystemTime::now(), &ctx)
+                    });
                 let _ = self.sender.send(FromNetwork::ScriptCookies { id, cookies });
                 Next::Continue
             }
             ToNetwork::SetScriptCookie { url, cookie } => {
-                if let Some(u) = self.script_cookie_url(&url) {
+                if let Some((u, ctx)) = self.script_cookie_url(&url) {
                     self.ctx
                         .cookies
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
-                        .set_cookie(
+                        .set_cookie_in(
                             &u,
                             &cookie,
                             crate::cookies::CookieSource::Script,
                             std::time::SystemTime::now(),
+                            &ctx,
                         );
                 }
                 Next::Continue

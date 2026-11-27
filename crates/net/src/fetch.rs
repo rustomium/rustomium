@@ -234,17 +234,32 @@ async fn http_fetch(
 /// On a renderer connection only first-party URLs (the locked site) get
 /// cookies: third-party cookies are blocked (NET-004).
 fn credentials_apply(request: &FetchRequest, url: &Url, lock: Option<&BoundLock>) -> bool {
-    if lock.is_some_and(|l| !l.allows_cookies_for(url)) {
-        return false;
-    }
-    match request.credentials {
+    cookie_context(request, url, lock).is_some_and(|c| !c.third_party)
+}
+
+#[cfg(feature = "http")]
+/// The cookie context of `request` to `url` when its credentials mode lets
+/// cookies apply (`None`: no cookies). A third-party frame renderer's
+/// requests get only partitioned (CHIPS) cookies (see
+/// [`BoundLock::cookie_context`]).
+fn cookie_context(
+    request: &FetchRequest,
+    url: &Url,
+    lock: Option<&BoundLock>,
+) -> Option<crate::cookies::CookieContext> {
+    let ctx = match lock {
+        Some(l) => l.cookie_context(url)?,
+        None => crate::cookies::CookieContext::default(),
+    };
+    let applies = match request.credentials {
         CredentialsMode::Omit => false,
         CredentialsMode::Include => true,
         CredentialsMode::SameOrigin => request
             .origin
             .as_deref()
             .is_none_or(|o| url.origin().ascii_serialization() == o),
-    }
+    };
+    applies.then_some(ctx)
 }
 
 #[cfg(feature = "http")]
@@ -301,12 +316,12 @@ fn build_request(
     {
         headers.set("origin", origin.as_bytes());
     }
-    if credentials_apply(request, url, lock) {
+    if let Some(cookie_ctx) = cookie_context(request, url, lock) {
         let cookie = ctx
             .cookies
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .cookie_header(url, CookieSource::Http, SystemTime::now());
+            .cookie_header_in(url, CookieSource::Http, SystemTime::now(), &cookie_ctx);
         if let Some(cookie) = cookie {
             headers.set("cookie", cookie.as_bytes());
         }
@@ -632,15 +647,16 @@ async fn http_fetch(
             emit(Event::Remote(info.remote_addr().to_string()));
         }
 
-        if credentials_apply(&request, &current, lock) {
+        if let Some(cookie_ctx) = cookie_context(&request, &current, lock) {
             let mut jar = ctx.cookies.lock().unwrap_or_else(PoisonError::into_inner);
             let now = SystemTime::now();
             for value in response.headers().get_all(http::header::SET_COOKIE) {
-                jar.set_cookie(
+                jar.set_cookie_in(
                     &current,
                     &String::from_utf8_lossy(value.as_bytes()),
                     CookieSource::Http,
                     now,
+                    &cookie_ctx,
                 );
             }
         }

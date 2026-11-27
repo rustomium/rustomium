@@ -446,3 +446,119 @@ fn frames_can_hand_ports_to_the_page() {
     assert_eq!(title, "final reply to hello");
     tab.close();
 }
+
+const CHIPS_TOP: &str = r#"<!doctype html><title>top</title>
+<iframe src="http://localhost:PORT/chips.html"></iframe>
+<script>addEventListener('message', (e) => { document.title = 'frame: ' + e.data; });</script>"#;
+
+const CHIPS_FRAME: &str = r#"<!doctype html><script>
+  document.cookie = 'js=1; Secure; SameSite=None; Partitioned';
+  document.cookie = 'jsplain=1; Secure; SameSite=None';
+  (window.cookieStore ? cookieStore.set({ name: 'cs', value: '1', sameSite: 'none', partitioned: true }) : Promise.resolve())
+    .then(() => fetch('/echo')).then((r) => r.text())
+    .then((sent) => parent.postMessage('sent [' + sent + '] script [' + document.cookie + ']', '*'));
+</script>"#;
+
+const CHIPS_TOP_LEVEL: &str = r#"<!doctype html><script>
+  fetch('/echo').then((r) => r.text()).then((sent) => { document.title = 'top-level [' + sent + '] [' + document.cookie + ']'; });
+</script>"#;
+
+/// CHIPS: a third-party frame stores and gets `Partitioned` cookies (HTTP,
+/// `document.cookie`, `cookieStore`) in the partition of the top-level
+/// site; its ordinary cookies stay blocked, and the frame's site loaded
+/// as a top-level page sees none of the partitioned ones.
+#[test]
+fn third_party_frames_get_partitioned_cookies_only() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            let mut cookie = String::new();
+            loop {
+                let mut h = String::new();
+                if reader.read_line(&mut h).is_err() || h.trim().is_empty() {
+                    break;
+                }
+                if let Some(v) = h
+                    .strip_prefix("Cookie:")
+                    .or_else(|| h.strip_prefix("cookie:"))
+                {
+                    cookie = v.trim().to_owned();
+                }
+            }
+            let p = port.to_string();
+            let (body, extra) = if line.contains("/top.html") {
+                (CHIPS_TOP.replace("PORT", &p), "")
+            } else if line.contains("/chips.html") {
+                (
+                    CHIPS_FRAME.to_owned(),
+                    "Set-Cookie: http=1; Secure; SameSite=None; Partitioned\r\nSet-Cookie: plain=1; Secure; SameSite=None\r\n",
+                )
+            } else if line.contains("/toplevel.html") {
+                (CHIPS_TOP_LEVEL.to_owned(), "")
+            } else {
+                (cookie, "")
+            };
+            let out = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(out.as_bytes());
+        }
+    });
+    let net = NetClient::launch_in_process(NetConfig::default()).unwrap();
+    let options = RendererOptions {
+        system_fonts: false,
+        ..RendererOptions::default()
+    };
+    let viewport = Viewport {
+        width: 400.0,
+        height: 300.0,
+        scale: 1.0,
+        dark: false,
+    };
+    let mut page = Tab::new(1, net.clone(), None, options, viewport);
+    page.navigate(
+        &format!("http://127.0.0.1:{port}/top.html"),
+        NavAction::Push,
+        0.0,
+    );
+    let title = pump_until(&mut page, 30, |t, _| t.starts_with("frame:"));
+    let sent = title
+        .split("sent [")
+        .nth(1)
+        .and_then(|s| s.split(']').next())
+        .unwrap_or_default()
+        .to_owned();
+    for name in ["http=1", "js=1", "cs=1"] {
+        assert!(
+            sent.contains(name),
+            "{name} is sent in the partition: {title}"
+        );
+    }
+    assert!(
+        !sent.contains("plain") && !sent.contains("jsplain"),
+        "{title}"
+    );
+    let script = title.split("script [").nth(1).unwrap_or_default();
+    assert!(
+        script.contains("http=1") && script.contains("js=1"),
+        "{title}"
+    );
+    assert!(!script.contains("plain"), "{title}");
+    page.close();
+    // The frame's site as a top-level page: another partition (none).
+    let mut top = Tab::new(2, net, None, options, viewport);
+    top.navigate(
+        &format!("http://localhost:{port}/toplevel.html"),
+        NavAction::Push,
+        0.0,
+    );
+    let title = pump_until(&mut top, 30, |t, _| t.starts_with("top-level"));
+    assert_eq!(title, "top-level [] []");
+    top.close();
+}

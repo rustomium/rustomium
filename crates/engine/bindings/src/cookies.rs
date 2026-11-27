@@ -18,7 +18,8 @@ fn doc_url(vm: &Vm, v: &Value) -> Option<String> {
 }
 
 /// `N.list(document)`: the document's cookies as
-/// `[name, value, domain|null, path, expires|null, secure, sameSite]`.
+/// `[name, value, domain|null, path, expires|null, secure, sameSite,
+/// partitioned]`.
 fn n_list(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let (Some(url), Some(host)) = (doc_url(vm, &c.arg(0)), crate::view::host_of(vm)) else {
         return Ok(Value::Object(vm.new_array(Vec::new())));
@@ -39,6 +40,7 @@ fn n_list(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             expires,
             Value::Bool(ck.secure),
             same_site,
+            Value::Bool(ck.partitioned),
         ]);
         items.push(Value::Object(arr));
     }

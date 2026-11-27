@@ -7,6 +7,16 @@ libraries have their own changelogs and versions.
 
 ### Added
 
+- **Partitioned cookies (CHIPS)** for third-party frames: an out-of-process iframe of
+  another site than the page may store `Set-Cookie: ...; Secure; Partitioned` cookies
+  (also through `document.cookie` and `cookieStore.set({..., partitioned: true})`);
+  they are kept in a partition keyed by the page's top-level site and sent only under
+  that site, as in Chrome. Its ordinary (unpartitioned) cookies stay blocked. A
+  partitioned cookie a site sets as the top-level page lives in its own partition.
+  Partitioned cookies are saved with the profile (the cookie database gains a
+  partition column). `Secure` cookies now also work on `http://localhost` and other
+  loopback hosts, as in Chrome and Firefox; `cookieStore.set` always adds `Secure` in
+  secure contexts, as the Cookie Store API requires.
 - **Out-of-process iframes** (site isolation for frames, D-26): a cross-site
   `<iframe>` now runs in its own sandboxed renderer process, locked to the frame's own
   site, instead of in the page's renderer. Its requests carry its own origin again, so

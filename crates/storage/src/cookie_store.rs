@@ -67,7 +67,40 @@ CREATE TABLE cookies(
     PRIMARY KEY(name, domain, host_only, path)
 ) WITHOUT ROWID;
 CREATE INDEX cookies_by_expiry ON cookies(expires);
+", "
+-- Partitioned (CHIPS) cookies: the top-level site they were set under.
+CREATE TABLE cookies2(
+    name TEXT NOT NULL,
+    domain TEXT NOT NULL,
+    host_only INTEGER NOT NULL,
+    path TEXT NOT NULL,
+    partition TEXT NOT NULL DEFAULT '',
+    value BLOB NOT NULL,
+    expires INTEGER NOT NULL,
+    secure INTEGER NOT NULL,
+    http_only INTEGER NOT NULL,
+    same_site INTEGER NOT NULL,
+    creation INTEGER NOT NULL,
+    last_access INTEGER NOT NULL,
+    PRIMARY KEY(name, domain, host_only, path, partition)
+) WITHOUT ROWID;
+INSERT INTO cookies2(name, domain, host_only, path, value, expires, secure, http_only, same_site, creation, last_access)
+    SELECT name, domain, host_only, path, value, expires, secure, http_only, same_site, creation, last_access FROM cookies;
+DROP TABLE cookies;
+ALTER TABLE cookies2 RENAME TO cookies;
+CREATE INDEX cookies_by_expiry ON cookies(expires);
 "];
+
+/// The associated data of a sealed value: the domain and name, and the
+/// partition of a partitioned cookie (unpartitioned cookies keep the
+/// original form, so existing values still open).
+fn sealed_label(domain: &str, name: &str, partition: &str) -> String {
+    if partition.is_empty() {
+        format!("{domain}\n{name}")
+    } else {
+        format!("{domain}\n{name}\n{partition}")
+    }
+}
 
 /// Format byte of sealed values.
 const SEALED_V1: u8 = 1;
@@ -192,7 +225,7 @@ impl CookieStore {
         self.conn
             .execute("DELETE FROM cookies WHERE expires <= ?1", [now_ms])?;
         let mut st = self.conn.prepare(
-            "SELECT name, domain, host_only, path, value, expires, secure, http_only, same_site, creation, last_access FROM cookies",
+            "SELECT name, domain, host_only, path, value, expires, secure, http_only, same_site, creation, last_access, partition FROM cookies",
         )?;
         let rows = st.query_map([], |r| {
             Ok((
@@ -207,13 +240,27 @@ impl CookieStore {
                 r.get::<_, i64>(8)?,
                 r.get::<_, i64>(9)?,
                 r.get::<_, i64>(10)?,
+                r.get::<_, String>(11)?,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (name, domain, host_only, path, sealed, expires, secure, http_only, ss, c, a) =
-                row?;
-            let Some(value) = self.open_sealed(&sealed, &format!("{domain}\n{name}")) else {
+            let (
+                name,
+                domain,
+                host_only,
+                path,
+                sealed,
+                expires,
+                secure,
+                http_only,
+                ss,
+                c,
+                a,
+                partition,
+            ) = row?;
+            let Some(value) = self.open_sealed(&sealed, &sealed_label(&domain, &name, &partition))
+            else {
                 continue;
             };
             out.push(PersistentCookie {
@@ -228,6 +275,7 @@ impl CookieStore {
                 same_site: ss.clamp(0, 3) as u8,
                 creation_ms: c,
                 last_access_ms: a,
+                partition,
             });
         }
         Ok(out)
@@ -243,7 +291,7 @@ impl CookieStore {
             .filter_map(|(i, c)| {
                 Some((
                     i,
-                    self.seal(&c.value, &format!("{}\n{}", c.domain, c.name))?,
+                    self.seal(&c.value, &sealed_label(&c.domain, &c.name, &c.partition))?,
                 ))
             })
             .collect();
@@ -251,8 +299,8 @@ impl CookieStore {
         tx.execute("DELETE FROM cookies", [])?;
         {
             let mut st = tx.prepare(
-                "INSERT OR REPLACE INTO cookies(name, domain, host_only, path, value, expires, secure, http_only, same_site, creation, last_access) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                "INSERT OR REPLACE INTO cookies(name, domain, host_only, path, value, expires, secure, http_only, same_site, creation, last_access, partition) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             )?;
             for (i, value) in sealed {
                 let c = &cookies[i];
@@ -267,7 +315,8 @@ impl CookieStore {
                     c.http_only,
                     i64::from(c.same_site),
                     c.creation_ms,
-                    c.last_access_ms
+                    c.last_access_ms,
+                    c.partition
                 ])?;
             }
         }
@@ -304,6 +353,7 @@ mod tests {
             same_site: 2,
             creation_ms: 1,
             last_access_ms: 2,
+            partition: String::new(),
         }
     }
 
@@ -343,6 +393,29 @@ mod tests {
         let store = CookieStore::open(&dir, &Xor).unwrap();
         let loaded = store.load(100).unwrap();
         assert_eq!(loaded, vec![cookie("sid", "top-secret-value", 10_000)]);
+    }
+
+    /// Partitioned (CHIPS) cookies keep their partition, beside an
+    /// ordinary cookie of the same name, domain and path.
+    #[test]
+    fn partitioned_cookies_round_trip() {
+        let dir = crate::test_dir("cookies-partition");
+        let mut p = cookie("sid", "partitioned", 10_000);
+        p.partition = "https://a.test".into();
+        {
+            let mut store = CookieStore::open(&dir, &Xor).unwrap();
+            store
+                .replace_all(&[cookie("sid", "plain", 10_000), p.clone()])
+                .unwrap();
+        }
+        let mut loaded = CookieStore::open(&dir, &Xor).unwrap().load(1).unwrap();
+        loaded.sort_by(|a, b| a.partition.cmp(&b.partition));
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(
+            (loaded[0].value.as_str(), loaded[0].partition.as_str()),
+            ("plain", "")
+        );
+        assert_eq!(loaded[1], p);
     }
 
     #[test]

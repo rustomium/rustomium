@@ -17,7 +17,7 @@
   function item(c) {
     return {
       name: c[0], value: c[1], domain: c[2], path: c[3], expires: c[4],
-      secure: c[5], sameSite: c[6], partitioned: false,
+      secure: c[5], sameSite: c[6], partitioned: !!c[7],
     };
   }
   function read() {
@@ -80,10 +80,14 @@
       const ms = Number(o.expires);
       if (Number.isFinite(ms)) out += `; Expires=${isoDate(ms)}`;
     }
-    if (docUrl().startsWith('https:')) out += '; Secure';
+    // Secure contexts only (http://localhost included): always Secure.
+    if (docUrl().startsWith('https:') || G.isSecureContext === true) out += '; Secure';
     const ss = o.sameSite === undefined ? 'strict' : String(o.sameSite);
     if (ss !== 'strict' && ss !== 'lax' && ss !== 'none') fail(`The provided value '${ss}' is not a valid enum value of type CookieSameSite.`);
     out += `; SameSite=${ss[0].toUpperCase()}${ss.slice(1)}`;
+    // CHIPS: a cookie partitioned by the top-level site (third-party
+    // frames can only set these).
+    if (o.partitioned) out += '; Partitioned';
     return { text: out, name, value, path, domain: o.domain === undefined ? null : o.domain };
   }
 

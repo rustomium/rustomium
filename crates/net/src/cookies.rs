@@ -61,8 +61,47 @@ pub struct Cookie {
     pub http_only: bool,
     /// The `SameSite` attribute.
     pub same_site: SameSite,
+    /// A `Partitioned` (CHIPS) cookie: the top-level site
+    /// (`scheme://registrable-domain`) it was set under; it is only sent
+    /// under that top-level site. `None`: an ordinary cookie.
+    pub partition: Option<String>,
     creation: SystemTime,
     last_access: SystemTime,
+}
+
+/// The context a cookie is read or written in: the site of the top-level
+/// document and whether the request (or document) is a third party of it
+/// (an out-of-process iframe of another site, D-26).
+///
+/// Third parties only get `Partitioned` cookies (CHIPS), in the partition
+/// of the top-level site; their ordinary cookies stay blocked. First
+/// parties get their ordinary cookies and the partitioned ones of their own
+/// top-level site.
+///
+/// <https://developer.mozilla.org/en-US/docs/Web/Privacy/Guides/Privacy_sandbox/Partitioned_cookies>
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CookieContext {
+    /// The top-level site (`None`: the site of the URL itself).
+    pub top_site: Option<String>,
+    /// The request is a third party of the top-level site.
+    pub third_party: bool,
+}
+
+impl CookieContext {
+    /// A third party under `top_site`.
+    pub fn third_party(top_site: impl Into<String>) -> CookieContext {
+        CookieContext {
+            top_site: Some(top_site.into()),
+            third_party: true,
+        }
+    }
+
+    /// The partition key for `url` in this context.
+    fn key(&self, url: &Url) -> Option<String> {
+        self.top_site
+            .clone()
+            .or_else(|| url.origin().site().map(|s| s.to_string()))
+    }
 }
 
 /// Which API stores or reads cookies (`HttpOnly` cookies are hidden from scripts).
@@ -88,7 +127,19 @@ mod persist;
 pub use persist::PersistentCookie;
 
 fn is_secure_scheme(url: &Url) -> bool {
-    matches!(url.scheme(), "https" | "wss")
+    if matches!(url.scheme(), "https" | "wss") {
+        return true;
+    }
+    // Loopback hosts are potentially trustworthy: `Secure` cookies work on
+    // `http://localhost` as in Chrome and Firefox.
+    let host = url.hostname().to_ascii_lowercase();
+    matches!(url.scheme(), "http" | "ws")
+        && (host == "localhost"
+            || host.ends_with(".localhost")
+            || host
+                .parse::<std::net::Ipv4Addr>()
+                .is_ok_and(|a| a.is_loopback())
+            || host == "[::1]")
 }
 
 /// The request host as a cookie domain, or `None` for hostless URLs.
@@ -263,6 +314,21 @@ impl CookieJar {
         source: CookieSource,
         now: SystemTime,
     ) -> bool {
+        self.set_cookie_in(url, header, source, now, &CookieContext::default())
+    }
+
+    /// [`CookieJar::set_cookie`] in `ctx`: a third party may only store
+    /// `Partitioned; Secure` cookies (in the partition of its top-level
+    /// site); `Partitioned` cookies of first parties go into their own
+    /// site's partition.
+    pub fn set_cookie_in(
+        &mut self,
+        url: &Url,
+        header: &str,
+        source: CookieSource,
+        now: SystemTime,
+        ctx: &CookieContext,
+    ) -> bool {
         // §5.6 step 1: control characters other than HTAB void the cookie.
         if header.chars().any(|c| c.is_ascii_control() && c != '\t') {
             return false;
@@ -286,6 +352,7 @@ impl CookieJar {
         let mut domain_attr: Option<String> = None;
         let mut path_attr: Option<String> = None;
         let (mut secure, mut http_only, mut same_site) = (false, false, SameSite::Default);
+        let mut partitioned = false;
         for av in attributes.split(';') {
             let (k, v) = match av.find('=') {
                 Some(i) => (trim(&av[..i]), trim(&av[i + 1..])),
@@ -322,6 +389,7 @@ impl CookieJar {
                 }
                 "secure" => secure = true,
                 "httponly" => http_only = true,
+                "partitioned" => partitioned = true,
                 "samesite" => {
                     same_site = match v.to_ascii_lowercase().as_str() {
                         "strict" => SameSite::Strict,
@@ -384,6 +452,22 @@ impl CookieJar {
         if same_site == SameSite::None && !secure {
             return false;
         }
+        // CHIPS: `Partitioned` needs `Secure`; third parties get nothing
+        // else.
+        if partitioned && !secure {
+            return false;
+        }
+        if !partitioned && ctx.third_party {
+            return false;
+        }
+        let partition = if partitioned {
+            match ctx.key(url) {
+                Some(k) => Some(k),
+                None => return false,
+            }
+        } else {
+            None
+        };
         let lower = name.to_ascii_lowercase();
         if lower.starts_with("__secure-") && !secure {
             return false;
@@ -394,7 +478,11 @@ impl CookieJar {
 
         let mut creation = now;
         if let Some(i) = self.cookies.iter().position(|c| {
-            c.name == name && c.domain == domain && c.host_only == host_only && c.path == path
+            c.name == name
+                && c.domain == domain
+                && c.host_only == host_only
+                && c.path == path
+                && c.partition == partition
         }) {
             if self.cookies[i].http_only && source == CookieSource::Script {
                 return false;
@@ -416,6 +504,7 @@ impl CookieJar {
             secure,
             http_only,
             same_site,
+            partition,
             creation,
             last_access: now,
         });
@@ -447,10 +536,17 @@ impl CookieJar {
 
     /// The cookies sent to `url` in retrieval order (§5.8.3: longer paths
     /// first, then older first), updating their last-access times.
-    fn matching(&mut self, url: &Url, source: CookieSource, now: SystemTime) -> Vec<&mut Cookie> {
+    fn matching(
+        &mut self,
+        url: &Url,
+        source: CookieSource,
+        now: SystemTime,
+        ctx: &CookieContext,
+    ) -> Vec<&mut Cookie> {
         let Some((host, host_is_ip)) = canonical_host(url) else {
             return Vec::new();
         };
+        let key = ctx.key(url);
         let path = url.pathname();
         let secure = is_secure_scheme(url);
         self.cookies.retain(|c| c.expires.is_none_or(|e| e > now));
@@ -465,6 +561,10 @@ impl CookieJar {
                 }) && path_matches(&path, &c.path)
                     && (!c.secure || secure)
                     && (!c.http_only || source == CookieSource::Http)
+                    && match &c.partition {
+                        None => !ctx.third_party,
+                        Some(p) => Some(p) == key.as_ref(),
+                    }
             })
             .collect();
         matching.sort_by(|a, b| {
@@ -489,7 +589,18 @@ impl CookieJar {
         source: CookieSource,
         now: SystemTime,
     ) -> Option<String> {
-        let matching = self.matching(url, source, now);
+        self.cookie_header_in(url, source, now, &CookieContext::default())
+    }
+
+    /// [`CookieJar::cookie_header`] in `ctx` (see [`CookieContext`]).
+    pub fn cookie_header_in(
+        &mut self,
+        url: &Url,
+        source: CookieSource,
+        now: SystemTime,
+        ctx: &CookieContext,
+    ) -> Option<String> {
+        let matching = self.matching(url, source, now, ctx);
         if matching.is_empty() {
             return None;
         }
@@ -513,7 +624,17 @@ impl CookieJar {
     /// `HttpOnly` cookies are never included and `Secure` ones only for
     /// secure URLs.
     pub fn script_cookies(&mut self, url: &Url, now: SystemTime) -> Vec<ScriptCookie> {
-        self.matching(url, CookieSource::Script, now)
+        self.script_cookies_in(url, now, &CookieContext::default())
+    }
+
+    /// [`CookieJar::script_cookies`] in `ctx` (see [`CookieContext`]).
+    pub fn script_cookies_in(
+        &mut self,
+        url: &Url,
+        now: SystemTime,
+        ctx: &CookieContext,
+    ) -> Vec<ScriptCookie> {
+        self.matching(url, CookieSource::Script, now, ctx)
             .into_iter()
             .map(|c| ScriptCookie {
                 name: c.name.clone(),
@@ -531,6 +652,7 @@ impl CookieJar {
                     SameSite::None => "none",
                 }
                 .into(),
+                partitioned: c.partition.is_some(),
             })
             .collect()
     }
@@ -555,6 +677,9 @@ pub struct ScriptCookie {
     pub secure: bool,
     /// `strict`, `lax` or `none`.
     pub same_site: String,
+    /// A `Partitioned` (CHIPS) cookie.
+    #[serde(default)]
+    pub partitioned: bool,
 }
 
 impl Eq for ScriptCookie {}
@@ -569,6 +694,114 @@ mod tests {
 
     fn at(secs: u64) -> SystemTime {
         UNIX_EPOCH + Duration::from_secs(secs)
+    }
+
+    /// CHIPS: a third party stores and gets only `Partitioned; Secure`
+    /// cookies, keyed by the top-level site; first parties keep theirs.
+    #[test]
+    fn partitioned_cookies_are_keyed_by_the_top_level_site() {
+        let now = SystemTime::now();
+        let mut jar = CookieJar::new();
+        let frame = url("https://www.google.com/recaptcha/api2/anchor");
+        let under_a = CookieContext::third_party("https://a.github.io");
+        let under_b = CookieContext::third_party("https://b.test");
+        // Ordinary third-party cookies stay blocked.
+        assert!(!jar.set_cookie_in(
+            &frame,
+            "plain=1; Secure; SameSite=None",
+            CookieSource::Http,
+            now,
+            &under_a
+        ));
+        // Partitioned needs Secure.
+        assert!(!jar.set_cookie_in(
+            &frame,
+            "p=0; Partitioned",
+            CookieSource::Http,
+            now,
+            &under_a
+        ));
+        assert!(jar.set_cookie_in(
+            &frame,
+            "p=a; Secure; Partitioned; SameSite=None",
+            CookieSource::Http,
+            now,
+            &under_a
+        ));
+        assert!(jar.set_cookie_in(
+            &frame,
+            "p=b; Secure; Partitioned",
+            CookieSource::Http,
+            now,
+            &under_b
+        ));
+        // The google.com first party sets its own.
+        assert!(jar.set_cookie(&frame, "first=1; Secure", CookieSource::Http, now));
+        let header = |jar: &mut CookieJar, ctx: &CookieContext| {
+            jar.cookie_header_in(&frame, CookieSource::Http, now, ctx)
+        };
+        assert_eq!(header(&mut jar, &under_a).as_deref(), Some("p=a"));
+        assert_eq!(header(&mut jar, &under_b).as_deref(), Some("p=b"));
+        // Top-level google.com sees its ordinary cookie, not the frames'.
+        assert_eq!(
+            jar.cookie_header(&frame, CookieSource::Http, now)
+                .as_deref(),
+            Some("first=1")
+        );
+        // Scripts of the frame (document.cookie, cookieStore) see the partition.
+        let seen = jar.script_cookies_in(&frame, now, &under_a);
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].partitioned && seen[0].value == "a");
+        assert!(jar.set_cookie_in(
+            &frame,
+            "s=1; Secure; Partitioned",
+            CookieSource::Script,
+            now,
+            &under_a
+        ));
+        assert!(!jar.set_cookie_in(&frame, "s2=1; Secure", CookieSource::Script, now, &under_a));
+        assert_eq!(header(&mut jar, &under_a).as_deref(), Some("p=a; s=1"));
+        // A partitioned cookie set first-party lives in its own site's partition.
+        let top = url("https://shop.test/");
+        assert!(jar.set_cookie(&top, "q=1; Secure; Partitioned", CookieSource::Http, now));
+        assert_eq!(
+            jar.cookie_header(&top, CookieSource::Http, now).as_deref(),
+            Some("q=1")
+        );
+        assert_eq!(
+            jar.cookie_header_in(
+                &top,
+                CookieSource::Http,
+                now,
+                &CookieContext::third_party("https://other.test")
+            ),
+            None
+        );
+        // They survive a snapshot round trip with their partition.
+        let snap = {
+            let mut j = CookieJar::new();
+            j.set_cookie_in(
+                &frame,
+                "keep=1; Secure; Partitioned; Max-Age=999",
+                CookieSource::Http,
+                now,
+                &under_a,
+            );
+            j.persistent_snapshot(now)
+        };
+        assert_eq!(snap[0].partition, "https://a.github.io");
+        let mut fresh = CookieJar::new();
+        fresh.load_persistent(snap, now);
+        assert_eq!(
+            fresh
+                .cookie_header_in(&frame, CookieSource::Http, now, &under_a)
+                .as_deref(),
+            Some("keep=1")
+        );
+        assert_eq!(
+            fresh.cookie_header_in(&frame, CookieSource::Http, now, &under_b),
+            None
+        );
     }
 
     #[test]
