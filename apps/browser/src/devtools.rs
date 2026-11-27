@@ -245,6 +245,8 @@ fn error_text(e: &rustomium_net::NetError) -> (String, bool) {
         E::TooManyRedirects => "net::ERR_TOO_MANY_REDIRECTS",
         E::Cors(_) => "net::ERR_FAILED",
         E::Tls(_) => "net::ERR_SSL_PROTOCOL_ERROR",
+        E::Blocked(r) if r.contains("nosniff") => "net::ERR_BLOCKED_BY_RESPONSE",
+        E::Blocked(_) => "net::ERR_BLOCKED_BY_ORB",
         _ => "net::ERR_FAILED",
     };
     (format!("{text} ({e})"), false)

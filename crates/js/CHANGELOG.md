@@ -38,6 +38,11 @@ First public pre-release.
   functions still have none (ECMAScript §17.1 allows the extension for sloppy functions only).
   The properties are created lazily together with the pending `prototype`, and inline caches do
   not cache them; 23 more test262 tests pass (`caller` feature, `arguments.callee.caller`).
+- Calling or constructing a value that is not callable names the callee's source text, as V8
+  does: `TypeError: window.turner_getGuid is not a function`, `o.a is not a constructor` (it
+  was `not a function`, which made errors on pages such as cnn.com hard to compare with
+  Chrome's). Member chains (`a.b`, `a?.b`, `a[k]`, `this.#p`) are named; a call whose
+  arguments are followed by more of the chain (`a.b().c()`) keeps the short message.
 
 ### Performance
 

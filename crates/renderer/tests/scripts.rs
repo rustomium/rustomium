@@ -629,6 +629,17 @@ fn computed_style_has_custom_properties() {
     let _ = r.shutdown();
 }
 
+#[test]
+fn svg_text_content_measures_its_text() {
+    let r = renderer(true);
+    let out = load(&r, &page_url("svg-text.html"));
+    assert_eq!(
+        out.title,
+        "number true 14|true|true true|IndexSizeError|0|0|true|true 10 true true|true 50 true|true"
+    );
+    let _ = r.shutdown();
+}
+
 /// Layout and style queries from a frame's scripts are answered by the
 /// frame's engine (Speedometer's React-Stockcharts sizes its chart from
 /// `getComputedStyle(parent).width` inside the benchmark iframe).

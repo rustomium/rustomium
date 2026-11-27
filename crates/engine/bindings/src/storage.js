@@ -2217,4 +2217,37 @@
   if (G.Navigator && G.Navigator.prototype) {
     def(G.Navigator.prototype, 'storage', { get: function storage() { return manager; } });
   }
+
+  // ============================================================ DeprecatedStorageQuota
+  // Chrome's prefixed quota API, still shipped: `navigator.webkitTemporaryStorage`
+  // and `navigator.webkitPersistentStorage` (one object; the interface is not
+  // exposed). Libraries that identify Chromium by its quirks call it
+  // (detectIncognito: "Cannot read properties of undefined (reading
+  // 'queryUsageAndQuota')" without it). Answers come from `estimate()`.
+  const callback = (f, what) => {
+    if (typeof f !== 'function') {
+      throw new TypeError(`Failed to execute '${what}' on 'DeprecatedStorageQuota': The callback provided as parameter 1 is not a function.`);
+    }
+    return f;
+  };
+  const report = (f) => (e) => { if (typeof f === 'function') f(e); };
+  class DeprecatedStorageQuota {
+    constructor() { illegal(); }
+    queryUsageAndQuota(usageCallback, errorCallback) {
+      const ok = callback(usageCallback, 'queryUsageAndQuota');
+      manager.estimate().then((e) => ok(e.usage, e.quota), report(errorCallback));
+    }
+    requestQuota(newQuotaInBytes, quotaCallback, errorCallback) {
+      const want = Number(newQuotaInBytes);
+      manager.estimate().then((e) => {
+        if (typeof quotaCallback === 'function') quotaCallback(Math.max(0, Math.min(want || 0, e.quota)));
+      }, report(errorCallback));
+    }
+  }
+  tag(DeprecatedStorageQuota, 'DeprecatedStorageQuota');
+  const quota = Object.create(DeprecatedStorageQuota.prototype);
+  if (G.Navigator && G.Navigator.prototype) {
+    def(G.Navigator.prototype, 'webkitTemporaryStorage', { get: function webkitTemporaryStorage() { return quota; } });
+    def(G.Navigator.prototype, 'webkitPersistentStorage', { get: function webkitPersistentStorage() { return quota; } });
+  }
 })

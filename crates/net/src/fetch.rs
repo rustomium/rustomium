@@ -38,6 +38,8 @@ use crate::http::{classify, request_uri};
 #[cfg(feature = "http")]
 use crate::http_cache::{self, CacheMode};
 #[cfg(feature = "http")]
+use crate::orb;
+#[cfg(feature = "http")]
 use crate::protocol::{CredentialsMode, RedirectMode};
 use crate::protocol::{
     Destination, FetchRequest, MAX_CHUNK, RequestMode, ResponseHead, ResponseType,
@@ -920,13 +922,33 @@ async fn deliver(
     }
     let mut decoder = content_encoding.and_then(|enc| ContentDecoder::new(&enc, max));
     let has_body = !withhold && request.method != "HEAD" && !matches!(status, 204 | 205 | 304);
-    if !emit(Event::Head(head)) {
-        return Err(NetError::Cancelled);
+    if orb::blocked_by_nosniff(request.destination, &raw_headers) {
+        return Err(NetError::Blocked(
+            "X-Content-Type-Options: nosniff and a wrong MIME type".into(),
+        ));
+    }
+    // Opaque response blocking: decided from the headers, or held back
+    // until the first bytes of the body are sniffed.
+    let mut gate: Option<(ResponseHead, Vec<u8>)> = None;
+    let orb_verdict = if taint == Tainting::Opaque && !withhold && orb::applies(request.destination)
+    {
+        orb::check(status, &raw_headers)
+    } else {
+        orb::Verdict::Allow
+    };
+    match orb_verdict {
+        orb::Verdict::Block => return Err(NetError::Blocked(ORB_BLOCKED.into())),
+        orb::Verdict::Sniff if has_body => gate = Some((head, Vec::new())),
+        _ => {
+            if !emit(Event::Head(head)) {
+                return Err(NetError::Cancelled);
+            }
+        }
     }
     let mut keep: Option<Vec<u8>> = store.as_ref().map(|_| Vec::new());
     if has_body {
         match body {
-            BodySource::Cached(bytes) => emit_body(emit, bytes)?,
+            BodySource::Cached(bytes) => gated_body(emit, &mut gate, bytes)?,
             BodySource::Network(mut body) => {
                 let idle = Duration::from_millis(ctx.config.body_idle_timeout_ms);
                 let mut received: u64 = 0;
@@ -953,12 +975,12 @@ async fn deliver(
                     };
                     keep_bytes(&mut keep, &out);
                     crate::flow::consume(out.len());
-                    emit_body(emit, out)?;
+                    gated_body(emit, &mut gate, out)?;
                 }
                 if let Some(d) = decoder.as_mut() {
                     let out = d.finish()?;
                     keep_bytes(&mut keep, &out);
-                    emit_body(emit, out)?;
+                    gated_body(emit, &mut gate, out)?;
                 }
                 if net_log() {
                     let u: String = request.url.chars().take(100).collect();
@@ -967,6 +989,8 @@ async fn deliver(
             }
         }
     }
+    // A body shorter than the sniffing window.
+    open_gate(emit, &mut gate)?;
     if let (Some(plan), Some(body)) = (store, keep) {
         let url = url_list
             .last()
@@ -986,6 +1010,47 @@ async fn deliver(
         ctx.http_cache.store(&plan.key, entry);
     }
     Ok(())
+}
+
+#[cfg(feature = "http")]
+const ORB_BLOCKED: &str =
+    "opaque response blocking (a cross-origin document or data as a subresource)";
+
+#[cfg(feature = "http")]
+/// Emits body bytes, or holds them while the response head waits for
+/// opaque response blocking to sniff [`orb::SNIFF_LEN`] bytes.
+fn gated_body(
+    emit: &mut Emit<'_>,
+    gate: &mut Option<(ResponseHead, Vec<u8>)>,
+    data: Vec<u8>,
+) -> Result<(), NetError> {
+    let Some((_, held)) = gate.as_mut() else {
+        return emit_body(emit, data);
+    };
+    held.extend_from_slice(&data);
+    if held.len() >= orb::SNIFF_LEN {
+        open_gate(emit, gate)?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "http")]
+/// Sniffs the held bytes: a network error for a document or data, else
+/// the response head and the bytes so far.
+fn open_gate(
+    emit: &mut Emit<'_>,
+    gate: &mut Option<(ResponseHead, Vec<u8>)>,
+) -> Result<(), NetError> {
+    let Some((head, held)) = gate.take() else {
+        return Ok(());
+    };
+    if orb::sniff_blocks(&held[..held.len().min(orb::SNIFF_LEN)]) {
+        return Err(NetError::Blocked(ORB_BLOCKED.into()));
+    }
+    if !emit(Event::Head(head)) {
+        return Err(NetError::Cancelled);
+    }
+    emit_body(emit, held)
 }
 
 #[cfg(feature = "http")]

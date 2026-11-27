@@ -2149,6 +2149,8 @@ pub fn install_forms_prelude(vm: &mut Vm) {
     }
     let saved_path = std::mem::replace(&mut vm.script_path, "rustomium:forms".into());
     let realm = vm.realm;
+    let global = vm.realms[realm as usize].global;
+    let before = crate::view::string_keys(vm, global).count();
     let f = vm.eval_script_in(FORMS_PRELUDE, realm);
     vm.script_path = saved_path;
     let failure = match f {
@@ -2163,4 +2165,5 @@ pub fn install_forms_prelude(vm: &mut Vm) {
     if let Some(msg) = failure {
         crate::dom::window::console_message(vm, "error", &format!("forms prelude failed: {msg}"));
     }
+    crate::view::enumerable_members(vm, global, before);
 }

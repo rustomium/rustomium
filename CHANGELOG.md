@@ -68,6 +68,24 @@ libraries have their own changelogs and versions.
   and run their CSS transitions (selected tiles never shrank), and a cross-origin
   window exposes its child frames by name (`parent.frames[name]`, which the challenge
   uses to find the checkbox frame on sites other than google.com).
+- **Script errors on cnn.com and Gedi sites (repubblica.it) that Chrome does not
+  show.** `navigator.vendor` is `"Google Inc."` (it was empty, the Firefox value,
+  under a Chrome user agent) and Chrome's `navigator.webkitTemporaryStorage` /
+  `webkitPersistentStorage` quota API exists, so the incognito detection these sites
+  bundle identifies the browser instead of failing ("detectIncognito cannot determine
+  the browser", "Cannot read properties of undefined (reading 'queryUsageAndQuota')");
+  a profile on disk reports a 10 GiB quota per origin, as Chrome does, so it no longer
+  reads as a private window. Cross-origin scripts answered with an HTML or JSON
+  document (an error page) are blocked as Chrome's opaque response blocking does,
+  firing the script's `error` event, instead of running as JavaScript ("SyntaxError:
+  unexpected '<'"); scripts and style sheets with `X-Content-Type-Options: nosniff`
+  and the wrong MIME type are blocked too. SVG text measures itself
+  (`getComputedTextLength()` and the other `SVGTextContentElement` methods): cnn.com's
+  charts failed with "not a function". Members of the interfaces written in JavaScript
+  (`MessageEvent`, `URLSearchParams`, `Headers`, …) are enumerable, as WebIDL requires:
+  repubblica.it's login library copies message events with `for…in` and dropped every
+  reply of its SSO frame ("SSO Communication Timeout"). And "is not a function" errors
+  name the callee as Chrome does (`window.turner_getGuid is not a function`).
 - **Pages load in parallel again with a filled disk cache.** Every write to the HTTP
   cache (`<profile>/Cache/http_cache.sqlite`) summed the stored sizes with a table
   scan, and `size` sits after the body blob, so SQLite walked every body's overflow

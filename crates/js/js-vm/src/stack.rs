@@ -489,3 +489,181 @@ impl Vm {
         true
     }
 }
+
+/// Longest callee text quoted in a "… is not a function" message.
+const MAX_CALLEE_TEXT: usize = 200;
+
+/// The source text of the callee of the call (or `new`) expression that
+/// starts at byte `at` of `src`, for V8's messages (`a.b is not a
+/// function`, `new X is not a constructor` names `X`). Only a member chain
+/// (`a`, `a.b`, `a?.b`, `a[k]`, `this.#p`) followed by the call's
+/// arguments is named; `None` for anything else, and when the arguments
+/// are followed by more of the chain (`a.b().c()`: which call failed is not
+/// known from the start position alone).
+pub(crate) fn callee_text(src: &str, at: usize, construct: bool) -> Option<String> {
+    let s = src.get(at..)?.as_bytes();
+    let mut i = 0;
+    if construct {
+        s.strip_prefix(b"new")?;
+        i = 3;
+        let ws = s[i..]
+            .iter()
+            .take_while(|b| b.is_ascii_whitespace())
+            .count();
+        if ws == 0 {
+            return None;
+        }
+        i += ws;
+    }
+    let start = i;
+    let ident = |i: usize| -> usize {
+        let mut j = i;
+        if s.get(j) == Some(&b'#') {
+            j += 1;
+        }
+        let first = j;
+        while j < s.len()
+            && (s[j].is_ascii_alphanumeric() || matches!(s[j], b'_' | b'$') || s[j] >= 0x80)
+        {
+            j += 1;
+        }
+        if j == first || s[first].is_ascii_digit() {
+            i
+        } else {
+            j
+        }
+    };
+    let j = ident(i);
+    if j == i || s[i] == b'#' {
+        return None;
+    }
+    i = j;
+    let end = loop {
+        if i - start > MAX_CALLEE_TEXT {
+            return None;
+        }
+        match s.get(i)? {
+            b'.' => {
+                let j = ident(i + 1);
+                if j == i + 1 {
+                    return None;
+                }
+                i = j;
+            }
+            b'?' if s.get(i + 1) == Some(&b'.') => match s.get(i + 2)? {
+                b'(' => break i,
+                b'[' => i = skip_balanced(s, i + 2)?,
+                _ => {
+                    let j = ident(i + 2);
+                    if j == i + 2 {
+                        return None;
+                    }
+                    i = j;
+                }
+            },
+            b'[' => i = skip_balanced(s, i)?,
+            b'(' => break i,
+            // `new X;` constructs without arguments.
+            _ if construct => break i,
+            _ => return None,
+        }
+    };
+    // The call's arguments must end the chain.
+    let open = if s[end] == b'?' { end + 2 } else { end };
+    if s.get(open) == Some(&b'(') {
+        let close = skip_balanced(s, open)?;
+        let next = s[close..].iter().find(|b| !b.is_ascii_whitespace());
+        if matches!(next, Some(b'.' | b'[' | b'(' | b'?' | b'`')) {
+            return None;
+        }
+    }
+    let text = std::str::from_utf8(&s[start..end]).ok()?;
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// The index after the bracket that closes the one at `s[open]`, skipping
+/// nested brackets and string literals (`None` if not found nearby).
+fn skip_balanced(s: &[u8], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut i = open;
+    let limit = (open + 4096).min(s.len());
+    while i < limit {
+        match s[i] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+            }
+            q @ (b'"' | b'\'' | b'`') => {
+                i += 1;
+                while i < limit && s[i] != q {
+                    if s[i] == b'\\' || (q == b'`' && s[i] == b'$') {
+                        // Escapes and template substitutions: give up on
+                        // substitutions, skip escaped characters.
+                        if q == b'`' && s.get(i + 1) == Some(&b'{') {
+                            return None;
+                        }
+                        i += 1;
+                    }
+                    i += 1;
+                }
+            }
+            b'/' => return None, // a comment or a regular expression
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+#[cfg(test)]
+mod callee_tests {
+    use super::callee_text;
+
+    fn call(src: &str) -> Option<String> {
+        callee_text(src, 0, false)
+    }
+
+    #[test]
+    fn names_member_chains() {
+        assert_eq!(
+            call("window.turner_getGuid()").as_deref(),
+            Some("window.turner_getGuid")
+        );
+        assert_eq!(
+            call("a.getComputedTextLength();return").as_deref(),
+            Some("a.getComputedTextLength")
+        );
+        assert_eq!(call("f(1, [2], {a: ')'})").as_deref(), Some("f"));
+        assert_eq!(call("o[\"x]\"].y (z)").as_deref(), None);
+        assert_eq!(call("o[\"x]\"].y(z)").as_deref(), Some("o[\"x]\"].y"));
+        assert_eq!(call("a?.b(1)").as_deref(), Some("a?.b"));
+        assert_eq!(call("a.b?.(1)").as_deref(), Some("a.b"));
+        assert_eq!(call("this.#p()").as_deref(), Some("this.#p"));
+        assert_eq!(call("$.fn.x()").as_deref(), Some("$.fn.x"));
+        assert_eq!(call("a.b(1)\n;c()").as_deref(), Some("a.b"));
+        // Which call of a chain failed is not known.
+        assert_eq!(call("a.b().c()"), None);
+        assert_eq!(call("a.b()()"), None);
+        assert_eq!(call("a.b(x)`t`"), None);
+        // Not a member chain.
+        assert_eq!(call("(0, a.b)()"), None);
+        assert_eq!(call("1()"), None);
+        assert_eq!(call("a.b`t`"), None);
+        assert_eq!(call("f(/)/)"), None);
+        assert_eq!(callee_text("x = a.b()", 4, false).as_deref(), Some("a.b"));
+    }
+
+    #[test]
+    fn names_constructors() {
+        assert_eq!(
+            callee_text("new Foo.Bar(1)", 0, true).as_deref(),
+            Some("Foo.Bar")
+        );
+        assert_eq!(callee_text("new X;", 0, true).as_deref(), Some("X"));
+        assert_eq!(callee_text("newX()", 0, true), None);
+        assert_eq!(callee_text("new (a.b)()", 0, true), None);
+    }
+}
