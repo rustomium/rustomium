@@ -138,6 +138,9 @@ pub struct ConsoleMessage {
     pub level: &'static str,
     /// The formatted text.
     pub text: String,
+    /// Where the script that logged it was (URL, 1-based line and
+    /// column), if a script was running.
+    pub source: Option<(String, u32, u32)>,
 }
 
 /// A pending timer (`setTimeout` / `setInterval`).

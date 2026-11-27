@@ -75,6 +75,20 @@ pub(crate) const PARSE_PAINT_DELAY: Duration = Duration::from_millis(400);
 const SCRIPT_HEAP_LIMIT: usize = 24_000_000;
 /// Console messages kept per document.
 const MAX_CONSOLE: usize = 1000;
+/// Longest console message text kept for DevTools (bytes).
+const MAX_CONSOLE_TEXT: usize = 16 * 1024;
+
+/// A console message kept for DevTools sessions that enable `Runtime`
+/// later (Chrome replays the messages logged before DevTools opened).
+#[derive(Debug, Clone)]
+pub(crate) struct ConsoleEntry {
+    /// `log`, `warn`, `error`, …
+    pub(crate) level: String,
+    /// The text (at most [`MAX_CONSOLE_TEXT`] bytes).
+    pub(crate) text: String,
+    /// Script URL, line and column (1-based).
+    pub(crate) source: Option<(String, u32, u32)>,
+}
 
 /// How the response body is turned into a document.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -226,8 +240,8 @@ pub(crate) struct Document {
     pub(crate) stopped: bool,
     /// When the window `load` event was seen to have fired.
     pub(crate) load_seen_at: Option<Instant>,
-    /// Recent console messages (`level`, text).
-    pub(crate) console: Vec<(String, String)>,
+    /// Recent console messages (at most [`MAX_CONSOLE`]).
+    pub(crate) console: Vec<ConsoleEntry>,
     logging: bool,
     /// Forward console output to the embedder.
     forward_console: bool,
@@ -697,7 +711,20 @@ impl Document {
             if self.console.len() >= MAX_CONSOLE {
                 self.console.remove(0);
             }
-            self.console.push((m.level.to_owned(), m.text));
+            let mut text = m.text;
+            if text.len() > MAX_CONSOLE_TEXT {
+                let mut end = MAX_CONSOLE_TEXT;
+                while !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                text.truncate(end);
+                text.push('\u{2026}');
+            }
+            self.console.push(ConsoleEntry {
+                level: m.level.to_owned(),
+                text,
+                source: m.source,
+            });
         }
     }
 

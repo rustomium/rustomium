@@ -205,24 +205,64 @@ impl Renderer {
             json!({ "context": context }),
         );
         let now = wall_ms();
-        for (level, text) in console {
-            let kind = match level.as_str() {
+        for entry in console {
+            let kind = match entry.level.as_str() {
                 "warn" => "warning",
                 "error" => "error",
                 "info" => "info",
                 "debug" => "debug",
                 _ => "log",
             };
-            self.devtools_event(
-                Some(session),
-                "Runtime.consoleAPICalled",
+            let frame = entry.source.as_ref().map(|(url, line, col)| {
                 json!({
-                    "type": kind,
-                    "args": [{ "type": "string", "value": text }],
+                    "functionName": "",
+                    "scriptId": "0",
+                    "url": url,
+                    "lineNumber": line.saturating_sub(1),
+                    "columnNumber": col.saturating_sub(1),
+                })
+            });
+            // Uncaught exceptions and rejections were logged as errors.
+            if kind == "error"
+                && let Some(message) = entry.text.strip_prefix("Uncaught ")
+            {
+                let (text, description) = match message.strip_prefix("(in promise) ") {
+                    Some(m) => ("Uncaught (in promise)", m),
+                    None => ("Uncaught", message),
+                };
+                let mut details = json!({
+                    "exceptionId": 0,
+                    "text": text,
+                    "lineNumber": frame.as_ref().map_or(json!(0), |f| f["lineNumber"].clone()),
+                    "columnNumber": frame.as_ref().map_or(json!(0), |f| f["columnNumber"].clone()),
                     "executionContextId": ctx,
-                    "timestamp": now,
-                }),
-            );
+                    "exception": {
+                        "type": "object",
+                        "subtype": "error",
+                        "className": "Error",
+                        "description": description,
+                    },
+                });
+                if let Some(f) = &frame {
+                    details["url"] = f["url"].clone();
+                }
+                self.devtools_event(
+                    Some(session),
+                    "Runtime.exceptionThrown",
+                    json!({ "timestamp": now, "exceptionDetails": details }),
+                );
+                continue;
+            }
+            let mut params = json!({
+                "type": kind,
+                "args": [{ "type": "string", "value": entry.text }],
+                "executionContextId": ctx,
+                "timestamp": now,
+            });
+            if let Some(f) = frame {
+                params["stackTrace"] = json!({ "callFrames": [f] });
+            }
+            self.devtools_event(Some(session), "Runtime.consoleAPICalled", params);
         }
     }
 

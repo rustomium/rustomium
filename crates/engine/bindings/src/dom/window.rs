@@ -48,6 +48,12 @@ pub fn swap_current_event(vm: &mut Vm, v: Value) -> Value {
 /// Records a console message.
 pub fn console_message(vm: &Vm, level: &'static str, text: &str) {
     let env = env(vm);
+    // The innermost script frame (DevTools shows `url:line`).
+    let source = vm.capture_stack(None).and_then(|s| {
+        let f = s.frames.iter().find(|f| f.path.is_some())?;
+        let (line, col) = f.line_col();
+        Some((f.path.as_deref()?.to_owned(), line, col))
+    });
     let mut st = env.state.borrow_mut();
     if st.console_to_stderr {
         eprintln!("[console.{level}] {text}");
@@ -55,6 +61,7 @@ pub fn console_message(vm: &Vm, level: &'static str, text: &str) {
     st.console.push(ConsoleMessage {
         level,
         text: text.to_owned(),
+        source,
     });
     drop(st);
     // Browser messages about the page (DevTools `Log` domain).
