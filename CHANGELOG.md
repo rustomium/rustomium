@@ -5,6 +5,8 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.7] - 2026-11-27
+
 ### Added
 
 - **Accessibility for screen readers** (Narrator, NVDA, JAWS through UI Automation on
