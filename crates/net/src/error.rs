@@ -43,6 +43,10 @@ pub enum NetError {
     /// The CORS protocol or the request mode blocked the response
     /// (<https://fetch.spec.whatwg.org/#http-cors-protocol>).
     Cors(String),
+    /// The response was blocked: opaque response blocking (a cross-origin
+    /// document or data fetched as a script, style sheet, font or track) or
+    /// `X-Content-Type-Options: nosniff` with the wrong MIME type.
+    Blocked(String),
 }
 
 impl fmt::Display for NetError {
@@ -65,6 +69,7 @@ impl fmt::Display for NetError {
             NetError::ServiceUnavailable => f.write_str("network service unavailable"),
             NetError::Protocol(e) => write!(f, "network service protocol error: {e}"),
             NetError::Cors(e) => write!(f, "blocked by CORS policy: {e}"),
+            NetError::Blocked(e) => write!(f, "blocked: {e}"),
         }
     }
 }

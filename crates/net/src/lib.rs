@@ -52,6 +52,8 @@ mod http;
 mod http;
 pub mod http_cache;
 pub mod mime;
+#[cfg(feature = "http")]
+mod orb;
 pub mod protocol;
 mod scheme;
 mod service;

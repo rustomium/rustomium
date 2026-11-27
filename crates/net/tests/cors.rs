@@ -109,6 +109,32 @@ fn handle(req: &Request<hyper::body::Incoming>, port: u16, counters: &Counters) 
                 .body(Full::new(Bytes::from(e.finish().unwrap_or_default())))
                 .unwrap()
         }
+        // The error page scripts.kataweb.it answers for a script URL.
+        "/error-page.js" => Response::builder()
+            .header("content-type", "text/html; charset=utf-8")
+            .body(body(
+                "
+
+<?xml version=\"1.0\" encoding=\"utf-8\"?>
+<!DOCTYPE html>
+<html><body><h1>Error 200 OK</h1></body></html>"
+                    .into(),
+            ))
+            .unwrap(),
+        "/mislabelled.js" => Response::builder()
+            .header("content-type", "text/html")
+            .body(body(format!("window.loaded = '{}';", "x".repeat(2000))))
+            .unwrap(),
+        "/nosniff.js" => Response::builder()
+            .header("content-type", "text/plain")
+            .header("x-content-type-options", "nosniff")
+            .body(body("window.loaded = 1;".into()))
+            .unwrap(),
+        "/nosniff-ok.js" => Response::builder()
+            .header("content-type", "application/javascript")
+            .header("x-content-type-options", "nosniff")
+            .body(body("window.loaded = 1;".into()))
+            .unwrap(),
         "/html" => Response::builder()
             .header("content-type", "text/html")
             .body(body("<p>secret</p>".into()))
@@ -318,4 +344,45 @@ fn request_modes() {
     // data: URLs are fine in every mode.
     let r = c.fetch(cors("data:,hi".into())).expect("data");
     assert_eq!(r.text(), "hi");
+}
+
+#[test]
+fn opaque_response_blocking_of_scripts() {
+    let (addr, _) = server();
+    let c = client();
+    let script = |path: &str| {
+        FetchRequest::get(format!("http://{addr}{path}"))
+            .with_destination(Destination::Script)
+            .with_origin(ORIGIN)
+    };
+    let blocked =
+        |r: &Result<rustomium_net::Response, NetError>| matches!(r, Err(NetError::Blocked(_)));
+    // A cross-origin HTML document as a script is a network error (Chrome:
+    // ERR_BLOCKED_BY_ORB and an `error` event), not a SyntaxError.
+    let r = c.fetch(script("/error-page.js"));
+    assert!(blocked(&r), "{r:?}");
+    let r = c.fetch(script("/html"));
+    assert!(blocked(&r), "{r:?}");
+    // JavaScript served as HTML runs (sniffing finds no document), past
+    // the sniffing window too.
+    let r = c.fetch(script("/mislabelled.js")).expect("allowed");
+    assert_eq!((r.response_type, r.status), (ResponseType::Opaque, 200));
+    assert_eq!(r.body.len(), "window.loaded = '';".len() + 2000);
+    // Plain text that is not a document is allowed.
+    let r = c.fetch(script("/plain")).expect("allowed");
+    assert_eq!(r.text(), "plain origin=(none)");
+    // nosniff needs a JavaScript MIME type, same-origin too.
+    let r = c.fetch(script("/nosniff.js"));
+    assert!(blocked(&r), "{r:?}");
+    let same = FetchRequest::get(format!("http://{addr}/nosniff.js"))
+        .with_destination(Destination::Script)
+        .with_origin(format!("http://{addr}"));
+    let r = c.fetch(same);
+    assert!(blocked(&r), "{r:?}");
+    c.fetch(script("/nosniff-ok.js")).expect("allowed");
+    // Same-origin documents are not opaque: no ORB.
+    let same = FetchRequest::get(format!("http://{addr}/error-page.js"))
+        .with_destination(Destination::Script)
+        .with_origin(format!("http://{addr}"));
+    c.fetch(same).expect("same-origin");
 }
