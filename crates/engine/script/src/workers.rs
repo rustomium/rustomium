@@ -128,6 +128,14 @@ impl ViewHost for WorkerView {
         self.environment.net(&self.url, request)
     }
 
+    fn websocket_connect(
+        &self,
+        request: rustomium_bindings::websocket::SocketRequest,
+        sink: rustomium_bindings::websocket::SocketSink,
+    ) -> Result<Box<dyn rustomium_bindings::websocket::SocketHandle>, String> {
+        self.environment.websocket_connect(request, sink)
+    }
+
     fn register_font(
         &self,
         family: &str,

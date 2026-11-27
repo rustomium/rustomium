@@ -319,6 +319,8 @@ pub struct Env {
     pub canvas_dirty: Cell<bool>,
     /// The media elements (see [`crate::media`]).
     pub media: RefCell<crate::media::MediaRegistry>,
+    /// The runtime's WebSockets (see [`crate::websocket`]).
+    pub websockets: RefCell<crate::websocket::Sockets>,
 }
 
 impl Env {
