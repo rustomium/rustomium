@@ -3639,6 +3639,7 @@ dependencies = [
  "rustomium-style",
  "rustomium-text",
  "rustomium-url",
+ "rustomium-webaudio",
  "rustomium-webgl",
  "rustomium-webidl-codegen",
  "serde_json",

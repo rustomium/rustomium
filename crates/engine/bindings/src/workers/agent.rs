@@ -205,6 +205,14 @@ pub enum AgentMessage {
         /// What happened.
         event: crate::websocket::SocketEvent,
     },
+    /// An event of an audio context of the receiving agent (see
+    /// [`crate::webaudio`]).
+    WebAudio {
+        /// The context id.
+        context: u64,
+        /// What happened.
+        event: crate::webaudio::AudioEvent,
+    },
     /// Only wakes the agent.
     Wake,
 }

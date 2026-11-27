@@ -518,6 +518,31 @@ pub trait ViewHost: std::fmt::Debug {
     fn autoplay_allowed(&self, _origin: &str) -> bool {
         false
     }
+    /// An `AudioContext` needs an output: the embedder gets a PCM ring
+    /// (`channels` interleaved at `sample_rate`) from the browser's audio
+    /// service and hands it to `done` (from any thread). Returns an id for
+    /// [`ViewHost::webaudio_output_closed`] (0: no output; the context
+    /// renders silently).
+    fn webaudio_output(
+        &self,
+        _sample_rate: u32,
+        _channels: u32,
+        _done: crate::webaudio::OutputDone,
+    ) -> u64 {
+        0
+    }
+    /// The context of output `id` closed or went away.
+    fn webaudio_output_closed(&self, _id: u64) {}
+    /// `decodeAudioData`: decodes the file `bytes` (in the media process,
+    /// never in the renderer) and calls `done` with planar `f32` channels
+    /// at the file's rate (from any thread). `Err(done)`: no decoder here.
+    fn webaudio_decode(
+        &self,
+        _bytes: Vec<u8>,
+        done: crate::webaudio::DecodeDone,
+    ) -> Result<(), crate::webaudio::DecodeDone> {
+        Err(done)
+    }
 }
 
 /// A cookie as scripts see it (see [`ViewHost::cookies`]).
@@ -1634,6 +1659,7 @@ pub(crate) fn install_prelude(vm: &mut Vm) {
     crate::workers::install_workers_prelude(vm);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Canvas);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WebSocket);
+    crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WebAudio);
 }
 
 /// Runs [`PRELUDE`] alone in the current realm (worker realms run it with

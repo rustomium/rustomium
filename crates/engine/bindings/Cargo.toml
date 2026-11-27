@@ -23,6 +23,9 @@ rustomium-url.workspace = true
 # HTMLMediaElement's state machine and player commands (no codecs: those
 # run in the media process).
 rustomium-media.workspace = true
+# The Web Audio rendering engine (AudioContext's graph renders in the
+# renderer, design-media.md §8).
+rustomium-webaudio.workspace = true
 # `wasm`: structured cloning of `WebAssembly.Module` (and the `WebAssembly`
 # global of window and worker realms).
 oxide-js = { workspace = true, features = ["wasm"] }

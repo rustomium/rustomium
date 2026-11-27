@@ -30,6 +30,7 @@ mod mix;
 pub mod nodes;
 pub mod param;
 pub mod periodic;
+pub mod resample;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -210,6 +211,34 @@ impl Shared {
     }
 }
 
+/// Sets a real-time context's [`Sink`] once it exists (see
+/// [`Context::output`]).
+pub struct OutputHandle {
+    shared: Arc<Shared>,
+}
+
+impl std::fmt::Debug for OutputHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OutputHandle").finish_non_exhaustive()
+    }
+}
+
+impl OutputHandle {
+    /// Gives the context its output (replacing any earlier one).
+    pub fn set_sink(&self, mut sink: Box<dyn Sink>) {
+        self.shared
+            .latency_ns
+            .store((sink.latency() * 1e9) as u64, Ordering::Relaxed);
+        let running = self.shared.lock().want == Want::Run;
+        sink.set_running(running);
+        *self
+            .shared
+            .sink
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(sink);
+    }
+}
+
 /// An `AudioContext` or `OfflineAudioContext`'s engine.
 pub struct Context {
     shared: Arc<Shared>,
@@ -317,14 +346,14 @@ impl Context {
 
     /// Gives a real-time context its output.
     pub fn set_sink(&self, sink: Box<dyn Sink>) {
-        self.shared
-            .latency_ns
-            .store((sink.latency() * 1e9) as u64, Ordering::Relaxed);
-        *self
-            .shared
-            .sink
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(sink);
+        self.output().set_sink(sink);
+    }
+
+    /// A handle that sets the output later, from any thread.
+    pub fn output(&self) -> OutputHandle {
+        OutputHandle {
+            shared: self.shared.clone(),
+        }
     }
 
     fn with<R>(&self, f: impl FnOnce(&mut Graph) -> R) -> R {

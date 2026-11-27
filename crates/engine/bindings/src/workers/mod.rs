@@ -1572,6 +1572,7 @@ fn handle_message(vm: &mut Vm, agent: &Rc<AgentContext>, m: AgentMessage) {
         }
         AgentMessage::Service(s) => service::handle_message(vm, agent, s),
         AgentMessage::WebSocket { socket, event } => crate::websocket::deliver(vm, socket, event),
+        AgentMessage::WebAudio { context, event } => crate::webaudio::deliver(vm, context, event),
     }
 }
 

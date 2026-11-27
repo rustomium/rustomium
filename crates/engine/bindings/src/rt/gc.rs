@@ -60,6 +60,7 @@ impl GcHooks for DomGc {
                 && e.custom.try_borrow().is_ok()
                 && e.windows.try_borrow().is_ok()
                 && e.media.try_borrow().is_ok()
+                && e.webaudio.try_borrow_mut().is_ok()
                 && e.hooks
                     .try_borrow()
                     .is_ok_and(|h| h.as_ref().is_none_or(|h| !h.gc_blocked()))
@@ -73,6 +74,7 @@ impl GcHooks for DomGc {
         env.gc_marks.borrow_mut().clear();
         crate::dom::custom_elements::trace_roots(&env, marker);
         crate::media::trace_roots(&env, marker);
+        crate::webaudio::trace_roots(&env, marker);
         if let Some(hooks) = env.hooks() {
             hooks.trace_nodes(&mut |n| marker.external(n.to_bits()));
         }
@@ -216,6 +218,7 @@ impl GcHooks for DomGc {
             .borrow_mut()
             .layout_observers
             .retain(|o| o.observer.as_object().is_some_and(is_live));
+        crate::webaudio::after_collection(&env, is_live);
         let mut dom = env.dom.borrow_mut();
         let marks = env.gc_marks.borrow();
         let quiescent = self.quiescent(&env, &env.state.borrow());

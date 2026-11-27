@@ -29,6 +29,8 @@ pub enum Lazy {
     Canvas,
     /// `websocket.js` (window and worker realms).
     WebSocket,
+    /// `webaudio.js` (window realms).
+    WebAudio,
 }
 
 impl Lazy {
@@ -39,6 +41,7 @@ impl Lazy {
             Lazy::Storage => "storage",
             Lazy::Canvas => "canvas",
             Lazy::WebSocket => "websocket",
+            Lazy::WebAudio => "webaudio",
         }
     }
 
@@ -49,6 +52,7 @@ impl Lazy {
             "storage" => Lazy::Storage,
             "canvas" => Lazy::Canvas,
             "websocket" => Lazy::WebSocket,
+            "webaudio" => Lazy::WebAudio,
             _ => return None,
         })
     }
@@ -61,6 +65,7 @@ impl Lazy {
             Lazy::Storage => super::scope::STORAGE_GLOBALS,
             Lazy::Canvas => CANVAS_GLOBALS,
             Lazy::WebSocket => &["WebSocket", "CloseEvent"],
+            Lazy::WebAudio => crate::webaudio::GLOBALS,
         }
     }
 
@@ -72,6 +77,7 @@ impl Lazy {
             Lazy::Storage => STORAGE_MEMBERS,
             Lazy::Canvas => CANVAS_MEMBERS,
             Lazy::WebSocket => &[],
+            Lazy::WebAudio => &[],
         }
     }
 
@@ -91,6 +97,7 @@ impl Lazy {
             Lazy::Storage => crate::storage::install_storage_prelude(vm),
             Lazy::Canvas => crate::canvas::install_canvas_prelude(vm),
             Lazy::WebSocket => crate::websocket::install_websocket_prelude(vm),
+            Lazy::WebAudio => crate::webaudio::install_webaudio_prelude(vm),
         }
     }
 }
