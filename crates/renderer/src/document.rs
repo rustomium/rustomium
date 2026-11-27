@@ -203,6 +203,16 @@ pub(crate) struct Document {
     pub(crate) outbox: SharedOutbox,
     /// Elements already handled by discovery, with the URL they requested.
     seen: HashMap<NodeId, String>,
+    /// `<img loading=lazy>` elements whose image waits until they come
+    /// near the viewport (see [`Document::release_lazy_images`]).
+    lazy_pending: HashSet<NodeId>,
+    /// Lazy images released for loading.
+    lazy_released: HashSet<NodeId>,
+    /// Lazy images were released: discovery must run again.
+    pub(crate) lazy_ready: bool,
+    /// The document scrolled while lazy images wait: check them at the
+    /// next rendering opportunity.
+    pub(crate) lazy_check: bool,
     title: String,
     next_key: u64,
     resources: HashMap<u64, Resource>,
@@ -394,6 +404,10 @@ impl Document {
             engine,
             outbox,
             seen: HashMap::new(),
+            lazy_pending: HashSet::new(),
+            lazy_released: HashSet::new(),
+            lazy_ready: false,
+            lazy_check: false,
             title: String::new(),
             next_key: 1,
             resources: HashMap::new(),
@@ -1066,6 +1080,128 @@ impl Document {
         Some(self.committed_at + Duration::from_secs_f64(ms / 1000.0))
     }
 
+    /// Lazy-loaded images (`<img loading=lazy>`) come within this distance
+    /// of the viewport before they load (CSS px; Chrome uses 1250 px on
+    /// fast connections).
+    const LAZY_MARGIN: f64 = 1250.0;
+
+    /// Releases the pending lazy images that are rendered within
+    /// [`Self::LAZY_MARGIN`] of the top-level viewport (the intersection
+    /// observer geometry of the current layout); returns whether any was
+    /// (discovery then requests them).
+    pub(crate) fn release_lazy_images(&mut self) -> bool {
+        self.lazy_check = false;
+        if self.lazy_pending.is_empty() || !self.first_paint_done {
+            return false;
+        }
+        self.sync_frames();
+        let released: Vec<NodeId> = {
+            let Some((dom, document)) = self.dom() else {
+                return false;
+            };
+            let targets: Vec<NodeId> = self
+                .lazy_pending
+                .iter()
+                .copied()
+                .filter(|&n| dom.contains(n) && dom.is_connected(n))
+                .collect();
+            if targets.is_empty() {
+                Vec::new()
+            } else {
+                let margin = rustomium_bindings::view::MarginLength {
+                    value: Self::LAZY_MARGIN,
+                    percent: false,
+                };
+                let query = rustomium_bindings::view::IntersectionQuery {
+                    root: rustomium_bindings::view::IntersectionRoot::Implicit,
+                    root_margin: [margin; 4],
+                    scroll_margin: [rustomium_bindings::view::MarginLength::default(); 4],
+                    same_origin: vec![true; targets.len()],
+                    targets,
+                };
+                let geometry = self
+                    .engine
+                    .borrow_mut()
+                    .intersections(&dom, document, &query);
+                query
+                    .targets
+                    .iter()
+                    .zip(geometry)
+                    .filter(|(_, g)| g.intersection.is_some())
+                    .map(|(&n, _)| n)
+                    .collect()
+            }
+        };
+        let gone: Vec<NodeId> = match self.dom() {
+            Some((dom, _)) => self
+                .lazy_pending
+                .iter()
+                .copied()
+                .filter(|&n| !dom.contains(n))
+                .collect(),
+            None => Vec::new(),
+        };
+        for n in gone {
+            self.lazy_pending.remove(&n);
+        }
+        for n in &released {
+            self.lazy_pending.remove(n);
+            self.lazy_released.insert(*n);
+        }
+        if !released.is_empty() {
+            self.lazy_ready = true;
+        }
+        !released.is_empty()
+    }
+
+    /// Whether lazy images wait (scrolling checks them).
+    pub(crate) fn has_lazy_images(&self) -> bool {
+        !self.lazy_pending.is_empty()
+    }
+
+    /// Whether the page has intersection or resize observers.
+    pub(crate) fn has_layout_observers(&self) -> bool {
+        !self.script_crashed
+            && matches!(&self.tree, Tree::Scripted(p) if !p.is_halted() && p.has_layout_observers())
+    }
+
+    /// Whether the observation steps must run at the next rendering
+    /// opportunity even if no frame is painted (an observation started,
+    /// something scrolled).
+    pub(crate) fn observations_due(&self) -> bool {
+        !self.script_crashed
+            && matches!(&self.tree, Tree::Scripted(p) if !p.is_halted() && p.observations_due())
+    }
+
+    /// "Update the rendering", after style and layout: the resize
+    /// observer steps (with the layout the frame paints: frames synced,
+    /// the viewport set). No-op without observers.
+    pub(crate) fn run_resize_observers(&mut self, viewport: Viewport) {
+        if !self.has_layout_observers() {
+            return;
+        }
+        self.sync_frames();
+        {
+            let mut engine = self.engine.borrow_mut();
+            if engine.viewport != viewport {
+                engine.viewport = viewport;
+            }
+        }
+        crate::stats::script(|| self.with_page(|p| p.update_resize_observations()));
+        self.after_script();
+    }
+
+    /// "Update the rendering", after layout: the update intersection
+    /// observations steps. No-op without observers.
+    pub(crate) fn run_intersection_observers(&mut self) {
+        if !self.has_layout_observers() {
+            return;
+        }
+        self.sync_frames();
+        crate::stats::script(|| self.with_page(|p| p.update_intersection_observations()));
+        self.after_script();
+    }
+
     /// Whether `requestAnimationFrame` callbacks wait for a frame.
     pub(crate) fn wants_animation_frame(&self) -> bool {
         !self.script_crashed
@@ -1152,6 +1288,10 @@ impl Document {
         let mut found = Vec::new();
         let mut title = None;
         let mut seen_now = Vec::new();
+        // Lazy images met that wait for the viewport (scripting enabled:
+        // HTML "will lazy load element steps").
+        let mut lazy_now = Vec::new();
+        let scripted = matches!(self.tree, Tree::Scripted(_));
         let mut style_elements = 0;
         let mut icon_links = Vec::new();
         // HTML `img` elements met walking the documents.
@@ -1234,6 +1374,15 @@ impl Document {
                     }
                     "img" => {
                         images += 1;
+                        if scripted
+                            && previous.is_none()
+                            && !self.lazy_released.contains(&n)
+                            && e.attribute("loading")
+                                .is_some_and(|v| v.trim().eq_ignore_ascii_case("lazy"))
+                        {
+                            lazy_now.push(n);
+                            continue;
+                        }
                         let selected = select_image(dom, n, &media).map(|mut sel| {
                             // Frame documents resolve against their own base.
                             if dom.node_document(n) != document
@@ -1318,6 +1467,7 @@ impl Document {
         for (n, key) in seen_now {
             self.seen.insert(n, key);
         }
+        self.lazy_pending.extend(lazy_now);
         self.style_elements = style_elements;
         self.icon_links = icon_links;
         if let Some(t) = title {

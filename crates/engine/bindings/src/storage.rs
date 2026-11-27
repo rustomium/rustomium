@@ -594,7 +594,7 @@ fn n_op(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 }
 
 /// `N.queueTask(fn, ...args)`: runs `fn(...args)` as a task.
-fn n_queue_task(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+pub(crate) fn n_queue_task(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let args: Vec<Value> = (1..c.args.len()).map(|i| c.arg(i)).collect();
     queue(vm, c.arg(0), args);
     Ok(Value::Undefined)
@@ -623,7 +623,7 @@ fn queue(vm: &mut Vm, callback: Value, args: Vec<Value>) {
 /// running a callback" step that follows each event listener), so promise
 /// continuations of an IndexedDB request's handlers run while its
 /// transaction is still active.
-fn n_microtasks(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+pub(crate) fn n_microtasks(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
     loop {
         match vm.run_jobs() {
             Ok(()) => return Ok(Value::Undefined),

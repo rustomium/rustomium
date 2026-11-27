@@ -115,6 +115,12 @@ impl GcHooks for DomGc {
                     marker.mark(v);
                 }
             }
+            // Intersection and resize observers likewise.
+            for o in &state.layout_observers {
+                if !o.targets.is_empty() {
+                    marker.mark(&o.observer);
+                }
+            }
         }
         for n in &state.pinned {
             marker.external(n.to_bits());
@@ -185,6 +191,14 @@ impl GcHooks for DomGc {
                 marker.mark(v);
             }
         }
+        // So are its intersection and resize observers (the observer
+        // holds its targets, so an observer and targets reachable only
+        // from each other are collected together).
+        for o in &state.layout_observers {
+            if o.targets.iter().any(|t| marks.contains(t)) {
+                marker.mark(&o.observer);
+            }
+        }
     }
 
     fn after_collection(&mut self, is_live: &dyn Fn(ObjRef) -> bool) {
@@ -195,6 +209,10 @@ impl GcHooks for DomGc {
             .borrow_mut()
             .mutation_observers
             .retain(|(v, _)| v.as_object().is_some_and(is_live));
+        env.state
+            .borrow_mut()
+            .layout_observers
+            .retain(|o| o.observer.as_object().is_some_and(is_live));
         let mut dom = env.dom.borrow_mut();
         let marks = env.gc_marks.borrow();
         let quiescent = self.quiescent(&env, &env.state.borrow());

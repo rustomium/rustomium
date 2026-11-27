@@ -1304,12 +1304,57 @@ impl Page {
         rustomium_bindings::view::focused(vm)
     }
 
-    /// A frame of the document was rendered (the "update the rendering"
-    /// steps): intersection and resize observers check their targets
-    /// against the new layout.
-    pub fn notify_rendered(&mut self) {
+    /// Whether the page has intersection or resize observers (without
+    /// them the observation steps cost nothing).
+    pub fn has_layout_observers(&self) -> bool {
+        rustomium_bindings::observers::has_observers(&self.env)
+    }
+
+    /// Whether the observation steps should run at the next rendering
+    /// opportunity even without a new frame: an observer was added or
+    /// changed targets, an element scrolled, or the DOM changed since they
+    /// last ran.
+    pub fn observations_due(&self) -> bool {
+        rustomium_bindings::observers::observations_due(&self.env)
+    }
+
+    /// Something observers depend on changed outside the DOM (the user
+    /// scrolled the document): the observation steps are due.
+    pub fn set_observations_due(&self) {
+        rustomium_bindings::observers::set_observations_due(&self.env);
+    }
+
+    /// "Update the rendering", after style and layout: gathers and
+    /// broadcasts the active resize observations of every document (with
+    /// the depth loop and the loop error), each callback followed by a
+    /// microtask checkpoint. Layout is redone only if a callback changed
+    /// it. Nothing runs without resize observers.
+    pub fn update_resize_observations(&mut self) {
+        if !self.has_layout_observers() {
+            return;
+        }
         self.guard(|vm, s| {
-            rustomium_bindings::view::call_hook(vm, "rendered", &[])?;
+            rustomium_bindings::observers::run_observation_steps(
+                vm,
+                rustomium_bindings::observers::ObserverKind::Resize,
+            )?;
+            loader::microtask_checkpoint(vm, s)
+        });
+    }
+
+    /// "Update the rendering", after layout (the frame's geometry): runs
+    /// the update intersection observations steps of every document;
+    /// observers with new entries are notified in a queued task. Nothing
+    /// runs without intersection observers.
+    pub fn update_intersection_observations(&mut self) {
+        if !self.has_layout_observers() {
+            return;
+        }
+        self.guard(|vm, s| {
+            rustomium_bindings::observers::run_observation_steps(
+                vm,
+                rustomium_bindings::observers::ObserverKind::Intersection,
+            )?;
             loader::microtask_checkpoint(vm, s)
         });
     }

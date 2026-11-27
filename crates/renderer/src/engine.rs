@@ -169,6 +169,9 @@ pub(crate) struct Engine {
     /// All nested browsing contexts of the page: (frame element, its
     /// document), set by the document before rendering.
     pub(crate) frame_docs: Vec<(NodeId, NodeId)>,
+    /// The observed boxes of an intersection observation step in progress
+    /// (see [`crate::observers`]): one walk for all its observers.
+    pub(crate) observation: Option<crate::observers::Observed>,
     /// Engines of the frames whose element is in this engine's document.
     pub(crate) children: HashMap<NodeId, crate::frames::ChildFrame>,
     /// Text selection, caret and find-in-page state (see
@@ -293,6 +296,7 @@ impl Engine {
             key: None,
             layout_count: 0,
             frame_docs: Vec::new(),
+            observation: None,
             children: HashMap::new(),
             selection: crate::selection::EngineSelection::default(),
             timeline: RefCell::new(rustomium_style::timeline::Timeline::new()),
@@ -1109,7 +1113,7 @@ impl Engine {
     }
 
     /// Lays out this document and syncs its frame engines, recursively.
-    fn sync_frame_engines(&mut self, dom: &Dom, document: NodeId, depth: u32) {
+    pub(crate) fn sync_frame_engines(&mut self, dom: &Dom, document: NodeId, depth: u32) {
         if depth > 16 {
             return;
         }
@@ -1289,7 +1293,7 @@ impl Engine {
         crate::frames::frame_boxes(tree, &[frame]).remove(&frame)
     }
 
-    fn contains_document(&self, doc: NodeId) -> bool {
+    pub(crate) fn contains_document(&self, doc: NodeId) -> bool {
         self.children
             .values()
             .any(|c| c.document == doc || c.engine.contains_document(doc))
@@ -1643,11 +1647,15 @@ impl Engine {
         };
         let tree = self.layout.as_ref()?;
         let mut boxes = entry.rects.clone();
+        let mut client_boxes = entry.transformed.clone();
         let first: Option<(&BoxFragment, Rect)> = entry
             .first
             .as_ref()
             .and_then(|(path, abs)| MetricsIndex::box_at(tree, path).map(|b| (b, *abs)));
         boxes.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
+        if let Some(c) = &mut client_boxes {
+            c.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
+        }
         let rect = |r: Rect| RectF {
             x: f64::from(r.x),
             y: f64::from(r.y),
@@ -1660,6 +1668,7 @@ impl Engine {
             .map(|s| s.primary.position);
         let mut m = ElementMetrics {
             border_boxes: boxes.iter().map(|&r| rect(r)).collect(),
+            client_boxes: client_boxes.map(|c| c.iter().map(|&r| rect(r)).collect()),
             offset_parent: styles.and_then(|s| offset_parent(dom, s, node)),
             fixed: position == Some(Position::Fixed),
             inline: true,
@@ -1890,14 +1899,29 @@ struct NodeFragments {
     /// The first box fragment: its child-index path from the root and
     /// its absolute rectangle.
     first: Option<(Vec<u32>, Rect)>,
+    /// `rects` with the transforms of the boxes and their ancestors
+    /// applied (bounding boxes; `None` when nothing is transformed).
+    transformed: Option<Vec<Rect>>,
+}
+
+impl NodeFragments {
+    fn push(&mut self, abs: Rect, mapped: Rect) {
+        if mapped != abs && self.transformed.is_none() {
+            self.transformed = Some(self.rects.clone());
+        }
+        self.rects.push(abs);
+        if let Some(t) = &mut self.transformed {
+            t.push(mapped);
+        }
+    }
 }
 
 impl MetricsIndex {
     fn build(tree: &FragmentTree) -> MetricsIndex {
         let mut nodes: HashMap<NodeId, NodeFragments> = HashMap::new();
-        Self::visit(tree, |n, is_box, path, abs| {
+        Self::visit(tree, |n, is_box, path, abs, mapped| {
             let e = nodes.entry(n).or_default();
-            e.rects.push(abs);
+            e.push(abs, mapped);
             if is_box && e.first.is_none() {
                 e.first = Some((path.to_vec(), abs));
             }
@@ -1908,9 +1932,9 @@ impl MetricsIndex {
     /// The fragments of `node` alone (one walk, no index).
     fn find(tree: &FragmentTree, node: NodeId) -> Option<NodeFragments> {
         let mut out = NodeFragments::default();
-        Self::visit(tree, |n, is_box, path, abs| {
+        Self::visit(tree, |n, is_box, path, abs, mapped| {
             if n == node {
-                out.rects.push(abs);
+                out.push(abs, mapped);
                 if is_box && out.first.is_none() {
                     out.first = Some((path.to_vec(), abs));
                 }
@@ -1919,39 +1943,45 @@ impl MetricsIndex {
         (!out.rects.is_empty()).then_some(out)
     }
 
-    /// Calls `f(node, is_box, path, absolute rect)` for every box and text
-    /// fragment of a node (pseudo-elements excluded), in the order of
-    /// `walk` (pre-order, children in order); `path` is the child-index
-    /// path from the root.
-    fn visit(tree: &FragmentTree, mut f: impl FnMut(NodeId, bool, &[u32], Rect)) {
+    /// Calls `f(node, is_box, path, absolute rect, transformed rect)` for
+    /// every box and text fragment of a node (pseudo-elements excluded),
+    /// in the order of `walk` (pre-order, children in order); `path` is
+    /// the child-index path from the root.
+    fn visit(tree: &FragmentTree, mut f: impl FnMut(NodeId, bool, &[u32], Rect, Rect)) {
+        type Acc = Option<[f32; 6]>;
         let mut path: Vec<u32> = Vec::new();
-        let mut stack: Vec<(&Fragment, Point, usize, u32)> = tree
+        let mut stack: Vec<(&Fragment, Point, usize, u32, Acc)> = tree
             .root
             .children
             .iter()
             .enumerate()
             .rev()
-            .map(|(i, c)| (c, Point::ZERO, 0, i as u32))
+            .map(|(i, c)| (c, Point::ZERO, 0, i as u32, None))
             .collect();
-        while let Some((frag, origin, depth, i)) = stack.pop() {
+        while let Some((frag, origin, depth, i, acc)) = stack.pop() {
             path.truncate(depth);
             path.push(i);
             let abs = frag.rect().translate(origin.x, origin.y);
+            let acc = match frag {
+                Fragment::Box(b) => rustomium_layout::accumulate_transform(acc, b, abs.origin()),
+                _ => acc,
+            };
+            let mapped = acc.map_or(abs, |m| rustomium_layout::map_rect(&m, abs));
             match frag {
                 Fragment::Box(b) if b.pseudo.is_none() => {
                     if let Some(n) = b.node {
-                        f(n, true, &path, abs);
+                        f(n, true, &path, abs, mapped);
                     }
                 }
                 Fragment::Text(t) if t.pseudo.is_none() => {
                     if let Some(n) = t.node {
-                        f(n, false, &path, abs);
+                        f(n, false, &path, abs, mapped);
                     }
                 }
                 _ => {}
             }
             for (ci, c) in frag.children().iter().enumerate().rev() {
-                stack.push((c, abs.origin(), depth + 1, ci as u32));
+                stack.push((c, abs.origin(), depth + 1, ci as u32, acc));
             }
         }
     }

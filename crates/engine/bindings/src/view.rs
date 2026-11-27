@@ -51,6 +51,10 @@ pub struct RectF {
 pub struct ElementMetrics {
     /// Border boxes of all its fragments, in document coordinates.
     pub border_boxes: Vec<RectF>,
+    /// [`ElementMetrics::border_boxes`] with CSS transforms applied
+    /// (bounding boxes, as `getBoundingClientRect()` and
+    /// `getClientRects()` report them); `None` when not transformed.
+    pub client_boxes: Option<Vec<RectF>>,
     /// Border widths of the first fragment: top, right, bottom, left.
     pub border_widths: [f64; 4],
     /// Padding box of the first fragment.
@@ -66,6 +70,72 @@ pub struct ElementMetrics {
     pub fixed: bool,
     /// Whether the element generates inline boxes (no client area).
     pub inline: bool,
+}
+
+/// A `rootMargin` / `scrollMargin` side: CSS px, or a percentage of the
+/// root's (scroll container's) width for left and right and height for
+/// top and bottom.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct MarginLength {
+    /// The number.
+    pub value: f64,
+    /// `value` is a percentage.
+    pub percent: bool,
+}
+
+/// The intersection root of an `IntersectionObserver`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntersectionRoot {
+    /// The top-level browsing context's viewport (`root: null`).
+    Implicit,
+    /// A document's viewport (`root: document`).
+    Document(NodeId),
+    /// An element (`root: element`).
+    Element(NodeId),
+}
+
+/// The targets of one `IntersectionObserver`, measured together (see
+/// [`ViewHost::intersections`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct IntersectionQuery {
+    /// The intersection root.
+    pub root: IntersectionRoot,
+    /// `rootMargin`: top, right, bottom, left.
+    pub root_margin: [MarginLength; 4],
+    /// `scrollMargin`: top, right, bottom, left.
+    pub scroll_margin: [MarginLength; 4],
+    /// The targets.
+    pub targets: Vec<NodeId>,
+    /// Per target: whether it is same origin-domain with the top-level
+    /// document (otherwise, for the implicit root, `rootMargin` does not
+    /// apply and `rootBounds` is `null`).
+    pub same_origin: Vec<bool>,
+}
+
+/// One target's IntersectionObserver geometry (IntersectionObserver
+/// "compute the intersection"), in CSS px.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct IntersectionGeometry {
+    /// The target's bounding client rectangle (zero when not rendered).
+    pub target: RectF,
+    /// The intersection rectangle in the target document's viewport
+    /// coordinates, or `None` when the target does not intersect the root
+    /// (edge-adjacent rectangles intersect with zero area).
+    pub intersection: Option<RectF>,
+    /// The root intersection rectangle (in the root document's viewport
+    /// coordinates), unless it must not be revealed.
+    pub root_bounds: Option<RectF>,
+}
+
+/// One element's ResizeObserver box sizes, in CSS px.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct BoxSizes {
+    /// The border box (width, height).
+    pub border: (f64, f64),
+    /// The content box: `x`/`y` are the left and top padding (`contentRect`).
+    pub content: RectF,
+    /// The content box size in device pixels (snapped).
+    pub device_content: (f64, f64),
 }
 
 /// A navigation requested by a script.
@@ -183,6 +253,29 @@ pub trait ViewHost: std::fmt::Debug {
     /// The node at a document position (forces layout).
     fn hit_test(&self, _dom: &Dom, _document: NodeId, _x: f64, _y: f64) -> Option<NodeId> {
         None
+    }
+    /// The IntersectionObserver geometry of each of the query's targets
+    /// (forces layout if stale; the rendering steps call it right after
+    /// one). The default renders nothing.
+    fn intersections(
+        &self,
+        _dom: &Dom,
+        _document: NodeId,
+        query: &IntersectionQuery,
+    ) -> Vec<IntersectionGeometry> {
+        vec![IntersectionGeometry::default(); query.targets.len()]
+    }
+    /// Starts an intersection observation step that will ask
+    /// [`ViewHost::intersections`] about (some of) `nodes`: the host may
+    /// measure them all at once. The page's layout does not change until
+    /// [`ViewHost::end_observation`].
+    fn begin_observation(&self, _dom: &Dom, _document: NodeId, _nodes: &[NodeId]) {}
+    /// Ends the step started by [`ViewHost::begin_observation`].
+    fn end_observation(&self) {}
+    /// The ResizeObserver box sizes of each node; `None` for nodes that
+    /// are not rendered (forces layout if stale).
+    fn box_sizes(&self, _dom: &Dom, _document: NodeId, nodes: &[NodeId]) -> Vec<Option<BoxSizes>> {
+        vec![None; nodes.len()]
     }
     /// Computed values of `node` (or its `::before`/`::after`) as
     /// `(property, serialized value)` pairs.
@@ -444,7 +537,7 @@ pub fn set_view_host(env: &crate::Env, host: Option<Rc<dyn ViewHost>>) {
     *env.view.borrow_mut() = host;
 }
 
-fn host(vm: &Vm) -> Option<Rc<dyn ViewHost>> {
+pub(crate) fn host(vm: &Vm) -> Option<Rc<dyn ViewHost>> {
     env(vm).view.borrow().clone()
 }
 
@@ -456,7 +549,7 @@ pub fn host_of(vm: &Vm) -> Option<Rc<dyn ViewHost>> {
 /// The script-facing implementation, in JavaScript.
 pub const PRELUDE: &str = include_str!("prelude.js");
 
-fn num(vm: &mut Vm, v: &Value) -> JsResult<f64> {
+pub(crate) fn num(vm: &mut Vm, v: &Value) -> JsResult<f64> {
     let n = vm.to_number(v)?;
     Ok(if n.is_finite() { n } else { 0.0 })
 }
@@ -465,11 +558,11 @@ fn string(vm: &mut Vm, v: &Value) -> JsResult<String> {
     Ok(vm.to_string(v)?.to_rust_string())
 }
 
-fn node_arg(vm: &Vm, v: &Value) -> Option<NodeId> {
+pub(crate) fn node_arg(vm: &Vm, v: &Value) -> Option<NodeId> {
     crate::rt::wrap::node_of_value(vm, v)
 }
 
-fn numbers(vm: &mut Vm, values: &[f64]) -> Value {
+pub(crate) fn numbers(vm: &mut Vm, values: &[f64]) -> Value {
     Value::Object(vm.new_array(values.iter().map(|&n| Value::Number(n)).collect()))
 }
 
@@ -482,14 +575,14 @@ fn set(vm: &mut Vm, o: ObjRef, name: &'static str, v: Value) {
 }
 
 /// The main document (layout queries only apply to it).
-fn document(vm: &Vm) -> Option<NodeId> {
+pub(crate) fn document(vm: &Vm) -> Option<NodeId> {
     env(vm).document()
 }
 
 /// Whether `node` is in the page's document `doc` or in the document of
 /// one of its (same-renderer) frames; the embedder answers layout and
 /// style queries about frame documents with the frame's engine.
-fn in_page(env: &crate::state::Env, dom: &Dom, node: NodeId, doc: NodeId) -> bool {
+pub(crate) fn in_page(env: &crate::state::Env, dom: &Dom, node: NodeId, doc: NodeId) -> bool {
     let d = dom.node_document(node);
     d == doc || crate::frames::window_for_document(env, d).is_some_and(|w| w.frame.is_some())
 }
@@ -528,6 +621,7 @@ fn n_scroll_to(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         let env = env(vm);
         let dom = env.dom.borrow();
         h.scroll_to(&dom, doc, x, y);
+        crate::observers::set_observations_due(&env);
     }
     Ok(Value::Undefined)
 }
@@ -544,6 +638,7 @@ fn n_scroll_element(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         let dom = env.dom.borrow();
         if dom.contains(node) && dom.is_connected(node) && dom.node_document(node) == doc {
             h.scroll_element(&dom, doc, node, x, y);
+            crate::observers::set_observations_due(&env);
         }
     }
     Ok(Value::Undefined)
@@ -594,7 +689,15 @@ fn n_metrics(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let o = vm.new_object();
     let boxes: Vec<Value> = m.border_boxes.iter().map(|&r| rect_array(vm, r)).collect();
     let boxes = Value::Object(vm.new_array(boxes));
-    set(vm, o, "boxes", boxes);
+    set(vm, o, "boxes", boxes.clone());
+    let client = match &m.client_boxes {
+        Some(c) => {
+            let list: Vec<Value> = c.iter().map(|&r| rect_array(vm, r)).collect();
+            Value::Object(vm.new_array(list))
+        }
+        None => boxes,
+    };
+    set(vm, o, "clientBoxes", client);
     let border = numbers(vm, &m.border_widths);
     set(vm, o, "border", border);
     let padding = match m.padding_box {
@@ -1489,6 +1592,18 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("version", 0, n_version),
     ("log", 2, n_log),
     ("setHook", 2, n_set_hook),
+    ("observerTargets", 3, crate::observers::n_observer_targets),
+    ("observerTarget", 4, crate::observers::n_observer_target),
+    ("observers", 1, crate::observers::n_observers),
+    ("observerHook", 1, crate::observers::n_observer_hook),
+    ("observationsDue", 0, crate::observers::n_observations_due),
+    ("intersections", 5, crate::observers::n_intersections),
+    ("boxSizes", 1, crate::observers::n_box_sizes),
+    ("beginObservation", 1, crate::observers::n_begin_observation),
+    ("endObservation", 0, crate::observers::n_end_observation),
+    ("observerLoopError", 1, crate::observers::n_loop_error),
+    ("queueTask", 1, crate::storage::n_queue_task),
+    ("microtasks", 0, crate::storage::n_microtasks),
     ("adoptSheets", 2, crate::dom::shadow::n_adopt_sheets),
     ("inert", 1, crate::editing::n_inert),
 ];

@@ -1072,6 +1072,41 @@ pub fn report_exception(vm: &mut Vm, t: Throw) -> JsResult<()> {
     r.map(drop)
 }
 
+/// Reports an error that has a message but no exception object (HTML
+/// "report an exception" for errors the platform raises, such as the
+/// ResizeObserver loop error): fires a trusted `error` event (`error`
+/// `null`) at the current window and, unless it is cancelled, logs the
+/// message to the console.
+pub(crate) fn report_error_message(vm: &mut Vm, message: &str) -> JsResult<()> {
+    let env = env(vm);
+    let Some(global) = crate::frames::current_window(vm)
+        .map(|w| w.global)
+        .or(env.global.get())
+    else {
+        return Ok(());
+    };
+    let proto = rt::interface_proto(vm, &ERROR_EVENT_SPEC);
+    let e = new_event_object(vm, &ERROR_EVENT_CLASS, proto, "error", false, true);
+    if let Some(d) = event_data_mut(vm, e) {
+        d.is_trusted = true;
+        d.fields = vec![
+            ("message".into(), Value::str(message)),
+            ("filename".into(), Value::str("")),
+            ("lineno".into(), Value::Number(0.0)),
+            ("colno".into(), Value::Number(0.0)),
+            ("error".into(), Value::Null),
+        ];
+    }
+    if matches!(dispatch(vm, global, e), Ok(true)) {
+        env.state
+            .borrow_mut()
+            .reported_errors
+            .push(message.to_owned());
+        crate::dom::window::console_message(vm, "error", message);
+    }
+    Ok(())
+}
+
 /// Reports the promises rejected without a handler since the last call as
 /// console errors (`Uncaught (in promise) …`, HTML "notify about rejected
 /// promises"; the `unhandledrejection` event is not implemented). Call

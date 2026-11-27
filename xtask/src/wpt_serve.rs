@@ -989,6 +989,35 @@ impl ViewHost for WptView {
         self.layout.element_metrics(dom, document, node)
     }
 
+    fn intersections(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        query: &rustomium_bindings::IntersectionQuery,
+    ) -> Vec<rustomium_bindings::IntersectionGeometry> {
+        self.sync(dom, document);
+        self.layout.intersections(dom, document, query)
+    }
+
+    fn begin_observation(&self, dom: &Dom, document: NodeId, nodes: &[NodeId]) {
+        self.sync(dom, document);
+        self.layout.begin_observation(dom, document, nodes);
+    }
+
+    fn end_observation(&self) {
+        self.layout.end_observation();
+    }
+
+    fn box_sizes(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        nodes: &[NodeId],
+    ) -> Vec<Option<rustomium_bindings::BoxSizes>> {
+        self.sync(dom, document);
+        self.layout.box_sizes(dom, document, nodes)
+    }
+
     fn hit_test(&self, dom: &Dom, document: NodeId, x: f64, y: f64) -> Option<NodeId> {
         self.sync(dom, document);
         self.layout.hit_test(dom, document, x, y)

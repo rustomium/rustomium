@@ -64,6 +64,26 @@ libraries have their own changelogs and versions.
   `--remote-debugging-port`) through a host bridge that only its own renderer gets, and
   may only use the console and network methods of the tab it was opened for.
   `--headless --auto-open-devtools-for-tabs` opens the tools as tabs (for tests).
+- **IntersectionObserver and ResizeObserver on the real layout.** Both now follow their
+  specs and run in the rendering steps: resize observations after style and layout,
+  before paint (with the depth limit and the "ResizeObserver loop completed with
+  undelivered notifications." error event), intersection observations after the frame's
+  layout, and again when the page scrolls without a new frame. Intersections use the
+  painted geometry (transforms included): the overflow clips of the target's
+  containing blocks, the frames' viewports up to the top-level viewport for targets in
+  iframes, explicit element or document roots, `rootMargin` (px, %, absolute units),
+  `scrollMargin`, every threshold, `takeRecords()`, and `isIntersecting` /
+  `intersectionRatio` / `rootBounds` as in Chrome (`display: none` targets do not
+  intersect; `trackVisibility` is accepted and treated as visible). ResizeObserver
+  reports `contentRect` and the content-box, border-box and device-pixel-content-box
+  sizes; SVG elements without a CSS box use their bounding box. Pages without
+  observers pay nothing; observers are kept alive by the elements they observe, so
+  dropped observers of removed elements are collected. Lazy-loading libraries,
+  infinite scroll, sticky headers and charts that follow their container's size now
+  react as the page scrolls and changes.
+- **`<img loading=lazy>`** loads once the image comes within 1250 px of the viewport
+  (as Chrome on fast connections), checked after each frame and as the page scrolls;
+  until then it is not requested.
 
 ### Fixed
 
@@ -95,6 +115,9 @@ libraries have their own changelogs and versions.
   repubblica.it's login library copies message events with `for…in` and dropped every
   reply of its SSO frame ("SSO Communication Timeout"). And "is not a function" errors
   name the callee as Chrome does (`window.turner_getGuid is not a function`).
+- **`getBoundingClientRect()` and `getClientRects()` include CSS transforms**
+  (`offsetWidth` and the other layout sizes do not, as in browsers).
+
 - **Pages load in parallel again with a filled disk cache.** Every write to the HTTP
   cache (`<profile>/Cache/http_cache.sqlite`) summed the stored sizes with a table
   scan, and `size` sits after the body blob, so SQLite walked every body's overflow

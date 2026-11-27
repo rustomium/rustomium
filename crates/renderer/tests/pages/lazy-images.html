@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>loading</title>
+<style>html, body { margin: 0; } img { display: block; width: 50px; height: 50px; }</style>
+</head>
+<body>
+<img id=near loading=lazy src="logo.png">
+<div style="height: 1700px"></div>
+<img id=margin loading=lazy src="logo.png?margin">
+<div style="height: 3000px"></div>
+<img id=far loading=lazy src="logo.png?far">
+<img id=hidden loading=lazy src="logo.png?hidden" style="display: none">
+<img id=eager src="logo.png?eager">
+<div style="height: 2000px"></div>
+<script>
+  const ids = ['near', 'margin', 'far', 'hidden', 'eager'];
+  const state = () => ids.map((id) => id + '=' + (document.getElementById(id).naturalWidth > 0 ? 1 : 0)).join(' ');
+  for (const id of ids) {
+    document.getElementById(id).addEventListener('load', () => { document.title = 'lazy: ' + state(); });
+  }
+  addEventListener('load', () => { document.title = 'lazy: ' + state(); });
+</script>
+</body>
+</html>

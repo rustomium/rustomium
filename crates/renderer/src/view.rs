@@ -361,6 +361,34 @@ impl ViewHost for RendererView {
         self.engine.borrow_mut().metrics(dom, document, node)
     }
 
+    fn intersections(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        query: &rustomium_bindings::view::IntersectionQuery,
+    ) -> Vec<rustomium_bindings::view::IntersectionGeometry> {
+        self.engine.borrow_mut().intersections(dom, document, query)
+    }
+
+    fn begin_observation(&self, dom: &Dom, document: NodeId, nodes: &[NodeId]) {
+        self.engine
+            .borrow_mut()
+            .begin_observation(dom, document, nodes);
+    }
+
+    fn end_observation(&self) {
+        self.engine.borrow_mut().end_observation();
+    }
+
+    fn box_sizes(
+        &self,
+        dom: &Dom,
+        document: NodeId,
+        nodes: &[NodeId],
+    ) -> Vec<Option<rustomium_bindings::view::BoxSizes>> {
+        self.engine.borrow_mut().box_sizes(dom, document, nodes)
+    }
+
     fn hit_test(&self, dom: &Dom, document: NodeId, x: f64, y: f64) -> Option<NodeId> {
         self.engine
             .borrow_mut()

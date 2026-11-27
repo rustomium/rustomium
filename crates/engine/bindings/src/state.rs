@@ -237,6 +237,19 @@ pub struct LoopState {
     /// observer stays alive while it is reachable from JS, has pending
     /// records, or observes a live node (see `rt::gc`).
     pub mutation_observers: Vec<(Value, Vec<NodeId>)>,
+    /// Live intersection and resize observers (see [`crate::observers`]),
+    /// in creation order, with their realm and observation targets. Held
+    /// weakly like [`LoopState::mutation_observers`]: an observer lives
+    /// while it is reachable from JS or observes a live node.
+    pub layout_observers: Vec<crate::observers::LayoutObserver>,
+    /// The next rendering opportunity must run the observation steps
+    /// (`observe()` was called, the page scrolled).
+    pub observations_due: bool,
+    /// The DOM version the observation steps last ran for.
+    pub observed_version: u64,
+    /// The last resize steps skipped observations (the loop error): they
+    /// are delivered at the next rendering opportunity.
+    pub resize_skipped: bool,
     /// Number of active HTML parsers (nodes are not reclaimed meanwhile).
     pub parsing: u32,
     /// Nodes kept alive by the embedder.
