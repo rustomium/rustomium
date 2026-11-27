@@ -560,10 +560,17 @@ impl rustomium_bindings::ScriptHooks for PageHooks {
         }
     }
 
-    fn current_script(&self) -> Option<NodeId> {
-        self.shared
-            .upgrade()
-            .and_then(|s| s.state.borrow().current_script.last().copied())
+    fn current_script(&self, document: NodeId) -> Option<NodeId> {
+        let s = self.shared.upgrade()?;
+        let st = s.state.borrow();
+        let dom = s.env.dom.borrow();
+        // The innermost executing script of that document (the stack holds
+        // the scripts of every document of this page, frames included).
+        st.current_script
+            .iter()
+            .rev()
+            .copied()
+            .find(|&el| dom.node_document(el) == document)
     }
 
     fn load_frame(&self, vm: &mut Vm, frame: NodeId, url: &str) -> rustomium_bindings::FrameLoad {

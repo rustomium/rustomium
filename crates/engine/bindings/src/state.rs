@@ -30,9 +30,10 @@ pub trait ScriptHooks: std::fmt::Debug {
     fn ready_state(&self, _document: NodeId) -> &'static str {
         "complete"
     }
-    /// The currently executing script element, if any
-    /// (`document.currentScript`).
-    fn current_script(&self) -> Option<NodeId> {
+    /// The classic script element of `document` that is executing, if any
+    /// (`document.currentScript`: each document has its own, so a frame's
+    /// script sees itself while its parent's script is executing too).
+    fn current_script(&self, _document: NodeId) -> Option<NodeId> {
         None
     }
     /// Starts loading the document of an `iframe` (or `frame`) at `url`

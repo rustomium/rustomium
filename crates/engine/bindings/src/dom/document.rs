@@ -424,10 +424,7 @@ impl DocumentMethods for Imp {
         collection(vm, this, "applets", CollectionKind::Html(this, &[], None))
     }
     fn current_script(vm: &mut Vm, this: NodeId) -> JsResult<Option<NodeId>> {
-        if env(vm).document() != Some(this) {
-            return Ok(None);
-        }
-        Ok(env(vm).hooks().and_then(|h| h.current_script()))
+        Ok(env(vm).hooks().and_then(|h| h.current_script(this)))
     }
     fn default_view(vm: &mut Vm, this: NodeId) -> JsResult<Option<ObjRef>> {
         Ok(crate::frames::window_for_document(&env(vm), this).map(|w| w.global))

@@ -416,6 +416,31 @@ fn current_script_is_visible_to_the_scripts_microtasks() {
     assert_eq!(log(&mut p), ["micro s", "next anon", "timer null"]);
 }
 
+/// Each document has its own `currentScript`: a script running in a
+/// frame's document (written into it, or inserted into it) sees itself,
+/// and the parent's script that made it run still sees its own (ad
+/// verification scripts read `document.currentScript.src` in a frame).
+#[test]
+fn current_script_is_per_document() {
+    let mut p = page_with(&[]);
+    p.load(
+        r#"<body><script id=outer>
+         const f = document.createElement('iframe'); document.body.appendChild(f);
+         const d = f.contentDocument;
+         d.open(); d.write('<script id=written>parent.console.log(\'written\', document.currentScript && document.currentScript.id)<\/script>'); d.close();
+         console.log('outer', document.currentScript && document.currentScript.id);
+         const s = d.createElement('script'); s.id = 'inserted';
+         s.textContent = 'parent.console.log(\'inserted\', document.currentScript && document.currentScript.id, parent.document.currentScript && parent.document.currentScript.id)';
+         d.body.appendChild(s);
+         </script>"#,
+        1000.0,
+    );
+    assert_eq!(
+        log(&mut p),
+        ["written written", "outer outer", "inserted inserted outer"]
+    );
+}
+
 /// Named access on the window keeps its cache across DOM changes that
 /// cannot affect it and notices the ones that do.
 #[test]
