@@ -107,12 +107,12 @@ impl Ctx {
         self.cmds.push(Command::Module {
             id: id + 1,
             stage: Stage::Vertex,
-            wgsl: p.vertex_module(inputs),
+            wgsl: p.vertex_module(inputs, false),
         });
         self.cmds.push(Command::Module {
             id: id + 2,
             stage: Stage::Fragment,
-            wgsl: p.fragment_module(&[Some(TargetKind::Float)]),
+            wgsl: p.fragment_module(&[Some(TargetKind::Float)], false),
         });
         p
     }
@@ -158,6 +158,7 @@ fn draw(program: u32, buffer: u32, count: u32, size: (i32, i32)) -> Draw {
         first: 0,
         count,
         instances: 1,
+        first_instance: 0,
         viewport: [0, 0, size.0, size.1],
         depth_range: [0.0, 1.0],
         scissor: None,

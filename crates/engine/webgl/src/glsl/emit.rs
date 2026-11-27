@@ -190,6 +190,9 @@ impl<'m> Emitter<'m> {
                 // Written by the GL service: viewport correction
                 // (scale x, scale y, offset x, offset y).
                 out.push_str("    _vp: vec4<f32>,\n");
+                // Written by the renderer: 1 / GL viewport width and
+                // height (point sprites).
+                out.push_str("    _ps: vec4<f32>,\n");
             }
             for &g in &self.lay.uniforms {
                 let _ = writeln!(out, "    u{g}: {},", m.globals[g].ty.wgsl_host(&m.structs));

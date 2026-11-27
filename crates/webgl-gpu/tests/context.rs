@@ -355,3 +355,36 @@ fn uniform_blocks_read_std140_buffers() {
         vec![1, INVALID_INDEX]
     );
 }
+
+#[test]
+fn point_sprites_have_size_and_coords() {
+    let Some((mut c, _t)) = context(false, 16, 16) else {
+        return;
+    };
+    program(
+        &mut c,
+        "attribute vec2 p; void main() { gl_PointSize = 8.0; gl_Position = vec4(p, 0.0, 1.0); }",
+        "precision mediump float; void main() { gl_FragColor = vec4(gl_PointCoord, 0.0, 1.0); }",
+    );
+    let b = c.create_buffer();
+    c.bind_buffer(ARRAY_BUFFER, Some(b));
+    c.buffer_data(ARRAY_BUFFER, Ok(floats(&[0.0, 0.0, 0.5, 0.5])), STATIC_DRAW);
+    c.enable_vertex_attrib_array(0, true);
+    c.vertex_attrib_pointer(0, 2, FLOAT, false, 0, 0, false);
+    c.clear(COLOR_BUFFER_BIT);
+    c.draw_arrays(POINTS, 0, 1, 1);
+    assert_eq!(c.get_error(), NO_ERROR);
+    let d = c.read_pixels(0, 0, 16, 16, RGBA, UNSIGNED_BYTE).unwrap();
+    // An 8x8 square centred at (8, 8): x 4..12, y 4..12.
+    assert_eq!(px(&d, 16, 2, 2), [0, 0, 0, 0]);
+    let lo = px(&d, 16, 4, 4); // bottom-left: s ~ 0, t ~ 1 (t runs downwards)
+    let hi = px(&d, 16, 11, 11); // top-right: s ~ 1, t ~ 0
+    assert!(lo[0] < 40 && lo[1] > 215 && lo[3] == 255, "{lo:?}");
+    assert!(hi[0] > 215 && hi[1] < 40, "{hi:?}");
+    // The second point (first = 1) alone, at (0.5, 0.5) -> pixel (12, 12).
+    c.clear(COLOR_BUFFER_BIT);
+    c.draw_arrays(POINTS, 1, 1, 1);
+    let d = c.read_pixels(0, 0, 16, 16, RGBA, UNSIGNED_BYTE).unwrap();
+    assert_eq!(px(&d, 16, 12, 12)[3], 255);
+    assert_eq!(px(&d, 16, 6, 6)[3], 0);
+}

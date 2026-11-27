@@ -529,6 +529,8 @@ pub struct Draw {
     pub first: u32,
     pub count: u32,
     pub instances: u32,
+    /// First instance (point sprites draw each point as an instance).
+    pub first_instance: u32,
     /// GL viewport x, y, width, height (window coordinates, may exceed the
     /// target) and depth range.
     pub viewport: [i32; 4],

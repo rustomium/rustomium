@@ -908,7 +908,7 @@ impl Context {
                 if samplers.len() > 32
                     || vertex_uniform_size > 1 << 20
                     || fragment_uniform_size > 1 << 20
-                    || vertex_uniform_size < 16
+                    || vertex_uniform_size < 32
                 {
                     return err("invalid program layout");
                 }
@@ -1390,7 +1390,10 @@ impl Context {
     }
 
     fn clear(&mut self, gpu: &Gpu, blit: &mut Blit, c: &Clear) -> R<()> {
-        let t = self.target(c.framebuffer)?;
+        // An incomplete framebuffer is a GL error the renderer reports.
+        let Ok(t) = self.target(c.framebuffer) else {
+            return Ok(());
+        };
         self.prepare_default(gpu, c.framebuffer);
         let (tw, th) = t.size;
         let full_scissor = match c.scissor {
@@ -1669,7 +1672,7 @@ impl Context {
                 if d.instances == 0 {
                     None
                 } else {
-                    Some(d.instances as u64 - 1)
+                    Some(d.first_instance as u64 + d.instances as u64 - 1)
                 }
             } else {
                 last
@@ -1760,7 +1763,11 @@ impl Context {
         if d.count == 0 || d.instances == 0 {
             return Ok(());
         }
-        if d.instances > 1 << 24 || d.buffers.len() > 16 || d.textures.len() > 32 {
+        if d.instances > 1 << 24
+            || d.first_instance > 1 << 30
+            || d.buffers.len() > 16
+            || d.textures.len() > 32
+        {
             return err("draw too large");
         }
         let t = match self.target(d.framebuffer) {
@@ -2169,9 +2176,12 @@ impl Context {
         match index {
             Some((buf, off, format, n)) => {
                 pass.set_index_buffer(buf.slice(off..), format);
-                pass.draw_indexed(0..n, 0, 0..d.instances);
+                pass.draw_indexed(0..n, 0, d.first_instance..d.first_instance + d.instances);
             }
-            None => pass.draw(first..first + count, 0..d.instances),
+            None => pass.draw(
+                first..first + count,
+                d.first_instance..d.first_instance + d.instances,
+            ),
         }
         Ok(())
     }
@@ -2370,8 +2380,9 @@ impl Context {
         dst: [i32; 4],
         linear: bool,
     ) -> R<()> {
-        let rt = self.target(read)?;
-        let dt = self.target(draw)?;
+        let (Ok(rt), Ok(dt)) = (self.target(read), self.target(draw)) else {
+            return Ok(());
+        };
         self.prepare_default(gpu, read);
         self.prepare_default(gpu, draw);
         self.end_pass();

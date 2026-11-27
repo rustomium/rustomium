@@ -199,7 +199,11 @@ fn run_page(
     page.set_load_delayed(true);
     page.feed(&html);
     page.finish();
-    let console = crate::wpt::drive(&mut page, &view, 120_000.0, &mut |_| {});
+    // Contexts present after each round of tasks, as in the renderer
+    // (preserveDrawingBuffer: false clears after compositing).
+    let console = crate::wpt::drive(&mut page, &view, 120_000.0, &mut |p| {
+        rustomium_bindings::webgl::present_all(p.env())
+    });
     let results = console
         .iter()
         .find_map(|m| m.text.strip_prefix("__WPT_RESULTS__"))
@@ -226,6 +230,17 @@ fn run_page(
 }
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
+    // Like a renderer's page thread (debug frames of the translator are
+    // large): run on a thread with a big stack.
+    let args = args.to_vec();
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || run_inner(&args))
+        .map(|t| t.join().unwrap_or(ExitCode::FAILURE))
+        .unwrap_or(ExitCode::FAILURE)
+}
+
+fn run_inner(args: &[String]) -> ExitCode {
     let root: PathBuf = crate::suites::checkout_dir(&crate::suites::WEBGL_CTS)
         .join("sdk")
         .join("tests");
@@ -269,7 +284,11 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             let t = by_dir.entry(dir.clone()).or_default();
             t.files += 1;
             total.files += 1;
-            match run_page(&root, &p, &transport) {
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run_page(&root, &p, &transport)
+            }))
+            .unwrap_or_else(|_| Err("PANIC (a renderer would crash)".into()));
+            match outcome {
                 Ok((pass, fail, failures)) => {
                     t.pass += pass;
                     t.fail += fail;

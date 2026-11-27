@@ -40,8 +40,10 @@ pub(crate) fn build(vs: &str, fs: &str, webgl2: bool) -> Program {
     let f = compile(fs, Stage::Fragment, &opts).unwrap_or_else(|e| panic!("fragment: {e}"));
     let p = link(&v, &f, &HashMap::new(), 16).unwrap_or_else(|e| panic!("link: {e}"));
     let inputs = vec![AttrInput::Float; 16];
-    validate_wgsl(&p.vertex_module(&inputs));
-    validate_wgsl(&p.fragment_module(&[Some(TargetKind::Float)]));
+    validate_wgsl(&p.vertex_module(&inputs, false));
+    validate_wgsl(&p.fragment_module(&[Some(TargetKind::Float)], false));
+    validate_wgsl(&p.vertex_module(&inputs, true));
+    validate_wgsl(&p.fragment_module(&[Some(TargetKind::Float)], true));
     p
 }
 
@@ -238,5 +240,5 @@ fn uniform_locations() {
     assert_eq!(p.uniform_location("a").unwrap().1, 0);
     assert!(p.uniform_location("a[3]").is_none());
     let (i, _) = p.uniform_location("s.y[0]").unwrap();
-    assert_eq!(p.uniforms[i].targets[0].offset, 16 + 48 + 8);
+    assert_eq!(p.uniforms[i].targets[0].offset, 32 + 48 + 8);
 }

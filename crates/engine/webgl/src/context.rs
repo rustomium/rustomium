@@ -121,6 +121,9 @@ pub struct Location {
 struct Buffer {
     /// ELEMENT_ARRAY_BUFFER vs. other targets (fixed at first bind).
     element: Option<bool>,
+    /// Deleted by the page but still attached to a vertex array: kept
+    /// until no vertex array uses it (GL semantics).
+    deleted: bool,
     ever_bound: bool,
     usage: u32,
     data: Vec<u8>,
@@ -232,8 +235,8 @@ struct Linked {
     fs_dirty: bool,
     /// Texture unit of each sampler binding.
     units: Vec<u32>,
-    vertex_modules: HashMap<Vec<AttrInput>, u32>,
-    fragment_modules: HashMap<Vec<Option<TargetKind>>, u32>,
+    vertex_modules: HashMap<(Vec<AttrInput>, bool), u32>,
+    fragment_modules: HashMap<(Vec<Option<TargetKind>>, bool), u32>,
     /// Binding point of each uniform block.
     block_bindings: Vec<u32>,
 }
@@ -1111,7 +1114,10 @@ impl Context {
             return false;
         }
         match kind {
-            "buffer" => self.buffers.get(&id).is_some_and(|b| b.ever_bound),
+            "buffer" => self
+                .buffers
+                .get(&id)
+                .is_some_and(|b| b.ever_bound && !b.deleted),
             "texture" => self.textures.get(&id).is_some_and(|t| t.target != 0),
             "renderbuffer" => self.renderbuffers.get(&id).is_some_and(|r| r.ever_bound),
             "framebuffer" => self.framebuffers.get(&id).is_some_and(|f| f.ever_bound),
@@ -1125,7 +1131,7 @@ impl Context {
     }
 
     pub fn delete_buffer(&mut self, id: u32) {
-        if self.buffers.remove(&id).is_none() {
+        if self.buffers.get(&id).is_none_or(|b| b.deleted) {
             return;
         }
         if self.array_buffer == Some(id) {
@@ -1151,6 +1157,16 @@ impl Context {
                 a.buffer = None;
             }
         }
+        // Still attached to another vertex array: deleted when released.
+        let used =
+            |v: &Vao| v.element == Some(id) || v.attribs.iter().any(|a| a.buffer == Some(id));
+        if used(&self.default_vao) || self.vaos.values().any(used) {
+            if let Some(b) = self.buffers.get_mut(&id) {
+                b.deleted = true;
+            }
+            return;
+        }
+        self.buffers.remove(&id);
         self.push(Command::Delete(id));
     }
 
@@ -1296,7 +1312,7 @@ impl Context {
             return;
         }
         if let Some(id) = id {
-            let Some(b) = self.buffers.get_mut(&id) else {
+            let Some(b) = self.buffers.get_mut(&id).filter(|b| !b.deleted) else {
                 self.err(INVALID_OPERATION);
                 return;
             };
@@ -4480,7 +4496,10 @@ impl Context {
                 self.err(INVALID_OPERATION);
                 return;
             };
-            let data = &self.buffers[&eb].data;
+            let Some(data) = self.buffers.get(&eb).map(|b| &b.data) else {
+                self.err(INVALID_OPERATION);
+                return;
+            };
             let size = type_size(ty) as usize;
             let end = offset as usize + count as usize * size;
             if end > data.len() {
@@ -4537,6 +4556,8 @@ impl Context {
         // Vertex buffers.
         let mut inputs = vec![AttrInput::Float; self.default_vao.attribs.len()];
         let mut slots: Vec<VertexBuffer> = Vec::new();
+        let mut repacked: Vec<Command> = Vec::new();
+        let mut temp_buffers: Vec<u32> = Vec::new();
         for a in &attributes {
             for k in 0..a.locations() {
                 let loc = (a.location + k) as usize;
@@ -4568,16 +4589,47 @@ impl Context {
                         // Divisors > 1 are not supported by wgpu.
                         return;
                     }
-                    if stride % 4 != 0 {
-                        // Layouts wgpu cannot express (odd strides).
-                        if std::env::var_os("RUSTOMIUM_WEBGL_DEBUG").is_some() {
-                            eprintln!(
-                                "rustomium: WebGL draw skipped: vertex stride {stride} is not a multiple of 4"
-                            );
-                        }
-                        return;
-                    }
                     let _ = read;
+                    if stride % 4 != 0 || at.offset % 4 != 0 {
+                        // A layout wgpu cannot express (odd stride or
+                        // offset): this draw reads a repacked copy.
+                        let n = if at.divisor > 0 {
+                            (instances as u64 - 1) / at.divisor as u64 + 1
+                        } else {
+                            max_vertex.unwrap_or(0) + 1
+                        };
+                        let new_stride = (elem as u64).div_ceil(4).max(1) * 4;
+                        let src = self.buffers.get(&buf).map(|b| &b.data[..]).unwrap_or(&[]);
+                        let mut packed = vec![0u8; (n * new_stride) as usize];
+                        for i in 0..n {
+                            let from = (at.offset + i * stride as u64) as usize;
+                            let to = (i * new_stride) as usize;
+                            if let Some(bytes) = src.get(from..from + elem as usize) {
+                                packed[to..to + elem as usize].copy_from_slice(bytes);
+                            }
+                        }
+                        let tmp = self.next_id;
+                        self.next_id += 1;
+                        temp_buffers.push(tmp);
+                        repacked.push(Command::BufferData {
+                            id: tmp,
+                            size: packed.len() as u64,
+                            index: false,
+                            data: Some(packed),
+                        });
+                        slots.push(VertexBuffer {
+                            source: VertexSource::Buffer(tmp),
+                            offset: 0,
+                            stride: new_stride as u32,
+                            per_instance: at.divisor > 0,
+                            attributes: vec![VertexAttribute {
+                                location: loc as u32,
+                                format,
+                                offset: 0,
+                            }],
+                        });
+                        continue;
+                    }
                     // Group with an existing slot when possible.
                     let per_instance = at.divisor > 0;
                     let slot = slots.iter_mut().find(|s| {
@@ -4586,6 +4638,7 @@ impl Context {
                             && s.per_instance == per_instance
                             && at.offset >= s.offset
                             && at.offset - s.offset + format.size() as u64 <= stride as u64
+                            && (at.offset - s.offset) % format.size().min(4) as u64 == 0
                     });
                     match slot {
                         Some(s) => s.attributes.push(VertexAttribute {
@@ -4670,36 +4723,68 @@ impl Context {
             .max()
             .unwrap_or(0)]
             .to_vec();
+        // Point sprites: each point becomes an instance of 6 vertices
+        // (wgpu has no point size). Indexed or instanced points draw 1 px.
+        let points = mode == POINTS
+            && index.is_none()
+            && instances == 1
+            && slots.iter().all(|s| !s.per_instance || s.stride == 0);
+        let mut state = state;
+        if points {
+            for s in &mut slots {
+                s.per_instance = true;
+            }
+            state.topology = Topology::Triangles;
+            state.cull_front = None;
+            state.polygon_offset = None;
+        }
         let mut new_modules = Vec::new();
+        let ps = [
+            (1.0 / self.st.viewport[2].max(1) as f32).to_bits(),
+            (1.0 / self.st.viewport[3].max(1) as f32).to_bits(),
+        ];
         let l = self
             .programs
             .get_mut(&pid)
             .and_then(|p| p.linked.as_mut())
             .expect("linked");
+        // The point-sprite scale in the vertex uniform header.
+        for (k, w) in ps.iter().enumerate() {
+            let o = 16 + k * 4;
+            if let Some(slot) = l.vs_data.get_mut(o..o + 4)
+                && slot != w.to_le_bytes()
+            {
+                slot.copy_from_slice(&w.to_le_bytes());
+                l.vs_dirty = true;
+            }
+        }
         let mut next = self.next_id;
         let vm = *l
             .vertex_modules
-            .entry(inputs_key.clone())
+            .entry((inputs_key.clone(), points))
             .or_insert_with(|| {
                 let id = next;
                 next += 1;
                 new_modules.push(Command::Module {
                     id,
                     stage: Stage::Vertex,
-                    wgsl: l.program.vertex_module(&inputs_key),
+                    wgsl: l.program.vertex_module(&inputs_key, points),
                 });
                 id
             });
-        let fm = *l.fragment_modules.entry(kinds.clone()).or_insert_with(|| {
-            let id = next;
-            next += 1;
-            new_modules.push(Command::Module {
-                id,
-                stage: Stage::Fragment,
-                wgsl: l.program.fragment_module(&kinds),
+        let fm = *l
+            .fragment_modules
+            .entry((kinds.clone(), points))
+            .or_insert_with(|| {
+                let id = next;
+                next += 1;
+                new_modules.push(Command::Module {
+                    id,
+                    stage: Stage::Fragment,
+                    wgsl: l.program.fragment_module(&kinds, points),
+                });
+                id
             });
-            id
-        });
         let service = l.service;
         self.next_id = next;
         self.apply_blocks(pid);
@@ -4737,9 +4822,18 @@ impl Context {
             state,
             buffers: slots,
             index: index_cmd,
-            first: if index.is_some() { 0 } else { first as u32 },
-            count: count as u32,
-            instances: instances as u32,
+            first: if index.is_some() || points {
+                0
+            } else {
+                first as u32
+            },
+            count: if points { 6 } else { count as u32 },
+            instances: if points {
+                count as u32
+            } else {
+                instances as u32
+            },
+            first_instance: if points { first as u32 } else { 0 },
             viewport: st.viewport,
             depth_range: st.depth_range,
             scissor: st.scissor_test.then_some(st.scissor),
@@ -4748,7 +4842,13 @@ impl Context {
             textures,
             draw_buffers,
         };
+        for c in repacked {
+            self.push(c);
+        }
         self.push(Command::Draw(Box::new(d)));
+        for t in temp_buffers {
+            self.push(Command::Delete(t));
+        }
         if self.draw_fb.is_none() {
             self.drawn = true;
         }

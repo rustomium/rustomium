@@ -23,6 +23,8 @@ rustomium-dom = { path = "../crates/engine/dom" }
 rustomium-html-parser = { path = "../crates/engine/html-parser" }
 rustomium-ipc = { path = "../crates/ipc" }
 rustomium-media = { path = "../crates/engine/media", features = ["native"] }
+rustomium-webgl = { path = "../crates/engine/webgl" }
+naga = { version = "30.0.2", default-features = false, features = ["wgsl-in"] }
 
 [profile.release]
 debug = 1
@@ -135,3 +137,10 @@ bench = false
 # The video decoders (vpx_decode, av1_decode) are not re-exported by rustomium-media.
 [dependencies.rustomium-media-native]
 path = "../crates/engine/media-native"
+
+[[bin]]
+name = "glsl_translate"
+path = "fuzz_targets/glsl_translate.rs"
+test = false
+doc = false
+bench = false

@@ -6,7 +6,7 @@ use super::Diag;
 use super::pp::{Tok, Token};
 
 /// Maximum expression/statement nesting (keeps native recursion bounded).
-const MAX_DEPTH: u32 = 200;
+const MAX_DEPTH: u32 = 128;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Expr {

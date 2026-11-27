@@ -32,6 +32,11 @@ use emit::{Emitter, StageLayout};
 use ir::{BuiltinVar, GKind, Module};
 use types::StructDef;
 
+/// Bytes at the start of the vertex uniform block that are not user
+/// uniforms: the service's viewport correction (`_vp`, 16 bytes) and the
+/// renderer's point-sprite scale (`_ps`, 16 bytes).
+pub const VERTEX_HEADER: u32 = 32;
+
 /// Maximum source length accepted by `shaderSource` (bytes).
 pub const MAX_SOURCE_LEN: usize = 1 << 20;
 
@@ -676,7 +681,11 @@ pub fn link(
             blocks[b].data_size = blocks[b].data_size.max(types::round_up(off, 16));
         }
         // The vertex block starts with the service's viewport header.
-        let mut offset = if stage == Stage::Vertex { 16u32 } else { 0 };
+        let mut offset = if stage == Stage::Vertex {
+            VERTEX_HEADER
+        } else {
+            0
+        };
         for (g, gl) in m.globals.iter().enumerate() {
             if gl.kind != GKind::Uniform || !m.used_globals.contains(&g) {
                 continue;
@@ -856,12 +865,25 @@ impl Program {
         (elem < self.uniforms[i].size).then_some((i, elem))
     }
 
+    /// Inter-stage location of the point coordinate of point sprites.
+    fn point_coord_location(&self) -> u32 {
+        self.varyings.iter().map(|(_, _, s)| s.len() as u32).sum()
+    }
+
     /// WGSL of the vertex stage with an entry point for `inputs` (one per
-    /// attribute location `0..inputs.len()`).
-    pub fn vertex_module(&self, inputs: &[AttrInput]) -> String {
+    /// attribute location `0..inputs.len()`). With `points`, each point is
+    /// an instance drawn as 6 vertices of a `gl_PointSize` square.
+    pub fn vertex_module(&self, inputs: &[AttrInput], points: bool) -> String {
         let m = &self.vs;
         let mut s = self.vs_body.clone();
         s.push_str("struct VOut {\n    @builtin(position) pos: vec4<f32>,\n");
+        if points {
+            let _ = writeln!(
+                s,
+                "    @location({}) pc: vec2<f32>,",
+                self.point_coord_location()
+            );
+        }
         for (_, _, slots) in &self.varyings {
             for sl in slots {
                 let interp = if sl.flat { " @interpolate(flat)" } else { "" };
@@ -944,7 +966,11 @@ impl Program {
                 continue;
             }
             match gl.kind {
-                GKind::Builtin(BuiltinVar::VertexId) => s.push_str("    bi_VertexID = i32(vid);\n"),
+                GKind::Builtin(BuiltinVar::VertexId) => s.push_str(if points {
+                    "    bi_VertexID = i32(iid);\n"
+                } else {
+                    "    bi_VertexID = i32(vid);\n"
+                }),
                 GKind::Builtin(BuiltinVar::InstanceId) => {
                     s.push_str("    bi_InstanceID = i32(iid);\n")
                 }
@@ -960,10 +986,30 @@ impl Program {
             // GL clip space → WebGPU: viewport correction written by the
             // service (`_vp`, which also flips Y: framebuffer rows are
             // stored bottom-up like GL's), depth [-1, 1] → [0, 1].
-            s.push_str("    let p = bi_Position;\n    o.pos = vec4<f32>(p.x * U._vp.x + p.w * U._vp.z, p.y * U._vp.y + p.w * U._vp.w, (p.z + p.w) * 0.5f, p.w);\n");
+            s.push_str("    var p = bi_Position;\n");
         } else {
-            s.push_str("    o.pos = vec4<f32>(0.0f, 0.0f, 0.0f, 1.0f);\n");
+            s.push_str("    var p = vec4<f32>(0.0f, 0.0f, 0.0f, 1.0f);\n");
         }
+        if points {
+            // The corner of the point's square for this vertex.
+            let size_used = m.globals.iter().enumerate().any(|(g, x)| {
+                x.kind == GKind::Builtin(BuiltinVar::PointSize) && m.used_globals.contains(&g)
+            });
+            let size = if size_used {
+                "clamp(bi_PointSize, 1.0f, 1024.0f)"
+            } else {
+                "1.0f"
+            };
+            s.push_str("    let corners = array<vec2<f32>, 6>(vec2<f32>(-1.0f, -1.0f), vec2<f32>(1.0f, -1.0f), vec2<f32>(-1.0f, 1.0f), vec2<f32>(-1.0f, 1.0f), vec2<f32>(1.0f, -1.0f), vec2<f32>(1.0f, 1.0f));\n");
+            s.push_str("    let corner = corners[vid % 6u];\n");
+            let _ = writeln!(s, "    let half = {size} * U._ps.xy;");
+            s.push_str("    p = vec4<f32>(p.xy + corner * half * p.w, p.zw);\n");
+            s.push_str("    o.pc = vec2<f32>(corner.x * 0.5f + 0.5f, 0.5f - corner.y * 0.5f);\n");
+        }
+        // GL clip space -> WebGPU: viewport correction written by the
+        // service (`_vp`, which also flips Y: framebuffer rows are stored
+        // bottom-up like GL's), depth [-1, 1] -> [0, 1].
+        s.push_str("    o.pos = vec4<f32>(p.x * U._vp.x + p.w * U._vp.z, p.y * U._vp.y + p.w * U._vp.w, (p.z + p.w) * 0.5f, p.w);\n");
         for (vg, _, slots) in &self.varyings {
             for sl in slots {
                 let _ = writeln!(s, "    o.l{} = v{vg}{};", sl.location, sl.path);
@@ -974,8 +1020,9 @@ impl Program {
     }
 
     /// WGSL of the fragment stage with an entry point writing `targets`
-    /// (one per color attachment, `None` for unused draw buffers).
-    pub fn fragment_module(&self, targets: &[Option<TargetKind>]) -> String {
+    /// (one per color attachment, `None` for unused draw buffers); `points`
+    /// reads the point coordinate of point sprites.
+    pub fn fragment_module(&self, targets: &[Option<TargetKind>], points: bool) -> String {
         let m = &self.fs;
         let mut s = self.fs_body.clone();
         let mut fields = Vec::new();
@@ -1009,6 +1056,13 @@ impl Program {
                 );
             }
         }
+        if points {
+            let _ = write!(
+                s,
+                ", @location({}) pc: vec2<f32>",
+                self.point_coord_location()
+            );
+        }
         let _ = writeln!(s, "){} {{", if has_out { " -> FOut" } else { "" });
         for (g, gl) in m.globals.iter().enumerate() {
             if !m.used_globals.contains(&g) {
@@ -1017,9 +1071,11 @@ impl Program {
             match gl.kind {
                 GKind::Builtin(BuiltinVar::FragCoord) => s.push_str("    bi_FragCoord = fc;\n"),
                 GKind::Builtin(BuiltinVar::FrontFacing) => s.push_str("    bi_FrontFacing = ff;\n"),
-                GKind::Builtin(BuiltinVar::PointCoord) => {
-                    s.push_str("    bi_PointCoord = vec2<f32>(0.5f, 0.5f);\n")
-                }
+                GKind::Builtin(BuiltinVar::PointCoord) => s.push_str(if points {
+                    "    bi_PointCoord = pc;\n"
+                } else {
+                    "    bi_PointCoord = vec2<f32>(0.5f, 0.5f);\n"
+                }),
                 GKind::Builtin(BuiltinVar::FragDepth) => s.push_str("    bi_FragDepth = fc.z;\n"),
                 _ => {}
             }
