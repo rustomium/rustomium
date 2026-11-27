@@ -170,7 +170,7 @@
 
   // Whether the bitmap of a canvas record (element or OffscreenCanvas) is
   // origin-clean: a context that drew cross-origin content taints it.
-  const recordClean = (r) => !(r && r.ctx && CTX.get(r.ctx).tainted);
+  const recordClean = (r) => !(r && r.ctx && CTX.has(r.ctx) && CTX.get(r.ctx).tainted);
   const securityError = () => domError('SecurityError', 'The canvas has been tainted by cross-origin data.');
 
   // An image source: [nativeSource, width, height, originClean] or null

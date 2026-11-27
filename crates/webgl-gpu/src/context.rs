@@ -2389,8 +2389,8 @@ impl Context {
         let (Some(Some(r)), Some(Some(dcol))) = (rt.colors.first(), dt.colors.first()) else {
             return Ok(());
         };
-        let [sx0, sy0, sx1, sy1] = src;
-        let [dx0, dy0, dx1, dy1] = dst;
+        let [sx0, sy0, sx1, sy1] = src.map(i64::from);
+        let [dx0, dy0, dx1, dy1] = dst.map(i64::from);
         let same_size =
             (sx1 - sx0) == (dx1 - dx0) && (sy1 - sy0) == (dy1 - dy0) && sx1 > sx0 && sy1 > sy0;
         // Multisampled → single-sampled resolve of the whole image.
