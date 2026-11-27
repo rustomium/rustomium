@@ -148,6 +148,35 @@ fn src_frames_load_asynchronously_and_cross_origin_access_is_restricted() {
 }
 
 #[test]
+fn cross_origin_windows_expose_child_frames_by_name() {
+    // reCAPTCHA's challenge frame finds its sibling anchor frame (same
+    // origin, www.google.com) through the cross-origin embedding page as
+    // `parent.frames[name]`.
+    let mut p = page(
+        "https://a.test/",
+        &[
+            ("/anchor.html", "<script>window.secret = 7;</script>"),
+            (
+                "/challenge.html",
+                "<script>onmessage = () => {                 const out = [];                 const s = parent.frames['anchor-1'];                 out.push(s === parent[0], s.secret, 'anchor-1' in parent, parent['anchor-1'] === s);                 try { parent.nope; out.push('leak'); } catch (e) { out.push(e.name); }                 parent.postMessage(out.join(' '), '*');                 };</script>",
+            ),
+        ],
+        &[],
+    );
+    p.load(
+        r#"<!doctype html>
+        <iframe name="anchor-1" src="https://b.test/anchor.html"></iframe>
+        <iframe id=c src="https://b.test/challenge.html"></iframe>
+        <script>
+          addEventListener('message', (e) => console.log(e.data));
+          onload = () => c.contentWindow.postMessage('go', '*');
+        </script>"#,
+        1000.0,
+    );
+    assert_eq!(log(&mut p), ["true 7 true true SecurityError"]);
+}
+
+#[test]
 fn deferred_frame_documents_and_navigation() {
     let mut p = page(
         "https://a.test/",
