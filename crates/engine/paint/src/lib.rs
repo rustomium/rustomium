@@ -18,8 +18,10 @@
 //! (painted inside an opacity group). A sticky box stuck to the document
 //! scroller paints inside a `PushSticky` group carrying its constraint
 //! (`rustomium_layout::StickyView`), so the browser's compositor moves it
-//! while scrolling the page without a new display list. Positioned boxes with `z-index: auto` are painted as
-//! pseudo stacking contexts; their positioned descendants are hoisted to
+//! while scrolling the page without a new display list; a fixed box placed
+//! in the viewport paints inside a `PushFixed` group for the same reason.
+//! Positioned boxes with `z-index: auto` are painted as pseudo stacking
+//! contexts; their positioned descendants are hoisted to
 //! the enclosing stacking context. Absolutely positioned boxes paint in
 //! the stacking context of their parent, in tree order, at the slot their
 //! parent's fragment has for them (`BoxFragment::abspos_slots`), not where
@@ -192,11 +194,20 @@ pub fn paint_with_options(tree: &FragmentTree, options: PaintOptions<'_>) -> Dis
 
 /// Appends the painting of `tree` to `list`.
 pub fn paint_into(tree: &FragmentTree, options: PaintOptions<'_>, list: &mut DisplayList) {
-    let viewport = Rect::new(0.0, 0.0, tree.viewport.width, tree.viewport.height);
+    // The viewport at the document scroll offset the tree is laid out for
+    // (where fixed boxes are, see `rustomium_layout::apply_fixed_offsets`).
+    let fixed_scroll = tree.fixed_scroll;
+    let viewport = Rect::new(
+        fixed_scroll.x,
+        fixed_scroll.y,
+        tree.viewport.width,
+        tree.viewport.height,
+    );
     let mut p = Painter {
         list,
         options,
         top_layer: &tree.top_layer,
+        tree,
         viewport,
         legend_gaps: &tree.legend_gaps,
         inline_shadows: background::InlineFragments::new(tree),
@@ -391,7 +402,10 @@ struct Painter<'l, 'o> {
     options: PaintOptions<'o>,
     /// The top layer (see [`FragmentTree::top_layer`]).
     top_layer: &'o [NodeId],
-    /// The initial viewport (for `background-attachment: fixed`).
+    /// The fragment tree painted.
+    tree: &'o FragmentTree,
+    /// The viewport at the document scroll offset the tree is laid out for
+    /// (for `background-attachment: fixed`).
     viewport: Rect,
     /// Fieldsets whose legend interrupts the top border.
     legend_gaps: &'o std::collections::HashMap<NodeId, rustomium_layout::LegendGap>,
@@ -486,6 +500,13 @@ impl<'o> Painter<'_, 'o> {
         }
         let abs = sc.rect.translate(origin.x, origin.y);
         let mut pushes = 0;
+        // A fixed box placed in the viewport stays there while the
+        // compositor scrolls the page.
+        if sc.style.position == Position::Fixed && self.tree.is_viewport_fixed(sc) {
+            self.list
+                .push_fixed(Vec2::new(self.viewport.x, self.viewport.y));
+            pushes += 1;
+        }
         if let Some(c) = clip {
             self.list.push_clip(Shape::Rect(grect(c)));
             pushes += 1;

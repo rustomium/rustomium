@@ -332,3 +332,61 @@ fn sticky_boxes_are_stacking_contexts() {
     );
     assert!(red < lime && lime < blue, "{red} {lime} {blue}");
 }
+
+const FIXED_PAGE: &str = r#"<div style="height: 100px"></div>
+    <div style="position: sticky; top: 40px; height: 20px; background: blue">
+      <div style="position: fixed; top: 200px; left: 300px; width: 20px; height: 20px; background: yellow"></div></div>
+    <div style="height: 3000px"></div>
+    <div style="position: fixed; top: 0; left: 0; width: 400px; height: 30px; background: lime">
+      <div style="position: sticky; top: 0; height: 10px; background: red"></div></div>
+    <div style="position: fixed; bottom: 10px; left: 20px; width: 50px; height: 20px; background: orange"></div>"#;
+
+#[test]
+fn compositor_keeps_fixed_boxes_in_the_viewport() {
+    let css = "body { margin: 0 } div { display: block }";
+    let at = |y: f32| {
+        let mut t = tree(FIXED_PAGE, css, 400.0, 300.0);
+        let p = rustomium_layout::Point::new(0.0, y);
+        rustomium_layout::apply_fixed_offsets(&mut t, p);
+        rustomium_layout::apply_sticky_offsets(&mut t, p);
+        t
+    };
+    // Fixed boxes do not count towards the scrollable overflow.
+    assert_eq!(at(0.0).document_size.height, 3120.0);
+    let painted = rustomium_paint::paint(&at(0.0));
+    for y in [0.0, 37.0, 300.0, 2500.0] {
+        let img = composite(painted.clone(), y);
+        // The header with its sticky child and the bottom button stay;
+        // the page's sticky box sticks at 40px once scrolled past 60px.
+        assert_eq!(img.pixel(200, 5), [255, 0, 0, 255], "at {y}");
+        assert_eq!(img.pixel(200, 20), [0, 255, 0, 255], "at {y}");
+        assert_eq!(img.pixel(30, 280), [255, 165, 0, 255], "at {y}");
+        assert_eq!(img.pixel(30, 295), WHITE, "at {y}");
+        // Fixed inside the sticky box: in place too.
+        assert_eq!(img.pixel(310, 210), [255, 255, 0, 255], "at {y}");
+        if y >= 60.0 {
+            assert_eq!(img.pixel(200, 50), [0, 0, 255, 255], "at {y}");
+        }
+        // The same as painting after the renderer applied the offset.
+        let repainted = composite(rustomium_paint::paint(&at(y)), y);
+        let diff = img.compare(&repainted, 0).expect("same size");
+        assert_eq!(diff.differing_pixels, 0, "at {y}");
+    }
+    // A list painted scrolled, drawn back at the top: still in place.
+    let img = composite(rustomium_paint::paint(&at(900.0)), 0.0);
+    assert_eq!(img.pixel(200, 5), [255, 0, 0, 255]);
+    assert_eq!(img.pixel(200, 20), [0, 255, 0, 255]);
+    assert_eq!(img.pixel(30, 280), [255, 165, 0, 255]);
+    assert_eq!(img.pixel(200, 110), [0, 0, 255, 255]);
+    // Without a scroll offset (headless screenshots) it draws as painted.
+    let plain = CpuRenderer::deterministic().render(
+        &rustomium_paint::paint(&at(900.0)),
+        400,
+        300,
+        1.0,
+        Color::WHITE,
+    );
+    assert_eq!(plain.pixel(200, 20), WHITE);
+}
+
+const WHITE: [u8; 4] = [255, 255, 255, 255];

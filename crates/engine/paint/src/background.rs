@@ -7,10 +7,11 @@
 //!   clipped to its painting area (`background-clip`, rounded by
 //!   `border-radius`). `background-clip: text` paints the background in an
 //!   isolated group masked by the glyphs of the box's text.
-//! - `background-attachment: fixed` is approximated: the positioning area is
-//!   the initial viewport at the top of the document (the page is painted
-//!   unscrolled, so this matches until the user scrolls). `local` behaves
-//!   like `scroll`.
+//! - `background-attachment: fixed`: the positioning area is the viewport
+//!   at the document scroll offset the tree is laid out for, and the image
+//!   is drawn in a `PushFixed` group (clipped by the painting area, which
+//!   scrolls with the page), so it stays in place while the browser's
+//!   compositor scrolls the page.
 //! - Gradients (CSS Images 3/4) map to gfx gradient brushes: colour stops are
 //!   fixed up (§3.5.3), transition hints and non-sRGB interpolation spaces
 //!   are approximated with extra stops, repeating gradients use the brush's
@@ -670,6 +671,44 @@ struct LayerGeometry {
 
 /// Paints one image layer.
 fn paint_layer(
+    list: &mut DisplayList,
+    layer: &ImageLayer<'_>,
+    src: &Source<'_>,
+    geo: &LayerGeometry,
+    smooth: ImageSmoothing,
+    luminance: bool,
+    images: Option<&dyn ImageProvider>,
+) {
+    if layer.attachment == BackgroundAttachment::Fixed {
+        // Fixed to the viewport (the positioning area, at the scroll
+        // offset painted at): the painting area clips it and scrolls with
+        // the page, the image is drawn over the viewport in a fixed group
+        // so it stays in place while the compositor scrolls the page.
+        if geo.clip.is_empty() {
+            return;
+        }
+        let area = geo.positioning;
+        list.push_clip(
+            geo.clip_shape
+                .clone()
+                .unwrap_or(Shape::Rect(to_grect(geo.clip))),
+        );
+        list.push_fixed(Vec2::new(area.x, area.y));
+        let inner = LayerGeometry {
+            positioning: area,
+            clip: area,
+            clip_shape: None,
+        };
+        paint_layer_tiles(list, layer, src, &inner, smooth, luminance, images);
+        list.pop();
+        list.pop();
+        return;
+    }
+    paint_layer_tiles(list, layer, src, geo, smooth, luminance, images);
+}
+
+/// Paints one image layer's tiles (see [`paint_layer`]).
+fn paint_layer_tiles(
     list: &mut DisplayList,
     layer: &ImageLayer<'_>,
     src: &Source<'_>,

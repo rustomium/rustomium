@@ -57,6 +57,7 @@ mod block;
 mod box_tree;
 mod compare;
 mod context;
+mod fixed;
 mod flex;
 mod float;
 mod fonts;
@@ -88,6 +89,7 @@ pub use box_tree::{
     PseudoElement, Replaced, ReplacedKind, TextDecoration, WidgetSize,
 };
 pub use compare::first_difference;
+pub use fixed::apply_fixed_offsets;
 pub use fonts::text_style;
 pub use fragment::{
     AbsposSlot, BoxFragment, BoxFragmentKind, CollapsedBorderSegment, Fragment, FragmentList,
@@ -302,7 +304,8 @@ fn layout_with_context(ctx: &mut LayoutContext<'_>, dom: &Dom, viewport: Size) -
     }
     transform::assign(&mut vp);
     let mut extent = (viewport.width, viewport.height);
-    for c in &vp.children {
+    // Fixed boxes placed in the viewport do not scroll.
+    for c in vp.children.iter().filter(|c| !fixed::is_viewport_fixed(c)) {
         scroll_extent(c, Point::ZERO, &transform::IDENTITY, &mut extent, 0);
     }
     let mut tree = FragmentTree {
@@ -312,6 +315,7 @@ fn layout_with_context(ctx: &mut LayoutContext<'_>, dom: &Dom, viewport: Size) -
         canvas_background,
         legend_gaps: std::mem::take(&mut ctx.legend_gaps),
         top_layer: dom.top_layer(),
+        fixed_scroll: Point::ZERO,
     };
     // Sticky boxes for the unscrolled document (the scrollable overflow
     // counts them at their in-flow positions).
@@ -324,7 +328,12 @@ fn layout_with_context(ctx: &mut LayoutContext<'_>, dom: &Dom, viewport: Size) -
 pub fn refresh_document_size(tree: &mut FragmentTree) {
     let viewport = tree.viewport;
     let mut extent = (viewport.width, viewport.height);
-    for c in &tree.root.children {
+    for c in tree
+        .root
+        .children
+        .iter()
+        .filter(|c| !fixed::is_viewport_fixed(c))
+    {
         scroll_extent(c, Point::ZERO, &transform::IDENTITY, &mut extent, 0);
     }
     tree.document_size = Size::new(extent.0, extent.1);
