@@ -26,7 +26,13 @@ fn kernel(x: f64, cutoff: f64, half: f64) -> f64 {
 pub fn to_rate(data: &AudioData, rate: f32) -> AudioData {
     let from = f64::from(data.sample_rate);
     let to = f64::from(rate);
-    if data.length() == 0 || !(from > 0.0) || !(to > 0.0) || (from - to).abs() < 1e-6 {
+    if data.length() == 0
+        || from.is_nan()
+        || from <= 0.0
+        || to.is_nan()
+        || to <= 0.0
+        || (from - to).abs() < 1e-6
+    {
         return AudioData {
             channels: data.channels.clone(),
             sample_rate: rate,
