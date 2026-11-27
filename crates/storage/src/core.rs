@@ -92,6 +92,9 @@ impl Config {
 
 struct Client {
     lock: Option<SiteLock>,
+    /// The top-level site of an out-of-process iframe's renderer: all its
+    /// origins are partitioned by it.
+    top_level: Option<SiteLock>,
     session: u64,
     sink: Sink,
 }
@@ -241,10 +244,21 @@ impl Core {
             id,
             Client {
                 lock,
+                top_level: None,
                 session,
                 sink,
             },
         );
+    }
+
+    /// Marks `client` as the renderer of an out-of-process iframe embedded
+    /// under the top-level site `top` (D-26): the origins it names, even
+    /// those of its own site, get keys partitioned by `top` — the keys the
+    /// same frame got while it ran inside its embedder's renderer.
+    pub fn set_top_level(&mut self, client: u64, top: SiteLock) {
+        if let Some(c) = self.clients.get_mut(&client) {
+            c.top_level = (c.lock.as_ref() != Some(&top)).then_some(top);
+        }
     }
 
     /// Forgets a client: aborts its transactions, closes its connections,
@@ -300,13 +314,24 @@ impl Core {
         if origin == "null" || !tuple_origin(origin) {
             return Ok(None);
         }
-        Ok(match &c.lock {
+        Ok(Self::key_for(c, origin))
+    }
+
+    /// The storage key of `origin` for client `c` (see
+    /// [`Core::check_origin`]).
+    fn key_for(c: &Client, origin: &str) -> Option<String> {
+        // An out-of-process iframe: everything under the top-level site.
+        if let (Some(lock), Some(SiteLock::Site(top))) = (&c.lock, &c.top_level) {
+            return matches!(lock, SiteLock::Site(_))
+                .then(|| format!("{origin}{PARTITION_SEP}{top}"));
+        }
+        match &c.lock {
             None => Some(origin.to_owned()),
             Some(lock) if lock.allows_origin(origin) => Some(origin.to_owned()),
             Some(SiteLock::Site(site)) => Some(format!("{origin}{PARTITION_SEP}{site}")),
             // `file:` and opaque documents have no site to partition by.
             Some(_) => None,
-        })
+        }
     }
 
     fn is_browser(&self, client: u64) -> bool {
@@ -622,7 +647,15 @@ impl Core {
         };
         for (id, c) in &self.clients {
             let same_session = area == Area::Local || c.session == session;
-            let in_lock = c.lock.as_ref().is_none_or(|l| l.allows_origin(&origin));
+            let in_lock = match (&c.lock, &c.top_level) {
+                (None, _) => true,
+                (Some(l), None) => l.allows_origin(&origin),
+                // Frame renderers: other clients of the same partition.
+                (Some(_), Some(_)) => {
+                    let (o, _) = split_key(&origin);
+                    Self::key_for(c, o).as_deref() == Some(origin.as_str())
+                }
+            };
             // The changing client gets it too (other documents it hosts).
             if same_session && in_lock && (c.lock.is_some() || *id == client) {
                 (c.sink)(event.clone());
@@ -1581,6 +1614,52 @@ mod tests {
                 source: 0,
             },
         )
+    }
+
+    /// An out-of-process iframe (a renderer locked to the frame's own site,
+    /// embedded under another top-level site) gets the same partitioned key
+    /// as the frame got inside its embedder's renderer, never the site's
+    /// first-party data (D-26).
+    #[test]
+    fn out_of_process_frames_are_partitioned_by_the_top_level_site() {
+        let mut core = Core::new(Config::new(None));
+        let cdn = Some(SiteLock::Site("https://cdn.test".into()));
+        client(
+            &mut core,
+            1,
+            Some(SiteLock::Site("https://example.com".into())),
+        );
+        client(&mut core, 2, cdn.clone());
+        client(&mut core, 3, cdn);
+        core.set_top_level(3, SiteLock::Site("https://example.com".into()));
+        let third = "https://cdn.test";
+        let set = |k: &str, v: &str| StorageOp::Set(k.into(), v.into());
+        let get = || StorageOp::Get("k".into());
+        assert_eq!(
+            local(&mut core, 2, third, set("k", "first")).unwrap(),
+            Reply::Ok
+        );
+        // The in-process frame of cdn.test inside example.com.
+        assert_eq!(
+            local(&mut core, 1, third, set("k", "under-example")).unwrap(),
+            Reply::Ok
+        );
+        // The out-of-process frame sees the partition, not first-party data.
+        assert_eq!(
+            local(&mut core, 3, third, get()).unwrap(),
+            Reply::Value(Some("under-example".into()))
+        );
+        assert_eq!(
+            local(&mut core, 2, third, get()).unwrap(),
+            Reply::Value(Some("first".into()))
+        );
+        // It never reaches the embedder's first-party data either.
+        let top = "https://example.com";
+        assert_eq!(
+            local(&mut core, 1, top, set("k", "top")).unwrap(),
+            Reply::Ok
+        );
+        assert_eq!(local(&mut core, 3, top, get()).unwrap(), Reply::Value(None));
     }
 
     /// A cross-site iframe in a locked renderer (iframes run in their

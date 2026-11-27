@@ -658,7 +658,7 @@ mod connection {
     pub(crate) async fn run(
         ctx: &FetchContext,
         request: WebSocketRequest,
-        lock: Option<&SiteLock>,
+        lock: Option<&crate::site_lock::BoundLock>,
         inputs: Inputs,
         emit: &mut (dyn FnMut(Event) -> bool + Send),
     ) -> Ended {
@@ -848,14 +848,15 @@ mod connection {
     async fn handshake(
         ctx: &FetchContext,
         request: &WebSocketRequest,
-        lock: Option<&SiteLock>,
+        lock: Option<&crate::site_lock::BoundLock>,
         commands: &mut mpsc::UnboundedReceiver<Command>,
         emit: &mut (dyn FnMut(Event) -> bool + Send),
     ) -> Result<Io, Ended> {
         let url = http_url_for(&request.url).map_err(Ended::failed)?;
         // Mixed content: a renderer locked to an https: site cannot open ws:.
         if url.scheme() == "http"
-            && lock.is_some_and(|l| matches!(l, SiteLock::Site(s) if s.starts_with("https://")))
+            && lock
+                .is_some_and(|l| matches!(&l.lock, SiteLock::Site(s) if s.starts_with("https://")))
         {
             return Err(Ended::failed(
                 "an insecure WebSocket connection may not be initiated from a page loaded over HTTPS",

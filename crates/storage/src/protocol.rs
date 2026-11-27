@@ -672,6 +672,10 @@ pub enum ToStorage {
         connection: ConnectionId,
         /// The renderer's site lock.
         lock: SiteLock,
+        /// The tab's top-level site when the renderer runs an
+        /// out-of-process iframe of another site (D-26): every origin it
+        /// names is keyed by this site (third-party storage partitioning).
+        top_level: Option<SiteLock>,
         /// Session storage namespace.
         session: u64,
         /// The service's end of the link.
@@ -957,7 +961,11 @@ impl Validate for Post {
 impl Validate for ToStorage {
     fn validate(&self) -> Result<(), ValidationError> {
         match self {
-            ToStorage::Connect { lock, .. } => lock.validate(),
+            ToStorage::Connect {
+                lock, top_level, ..
+            } => lock
+                .validate()
+                .and_then(|()| top_level.as_ref().map_or(Ok(()), SiteLock::validate)),
             ToStorage::Call { call, .. } => call.validate(),
             ToStorage::Post(p) => p.validate(),
             ToStorage::Configure { .. } | ToStorage::Shutdown => Ok(()),

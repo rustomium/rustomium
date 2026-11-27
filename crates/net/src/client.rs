@@ -35,7 +35,7 @@ use crate::protocol::{
     SchemeRequestId, SchemeResponse, ToNetwork,
 };
 use crate::service::network_service_main;
-use crate::site_lock::SiteLock;
+use crate::site_lock::{BoundLock, SiteLock};
 
 /// One step of a running fetch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -872,10 +872,23 @@ impl NetClient {
     /// its link, to be moved into a renderer process (always an OS link).
     /// Only clients created by [`NetClient::launch`] can open connections.
     pub fn connect_link(&self, lock: SiteLock) -> io::Result<(ConnectionId, LinkEnd)> {
+        self.connect_link_with(BoundLock::top(lock), true)
+    }
+
+    /// [`NetClient::connect_link`] for a renderer bound to `lock` *and* the
+    /// tab's top-level site (an out-of-process iframe, see
+    /// [`BoundLock`]).
+    pub fn connect_link_bound(&self, lock: BoundLock) -> io::Result<(ConnectionId, LinkEnd)> {
         self.connect_link_with(lock, true)
     }
 
-    fn connect_link_with(&self, lock: SiteLock, os: bool) -> io::Result<(ConnectionId, LinkEnd)> {
+    /// [`NetClient::connect`] for a [`BoundLock`].
+    pub fn connect_bound(&self, lock: BoundLock) -> io::Result<(ConnectionId, NetClient)> {
+        let (id, end) = self.connect_link_with(lock, false)?;
+        Ok((id, NetClient::from_endpoint(end.into_endpoint()?)?))
+    }
+
+    fn connect_link_with(&self, lock: BoundLock, os: bool) -> io::Result<(ConnectionId, LinkEnd)> {
         let transferer = self.inner.transferer.as_ref().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -901,7 +914,8 @@ impl NetClient {
             .sender
             .send(ToNetwork::Connect {
                 connection,
-                lock,
+                lock: lock.lock,
+                top_level: lock.top_level,
                 link,
             })
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "network service gone"))?;
@@ -911,7 +925,7 @@ impl NetClient {
     /// Opens a new connection bound to `lock` and returns a client for it
     /// in this process (single-process renderers, tests).
     pub fn connect(&self, lock: SiteLock) -> io::Result<(ConnectionId, NetClient)> {
-        let (id, end) = self.connect_link_with(lock, false)?;
+        let (id, end) = self.connect_link_with(BoundLock::top(lock), false)?;
         Ok((id, NetClient::from_endpoint(end.into_endpoint()?)?))
     }
 

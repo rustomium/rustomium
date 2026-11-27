@@ -336,6 +336,17 @@ pub enum DisplayItem {
         /// Sampling.
         smoothing: ImageSmoothing,
     },
+    /// An out-of-process iframe's content box (docs/design-oopif.md §7):
+    /// draws nothing itself. The browser replaces it with the newest
+    /// display list of the frame's renderer (`frame` is the frame's window
+    /// id, allocated by the renderer that painted the item) before the
+    /// list reaches the compositor.
+    RemoteFrame {
+        /// The frame's window id.
+        frame: u64,
+        /// The iframe's content box.
+        rect: Rect,
+    },
     /// An image tiled over `area`: one copy is scaled into `tile`, and
     /// copies repeat from there (CSS background tiling). Along an axis where
     /// `area` lies within `tile` the image is not repeated, so its edge
@@ -623,6 +634,31 @@ impl DisplayList {
             natural,
             smoothing,
         });
+    }
+
+    /// Marks an out-of-process iframe's content box (see
+    /// [`DisplayItem::RemoteFrame`]).
+    pub fn remote_frame(&mut self, frame: u64, rect: Rect) {
+        self.push(DisplayItem::RemoteFrame { frame, rect });
+    }
+
+    /// The window ids of the [`DisplayItem::RemoteFrame`] items, nested
+    /// lists included, each once, in painting order.
+    pub fn remote_frames(&self) -> Vec<u64> {
+        fn walk(list: &DisplayList, out: &mut Vec<u64>, nesting: usize) {
+            for item in &list.items {
+                match item {
+                    DisplayItem::RemoteFrame { frame, .. } if !out.contains(frame) => {
+                        out.push(*frame);
+                    }
+                    DisplayItem::List(l) if nesting < 16 => walk(l, out, nesting + 1),
+                    _ => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, &mut out, 0);
+        out
     }
 
     /// Tiles an image over `area` (see [`DisplayItem::TiledImage`]).

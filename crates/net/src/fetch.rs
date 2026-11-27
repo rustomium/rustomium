@@ -44,7 +44,7 @@ use crate::protocol::{CredentialsMode, RedirectMode};
 use crate::protocol::{
     Destination, FetchRequest, MAX_CHUNK, RequestMode, ResponseHead, ResponseType,
 };
-use crate::site_lock::SiteLock;
+use crate::site_lock::BoundLock;
 use crate::{data_url, file};
 
 /// Maximum number of redirects. <https://fetch.spec.whatwg.org/#http-redirect-fetch> step 9.
@@ -143,7 +143,7 @@ pub(crate) fn emit_basic(
 pub(crate) async fn fetch(
     ctx: &FetchContext,
     request: FetchRequest,
-    lock: Option<&SiteLock>,
+    lock: Option<&BoundLock>,
     emit: &mut Emit<'_>,
 ) -> Result<(), NetError> {
     let url = Url::parse(&request.url).map_err(|_| NetError::InvalidUrl(request.url.clone()))?;
@@ -177,7 +177,7 @@ async fn fetch_url(
     ctx: &FetchContext,
     request: FetchRequest,
     url: Url,
-    lock: Option<&SiteLock>,
+    lock: Option<&BoundLock>,
     emit: &mut Emit<'_>,
 ) -> Result<(), NetError> {
     // https://fetch.spec.whatwg.org/#main-fetch step 12: data: URLs are
@@ -218,7 +218,7 @@ async fn http_fetch(
     _ctx: &FetchContext,
     _request: FetchRequest,
     url: Url,
-    _lock: Option<&SiteLock>,
+    _lock: Option<&BoundLock>,
     _emit: &mut Emit<'_>,
 ) -> Result<(), NetError> {
     Err(NetError::UnsupportedScheme(format!(
@@ -233,7 +233,7 @@ async fn http_fetch(
 ///
 /// On a renderer connection only first-party URLs (the locked site) get
 /// cookies: third-party cookies are blocked (NET-004).
-fn credentials_apply(request: &FetchRequest, url: &Url, lock: Option<&SiteLock>) -> bool {
+fn credentials_apply(request: &FetchRequest, url: &Url, lock: Option<&BoundLock>) -> bool {
     if lock.is_some_and(|l| !l.allows_cookies_for(url)) {
         return false;
     }
@@ -272,7 +272,7 @@ fn build_request(
     request: &FetchRequest,
     url: &Url,
     cors_origin: Option<&str>,
-    lock: Option<&SiteLock>,
+    lock: Option<&BoundLock>,
     authorization: Option<&str>,
 ) -> Result<http::Request<Full<Bytes>>, NetError> {
     let invalid = |e: &dyn std::fmt::Display| NetError::InvalidRequest(e.to_string());
@@ -480,7 +480,7 @@ async fn http_fetch(
     ctx: &FetchContext,
     mut request: FetchRequest,
     url: Url,
-    lock: Option<&SiteLock>,
+    lock: Option<&BoundLock>,
     emit: &mut Emit<'_>,
 ) -> Result<(), NetError> {
     let client = ctx.client.as_ref().map_err(Clone::clone)?;

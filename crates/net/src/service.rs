@@ -28,7 +28,6 @@ use crate::protocol::{
     ConnectionId, ConnectionTraffic, FromNetwork, MAX_OBSERVED_BODY, MAX_OBSERVED_REQUEST_BODY,
     Observation, ObservedConnection, RequestId, ToNetwork, TrafficReport,
 };
-use crate::site_lock::SiteLock;
 
 type Tasks = Arc<Mutex<HashMap<RequestId, AbortHandle>>>;
 /// The connections whose requests are reported (DevTools).
@@ -208,7 +207,7 @@ struct Connection {
     flows: Flows,
     sockets: Sockets,
     sender: Sender<FromNetwork>,
-    lock: Option<SiteLock>,
+    lock: Option<crate::site_lock::BoundLock>,
     /// Cookie snapshots are on (shared by all connections).
     cookies_enabled: Arc<std::sync::atomic::AtomicBool>,
     /// Bytes moved by every connection (shared) and by this one.
@@ -315,11 +314,13 @@ impl Connection {
         if let ToNetwork::Connect {
             connection,
             lock,
+            top_level,
             link,
         } = msg
         {
-            if lock.validate().is_ok() {
-                self.open_connection(connection, lock, link, all_tasks);
+            let bound = crate::site_lock::BoundLock { lock, top_level };
+            if bound.validate().is_ok() {
+                self.open_connection(connection, bound, link, all_tasks);
             }
             return true;
         }
@@ -329,7 +330,7 @@ impl Connection {
     fn open_connection(
         &self,
         connection: ConnectionId,
-        lock: SiteLock,
+        lock: crate::site_lock::BoundLock,
         link: rustomium_ipc::os::TransferToken,
         all_tasks: &Arc<Mutex<Vec<Tasks>>>,
     ) {
@@ -785,7 +786,8 @@ impl Connection {
             match &request.origin {
                 Some(origin) if !lock.allows_origin(origin) => {
                     let violation = format!(
-                        "claimed origin {origin} is outside the renderer's site lock {lock}"
+                        "claimed origin {origin} is outside the renderer's site lock {}",
+                        lock.lock
                     );
                     self.websocket_closed(id, violation.clone());
                     return Next::Violation(violation);

@@ -377,6 +377,10 @@ pub enum ToNetwork {
         connection: ConnectionId,
         /// The renderer's site lock.
         lock: SiteLock,
+        /// The tab's top-level site, when the renderer runs an
+        /// out-of-process iframe of another site (D-26): its cookies are
+        /// blocked and its cache entries partitioned by this site.
+        top_level: Option<SiteLock>,
         /// The service's end of the new link.
         link: rustomium_ipc::os::TransferToken,
     },
@@ -989,7 +993,11 @@ impl Validate for ToNetwork {
         match self {
             ToNetwork::Configure(config) => config.validate(),
             ToNetwork::Fetch { request, .. } => request.validate(),
-            ToNetwork::Connect { lock, .. } => lock.validate(),
+            ToNetwork::Connect {
+                lock, top_level, ..
+            } => lock
+                .validate()
+                .and_then(|()| top_level.as_ref().map_or(Ok(()), SiteLock::validate)),
             ToNetwork::Credit { bytes, .. } => check(*bytes <= MAX_CREDIT, "credit too large"),
             ToNetwork::Cancel { .. }
             | ToNetwork::Trace(_)
