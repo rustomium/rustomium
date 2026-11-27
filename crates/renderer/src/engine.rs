@@ -1062,7 +1062,7 @@ impl Engine {
     }
 
     /// Lays out this document and syncs its frame engines, recursively.
-    fn sync_frame_engines(&mut self, dom: &Dom, document: NodeId, depth: u32) {
+    pub(crate) fn sync_frame_engines(&mut self, dom: &Dom, document: NodeId, depth: u32) {
         if depth > 16 {
             return;
         }
@@ -1242,7 +1242,7 @@ impl Engine {
         crate::frames::frame_boxes(tree, &[frame]).remove(&frame)
     }
 
-    fn contains_document(&self, doc: NodeId) -> bool {
+    pub(crate) fn contains_document(&self, doc: NodeId) -> bool {
         self.children
             .values()
             .any(|c| c.document == doc || c.engine.contains_document(doc))

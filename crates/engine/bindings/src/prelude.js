@@ -1671,112 +1671,415 @@
     }
   });
 
-  // IntersectionObserver / ResizeObserver approximations (API-008 is P3):
-  // they compute entries from the current layout when observation starts
-  // and after scrolling / resizing, without a rendering-steps integration.
-  const intersectionObservers = new Set();
-  class IntersectionObserverEntry {
-    constructor(token, init) { if (token !== TOKEN) illegal(); Object.assign(this, init); }
+  // IntersectionObserver and ResizeObserver
+  // (https://w3c.github.io/IntersectionObserver/,
+  // https://drafts.csswg.org/resize-observer/). The embedder runs the
+  // observation steps in "update the rendering" (observers.rs): `resize`
+  // after style and layout, `intersection` after the frame's layout; the
+  // geometry comes from its layout (`N.intersections`, `N.boxSizes`).
+  // Observers register with `N.observerTargets`, which holds them weakly:
+  // the targets keep their observers alive.
+  const reportCallbackError = G.reportError;
+  const ioState = (o) => {
+    const s = o !== null && typeof o === 'object' ? hidden.get(o) : undefined;
+    if (!s || s.kind !== 'io') throw new TypeError('Illegal invocation');
+    return s;
+  };
+  const roState = (o) => {
+    const s = o !== null && typeof o === 'object' ? hidden.get(o) : undefined;
+    if (!s || s.kind !== 'ro') throw new TypeError('Illegal invocation');
+    return s;
+  };
+  // Nodes of any window (targets and roots may be in other frames).
+  const nodeTypeOf = Object.getOwnPropertyDescriptor(G.Node.prototype, 'nodeType').get;
+  const nodeType = (v) => {
+    if (v === null || typeof v !== 'object') return 0;
+    try { return nodeTypeOf.call(v); } catch (e) { return 0; }
+  };
+  const isElement = (v) => nodeType(v) === 1;
+  const isDocument = (v) => nodeType(v) === 9;
+  // Absolute length units in CSS px (rounded down, as in browsers).
+  const UNITS = { px: 1, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6, in: 96, pt: 4 / 3, pc: 16 };
+  // "Parse a root margin": 1 to 4 lengths in px or percentages.
+  function parseMargin(text, what) {
+    const tokens = String(text).trim().split(/\s+/).filter((t) => t !== '');
+    if (tokens.length > 4) throw domError(`Failed to construct 'IntersectionObserver': Extra text found at the end of ${what}.`, 'SyntaxError');
+    const sides = tokens.map((t) => {
+      const m = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(px|cm|mm|q|in|pt|pc|%)?$/i.exec(t);
+      if (!m || (!m[2] && +m[1] !== 0)) throw domError(`Failed to construct 'IntersectionObserver': ${what} must be specified in pixels or percent.`, 'SyntaxError');
+      const unit = (m[2] || 'px').toLowerCase();
+      if (unit === '%') return [+m[1], true];
+      if (unit === 'px') return [+m[1], false];
+      return [Math.trunc(+m[1] * UNITS[unit]), false];
+    });
+    if (sides.length === 0) sides.push([0, false]);
+    while (sides.length < 4) sides.push(sides[sides.length === 3 ? 1 : sides.length === 2 ? 0 : 0]);
+    // top, right, bottom, left
+    return sides;
   }
+  const marginText = (m) => m.map(([v, p]) => (p ? `${v}%` : `${v}px`)).join(' ');
+  const marginFlat = (m) => m.flatMap(([v, p]) => [v, p]);
+
+  class IntersectionObserverEntry {
+    constructor(init) {
+      if (init === null || typeof init !== 'object') throw new TypeError("Failed to construct 'IntersectionObserverEntry': 1 argument required, but only 0 present.");
+      const rect = (r) => (r == null ? null : r instanceof DOMRectReadOnly ? r : DOMRectReadOnly.fromRect(r));
+      hidden.set(this, {
+        time: +init.time || 0,
+        rootBounds: rect(init.rootBounds),
+        boundingClientRect: rect(init.boundingClientRect) || new DOMRectReadOnly(),
+        intersectionRect: rect(init.intersectionRect) || new DOMRectReadOnly(),
+        isIntersecting: !!init.isIntersecting,
+        isVisible: !!init.isVisible,
+        intersectionRatio: +init.intersectionRatio || 0,
+        target: init.target,
+      });
+    }
+  }
+  for (const name of ['time', 'rootBounds', 'boundingClientRect', 'intersectionRect', 'isIntersecting', 'isVisible', 'intersectionRatio', 'target']) {
+    getter(IntersectionObserverEntry.prototype, name, function () {
+      const s = hidden.get(this);
+      if (!s || !('intersectionRatio' in s)) throw new TypeError('Illegal invocation');
+      return s[name];
+    });
+  }
+  def(IntersectionObserverEntry.prototype, Symbol.toStringTag, { value: 'IntersectionObserverEntry', enumerable: false });
+
   class IntersectionObserver {
     constructor(callback, options = {}) {
       if (typeof callback !== 'function') throw new TypeError("Failed to construct 'IntersectionObserver': The callback provided as parameter 1 is not a function.");
-      const t = options.threshold;
-      hidden.set(this, { callback, targets: new Map(), root: options.root || null,
-        rootMargin: options.rootMargin || '0px', thresholds: Array.isArray(t) ? t : [t || 0], scheduled: false });
-    }
-    get root() { return hidden.get(this).root; }
-    get rootMargin() { return hidden.get(this).rootMargin; }
-    get thresholds() { return hidden.get(this).thresholds; }
-    observe(el) {
-      const st = hidden.get(this);
-      if (!st.targets.has(el)) st.targets.set(el, undefined);
-      intersectionObservers.add(this);
-      scheduleIntersections(this);
-    }
-    unobserve(el) { hidden.get(this).targets.delete(el); }
-    disconnect() { hidden.get(this).targets.clear(); intersectionObservers.delete(this); }
-    takeRecords() { return []; }
-  }
-  function scheduleIntersections(obs) {
-    const st = hidden.get(obs);
-    if (st.scheduled) return;
-    st.scheduled = true;
-    setTimeout(() => {
-      st.scheduled = false;
-      const entries = [];
-      const vp = N.viewport();
-      const rootRect = new DOMRectReadOnly(0, 0, vp[0], vp[1]);
-      for (const [el, last] of st.targets) {
-        const r = el.getBoundingClientRect();
-        const ix = Math.max(0, Math.min(r.right, vp[0]) - Math.max(r.left, 0));
-        const iy = Math.max(0, Math.min(r.bottom, vp[1]) - Math.max(r.top, 0));
-        const area = r.width * r.height;
-        const ratio = area > 0 ? (ix * iy) / area : (el.isConnected && ix >= 0 && r.top < vp[1] && r.bottom >= 0 && r.left < vp[0] && r.right >= 0 ? 1 : 0);
-        const isIntersecting = ratio > 0 || (area === 0 && ratio === 1);
-        if (last === isIntersecting) continue;
-        st.targets.set(el, isIntersecting);
-        entries.push(new IntersectionObserverEntry(TOKEN, {
-          target: el, time: performance.now(), rootBounds: rootRect, boundingClientRect: r,
-          intersectionRect: new DOMRectReadOnly(Math.max(r.left, 0), Math.max(r.top, 0), ix, iy),
-          intersectionRatio: ratio, isIntersecting, isVisible: isIntersecting,
-        }));
+      if (options === null || typeof options !== 'object') options = {};
+      let root = options.root;
+      if (root === undefined) root = null;
+      if (root !== null && !isElement(root) && !isDocument(root)) throw new TypeError("Failed to construct 'IntersectionObserver': Failed to read the 'root' property from 'IntersectionObserverInit': The provided value is not of type '(Document or Element)'.");
+      const rootMargin = parseMargin(options.rootMargin === undefined ? '0px' : options.rootMargin, 'rootMargin');
+      const scrollMargin = parseMargin(options.scrollMargin === undefined ? '0px' : options.scrollMargin, 'scrollMargin');
+      let t = options.threshold === undefined ? [0] : options.threshold;
+      t = (t !== null && typeof t === 'object' && typeof t[Symbol.iterator] === 'function') ? Array.from(t, Number) : [Number(t)];
+      for (const v of t) {
+        if (!Number.isFinite(v)) throw new TypeError("Failed to construct 'IntersectionObserver': The provided double value is non-finite.");
+        if (!(v >= 0 && v <= 1)) throw new RangeError("Failed to construct 'IntersectionObserver': Threshold values must be numbers between 0 and 1");
       }
-      if (entries.length) st.callback.call(obs, entries, obs);
-    }, 0);
+      t.sort((a, b) => a - b);
+      if (t.length === 0) t.push(0);
+      const delay = Math.max(0, Math.floor(Number(options.delay) || 0));
+      const trackVisibility = !!options.trackVisibility;
+      if (trackVisibility && delay < 100) throw domError("Failed to construct 'IntersectionObserver': To enable the 'trackVisibility' option, you must also use a 'delay' option with a value of at least 100. Visibility is more expensive to compute than the basic intersection; enabling this option may negatively affect your page's performance. Please make sure you *really* need visibility tracking before enabling the 'trackVisibility' option.", 'NotSupportedError');
+      hidden.set(this, {
+        kind: 'io', callback, root, rootMargin, scrollMargin, thresholds: Object.freeze(t),
+        delay, trackVisibility,
+        // target -> [previousThresholdIndex, previousIsIntersecting]
+        targets: new Map(), queue: [],
+      });
+      N.observerTargets(this, 0, []);
+    }
+    get root() { return ioState(this).root; }
+    get rootMargin() { return marginText(ioState(this).rootMargin); }
+    get scrollMargin() { return marginText(ioState(this).scrollMargin); }
+    get thresholds() { return ioState(this).thresholds; }
+    get delay() { return ioState(this).delay; }
+    get trackVisibility() { return ioState(this).trackVisibility; }
+    observe(target) {
+      const s = ioState(this);
+      if (!isElement(target)) throw new TypeError("Failed to execute 'observe' on 'IntersectionObserver': parameter 1 is not of type 'Element'.");
+      if (s.targets.has(target)) return;
+      s.targets.set(target, [-1, false]);
+      N.observerTargets(this, 0, [...s.targets.keys()]);
+    }
+    unobserve(target) {
+      const s = ioState(this);
+      if (!isElement(target)) throw new TypeError("Failed to execute 'unobserve' on 'IntersectionObserver': parameter 1 is not of type 'Element'.");
+      if (s.targets.delete(target)) N.observerTargets(this, 0, [...s.targets.keys()]);
+    }
+    disconnect() {
+      const s = ioState(this);
+      s.targets.clear();
+      N.observerTargets(this, 0, []);
+    }
+    takeRecords() {
+      const s = ioState(this);
+      const q = s.queue;
+      s.queue = [];
+      return q;
+    }
   }
+  def(IntersectionObserver.prototype, Symbol.toStringTag, { value: 'IntersectionObserver', enumerable: false });
   global('IntersectionObserver', IntersectionObserver);
   global('IntersectionObserverEntry', IntersectionObserverEntry);
-  const resizeObservers = new Set();
+
+  const rectAt = (a, i) => new DOMRectReadOnly(a[i], a[i + 1], a[i + 2], a[i + 3]);
+  let ioTaskQueued = false;
+  // "Notify intersection observers" (a task on the IO task source).
+  function notifyIntersectionObservers() {
+    ioTaskQueued = false;
+    for (const o of N.observers(0)) {
+      const s = hidden.get(o);
+      if (!s || s.queue.length === 0) continue;
+      const q = s.queue;
+      s.queue = [];
+      try {
+        s.callback.call(o, q, o);
+      } catch (e) {
+        reportCallbackError.call(G, e);
+      }
+      N.microtasks();
+    }
+  }
+  // "Run the update intersection observations steps".
+  function updateIntersections() {
+    const time = performance.now();
+    let queued = false;
+    for (const o of N.observers(0)) {
+      const s = hidden.get(o);
+      if (!s || s.targets.size === 0) continue;
+      const targets = [...s.targets.keys()];
+      const geometry = N.intersections(s.root, marginFlat(s.rootMargin), marginFlat(s.scrollMargin), targets);
+      for (let i = 0; i < targets.length; i++) {
+        const target = targets[i];
+        const prev = s.targets.get(target);
+        if (!prev) continue;
+        // With the implicit root, targets in documents without a browsing
+        // context are not observed (no initial notification either).
+        if (s.root === null && !(target.ownerDocument && target.ownerDocument.defaultView)) continue;
+        const g = geometry[i];
+        const intersects = g[4] === 1;
+        const targetArea = g[2] * g[3];
+        const intersectionArea = intersects ? g[7] * g[8] : 0;
+        let ratio;
+        if (targetArea > 0) ratio = Math.min(1, intersectionArea / targetArea);
+        else ratio = intersects ? 1 : 0;
+        const th = s.thresholds;
+        let thresholdIndex = 0;
+        if (intersects) {
+          thresholdIndex = th.length;
+          for (let k = 0; k < th.length; k++) {
+            if (th[k] > ratio) { thresholdIndex = k; break; }
+          }
+        }
+        // As in browsers, a target is intersecting once it crossed the
+        // lowest threshold (an edge-adjacent target meets `threshold: 0`).
+        const isIntersecting = thresholdIndex > 0;
+        if (thresholdIndex === prev[0] && isIntersecting === prev[1]) continue;
+        prev[0] = thresholdIndex;
+        prev[1] = isIntersecting;
+        const entry = Object.create(IntersectionObserverEntry.prototype);
+        hidden.set(entry, {
+          time,
+          rootBounds: g[9] === 1 ? rectAt(g, 10) : null,
+          boundingClientRect: rectAt(g, 0),
+          intersectionRect: intersects ? rectAt(g, 5) : new DOMRectReadOnly(),
+          isIntersecting,
+          isVisible: s.trackVisibility && isIntersecting,
+          intersectionRatio: ratio,
+          target,
+        });
+        s.queue.push(entry);
+        queued = true;
+      }
+    }
+    if (queued && !ioTaskQueued) {
+      ioTaskQueued = true;
+      N.queueTask(notifyIntersectionObservers);
+    }
+  }
+
+  class ResizeObserverSize {
+    constructor(token, inline, block) {
+      if (token !== TOKEN) illegal();
+      hidden.set(this, [inline, block]);
+    }
+    get inlineSize() { return hidden.get(this)[0]; }
+    get blockSize() { return hidden.get(this)[1]; }
+  }
+  def(ResizeObserverSize.prototype, Symbol.toStringTag, { value: 'ResizeObserverSize', enumerable: false });
+  class ResizeObserverEntry {
+    constructor(token, init) {
+      if (token !== TOKEN) illegal();
+      hidden.set(this, init);
+    }
+  }
+  for (const name of ['target', 'contentRect', 'borderBoxSize', 'contentBoxSize', 'devicePixelContentBoxSize']) {
+    getter(ResizeObserverEntry.prototype, name, function () {
+      const s = hidden.get(this);
+      if (!s || !('contentRect' in s)) throw new TypeError('Illegal invocation');
+      return s[name];
+    });
+  }
+  def(ResizeObserverEntry.prototype, Symbol.toStringTag, { value: 'ResizeObserverEntry', enumerable: false });
+  const BOXES = ['content-box', 'border-box', 'device-pixel-content-box'];
   class ResizeObserver {
     constructor(callback) {
       if (typeof callback !== 'function') throw new TypeError("Failed to construct 'ResizeObserver': The callback provided as parameter 1 is not a function.");
-      hidden.set(this, { callback, targets: new Map(), scheduled: false });
+      // targets: target -> { box, last: [inline, block] }
+      hidden.set(this, { kind: 'ro', callback, targets: new Map(), active: [], skipped: false });
+      N.observerTargets(this, 1, []);
     }
-    observe(el) {
-      hidden.get(this).targets.set(el, null);
-      resizeObservers.add(this);
-      scheduleResize(this);
-    }
-    unobserve(el) { hidden.get(this).targets.delete(el); }
-    disconnect() { hidden.get(this).targets.clear(); resizeObservers.delete(this); }
-  }
-  function scheduleResize(obs) {
-    const st = hidden.get(obs);
-    if (st.scheduled) return;
-    st.scheduled = true;
-    requestAnimationFrame(() => {
-      st.scheduled = false;
-      const entries = [];
-      for (const [el, last] of st.targets) {
-        const m = N.metrics(el, 'ResizeObserver');
-        const w = m && m.padding ? m.padding[2] : 0, h = m && m.padding ? m.padding[3] : 0;
-        if (last && last[0] === w && last[1] === h) continue;
-        st.targets.set(el, [w, h]);
-        const size = [{ inlineSize: w, blockSize: h }];
-        entries.push({ target: el, contentRect: new DOMRectReadOnly(0, 0, w, h), contentBoxSize: size, borderBoxSize: size, devicePixelContentBoxSize: size });
+    observe(target, options) {
+      const s = roState(this);
+      if (!isElement(target)) throw new TypeError("Failed to execute 'observe' on 'ResizeObserver': parameter 1 is not of type 'Element'.");
+      let box = 'content-box';
+      if (options !== undefined && options !== null) {
+        if (typeof options !== 'object') throw new TypeError("Failed to execute 'observe' on 'ResizeObserver': The provided value is not of type 'ResizeObserverOptions'.");
+        if (options.box !== undefined) {
+          box = String(options.box);
+          if (!BOXES.includes(box)) throw new TypeError(`Failed to execute 'observe' on 'ResizeObserver': Failed to read the 'box' property from 'ResizeObserverOptions': The provided value '${box}' is not a valid enum value of type ResizeObserverBoxOptions.`);
+        }
       }
-      if (entries.length) st.callback.call(obs, entries, obs);
-    });
+      // Observing again with the same box changes nothing (as in
+      // browsers); another box starts a new observation.
+      const existing = s.targets.get(target);
+      if (existing && existing.box === box) return;
+      s.targets.delete(target);
+      // The last reported size starts at -1 x -1: every observation
+      // starts with a notification, also for 0 x 0 and unrendered targets.
+      s.targets.set(target, { box, last: [-1, -1] });
+      N.observerTargets(this, 1, [...s.targets.keys()]);
+    }
+    unobserve(target) {
+      const s = roState(this);
+      if (!isElement(target)) throw new TypeError("Failed to execute 'unobserve' on 'ResizeObserver': parameter 1 is not of type 'Element'.");
+      if (s.targets.delete(target)) N.observerTargets(this, 1, [...s.targets.keys()]);
+    }
+    disconnect() {
+      const s = roState(this);
+      s.targets.clear();
+      s.active = [];
+      N.observerTargets(this, 1, []);
+    }
   }
+  def(ResizeObserver.prototype, Symbol.toStringTag, { value: 'ResizeObserver', enumerable: false });
   global('ResizeObserver', ResizeObserver);
-  const refreshObservers = () => {
-    for (const o of intersectionObservers) scheduleIntersections(o);
-    for (const o of resizeObservers) scheduleResize(o);
+  global('ResizeObserverEntry', ResizeObserverEntry);
+  global('ResizeObserverSize', ResizeObserverSize);
+
+  // SVG graphics elements without a CSS box measure their bounding box.
+  const svgBox = (el) => el.namespaceURI === 'http://www.w3.org/2000/svg'
+    && !(el.localName === 'svg' && !el.ownerSVGElement)
+    && typeof el.getBBox === 'function';
+  // Sizes of each target: { border, content: [x, y, w, h], device } or
+  // null (not rendered: 0x0).
+  function measure(targets) {
+    const out = new Array(targets.length).fill(null);
+    const boxes = [];
+    const at = [];
+    for (let i = 0; i < targets.length; i++) {
+      const t = targets[i];
+      if (svgBox(t)) {
+        if (!t.isConnected) continue;
+        let b;
+        try { b = t.getBBox(); } catch (e) { continue; }
+        const dpr = N.viewport()[2] || 1;
+        out[i] = { border: [b.width, b.height], content: [0, 0, b.width, b.height], device: [b.width * dpr, b.height * dpr], svg: true };
+      } else {
+        boxes.push(t);
+        at.push(i);
+      }
+    }
+    if (boxes.length) {
+      const sizes = N.boxSizes(boxes);
+      for (let k = 0; k < boxes.length; k++) {
+        const z = sizes[k];
+        if (z) out[at[k]] = { border: [z[0], z[1]], content: [z[2], z[3], z[4], z[5]], device: [z[6], z[7]] };
+      }
+    }
+    return out;
+  }
+  const sizeFor = (m, box) => {
+    if (!m) return [0, 0];
+    if (box === 'border-box') return m.border;
+    if (box === 'device-pixel-content-box') return m.device;
+    return [m.content[2], m.content[3]];
   };
-  G.addEventListener('scroll', refreshObservers, { passive: true, capture: true });
-  G.addEventListener('resize', refreshObservers, { passive: true });
-  G.addEventListener('load', refreshObservers);
-  // Rendering steps: after a frame with DOM changes, observers look again
-  // (an element laid out later, e.g. after hydration, starts intersecting).
-  let observedVersion = -1;
-  N.setHook('rendered', function () {
-    if (!intersectionObservers.size && !resizeObservers.size) return;
-    const v = N.version();
-    if (v === observedVersion) return;
-    observedVersion = v;
-    refreshObservers();
+  function depthOf(node) {
+    let d = 0;
+    for (let n = node; n; d++) {
+      n = n.parentNode || (G.ShadowRoot && n instanceof G.ShadowRoot ? n.host : null);
+    }
+    return d;
+  }
+  // "Gather active resize observations at depth"; returns whether any
+  // are active.
+  function gatherResize(observers, depth) {
+    let any = false;
+    for (const o of observers) {
+      const s = hidden.get(o);
+      s.active = [];
+      s.skipped = false;
+      if (s.targets.size === 0) continue;
+      const targets = [...s.targets.keys()];
+      const sizes = measure(targets);
+      for (let i = 0; i < targets.length; i++) {
+        const obs = s.targets.get(targets[i]);
+        const size = sizeFor(sizes[i], obs.box);
+        if (size[0] === obs.last[0] && size[1] === obs.last[1]) continue;
+        if (depthOf(targets[i]) > depth) {
+          s.active.push([targets[i], obs, sizes[i]]);
+          any = true;
+        } else {
+          s.skipped = true;
+        }
+      }
+    }
+    return any;
+  }
+  // "Broadcast active resize observations"; returns the shallowest
+  // depth broadcast.
+  function broadcastResize(observers) {
+    let shallowest = Infinity;
+    for (const o of observers) {
+      const s = hidden.get(o);
+      if (!s.active.length) continue;
+      const entries = [];
+      for (const [target, obs, m] of s.active) {
+        // Sizes are logical: vertical writing modes swap them.
+        let vertical = false;
+        if (m && !m.svg) {
+          const wm = N.styleProp(target, null, false, 'writing-mode');
+          vertical = typeof wm === 'string' && (wm.startsWith('vertical') || wm.startsWith('sideways'));
+        }
+        const size = (v) => Object.freeze([vertical
+          ? new ResizeObserverSize(TOKEN, v[1], v[0])
+          : new ResizeObserverSize(TOKEN, v[0], v[1])]);
+        const content = m ? m.content : [0, 0, 0, 0];
+        const border = m ? m.border : [0, 0];
+        const device = m ? m.device : [0, 0];
+        entries.push(new ResizeObserverEntry(TOKEN, {
+          target,
+          contentRect: new DOMRectReadOnly(content[0], content[1], content[2], content[3]),
+          contentBoxSize: size([content[2], content[3]]),
+          borderBoxSize: size(border),
+          devicePixelContentBoxSize: size(device),
+        }));
+        obs.last = sizeFor(m, obs.box);
+        shallowest = Math.min(shallowest, depthOf(target));
+      }
+      s.active = [];
+      try {
+        s.callback.call(o, entries, o);
+      } catch (e) {
+        reportCallbackError.call(G, e);
+      }
+      N.microtasks();
+    }
+    return shallowest;
+  }
+  function updateResize() {
+    let depth = 0;
+    let observers = N.observers(1);
+    while (gatherResize(observers, depth)) {
+      depth = broadcastResize(observers);
+      observers = N.observers(1);
+    }
+    if (observers.some((o) => hidden.get(o).skipped)) N.observerLoopError();
+  }
+
+  N.observerHook(function (phase) {
+    if (phase === 'resize') updateResize();
+    else updateIntersections();
   });
+  // An element scrolled (by a script): intersections may have changed.
+  // (Document scrolls and layout changes come from the embedder.)
+  G.addEventListener('scroll', () => N.observationsDue(), { passive: true, capture: true });
 
   // PerformanceObserver: no entry types are supported yet.
   class PerformanceObserver {

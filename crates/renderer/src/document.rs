@@ -1050,6 +1050,49 @@ impl Document {
         Some(self.committed_at + Duration::from_secs_f64(ms / 1000.0))
     }
 
+    /// Whether the page has intersection or resize observers.
+    pub(crate) fn has_layout_observers(&self) -> bool {
+        !self.script_crashed
+            && matches!(&self.tree, Tree::Scripted(p) if !p.is_halted() && p.has_layout_observers())
+    }
+
+    /// Whether the observation steps must run at the next rendering
+    /// opportunity even if no frame is painted (an observation started,
+    /// something scrolled).
+    pub(crate) fn observations_due(&self) -> bool {
+        !self.script_crashed
+            && matches!(&self.tree, Tree::Scripted(p) if !p.is_halted() && p.observations_due())
+    }
+
+    /// "Update the rendering", after style and layout: the resize
+    /// observer steps (with the layout the frame paints: frames synced,
+    /// the viewport set). No-op without observers.
+    pub(crate) fn run_resize_observers(&mut self, viewport: Viewport) {
+        if !self.has_layout_observers() {
+            return;
+        }
+        self.sync_frames();
+        {
+            let mut engine = self.engine.borrow_mut();
+            if engine.viewport != viewport {
+                engine.viewport = viewport;
+            }
+        }
+        crate::stats::script(|| self.with_page(|p| p.update_resize_observations()));
+        self.after_script();
+    }
+
+    /// "Update the rendering", after layout: the update intersection
+    /// observations steps. No-op without observers.
+    pub(crate) fn run_intersection_observers(&mut self) {
+        if !self.has_layout_observers() {
+            return;
+        }
+        self.sync_frames();
+        crate::stats::script(|| self.with_page(|p| p.update_intersection_observations()));
+        self.after_script();
+    }
+
     /// Whether `requestAnimationFrame` callbacks wait for a frame.
     pub(crate) fn wants_animation_frame(&self) -> bool {
         !self.script_crashed

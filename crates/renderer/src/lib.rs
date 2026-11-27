@@ -79,6 +79,7 @@ mod layout_reuse;
 mod loader;
 mod memstats;
 mod netapi;
+mod observers;
 pub mod pages;
 mod preload;
 pub mod protocol;

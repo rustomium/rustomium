@@ -567,6 +567,7 @@ fn discard_window(vm: &mut Vm, w: &WindowInfo) {
         // window: message events, storage results).
         st.timers.retain(|t| t.realm != Some(realm));
         st.realm_hooks.retain(|(r, _, _)| *r != realm);
+        st.layout_observers.retain(|o| o.realm != realm);
         st.script_realms.retain(|(_, r)| *r != realm);
         st.time_origins.remove(&realm);
         if let (Some(f), Some(d)) = (st.focused, doc) {

@@ -35,6 +35,7 @@ pub mod frames;
 pub mod host_bridge;
 pub mod inspector;
 pub mod media;
+pub mod observers;
 pub mod rt;
 pub mod state;
 pub mod storage;
@@ -51,7 +52,8 @@ use rustomium_dom::{Dom, NodeId};
 pub use host_bridge::HostCall;
 pub use state::{ConsoleMessage, Env, FrameLoad, Sandbox, ScriptHooks, Timer};
 pub use view::{
-    CookieInfo, ElementMetrics, NavigationRequest, NetRequest, NetResponse, RectF, ViewHost,
+    BoxSizes, CookieInfo, ElementMetrics, IntersectionGeometry, IntersectionQuery,
+    IntersectionRoot, MarginLength, NavigationRequest, NetRequest, NetResponse, RectF, ViewHost,
     ViewportInfo,
 };
 

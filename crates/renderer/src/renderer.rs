@@ -555,7 +555,7 @@ impl Renderer {
             let gate = doc.first_paint_gate(now).err();
             at(gate.map_or(doc.next_render_at, |g| g.max(doc.next_render_at)));
         }
-        if doc.wants_animation_frame() {
+        if doc.wants_animation_frame() || doc.first_paint_done && doc.observations_due() {
             at(doc.next_render_at);
         }
         if doc.first_paint_done
@@ -1948,7 +1948,10 @@ impl Renderer {
         if std::mem::take(&mut self.input.scrolled)
             && let Some(doc) = self.doc.as_mut()
         {
-            doc.with_page(|p| p.notify_scrolled());
+            doc.with_page(|p| {
+                p.set_observations_due();
+                p.notify_scrolled();
+            });
             doc.after_script();
         }
         if let Some(doc) = self.doc.as_mut() {
@@ -2094,8 +2097,21 @@ impl Renderer {
         }
         let Some(doc) = self.doc.as_mut() else { return };
         if !doc.dirty && !doc.anim_dirty {
+            // A rendering opportunity without a new frame: observers whose
+            // inputs changed (a scroll, a new observation) still run their
+            // steps, on the current layout.
+            if doc.observations_due() {
+                doc.run_resize_observers(viewport);
+                doc.run_intersection_observers();
+                doc.next_render_at = now + MIN_FRAME_INTERVAL;
+                self.discover();
+            }
             return;
         }
+        // Resize observations follow style and layout, before paint (their
+        // callbacks' changes are painted in this frame).
+        doc.run_resize_observers(viewport);
+        let Some(doc) = self.doc.as_mut() else { return };
         let started = Instant::now();
         let parse_done = doc.parse_done();
         let mut span = rustomium_base::trace::span(rustomium_base::trace::Category::Paint, "Frame");
@@ -2170,10 +2186,10 @@ impl Renderer {
         {
             doc.dirty = true;
         }
-        // "Update the rendering": intersection and resize observations
-        // follow the layout that was just painted.
+        // "Update the rendering": intersection observations follow the
+        // layout that was just painted.
         if let Some(doc) = self.doc.as_mut() {
-            doc.with_page(|p| p.notify_rendered());
+            doc.run_intersection_observers();
         }
         if let Some(y) = scroll_to {
             if let Some(doc) = self.doc.as_mut() {

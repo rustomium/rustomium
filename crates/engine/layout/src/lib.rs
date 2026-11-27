@@ -66,6 +66,7 @@ mod hit;
 mod incremental;
 mod inline;
 mod intrinsic;
+mod observe;
 mod positioned;
 mod replaced;
 mod scroll;
@@ -92,6 +93,7 @@ pub use fragment::{
 };
 pub use geom::{Edges, Point, Rect, Size};
 pub use incremental::{IncrementalStats, LayoutCache};
+pub use observe::{ObservedAncestor, ObservedBox};
 pub use replaced::IMAGE_PLACEHOLDER;
 pub use scroll::{
     ScrollContainer, WHEEL_MIN_OVERFLOW, apply_scroll_offsets, max_scroll, scroll_containers,
