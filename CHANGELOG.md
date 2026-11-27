@@ -5,6 +5,19 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Pages load in parallel again with a filled disk cache.** Every write to the HTTP
+  cache (`<profile>/Cache/http_cache.sqlite`) summed the stored sizes with a table
+  scan, and `size` sits after the body blob, so SQLite walked every body's overflow
+  pages: over 100 ms per write with a 240 MB cache. Lookups share that connection, so
+  each request of the page waited behind the writes of the previous ones (often until
+  the 3 s lookup timeout), and pages came in a few requests at a time: repubblica.it
+  had 143 of 245 images after 30 s (all 247 after 2.5 s now), corriere.it 79 of 256
+  (285 of 286 after 11 s), cnn.com all images after 26 s (9.6 s). A covering index
+  (`entries_lru`, added by a migration) now answers the sizes and the eviction order;
+  traces show the lookups as `CacheLookup` spans.
+
 ## [0.1.0-alpha.6] - 2026-11-27
 
 ### Added

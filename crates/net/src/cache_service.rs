@@ -128,6 +128,12 @@ impl CacheService {
             return None;
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
+        rustomium_base::trace::async_begin(
+            rustomium_base::trace::Category::Net,
+            "CacheLookup",
+            id | 1 << 48,
+            Vec::new(),
+        );
         let (tx, rx) = oneshot::channel();
         lock(&self.pending).insert(id, tx);
         let sent = self
@@ -147,6 +153,12 @@ impl CacheService {
             None
         };
         lock(&self.pending).remove(&id);
+        rustomium_base::trace::async_end(
+            rustomium_base::trace::Category::Net,
+            "CacheLookup",
+            id | 1 << 48,
+            rustomium_base::trace_args![("hit", entry.is_some())],
+        );
         let entry = entry.filter(CachedResponse::is_sane)?;
         lock(&self.state).memory.put(key.to_owned(), entry.clone());
         Some(entry)

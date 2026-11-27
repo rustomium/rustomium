@@ -30,7 +30,19 @@ CREATE TABLE entries(
 );
 CREATE INDEX entries_by_used ON entries(used);
 CREATE INDEX entries_by_stored ON entries(stored);
+",
+// The sizes and the eviction order without reading the rows: `size` and
+// `used` come after the body blob, so a table scan walks every body's
+// overflow pages (the whole cache file) and every write paid for one.
+"
+CREATE INDEX entries_lru ON entries(used, stored, size, key);
+DROP INDEX entries_by_used;
 "];
+
+/// The total size (a scan of `entries_lru`, not of the table).
+const TOTAL_BYTES: &str = "SELECT COALESCE(SUM(size), 0) FROM entries";
+/// The eviction order (from `entries_lru` alone).
+const LRU_ORDER: &str = "SELECT key, size FROM entries ORDER BY used ASC, stored ASC";
 
 /// Last use is only rewritten when older than this (reads stay cheap).
 const USE_GRANULARITY_MS: i64 = 60_000;
@@ -87,11 +99,7 @@ impl HttpCacheDb {
 
     /// Bytes stored.
     pub fn total_bytes(&self) -> Result<u64, DbError> {
-        let n: i64 =
-            self.conn
-                .query_row("SELECT COALESCE(SUM(size), 0) FROM entries", [], |r| {
-                    r.get(0)
-                })?;
+        let n: i64 = self.conn.query_row(TOTAL_BYTES, [], |r| r.get(0))?;
         Ok(n.max(0) as u64)
     }
 
@@ -207,7 +215,7 @@ impl HttpCacheDb {
         let victims: Vec<(String, i64)> = {
             let mut st = self
                 .conn
-                .prepare("SELECT key, size FROM entries ORDER BY used ASC, stored ASC")?;
+                .prepare(LRU_ORDER)?;
             let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
             let mut out = Vec::new();
             for row in rows {
@@ -348,6 +356,52 @@ mod tests {
         assert!(db.get("new", 6_000).unwrap().is_none());
         db.clear_since(None).unwrap();
         assert!(db.is_empty().unwrap());
+    }
+
+    /// The query plan of `sql`, one detail line per step.
+    fn plan(db: &HttpCacheDb, sql: &str) -> String {
+        let mut st = db.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let rows = st.query_map([], |r| r.get::<_, String>(3)).unwrap();
+        rows.map(Result::unwrap).collect::<Vec<_>>().join("; ")
+    }
+
+    #[test]
+    fn sizes_and_eviction_order_come_from_an_index() {
+        // Scanning the table reads every body (its overflow pages): with a
+        // full cache each write took over 100 ms and the lookups of the
+        // page being loaded waited behind it.
+        let check = |db: &HttpCacheDb| {
+            for sql in [TOTAL_BYTES, LRU_ORDER] {
+                let p = plan(db, sql);
+                assert!(p.contains("COVERING INDEX entries_lru"), "{sql}: {p}");
+                assert!(!p.contains("TEMP B-TREE"), "{sql}: {p}");
+            }
+        };
+        check(&HttpCacheDb::open(None, 1 << 20).unwrap());
+        // A cache created before the index gets it.
+        let dir = crate::test_dir("http-cache-upgrade");
+        {
+            let path = dir.join("http_cache.sqlite");
+            std::fs::create_dir_all(&dir).unwrap();
+            let conn = db::open(Some(&path), &MIGRATIONS[..1]).unwrap();
+            let meta = rustomium_ipc::wire::encode(&CachedResponse {
+                body: Vec::new(),
+                ..entry(0)
+            })
+            .unwrap();
+            conn.execute(
+                "INSERT INTO entries(key, meta, body, size, stored, used) VALUES ('k', ?1, x'07', 1, 5, 5)",
+                [meta],
+            )
+            .unwrap();
+        }
+        let mut db = HttpCacheDb::open(Some(&dir), 1 << 20).unwrap();
+        check(&db);
+        assert_eq!(db.get("k", 6).unwrap().map(|e| e.body), Some(vec![7]));
+        db.put("k2", &entry(10), 7).unwrap();
+        assert_eq!(db.len().unwrap(), 2);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
