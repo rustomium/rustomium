@@ -53,6 +53,8 @@ pub(crate) struct FetchContext {
     pub(crate) config: NetConfig,
     /// `Err` if TLS could not be set up; only non-HTTP schemes work then.
     pub(crate) client: Result<HttpClient, NetError>,
+    /// The HTTP/1.1-only client for WebSocket handshakes.
+    pub(crate) ws_client: Result<HttpClient, NetError>,
     pub(crate) cookies: Mutex<CookieJar>,
     pub(crate) preflight: Mutex<PreflightCache>,
     /// Requests for custom schemes waiting for the client's answer.

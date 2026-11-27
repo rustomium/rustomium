@@ -22,7 +22,7 @@ use crate::cookies::CookieJar;
 use crate::error::NetError;
 use crate::fetch::{Event, FetchContext, fetch};
 use crate::flow::FlowGate;
-use crate::http::build_client;
+use crate::http::{build_client, build_ws_client};
 use crate::protocol::FetchRequest;
 use crate::protocol::{
     ConnectionId, ConnectionTraffic, FromNetwork, MAX_OBSERVED_BODY, MAX_OBSERVED_REQUEST_BODY,
@@ -35,6 +35,17 @@ type Tasks = Arc<Mutex<HashMap<RequestId, AbortHandle>>>;
 type Observed = Arc<std::sync::RwLock<HashMap<ConnectionId, ObservedConnection>>>;
 /// The flow-controlled fetches of a connection (see `crate::flow`).
 type Flows = Arc<Mutex<HashMap<RequestId, Arc<FlowGate>>>>;
+/// The open WebSockets of a connection.
+type Sockets = Arc<Mutex<HashMap<RequestId, Socket>>>;
+
+/// A running WebSocket's inputs.
+#[derive(Debug)]
+struct Socket {
+    #[cfg(feature = "http")]
+    commands: tokio::sync::mpsc::UnboundedSender<crate::websocket::Command>,
+    /// Bytes of messages queued for sending.
+    queued: Arc<AtomicU64>,
+}
 
 /// Bytes moved by one connection (see [`ToNetwork::GetTraffic`]).
 #[derive(Debug, Default)]
@@ -128,13 +139,14 @@ pub fn network_service_main(endpoint: Endpoint<FromNetwork, ToNetwork>) {
     else {
         return;
     };
-    let client = {
+    let (client, ws_client) = {
         let _guard = runtime.enter();
-        build_client(&config)
+        (build_client(&config), build_ws_client(&config))
     };
     let ctx = Arc::new(FetchContext {
         config,
         client,
+        ws_client,
         cookies: Mutex::new(CookieJar::new()),
         preflight: Mutex::new(crate::cors::PreflightCache::default()),
         schemes: crate::scheme::SchemeBridge::new(sender.clone()),
@@ -149,6 +161,7 @@ pub fn network_service_main(endpoint: Endpoint<FromNetwork, ToNetwork>) {
         ctx: ctx.clone(),
         tasks: Tasks::default(),
         flows: Flows::default(),
+        sockets: Sockets::default(),
         sender: sender.clone(),
         lock: None,
         cookies_enabled: cookie_sync.enabled.clone(),
@@ -193,6 +206,7 @@ struct Connection {
     ctx: Arc<FetchContext>,
     tasks: Tasks,
     flows: Flows,
+    sockets: Sockets,
     sender: Sender<FromNetwork>,
     lock: Option<SiteLock>,
     /// Cookie snapshots are on (shared by all connections).
@@ -337,6 +351,7 @@ impl Connection {
             ctx: self.ctx.clone(),
             tasks: Tasks::default(),
             flows: Flows::default(),
+            sockets: Sockets::default(),
             sender: endpoint.sender,
             lock: Some(lock),
             cookies_enabled: self.cookies_enabled.clone(),
@@ -589,6 +604,23 @@ impl Connection {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .remove(&id);
+                let socket = self
+                    .sockets
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&id);
+                if socket.is_some() {
+                    // An aborted socket ends without a report.
+                    let task = self
+                        .tasks
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(&id);
+                    if let Some(task) = task {
+                        task.abort();
+                    }
+                    return Next::Continue;
+                }
                 let task = self
                     .tasks
                     .lock()
@@ -613,6 +645,21 @@ impl Connection {
                 Next::Continue
             }
             ToNetwork::Shutdown => Next::Stop,
+            ToNetwork::WebSocketOpen { id, request } => self.open_websocket(id, *request),
+            ToNetwork::WebSocketSend { id, message } => {
+                self.websocket_command(id, message.len() as u64, |queued| {
+                    if queued > crate::websocket::MAX_SEND_QUEUE {
+                        socket_command_fail("the WebSocket send buffer is full")
+                    } else {
+                        socket_command_send(message)
+                    }
+                });
+                Next::Continue
+            }
+            ToNetwork::WebSocketClose { id, code, reason } => {
+                self.websocket_command(id, 0, |_| socket_command_close(code, reason));
+                Next::Continue
+            }
             ToNetwork::LoadCookies(_)
             | ToNetwork::ClearCookies { .. }
             | ToNetwork::FlushCookies => match self.lock {
@@ -675,6 +722,204 @@ impl Connection {
                     Next::Continue
                 }
             },
+        }
+    }
+}
+
+#[cfg(feature = "http")]
+type SocketCommand = crate::websocket::Command;
+#[cfg(not(feature = "http"))]
+type SocketCommand = ();
+
+#[cfg(feature = "http")]
+fn socket_command_send(m: crate::protocol::WebSocketMessage) -> SocketCommand {
+    crate::websocket::Command::Send(m)
+}
+#[cfg(feature = "http")]
+fn socket_command_close(code: Option<u16>, reason: String) -> SocketCommand {
+    crate::websocket::Command::Close { code, reason }
+}
+#[cfg(feature = "http")]
+fn socket_command_fail(reason: &str) -> SocketCommand {
+    crate::websocket::Command::Fail(reason.to_owned())
+}
+#[cfg(not(feature = "http"))]
+fn socket_command_send(_m: crate::protocol::WebSocketMessage) -> SocketCommand {}
+#[cfg(not(feature = "http"))]
+fn socket_command_close(_code: Option<u16>, _reason: String) -> SocketCommand {}
+#[cfg(not(feature = "http"))]
+fn socket_command_fail(_reason: &str) -> SocketCommand {}
+
+impl Connection {
+    /// Gives a running socket a command (`make` sees the bytes queued
+    /// including `add`). Unknown sockets are ignored (they ended).
+    fn websocket_command(&self, id: RequestId, add: u64, make: impl FnOnce(u64) -> SocketCommand) {
+        let sockets = self.sockets.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(socket) = sockets.get(&id) else {
+            return;
+        };
+        let queued = socket.queued.fetch_add(add, Ordering::AcqRel) + add;
+        #[cfg(feature = "http")]
+        let _ = socket.commands.send(make(queued));
+        #[cfg(not(feature = "http"))]
+        make(queued);
+    }
+
+    fn websocket_closed(&self, id: RequestId, error: String) {
+        let _ = self.sender.send(FromNetwork::WebSocketClosed {
+            id,
+            code: 1006,
+            reason: String::new(),
+            clean: false,
+            error: Some(error),
+        });
+    }
+
+    /// Starts a WebSocket (see [`crate::websocket`]).
+    fn open_websocket(
+        &self,
+        id: RequestId,
+        mut request: crate::protocol::WebSocketRequest,
+    ) -> Next {
+        if let Some(lock) = &self.lock {
+            match &request.origin {
+                Some(origin) if !lock.allows_origin(origin) => {
+                    let violation = format!(
+                        "claimed origin {origin} is outside the renderer's site lock {lock}"
+                    );
+                    self.websocket_closed(id, violation.clone());
+                    return Next::Violation(violation);
+                }
+                Some(_) => {}
+                None => request.origin = Some("null".into()),
+            }
+        }
+        #[cfg_attr(not(feature = "http"), allow(unused_mut))]
+        let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        #[cfg_attr(not(feature = "http"), allow(unused_mut))]
+        let mut sockets = self.sockets.lock().unwrap_or_else(PoisonError::into_inner);
+        if tasks.contains_key(&id) || sockets.contains_key(&id) {
+            drop((tasks, sockets));
+            self.websocket_closed(id, "request id already in use".into());
+            return Next::Continue;
+        }
+        if sockets.len() >= crate::websocket::MAX_SOCKETS_PER_CONNECTION {
+            drop((tasks, sockets));
+            self.websocket_closed(id, "too many WebSocket connections".into());
+            return Next::Continue;
+        }
+        #[cfg(not(feature = "http"))]
+        {
+            drop((tasks, sockets));
+            self.websocket_closed(id, "WebSockets need the `http` feature".into());
+            Next::Continue
+        }
+        #[cfg(feature = "http")]
+        {
+            use crate::websocket::Event as WsEvent;
+            let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
+            let queued = Arc::new(AtomicU64::new(0));
+            sockets.insert(
+                id,
+                Socket {
+                    commands,
+                    queued: queued.clone(),
+                },
+            );
+            let gate = Arc::new(FlowGate::new(crate::websocket::RECEIVE_WINDOW));
+            self.flows
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(id, gate.clone());
+            let ctx = self.ctx.clone();
+            let sender = self.sender.clone();
+            let lock = self.lock.clone();
+            let (traffic, counters) = (self.traffic.clone(), self.counters.clone());
+            let (task_list, socket_list, flows) =
+                (self.tasks.clone(), self.sockets.clone(), self.flows.clone());
+            let observer = self.is_observed().then(|| RequestObserver {
+                control: self.control.clone(),
+                connection: self.id,
+                request: id,
+                initial: None,
+                body: None,
+                destination: crate::protocol::Destination::Other,
+                remote: None,
+                raw: None,
+                body_bytes: 0,
+            });
+            let url = request.url.clone();
+            let observed = observer.is_some();
+            let task = self.runtime.spawn(async move {
+                let mut observer = observer;
+                let mut emit = |event: WsEvent| {
+                    if let Some(o) = observer.as_mut() {
+                        o.websocket(&url, &event);
+                    }
+                    let msg = match event {
+                        WsEvent::Opened {
+                            protocol,
+                            extensions,
+                        } => FromNetwork::WebSocketOpened {
+                            id,
+                            protocol,
+                            extensions,
+                        },
+                        WsEvent::Message(message) => {
+                            traffic.add(&counters, message.len() as u64, 0);
+                            FromNetwork::WebSocketMessage { id, message }
+                        }
+                        WsEvent::Sent(bytes) => {
+                            traffic.add(&counters, 0, bytes);
+                            FromNetwork::WebSocketSent { id, bytes }
+                        }
+                        WsEvent::Request(_) | WsEvent::Response { .. } | WsEvent::Frame(..) => {
+                            return true;
+                        }
+                    };
+                    sender.send(msg).is_ok()
+                };
+                let ended = crate::websocket::run(
+                    &ctx,
+                    request,
+                    lock.as_ref(),
+                    crate::websocket::Inputs {
+                        commands: receiver,
+                        queued,
+                        gate,
+                        observe: observed,
+                    },
+                    &mut emit,
+                )
+                .await;
+                if let Some(o) = observer.as_mut() {
+                    o.websocket_closed(&ended);
+                }
+                flows
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&id);
+                let still_open = socket_list
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&id)
+                    .is_some();
+                task_list
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&id);
+                if still_open {
+                    let _ = sender.send(FromNetwork::WebSocketClosed {
+                        id,
+                        code: ended.code,
+                        reason: ended.reason,
+                        clean: ended.clean,
+                        error: ended.error,
+                    });
+                }
+            });
+            tasks.insert(id, task.abort_handle());
+            Next::Continue
         }
     }
 }
@@ -760,6 +1005,56 @@ impl RequestObserver {
                 });
             }
         }
+    }
+
+    /// Reports a WebSocket's progress.
+    #[cfg(feature = "http")]
+    fn websocket(&mut self, url: &str, event: &crate::websocket::Event) {
+        use crate::websocket::Event as WsEvent;
+        match event {
+            WsEvent::Request(headers) => self.send(Observation::Request {
+                url: url.to_owned(),
+                method: "GET".into(),
+                headers: headers.clone(),
+                body: None,
+                destination: self.destination,
+            }),
+            WsEvent::Response { status, headers } => {
+                self.send(Observation::Response {
+                    head: Box::new(crate::protocol::ResponseHead {
+                        url_list: vec![url.to_owned()],
+                        status: *status,
+                        status_text: if *status == 101 {
+                            "Switching Protocols".into()
+                        } else {
+                            String::new()
+                        },
+                        headers: headers.clone(),
+                        http_version: "HTTP/1.1".into(),
+                        response_type: crate::protocol::ResponseType::Basic,
+                    }),
+                    remote: None,
+                    from_cache: false,
+                });
+            }
+            WsEvent::Frame(opcode, sent, data) => self.send(Observation::WebSocketFrame {
+                sent: *sent,
+                opcode: *opcode,
+                data: data.clone(),
+            }),
+            WsEvent::Opened { .. } | WsEvent::Message(_) | WsEvent::Sent(_) => {}
+        }
+    }
+
+    /// Reports the end of a WebSocket.
+    #[cfg(feature = "http")]
+    fn websocket_closed(&mut self, ended: &crate::websocket::Ended) {
+        self.send(match &ended.error {
+            None => Observation::Done,
+            Some(e) => Observation::Failed {
+                error: NetError::Http(e.clone()),
+            },
+        });
     }
 
     fn finish(&mut self, result: &Result<(), NetError>) {

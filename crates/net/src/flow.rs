@@ -40,11 +40,11 @@ impl FlowGate {
         self.notify.notify_one();
     }
 
-    fn available(&self) -> bool {
+    pub(crate) fn available(&self) -> bool {
         *self.credit.lock().unwrap_or_else(PoisonError::into_inner) > 0
     }
 
-    async fn wait(&self) {
+    pub(crate) async fn wait(&self) {
         while !self.available() {
             // A grant between the check and here leaves a permit, so the
             // wake-up is not lost.
@@ -52,7 +52,7 @@ impl FlowGate {
         }
     }
 
-    fn consume(&self, bytes: usize) {
+    pub(crate) fn consume(&self, bytes: usize) {
         let mut c = self.credit.lock().unwrap_or_else(PoisonError::into_inner);
         *c = c.saturating_sub(i64::try_from(bytes).unwrap_or(i64::MAX));
     }
