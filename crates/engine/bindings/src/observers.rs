@@ -305,6 +305,7 @@ pub(crate) fn n_box_sizes(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 
 /// `N.observerLoopError()`: reports the ResizeObserver loop error.
 pub(crate) fn n_loop_error(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+    env(vm).state.borrow_mut().resize_skipped = true;
     crate::dom::events::report_error_message(
         vm,
         "ResizeObserver loop completed with undelivered notifications.",
@@ -355,10 +356,17 @@ pub fn run_observation_steps(vm: &mut Vm, phase: ObserverKind) -> JsResult<()> {
             })
             .collect()
     };
-    if phase == ObserverKind::Intersection {
+    {
         let mut st = env.state.borrow_mut();
-        st.observations_due = false;
-        st.observed_version = env.dom.borrow().version();
+        match phase {
+            ObserverKind::Resize => st.resize_skipped = false,
+            // Done, unless resize observations were skipped (they wait
+            // for the next rendering opportunity).
+            ObserverKind::Intersection => {
+                st.observations_due = std::mem::take(&mut st.resize_skipped);
+                st.observed_version = env.dom.borrow().version();
+            }
+        }
     }
     let name = match phase {
         ObserverKind::Resize => "resize",

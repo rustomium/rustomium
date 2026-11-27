@@ -555,7 +555,9 @@ impl Renderer {
             let gate = doc.first_paint_gate(now).err();
             at(gate.map_or(doc.next_render_at, |g| g.max(doc.next_render_at)));
         }
-        if doc.wants_animation_frame() || doc.first_paint_done && doc.observations_due() {
+        if doc.wants_animation_frame()
+            || doc.first_paint_done && (doc.observations_due() || doc.lazy_check)
+        {
             at(doc.next_render_at);
         }
         if doc.first_paint_done
@@ -1948,6 +1950,7 @@ impl Renderer {
         if std::mem::take(&mut self.input.scrolled)
             && let Some(doc) = self.doc.as_mut()
         {
+            doc.lazy_check = doc.has_lazy_images();
             doc.with_page(|p| {
                 p.set_observations_due();
                 p.notify_scrolled();
@@ -2041,7 +2044,9 @@ impl Renderer {
             doc.dom_version().unwrap_or(0),
             doc.has_page(),
         );
-        if doc.dirty && self.discovered != Some(seen) {
+        // Lazy images released since the last discovery load now.
+        let lazy = std::mem::take(&mut doc.lazy_ready);
+        if doc.dirty && self.discovered != Some(seen) || lazy {
             self.discovered = Some(seen);
             let generation = doc.loads;
             for r in doc.discover(viewport) {
@@ -2100,17 +2105,22 @@ impl Renderer {
             // A rendering opportunity without a new frame: observers whose
             // inputs changed (a scroll, a new observation) still run their
             // steps, on the current layout.
-            if doc.observations_due() {
+            if doc.observations_due() || doc.lazy_check {
                 doc.run_resize_observers(viewport);
                 doc.run_intersection_observers();
+                doc.release_lazy_images();
                 doc.next_render_at = now + MIN_FRAME_INTERVAL;
                 self.discover();
             }
             return;
         }
         // Resize observations follow style and layout, before paint (their
-        // callbacks' changes are painted in this frame).
-        doc.run_resize_observers(viewport);
+        // callbacks' changes are painted in this frame and discovered:
+        // title, new resources).
+        if doc.has_layout_observers() {
+            doc.run_resize_observers(viewport);
+            self.discover();
+        }
         let Some(doc) = self.doc.as_mut() else { return };
         let started = Instant::now();
         let parse_done = doc.parse_done();
@@ -2190,6 +2200,10 @@ impl Renderer {
         // layout that was just painted.
         if let Some(doc) = self.doc.as_mut() {
             doc.run_intersection_observers();
+            // Lazy images that came near the viewport.
+            if doc.release_lazy_images() {
+                self.discover();
+            }
         }
         if let Some(y) = scroll_to {
             if let Some(doc) = self.doc.as_mut() {
