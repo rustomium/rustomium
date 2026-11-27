@@ -66,7 +66,9 @@ pub struct ElementMetrics {
     pub scroll_offset: (f64, f64),
     /// The `offsetParent` (CSSOM View), if any.
     pub offset_parent: Option<NodeId>,
-    /// Whether the element is `position: fixed`.
+    /// Whether the element is a `position: fixed` box placed in the
+    /// viewport (its boxes are at the document scroll offset, like every
+    /// other box's; `offsetTop` / `offsetLeft` are viewport-relative).
     pub fixed: bool,
     /// Whether the element generates inline boxes (no client area).
     pub inline: bool,

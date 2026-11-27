@@ -97,24 +97,23 @@
     return [x0, y0, x1 - x0, y1 - y0];
   }
 
-  function clientOffset(m) {
-    if (m.fixed) return [0, 0];
-    return scroll();
-  }
+  // Boxes are in document coordinates, fixed ones included (at the
+  // document scroll offset).
+  const clientOffset = () => scroll();
 
   const EP = Element.prototype;
   const HP = HTMLElement.prototype;
   method(EP, 'getBoundingClientRect', function getBoundingClientRect() {
     const m = N.metrics(this, 'getBoundingClientRect');
     if (!m || m.boxes.length === 0) return new DOMRect(0, 0, 0, 0);
-    const [sx, sy] = clientOffset(m);
+    const [sx, sy] = clientOffset();
     const u = union(m.clientBoxes);
     return new DOMRect(u[0] - sx, u[1] - sy, u[2], u[3]);
   });
   method(EP, 'getClientRects', function getClientRects() {
     const m = N.metrics(this, 'getClientRects');
     if (!m) return new DOMRectList(TOKEN, []);
-    const [sx, sy] = clientOffset(m);
+    const [sx, sy] = clientOffset();
     return new DOMRectList(TOKEN, m.clientBoxes.map((b) => new DOMRect(b[0] - sx, b[1] - sy, b[2], b[3])));
   });
   if (G.Text) {
@@ -130,6 +129,8 @@
   }
   function offsetOrigin(el, m) {
     const p = offsetParentOf(el, m);
+    // Fixed boxes placed in the viewport: relative to it.
+    if (!p && m && m.fixed) return scroll();
     if (!p || p === el.ownerDocument.body) return [0, 0];
     const pm = N.metrics(p, 'offsetTop/offsetLeft');
     if (!pm || pm.boxes.length === 0) return [0, 0];

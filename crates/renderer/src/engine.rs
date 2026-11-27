@@ -620,6 +620,25 @@ impl Engine {
             self.metrics_index = None;
             self.metrics_walked = false;
         }
+        // Fixed boxes stay in the viewport: they move to the document
+        // scroll offset (no relayout; a no-op when it did not change).
+        {
+            let tree = self.layout.get_or_insert_with(|| empty_tree(self.viewport));
+            let (x, y) = self.scroll;
+            if rustomium_layout::apply_fixed_offsets(tree, Point::new(x, y)) {
+                self.metrics_index = None;
+                self.metrics_walked = false;
+                // Frames in fixed boxes moved with them (hit testing).
+                if !self.children.is_empty() {
+                    let ids: Vec<NodeId> = self.children.keys().copied().collect();
+                    for (frame, content) in crate::frames::frame_boxes(tree, &ids) {
+                        if let Some(child) = self.children.get_mut(&frame) {
+                            child.content = content;
+                        }
+                    }
+                }
+            }
+        }
         // Sticky boxes follow the scroll offsets (no relayout).
         let sticky = (self.layout_count, self.element_scroll_epoch, self.scroll);
         if self.sticky_applied != Some(sticky) {
@@ -871,6 +890,7 @@ impl Engine {
             let (x, y) = self.scroll;
             for tree in [&mut kept, &mut full] {
                 rustomium_layout::apply_scroll_offsets(tree, &self.element_scroll);
+                rustomium_layout::apply_fixed_offsets(tree, Point::new(x, y));
                 rustomium_layout::apply_sticky_offsets(tree, Point::new(x, y));
             }
             let difference =
@@ -1670,7 +1690,12 @@ impl Engine {
             border_boxes: boxes.iter().map(|&r| rect(r)).collect(),
             client_boxes: client_boxes.map(|c| c.iter().map(|&r| rect(r)).collect()),
             offset_parent: styles.and_then(|s| offset_parent(dom, s, node)),
-            fixed: position == Some(Position::Fixed),
+            // Placed in the viewport: a child of the root fragment.
+            fixed: position == Some(Position::Fixed)
+                && entry
+                    .first
+                    .as_ref()
+                    .is_some_and(|(path, _)| path.len() == 1),
             inline: true,
             ..ElementMetrics::default()
         };

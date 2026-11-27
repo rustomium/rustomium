@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>loading</title>
+<style>
+html, body { margin: 0; }
+#hdr { position: fixed; top: 0; left: 0; right: 0; height: 40px; background: rgb(0, 200, 0); z-index: 2; }
+#btn { position: fixed; right: 20px; bottom: 20px; width: 60px; height: 30px; background: rgb(255, 128, 0); }
+#inner { position: absolute; left: 10px; top: 10px; width: 20px; height: 20px; background: blue; }
+#space { height: 100px; }
+#st { position: sticky; top: 40px; height: 20px; background: black; }
+#xf { transform: translateX(0); height: 100px; margin-top: 200px; }
+#xfix { position: fixed; top: 0; left: 300px; width: 50px; height: 50px; background: purple; }
+iframe { display: block; margin-top: 100px; width: 300px; height: 150px; border: 0; }
+#after { height: 3000px; }
+</style>
+</head>
+<body>
+<div id="hdr"><div id="inner"></div></div>
+<div id="btn"></div>
+<div id="space"></div>
+<div id="st"></div>
+<div id="xf"><div id="xfix"></div></div>
+<iframe id="kid" srcdoc="<!doctype html>
+  <style>html, body { margin: 0; background: white; }
+    #kf { position: fixed; top: 0; left: 0; width: 100px; height: 30px; background: rgb(200, 0, 200); }</style>
+  <div id=kf></div><div style=&quot;height: 1000px&quot;></div>
+  <script>
+    document.getElementById('kf').addEventListener('click', () => parent.postMessage('kid clicked kf', '*'));
+  </script>"></iframe>
+<div id="after"></div>
+<script>
+  const el = (id) => document.getElementById(id);
+  const topOf = (id) => Math.round(el(id).getBoundingClientRect().top);
+  let seen = 'none';
+  const io = new IntersectionObserver((entries) => {
+    for (const e of entries) seen = e.target.id + ':' + e.isIntersecting + ':' + Math.round(e.boundingClientRect.top);
+  });
+  io.observe(el('btn'));
+  function report(what) {
+    const hit = document.elementFromPoint(100, 5);
+    const hitBtn = document.elementFromPoint(750, 565);
+    document.title = what + ' y=' + Math.round(scrollY) + ' hdr=' + topOf('hdr') + ' inner=' + topOf('inner') +
+      ' btn=' + topOf('btn') + ' st=' + topOf('st') + ' xfix=' + topOf('xfix') +
+      ' offsetTop=' + el('hdr').offsetTop + '/' + el('btn').offsetTop +
+      ' hit=' + (hit && hit.id) + ' hitBtn=' + (hitBtn && hitBtn.id) + ' io=' + seen +
+      ' h=' + document.documentElement.scrollHeight;
+  }
+  addEventListener('scroll', () => requestAnimationFrame(() => requestAnimationFrame(() => report('scroll'))));
+  el('hdr').addEventListener('click', () => report('clicked hdr'));
+  el('btn').addEventListener('click', () => report('clicked btn'));
+  addEventListener('message', (e) => { document.title = e.data; });
+  addEventListener('load', () => requestAnimationFrame(() => requestAnimationFrame(() => report('ready'))));
+</script>
+</body>
+</html>
