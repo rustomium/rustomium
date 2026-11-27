@@ -1071,7 +1071,13 @@ fn start_and_connect(
                 module: p.module,
                 name: p.name.clone(),
                 credentials: p.credentials.clone(),
-                origin: p.origin.clone(),
+                // Matched by its constructor's origin (`p.origin`), but a
+                // data: worker runs with an opaque origin of its own.
+                origin: if p.url.starts_with("data:") && !is_object_url(&p.url) {
+                    crate::frames::opaque_origin()
+                } else {
+                    p.origin.clone()
+                },
                 // A shared worker's URL is of its constructor's origin; a
                 // data: one is as secure as the page that asked for it.
                 secure_context: crate::crypto::url_is_secure(&p.url)

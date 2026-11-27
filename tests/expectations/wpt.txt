@@ -157809,9 +157809,7 @@ service-workers/service-worker/client-navigate.https.html#Navigating to differen
 service-workers/service-worker/client-navigate.https.html#Redirecting to another origin should resolve with null
 service-workers/service-worker/client-navigate.https.html#Return value should be instance of WindowClient
 service-workers/service-worker/client-url-creation-url.https.html
-service-workers/service-worker/client-url-creation-url.https.html#Going back over pushstate to creation URL
 service-workers/service-worker/client-url-creation-url.https.html#Going back to new document changes creation URL
-service-workers/service-worker/client-url-creation-url.https.html#Query navigation changes creation URL
 service-workers/service-worker/client-url-creation-url.https.html#Reloading doesn't change creation URL
 service-workers/service-worker/client-url-creation-url.https.html#Reloading pushstate URL changes creation URL
 service-workers/service-worker/client-url-of-blob-url-worker.https.html#Client.url of a blob URL worker should be a blob URL.
@@ -157867,7 +157865,6 @@ service-workers/service-worker/dedicated-worker-service-worker-interception.http
 service-workers/service-worker/dedicated-worker-service-worker-interception.https.html#Top-level module loading should be intercepted by a service worker.
 service-workers/service-worker/detached-context.https.html#accessing a ServiceWorker object from a removed iframe
 service-workers/service-worker/detached-context.https.html#accessing a ServiceWorkerRegistration from a removed iframe
-service-workers/service-worker/detached-context.https.html#accessing navigator.serviceWorker on a detached iframe
 service-workers/service-worker/embed-and-object-are-not-intercepted.https.html
 service-workers/service-worker/embed-and-object-are-not-intercepted.https.html#post-load navigation of EMBED elements should not be intercepted by service workers
 service-workers/service-worker/embed-and-object-are-not-intercepted.https.html#post-load navigation of OBJECT elements should not be intercepted by service workers
@@ -158492,7 +158489,6 @@ service-workers/service-worker/navigate-window.https.html
 service-workers/service-worker/navigate-window.https.html#Clients.matchAll() should not show an old window after it navigates.
 service-workers/service-worker/navigate-window.https.html#Clients.matchAll() should not show an old window as controlled after it navigates.
 service-workers/service-worker/navigation-headers.https.html
-service-workers/service-worker/navigation-headers.https.html#Cleanup service worker
 service-workers/service-worker/navigation-headers.https.html#GET Navigation, cross-site with fallback service worker sets correct origin and referer headers.
 service-workers/service-worker/navigation-headers.https.html#GET Navigation, cross-site with fallback service worker sets correct sec-fetch headers.
 service-workers/service-worker/navigation-headers.https.html#GET Navigation, cross-site with navpreload service worker sets correct origin and referer headers.
@@ -168675,7 +168671,6 @@ workers/constructors/SharedWorker/setting-port-members.html#onmessage
 workers/constructors/Worker/AbstractWorker.onerror.html
 workers/constructors/Worker/AbstractWorker.onerror.html#AbstractWorker.onerror
 workers/constructors/Worker/expected-self-properties.worker.html#existence of EventSource
-workers/constructors/Worker/expected-self-properties.worker.html#existence of WebSocket
 workers/constructors/Worker/same-origin.html#about_blank
 workers/constructors/Worker/same-origin.html#example_invalid
 workers/constructors/Worker/same-origin.html#http_post_8012
@@ -168687,8 +168682,6 @@ workers/constructors/Worker/same-origin.html#unsupported_scheme
 workers/constructors/Worker/use-base-url.html#Use the document base url when resolving worker URLs
 workers/data-url-shared.html
 workers/data-url-shared.html#A data: URL shared worker should not be shared among origins.
-workers/data-url-shared.html#indexedDB is inaccessible
-workers/data-url.html#indexedDB is inaccessible
 workers/dedicated-worker-in-data-url-context.window.html
 workers/dedicated-worker-in-data-url-context.window.html#Create a data url dedicated worker in a data url dedicated worker
 workers/dedicated-worker-in-data-url-context.window.html#Create a data url dedicated worker in a data url frame
@@ -168951,16 +168944,12 @@ workers/same-origin-check.sub.html#Worker: same-origin-to-cross-origin-to-same-o
 workers/same-origin-check.sub.html#Worker: same-origin-to-cross-origin-to-same-origin-redirect (module)
 workers/semantics/encodings/003.html#URL encoding, dedicated worker
 workers/semantics/encodings/004.html#URL encoding, shared worker
-workers/semantics/interface-objects/001.worker.html#The CloseEvent interface object should be exposed.
 workers/semantics/interface-objects/001.worker.html#The EventSource interface object should be exposed.
 workers/semantics/interface-objects/001.worker.html#The FileList interface object should be exposed.
 workers/semantics/interface-objects/001.worker.html#The FileReaderSync interface object should be exposed.
-workers/semantics/interface-objects/001.worker.html#The WebSocket interface object should be exposed.
-workers/semantics/interface-objects/003.any.sharedworker.html#The CloseEvent interface object should be exposed
 workers/semantics/interface-objects/003.any.sharedworker.html#The EventSource interface object should be exposed
 workers/semantics/interface-objects/003.any.sharedworker.html#The FileList interface object should be exposed
 workers/semantics/interface-objects/003.any.sharedworker.html#The FileReaderSync interface object should be exposed
-workers/semantics/interface-objects/003.any.sharedworker.html#The WebSocket interface object should be exposed
 workers/semantics/navigation/001.html
 workers/semantics/navigation/001.html#navigating
 workers/semantics/navigation/002.html
