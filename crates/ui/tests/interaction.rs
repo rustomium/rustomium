@@ -662,3 +662,59 @@ fn shell_tab_speaker_mutes() {
     s.set_tab_audio(id, TabAudio::None);
     assert_eq!(s.tab_audio_rect(0), None);
 }
+
+#[test]
+fn developer_tools_shortcuts_and_panel_windows() {
+    use rustomium_ui::MenuCommand;
+    let ctrl_shift = Modifiers {
+        ctrl: true,
+        shift: true,
+        ..Modifiers::default()
+    };
+    let devtools = |shell: &mut BrowserShell| {
+        shell
+            .take_commands()
+            .iter()
+            .filter(|c| matches!(c, ShellCommand::Menu(MenuCommand::DevTools)))
+            .count()
+    };
+    let mut s = shell(true);
+    key(&mut s, NamedKey::F12, Modifiers::default());
+    assert_eq!(devtools(&mut s), 1);
+    for c in ["I", "j"] {
+        s.handle_input(&InputEvent::Key(KeyEvent::character(c, ctrl_shift)));
+        assert_eq!(devtools(&mut s), 1, "Ctrl+Shift+{c}");
+    }
+    // A held key opens them once.
+    let mut held = KeyEvent::named(NamedKey::F12, Modifiers::default());
+    held.repeat = true;
+    s.handle_input(&InputEvent::Key(held));
+    assert_eq!(devtools(&mut s), 0);
+    assert!(s.content_rect().y0 > 40.0);
+
+    // A panel window: the page fills it and gets the browser's shortcuts.
+    let mut p = shell(true);
+    p.set_panel();
+    assert!(p.is_panel() && !p.custom_frame());
+    let r = p.content_rect();
+    assert_eq!((r.x0, r.y0), (0.0, 0.0));
+    assert_eq!(r.height(), 800.0);
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Modifiers::default()
+    };
+    let tabs = p.tabs().len();
+    p.handle_input(&InputEvent::Key(KeyEvent::character("t", ctrl)));
+    let commands = p.take_commands();
+    assert!(
+        commands
+            .iter()
+            .any(|c| matches!(c, ShellCommand::ContentKey { down: true, .. })),
+        "{commands:?}"
+    );
+    assert_eq!(p.tabs().len(), tabs);
+    key(&mut p, NamedKey::F12, Modifiers::default());
+    assert_eq!(devtools(&mut p), 1);
+    p.handle_input(&InputEvent::Key(KeyEvent::character("w", ctrl)));
+    assert!(p.take_commands().contains(&ShellCommand::Close));
+}

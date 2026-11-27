@@ -405,6 +405,12 @@ struct TabNodes {
 pub struct BrowserShell {
     ui: Ui,
     custom_frame: bool,
+    /// A panel window (the developer tools): no tab strip or toolbar,
+    /// see [`BrowserShell::set_panel`].
+    panel: bool,
+    /// The toolbar and the divider under it (hidden in panel windows).
+    toolbar: WidgetId,
+    divider: WidgetId,
     maximized: bool,
     tabs: Vec<TabInfo>,
     active: usize,
@@ -558,7 +564,7 @@ impl BrowserShell {
         let menu = ui.add(toolbar, Button::new(Icon::Menu), button);
 
         // Divider and content.
-        ui.add(
+        let divider = ui.add(
             root,
             Panel::filled(|t| t.palette.divider),
             Style::default()
@@ -616,6 +622,9 @@ impl BrowserShell {
         let mut shell = Self {
             ui,
             custom_frame: options.custom_frame,
+            panel: false,
+            toolbar,
+            divider,
             maximized: false,
             tabs: vec![
                 TabInfo::with_url("Welcome to rustOmium", "rustomium://welcome"),
@@ -693,6 +702,27 @@ impl BrowserShell {
     /// Whether we draw our own title bar.
     pub fn custom_frame(&self) -> bool {
         self.custom_frame
+    }
+
+    /// Makes this a panel window (the developer tools): one page filling
+    /// the window, without the tab strip, toolbar and our title bar (use
+    /// the system frame), whose page gets every key except F12,
+    /// Ctrl+Shift+I/J ([`MenuCommand::DevTools`]) and Ctrl+W
+    /// ([`ShellCommand::Close`]).
+    pub fn set_panel(&mut self) {
+        self.panel = true;
+        self.custom_frame = false;
+        for id in [self.strip, self.toolbar, self.divider] {
+            if let Some(s) = self.ui.style_mut(id) {
+                s.visible = false;
+            }
+        }
+        self.ui.invalidate();
+    }
+
+    /// Whether this is a panel window ([`BrowserShell::set_panel`]).
+    pub fn is_panel(&self) -> bool {
+        self.panel
     }
 
     /// Sets the viewport size in logical pixels.
@@ -1307,6 +1337,26 @@ impl BrowserShell {
 
     fn shortcut(&mut self, key: &KeyEvent) -> bool {
         let mods = key.mods;
+        // F12, Ctrl+Shift+I and Ctrl+Shift+J: the developer tools (as in
+        // Chrome), also from the tools' own window.
+        let devtools = matches!(key.key, Key::Named(NamedKey::F12)) && !mods.command()
+            || mods.ctrl && mods.shift && !mods.alt && (key.is_char('i') || key.is_char('j'));
+        if devtools {
+            if !key.repeat {
+                self.close_popups();
+                self.commands
+                    .push(ShellCommand::Menu(MenuCommand::DevTools));
+            }
+            return true;
+        }
+        if self.panel {
+            // A panel window's page gets every other key; Ctrl+W closes it.
+            if mods.command() && !mods.shift && !mods.alt && key.is_char('w') {
+                self.commands.push(ShellCommand::Close);
+                return true;
+            }
+            return false;
+        }
         // Shift+Esc: the task manager (as in Chrome).
         if let Key::Named(NamedKey::Escape) = key.key
             && mods.shift

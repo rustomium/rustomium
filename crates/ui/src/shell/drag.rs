@@ -321,6 +321,10 @@ impl BrowserShell {
     /// Where a tab dropped at `pos` (logical px in this window) would be
     /// inserted, if `pos` is over the tab strip.
     pub fn drop_index(&mut self, pos: Point) -> Option<usize> {
+        // Panel windows (the developer tools) take no tabs.
+        if self.panel {
+            return None;
+        }
         let strip = self.ui.rect(self.strip);
         if !over_strip(strip, pos) {
             return None;

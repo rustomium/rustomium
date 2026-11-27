@@ -125,6 +125,9 @@ pub enum MenuCommand {
     Settings,
     /// The task manager (Shift+Esc, UI-051).
     TaskManager,
+    /// The developer tools of the active tab (F12, Ctrl+Shift+I; opens
+    /// them or closes them).
+    DevTools,
     /// Start a performance trace, or stop and save it (Ctrl+Shift+Alt+T; not
     /// in the menu).
     ToggleTracing,
@@ -140,6 +143,7 @@ const MENU: &[(MenuCommand, &str, &str)] = &[
     (MenuCommand::SavePage, "Save page as…", "Ctrl+S"),
     (MenuCommand::Print, "Print to PDF…", "Ctrl+P"),
     (MenuCommand::TaskManager, "Task manager", "Shift+Esc"),
+    (MenuCommand::DevTools, "Developer tools", "F12"),
     (MenuCommand::Settings, "Settings", ""),
 ];
 
