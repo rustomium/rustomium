@@ -101,6 +101,14 @@ fn essence(content_type: Option<&str>) -> String {
 }
 
 impl WorkerEnvironment for RendererWorkerEnvironment {
+    fn websocket_connect(
+        &self,
+        request: rustomium_bindings::websocket::SocketRequest,
+        sink: rustomium_bindings::websocket::SocketSink,
+    ) -> Result<Box<dyn rustomium_bindings::websocket::SocketHandle>, String> {
+        crate::websocket::connect(&self.net, request, sink)
+    }
+
     fn fetch_script(&self, request: &ScriptRequest) -> Result<ScriptResponse, String> {
         if let Some((content_type, body)) =
             rustomium_bindings::workers::decode_data_url(&request.url)
