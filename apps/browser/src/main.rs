@@ -125,6 +125,9 @@ options:
                          (comma-separated, * for all)
   --headless             no windows: run only for DevTools clients (needs
                          --remote-debugging-port; private profile unless --profile)
+  --auto-open-devtools-for-tabs
+                         with --headless: open the built-in developer tools
+                         (rustomium://devtools) for every tab, as a tab of its own
   --user-data-dir <dir>  the same as --profile
 Options also accept the --name=value form.";
 
@@ -163,6 +166,7 @@ struct Args {
     remote_debugging_address: Option<String>,
     remote_allow_origins: Option<String>,
     headless: bool,
+    auto_open_devtools: bool,
     url: Option<String>,
 }
 
@@ -229,6 +233,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "--remote-allow-origins" => out.remote_allow_origins = Some(value(arg)?),
             // `--headless`, `--headless=new` (Chrome's spellings).
             "--headless" => out.headless = true,
+            "--auto-open-devtools-for-tabs" => out.auto_open_devtools = true,
             "--user-data-dir" => out.profile = Some(value(arg)?),
             s if s.starts_with('-') => return Err(format!("unknown option {s}")),
             s => out.url = Some(s.to_owned()),
@@ -424,6 +429,7 @@ fn browser_main(start: Instant, parsed: Result<Args, String>) -> ExitCode {
             scale: args.scale,
             dark: args.dark,
             renderer,
+            auto_open_devtools: args.auto_open_devtools,
         });
     }
     if let (Some(path), Some(url)) = (&args.screenshot, &url) {

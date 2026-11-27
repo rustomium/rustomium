@@ -26,7 +26,8 @@ impl App {
         let saved = crate::profile::with_session(|log| log.state().clone()).unwrap_or_default();
         let mut live_tabs = Vec::new();
         let mut live_windows = Vec::new();
-        for w in &self.windows {
+        // Developer tools windows are not restored.
+        for w in self.windows.iter().filter(|w| w.devtools_for.is_none()) {
             let wid = window_key(w.id);
             live_windows.push(wid);
             let previous = saved.windows.iter().find(|s| s.id == wid);

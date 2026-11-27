@@ -51,6 +51,8 @@ pub(super) struct NewWindow {
     pub(super) position: Option<PhysicalPosition<i32>>,
     /// Inner size (physical px); the default size if `None`.
     pub(super) size: Option<PhysicalSize<u32>>,
+    /// A developer tools window for this tab (see `window/devtools.rs`).
+    pub(super) devtools_for: Option<u64>,
 }
 
 /// A tab being dragged between windows.
@@ -192,6 +194,11 @@ impl App {
             return;
         }
         let state = self.windows.remove(index);
+        if state.devtools_for.is_some() {
+            // The developer tools page's session ends.
+            let pages: Vec<u64> = state.tabs.iter().map(|t| t.id).collect();
+            self.devtools_pages_closed(&pages);
+        }
         if self
             .tab_move
             .is_some_and(|m| m.window == state.id || m.source == state.id)
@@ -213,6 +220,13 @@ impl App {
             self.current = usize::MAX;
         } else if self.current > index && self.current != usize::MAX {
             self.current -= 1;
+        }
+        // Developer tools windows do not keep the browser open.
+        if !self.windows.is_empty() && self.windows.iter().all(|w| w.devtools_for.is_some()) {
+            while !self.windows.is_empty() {
+                self.close_window(event_loop, 0);
+            }
+            return;
         }
         if self.windows.is_empty() {
             event_loop.exit();
@@ -279,6 +293,7 @@ impl App {
             tabs: vec![detached],
             position,
             size: Some(size),
+            devtools_for: None,
         };
         let Some(new) = self.open_window(event_loop, init, vec![moved]) else {
             return;

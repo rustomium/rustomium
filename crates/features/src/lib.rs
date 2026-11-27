@@ -10,6 +10,7 @@
 
 pub mod bookmarks;
 pub mod clear;
+pub mod devtools;
 pub mod downloads;
 pub mod history;
 pub mod pages;

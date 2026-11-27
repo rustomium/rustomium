@@ -10,7 +10,7 @@ use rustomium_renderer::{
     PageCursor, RendererHandle, RendererOptions, ToRenderer, Viewport, Waker,
 };
 
-use rustomium_renderer::protocol::{DevToolsOut, EditCommand};
+use rustomium_renderer::protocol::{DevToolsOut, EditCommand, EmbedderSettings};
 
 use crate::history::History;
 
@@ -30,6 +30,10 @@ pub(crate) enum NavAction {
 /// Something the window must reflect after [`Tab::poll`].
 #[derive(Debug)]
 pub(crate) enum TabUpdate {
+    /// A message of the developer tools page this tab shows (tabs made
+    /// with [`Tab::set_devtools_frontend`] only; see
+    /// `crate::devtools::frontend`).
+    DevTools(String),
     /// The committed URL changed.
     Url(String),
     /// The title changed (already falls back to the URL).
@@ -106,6 +110,10 @@ pub(crate) enum LoginEvent {
     /// Credentials were submitted: URL, username, password.
     Submitted(String, String, String),
 }
+
+/// The global of the host bridge in developer tools pages
+/// (`window.rustomium`, as `rustomium-webview` names it by default).
+const DEVTOOLS_BRIDGE: &str = "rustomium";
 
 /// How often the renderer's event loop is probed ([`ToRenderer::Ping`]).
 const PROBE_INTERVAL: Duration = Duration::from_secs(2);
@@ -232,6 +240,9 @@ pub(crate) struct Tab {
     /// What DevTools sessions must hear about (only while the remote
     /// debugging server runs; see `crate::devtools`).
     devtools: Vec<rustomium_devtools::TabEvent>,
+    /// The tab shows the built-in developer tools: its renderers get the
+    /// host bridge, and it only ever shows `rustomium://devtools`.
+    frontend: bool,
 }
 
 impl std::fmt::Debug for Tab {
@@ -318,6 +329,7 @@ impl Tab {
             task_stats: None,
             last_frame: None,
             devtools: Vec::new(),
+            frontend: false,
         };
         // The renderer starts with the first navigation, locked to its site.
         tab
@@ -372,6 +384,14 @@ impl Tab {
                 self.id,
             ) {
                 Ok(r) => {
+                    // The developer tools page talks to the browser
+                    // through the host bridge (only in its own renderer).
+                    if self.frontend {
+                        r.send(ToRenderer::Embedder(EmbedderSettings {
+                            forward_console: false,
+                            host_bridge: Some(DEVTOOLS_BRIDGE.to_owned()),
+                        }));
+                    }
                     // Cross-process messaging with the site's other
                     // renderers goes through the broker (`broadcast.rs`).
                     if let Some(m) = crate::broadcast::connect_message(r.site_lock()) {
@@ -420,6 +440,10 @@ impl Tab {
     /// Starts a navigation. `scroll_y` is the current scroll offset, saved
     /// in the entry being left.
     pub(crate) fn navigate(&mut self, url: &str, action: NavAction, scroll_y: f32) {
+        // A developer tools tab shows nothing else.
+        if self.frontend && !rustomium_features::devtools::is_devtools_url(url) {
+            return;
+        }
         // Internal pages built by the browser (history, bookmarks,
         // settings); their actions run here and show the updated page.
         let internal = crate::profile::internal_page(url);
@@ -939,12 +963,12 @@ impl Tab {
             FromRenderer::Cursor(c) => out.push(TabUpdate::Cursor(c)),
             FromRenderer::TakesKeys(b) => out.push(TabUpdate::TakesKeys(b)),
             FromRenderer::OpenUrl { url, disposition } => {
-                if allowed_page_navigation(&self.url, &url) {
+                if !self.frontend && allowed_page_navigation(&self.url, &url) {
                     out.push(TabUpdate::Open(url, disposition));
                 }
             }
             FromRenderer::Navigate { url, replace } => {
-                if allowed_page_navigation(&self.url, &url) {
+                if !self.frontend && allowed_page_navigation(&self.url, &url) {
                     out.push(TabUpdate::Navigate(url, replace));
                 }
             }
@@ -953,7 +977,7 @@ impl Tab {
                 body,
                 content_type,
             } => {
-                if allowed_page_navigation(&self.url, &url) {
+                if !self.frontend && allowed_page_navigation(&self.url, &url) {
                     self.post = Some((body, content_type));
                     out.push(TabUpdate::Navigate(url, false));
                 }
@@ -966,12 +990,25 @@ impl Tab {
             }
             FromRenderer::ReadClipboard { id } => out.push(TabUpdate::ReadClipboard(id)),
             FromRenderer::Reload => out.push(TabUpdate::Reload),
-            // Embedder-only messages (`rustomium-webview`); the browser never
-            // enables the host bridge or console forwarding.
-            FromRenderer::HostInvoke { .. }
-            | FromRenderer::HostMessage { .. }
-            | FromRenderer::EvalResult { .. }
-            | FromRenderer::Console { .. } => {}
+            // The host bridge exists only in developer tools renderers,
+            // whose page posts protocol messages.
+            FromRenderer::HostMessage { data, url } => {
+                if self.frontend_document(&url) {
+                    out.push(TabUpdate::DevTools(data));
+                }
+            }
+            FromRenderer::HostInvoke { document, id, .. } => {
+                if self.frontend {
+                    self.send_existing(ToRenderer::HostReply {
+                        document,
+                        id,
+                        result: Err("not supported (use postMessage)".into()),
+                    });
+                }
+            }
+            // Embedder-only messages (`rustomium-webview`); the browser
+            // never enables console forwarding or evaluation results.
+            FromRenderer::EvalResult { .. } | FromRenderer::Console { .. } => {}
             FromRenderer::SlowScript { running } => {
                 self.probe.slow_script = running;
                 if !running {
@@ -1128,6 +1165,41 @@ impl Tab {
     fn devtools_event(&mut self, event: rustomium_devtools::TabEvent) {
         if crate::devtools::active() && self.devtools.len() < 100_000 {
             self.devtools.push(event);
+        }
+    }
+
+    /// Makes this tab show the built-in developer tools (before its first
+    /// navigation): its renderers get the host bridge, page messages
+    /// arrive as [`TabUpdate::DevTools`], and it never navigates away
+    /// from `rustomium://devtools`.
+    pub(crate) fn set_devtools_frontend(&mut self) {
+        self.frontend = true;
+    }
+
+    /// Whether this tab shows the developer tools.
+    pub(crate) fn is_devtools_frontend(&self) -> bool {
+        self.frontend
+    }
+
+    /// Whether a host bridge message from the document at `url` comes
+    /// from this tab's developer tools page: a frontend tab showing
+    /// `rustomium://devtools`, in a renderer locked to internal pages.
+    fn frontend_document(&self, url: &str) -> bool {
+        use rustomium_features::devtools::is_devtools_url;
+        self.frontend
+            && is_devtools_url(url)
+            && is_devtools_url(&self.url)
+            && self
+                .renderer
+                .as_ref()
+                .and_then(RendererHandle::site_lock)
+                .is_some_and(|l| *l == SiteLock::Opaque)
+    }
+
+    /// Posts protocol messages (a JSON array) to the developer tools page.
+    pub(crate) fn devtools_post(&mut self, data: String) {
+        if self.frontend {
+            self.send_existing(ToRenderer::PostMessage { data });
         }
     }
 

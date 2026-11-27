@@ -94,6 +94,10 @@ struct WindowState {
     clipboard: SystemClipboard,
     /// The window is fully covered or minimized (`WindowEvent::Occluded`).
     occluded: bool,
+    /// A developer tools window (F12): the tab it inspects. Its shell is
+    /// a panel ([`BrowserShell::set_panel`]) with one tab showing
+    /// `rustomium://devtools`.
+    devtools_for: Option<u64>,
 }
 
 struct App {
@@ -118,6 +122,9 @@ struct App {
     devtools: Option<crate::devtools::DevTools>,
     /// A DevTools client called `Browser.close`.
     devtools_quit: bool,
+    /// What developer tools pages reported since the hub last ran: a
+    /// message (`Some`), or a new document (`None`); see `window/devtools.rs`.
+    devtools_inbox: Vec<(u64, Option<String>)>,
 }
 
 /// Opens the browser window and runs the event loop until it is closed.
@@ -173,6 +180,7 @@ pub(crate) fn run(options: WindowOptions) -> ExitCode {
         automation,
         devtools,
         devtools_quit: false,
+        devtools_inbox: Vec::new(),
     };
     if let Err(e) = event_loop.run_app(&mut app) {
         eprintln!("rustomium: event loop error: {e}");
@@ -205,7 +213,7 @@ impl App {
             .with_title("rustOmium")
             .with_inner_size(LogicalSize::new(1280.0, 800.0))
             .with_min_inner_size(LogicalSize::new(480.0, 320.0))
-            .with_decorations(!self.options.custom_frame)
+            .with_decorations(!self.options.custom_frame || init.devtools_for.is_some())
             .with_visible(false);
         // Without the system frame, a restored window has no edge and blends
         // into what is behind it: ask DWM for the drop shadow it draws around
@@ -213,7 +221,8 @@ impl App {
         #[cfg(windows)]
         {
             use winit::platform::windows::WindowAttributesExtWindows;
-            attributes = attributes.with_undecorated_shadow(self.options.custom_frame);
+            attributes = attributes
+                .with_undecorated_shadow(self.options.custom_frame && init.devtools_for.is_none());
         }
         if let Some(size) = init.size {
             attributes = attributes.with_inner_size(size);
@@ -247,7 +256,11 @@ impl App {
             (f64::from(size.width) / scale) as f32,
             (f64::from(size.height) / scale) as f32,
         ));
-        if init.tabs.is_empty() {
+        if let Some(inspected) = init.devtools_for {
+            shell.set_panel();
+            let url = rustomium_features::devtools::devtools_url(inspected);
+            shell.set_tabs(vec![TabInfo::with_url("DevTools", &url)], 0);
+        } else if init.tabs.is_empty() {
             let first = match &self.options.url {
                 Some(url) => TabInfo::with_url(url, url),
                 None => TabInfo::new_tab(),
@@ -280,6 +293,7 @@ impl App {
             focused: true,
             clipboard: SystemClipboard::default(),
             occluded: false,
+            devtools_for: init.devtools_for,
         })
     }
 
@@ -425,6 +439,9 @@ impl App {
                 continue;
             }
             let mut tab = Tab::new(id, net.clone(), waker.clone(), renderer_options, viewport);
+            if state.devtools_for.is_some() {
+                tab.set_devtools_frontend();
+            }
             // Tabs restored or opened in the background start hidden.
             let active = state
                 .shell
@@ -530,7 +547,11 @@ impl App {
             let id = tab.id;
             for update in tab.poll() {
                 match update {
+                    TabUpdate::DevTools(data) => self.devtools_inbox.push((id, Some(data))),
                     TabUpdate::Url(url) => {
+                        if tab.is_devtools_frontend() {
+                            self.devtools_inbox.push((id, None));
+                        }
                         committed.push(id);
                         state.shell.hide_autofill_for(id);
                         let shown = if url == NEW_TAB_URL {
@@ -1091,6 +1112,7 @@ fn dom_key(key: &KeyEvent) -> (String, String) {
                 NamedKey::F5 => "F5",
                 NamedKey::F6 => "F6",
                 NamedKey::F11 => "F11",
+                NamedKey::F12 => "F12",
                 NamedKey::Other => "Unidentified",
             };
             let code = if k == " " { "Space" } else { k };
@@ -1132,6 +1154,7 @@ fn translate_key(event: &winit::event::KeyEvent, mods: Modifiers) -> Option<KeyE
             W::F5 => NamedKey::F5,
             W::F6 => NamedKey::F6,
             W::F11 => NamedKey::F11,
+            W::F12 => NamedKey::F12,
             _ => NamedKey::Other,
         }),
         keyboard::Key::Character(s) => Key::Character(s.to_string()),

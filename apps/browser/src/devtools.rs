@@ -29,6 +29,7 @@ use rustomium_renderer::Waker;
 
 use crate::tab::{NavAction, Tab};
 
+pub(crate) mod frontend;
 pub(crate) mod headless;
 
 /// Set while the server runs: tabs record events for it only then.
@@ -88,6 +89,8 @@ pub(crate) struct DevTools {
     observe: Vec<NetObserve>,
     /// What the network service was last told.
     observed: Vec<ObservedConnection>,
+    /// The built-in developer tools pages (F12), see [`frontend`].
+    frontends: frontend::Frontends,
 }
 
 impl std::fmt::Debug for DevTools {
@@ -118,15 +121,90 @@ pub(crate) fn start(options: &Options, waker: Waker) -> Result<DevTools, String>
     let wake = waker.clone();
     let server = Server::start(config, browser_id.clone(), move || wake())
         .map_err(|e| format!("cannot start the DevTools server: {e}"))?;
-    ACTIVE.store(true, Ordering::Relaxed);
-    Ok(DevTools {
-        hub: Hub::new(server, browser_id, product, user_agent),
+    Ok(DevTools::with_hub(
+        Hub::new(server, browser_id, product, user_agent),
         waker,
-        net_events: NetQueue::default(),
-        connections: HashMap::new(),
-        observe: Vec::new(),
-        observed: Vec::new(),
-    })
+    ))
+}
+
+/// Starts the hub without a server, for the built-in developer tools
+/// only (no listening socket: their pages talk to it in-process).
+pub(crate) fn start_local(waker: Waker) -> DevTools {
+    let product = format!(
+        "{}/{}",
+        rustomium_base::PRODUCT_NAME,
+        env!("CARGO_PKG_VERSION")
+    );
+    DevTools::with_hub(
+        Hub::new_local(
+            rustomium_devtools::hub::random_id(),
+            product,
+            rustomium_base::user_agent(),
+        ),
+        waker,
+    )
+}
+
+impl DevTools {
+    fn with_hub(hub: Hub, waker: Waker) -> DevTools {
+        ACTIVE.store(true, Ordering::Relaxed);
+        DevTools {
+            hub,
+            waker,
+            net_events: NetQueue::default(),
+            connections: HashMap::new(),
+            observe: Vec::new(),
+            observed: Vec::new(),
+            frontends: frontend::Frontends::default(),
+        }
+    }
+
+    /// Whether the remote debugging server runs (else only the built-in
+    /// tools use the hub).
+    pub(crate) fn has_server(&self) -> bool {
+        self.hub.server().is_some()
+    }
+
+    /// Opens built-in tools page tab `page` on tab `inspected` (see
+    /// [`frontend`]).
+    pub(crate) fn attach_frontend(&mut self, page: u64, inspected: u64) {
+        self.frontends.attach(page, inspected);
+    }
+
+    /// The tools page tab `page` closed.
+    pub(crate) fn detach_frontend(&mut self, browser: &mut dyn Browser, page: u64) {
+        let mut host = Adapter {
+            browser,
+            observe: &mut self.observe,
+        };
+        self.frontends.detach(&mut self.hub, &mut host, page);
+        self.hub.run(&mut host);
+    }
+
+    /// A message of tools page tab `page`.
+    pub(crate) fn frontend_message(&mut self, page: u64, data: String) {
+        self.frontends.message(page, data);
+    }
+
+    /// Tools page tab `page` loaded a new document.
+    pub(crate) fn frontend_reloaded(&mut self, page: u64) {
+        self.frontends.reloaded(page);
+    }
+
+    /// The tools page inspecting tab `inspected`, if open.
+    pub(crate) fn frontend_page(&self, inspected: u64) -> Option<u64> {
+        self.frontends.page_of(inspected)
+    }
+
+    /// Whether built-in tools pages are open.
+    pub(crate) fn has_frontends(&self) -> bool {
+        !self.frontends.is_empty()
+    }
+
+    /// Tools pages whose inspected tab went away (close them).
+    pub(crate) fn take_closed_frontends(&mut self) -> Vec<u64> {
+        self.frontends.take_closed()
+    }
 }
 
 impl Drop for DevTools {
@@ -362,9 +440,13 @@ impl DevTools {
             for (tab, e) in events {
                 self.hub.tab_event(&mut host, tab, e);
             }
+            // The built-in tools' commands.
+            self.frontends.receive(&mut self.hub, &mut host);
             self.hub.run(&mut host);
         }
         self.network(browser);
+        // What the hub has for the built-in tools.
+        self.frontends.deliver(&mut self.hub, browser);
     }
 
     /// Delivers observed requests and keeps the service's list of observed

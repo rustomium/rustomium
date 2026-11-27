@@ -28,6 +28,8 @@
 //! - `open <url or text>`: navigates the active tab (as typing it in the
 //!   address bar would)
 //! - `stop-load`: the toolbar's Stop for the active tab
+//! - `window <n>`: later input goes to window `n` (0: the first; windows
+//!   are numbered as `state` lists them, developer tools windows too)
 //! - `quit`: close the browser (as closing its windows would)
 //!
 //! End of input also closes the browser, so a harness that dies does not
@@ -65,6 +67,8 @@ enum Command {
     Trace(Option<String>),
     Open(String),
     StopLoad,
+    /// `window <n>`: the window that gets input.
+    Window(usize),
     Quit,
 }
 
@@ -74,6 +78,8 @@ pub(super) struct Automation {
     queue: Arc<Mutex<VecDeque<Option<String>>>>,
     count: u64,
     hover: HashMap<u64, String>,
+    /// The window input goes to (`window <n>`).
+    window: usize,
     crashes: HashMap<u64, u32>,
 }
 
@@ -163,8 +169,21 @@ impl App {
     }
 
     fn automation_command(&mut self, event_loop: &ActiveEventLoop, command: Command) -> String {
-        // Input goes to the first window (where new tabs open).
-        self.current = 0;
+        // Input goes to the first window (where new tabs open), or the
+        // one `window <n>` chose.
+        self.current = self.automation.as_ref().map_or(0, |a| a.window);
+        if let Command::Window(n) = command {
+            if n >= self.windows.len() {
+                return format!("error no window {n}");
+            }
+            if let Some(a) = self.automation.as_mut() {
+                a.window = n;
+            }
+            return "ok".into();
+        }
+        if self.current >= self.windows.len() {
+            self.current = 0;
+        }
         if self.windows.is_empty()
             && !matches!(
                 command,
@@ -283,6 +302,8 @@ impl App {
             Command::StopLoad => {
                 self.execute(event_loop, rustomium_ui::ShellCommand::Stop);
             }
+            // Handled above.
+            Command::Window(_) => {}
             Command::Quit => {
                 event_loop.exit();
             }
@@ -460,6 +481,11 @@ fn parse(line: &str) -> Result<Command, String> {
         },
         "open" if !rest.trim().is_empty() => Command::Open(rest.trim().to_owned()),
         "stop-load" => Command::StopLoad,
+        "window" => Command::Window(
+            rest.trim()
+                .parse()
+                .map_err(|_| format!("bad window {rest:?}"))?,
+        ),
         "quit" => Command::Quit,
         "tasks" => Command::Tasks,
         _ => return Err(format!("unknown command {verb:?}")),
@@ -499,6 +525,7 @@ fn parse_key(spec: &str) -> Result<KeyEvent, String> {
         "f5" => Some(NamedKey::F5),
         "f6" => Some(NamedKey::F6),
         "f11" => Some(NamedKey::F11),
+        "f12" => Some(NamedKey::F12),
         _ => None,
     };
     match named {
@@ -534,6 +561,8 @@ mod tests {
         );
         assert!(parse("trace stop").is_err());
         assert_eq!(parse("stop-load"), Ok(Command::StopLoad));
+        assert_eq!(parse("window 1"), Ok(Command::Window(1)));
+        assert!(parse("window x").is_err());
         assert_eq!(
             parse("open https://example.com/"),
             Ok(Command::Open("https://example.com/".into()))

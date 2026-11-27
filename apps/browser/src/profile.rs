@@ -515,6 +515,11 @@ pub(crate) fn clear_data(req: &ClearRequest) {
 
 /// The page for an internal URL handled by the browser, if it is one.
 pub(crate) fn internal_page(url: &str) -> Option<Internal> {
+    // The developer tools (F12) need no profile either; the page only
+    // works in a tools window (window/devtools.rs).
+    if rustomium_features::devtools::is_devtools_url(url) {
+        return Some(Internal::Html(rustomium_features::devtools::devtools_page()));
+    }
     // The task manager needs no profile (window/tasks.rs).
     if let Some(page) = crate::taskmgr::internal_page(url) {
         return Some(page);

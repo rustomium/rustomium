@@ -164,6 +164,7 @@ impl App {
             MenuCommand::Passwords => self.open_page("rustomium://passwords/"),
             MenuCommand::Settings => self.open_page("rustomium://settings/"),
             MenuCommand::TaskManager => self.open_task_manager(),
+            MenuCommand::DevTools => self.toggle_devtools(event_loop),
             MenuCommand::ToggleTracing => {
                 if crate::tracing::recording() {
                     self.open_page("rustomium://tracing/stop");

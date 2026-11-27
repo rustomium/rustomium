@@ -16,6 +16,7 @@ default-run = "rustomium"
 workspace = true
 
 [dependencies]
+serde_json.workspace = true
 rustomium-base.workspace = true
 rustomium-ipc.workspace = true
 rustomium-sandbox.workspace = true

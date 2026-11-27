@@ -30,8 +30,14 @@ impl Drop for Browser {
 }
 
 fn launch(url: &str) -> Browser {
+    launch_with(url, &[])
+}
+
+fn launch_with(url: &str, extra: &[&str]) -> Browser {
     let mut child = Command::new(env!("CARGO_BIN_EXE_rustomium"))
-        .args(["--headless", "--remote-debugging-port=0", url])
+        .args(["--headless", "--remote-debugging-port=0"])
+        .args(extra)
+        .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -133,6 +139,13 @@ impl Cdp {
     }
 
     fn call_in(&mut self, session: Option<&str>, method: &str, params: Value) -> Value {
+        let v = self.call_raw(session, method, params);
+        assert!(v.get("error").is_none(), "{method} failed: {v}");
+        v["result"].clone()
+    }
+
+    /// The whole reply (a result or an error).
+    fn call_raw(&mut self, session: Option<&str>, method: &str, params: Value) -> Value {
         let id = self.next;
         self.next += 1;
         let mut msg = json!({ "id": id, "method": method, "params": params });
@@ -149,8 +162,7 @@ impl Cdp {
                 .unwrap_or_else(|| panic!("no reply to {method}"));
             let v: Value = serde_json::from_str(&text).unwrap();
             if v["id"] == id {
-                assert!(v.get("error").is_none(), "{method} failed: {v}");
-                return v["result"].clone();
+                return v;
             }
             self.events.push(v);
         }
@@ -592,4 +604,249 @@ fn rejects_web_pages() {
         .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("loopback"));
+}
+
+/// The targets whose URL starts with `prefix`.
+fn targets_at(addr: &str, prefix: &str) -> Vec<Value> {
+    let (status, body) = http(addr, "GET", "/json/list");
+    assert_eq!(status, 200);
+    let list: Value = serde_json::from_str(&body).unwrap();
+    list.as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["url"].as_str().is_some_and(|u| u.starts_with(prefix)))
+        .cloned()
+        .collect()
+}
+
+/// Evaluates `expression` (awaiting promises) and returns its JSON value.
+fn eval(cdp: &mut Cdp, expression: &str) -> Value {
+    let r = cdp.call(
+        "Runtime.evaluate",
+        json!({"expression": expression, "returnByValue": true, "awaitPromise": true}),
+    );
+    assert!(r.get("exceptionDetails").is_none(), "{expression}: {r}");
+    r["result"]["value"].clone()
+}
+
+/// Evaluates `expression` until `pred` holds for its value.
+fn eval_until(cdp: &mut Cdp, expression: &str, pred: impl Fn(&Value) -> bool) -> Value {
+    let end = Instant::now() + TIMEOUT;
+    loop {
+        // The page may not have loaded yet.
+        let r = cdp.call_raw(
+            None,
+            "Runtime.evaluate",
+            json!({"expression": expression, "returnByValue": true, "awaitPromise": true}),
+        );
+        let v = r["result"]["result"]["value"].clone();
+        if r.get("error").is_none() && r["result"].get("exceptionDetails").is_none() && pred(&v) {
+            return v;
+        }
+        assert!(
+            Instant::now() < end,
+            "{expression} never matched; last {r:#}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The built-in developer tools (F12) as headless tabs: their page talks
+/// to the hub in-process, sees the console (also what was logged before
+/// it connected) and evaluates in the inspected page, sees its requests
+/// with headers and fetches bodies on demand; and only it has the bridge.
+#[test]
+fn built_in_developer_tools() {
+    let site = serve();
+    let browser = launch_with(
+        &format!("http://{site}/"),
+        &["--auto-open-devtools-for-tabs"],
+    );
+    let end = Instant::now() + TIMEOUT;
+    let tools = loop {
+        let t = targets_at(&browser.addr, "rustomium://devtools/");
+        if let Some(t) = t.first() {
+            break t.clone();
+        }
+        assert!(Instant::now() < end, "no developer tools target");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let mut cdp = Cdp::connect(tools["webSocketDebuggerUrl"].as_str().unwrap());
+    cdp.call("Runtime.enable", json!({}));
+    eval_until(&mut cdp, "typeof window.__devtools", |v| v == "object");
+    assert_eq!(eval(&mut cdp, "typeof window.rustomium"), "object");
+
+    // The page's console, with where it was logged.
+    let messages = "__devtools.messages()";
+    let logged = eval_until(&mut cdp, messages, |v| {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["text"] == "page says 42")
+    });
+    let m = logged
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["text"] == "page says 42")
+        .unwrap()
+        .clone();
+    assert_eq!(m["level"], "info");
+    assert!(
+        m["source"]["url"]
+            .as_str()
+            .is_some_and(|u| u.starts_with(&format!("http://{site}/"))),
+        "{m}"
+    );
+    assert!(m["source"]["line"].as_u64().is_some_and(|l| l >= 1), "{m}");
+
+    // The input line evaluates in the inspected page (which then fetches,
+    // now that the tools record the network).
+    eval(
+        &mut cdp,
+        "__devtools.evaluate(\"fetch('/data.txt').then(r => r.text()).then(t => console.warn('got', t)), document.title + ':' + (6 * 7)\")",
+    );
+    eval_until(&mut cdp, messages, |v| {
+        v.as_array().unwrap().iter().any(|m| {
+            m["kind"] == "result" && m["text"].as_str().is_some_and(|t| t.contains("served:42"))
+        })
+    });
+    let warned = eval_until(&mut cdp, messages, |v| {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["text"] == "got the data body")
+    });
+    assert!(
+        warned
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["text"] == "got the data body" && m["level"] == "warning"),
+        "{warned:#}"
+    );
+    // Uncaught exceptions.
+    eval(
+        &mut cdp,
+        "__devtools.evaluate(\"setTimeout(() => { throw new Error('boom') }, 0)\")",
+    );
+    eval_until(&mut cdp, messages, |v| {
+        v.as_array().unwrap().iter().any(|m| {
+            m["level"] == "error"
+                && m["text"]
+                    .as_str()
+                    .is_some_and(|t| t.starts_with("Uncaught") && t.contains("boom"))
+        })
+    });
+
+    // The request, its headers, and its body on demand.
+    let requests = eval_until(&mut cdp, "__devtools.requests()", |v| {
+        v.as_array().unwrap().iter().any(|r| {
+            r["url"].as_str().is_some_and(|u| u.ends_with("/data.txt")) && r["finished"] == true
+        })
+    });
+    let r = requests
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["url"].as_str().is_some_and(|u| u.ends_with("/data.txt")))
+        .unwrap()
+        .clone();
+    assert_eq!(r["status"], 200, "{r}");
+    assert_eq!(r["method"], "GET");
+    assert_eq!(r["type"], "Fetch/XHR");
+    assert_eq!(r["responseHeaders"]["x-test"], "yes", "{r}");
+    assert_eq!(r["responseHeaders"]["content-type"], "text/plain");
+    assert!(
+        r["requestHeaders"]
+            .as_object()
+            .is_some_and(|h| !h.is_empty()),
+        "{r}"
+    );
+    assert_eq!(r["size"], 13);
+    let id = r["id"].as_str().unwrap();
+    let body = eval(
+        &mut cdp,
+        &format!("__devtools.body('{id}').then(b => b.body)"),
+    );
+    assert_eq!(body, "the data body");
+    // The panels render the data.
+    eval(&mut cdp, "__devtools.show('network')");
+    eval(&mut cdp, &format!("__devtools.select('{id}')"));
+    eval_until(
+        &mut cdp,
+        "document.getElementById('network-rows').textContent",
+        |v| v.as_str().is_some_and(|t| t.contains("data.txt")),
+    );
+    eval(&mut cdp, "__devtools.detail('response')");
+    eval_until(
+        &mut cdp,
+        "document.getElementById('detail-content').textContent",
+        |v| v.as_str().is_some_and(|t| t.contains("the data body")),
+    );
+    if let Some(path) = std::env::var_os("RUSTOMIUM_DEVTOOLS_SHOT") {
+        let shot = cdp.call("Page.captureScreenshot", json!({}));
+        let png = rustomium_devtools::base64::decode(shot["data"].as_str().unwrap()).unwrap();
+        std::fs::write(path, png).unwrap();
+    }
+
+    // The tools may not navigate or open targets.
+    let refused = eval(
+        &mut cdp,
+        "__devtools.send('Page.navigate', {url: 'file:///'}).then(() => 'ran', e => 'refused: ' + e.message)",
+    );
+    assert!(
+        refused.as_str().is_some_and(|s| s.starts_with("refused")),
+        "{refused}"
+    );
+    let refused = eval(
+        &mut cdp,
+        "__devtools.send('Target.createTarget', {url: 'about:blank'}).then(() => 'ran', e => 'refused')",
+    );
+    assert_eq!(refused, "refused");
+
+    // Web pages, and the tools page in an ordinary tab, have no bridge.
+    let page = targets_at(&browser.addr, &format!("http://{site}/"));
+    let mut web = Cdp::connect(page[0]["webSocketDebuggerUrl"].as_str().unwrap());
+    web.call("Runtime.enable", json!({}));
+    assert_eq!(eval(&mut web, "typeof window.rustomium"), "undefined");
+    let mut b = Cdp::connect(&browser.browser_url);
+    b.call(
+        "Target.createTarget",
+        json!({"url": "rustomium://devtools/?tab=1"}),
+    );
+    let end = Instant::now() + TIMEOUT;
+    let plain = loop {
+        // Two tools pages open with the new tab (one for it, and the tab
+        // itself); the one that is not a frontend has no bridge.
+        let all = targets_at(&browser.addr, "rustomium://devtools/");
+        if all.len() >= 3 {
+            break all;
+        }
+        assert!(Instant::now() < end, "the new tab did not open: {all:#?}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let mut bridges = 0;
+    for t in &plain {
+        let mut c = Cdp::connect(t["webSocketDebuggerUrl"].as_str().unwrap());
+        c.call("Runtime.enable", json!({}));
+        eval_until(&mut c, "document.readyState", |v| v == "complete");
+        if eval(&mut c, "typeof window.rustomium") == "object" {
+            bridges += 1;
+        }
+    }
+    assert_eq!(bridges, 2, "only the two tools tabs have the bridge");
+
+    // Closing the inspected tab closes its tools.
+    let tab = page[0]["id"].as_str().unwrap();
+    let (status, _) = http(&browser.addr, "GET", &format!("/json/close/{tab}"));
+    assert_eq!(status, 200);
+    let end = Instant::now() + TIMEOUT;
+    while targets_at(&browser.addr, "rustomium://devtools/").len() != 2 {
+        assert!(
+            Instant::now() < end,
+            "the tools did not close with their tab"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }

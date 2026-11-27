@@ -1,0 +1,85 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>DevTools</title>
+<style>/*STYLE*/</style>
+</head>
+<body>
+<div id="tabs" class="toolbar">
+  <button class="tab selected" data-panel="console" id="tab-console">Console</button>
+  <button class="tab" data-panel="network" id="tab-network">Network</button>
+  <span class="spacer"></span>
+  <span id="target" class="muted"></span>
+</div>
+
+<div id="panel-console" class="panel">
+  <div class="toolbar">
+    <button id="console-clear" class="icon" title="Clear console (Ctrl+L)">&#8856;</button>
+    <input id="console-filter" type="search" placeholder="Filter">
+    <select id="console-level" title="Log levels">
+      <option value="all">All levels</option>
+      <option value="verbose">Verbose</option>
+      <option value="info" selected>Default</option>
+      <option value="warning">Warnings</option>
+      <option value="error">Errors</option>
+    </select>
+    <label><input type="checkbox" id="console-preserve"> Preserve log</label>
+    <span class="spacer"></span>
+    <span id="console-count" class="muted"></span>
+  </div>
+  <div id="console-scroll" class="scroll">
+    <div id="console-list"></div>
+    <div id="console-prompt" class="prompt-row">
+      <span class="prompt-mark">&gt;</span>
+      <textarea id="console-input" rows="1" spellcheck="false" autocomplete="off"></textarea>
+    </div>
+  </div>
+</div>
+
+<div id="panel-network" class="panel hidden">
+  <div class="toolbar">
+    <button id="network-clear" class="icon" title="Clear network log">&#8856;</button>
+    <input id="network-filter" type="search" placeholder="Filter">
+    <label><input type="checkbox" id="network-preserve"> Preserve log</label>
+    <label><input type="checkbox" id="network-nocache"> Disable cache</label>
+    <span class="spacer"></span>
+    <span id="network-summary" class="muted"></span>
+  </div>
+  <div class="toolbar types" id="network-types">
+    <button class="type selected" data-type="all">All</button>
+    <button class="type" data-type="Fetch/XHR">Fetch/XHR</button>
+    <button class="type" data-type="Doc">Doc</button>
+    <button class="type" data-type="CSS">CSS</button>
+    <button class="type" data-type="JS">JS</button>
+    <button class="type" data-type="Font">Font</button>
+    <button class="type" data-type="Img">Img</button>
+    <button class="type" data-type="Media">Media</button>
+    <button class="type" data-type="Other">Other</button>
+  </div>
+  <div id="network-body">
+    <div id="network-left">
+      <div class="net-row net-head">
+        <span class="c-name">Name</span><span class="c-status">Status</span><span class="c-type">Type</span><span class="c-size">Size</span><span class="c-time">Time</span><span class="c-fall">Waterfall</span>
+      </div>
+      <div id="network-scroll" class="scroll">
+        <div id="network-top"></div>
+        <div id="network-rows"></div>
+        <div id="network-bottom"></div>
+        <div id="network-empty" class="empty">Recording network activity&#8230;<br><span class="muted">Requests made before the tools opened are not shown.</span> <button id="network-reload" class="link">Reload</button> <span class="muted">to record the page load.</span></div>
+      </div>
+    </div>
+    <div id="network-detail" class="hidden">
+      <div class="toolbar">
+        <button id="detail-close" class="icon" title="Close">&#10005;</button>
+        <button class="dtab selected" data-dtab="headers">Headers</button>
+        <button class="dtab" data-dtab="response">Response</button>
+        <button class="dtab" data-dtab="timing">Timing</button>
+      </div>
+      <div id="detail-content" class="scroll"></div>
+    </div>
+  </div>
+</div>
+<script>/*SCRIPT*/</script>
+</body>
+</html>

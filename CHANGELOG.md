@@ -5,6 +5,31 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+### Added
+
+- **Developer tools (F12)**: F12, Ctrl+Shift+I or Ctrl+Shift+J (and "Developer tools"
+  in the app menu) open our own developer tools for the active tab, in a window of their
+  own next to the browser window (F12 again, in either window, closes them; they stay
+  with their tab while it navigates or moves between windows and close with it). The
+  tools are a page of our own engine, `rustomium://devtools`, with two panels.
+  **Console**: `console.*` messages with their `file:line`, uncaught exceptions and
+  unhandled rejections with their stack, the messages logged before the tools opened
+  (the last 1000 of the page), repeated messages counted, `%s`/`%o` formats and groups;
+  objects, arrays, functions and DOM nodes as previews that expand into their properties;
+  an input line that evaluates in the page (Enter; Shift+Enter for a new line; Up/Down
+  for history), clear (Ctrl+L), level and text filters, "Preserve log". **Network**: the
+  tab's requests live (name, status, type, size, time, a waterfall), text and type
+  filters (All, Fetch/XHR, Doc, CSS, JS, Font, Img, Media, Other), clear, "Preserve log",
+  "Disable cache", and for the selected request its general, response and request
+  headers, the response body fetched on demand (JSON pretty-printed, images previewed)
+  and its timing. Long logs stay responsive: updates are batched, the request list only
+  draws the rows in view, and the console keeps 2000 messages and the network log 3000
+  requests (bodies: 10 MB per tab, 1 MB per response, as for remote debugging). The page
+  talks to the DevTools protocol hub in-process (no listening socket without
+  `--remote-debugging-port`) through a host bridge that only its own renderer gets, and
+  may only use the console and network methods of the tab it was opened for.
+  `--headless --auto-open-devtools-for-tabs` opens the tools as tabs (for tests).
+
 ### Fixed
 
 - **Pages load in parallel again with a filled disk cache.** Every write to the HTTP
@@ -36,6 +61,12 @@ libraries have their own changelogs and versions.
   (`li:hover + li`). On cnn.com the frame with the underline went from about 250 ms
   after the pointer move (over 1 s at times while the page loads) to about 20 ms, on
   ansa.it from about 170 ms to 40–90 ms.
+- **The renderer no longer crashes when the element under the pointer is removed.**
+  When a page removed the hovered element and its node was freed, the next pointer
+  move asked whether that element was a `<video controls>` and the tab's renderer
+  stopped ("stale or foreign NodeId"). Lists that rebuild their rows under the pointer
+  hit it (the developer tools' request list did).
+
 
 ## [0.1.0-alpha.6] - 2026-11-27
 

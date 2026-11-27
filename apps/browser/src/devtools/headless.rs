@@ -5,6 +5,10 @@
 //! visible and render frames, which `Page.captureScreenshot` rasterizes
 //! on the CPU. Nothing asks the user: file choosers are canceled and
 //! permissions denied.
+//!
+//! With `--auto-open-devtools-for-tabs` every tab gets the built-in
+//! developer tools as a tab of its own (`rustomium://devtools`, see
+//! `super::frontend`), which clients can drive like any page (tests).
 
 use std::process::ExitCode;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -34,6 +38,8 @@ pub(crate) struct HeadlessOptions {
     pub(crate) dark: bool,
     /// Renderer options.
     pub(crate) renderer: RendererOptions,
+    /// `--auto-open-devtools-for-tabs`.
+    pub(crate) auto_open_devtools: bool,
 }
 
 struct Headless {
@@ -44,6 +50,14 @@ struct Headless {
     viewport: Viewport,
     next_id: u64,
     closing: bool,
+    /// `--auto-open-devtools-for-tabs`.
+    auto_devtools: bool,
+    /// Developer tools tabs opened since the hub last ran: (page, inspected).
+    frontends_opened: Vec<(u64, u64)>,
+    /// Developer tools tabs closed since then.
+    frontends_closed: Vec<u64>,
+    /// What developer tools pages reported: a message, or a new document.
+    devtools_inbox: Vec<(u64, Option<String>)>,
 }
 
 impl Headless {
@@ -60,7 +74,29 @@ impl Headless {
         );
         tab.navigate(url, NavAction::Push, 0.0);
         self.tabs.push(tab);
+        if self.auto_devtools {
+            self.new_frontend(id);
+        }
         Some(id)
+    }
+
+    /// Opens the developer tools of tab `inspected` in a tab of their own.
+    fn new_frontend(&mut self, inspected: u64) {
+        let Some(net) = self.net() else { return };
+        self.next_id += 1;
+        let page = self.next_id;
+        let mut tab = Tab::new(
+            page,
+            net,
+            Some(self.waker.clone()),
+            self.renderer,
+            self.viewport,
+        );
+        tab.set_devtools_frontend();
+        let url = rustomium_features::devtools::devtools_url(inspected);
+        tab.navigate(&url, NavAction::Push, 0.0);
+        self.tabs.push(tab);
+        self.frontends_opened.push((page, inspected));
     }
 
     /// Reads the renderers' messages and acts on what needs the browser.
@@ -69,6 +105,10 @@ impl Headless {
         for tab in &mut self.tabs {
             for update in tab.poll() {
                 match update {
+                    TabUpdate::DevTools(data) => self.devtools_inbox.push((tab.id, Some(data))),
+                    TabUpdate::Url(_) if tab.is_devtools_frontend() => {
+                        self.devtools_inbox.push((tab.id, None));
+                    }
                     TabUpdate::Open(url, Disposition::CurrentTab)
                     | TabUpdate::Navigate(url, false) => {
                         let scroll = tab.scroll().1;
@@ -133,7 +173,11 @@ impl Browser for Headless {
         let Some(i) = self.tabs.iter().position(|t| t.id == id) else {
             return false;
         };
-        self.tabs.remove(i).close();
+        let tab = self.tabs.remove(i);
+        if tab.is_devtools_frontend() {
+            self.frontends_closed.push(id);
+        }
+        tab.close();
         true
     }
 
@@ -175,6 +219,22 @@ impl Browser for Headless {
     }
 }
 
+/// Hands the developer tools tabs' news to the hub.
+fn frontends(devtools: &mut super::DevTools, browser: &mut Headless) {
+    for (page, inspected) in std::mem::take(&mut browser.frontends_opened) {
+        devtools.attach_frontend(page, inspected);
+    }
+    for (page, message) in std::mem::take(&mut browser.devtools_inbox) {
+        match message {
+            Some(data) => devtools.frontend_message(page, data),
+            None => devtools.frontend_reloaded(page),
+        }
+    }
+    for page in std::mem::take(&mut browser.frontends_closed) {
+        devtools.detach_frontend(browser, page);
+    }
+}
+
 /// Runs the headless browser until a client calls `Browser.close` (or the
 /// process is ended).
 pub(crate) fn run(options: HeadlessOptions) -> ExitCode {
@@ -206,17 +266,28 @@ pub(crate) fn run(options: HeadlessOptions) -> ExitCode {
         .sanitized(),
         next_id: 0,
         closing: false,
+        auto_devtools: options.auto_open_devtools,
+        frontends_opened: Vec::new(),
+        frontends_closed: Vec::new(),
+        devtools_inbox: Vec::new(),
     };
     let url = options.url.as_deref().unwrap_or("about:blank");
     if browser.new_tab(url).is_none() {
         return ExitCode::FAILURE;
     }
     // The first target is listed before clients are told where to connect.
+    frontends(&mut devtools, &mut browser);
     devtools.run(&mut browser);
     devtools.announce();
     while !browser.closing {
         browser.poll();
+        frontends(&mut devtools, &mut browser);
         devtools.run(&mut browser);
+        // Tools whose tab closed close too.
+        for page in devtools.take_closed_frontends() {
+            browser.close_tab(page);
+            browser.frontends_closed.retain(|p| *p != page);
+        }
         if devtools.closing() {
             break;
         }
