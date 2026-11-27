@@ -7,6 +7,18 @@ libraries have their own changelogs and versions.
 
 ### Added
 
+- **H.264 and AAC video and audio (Windows)**: most `.mp4` on the web now plays:
+  `<video src=*.mp4>` and `<audio src=*.m4a>` with H.264 (Constrained Baseline, Main,
+  High) and AAC (LC, HE-AAC v1/v2), and Media Source Extensions with fragmented MP4
+  H.264/AAC (hls.js, dash.js and Shaka streams, separate or muxed source buffers,
+  `changeType()` between AV1/VP9 and H.264). HEVC plays too where the HEVC Video
+  Extensions are installed. The codecs are never bundled: Windows' own Media Foundation
+  decoders run inside the sandboxed media process (no sandbox change), frames go the
+  usual YUV path to the compositor (software decoding; hardware decoding comes later).
+  `canPlayType()`, `MediaSource.isTypeSupported()` and `MediaCapabilities.decodingInfo()`
+  report `avc1`/`avc3`/`hvc1`/`mp4a.40.*` from a probe the browser runs once at startup,
+  so Windows N editions without the Media Feature Pack (and Linux and macOS, for now)
+  honestly answer "no" and sites fall back to VP9/AV1 and Opus.
 - **`position: sticky`**: sticky boxes now stick. A sticky box stays inside its
   nearest scroll container's scrollport (the viewport for the page; an `overflow`
   box's padding box less its padding), inset by `top`/`right`/`bottom`/`left`, and

@@ -90,12 +90,12 @@ fn h264_decodes_in_presentation_order_with_the_cropped_size() {
         .find(|t| t.kind == TrackKind::Video)
         .unwrap()
         .clone();
-    let made = OsVideoDecoder::new(OsCodec::H264, track.width, track.height);
     if !os_codecs().h264 {
-        assert!(made.is_err());
+        // (Also with RUSTOMIUM_OS_CODECS=none on a system that has one.)
         return;
     }
-    let mut dec = made.expect("H.264 decoder");
+    let mut dec =
+        OsVideoDecoder::new(OsCodec::H264, track.width, track.height).expect("H.264 decoder");
     let config = NalConfig::parse_avcc(&track.codec_private).unwrap();
     let packets = packets(&mut *d, track.id);
     assert_eq!(packets.len(), 60);
@@ -208,5 +208,39 @@ fn bad_aac_setups_are_refused() {
         (&[0x12, 0x10][..], 44_100, 9),
     ] {
         assert!(OsAudioDecoder::new_aac(asc, rate, ch).is_err());
+    }
+}
+
+/// HEVC where the HEVC Video Extensions are installed (`hevc-aac.mp4`:
+/// the same picture, HEVC Main, no B-frames).
+#[test]
+fn hevc_decodes_where_installed() {
+    let mut d = open("hevc-aac.mp4");
+    let track = d
+        .tracks()
+        .iter()
+        .find(|t| t.kind == TrackKind::Video)
+        .unwrap()
+        .clone();
+    assert_eq!(track.codec, TrackCodec::Video(VideoCodec::Hevc));
+    let config = NalConfig::parse_hvcc(&track.codec_private).unwrap();
+    assert!(config.parameter_sets.len() >= 3, "VPS, SPS, PPS");
+    if !os_codecs().hevc {
+        return;
+    }
+    let mut dec =
+        OsVideoDecoder::new(OsCodec::Hevc, track.width, track.height).expect("HEVC decoder");
+    let mut pictures = Vec::new();
+    let mut au = Vec::new();
+    for p in packets(&mut *d, track.id) {
+        config.to_annex_b(&p.data, p.keyframe, &mut au).unwrap();
+        pictures.extend(dec.decode(&au, p.pts_us, p.keyframe).expect("decode"));
+    }
+    pictures.extend(dec.drain().expect("drain"));
+    assert_eq!(pictures.len(), 60);
+    for (n, p) in pictures.iter().enumerate() {
+        assert_eq!((p.width, p.height), (176, 100));
+        let x = find_square(p).expect("the square");
+        assert!(x.abs_diff(square_x(n as u32)) <= 2, "frame {n}: {x}");
     }
 }

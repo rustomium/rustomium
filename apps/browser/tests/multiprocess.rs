@@ -470,6 +470,149 @@ fn sandboxed_media_process_serves_its_renderer() {
     assert!(!host.is_running());
 }
 
+/// Media Foundation inside the real media sandbox (milestone M4): the
+/// `rustomium` media process, sandboxed (`Level::Strict`: AppContainer +
+/// job on Windows), decodes the H.264/AAC fixture to the end: frames of
+/// the right size reach the frame ring and the AAC track reaches the audio
+/// service. Without OS decoders (Windows N, other systems) the load is
+/// "not supported".
+#[test]
+fn sandboxed_media_process_decodes_h264_and_aac() {
+    use std::sync::{Arc, Mutex, mpsc};
+
+    use rustomium_ipc::os::Transferer;
+    use rustomium_ipc::{ProcessKind, ProcessLauncher};
+    use rustomium_media::protocol::{CorsMode, MediaErrorCode, PlayerEvent, Preload};
+    use rustomium_media::{
+        AudioConfig, AudioProvider, AudioService, HostConfig, LaunchMedia, MediaClient, MediaHost,
+        MediaReply, MediaToRenderer, RendererPort, RendererToMedia, SinkChoice, media_process_main,
+    };
+
+    const WAIT: Duration = Duration::from_secs(30);
+    let os = rustomium_media::caps::os_codecs();
+    let fixture = std::fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/engine/media/tests/fixtures/h264-aac.mp4"),
+    )
+    .expect("fixture");
+    let url = format!("data:video/mp4;base64,{}", base64(&fixture));
+    let net = NetClient::launch(&ThreadLauncher::default(), NetConfig::default()).unwrap();
+    let launcher = OsProcessLauncher::new(exe())
+        .process_type(rustomium_sandbox::MEDIA_PROCESS_TYPE)
+        .arg(format!("{}{}", rustomium_media::caps::SWITCH, os.to_list()));
+    let launch: LaunchMedia =
+        Arc::new(move || launcher.launch(ProcessKind::Utility, media_process_main));
+    let audio = AudioService::start(AudioConfig {
+        sink: SinkChoice::Null,
+        ..AudioConfig::default()
+    });
+    let a = audio.clone();
+    let provider: AudioProvider = Arc::new(move || a.clone());
+    let (reply_tx, replies) = mpsc::channel();
+    let reply_tx = Mutex::new(reply_tx);
+    let host = MediaHost::new(
+        HostConfig {
+            lock: SiteLock::Site("https://example.com".into()),
+            group: 2,
+            idle_exit: Duration::ZERO,
+        },
+        launch,
+        Some(net.clone()),
+        RendererPort {
+            transferer: Transferer::local(),
+            deliver: Box::new(move |r| {
+                let _ = reply_tx.lock().unwrap().send(r);
+            }),
+            terminate: Box::new(|reason| panic!("renderer terminated: {reason}")),
+        },
+        Some(provider),
+    );
+    let mut client = MediaClient::new();
+    let (request, msg) = client.create_player();
+    host.handle(msg).unwrap();
+    let key = loop {
+        let reply = replies.recv_timeout(WAIT).expect("reply");
+        client.reply(&reply);
+        match reply {
+            MediaReply::Connected { .. } => {}
+            MediaReply::PlayerCreated { request: r, key } if r == request => break key,
+            other => panic!("unexpected {other:?}"),
+        }
+    };
+    assert!(host.media_pid().is_some(), "a separate OS process");
+    assert!(client.send(RendererToMedia::Load {
+        key,
+        load: 1,
+        url,
+        cors: CorsMode::NoCors,
+        origin: "https://example.com".into(),
+        referrer: None,
+        preload: Preload::Auto,
+        video: true,
+        play: true,
+        mse: false,
+    }));
+    let mut sizes = Vec::new();
+    let deadline = Instant::now() + WAIT;
+    let ended = loop {
+        assert!(Instant::now() < deadline, "timed out; frames {sizes:?}");
+        if let Some(f) = host.newest_frame(key)
+            && sizes.last() != Some(&(f.info.pts_us, f.info.width, f.info.height))
+        {
+            sizes.push((f.info.pts_us, f.info.width, f.info.height));
+        }
+        match client.recv_timeout(Duration::from_millis(10)) {
+            Some(MediaToRenderer {
+                event: PlayerEvent::Ended,
+                ..
+            }) => break true,
+            Some(MediaToRenderer {
+                event: PlayerEvent::Error { code, message },
+                ..
+            }) => {
+                assert!(!os.h264, "{message}");
+                assert_eq!(code, MediaErrorCode::SrcNotSupported, "{message}");
+                break false;
+            }
+            _ => {}
+        }
+    };
+    if ended {
+        assert!(sizes.len() >= 10, "{sizes:?}");
+        assert!(
+            sizes.iter().all(|&(_, w, h)| (w, h) == (176, 100)),
+            "{sizes:?}"
+        );
+        if os.aac {
+            assert!(audio.stats().frames_mixed > 0, "{:?}", audio.stats());
+        }
+    }
+    host.shutdown();
+    audio.shutdown();
+}
+
+/// Standard base64 (for a `data:` URL).
+fn base64(data: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(char::from(ABC[(n >> (18 - 6 * i)) as usize & 63]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
 /// The task manager (UI-051) with real processes: a row per renderer
 /// with the OS's figures and its network bytes, and "End process" (as the
 /// task manager does it: `terminate`) ends a renderer, which is reported

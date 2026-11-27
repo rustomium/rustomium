@@ -19,6 +19,9 @@
 //! - `h264-aac.mp4`: both tracks, AAC-LC 96 kbit/s.
 //! - `he-aac.m4a`: the tone only, HE-AAC v1 48 kbit/s (when the encoder
 //!   offers HE-AAC).
+//! - `hevc-aac.mp4`: like `h264-aac.mp4` with HEVC Main video, no
+//!   B-frames (when an HEVC encoder is installed: the Store's HEVC Video
+//!   Extensions; not checked in, a local check only).
 //!
 //! This is a developer tool, not part of the browser: it links Media
 //! Foundation statically, which the browser's executables must not do.
@@ -49,11 +52,16 @@ fn main() {
         )
         .expect("MFStartup");
     }
-    write::file(&out.join("h264-aac.mp4"), true, 0x29, 12_000).expect("h264-aac.mp4");
+    use write::Video;
+    write::file(&out.join("h264-aac.mp4"), Video::H264, 0x29, 12_000).expect("h264-aac.mp4");
     println!("wrote h264-aac.mp4");
-    match write::file(&out.join("he-aac.m4a"), false, 0x2C, 6_000) {
+    match write::file(&out.join("he-aac.m4a"), Video::None, 0x2C, 6_000) {
         Ok(()) => println!("wrote he-aac.m4a"),
         Err(e) => println!("no HE-AAC encoder ({e}); he-aac.m4a not written"),
+    }
+    match write::file(&out.join("hevc-aac.mp4"), Video::Hevc, 0x29, 12_000) {
+        Ok(()) => println!("wrote hevc-aac.mp4"),
+        Err(e) => println!("no HEVC encoder ({e}); hevc-aac.mp4 not written"),
     }
 }
 
@@ -135,11 +143,19 @@ mod write {
         }
     }
 
-    /// Writes one file: H.264 video (if `video`) and AAC audio at
-    /// `aac_level` (0x29 AAC-LC, 0x2C HE-AAC) and `aac_bytes_per_second`.
+    /// The video track of a file.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(super) enum Video {
+        None,
+        H264,
+        Hevc,
+    }
+
+    /// Writes one file: `video` and AAC audio at `aac_level` (0x29
+    /// AAC-LC, 0x2C HE-AAC) and `aac_bytes_per_second`.
     pub(super) fn file(
         path: &Path,
-        video: bool,
+        video: Video,
         aac_level: u32,
         aac_bytes_per_second: u32,
     ) -> Result<()> {
@@ -154,10 +170,17 @@ mod write {
             let writer = MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &attrs)?;
 
             let mut vstream = None;
-            if video {
+            if video != Video::None {
                 let out = MFCreateMediaType()?;
                 out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-                out.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
+                out.SetGUID(
+                    &MF_MT_SUBTYPE,
+                    if video == Video::Hevc {
+                        &MFVideoFormat_HEVC
+                    } else {
+                        &MFVideoFormat_H264
+                    },
+                )?;
                 out.SetUINT32(&MF_MT_AVG_BITRATE, 120_000)?;
                 out.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
                 out.SetUINT64(
@@ -166,7 +189,9 @@ mod write {
                 )?;
                 out.SetUINT64(&MF_MT_FRAME_RATE, (u64::from(FPS) << 32) | 1)?;
                 out.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1 << 32) | 1)?;
-                out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?;
+                if video == Video::H264 {
+                    out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?;
+                }
                 let s = writer.AddStream(&out)?;
                 let input = MFCreateMediaType()?;
                 input.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
@@ -182,7 +207,9 @@ mod write {
                 MFCreateAttributes(&mut params, 2)?;
                 let params = params.expect("attributes");
                 params.SetUINT32(&CODECAPI_AVEncMPVGOPSize, 30)?;
-                params.SetUINT32(&CODECAPI_AVEncMPVDefaultBPictureCount, 2)?;
+                if video == Video::H264 {
+                    params.SetUINT32(&CODECAPI_AVEncMPVDefaultBPictureCount, 2)?;
+                }
                 writer.SetInputMediaType(s, &input, &params)?;
                 vstream = Some(s);
             }

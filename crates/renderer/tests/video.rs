@@ -801,10 +801,14 @@ fn posters_size_and_paint_until_playback() {
     } else {
         ""
     };
+    // H.264 and AAC where the OS decodes them (M4).
+    let os = rustomium_media::caps::os_codecs();
+    let h264 = if os.h264 { probably } else { "" };
+    let aac = if os.aac { probably } else { "" };
     // The poster's size is the natural size of a video without metadata.
     assert_eq!(
         title,
-        format!("poster|160x90|320x180|true|false|{maybe}/{opus}/{probably}//"),
+        format!("poster|160x90|320x180|true|false|{maybe}/{opus}/{probably}/{h264}/{aac}"),
     );
     // The second video shows its poster (not its frames) until it plays;
     // the first one never loads a player. (Frames for a moment longer.)
