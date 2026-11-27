@@ -17,7 +17,9 @@ use crate::icons::{Icon, draw_icon};
 use crate::impl_as_any;
 use crate::theme::Theme;
 use crate::tree::Ui;
-use crate::widget::{Align, Justify, LayoutCx, Length, PaintCx, Style, Widget, WidgetId};
+use crate::widget::{
+    Align, Justify, LayoutCx, Length, PaintCx, Semantics, Style, Widget, WidgetId,
+};
 use crate::widgets::{Button, IconView, Label, baseline_in};
 
 /// State of a download shown in the bubble.
@@ -237,10 +239,25 @@ impl Widget for TextButton {
         let x = r.x0 + (r.width() - shaped.width) / 2.0;
         cx.list
             .text(&shaped, Point::new(x, baseline_in(r, &shaped)), fg);
+        if cx.state.focus_visible {
+            focus_ring(cx, r, radius + 2.0);
+        }
     }
 
     fn interactive(&self) -> bool {
         true
+    }
+
+    fn focusable(&self) -> bool {
+        true
+    }
+
+    fn focus_on_click(&self) -> bool {
+        false
+    }
+
+    fn semantics(&self) -> Option<Semantics> {
+        Some(Semantics::new(accesskit::Role::Button).label(self.text.clone()))
     }
 
     fn cursor(&self) -> CursorKind {
@@ -248,6 +265,16 @@ impl Widget for TextButton {
     }
 
     impl_as_any!();
+}
+
+/// The keyboard focus ring: a 2 px accent outline just outside `r`.
+pub(crate) fn focus_ring(cx: &mut PaintCx<'_>, r: Rect, radius: f32) {
+    cx.list.uniform_border(
+        r.inflate(2.0, 2.0),
+        CornerRadii::uniform(radius),
+        cx.theme.metrics.focus_ring,
+        cx.theme.palette.accent,
+    );
 }
 
 /// A clickable list row: a title, an optional second line and an
@@ -313,10 +340,35 @@ impl Widget for ListRow {
                 );
             }
         }
+        if cx.state.focus_visible {
+            cx.list.uniform_border(
+                r.inflate(-2.0, -2.0),
+                CornerRadii::uniform(4.0),
+                cx.theme.metrics.focus_ring,
+                cx.theme.palette.accent,
+            );
+        }
     }
 
     fn interactive(&self) -> bool {
         true
+    }
+
+    fn focusable(&self) -> bool {
+        true
+    }
+
+    fn focus_on_click(&self) -> bool {
+        false
+    }
+
+    fn semantics(&self) -> Option<Semantics> {
+        let mut s = Semantics::new(accesskit::Role::MenuItem).label(self.title.clone());
+        s.description = self.subtitle.clone();
+        if !self.trailing.is_empty() {
+            s.shortcut = Some(self.trailing.clone());
+        }
+        Some(s)
     }
 
     fn cursor(&self) -> CursorKind {
@@ -375,10 +427,35 @@ impl Widget for DownloadsButton {
             cx.list
                 .fill(Shape::Path(Path::circle(dot, 4.0)), Color::rgb(217, 48, 37));
         }
+        if cx.state.focus_visible {
+            cx.list.uniform_border(
+                r.inflate(-1.0, -1.0),
+                CornerRadii::uniform(r.height() / 2.0),
+                cx.theme.metrics.focus_ring,
+                p.accent,
+            );
+        }
     }
 
     fn interactive(&self) -> bool {
         true
+    }
+
+    fn focusable(&self) -> bool {
+        true
+    }
+
+    fn focus_on_click(&self) -> bool {
+        false
+    }
+
+    fn semantics(&self) -> Option<Semantics> {
+        let mut s = Semantics::new(accesskit::Role::Button).label("Downloads");
+        s.has_popup = true;
+        if let Some(p) = self.progress {
+            s.description = Some(format!("{:.0}% downloaded", p * 100.0));
+        }
+        Some(s)
     }
 
     impl_as_any!();
@@ -412,6 +489,8 @@ pub(super) struct Overlays {
     menu_bubble: WidgetId,
     menu_rows: Vec<(WidgetId, MenuCommand)>,
     open: Option<Popup>,
+    /// The widget that had keyboard focus when the open pop-up opened.
+    opener: Option<WidgetId>,
     /// The page request prompt and the pop-ups blocked button
     /// (prompt.rs).
     pub(super) prompt: super::prompt::PromptState,
@@ -484,6 +563,7 @@ impl Overlays {
             menu_bubble,
             menu_rows: Vec::new(),
             open: None,
+            opener: None,
             prompt,
         }
     }
@@ -836,13 +916,34 @@ impl BrowserShell {
         set_visible(&mut self.ui, bubble, true);
         self.overlays.open = Some(popup);
         self.ui.invalidate();
+        // Opened from the keyboard: focus its first entry; closing it gives
+        // the focus back to the opener.
+        if self.ui.focus_visible()
+            && let Some(opener) = self.ui.focused()
+            && !self.ui.is_ancestor_or_self(bubble, opener)
+        {
+            self.overlays.opener = Some(opener);
+            self.ui.layout();
+            if let Some(&first) = self.ui.tab_stops(bubble).first() {
+                self.ui.focus_with_keyboard(first);
+            }
+        }
     }
 
     /// Closes the open pop-up (downloads bubble, menu, dropdown).
     pub fn close_popups(&mut self) {
         if let Some(open) = self.overlays.open.take() {
             let b = self.overlays.bubble_of(open);
+            let had_focus = self
+                .ui
+                .focused()
+                .is_some_and(|f| self.ui.is_ancestor_or_self(b, f));
             set_visible(&mut self.ui, b, false);
+            if let Some(opener) = self.overlays.opener.take()
+                && had_focus
+            {
+                self.ui.focus_with_keyboard(opener);
+            }
             if open == Popup::Autofill {
                 self.overlays.autofill = None;
             }
@@ -1148,5 +1249,72 @@ impl BrowserShell {
             return true;
         }
         false
+    }
+
+    /// The pop-up bubbles (downloads, password, sign-in dropdown, menu,
+    /// page prompt): Tab stays inside the one that has focus.
+    pub(super) fn overlay_bubbles(&self) -> Vec<WidgetId> {
+        vec![
+            self.overlays.downloads_bubble,
+            self.overlays.password_bubble,
+            self.overlays.autofill_bubble,
+            self.overlays.menu_bubble,
+            self.overlays.prompt.bubble(),
+        ]
+    }
+
+    /// Roles and names of the overlays (see `access.rs`).
+    pub(super) fn annotate_overlays(&mut self) {
+        let named = |role: accesskit::Role, label: &str| Some(Semantics::new(role).label(label));
+        let o = &self.overlays;
+        let (downloads, password, autofill, menu) = (
+            o.downloads_bubble,
+            o.password_bubble,
+            o.autofill_bubble,
+            o.menu_bubble,
+        );
+        let password_label = match &o.password {
+            Some(p) if p.update => "Update password?",
+            _ => "Save password?",
+        };
+        let close = o.password_close;
+        let rows = o.autofill_rows.clone();
+        let popup_button = o.prompt.popup_button();
+        let prompt_bubble = o.prompt.bubble();
+        let prompt_title = o.prompt.title().map(str::to_owned);
+        let prompt_close = o.prompt.close_button();
+        self.ui
+            .set_semantics(downloads, named(accesskit::Role::Dialog, "Downloads"));
+        self.ui
+            .set_semantics(password, named(accesskit::Role::Dialog, password_label));
+        self.ui.set_semantics(
+            autofill,
+            named(accesskit::Role::ListBox, "Sign-in suggestions"),
+        );
+        self.ui
+            .set_semantics(menu, named(accesskit::Role::Menu, "App menu"));
+        for r in rows {
+            if let Some(s) = self.ui.widget::<ListRow>(r).map(|w| w.title.clone()) {
+                self.ui
+                    .set_semantics(r, named(accesskit::Role::ListBoxOption, &s));
+            }
+        }
+        if let Some(c) = close {
+            self.ui
+                .set_semantics(c, named(accesskit::Role::Button, "Close"));
+        }
+        if let Some(c) = prompt_close {
+            self.ui
+                .set_semantics(c, named(accesskit::Role::Button, "Close"));
+        }
+        self.ui.set_semantics(
+            popup_button,
+            named(accesskit::Role::Button, "Pop-ups blocked"),
+        );
+        self.ui.set_semantics(prompt_bubble, {
+            let mut s = Semantics::new(accesskit::Role::Dialog);
+            s.label = prompt_title;
+            Some(s)
+        });
     }
 }

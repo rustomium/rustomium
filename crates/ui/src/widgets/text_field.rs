@@ -498,6 +498,19 @@ impl Widget for TextField {
         true
     }
 
+    fn semantics(&self) -> Option<crate::widget::Semantics> {
+        let mut s = crate::widget::Semantics::new(accesskit::Role::TextInput);
+        s.value = Some(if self.secret {
+            "\u{2022}".repeat(self.text.chars().count())
+        } else {
+            self.text.clone()
+        });
+        if !self.placeholder.is_empty() {
+            s.placeholder = Some(self.placeholder.clone());
+        }
+        Some(s)
+    }
+
     fn cursor(&self) -> CursorKind {
         CursorKind::Text
     }

@@ -9,8 +9,8 @@ use rustomium_text::FontContext;
 use crate::event::{CursorKind, InputEvent, Key, Modifiers, NamedKey, PointerButton};
 use crate::theme::Theme;
 use crate::widget::{
-    Action, ActionKind, Align, Axis, EventCx, Justify, LayoutCx, Length, PaintCx, Style, Widget,
-    WidgetEvent, WidgetId, WidgetState,
+    Action, ActionKind, Align, Axis, EventCx, Justify, LayoutCx, Length, PaintCx, Semantics, Style,
+    Widget, WidgetEvent, WidgetId, WidgetState,
 };
 use crate::widgets::Panel;
 
@@ -23,6 +23,8 @@ struct Node {
     parent: Option<WidgetId>,
     children: Vec<WidgetId>,
     rect: Rect,
+    /// Accessibility annotation set by the application.
+    semantics: Option<Semantics>,
 }
 
 struct Slot {
@@ -95,6 +97,7 @@ impl Ui {
             parent: None,
             children: Vec::new(),
             rect: Rect::ZERO,
+            semantics: None,
         });
         ui
     }
@@ -172,6 +175,7 @@ impl Ui {
             parent: Some(parent),
             children: Vec::new(),
             rect: Rect::ZERO,
+            semantics: None,
         });
         let children = &mut self.node_mut(parent).expect("live parent").children;
         let index = index.min(children.len());
@@ -344,6 +348,11 @@ impl Ui {
     /// The focused widget.
     pub fn focused(&self) -> Option<WidgetId> {
         self.focused
+    }
+
+    /// Whether the focus was reached with the keyboard (shows a ring).
+    pub fn focus_visible(&self) -> bool {
+        self.focused.is_some() && self.focus_visible
     }
 
     /// Whether the window is active.
@@ -723,12 +732,40 @@ impl Ui {
         if !node.style.visible {
             return;
         }
-        if node.widget.focusable() {
+        if node.widget.tab_stop() && !node.semantics.as_ref().is_some_and(|s| s.disabled) {
             out.push(id);
         }
         for &c in &node.children {
             self.focus_order(c, out);
         }
+    }
+
+    /// The Tab stops under `scope`, in tree order (visible, focusable).
+    pub fn tab_stops(&self, scope: WidgetId) -> Vec<WidgetId> {
+        let mut order = Vec::new();
+        self.focus_order(scope, &mut order);
+        order
+    }
+
+    /// Whether `id` and its ancestors are visible.
+    pub fn is_shown(&self, mut id: WidgetId) -> bool {
+        loop {
+            match self.node(id) {
+                Some(n) if n.style.visible => {}
+                _ => return false,
+            }
+            match self.parent(id) {
+                Some(p) => id = p,
+                None => return true,
+            }
+        }
+    }
+
+    /// Moves keyboard focus to `id` as if reached with the keyboard (with a
+    /// focus ring). Returns whether it took focus.
+    pub fn focus_with_keyboard(&mut self, id: WidgetId) -> bool {
+        self.set_focus(Some(id), false);
+        self.focused == Some(id)
     }
 
     /// Moves focus to the next (or previous) focusable widget.
@@ -835,7 +872,7 @@ impl Ui {
                         self.last_click = Some((self.time, *pos, t, click_count));
                     }
                     let focus =
-                        target.filter(|&t| self.node(t).is_some_and(|n| n.widget.focusable()));
+                        target.filter(|&t| self.node(t).is_some_and(|n| n.widget.focus_on_click()));
                     self.set_focus(focus, true);
                 }
                 self.needs_redraw = true;
@@ -1001,5 +1038,134 @@ impl Ui {
             state,
             time: self.time,
         });
+    }
+}
+
+impl Ui {
+    /// Sets (or with `None` clears) the accessibility annotation of a
+    /// node: role and name for containers and icon-only buttons. It is
+    /// combined with the widget's own [`Widget::semantics`] (the
+    /// annotation wins field by field).
+    pub fn set_semantics(&mut self, id: WidgetId, semantics: Option<Semantics>) {
+        if let Some(n) = self.node_mut(id) {
+            n.semantics = semantics;
+        }
+    }
+
+    /// The annotation of a node.
+    pub fn semantics_mut(&mut self, id: WidgetId) -> Option<&mut Semantics> {
+        self.node_mut(id)?.semantics.as_mut()
+    }
+
+    /// The widget of an AccessKit node id (see [`Ui::access_id`]).
+    pub fn widget_of_access_id(&self, node: accesskit::NodeId) -> Option<WidgetId> {
+        if node.0 & crate::access::UI_NODE_BASE == 0 {
+            return None;
+        }
+        let index = node.0 as u32;
+        let generation = ((node.0 >> 32) & 0x3fff_ffff) as u32;
+        let slot = self.slots.get(index as usize)?;
+        let id = WidgetId {
+            index,
+            generation: slot.generation,
+        };
+        (slot.generation & 0x3fff_ffff == generation && slot.node.is_some()).then_some(id)
+    }
+
+    fn merged_semantics(&self, id: WidgetId) -> Option<Semantics> {
+        let node = self.node(id)?;
+        match (node.semantics.clone(), node.widget.semantics()) {
+            (Some(a), Some(w)) => Some(a.or(w)),
+            (a, w) => a.or(w),
+        }
+    }
+
+    /// The AccessKit nodes of the visible widgets with semantics (widgets
+    /// without are flattened away) and the ids of the top-level ones.
+    /// Bounds are logical px in window coordinates.
+    pub fn accessibility_nodes(
+        &mut self,
+    ) -> (
+        Vec<accesskit::NodeId>,
+        Vec<(accesskit::NodeId, accesskit::Node)>,
+    ) {
+        self.layout();
+        let mut out = Vec::new();
+        let top = self.access_children(self.root, &mut out);
+        (top, out)
+    }
+
+    fn access_children(
+        &self,
+        id: WidgetId,
+        out: &mut Vec<(accesskit::NodeId, accesskit::Node)>,
+    ) -> Vec<accesskit::NodeId> {
+        let mut ids = Vec::new();
+        let Some(node) = self.node(id) else {
+            return ids;
+        };
+        for &c in &node.children {
+            let Some(child) = self.node(c) else { continue };
+            if !child.style.visible {
+                continue;
+            }
+            match self.merged_semantics(c) {
+                Some(s) if s.hidden => {}
+                Some(s) => {
+                    let aid = self.access_id(c);
+                    let mut n = crate::access::node_for(
+                        s,
+                        child.rect,
+                        child.widget.focusable(),
+                        child.widget.interactive(),
+                    );
+                    n.set_children(self.access_children(c, out));
+                    out.push((aid, n));
+                    ids.push(aid);
+                }
+                None => ids.extend(self.access_children(c, out)),
+            }
+        }
+        ids
+    }
+
+    /// Performs an assistive technology's action on a widget: `Click`
+    /// (the widget's click, as Enter would), `Focus`, `SetValue` on text
+    /// fields (emits [`ActionKind::TextChanged`]). Returns whether the
+    /// widget exists.
+    pub fn accessibility_action(
+        &mut self,
+        id: WidgetId,
+        action: accesskit::Action,
+        data: Option<&accesskit::ActionData>,
+    ) -> bool {
+        if !self.contains(id) {
+            return false;
+        }
+        match action {
+            accesskit::Action::Click | accesskit::Action::Expand | accesskit::Action::Collapse => {
+                self.dispatch(id, &WidgetEvent::Click);
+                self.actions.push(Action {
+                    source: id,
+                    kind: ActionKind::Click,
+                });
+            }
+            accesskit::Action::Focus => self.set_focus(Some(id), false),
+            accesskit::Action::SetValue => {
+                if let Some(accesskit::ActionData::Value(v)) = data
+                    && let Some(f) = self.widget_mut::<crate::widgets::TextField>(id)
+                {
+                    f.set_text(v.to_string());
+                    let text = f.text().to_owned();
+                    self.actions.push(Action {
+                        source: id,
+                        kind: ActionKind::TextChanged(text),
+                    });
+                }
+            }
+            _ => {}
+        }
+        self.needs_redraw = true;
+        true
     }
 }

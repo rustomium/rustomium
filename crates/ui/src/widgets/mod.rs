@@ -11,7 +11,7 @@ use crate::event::CursorKind;
 use crate::icons::{Icon, draw_icon};
 use crate::impl_as_any;
 use crate::theme::Theme;
-use crate::widget::{LayoutCx, PaintCx, Widget};
+use crate::widget::{LayoutCx, PaintCx, Semantics, Widget};
 
 /// A colour looked up from the theme at paint time.
 pub type ColorFn = fn(&Theme) -> Color;
@@ -159,6 +159,16 @@ impl Widget for Label {
             .text(&shaped, Point::new(x, baseline), (self.color)(cx.theme));
     }
 
+    fn semantics(&self) -> Option<Semantics> {
+        if self.text.trim().is_empty() {
+            return None;
+        }
+        // AccessKit takes a label's text from its value.
+        let mut s = Semantics::new(accesskit::Role::Label);
+        s.value = Some(self.text.clone());
+        Some(s)
+    }
+
     impl_as_any!();
 }
 
@@ -220,6 +230,9 @@ pub struct Button {
     pub shape: ButtonShape,
     /// Disabled buttons are drawn dimmed and ignore clicks.
     pub enabled: bool,
+    /// Tab stops at the button (off for buttons inside a tab, which the
+    /// keyboard reaches with shortcuts instead).
+    pub tab_stop: bool,
 }
 
 impl Button {
@@ -230,6 +243,7 @@ impl Button {
             icon_size: 20.0,
             shape: ButtonShape::Circle,
             enabled: true,
+            tab_stop: true,
         }
     }
 
@@ -311,7 +325,21 @@ impl Widget for Button {
     }
 
     fn focusable(&self) -> bool {
+        self.enabled
+    }
+
+    fn focus_on_click(&self) -> bool {
         false
+    }
+
+    fn tab_stop(&self) -> bool {
+        self.enabled && self.tab_stop
+    }
+
+    fn semantics(&self) -> Option<Semantics> {
+        let mut s = Semantics::new(accesskit::Role::Button);
+        s.disabled = !self.enabled;
+        Some(s)
     }
 
     fn cursor(&self) -> CursorKind {

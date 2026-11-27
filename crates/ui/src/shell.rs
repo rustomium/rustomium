@@ -20,10 +20,12 @@ use crate::widget::{
 };
 use crate::widgets::{Button, ButtonShape, IconView, Label, Panel, TextField};
 
+mod access;
 mod drag;
 mod overlays;
 mod prompt;
 
+pub use access::ShellAccessTree;
 pub use drag::DetachedTab;
 pub use overlays::{
     AutofillItem, DownloadCommand, DownloadItemState, DownloadItemView, DownloadsButton,
@@ -406,6 +408,34 @@ impl Widget for TabWidget {
                 p.tab_separator.with_alpha(0.6),
             );
         }
+        if cx.state.focus_visible {
+            let ring = Rect::new(r.x0 + 1.0, r.y0 + 2.0, r.x1 - 1.0, r.y1 - 4.0);
+            cx.list.uniform_border(
+                ring,
+                rustomium_gfx::CornerRadii::uniform(8.0),
+                cx.theme.metrics.focus_ring,
+                p.accent,
+            );
+        }
+    }
+
+    fn focusable(&self) -> bool {
+        true
+    }
+
+    fn focus_on_click(&self) -> bool {
+        false
+    }
+
+    fn tab_stop(&self) -> bool {
+        // One stop for the strip: the active tab (arrow keys move between tabs).
+        self.active
+    }
+
+    fn semantics(&self) -> Option<crate::widget::Semantics> {
+        let mut s = crate::widget::Semantics::new(accesskit::Role::Tab);
+        s.selected = Some(self.active);
+        Some(s)
     }
 
     fn event(&mut self, cx: &mut EventCx<'_>, event: &WidgetEvent) -> bool {
@@ -460,6 +490,8 @@ pub struct BrowserShell {
     reload: WidgetId,
     omnibox: WidgetId,
     menu: WidgetId,
+    /// The profile button.
+    profile: Option<WidgetId>,
     content: WidgetId,
     commands: Vec<ShellCommand>,
     last_caption_click: Option<(f64, Point)>,
@@ -594,7 +626,7 @@ impl BrowserShell {
                 .height(Length::Fixed(m.field_height))
                 .margin(Insets::symmetric(0.0, 6.0)),
         );
-        ui.add(toolbar, Button::new(Icon::Profile).icon_size(22.0), button);
+        let profile = ui.add(toolbar, Button::new(Icon::Profile).icon_size(22.0), button);
         let menu = ui.add(toolbar, Button::new(Icon::Menu), button);
 
         // Divider and content.
@@ -677,6 +709,7 @@ impl BrowserShell {
             reload,
             omnibox,
             menu,
+            profile: Some(profile),
             content,
             commands: Vec::new(),
             last_caption_click: None,
@@ -915,6 +948,10 @@ impl BrowserShell {
                 }
                 WindowRegion::Client => {}
             },
+            InputEvent::Key(key) if self.focus_key(key) => {
+                self.ui.request_redraw();
+                return;
+            }
             InputEvent::Key(key) if self.overlay_key(key) => {
                 self.ui.request_redraw();
                 return;
@@ -1819,10 +1856,23 @@ impl BrowserShell {
         self.hide_autofill();
         // The prompt belongs to the page it came from.
         self.show_password_prompt(None);
+        // Activated from the keyboard (focus on a tab): focus stays in the
+        // strip; otherwise the page gets it.
+        let keyboard = self
+            .ui
+            .focused()
+            .is_some_and(|f| self.tab_nodes.iter().any(|n| n.tab == f));
         self.active = index;
         self.rebuild_tabs();
         self.sync_omnibox();
-        self.ui.blur();
+        if keyboard {
+            if let Some(n) = self.tab_nodes.get(index) {
+                let tab = n.tab;
+                self.ui.focus_with_keyboard(tab);
+            }
+        } else {
+            self.ui.blur();
+        }
     }
 
     fn sync_omnibox(&mut self) {
@@ -1835,6 +1885,22 @@ impl BrowserShell {
     }
 
     fn rebuild_tabs(&mut self) {
+        // Keyboard focus on a tab survives the rebuild (same index).
+        let focused_tab = self
+            .ui
+            .focused()
+            .and_then(|f| self.tab_nodes.iter().position(|n| n.tab == f));
+        self.rebuild_tab_widgets();
+        if let Some(i) = focused_tab {
+            let i = i.min(self.tab_nodes.len().saturating_sub(1));
+            if let Some(n) = self.tab_nodes.get(i) {
+                let tab = n.tab;
+                self.ui.focus_with_keyboard(tab);
+            }
+        }
+    }
+
+    fn rebuild_tab_widgets(&mut self) {
         let m = self.ui.theme().metrics;
         self.ui.clear_children(self.tabs_area);
         self.tab_nodes.clear();
@@ -1888,13 +1954,19 @@ impl BrowserShell {
             .map(|icon| {
                 self.ui.add(
                     tab,
-                    Button::new(icon).icon_size(16.0),
+                    Button {
+                        tab_stop: false,
+                        ..Button::new(icon).icon_size(16.0)
+                    },
                     Style::fixed(20.0, 20.0),
                 )
             });
             let close = self.ui.add(
                 tab,
-                Button::new(Icon::Close).icon_size(16.0),
+                Button {
+                    tab_stop: false,
+                    ..Button::new(Icon::Close).icon_size(16.0)
+                },
                 Style::fixed(20.0, 20.0),
             );
             self.tab_nodes.push(TabNodes { tab, close, audio });

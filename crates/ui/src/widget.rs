@@ -296,6 +296,100 @@ pub struct Action {
     pub kind: ActionKind,
 }
 
+/// What a widget is for assistive technologies (screen readers): role,
+/// name and states. Widgets report their own ([`Widget::semantics`]); the
+/// application adds names for icon-only buttons and roles for containers
+/// with [`crate::Ui::set_semantics`]. Nodes with no semantics are left out
+/// of the accessibility tree (their children are hoisted).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Semantics {
+    /// Role.
+    pub role: accesskit::Role,
+    /// Accessible name.
+    pub label: Option<String>,
+    /// Description (tooltips, second lines).
+    pub description: Option<String>,
+    /// Value (text fields, counts).
+    pub value: Option<String>,
+    /// Placeholder of a text field.
+    pub placeholder: Option<String>,
+    /// Keyboard shortcut (`Ctrl+T`).
+    pub shortcut: Option<String>,
+    /// Disabled.
+    pub disabled: bool,
+    /// Selected (tabs, list rows).
+    pub selected: Option<bool>,
+    /// Expanded (buttons opening pop-ups, combo boxes).
+    pub expanded: Option<bool>,
+    /// Toggled on (bookmark star).
+    pub toggled: Option<bool>,
+    /// Has a pop-up.
+    pub has_popup: bool,
+    /// Modal (dialogs).
+    pub modal: bool,
+    /// The node is not exposed at all (with its subtree).
+    pub hidden: bool,
+}
+
+impl Semantics {
+    /// Semantics with a role.
+    pub fn new(role: accesskit::Role) -> Self {
+        Self {
+            role,
+            label: None,
+            description: None,
+            value: None,
+            placeholder: None,
+            shortcut: None,
+            disabled: false,
+            selected: None,
+            expanded: None,
+            toggled: None,
+            has_popup: false,
+            modal: false,
+            hidden: false,
+        }
+    }
+
+    /// Sets the name.
+    pub fn label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    /// Sets the description.
+    pub fn description(mut self, text: impl Into<String>) -> Self {
+        self.description = Some(text.into());
+        self
+    }
+
+    /// Sets the keyboard shortcut.
+    pub fn shortcut(mut self, text: impl Into<String>) -> Self {
+        self.shortcut = Some(text.into());
+        self
+    }
+
+    /// Fills the fields `self` leaves unset from `other` (the widget's own
+    /// semantics under an application annotation).
+    pub fn or(mut self, other: Semantics) -> Self {
+        if self.role == accesskit::Role::Unknown {
+            self.role = other.role;
+        }
+        self.label = self.label.or(other.label);
+        self.description = self.description.or(other.description);
+        self.value = self.value.or(other.value);
+        self.placeholder = self.placeholder.or(other.placeholder);
+        self.shortcut = self.shortcut.or(other.shortcut);
+        self.disabled |= other.disabled;
+        self.selected = self.selected.or(other.selected);
+        self.expanded = self.expanded.or(other.expanded);
+        self.toggled = self.toggled.or(other.toggled);
+        self.has_popup |= other.has_popup;
+        self.modal |= other.modal;
+        self
+    }
+}
+
 /// Context for measuring a widget.
 pub struct LayoutCx<'a> {
     /// Font context for measuring text.
@@ -411,6 +505,24 @@ pub trait Widget: Debug + 'static {
     /// Whether the widget can take keyboard focus.
     fn focusable(&self) -> bool {
         false
+    }
+
+    /// Whether a pointer press focuses the widget (text fields). Buttons
+    /// are focusable from the keyboard but a click leaves focus where it
+    /// was, as in Chrome.
+    fn focus_on_click(&self) -> bool {
+        self.focusable()
+    }
+
+    /// Whether Tab stops at the widget (a roving tab strip has one stop:
+    /// the active tab).
+    fn tab_stop(&self) -> bool {
+        self.focusable()
+    }
+
+    /// Role, name and states for assistive technologies.
+    fn semantics(&self) -> Option<Semantics> {
+        None
     }
 
     /// Cursor shown while hovering.

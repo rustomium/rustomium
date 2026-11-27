@@ -130,6 +130,18 @@ impl PromptState {
     pub(super) fn is_open(&self) -> bool {
         self.view.is_some()
     }
+
+    pub(super) fn popup_button(&self) -> WidgetId {
+        self.popup_button
+    }
+
+    pub(super) fn title(&self) -> Option<&str> {
+        self.view.as_ref().map(|v| v.title.as_str())
+    }
+
+    pub(super) fn close_button(&self) -> Option<WidgetId> {
+        self.close
+    }
 }
 
 fn text(s: &str, size: f32, weight: FontWeight, secondary: bool) -> Label {

@@ -17,6 +17,7 @@
 
 #![forbid(unsafe_code)]
 
+mod access;
 mod content;
 mod event;
 pub mod icons;
@@ -27,17 +28,19 @@ mod tree;
 mod widget;
 pub mod widgets;
 
+pub use access::UI_NODE_BASE;
+pub use accesskit;
 pub use content::PageView;
 pub use event::{CursorKind, InputEvent, Key, KeyEvent, Modifiers, NamedKey, PointerButton};
 pub use shell::{
     AutofillItem, BrowserShell, DetachedTab, DownloadCommand, DownloadItemState, DownloadItemView,
     Favicon, MenuCommand, PagePromptView, PasswordPromptCommand, PasswordPromptView, PromptAnswer,
-    PromptButton, PromptField, ResizeEdge, ScreenshotOptions, ShellCommand, ShellOptions, TabAudio,
-    TabInfo, WindowRegion, render_screenshot, render_shell,
+    PromptButton, PromptField, ResizeEdge, ScreenshotOptions, ShellAccessTree, ShellCommand,
+    ShellOptions, TabAudio, TabInfo, WindowRegion, render_screenshot, render_shell,
 };
 pub use theme::{Theme, ThemeMode};
 pub use tree::Ui;
 pub use widget::{
-    Action, ActionKind, Align, Axis, EventCx, Justify, LayoutCx, Length, PaintCx, Style, Widget,
-    WidgetEvent, WidgetId, WidgetState,
+    Action, ActionKind, Align, Axis, EventCx, Justify, LayoutCx, Length, PaintCx, Semantics, Style,
+    Widget, WidgetEvent, WidgetId, WidgetState,
 };
