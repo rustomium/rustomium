@@ -44,6 +44,21 @@ function Invoke-Logged([string]$Name, [string]$Exe, [string[]]$Arguments, [int]$
     return $p.ExitCode
 }
 
+# An exit code as text; crashes (NTSTATUS codes) also in hex with their name.
+function Format-Exit([int]$Code) {
+    if ($Code -ge 0 -or $Code -eq -999) { return "$Code" }
+    $hex = '0x{0:X8}' -f $Code
+    $names = @{
+        '0xC0000005' = 'access violation'; '0xC000001D' = 'illegal instruction';
+        '0xC0000135' = 'DLL not found'; '0xC0000139' = 'entry point not found';
+        '0xC0000409' = 'stack buffer overrun / fail fast'; '0xC00000FD' = 'stack overflow';
+        '0xC0000142' = 'DLL initialization failed'; '0xC0000374' = 'heap corruption';
+        '0xC000007B' = 'invalid image format'
+    }
+    $name = $names[$hex]
+    if ($name) { return "$Code ($hex $name)" } else { return "$Code ($hex)" }
+}
+
 "rustOmium clean-machine test, $(Get-Date -Format s)" | Set-Content -LiteralPath $report
 $os = Get-CimInstance Win32_OperatingSystem
 Add-Content -LiteralPath $report -Value "OS: $($os.Caption) $($os.Version)"
@@ -77,19 +92,19 @@ if (-not $zip) {
 
     $code = Invoke-Logged 'portable-version' $cli @('--version')
     $v = (Get-Content -Raw (Join-Path $out 'portable-version.stdout.txt') -ErrorAction SilentlyContinue)
-    Write-Result 'portable: rustomium-cli --version' ($code -eq 0 -and $v -match 'rustOmium/') "exit $code, $("$v".Trim())"
+    Write-Result 'portable: rustomium-cli --version' ($code -eq 0 -and $v -match 'rustOmium/') "exit $(Format-Exit $code), $("$v".Trim())"
 
     $code = Invoke-Logged 'portable-version-gui' $exe @('--version')
     $v = (Get-Content -Raw (Join-Path $out 'portable-version-gui.stdout.txt') -ErrorAction SilentlyContinue)
-    Write-Result 'portable: rustomium --version (redirected)' ($code -eq 0 -and $v -match 'rustOmium/') "exit $code"
+    Write-Result 'portable: rustomium --version (redirected)' ($code -eq 0 -and $v -match 'rustOmium/') "exit $(Format-Exit $code)"
 
     $png = Join-Path $out 'portable-page.png'
     $code = Invoke-Logged 'portable-screenshot' $cli @('--screenshot', $png, '--content-only', '--width', '800', '--height', '600', $page)
-    Write-Result 'portable: page screenshot (multi-process, sandboxed)' ($code -eq 0 -and (Test-Path $png)) "exit $code"
+    Write-Result 'portable: page screenshot (multi-process, sandboxed)' ($code -eq 0 -and (Test-Path $png)) "exit $(Format-Exit $code)"
 
     $png = Join-Path $out 'portable-ui.png'
     $code = Invoke-Logged 'portable-screenshot-ui' $cli @('--screenshot', $png)
-    Write-Result 'portable: browser UI screenshot' ($code -eq 0 -and (Test-Path $png)) "exit $code"
+    Write-Result 'portable: browser UI screenshot' ($code -eq 0 -and (Test-Path $png)) "exit $(Format-Exit $code)"
 
     # The window: default path (expect WARP or CPU here), then forced CPU.
     foreach ($mode in @(@('window-auto', @()), @('window-cpu', @('--disable-gpu')))) {
@@ -97,13 +112,15 @@ if (-not $zip) {
         $log = Get-Content -Raw (Join-Path $out ("portable-" + $mode[0] + '.stderr.txt')) -ErrorAction SilentlyContinue
         $path = if ("$log" -match 'window \S+ @\S+ on (.+)') { $Matches[1].Trim() } else { '?' }
         $frame = "$log" -match 'first frame presented'
-        Write-Result ("portable: " + $mode[0]) ($code -eq 0 -and $frame) "exit $code, rendering: $path"
+        Write-Result ("portable: " + $mode[0]) ($code -eq 0 -and $frame) "exit $(Format-Exit $code), rendering: $path"
     }
 }
 
 # --- 2. installer ------------------------------------------------------------
 $setup = Get-ChildItem -LiteralPath $pkg -Filter 'rustomium-*-windows-x64-setup.exe' | Sort-Object LastWriteTime | Select-Object -Last 1
-if (-not $setup) {
+if (-not $setup -and (Test-Path -LiteralPath (Join-Path $pkg 'portable-only.txt'))) {
+    Add-Content -LiteralPath $report -Value 'SKIP  installer: portable-only test'
+} elseif (-not $setup) {
     Write-Result 'installer: find setup' $false "no installer in $pkg"
 } else {
     $inst = Join-Path $env:LOCALAPPDATA 'Programs\rustOmium-test'
@@ -113,7 +130,7 @@ if (-not $setup) {
     if (Test-Path $exe) {
         $png = Join-Path $out 'installed-page.png'
         $code = Invoke-Logged 'installed-screenshot' (Join-Path $inst 'rustomium-cli.exe') @('--screenshot', $png, '--content-only', $page)
-        Write-Result 'installer: page screenshot' ($code -eq 0 -and (Test-Path $png)) "exit $code"
+        Write-Result 'installer: page screenshot' ($code -eq 0 -and (Test-Path $png)) "exit $(Format-Exit $code)"
         $reg = Test-Path 'HKCU:\Software\Clients\StartMenuInternet\rustOmium'
         Write-Result 'installer: browser registration' $reg ''
         $u = Start-Process -FilePath (Join-Path $inst 'unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait -PassThru
@@ -121,6 +138,15 @@ if (-not $setup) {
         $gone = -not (Test-Path $exe) -and -not (Test-Path 'HKCU:\Software\Clients\StartMenuInternet\rustOmium')
         Write-Result 'installer: silent uninstall' ($u.ExitCode -eq 0 -and $gone) "exit $($u.ExitCode)"
     }
+}
+
+# Crashes Windows recorded (faulting module and exception code), for failures
+# that leave no log of their own.
+$events = Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error', 'Windows Error Reporting' } -MaxEvents 20 -ErrorAction SilentlyContinue |
+    Where-Object { $_.Message -match 'rustomium' }
+if ($events) {
+    $events | Format-List TimeCreated, ProviderName, Id, Message | Out-String -Width 200 | Set-Content -LiteralPath (Join-Path $out 'events.txt')
+    Add-Content -LiteralPath $report -Value "Crash events: $(@($events).Count) (see events.txt)"
 }
 
 $fails = @(Get-Content -LiteralPath $report | Where-Object { $_ -like 'FAIL*' }).Count
