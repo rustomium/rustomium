@@ -5,6 +5,8 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.6] - 2026-11-27
+
 ### Added
 
 - **Our own memory allocator** (`rustomium-alloc`, `crates/alloc`) is the global
@@ -55,12 +57,10 @@ libraries have their own changelogs and versions.
   `Response.clone()` tees a stream body), so
   `new Response(stream.pipeThrough(new DecompressionStream('gzip'))).json()`
   works.
-
 - `cargo xtask bench js` runs Speedometer 3.1 and JetStream 2.2 to the end
   and reports per-subtest scores and the ratio to Chrome;
   `rustomium-sampler` (`tools/sampler`) is a sampling CPU profiler for
   Windows that needs no administrator rights (follows JIT frames).
-
 - `cargo xtask wpt` runs testharness tests against the real style and
   layout engine (the renderer's, through the new
   `rustomium_renderer::LayoutHost`) in an 800×600 viewport with Ahem
@@ -74,271 +74,6 @@ libraries have their own changelogs and versions.
   value read `""` and all geometry was zero.
 - `@supports` and `CSS.supports()` know `font-format()`, `font-tech()`
   and `at-rule()`.
-
-### Changed
-
-- **Fewer allocations in common built-ins** (oxide-js). String methods no
-  longer format their possible TypeError text on every call; mapped
-  `arguments` objects and the argument lists of `apply`, `call` and
-  `Reflect.apply` reuse recycled storage (and `apply` with `arguments`
-  copies it directly); typed-array accesses by name no longer convert the
-  key to a number and back; spread and other native iteration over arrays
-  skip the iterator result objects, and iterator states are recycled. In
-  oxjs (allocations; median time per iteration, interleaved): cdjs 7.3M →
-  2.5M, 498 → 443 ms; raytrace 5.0M → 0.13M, 451 → 411 ms; gbemu 19.4M →
-  0.44M, 490 → 385 ms; Air 4.0M → 1.0M, 111 → 84 ms; UniPoker 3.5M →
-  2.2M, 135 → 129 ms.
-- **Allocation-heavy JavaScript is faster: cheaper garbage collection**
-  (oxide-js). Most objects die young, and sweeping them cost a cache miss
-  or two each because the nursery (cells allocated between minor
-  collections) was as large as the live heap and at least 64 Ki cells.
-  It now adapts between 8 Ki and 256 Ki cells: small enough to stay in
-  the processor's caches, larger when minor collections have many roots
-  (including the DOM nodes they trace) or many survivors. Dead objects'
-  property, element and binding buffers are recycled for new objects
-  instead of going back to the system allocator, and mapped `arguments`
-  objects share their parameter map with the code. In oxjs (median time
-  per iteration, interleaved runs): raytrace 560 → 431 ms, Air 135 →
-  107 ms, SunSpider binary-trees 14 → 9 ms, Basic, UniPoker, pdfjs,
-  splay, delta-blue 3–7% faster, cdjs and hash-map 1–2% slower
-  (within noise); a loop allocating 3M five-property objects 1.7×
-  faster.
-  Programs whose objects outlive a small nursery only briefly get a
-  larger one once full collections find most promoted objects dead (cdjs:
-  half as many collections), and full collections free dead objects in
-  batches so that their cache misses overlap (splay: full-collection
-  sweeps about 10% shorter).
-- Cheaper forced layouts for scripts that read geometry after each DOM
-  change (`getBoundingClientRect()` after every click, as in Speedometer's
-  NewsSite suites): the first query of a layout walks the fragment tree
-  for its element instead of indexing every node, initial computed values
-  are built once instead of per element, and building and matching box
-  trees allocates less.
-- Focus changes and stylesheet loads restyle incrementally: a focus
-  change restyles the elements that lost and gained the focus (and their
-  ancestors with `:focus-within`) unless a selector reads the focus of
-  another element; a loaded `<link>` stylesheet restyles what its rules
-  match (frame documents too). Both restyled the whole document. The box
-  tree builder no longer allocates a vector per element.
-- Less work per restyle and per collection: incremental restyles copy
-  only the chunks of the style tables they change (the tables were copied
-  whole), frame documents are no longer restyled from scratch when only
-  the parent's images or frame list change, garbage collections find
-  wrapped DOM nodes and record marks in bitsets instead of visiting every
-  node slot, and text boxes are built without copying the text twice.
-
-- **Faster JavaScript in the baseline JIT** (oxide-js): calls between
-  compiled functions and their returns stay in machine code (the frame is
-  pushed and popped by the compiled code from a per-call-site template
-  instead of by the VM), and the common inline-cache cases run in machine
-  code instead of helpers: method loads from prototypes, global and
-  closure variables, dense array elements and typed array elements. In
-  oxjs, compared with the previous JIT: a JavaScript call costs about half
-  as much (51 → 26 ns), Octane richards 1.2×, delta-blue, navier-stokes
-  and mandreel about 1.3×, float-mm and octane-zlib 1.3–1.4× and
-  gaussian-blur 1.7× faster.
-- **Faster regular expressions and code loading** (oxide-js): a regular
-  expression scan skips start positions where no match can begin (from the
-  characters the first few positions of a match can hold), and functions
-  defined at the top level of a script or `eval` are only scope-analysed
-  when first called. In oxjs: SunSpider regex-dna 3.5×, Octane regexp and
-  coffeescript-wtb 1.35×, JetStream's first- and multi-inspector-code-load
-  1.4× faster.
-- The baseline JIT compiles very large functions without Cranelift's
-  optimization passes, cutting background compile time (Octane regexp:
-  7% less CPU in total); `OXJS_JIT_STATS=1` reports what the JIT compiled.
-  Large functions must also run proportionally more often before they are
-  compiled: on ansa.it the JIT compiles 40% less (1.1 s instead of 1.9–2.4 s
-  of background CPU, 5.4 instead of 8.5 MB of machine code) and the page
-  loads slightly faster.
-- The baseline JIT uses what the interpreter saw: call sites that only
-  called built-in functions and element accesses that never met a typed
-  array get no inline code for those cases, a quarter less machine code
-  and compile time on ansa.it, with the same speed.
-- **Scripts that create many errors or slice long strings are much
-  faster** (oxide-js): `Error.captureStackTrace` no longer formats the
-  stack text until something reads it (the JetStream chai test: one
-  iteration 10.1 s → 0.54 s in oxjs), and long `slice` / `substring` /
-  `substr` / `trim` / `split` / RegExp-capture results share the
-  original string's buffer instead of copying it, so tokenizers that
-  repeatedly cut the rest of their input are linear (OfflineAssembler:
-  10.7 s → 3.7 s for 5 iterations).
-- On Windows the window has a drop shadow while it is not maximized (as
-  Chrome), so its edge no longer blends into what is behind it.
-
-- **Restyles after DOM changes do less work.** Scripts that alternate DOM
-  writes and layout reads (CNN forces ~95 restyles while loading) paid a
-  large restyle each time:
-  - an element whose own attributes changed is restyled alone when no
-    selector reads those attributes from its descendants or later
-    siblings (`.open .item` does; a `style` attribute or a class only
-    used for the element itself does not), and its descendants only
-    where its values changed;
-  - a class change no longer restyles the element's siblings unless
-    sibling combinators read it, and an insertion or removal restyles
-    the siblings alone (with their subtrees only where `:first-child`,
-    `:nth-child()` and the like are read from an ancestor);
-  - `insertRule()` and new or changed `<style>` sheets restyle only the
-    elements their changed rules match instead of the whole document,
-    and such edits, form control state changes and `adoptedStyleSheets`
-    no longer throw away the DOM change log (each of these forced a
-    whole-document restyle);
-  - the stylesheet list is not collected again while no `<style>` or
-    `<link>` changed, and the ancestor filter rejects rules without
-    touching them;
-  - a removal restyles only the siblings whose positions selectors read.
-
-  On cnn.com (load with consent rejected) the elements styled during load
-  drop from ~185,000 to ~160,000 and the full restyles over 5 ms from
-  ~15 to ~9; the change log is no longer thrown away (~200 times per
-  load before).
-
-### Fixed
-
-- **Pages with many large images stopped updating after their first
-  frame** (repubblica.it, cnn.com): images, icons, logos and later style
-  changes never appeared, cookie banners stayed invisible though they took
-  the clicks, and screenshots (`--screenshot`, DevTools) showed whatever the
-  first frame held, so results changed from run to run. A frame carries
-  every image the renderer process has not sent the browser yet; once
-  dozens of decoded photos arrived at once (1280x720 is 3.5 MiB each), the
-  frame was larger than the 64 MiB IPC message limit, the renderer dropped
-  it and started its resource caches over, and every following frame,
-  which then had to carry all images again, failed the same way. A frame
-  now carries at most 24 MiB of new image pixels; images over that budget
-  are left out of it and the renderer sends another frame right away with
-  the next ones (images larger than 56 MiB alone are not shown). The page
-  reports itself complete once all of them are out.
-
-- Column flexboxes: an item with `aspect-ratio` and an `auto` height had
-  the height of its contents instead of the one its width and ratio give
-  (CSS Flexbox §9.2.3 B): CNN's lead images, a `<picture>` with
-  `aspect-ratio: 16 / 9` holding only an absolutely positioned `<img>`,
-  were zero pixels tall.
-
-- Windows: a renderer sometimes failed to start ("cannot launch process:
-  ... The system cannot find the file specified") when several browsers
-  started and closed renderers at the same moment, leaving the tab blank
-  (DevTools sessions then saw no Page/Network/Runtime events; the DevTools
-  tests failed about one run in five). Windows deletes an AppContainer's
-  object directory once no token of the container is left, and starting a
-  process into the container fails until that completes. The browser now
-  keeps the token of its first sandboxed renderer for its lifetime, so the
-  directory stays; a launch that still meets the deletion (another
-  browser's last renderer exiting at that moment) is retried briefly.
-  Launch errors name the failing step and the executable.
-
-- **Pages that rebuild content got slower the longer they ran**, and so did
-  every later document in the same tab (Speedometer's later suites ran up
-  to tens of times slower than on their own). Garbage DOM nodes were
-  reclaimed only by the periodic collection between tasks, which rarely
-  runs while a page renders frames, so the node arena grew to millions of
-  slots; freed slots were then reused highest index first, which spread
-  each new document over the whole arena, and the tables indexed by node
-  index (computed styles, selector caches) and the renderer's per-update
-  scans of the whole arena grew with it. Now nodes are reclaimed after a
-  task or animation frame once 50,000 were created since the last
-  collection (or twice the survivors), freed slots are reused lowest index
-  first, `:nth-*` matching caches positions in a map, subresource
-  discovery runs only after DOM changes and skips the arena scan when
-  every image is in a document, and freeing a node no longer hashes it
-  into empty side tables. A synthetic test (a new frame after 100 tasks of
-  `innerHTML` churn) went from 36 s to 0.12 s; TodoMVC-jQuery alone, 10
-  iterations: 2.3 s → 1.7 s per iteration.
-- Inserting or removing an element now restyles its later siblings and
-  their subtrees when selectors use `+` or `~` (`a + b > c` kept stale
-  styles until the next full restyle); removals do so only when the
-  removed element may match the compound left of the combinator.
-- `CSS.supports(property, value)` parses the value with the style
-  engine's parser (it ignored the value and checked a hand-written list of
-  names), with custom properties, `!important` and case rules as the spec
-  says; `CSS.supports(conditionText)` evaluates the condition the way
-  `@supports` does. `CSSStyleDeclaration` has an attribute for every
-  property the engine parses (and none for others), and
-  `style.setProperty()` / `style.x = …` ignore values that do not parse,
-  keeping the previous value, so fallbacks such as setting
-  `display: -webkit-box` then `display: flex` work.
-- CSS transitions start when `transition-*` and the new value are set
-  together (the old style is the before-change style even when it had no
-  transition properties).
-- `getComputedStyle()` inside a size container resolves container query
-  units and `@container` rules against the container's laid-out size
-  even before the page's first layout. Unknown `@container` conditions
-  are "unknown" (so `not (unknown)` no longer matches), and inline boxes
-  are never size containers.
-- Scripts in frames can query styles and geometry of their documents
-  before the frame was first painted.
-- `getBBox()` of an SVG element that is not rendered is an empty box at
-  the origin.
-
-- Scripts reading `arguments.callee.caller`, `f.caller` or `f.arguments`
-  of a non-strict function no longer throw "'caller', 'callee', and
-  'arguments' properties may not be accessed": they get the running call's
-  arguments and caller, or `null`, as in Chrome (ansa.it's date code reads
-  `Agg.arguments.length`).
-- A crash ("already borrowed") when a script appended a medium-length
-  string built by concatenation to itself (`s + s`).
-- **"Aw, Snap!" after pressing Stop on a busy page.** Stop terminated a
-  renderer that had not answered a liveness probe for 5 s, although it
-  was only busy running one script task after another (a page such as
-  cnn.com loading); a second Stop after the first one interrupted a slow
-  script replaced the page with the crash page. Now only a renderer that
-  sends nothing at all and stays silent for 3 s after a Stop is
-  terminated, by a later Stop.
-- Stop now ends the load at once: frames still loading kept the
-  loading indicator spinning after Stop (on cnn.com, for good), and
-  everything the stopped page requested afterwards (`fetch()`, images,
-  scripts) was cancelled and never answered.
-- Frames: `document.open()`/`write()`/`close()` on a same-origin frame's
-  document from its parent works (it was ignored); a frame navigated away
-  from a loaded page gets a new `Window` (the old page's globals and load
-  listeners used to run against the next one); scripts in frames get real
-  computed styles and element geometry (they read `""` and 0), and their
-  `fetch()`/XHR resolve relative URLs against the frame's own document.
-- `data:` URLs of scripts and of `fetch()`/XHR are decoded in the renderer,
-  so large ones (over 2 MiB) load.
-- Element geometry queries (`getBoundingClientRect`, `offset*`) no longer
-  walk the whole fragment tree each time.
-- `TextDecoder` supports UTF-16LE and UTF-16BE.
-- ES modules are kept per realm: a page in a reused frame no longer gets
-  modules (and their stylesheets) from the previous page.
-- **Discarded frame windows are released.** When a frame navigates to
-  another document or is removed, its window's timers, animation frame
-  callbacks and queued messages are dropped, and its realm, global object
-  and document become garbage once nothing else refers to them. They used
-  to stay alive (and their timers kept running) for the rest of the page's
-  life, so every navigation added to memory and garbage collection time:
-  Speedometer, which runs all suites in one reused frame, got slower with
-  every iteration (TodoMVC-jQuery: 2.4 s in a single iteration, 9.8 s on
-  average over ten). CodeMirror's leftover timers also threw "There is no
-  document." after the frame had moved on. What other windows still hold
-  of a discarded window keeps working, and its `document` stays its own.
-- Frame navigations behave as in browsers again now that a navigated
-  frame gets a new `Window`: a navigation started before the previous one
-  completed replaces it (a document that has not fired its frame's `load`
-  yet is replaced in the same Window, as if it had never been installed;
-  later navigations complete in a later task); `location.href = '#x'` in a
-  frame is a fragment navigation
-  (same document, `hashchange`); a discarded or replaced window is no
-  longer a service worker client (a controlled frame's next document is
-  one, with its own controller); `document.fullscreenEnabled` follows the
-  `fullscreen` permissions policy in frames (`allow`, `allowfullscreen`,
-  same-origin by default, also after the frame navigated elsewhere).
-- **Range geometry is no longer quadratic.** `Range.getClientRects()` and
-  `getBoundingClientRect()` (and copying and painting a selection) visit
-  only the text inside the range instead of comparing every text box of
-  the document with the range's ends by walking sibling lists, and
-  boundary-point comparisons are O(depth). Speedometer's Editor-CodeMirror
-  spent 16–18 s per iteration there.
-- A node's index among its siblings is cached per parent (computed once
-  after a change that moves children, kept by appends and removals of the
-  last child), so live range and selection bookkeeping on every insertion
-  and removal no longer walks long child lists.
-
-## [0.1.0-alpha.6] - 2026-11-25
-
-### Added
-
 - **Task manager.** Shift+Esc (or "Task manager" in the app menu) opens
   `rustomium://tasks`, or shows it if it is open: one row per process
   (the browser, which also composites and drives the GPU, the network
@@ -514,6 +249,118 @@ libraries have their own changelogs and versions.
 
 ### Changed
 
+- **Fewer allocations in common built-ins** (oxide-js). String methods no
+  longer format their possible TypeError text on every call; mapped
+  `arguments` objects and the argument lists of `apply`, `call` and
+  `Reflect.apply` reuse recycled storage (and `apply` with `arguments`
+  copies it directly); typed-array accesses by name no longer convert the
+  key to a number and back; spread and other native iteration over arrays
+  skip the iterator result objects, and iterator states are recycled. In
+  oxjs (allocations; median time per iteration, interleaved): cdjs 7.3M →
+  2.5M, 498 → 443 ms; raytrace 5.0M → 0.13M, 451 → 411 ms; gbemu 19.4M →
+  0.44M, 490 → 385 ms; Air 4.0M → 1.0M, 111 → 84 ms; UniPoker 3.5M →
+  2.2M, 135 → 129 ms.
+- **Allocation-heavy JavaScript is faster: cheaper garbage collection**
+  (oxide-js). Most objects die young, and sweeping them cost a cache miss
+  or two each because the nursery (cells allocated between minor
+  collections) was as large as the live heap and at least 64 Ki cells.
+  It now adapts between 8 Ki and 256 Ki cells: small enough to stay in
+  the processor's caches, larger when minor collections have many roots
+  (including the DOM nodes they trace) or many survivors. Dead objects'
+  property, element and binding buffers are recycled for new objects
+  instead of going back to the system allocator, and mapped `arguments`
+  objects share their parameter map with the code. In oxjs (median time
+  per iteration, interleaved runs): raytrace 560 → 431 ms, Air 135 →
+  107 ms, SunSpider binary-trees 14 → 9 ms, Basic, UniPoker, pdfjs,
+  splay, delta-blue 3–7% faster, cdjs and hash-map 1–2% slower
+  (within noise); a loop allocating 3M five-property objects 1.7×
+  faster.
+  Programs whose objects outlive a small nursery only briefly get a
+  larger one once full collections find most promoted objects dead (cdjs:
+  half as many collections), and full collections free dead objects in
+  batches so that their cache misses overlap (splay: full-collection
+  sweeps about 10% shorter).
+- Cheaper forced layouts for scripts that read geometry after each DOM
+  change (`getBoundingClientRect()` after every click, as in Speedometer's
+  NewsSite suites): the first query of a layout walks the fragment tree
+  for its element instead of indexing every node, initial computed values
+  are built once instead of per element, and building and matching box
+  trees allocates less.
+- Focus changes and stylesheet loads restyle incrementally: a focus
+  change restyles the elements that lost and gained the focus (and their
+  ancestors with `:focus-within`) unless a selector reads the focus of
+  another element; a loaded `<link>` stylesheet restyles what its rules
+  match (frame documents too). Both restyled the whole document. The box
+  tree builder no longer allocates a vector per element.
+- Less work per restyle and per collection: incremental restyles copy
+  only the chunks of the style tables they change (the tables were copied
+  whole), frame documents are no longer restyled from scratch when only
+  the parent's images or frame list change, garbage collections find
+  wrapped DOM nodes and record marks in bitsets instead of visiting every
+  node slot, and text boxes are built without copying the text twice.
+- **Faster JavaScript in the baseline JIT** (oxide-js): calls between
+  compiled functions and their returns stay in machine code (the frame is
+  pushed and popped by the compiled code from a per-call-site template
+  instead of by the VM), and the common inline-cache cases run in machine
+  code instead of helpers: method loads from prototypes, global and
+  closure variables, dense array elements and typed array elements. In
+  oxjs, compared with the previous JIT: a JavaScript call costs about half
+  as much (51 → 26 ns), Octane richards 1.2×, delta-blue, navier-stokes
+  and mandreel about 1.3×, float-mm and octane-zlib 1.3–1.4× and
+  gaussian-blur 1.7× faster.
+- **Faster regular expressions and code loading** (oxide-js): a regular
+  expression scan skips start positions where no match can begin (from the
+  characters the first few positions of a match can hold), and functions
+  defined at the top level of a script or `eval` are only scope-analysed
+  when first called. In oxjs: SunSpider regex-dna 3.5×, Octane regexp and
+  coffeescript-wtb 1.35×, JetStream's first- and multi-inspector-code-load
+  1.4× faster.
+- The baseline JIT compiles very large functions without Cranelift's
+  optimization passes, cutting background compile time (Octane regexp:
+  7% less CPU in total); `OXJS_JIT_STATS=1` reports what the JIT compiled.
+  Large functions must also run proportionally more often before they are
+  compiled: on ansa.it the JIT compiles 40% less (1.1 s instead of 1.9–2.4 s
+  of background CPU, 5.4 instead of 8.5 MB of machine code) and the page
+  loads slightly faster.
+- The baseline JIT uses what the interpreter saw: call sites that only
+  called built-in functions and element accesses that never met a typed
+  array get no inline code for those cases, a quarter less machine code
+  and compile time on ansa.it, with the same speed.
+- **Scripts that create many errors or slice long strings are much
+  faster** (oxide-js): `Error.captureStackTrace` no longer formats the
+  stack text until something reads it (the JetStream chai test: one
+  iteration 10.1 s → 0.54 s in oxjs), and long `slice` / `substring` /
+  `substr` / `trim` / `split` / RegExp-capture results share the
+  original string's buffer instead of copying it, so tokenizers that
+  repeatedly cut the rest of their input are linear (OfflineAssembler:
+  10.7 s → 3.7 s for 5 iterations).
+- On Windows the window has a drop shadow while it is not maximized (as
+  Chrome), so its edge no longer blends into what is behind it.
+- **Restyles after DOM changes do less work.** Scripts that alternate DOM
+  writes and layout reads (CNN forces ~95 restyles while loading) paid a
+  large restyle each time:
+  - an element whose own attributes changed is restyled alone when no
+    selector reads those attributes from its descendants or later
+    siblings (`.open .item` does; a `style` attribute or a class only
+    used for the element itself does not), and its descendants only
+    where its values changed;
+  - a class change no longer restyles the element's siblings unless
+    sibling combinators read it, and an insertion or removal restyles
+    the siblings alone (with their subtrees only where `:first-child`,
+    `:nth-child()` and the like are read from an ancestor);
+  - `insertRule()` and new or changed `<style>` sheets restyle only the
+    elements their changed rules match instead of the whole document,
+    and such edits, form control state changes and `adoptedStyleSheets`
+    no longer throw away the DOM change log (each of these forced a
+    whole-document restyle);
+  - the stylesheet list is not collected again while no `<style>` or
+    `<link>` changed, and the ancestor filter rejects rules without
+    touching them;
+  - a removal restyles only the siblings whose positions selectors read.
+  On cnn.com (load with consent rejected) the elements styled during load
+  drop from ~185,000 to ~160,000 and the full restyles over 5 ms from
+  ~15 to ~9; the change log is no longer thrown away (~200 times per
+  load before).
 - **Faster restyles on script-heavy pages.** On the YouTube watch page
   most restyles fell back to restyling the whole document; now 93 % are
   incremental (was 54 %) and style time over a load with some hovering
@@ -532,7 +379,6 @@ libraries have their own changelogs and versions.
 - **No repaints for invisible animations.** An animation of an element
   without a box (such as one with `display: contents`) no longer
   repaints the page every frame (341 frames in 10 s, now 2).
-
 - **Less memory per tab.** Four idle tabs (ansa.it, a Wikipedia article,
   github.com/rust-lang/rust, a DuckDuckGo results page) in a real window:
   1428 MB of private memory over the browser and its renderers (was
@@ -555,6 +401,141 @@ libraries have their own changelogs and versions.
 
 ### Fixed
 
+- **Pages with many large images stopped updating after their first
+  frame** (repubblica.it, cnn.com): images, icons, logos and later style
+  changes never appeared, cookie banners stayed invisible though they took
+  the clicks, and screenshots (`--screenshot`, DevTools) showed whatever the
+  first frame held, so results changed from run to run. A frame carries
+  every image the renderer process has not sent the browser yet; once
+  dozens of decoded photos arrived at once (1280x720 is 3.5 MiB each), the
+  frame was larger than the 64 MiB IPC message limit, the renderer dropped
+  it and started its resource caches over, and every following frame,
+  which then had to carry all images again, failed the same way. A frame
+  now carries at most 24 MiB of new image pixels; images over that budget
+  are left out of it and the renderer sends another frame right away with
+  the next ones (images larger than 56 MiB alone are not shown). The page
+  reports itself complete once all of them are out.
+- Column flexboxes: an item with `aspect-ratio` and an `auto` height had
+  the height of its contents instead of the one its width and ratio give
+  (CSS Flexbox §9.2.3 B): CNN's lead images, a `<picture>` with
+  `aspect-ratio: 16 / 9` holding only an absolutely positioned `<img>`,
+  were zero pixels tall.
+- Windows: a renderer sometimes failed to start ("cannot launch process:
+  ... The system cannot find the file specified") when several browsers
+  started and closed renderers at the same moment, leaving the tab blank
+  (DevTools sessions then saw no Page/Network/Runtime events; the DevTools
+  tests failed about one run in five). Windows deletes an AppContainer's
+  object directory once no token of the container is left, and starting a
+  process into the container fails until that completes. The browser now
+  keeps the token of its first sandboxed renderer for its lifetime, so the
+  directory stays; a launch that still meets the deletion (another
+  browser's last renderer exiting at that moment) is retried briefly.
+  Launch errors name the failing step and the executable.
+- **Pages that rebuild content got slower the longer they ran**, and so did
+  every later document in the same tab (Speedometer's later suites ran up
+  to tens of times slower than on their own). Garbage DOM nodes were
+  reclaimed only by the periodic collection between tasks, which rarely
+  runs while a page renders frames, so the node arena grew to millions of
+  slots; freed slots were then reused highest index first, which spread
+  each new document over the whole arena, and the tables indexed by node
+  index (computed styles, selector caches) and the renderer's per-update
+  scans of the whole arena grew with it. Now nodes are reclaimed after a
+  task or animation frame once 50,000 were created since the last
+  collection (or twice the survivors), freed slots are reused lowest index
+  first, `:nth-*` matching caches positions in a map, subresource
+  discovery runs only after DOM changes and skips the arena scan when
+  every image is in a document, and freeing a node no longer hashes it
+  into empty side tables. A synthetic test (a new frame after 100 tasks of
+  `innerHTML` churn) went from 36 s to 0.12 s; TodoMVC-jQuery alone, 10
+  iterations: 2.3 s → 1.7 s per iteration.
+- Inserting or removing an element now restyles its later siblings and
+  their subtrees when selectors use `+` or `~` (`a + b > c` kept stale
+  styles until the next full restyle); removals do so only when the
+  removed element may match the compound left of the combinator.
+- `CSS.supports(property, value)` parses the value with the style
+  engine's parser (it ignored the value and checked a hand-written list of
+  names), with custom properties, `!important` and case rules as the spec
+  says; `CSS.supports(conditionText)` evaluates the condition the way
+  `@supports` does. `CSSStyleDeclaration` has an attribute for every
+  property the engine parses (and none for others), and
+  `style.setProperty()` / `style.x = …` ignore values that do not parse,
+  keeping the previous value, so fallbacks such as setting
+  `display: -webkit-box` then `display: flex` work.
+- CSS transitions start when `transition-*` and the new value are set
+  together (the old style is the before-change style even when it had no
+  transition properties).
+- `getComputedStyle()` inside a size container resolves container query
+  units and `@container` rules against the container's laid-out size
+  even before the page's first layout. Unknown `@container` conditions
+  are "unknown" (so `not (unknown)` no longer matches), and inline boxes
+  are never size containers.
+- Scripts in frames can query styles and geometry of their documents
+  before the frame was first painted.
+- `getBBox()` of an SVG element that is not rendered is an empty box at
+  the origin.
+- Scripts reading `arguments.callee.caller`, `f.caller` or `f.arguments`
+  of a non-strict function no longer throw "'caller', 'callee', and
+  'arguments' properties may not be accessed": they get the running call's
+  arguments and caller, or `null`, as in Chrome (ansa.it's date code reads
+  `Agg.arguments.length`).
+- A crash ("already borrowed") when a script appended a medium-length
+  string built by concatenation to itself (`s + s`).
+- **"Aw, Snap!" after pressing Stop on a busy page.** Stop terminated a
+  renderer that had not answered a liveness probe for 5 s, although it
+  was only busy running one script task after another (a page such as
+  cnn.com loading); a second Stop after the first one interrupted a slow
+  script replaced the page with the crash page. Now only a renderer that
+  sends nothing at all and stays silent for 3 s after a Stop is
+  terminated, by a later Stop.
+- Stop now ends the load at once: frames still loading kept the
+  loading indicator spinning after Stop (on cnn.com, for good), and
+  everything the stopped page requested afterwards (`fetch()`, images,
+  scripts) was cancelled and never answered.
+- Frames: `document.open()`/`write()`/`close()` on a same-origin frame's
+  document from its parent works (it was ignored); a frame navigated away
+  from a loaded page gets a new `Window` (the old page's globals and load
+  listeners used to run against the next one); scripts in frames get real
+  computed styles and element geometry (they read `""` and 0), and their
+  `fetch()`/XHR resolve relative URLs against the frame's own document.
+- `data:` URLs of scripts and of `fetch()`/XHR are decoded in the renderer,
+  so large ones (over 2 MiB) load.
+- Element geometry queries (`getBoundingClientRect`, `offset*`) no longer
+  walk the whole fragment tree each time.
+- `TextDecoder` supports UTF-16LE and UTF-16BE.
+- ES modules are kept per realm: a page in a reused frame no longer gets
+  modules (and their stylesheets) from the previous page.
+- **Discarded frame windows are released.** When a frame navigates to
+  another document or is removed, its window's timers, animation frame
+  callbacks and queued messages are dropped, and its realm, global object
+  and document become garbage once nothing else refers to them. They used
+  to stay alive (and their timers kept running) for the rest of the page's
+  life, so every navigation added to memory and garbage collection time:
+  Speedometer, which runs all suites in one reused frame, got slower with
+  every iteration (TodoMVC-jQuery: 2.4 s in a single iteration, 9.8 s on
+  average over ten). CodeMirror's leftover timers also threw "There is no
+  document." after the frame had moved on. What other windows still hold
+  of a discarded window keeps working, and its `document` stays its own.
+- Frame navigations behave as in browsers again now that a navigated
+  frame gets a new `Window`: a navigation started before the previous one
+  completed replaces it (a document that has not fired its frame's `load`
+  yet is replaced in the same Window, as if it had never been installed;
+  later navigations complete in a later task); `location.href = '#x'` in a
+  frame is a fragment navigation
+  (same document, `hashchange`); a discarded or replaced window is no
+  longer a service worker client (a controlled frame's next document is
+  one, with its own controller); `document.fullscreenEnabled` follows the
+  `fullscreen` permissions policy in frames (`allow`, `allowfullscreen`,
+  same-origin by default, also after the frame navigated elsewhere).
+- **Range geometry is no longer quadratic.** `Range.getClientRects()` and
+  `getBoundingClientRect()` (and copying and painting a selection) visit
+  only the text inside the range instead of comparing every text box of
+  the document with the range's ends by walking sibling lists, and
+  boundary-point comparisons are O(depth). Speedometer's Editor-CodeMirror
+  spent 16–18 s per iteration there.
+- A node's index among its siblings is cached per parent (computed once
+  after a change that moves children, kept by appends and removals of the
+  last child), so live range and selection bookkeeping on every insertion
+  and removal no longer walks long child lists.
 - Forms on internal pages did nothing when submitted (history search and
   delete, bookmark import and export, every Settings form): GET forms to
   schemes the HTML spec's table does not list now add their query to the
