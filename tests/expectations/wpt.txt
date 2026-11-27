@@ -69875,11 +69875,7 @@ css/css-position/sticky/position-sticky-top-and-bottom-overconstrained.html#righ
 css/css-position/sticky/position-sticky-top-and-bottom-overconstrained.html#start of scroll container
 css/css-position/sticky/position-sticky-top-and-bottom.html#when we scroll past the flow position the top constraint pushes it down
 css/css-position/sticky/position-sticky-top.html#after reaching the sticking point the sticky box should be offset
-css/css-position/sticky/position-sticky-transforms-translate.html#Stuck elements can still be moved via translations
-css/css-position/sticky/position-sticky-transforms-translate.html#The sticky element should stick before the container is offset by a translation
 css/css-position/sticky/position-sticky-transforms.html#Perspective transforms are carried out on the stuck element position
-css/css-position/sticky/position-sticky-transforms.html#Rotate transforms are carried out on the stuck element position
-css/css-position/sticky/position-sticky-transforms.html#Scale transforms are carried out on the stuck element position
 css/css-position/sticky/sticky-after-input.html
 css/css-position/sticky/sticky-after-input.html#Sticky positioned element should reset the scroll position to unshifted position
 css/css-properties-values-api/animate-invalid.html#Do not crash when animating to unresolved var()
@@ -101872,7 +101868,6 @@ css/cssom-view/scrollIntoView-smooth.html#Smooth scrollIntoView should scroll th
 css/cssom-view/scrollIntoView-smooth.html#Smooth scrollIntoView should scroll the element to the 'end' position
 css/cssom-view/scrollIntoView-smooth.html#Smooth scrollIntoView should scroll the element to the 'nearest' position
 css/cssom-view/scrollIntoView-smooth.html#Smooth scrollIntoView should scroll the element to the 'start' position
-css/cssom-view/scrollIntoView-stuck.tentative.html#CSSOM View - scrollIntoView doesn't consider scroll-padding when target is stuck
 css/cssom-view/scrollIntoView-svg-container.html#scrollIntoView on an SVG container element, group
 css/cssom-view/scrollIntoView-svg-container.html#scrollIntoView on an SVG container element, nested
 css/cssom-view/scrollIntoView-svg-container.html#scrollIntoView on an SVG container element, translated
