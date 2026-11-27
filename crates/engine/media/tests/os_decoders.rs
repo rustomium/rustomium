@@ -244,3 +244,40 @@ fn hevc_decodes_where_installed() {
         assert!(x.abs_diff(square_x(n as u32)) <= 2, "frame {n}: {x}");
     }
 }
+
+/// HE-AAC with implicit SBR signalling (the AudioSpecificConfig says
+/// AAC-LC at the core rate; many fragmented MP4 streams do this).
+#[test]
+fn implicit_he_aac_decodes() {
+    if !os_codecs().aac {
+        return;
+    }
+    let mut d = open("he-aac.m4a");
+    let mut track = d.tracks()[0].clone();
+    // AAC-LC, 22.05 kHz, stereo.
+    track.codec_private = vec![0x13, 0x90];
+    track.sample_rate = 22_050;
+    let mut dec = PacketDecoder::for_track(&track).expect("decoder");
+    let first = dec.format();
+    let mut all = Vec::new();
+    let mut out = Vec::new();
+    let mut errors = 0;
+    for p in packets(&mut *d, track.id) {
+        let sp = SymphoniaPacket::new(0, Timestamp::new(0), Ticks::new(0), p.data);
+        match dec.decode(&sp, &mut out) {
+            Ok(()) => all.extend_from_slice(&out),
+            Err(e) => {
+                errors += 1;
+                eprintln!("{e}");
+            }
+        }
+    }
+    let f = dec.format();
+    eprintln!(
+        "format {first:?} -> {f:?}, {} samples, {errors} errors",
+        all.len()
+    );
+    assert_eq!(errors, 0);
+    let seconds = all.len() as f64 / f64::from(f.channels) / f64::from(f.sample_rate);
+    assert!((1.9..2.3).contains(&seconds), "{seconds} s");
+}

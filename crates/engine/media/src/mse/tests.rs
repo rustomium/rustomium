@@ -548,3 +548,44 @@ fn reports_survive_validation() {
     let r = e.report(None, Some("x".repeat(10_000)), 0);
     assert!(r.validate().is_ok(), "errors are truncated");
 }
+
+/// H.264 with B-frames (a pyramid of three): in decode order the P frame
+/// is presented four frames after the frame read before it, which is not
+/// a gap; the reader must not wait for data that is already there.
+#[test]
+fn b_frame_reordering_is_not_a_gap() {
+    let mut e = engine();
+    add(&mut e, 1, r#"video/mp4; codecs="avc1.64001f""#);
+    let mut t = TrackInfo::video(1, VideoCodec::H264, 64, 48);
+    t.codec_private = vec![1, 0x64, 0, 0x1F, 0xFF, 0xE0, 0];
+    let mut w = Mp4Writer::new(&[t], 90_000);
+    let tick = FRAME * 90_000 / 1_000_000;
+    // Presentation order I0 B1 B2 B3 P4 ...; decode order I0 P4 B2 B1 B3
+    // P8 B6 B5 B7 ...
+    let mut order = vec![0i64];
+    for g in 0..10 {
+        order.extend([4, 2, 1, 3].map(|k| 4 * g + k));
+    }
+    let n = order.len();
+    for (dts, &pts) in order.iter().enumerate() {
+        let dts = dts as i64;
+        w.push_sample(
+            1,
+            dts * tick,
+            ((pts - dts) * tick) as i32,
+            pts == 0,
+            &[1; 10],
+        );
+    }
+    let (init, segments) = w.finish_fragmented(10_000_000);
+    append(&mut e, 1, &init);
+    for s in &segments {
+        append(&mut e, 1, s);
+    }
+    let ids: Vec<u64> = e.tracks().iter().map(|(t, _)| t.id).collect();
+    let mut count = 0;
+    while let Next::Packet(_) = e.next_packet(&ids) {
+        count += 1;
+    }
+    assert_eq!(count, n, "every appended frame is read without waiting");
+}

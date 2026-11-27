@@ -770,9 +770,17 @@ mod native {
             }
             let v = self.v.lock();
             let now = self.cx.clock.now();
+            // Until the first picture is out, read further: a decoder may
+            // hold many frames before its first output (reordering, frame
+            // threads), and nothing plays without that picture.
+            let limit = if v.presented {
+                VIDEO_AHEAD
+            } else {
+                4.0 * VIDEO_AHEAD
+            };
             let video_wants = v.bytes < VIDEO_MAX_BYTES
                 && v.items.len() < VIDEO_MAX_PACKETS
-                && v.ahead(&now, self.duration.unwrap_or(VIDEO_AHEAD)) < VIDEO_AHEAD;
+                && v.ahead(&now, self.duration.unwrap_or(VIDEO_AHEAD)) < limit;
             audio_wants || video_wants
         }
 

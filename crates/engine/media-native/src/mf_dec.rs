@@ -19,11 +19,11 @@ use std::mem::ManuallyDrop;
 
 use windows::Win32::Media::MediaFoundation::{
     IMF2DBuffer, IMFMediaType, IMFSample, IMFTransform, MF_E_NOTACCEPTING,
-    MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_MT_AAC_PAYLOAD_TYPE,
-    MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_DEFAULT_STRIDE,
-    MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_MINIMUM_DISPLAY_APERTURE, MF_MT_SUBTYPE,
-    MF_MT_USER_DATA, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_YUV_MATRIX, MFAudioFormat_Float,
-    MFSampleExtension_CleanPoint, MFT_ENUM_FLAG, MFT_ENUM_FLAG_LOCALMFT,
+    MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_LOW_LATENCY,
+    MF_MT_AAC_PAYLOAD_TYPE, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
+    MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_MINIMUM_DISPLAY_APERTURE,
+    MF_MT_SUBTYPE, MF_MT_USER_DATA, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_YUV_MATRIX,
+    MFAudioFormat_Float, MFSampleExtension_CleanPoint, MFT_ENUM_FLAG, MFT_ENUM_FLAG_LOCALMFT,
     MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_COMMAND_DRAIN,
     MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
     MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_END_STREAMING,
@@ -593,6 +593,17 @@ impl VideoDecoder {
             Ok(mt)
         };
         let mut t = Transform::create(codec, &input)?;
+        // Low-latency mode: pictures come out as soon as their order is
+        // known (from the stream's reorder depth) instead of after a
+        // pipeline of dozens of frames; without it a paused player at the
+        // start of a stream whose SPS has no `max_num_reorder_frames` (CNN's
+        // streams: 35 frames) never gets its first picture within the
+        // packets it may read ahead.
+        // SAFETY: attribute store of a live transform; plain setter.
+        if let Ok(attributes) = unsafe { t.transform.GetAttributes() } {
+            // SAFETY: valid GUID pointer.
+            let _ = unsafe { attributes.SetUINT32(&MF_LOW_LATENCY, 1) };
+        }
         let mt = t.set_output(&video_rank)?;
         let format = video_format(&mt).ok();
         t.start();

@@ -251,11 +251,16 @@ impl TrackBuffer {
         let Some(f) = self.frames.get(i) else {
             return if ended { Peek::End } else { Peek::Wait };
         };
-        if let Some(end) = self.read.last_end
+        // A gap in decode order: decode times are monotonic, presentation
+        // times are not (H.264/HEVC B-frames: the next frame in decode
+        // order may be presented several frame durations after the last
+        // one read, which is no gap).
+        if let Some(last_dts) = self.read.last_dts
             && !ended
         {
             let slack = (2 * self.read.last_duration).max(GAP_SLACK);
-            if f.pts > end.saturating_add(slack) {
+            let end = last_dts.saturating_add(self.read.last_duration);
+            if f.dts > end.saturating_add(slack) {
                 return Peek::Wait;
             }
         }
