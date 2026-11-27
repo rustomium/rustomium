@@ -335,3 +335,19 @@ fn clone_copies_state() {
     let copy = dom.clone_node(t, false);
     assert_eq!(value::value(&dom, copy), "dirty");
 }
+
+#[test]
+fn video_controls_check_survives_a_freed_node() {
+    // The renderer asks about the element the pointer left, which the page
+    // may have removed and the DOM's garbage collection freed since.
+    let (mut dom, doc) = parse("<video id=v controls></video><p id=p></p>");
+    let v = by_id(&dom, doc, "v");
+    let p = by_id(&dom, doc, "p");
+    assert!(rustomium_forms::widget::is_video_controls(&dom, v));
+    assert!(!rustomium_forms::widget::is_video_controls(&dom, p));
+    let parent = dom.parent(v).unwrap();
+    dom.remove_child(parent, v).unwrap();
+    dom.collect_garbage([doc]);
+    assert!(!dom.contains(v));
+    assert!(!rustomium_forms::widget::is_video_controls(&dom, v));
+}

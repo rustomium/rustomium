@@ -337,7 +337,8 @@ pub fn measure(
 /// Whether `el` is a `<video controls>`: its controls are a bar painted
 /// over the video, which lays out as a video (not as a widget).
 pub fn is_video_controls(dom: &Dom, el: NodeId) -> bool {
-    dom.is_html_element(el, "video") && dom.has_attribute(el, "controls")
+    // `el` may be gone (the element the pointer left was removed).
+    dom.contains(el) && dom.is_html_element(el, "video") && dom.has_attribute(el, "controls")
 }
 
 /// Natural size of `<audio controls>`.
