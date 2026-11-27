@@ -3950,6 +3950,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustomium-webaudio"
+version = "0.0.0"
+
+[[package]]
 name = "rustomium-webgl"
 version = "0.0.0"
 dependencies = [
