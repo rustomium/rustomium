@@ -415,10 +415,14 @@ impl Graph {
     fn deps(&self, i: usize, out: &mut Vec<u32>) {
         out.clear();
         let Some(n) = &self.nodes[i] else { return };
-        if !self.breakers.contains(&(i as u32)) && !self.muted[i] {
-            for list in &n.inputs {
-                out.extend(list.iter().map(|e| e.0.0));
-            }
+        // A delay breaking a cycle runs before (read) and after (write)
+        // everything else, a muted node not at all: neither waits for
+        // anything (which also ends the cycle search).
+        if self.breakers.contains(&(i as u32)) || self.muted[i] {
+            return;
+        }
+        for list in &n.inputs {
+            out.extend(list.iter().map(|e| e.0.0));
         }
         for p in &n.params {
             if let Some(Some(p)) = self.params.get(p.0 as usize) {

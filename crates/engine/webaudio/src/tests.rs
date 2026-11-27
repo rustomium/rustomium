@@ -352,3 +352,114 @@ fn realtime_context_paces_and_reports_state() {
         }
     }
 }
+
+/// Random graphs with odd values render without panicking and produce
+/// finite samples (a cheap stand-in for a fuzz target).
+#[test]
+fn random_graphs_never_panic() {
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let odd: [f64; 11] = [
+        0.0, -1.0, 1e-30, 1e30, -1e30, 0.5, 2.0, 1e9, -1e9, 22_050.0, 48_000.0,
+    ];
+    for round in 0..40 {
+        let o = offline(2, 2048);
+        let mut nodes = vec![o.ctx.destination()];
+        let mut params = Vec::new();
+        for _ in 0..8 {
+            let kind = match next() % 16 {
+                0 => NodeKind::Gain,
+                1 => NodeKind::Delay { max_delay: 0.01 },
+                2 => NodeKind::Oscillator {
+                    kind: OscType::Square,
+                    wave: None,
+                },
+                3 => NodeKind::BufferSource,
+                4 => NodeKind::ConstantSource,
+                5 => NodeKind::Biquad {
+                    kind: BiquadType::Peaking,
+                },
+                6 => NodeKind::StereoPanner,
+                7 => NodeKind::Panner,
+                8 => NodeKind::Compressor,
+                9 => NodeKind::Convolver,
+                10 => NodeKind::Analyser,
+                11 => NodeKind::Splitter { outputs: 3 },
+                12 => NodeKind::Merger { inputs: 3 },
+                13 => NodeKind::WaveShaper,
+                14 => NodeKind::Iir {
+                    feedforward: vec![0.5, 0.5],
+                    feedback: vec![1.0, -0.9],
+                },
+                _ => NodeKind::ScriptProcessor {
+                    buffer_size: 256,
+                    inputs: 1,
+                    outputs: 2,
+                },
+            };
+            let (n, ps) = o.ctx.create(kind);
+            o.ctx.start(n, odd[(next() % 3) as usize].abs(), 0.0, None);
+            o.ctx.set_buffer(
+                n,
+                Some(Arc::new(AudioData {
+                    channels: vec![vec![0.25; 100], vec![-0.25; 100]],
+                    sample_rate: 8000.0,
+                })),
+            );
+            o.ctx.set_loop(
+                n,
+                next() % 2 == 0,
+                odd[(next() % 11) as usize],
+                odd[(next() % 11) as usize],
+            );
+            o.ctx
+                .set_wave_shaper(n, Some(Arc::from(vec![-1.0, 0.0, 1.0])), Oversample::X4);
+            o.ctx.set_convolver(
+                n,
+                Some(Arc::new(Response::new(
+                    &AudioData {
+                        channels: vec![vec![0.5; 300]; 4],
+                        sample_rate: SR,
+                    },
+                    true,
+                ))),
+            );
+            params.extend(ps.iter().map(|p| p.id));
+            nodes.push(n);
+        }
+        for _ in 0..16 {
+            let a = nodes[(next() % nodes.len() as u64) as usize];
+            let b = nodes[(next() % nodes.len() as u64) as usize];
+            let _ = o
+                .ctx
+                .connect(a, (next() % 3) as usize, b, (next() % 3) as usize);
+            if let Some(p) = params.get((next() % (params.len() as u64 + 1)) as usize) {
+                let _ = o.ctx.connect_param(a, 0, *p);
+            }
+        }
+        for p in &params {
+            let v = odd[(next() % 11) as usize] as f32;
+            let t = odd[(next() % 11) as usize].abs() / 1e6;
+            let _ = match next() % 6 {
+                0 => o.ctx.automate(*p, Automation::Set(v, t)),
+                1 => o.ctx.automate(*p, Automation::Ramp(v, t, true)),
+                2 => o.ctx.automate(*p, Automation::Target(v, t, 0.001)),
+                3 => o
+                    .ctx
+                    .automate(*p, Automation::Curve(Arc::from(vec![v, -v, v]), t, 0.01)),
+                4 => o.ctx.automate(*p, Automation::CancelAndHold(t)),
+                _ => o.ctx.set_param_value(*p, v),
+            };
+        }
+        let (out, _) = o.render();
+        assert!(
+            out.iter().flatten().all(|v| v.is_finite()),
+            "round {round}: non-finite output"
+        );
+    }
+}
