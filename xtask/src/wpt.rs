@@ -219,6 +219,10 @@ const TREES: &[&str] = &[
     "scroll-animations",
     "html/semantics/scripting-1/the-script-element/json-module",
     "html/semantics/scripting-1/the-script-element/css-module",
+    // Intersection and resize observers (the rendering steps run their
+    // observations after each animation frame).
+    "intersection-observer",
+    "resize-observer",
 ];
 
 /// Directory names never searched below [`TREES`] (as in the WPT
@@ -1254,8 +1258,9 @@ const FRAME_MS: f64 = 16.0;
 /// event is released after the first round (the images found at parse
 /// time have loaded by then). Running CSS animations and transitions get
 /// animation frames (every 16 ms of virtual time), as do
-/// `requestAnimationFrame` callbacks, while nothing else is
-/// due (until the harness reported its results). `after_round` runs after
+/// `requestAnimationFrame` callbacks and due intersection and resize
+/// observations, while nothing else is due (until the harness reported
+/// its results). `after_round` runs after
 /// each round. Returns the console messages.
 fn drive(
     page: &mut Page,
@@ -1290,7 +1295,7 @@ fn drive(
         }
         // The next animation frame: `requestAnimationFrame` callbacks and
         // running animations get one every 16 ms.
-        let frame = if page.has_animation_frame_callbacks() {
+        let frame = if page.has_animation_frame_callbacks() || page.observations_due() {
             Some(now + FRAME_MS)
         } else {
             view.animation_deadline()
@@ -1310,6 +1315,10 @@ fn drive(
             (_, Some(f)) if f <= max_ms => {
                 page.run_animation_frame(f);
                 view.tick_animations(page);
+                // "Update the rendering": resize observations after style
+                // and layout, then intersection observations.
+                page.update_resize_observations();
+                page.update_intersection_observations();
             }
             _ => {
                 console.extend(page.take_console());

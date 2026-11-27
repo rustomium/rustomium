@@ -93,6 +93,9 @@ pub(crate) const WPT: Suite = Suite {
         "/wasm/",
         // Canvas 2D (`<canvas>` and OffscreenCanvas).
         "/html/canvas/",
+        // IntersectionObserver and ResizeObserver.
+        "/intersection-observer/",
+        "/resize-observer/",
     ],
 };
 

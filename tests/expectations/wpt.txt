@@ -69904,9 +69904,9 @@ css/css-position/sticky/position-sticky-top.html#after reaching the sticking poi
 css/css-position/sticky/position-sticky-top.html#the sticky box should not be pushed outside its containing block
 css/css-position/sticky/position-sticky-transforms-translate.html#Stuck elements can still be moved via translations
 css/css-position/sticky/position-sticky-transforms-translate.html#The sticky element should stick before the container is offset by a translation
-css/css-position/sticky/position-sticky-transforms-translate.html#Translation transform can move sticky element past sticking point
 css/css-position/sticky/position-sticky-transforms.html#Perspective transforms are carried out on the stuck element position
 css/css-position/sticky/position-sticky-transforms.html#Rotate transforms are carried out on the stuck element position
+css/css-position/sticky/position-sticky-transforms.html#Scale transforms are carried out on the stuck element position
 css/css-position/sticky/sticky-after-input.html
 css/css-position/sticky/sticky-after-input.html#Sticky positioned element should reset the scroll position to unshifted position
 css/css-properties-values-api/animate-invalid.html#Do not crash when animating to unresolved var()
@@ -86374,15 +86374,12 @@ css/css-transforms/3d-point-mapping.html#Point mapping through 3D transforms, hi
 css/css-transforms/3d-point-mapping.html#Point mapping through 3D transforms, hittesting box6)
 css/css-transforms/3d-point-mapping.html#Point mapping through 3D transforms, hittesting box7)
 css/css-transforms/3d-point-mapping.html#Point mapping through 3D transforms, hittesting box9)
-css/css-transforms/3d-rendering-context-behavior.html#Intermediate DOM nodes cause rendering context to end (absolute)
-css/css-transforms/3d-rendering-context-behavior.html#Intermediate DOM nodes cause rendering context to end (fixed)
-css/css-transforms/3d-rendering-context-behavior.html#Intermediate DOM nodes cause rendering context to end (normal flow)
+css/css-transforms/3d-rendering-context-behavior.html#Direct DOM parent is root of rendering context (absolute)
+css/css-transforms/3d-rendering-context-behavior.html#Direct DOM parent is root of rendering context (fixed)
+css/css-transforms/3d-rendering-context-behavior.html#Direct DOM parent is root of rendering context (normal flow)
 css/css-transforms/3d-rendering-context-behavior.html#Perspective applies to direct DOM abs-pos children
 css/css-transforms/3d-rendering-context-behavior.html#Perspective applies to direct DOM fixed-pos children
 css/css-transforms/3d-rendering-context-behavior.html#Perspective applies to direct DOM normal-flow children
-css/css-transforms/3d-rendering-context-behavior.html#Perspective does not apply to DOM abs-pos grandchildren
-css/css-transforms/3d-rendering-context-behavior.html#Perspective does not apply to DOM fixed-pos grandchildren
-css/css-transforms/3d-rendering-context-behavior.html#Perspective does not apply to DOM normal-flow grandchildren
 css/css-transforms/animation/backface-visibility-no-interpolation.html#CSS Animations: property <backface-visibility> from [initial] to [hidden] at (-0.3) should be [initial]
 css/css-transforms/animation/backface-visibility-no-interpolation.html#CSS Animations: property <backface-visibility> from [initial] to [hidden] at (0) should be [initial]
 css/css-transforms/animation/backface-visibility-no-interpolation.html#CSS Animations: property <backface-visibility> from [initial] to [hidden] at (0.3) should be [initial]
@@ -88897,7 +88894,6 @@ css/css-transforms/transform-2d-getComputedStyle-001.html#Matrix for scaling
 css/css-transforms/transform-2d-getComputedStyle-001.html#Matrix for skew
 css/css-transforms/transform-2d-getComputedStyle-001.html#Matrix for translation transforms
 css/css-transforms/transform-and-individual-transform-properties-computed-style.html#The transform property should not be affected by individual transform properties.
-css/css-transforms/transform-getBoundingClientRect-001.html#correct getBoundingClientRect() result within set of transforms
 css/css-transforms/transform-hit-testing.html#hit testing of square with 'scale'
 css/css-transforms/transform-important.html#CSS Transforms: !important flag parsing
 css/css-transforms/transform-origin-014.html#Percentage 'transform-origin' with 'fill-box' transform-box
@@ -101288,7 +101284,6 @@ css/cssom-view/DOMRectList.html#Element getClientRects()
 css/cssom-view/DOMRectList.html#Range getClientRects()
 css/cssom-view/Element-currentCSSZoom.html#Element.currentCSSZoom basic test
 css/cssom-view/Element-currentCSSZoom.html#Element.currentCSSZoom reacts to style changes
-css/cssom-view/GetBoundingRect.html#getBoundingClientRect
 css/cssom-view/HTMLBody-ScrollArea_quirksmode.html#When body potentially scrollable, document.body.scrollHeight changes when changing the height of the body content in quirks.
 css/cssom-view/HTMLBody-ScrollArea_quirksmode.html#scrollingElement in quirks should be null when body is potentially scrollable.
 css/cssom-view/MediaQueryList-addListener-handleEvent.html#calls handleEvent method of event listener
@@ -154530,6 +154525,166 @@ html/semantics/scripting-1/the-script-element/json-module/valid-content-type.htm
 html/semantics/scripting-1/the-script-element/json-module/valid-content-type.html#text/json;+json
 html/semantics/scripting-1/the-script-element/json-module/valid-content-type.html#text/json;boundary=something
 html/semantics/scripting-1/the-script-element/json-module/valid-content-type.html#text/json;foo=bar
+intersection-observer/bounding-box.html#target.style.zoom = 2
+intersection-observer/callback-cross-realm-report-exception.html#IntersectionObserver reports the exception from its callback in the callback's global object
+intersection-observer/clip-path-animation.html#clip-path-animation
+intersection-observer/clip-path.html#clip-path
+intersection-observer/cross-document-root.html#First rAF.
+intersection-observer/cross-origin-iframe.sub.html#iframeDocument.scrollingElement.scrollTop = 250
+intersection-observer/cross-origin-iframe.sub.html#topDocument.scrollingElement.scrollTop = 100
+intersection-observer/cross-origin-iframe.sub.html#topDocument.scrollingElement.scrollTop = 200
+intersection-observer/document-scrolling-element-root.html#First rAF.
+intersection-observer/idlharness.window.html#idl_test setup
+intersection-observer/iframe-no-root-with-wrapping-scroller.html#document.scrollingElement.scrollTop = 100
+intersection-observer/iframe-no-root-with-wrapping-scroller.html#iframe.contentDocument.scrollingElement.scrollTop = 250
+intersection-observer/iframe-no-root.html#document.scrollingElement.scrollTop = 100
+intersection-observer/iframe-no-root.html#iframe.contentDocument.scrollingElement.scrollTop = 250
+intersection-observer/iframe-root-with-overflow-propagation.html#Scroll the iframe container to show the target element.
+intersection-observer/img-lazy-loading-not-blocked-by-img-outside-viewport.html#A lazy image outside the viewport must not block a later lazy image inside the viewport
+intersection-observer/inline-client-rect.html#First rAF
+intersection-observer/inline-client-rect.html#scroller.scrollLeft = 90
+intersection-observer/intersection-ratio-ib-split.html#IntersectionObserver on an IB split gets the right intersection ratio - INLINE
+intersection-observer/nested-cross-origin-iframe.sub.html#IntersectionObserver with `implicit root` in a nested cross-origin iframe works
+intersection-observer/root-is-table-with-overflow-scroll.html#First rAF.
+intersection-observer/root-is-table-with-overflow-scroll.html#Moving the target to the right bottom corner of the table.
+intersection-observer/root-vertical-rl.html#First rAF.
+intersection-observer/root-vertical-rl.html#Set transform=translateX(50px) on target.
+intersection-observer/same-origin-grand-child-iframe.sub.html#rootBounds in a same-origin iframe in the case where there is a cross-origin iframe in between the top document and the same origin iframe
+intersection-observer/scroll-and-root-margin.html#Test scroll margin intersection
+intersection-observer/scroll-margin-clip-path.html#Test scroll margin intersection
+intersection-observer/scroll-margin-iframe.html#Test scroll margin intersection
+intersection-observer/scroll-margin-propagation.html#Scroll margin is applied to iframe 2, because it's same-origin-domain with iframe 3
+intersection-observer/scroll-margin-propagation.html#Scroll margin is not applied to iframe 1, because it's cross-origin-domain with iframe 3
+intersection-observer/scroll-margin-propagation.html#Scroll margin is not applied to top page, because scroll margin doesn't propagate past cross-origin-domain iframe 1
+intersection-observer/svg-clipped-rect-target.html#First rAF.
+intersection-observer/svg-clipped-rect-target.html#document.scrollingElement.scrollTop = 100
+intersection-observer/svg-clipped-rect-target.html#document.scrollingElement.scrollTop = 300
+intersection-observer/svg-container-element.html#Change inner svg element
+intersection-observer/svg-container-element.html#First rAF.
+intersection-observer/svg-group-target.html#First rAF.
+intersection-observer/svg-group-target.html#descendant rect translated down by 100 units
+intersection-observer/svg-group-target.html#descendant rect translated down by 150 units (out of SVG viewport)
+intersection-observer/svg-image.html#First rAF.
+intersection-observer/svg-image.html#change image location
+intersection-observer/svg-intersection-with-fractional-bounds-2.html#Changing target y position to -1 (-0.001 in root coordinates)
+intersection-observer/svg-intersection-with-fractional-bounds-2.html#Changing target y position to -2 (-0.002 in root coordinates)
+intersection-observer/svg-intersection-with-fractional-bounds-2.html#Changing target y position to -4 (-0.004 in root coordinates)
+intersection-observer/svg-intersection-with-fractional-bounds-2.html#Changing target y position to 0
+intersection-observer/svg-intersection-with-fractional-bounds-2.html#Initial Observation
+intersection-observer/svg-intersection-with-fractional-bounds.html#Initial Observation
+intersection-observer/svg-intersection-with-fractional-bounds.html#Intersection observation after scrolling 100
+intersection-observer/svg-intersection-with-fractional-bounds.html#Intersection observation after scrolling 300
+intersection-observer/svg-overflow-clip-margin-iframe.sub.html
+intersection-observer/svg-overflow-clip-margin-iframe.sub.html#overflow: clip visible; overflow-clip-margin: padding-box; same-origin child of cross-site frame
+intersection-observer/svg-overflow-clip-margin-iframe.sub.html#overflow: clip visible; overflow-clip-margin: padding-box; same-origin child of same-site frame
+intersection-observer/svg-overflow-clip-margin-iframe.sub.html#overflow: clip; overflow-clip-margin: content-box 20px; same-origin child of cross-site frame
+intersection-observer/svg-overflow-clip-margin-iframe.sub.html#overflow: clip; overflow-clip-margin: content-box 20px; same-origin child of same-site frame
+intersection-observer/svg-overflow-clip-margin-iframe.sub.html#overflow: clip; overflow-clip-margin: padding-box 20px; same-origin child of cross-site frame
+intersection-observer/svg-overflow-clip-margin-iframe.sub.html#overflow: clip; overflow-clip-margin: padding-box 20px; same-origin child of same-site frame
+intersection-observer/svg-overflow-clip-margin-iframe.sub.html#overflow: hidden; overflow-clip-margin: border-box; same-origin child of cross-site frame
+intersection-observer/svg-overflow-clip-margin-iframe.sub.html#overflow: hidden; overflow-clip-margin: border-box; same-origin child of same-site frame
+intersection-observer/svg-overflow-clip-margin-iframe.sub.html#overflow: hidden; overflow-clip-margin: content-box; same-origin child of cross-site frame
+intersection-observer/svg-overflow-clip-margin-iframe.sub.html#overflow: hidden; overflow-clip-margin: content-box; same-origin child of same-site frame
+intersection-observer/svg-overflow-clip-margin-iframe.sub.html#overflow: hidden; overflow-clip-margin: padding-box; same-origin child of cross-site frame
+intersection-observer/svg-overflow-clip-margin-iframe.sub.html#overflow: hidden; overflow-clip-margin: padding-box; same-origin child of same-site frame
+intersection-observer/svg-overflow-clip-margin-iframe.sub.html#overflow: visible clip; overflow-clip-margin: padding-box; same-origin child of cross-site frame
+intersection-observer/svg-overflow-clip-margin-iframe.sub.html#overflow: visible clip; overflow-clip-margin: padding-box; same-origin child of same-site frame
+intersection-observer/svg-overflow-clip-margin-iframe.sub.html#overflow: visible; overflow-clip-margin: padding-box; same-origin child of cross-site frame
+intersection-observer/svg-overflow-clip-margin-iframe.sub.html#overflow: visible; overflow-clip-margin: padding-box; same-origin child of same-site frame
+intersection-observer/svg-rect-target.html#First rAF.
+intersection-observer/svg-rect-target.html#document.scrollingElement.scrollTop = 100
+intersection-observer/svg-rect-target.html#document.scrollingElement.scrollTop = 300
+intersection-observer/svg-stroke-change.html#First rAF.
+intersection-observer/svg-stroke-change.html#change stroke
+intersection-observer/svg-target-changes-position.html#First rAF.
+intersection-observer/svg-target-changes-position.html#Move SVG element up
+intersection-observer/svg-transformed-rect-target.html#First rAF.
+intersection-observer/svg-transformed-rect-target.html#translated down by 150 units (out of SVG viewport)
+intersection-observer/svg-transformed-rect-target.html#translated down by 50 units
+intersection-observer/svg-viewbox.html#First rAF.
+intersection-observer/svg-viewbox.html#change target's y property to -64)
+intersection-observer/target-in-different-window.html
+intersection-observer/target-in-different-window.html#IntersectionObserver with target in a different window.
+intersection-observer/text-target.html#First rAF.
+intersection-observer/text-target.html#document.scrollingElement.scrollTop = 100
+intersection-observer/text-target.html#document.scrollingElement.scrollTop = 300
+intersection-observer/transformed-iframe-002-cross-origin.html#Scroll such that target is just out of view, target is not visible
+intersection-observer/transformed-iframe-002-same-origin.html#Scroll such that target is just out of view, target is not visible
+intersection-observer/transformed-iframe-003-cross-origin.html#Scroll down a bit, target is still not visible
+intersection-observer/transformed-iframe-003-cross-origin.html#Target is not visible as it's rotated perpendicularly to viewport
+intersection-observer/transformed-iframe-003-same-origin.html#Scroll down a bit, target is still not visible
+intersection-observer/transformed-iframe-003-same-origin.html#Target is not visible as it's rotated perpendicularly to viewport
+intersection-observer/transformed-iframe-004-cross-origin.html#Scroll down a bit, target is still not visible
+intersection-observer/transformed-iframe-004-cross-origin.html#Target is not visible as it's rotated perpendicularly to viewport
+intersection-observer/transformed-iframe-004-same-origin.html#Scroll down a bit, target is still not visible
+intersection-observer/transformed-iframe-004-same-origin.html#Target is not visible as it's rotated perpendicularly to viewport
+intersection-observer/v2/3d-transform-flattened-preserve-3d-occlusion.html#3d-transform-flattened-preserve-3d-occlusion
+intersection-observer/v2/3d-transform-occlusion-2.html#3d-transform-occlusion-2
+intersection-observer/v2/3d-transform-occlusion.html
+intersection-observer/v2/3d-transform-occlusion.html#Intersection observer V2 test with occlusion by an element with a 3D transform.
+intersection-observer/v2/3d-transform-overflow-control-occlusion.html#3d-transform-overflow-control-occlusion
+intersection-observer/v2/3d-transform-z-order-occlusion.html#3d-transform-z-order-occlusion
+intersection-observer/v2/animated-opacity.html#IntersectionObserver generates notifications when an opacity animation changes occlusion state.
+intersection-observer/v2/blur-filter.html#occluder.style.opacity = 0
+intersection-observer/v2/border-radius-shadow-occlusion-replaced.html#border-radius-shadow-occlusion-replaced
+intersection-observer/v2/border-radius-shadow-occlusion.html#border-radius-shadow-occlusion
+intersection-observer/v2/border-shape-occlusion.html#border-shape-occlusion
+intersection-observer/v2/border-shape-overflow-occlusion.html#border-shape-overflow-occlusion
+intersection-observer/v2/box-shadow.html#First rAF.
+intersection-observer/v2/box-shadow.html#occluder.style.boxShadow = ""
+intersection-observer/v2/box-shadow.html#occluder.style.boxShadow = "none"
+intersection-observer/v2/cross-origin-effects.sub.html#Intersection observer V2 test with visual effects on iframe.
+intersection-observer/v2/cross-origin-occlusion.sub.html#Intersection observer V2 test with occlusion of target in iframe.
+intersection-observer/v2/delay-test.html#'delay' parameter throttles frequency of notifications.
+intersection-observer/v2/drop-shadow-filter-vertical-rl.html#occluder.style.opacity = 0
+intersection-observer/v2/first-line-occlusion.html#First rAF.
+intersection-observer/v2/fragmented-occluder.html#First rAF.
+intersection-observer/v2/fragmented-occluder.html#Remove box-shadow from occluders.
+intersection-observer/v2/gap-decorations-dynamic-occlusion.html
+intersection-observer/v2/gap-decorations-dynamic-occlusion.html#Visibility updates after changing and resetting column-rule-inset-cap-start
+intersection-observer/v2/gap-decorations-dynamic-occlusion.html#Visibility updates after changing and resetting column-rule-width
+intersection-observer/v2/gap-decorations-dynamic-occlusion.html#Visibility updates after changing and resetting row-rule-inset-cap-start
+intersection-observer/v2/gap-decorations-dynamic-occlusion.html#Visibility updates after changing and resetting row-rule-width
+intersection-observer/v2/gap-decorations-negative-margin-occlusion.html#IntersectionObserver V2: gap decoration above flex container occludes target
+intersection-observer/v2/gap-decorations-overflow-occlusion.html#IntersectionObserver V2: gap decoration painted outside container box occludes target
+intersection-observer/v2/gap-decorations-overlap-inset-occlusion.html#Overlapping gaps with a negative percentage junction inset occlude a target
+intersection-observer/v2/inline-occlusion.html#occluder.style.marginTop = '-10px'
+intersection-observer/v2/inline-occlusion.html#occluder.style.opacity = 0
+intersection-observer/v2/nested-cross-origin.sub.html#Intersection observer V2 test with nested cross-origin iframes.
+intersection-observer/v2/position-absolute-overflow-visible-and-not-visible.html#ParentWithOverflowVisibleAndNotVisible
+intersection-observer/v2/scaled-target.html#IntersectionObserver V2 test with scale applied to target.
+intersection-observer/v2/simple-effects.html#effects.style.filter = grayscale(50%)
+intersection-observer/v2/simple-effects.html#effects.style.opacity = 0.99
+intersection-observer/v2/simple-effects.html#effects.style.opacity = 1
+intersection-observer/v2/simple-occlusion-svg-foreign-object.html#occluder.style.opacity = 0
+intersection-observer/v2/simple-occlusion-svg-foreign-object.html#svg.style.marginTop = '-10px'
+intersection-observer/v2/simple-occlusion.html#occluder.style.marginTop = '-10px'
+intersection-observer/v2/simple-occlusion.html#occluder.style.opacity = 0
+intersection-observer/v2/svg-drop-shadow-occlusion.html#svg-drop-shadow-occlusion
+intersection-observer/v2/svg-foreign-object-filter-occlusion.html
+intersection-observer/v2/svg-foreign-object-filter-occlusion.html#IntersectionObserver observes visibility changes from SVG foreignObject filter changes
+intersection-observer/v2/svg-group-filter-occlusion.html
+intersection-observer/v2/svg-group-filter-occlusion.html#IntersectionObserver observes visibility changes from SVG group filter changes
+intersection-observer/v2/svg-image-filter-occlusion.html
+intersection-observer/v2/svg-image-filter-occlusion.html#IntersectionObserver observes visibility changes from SVG image filter changes
+intersection-observer/v2/svg-reference-filter-occlusion.html
+intersection-observer/v2/svg-reference-filter-occlusion.html#IntersectionObserver observes visibility changes from SVG reference filter changes
+intersection-observer/v2/svg-root-filter-occlusion.html
+intersection-observer/v2/svg-root-filter-occlusion.html#IntersectionObserver observes visibility changes from SVG grandchild filter changes
+intersection-observer/v2/svg-root-filter-occlusion.html#IntersectionObserver observes visibility changes from SVG root filter changes
+intersection-observer/v2/svg-shape-filter-occlusion.html
+intersection-observer/v2/svg-shape-filter-occlusion.html#IntersectionObserver observes visibility changes from SVG filter changes
+intersection-observer/v2/svg-text-filter-occlusion.html
+intersection-observer/v2/svg-text-filter-occlusion.html#IntersectionObserver observes visibility changes from SVG text filter changes
+intersection-observer/v2/svg-text-filter-occlusion.html#IntersectionObserver observes visibility changes from SVG tspan filter changes
+intersection-observer/v2/text-editor-occlusion.html#occluder.style.marginTop = '-10px'
+intersection-observer/v2/text-editor-occlusion.html#occluder.style.opacity = 0
+intersection-observer/v2/text-shadow.html#First rAF.
+intersection-observer/v2/text-shadow.html#occluder.style.textShadow = ""
+intersection-observer/v2/text-shadow.html#occluder.style.textShadow = "none"
+intersection-observer/v2/z-index-changes.html
+intersection-observer/v2/z-index-changes.html#IntersectionObserver observes visibility changes from z-index
+intersection-observer/zoom-scaled-target.html#Validate intersection rect
 navigation-api/currententrychange-event/anchor-click.html#currententrychange fires for link click
 navigation-api/currententrychange-event/constructor.html#all properties are reflected back
 navigation-api/currententrychange-event/constructor.html#can't bypass required members by omitting the dictionary entirely
@@ -155265,6 +155420,34 @@ permissions/permissions-query-permissions-policy-attribute.https.sub.html#Permis
 permissions/revocation.https.html#Transition "granted" -> "denied" fires a "change" event
 permissions/revocation.https.html#Transition "granted" -> "prompt" fires a "change" event
 permissions/worker.https.html#Worker can query the 'geolocation' permission and detect a transition to 'granted'
+resize-observer/callback-cross-realm-report-exception.html#ResizeObserver reports the exception from its callback in the callback's global object
+resize-observer/fragments.html#Adding 2nd fragment
+resize-observer/fragments.html#Resizing 2nd fragment
+resize-observer/fragments.html#Resizing all fragments
+resize-observer/idlharness.window.html#idl_test setup
+resize-observer/observe-012.html#simple observation with vertical writing mode
+resize-observer/observe-013.html#no observation is fired after the change of writing mode when box's specified size comes from logical size properties.
+resize-observer/observe-014.html#an observation is fired after the change of writing mode when box's specified size comes from physical size properties.
+resize-observer/observe-020.html
+resize-observer/scrollbars.html#ResizeObserver content-box size and scrollbars
+resize-observer/svg-with-css-box-001.html#test0: observe `foreignObject` SVG in HTML document
+resize-observer/svg-with-css-box-002.svg#test1: `foreignObject` SVG resize observed
+resize-observer/svg.html
+resize-observer/svg.html#guard
+resize-observer/svg.html#test0: observe svg:circle
+resize-observer/svg.html#test1: observe svg:ellipse
+resize-observer/svg.html#test2: observe svg:foreignObject
+resize-observer/svg.html#test3: observe svg:image
+resize-observer/svg.html#test4: observe svg:line
+resize-observer/svg.html#test5: observe svg:path
+resize-observer/svg.html#test6: observe svg:polygon
+resize-observer/svg.html#test7: observe svg:polyline
+resize-observer/svg.html#test8: observe svg:rect
+resize-observer/svg.html#test9: observe svg:text
+resize-observer/zoom-fractional.html#A change smaller than 1/64px is observed
+resize-observer/zoom-fractional.html#contentRect, contentBoxSize and borderBoxSize are not rounded
+resize-observer/zoom-fractional.html#devicePixelContentBoxSize is the content box in device pixels
+resize-observer/zoom.html#ResizeObserver sizes account for zoom
 scroll-animations/animation-trigger/animation-trigger-addAnimation.tentative.html
 scroll-animations/animation-trigger/animation-trigger-alternate.tentative.html#animation triggered via deferred (view) timeline.
 scroll-animations/animation-trigger/animation-trigger-alternate.tentative.html#animation triggered via scroll() timeline.
@@ -166417,7 +166600,6 @@ svg/types/scripted/SVGGraphicsElement.getCTM-empty-viewBox.html#getScreenCTM
 svg/types/scripted/SVGGraphicsElement.getScreenCTM.html#<rect> should give correct screen CTM for transform:translate(...) on ancestor elem, combined with margin on <body>
 svg/types/scripted/SVGGraphicsElement.getScreenCTM.html#<svg> should give correct screen CTM for transform:scale(0.5) on self
 svg/types/scripted/SVGGraphicsElement.getScreenCTM.html#<svg> should give correct screen CTM for transform:scale(2,1) on ancestor
-svg/types/scripted/SVGGraphicsElement.getScreenCTM.html#<svg> should give correct screen CTM for transform:translate(...) on ancestor elem, combined with margin on <body>
 svg/types/scripted/SVGGraphicsElement.getScreenCTM.html#<svg> should give correct screen CTM with many forms of offsets on ancestor and self
 svg/types/scripted/SVGGraphicsElement.getScreenCTM.html#<svg> should give correct screen CTM with many forms of offsets on self, and rotated ancestor
 svg/types/scripted/SVGGraphicsElement.getScreenCTM.html#<svg> should give correct screen CTM with many forms of offsets on self, and rotated self
