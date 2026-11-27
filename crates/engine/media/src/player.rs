@@ -172,11 +172,11 @@ fn decode_thread(shared: &Arc<DecodeShared>, cx: DecodeContext) {
         let _ = (video, clock, out, hidden);
         reader
     };
+    // `<audio>` too: MP4 audio (AAC, Opus) only plays through the A/V
+    // pipeline (its video tracks, if any, are ignored then).
     #[cfg(feature = "native")]
-    let source = if !video {
-        reader
-    } else {
-        match crate::av::open(Box::new(reader)) {
+    let source = {
+        match crate::av::open(Box::new(reader), video) {
             crate::av::AvOpen::Av(setup) => {
                 crate::av::run(
                     *setup,

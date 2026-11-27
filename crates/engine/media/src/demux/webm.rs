@@ -186,8 +186,14 @@ fn codec_from_id(codec_id: &str) -> TrackCodec {
         "V_VP8" => TrackCodec::Video(VideoCodec::Vp8),
         "V_VP9" => TrackCodec::Video(VideoCodec::Vp9),
         "V_AV1" => TrackCodec::Video(VideoCodec::Av1),
+        // CodecPrivate is the avcC / hvcC record (Matroska codec mappings).
+        "V_MPEG4/ISO/AVC" => TrackCodec::Video(VideoCodec::H264),
+        "V_MPEGH/ISO/HEVC" => TrackCodec::Video(VideoCodec::Hevc),
         "A_OPUS" => TrackCodec::Opus,
         "A_VORBIS" => TrackCodec::Vorbis,
+        // CodecPrivate is the AudioSpecificConfig (the older
+        // `A_AAC/MPEG4/LC`-style ids without one are not supported).
+        "A_AAC" => TrackCodec::Aac,
         other => TrackCodec::Unsupported(other.to_owned()),
     }
 }
@@ -307,7 +313,9 @@ pub fn parse_track_entry(data: &[u8]) -> Result<Option<WebmTrack>, DemuxError> {
     t.codec = codec_from_id(&codec_id);
     let kind_matches = match t.codec {
         TrackCodec::Video(_) => t.kind == TrackKind::Video,
-        TrackCodec::Opus | TrackCodec::Vorbis => t.kind == TrackKind::Audio,
+        TrackCodec::Opus | TrackCodec::Vorbis | TrackCodec::Aac | TrackCodec::Mp3 => {
+            t.kind == TrackKind::Audio
+        }
         TrackCodec::Unsupported(_) => true,
     };
     if encoded {

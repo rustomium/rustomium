@@ -167,14 +167,14 @@ fn fragmented_and_unsupported() {
     );
 
     let avc = TrackInfo {
-        codec: TrackCodec::Unsupported("avc1".into()),
+        codec: TrackCodec::Unsupported("mp4v".into()),
         ..TrackInfo::video(1, VideoCodec::Vp9, 64, 64)
     };
     let mut w = Mp4Writer::new(&[avc, opus_track()], 1000);
-    w.push(1, 0, true, b"h264");
+    w.push(1, 0, true, b"mpeg4");
     w.push(2, 0, true, b"opus");
     let mut d = open_bytes(w.finish()).unwrap();
-    assert_eq!(d.tracks()[0].codec, TrackCodec::Unsupported("avc1".into()));
+    assert_eq!(d.tracks()[0].codec, TrackCodec::Unsupported("mp4v".into()));
     assert_eq!(read_all(&mut *d), vec![(2, 0, true, b"opus".to_vec())]);
 
     let enc = TrackInfo {

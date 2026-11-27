@@ -88,11 +88,18 @@ pub enum AudioCodec {
     Opus,
     /// Linear PCM (WAV).
     Pcm,
+    /// AAC (LC, HE-AAC v1/v2): OS decoders only ([`crate::caps`]).
+    Aac,
 }
 
-/// Whether this build decodes `codec`.
+/// Whether this build (and, for AAC, this system: [`crate::caps`])
+/// decodes `codec`.
 pub fn decodes(codec: AudioCodec) -> bool {
-    cfg!(feature = "native") || !matches!(codec, AudioCodec::Opus)
+    match codec {
+        AudioCodec::Opus => cfg!(feature = "native"),
+        AudioCodec::Aac => crate::caps::os_codecs().aac,
+        _ => true,
+    }
 }
 
 /// What the media process learns when it opens a resource.
@@ -122,6 +129,9 @@ enum Codec {
         /// The OpusHead output gain as a factor.
         gain: f32,
     },
+    /// AAC through the OS decoder.
+    #[cfg(feature = "native")]
+    Os(rustomium_media_native::os::OsAudioDecoder),
 }
 
 /// A decoded chunk.
@@ -315,6 +325,10 @@ impl PacketDecoder {
                 params.for_codec(CODEC_ID_VORBIS);
                 params.with_extra_data(extra.into_boxed_slice());
             }
+            crate::demux::TrackCodec::Mp3 => {
+                params.for_codec(symphonia::core::codecs::audio::well_known::CODEC_ID_MP3);
+            }
+            crate::demux::TrackCodec::Aac => return PacketDecoder::aac(track),
             other => {
                 return Err(DecodeError::Unsupported(format!(
                     "audio codec {other:?} is not supported"
@@ -330,6 +344,45 @@ impl PacketDecoder {
             params.with_channels(Channels::Discrete(channels));
         }
         PacketDecoder::new(&CodecParameters::Audio(params))
+    }
+
+    /// An AAC decoder (the OS's) for an MP4/WebM track whose
+    /// `codec_private` is the AudioSpecificConfig.
+    fn aac(track: &crate::demux::TrackInfo) -> Result<PacketDecoder, DecodeError> {
+        if !decodes(AudioCodec::Aac) {
+            return Err(DecodeError::Unsupported(
+                "AAC needs an OS decoder, and this system has none".into(),
+            ));
+        }
+        #[cfg(feature = "native")]
+        {
+            let config = crate::demux::aac::AudioSpecificConfig::parse(&track.codec_private)
+                .map_err(|e| DecodeError::Unsupported(format!("AAC: {e}")))?;
+            let channels = config.channels().unwrap_or(track.channels);
+            let decoder = rustomium_media_native::os::OsAudioDecoder::new_aac(
+                &track.codec_private,
+                config.output_rate,
+                channels,
+            )
+            .map_err(DecodeError::Unsupported)?;
+            let format = PcmFormat {
+                sample_rate: decoder.rate(),
+                channels: decoder.channels(),
+            };
+            format
+                .validate()
+                .map_err(|e| DecodeError::Unsupported(format!("audio format: {e}")))?;
+            Ok(PacketDecoder {
+                codec: Codec::Os(decoder),
+                format,
+                kind: AudioCodec::Aac,
+            })
+        }
+        #[cfg(not(feature = "native"))]
+        {
+            let _ = track;
+            Err(DecodeError::Unsupported("AAC is not in this build".into()))
+        }
     }
 
     /// Rate and channels of the output.
@@ -379,6 +432,11 @@ impl PacketDecoder {
                     }
                 }
             }
+            #[cfg(feature = "native")]
+            Codec::Os(decoder) => {
+                decoder.decode(&packet.data, 0, out).map_err(|e| bad(&e))?;
+                out.truncate(out.len() / channels.max(1) * channels.max(1));
+            }
         }
         Ok(())
     }
@@ -387,6 +445,8 @@ impl PacketDecoder {
     pub fn reset(&mut self) {
         match &mut self.codec {
             Codec::Symphonia(d) => d.reset(),
+            #[cfg(feature = "native")]
+            Codec::Os(d) => d.flush(),
             #[cfg(feature = "native")]
             Codec::Opus {
                 decoder, layout, ..
