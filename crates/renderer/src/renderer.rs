@@ -343,6 +343,12 @@ struct Renderer {
     /// tasks stop running (between two tasks) once it moves on, so input
     /// is handled before the rest of the page's tasks.
     input_seen: u64,
+    /// Loader results that become page tasks (see
+    /// [`Loader::task_results`]), and the count when the loop last took its
+    /// queued events: like input, a script or response that arrived ends
+    /// the run of page tasks early.
+    task_results: Arc<std::sync::atomic::AtomicU64>,
+    results_seen: u64,
     /// The page is hidden ([`ToRenderer::SetHidden`]): no frames, no
     /// animation frames, throttled timers.
     hidden: bool,
@@ -417,6 +423,7 @@ impl Renderer {
         } else {
             FontContext::bundled_only()
         };
+        let task_results = loader.task_results();
         Renderer {
             internal_html: None,
             out,
@@ -439,6 +446,8 @@ impl Renderer {
             slow_script: None,
             input_epoch: Arc::default(),
             input_seen: 0,
+            task_results,
+            results_seen: 0,
             hidden: false,
             discovered: None,
             trim_at: None,
@@ -507,6 +516,7 @@ impl Renderer {
             // Input forwarded after this point is still queued (or was
             // just drained below): the page's tasks give way to it.
             self.input_seen = self.input_epoch.load(std::sync::atomic::Ordering::Acquire);
+            self.results_seen = self.task_results.load(std::sync::atomic::Ordering::Acquire);
             let busy = Instant::now();
             match event {
                 Ok(event) => {
@@ -650,6 +660,7 @@ impl Renderer {
                 if let Some(doc) = self.doc.as_mut()
                     && doc.loads == generation
                 {
+                    crate::view::script_trace("Script delivered", id, "");
                     doc.script_loaded(id, body);
                     self.process_outbox();
                 }
@@ -1986,6 +1997,7 @@ impl Renderer {
                     .map(|r| crate::document::with_cors(r, cors));
                 match request {
                     Some(r) => {
+                        crate::view::script_trace("Script fetch sent", id, &url);
                         doc.script_fetches.insert(id);
                         self.loader.fetch_script(generation, id, r, doc.encoding);
                     }
@@ -2079,9 +2091,12 @@ impl Renderer {
         }
         if let Some(doc) = self.doc.as_mut() {
             let (epoch, seen) = (self.input_epoch.clone(), self.input_seen);
-            doc.run_event_loop(Instant::now(), &move || {
-                epoch.load(std::sync::atomic::Ordering::Acquire) != seen
-            });
+            let (results, results_seen) = (self.task_results.clone(), self.results_seen);
+            doc.run_event_loop(
+                Instant::now(),
+                &move || epoch.load(std::sync::atomic::Ordering::Acquire) != seen,
+                &move || results.load(std::sync::atomic::Ordering::Acquire) != results_seen,
+            );
         }
         self.process_outbox();
         self.forms_sync_focus(false);
@@ -2198,18 +2213,29 @@ impl Renderer {
         let Some(doc) = self.doc.as_mut() else { return };
         // Web fonts needed by the text (`font-display: block` faces hold the
         // first paint for a while).
-        if doc.first_paint_done || doc.first_paint_gate(now).is_ok() || doc.fonts_blocking() {
+        // After the first paint, only at rendering opportunities: the
+        // discovery lays the document out, which must not happen after
+        // every task (the frame rate adapts to the cost of rendering).
+        if !doc.first_paint_done
+            && doc.parse_done()
+            && (doc.first_paint_gate(now).is_ok() || doc.fonts_blocking())
+        {
             let generation = doc.loads;
-            if !doc.first_paint_done && doc.parse_done() || doc.first_paint_done && doc.dirty {
-                for r in doc.discover_fonts() {
-                    self.loader
-                        .fetch_resource(generation, r.key, r.request, r.kind);
-                }
+            for r in doc.discover_fonts() {
+                self.loader
+                    .fetch_resource(generation, r.key, r.request, r.kind);
             }
         }
         let Some(doc) = self.doc.as_mut() else { return };
         if self.hidden || doc.first_paint_gate(now).is_err() || now < doc.next_render_at {
             return;
+        }
+        if doc.first_paint_done && doc.dirty {
+            let generation = doc.loads;
+            for r in doc.discover_fonts() {
+                self.loader
+                    .fetch_resource(generation, r.key, r.request, r.kind);
+            }
         }
         if doc.wants_animation_frame() {
             doc.run_animation_frame(now);

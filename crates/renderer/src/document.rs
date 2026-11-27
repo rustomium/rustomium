@@ -948,13 +948,25 @@ impl Document {
     }
 
     /// Runs due tasks, timers and microtasks (for a while, or until
-    /// `input_arrived`).
-    pub(crate) fn run_event_loop(&mut self, now: Instant, input_arrived: &dyn Fn() -> bool) {
+    /// `input_arrived`, `results_arrived` (the loader sent results that
+    /// become tasks: a script, a frame document, a `fetch()` response) or
+    /// a task asked for a fetch: the run ends between two tasks so the
+    /// renderer starts the request and queues what arrived, instead of
+    /// keeping them waiting behind the rest of the run).
+    pub(crate) fn run_event_loop(
+        &mut self,
+        now: Instant,
+        input_arrived: &dyn Fn() -> bool,
+        results_arrived: &dyn Fn() -> bool,
+    ) {
         /// Longest run of consecutive tasks between renderer loop turns
         /// (long enough that a page's start-up work, such as hydration,
         /// usually finishes in one run, as some pages expect).
         const TASK_SLICE: Duration = Duration::from_millis(1000);
+        let _span =
+            rustomium_base::trace::span(rustomium_base::trace::Category::Js, "Event loop run");
         let t = self.page_time(now);
+        let outbox = self.outbox.clone();
         crate::stats::script(|| {
             self.with_page(|p| {
                 p.set_time(t);
@@ -962,7 +974,19 @@ impl Document {
                 // rendering, input and the browser's liveness probes (the loop
                 // comes back at once while tasks are ready). User input
                 // ends the run early: it goes before the remaining tasks.
-                p.run_for_unless(TASK_SLICE, input_arrived);
+                // (Asked before each task: network results and requests
+                // end the run after one task at least, so a stream of them
+                // cannot keep the page's tasks from running.)
+                let first = std::cell::Cell::new(true);
+                p.run_for_unless(TASK_SLICE, &|| {
+                    if input_arrived() {
+                        return true;
+                    }
+                    if first.replace(false) {
+                        return false;
+                    }
+                    results_arrived() || outbox.borrow().has_fetches()
+                });
             })
         });
         self.after_script();

@@ -69,6 +69,14 @@ pub(crate) struct Outbox {
     pub(crate) sticky_activation: bool,
 }
 
+impl Outbox {
+    /// Whether requests wait for the renderer's loader (scripts, frame
+    /// documents, `fetch()` / XHR).
+    pub(crate) fn has_fetches(&self) -> bool {
+        !self.scripts.is_empty() || !self.net.is_empty() || !self.frames.is_empty()
+    }
+}
+
 /// A media element's request for its player.
 #[derive(Debug)]
 pub(crate) enum MediaOp {
@@ -151,6 +159,19 @@ fn data_script(url: &Url) -> Option<String> {
     Some(String::from_utf8_lossy(&d.body).into_owned())
 }
 
+/// Marks a step of a script fetch in the performance trace (requested by
+/// the page, sent to the network, body received, delivered to the page).
+pub(crate) fn script_trace(step: &'static str, id: FetchId, url: &str) {
+    use rustomium_base::trace::{Arg, Category, instant, short};
+    if rustomium_base::trace::enabled() {
+        let mut args = vec![("id".into(), Arg::from(id.0))];
+        if !url.is_empty() {
+            args.push(("url".into(), Arg::from(short(url, 512))));
+        }
+        instant(Category::Loading, step, args);
+    }
+}
+
 /// Fetches classic and module scripts through the renderer's loader.
 #[derive(Debug)]
 pub(crate) struct ScriptHost {
@@ -176,6 +197,7 @@ impl Host for ScriptHost {
                 None => FetchResponse::Failed,
             },
             Ok(u) if script_allowed(&self.document, &u) => {
+                script_trace("Script requested", id, &u.href());
                 self.outbox.borrow_mut().scripts.push((id, u.href(), cors));
                 FetchResponse::Pending(id)
             }

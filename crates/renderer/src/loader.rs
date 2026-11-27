@@ -117,6 +117,10 @@ pub(crate) struct Loader {
     /// Speculative fetches started by the preload scanner, by URL (see
     /// [`Loader::preload`]).
     preloads: std::sync::Mutex<std::collections::HashMap<String, Preload>>,
+    /// Counts the results that become page tasks (scripts, frame
+    /// documents, `fetch()` / XHR responses) sent so far: the page's run of
+    /// tasks ends early once it moves on (see [`Loader::task_results`]).
+    task_results: Arc<std::sync::atomic::AtomicU64>,
 }
 
 type Fetched = Result<rustomium_net::Response, NetError>;
@@ -185,7 +189,17 @@ impl Loader {
             generation: watch::Sender::new(0),
             permits: Arc::new(Semaphore::new(MAX_CONCURRENT_SUBRESOURCES)),
             preloads: std::sync::Mutex::default(),
+            task_results: Arc::default(),
         })
+    }
+
+    /// The count of results sent that become page tasks (incremented after
+    /// each is queued): a run of page tasks stops between two tasks once
+    /// it changes, so a script that arrived does not wait behind a long
+    /// run of timers (HTML: the event loop picks among its task sources;
+    /// networking ones should not starve).
+    pub(crate) fn task_results(&self) -> Arc<std::sync::atomic::AtomicU64> {
+        self.task_results.clone()
     }
 
     /// Starts a new generation, cancelling everything older.
@@ -283,6 +297,7 @@ impl Loader {
     ) {
         let net = self.net.clone();
         let events = self.events.clone();
+        let results = self.task_results.clone();
         let cancel = self.generation.subscribe();
         // A controlled page's requests go through its service worker.
         let sw = crate::workers::interception();
@@ -310,11 +325,13 @@ impl Loader {
                 b = work => b,
                 () = cancelled(cancel, generation) => return,
             };
+            crate::view::script_trace("Script body received", id, "");
             let _ = events.send(Event::Script {
                 generation,
                 id,
                 body,
             });
+            results.fetch_add(1, std::sync::atomic::Ordering::Release);
         });
     }
 
@@ -330,6 +347,7 @@ impl Loader {
     ) {
         let net = self.net.clone();
         let events = self.events.clone();
+        let results = self.task_results.clone();
         let cancel = self.generation.subscribe();
         // A frame navigation goes through the service worker controlling
         // its URL, if any.
@@ -383,6 +401,7 @@ impl Loader {
                 id,
                 result,
             });
+            results.fetch_add(1, std::sync::atomic::Ordering::Release);
         });
     }
 
@@ -390,6 +409,7 @@ impl Loader {
     pub(crate) fn fetch_api(&self, generation: u64, id: u64, prepared: crate::netapi::Prepared) {
         let net = self.net.clone();
         let events = self.events.clone();
+        let results = self.task_results.clone();
         let cancel = self.generation.subscribe();
         let sw = crate::workers::interception();
         self.runtime.spawn(async move {
@@ -434,6 +454,7 @@ impl Loader {
                 id,
                 result,
             });
+            results.fetch_add(1, std::sync::atomic::Ordering::Release);
         });
     }
 
