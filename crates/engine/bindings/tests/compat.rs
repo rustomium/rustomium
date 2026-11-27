@@ -226,3 +226,32 @@ fn reflected_members() {
         ["rtl RTL", "\"\"", "abc", "true true true false", "300 150"]
     );
 }
+
+#[test]
+fn interfaces_defined_in_javascript_have_enumerable_members() {
+    // WebIDL attributes and operations are enumerable: gigya.js copies a
+    // MessageEvent with for-in and reads `data` from the copy.
+    let out = run(&format!(
+        "{LOG}
+        const e = new MessageEvent('message', {{ data: 'x', origin: 'https://a.test' }});
+        const copy = {{}};
+        for (const k in e) copy[k] = e[k];
+        log(copy.data, copy.origin, 'type' in copy, Object.keys(copy).includes('constructor'));
+        const d = Object.getOwnPropertyDescriptor(MessageEvent.prototype, 'data');
+        log(d.enumerable, d.configurable, typeof d.get);
+        log(Object.getOwnPropertyDescriptor(MessageEvent.prototype, 'constructor').enumerable);
+        log(Object.getOwnPropertyDescriptor(URLSearchParams.prototype, 'append').enumerable,
+            Object.getOwnPropertyDescriptor(Headers.prototype, 'get').enumerable,
+            Object.getOwnPropertyDescriptor(DOMRectReadOnly.prototype, 'width').enumerable);
+        "
+    ));
+    assert_eq!(
+        out,
+        [
+            "x https://a.test true false",
+            "true true function",
+            "false",
+            "true true true",
+        ]
+    );
+}

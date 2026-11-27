@@ -1517,6 +1517,8 @@ pub(crate) fn run_main_prelude(vm: &mut Vm) {
     }
     let saved_path = std::mem::replace(&mut vm.script_path, "rustomium:prelude".into());
     let realm = vm.realm;
+    let global = vm.realms[realm as usize].global;
+    let before = string_keys(vm, global).count();
     let f = vm.eval_script_in(PRELUDE, realm);
     vm.script_path = saved_path;
     match f {
@@ -1537,6 +1539,7 @@ pub(crate) fn run_main_prelude(vm: &mut Vm) {
             crate::dom::window::console_message(vm, "error", &format!("prelude failed: {msg}"));
         }
     }
+    enumerable_members(vm, global, before);
 }
 
 /// Runs a prelude module (`(function (N) { ... })`) with its natives in
@@ -1560,6 +1563,8 @@ pub(crate) fn run_prelude_module(
     }
     let saved_path = std::mem::replace(&mut vm.script_path, path.into());
     let realm = vm.realm;
+    let global = vm.realms[realm as usize].global;
+    let before = string_keys(vm, global).count();
     let f = vm.eval_script_in(source, realm);
     vm.script_path = saved_path;
     let failure = match f {
@@ -1573,6 +1578,64 @@ pub(crate) fn run_prelude_module(
     };
     if let Some(msg) = failure {
         crate::dom::window::console_message(vm, "error", &format!("{path} failed: {msg}"));
+    }
+    enumerable_members(vm, global, before);
+}
+
+/// The string-keyed own properties of `o`, in insertion order.
+pub(crate) fn string_keys(vm: &Vm, o: ObjRef) -> impl Iterator<Item = PropertyKey> {
+    vm.ordinary_own_keys(o)
+        .into_iter()
+        .filter(|k| matches!(k, PropertyKey::String(_)))
+}
+
+/// WebIDL makes the attributes and operations of an interface enumerable
+/// (<https://webidl.spec.whatwg.org/#es-attributes>), but `class` members
+/// are not: the interfaces a prelude added to the global object (its
+/// global properties after the first `before`, such as `MessageEvent`)
+/// get enumerable members, so `for (k in event)` sees `data` and `origin`
+/// as in other browsers (gigya.js copies message events that way; without
+/// `data` its SSO replies were dropped: "SSO Communication Timeout").
+/// `constructor`, symbols and `_`-prefixed internals stay as they are.
+pub(crate) fn enumerable_members(vm: &mut Vm, global: ObjRef, before: usize) {
+    use oxide_js::vm::props::PropertyDescriptor;
+    let added: Vec<PropertyKey> = string_keys(vm, global).skip(before).collect();
+    let prototype = PropertyKey::from_static("prototype");
+    for key in added {
+        let Some(Value::Object(c)) = vm.ordinary_get_own(global, &key).and_then(|d| d.value) else {
+            continue;
+        };
+        if !vm.is_callable(&Value::Object(c)) {
+            continue;
+        }
+        let Some(d) = vm.ordinary_get_own(c, &prototype) else {
+            continue;
+        };
+        let (Some(Value::Object(p)), Some(false)) = (d.value, d.writable) else {
+            continue;
+        };
+        for k in vm.ordinary_own_keys(p) {
+            let PropertyKey::String(name) = &k else {
+                continue;
+            };
+            let name = name.to_rust_string();
+            if name == "constructor" || name.starts_with('_') {
+                continue;
+            }
+            let Some(d) = vm.ordinary_get_own(p, &k) else {
+                continue;
+            };
+            if d.enumerable == Some(false) && d.configurable == Some(true) {
+                vm.ordinary_define_own_property(
+                    p,
+                    k,
+                    PropertyDescriptor {
+                        enumerable: Some(true),
+                        ..PropertyDescriptor::default()
+                    },
+                );
+            }
+        }
     }
 }
 
