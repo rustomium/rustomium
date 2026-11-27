@@ -38,7 +38,10 @@ libraries have their own changelogs and versions.
   budget of (physical memory / 2) / 80 MiB, clamped to 4–82 renderers (16 GiB: 41
   frame processes, 8 GiB: 25, 4 GiB: 12); beyond it frames stay in-process as before
   (`RUSTOMIUM_MAX_FRAME_PROCESSES` overrides it). `RUSTOMIUM_OOPIF=0` turns the
-  feature off. Not yet: frames as DevTools targets,
+  feature off. As in Chrome, a cross-site frame may navigate the top-level page only
+  once the user has interacted with it (or with `sandbox="allow-top-navigation"`, or
+  `allow-top-navigation-by-user-activation` right after a click or key press); blocked
+  attempts log Chrome's "Unsafe attempt to initiate navigation" error to the console. Not yet: frames as DevTools targets,
   Tab-key focus across processes, find in page inside frames, session history for frame
   navigations, permission prompts from frames (denied).
 - **H.264 and AAC video and audio (Windows)**: most `.mp4` on the web now plays:

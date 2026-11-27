@@ -562,3 +562,98 @@ fn third_party_frames_get_partitioned_cookies_only() {
     assert_eq!(title, "top-level [] []");
     top.close();
 }
+
+const BUST_TOP: &str = r#"<!doctype html><title>top</title>
+<style>body{margin:0} iframe{display:block;border:0;width:200px;height:100px}</style>
+<iframe src="http://localhost:PORT/bust.html"></iframe>
+<script>addEventListener('message', (e) => { document.title = e.data; });</script>"#;
+
+const BUST_FRAME: &str = r#"<!doctype html><style>html,body{margin:0;height:100%}</style><script>
+  const bust = () => { top.location = 'http://127.0.0.1:PORT/busted.html'; };
+  bust();
+  setTimeout(() => parent.postMessage('tried', '*'), 50);
+  document.addEventListener('click', bust);
+</script>"#;
+
+/// A cross-site frame may not navigate the top window before the user
+/// interacted with it (Chrome's frame-busting rule, D-26/Q4); after a
+/// click in it, it may.
+#[test]
+fn frames_navigate_top_only_after_user_activation() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            loop {
+                let mut h = String::new();
+                if reader.read_line(&mut h).is_err() || h.trim().is_empty() {
+                    break;
+                }
+            }
+            let p = port.to_string();
+            let body = if line.contains("/top.html") {
+                BUST_TOP.replace("PORT", &p)
+            } else if line.contains("/bust.html") {
+                BUST_FRAME.replace("PORT", &p)
+            } else {
+                "<!doctype html><title>busted</title>".to_owned()
+            };
+            respond(&mut stream, "text/html", &body);
+        }
+    });
+    let mut tab = tab();
+    let top = format!("http://127.0.0.1:{port}/top.html");
+    tab.navigate(&top, NavAction::Push, 0.0);
+    let mut navigated = None;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut tried = false;
+    while Instant::now() < deadline && !tried {
+        for u in tab.poll() {
+            match u {
+                TabUpdate::Title(t) if t == "tried" => tried = true,
+                TabUpdate::Navigate(url, _) => navigated = Some(url),
+                _ => {}
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(tried, "the frame ran");
+    // Give a late navigation request time to arrive.
+    pump_until(&mut tab, 1, |_, _| false);
+    assert_eq!(navigated, None, "blocked without user activation");
+    // The browser enforces it too (a renderer that skips its own check).
+    let child = tab.frames[0].renderer.as_ref().unwrap().id();
+    let mut out = Vec::new();
+    let forged = FromRenderer::NavigateWindow {
+        target: tab.top_window(),
+        url: format!("http://127.0.0.1:{port}/busted.html"),
+        replace: false,
+    };
+    assert!(tab.frame_request(child, forged, &mut out).is_ok());
+    assert!(!out.iter().any(|u| matches!(u, TabUpdate::Navigate(..))));
+    // A click in the frame activates it: now it may.
+    pump_until(&mut tab, 20, |_, t| !t.placements.is_empty());
+    let p = tab.placements[0].1;
+    let (x, y) = (p.visible.x0 + 20.0, p.visible.y0 + 20.0);
+    tab.mouse_button(true, x, y, MouseButton::Primary, ClickModifiers::default());
+    tab.mouse_button(false, x, y, MouseButton::Primary, ClickModifiers::default());
+    tab.click(x, y, MouseButton::Primary, ClickModifiers::default());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline && navigated.is_none() {
+        for u in tab.poll() {
+            if let TabUpdate::Navigate(url, _) = u {
+                navigated = Some(url);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        navigated,
+        Some(format!("http://127.0.0.1:{port}/busted.html"))
+    );
+    tab.close();
+}

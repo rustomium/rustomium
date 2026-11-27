@@ -47,6 +47,7 @@ fn bind_context(c: &FrameContext) -> bind::FrameContext {
         top: c.top,
         name: c.name.clone(),
         sandbox: c.sandbox.clone(),
+        top_origin: c.top_origin.clone(),
     }
 }
 
@@ -218,6 +219,22 @@ impl Renderer {
             "_parent" => c.parent,
             _ => return false,
         };
+        // A link the user activated: transient activation; the sandbox
+        // may still forbid it (D-26/Q4).
+        if window == c.top && !bind::top_navigation_allowed(c.sandbox.as_deref(), true, true) {
+            let message = bind::top_navigation_blocked_message(
+                &c.top_origin,
+                &self.doc.as_ref().map(|d| d.url.href()).unwrap_or_default(),
+            );
+            if let Some(doc) = self.doc.as_mut() {
+                doc.with_page(|p| {
+                    p.with_vm(|vm| {
+                        rustomium_bindings::dom::window::console_message(vm, "error", &message)
+                    })
+                });
+            }
+            return true;
+        }
         self.send(FromRenderer::NavigateWindow {
             target: window,
             url: url.to_owned(),

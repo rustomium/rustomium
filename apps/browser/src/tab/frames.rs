@@ -78,6 +78,11 @@ pub(crate) struct ChildFrame {
     pub(crate) video_players: Vec<u64>,
     /// Its answer to the task manager's question.
     pub(crate) task_stats: Option<(Option<u64>, Vec<String>)>,
+    /// When the user last pressed a button or key in the frame (transient
+    /// activation), and whether they ever did (sticky activation); the
+    /// browser's own record, for top navigations (D-26/Q4).
+    activated_at: Option<std::time::Instant>,
+    ever_activated: bool,
 }
 
 impl ChildFrame {
@@ -259,6 +264,8 @@ impl Tab {
             crashed: false,
             video_players: Vec::new(),
             task_stats: None,
+            activated_at: None,
+            ever_activated: false,
         });
         if !self.start_frame(frame, lock, &url) {
             // No process: the embedder keeps the frame after all.
@@ -602,6 +609,27 @@ impl Tab {
             return Ok(());
         }
         if target == top {
+            // A frame busting out: only with user activation (or the
+            // sandbox's `allow-top-navigation`), as in Chrome (D-26/Q4).
+            if let Some(f) = self.frames.iter().find(|f| f.renderer_id() == Some(sender)) {
+                let transient = f
+                    .activated_at
+                    .is_some_and(|t| t.elapsed() < super::USER_ACTIVATION);
+                let allowed = rustomium_renderer::protocol::top_navigation_allowed(
+                    f.sandbox.as_deref(),
+                    f.ever_activated,
+                    transient,
+                );
+                if !allowed {
+                    if tracing() {
+                        eprintln!(
+                            "rustomium oopif: frame {:#x} may not navigate the top window (no user activation)",
+                            f.node.window
+                        );
+                    }
+                    return Ok(());
+                }
+            }
             if allowed_page_navigation(&self.url, &url) {
                 out.push(TabUpdate::Navigate(url, replace));
             }
@@ -1106,6 +1134,9 @@ impl Tab {
         };
         if down {
             self.captured_frame = target.map(|t| t.0);
+            if let Some((w, _, _)) = target {
+                self.frame_activated(w);
+            }
             self.focused_frame = target.map(|t| t.0);
         }
         let taken = match target {
@@ -1138,6 +1169,7 @@ impl Tab {
         match self.frame_at(x, y) {
             Some((w, fx, fy)) => {
                 self.focused_frame = Some(w);
+                self.frame_activated(w);
                 self.send_frame(
                     w,
                     ToRenderer::Click {
@@ -1181,7 +1213,26 @@ impl Tab {
 
     /// Sends keyboard input (and editing commands) to the focused frame;
     /// `false`: the main renderer has the focus.
+    /// The user activated frame `window` (a button or key press).
+    fn frame_activated(&mut self, window: u64) {
+        if let Some(f) = self.frame_mut(window) {
+            f.activated_at = Some(std::time::Instant::now());
+            f.ever_activated = true;
+        }
+    }
+
     pub(super) fn route_focused(&mut self, msg: &ToRenderer) -> bool {
+        // Key presses activate the focused frame (Escape does not).
+        if let (
+            Some(w),
+            ToRenderer::Key {
+                down: true, key, ..
+            },
+        ) = (self.focused_frame, msg)
+            && key != "Escape"
+        {
+            self.frame_activated(w);
+        }
         match self.focused_frame {
             Some(w) => {
                 if self.send_frame(w, msg.clone()) {

@@ -50,6 +50,35 @@ pub struct FrameContext {
     pub name: String,
     /// The iframe's `sandbox` attribute, if any.
     pub sandbox: Option<String>,
+    /// The origin of the tab's top-level document.
+    pub top_origin: String,
+}
+
+/// Whether a cross-site frame may navigate the tab's top-level window
+/// (decision D-26/Q4, Chrome's rules against frame busting): a sandboxed
+/// frame only with `allow-top-navigation`, or with
+/// `allow-top-navigation-by-user-activation` and transient activation; an
+/// unsandboxed one only once the user has interacted with it (sticky
+/// activation).
+pub fn top_navigation_allowed(sandbox: Option<&str>, sticky: bool, transient: bool) -> bool {
+    match sandbox {
+        Some(s) => {
+            let has = |t: &str| {
+                s.split_ascii_whitespace()
+                    .any(|x| x.eq_ignore_ascii_case(t))
+            };
+            has("allow-top-navigation")
+                || (has("allow-top-navigation-by-user-activation") && transient)
+        }
+        None => sticky || transient,
+    }
+}
+
+/// Chrome's console error for a blocked top navigation.
+pub fn top_navigation_blocked_message(top_origin: &str, frame_url: &str) -> String {
+    format!(
+        "Unsafe attempt to initiate navigation for frame with origin '{top_origin}' from frame with URL '{frame_url}'. The frame attempting navigation of the top-level window is cross-origin or untrusted and the user has never interacted with the frame."
+    )
 }
 
 /// One out-of-process frame of the tab, as every renderer of the tab knows
@@ -599,6 +628,23 @@ pub(crate) fn navigate_remote(vm: &mut Vm, target: u64, url: &str, replace: bool
         return;
     }
     let env = env(vm);
+    // A frame navigating the tab's top window needs user activation.
+    if let Some(c) = context(&env)
+        && target == c.top
+    {
+        let host = crate::view::host_of(vm);
+        let sticky = host.as_ref().is_some_and(|h| h.has_sticky_activation());
+        let transient = host.as_ref().is_some_and(|h| h.has_user_activation());
+        if !top_navigation_allowed(c.sandbox.as_deref(), sticky, transient) {
+            let url = env.url.borrow().clone();
+            crate::dom::window::console_message(
+                vm,
+                "error",
+                &top_navigation_blocked_message(&c.top_origin, &url),
+            );
+            return;
+        }
+    }
     push(
         &env,
         OopifOut::Navigate {
@@ -646,4 +692,33 @@ pub fn deliver(vm: &mut Vm, message: CrossMessage) {
         &message.source_origin,
         source,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::top_navigation_allowed as allowed;
+
+    /// Chrome's rules for a cross-site frame navigating the top window.
+    #[test]
+    fn top_navigation_needs_activation_or_the_sandbox_flag() {
+        // Unsandboxed: once the user interacted with the frame.
+        assert!(!allowed(None, false, false));
+        assert!(allowed(None, true, false));
+        assert!(allowed(None, false, true));
+        // Sandboxed without the flags: never.
+        assert!(!allowed(Some("allow-scripts"), true, true));
+        // allow-top-navigation: always; by-user-activation: transient only.
+        assert!(allowed(
+            Some("allow-scripts allow-top-navigation"),
+            false,
+            false
+        ));
+        let by_activation = Some("allow-scripts ALLOW-TOP-NAVIGATION-BY-USER-ACTIVATION");
+        assert!(!allowed(by_activation, true, false));
+        assert!(allowed(by_activation, false, true));
+        assert!(
+            super::top_navigation_blocked_message("https://a.test", "https://b.test/f")
+                .contains("the user has never interacted with the frame")
+        );
+    }
 }

@@ -506,6 +506,8 @@ pub enum ToRenderer {
     },
 }
 
+pub use rustomium_bindings::oopif::top_navigation_allowed;
+
 /// Where an out-of-process iframe sits (see [`ToRenderer::FrameContext`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FrameContext {
