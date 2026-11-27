@@ -30,7 +30,7 @@ pub mod security;
 pub mod server;
 pub mod ws;
 
-pub use hub::{Clip, Host, Hub, LayoutMetrics, NetObserve, TabEvent, TabInfo};
+pub use hub::{Clip, Host, Hub, LayoutMetrics, LocalOutput, NetObserve, TabEvent, TabInfo};
 pub use network::NetEvent;
 pub use security::AllowedOrigins;
 pub use server::{Server, ServerConfig};

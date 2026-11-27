@@ -128,7 +128,7 @@ struct Conn {
 impl Conn {
     fn open(hub: &mut Hub, host: &mut FakeHost, path: &str) -> Conn {
         hub.run(host);
-        let url = format!("ws://{}{path}", hub.server().local_addr());
+        let url = format!("ws://{}{path}", hub.server().unwrap().local_addr());
         let client = Client::connect(&url, &[]).unwrap();
         let mut conn = Conn {
             client,
@@ -577,7 +577,7 @@ fn http_endpoints_and_checks() {
     use std::io::{Read, Write};
     let (mut hub, mut host) = hub();
     hub.run(&mut host);
-    let addr = hub.server().local_addr();
+    let addr = hub.server().unwrap().local_addr();
     let get = |req: &str| -> String {
         let mut s = std::net::TcpStream::connect(addr).unwrap();
         s.write_all(req.as_bytes()).unwrap();
@@ -629,4 +629,234 @@ fn http_endpoints_and_checks() {
     assert_eq!(host.tabs.last().unwrap().url, "https://c.example/?q");
     let r = get("GET /json/close/NOPE HTTP/1.1\r\n\r\n");
     assert!(r.starts_with("HTTP/1.1 404"), "{r}");
+}
+
+// ------------------------------------------------- in-process clients
+
+fn local_hub() -> (Hub, FakeHost, u64) {
+    let mut hub = Hub::new_local("BROWSER".into(), "rustOmium/test".into(), "UA".into());
+    let mut host = FakeHost {
+        renderer: true,
+        ..FakeHost::default()
+    };
+    host.create_tab("https://a.example/", false);
+    host.create_tab("https://b.example/", false);
+    hub.run(&mut host);
+    assert!(hub.server().is_none());
+    let client = hub.connect_local(&mut host, 1).expect("tab 1 exists");
+    (hub, host, client)
+}
+
+fn local_messages(hub: &mut Hub, client: u64) -> Vec<Value> {
+    hub.take_local(client)
+        .expect("the client exists")
+        .messages
+        .iter()
+        .map(|m| serde_json::from_str(m).unwrap())
+        .collect()
+}
+
+fn console_event(value: usize) -> TabEvent {
+    TabEvent::Event {
+        session: None,
+        method: "Runtime.consoleAPICalled".into(),
+        params: format!(r#"{{"type":"log","args":[{{"type":"number","value":{value}}}]}}"#),
+    }
+}
+
+#[test]
+fn local_clients_reach_their_tab_only() {
+    let (mut hub, mut host, client) = local_hub();
+    assert!(client >= LOCAL_CLIENT_BASE);
+    assert_eq!(hub.local_tab(client), Some(1));
+    assert!(hub.connect_local(&mut host, 77).is_none());
+    // Runtime commands go to the renderer of tab 1, the reply comes back.
+    assert!(hub.local_message(
+        &mut host,
+        client,
+        r#"{"id":1,"method":"Runtime.evaluate","params":{"expression":"1+1"}}"#,
+    ));
+    let (tab, _, request, method, _) = host.sent.last().cloned().unwrap();
+    assert_eq!((tab, method.as_str()), (1, "Runtime.evaluate"));
+    hub.tab_event(
+        &mut host,
+        1,
+        TabEvent::Reply {
+            request,
+            result: Ok(r#"{"result":{"type":"number","value":2}}"#.into()),
+        },
+    );
+    let out = local_messages(&mut hub, client);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0]["id"], 1);
+    assert_eq!(out[0]["result"]["result"]["value"], 2);
+    assert!(out[0].get("sessionId").is_none());
+}
+
+#[test]
+fn local_clients_cannot_navigate_or_open_targets() {
+    let (mut hub, mut host, client) = local_hub();
+    let before = host.tabs.len();
+    for (id, text) in [
+        (
+            1,
+            r#"{"id":1,"method":"Page.navigate","params":{"url":"file:///etc/passwd"}}"#,
+        ),
+        (
+            2,
+            r#"{"id":2,"method":"Target.createTarget","params":{"url":"about:blank"}}"#,
+        ),
+        (
+            3,
+            r#"{"id":3,"method":"Target.attachToTarget","params":{"targetId":"x","flatten":true}}"#,
+        ),
+        (4, r#"{"id":4,"method":"Browser.close"}"#),
+        (5, r#"{"id":5,"method":"Page.captureScreenshot"}"#),
+        (
+            6,
+            r#"{"id":6,"method":"Runtime.evaluate","sessionId":"S","params":{}}"#,
+        ),
+    ] {
+        assert!(hub.local_message(&mut host, client, text));
+        let out = local_messages(&mut hub, client);
+        assert_eq!(out.len(), 1, "{text}");
+        assert_eq!(out[0]["id"], id);
+        assert!(out[0]["error"]["message"].is_string(), "{text}: {}", out[0]);
+    }
+    assert!(host.navigations.is_empty());
+    assert_eq!(host.tabs.len(), before);
+    assert!(!hub.closing());
+    // Malformed messages are answered too.
+    assert!(hub.local_message(&mut host, client, "not json"));
+    assert_eq!(local_messages(&mut hub, client).len(), 1);
+    // Unknown clients are refused.
+    let enable = r#"{"id":1,"method":"Runtime.enable"}"#;
+    assert!(!hub.local_message(&mut host, 5, enable));
+    assert!(!hub.local_message(&mut host, client + 1, enable));
+}
+
+#[test]
+fn local_clients_get_console_events_and_network() {
+    let (mut hub, mut host, client) = local_hub();
+    for text in [
+        r#"{"id":1,"method":"Runtime.enable"}"#,
+        r#"{"id":2,"method":"Network.enable"}"#,
+    ] {
+        hub.local_message(&mut host, client, text);
+    }
+    hub.run(&mut host);
+    assert_eq!(host.observed.len(), 1);
+    assert_eq!(host.observed[0].tab, 1);
+    // Events of another tab do not reach the client.
+    hub.tab_event(&mut host, 2, console_event(2));
+    hub.tab_event(&mut host, 1, console_event(1));
+    hub.net_event(
+        1,
+        NetEvent::Request {
+            request: "1.1".into(),
+            url: "https://a.example/x.json".into(),
+            method: "GET".into(),
+            headers: vec![("accept".into(), "*/*".into())],
+            post_data: None,
+            resource_type: "Fetch".into(),
+        },
+    );
+    hub.net_event(
+        1,
+        NetEvent::Response {
+            request: "1.1".into(),
+            url: "https://a.example/x.json".into(),
+            status: 200,
+            status_text: "OK".into(),
+            headers: vec![("content-type".into(), "application/json".into())],
+            http_version: "HTTP/1.1".into(),
+            remote: None,
+            from_cache: false,
+            redirects: Vec::new(),
+        },
+    );
+    hub.net_event(
+        1,
+        NetEvent::Data {
+            request: "1.1".into(),
+            len: 7,
+            data: Some(b"{\"a\":1}".to_vec()),
+        },
+    );
+    hub.net_event(
+        1,
+        NetEvent::Finished {
+            request: "1.1".into(),
+        },
+    );
+    let out = local_messages(&mut hub, client);
+    let methods: Vec<&str> = out.iter().filter_map(|m| m["method"].as_str()).collect();
+    assert!(
+        methods.contains(&"Network.requestWillBeSent"),
+        "{methods:?}"
+    );
+    assert!(methods.contains(&"Network.responseReceived"));
+    assert!(methods.contains(&"Network.loadingFinished"));
+    let console: Vec<&Value> = out
+        .iter()
+        .filter(|m| m["method"] == "Runtime.consoleAPICalled")
+        .collect();
+    assert_eq!(console.len(), 1);
+    assert_eq!(console[0]["params"]["args"][0]["value"], 1);
+    // Bodies on demand.
+    hub.local_message(
+        &mut host,
+        client,
+        r#"{"id":3,"method":"Network.getResponseBody","params":{"requestId":"1.1"}}"#,
+    );
+    let out = local_messages(&mut hub, client);
+    assert_eq!(out[0]["id"], 3);
+    assert_eq!(out[0]["result"]["body"], "{\"a\":1}");
+}
+
+#[test]
+fn local_outboxes_are_bounded_and_end_with_the_tab() {
+    let (mut hub, mut host, client) = local_hub();
+    hub.local_message(&mut host, client, r#"{"id":1,"method":"Runtime.enable"}"#);
+    hub.take_local(client);
+    for i in 0..MAX_LOCAL_PENDING + 50 {
+        hub.tab_event(&mut host, 1, console_event(i));
+    }
+    // Replies still get through a full outbox.
+    hub.local_message(&mut host, client, r#"{"id":9,"method":"Page.reload"}"#);
+    let out = hub.take_local(client).unwrap();
+    assert_eq!(out.dropped, 50);
+    assert_eq!(out.messages.len(), MAX_LOCAL_PENDING + 1);
+    assert!(out.messages.last().unwrap().contains("\"id\":9"));
+    // The inspected tab closes: the client is told and forgotten.
+    host.close_tab(1);
+    hub.run(&mut host);
+    let out = hub.take_local(client).unwrap();
+    assert!(out.closed);
+    assert!(hub.take_local(client).is_none());
+    assert!(hub.local_clients().is_empty());
+    // Disconnecting ends the session.
+    let other = hub.connect_local(&mut host, 2).unwrap();
+    assert_eq!(hub.local_clients(), vec![other]);
+    hub.disconnect_local(&mut host, other);
+    assert!(hub.local_clients().is_empty());
+    assert!(hub.local_tab(other).is_none());
+}
+
+#[test]
+fn builtin_methods() {
+    for m in ["Runtime.evaluate", "Network.getResponseBody", "Page.reload"] {
+        assert!(builtin_method_allowed(m), "{m}");
+    }
+    for m in [
+        "Page.navigate",
+        "Target.createTarget",
+        "Target.attachToTarget",
+        "Browser.close",
+        "Page.addScriptToEvaluateOnNewDocument",
+        "Network.setExtraHTTPHeaders",
+        "Emulation.setDeviceMetricsOverride",
+    ] {
+        assert!(!builtin_method_allowed(m), "{m}");
+    }
 }

@@ -24,6 +24,11 @@ use crate::network::{EventContext, NetEvent, NetworkLog};
 use crate::rpc::{self, Command, RpcError};
 use crate::server::{ActionReply, Endpoint, HttpAction, Server, ServerEvent, TargetListing};
 
+mod local;
+
+use local::Transport;
+pub use local::{LOCAL_CLIENT_BASE, LocalOutput, MAX_LOCAL_PENDING, builtin_method_allowed};
+
 /// A tab as the host describes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TabInfo {
@@ -496,7 +501,10 @@ fn debug_log() -> bool {
 
 /// The protocol hub (see the module documentation).
 pub struct Hub {
-    server: Server,
+    /// The remote debugging server (if any) and the in-process clients.
+    server: Transport,
+    /// The next in-process client number (see [`Hub::connect_local`]).
+    next_local: u64,
     product: String,
     user_agent: String,
     browser_id: String,
@@ -552,9 +560,24 @@ pub fn random_id() -> String {
 impl Hub {
     /// A hub serving through `server` (whose browser target id is `browser_id`).
     pub fn new(server: Server, browser_id: String, product: String, user_agent: String) -> Hub {
+        Hub::with_transport(
+            Transport::new(Some(server)),
+            browser_id,
+            product,
+            user_agent,
+        )
+    }
+
+    fn with_transport(
+        server: Transport,
+        browser_id: String,
+        product: String,
+        user_agent: String,
+    ) -> Hub {
         let prefix = random_id()[..16].to_owned();
         Hub {
             server,
+            next_local: 0,
             product,
             user_agent,
             browser_id,
@@ -573,9 +596,9 @@ impl Hub {
         }
     }
 
-    /// The server.
-    pub fn server(&self) -> &Server {
-        &self.server
+    /// The remote debugging server (`None`: in-process clients only).
+    pub fn server(&self) -> Option<&Server> {
+        self.server.remote()
     }
 
     /// The target id of a tab.

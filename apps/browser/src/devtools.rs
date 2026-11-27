@@ -474,10 +474,9 @@ impl DevTools {
     /// Prints `DevTools listening on ws://…` on standard error, as Chrome
     /// does (clients and tests wait for this line).
     pub(crate) fn announce(&self) {
-        eprintln!(
-            "\nDevTools listening on {}",
-            self.hub.server().browser_url()
-        );
+        if let Some(server) = self.hub.server() {
+            eprintln!("\nDevTools listening on {}", server.browser_url());
+        }
     }
 
     /// Whether a client asked to close the browser (`Browser.close`).
