@@ -4775,7 +4775,6 @@ css/css-anchor-position/position-area-scroll-adjust.html
 css/css-anchor-position/position-try-fallbacks-001.html
 css/css-anchor-position/position-try-tree-scoped-pseudo.html
 css/css-anchor-position/position-visibility-anchor-visible-non-intervening-container.html
-css/css-anchor-position/sticky-anchor-position-invalid.html
 css/css-animations/animate-font-size-with-margin-override.html
 css/css-animations/animation-delay-011.html
 css/css-animations/animation-delay-012.html
@@ -8227,7 +8226,14 @@ css/css-position/static-position/inline-level-absolute-in-block-level-context-01
 css/css-position/sticky/position-sticky-bottom-004.html
 css/css-position/sticky/position-sticky-bottom-005.html
 css/css-position/sticky/position-sticky-bottom-006.html
+css/css-position/sticky/position-sticky-bottom-007.html
+css/css-position/sticky/position-sticky-fixed-ancestor-002.html
+css/css-position/sticky/position-sticky-fixed-ancestor-003.html
+css/css-position/sticky/position-sticky-in-fixed-container.html
+css/css-position/sticky/position-sticky-margins-002.html
+css/css-position/sticky/position-sticky-margins-003.html
 css/css-position/sticky/position-sticky-overflow-clip-container.html
+css/css-position/sticky/position-sticky-rtl.html
 css/css-position/sticky/position-sticky-stacking-context.html
 css/css-position/sticky/position-sticky-table-td-subpixel-zoom.html
 css/css-position/sticky/position-sticky-table-td-top.html

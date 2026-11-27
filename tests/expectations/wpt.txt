@@ -69837,7 +69837,6 @@ css/css-position/position-fixed-dynamic-containing-block.html#filter removed fro
 css/css-position/position-relative-015.html#stretch height, top: 50%
 css/css-position/position-relative-016.html#abspos containing block, height: stretch, child bottom: 50%
 css/css-position/position-relative-016.html#abspos containing block, height: stretch, child top: 50%
-css/css-position/position-sticky-dynamic-ancestor-001.html#Dynamic sticky position change doesn't break inner sticky positioned items
 css/css-position/static-position/static-position-through-absolute-in-inline-containing-block.html#writing-mode: horizontal-tb; fixed positioned box in an absolutely positioned box with insets in an inline box containing block
 css/css-position/static-position/static-position-through-absolute-in-inline-containing-block.html#writing-mode: horizontal-tb; fixed positioned box in an absolutely positioned box without insets in an inline box containing block
 css/css-position/static-position/static-position-through-absolute-in-inline-containing-block.html#writing-mode: vertical-lr; fixed positioned box in an absolutely positioned box with insets in an inline box containing block
@@ -69847,48 +69846,24 @@ css/css-position/static-position/static-position-through-absolute-in-inline-cont
 css/css-position/sticky-dialog.html#Once in the top-layer position:sticky computes to position:absolute
 css/css-position/sticky/position-sticky-block-in-sticky-inline.html#a sticky block in an inline does not duplicate its sticky inline ancestor's offset
 css/css-position/sticky/position-sticky-bottom.html#after reaching the sticking point the sticky box should be offset
-css/css-position/sticky/position-sticky-bottom.html#the sticky box should not be pushed outside its containing block
-css/css-position/sticky/position-sticky-get-bounding-client-rect.html#getBoundingClientRect should be correct for sticky after script insertion
-css/css-position/sticky/position-sticky-get-bounding-client-rect.html#getBoundingClientRect should be correct for sticky after script-caused layout
-css/css-position/sticky/position-sticky-get-bounding-client-rect.html#sticky positioned element should be observable by getBoundingClientRect.
-css/css-position/sticky/position-sticky-horizontal-rtl-overconstrained.html#end of scroll container
 css/css-position/sticky/position-sticky-horizontal-rtl-overconstrained.html#right after the in-flow position the sticky box
 css/css-position/sticky/position-sticky-horizontal-rtl-overconstrained.html#right before the in-flow position of the sticky box
-css/css-position/sticky/position-sticky-horizontal-rtl-overconstrained.html#start of scroll container
-css/css-position/sticky/position-sticky-inflow-position.html#sticky offset should not affect the position of other elements.
-css/css-position/sticky/position-sticky-inline-block-in-sticky-inline.html#a sticky inline-block accounts for its sticky inline ancestor's offset when separated by a static inline
-css/css-position/sticky/position-sticky-inline-block-in-sticky-inline.html#a sticky inline-block accounts for its sticky inline parent's offset
 css/css-position/sticky/position-sticky-input-box-gets-focused-after-scroll.html#Focusing on visible sticky input box should reset the scroll to unshifted sticky position.
 css/css-position/sticky/position-sticky-left-and-right-overconstrained.html#end of scroll container
 css/css-position/sticky/position-sticky-left-and-right-overconstrained.html#right after the in-flow position the sticky box
 css/css-position/sticky/position-sticky-left-and-right-overconstrained.html#right before the in-flow position of the sticky box
 css/css-position/sticky/position-sticky-left-and-right-overconstrained.html#start of scroll container
 css/css-position/sticky/position-sticky-left.html#after reaching the sticking point the sticky box should be offset
-css/css-position/sticky/position-sticky-left.html#the sticky box should not be pushed outside its containing block
-css/css-position/sticky/position-sticky-margins.html#The margin is taken into account when making sure the sticky element does not escape its container
 css/css-position/sticky/position-sticky-margins.html#Whilst stuck, the margin is irrelevant.
 css/css-position/sticky/position-sticky-nested-bottom.html#both sticky boxes can be stuck at the same time
-css/css-position/sticky/position-sticky-nested-bottom.html#neither sticky can escape their containing block
-css/css-position/sticky/position-sticky-nested-bottom.html#the inner sticky cannot be pushed outside the outer sticky
 css/css-position/sticky/position-sticky-nested-left.html#both sticky boxes can be stuck at the same time
-css/css-position/sticky/position-sticky-nested-left.html#neither sticky can escape their containing block
-css/css-position/sticky/position-sticky-nested-left.html#the inner sticky can stick before the outer one if necessary
-css/css-position/sticky/position-sticky-nested-left.html#the inner sticky cannot be pushed outside the outer sticky
 css/css-position/sticky/position-sticky-nested-right.html#both sticky boxes can be stuck at the same time
-css/css-position/sticky/position-sticky-nested-right.html#neither sticky can escape their containing block
-css/css-position/sticky/position-sticky-nested-right.html#the inner sticky cannot be pushed outside the outer sticky
 css/css-position/sticky/position-sticky-nested-top.html#both sticky boxes can be stuck at the same time
-css/css-position/sticky/position-sticky-nested-top.html#neither sticky can escape their containing block
-css/css-position/sticky/position-sticky-nested-top.html#the inner sticky can stick before the outer one if necessary
-css/css-position/sticky/position-sticky-nested-top.html#the inner sticky cannot be pushed outside the outer sticky
-css/css-position/sticky/position-sticky-offset-overflow.html#sticky position offset should be contained by scrolling box
 css/css-position/sticky/position-sticky-offset-top-left.html#offsetTop/offsetLeft should be correct for sticky after script insertion
 css/css-position/sticky/position-sticky-offset-top-left.html#offsetTop/offsetLeft should be correct for sticky after script-caused layout
 css/css-position/sticky/position-sticky-overflow-padding.html#A sticky element should be offset by ancestor padding even when stuck
-css/css-position/sticky/position-sticky-overflow-padding.html#Ancestor overflow padding does not allow a sticky element to escape its container
 css/css-position/sticky/position-sticky-right.html#after reaching the sticking point the sticky box should be offset
-css/css-position/sticky/position-sticky-right.html#the sticky box should not be pushed outside its containing block
-css/css-position/sticky/position-sticky-root-scroller.html#Sticky elements work with the root (document) scroller
+css/css-position/sticky/position-sticky-scrollIntoView.html#scrolling a sticky element into view should use its unshifted position
 css/css-position/sticky/position-sticky-single-axis-basic.html#Constraints apply independently across nested single-axis scrollers
 css/css-position/sticky/position-sticky-single-axis-basic.html#Constraints correctly skip axes that are overflow: clip
 css/css-position/sticky/position-sticky-single-axis-dynamic.html#Sequential scrolling and dynamic constraint updates merge and remove correctly
@@ -69898,15 +69873,14 @@ css/css-position/sticky/position-sticky-top-and-bottom-overconstrained.html#end 
 css/css-position/sticky/position-sticky-top-and-bottom-overconstrained.html#right after the in-flow position the sticky box
 css/css-position/sticky/position-sticky-top-and-bottom-overconstrained.html#right before the in-flow position of the sticky box
 css/css-position/sticky/position-sticky-top-and-bottom-overconstrained.html#start of scroll container
-css/css-position/sticky/position-sticky-top-and-bottom.html#initially the sticky box should be pushed to the top of the container
 css/css-position/sticky/position-sticky-top-and-bottom.html#when we scroll past the flow position the top constraint pushes it down
 css/css-position/sticky/position-sticky-top.html#after reaching the sticking point the sticky box should be offset
-css/css-position/sticky/position-sticky-top.html#the sticky box should not be pushed outside its containing block
 css/css-position/sticky/position-sticky-transforms-translate.html#Stuck elements can still be moved via translations
 css/css-position/sticky/position-sticky-transforms-translate.html#The sticky element should stick before the container is offset by a translation
 css/css-position/sticky/position-sticky-transforms-translate.html#Translation transform can move sticky element past sticking point
 css/css-position/sticky/position-sticky-transforms.html#Perspective transforms are carried out on the stuck element position
 css/css-position/sticky/position-sticky-transforms.html#Rotate transforms are carried out on the stuck element position
+css/css-position/sticky/position-sticky-transforms.html#Scale transforms are carried out on the stuck element position
 css/css-position/sticky/sticky-after-input.html
 css/css-position/sticky/sticky-after-input.html#Sticky positioned element should reset the scroll position to unshifted position
 css/css-properties-values-api/animate-invalid.html#Do not crash when animating to unresolved var()
@@ -82444,9 +82418,6 @@ css/css-tables/tentative/column-widths.html#table 5
 css/css-tables/tentative/column-widths.html#table 7
 css/css-tables/tentative/column-widths.html#table 8
 css/css-tables/tentative/element-sizing.html#table 2
-css/css-tables/tentative/position-sticky-container.html#TBODY sticky container is table
-css/css-tables/tentative/position-sticky-container.html#TD sticky container is table
-css/css-tables/tentative/position-sticky-container.html#TR sticky container is table
 css/css-tables/tentative/rowspan-height-redistribution.html#table 14
 css/css-tables/tentative/rowspan-height-redistribution.html#table 15
 css/css-tables/tentative/rowspan-height-redistribution.html#table 17
@@ -101670,7 +101641,6 @@ css/cssom-view/parsing/scroll-behavior-computed.html#Property scroll-behavior va
 css/cssom-view/parsing/scroll-behavior-computed.html#Property scroll-behavior value 'smooth'
 css/cssom-view/parsing/scroll-behavior-valid.html#e.style['scroll-behavior'] = "auto" should set the property value
 css/cssom-view/parsing/scroll-behavior-valid.html#e.style['scroll-behavior'] = "smooth" should set the property value
-css/cssom-view/position-sticky-root-scroller-with-scroll-behavior.html#Sticky elements work with the root (document) scroller
 css/cssom-view/range-bounding-client-rect-rtl-ligature-split.html#Caret positions in a RTL run that begins inside a ligature
 css/cssom-view/range-bounding-client-rect-with-display-contents.html#the space between elements using a range should be the same as using another method
 css/cssom-view/range-bounding-client-rect-with-nested-text.html#getClientRects should return non-empty rectangles for nested text nodes
