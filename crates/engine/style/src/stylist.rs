@@ -698,6 +698,11 @@ struct HasSubjects {
     /// element than the one a rule styles (`.a:has(.b) .c`): a change of
     /// whether it matches reaches that element's descendants or siblings.
     referenced: Vec<bool>,
+    /// The compounds by their key (kind: 0 ID, 1 class, 2 type; the name
+    /// ASCII-lowercased), and those keyed [`HasKey::Any`]: an element is
+    /// only matched against those its ID, classes and type may satisfy.
+    by_key: crate::fxhash::FxHashMap<(u8, Box<str>), Vec<usize>>,
+    any_compounds: Vec<usize>,
 }
 
 /// How many levels below the anchor `r` looks (see [`HasSubjects::reach`]).
@@ -823,9 +828,41 @@ impl HasSubjects {
             .iter()
             .map(relative_reach)
             .try_fold(0, |max, r| r.map(|r| max.max(r)));
+        let index = self.compounds.len();
+        match &key {
+            HasKey::Id(k) => self.by_key.entry((0, k.clone())).or_default().push(index),
+            HasKey::Class(k) => self.by_key.entry((1, k.clone())).or_default().push(index),
+            HasKey::Tag(k) => self.by_key.entry((2, k.clone())).or_default().push(index),
+            HasKey::Any => self.any_compounds.push(index),
+        }
         self.compounds.push((key, selector));
         self.reach.push(reach);
         self.referenced.push(referenced);
+    }
+
+    /// The compounds whose key `e` has (in order).
+    fn candidates(&self, e: &ElementData) -> Vec<usize> {
+        let mut out = self.any_compounds.clone();
+        if !self.by_key.is_empty() {
+            let lower = |s: &str| -> Box<str> { s.to_ascii_lowercase().into() };
+            let mut add = |key: (u8, Box<str>)| {
+                if let Some(v) = self.by_key.get(&key) {
+                    out.extend_from_slice(v);
+                }
+            };
+            if let Some(id) = e.attribute_ns(None, "id") {
+                add((0, lower(id)));
+            }
+            if let Some(class) = e.attribute_ns(None, "class") {
+                for c in class.split_ascii_whitespace() {
+                    add((1, lower(c)));
+                }
+            }
+            add((2, lower(&e.local_name)));
+            out.sort_unstable();
+            out.dedup();
+        }
+        out
     }
 
     /// The `:has()` compounds `element` matches now.
@@ -835,11 +872,9 @@ impl HasSubjects {
         element: NodeId,
         e: &'s ElementData,
     ) -> impl Iterator<Item = usize> + 's {
-        self.compounds
-            .iter()
-            .enumerate()
-            .filter(move |(_, (key, sel))| key.matches(e) && mctx.matches(sel, element))
-            .map(|(i, _)| i)
+        self.candidates(e)
+            .into_iter()
+            .filter(move |&i| mctx.matches(&self.compounds[i].1, element))
     }
 
     /// The matches of `self`'s compounds, given those of `old` (other rule
@@ -2405,8 +2440,9 @@ impl Stylist {
                 let Some(e) = dom.element(a) else { continue };
                 let mut changed = false;
                 let mut changed_referenced = false;
-                for (i, (key, sel)) in has.compounds.iter().enumerate() {
-                    if !key.matches(e) || has.reach[i].is_some_and(|r| r < distance) {
+                for i in has.candidates(e) {
+                    let sel = &has.compounds[i].1;
+                    if has.reach[i].is_some_and(|r| r < distance) {
                         continue;
                     }
                     evaluated += 1;
