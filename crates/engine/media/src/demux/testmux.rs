@@ -201,8 +201,12 @@ impl WebmWriter {
             TrackCodec::Video(VideoCodec::Vp8) => "V_VP8",
             TrackCodec::Video(VideoCodec::Vp9) => "V_VP9",
             TrackCodec::Video(VideoCodec::Av1) => "V_AV1",
+            TrackCodec::Video(VideoCodec::H264) => "V_MPEG4/ISO/AVC",
+            TrackCodec::Video(VideoCodec::Hevc) => "V_MPEGH/ISO/HEVC",
             TrackCodec::Opus => "A_OPUS",
             TrackCodec::Vorbis => "A_VORBIS",
+            TrackCodec::Aac => "A_AAC",
+            TrackCodec::Mp3 => "A_MPEG/L3",
             TrackCodec::Unsupported(s) => s.as_str(),
         };
         let mut parts = vec![
@@ -567,6 +571,23 @@ struct WSample {
     data: Vec<u8>,
 }
 
+/// An `esds` box: ES_Descriptor with a DecoderConfigDescriptor of object
+/// type `oti` and, if not empty, `specific` as DecoderSpecificInfo.
+pub fn esds(oti: u8, specific: &[u8]) -> Vec<u8> {
+    let mut dsi = Vec::new();
+    if !specific.is_empty() {
+        dsi.push(0x05);
+        dsi.push(specific.len() as u8);
+        dsi.extend_from_slice(specific);
+    }
+    let mut dcd = vec![0x04, (13 + dsi.len()) as u8, oti, 0x15, 0, 0, 0];
+    dcd.extend_from_slice(&[0; 8]);
+    dcd.extend_from_slice(&dsi);
+    let mut es = vec![0x03, (3 + dcd.len()) as u8, 0, 1, 0];
+    es.extend_from_slice(&dcd);
+    full_box(b"esds", 0, 0, &es)
+}
+
 /// A non-fragmented MP4 writer. Consecutive samples of a track form a
 /// chunk; times are in `timescale` ticks (all tracks share it).
 #[derive(Debug, Clone)]
@@ -637,8 +658,11 @@ impl Mp4Writer {
             TrackCodec::Video(VideoCodec::Vp8) => *b"vp08",
             TrackCodec::Video(VideoCodec::Vp9) => *b"vp09",
             TrackCodec::Video(VideoCodec::Av1) => *b"av01",
+            TrackCodec::Video(VideoCodec::H264) => *b"avc1",
+            TrackCodec::Video(VideoCodec::Hevc) => *b"hvc1",
             TrackCodec::Opus => *b"Opus",
             TrackCodec::Vorbis => *b"vorb",
+            TrackCodec::Aac | TrackCodec::Mp3 => *b"mp4a",
             TrackCodec::Unsupported(s) => {
                 let mut k = *b"    ";
                 for (d, s) in k.iter_mut().zip(s.bytes()) {
@@ -666,6 +690,12 @@ impl Mp4Writer {
                 match &t.codec {
                     TrackCodec::Video(VideoCodec::Av1) => {
                         p.extend(mp4_box(b"av1C", &t.codec_private))
+                    }
+                    TrackCodec::Video(VideoCodec::H264) => {
+                        p.extend(mp4_box(b"avcC", &t.codec_private))
+                    }
+                    TrackCodec::Video(VideoCodec::Hevc) => {
+                        p.extend(mp4_box(b"hvcC", &t.codec_private))
                     }
                     TrackCodec::Video(_) if !t.codec_private.is_empty() => {
                         p.extend(mp4_box(b"vpcC", &t.codec_private));
@@ -701,8 +731,13 @@ impl Mp4Writer {
                 p.extend_from_slice(&16u16.to_be_bytes());
                 p.extend_from_slice(&[0; 4]);
                 p.extend_from_slice(&be32(t.sample_rate << 16));
-                if t.codec == TrackCodec::Opus {
-                    p.extend(mp4_box(b"dOps", &opus_head_to_dops(&t.codec_private)));
+                match t.codec {
+                    TrackCodec::Opus => {
+                        p.extend(mp4_box(b"dOps", &opus_head_to_dops(&t.codec_private)));
+                    }
+                    TrackCodec::Aac => p.extend(esds(0x40, &t.codec_private)),
+                    TrackCodec::Mp3 => p.extend(esds(0x6B, &[])),
+                    _ => {}
                 }
             }
             TrackKind::Other => {}

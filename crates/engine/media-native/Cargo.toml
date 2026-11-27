@@ -11,7 +11,7 @@ build = "build.rs"
 # The vendored libopus (BSD-3-Clause, libopus/COPYING) and libvpx
 # (BSD-3-Clause, libvpx/LICENSE + PATENTS) sources and libvpx's checked-in
 # configuration are part of the package.
-include = ["src/**", "tests/**", "libopus/**", "libvpx/**", "libvpx-config/**", "build.rs", "Cargo.toml"]
+include = ["src/**", "tests/**", "examples/**", "libopus/**", "libvpx/**", "libvpx-config/**", "build.rs", "Cargo.toml"]
 
 [lints]
 workspace = true

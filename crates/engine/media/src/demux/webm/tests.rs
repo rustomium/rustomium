@@ -263,7 +263,7 @@ fn timestamp_scale_is_applied() {
 #[test]
 fn unsupported_and_disabled_tracks() {
     let avc = TrackInfo {
-        codec: TrackCodec::Unsupported("V_MPEG4/ISO/AVC".into()),
+        codec: TrackCodec::Unsupported("V_MPEG4/ISO/ASP".into()),
         ..TrackInfo::video(1, VideoCodec::Vp8, 320, 240)
     };
     let mut w = WebmWriter::new(&[avc.clone(), opus_track()], 1_000_000);
@@ -272,7 +272,7 @@ fn unsupported_and_disabled_tracks() {
     let mut d = open_bytes(w.finish()).unwrap();
     assert_eq!(
         d.tracks()[0].codec,
-        TrackCodec::Unsupported("V_MPEG4/ISO/AVC".into())
+        TrackCodec::Unsupported("V_MPEG4/ISO/ASP".into())
     );
     assert_eq!(read_all(&mut *d), vec![(2, 0, true, b"opus".to_vec())]);
 

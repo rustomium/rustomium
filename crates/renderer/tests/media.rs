@@ -119,7 +119,7 @@ document.getElementById('b').onclick = () => {{\
             format!(
                 "<!doctype html><title>start</title>{LOG}\
 <audio id=a preload=auto>\
-<source src=/x.mp4 type='video/mp4; codecs=avc1.42E01E'>\
+<source src=/x.mp4 type='video/mp4; codecs=avc1.6E0028'>\
 <source id=s2 src=/missing.ogg type=audio/ogg>\
 <source src=/tone.ogg>\
 </audio>\
@@ -428,9 +428,16 @@ fn play_needs_a_user_gesture_unless_muted() {
     } else {
         ""
     };
+    // (`audio/mp4` with AAC from the OS or Opus, M4.)
+    use rustomium_media::decode::{AudioCodec, decodes};
+    let m4a = if decodes(AudioCodec::Aac) || decodes(AudioCodec::Opus) {
+        "maybe"
+    } else {
+        ""
+    };
     assert_eq!(
         title,
-        format!("blocked|NotAllowedError|probably/probably//{webm}/probably|true|auto")
+        format!("blocked|NotAllowedError|probably/probably/{m4a}/{webm}/probably|true|auto")
     );
     t.click(50.0, 30.0);
     let title = t.title("playing|");

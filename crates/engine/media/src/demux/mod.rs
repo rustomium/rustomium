@@ -28,6 +28,8 @@ use std::io::{self, Read, Seek, SeekFrom};
 
 use crate::ring::video::{ColorInfo, ColorRange, Matrix, Primaries, Transfer};
 
+pub mod aac;
+pub mod avc;
 pub mod ebml;
 pub mod mp4;
 #[doc(hidden)]
@@ -55,6 +57,19 @@ pub enum VideoCodec {
     Vp9,
     /// AV1 (WebM `V_AV1`, MP4 `av01`).
     Av1,
+    /// H.264 / AVC (MP4 `avc1`/`avc3`, WebM `V_MPEG4/ISO/AVC`): OS
+    /// decoders only (milestone M4). `codec_private` is the `avcC` record.
+    H264,
+    /// H.265 / HEVC (MP4 `hvc1`/`hev1`): OS decoders only, where installed.
+    /// `codec_private` is the `hvcC` record.
+    Hevc,
+}
+
+impl VideoCodec {
+    /// Whether only an OS decoder can play it (never bundled).
+    pub fn needs_os_decoder(self) -> bool {
+        matches!(self, VideoCodec::H264 | VideoCodec::Hevc)
+    }
 }
 
 /// A track's codec.
@@ -66,8 +81,13 @@ pub enum TrackCodec {
     Opus,
     /// Vorbis (WebM `A_VORBIS`).
     Vorbis,
-    /// Unsupported, e.g. "avc1", "mp4a", "A_AAC", "V_MPEG4/ISO/AVC", or a
-    /// reason such as "encrypted". No packets are produced for it.
+    /// AAC (MP4 `mp4a` with an AAC `esds`, WebM `A_AAC`): OS decoders
+    /// only (milestone M4). `codec_private` is the `AudioSpecificConfig`.
+    Aac,
+    /// MP3 in MP4 (`mp4a` with object type 0x69/0x6B): symphonia.
+    Mp3,
+    /// Unsupported, e.g. "ac-3", "mp4v", "V_MPEG2", or a reason such as
+    /// "encrypted". No packets are produced for it.
     Unsupported(String),
 }
 
@@ -107,8 +127,9 @@ pub struct TrackInfo {
     /// The codec.
     pub codec: TrackCodec,
     /// Codec setup data. WebM: CodecPrivate as is (Vorbis: the Xiph-laced
-    /// headers). MP4: the `av1C`/`vpcC` box payload (after the box header).
-    /// Opus: always an RFC 7845 `OpusHead` (MP4's `dOps` is converted).
+    /// headers). MP4: the `av1C`/`vpcC`/`avcC`/`hvcC` box payload (after
+    /// the box header). Opus: always an RFC 7845 `OpusHead` (MP4's `dOps`
+    /// is converted). AAC: the `AudioSpecificConfig`.
     pub codec_private: Vec<u8>,
     /// Coded (pixel) width, 0 if unknown or not video.
     pub width: u32,

@@ -368,11 +368,11 @@ fn hidden_players_stop_producing_frames_and_resume_when_shown() {
 #[test]
 fn video_codecs_we_cannot_decode_are_not_supported() {
     let mut avc = TrackInfo::video(1, VideoCodec::Vp9, 16, 16);
-    avc.codec = TrackCodec::Unsupported("avc1".into());
+    avc.codec = TrackCodec::Unsupported("mp4v".into());
     assert_eq!(avc.kind, TrackKind::Video);
     let mut w = Mp4Writer::new(&[avc], 30_000);
     for i in 0..10 {
-        w.push(1, i * FRAME_US, i == 0, b"not h264");
+        w.push(1, i * FRAME_US, i == 0, b"not mpeg-4 visual");
     }
     let (base, _) = server(vec![("/h264.mp4", w.finish())]);
     let mut p = page(916);
@@ -421,5 +421,110 @@ fn audio_and_video_loop_together() {
         looping: false,
     });
     p.until(1, "the end", |e| *e == PlayerEvent::Ended);
+    p.host.shutdown();
+}
+
+fn fixture(name: &str) -> Vec<u8> {
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name);
+    std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+}
+
+/// The OS decoders (M4): `fixtures/h264-aac.mp4` (176x100 H.264 High with
+/// B-frames, AAC-LC) plays through the media process to the end, with
+/// frames in order and sound in the mixer; without OS decoders (Windows N,
+/// other systems) it is "not supported".
+#[test]
+fn an_h264_aac_mp4_plays_with_the_os_decoders() {
+    let os = rustomium_media::caps::os_codecs();
+    let (base, _) = server(vec![("/h264.mp4", fixture("h264-aac.mp4"))]);
+    let mut p = page(918);
+    let key = p.player();
+    p.load_video(key, 1, &format!("{base}/h264.mp4"), true);
+    if !os.h264 {
+        let seen = p.until(1, "an error", |e| matches!(e, PlayerEvent::Error { .. }));
+        assert!(
+            matches!(
+                seen.last(),
+                Some(PlayerEvent::Error {
+                    code: MediaErrorCode::SrcNotSupported,
+                    ..
+                })
+            ),
+            "{seen:?}"
+        );
+        p.host.shutdown();
+        return;
+    }
+    let seen = p.until(1, "metadata", |e| matches!(e, PlayerEvent::Metadata { .. }));
+    assert_eq!(metadata_video(&seen), Some((176, 100)));
+    let mixed_before = audio_service().stats().frames_mixed;
+    let mut pts = Vec::new();
+    let start = Instant::now();
+    while pts.len() < 10 && start.elapsed() < WAIT {
+        if let Some(f) = p.host.newest_frame(key)
+            && pts.last() != Some(&f.info.pts_us)
+        {
+            assert_eq!((f.info.width, f.info.height), (176, 100));
+            assert_eq!(f.info.format, PixelFormat::I420);
+            pts.push(f.info.pts_us);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(pts.len() >= 10, "{pts:?}");
+    assert!(pts.windows(2).all(|w| w[1] > w[0]), "{pts:?}");
+    let mut quality = None;
+    let seen = p.until(1, "the end", |e| {
+        if let PlayerEvent::Quality { total, dropped } = e {
+            quality = Some((*total, *dropped));
+        }
+        *e == PlayerEvent::Ended
+    });
+    let (total, dropped) = quality.expect("quality reported");
+    assert!(
+        total >= 40 && dropped <= total / 4,
+        "{total} {dropped}; {seen:?}"
+    );
+    if os.aac {
+        assert!(
+            audio_service().stats().frames_mixed > mixed_before,
+            "the AAC track reached the mixer"
+        );
+    }
+    p.host.shutdown();
+}
+
+/// An `.m4a` (HE-AAC, no video) plays through the A/V pipeline's audio
+/// path (symphonia has no AAC: decision D5).
+#[test]
+fn an_he_aac_m4a_plays_as_audio() {
+    let os = rustomium_media::caps::os_codecs();
+    let (base, _) = server(vec![("/tone.m4a", fixture("he-aac.m4a"))]);
+    let mut p = page(919);
+    let key = p.player();
+    p.load(key, 1, &format!("{base}/tone.m4a"), Preload::Auto, true);
+    if !os.aac {
+        let seen = p.until(1, "an error", |e| matches!(e, PlayerEvent::Error { .. }));
+        assert!(
+            matches!(seen.last(), Some(PlayerEvent::Error { .. })),
+            "{seen:?}"
+        );
+        p.host.shutdown();
+        return;
+    }
+    let seen = p.until(1, "metadata", |e| matches!(e, PlayerEvent::Metadata { .. }));
+    let Some(PlayerEvent::Metadata {
+        duration, video, ..
+    }) = seen.last()
+    else {
+        unreachable!()
+    };
+    assert!((duration - 2.0).abs() < 0.1, "{duration}");
+    assert_eq!(*video, None);
+    let start = Instant::now();
+    p.until(1, "the end", |e| *e == PlayerEvent::Ended);
+    let took = start.elapsed();
+    assert!(took > Duration::from_millis(1200), "played 2 s in {took:?}");
     p.host.shutdown();
 }

@@ -21,7 +21,9 @@ use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use rustomium_media_native::OsCodec;
 use rustomium_media_native::av1::Av1Decoder;
+use rustomium_media_native::os::OsVideoDecoder;
 use rustomium_media_native::video::{Picture, VideoError};
 use rustomium_media_native::vpx::{VpxCodec, VpxDecoder};
 
@@ -31,6 +33,7 @@ use super::{
     VideoShared, VideoState,
 };
 use crate::decode::DecodeError;
+use crate::demux::avc::{NalCodec, NalConfig};
 use crate::demux::{Packet, TrackInfo, VideoCodec};
 use crate::player::{DecoderNote, Note};
 use crate::ring::video::{ColorInfo, MAX_SIDE};
@@ -41,30 +44,100 @@ const LEAD: f64 = 0.004;
 const DEFAULT_FRAME: f64 = 1.0 / 30.0;
 /// Consecutive undecodable packets before giving up (`MEDIA_ERR_DECODE`).
 const MAX_BAD: u32 = 16;
+/// Packets remembered as in the decoder (more than any decoder's
+/// reordering depth: H.264 holds at most 16 frames).
+const MAX_INFLIGHT: usize = 32;
 /// Longest sleep while frames are pending (a bound on missed wake-ups).
 const MAX_SLEEP: Duration = Duration::from_millis(250);
 
-/// A bundled video decoder.
+/// A video decoder: a bundled one, or an OS decoder (H.264, HEVC) fed
+/// Annex B access units converted from the container's samples.
 pub(crate) enum Decoder {
     Vpx(VpxDecoder),
     Av1(Av1Decoder),
+    Os {
+        decoder: OsVideoDecoder,
+        /// The track's `avcC`/`hvcC` (`None`: parameter sets in band,
+        /// samples with 4-byte lengths).
+        config: NalConfig,
+        /// The converted access unit.
+        scratch: Vec<u8>,
+    },
+}
+
+/// The OS decoder's codec for a container codec.
+fn os_codec(codec: VideoCodec) -> Option<OsCodec> {
+    match codec {
+        VideoCodec::H264 => Some(OsCodec::H264),
+        VideoCodec::Hevc => Some(OsCodec::Hevc),
+        _ => None,
+    }
+}
+
+/// The parameter-set record of an H.264/HEVC track (an empty record:
+/// parameter sets in band, 4-byte lengths).
+fn nal_config(codec: VideoCodec, private: &[u8]) -> Result<NalConfig, VideoError> {
+    if private.is_empty() {
+        return Ok(NalConfig {
+            codec: if codec == VideoCodec::Hevc {
+                NalCodec::Hevc
+            } else {
+                NalCodec::H264
+            },
+            profile: 0,
+            level: 0,
+            nal_length_size: 4,
+            parameter_sets: Vec::new(),
+        });
+    }
+    let parsed = match codec {
+        VideoCodec::Hevc => NalConfig::parse_hvcc(private),
+        _ => NalConfig::parse_avcc(private),
+    };
+    parsed.map_err(|e| VideoError::Init(e.to_string()))
 }
 
 impl Decoder {
-    /// A decoder for `codec` with a thread count suited to playback.
-    pub(crate) fn new(codec: VideoCodec) -> Result<Decoder, VideoError> {
+    /// A decoder for `codec` with a thread count suited to playback;
+    /// `track` gives the OS decoders their setup data (the `avcC`/`hvcC`
+    /// record) and the coded size.
+    pub(crate) fn new(codec: VideoCodec, track: &TrackInfo) -> Result<Decoder, VideoError> {
         let cores = std::thread::available_parallelism().map_or(2, |n| n.get() as u32);
         Ok(match codec {
             VideoCodec::Vp8 => Decoder::Vpx(VpxDecoder::new(VpxCodec::Vp8, cores.min(4))?),
             VideoCodec::Vp9 => Decoder::Vpx(VpxDecoder::new(VpxCodec::Vp9, cores.min(4))?),
             VideoCodec::Av1 => Decoder::Av1(Av1Decoder::new(cores.clamp(2, 8))?),
+            VideoCodec::H264 | VideoCodec::Hevc => {
+                let os = os_codec(codec).unwrap_or(OsCodec::H264);
+                if !crate::caps::os_codecs().has(os) {
+                    return Err(VideoError::Init(format!(
+                        "{codec:?} needs an OS decoder, and this system has none"
+                    )));
+                }
+                Decoder::Os {
+                    config: nal_config(codec, &track.codec_private)?,
+                    decoder: OsVideoDecoder::new(os, track.width, track.height)?,
+                    scratch: Vec::new(),
+                }
+            }
         })
     }
 
-    fn decode(&mut self, data: &[u8], pts: i64) -> Result<Vec<Picture>, VideoError> {
+    fn decode(&mut self, packet: &Packet) -> Result<Vec<Picture>, VideoError> {
+        let (data, pts) = (&packet.data, packet.pts_us);
         match self {
             Decoder::Vpx(d) => d.decode(data, pts),
             Decoder::Av1(d) => d.decode(data, pts),
+            Decoder::Os {
+                decoder,
+                config,
+                scratch,
+            } => {
+                config
+                    .to_annex_b(data, packet.keyframe, scratch)
+                    .map_err(|e| VideoError::Decode(e.to_string()))?;
+                decoder.decode(scratch, pts, packet.keyframe)
+            }
         }
     }
 
@@ -74,6 +147,7 @@ impl Decoder {
             // libvpx returns every picture from its decode call.
             Decoder::Vpx(_) => Ok(Vec::new()),
             Decoder::Av1(d) => d.drain(),
+            Decoder::Os { decoder, .. } => decoder.drain(),
         }
     }
 
@@ -82,6 +156,25 @@ impl Decoder {
         match self {
             Decoder::Vpx(_) => {}
             Decoder::Av1(d) => d.flush(),
+            Decoder::Os { decoder, .. } => decoder.flush(),
+        }
+    }
+
+    /// A media source sent a new configuration of the same codec: an OS
+    /// decoder takes the new parameter sets (in band, before the next key
+    /// frame; it follows resolution changes itself). `false`: this decoder
+    /// cannot follow, make a new one.
+    fn update(&mut self, codec: VideoCodec, track: &TrackInfo) -> bool {
+        match self {
+            Decoder::Os { config, .. } => match nal_config(codec, &track.codec_private) {
+                Ok(c) => {
+                    *config = c;
+                    true
+                }
+                Err(_) => false,
+            },
+            // VP8/VP9/AV1 carry everything in band.
+            _ => true,
         }
     }
 }
@@ -516,7 +609,7 @@ impl<'a> Worker<'a> {
                     "Decode video frame",
                 );
                 span.arg("bytes", packet.data.len());
-                let result = self.decoder.decode(&packet.data, packet.pts_us);
+                let result = self.decoder.decode(&packet);
                 drop(span);
                 let frames = self.convert(result.as_deref().unwrap_or_default(), epoch);
                 let key = packet.keyframe;
@@ -567,11 +660,10 @@ impl<'a> Worker<'a> {
     /// new decoder when the codec changed (the packet is a keyframe).
     fn reconfigure(&mut self, info: &TrackInfo) {
         let track = VideoTrack::from_info(info);
-        if track.codec.is_some()
-            && track.codec != self.track.codec
-            && let Some(codec) = track.codec
+        if let Some(codec) = track.codec
+            && (track.codec != self.track.codec || !self.decoder.update(codec, info))
         {
-            match Decoder::new(codec) {
+            match Decoder::new(codec, info) {
                 Ok(d) => {
                     self.decoder = d;
                     self.inflight.clear();
@@ -602,13 +694,19 @@ impl<'a> Worker<'a> {
     fn convert(&mut self, pictures: &[Picture], fallback_epoch: u64) -> Vec<Frame> {
         let mut frames = Vec::with_capacity(pictures.len());
         for p in pictures {
-            // The packet that produced it (earlier ones produced nothing).
-            let mut meta = None;
-            while let Some((pts, duration, epoch)) = self.inflight.pop_front() {
-                if pts == p.pts {
-                    meta = Some((duration, epoch));
-                    break;
-                }
+            // The packet that produced it. Decoders that reorder (H.264,
+            // HEVC B-frames) return pictures in presentation order, not in
+            // the packets' order: take the matching entry wherever it is,
+            // and forget the oldest entries beyond any reordering depth
+            // (packets that produced nothing).
+            let meta = self
+                .inflight
+                .iter()
+                .position(|(pts, _, _)| *pts == p.pts)
+                .and_then(|i| self.inflight.remove(i))
+                .map(|(_, duration, epoch)| (duration, epoch));
+            while self.inflight.len() > MAX_INFLIGHT {
+                self.inflight.pop_front();
             }
             let (duration, epoch) = meta.unwrap_or((None, fallback_epoch));
             let pts = p.pts as f64 / 1e6;
@@ -715,7 +813,7 @@ mod tests {
             let shared = Arc::new(VideoShared::new(false));
             let clock = Arc::new(MediaClock::new(1.0));
             let out = Arc::new(Mutex::new(VideoOut::new(Arc::new(|_, _, _| {}))));
-            let decoder = Decoder::new(codec).unwrap();
+            let decoder = Decoder::new(codec, &TrackInfo::video(1, codec, 8, 8)).unwrap();
             let track = VideoTrack {
                 id: 1,
                 codec: Some(codec),

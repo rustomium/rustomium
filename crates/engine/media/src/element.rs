@@ -235,6 +235,10 @@ enum Named {
     Audio(AudioCodec),
     /// VP8, VP9 or AV1.
     Video,
+    /// H.264 (a profile the OS decoders take).
+    H264,
+    /// HEVC (Main or Main 10).
+    Hevc,
 }
 
 impl Named {
@@ -242,12 +246,35 @@ impl Named {
         match self {
             Named::Audio(c) => decodes(c),
             Named::Video => decodes_video(),
+            Named::H264 => decodes_video() && crate::caps::os_codecs().h264,
+            Named::Hevc => decodes_video() && crate::caps::os_codecs().hevc,
         }
     }
 }
 
+/// An MP4 codec string's codec: H.264, HEVC, AAC, MP3, Opus, VP9, AV1.
+fn mp4_codec(codec: &str) -> Option<Named> {
+    use crate::mse::support::{avc_supported, hevc_supported};
+    let audio = |c| Some(Named::Audio(c));
+    match codec {
+        "opus" => audio(AudioCodec::Opus),
+        "mp3" => audio(AudioCodec::Mp3),
+        "flac" => audio(AudioCodec::Flac),
+        c if c.starts_with("vp09.") || c.starts_with("av01.") => Some(Named::Video),
+        c if c.starts_with("avc1.") || c.starts_with("avc3.") => {
+            avc_supported(c).then_some(Named::H264)
+        }
+        c if c.starts_with("hvc1.") || c.starts_with("hev1.") => {
+            hevc_supported(c).then_some(Named::Hevc)
+        }
+        c if crate::demux::aac::mp4a_is_aac(c) => audio(AudioCodec::Aac),
+        "mp4a.69" | "mp4a.6b" | "mp4a.40.34" => audio(AudioCodec::Mp3),
+        _ => None,
+    }
+}
+
 /// The codec a `codecs` entry names for a container (`None`: one we do not
-/// decode there, such as `avc1.*`, `hvc1.*` or `mp4a.*`).
+/// decode there, such as `theora` or `avc1.*` in WebM).
 fn codec_in(container: &str, codec: &str) -> Option<Named> {
     let audio = |c| Some(Named::Audio(c));
     match container {
@@ -275,12 +302,8 @@ fn codec_in(container: &str, codec: &str) -> Option<Named> {
             }
             _ => None,
         },
-        "video/mp4" => match codec {
-            "opus" => audio(AudioCodec::Opus),
-            c if c.starts_with("vp09.") || c.starts_with("av01.") => Some(Named::Video),
-            // H.264, HEVC, AAC (D5: off; OS decoders in M4) and the rest.
-            _ => None,
-        },
+        "video/mp4" => mp4_codec(codec),
+        "audio/mp4" => mp4_codec(codec).filter(|c| matches!(c, Named::Audio(_))),
         _ => None,
     }
 }
@@ -320,7 +343,14 @@ pub fn can_play_type(mime: &str) -> &'static str {
         "audio/webm" => ("audio/webm", None),
         "video/webm" if decodes_video() => ("video/webm", None),
         "video/mp4" if decodes_video() => ("video/mp4", None),
-        // MP4/AAC audio (D5: off; OS decoders in M4), HLS and the rest.
+        // MP4 audio: AAC (OS decoders), Opus, MP3.
+        "audio/mp4" | "audio/x-m4a" | "audio/m4a"
+            if decodes(AudioCodec::Aac) || decodes(AudioCodec::Opus) =>
+        {
+            ("audio/mp4", None)
+        }
+        // ADTS (`audio/aac`), native HLS (hls.js uses MSE instead) and the
+        // rest.
         _ => return "",
     };
     match codecs {
@@ -1293,15 +1323,44 @@ mod tests {
         };
         assert_eq!(can_play_type("audio/ogg; codecs=opus"), opus);
         assert_eq!(can_play_type("audio/webm; codecs=opus"), opus);
+        // OS decoders (M4): as the system says.
+        let os = crate::caps::os_codecs();
+        let yes_if = |ok: bool| if ok { "probably" } else { "" };
+        let video = decodes_video();
+        for (t, ok) in [
+            ("audio/mp4; codecs=mp4a.40.2", os.aac),
+            ("audio/mp4; codecs=\"mp4a.40.5\"", os.aac),
+            ("audio/x-m4a; codecs=mp4a.40.29", os.aac),
+            ("video/mp4; codecs=avc1.42E01E", video && os.h264),
+            (
+                "video/mp4; codecs=\"avc3.640028, mp4a.40.2\"",
+                video && os.h264 && os.aac,
+            ),
+            (
+                "video/mp4; codecs=\"avc1.4D401E, mp4a.40.2\"",
+                video && os.h264 && os.aac,
+            ),
+            ("video/mp4; codecs=hev1.1.6.L93.B0", video && os.hevc),
+            ("video/mp4; codecs=hvc1.1.6.L93.B0", video && os.hevc),
+            (
+                "video/mp4; codecs=\"av01.0.05M.08, mp4a.40.2\"",
+                video && os.aac,
+            ),
+        ] {
+            assert_eq!(can_play_type(t), yes_if(ok), "{t}");
+        }
+        let m4a = if decodes(AudioCodec::Aac) || decodes(AudioCodec::Opus) {
+            "maybe"
+        } else {
+            ""
+        };
+        assert_eq!(can_play_type("audio/mp4"), m4a);
         for no in [
-            "audio/mp4",
             "audio/aac",
-            "audio/mp4; codecs=mp4a.40.2",
-            "video/mp4; codecs=avc1.42E01E",
-            "video/mp4; codecs=\"avc3.640028, mp4a.40.2\"",
-            "video/mp4; codecs=hev1.1.6.L93.B0",
-            "video/mp4; codecs=hvc1.1.6.L93.B0",
-            "video/mp4; codecs=\"av01.0.05M.08, mp4a.40.2\"",
+            "audio/mp4; codecs=avc1.42E01E",
+            "video/mp4; codecs=avc1.6E0028",
+            "video/mp4; codecs=mp4a.40.1",
+            "application/vnd.apple.mpegurl",
             "video/webm; codecs=avc1.42E01E",
             "video/webm; codecs=theora",
             "video/ogg",
@@ -1570,7 +1629,7 @@ mod tests {
         let list = vec![
             Candidate {
                 url: Some("https://a/x.mp4".into()),
-                mime: Some("video/mp4; codecs=avc1.42E01E".into()),
+                mime: Some("video/mp4; codecs=avc1.6E0028".into()),
             },
             Candidate {
                 url: None,

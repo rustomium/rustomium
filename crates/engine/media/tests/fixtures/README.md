@@ -35,3 +35,23 @@ The Media Source Extensions tests build their segments the same way:
 durations); `crates/renderer/tests/mse.rs` serves WebM (8×8 VP9 vector,
 `tone.webm`'s Opus packets) and fragmented MP4 (16×16 AV1 vector)
 segments to a page that appends them. Nothing extra is checked in.
+
+H.264/AAC fixtures for the OS decoders (milestone M4), made with the
+encoders that ship with Windows (Media Foundation's H.264 and AAC encoder
+MFTs through its sink writer) by
+`cargo run -p rustomium-media-native --example mf_fixtures -- <dir>` (the
+program is in `crates/engine/media-native/examples/mf_fixtures.rs`; its
+output depends on the Windows version's encoders, so regenerated files
+differ byte-wise but decode the same). The content is synthetic: a luma
+ramp with a white 16x16 square that moves right by 2 pixels per frame
+along rows 40..56, and a 440 Hz sine at amplitude 0.25.
+
+| File | SHA-256 | Format |
+|---|---|---|
+| `h264-aac.mp4` | `645a4e70fd64121f0a1e2297e20311fb761d5d2d436122861713f391f23eada8` | MP4, 2 s: H.264 High, 176x100 (cropped from 176x112), 30 fps, B-frames (`ctts`), key frame every 30 frames, 120 kbit/s; AAC-LC 44.1 kHz stereo 96 kbit/s |
+| `he-aac.m4a` | `f258be71dcad6dec6c1b02694767dfd34bee59dab53107e44f2c1a02256638dc` | MP4, 2 s, audio only: HE-AAC v1 (explicit SBR signalling, 22.05 kHz core, 44.1 kHz output) stereo 48 kbit/s |
+| `hevc-aac.mp4` | `4356dadb6890ca0422bbe85af3773251bdbb251eb827c89a74983f7cdb61d736` | Like `h264-aac.mp4` with HEVC Main video (no B-frames), made with the HEVC encoder of the Store's HEVC Video Extensions; its test skips where no HEVC decoder is installed |
+
+Made on 2026-11-27 on Windows 11 Pro 26300. The Media Source Extensions
+tests (`crates/renderer/tests/mse.rs`) cut `h264-aac.mp4`'s samples into
+fragmented MP4 segments with `Mp4Writer::finish_fragmented`.

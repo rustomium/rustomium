@@ -4,7 +4,9 @@
 //! plays them with the audio service's null sink. Segments are built at
 //! test time with the test muxers from the decoders' conformance vectors
 //! (8×8 VP9, 16×16 AV1, cycled at 30 fps) and the Opus packets of
-//! `fixtures/tone.webm`, as the `<video>` tests do (provenance in
+//! `fixtures/tone.webm`, as the `<video>` tests do, and (milestone M4,
+//! where the OS decodes H.264/AAC) from the samples of
+//! `fixtures/h264-aac.mp4` (provenance in
 //! `crates/engine/media/tests/fixtures/README.md`).
 
 use std::io::{Read, Write};
@@ -14,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use rustomium_ipc::{ProcessKind, ProcessLauncher, ThreadLauncher, Transport};
 use rustomium_media::demux::testmux::{Mp4Writer, WebmWriter, split_webm};
-use rustomium_media::demux::{self, TrackCodec, TrackInfo, VideoCodec};
+use rustomium_media::demux::{self, TrackCodec, TrackInfo, TrackKind, VideoCodec};
 use rustomium_media::{
     AudioConfig, AudioService, HostConfig, MediaHost, RendererPort, SinkChoice, media_process_main,
 };
@@ -104,6 +106,58 @@ fn vp9_webm(seconds: i64) -> (Vec<u8>, Vec<Vec<u8>>) {
     split_webm(&w.finish())
 }
 
+/// The H.264 and AAC tracks of `fixtures/h264-aac.mp4` with their packets
+/// in decode order (video: decode times are the sorted presentation
+/// times, B-frames get composition offsets).
+fn h264_aac() -> Vec<(TrackInfo, Vec<demux::Packet>)> {
+    let mut d = demux::open(Box::new(std::io::Cursor::new(manifest(
+        "../engine/media/tests/fixtures/h264-aac.mp4",
+    ))))
+    .expect("h264-aac.mp4");
+    let tracks = d.tracks().to_vec();
+    let mut packets: Vec<Vec<demux::Packet>> = vec![Vec::new(); tracks.len()];
+    while let Some(p) = d.next_packet().unwrap() {
+        let i = tracks.iter().position(|t| t.id == p.track).unwrap();
+        packets[i].push(p);
+    }
+    tracks.into_iter().zip(packets).collect()
+}
+
+/// Fragmented MP4 of the fixture's tracks matching `kinds` (both: one
+/// muxed buffer, as some HLS streams are), in 1 s segments; track ids
+/// renumbered from 1. `shift_us` moves every time (a later part of a
+/// stream).
+fn h264_aac_fmp4(kinds: &[TrackKind], shift_us: i64) -> (Vec<u8>, Vec<Vec<u8>>) {
+    let chosen: Vec<(TrackInfo, Vec<demux::Packet>)> = h264_aac()
+        .into_iter()
+        .filter(|(t, _)| kinds.contains(&t.kind))
+        .enumerate()
+        .map(|(i, (mut t, p))| {
+            t.id = i as u64 + 1;
+            (t, p)
+        })
+        .collect();
+    let infos: Vec<TrackInfo> = chosen.iter().map(|(t, _)| t.clone()).collect();
+    const SCALE: i64 = 90_000;
+    let ticks = |us: i64| us * SCALE / 1_000_000;
+    let mut w = Mp4Writer::new(&infos, SCALE as u32);
+    // Samples interleaved by decode time.
+    let mut all = Vec::new();
+    for (t, packets) in &chosen {
+        let mut sorted: Vec<i64> = packets.iter().map(|p| p.pts_us).collect();
+        sorted.sort_unstable();
+        for (p, dts) in packets.iter().zip(sorted) {
+            all.push((dts + shift_us, p.pts_us + shift_us, t.id, p));
+        }
+    }
+    all.sort_by_key(|(dts, _, id, _)| (*dts, *id));
+    for (dts, pts, id, p) in all {
+        let cts = (ticks(pts) - ticks(dts)) as i32;
+        w.push_sample(id, ticks(dts), cts, p.keyframe, &p.data);
+    }
+    w.finish_fragmented(1_000_000)
+}
+
 fn av1_fmp4(seconds: i64) -> (Vec<u8>, Vec<Vec<u8>>) {
     let (t, packets) = video(VideoCodec::Av1, "av1-1-b8-01-size-16x16.ivf", 16, seconds);
     let mut w = Mp4Writer::new(&[t], 90_000);
@@ -141,20 +195,28 @@ v.src = URL.createObjectURL(ms);
 ms.addEventListener('sourceopen', async () => {
   try {
     const vsb = ms.addSourceBuffer(VTYPE);
-    const asb = ms.addSourceBuffer('audio/webm; codecs="opus"');
+    const asb = ATYPE ? ms.addSourceBuffer(ATYPE) : null;
     L('lists ' + ms.sourceBuffers.length + ms.activeSourceBuffers.length);
     await app(vsb, await get(VDIR + 'init'));
-    await app(asb, await get('/a/init'));
+    if (asb) await app(asb, await get(ADIR + 'init'));
     const all = SEEK ? 1 : NV;
     for (let i = 0; i < all; i++) await app(vsb, await get(VDIR + i));
-    for (let i = 0; i < (SEEK ? 1 : NA); i++) await app(asb, await get('/a/' + i));
+    if (SWITCH) {
+      // A codec switch: the rest of the stream in another codec, one
+      // second later.
+      vsb.changeType(SWITCH);
+      vsb.timestampOffset = SWITCH_AT;
+      await app(vsb, await get(SWITCH_DIR + 'init'));
+      for (let i = 0; i < SWITCH_N; i++) await app(vsb, await get(SWITCH_DIR + i));
+    }
+    for (let i = 0; i < (SEEK ? 1 : NA); i++) if (asb) await app(asb, await get(ADIR + i));
     L('buffered ' + ranges(v.buffered));
     if (SEEK) {
       v.currentTime = 2.2;
       await sleep(300);
       L('waiting ' + v.seeking + ' ' + v.readyState);
       for (let i = 1; i < NV; i++) await app(vsb, await get(VDIR + i));
-      for (let i = 1; i < NA; i++) await app(asb, await get('/a/' + i));
+      for (let i = 1; i < NA; i++) if (asb) await app(asb, await get(ADIR + i));
       L('buffered ' + ranges(v.buffered));
     }
     ms.endOfStream();
@@ -181,6 +243,9 @@ const API_PAGE: &str = r#"<!doctype html><title>start</title><script>
     MediaSource.canConstructInDedicatedWorker].join(' '));
   const v = document.createElement('video');
   out.push([v.canPlayType('video/webm; codecs="vp9, opus"'), v.canPlayType('video/mp4; codecs="avc1.42E01E"') === ''].join(' '));
+  out.push([t('video/mp4; codecs="avc1.64001f,mp4a.40.2"'), t('video/mp4; codecs="avc1.6e0028"'), t('audio/mp4; codecs="mp4a.40.5"'),
+    v.canPlayType('video/mp4; codecs="avc1.42E01E, mp4a.40.2"'), v.canPlayType('audio/mp4; codecs="mp4a.40.2"'),
+    v.canPlayType('application/vnd.apple.mpegurl')].join(' '));
   const info = await navigator.mediaCapabilities.decodingInfo({ type: 'media-source',
     video: { contentType: 'video/webm; codecs="vp09.00.40.08"', width: 1920, height: 1080, bitrate: 4e6, framerate: 30 } });
   const big = await navigator.mediaCapabilities.decodingInfo({ type: 'media-source',
@@ -233,36 +298,120 @@ fn pages() -> Vec<(String, &'static str, Vec<u8>)> {
     let (vinit, vsegs) = vp9_webm(3);
     let (minit, msegs) = av1_fmp4(3);
     let (ainit, asegs) = opus_webm(3);
-    let page = |vtype: &str, dir: &str, seek: bool, nv: usize| {
+    let (hinit, hsegs) = h264_aac_fmp4(&[TrackKind::Video], 0);
+    let (cinit, csegs) = h264_aac_fmp4(&[TrackKind::Audio], 0);
+    let (xinit, xsegs) = h264_aac_fmp4(&[TrackKind::Video, TrackKind::Audio], 0);
+    let (minit1, msegs1) = av1_fmp4(1);
+    let opus = (r#"audio/webm; codecs="opus""#, "/a/", asegs.len());
+    let page_with = |vtype: &str,
+                     dir: &str,
+                     seek: bool,
+                     nv: usize,
+                     audio: Option<(&str, &str, usize)>,
+                     switch: Option<(&str, &str, f64, usize)>| {
+        let (atype, adir, na) = audio.map_or(("null".to_owned(), "''".to_owned(), 0), |a| {
+            (format!("'{}'", a.0), format!("'{}'", a.1), a.2)
+        });
+        let (stype, sdir, sat, sn) = switch
+            .map_or(("null".to_owned(), "''".to_owned(), 0.0, 0), |s| {
+                (format!("'{}'", s.0), format!("'{}'", s.1), s.2, s.3)
+            });
         PAGE.replace("VTYPE", &format!("'{vtype}'"))
             .replace("VDIR", &format!("'{dir}'"))
+            .replace("ATYPE", &atype)
+            .replace("ADIR", &adir)
+            .replace("SWITCH_DIR", &sdir)
+            .replace("SWITCH_AT", &sat.to_string())
+            .replace("SWITCH_N", &sn.to_string())
+            .replace("SWITCH", &stype)
             .replace("SEEK", if seek { "true" } else { "false" })
             .replace("NV", &nv.to_string())
-            .replace("NA", &asegs.len().to_string())
+            .replace("NA", &na.to_string())
             .into_bytes()
     };
     let mut out = vec![
         (
             "/webm".to_owned(),
             "text/html",
-            page(r#"video/webm; codecs="vp9""#, "/v/", false, vsegs.len()),
+            page_with(
+                r#"video/webm; codecs="vp9""#,
+                "/v/",
+                false,
+                vsegs.len(),
+                Some(opus),
+                None,
+            ),
         ),
         (
             "/webm-seek".to_owned(),
             "text/html",
-            page(r#"video/webm; codecs="vp9""#, "/v/", true, vsegs.len()),
+            page_with(
+                r#"video/webm; codecs="vp9""#,
+                "/v/",
+                true,
+                vsegs.len(),
+                Some(opus),
+                None,
+            ),
         ),
         (
             "/mp4".to_owned(),
             "text/html",
-            page(
+            page_with(
                 r#"video/mp4; codecs="av01.0.05M.08""#,
                 "/m/",
                 false,
                 msegs.len(),
+                Some(opus),
+                None,
+            ),
+        ),
+        (
+            "/h264".to_owned(),
+            "text/html",
+            page_with(
+                r#"video/mp4; codecs="avc1.64000b""#,
+                "/h/",
+                false,
+                hsegs.len(),
+                Some((r#"audio/mp4; codecs="mp4a.40.2""#, "/c/", csegs.len())),
+                None,
+            ),
+        ),
+        (
+            "/muxed".to_owned(),
+            "text/html",
+            page_with(
+                r#"video/mp4; codecs="avc1.64000b, mp4a.40.2""#,
+                "/x/",
+                false,
+                xsegs.len(),
+                None,
+                None,
+            ),
+        ),
+        (
+            "/switch".to_owned(),
+            "text/html",
+            page_with(
+                r#"video/mp4; codecs="av01.0.05M.08""#,
+                "/m1/",
+                false,
+                msegs1.len(),
+                Some(opus),
+                Some((
+                    r#"video/mp4; codecs="avc1.64000b""#,
+                    "/h/",
+                    1.0,
+                    hsegs.len(),
+                )),
             ),
         ),
         ("/api".to_owned(), "text/html", API_PAGE.as_bytes().to_vec()),
+        ("/h/init".to_owned(), "video/mp4", hinit),
+        ("/c/init".to_owned(), "audio/mp4", cinit),
+        ("/x/init".to_owned(), "video/mp4", xinit),
+        ("/m1/init".to_owned(), "video/mp4", minit1),
         ("/gc".to_owned(), "text/html", GC_PAGE.as_bytes().to_vec()),
         ("/v/init".to_owned(), "video/webm", vinit),
         ("/m/init".to_owned(), "video/mp4", minit),
@@ -276,6 +425,11 @@ fn pages() -> Vec<(String, &'static str, Vec<u8>)> {
     }
     for (i, s) in asegs.into_iter().enumerate() {
         out.push((format!("/a/{i}"), "audio/webm", s));
+    }
+    for (dir, segs) in [("h", hsegs), ("c", csegs), ("x", xsegs), ("m1", msegs1)] {
+        for (i, s) in segs.into_iter().enumerate() {
+            out.push((format!("/{dir}/{i}"), "video/mp4", s));
+        }
     }
     out
 }
@@ -412,16 +566,47 @@ fn api_surface_is_honest() {
     let t = tab();
     let title = t.run(&format!("{base}/api"), &["api|"]);
     let parts: Vec<&str> = title.split('|').collect();
-    assert_eq!(parts[1], "true true true false false false", "{title}");
-    assert_eq!(parts[2], "probably true", "{title}");
-    // 1080p30 VP9 is smooth (software), 4K60 is not; H.264 unsupported.
-    assert_eq!(parts[3], "true true false true false false", "{title}");
-    assert_eq!(parts[4], "TypeError", "{title}");
+    // H.264 and AAC where the OS decodes them (M4), never High 10 or
+    // native HLS.
+    let os = rustomium_media::caps::os_codecs();
     assert_eq!(
-        parts[5], "InvalidStateError NotSupportedError closed NaN",
+        parts[1],
+        format!("true true true {} {} false", os.h264, os.aac),
         "{title}"
     );
-    assert_eq!(parts[6], "true false function", "{title}");
+    assert_eq!(parts[2], format!("probably {}", !os.h264), "{title}");
+    let both = if os.h264 && os.aac { "probably" } else { "" };
+    let aac = if os.aac { "probably" } else { "" };
+    assert_eq!(
+        parts[3],
+        // (`document.title` collapses the spaces of empty answers.)
+        format!("{} false {} {both} {aac} ", os.h264 && os.aac, os.aac)
+            .split(' ')
+            .filter(|w| !w.is_empty())
+            .chain([""])
+            .collect::<Vec<_>>()
+            .join(" "),
+        "{title}"
+    );
+    // 1080p30 VP9 is smooth (software), 4K60 is not.
+    assert_eq!(
+        parts[4],
+        format!("true true false true false {}", os.h264),
+        "{title}"
+    );
+    assert_eq!(parts[5], "TypeError", "{title}");
+    // A supported type on a closed media source: InvalidStateError.
+    let unsupported = if os.h264 {
+        "InvalidStateError"
+    } else {
+        "NotSupportedError"
+    };
+    assert_eq!(
+        parts[6],
+        format!("InvalidStateError {unsupported} closed NaN"),
+        "{title}"
+    );
+    assert_eq!(parts[7], "true false function", "{title}");
     t.host.shutdown();
 }
 
@@ -498,5 +683,68 @@ fn media_sources_survive_garbage_collection() {
     let t = tab();
     let title = t.run(&format!("{base}/gc"), &["gc|"]);
     assert_eq!(title, "gc|false 0");
+    t.host.shutdown();
+}
+
+/// H.264 video and AAC audio in separate source buffers (dash.js, Shaka,
+/// hls.js with alternate audio): fragmented MP4 from the fixture's samples.
+#[test]
+fn fragmented_mp4_h264_and_aac_play_through_media_source() {
+    let os = rustomium_media::caps::os_codecs();
+    if !(os.h264 && os.aac) {
+        return;
+    }
+    let base = server();
+    let t = tab();
+    let title = t.run(&format!("{base}/h264"), &["done|", "fail|"]);
+    assert!(title.starts_with("done|"), "{title}");
+    let log: Vec<&str> = title.split('|').nth(1).unwrap().split(',').collect();
+    assert!(log.contains(&"lists 22"), "{log:?}");
+    assert!(
+        log.iter().any(|e| e.starts_with("buffered 0.0-2.0")),
+        "{log:?}"
+    );
+    assert!(title.ends_with("|176,100,2.0,true,ended"), "{title}");
+    t.host.shutdown();
+}
+
+/// One source buffer with both tracks (muxed HLS streams through hls.js).
+#[test]
+fn muxed_h264_aac_plays_through_one_source_buffer() {
+    let os = rustomium_media::caps::os_codecs();
+    if !(os.h264 && os.aac) {
+        return;
+    }
+    let base = server();
+    let t = tab();
+    let title = t.run(&format!("{base}/muxed"), &["done|", "fail|"]);
+    assert!(title.starts_with("done|"), "{title}");
+    let log: Vec<&str> = title.split('|').nth(1).unwrap().split(',').collect();
+    assert!(log.contains(&"lists 11"), "{log:?}");
+    assert!(title.ends_with("|176,100,2.0,true,ended"), "{title}");
+    t.host.shutdown();
+}
+
+/// `changeType()` from AV1 to H.264 in the middle of a stream: the video
+/// decoder is replaced at the new initialization segment and playback goes
+/// on to the end at the new size.
+#[test]
+fn change_type_switches_from_av1_to_h264() {
+    if !rustomium_media::caps::os_codecs().h264 {
+        return;
+    }
+    let base = server();
+    let t = tab();
+    let title = t.run(&format!("{base}/switch"), &["done|", "fail|"]);
+    assert!(title.starts_with("done|"), "{title}");
+    let log: Vec<&str> = title.split('|').nth(1).unwrap().split(',').collect();
+    // The fixture's first frame is at 33 ms (B-frames, no edit list): a
+    // small gap at the switch, which playback crosses.
+    assert!(
+        log.iter()
+            .any(|e| e.starts_with("buffered 0.0-") && e.ends_with("-3.0")),
+        "{log:?}"
+    );
+    assert!(title.ends_with("|176,100,3.0,true,ended"), "{title}");
     t.host.shutdown();
 }

@@ -4,10 +4,15 @@
 //!
 //! Supported: WebM and fragmented MP4 byte streams with VP8 (WebM), VP9
 //! profiles 0 and 2 (8 and 10 bit, 4:2:0), AV1 main profile (8 and 10 bit,
-//! 4:2:0 or monochrome), Opus, and Vorbis (WebM). Not H.264, HEVC or AAC:
-//! sites then pick VP9/AV1 and Opus (decision D5; OS decoders are M4).
+//! 4:2:0 or monochrome), Opus, and Vorbis (WebM); MP3 in MP4. H.264
+//! (Constrained Baseline, Main, High), HEVC (Main, Main 10) and AAC (LC,
+//! HE-AAC v1/v2) only where the OS decodes them ([`crate::caps`], M4):
+//! elsewhere sites pick VP9/AV1 and Opus.
 
+use crate::caps::os_codecs;
 use crate::decode::{AudioCodec, decodes};
+use crate::demux::aac::{mp4a_is_aac, parse_mp4a_codec};
+use crate::demux::avc::parse_avc_codec;
 
 /// Whether this build decodes video (VP8, VP9, AV1).
 fn video() -> bool {
@@ -55,6 +60,37 @@ fn av01(rest: &str) -> bool {
     profile == 0 && level_ok && matches!(depth, 8 | 10) && chroma_ok
 }
 
+/// `avc1.PPCCLL` / `avc3.PPCCLL`: a profile the OS H.264 decoders take
+/// (Media Foundation: Baseline/Constrained Baseline, Main, High; 8-bit
+/// 4:2:0, so not High 10, 4:2:2, 4:4:4, Extended or MVC).
+pub fn avc_supported(codec: &str) -> bool {
+    matches!(parse_avc_codec(codec), Some((66 | 77 | 100, _, level)) if level <= 62)
+}
+
+/// `hvc1.P.C.TL.B` / `hev1...`: Main (1) or Main 10 (2) profile, with an
+/// optional profile space letter.
+pub fn hevc_supported(codec: &str) -> bool {
+    let lower = codec.trim().to_ascii_lowercase();
+    let Some(rest) = lower
+        .strip_prefix("hvc1.")
+        .or_else(|| lower.strip_prefix("hev1."))
+    else {
+        return false;
+    };
+    let profile = rest.split('.').next().unwrap_or("");
+    let profile = profile.trim_start_matches(['a', 'b', 'c']);
+    matches!(profile, "1" | "2") && rest.split('.').count() >= 3
+}
+
+/// Whether an `mp4a` codec string is MP3 (`mp4a.69`, `mp4a.6B`,
+/// `mp4a.40.34`).
+fn mp4a_is_mp3(codec: &str) -> bool {
+    matches!(
+        parse_mp4a_codec(codec),
+        Some((0x69 | 0x6B, None) | (0x40, Some(34)))
+    )
+}
+
 /// What one entry of a `codecs` parameter names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodecKind {
@@ -70,7 +106,16 @@ pub fn codec_in(container: &str, codec: &str) -> Option<CodecKind> {
     let lower = codec.trim().to_ascii_lowercase();
     let audio = |c: AudioCodec| decodes(c).then_some(CodecKind::Audio);
     let vid = |ok: bool| (ok && video()).then_some(CodecKind::Video);
+    let os = os_codecs();
     match (container, lower.as_str()) {
+        ("video/mp4", c) if c.starts_with("avc1.") || c.starts_with("avc3.") => {
+            vid(os.h264 && avc_supported(c))
+        }
+        ("video/mp4", c) if c.starts_with("hvc1.") || c.starts_with("hev1.") => {
+            vid(os.hevc && hevc_supported(c))
+        }
+        ("video/mp4" | "audio/mp4", c) if mp4a_is_aac(c) => audio(AudioCodec::Aac),
+        ("video/mp4" | "audio/mp4", c) if mp4a_is_mp3(c) => audio(AudioCodec::Mp3),
         ("video/webm" | "audio/webm", "opus") => audio(AudioCodec::Opus),
         ("video/webm" | "audio/webm", "vorbis") => audio(AudioCodec::Vorbis),
         ("video/mp4" | "audio/mp4", "opus") => audio(AudioCodec::Opus),
@@ -142,7 +187,8 @@ pub fn is_type_supported(mime: &str) -> bool {
 /// `MediaCapabilities.decodingInfo()` for one video configuration:
 /// `(supported, smooth)`. Smooth is what software decoding keeps up with
 /// on a desktop CPU: up to 1080p at 60 fps (VP9, AV1 8-bit) or 30 fps
-/// (10-bit, AV1 above 1080p30 is not promised).
+/// (10-bit, AV1 above 1080p30 is not promised); H.264 through the OS's
+/// decoder also 4K at 30 fps.
 pub fn video_decoding(mime: &str, width: u32, height: u32, framerate: f64) -> (bool, bool) {
     if !is_type_supported(mime) {
         return (false, false);
@@ -159,7 +205,9 @@ pub fn video_decoding(mime: &str, width: u32, height: u32, framerate: f64) -> (b
         30.0
     };
     let max_fps = if high_depth { 30.0 } else { 60.0 };
-    let smooth = pixels <= 1920 * 1080 && fps <= max_fps + 0.5;
+    let h264 = codecs.iter().any(|c| parse_avc_codec(c).is_some());
+    let smooth = (pixels <= 1920 * 1080 && fps <= max_fps + 0.5)
+        || (h264 && pixels <= 4096 * 2304 && fps <= 30.5);
     (true, smooth)
 }
 
@@ -186,12 +234,34 @@ mod tests {
         assert_eq!(is_type_supported(r#"audio/webm; codecs="opus""#), native);
         assert!(is_type_supported(r#"audio/webm; codecs="vorbis""#));
         assert_eq!(is_type_supported(r#"audio/mp4; codecs="opus""#), native);
-        assert!(!is_type_supported(r#"video/mp4; codecs="avc1.4d401e""#));
-        assert!(!is_type_supported(r#"audio/mp4; codecs="mp4a.40.2""#));
-        assert!(!is_type_supported(r#"video/mp4; codecs="hev1.1.6.L93.B0""#));
-        assert!(!is_type_supported(
-            r#"video/mp4; codecs="avc1.4d401e, mp4a.40.2""#
-        ));
+        // OS decoders: as the system says.
+        let os = os_codecs();
+        assert_eq!(
+            is_type_supported(r#"video/mp4; codecs="avc1.4d401e""#),
+            native && os.h264
+        );
+        assert_eq!(
+            is_type_supported(r#"audio/mp4; codecs="mp4a.40.2""#),
+            os.aac
+        );
+        assert_eq!(
+            is_type_supported(r#"video/mp4; codecs="hev1.1.6.L93.B0""#),
+            native && os.hevc
+        );
+        assert_eq!(
+            is_type_supported(r#"video/mp4; codecs="avc1.64001f, mp4a.40.2""#),
+            native && os.h264 && os.aac
+        );
+        assert_eq!(
+            is_type_supported(r#"audio/mp4; codecs="mp4a.40.5""#),
+            os.aac
+        );
+        // Never: High 10, AAC Main, H.264 in WebM, video codecs in audio/mp4.
+        assert!(!is_type_supported(r#"video/mp4; codecs="avc1.6e0028""#));
+        assert!(!is_type_supported(r#"audio/mp4; codecs="mp4a.40.1""#));
+        assert!(!is_type_supported(r#"video/webm; codecs="avc1.42E01E""#));
+        assert!(!is_type_supported(r#"audio/mp4; codecs="avc1.42E01E""#));
+        assert!(is_type_supported(r#"audio/mp4; codecs="mp4a.6B""#));
         // Profile 1 (4:4:4), 12 bit, AV1 high profile.
         assert!(!is_type_supported(r#"video/webm; codecs="vp09.01.10.08""#));
         assert!(!is_type_supported(r#"video/webm; codecs="vp09.02.10.12""#));
@@ -207,6 +277,40 @@ mod tests {
     }
 
     #[test]
+    fn codec_strings() {
+        for yes in [
+            "avc1.42E01E",
+            "avc1.42001e",
+            "avc1.4D401F",
+            "avc1.640028",
+            "avc3.640033",
+            "avc1.66.30",
+            "avc1.100.40",
+        ] {
+            assert!(avc_supported(yes), "{yes}");
+        }
+        for no in [
+            "avc1.6E0028",
+            "avc1.7A0028",
+            "avc1.F40028",
+            "avc1.580028",
+            "avc1.760028",
+            "avc1",
+            "avc1.42E0",
+        ] {
+            assert!(!avc_supported(no), "{no}");
+        }
+        for yes in ["hvc1.1.6.L93.B0", "hev1.2.4.L120.B0", "hvc1.A1.6.L93.90"] {
+            assert!(hevc_supported(yes), "{yes}");
+        }
+        for no in ["hvc1.4.10.L120.B0", "hvc1", "hvc1.1", "avc1.1.6.L93"] {
+            assert!(!hevc_supported(no), "{no}");
+        }
+        assert!(mp4a_is_mp3("mp4a.69") && mp4a_is_mp3("mp4a.40.34"));
+        assert!(!mp4a_is_mp3("mp4a.40.2"));
+    }
+
+    #[test]
     fn decoding_info() {
         if !cfg!(feature = "native") {
             return;
@@ -216,9 +320,13 @@ mod tests {
         assert_eq!(video_decoding(vp9, 3840, 2160, 30.0), (true, false));
         let hdr = r#"video/webm; codecs="vp09.02.51.10.01.09.16.09.00""#;
         assert_eq!(video_decoding(hdr, 1920, 1080, 60.0), (true, false));
-        assert_eq!(
-            video_decoding(r#"video/mp4; codecs="avc1.42E01E""#, 640, 360, 30.0),
-            (false, false)
-        );
+        let h264 = r#"video/mp4; codecs="avc1.640033""#;
+        if os_codecs().h264 {
+            assert_eq!(video_decoding(h264, 1920, 1080, 60.0), (true, true));
+            assert_eq!(video_decoding(h264, 3840, 2160, 30.0), (true, true));
+            assert_eq!(video_decoding(h264, 3840, 2160, 60.0), (true, false));
+        } else {
+            assert_eq!(video_decoding(h264, 640, 360, 30.0), (false, false));
+        }
     }
 }

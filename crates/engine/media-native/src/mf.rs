@@ -14,10 +14,10 @@ use std::sync::OnceLock;
 
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::Media::MediaFoundation::{
-    IMFActivate, IMFMediaType, IMFTransform, MF_MT_AAC_PAYLOAD_TYPE, MF_MT_AUDIO_NUM_CHANNELS,
-    MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
-    MF_MT_USER_DATA, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFAudioFormat_AAC, MFAudioFormat_Float,
-    MFAudioFormat_PCM, MFMediaType_Audio, MFMediaType_Video, MFSTARTUP_LITE,
+    IMFActivate, IMFMediaBuffer, IMFMediaType, IMFSample, IMFTransform, MF_MT_AAC_PAYLOAD_TYPE,
+    MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE,
+    MF_MT_SUBTYPE, MF_MT_USER_DATA, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFAudioFormat_AAC,
+    MFAudioFormat_Float, MFAudioFormat_PCM, MFMediaType_Audio, MFMediaType_Video, MFSTARTUP_LITE,
     MFT_CATEGORY_AUDIO_DECODER, MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG, MFT_ENUM_FLAG_HARDWARE,
     MFT_ENUM_FLAG_LOCALMFT, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
     MFT_FRIENDLY_NAME_Attribute, MFT_REGISTER_TYPE_INFO, MFVideoFormat_AV1, MFVideoFormat_H264,
@@ -45,20 +45,77 @@ type MftEnumExFn = unsafe extern "system" fn(
     *mut u32,
 ) -> HRESULT;
 type MfCreateMediaTypeFn = unsafe extern "system" fn(*mut Option<IMFMediaType>) -> HRESULT;
+type MfCreateSampleFn = unsafe extern "system" fn(*mut Option<IMFSample>) -> HRESULT;
+type MfCreateMemoryBufferFn =
+    unsafe extern "system" fn(u32, *mut Option<IMFMediaBuffer>) -> HRESULT;
 
 /// The `mfplat.dll` functions we call (the library stays loaded).
-struct Mfplat {
+pub(crate) struct Mfplat {
     startup: MfStartupFn,
     shutdown: MfShutdownFn,
     enum_ex: MftEnumExFn,
     create_media_type: MfCreateMediaTypeFn,
+    create_sample: MfCreateSampleFn,
+    create_memory_buffer: MfCreateMemoryBufferFn,
+}
+
+impl Mfplat {
+    /// `MFCreateMediaType`.
+    pub(crate) fn media_type(&self) -> windows::core::Result<IMFMediaType> {
+        let mut mt = None;
+        // SAFETY: resolved `MFCreateMediaType`; valid out-pointer.
+        let hr = unsafe { (self.create_media_type)(&mut mt) };
+        hr.ok()?;
+        mt.ok_or_else(|| windows::core::Error::from_hresult(windows::Win32::Foundation::E_POINTER))
+    }
+
+    /// `MFCreateSample`.
+    pub(crate) fn sample(&self) -> windows::core::Result<IMFSample> {
+        let mut s = None;
+        // SAFETY: resolved `MFCreateSample`; valid out-pointer.
+        let hr = unsafe { (self.create_sample)(&mut s) };
+        hr.ok()?;
+        s.ok_or_else(|| windows::core::Error::from_hresult(windows::Win32::Foundation::E_POINTER))
+    }
+
+    /// `MFCreateMemoryBuffer` of `len` bytes.
+    pub(crate) fn memory_buffer(&self, len: u32) -> windows::core::Result<IMFMediaBuffer> {
+        let mut b = None;
+        // SAFETY: resolved `MFCreateMemoryBuffer`; valid out-pointer.
+        let hr = unsafe { (self.create_memory_buffer)(len, &mut b) };
+        hr.ok()?;
+        b.ok_or_else(|| windows::core::Error::from_hresult(windows::Win32::Foundation::E_POINTER))
+    }
 }
 
 fn err(stage: ProbeStage, code: i32) -> ProbeError {
     ProbeError { stage, code }
 }
 
-fn mfplat() -> Result<&'static Mfplat, ProbeError> {
+/// Media Foundation for the decoders: loaded, started once for the
+/// process and never shut down, with the process's multithreaded
+/// apartment kept alive (`CoIncrementMTAUsage`), so the decoders' threads
+/// need no COM initialization of their own (they are in the implicit MTA)
+/// and decoders may be dropped on any thread.
+pub(crate) fn platform() -> Result<&'static Mfplat, ProbeError> {
+    static STARTED: OnceLock<Result<&'static Mfplat, ProbeError>> = OnceLock::new();
+    *STARTED.get_or_init(|| {
+        // SAFETY: plain call; the cookie is never released (the MTA lives
+        // as long as the process).
+        unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() }
+            .map_err(|e| err(ProbeStage::ComInit, e.code().0))?;
+        let lib = mfplat()?;
+        // SAFETY: resolved `MFStartup`; the MTA exists. Never balanced by
+        // `MFShutdown`: decoders may live until the process exits.
+        let hr = unsafe { (lib.startup)(MF_VERSION, MFSTARTUP_LITE) };
+        if hr.is_err() {
+            return Err(err(ProbeStage::Startup, hr.0));
+        }
+        Ok(lib)
+    })
+}
+
+pub(crate) fn mfplat() -> Result<&'static Mfplat, ProbeError> {
     static LIB: OnceLock<Result<Mfplat, ProbeError>> = OnceLock::new();
     LIB.get_or_init(load_mfplat).as_ref().map_err(|e| *e)
 }
@@ -77,13 +134,16 @@ fn load_mfplat() -> Result<Mfplat, ProbeError> {
     let shutdown = symbol(s!("MFShutdown"))?;
     let enum_ex = symbol(s!("MFTEnumEx"))?;
     let create_media_type = symbol(s!("MFCreateMediaType"))?;
+    let create_sample = symbol(s!("MFCreateSample"))?;
+    let create_memory_buffer = symbol(s!("MFCreateMemoryBuffer"))?;
     // SAFETY: the exported functions have exactly these signatures
     // (mfapi.h: `MFStartup(ULONG, DWORD)`, `MFShutdown(void)`,
     // `MFTEnumEx(GUID, UINT32, const MFT_REGISTER_TYPE_INFO*, const
     // MFT_REGISTER_TYPE_INFO*, IMFActivate***, UINT32*)`,
-    // `MFCreateMediaType(IMFMediaType**)`, all `STDAPI` = stdcall/system);
-    // `Option<IMFActivate>`/`Option<IMFMediaType>` have the layout of a
-    // nullable interface pointer.
+    // `MFCreateMediaType(IMFMediaType**)`, `MFCreateSample(IMFSample**)`,
+    // `MFCreateMemoryBuffer(DWORD, IMFMediaBuffer**)`, all `STDAPI` =
+    // stdcall/system); `Option<IMFActivate>` and the other `Option<I...>`
+    // have the layout of a nullable interface pointer.
     unsafe {
         Ok(Mfplat {
             startup: std::mem::transmute::<unsafe extern "system" fn() -> isize, MfStartupFn>(
@@ -99,6 +159,14 @@ fn load_mfplat() -> Result<Mfplat, ProbeError> {
                 unsafe extern "system" fn() -> isize,
                 MfCreateMediaTypeFn,
             >(create_media_type),
+            create_sample: std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                MfCreateSampleFn,
+            >(create_sample),
+            create_memory_buffer: std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                MfCreateMemoryBufferFn,
+            >(create_memory_buffer),
         })
     }
 }
@@ -166,7 +234,7 @@ impl Drop for Started {
 }
 
 /// The decoder category and input subtype of `codec`.
-fn input_of(codec: OsCodec) -> (GUID, GUID, GUID) {
+pub(crate) fn input_of(codec: OsCodec) -> (GUID, GUID, GUID) {
     match codec {
         OsCodec::H264 => (
             MFT_CATEGORY_VIDEO_DECODER,
@@ -196,7 +264,7 @@ fn input_of(codec: OsCodec) -> (GUID, GUID, GUID) {
     }
 }
 
-fn format_name(subtype: &GUID) -> String {
+pub(crate) fn format_name(subtype: &GUID) -> String {
     let known = [
         (MFVideoFormat_NV12, "NV12"),
         (MFVideoFormat_I420, "I420"),
@@ -221,7 +289,7 @@ fn format_name(subtype: &GUID) -> String {
 
 /// Lists the decoders of `category` for `input` (the array is freed; the
 /// activation objects are returned owned).
-fn enumerate(
+pub(crate) fn enumerate(
     lib: &Mfplat,
     category: GUID,
     input: &MFT_REGISTER_TYPE_INFO,
@@ -260,7 +328,7 @@ fn enumerate(
     Ok(out)
 }
 
-fn friendly_name(activate: &IMFActivate) -> String {
+pub(crate) fn friendly_name(activate: &IMFActivate) -> String {
     let mut name = PWSTR::null();
     let mut len = 0u32;
     // SAFETY: valid out-pointers; on success the string is allocated with

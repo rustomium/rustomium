@@ -9,6 +9,9 @@
 //! - The OS decoder probe: on Windows it starts Media Foundation and
 //!   activates its H.264/AAC/... decoder transforms ([`probe_os_decoder`]);
 //!   elsewhere it reports [`ProbeStage::Unsupported`].
+//! - [`os`]: the OS decoders themselves (milestone M4): H.264/HEVC video
+//!   and AAC audio through Media Foundation on Windows; elsewhere they
+//!   cannot be created (VideoToolbox and FFmpeg come later).
 //!
 //! Later milestones add VideoToolbox and the `dlopen`ed FFmpeg decoders.
 //!
@@ -23,7 +26,10 @@
 pub mod av1;
 #[cfg(windows)]
 mod mf;
+#[cfg(windows)]
+mod mf_dec;
 pub mod opus;
+pub mod os;
 pub mod video;
 pub mod vpx;
 

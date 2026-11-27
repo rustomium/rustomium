@@ -57,13 +57,27 @@ pub(crate) fn set_jit(on: bool) {
     rustomium_renderer::set_jit_enabled(on);
 }
 
+/// The OS media decoders this system has (`rustomium_media::caps`): the
+/// switch that hands the browser's probe to a child process, so renderers
+/// (for `canPlayType` and friends) and media processes never probe Media
+/// Foundation themselves. Waits for the probe [`init`] started (a few tens
+/// of milliseconds at most, once).
+fn os_codecs_switch() -> String {
+    format!(
+        "{}{}",
+        rustomium_media::caps::SWITCH,
+        rustomium_media::caps::os_codecs().to_list()
+    )
+}
+
 /// The launcher for a renderer process, with the switches that depend on
-/// settings made after [`init`].
-fn renderer_launcher(launcher: &OsProcessLauncher) -> std::borrow::Cow<'_, OsProcessLauncher> {
+/// settings made after [`init`] and on the OS codec probe.
+fn renderer_launcher(launcher: &OsProcessLauncher) -> OsProcessLauncher {
+    let l = launcher.clone().arg(os_codecs_switch());
     if JIT_OFF.load(Ordering::Relaxed) {
-        std::borrow::Cow::Owned(launcher.clone().arg(NO_JIT_SWITCH))
+        l.arg(NO_JIT_SWITCH)
     } else {
-        std::borrow::Cow::Borrowed(launcher)
+        l
     }
 }
 
@@ -110,6 +124,13 @@ pub(crate) fn init(
         }
     };
     let _ = MODEL.set(model);
+    // Probe the OS media decoders in the background now; the first child
+    // launch picks the answer up (single-process renderers read it too).
+    let _ = std::thread::Builder::new()
+        .name("rustomium-os-codecs".into())
+        .spawn(|| {
+            rustomium_media::caps::os_codecs();
+        });
 }
 
 fn model() -> &'static Model {
@@ -164,6 +185,7 @@ pub(crate) fn launch_media() -> Result<ChildProcess<ToMedia, FromMedia>, LaunchE
         Model::MultiProcess(launcher) => launcher
             .clone()
             .process_type(MEDIA_PROCESS_TYPE)
+            .arg(os_codecs_switch())
             .launch(ProcessKind::Utility, media_process_main),
     }
 }
@@ -184,7 +206,7 @@ pub(crate) fn spawn_renderer(
             waker,
         ),
         Model::MultiProcess(launcher) => rustomium_renderer::spawn_site_renderer(
-            &*renderer_launcher(launcher),
+            &renderer_launcher(launcher),
             net,
             lock,
             options,
@@ -215,7 +237,7 @@ pub(crate) fn spawn_tab_renderer(
             waker,
         ),
         Model::MultiProcess(launcher) => rustomium_renderer::spawn_site_renderer_with_storage(
-            &*renderer_launcher(launcher),
+            &renderer_launcher(launcher),
             net,
             storage,
             lock,
@@ -291,6 +313,8 @@ pub(crate) fn child_main(args: &[String]) -> Option<ExitCode> {
     if args.iter().any(|a| a == NO_JIT_SWITCH) {
         rustomium_renderer::set_jit_enabled(false);
     }
+    // The browser's OS codec probe (before the sandbox: nothing to load).
+    rustomium_media::caps::set_from_args(args);
     if sandboxed {
         // Layers the kernel does not offer (Landlock, user namespaces) are
         // skipped; the report says which ones are in force.

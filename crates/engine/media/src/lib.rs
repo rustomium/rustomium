@@ -25,6 +25,7 @@
 
 pub mod audio;
 mod av;
+pub mod caps;
 pub mod client;
 pub mod decode;
 pub mod demux;

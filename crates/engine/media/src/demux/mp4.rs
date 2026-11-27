@@ -424,7 +424,11 @@ fn parse_stsd(data: &[u8], t: &mut TrackInfo) -> Result<(), DemuxError> {
         b"av01" => TrackCodec::Video(VideoCodec::Av1),
         b"vp08" => TrackCodec::Video(VideoCodec::Vp8),
         b"vp09" => TrackCodec::Video(VideoCodec::Vp9),
+        b"avc1" | b"avc3" => TrackCodec::Video(VideoCodec::H264),
+        b"hvc1" | b"hev1" => TrackCodec::Video(VideoCodec::Hevc),
         b"Opus" => TrackCodec::Opus,
+        // AAC or MP3, decided by the esds below.
+        b"mp4a" => TrackCodec::Aac,
         b"encv" | b"enca" => TrackCodec::Unsupported("encrypted".into()),
         k => TrackCodec::Unsupported(fourcc(k)),
     };
@@ -443,7 +447,21 @@ fn parse_stsd(data: &[u8], t: &mut TrackInfo) -> Result<(), DemuxError> {
                     b"av1C" if codec == TrackCodec::Video(VideoCodec::Av1) => {
                         t.codec_private = d.to_vec();
                     }
-                    b"vpcC" if codec != TrackCodec::Video(VideoCodec::Av1) => {
+                    b"avcC" if codec == TrackCodec::Video(VideoCodec::H264) => {
+                        // Checked here so a broken record fails the load.
+                        super::avc::NalConfig::parse_avcc(d)?;
+                        t.codec_private = d.to_vec();
+                    }
+                    b"hvcC" if codec == TrackCodec::Video(VideoCodec::Hevc) => {
+                        super::avc::NalConfig::parse_hvcc(d)?;
+                        t.codec_private = d.to_vec();
+                    }
+                    b"vpcC"
+                        if matches!(
+                            codec,
+                            TrackCodec::Video(VideoCodec::Vp8 | VideoCodec::Vp9)
+                        ) =>
+                    {
                         t.codec_private = d.to_vec();
                         if !colr_seen {
                             parse_vpcc_color(d, t)?;
@@ -490,10 +508,57 @@ fn parse_stsd(data: &[u8], t: &mut TrackInfo) -> Result<(), DemuxError> {
             t.sample_rate = if rate > 0 { rate } else { 48_000 };
             t.codec = codec;
         }
+        (TrackCodec::Aac, TrackKind::Audio) => parse_mp4a(entry, t)?,
         (TrackCodec::Unsupported(_), _) => t.codec = codec,
         _ => {
             t.codec =
                 TrackCodec::Unsupported(format!("{} in a track of another type", fourcc(&kind)))
+        }
+    }
+    Ok(())
+}
+
+/// An `mp4a` sample entry: AAC (or MP3) from its `esds`, which may sit in
+/// a QuickTime `wave` box.
+fn parse_mp4a(entry: &[u8], t: &mut TrackInfo) -> Result<(), DemuxError> {
+    let mut e = Bytes::new(entry);
+    e.skip(8)?;
+    let version = e.u16()?;
+    e.skip(6)?; // revision, vendor
+    let channels = u32::from(e.u16()?);
+    e.skip(6)?; // sample size, compression id, packet size
+    let rate = e.u32()? >> 16;
+    e.skip(match version {
+        1 => 16,
+        2 => 36,
+        _ => 0,
+    })?;
+    let esds = match find(e.rest(), b"esds")? {
+        Some(d) => Some(d),
+        None => match find(e.rest(), b"wave")? {
+            Some(wave) => find(wave, b"esds")?,
+            None => None,
+        },
+    };
+    let Some(esds) = esds else {
+        t.codec = TrackCodec::Unsupported("mp4a without esds".into());
+        return Ok(());
+    };
+    t.sample_rate = rate;
+    t.channels = channels;
+    match super::aac::parse_esds(esds)? {
+        super::aac::EsdsCodec::Aac(asc) => {
+            let config = super::aac::AudioSpecificConfig::parse(&asc)?;
+            t.sample_rate = config.output_rate;
+            if let Some(c) = config.channels() {
+                t.channels = c;
+            }
+            t.codec_private = asc;
+            t.codec = TrackCodec::Aac;
+        }
+        super::aac::EsdsCodec::Mp3 => t.codec = TrackCodec::Mp3,
+        super::aac::EsdsCodec::Other(oti) => {
+            t.codec = TrackCodec::Unsupported(format!("mp4a.{oti:02X}"));
         }
     }
     Ok(())

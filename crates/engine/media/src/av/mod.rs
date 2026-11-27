@@ -470,8 +470,9 @@ mod native {
     }
 
     /// Opens `source` with our demuxer and decides whether the A/V
-    /// pipeline plays it.
-    pub(crate) fn open(source: Box<dyn ReadSeek>) -> AvOpen {
+    /// pipeline plays it; without `want_video` (an `<audio>` element) only
+    /// its audio, and only when the audio path cannot (MP4).
+    pub(crate) fn open(source: Box<dyn ReadSeek>, want_video: bool) -> AvOpen {
         let mut head = [0u8; 16];
         let mut source = source;
         // Sniff first: only WebM and MP4 go to our demuxer.
@@ -492,8 +493,26 @@ mod native {
             Err(_) => return AvOpen::NotAv,
         };
         let tracks = demuxer.tracks();
-        if !tracks.iter().any(|t| t.kind == TrackKind::Video) {
-            return AvOpen::NotAv;
+        if !want_video || !tracks.iter().any(|t| t.kind == TrackKind::Video) {
+            // Audio only: symphonia's path, except MP4 (`.m4a`,
+            // `audio/mp4`), whose AAC (OS decoder) and Opus only this
+            // pipeline decodes.
+            let ours = container == Some(Container::Mp4)
+                && pick(tracks, TrackKind::Audio)
+                    .is_some_and(|t| matches!(t.codec, TrackCodec::Aac | TrackCodec::Opus));
+            if !ours {
+                return AvOpen::NotAv;
+            }
+            let Some(audio) = audio_track(tracks, |_| container) else {
+                return AvOpen::Failed(DecodeError::Unsupported(
+                    "AAC needs an OS decoder, and this system has none".into(),
+                ));
+            };
+            return AvOpen::Av(Box::new(Setup {
+                demuxer,
+                video: None,
+                audio: Some(audio),
+            }));
         }
         let Some(vtrack) = pick(tracks, TrackKind::Video) else {
             let names: Vec<String> = tracks
@@ -512,7 +531,7 @@ mod native {
         let TrackCodec::Video(codec) = vtrack.codec else {
             return AvOpen::NotAv;
         };
-        let decoder = match Decoder::new(codec) {
+        let decoder = match Decoder::new(codec, vtrack) {
             Ok(d) => d,
             Err(e) => return AvOpen::Failed(DecodeError::Unsupported(e.to_string())),
         };
@@ -588,7 +607,7 @@ mod native {
                 let TrackCodec::Video(codec) = t.codec else {
                     return AvOpen::NotAv;
                 };
-                match Decoder::new(codec) {
+                match Decoder::new(codec, t) {
                     Ok(d) => Some((VideoTrack::from_info(t), d)),
                     Err(e) => return AvOpen::Failed(DecodeError::Unsupported(e.to_string())),
                 }
@@ -751,9 +770,17 @@ mod native {
             }
             let v = self.v.lock();
             let now = self.cx.clock.now();
+            // Until the first picture is out, read further: a decoder may
+            // hold many frames before its first output (reordering, frame
+            // threads), and nothing plays without that picture.
+            let limit = if v.presented {
+                VIDEO_AHEAD
+            } else {
+                4.0 * VIDEO_AHEAD
+            };
             let video_wants = v.bytes < VIDEO_MAX_BYTES
                 && v.items.len() < VIDEO_MAX_PACKETS
-                && v.ahead(&now, self.duration.unwrap_or(VIDEO_AHEAD)) < VIDEO_AHEAD;
+                && v.ahead(&now, self.duration.unwrap_or(VIDEO_AHEAD)) < limit;
             audio_wants || video_wants
         }
 
