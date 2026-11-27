@@ -189,7 +189,8 @@ struct Ancestor {
     /// A block-level box (or atomic inline): a containing block for
     /// in-flow content.
     block: bool,
-    /// A box stuck to the document scroller.
+    /// A box stuck to the document scroller (or a fixed box placed in the
+    /// viewport).
     stuck_to_document: bool,
 }
 
@@ -233,7 +234,7 @@ fn apply_one(root: &mut FragmentList, path: &[usize], scroll: Point, viewport: S
     let mut ancestors: Vec<Ancestor> = Vec::new();
     let mut origin = Point::ZERO;
     let mut list = root;
-    for &i in init {
+    for (depth, &i) in init.iter().enumerate() {
         let Some(f) = list.get_mut(i) else {
             return false;
         };
@@ -245,7 +246,10 @@ fn apply_one(root: &mut FragmentList, path: &[usize], scroll: Point, viewport: S
                 scrollport: is_scroll_container(b).then(|| padding_box.deflate(b.padding)),
                 table: is_table_box(b),
                 block: b.kind != BoxFragmentKind::Inline,
-                stuck_to_document: b.sticky.as_ref().is_some_and(|s| s.view.is_some()),
+                // Fixed boxes placed in the viewport move with the
+                // document scroll offset too (by all of it).
+                stuck_to_document: b.sticky.as_ref().is_some_and(|s| s.view.is_some())
+                    || (depth == 0 && crate::fixed::is_viewport_fixed(f)),
             });
         }
         origin = abs.origin();

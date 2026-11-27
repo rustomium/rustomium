@@ -131,12 +131,8 @@ fn rect_f(r: Rect) -> RectF {
 
 impl Observed {
     /// A rectangle of this document in its viewport coordinates.
-    fn client(&self, r: Rect, fixed: bool) -> Rect {
-        if fixed {
-            r
-        } else {
-            r.translate(-self.scroll.0, -self.scroll.1)
-        }
+    fn client(&self, r: Rect) -> Rect {
+        r.translate(-self.scroll.0, -self.scroll.1)
     }
 
     /// Clips `rect` (viewport coordinates) by the overflow clips of `b`'s
@@ -153,7 +149,7 @@ impl Observed {
                 break;
             }
             if let Some(c) = a.clip {
-                let mut c = self.client(c, a.fixed);
+                let mut c = self.client(c);
                 if a.scroll_container {
                     c = grow(c, scroll_margin);
                 }
@@ -184,7 +180,7 @@ impl Observed {
         // `boxes` holds nodes of this document only (targets and frame
         // elements); the frames' nodes are in their own `Observed`.
         if let Some(b) = self.boxes.get(&target) {
-            let r = self.client(b.border_box, b.fixed);
+            let r = self.client(b.border_box);
             return Some((r, self.clip_chain(b, r, None, scroll_margin), (0.0, 0.0)));
         }
         for (frame, child) in &self.frames {
@@ -194,7 +190,7 @@ impl Observed {
             let Some(fb) = self.boxes.get(frame) else {
                 return Some((r, None, off));
             };
-            let content = self.client(fb.content_box, fb.fixed);
+            let content = self.client(fb.content_box);
             let viewport = Rect::new(0.0, 0.0, child.viewport.0, child.viewport.1);
             let clipped = clipped
                 .and_then(|c| inclusive(c, viewport))
@@ -291,7 +287,7 @@ impl Engine {
                         let t_obs = all.of_document(target_doc);
                         if let Some(b) = t_obs.and_then(|to| to.boxes.get(&t).map(|b| (to, b))) {
                             let (to, b) = b;
-                            let r = to.client(b.border_box, b.fixed);
+                            let r = to.client(b.border_box);
                             g.target = rect_f(r);
                             rendered = true;
                             if target_doc == d {
@@ -313,14 +309,14 @@ impl Engine {
                             } else {
                                 rb.border_box
                             };
-                            grow(o.client(r, rb.fixed), &query.root_margin)
+                            grow(o.client(r), &query.root_margin)
                         });
                         g.root_bounds = Some(rect_f(root.unwrap_or_default()));
                         let t_obs = all.of_document(target_doc);
                         if let Some((to, b)) =
                             t_obs.and_then(|to| to.boxes.get(&t).map(|b| (to, b)))
                         {
-                            let r = to.client(b.border_box, b.fixed);
+                            let r = to.client(b.border_box);
                             g.target = rect_f(r);
                             rendered = true;
                             let in_chain = b.ancestors.iter().any(|a| a.node == Some(e));

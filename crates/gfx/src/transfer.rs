@@ -116,6 +116,7 @@ pub enum WireItem {
     PushTransform(Affine),
     PushScrollOffset(Vec2),
     PushSticky(Box<StickyConstraint>),
+    PushFixed(Vec2),
     Pop,
     List(Vec<WireItem>),
 }
@@ -451,6 +452,7 @@ impl ListEncoder {
                     DisplayItem::PushTransform(t) => WireItem::PushTransform(*t),
                     DisplayItem::PushScrollOffset(v) => WireItem::PushScrollOffset(*v),
                     DisplayItem::PushSticky(c) => WireItem::PushSticky(c.clone()),
+                    DisplayItem::PushFixed(v) => WireItem::PushFixed(*v),
                     DisplayItem::Pop => WireItem::Pop,
                     DisplayItem::List(inner) => WireItem::List(self.items(inner, out)),
                 })
@@ -970,6 +972,7 @@ impl ListDecoder {
             WireItem::PushTransform(t) => DisplayItem::PushTransform(t),
             WireItem::PushScrollOffset(v) => DisplayItem::PushScrollOffset(v),
             WireItem::PushSticky(c) => DisplayItem::PushSticky(c),
+            WireItem::PushFixed(v) => DisplayItem::PushFixed(v),
             WireItem::Pop => DisplayItem::Pop,
             WireItem::List(_) => return Err(TransferError::new("misplaced list")),
         })

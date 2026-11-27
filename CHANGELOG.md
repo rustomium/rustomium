@@ -120,6 +120,19 @@ libraries have their own changelogs and versions.
 
 ### Fixed
 
+- **`position: fixed` boxes stay put while the page scrolls.** Fixed headers, footers,
+  chat buttons, cookie banners and modal dialogs scrolled away with the content, and
+  clicks on them missed once the page was scrolled: the browser scrolls the page by
+  moving its picture, and nothing held fixed boxes in place. The renderer now moves
+  fixed boxes to the scroll position in the laid-out tree (hit testing,
+  `getBoundingClientRect()`, `elementFromPoint()` and IntersectionObserver see them
+  where they are on screen; `offsetTop` stays viewport-relative), and the display list
+  marks them so the browser keeps them in place in every frame while it scrolls, nested
+  correctly with sticky boxes and in frames (fixed to the frame's viewport). Fixed boxes
+  inside a transformed, filtered or `contain: paint` ancestor scroll with it, as
+  specified, and fixed boxes no longer make the page longer. `background-attachment:
+  fixed` backgrounds stay in place too (they were positioned against the top of the
+  page).
 - **reCAPTCHA image challenges work.** Clicking a tile closed the challenge: the
   bubble holds a full-viewport `position: fixed` click catcher and, later with the same
   `z-index`, the challenge iframe, and absolutely positioned boxes were painted and hit

@@ -12,6 +12,14 @@
 //! difference between the box's offset at that scroll position and the one
 //! it was painted with. So sticky boxes follow every scroll frame, as in
 //! Chrome, where they are layers with sticky position constraints.
+//!
+//! `position: fixed` boxes placed in the viewport work the same way, with a
+//! constraint that always holds: they paint inside a
+//! [`DisplayItem::PushFixed`](crate::DisplayItem::PushFixed) group carrying
+//! the scroll offset they were painted at, translated by the scroll since
+//! then ([`fixed_delta`]), so they stay in place in the viewport.
+//! Translations nest: a group moves by what it needs less what the
+//! enclosing sticky and fixed groups (of the same scroll offset) moved.
 
 use serde::{Deserialize, Serialize};
 
@@ -76,6 +84,22 @@ impl StickyConstraint {
             [top, right, bottom, left],
         );
         Vec2::new(dx, dy)
+    }
+}
+
+/// The translation of a fixed group painted at document scroll offset
+/// `painted` when the document is scrolled to `scroll` and the enclosing
+/// sticky and fixed groups moved by `outer`: it must have moved by the
+/// scroll since it was painted in all.
+pub fn fixed_delta(scroll: Vec2, painted: Vec2, outer: Vec2) -> Vec2 {
+    let d = Vec2::new(
+        scroll.x - painted.x - outer.x,
+        scroll.y - painted.y - outer.y,
+    );
+    if d.x.is_finite() && d.y.is_finite() {
+        d
+    } else {
+        Vec2::new(0.0, 0.0)
     }
 }
 
@@ -178,6 +202,28 @@ mod tests {
         assert_eq!(
             sticky_offset(rect, (0.0, 0.0, 800.0, 2000.0), PORT, insets),
             (0.0, 50.0)
+        );
+    }
+
+    #[test]
+    fn fixed_groups_cancel_the_scroll_since_painted() {
+        let v = Vec2::new;
+        assert_eq!(
+            fixed_delta(v(0.0, 300.0), v(0.0, 100.0), v(0.0, 0.0)),
+            v(0.0, 200.0)
+        );
+        assert_eq!(
+            fixed_delta(v(0.0, 0.0), v(0.0, 100.0), v(0.0, 0.0)),
+            v(0.0, -100.0)
+        );
+        // Inside a sticky group that moved by 50: the rest.
+        assert_eq!(
+            fixed_delta(v(0.0, 300.0), v(0.0, 100.0), v(0.0, 50.0)),
+            v(0.0, 150.0)
+        );
+        assert_eq!(
+            fixed_delta(v(f32::NAN, 1.0), v(0.0, 0.0), v(0.0, 0.0)),
+            v(0.0, 0.0)
         );
     }
 

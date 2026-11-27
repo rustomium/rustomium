@@ -90,6 +90,11 @@ fn images() -> Images {
 }
 
 fn paint(html: &str, width: u32, height: u32) -> DisplayList {
+    paint_at(html, width, height, 0.0)
+}
+
+/// [`paint`] for the document scrolled to `scroll_y`.
+fn paint_at(html: &str, width: u32, height: u32, scroll_y: f32) -> DisplayList {
     let (dom, doc) = Dom::parse_html(html, Default::default());
     let device = Device {
         viewport_width: width as f32,
@@ -111,13 +116,14 @@ fn paint(html: &str, width: u32, height: u32) -> DisplayList {
     }
     let styles = stylist.resolve(&dom, doc, &device);
     let mut fonts = FontContext::bundled_only();
-    let tree = layout(
+    let mut tree = layout(
         &dom,
         doc,
         &styles,
         &mut fonts,
         Size::new(width as f32, height as f32),
     );
+    rustomium_layout::apply_fixed_offsets(&mut tree, rustomium_layout::Point::new(0.0, scroll_y));
     let provider = images();
     let list = rustomium_paint::paint_with_options(
         &tree,
@@ -269,4 +275,46 @@ fn unloaded_images_paint_only_the_colour() {
         40,
     );
     assert_eq!(img.pixel(18, 18), [0, 255, 0, 255]);
+}
+
+/// Draws a page's list as the browser's compositor does at document scroll
+/// offset `y`.
+fn composite(page: DisplayList, width: u32, height: u32, y: f32) -> RgbaImage {
+    let mut ui = DisplayList::new();
+    ui.push_transform(rustomium_gfx::Affine::translate(0.0, -y));
+    ui.push_scroll_offset(rustomium_gfx::Vec2::new(0.0, y));
+    ui.push_list(std::sync::Arc::new(page));
+    ui.pop();
+    ui.pop();
+    CpuRenderer::deterministic().render(&ui, width, height, 1.0, Color::WHITE)
+}
+
+#[test]
+fn fixed_backgrounds_stay_in_the_viewport() {
+    // A viewport-sized gradient (red at the top, blue at the bottom) fixed
+    // on a tall box and on the canvas, painted unscrolled: scrolled by the
+    // compositor, each viewport row keeps its colour, as when painted
+    // after scrolling.
+    for css in [
+        "body { margin: 0 } #b { height: 2000px; margin-top: 50px; background: linear-gradient(red, blue) fixed }",
+        "html { background: linear-gradient(red, blue) fixed } body { margin: 0; height: 2000px }",
+    ] {
+        let html = page(css, "<div id=b></div>");
+        let painted = paint(&html, 100, 100);
+        for y in [0.0, 30.0, 700.0] {
+            let img = composite(painted.clone(), 100, 100, y);
+            let repainted = composite(paint_at(&html, 100, 100, y), 100, 100, y);
+            let diff = img.compare(&repainted, 0).expect("same size");
+            assert_eq!(diff.differing_pixels, 0, "{css} at {y}");
+            if y >= 50.0 {
+                let top = img.pixel(50, 2);
+                let bottom = img.pixel(50, 97);
+                assert!(top[0] > 200 && top[2] < 50, "{css} at {y}: {top:?}");
+                assert!(
+                    bottom[2] > 200 && bottom[0] < 50,
+                    "{css} at {y}: {bottom:?}"
+                );
+            }
+        }
+    }
 }

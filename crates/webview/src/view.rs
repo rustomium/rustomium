@@ -752,6 +752,8 @@ impl WebView {
             FromRenderer::Trace(_) => {}
             // Nor do they run DevTools sessions.
             FromRenderer::DevTools(_) => {}
+            // Nor show site icons.
+            FromRenderer::Favicon(_) => {}
             FromRenderer::Console { level, message } => {
                 let level = match level.as_str() {
                     "error" => ConsoleLevel::Error,

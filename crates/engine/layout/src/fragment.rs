@@ -452,6 +452,10 @@ pub struct FragmentTree {
     /// `::backdrop` boxes) are children of the root box and paint above
     /// everything else, in this order.
     pub top_layer: Vec<NodeId>,
+    /// The document scroll offset the fixed boxes placed in the viewport
+    /// were moved to (see [`crate::apply_fixed_offsets`]); zero after
+    /// layout.
+    pub fixed_scroll: Point,
 }
 
 /// The top border of a `fieldset` with a rendered legend (offsets relative
