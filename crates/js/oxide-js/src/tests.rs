@@ -949,3 +949,44 @@ fn allocation_fast_paths_keep_semantics() {
         ["String.prototype.charAt called on null or undefined"]
     );
 }
+
+#[test]
+fn not_callable_errors_name_the_callee() {
+    // V8's messages: the callee's source text (cnn.com: "window.turner_getGuid
+    // is not a function", where the message used to be "not a function").
+    let out = run(r#"
+        const m = (f) => { try { f(); } catch (e) { print(e instanceof TypeError, e.message); } };
+        var window = globalThis, o = { a: { b: 1 }, f() { return {}; } };
+        m(() => window.turner_getGuid());
+        m(() => o.a.b(1, (2)));
+        m(() => o?.a.b());
+        m(() => o.a.c?.());
+        m(() => o["a"].b());
+        m(() => { var x = 1; x(); });
+        m(() => [o.a.b(...[1])]);
+        m(() => new o.a(1));
+        m(() => new o.f);
+        m(() => o.f().g());
+        m(() => (0, o.a)());
+        m(() => [1].map(5));
+        m(() => { for (const x of 5) {} });
+    "#);
+    assert_eq!(
+        out,
+        [
+            "true window.turner_getGuid is not a function",
+            "true o.a.b is not a function",
+            "true o?.a.b is not a function",
+            "true o[\"a\"].b is not a function",
+            "true x is not a function",
+            "true o.a.b is not a function",
+            "true o.a is not a constructor",
+            "true o.f is not a constructor",
+            "true not a function",
+            "true not a function",
+            "true Array.prototype.map: callback is not a function",
+            "true 5 is not iterable",
+        ],
+        "{out:#?}"
+    );
+}

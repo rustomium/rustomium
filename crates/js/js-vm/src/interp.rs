@@ -1799,6 +1799,9 @@ impl Vm {
             return Ok(true);
         }
         let c = self.stack[rb + callee as usize].clone();
+        if !self.is_callable(&c) {
+            return Err(self.not_callable_error(false));
+        }
         let t = self.stack[rb + this as usize].clone();
         let a = self.regs_to_vec(rb + args as usize, argc as usize);
         let r = self.call(&c, t, &a);
@@ -1807,8 +1810,26 @@ impl Vm {
         Ok(false)
     }
 
+    /// The TypeError of a call (`construct`: a `new`) at the active
+    /// instruction of the top frame whose callee is not callable, named
+    /// after the callee's source text as V8 does (`a.b is not a function`).
+    fn not_callable_error(&mut self, construct: bool) -> Throw {
+        let what = if construct { "constructor" } else { "function" };
+        let text = self.frames.last().and_then(|fr| {
+            let at = fr.code.position_at(fr.pc.saturating_sub(1));
+            crate::stack::callee_text(&fr.code.source, at as usize, construct)
+        });
+        match text {
+            Some(t) => self.type_error(&format!("{t} is not a {what}")),
+            None => self.type_error(&format!("not a {what}")),
+        }
+    }
+
     /// Calls `callee` with arguments `args`, inline when possible.
     fn call_value(&mut self, callee: Value, this: Value, args: &[Value]) -> JsResult<Flow> {
+        if !self.is_callable(&callee) {
+            return Err(self.not_callable_error(false));
+        }
         if let Value::Object(o) = &callee
             && let ObjectKind::Function(fd) = &self.obj(*o).kind
             && runs_inline(&fd.code)
@@ -1839,7 +1860,7 @@ impl Vm {
             return Ok(Flow::Call);
         }
         if !self.is_constructor(&callee) {
-            return Err(self.type_error("not a constructor"));
+            return Err(self.not_callable_error(true));
         }
         let v = match args {
             ArgSrc::Slice(a) => self.construct(&callee, a, None),
