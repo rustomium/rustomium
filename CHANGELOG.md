@@ -43,6 +43,16 @@ libraries have their own changelogs and versions.
 
 ### Fixed
 
+- **reCAPTCHA image challenges work.** Clicking a tile closed the challenge: the
+  bubble holds a full-viewport `position: fixed` click catcher and, later with the same
+  `z-index`, the challenge iframe, and absolutely positioned boxes were painted and hit
+  in the stacking context of their containing block (the viewport) instead of their
+  parent's, so the catcher was on top. They now paint and hit in tree order in their
+  parent's stacking context. Frame documents also load their own CSS images (the
+  challenge's reload, audio and info buttons, the check mark and the logo were missing)
+  and run their CSS transitions (selected tiles never shrank), and a cross-origin
+  window exposes its child frames by name (`parent.frames[name]`, which the challenge
+  uses to find the checkbox frame on sites other than google.com).
 - **Pages load in parallel again with a filled disk cache.** Every write to the HTTP
   cache (`<profile>/Cache/http_cache.sqlite`) summed the stored sizes with a table
   scan, and `size` sits after the body blob, so SQLite walked every body's overflow

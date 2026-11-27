@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>iframe background</title>
+<style>
+html, body { margin: 0; background: white; }
+iframe { position: absolute; left: 0; top: 0; width: 80px; height: 80px; border: 0; }
+#top { position: absolute; left: 100px; top: 0; width: 64px; height: 64px; background: url(logo.png); }
+</style>
+</head>
+<body>
+<iframe src="iframe-background-child.html"></iframe>
+<div id="top"></div>
+</body>
+</html>

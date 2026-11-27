@@ -69,8 +69,8 @@ fn describe(dom: &Dom, n: NodeId) -> String {
     }
 }
 
-/// What a frame tick did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a frame tick did (ordered by how much it did).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Tick {
     /// Nothing changed.
     Idle,
@@ -81,9 +81,21 @@ pub(crate) enum Tick {
 }
 
 impl Engine {
-    /// Advances the timeline to `now` (ms on the page clock) and updates
-    /// styles and fragments for the next paint.
+    /// Advances the timelines of this document and of its frame documents
+    /// (nested at any depth; each frame engine has its own) to `now` (ms
+    /// on the page clock) and updates styles and fragments for the next
+    /// paint (frames paint with their parent).
     pub(crate) fn tick_animations(&mut self, dom: &Dom, document: NodeId, now: f64) -> Tick {
+        let mut tick = self.tick_own_animations(dom, document, now);
+        for child in self.children.values_mut() {
+            if dom.contains(child.document) {
+                tick = tick.max(child.engine.tick_animations(dom, child.document, now));
+            }
+        }
+        tick
+    }
+
+    fn tick_own_animations(&mut self, dom: &Dom, document: NodeId, now: f64) -> Tick {
         let mut span = trace::span(Category::Style, "Animation tick");
         let update = {
             let mut tl = self.timeline.borrow_mut();
@@ -196,14 +208,24 @@ impl Engine {
         *old = new;
     }
 
-    /// When the timeline needs the next frame (ms on the page clock).
+    /// When the timelines of this document and its frame documents need
+    /// the next frame (ms on the page clock).
     pub(crate) fn animation_deadline(&self) -> Option<f64> {
-        self.timeline.borrow().next_frame_time()
+        let own = self.timeline.borrow().next_frame_time();
+        self.children
+            .values()
+            .filter_map(|c| c.engine.animation_deadline())
+            .chain(own)
+            .reduce(f64::min)
     }
 
-    /// Takes the animation events to dispatch.
+    /// Takes the animation events to dispatch (frame documents' too).
     pub(crate) fn take_animation_events(&self) -> Vec<AnimationEvent> {
-        self.timeline.borrow_mut().take_events()
+        let mut events = self.timeline.borrow_mut().take_events();
+        for child in self.children.values() {
+            events.extend(child.engine.take_animation_events());
+        }
+        events
     }
 }
 

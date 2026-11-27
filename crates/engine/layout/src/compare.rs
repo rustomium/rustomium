@@ -124,6 +124,8 @@ fn box_difference(
             || a.is_flex_item != b.is_flex_item
             || a.is_grid_item != b.is_grid_item
             || a.borders_collapsed != b.borders_collapsed
+            || a.in_slot != b.in_slot
+            || a.abspos_slots != b.abspos_slots
         {
             return Some(at(path, "box kind or flags"));
         }

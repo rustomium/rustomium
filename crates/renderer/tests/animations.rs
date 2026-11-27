@@ -157,6 +157,22 @@ fn short_animation_fires_events_then_draws_no_frames() {
 }
 
 #[test]
+fn transitions_run_in_frame_documents() {
+    let r = renderer();
+    let url = file_url(&pages().join("iframe-transition.html"));
+    let mut out = load_blocking(&r, NavigationId(1), &url, VIEWPORT, Duration::from_secs(60));
+    assert!(out.complete);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !out.title.starts_with("transitionend") && Instant::now() < deadline {
+        if let Ok(Some(FromRenderer::Title(t))) = r.recv_timeout(Duration::from_millis(100)) {
+            out.title = t;
+        }
+    }
+    assert_eq!(out.title, "transitionend transform scale(0.8, 0.8)");
+    let _ = r.shutdown();
+}
+
+#[test]
 fn container_queries_resolve_after_layout() {
     let r = renderer();
     let url = file_url(&pages().join("container-queries.html"));

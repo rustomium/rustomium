@@ -2142,6 +2142,9 @@ pub(crate) fn layout_grid(
                 static_pos: Point::new(content_x, content_y),
                 fixed,
                 static_align: Some(static_align(&style, &ast, content_w, content_h)),
+                slot: None,
+                in_slot: false,
+                crossed_clip: false,
             });
         }
     }

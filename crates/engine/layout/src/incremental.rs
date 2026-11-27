@@ -260,6 +260,8 @@ impl<'p> PassState<'p> {
                 let n = *self.old_to_new.get(p.box_id.index())?;
                 (n != NONE).then(|| PendingAbs {
                     box_id: BoxId::from_index(n as usize),
+                    // Claimed already (the old box ids are stale anyway).
+                    slot: None,
                     ..*p
                 })
             })

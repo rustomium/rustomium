@@ -634,6 +634,59 @@ fn hit_testing_follows_painting_order() {
 }
 
 #[test]
+fn hit_testing_keeps_fixed_boxes_in_their_stacking_context() {
+    // The shape of reCAPTCHA's challenge bubble: a `z-index` container holds
+    // a full-viewport `position: fixed` click catcher and, later in tree
+    // order with the same `z-index`, the wrapper of the challenge iframe.
+    // The catcher belongs to the container's stacking context, so the
+    // wrapper (later, same z-index) is on top of it.
+    let d = run(
+        r#"<div id=page style="height: 600px"></div>
+           <div id=bubble style="position: absolute; left: 100px; top: 100px; width: 400px; z-index: 2000000000; opacity: 1">
+             <div id=catcher style="width: 100%; height: 100%; position: fixed; top: 0; left: 0; z-index: 2000000000; opacity: 0.05"></div>
+             <div id=wrap style="position: relative; z-index: 2000000000">
+               <div id=frame style="width: 400px; height: 300px"></div>
+             </div>
+           </div>"#,
+        RESET,
+    );
+    let at = |x: f32, y: f32| d.tree.hit_test(Point::new(x, y)).map(|h| h.node);
+    assert_eq!(at(200.0, 200.0), Some(d.node("frame")));
+    assert_eq!(at(50.0, 50.0), Some(d.node("catcher")));
+}
+
+#[test]
+fn hit_testing_orders_absolute_boxes_by_tree_position() {
+    // `#a`'s fragment is a child of its containing block (after `#b`'s),
+    // but `#b` comes later in tree order and is painted above it.
+    let d = run(
+        r#"<div style="position: relative; height: 200px">
+             <div><div id=a style="position: absolute; left: 0; top: 0; width: 100px; height: 100px"></div></div>
+             <div id=b style="position: relative; height: 50px"></div>
+           </div>"#,
+        RESET,
+    );
+    let at = |x: f32, y: f32| d.tree.hit_test(Point::new(x, y)).map(|h| h.node);
+    assert_eq!(at(10.0, 10.0), Some(d.node("b")));
+    assert_eq!(at(10.0, 80.0), Some(d.node("a")));
+}
+
+#[test]
+fn hit_testing_does_not_clip_fixed_boxes_by_their_parent() {
+    // A fixed box inside a clipping stacking context that is not its
+    // containing block is not clipped by it.
+    let d = run(
+        r#"<div id=clip style="overflow: hidden; height: 50px; opacity: 0.5">
+             <div id=f style="position: fixed; left: 0; top: 0; width: 200px; height: 200px"></div>
+           </div>"#,
+        RESET,
+    );
+    let at = |x: f32, y: f32| d.tree.hit_test(Point::new(x, y)).map(|h| h.node);
+    assert_eq!(at(10.0, 10.0), Some(d.node("f")));
+    assert_eq!(at(10.0, 100.0), Some(d.node("f")));
+}
+
+#[test]
 fn display_none_contents_and_lists() {
     let d = run(
         r#"<div id=n style="display:none">x</div><div style="display: contents"><p id=p>in contents</p></div>

@@ -1079,6 +1079,37 @@ fn n_child(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     })
 }
 
+/// `N.childNamed(win, name)`: the child window whose frame element is
+/// named `name` (wrapped), or `undefined`. Cross-origin windows expose
+/// their children by name (HTML, the WindowProxy's \[\[GetOwnProperty\]\]:
+/// "document-tree child navigable target name property set").
+fn n_child_named(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(g) = global_arg(vm, &c.arg(0)) else {
+        return Ok(Value::Undefined);
+    };
+    let name = vm.to_string(&c.arg(1))?.to_rust_string();
+    if name.is_empty() {
+        return Ok(Value::Undefined);
+    }
+    let env = env(vm);
+    let child = env
+        .windows
+        .borrow()
+        .iter()
+        .filter(|w| w.parent == Some(g))
+        .find(|w| {
+            w.frame.is_some_and(|f| {
+                let dom = env.dom.borrow();
+                dom.contains(f) && dom.get_attribute(f, "name") == Some(name.as_str())
+            })
+        })
+        .map(|w| w.global);
+    Ok(match child {
+        Some(w) => Value::Object(window_value(vm, w)),
+        None => Value::Undefined,
+    })
+}
+
 /// `N.count(win)`: number of child windows.
 fn n_count(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let Some(g) = global_arg(vm, &c.arg(0)) else {
@@ -1288,6 +1319,7 @@ fn incumbent_window(vm: &Vm) -> Option<WindowInfo> {
 const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("registerRealmHook", 2, n_register_realm_hook),
     ("child", 2, n_child),
+    ("childNamed", 2, n_child_named),
     ("count", 1, n_count),
     ("parent", 1, n_parent),
     ("top", 1, n_top),

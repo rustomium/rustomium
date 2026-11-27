@@ -752,6 +752,8 @@ struct InlineLayout<'p> {
     floats: Vec<Option<BoxFragment>>,
     item_cursor: usize,
     open: Vec<BoxId>,
+    /// The block container.
+    id: BoxId,
     out: Vec<Fragment>,
     pending: Vec<PendingAbs>,
     last_baseline: Option<f32>,
@@ -882,6 +884,7 @@ pub(crate) fn layout_inline_content(
     }
 
     let mut st = InlineLayout {
+        id,
         prep: &prep,
         container: container.clone(),
         content_x,
@@ -1068,6 +1071,15 @@ pub(crate) fn layout_inline_content(
     }
     if let Some(b) = st.last_baseline {
         *baseline = Some(b);
+    }
+    // Slots of the abspos children are indices into `out`.
+    let base = u32::try_from(out.len()).unwrap_or(u32::MAX);
+    for p in &mut st.pending {
+        if let Some((parent, index)) = &mut p.slot
+            && *parent == id
+        {
+            *index = index.saturating_add(base);
+        }
     }
     out.append(&mut st.out);
     pending.append(&mut st.pending);
@@ -1336,6 +1348,10 @@ fn emit_line(
                 static_pos: Point::new(st.content_x + x, y),
                 fixed: tree.get(b).style.position == rustomium_style::computed::Position::Fixed,
                 static_align: None,
+                // Before the line (approximately where it is in tree order).
+                slot: Some((st.id, u32::try_from(st.out.len()).unwrap_or(u32::MAX))),
+                in_slot: false,
+                crossed_clip: false,
             });
         }
         return 0.0;
@@ -1799,6 +1815,8 @@ fn build_fragments(
                 collapsed_borders: None,
                 scroll_offset: Point::ZERO,
                 sticky: None,
+                abspos_slots: None,
+                in_slot: false,
             }));
         }
         NodeKind::Text { item, piece, range } => {
@@ -1911,6 +1929,10 @@ fn build_fragments(
                 fixed: tree.get(*box_id).style.position
                     == rustomium_style::computed::Position::Fixed,
                 static_align: None,
+                // Before the line (approximately where it is in tree order).
+                slot: Some((st.id, u32::try_from(st.out.len()).unwrap_or(u32::MAX))),
+                in_slot: false,
+                crossed_clip: false,
             });
         }
     }

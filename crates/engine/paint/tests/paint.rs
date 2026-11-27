@@ -78,6 +78,40 @@ fn stacking_order_follows_appendix_e() {
 }
 
 #[test]
+fn absolutely_positioned_boxes_paint_in_their_parents_stacking_context() {
+    // reCAPTCHA's challenge bubble: a fixed click catcher (red) and, later
+    // with the same z-index, the challenge (blue), both inside a `z-index`
+    // container. The catcher paints inside the container, below the
+    // challenge, though its fragment is a child of the viewport.
+    let l = list(
+        r#"<div style="position: absolute; left: 20px; top: 20px; width: 100px; z-index: 9">
+             <div style="position: fixed; left: 0; top: 0; width: 100%; height: 100%; z-index: 9; background: red"></div>
+             <div style="position: relative; z-index: 9; background: blue; height: 50px"></div>
+           </div>"#,
+        "body { margin: 0 }",
+    );
+    let red = fill_index(&l, RED).expect("catcher");
+    let blue = fill_index(&l, BLUE).expect("challenge");
+    assert!(red < blue, "{red} {blue}");
+    let img = CpuRenderer::deterministic().render(&l, 400, 300, 1.0, Color::WHITE);
+    assert_eq!(img.pixel(30, 30), [0, 0, 255, 255]);
+    assert_eq!(img.pixel(5, 5), [255, 0, 0, 255]);
+    // In tree order too without stacking contexts: the later relative box
+    // paints above the absolutely positioned box hoisted to the containing
+    // block.
+    let l = list(
+        r#"<div style="position: relative; height: 100px">
+             <div><div style="position: absolute; left: 0; top: 0; width: 50px; height: 50px; background: red"></div></div>
+             <div style="position: relative; height: 20px; background: blue"></div>
+           </div>"#,
+        "body { margin: 0 }",
+    );
+    let red = fill_index(&l, RED).expect("absolute");
+    let blue = fill_index(&l, BLUE).expect("relative");
+    assert!(red < blue, "{red} {blue}");
+}
+
+#[test]
 fn floats_paint_after_blocks_and_positioned_last() {
     let l = list(
         r#"<div style="position: relative; background: blue; width: 10px; height: 10px"></div>

@@ -1431,7 +1431,7 @@ impl Document {
     /// Starts fetches for the CSS images used by the last layout (see
     /// [`crate::css_images`]).
     pub(crate) fn discover_css_images(&mut self) -> Vec<ResourceRequest> {
-        let wanted = std::mem::take(&mut self.engine.borrow_mut().wanted_css_images);
+        let wanted = self.engine.borrow_mut().take_wanted_css_images();
         if wanted.is_empty() {
             return Vec::new();
         }
@@ -1457,7 +1457,7 @@ impl Document {
         self.css = css;
         for (url, key) in found.shared {
             if let Some(image) = self.decoded.get(&key).cloned() {
-                self.engine.borrow_mut().css_images.insert(url, image);
+                self.engine.borrow_mut().insert_css_image(url, image);
                 self.dirty = true;
             }
         }
@@ -1589,7 +1589,7 @@ impl Document {
             Payload::Image(image, _, _) if self.css.owns(key) => {
                 let mut engine = self.engine.borrow_mut();
                 for url in self.css.targets(key) {
-                    engine.css_images.insert(url.clone(), image.clone());
+                    engine.insert_css_image(url.clone(), image.clone());
                 }
                 drop(engine);
                 self.decoded.insert(key, image);

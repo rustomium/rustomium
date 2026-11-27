@@ -355,6 +355,9 @@
             const c = N.child(win, Number(k));
             if (c !== undefined) return c;
           }
+          // Child frames by name are visible across origins.
+          const named = N.childNamed(win, k);
+          if (named !== undefined) return named;
         }
         if (SAFE_SYMBOLS.includes(k)) return undefined;
         throw blocked(k);
@@ -368,12 +371,17 @@
       },
       has(t, k) {
         if (typeof k === 'string' && (k in getters || k in fns)) return true;
+        if (typeof k === 'string' && N.childNamed(win, k) !== undefined) return true;
         throw blocked(k);
       },
       ownKeys() { return Object.keys(getters).concat(Object.keys(fns)); },
       getOwnPropertyDescriptor(t, k) {
         if (typeof k === 'string' && k in getters) return { get: getters[k], set: undefined, enumerable: false, configurable: true };
         if (typeof k === 'string' && k in fns) return { value: fns[k], writable: false, enumerable: false, configurable: true };
+        if (typeof k === 'string') {
+          const named = N.childNamed(win, k);
+          if (named !== undefined) return { value: named, writable: false, enumerable: false, configurable: true };
+        }
         throw blocked(k);
       },
       defineProperty(t, k) { throw blocked(k); },
