@@ -203,7 +203,32 @@ libraries have their own changelogs and versions.
   (as Chrome on fast connections), checked after each frame and as the page scrolls;
   until then it is not requested.
 
+### Changed
+
+- **Restyles touch less of the page** (cnn.com spent more than half of its first ten
+  seconds restyling its 4000 elements). A transition or animation that starts or ends
+  restyles its own element instead of the whole document; a stylesheet change that adds
+  `@keyframes` (as styled-components does, one rule at a time) restyles the elements
+  animated with them, a loaded `@import` the elements its rules match, an `@font-face`
+  nothing, and sheets of up to 4096 changed rules stay incremental (they were limited to
+  256); an element inserted where no `+` / `~` selector can match it no longer restyles
+  all its later siblings with their subtrees (a script appended to `<head>` restyled the
+  whole body on pages with `:empty` in a sibling selector); `:has()` compounds are only
+  tried on the elements whose ID, classes or type they need. On cnn.com the first 15 s
+  restyle in full 3 to 5 times instead of 17 to 18, restyling takes 4.5 s instead of
+  6.7 s, tasks longer than 200 ms add up to 3 s instead of 7.5 s and the `load` event
+  comes at 2.6 s instead of 3.3 s; on ansa.it restyling takes 1.2 s instead of 1.8 s.
+
 ### Fixed
+
+- **cnn.com no longer reports "IMA SDK is either not loaded from a google domain" or
+  takes the browser for an ad blocker.** cnn inserts the IMA SDK's `<script>` and
+  removes it again if it has not loaded within about a second; the renderer kept the
+  request, and then the arrived script, waiting behind the page's run of timers (up to
+  a second each), so the SDK ran after its element was gone. A run of page tasks now
+  ends, between two tasks, once a task asked for a fetch or a script, frame document or
+  `fetch()` / XHR response arrived; web font discovery (a layout) waits for a rendering
+  opportunity instead of following every task.
 
 - **Twitch live channels and VODs play, with chat.** The Amazon IVS player starts its
   wasm worker from an object URL and fetches the wasm cross-origin from a CDN that
