@@ -196,3 +196,30 @@ fn background_image_loads_and_hover_restyles() {
     );
     let _ = r.shutdown();
 }
+
+#[test]
+fn frame_documents_load_their_css_images() {
+    // CSS images used only by a frame document were never fetched (the
+    // frame engines' wanted images were not collected): reCAPTCHA's
+    // challenge buttons and logo were missing.
+    let r = renderer();
+    let url = file_url(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/pages/iframe-background.html"),
+    );
+    let out = load_blocking(&r, NavigationId(1), &url, VIEWPORT, Duration::from_secs(60));
+    assert!(out.complete, "page did not finish loading");
+    let mut img = raster(&out.frame.expect("frame"));
+    // The same image at the same offset in the frame and in the page.
+    let same = |img: &RgbaImage| (0..64).all(|i| img.pixel(i, i) == img.pixel(100 + i, i));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !same(&img) && Instant::now() < deadline {
+        img = raster(&wait_frame(&r).0);
+    }
+    assert_ne!(
+        img.pixel(132, 32),
+        [255, 255, 255, 255],
+        "page image painted"
+    );
+    assert!(same(&img), "frame image painted like the page's");
+    let _ = r.shutdown();
+}

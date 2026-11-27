@@ -237,6 +237,25 @@ impl Engine {
         }
     }
 
+    /// The CSS images used by the last layouts of this engine and of its
+    /// frame engines (nested at any depth), taken: frame documents' CSS
+    /// images load through the page's document like its own.
+    pub(crate) fn take_wanted_css_images(&mut self) -> Vec<Arc<str>> {
+        let mut out = std::mem::take(&mut self.wanted_css_images);
+        for child in self.children.values_mut() {
+            out.extend(child.engine.take_wanted_css_images());
+        }
+        out
+    }
+
+    /// A loaded CSS image, for this engine and its frame engines.
+    pub(crate) fn insert_css_image(&mut self, url: Arc<str>, image: Image) {
+        for child in self.children.values_mut() {
+            child.engine.insert_css_image(url.clone(), image.clone());
+        }
+        self.css_images.insert(url, image);
+    }
+
     pub(crate) fn new(fonts: Rc<RefCell<FontContext>>, viewport: Viewport) -> Engine {
         Engine {
             stylist: Stylist::new(),
