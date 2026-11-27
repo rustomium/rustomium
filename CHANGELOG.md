@@ -205,6 +205,28 @@ libraries have their own changelogs and versions.
 
 ### Fixed
 
+- **Twitch live channels and VODs play, with chat.** The Amazon IVS player starts its
+  wasm worker from an object URL and fetches the wasm cross-origin from a CDN that
+  allows only twitch.tv (`Vary: Origin`). Object URLs are `data:` URLs in this engine,
+  and the worker fetched with the opaque origin of its URL (`Origin: null`), so the CORS
+  check failed and nothing played. A worker started from an object URL now has its
+  creator's origin, as from a `blob:` URL; one from any other `data:` URL gets a new
+  opaque origin, as specified (it had the creator's). Workers are secure contexts when
+  their owner is (a `data:` worker of an `https:` page had no `crypto.subtle` or
+  `caches`), and the main prelude no longer stops halfway in worker realms ("prelude
+  failed: Cannot read properties of undefined (reading 'get')"; `PerformanceObserver`
+  and `performance.mark()` were missing in workers).
+- **Stylesheet `<link>`s fire `load` and `error`.** Neither event ever fired, so
+  webpack's CSS chunk loader timed out and every lazily loaded component with CSS
+  failed ("ChunkLoadError: Loading css chunk ... failed"): on twitch.tv the chat column
+  and the offline channel page stayed empty. `load` fires once the sheet and its
+  imports are in, `error` when the sheet cannot be fetched.
+- **`document.currentScript` in frames.** It was `null` for scripts running in a
+  frame's document (written into or inserted into an `about:blank` frame); each
+  document now sees its own executing script (ad verification scripts read
+  `document.currentScript.src` there and threw).
+- The speculative preload scanner decodes numeric character references in URLs
+  (`?sdkName&#x3D;js` was fetched literally, a wasted request).
 - **`position: fixed` boxes stay put while the page scrolls.** Fixed headers, footers,
   chat buttons, cookie banners and modal dialogs scrolled away with the content, and
   clicks on them missed once the page was scrolled: the browser scrolls the page by
