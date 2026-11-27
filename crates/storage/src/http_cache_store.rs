@@ -19,7 +19,8 @@ use rustomium_net::http_cache::{CachedResponse, DEFAULT_DISK_CACHE_BYTES};
 
 use crate::db::{self, DbError};
 
-const MIGRATIONS: &[db::Migration] = &["
+const MIGRATIONS: &[db::Migration] = &[
+    "
 CREATE TABLE entries(
     key TEXT PRIMARY KEY,
     meta BLOB NOT NULL,
@@ -31,13 +32,14 @@ CREATE TABLE entries(
 CREATE INDEX entries_by_used ON entries(used);
 CREATE INDEX entries_by_stored ON entries(stored);
 ",
-// The sizes and the eviction order without reading the rows: `size` and
-// `used` come after the body blob, so a table scan walks every body's
-// overflow pages (the whole cache file) and every write paid for one.
-"
+    // The sizes and the eviction order without reading the rows: `size` and
+    // `used` come after the body blob, so a table scan walks every body's
+    // overflow pages (the whole cache file) and every write paid for one.
+    "
 CREATE INDEX entries_lru ON entries(used, stored, size, key);
 DROP INDEX entries_by_used;
-"];
+",
+];
 
 /// The total size (a scan of `entries_lru`, not of the table).
 const TOTAL_BYTES: &str = "SELECT COALESCE(SUM(size), 0) FROM entries";
@@ -213,9 +215,7 @@ impl HttpCacheDb {
         }
         let target = self.max_bytes / 10 * 9;
         let victims: Vec<(String, i64)> = {
-            let mut st = self
-                .conn
-                .prepare(LRU_ORDER)?;
+            let mut st = self.conn.prepare(LRU_ORDER)?;
             let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
             let mut out = Vec::new();
             for row in rows {
@@ -360,7 +360,10 @@ mod tests {
 
     /// The query plan of `sql`, one detail line per step.
     fn plan(db: &HttpCacheDb, sql: &str) -> String {
-        let mut st = db.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let mut st = db
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap();
         let rows = st.query_map([], |r| r.get::<_, String>(3)).unwrap();
         rows.map(Result::unwrap).collect::<Vec<_>>().join("; ")
     }
