@@ -84,9 +84,10 @@ enum Frame {
     Plain(kurbo::Rect),
 }
 
-/// What [`DisplayItem::PushSticky`] groups resolve against: the innermost
-/// [`DisplayItem::PushScrollOffset`] (`None`: sticky groups draw as
-/// painted) and how far the enclosing sticky groups moved.
+/// What [`DisplayItem::PushSticky`] and [`DisplayItem::PushFixed`] groups
+/// resolve against: the innermost [`DisplayItem::PushScrollOffset`]
+/// (`None`: they draw as painted) and how far the enclosing sticky and
+/// fixed groups moved.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct StickyCx {
     scroll: Option<Vec2>,
@@ -98,6 +99,16 @@ impl StickyCx {
     fn delta(&self, c: &StickyConstraint) -> Vec2 {
         match self.scroll {
             Some(scroll) => c.delta(scroll, self.moved),
+            None => Vec2::ZERO,
+        }
+    }
+
+    /// The translation of a fixed group painted at document scroll offset
+    /// `painted` (zero without a scroll offset): the scroll since then,
+    /// less what the enclosing groups moved.
+    fn fixed_delta(&self, painted: Vec2) -> Vec2 {
+        match self.scroll {
+            Some(scroll) => crate::sticky::fixed_delta(scroll, painted, self.moved),
             None => Vec2::ZERO,
         }
     }
@@ -410,7 +421,7 @@ fn group_bounds(
                 stack.push(None);
             }
             // Moves with the scroll offset: may draw anywhere.
-            DisplayItem::PushSticky(_) => {
+            DisplayItem::PushSticky(_) | DisplayItem::PushFixed(_) => {
                 stack.push(None);
                 add(view, &mut bounds);
             }
@@ -461,7 +472,8 @@ fn encode_list(
                 | DisplayItem::PushOpacity(_)
                 | DisplayItem::PushTransform(_)
                 | DisplayItem::PushScrollOffset(_)
-                | DisplayItem::PushSticky(_) => skip_depth += 1,
+                | DisplayItem::PushSticky(_)
+                | DisplayItem::PushFixed(_) => skip_depth += 1,
                 DisplayItem::Pop => skip_depth -= 1,
                 _ => {}
             }
@@ -636,6 +648,12 @@ fn encode_list(
             DisplayItem::PushSticky(c) => {
                 stack.push(Frame::Sticky(transform, sticky));
                 let d = sticky.delta(c);
+                transform *= kurbo::Affine::translate((f64::from(d.x), f64::from(d.y)));
+                sticky.moved = Vec2::new(sticky.moved.x + d.x, sticky.moved.y + d.y);
+            }
+            DisplayItem::PushFixed(painted) => {
+                stack.push(Frame::Sticky(transform, sticky));
+                let d = sticky.fixed_delta(*painted);
                 transform *= kurbo::Affine::translate((f64::from(d.x), f64::from(d.y)));
                 sticky.moved = Vec2::new(sticky.moved.x + d.x, sticky.moved.y + d.y);
             }

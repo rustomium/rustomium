@@ -7,7 +7,7 @@
 //!
 //! Coordinates are logical pixels; the renderer applies the device scale factor.
 //! Stack items (`PushClip`, `PushMask`, `PushOpacity`, `PushTransform`,
-//! `PushScrollOffset`, `PushSticky`) must be balanced by `Pop`.
+//! `PushScrollOffset`, `PushSticky`, `PushFixed`) must be balanced by `Pop`.
 
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -371,6 +371,13 @@ pub enum DisplayItem {
     /// `position: sticky` box (see [`crate::sticky`]), resolved against the
     /// innermost [`DisplayItem::PushScrollOffset`].
     PushSticky(Box<StickyConstraint>),
+    /// Keep subsequent items in place in the viewport while the document
+    /// scrolls (a `position: fixed` box placed in the viewport, painted at
+    /// document scroll offset `painted_scroll`): translated by the
+    /// difference between the innermost [`DisplayItem::PushScrollOffset`]
+    /// and `painted_scroll`, less what the enclosing sticky and fixed
+    /// groups moved. Without a scroll offset, drawn as painted.
+    PushFixed(Vec2),
     /// End the innermost `Push*`.
     Pop,
     /// Draw another (balanced) display list with the current transform,
@@ -426,7 +433,8 @@ impl DisplayList {
             | DisplayItem::PushOpacity(_)
             | DisplayItem::PushTransform(_)
             | DisplayItem::PushScrollOffset(_)
-            | DisplayItem::PushSticky(_) => {
+            | DisplayItem::PushSticky(_)
+            | DisplayItem::PushFixed(_) => {
                 self.depth += 1;
             }
             DisplayItem::Pop => {
@@ -665,6 +673,12 @@ impl DisplayList {
     /// [`DisplayItem::PushSticky`]).
     pub fn push_sticky(&mut self, constraint: StickyConstraint) {
         self.push(DisplayItem::PushSticky(Box::new(constraint)));
+    }
+
+    /// Keeps subsequent items in the viewport, painted at document scroll
+    /// offset `painted_scroll` (see [`DisplayItem::PushFixed`]).
+    pub fn push_fixed(&mut self, painted_scroll: Vec2) {
+        self.push(DisplayItem::PushFixed(painted_scroll));
     }
 
     /// Ends the innermost push.
