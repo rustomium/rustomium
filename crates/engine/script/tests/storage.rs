@@ -93,3 +93,60 @@ fn indexeddb_round_trip() {
         "{out:?}"
     );
 }
+
+/// The Chromium branch of detectIncognito (as bundled by tlh.js on Gedi
+/// sites and by cnn.com): `navigator.vendor`, `eval.toString()`, then the
+/// prefixed quota API, private when the quota is under twice the JS heap
+/// limit (1 GiB without `performance.memory`).
+const DETECT_INCOGNITO: &str = r#"
+  new Promise((resolve, reject) => {
+    const v = navigator.vendor;
+    if (v === undefined || v.indexOf('Google') !== 0 || eval.toString().length !== 33) {
+      return reject(new Error('detectIncognito cannot determine the browser'));
+    }
+    navigator.webkitTemporaryStorage.queryUsageAndQuota((usage, quota) => {
+      const limit = window.performance && performance.memory ? performance.memory.jsHeapSizeLimit : 1073741824;
+      resolve({ isPrivate: Math.round(quota / 1048576) < 2 * Math.round(limit / 1048576), usage });
+    }, (e) => reject(new Error('detectIncognito somehow failed to query storage quota: ' + e.message)));
+  }).then((r) => console.log('private', r.isPrivate, r.usage), (e) => console.log('error', e.message));
+"#;
+
+#[test]
+fn chrome_quota_api_answers_like_estimate() {
+    let out = run(
+        memory(),
+        r#"
+        const q = navigator.webkitTemporaryStorage;
+        console.log(q === navigator.webkitPersistentStorage, String(q), typeof DeprecatedStorageQuota,
+          Object.getOwnPropertyNames(Object.getPrototypeOf(q)).sort().join());
+        try { q.queryUsageAndQuota(); } catch (e) { console.log(e.name); }
+        navigator.storage.estimate().then((e) => {
+          q.queryUsageAndQuota((usage, quota) => console.log('query', usage === e.usage, quota === e.quota));
+          q.requestQuota(1024, (granted) => console.log('granted', granted));
+        });
+        "#,
+    );
+    assert_eq!(
+        out,
+        [
+            "log: true [object DeprecatedStorageQuota] undefined constructor,queryUsageAndQuota,requestQuota",
+            "log: TypeError",
+            "log: query true true",
+            "log: granted 1024",
+        ],
+        "{out:?}"
+    );
+}
+
+#[test]
+fn detect_incognito_identifies_chrome() {
+    // In memory (a private window): private.
+    assert_eq!(run(memory(), DETECT_INCOGNITO), ["log: private true 0"]);
+    // A profile on disk: not private.
+    let dir =
+        std::env::temp_dir().join(format!("rustomium-script-incognito-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let b: Rc<dyn StorageBackend> = Rc::new(LocalBackend::new(Config::new(Some(dir.clone()))));
+    assert_eq!(run(b, DETECT_INCOGNITO), ["log: private false 0"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

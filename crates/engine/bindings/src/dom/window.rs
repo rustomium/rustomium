@@ -922,8 +922,13 @@ impl NavigatorMethods for Imp {
     fn product_sub(_vm: &mut Vm, _this: ObjRef) -> JsResult<String> {
         Ok("20030107".into())
     }
+    // https://html.spec.whatwg.org/multipage/system-state.html#dom-navigator-vendor
+    // The user agent claims Chrome compatibility (`rustomium_base::user_agent`),
+    // so this is the Chrome compatibility mode value: libraries that check
+    // `vendor` before Chrome-only features fail without it ("detectIncognito
+    // cannot determine the browser").
     fn vendor(_vm: &mut Vm, _this: ObjRef) -> JsResult<String> {
-        Ok(String::new())
+        Ok("Google Inc.".into())
     }
     fn vendor_sub(_vm: &mut Vm, _this: ObjRef) -> JsResult<String> {
         Ok(String::new())

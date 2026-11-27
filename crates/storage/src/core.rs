@@ -77,9 +77,15 @@ pub struct Config {
 }
 
 impl Config {
-    /// Default quota per origin: 1 GiB on disk, 64 MiB in memory.
+    /// Default quota per origin: 10 GiB on disk, 64 MiB in memory.
+    ///
+    /// The on-disk figure is what Chrome reports for a fresh profile
+    /// (`navigator.storage.estimate()`); pages compare it with the memory
+    /// size to tell private windows apart (a quota below twice the JS heap
+    /// limit reads as incognito, which paywalls and consent tools act on),
+    /// so a normal profile must not look like an in-memory one.
     pub fn new(dir: Option<PathBuf>) -> Config {
-        let quota = if dir.is_some() { 1 << 30 } else { 64 << 20 };
+        let quota = if dir.is_some() { 10 << 30 } else { 64 << 20 };
         Config { dir, quota }
     }
 }
