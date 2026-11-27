@@ -2347,7 +2347,8 @@ impl Stylist {
         let quirks = dom.document_mode(document) == DocumentMode::Quirks;
         let mctx = MatchingContext::new(dom, quirks, options.state);
         let mut has_matches = previous.has_matches.clone();
-        if let Some((old, selectors)) = &env.rule_changes {
+        if let Some((old, changed)) = &env.rule_changes {
+            let selectors = &changed.selectors;
             // Stylesheets changed: the elements the changed rules match
             // (now; those they matched before and no longer do changed
             // through DOM changes, which restyle them anyway).
@@ -2358,19 +2359,77 @@ impl Stylist {
                 &mctx,
                 document,
             );
-            let keys: Vec<HasKey> = selectors.iter().map(HasKey::of_subject).collect();
+            // The selectors by the key of their subject compound: each
+            // element is matched against those its ID, classes and type
+            // may satisfy (ASCII-lowercased, which only widens them).
+            let mut by_key: crate::fxhash::FxHashMap<(u8, Box<str>), Vec<usize>> =
+                Default::default();
+            let mut any_key: Vec<usize> = Vec::new();
+            for (i, s) in selectors.iter().enumerate() {
+                match HasKey::of_subject(s) {
+                    HasKey::Id(k) => by_key.entry((0, k)).or_default().push(i),
+                    HasKey::Class(k) => by_key.entry((1, k)).or_default().push(i),
+                    HasKey::Tag(k) => by_key.entry((2, k)).or_default().push(i),
+                    HasKey::Any => any_key.push(i),
+                }
+            }
+            let lower = |s: &str| -> Box<str> { s.to_ascii_lowercase().into() };
+            let matches_changed = |e: &ElementData, n: NodeId| {
+                if any_key.iter().any(|&i| mctx.matches(&selectors[i], n)) {
+                    return true;
+                }
+                if by_key.is_empty() {
+                    return false;
+                }
+                let test = |key: (u8, Box<str>)| {
+                    by_key
+                        .get(&key)
+                        .is_some_and(|v| v.iter().any(|&i| mctx.matches(&selectors[i], n)))
+                };
+                if let Some(id) = e.attribute_ns(None, "id")
+                    && test((0, lower(id)))
+                {
+                    return true;
+                }
+                if let Some(class) = e.attribute_ns(None, "class")
+                    && class.split_ascii_whitespace().any(|c| test((1, lower(c))))
+                {
+                    return true;
+                }
+                test((2, lower(&e.local_name)))
+            };
             let before = roots.len();
+            // The elements (or pseudo-elements) animated with keyframes
+            // that changed.
+            let animated_with_changed_keyframes = |n: NodeId| {
+                previous.element_styles(n).is_some_and(|s| {
+                    [
+                        Some(&s.primary),
+                        s.before.as_ref(),
+                        s.after.as_ref(),
+                        s.marker.as_ref(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .any(|v| {
+                        v.animations
+                            .names
+                            .iter()
+                            .flatten()
+                            .any(|name| changed.keyframes.contains(name))
+                    })
+                })
+            };
             for n in dom.descendants(document) {
                 let Some(e) = dom.element(n) else { continue };
-                if selectors
-                    .iter()
-                    .zip(&keys)
-                    .any(|(s, k)| k.matches(e) && mctx.matches(s, n))
+                if matches_changed(e, n)
+                    || !changed.keyframes.is_empty() && animated_with_changed_keyframes(n)
                 {
                     roots.push(n);
                 }
             }
             span.arg("selectors", selectors.len())
+                .arg("keyframes", changed.keyframes.len())
                 .arg("elements", roots.len() - before);
         }
         if !data.features.has.is_empty() {
@@ -2776,7 +2835,7 @@ impl Stylist {
                     return fallback("rule maps changed");
                 }
                 match crate::sheet_diff::changed_selectors(&old.sheets.1, &data.sheets.1) {
-                    Ok(selectors) => rule_changes = Some((old.clone(), selectors)),
+                    Ok(changed) => rule_changes = Some((old.clone(), changed)),
                     Err(why) => return fallback(why),
                 }
             }
@@ -3074,7 +3133,7 @@ struct Prune<'a> {
 struct IncrementalEnv {
     /// The rule maps of `previous` and the selectors of the rules that
     /// changed since, when they differ from `data`.
-    rule_changes: Option<(Arc<CascadeData>, Vec<Selector>)>,
+    rule_changes: Option<(Arc<CascadeData>, crate::sheet_diff::RuleChanges)>,
     root: NodeId,
     quirks: bool,
     data: Arc<CascadeData>,

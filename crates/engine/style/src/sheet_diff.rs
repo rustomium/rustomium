@@ -8,26 +8,43 @@
 //! text changed, so it was parsed again), only the top-level rules outside
 //! the common prefix and suffix of the two rule lists (compared
 //! structurally) changed. Every other sheet in the middle counts as changed
-//! as a whole. Changes whose effect is not limited to the elements their
-//! selectors match (`@import`, `@font-face`, `@keyframes`, cascade layers)
-//! are reported as such: the caller then restyles everything.
+//! as a whole. A changed `@import` counts with the rules of the sheet it
+//! imports, a changed `@keyframes` rule by its name (the caller restyles
+//! the elements whose animations use it). Changes whose effect is not
+//! limited to the elements their selectors match (`@font-face`, cascade
+//! layers) are reported as such: the caller then restyles everything.
 
 use std::sync::Arc;
 
 use crate::selectors::Selector;
 use crate::stylesheet::{CssRule, Stylesheet};
 
-/// Most changed selectors worth handling incrementally (each is matched
-/// against every element of the document).
-pub(crate) const MAX_CHANGED_SELECTORS: usize = 256;
+/// Most changed selectors worth handling incrementally (each element is
+/// matched against those whose subject compound's ID, class or type it
+/// has; a new stylesheet of a few thousand rules still costs less than
+/// restyling everything).
+pub(crate) const MAX_CHANGED_SELECTORS: usize = 4096;
 
-/// The selectors of the style rules that differ between `old` and `new`
-/// (both in cascade order), or why the difference cannot be limited to
-/// the elements they match.
+/// Nested `@import` levels followed (deeper chains restyle everything).
+const MAX_IMPORT_DEPTH: u32 = 8;
+
+/// What differs between two lists of stylesheets (see
+/// [`changed_selectors`]).
+#[derive(Debug, Default)]
+pub(crate) struct RuleChanges {
+    /// The selectors of the style rules that differ.
+    pub(crate) selectors: Vec<Selector>,
+    /// The names of the `@keyframes` rules that differ.
+    pub(crate) keyframes: Vec<Arc<str>>,
+}
+
+/// The selectors of the style rules (and the names of the `@keyframes`
+/// rules) that differ between `old` and `new` (both in cascade order), or
+/// why the difference cannot be limited to the elements they match.
 pub(crate) fn changed_selectors(
     old: &[Arc<Stylesheet>],
     new: &[Arc<Stylesheet>],
-) -> Result<Vec<Selector>, &'static str> {
+) -> Result<RuleChanges, &'static str> {
     let prefix = old
         .iter()
         .zip(new)
@@ -41,7 +58,7 @@ pub(crate) fn changed_selectors(
         .count();
     let old_mid = &old[prefix..old.len() - suffix];
     let new_mid = &new[prefix..new.len() - suffix];
-    let mut out = Vec::new();
+    let mut out = RuleChanges::default();
     if let ([a], [b]) = (old_mid, new_mid) {
         let (ra, rb) = (&a.rules, &b.rules);
         let same_start = ra
@@ -56,46 +73,68 @@ pub(crate) fn changed_selectors(
             .take_while(|(x, y)| rules_equal(a, x, b, y))
             .count();
         for r in &ra[same_start..ra.len() - same_end] {
-            selectors_of(r, &mut out)?;
+            selectors_of(a, r, &mut out, 0)?;
         }
         for r in &rb[same_start..rb.len() - same_end] {
-            selectors_of(r, &mut out)?;
+            selectors_of(b, r, &mut out, 0)?;
         }
     } else {
         for sheet in old_mid.iter().chain(new_mid) {
             for r in &sheet.rules {
-                selectors_of(r, &mut out)?;
+                selectors_of(sheet, r, &mut out, 0)?;
             }
         }
     }
-    if out.len() > MAX_CHANGED_SELECTORS {
+    if out.selectors.len() > MAX_CHANGED_SELECTORS {
         return Err("too many changed rules");
     }
     Ok(out)
 }
 
-/// Adds the selectors of rule `r` (and of the rules nested in it).
-fn selectors_of(r: &CssRule, out: &mut Vec<Selector>) -> Result<(), &'static str> {
+/// Adds the selectors of rule `r` of `sheet` (and of the rules nested in
+/// it or imported by it), and the names of its `@keyframes` rules.
+fn selectors_of(
+    sheet: &Stylesheet,
+    r: &CssRule,
+    out: &mut RuleChanges,
+    depth: u32,
+) -> Result<(), &'static str> {
     match r {
         CssRule::Style(s) => {
-            out.extend(s.selectors.iter().cloned());
+            out.selectors.extend(s.selectors.iter().cloned());
             for c in &s.children {
-                selectors_of(c, out)?;
+                selectors_of(sheet, c, out, depth)?;
             }
         }
         CssRule::Media(_, rules) | CssRule::Container(_, rules) | CssRule::Supports(_, rules) => {
             for c in rules {
-                selectors_of(c, out)?;
+                selectors_of(sheet, c, out, depth)?;
             }
         }
         CssRule::LayerBlock(..) | CssRule::LayerStatement(_) => {
             return Err("a cascade layer rule changed");
         }
-        CssRule::Import(_) => return Err("an @import rule changed"),
+        // The imported sheet's rules come or go with the rule (one that
+        // has not loaded has none).
+        CssRule::Import(i) => {
+            let import = sheet.imports.get(*i).ok_or("an @import rule changed")?;
+            if import.layer.is_some() || depth >= MAX_IMPORT_DEPTH {
+                return Err("an @import rule changed");
+            }
+            if let Some(imported) = &import.stylesheet {
+                for c in &imported.rules {
+                    selectors_of(imported, c, out, depth + 1)?;
+                }
+            }
+        }
         CssRule::FontFace(_) => return Err("an @font-face rule changed"),
-        CssRule::Keyframes(_) => return Err("an @keyframes rule changed"),
+        CssRule::Keyframes(k) => {
+            if !out.keyframes.contains(&k.name) {
+                out.keyframes.push(k.name.clone());
+            }
+        }
     }
-    if out.len() > MAX_CHANGED_SELECTORS {
+    if out.selectors.len() > MAX_CHANGED_SELECTORS {
         return Err("too many changed rules");
     }
     Ok(())
@@ -166,12 +205,13 @@ mod tests {
         );
         let changed =
             changed_selectors(&[keep.clone(), old], &[keep.clone(), new]).expect("limited");
-        assert_eq!(texts(&changed), [".b", ".x > .y"]);
+        assert_eq!(texts(&changed.selectors), [".b", ".x > .y"]);
+        assert!(changed.keyframes.is_empty());
         // A changed declaration block counts too.
         let old = sheet(".a { color: red } .c { margin: 0 }");
         let new = sheet(".a { color: blue } .c { margin: 0 }");
         assert_eq!(
-            texts(&changed_selectors(&[old], &[new]).unwrap()),
+            texts(&changed_selectors(&[old], &[new]).unwrap().selectors),
             [".a", ".a"]
         );
     }
@@ -181,16 +221,15 @@ mod tests {
         let a = sheet("p { color: red }");
         let b = sheet("@media (min-width: 1px) { .m { color: red } } div:has(> .k) { color: red }");
         let changed = changed_selectors(std::slice::from_ref(&a), &[a.clone(), b.clone()]).unwrap();
-        assert_eq!(texts(&changed), [".m", "div:has(> .k)"]);
+        assert_eq!(texts(&changed.selectors), [".m", "div:has(> .k)"]);
         let changed = changed_selectors(&[b, a.clone()], &[a]).unwrap();
-        assert_eq!(changed.len(), 2);
+        assert_eq!(changed.selectors.len(), 2);
     }
 
     #[test]
     fn global_rules_are_not_limited() {
         let a = sheet(".a { color: red }");
         for text in [
-            "@keyframes k { to { color: blue } }",
             "@font-face { font-family: x; src: local(x) }",
             "@layer x { .a { color: red } }",
         ] {
@@ -200,13 +239,41 @@ mod tests {
                 "{text}"
             );
         }
-        let i = sheet("@import url(x.css); .a { color: red }");
-        let j = sheet("@import url(y.css); .a { color: red }");
+        let i = sheet("@import url(x.css) layer(l); .a { color: red }");
+        let j = sheet("@import url(y.css) layer(l); .a { color: red }");
         assert!(changed_selectors(&[i], &[j]).is_err());
         assert!(
             changed_selectors(std::slice::from_ref(&a), std::slice::from_ref(&a))
                 .unwrap()
+                .selectors
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn keyframes_changes_are_reported_by_name() {
+        let a = sheet(".a { color: red }");
+        let b = sheet(".a { color: red } @keyframes spin { to { rotate: 1turn } }");
+        let changed = changed_selectors(std::slice::from_ref(&a), &[b]).unwrap();
+        assert!(changed.selectors.is_empty());
+        assert_eq!(changed.keyframes, [Arc::<str>::from("spin")]);
+    }
+
+    #[test]
+    fn imports_change_with_the_rules_they_import() {
+        let outer = Stylesheet::parse(
+            "@import url(x.css); .a { color: red }",
+            Origin::Author,
+            None,
+        );
+        let before = Arc::new(outer.clone());
+        let mut loaded = outer;
+        loaded.imports[0].stylesheet = Some(sheet(".x, .y > p { color: blue }"));
+        let changed = changed_selectors(&[before], &[Arc::new(loaded)]).unwrap();
+        assert_eq!(texts(&changed.selectors), [".x", ".y > p"]);
+        // Imports without their sheets change nothing by themselves.
+        let i = sheet("@import url(x.css); .a { color: red }");
+        let j = sheet("@import url(y.css); .a { color: red }");
+        assert!(changed_selectors(&[i], &[j]).unwrap().selectors.is_empty());
     }
 }

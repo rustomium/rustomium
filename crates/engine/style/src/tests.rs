@@ -1840,9 +1840,92 @@ fn stylesheet_changes_restyle_only_what_their_rules_match() {
 }
 
 #[test]
+fn children_of_elements_no_sibling_reference_matches_stay_local() {
+    // `:empty` and `+` in references: a script appended to `<head>` (which
+    // no reference can match) must not restyle the body, the `<head>`'s
+    // next sibling, with everything in it.
+    let html = many(
+        300,
+        ".note:empty + .after { color: red } .note + p { margin: 0 }",
+        "<div class=note></div><p class=after>after</p>",
+    );
+    let styled = styled_by_incremental(&html, |dom, d| {
+        let head = dom
+            .descendants(d)
+            .find(|&n| dom.element(n).is_some_and(|e| e.is_html("head")))
+            .expect("head");
+        let script = element(dom, d, "script", &[]);
+        dom.append_child(head, script).unwrap();
+    });
+    assert!(styled <= 4, "{styled} elements restyled");
+    // An element inserted before others: only the next one may lose a
+    // `+` match, the rest keep theirs.
+    let styled = styled_by_incremental(&html, |dom, d| {
+        let first = dom
+            .descendants(d)
+            .find(|&n| dom.element(n).and_then(|e| e.attribute("class")) == Some("note"))
+            .expect("note");
+        let span = element(dom, d, "span", &[]);
+        let body = dom.parent(first).unwrap();
+        dom.insert_before(body, span, Some(first)).unwrap();
+    });
+    assert!(styled <= 8, "{styled} elements restyled");
+}
+
+#[test]
+fn keyframes_changes_restyle_the_elements_animated_with_them() {
+    // A new `@keyframes` rule (styled-components and the like insert them
+    // one by one): only the elements whose `animation-name` uses it.
+    let html = many(
+        300,
+        ".spin { animation: k 1s infinite } .other { animation: o 1s }",
+        "<span class=spin id=a>a</span><span class=other>o</span>",
+    );
+    let styled = styled_by_incremental(&html, |dom, d| {
+        let s = by_id(dom, d, "s");
+        dom.set_style_cssom_text(
+            s,
+            Some((
+                ".spin { animation: k 1s infinite } .other { animation: o 1s }".into(),
+                ".spin { animation: k 1s infinite } .other { animation: o 1s } \
+                 @keyframes k { to { color: blue } }"
+                    .into(),
+            )),
+        );
+    });
+    assert!(styled <= 2, "{styled} elements restyled");
+}
+
+#[test]
+fn extra_elements_are_restyled_alone() {
+    // Elements whose state outside the DOM changed (their animations
+    // started or ended): restyled without their unchanged descendants.
+    let (dom, d) = doc(&many(200, "#box { color: red }", ""));
+    let mut stylist = Stylist::new();
+    let before = stylist.resolve(&dom, d, &DEVICE);
+    let since = dom.version();
+    let target = by_id(&dom, d, "box");
+    let styled = crate::stylist::styled_elements();
+    let after = stylist
+        .resolve_incremental_with(
+            &dom,
+            d,
+            &DEVICE,
+            ResolveOptions::default(),
+            &before,
+            since,
+            &[target],
+        )
+        .expect("incremental");
+    let styled = crate::stylist::styled_elements() - styled;
+    assert!(styled <= 2, "{styled} elements restyled");
+    assert!(after.element_styles(target) == before.element_styles(target));
+}
+
+#[test]
 fn global_stylesheet_changes_restyle_everything() {
-    // A new `@keyframes` (or `@font-face`, cascade layer, `@import`) is not
-    // limited to the elements of its rules.
+    // A new `@font-face` (or cascade layer) is not limited to the elements
+    // of its rules.
     let (mut dom, d) = doc(&many(10, ".a { color: red }", ""));
     let mut stylist = Stylist::new();
     let before = stylist.resolve(&dom, d, &DEVICE);
@@ -1852,7 +1935,7 @@ fn global_stylesheet_changes_restyle_everything() {
         s,
         Some((
             ".a { color: red }".into(),
-            ".a { color: red } @keyframes k { to { color: blue } }".into(),
+            ".a { color: red } @font-face { font-family: x; src: local(x) }".into(),
         )),
     );
     assert!(
