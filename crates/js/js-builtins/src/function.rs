@@ -129,18 +129,25 @@ fn to_string(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let Value::Object(o) = c.this else {
         return Err(vm.type_error("Function.prototype.toString requires that 'this' be a Function"));
     };
+    let builtin = vm.is_builtin_function(o);
     let text = match &vm.obj(o).kind {
-        ObjectKind::Function(f) => f.code.source_text().to_owned(),
-        ObjectKind::Native(_) | ObjectKind::Bound(_) => {
+        ObjectKind::Function(f) if !builtin => f.code.source_text().to_owned(),
+        ObjectKind::Function(_) | ObjectKind::Native(_) | ObjectKind::Bound(_) => {
             let n = vm
                 .obj(o)
                 .props
                 .get_data(&vm.shapes, &PropertyKey::from_static("name"))
                 .and_then(|v| v.as_str().map(|s| s.to_rust_string()))
                 .unwrap_or_default();
-            let n = if n
-                .chars()
-                .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+            // Accessors keep their `get `/`set ` prefix, as in V8.
+            let ident = |s: &str| {
+                s.chars()
+                    .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+            };
+            let n = if ident(&n)
+                || n.strip_prefix("get ")
+                    .or_else(|| n.strip_prefix("set "))
+                    .is_some_and(ident)
             {
                 n
             } else {

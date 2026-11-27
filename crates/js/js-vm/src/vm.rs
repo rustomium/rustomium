@@ -281,6 +281,13 @@ pub struct Vm {
     pub host_data: HashMap<&'static str, Value>,
     /// Path used as the referrer for `import()` in scripts.
     pub script_path: String,
+    /// Scripts and modules whose path starts with this prefix implement
+    /// built-ins in JavaScript (an embedder's platform APIs): their
+    /// functions read as `function name() { [native code] }` through
+    /// `Function.prototype.toString` and their frames are left out of stack
+    /// traces, as for functions implemented natively (V8 shows neither for
+    /// Blink's bindings).
+    pub builtin_script_prefix: Option<std::rc::Rc<str>>,
     /// Maximum live heap cells before [`Halt::HeapLimit`].
     pub heap_limit: Option<usize>,
     /// Embedder GC hooks (tracing of data outside the heap).
@@ -292,6 +299,11 @@ pub struct Vm {
     /// thrown by a `throw` statement (for hosts reporting uncaught
     /// exceptions).
     pub last_throw_stack: Option<Box<crate::stack::ErrorStack>>,
+    /// Private name under which the `stack` value of an object is kept when
+    /// it is not in `[[ErrorData]]`: a value assigned to `error.stack`, or
+    /// the trace `Error.captureStackTrace` gave an ordinary object (V8's
+    /// `error_stack_symbol`).
+    pub(crate) stack_private: Symbol,
     /// Whether promises rejected without a handler are recorded (see
     /// [`Vm::take_unhandled_rejections`]). Off by default.
     pub track_rejections: bool,
@@ -404,10 +416,12 @@ impl Vm {
             gc_verify: false,
             host_data: HashMap::new(),
             script_path: String::new(),
+            builtin_script_prefix: None,
             heap_limit: None,
             gc_hooks: None,
             embedder: None,
             last_throw_stack: None,
+            stack_private: Symbol::new_private(JsStr::from("stack")),
             track_rejections: false,
             unhandled_rejections: Vec::new(),
             jit: None,
@@ -1196,7 +1210,9 @@ impl Vm {
     /// capturing the current stack trace.
     pub fn new_error_object(&mut self, proto: ObjRef) -> ObjRef {
         let st = self.capture_stack(None);
-        self.alloc(JsObject::new(Some(proto), ObjectKind::Error(st)))
+        let o = self.alloc(JsObject::new(Some(proto), ObjectKind::Error(st)));
+        self.define_stack_accessor(o);
+        o
     }
 
     /// Creates an error object of the given type in the current realm.

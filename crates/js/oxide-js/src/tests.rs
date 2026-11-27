@@ -821,7 +821,7 @@ fn capture_stack_trace_semantics() {
         function outer() { return inner(); }
         var e = outer();
         var d = Object.getOwnPropertyDescriptor(e, 'stack');
-        print(typeof d.value, d.writable, d.enumerable, d.configurable, 'get' in d);
+        print(typeof d.get, typeof d.set, d.enumerable, d.configurable, 'value' in d);
         // The header is taken when the trace is captured.
         e.message = 'changed';
         var lines = e.stack.split('\n');
@@ -832,32 +832,113 @@ fn capture_stack_trace_semantics() {
         function caller() { return (function wrap() { return new AssertionError('x', wrap); })(); }
         var f = caller();
         print(f.stack.split('\n')[1].trim().slice(0, 9));
-        // Assignment replaces the value like any data property.
+        // Assignment replaces the value (V8's accessor stores it).
         e.stack = 'mine';
         print(e.stack, Object.keys(e).indexOf('stack'));
-        // Error objects keep the value in [[ErrorData]] (accessor on the
-        // prototype), with the header at capture time as well.
+        // Error objects keep the trace in [[ErrorData]], with the header at
+        // capture time as well; the own accessor is the same as for others.
         class E2 extends Error { constructor(m) { super(m); Error.captureStackTrace(this, E2); } }
         var g = new E2('m2');
         g.message = 'other';
-        print(g.stack.split('\n')[0], Object.getOwnPropertyDescriptor(g, 'stack'));
+        print(g.stack.split('\n')[0], Object.getOwnPropertyDescriptor(g, 'stack').get === d.get);
         Error.stackTraceLimit = 1;
         print(new AssertionError('lim').stack.split('\n').length);
         Error.stackTraceLimit = 'x';
         var h = new AssertionError('none');
-        print('stack' in h, h.hasOwnProperty('stack'));
+        print('stack' in h, h.hasOwnProperty('stack'), h.stack);
     "#);
     assert_eq!(
         out,
         [
-            "string true false true false",
+            "function function false true false",
             "AssertionError: boom true true true",
             "true true",
             "at caller",
             "mine -1",
-            "Error: m2 undefined",
+            "Error: m2 true",
             "2",
-            "true false",
+            "true true undefined",
+        ]
+    );
+}
+
+/// `stack` as in V8 (checked against Chrome): no `Error.prototype.stack`;
+/// each error has an own accessor whose shared getter and setter keep any
+/// value assigned (bot-protection scripts assign objects to it).
+#[test]
+fn error_stack_is_an_own_accessor_as_in_v8() {
+    let out = run(r#"
+        function t(f) { try { return String(f()); } catch (x) { return 'throws ' + x.name; } }
+        var e = new Error('m');
+        var d = Object.getOwnPropertyDescriptor(e, 'stack');
+        print('stack' in Error.prototype, Object.getOwnPropertyNames(e).join(),
+              typeof d.get, typeof d.set, d.enumerable, d.configurable);
+        print(JSON.stringify(d.get.name), d.get.length, d.set.length, 'prototype' in d.get,
+              t(() => new d.get()));
+        print(d.get === Object.getOwnPropertyDescriptor(new TypeError('x'), 'stack').get);
+        e.stack = { a: 1 };
+        print(typeof e.stack, e.stack.a, 'get' in Object.getOwnPropertyDescriptor(e, 'stack'));
+        var e2 = new RangeError('r'); e2.stack = null; print(e2.stack);
+        var e3 = new Error('u'); e3.stack = undefined; print(e3.stack, Object.hasOwn(e3, 'stack'));
+        try { null.length; } catch (x) { print('get' in Object.getOwnPropertyDescriptor(x, 'stack')); }
+        class MyE extends Error {}
+        print(Object.getOwnPropertyDescriptor(new MyE('s'), 'stack').set === d.set);
+        // Receivers without a trace read undefined and ignore assignments.
+        print(d.get.call(1), d.get.call({}), t(() => d.set.call(1, 2)));
+        var p = {}; d.set.call(p, 7); print(d.get.call(p), Object.hasOwn(p, 'stack'));
+        var c = Object.create(new Error('w')); c.stack = 5; print(c.stack, Object.hasOwn(c, 'stack'));
+        // The getter reads its receiver's trace.
+        print(d.get.call(new Error('zz')).split('\n')[0]);
+        // Frozen errors still take assignments (the value is internal).
+        var ef = Object.freeze(new Error('f')); ef.stack = 'w'; print(ef.stack);
+        var ed = new Error('q'); delete ed.stack; print(Object.hasOwn(ed, 'stack'), ed.stack);
+        // Error.captureStackTrace defines the same accessor.
+        var o = {}; Error.captureStackTrace(o);
+        var od = Object.getOwnPropertyDescriptor(o, 'stack');
+        print(od.get === d.get, od.enumerable, typeof o.stack);
+        o.stack = 5; print(o.stack, 'get' in Object.getOwnPropertyDescriptor(o, 'stack'));
+        var o5 = { stack: 'old' }; Error.captureStackTrace(o5);
+        print(typeof o5.stack, o5.stack !== 'old');
+        var e7 = new Error('b'); e7.stack = 'set'; Error.captureStackTrace(e7); print(e7.stack.split('\n')[0]);
+        print(t(() => Error.captureStackTrace(Object.freeze({}))), t(() => Error.captureStackTrace(1)));
+        var o3 = {}; Object.defineProperty(o3, 'stack', { value: 1 });
+        print(t(() => Error.captureStackTrace(o3)));
+        // No trace when Error.stackTraceLimit is not a number.
+        Error.stackTraceLimit = 'x';
+        var ez = new Error('z'); var oz = {}; Error.captureStackTrace(oz);
+        print(ez.stack, Object.hasOwn(ez, 'stack'), oz.stack, Object.hasOwn(oz, 'stack'));
+        ez.stack = 'later'; print(ez.stack);
+        Error.stackTraceLimit = 0; print(new Error('z0').stack);
+        Error.stackTraceLimit = 10;
+        print(JSON.stringify(new Error('j')), Object.keys(Object.assign({}, new Error('k'))).length);
+    "#);
+    assert_eq!(
+        out,
+        [
+            "false stack,message function function false true",
+            "\"\" 0 1 false throws TypeError",
+            "true",
+            "object 1 true",
+            "null",
+            "undefined true",
+            "true",
+            "true",
+            "undefined undefined undefined",
+            "undefined false",
+            "undefined false",
+            "Error: zz",
+            "w",
+            "false undefined",
+            "true false string",
+            "5 true",
+            "string true",
+            "Error: b",
+            "throws TypeError throws TypeError",
+            "throws TypeError",
+            "undefined true undefined true",
+            "later",
+            "Error: z0",
+            "{} 0",
         ]
     );
 }
@@ -988,5 +1069,40 @@ fn not_callable_errors_name_the_callee() {
             "true 5 is not iterable",
         ],
         "{out:#?}"
+    );
+}
+
+/// Functions of scripts under `Vm::builtin_script_prefix` (an embedder's
+/// platform APIs written in JavaScript) read as native code and stay out
+/// of stack traces.
+#[test]
+fn builtin_scripts_read_as_native_code() {
+    let mut rt = Runtime::new();
+    rt.vm_mut().builtin_script_prefix = Some(std::rc::Rc::from("lib:"));
+    rt.eval_script(
+        "var api = { query(x) { return x(); }, get size() { return 1; } };",
+        "lib:platform",
+    )
+    .unwrap();
+    rt.eval_script(
+        r"
+        var ts = Function.prototype.toString;
+        print(ts.call(api.query), ts.call(Object.getOwnPropertyDescriptor(api, 'size').get));
+        function mine() { return 2; }
+        print(ts.call(mine));
+        function here() { return new Error('x').stack; }
+        var lines = api.query(here).split('\n');
+        print(lines.length, lines[1].trim().slice(0, 7), lines.some(function (l) { return l.indexOf('lib:') >= 0; }));
+        ",
+        "page.js",
+    )
+    .unwrap();
+    assert_eq!(
+        rt.take_printed(),
+        [
+            "function query() { [native code] } function get size() { [native code] }",
+            "function mine() { return 2; }",
+            "3 at here false",
+        ]
     );
 }

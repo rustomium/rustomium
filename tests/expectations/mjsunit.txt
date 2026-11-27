@@ -647,7 +647,6 @@ es6/regress-arrow-cover-grammar-scope.js
 es6/regress-arrow-head-pattern-error-order.js
 es6/regress-arrow-reparse-strict-param.js
 es6/regress-class-member-init-reparse-await-yield-arguments.js
-es6/regress-class-member-init-reparse-eos.js
 es6/regress-class-member-init-reparse-super.js
 es6/regress-comma-expression-arrow-initializers.js
 es6/regress-conditional-chain-non-short-circuit.js
@@ -1843,7 +1842,6 @@ regress/regress-3255.js
 regress/regress-330046.js
 regress/regress-331074427.js
 regress/regress-339681888.js
-regress/regress-3404.js
 regress/regress-344664770.js
 regress/regress-347118120.js
 regress/regress-347914.js
@@ -1906,7 +1904,6 @@ regress/regress-447206453.js
 regress/regress-447613219.js
 regress/regress-449355262.js
 regress/regress-450237486.js
-regress/regress-450328966.js
 regress/regress-4509-Class-constructor-typeerror-realm.js
 regress/regress-4534.js
 regress/regress-4578-deopt.js
@@ -1988,7 +1985,6 @@ regress/regress-523431532.js
 regress/regress-523435063.js
 regress/regress-524.js
 regress/regress-524216726.js
-regress/regress-5245.js
 regress/regress-524775988.js
 regress/regress-524921880.js
 regress/regress-525472602.js
@@ -1996,7 +1992,6 @@ regress/regress-526362971.js
 regress/regress-529045174-wrap.js
 regress/regress-529045174.js
 regress/regress-530206649.js
-regress/regress-531513399-1.js
 regress/regress-533926191.js
 regress/regress-535000102.js
 regress/regress-535071448.js
@@ -2143,7 +2138,6 @@ regress/regress-681984.js
 regress/regress-682242.js
 regress/regress-682349.js
 regress/regress-689016.js
-regress/regress-693500.js
 regress/regress-6941.js
 regress/regress-6948.js
 regress/regress-6989.js
@@ -2251,11 +2245,9 @@ regress/regress-crbug-1412487.js
 regress/regress-crbug-1412938.js
 regress/regress-crbug-1414292.js
 regress/regress-crbug-1415249.js
-regress/regress-crbug-1417495.js
 regress/regress-crbug-1421198.js
 regress/regress-crbug-1423650.js
 regress/regress-crbug-1424699.js
-regress/regress-crbug-1440685.js
 regress/regress-crbug-1442801.js
 regress/regress-crbug-1443001.js
 regress/regress-crbug-1447430.js
@@ -3272,7 +3264,6 @@ stack-traces-2.js
 stack-traces-class-fields.js
 stack-traces-custom-lazy.js
 stack-traces-custom.js
-stack-traces-overflow.js
 stack-traces.js
 statistics-extension.js
 store_mutable_heap_slot_context_specialized.js

@@ -255,3 +255,38 @@ fn interfaces_defined_in_javascript_have_enumerable_members() {
         ]
     );
 }
+
+/// `stack` behaves as in Chrome: an own accessor of errors and of
+/// exceptions the platform throws that keeps any value assigned (Kasada's
+/// bot protection assigns objects), none on `Error.prototype` or on a
+/// constructed `DOMException`.
+#[test]
+fn error_stack_accepts_any_value() {
+    let out = run(&format!(
+        "{LOG}
+        const e = new Error('m');
+        const o = {{ k: 1 }};
+        e.stack = o;
+        log(e.stack === o, 'stack' in Error.prototype, typeof Object.getOwnPropertyDescriptor(e, 'stack').get);
+        let x;
+        try {{ document.querySelector('##'); }} catch (err) {{ x = err; }}
+        const d = Object.getOwnPropertyDescriptor(x, 'stack');
+        log(x.name, x.stack.split('\\n')[0].startsWith('SyntaxError: '), d.get === Object.getOwnPropertyDescriptor(e, 'stack').get);
+        x.stack = 5;
+        log(x.stack, String(new DOMException('a', 'AbortError').stack));
+        const c = {{}};
+        Error.captureStackTrace(c);
+        c.stack = [1, 2];
+        log(Array.isArray(c.stack), c.stack.length);
+        "
+    ));
+    assert_eq!(
+        out,
+        [
+            "true false function",
+            "SyntaxError true true",
+            "5 undefined",
+            "true 2",
+        ]
+    );
+}

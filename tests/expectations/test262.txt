@@ -243,6 +243,76 @@ test/built-ins/Atomics/waitAsync/waiterlist-block-indexedposition-wake.js
 test/built-ins/Atomics/waitAsync/waiterlist-block-indexedposition-wake.js (strict)
 test/built-ins/Atomics/waitAsync/was-woken-before-timeout.js
 test/built-ins/Atomics/waitAsync/was-woken-before-timeout.js (strict)
+test/built-ins/Error/prototype/stack/getter-cross-realm.js
+test/built-ins/Error/prototype/stack/getter-cross-realm.js (strict)
+test/built-ins/Error/prototype/stack/getter-data-property-shadows.js
+test/built-ins/Error/prototype/stack/getter-data-property-shadows.js (strict)
+test/built-ins/Error/prototype/stack/getter-error-as-prototype.js
+test/built-ins/Error/prototype/stack/getter-error-as-prototype.js (strict)
+test/built-ins/Error/prototype/stack/getter-error-instance.js
+test/built-ins/Error/prototype/stack/getter-error-instance.js (strict)
+test/built-ins/Error/prototype/stack/getter-error-prototype.js
+test/built-ins/Error/prototype/stack/getter-error-prototype.js (strict)
+test/built-ins/Error/prototype/stack/getter-foreign-new-target.js
+test/built-ins/Error/prototype/stack/getter-foreign-new-target.js (strict)
+test/built-ins/Error/prototype/stack/getter-no-error-data.js
+test/built-ins/Error/prototype/stack/getter-no-error-data.js (strict)
+test/built-ins/Error/prototype/stack/getter-not-a-constructor.js
+test/built-ins/Error/prototype/stack/getter-not-a-constructor.js (strict)
+test/built-ins/Error/prototype/stack/getter-receiver-is-proxy.js
+test/built-ins/Error/prototype/stack/getter-receiver-is-proxy.js (strict)
+test/built-ins/Error/prototype/stack/getter-subclass.js
+test/built-ins/Error/prototype/stack/getter-subclass.js (strict)
+test/built-ins/Error/prototype/stack/getter-this-not-object.js
+test/built-ins/Error/prototype/stack/getter-this-not-object.js (strict)
+test/built-ins/Error/prototype/stack/instance-no-own-stack.js
+test/built-ins/Error/prototype/stack/instance-no-own-stack.js (strict)
+test/built-ins/Error/prototype/stack/instance-not-enumerable.js
+test/built-ins/Error/prototype/stack/instance-not-enumerable.js (strict)
+test/built-ins/Error/prototype/stack/prop-desc.js
+test/built-ins/Error/prototype/stack/prop-desc.js (strict)
+test/built-ins/Error/prototype/stack/setter-creates-own-property.js
+test/built-ins/Error/prototype/stack/setter-creates-own-property.js (strict)
+test/built-ins/Error/prototype/stack/setter-cross-realm.js
+test/built-ins/Error/prototype/stack/setter-cross-realm.js (strict)
+test/built-ins/Error/prototype/stack/setter-delete-round-trip.js
+test/built-ins/Error/prototype/stack/setter-delete-round-trip.js (strict)
+test/built-ins/Error/prototype/stack/setter-empty-string.js
+test/built-ins/Error/prototype/stack/setter-empty-string.js (strict)
+test/built-ins/Error/prototype/stack/setter-existing-own-property.js
+test/built-ins/Error/prototype/stack/setter-existing-own-property.js (strict)
+test/built-ins/Error/prototype/stack/setter-no-argument.js
+test/built-ins/Error/prototype/stack/setter-no-argument.js (strict)
+test/built-ins/Error/prototype/stack/setter-non-error-receiver.js
+test/built-ins/Error/prototype/stack/setter-non-error-receiver.js (strict)
+test/built-ins/Error/prototype/stack/setter-non-extensible-receiver.js
+test/built-ins/Error/prototype/stack/setter-non-extensible-receiver.js (strict)
+test/built-ins/Error/prototype/stack/setter-non-string-value.js
+test/built-ins/Error/prototype/stack/setter-non-string-value.js (strict)
+test/built-ins/Error/prototype/stack/setter-non-writable-stack.js
+test/built-ins/Error/prototype/stack/setter-non-writable-stack.js (strict)
+test/built-ins/Error/prototype/stack/setter-not-a-constructor.js
+test/built-ins/Error/prototype/stack/setter-not-a-constructor.js (strict)
+test/built-ins/Error/prototype/stack/setter-own-accessor.js
+test/built-ins/Error/prototype/stack/setter-own-accessor.js (strict)
+test/built-ins/Error/prototype/stack/setter-proxy-trap-rejects.js
+test/built-ins/Error/prototype/stack/setter-proxy-trap-rejects.js (strict)
+test/built-ins/Error/prototype/stack/setter-proxy-trap-throws.js
+test/built-ins/Error/prototype/stack/setter-proxy-trap-throws.js (strict)
+test/built-ins/Error/prototype/stack/setter-proxy-wrapping-prototype.js
+test/built-ins/Error/prototype/stack/setter-proxy-wrapping-prototype.js (strict)
+test/built-ins/Error/prototype/stack/setter-receiver-is-null-proto.js
+test/built-ins/Error/prototype/stack/setter-receiver-is-null-proto.js (strict)
+test/built-ins/Error/prototype/stack/setter-receiver-is-other-prototype.js
+test/built-ins/Error/prototype/stack/setter-receiver-is-other-prototype.js (strict)
+test/built-ins/Error/prototype/stack/setter-receiver-is-prototype.js
+test/built-ins/Error/prototype/stack/setter-receiver-is-prototype.js (strict)
+test/built-ins/Error/prototype/stack/setter-receiver-is-proxy.js
+test/built-ins/Error/prototype/stack/setter-receiver-is-proxy.js (strict)
+test/built-ins/Error/prototype/stack/setter-this-not-object.js
+test/built-ins/Error/prototype/stack/setter-this-not-object.js (strict)
+test/built-ins/Error/prototype/stack/setter-via-assignment.js
+test/built-ins/Error/prototype/stack/setter-via-assignment.js (strict)
 test/built-ins/Function/S15.3.2.1_A3_T1.js
 test/built-ins/Function/S15.3.2.1_A3_T1.js (strict)
 test/built-ins/Function/S15.3.2.1_A3_T3.js

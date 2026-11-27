@@ -44,6 +44,27 @@ First public pre-release.
   Chrome's). Member chains (`a.b`, `a?.b`, `a[k]`, `this.#p`) are named; a call whose
   arguments are followed by more of the chain (`a.b().c()`) keeps the short message.
 
+- `stack` is an own accessor of each error object, as in V8, instead of the
+  `Error.prototype.stack` accessor of the TC39 error-stack-accessor proposal. Every error (and
+  every object given to `Error.captureStackTrace`) gets a non-enumerable, configurable `stack`
+  property whose getter and setter are shared by all errors of a realm; the getter returns the
+  trace (still formatted on first read) or whatever was assigned, and the setter accepts any
+  value (`e.stack = {}` reads back the object; it threw "Error.prototype.stack must be a
+  string", which stopped Kasada's bot-protection script on Twitch and many other sites).
+  Receivers without a trace read `undefined` and ignore assignments; there is no
+  `Error.prototype.stack`. `Error.captureStackTrace` defines the accessor with
+  `[[DefineOwnProperty]]` checks (non-extensible targets and a non-configurable `stack` throw,
+  as in V8), and errors created while `Error.stackTraceLimit` is not a number have a `stack` of
+  `undefined`. The proposal's 35 test262 tests (`built-ins/Error/prototype/stack`) are expected
+  failures. New `Vm` API: `define_stack_accessor`, `stack_getter`, `stack_setter`,
+  `stack_value`, `set_stack_value`, `attach_stack_trace` (platform exceptions with a trace).
+
+- `Vm::builtin_script_prefix`: functions of scripts whose path starts with it (an embedder's
+  platform APIs written in JavaScript) read as `function name() { [native code] }` through
+  `Function.prototype.toString`, and their frames are left out of stack traces, as V8 shows
+  Blink's bindings. Native accessors read as `function get name() { [native code] }` (it was
+  `function () { ... }`), as in V8.
+
 ### Performance
 
 The interpreter is about 3–4× faster than in the first import (`cargo xtask bench jsspeed`, oxjs:

@@ -15,13 +15,26 @@ impl HostPayload for ExceptionData {}
 
 /// Creates a `DOMException` (with the realm's prototype unless `proto`).
 pub fn create(vm: &mut Vm, proto: Option<ObjRef>, message: &str, name: &str) -> Value {
+    // Exceptions thrown by the platform (no `proto`: not `new DOMException`)
+    // get an own `stack` like errors; constructed ones have none (V8).
+    let thrown = proto.is_none();
     let proto = proto.unwrap_or_else(|| rt::interface_proto(vm, &DOM_EXCEPTION_SPEC));
     let mut hd = HostData::new(&DOM_EXCEPTION_CLASS);
     hd.payload = Some(Box::new(ExceptionData {
         name: name.to_owned(),
         message: message.to_owned(),
     }));
-    Value::Object(vm.new_object_with(Some(proto), ObjectKind::Host(Box::new(hd))))
+    let o = vm.new_object_with(Some(proto), ObjectKind::Host(Box::new(hd)));
+    if !thrown {
+        return Value::Object(o);
+    }
+    let header = match (name.is_empty(), message.is_empty()) {
+        (true, _) => message.to_owned(),
+        (_, true) => name.to_owned(),
+        _ => format!("{name}: {message}"),
+    };
+    vm.attach_stack_trace(o, header.as_str().into());
+    Value::Object(o)
 }
 
 fn data(vm: &Vm, o: ObjRef) -> Option<&ExceptionData> {

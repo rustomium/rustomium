@@ -192,6 +192,11 @@ impl Vm {
             if frames.len() >= limit {
                 break;
             }
+            if let Some(sm) = fr.script_or_module
+                && self.is_builtin_script(sm)
+            {
+                continue;
+            }
             // `pc` is the next instruction; the active one precedes it.
             let pc = fr.pc.saturating_sub(1);
             let name = match fr.func {
@@ -222,6 +227,28 @@ impl Vm {
             return s;
         }
         code.name.clone()
+    }
+
+    /// Whether script or module `sm` implements built-ins (see
+    /// [`Vm::builtin_script_prefix`]).
+    pub(crate) fn is_builtin_script(&self, sm: u32) -> bool {
+        self.builtin_script_prefix
+            .as_ref()
+            .is_some_and(|p| self.script_or_module_path(sm).starts_with(&**p))
+    }
+
+    /// Whether function `f` is defined by a script that implements built-ins
+    /// (see [`Vm::builtin_script_prefix`]).
+    pub fn is_builtin_function(&self, f: ObjRef) -> bool {
+        if self.builtin_script_prefix.is_none() {
+            return false;
+        }
+        match &self.obj(f).kind {
+            ObjectKind::Function(fd) => fd
+                .script_or_module
+                .is_some_and(|sm| self.is_builtin_script(sm)),
+            _ => false,
+        }
     }
 
     pub(crate) fn script_or_module_path(&self, sm: u32) -> Rc<str> {
@@ -325,27 +352,131 @@ impl Vm {
     /// Stack text for a thrown value: the `stack` of an error object, or
     /// the trace captured where a non-error value was last thrown.
     pub fn thrown_value_stack(&mut self, v: &Value) -> Option<String> {
-        if let Value::Object(o) = v
-            && matches!(self.obj(*o).kind, ObjectKind::Error(_))
-        {
-            // An own `stack` data property (set by user code) wins.
+        if let Value::Object(o) = v {
+            // A string assigned to `stack` (or captured for an ordinary
+            // object by `Error.captureStackTrace`) wins.
+            if let Some(Value::String(s)) = self.stack_value(*o) {
+                return Some(s.to_rust_string());
+            }
             if let Some(Value::String(s)) = self
                 .ordinary_get_own(*o, &PropertyKey::from_static("stack"))
                 .and_then(|d| d.value)
             {
                 return Some(s.to_rust_string());
             }
-            return self.error_stack_string(*o).map(|s| s.to_rust_string());
-        }
-        if let Value::Object(o) = v
-            && let Some(Value::String(s)) = self
-                .ordinary_get_own(*o, &PropertyKey::from_static("stack"))
-                .and_then(|d| d.value)
-        {
-            return Some(s.to_rust_string());
+            if matches!(self.obj(*o).kind, ObjectKind::Error(_)) {
+                return self.error_stack_string(*o).map(|s| s.to_rust_string());
+            }
         }
         let st = self.last_throw_stack.as_ref()?;
         Some(st.frames_text().trim_start_matches('\n').to_owned())
+    }
+
+    // V8's `stack` property: every error object (and every object given to
+    // `Error.captureStackTrace`) has an own accessor `stack`, non-enumerable
+    // and configurable, whose getter and setter are shared by all errors of
+    // a realm. The getter returns the value kept for its receiver (the
+    // trace, formatted on first read, or what was assigned); the setter
+    // replaces that value with any value. Receivers that never had a trace
+    // read `undefined` and ignore assignments. There is no
+    // `Error.prototype.stack`.
+
+    /// Gives `o` the own `stack` accessor, without checks (fresh objects).
+    pub fn define_stack_accessor(&mut self, o: ObjRef) {
+        let i = self.intrinsics();
+        let (get, set) = (i.error_stack_getter, i.error_stack_setter);
+        if get == i.object_prototype {
+            return; // the error built-ins are not set up yet
+        }
+        self.define_accessor(
+            o,
+            PropertyKey::from_static("stack"),
+            Some(get),
+            Some(set),
+            crate::shape::attrs::CONFIGURABLE,
+        );
+    }
+
+    /// Gives the fresh host object `o` (a `DOMException`) a trace of the
+    /// current stack with `header` as its first line, behind the own
+    /// `stack` accessor of errors (formatted on first read, as V8 does for
+    /// platform exceptions).
+    pub fn attach_stack_trace(&mut self, o: ObjRef, header: JsStr) {
+        let text = self.capture_stack(None).map_or(Value::Undefined, |st| {
+            Value::String(lazy_stack_string(header, st.frames))
+        });
+        self.define_stack_accessor(o);
+        self.set_stack_value(o, Some(text));
+    }
+
+    /// The own `stack` accessor descriptor (for `Error.captureStackTrace`,
+    /// which defines it with the checks of `[[DefineOwnProperty]]`).
+    pub fn stack_accessor_descriptor(&self) -> crate::PropertyDescriptor {
+        let i = self.intrinsics();
+        crate::PropertyDescriptor {
+            value: None,
+            writable: None,
+            get: Some(Value::Object(i.error_stack_getter)),
+            set: Some(Value::Object(i.error_stack_setter)),
+            enumerable: Some(false),
+            configurable: Some(true),
+        }
+    }
+
+    /// The value kept for `o` outside `[[ErrorData]]` (see
+    /// [`Vm::set_stack_value`]).
+    pub fn stack_value(&self, o: ObjRef) -> Option<Value> {
+        let key = &self.stack_private;
+        self.obj(o).privates.iter().find_map(|(k, e)| match e {
+            crate::object::PrivateElement::Field(v) if k == key => Some(v.clone()),
+            _ => None,
+        })
+    }
+
+    /// Keeps `v` as the `stack` value of `o` (`None` removes it, so an
+    /// error object reads its `[[ErrorData]]` trace again).
+    pub fn set_stack_value(&mut self, o: ObjRef, v: Option<Value>) {
+        let key = self.stack_private.clone();
+        let privates = &mut self.obj_mut(o).privates;
+        let pos = privates.iter().position(|(k, _)| *k == key);
+        match (pos, v) {
+            (Some(i), Some(v)) => {
+                privates.as_vec_mut()[i].1 = crate::object::PrivateElement::Field(v);
+            }
+            (Some(i), None) => {
+                privates.as_vec_mut().remove(i);
+            }
+            (None, Some(v)) => privates.push((key, crate::object::PrivateElement::Field(v))),
+            (None, None) => {}
+        }
+    }
+
+    /// The getter of the `stack` accessor.
+    pub fn stack_getter(&mut self, this: &Value) -> Value {
+        let Value::Object(o) = *this else {
+            return Value::Undefined;
+        };
+        if let Some(v) = self.stack_value(o) {
+            return v;
+        }
+        match &self.obj(o).kind {
+            ObjectKind::Error(Some(_)) => self
+                .error_stack_string(o)
+                .map_or(Value::Undefined, Value::String),
+            // No trace (`Error.stackTraceLimit` was not a number).
+            _ => Value::Undefined,
+        }
+    }
+
+    /// The setter of the `stack` accessor: any value is kept, for
+    /// receivers that have a `stack` value.
+    pub fn stack_setter(&mut self, this: &Value, v: Value) {
+        let Value::Object(o) = *this else {
+            return;
+        };
+        if matches!(self.obj(o).kind, ObjectKind::Error(_)) || self.stack_value(o).is_some() {
+            self.set_stack_value(o, Some(v));
+        }
     }
 }
 

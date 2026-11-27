@@ -89,7 +89,15 @@ pub(crate) fn init(vm: &mut Vm) {
             name.concat(&oxide_js_vm::JsStr::from(": ")).concat(&msg),
         ))
     });
-    vm.define_getter(proto, "stack", stack_get, Some(stack_set));
+    // V8 has no `Error.prototype.stack`: each error gets an own `stack`
+    // accessor with these two functions (see `Vm::define_stack_accessor`).
+    let getter = vm.new_native("", 0, stack_get, false);
+    let setter = vm.new_native("", 1, stack_set, false);
+    {
+        let i = vm.intrinsics_mut();
+        i.error_stack_getter = getter;
+        i.error_stack_setter = setter;
+    }
     vm.define_method(error, "captureStackTrace", 2, capture_stack_trace);
     vm.define_value(
         error,
@@ -153,20 +161,16 @@ fn sub_error(
     p
 }
 
-/// `get Error.prototype.stack` (error stack accessor proposal).
+/// The getter of the own `stack` accessor of error objects (V8).
 fn stack_get(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
-    let Value::Object(o) = c.this else {
-        return Err(vm.type_error("Error.prototype.stack getter called on non-object"));
-    };
-    match vm.error_stack_string(o) {
-        Some(s) => Ok(Value::String(s)),
-        None => Ok(Value::Undefined),
-    }
+    Ok(vm.stack_getter(&c.this))
 }
 
 /// `Error.captureStackTrace(targetObject[, constructorOpt])` (V8 API used by
 /// many libraries): gives `targetObject` the current stack, leaving out the
-/// frames above and including `constructorOpt`.
+/// frames above and including `constructorOpt`. Like V8 it defines the own
+/// `stack` accessor that errors have (so it throws for non-extensible
+/// targets and a non-configurable `stack`).
 fn capture_stack_trace(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let Value::Object(o) = c.arg(0) else {
         return Err(vm.type_error("Invalid argument"));
@@ -175,45 +179,30 @@ fn capture_stack_trace(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         Value::Object(f) if vm.obj(f).is_callable() => Some(f),
         _ => None,
     };
-    let Some(st) = vm.capture_stack(skip) else {
-        return Ok(Value::Undefined);
-    };
+    let st = vm.capture_stack(skip);
+    let desc = vm.stack_accessor_descriptor();
+    vm.define_property_or_throw(o, PropertyKey::from_static("stack"), desc)?;
     // The header is that of the target at capture time (V8 behaviour); the
     // text is formatted when the string is first used.
-    let header = vm.error_header_str(o);
-    let text = oxide_js_vm::stack::lazy_stack_string(header, st.frames.clone());
+    let text = st.as_ref().map(|st| {
+        let header = vm.error_header_str(o);
+        oxide_js_vm::stack::lazy_stack_string(header, st.frames.clone())
+    });
     if let ObjectKind::Error(slot) = &mut vm.obj_mut(o).kind {
-        let mut st = st;
-        st.formatted = Some(text);
-        *slot = Some(st);
-        return Ok(Value::Undefined);
+        *slot = st.map(|mut st| {
+            st.formatted = text;
+            st
+        });
+        vm.set_stack_value(o, None);
+    } else {
+        let v = text.map_or(Value::Undefined, Value::String);
+        vm.set_stack_value(o, Some(v));
     }
-    let k = PropertyKey::from_static("stack");
-    let desc = oxide_js_vm::PropertyDescriptor::data(Value::String(text), attrs::WC);
-    vm.define_property_or_throw(o, k, desc)?;
     Ok(Value::Undefined)
 }
 
-/// `set Error.prototype.stack` (SetterThatIgnoresPrototypeProperties).
+/// The setter of the own `stack` accessor: stores any value (V8).
 fn stack_set(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
-    let Value::Object(o) = c.this else {
-        return Err(vm.type_error("Error.prototype.stack setter called on non-object"));
-    };
-    if c.args.is_empty() {
-        return Err(vm.type_error("Error.prototype.stack setter requires an argument"));
-    }
-    let v = c.arg(0);
-    if !matches!(v, Value::String(_)) {
-        return Err(vm.type_error("Error.prototype.stack must be a string"));
-    }
-    if o == vm.intrinsics().error_prototype {
-        return Err(vm.type_error("Cannot set stack on Error.prototype"));
-    }
-    let k = PropertyKey::from_static("stack");
-    if vm.get_own_property(o, &k)?.is_none() {
-        vm.create_data_property_or_throw(o, k, v)?;
-    } else {
-        vm.set_prop(o, k, v, true)?;
-    }
+    vm.stack_setter(&c.this, c.arg(0));
     Ok(Value::Undefined)
 }

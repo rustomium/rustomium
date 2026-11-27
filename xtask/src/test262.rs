@@ -17,6 +17,14 @@
 //! thorough setting for conformance). Without them the `OXJS_JIT` /
 //! `OXJS_JIT_THRESHOLD` environment variables decide (default: JIT on, as
 //! in oxide-js). The expectations are the same for all.
+//!
+//! Deliberate divergences (expected failures in `tests/expectations/test262.txt`
+//! that are not to be fixed):
+//! - `error-stack-accessor` (`built-ins/Error/prototype/stack/*`): oxide-js
+//!   follows V8, where `stack` is an own accessor of each error that stores
+//!   any value, not an `Error.prototype.stack` accessor whose setter rejects
+//!   non-strings. Pages depend on V8's behaviour (Kasada's bot protection
+//!   assigns objects to `stack`).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

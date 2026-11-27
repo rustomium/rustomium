@@ -76,6 +76,12 @@ intrinsics! {
     uri_error_prototype,
     /// %AggregateError.prototype%
     aggregate_error_prototype,
+    /// The getter of the own `stack` accessor of error objects (V8: one
+    /// function shared by all errors of a realm; `object_prototype` until
+    /// the error built-ins are set up).
+    error_stack_getter,
+    /// The setter of the own `stack` accessor of error objects.
+    error_stack_setter,
     /// %Iterator.prototype%
     iterator_prototype,
     /// %AsyncIteratorPrototype%
