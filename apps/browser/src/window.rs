@@ -242,6 +242,7 @@ impl App {
             .gpu
             .create_surface(window.clone(), size.width, size.height)
             .map_err(|e| format!("cannot initialize rendering: {e}"))?;
+        crate::webgl::sync_gpu(&self.gpu);
         for reason in surface.fallback_reasons() {
             eprintln!("rustomium: not using {reason}");
         }
@@ -335,13 +336,15 @@ impl App {
             }
         }
         let render_started = Instant::now();
-        if let Err(e) = self.gpu.render_with_videos(
+        let render_result = self.gpu.render_with_videos(
             &mut state.surface,
             &list,
             scale,
             background,
             &crate::video::Frames,
-        ) {
+        );
+        crate::webgl::sync_gpu(&self.gpu);
+        if let Err(e) = render_result {
             eprintln!("rustomium: render error: {e}");
         }
         state.frames += 1;

@@ -6,5 +6,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod context;
+pub mod formats;
+pub mod gl;
 pub mod glsl;
 pub mod protocol;

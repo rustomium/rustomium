@@ -403,6 +403,9 @@ pub enum ToRenderer {
     /// The browser's media broker: the link to this renderer's media
     /// process and the player keys it created (docs/design-media.md).
     Media(rustomium_media::MediaReply),
+    /// The link to the GL service (`None`: WebGL is unavailable), answering
+    /// [`FromRenderer::WebGlConnect`].
+    WebGlLink(Option<rustomium_ipc::os::TransferToken>),
     /// The answer to [`FromRenderer::PageRequest`] `id`, or (`id` 0) an
     /// event the browser started (fullscreen left).
     PageReply {
@@ -960,6 +963,9 @@ pub enum FromRenderer {
     /// A request for the browser's media broker (players). Naming a player
     /// key the browser did not create for this renderer is a violation.
     Media(rustomium_media::MediaRequest),
+    /// The renderer needs its link to the GL service (WebGL, D-27); the
+    /// browser answers with [`ToRenderer::WebGlLink`].
+    WebGlConnect,
     /// The document at `url` needs the browser (file chooser, permission
     /// prompt, fullscreen, printing): answer with [`ToRenderer::PageReply`]
     /// under `id` (id 0: no answer expected).
@@ -1388,6 +1394,7 @@ impl Validate for FromRenderer {
             }
             FromRenderer::Broker(request) => request.check(),
             FromRenderer::Media(request) => request.validate(),
+            FromRenderer::WebGlConnect => Ok(()),
             FromRenderer::PageRequest { request, url, .. } => {
                 check_url(url)?;
                 let ok = match request {
@@ -1477,6 +1484,7 @@ impl ToRenderer {
             ToRenderer::Reload { .. } => "Reload",
             ToRenderer::Broker { .. } => "Broker",
             ToRenderer::Media { .. } => "Media",
+            ToRenderer::WebGlLink(_) => "WebGlLink",
             ToRenderer::PageReply { .. } => "PageReply",
             ToRenderer::Permissions { .. } => "Permissions",
             ToRenderer::PrintMedia { .. } => "PrintMedia",

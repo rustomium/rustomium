@@ -240,6 +240,10 @@ impl RendererView {
 }
 
 impl ViewHost for RendererView {
+    fn webgl_transport(&self) -> Option<std::rc::Rc<dyn rustomium_webgl::context::Transport>> {
+        crate::webgl::transport()
+    }
+
     // `document.cookie` reads are synchronous calls to the network service
     // (which owns the jar and enforces the site lock); writes are posted
     // and ordered before any later read or fetch on the same connection.

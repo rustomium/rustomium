@@ -338,6 +338,8 @@ pub struct Env {
     /// A canvas bitmap changed since the embedder last looked
     /// ([`crate::canvas::take_canvas_changes`]).
     pub canvas_dirty: Cell<bool>,
+    /// WebGL contexts of the realm (see `webgl`).
+    pub webgl: RefCell<crate::webgl::WebGlRegistry>,
     /// The media elements (see [`crate::media`]).
     pub media: RefCell<crate::media::MediaRegistry>,
     /// The runtime's WebSockets (see [`crate::websocket`]).

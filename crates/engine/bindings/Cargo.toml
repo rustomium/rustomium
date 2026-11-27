@@ -14,6 +14,7 @@ workspace = true
 [dependencies]
 rustomium-base.workspace = true
 rustomium-canvas.workspace = true
+rustomium-webgl.workspace = true
 rustomium-text.workspace = true
 rustomium-dom.workspace = true
 rustomium-forms.workspace = true

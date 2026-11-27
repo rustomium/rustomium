@@ -1,0 +1,123 @@
+//! WebGL in the browser process (`docs/design-webgl.md`, D-27): one GL
+//! service thread per renderer link, on the compositor's wgpu device, and
+//! the surfaces it presents for the compositor.
+
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock, PoisonError};
+
+use rustomium_gfx::GlSurface;
+use rustomium_renderer::RendererHandle;
+use rustomium_renderer::protocol::ToRenderer;
+use rustomium_webgl::protocol::{FromGl, ToGl};
+use rustomium_webgl_gpu::{Gpu, SurfaceStore};
+
+static GPU: Mutex<Option<Gpu>> = Mutex::new(None);
+static SURFACES: OnceLock<SurfaceStore> = OnceLock::new();
+/// Last generation the compositor drew per surface.
+static SEEN: Mutex<Option<HashMap<u64, u64>>> = Mutex::new(None);
+
+fn surfaces() -> &'static SurfaceStore {
+    SURFACES.get_or_init(SurfaceStore::default)
+}
+
+static GENERATION: Mutex<Option<u64>> = Mutex::new(None);
+
+/// Follows the window renderer's GPU device (`None` on the CPU path:
+/// WebGL is then unavailable). Cheap; call after renders.
+pub(crate) fn sync_gpu(renderer: &rustomium_gfx::WindowRenderer) {
+    let dev = renderer.shared_device();
+    let generation = dev.as_ref().map(|d| d.3);
+    let mut seen = GENERATION.lock().unwrap_or_else(PoisonError::into_inner);
+    if *seen == generation && generation.is_some() {
+        return;
+    }
+    *seen = generation;
+    *GPU.lock().unwrap_or_else(PoisonError::into_inner) = dev.map(|(device, queue, lost, _)| Gpu {
+        device,
+        queue,
+        lost,
+    });
+}
+
+/// Answers `FromRenderer::WebGlConnect`: starts the renderer's GL service
+/// and hands it the link (`None` when WebGL is unavailable).
+pub(crate) fn connect(renderer: &RendererHandle) {
+    let reply = start(renderer)
+        .map_err(|e| eprintln!("rustomium: WebGL unavailable: {e}"))
+        .ok();
+    renderer.send(ToRenderer::WebGlLink(reply));
+}
+
+fn start(renderer: &RendererHandle) -> Result<rustomium_ipc::os::TransferToken, String> {
+    let gpu = GPU
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+        .ok_or("no GPU device")?;
+    if gpu.lost.load(std::sync::atomic::Ordering::Acquire) {
+        return Err("the GPU device was lost".into());
+    }
+    let transferer = renderer.transferer().clone();
+    let err = |e: std::io::Error| e.to_string();
+    let (service_end, renderer_end) = if transferer.is_os() {
+        rustomium_ipc::os::os_link().map_err(err)?
+    } else {
+        rustomium_ipc::os::local_link()
+    };
+    let endpoint = service_end.into_endpoint::<FromGl, ToGl>().map_err(err)?;
+    let token = transferer.link(renderer_end).map_err(err)?;
+    let owner = renderer.id();
+    let players = renderer.video_players();
+    std::thread::Builder::new()
+        .name("rustomium-gl".into())
+        .spawn(move || {
+            let rustomium_ipc::Endpoint { sender, receiver } = endpoint;
+            // Surface keys become valid video keys of this renderer's
+            // display lists (`ListDecoder` checks them out of process).
+            rustomium_webgl_gpu::run_with(
+                gpu,
+                surfaces().clone(),
+                owner,
+                receiver,
+                sender,
+                |key| players.allow(key),
+                || {},
+            );
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(token)
+}
+
+/// Whether `key` is a surface of `renderer` (display-list validation).
+pub(crate) fn owned_by(key: u64, renderer: u64) -> bool {
+    surfaces().owned_by(key, renderer)
+}
+
+/// The compositor's view of surface `key`.
+pub(crate) fn surface(key: u64) -> Option<GlSurface> {
+    let s = surfaces().get(key)?;
+    Some(GlSurface {
+        texture: s.texture,
+        generation: s.generation,
+        width: s.width,
+        height: s.height,
+    })
+}
+
+/// Whether surface `key` presented since the compositor last drew it.
+pub(crate) fn changed(key: u64) -> bool {
+    let Some(s) = surfaces().get(key) else {
+        return false;
+    };
+    let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+    let map = seen.get_or_insert_with(HashMap::new);
+    if map.len() > 4096 {
+        map.clear();
+    }
+    map.insert(key, s.generation) != Some(s.generation)
+}
+
+/// Drops the surfaces of an exited renderer.
+pub(crate) fn renderer_gone(renderer: u64) {
+    surfaces().remove_owner(renderer);
+}

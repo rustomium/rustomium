@@ -108,8 +108,16 @@
   }
   function resizeRecord(r, w, h) {
     r.w = w; r.hgt = h;
+    if (isWebGL(r)) { G.__rustomiumWebGL.resize(r.ctx, w, h); return; }
     if (r.h) N.resize(r.h, w, h);
     if (r.ctx) resetJsState(CTX.get(r.ctx));
+  }
+  const isWebGL = (r) => r && (r.mode === 'webgl' || r.mode === 'webgl2');
+  // A bitmap handle with a WebGL canvas's current picture.
+  function webglBitmap(r) {
+    const snap = G.__rustomiumWebGL && G.__rustomiumWebGL.snapshot(r.ctx);
+    if (!snap) return null;
+    return N.bitmapFromData(snap[2], 0, snap[0], snap[1]);
   }
   function resetJsState(c) {
     c.s = Object.assign({}, DEFAULTS, { dash: [] });
@@ -173,6 +181,10 @@
       if (r.offscreen) throw domError('InvalidStateError', 'The canvas has been transferred to an OffscreenCanvas.');
       const [w, h] = elementSize(image);
       if (w === 0 || h === 0) throw domError('InvalidStateError', 'The source canvas has no pixels.');
+      if (isWebGL(r)) {
+        const bh = webglBitmap(r);
+        return bh ? [bh, w, h, true] : null;
+      }
       return [elementBitmap(image).h, w, h, recordClean(r)];
     }
     if (G.OffscreenCanvas && image instanceof OffscreenCanvas) {
@@ -1234,7 +1246,7 @@
           e.setAttribute(name, String(n));
           // Setting the dimensions (even unchanged) clears the bitmap.
           const [w, h] = elementSize(e);
-          if (r.h) resizeRecord(r, w, h);
+          if (r.h || isWebGL(r)) resizeRecord(r, w, h);
         },
       });
     }
@@ -1256,6 +1268,20 @@
           }
           return r.ctx;
         }
+        if (id === 'webgl' || id === 'experimental-webgl' || id === 'webgl2') {
+          const mode = id === 'webgl2' ? 'webgl2' : 'webgl';
+          if (r.mode && r.mode !== mode) return null;
+          if (!r.ctx) {
+            const W = G.__rustomiumWebGL;
+            const ctx = W ? W.create(e, mode === 'webgl2', options) : null;
+            if (!ctx) return null;
+            const [w, h] = elementSize(e);
+            r.w = w; r.hgt = h;
+            r.ctx = ctx;
+            r.mode = mode;
+          }
+          return r.ctx;
+        }
         return null;
       },
     });
@@ -1268,7 +1294,8 @@
         const [w, h] = elementSize(e);
         if (w === 0 || h === 0) return 'data:,';
         const t = type === undefined ? 'image/png' : String(type).toLowerCase();
-        return N.dataUrl(r.h ? elementBitmap(e).h : null, w, h, t, typeof quality === 'number' ? quality : undefined);
+        const src = isWebGL(r) ? webglBitmap(r) : (r.h ? elementBitmap(e).h : null);
+        return N.dataUrl(src, w, h, t, typeof quality === 'number' ? quality : undefined);
       },
     });
     def(CP, 'toBlob', {
@@ -1281,7 +1308,8 @@
         if (!recordClean(r)) throw securityError();
         const [w, h] = elementSize(e);
         const t = type === undefined ? 'image/png' : String(type).toLowerCase();
-        const enc = w === 0 || h === 0 ? null : N.encode(r.h ? elementBitmap(e).h : null, w, h, t, typeof quality === 'number' ? quality : undefined);
+        const src = isWebGL(r) ? webglBitmap(r) : (r.h ? elementBitmap(e).h : null);
+        const enc = w === 0 || h === 0 ? null : N.encode(src, w, h, t, typeof quality === 'number' ? quality : undefined);
         const blob = enc ? new G.Blob([enc[0]], { type: enc[1] }) : null;
         setTimeout(() => callback.call(undefined, blob), 0);
       },
@@ -1372,6 +1400,11 @@
       }
     },
   };
+  // For the WebGL prelude: texImage2D sources.
+  Object.defineProperty(G, '__rustomiumCanvasBridge', {
+    value: { source: (image, method) => imageSource(image, method, 'WebGLRenderingContext') },
+    configurable: true, enumerable: false, writable: false,
+  });
   Object.defineProperty(G, '__rustomiumCanvasClone', { value: canvasClone, configurable: true, enumerable: false, writable: false });
 
   global('CanvasRenderingContext2D', CanvasRenderingContext2D);

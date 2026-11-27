@@ -748,6 +748,10 @@ impl WebView {
                 ));
             }
             FromRenderer::Media(_) => {}
+            // No GL service in a web view yet: WebGL contexts are null.
+            FromRenderer::WebGlConnect => {
+                self.send(ToRenderer::WebGlLink(None));
+            }
             // Embedders do not collect performance traces.
             FromRenderer::Trace(_) => {}
             // Nor do they run DevTools sessions.

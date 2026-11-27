@@ -168,6 +168,8 @@ pub fn renderer_main(endpoint: Endpoint<FromRenderer, ToRenderer>) {
                             acks.fetch_max(frame, std::sync::atomic::Ordering::AcqRel);
                         }
                     }
+                    // A WebGL context waits for it on the page thread.
+                    Ok(ToRenderer::WebGlLink(token)) => crate::webgl::deliver(token),
                     Ok(msg) => {
                         if matches!(msg, ToRenderer::Stop) {
                             stop_flag.store(true, std::sync::atomic::Ordering::Release);
@@ -214,6 +216,7 @@ pub fn renderer_main(endpoint: Endpoint<FromRenderer, ToRenderer>) {
     // Cross-process messaging goes through the browser's broker once it
     // says it runs one (`BrokerEvent::Connect`).
     crate::workers::set_broker_sender(sender.clone(), resources.waker.clone());
+    crate::webgl::init(sender.clone(), resources.waker.clone());
     let media_tx = events_tx.clone();
     let Ok(loader) = Loader::new(resources.net.clone(), events_tx) else {
         return;
@@ -840,6 +843,8 @@ impl Renderer {
             }
             ToRenderer::Broker(event) => crate::workers::broker_event(event),
             ToRenderer::Media(reply) => self.media_reply(&reply),
+            // Intercepted by the forwarder (see `webgl`).
+            ToRenderer::WebGlLink(token) => crate::webgl::deliver(token),
             ToRenderer::DevTools {
                 session,
                 request,

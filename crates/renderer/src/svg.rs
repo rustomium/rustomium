@@ -325,7 +325,7 @@ impl ImageProvider for Provider<'_> {
     }
 
     fn video(&self, node: NodeId) -> Option<rustomium_paint::VideoPaint> {
-        crate::forms::video_paint(self.dom, node)
+        crate::forms::video_paint(self.dom, node).or_else(|| self.base.video(node))
     }
 
     fn css_image(&self, url: &str) -> Option<Image> {

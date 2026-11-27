@@ -93,6 +93,7 @@ mod style_check;
 pub mod svg;
 mod view;
 mod webfonts;
+mod webgl;
 mod websocket;
 mod workers;
 

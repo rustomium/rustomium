@@ -363,6 +363,31 @@ pub trait VideoFrames {
     /// The frame `player` shows now (`None`: nothing yet, or the player is
     /// gone; the item then draws nothing).
     fn frame(&self, player: u64) -> Option<Arc<VideoFrame>>;
+
+    /// The WebGL surface `key` shows (keys with [`GL_SURFACE_BIT`] set name
+    /// WebGL surfaces instead of players; see `docs/design-webgl.md`).
+    #[cfg(feature = "gpu")]
+    fn gl_surface(&self, _key: u64) -> Option<GlSurface> {
+        None
+    }
+}
+
+/// `Video` items whose key has this bit name a WebGL surface: a texture
+/// the GL service presents into, drawn through an image override like a
+/// video frame (no YUV conversion).
+pub const GL_SURFACE_BIT: u64 = 1 << 63;
+
+/// A presented WebGL image (see [`VideoFrames::gl_surface`]).
+#[cfg(feature = "gpu")]
+#[derive(Debug, Clone)]
+pub struct GlSurface {
+    /// `Rgba8Unorm`, premultiplied, top row first, on the compositor's
+    /// device.
+    pub texture: wgpu::Texture,
+    /// Changes with every present.
+    pub generation: u64,
+    pub width: u32,
+    pub height: u32,
 }
 
 /// No video at all (every `Video` item draws nothing).
@@ -385,6 +410,10 @@ impl<T: VideoFrames + ?Sized> VideoFrames for &T {
     fn frame(&self, player: u64) -> Option<Arc<VideoFrame>> {
         (**self).frame(player)
     }
+    #[cfg(feature = "gpu")]
+    fn gl_surface(&self, key: u64) -> Option<GlSurface> {
+        (**self).gl_surface(key)
+    }
 }
 
 /// An image of `width` × `height` with no pixels: what a GPU renderer
@@ -392,12 +421,22 @@ impl<T: VideoFrames + ?Sized> VideoFrames for &T {
 /// drawn without its override (Vello would panic reading it).
 #[cfg(feature = "gpu")]
 pub(crate) fn placeholder(width: u32, height: u32) -> Image {
+    placeholder_with(width, height, false)
+}
+
+/// [`placeholder`] for premultiplied pixels (WebGL surfaces).
+#[cfg(feature = "gpu")]
+pub(crate) fn placeholder_with(width: u32, height: u32, premultiplied: bool) -> Image {
     use vello::peniko::{self, ImageAlphaType, ImageData, ImageFormat};
     Image {
         data: ImageData {
             data: peniko::Blob::new(Arc::new([0u8; 0])),
             format: ImageFormat::Rgba8,
-            alpha_type: ImageAlphaType::Alpha,
+            alpha_type: if premultiplied {
+                ImageAlphaType::AlphaPremultiplied
+            } else {
+                ImageAlphaType::Alpha
+            },
             width,
             height,
         },

@@ -429,6 +429,20 @@ impl WindowRenderer {
             })
     }
 
+    /// The GPU device, its queue, its lost flag and generation (`None` on
+    /// the CPU path), for components that draw with the compositor's
+    /// device (the WebGL service).
+    pub fn shared_device(&self) -> Option<(wgpu::Device, wgpu::Queue, Arc<AtomicBool>, u64)> {
+        self.gpu.as_ref().map(|d| {
+            (
+                d.device.clone(),
+                d.queue.clone(),
+                d.lost.clone(),
+                d.generation,
+            )
+        })
+    }
+
     /// Human-readable description of the path used by `surface`.
     pub fn adapter_info(&self, surface: &WindowSurface) -> String {
         surface.description()
@@ -613,11 +627,25 @@ impl GpuDevice {
             info.backend,
             info.device_type
         );
-        let wanted = wgpu::Features::CLEAR_TEXTURE | wgpu::Features::PIPELINE_CACHE;
+        // FLOAT32_*, BC compression, more vertex buffers: WebGL (D-27)
+        // draws with this device too.
+        let wanted = wgpu::Features::CLEAR_TEXTURE
+            | wgpu::Features::PIPELINE_CACHE
+            | wgpu::Features::FLOAT32_FILTERABLE
+            | wgpu::Features::FLOAT32_BLENDABLE;
+        let limits = {
+            let a = adapter.limits();
+            let mut l = wgpu::Limits::default();
+            l.max_vertex_buffers = a.max_vertex_buffers.clamp(l.max_vertex_buffers, 16);
+            l.max_texture_dimension_2d = a
+                .max_texture_dimension_2d
+                .clamp(l.max_texture_dimension_2d, 16384);
+            l
+        };
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("rustomium window"),
             required_features: adapter.features() & wanted,
-            required_limits: wgpu::Limits::default(),
+            required_limits: limits,
             // Smaller memory blocks: the window draws one scene at a time,
             // and the default (`Performance`) reserves hundreds of MB.
             memory_hints: wgpu::MemoryHints::MemoryUsage,

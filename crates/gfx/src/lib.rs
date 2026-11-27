@@ -35,6 +35,8 @@ pub mod geom;
 mod gpu;
 #[cfg(feature = "gpu")]
 mod gpu_video;
+#[cfg(feature = "gpu")]
+mod gpu_webgl;
 mod image;
 mod path;
 pub mod sticky;
@@ -55,7 +57,9 @@ pub use gpu::TextureRenderer;
 pub use image::{Image, ImageDiff, RgbaImage};
 pub use path::{Path, PathEl};
 pub use sticky::StickyConstraint;
-pub use video::{NoVideo, VideoFrame, VideoFrames, YuvFormat, YuvPlane, YuvToRgb};
+#[cfg(feature = "gpu")]
+pub use video::GlSurface;
+pub use video::{GL_SURFACE_BIT, NoVideo, VideoFrame, VideoFrames, YuvFormat, YuvPlane, YuvToRgb};
 /// The `wgpu` version this crate renders with (hosts that pass their own
 /// devices and textures to [`TextureRenderer`] must use the same one).
 #[cfg(feature = "gpu")]

@@ -1184,6 +1184,11 @@ impl Tab {
                     });
                 }
             }
+            FromRenderer::WebGlConnect => {
+                if let Some(r) = self.renderer.as_ref() {
+                    crate::webgl::connect(r);
+                }
+            }
             FromRenderer::Media(request) => {
                 let verdict = match self.renderer.as_ref() {
                     Some(r) => crate::media::from_renderer(r, &self.net, self.id, request),

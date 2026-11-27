@@ -402,6 +402,8 @@ pub(crate) struct GpuVideos {
     budget: u64,
     renders: u64,
     warned: bool,
+    /// WebGL surfaces drawn through overrides (see `gpu_webgl`).
+    pub(crate) surfaces: crate::gpu_webgl::GlSurfaces,
 }
 
 impl GpuVideos {
@@ -422,6 +424,24 @@ impl GpuVideos {
     fn resolve(&mut self, player: u64, frames: &dyn VideoFrames, gpu: &mut Gpu<'_>) -> Resolved {
         if let Some(r) = self.scene.get(&player) {
             return r.clone();
+        }
+        if player & crate::video::GL_SURFACE_BIT != 0 {
+            let r = match frames.gl_surface(player) {
+                Some(s) => match self.surfaces.resolve(
+                    player,
+                    &s,
+                    &mut self.budget,
+                    ATLAS_VIDEO_PIXELS,
+                    self.renders,
+                    gpu,
+                ) {
+                    Some(image) => Resolved::Override(image),
+                    None => Resolved::Nothing,
+                },
+                None => Resolved::Nothing,
+            };
+            self.scene.insert(player, r.clone());
+            return r;
         }
         let r = match frames.frame(player) {
             Some(frame) => self.resolve_frame(player, &frame, gpu),
@@ -496,6 +516,8 @@ impl GpuVideos {
     /// override and textures.
     fn finish_render(&mut self, renderer: &mut Renderer) {
         let renders = self.renders;
+        self.surfaces
+            .finish_render(renderer, renders, UNUSED_RENDERS);
         self.players.retain(|_, p| {
             let keep = p.last_used + UNUSED_RENDERS >= renders;
             if !keep && p.registered {
@@ -544,7 +566,7 @@ pub(crate) fn prepare_scene(
     if same {
         let current = cache.overrides.iter().all(|&(player, id)| {
             matches!(videos.resolve(player, frames, gpu), Resolved::Override(i) if i.id() == id)
-        }) && cache.missing.iter().all(|p| frames.frame(*p).is_none());
+        }) && cache.missing.iter().all(|p| frames.frame(*p).is_none() && frames.gl_surface(*p).is_none());
         if current {
             return cache.stats;
         }

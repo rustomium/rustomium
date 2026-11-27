@@ -719,6 +719,8 @@ impl Document {
         if changed || self.selection_changed() {
             self.dirty = true;
         }
+        // WebGL: what the task drew goes to the compositor directly.
+        self.with_page(|p| rustomium_bindings::webgl::present_all(p.env()));
         // Canvas drawing changes pixels without touching the DOM.
         if self
             .with_page(|p| rustomium_bindings::canvas::take_canvas_changes(p.env()))
@@ -2010,6 +2012,11 @@ impl Document {
         };
         let env = page.env().clone();
         let engine = self.engine.borrow();
+        {
+            let mut gl = engine.webgl_surfaces.borrow_mut();
+            gl.clear();
+            gl.extend(rustomium_bindings::webgl::webgl_canvases(&env));
+        }
         let mut images = engine.canvas_images.borrow_mut();
         let nodes = rustomium_bindings::canvas::canvas_nodes(&env);
         images.retain(|n, _| nodes.contains(n));

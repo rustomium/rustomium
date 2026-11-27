@@ -888,6 +888,17 @@ impl Tab {
                     f.url = url;
                 }
             }
+            FromRenderer::WebGlConnect => {
+                // WebGL in out-of-process iframes (maps, viewers).
+                if let Some(r) = self
+                    .frames
+                    .iter()
+                    .find(|f| f.node.window == window)
+                    .and_then(|f| f.renderer.as_ref())
+                {
+                    crate::webgl::connect(r);
+                }
+            }
             FromRenderer::Media(request) => {
                 let verdict = match self
                     .frames

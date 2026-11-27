@@ -224,6 +224,11 @@ pub struct NetResponse {
 /// Services of the embedder (see the module docs). Every method has a
 /// "nothing rendered / not supported" default.
 pub trait ViewHost: std::fmt::Debug {
+    /// The link to the GL service for WebGL contexts (`None`: no WebGL,
+    /// e.g. no GPU). Called when a page creates its first context.
+    fn webgl_transport(&self) -> Option<std::rc::Rc<dyn rustomium_webgl::context::Transport>> {
+        None
+    }
     /// The viewport.
     fn viewport(&self) -> ViewportInfo {
         ViewportInfo::default()

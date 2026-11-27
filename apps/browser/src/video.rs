@@ -78,6 +78,7 @@ pub(crate) fn media_gone(renderer: u64) {
 
 /// The renderer `renderer` is gone.
 pub(crate) fn renderer_gone(renderer: u64) {
+    crate::webgl::renderer_gone(renderer);
     with_store(|s| {
         s.players.retain(|_, p| p.renderer != renderer);
         s.keys.remove(&renderer);
@@ -94,10 +95,14 @@ pub(crate) fn check_list(renderer: u64, list: &DisplayList) -> Result<Vec<u64>, 
     }
     with_store(|s| {
         let keys = s.keys.get(&renderer);
-        match players
-            .iter()
-            .find(|p| !keys.is_some_and(|k| k.contains(p)))
-        {
+        let gl = rustomium_gfx::GL_SURFACE_BIT;
+        match players.iter().find(|p| {
+            if **p & gl != 0 {
+                !crate::webgl::owned_by(**p, renderer)
+            } else {
+                !keys.is_some_and(|k| k.contains(p))
+            }
+        }) {
             Some(p) => Err(format!("display list names video player {p}, not its own")),
             None => Ok(players),
         }
@@ -108,9 +113,18 @@ pub(crate) fn check_list(renderer: u64, list: &DisplayList) -> Result<Vec<u64>, 
 /// whether any changed (the window then draws again).
 pub(crate) fn poll(players: &[u64]) -> bool {
     let start = std::time::Instant::now();
-    let changed = poll_with(players, &mut |renderer, key| {
-        crate::media::newest_frame(renderer, key)
-    });
+    // WebGL surfaces: a new present is a new frame.
+    let mut gl_changed = false;
+    for p in players
+        .iter()
+        .filter(|p| **p & rustomium_gfx::GL_SURFACE_BIT != 0)
+    {
+        gl_changed |= crate::webgl::changed(*p);
+    }
+    let changed = gl_changed
+        | poll_with(players, &mut |renderer, key| {
+            crate::media::newest_frame(renderer, key)
+        });
     if tracing() {
         with_trace(|t| {
             t.polls += 1;
@@ -274,6 +288,10 @@ pub(crate) struct Frames;
 impl VideoFrames for Frames {
     fn frame(&self, player: u64) -> Option<Arc<VideoFrame>> {
         with_store(|s| s.players.get(&player).and_then(|p| p.frame.clone()))
+    }
+
+    fn gl_surface(&self, key: u64) -> Option<rustomium_gfx::GlSurface> {
+        crate::webgl::surface(key)
     }
 }
 

@@ -868,6 +868,11 @@ fn source_image(vm: &Vm, v: &Value) -> Option<CanvasImage> {
     CanvasImage::from_image(&image)
 }
 
+/// [`source_image`] for the WebGL natives.
+pub(crate) fn source_image_pub(vm: &Vm, v: &Value) -> Option<CanvasImage> {
+    source_image(vm, v)
+}
+
 /// `N.sourceInfo(source)` → `[state, width, height]`: state 0 not ready
 /// (nothing is drawn), 1 usable, 2 broken (`InvalidStateError`), for
 /// `<img>` and `<video>` elements, bitmaps and canvas handles; a fourth
@@ -1480,6 +1485,7 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
 /// Runs [`CANVAS_PRELUDE`] in the current realm.
 pub(crate) fn install_canvas_prelude(vm: &mut Vm) {
     crate::view::run_prelude_module(vm, "rustomium:canvas", CANVAS_PRELUDE, NATIVES);
+    crate::webgl::install_webgl_prelude(vm);
 }
 
 /// The current picture of the `<canvas>` element `node`, if it has a

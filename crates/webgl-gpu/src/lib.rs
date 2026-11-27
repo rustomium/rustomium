@@ -262,7 +262,10 @@ impl Service {
                     });
                     return Ok(());
                 }
-                let key = NEXT_SURFACE.fetch_add(1, Ordering::Relaxed) | (self.owner << 40);
+                // Bit 63 marks surface keys in `Video` display items.
+                let key = (1 << 63)
+                    | ((self.owner & 0x3f_ffff) << 40)
+                    | (NEXT_SURFACE.fetch_add(1, Ordering::Relaxed) & 0xff_ffff_ffff);
                 let c = context::Context::new(
                     &self.gpu,
                     attrs,
@@ -350,12 +353,29 @@ pub fn run(
     tx: rustomium_ipc::Sender<FromGl>,
     on_present: impl Fn(),
 ) {
+    run_with(gpu, surfaces, owner, rx, tx, |_| {}, on_present);
+}
+
+/// [`run`], calling `on_surface` with each new surface key before the
+/// renderer learns it.
+pub fn run_with(
+    gpu: Gpu,
+    surfaces: SurfaceStore,
+    owner: u64,
+    rx: rustomium_ipc::Receiver<ToGl>,
+    tx: rustomium_ipc::Sender<FromGl>,
+    on_surface: impl Fn(u64),
+    on_present: impl Fn(),
+) {
     let mut service = Service::new(gpu, surfaces.clone(), owner);
     while let Ok(msg) = rx.recv() {
         let generation_before: u64 = service.contexts.values().map(|c| c.generation).sum();
         let replies = service.handle(msg);
         let generation_after: u64 = service.contexts.values().map(|c| c.generation).sum();
         for r in replies {
+            if let FromGl::Created { surface, .. } = &r {
+                on_surface(*surface);
+            }
             if tx.send(r).is_err() {
                 return;
             }

@@ -36,6 +36,25 @@ impl Image {
         self.data.width
     }
 
+    /// The pixels as straight-alpha RGBA8 (WebGL texture uploads).
+    pub fn straight_rgba(&self) -> Option<Vec<u8>> {
+        if self.data.format != ImageFormat::Rgba8 {
+            return None;
+        }
+        let mut px = self.data.data.data().to_vec();
+        if self.data.alpha_type == ImageAlphaType::AlphaPremultiplied {
+            for p in px.as_chunks_mut::<4>().0 {
+                let a = u32::from(p[3]);
+                if a != 0 && a != 255 {
+                    for c in &mut p[..3] {
+                        *c = ((u32::from(*c) * 255 + a / 2) / a).min(255) as u8;
+                    }
+                }
+            }
+        }
+        Some(px)
+    }
+
     /// Height in pixels.
     pub fn height(&self) -> u32 {
         self.data.height

@@ -25,6 +25,7 @@ mod tab;
 mod taskmgr;
 mod tracing;
 mod video;
+mod webgl;
 mod window;
 
 use std::process::ExitCode;

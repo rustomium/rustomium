@@ -112,6 +112,10 @@ pub(crate) struct Engine {
     /// with the engines of nested documents; see
     /// `Document::sync_canvases`).
     pub(crate) canvas_images: Rc<RefCell<HashMap<NodeId, Image>>>,
+    /// `<canvas>` elements with a WebGL context: surface key and drawing
+    /// buffer size (painted as video items the compositor fills).
+    pub(crate) webgl_surfaces:
+        Rc<RefCell<HashMap<NodeId, rustomium_bindings::webgl::WebGlSurface>>>,
     /// Images with a natural aspect ratio but no natural size (SVG with
     /// only a `viewBox`).
     pub(crate) ratio_only: HashMap<NodeId, f32>,
@@ -280,6 +284,7 @@ impl Engine {
             stylist: Stylist::new(),
             images: HashMap::new(),
             canvas_images: Rc::default(),
+            webgl_surfaces: Rc::default(),
             ratio_only: HashMap::new(),
             broken_images: std::collections::HashSet::new(),
             unclean_images: std::collections::HashSet::new(),
@@ -1023,6 +1028,7 @@ impl Engine {
                 continue;
             };
             child.engine.canvas_images = self.canvas_images.clone();
+            child.engine.webgl_surfaces = self.webgl_surfaces.clone();
             let r = child.engine.paint(dom, doc);
             child.document_size = (r.width, r.height);
             out.insert(
@@ -1346,7 +1352,9 @@ impl Engine {
         let tree = self.layout.get_or_insert_with(|| empty_tree(self.viewport));
         let canvases = self.canvas_images.clone();
         let canvases = canvases.borrow();
-        let raster = Images(&self.images, &self.css_images, &canvases);
+        let webgl = self.webgl_surfaces.clone();
+        let webgl = webgl.borrow();
+        let raster = Images(&self.images, &self.css_images, &canvases, &webgl);
         // Inline `<svg>` and SVG images paint as vectors.
         let provider = crate::svg::Provider::new(
             &raster,
@@ -2420,6 +2428,7 @@ struct Images<'a>(
     &'a HashMap<NodeId, (Image, Size)>,
     &'a HashMap<Arc<str>, Image>,
     &'a HashMap<NodeId, Image>,
+    &'a HashMap<NodeId, rustomium_bindings::webgl::WebGlSurface>,
 );
 
 impl ImageProvider for Images<'_> {
@@ -2432,6 +2441,17 @@ impl ImageProvider for Images<'_> {
 
     fn css_image(&self, url: &str) -> Option<Image> {
         self.1.get(url).cloned()
+    }
+
+    fn video(&self, node: NodeId) -> Option<rustomium_paint::VideoPaint> {
+        // A WebGL canvas paints its surface like a video frame.
+        self.3
+            .get(&node)
+            .map(|&(surface, natural)| rustomium_paint::VideoPaint {
+                player: surface,
+                natural,
+                poster: false,
+            })
     }
 }
 
