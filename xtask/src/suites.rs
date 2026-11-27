@@ -96,6 +96,8 @@ pub(crate) const WPT: Suite = Suite {
         // IntersectionObserver and ResizeObserver.
         "/intersection-observer/",
         "/resize-observer/",
+        // Web Audio.
+        "/webaudio/",
     ],
 };
 

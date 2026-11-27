@@ -7,6 +7,24 @@ libraries have their own changelogs and versions.
 
 ### Added
 
+- **Web Audio** (milestone M5 of the media design): `AudioContext` (also as
+  `webkitAudioContext`), `OfflineAudioContext`, `AudioBuffer`, `AudioParam` automation
+  (set, linear and exponential ramps, targets, value curves, cancel and hold; a-rate and
+  k-rate; audio-rate modulation), and every standard node: buffer, oscillator
+  (band-limited, custom `PeriodicWave`) and constant sources, gain, delay (feedback
+  loops), biquad and IIR filters with `getFrequencyResponse`, wave shaper (2x/4x
+  oversampling), stereo and 3D panner with the listener, compressor, convolver (reverb),
+  analyser (`getFloatFrequencyData` and friends, for visualizers), channel splitter and
+  merger, and `MediaElementAudioSourceNode`, which routes an `<audio>`/`<video>`
+  element's sound through the graph. The graph renders on its own thread in the sandboxed
+  renderer with our own engine (`rustomium-webaudio`) and plays through the tab's audio,
+  so the tab's speaker icon and mute cover it, and it keeps playing in background tabs.
+  `decodeAudioData` decodes in the sandboxed media process (MP3, AAC/M4A, Opus, Vorbis,
+  FLAC, WAV). Like Chrome, a context created before any click on the page starts
+  suspended and starts on `resume()` after one. Offline rendering is deterministic.
+  Passes 91.7 % of the web-platform-tests for Web Audio. Not yet: `AudioWorklet`,
+  `ScriptProcessorNode`, MediaStream nodes, HRTF panning (equal-power is used), output
+  device selection (`setSinkId`).
 - **Partitioned cookies (CHIPS)** for third-party frames: an out-of-process iframe of
   another site than the page may store `Set-Cookie: ...; Secure; Partitioned` cookies
   (also through `document.cookie` and `cookieStore.set({..., partitioned: true})`);

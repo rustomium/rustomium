@@ -223,6 +223,8 @@ const TREES: &[&str] = &[
     // observations after each animation frame).
     "intersection-observer",
     "resize-observer",
+    // Web Audio (OfflineAudioContext renders on a thread; the page waits).
+    "webaudio",
 ];
 
 /// Directory names never searched below [`TREES`] (as in the WPT
