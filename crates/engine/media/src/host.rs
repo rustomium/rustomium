@@ -68,6 +68,11 @@ pub struct HostConfig {
 
 /// Seconds of audio a PCM ring holds.
 const PCM_RING_SECONDS: f64 = 0.5;
+/// Frames of an `AudioContext`'s ring (about 21 ms at 48 kHz: Web Audio
+/// is interactive; the ring's free space paces the renderer's graph).
+const WEBAUDIO_RING_FRAMES: u32 = 1024;
+/// Most `AudioContext` outputs per renderer.
+const MAX_AUDIO_OUTPUTS: usize = 32;
 /// Slots of a frame ring.
 const VIDEO_SLOTS: u32 = 4;
 
@@ -97,6 +102,8 @@ struct State {
     media: Option<Running>,
     generation: u64,
     players: HashMap<PlayerKey, PlayerResources>,
+    /// `AudioContext` outputs: request → stream.
+    outputs: HashMap<u64, Option<StreamId>>,
     decoders: Option<Vec<DecoderSupport>>,
     launches: u32,
     closed: bool,
@@ -185,6 +192,52 @@ impl MediaHost {
                 self.shared.release(res);
                 Ok(())
             }
+            MediaRequest::CreateAudioOutput { request, format } => {
+                let reply = self.create_output(request, format);
+                (self.shared.port.deliver)(reply);
+                Ok(())
+            }
+            MediaRequest::DestroyAudioOutput { request } => {
+                let stream = self.shared.lock().outputs.remove(&request).flatten();
+                if let (Some(id), Some(audio)) = (stream, &self.shared.audio) {
+                    audio().remove_stream(id);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// A PCM ring for an `AudioContext` of the renderer, mixed into its
+    /// tab's audio (indicator and mute included).
+    fn create_output(&self, request: u64, format: crate::ring::pcm::PcmFormat) -> MediaReply {
+        let refused = MediaReply::AudioOutputRefused { request };
+        let Some(audio) = &self.shared.audio else {
+            return refused;
+        };
+        let mut state = self.shared.lock();
+        if state.closed
+            || state.outputs.len() >= MAX_AUDIO_OUTPUTS
+            || state.outputs.contains_key(&request)
+        {
+            return refused;
+        }
+        let Ok(layout) = PcmLayout::new(format, WEBAUDIO_RING_FRAMES) else {
+            return refused;
+        };
+        let Ok((shm, reader)) = pcm::create(layout) else {
+            return refused;
+        };
+        let Ok(ring) = self.shared.port.transferer.shared_memory(&shm) else {
+            return refused;
+        };
+        let service = audio();
+        let latency_us = service.latency().as_micros() as u64;
+        let stream = service.add_stream(self.shared.config.group, reader);
+        state.outputs.insert(request, Some(stream));
+        MediaReply::AudioOutput {
+            request,
+            ring,
+            latency_us,
         }
     }
 
@@ -297,13 +350,22 @@ impl MediaHost {
 
     /// Stops the media process (the renderer is gone). Also done on drop.
     pub fn shutdown(&self) {
-        let (media, players) = {
+        let (media, players, outputs) = {
             let mut state = self.shared.lock();
             state.closed = true;
-            (state.media.take(), std::mem::take(&mut state.players))
+            (
+                state.media.take(),
+                std::mem::take(&mut state.players),
+                std::mem::take(&mut state.outputs),
+            )
         };
         for (_, res) in players {
             self.shared.release(res);
+        }
+        if let Some(audio) = &self.shared.audio {
+            for id in outputs.into_values().flatten() {
+                audio().remove_stream(id);
+            }
         }
         if let Some(m) = media {
             let _ = m.sender.send(ToMedia::Shutdown);

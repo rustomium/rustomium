@@ -70,12 +70,32 @@ pub enum MediaRequest {
         /// The player.
         key: PlayerKey,
     },
+    /// An `AudioContext` needs an output: the browser creates a PCM ring
+    /// mixed into the tab's audio and answers with
+    /// [`MediaReply::AudioOutput`] (or [`MediaReply::AudioOutputRefused`]).
+    /// No media process is involved: the renderer renders the audio.
+    CreateAudioOutput {
+        /// Echoed in the answer; names the output afterwards.
+        request: u64,
+        /// The context's rate and channels.
+        format: crate::ring::pcm::PcmFormat,
+    },
+    /// The context closed: stop mixing its ring.
+    DestroyAudioOutput {
+        /// The [`MediaRequest::CreateAudioOutput`] request.
+        request: u64,
+    },
 }
 
 impl Validate for MediaRequest {
     fn validate(&self) -> Result<(), ValidationError> {
-        // Fixed-size fields only; key ownership is checked by the host.
-        Ok(())
+        // Fixed-size fields; key ownership is checked by the host.
+        match self {
+            MediaRequest::CreateAudioOutput { format, .. } => {
+                check(format.validate().is_ok(), "bad audio output format")
+            }
+            _ => Ok(()),
+        }
     }
 }
 
@@ -106,6 +126,22 @@ pub enum MediaReply {
     ProcessGone {
         /// It crashed (rather than exiting normally).
         crashed: bool,
+    },
+    /// The PCM ring for [`MediaRequest::CreateAudioOutput`]: the renderer
+    /// writes the context's output into it.
+    AudioOutput {
+        /// The request.
+        request: u64,
+        /// The ring's shared memory.
+        ring: TransferToken,
+        /// The audio service's latency after the ring, in µs.
+        latency_us: u64,
+    },
+    /// No output for [`MediaRequest::CreateAudioOutput`] (too many, or no
+    /// audio service): the context renders silently.
+    AudioOutputRefused {
+        /// The request.
+        request: u64,
     },
 }
 
@@ -404,7 +440,27 @@ pub enum RendererToMedia {
         /// Echoed in the answer.
         request: u64,
     },
+    /// Part of a compressed audio file to decode whole
+    /// (`decodeAudioData`); the file is decoded once `last` arrives and
+    /// answered with [`PlayerEvent::AudioDecoded`] chunks.
+    DecodeAudio {
+        /// The player (any of the renderer's: the decoder runs beside it).
+        key: PlayerKey,
+        /// Identifies the file.
+        request: u64,
+        /// The next bytes (at most [`MAX_DECODE_CHUNK`]).
+        bytes: Vec<u8>,
+        /// This is the end of the file.
+        last: bool,
+    },
 }
+
+/// Most bytes of a [`RendererToMedia::DecodeAudio`] chunk.
+pub const MAX_DECODE_CHUNK: usize = 4 << 20;
+/// Largest file `decodeAudioData` may send.
+pub const MAX_DECODE_FILE: usize = 512 << 20;
+/// Most samples in one [`PlayerEvent::AudioDecoded`] chunk.
+pub const MAX_DECODED_CHUNK: usize = 1 << 21;
 
 impl RendererToMedia {
     /// The player the command is for.
@@ -421,6 +477,7 @@ impl RendererToMedia {
             | RendererToMedia::SetLoop { key, .. }
             | RendererToMedia::SetVisible { key, .. }
             | RendererToMedia::GrabFrame { key, .. }
+            | RendererToMedia::DecodeAudio { key, .. }
             | RendererToMedia::Mse { key, .. } => *key,
         }
     }
@@ -459,6 +516,9 @@ impl Validate for RendererToMedia {
                 check(seconds.is_finite() && *seconds >= 0.0, "bad seek time")
             }
             RendererToMedia::Mse { cmd, .. } => cmd.validate(),
+            RendererToMedia::DecodeAudio { bytes, .. } => {
+                check(bytes.len() <= MAX_DECODE_CHUNK, "decode chunk too large")
+            }
             RendererToMedia::SetVolume { volume, .. } => {
                 check((0.0..=1.0).contains(volume), "bad volume")
             }
@@ -619,6 +679,21 @@ pub enum PlayerEvent {
     },
     /// The media source's state after a command (`MediaSource` loads).
     Mse(MseReport),
+    /// Decoded audio for [`RendererToMedia::DecodeAudio`]: interleaved
+    /// samples, in order; the one with `last` ends the answer (`error`:
+    /// the file could not be decoded).
+    AudioDecoded {
+        /// The request.
+        request: u64,
+        /// The file's rate and channels.
+        format: crate::ring::pcm::PcmFormat,
+        /// Interleaved samples (at most [`MAX_DECODED_CHUNK`]).
+        samples: Vec<f32>,
+        /// The answer is complete.
+        last: bool,
+        /// Why decoding failed.
+        error: Option<String>,
+    },
     /// Loading or decoding failed.
     Error {
         /// The `MediaError` code.
@@ -696,6 +771,25 @@ impl Validate for MediaToRenderer {
                 "bad grabbed frame",
             ),
             PlayerEvent::Mse(report) => report.validate(),
+            PlayerEvent::AudioDecoded {
+                format,
+                samples,
+                error,
+                ..
+            } => {
+                check(
+                    samples.len() <= MAX_DECODED_CHUNK,
+                    "decoded chunk too large",
+                )?;
+                check(
+                    error.as_ref().is_none_or(|e| e.len() <= MAX_MESSAGE),
+                    "error message too long",
+                )?;
+                check(
+                    error.is_some() || format.validate().is_ok(),
+                    "bad decoded format",
+                )
+            }
             PlayerEvent::ReadyState(_)
             | PlayerEvent::Looped
             | PlayerEvent::Ended

@@ -80,6 +80,12 @@ pub(crate) enum MediaOp {
     ),
     /// The element is gone.
     Destroy(u64),
+    /// An `AudioContext` needs an output (request id, format).
+    AudioOutput(u64, rustomium_media::ring::pcm::PcmFormat),
+    /// An `AudioContext`'s output is no longer needed.
+    AudioOutputClosed(u64),
+    /// A `decodeAudioData` file (request id, bytes).
+    DecodeAudio(u64, Vec<u8>),
 }
 
 thread_local! {
@@ -581,6 +587,44 @@ impl ViewHost for RendererView {
         timeout: std::time::Duration,
     ) -> Option<(u64, Option<rustomium_media::protocol::GrabbedFrame>)> {
         crate::renderer::grab_frame_blocking(element, request, timeout)
+    }
+
+    fn webaudio_output(
+        &self,
+        sample_rate: u32,
+        channels: u32,
+        done: rustomium_bindings::webaudio::OutputDone,
+    ) -> u64 {
+        let request = crate::renderer::register_audio_output(done);
+        let format = rustomium_media::ring::pcm::PcmFormat {
+            sample_rate,
+            channels,
+        };
+        self.outbox
+            .borrow_mut()
+            .media
+            .push(MediaOp::AudioOutput(request, format));
+        request
+    }
+
+    fn webaudio_output_closed(&self, id: u64) {
+        self.outbox
+            .borrow_mut()
+            .media
+            .push(MediaOp::AudioOutputClosed(id));
+    }
+
+    fn webaudio_decode(
+        &self,
+        bytes: Vec<u8>,
+        done: rustomium_bindings::webaudio::DecodeDone,
+    ) -> Result<(), rustomium_bindings::webaudio::DecodeDone> {
+        let request = crate::renderer::register_decode(done)?;
+        self.outbox
+            .borrow_mut()
+            .media
+            .push(MediaOp::DecodeAudio(request, bytes));
+        Ok(())
     }
 
     fn autoplay_allowed(&self, origin: &str) -> bool {

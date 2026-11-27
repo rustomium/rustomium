@@ -747,6 +747,15 @@ impl WebView {
                     rustomium_media::MediaReply::PlayerRefused { request },
                 ));
             }
+            // Nor an audio service: audio contexts render silently.
+            FromRenderer::Media(rustomium_media::MediaRequest::CreateAudioOutput {
+                request,
+                ..
+            }) => {
+                self.send(ToRenderer::Media(
+                    rustomium_media::MediaReply::AudioOutputRefused { request },
+                ));
+            }
             FromRenderer::Media(_) => {}
             // No GL service in a web view yet: WebGL contexts are null.
             FromRenderer::WebGlConnect => {

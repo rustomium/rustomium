@@ -164,6 +164,72 @@ impl fmt::Debug for AudioDecoder {
     }
 }
 
+/// Most samples [`decode_all`] produces (all channels; 1 GiB of `f32`).
+pub const MAX_DECODED_SAMPLES: usize = 1 << 28;
+
+/// Decodes a whole file in memory (`decodeAudioData`, in the media
+/// process): MP3, FLAC, Ogg, WAV and WebM through symphonia (Opus with the
+/// bundled libopus), MP4/M4A audio through our demuxer and its decoder
+/// (AAC: the OS decoder). Returns the format and interleaved samples.
+pub fn decode_all(bytes: Vec<u8>) -> Result<(PcmFormat, Vec<f32>), DecodeError> {
+    if crate::demux::sniff(&bytes[..bytes.len().min(16)]) == Some(crate::demux::Container::Mp4) {
+        return decode_mp4(bytes);
+    }
+    let mut d = AudioDecoder::open(Box::new(std::io::Cursor::new(bytes)), None)?;
+    let format = d.info().format;
+    let mut out = Vec::new();
+    while let Some(chunk) = d.next_chunk()? {
+        if out.len() + chunk.samples.len() > MAX_DECODED_SAMPLES {
+            return Err(DecodeError::Unsupported(
+                "the decoded audio is too long".into(),
+            ));
+        }
+        out.extend_from_slice(&chunk.samples);
+    }
+    Ok((format, out))
+}
+
+fn decode_mp4(bytes: Vec<u8>) -> Result<(PcmFormat, Vec<f32>), DecodeError> {
+    use symphonia::core::units::Duration as Ticks;
+    let mut demuxer = crate::demux::open(Box::new(std::io::Cursor::new(bytes)))
+        .map_err(|e| DecodeError::Unsupported(e.to_string()))?;
+    let track = demuxer
+        .tracks()
+        .iter()
+        .find(|t| t.kind == crate::demux::TrackKind::Audio)
+        .cloned()
+        .ok_or_else(|| DecodeError::Unsupported("no audio track".into()))?;
+    demuxer.select(&[track.id]);
+    let mut decoder = PacketDecoder::for_track(&track)?;
+    let format = decoder.format();
+    let mut out = Vec::new();
+    let mut samples = Vec::new();
+    let mut bad = 0;
+    while let Some(p) = demuxer
+        .next_packet()
+        .map_err(|e| DecodeError::Corrupt(e.to_string()))?
+    {
+        if p.track != track.id {
+            continue;
+        }
+        let packet = Packet::new(0, Timestamp::new(0), Ticks::new(0), p.data);
+        if decoder.decode(&packet, &mut samples).is_err() {
+            bad += 1;
+            if bad > MAX_BAD_PACKETS {
+                return Err(DecodeError::Corrupt("too many bad audio packets".into()));
+            }
+            continue;
+        }
+        if out.len() + samples.len() > MAX_DECODED_SAMPLES {
+            return Err(DecodeError::Unsupported(
+                "the decoded audio is too long".into(),
+            ));
+        }
+        out.extend_from_slice(&samples);
+    }
+    Ok((format, out))
+}
+
 /// The Opus channel layout from an `OpusHead` (RFC 7845 §5.1; also the
 /// WebM `CodecPrivate`): `(channels, streams, coupled, mapping, pre_skip,
 /// gain_q8)`. `None` for anything malformed or unsupported.

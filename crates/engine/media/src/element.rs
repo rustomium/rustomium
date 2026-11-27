@@ -86,6 +86,17 @@ pub enum Command {
         /// The command.
         cmd: crate::protocol::MseCommand,
     },
+    /// Part of a file for `decodeAudioData` (sent through the renderer's
+    /// decoder player, [`crate::client::DECODER`]; not from the state
+    /// machine).
+    DecodeAudio {
+        /// The request.
+        request: u64,
+        /// The next bytes.
+        bytes: Vec<u8>,
+        /// The end of the file.
+        last: bool,
+    },
 }
 
 /// What the bindings must do after an input, in order.
@@ -1049,6 +1060,8 @@ impl MediaElement {
             PlayerEvent::FrameGrab { .. } => {}
             // Media source reports go to the `MediaSource` object.
             PlayerEvent::Mse(_) => {}
+            // Decoded audio answers `decodeAudioData`, not the element.
+            PlayerEvent::AudioDecoded { .. } => {}
             PlayerEvent::Looped => {
                 // HTML: at the end with `loop`, seek to the start.
                 self.position = 0.0;

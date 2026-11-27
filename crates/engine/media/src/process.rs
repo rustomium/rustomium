@@ -24,6 +24,7 @@ use rustomium_ipc::{Endpoint, RecvError, Sender, Validate};
 use rustomium_net::NetClient;
 
 use crate::player::PlayerHandle;
+use crate::protocol::PlayerEvent;
 use crate::protocol::{
     DecoderSupport, FromMedia, MediaToRenderer, PlayerKey, RendererToMedia, ToMedia,
 };
@@ -74,6 +75,8 @@ struct MediaProcess {
     net: Option<NetClient>,
     idle_exit: Option<Duration>,
     idle_since: Instant,
+    /// `decodeAudioData` files being received: (player, request) → bytes.
+    decodes: HashMap<(PlayerKey, u64), Vec<u8>>,
 }
 
 /// What handling a message decided.
@@ -193,9 +196,86 @@ impl MediaProcess {
             self.violation(format!("unknown player key {}", key.0));
             return;
         }
+        if let RendererToMedia::DecodeAudio {
+            request,
+            bytes,
+            last,
+            ..
+        } = msg
+        {
+            self.decode_audio(key, request, bytes, last);
+            return;
+        }
         if let Some(p) = self.players.get(&key) {
             p.handle.command(msg);
         }
+    }
+
+    /// Collects a `decodeAudioData` file and decodes it on a thread of
+    /// its own, answering in chunks.
+    fn decode_audio(&mut self, key: PlayerKey, request: u64, bytes: Vec<u8>, last: bool) {
+        let file = self.decodes.entry((key, request)).or_default();
+        if file.len() + bytes.len() > crate::protocol::MAX_DECODE_FILE {
+            self.decodes.remove(&(key, request));
+            self.violation("decodeAudioData file too large".into());
+            return;
+        }
+        file.extend_from_slice(&bytes);
+        if !last {
+            return;
+        }
+        let file = self.decodes.remove(&(key, request)).unwrap_or_default();
+        let out = self.out.clone();
+        let _ = std::thread::Builder::new()
+            .name("rustomium-media-decode-audio".into())
+            .spawn(move || {
+                let send = |event: PlayerEvent| {
+                    if let Some(s) = out.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+                        let _ = s.send(MediaToRenderer {
+                            key,
+                            load: 0,
+                            event,
+                        });
+                    }
+                };
+                let empty = crate::ring::pcm::PcmFormat {
+                    sample_rate: 48_000,
+                    channels: 1,
+                };
+                match crate::decode::decode_all(file) {
+                    Ok((format, samples)) => {
+                        let step = crate::protocol::MAX_DECODED_CHUNK
+                            / format.channels.max(1) as usize
+                            * format.channels.max(1) as usize;
+                        let mut chunks = samples.chunks(step.max(1)).peekable();
+                        if chunks.peek().is_none() {
+                            send(PlayerEvent::AudioDecoded {
+                                request,
+                                format,
+                                samples: Vec::new(),
+                                last: true,
+                                error: Some("no audio".into()),
+                            });
+                        }
+                        while let Some(c) = chunks.next() {
+                            send(PlayerEvent::AudioDecoded {
+                                request,
+                                format,
+                                samples: c.to_vec(),
+                                last: chunks.peek().is_none(),
+                                error: None,
+                            });
+                        }
+                    }
+                    Err(e) => send(PlayerEvent::AudioDecoded {
+                        request,
+                        format: empty,
+                        samples: Vec::new(),
+                        last: true,
+                        error: Some(e.to_string().chars().take(256).collect()),
+                    }),
+                }
+            });
     }
 
     fn violation(&mut self, reason: String) {
@@ -256,6 +336,7 @@ pub fn media_process_main(endpoint: Endpoint<FromMedia, ToMedia>) {
         net: None,
         idle_exit: None,
         idle_since: Instant::now(),
+        decodes: HashMap::new(),
     };
     let mut generation = 0;
     loop {

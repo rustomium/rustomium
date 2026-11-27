@@ -1008,6 +1008,8 @@ impl Player {
             }
             RendererToMedia::GrabFrame { request, .. } => self.grab_frame(request),
             RendererToMedia::Mse { load, cmd, .. } => self.mse_command(load, cmd),
+            // Handled by the process (the decoder runs beside the player).
+            RendererToMedia::DecodeAudio { .. } => {}
             RendererToMedia::SetLoop { looping, .. } => {
                 self.looping = looping;
                 if let Some(s) = &self.session {

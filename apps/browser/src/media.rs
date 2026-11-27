@@ -152,9 +152,19 @@ pub(crate) fn from_renderer(
 ) -> Result<(), String> {
     let Some(lock) = renderer.site_lock().cloned() else {
         // Only tab renderers (always site-locked) get media.
-        if let MediaRequest::CreatePlayer { request } = request {
-            renderer.send(ToRenderer::Media(MediaReply::PlayerRefused { request }));
-            return Ok(());
+        match request {
+            MediaRequest::CreatePlayer { request } => {
+                renderer.send(ToRenderer::Media(MediaReply::PlayerRefused { request }));
+                return Ok(());
+            }
+            MediaRequest::CreateAudioOutput { request, .. } => {
+                renderer.send(ToRenderer::Media(MediaReply::AudioOutputRefused {
+                    request,
+                }));
+                return Ok(());
+            }
+            MediaRequest::DestroyAudioOutput { .. } => return Ok(()),
+            MediaRequest::DestroyPlayer { .. } => {}
         }
         return Err("media request from a renderer without media".into());
     };
@@ -204,7 +214,9 @@ pub(crate) fn from_renderer(
         };
         let destroyed = match &request {
             MediaRequest::DestroyPlayer { key } => Some(key.0),
-            MediaRequest::CreatePlayer { .. } => None,
+            MediaRequest::CreatePlayer { .. }
+            | MediaRequest::CreateAudioOutput { .. }
+            | MediaRequest::DestroyAudioOutput { .. } => None,
         };
         host.handle(request).map_err(|e| e.reason().to_owned())?;
         if let Some(key) = destroyed {

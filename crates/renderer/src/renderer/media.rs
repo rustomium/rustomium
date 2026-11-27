@@ -24,10 +24,12 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use rustomium_ipc::Validate;
-use rustomium_media::client::ClientNotice;
+use rustomium_media::client::{ClientNotice, DECODER};
 use rustomium_media::protocol::{
-    GrabbedFrame, MediaReply, MediaToRenderer, PlayerEvent, PlayerKey, RendererToMedia,
+    GrabbedFrame, MAX_DECODE_CHUNK, MediaReply, MediaRequest, MediaToRenderer, PlayerEvent,
+    PlayerKey, RendererToMedia,
 };
+use rustomium_media::ring::pcm::PcmRingWriter;
 
 use super::Renderer;
 use crate::protocol::FromRenderer;
@@ -154,6 +156,133 @@ pub(crate) fn grab_frame_blocking(
     broker.grab(element, request, timeout)
 }
 
+/// `decodeAudioData` files on their way to and back from the media
+/// process: the decoded chunks are collected on the media link's
+/// forwarder thread and handed to the page's callback there.
+#[derive(Default)]
+pub(crate) struct DecodeBroker {
+    pending: Mutex<HashMap<u64, PendingDecode>>,
+}
+
+struct PendingDecode {
+    done: rustomium_bindings::webaudio::DecodeDone,
+    channels: Vec<Vec<f32>>,
+    rate: f32,
+}
+
+impl DecodeBroker {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u64, PendingDecode>> {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// On the forwarder thread: takes decoded audio.
+    pub(crate) fn intercept(&self, msg: &MediaToRenderer) -> bool {
+        let PlayerEvent::AudioDecoded {
+            request,
+            format,
+            samples,
+            last,
+            error,
+        } = &msg.event
+        else {
+            return false;
+        };
+        if msg.validate().is_err() {
+            return true;
+        }
+        let mut pending = self.lock();
+        let Some(p) = pending.get_mut(request) else {
+            return true;
+        };
+        if error.is_none() {
+            let n = format.channels.max(1) as usize;
+            if p.channels.len() != n {
+                p.channels = vec![Vec::new(); n];
+            }
+            p.rate = format.sample_rate as f32;
+            for frame in samples.chunks_exact(n) {
+                for (c, v) in frame.iter().enumerate() {
+                    p.channels[c].push(*v);
+                }
+            }
+        }
+        if *last && let Some(p) = pending.remove(request) {
+            drop(pending);
+            let result = match error {
+                Some(e) => Err(e.clone()),
+                None => Ok(rustomium_bindings::webaudio::AudioData {
+                    channels: p.channels,
+                    sample_rate: p.rate,
+                }),
+            };
+            (p.done)(result);
+        }
+        true
+    }
+
+    /// Every pending decode fails (no media process).
+    fn fail_all(&self, why: &str) {
+        let all: Vec<PendingDecode> = self.lock().drain().map(|(_, p)| p).collect();
+        for p in all {
+            (p.done)(Err(why.to_owned()));
+        }
+    }
+}
+
+thread_local! {
+    static DECODES: RefCell<Option<Arc<DecodeBroker>>> = const { RefCell::new(None) };
+    /// `AudioContext` outputs asked for: request -> where the ring goes.
+    static OUTPUTS: RefCell<HashMap<u64, rustomium_bindings::webaudio::OutputDone>> =
+        RefCell::new(HashMap::new());
+    static NEXT_AUDIO_REQUEST: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+}
+
+fn next_audio_request() -> u64 {
+    NEXT_AUDIO_REQUEST.with(|n| {
+        let id = n.get();
+        n.set(id + 1);
+        id
+    })
+}
+
+/// Installs this renderer thread's decode broker.
+pub(crate) fn install_decode_broker(broker: Arc<DecodeBroker>) {
+    DECODES.with(|d| *d.borrow_mut() = Some(broker));
+}
+
+/// Remembers where an output's ring goes; returns its request id.
+pub(crate) fn register_audio_output(done: rustomium_bindings::webaudio::OutputDone) -> u64 {
+    let request = next_audio_request();
+    OUTPUTS.with(|o| o.borrow_mut().insert(request, done));
+    request
+}
+
+/// Remembers a decode's callback; returns its request id (`Err`: no
+/// decode broker on this thread).
+pub(crate) fn register_decode(
+    done: rustomium_bindings::webaudio::DecodeDone,
+) -> Result<u64, rustomium_bindings::webaudio::DecodeDone> {
+    let Some(broker) = DECODES.with(|d| d.borrow().clone()) else {
+        return Err(done);
+    };
+    let request = next_audio_request();
+    broker.lock().insert(
+        request,
+        PendingDecode {
+            done,
+            channels: Vec::new(),
+            rate: 0.0,
+        },
+    );
+    Ok(request)
+}
+
+fn fail_decodes(why: &str) {
+    if let Some(b) = DECODES.with(|d| d.borrow().clone()) {
+        b.fail_all(why);
+    }
+}
+
 /// The media elements of the current document (renderer-wide ids).
 #[derive(Debug, Default)]
 pub(super) struct MediaState {
@@ -180,6 +309,32 @@ impl Renderer {
                     self.media_state.elements.remove(&element);
                     self.media_state.keys.remove(&element);
                     self.media.destroy(element)
+                }
+                MediaOp::AudioOutput(request, format) => {
+                    Some(MediaRequest::CreateAudioOutput { request, format })
+                }
+                MediaOp::AudioOutputClosed(request) => {
+                    OUTPUTS.with(|o| o.borrow_mut().remove(&request));
+                    Some(MediaRequest::DestroyAudioOutput { request })
+                }
+                MediaOp::DecodeAudio(request, bytes) => {
+                    // Through the renderer's decoder player, in chunks.
+                    let mut chunks: Vec<&[u8]> = bytes.chunks(MAX_DECODE_CHUNK).collect();
+                    if chunks.is_empty() {
+                        chunks.push(&[]);
+                    }
+                    let n = chunks.len();
+                    let mut ask = None;
+                    for (i, c) in chunks.into_iter().enumerate() {
+                        let cmd = rustomium_media::element::Command::DecodeAudio {
+                            request,
+                            bytes: c.to_vec(),
+                            last: i + 1 == n,
+                        };
+                        let r = self.media.command(DECODER, cmd, &Default::default());
+                        ask = ask.or(r);
+                    }
+                    ask
                 }
             };
             if let Some(r) = request {
@@ -277,7 +432,39 @@ impl Renderer {
 
     /// The browser's media broker answered.
     pub(super) fn media_reply(&mut self, reply: &MediaReply) {
+        match reply {
+            MediaReply::AudioOutput {
+                request,
+                ring,
+                latency_us,
+            } => {
+                let done = OUTPUTS.with(|o| o.borrow_mut().remove(request));
+                if let Some(done) = done
+                    && let Some(writer) = rustomium_ipc::os::SharedMemory::claim(*ring)
+                        .ok()
+                        .and_then(|shm| PcmRingWriter::open(shm).ok())
+                {
+                    let layout = writer.layout();
+                    let ring_latency =
+                        f64::from(layout.capacity) / f64::from(layout.format.sample_rate.max(1));
+                    done(writer, *latency_us as f64 / 1e6 + ring_latency);
+                }
+                return;
+            }
+            MediaReply::AudioOutputRefused { request } => {
+                OUTPUTS.with(|o| o.borrow_mut().remove(request));
+                return;
+            }
+            _ => {}
+        }
         let notice = self.media.reply(reply);
+        match &notice {
+            Some(ClientNotice::Refused(DECODER)) => fail_decodes("no media process"),
+            Some(ClientNotice::Lost(list, _)) if list.contains(&DECODER) => {
+                fail_decodes("the media process ended");
+            }
+            _ => {}
+        }
         let sender = self.media.sender();
         with_broker(|b| b.lock().sender = sender);
         let synced = self.sync_players();

@@ -354,6 +354,14 @@ impl AudioService {
         AudioService { shared }
     }
 
+    /// How long a sample takes from a stream's ring to the sink: the
+    /// output queue's target (plus the device's own buffer, not known).
+    pub fn latency(&self) -> Duration {
+        Duration::from_secs_f64(
+            self.shared.target_frames as f64 / f64::from(self.shared.output.sample_rate.max(1)),
+        )
+    }
+
     /// `"device"` or `"null"`.
     pub fn sink_name(&self) -> &'static str {
         self.shared.sink

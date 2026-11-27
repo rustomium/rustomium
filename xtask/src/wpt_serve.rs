@@ -977,6 +977,38 @@ impl ViewHost for WptView {
         self.webgl.borrow().as_ref().map(|l| l.0.clone())
     }
 
+    /// WPT runs with the autoplay policy off (as browsers run it).
+    fn autoplay_allowed(&self, _origin: &str) -> bool {
+        true
+    }
+
+    /// `decodeAudioData` with the media process's decoders, in-process.
+    fn webaudio_decode(
+        &self,
+        bytes: Vec<u8>,
+        done: rustomium_bindings::webaudio::DecodeDone,
+    ) -> Result<(), rustomium_bindings::webaudio::DecodeDone> {
+        std::thread::spawn(move || {
+            let result = rustomium_media::decode::decode_all(bytes)
+                .map(|(format, samples)| {
+                    let n = format.channels.max(1) as usize;
+                    let mut channels = vec![Vec::with_capacity(samples.len() / n); n];
+                    for frame in samples.chunks_exact(n) {
+                        for (c, v) in frame.iter().enumerate() {
+                            channels[c].push(*v);
+                        }
+                    }
+                    rustomium_bindings::webaudio::AudioData {
+                        channels,
+                        sample_rate: format.sample_rate as f32,
+                    }
+                })
+                .map_err(|e| e.to_string());
+            done(result);
+        });
+        Ok(())
+    }
+
     fn viewport(&self) -> rustomium_script::ViewportInfo {
         self.layout.viewport()
     }

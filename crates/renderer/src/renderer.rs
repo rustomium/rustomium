@@ -49,7 +49,9 @@ mod page_requests;
 mod task_manager;
 
 pub use media::AUTOPLAY_POLICY_ENV;
-pub(crate) use media::{autoplay_unrestricted, grab_frame_blocking};
+pub(crate) use media::{
+    autoplay_unrestricted, grab_frame_blocking, register_audio_output, register_decode,
+};
 mod selection_input;
 
 /// Shortest interval between two frames.
@@ -245,9 +247,15 @@ pub fn renderer_main(endpoint: Endpoint<FromRenderer, ToRenderer>) {
     let media_events = std::sync::Mutex::new(media_tx);
     let grabs = Arc::new(media::GrabBroker::default());
     media::install_grab_broker(grabs.clone());
+    let decodes = Arc::new(media::DecodeBroker::default());
+    media::install_decode_broker(decodes.clone());
     renderer.media.set_forwarder(std::sync::Arc::new(move |m| {
         // Answers to a blocking frame grab go to the waiting thread.
         if grabs.intercept(&m) {
+            return;
+        }
+        // Decoded audio goes straight to `decodeAudioData`.
+        if decodes.intercept(&m) {
             return;
         }
         let _ = media_events

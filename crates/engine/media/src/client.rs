@@ -19,6 +19,10 @@ use crate::protocol::{
     CorsMode, MediaReply, MediaRequest, MediaToRenderer, PlayerKey, RendererToMedia,
 };
 
+/// The element id of the renderer's decoder "player": `decodeAudioData`
+/// files go to the media process through it.
+pub const DECODER: u64 = u64::MAX;
+
 /// Per-load parameters the element state machine does not track.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LoadParams {
@@ -177,6 +181,9 @@ impl MediaClient {
                 self.slots.insert(element, Slot::Refused);
                 Some(ClientNotice::Refused(element))
             }
+            // Audio outputs are the Web Audio bindings' (the renderer
+            // routes them).
+            MediaReply::AudioOutput { .. } | MediaReply::AudioOutputRefused { .. } => None,
             MediaReply::ProcessGone { crashed } => {
                 self.link = None;
                 self.sender = None;
@@ -268,6 +275,16 @@ impl MediaClient {
             Command::Loop(looping) => RendererToMedia::SetLoop { key, looping },
             Command::GrabFrame(request) => RendererToMedia::GrabFrame { key, request },
             Command::Mse { load, cmd } => RendererToMedia::Mse { key, load, cmd },
+            Command::DecodeAudio {
+                request,
+                bytes,
+                last,
+            } => RendererToMedia::DecodeAudio {
+                key,
+                request,
+                bytes,
+                last,
+            },
         };
         // Commands the media process would reject (an over-long URL) are
         // not sent at all: the element's load then never progresses, as
@@ -298,7 +315,7 @@ impl MediaClient {
             Some(Slot::Refused) => None,
             None => {
                 // Commands before a load are only state; no player yet.
-                if !matches!(cmd, Command::Load { .. }) {
+                if !matches!(cmd, Command::Load { .. } | Command::DecodeAudio { .. }) {
                     return None;
                 }
                 let (request, msg) = self.create_player();
