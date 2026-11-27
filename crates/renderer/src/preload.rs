@@ -132,15 +132,71 @@ fn attributes(s: &str) -> Vec<(String, String)> {
     out
 }
 
-/// Decodes the character references that commonly appear in URLs.
+/// Decodes the character references of an attribute value: numeric ones
+/// (`&#x3D;`, `&#61;`, as templating engines escape `=` in URLs) and the
+/// named ones that commonly appear in URLs. Others stay as written (the
+/// found URL then differs from the parser's request and goes unused).
 fn decode_entities(v: &str) -> String {
     if !v.contains('&') {
         return v.to_owned();
     }
-    v.replace("&amp;", "&")
-        .replace("&#38;", "&")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
+    let mut out = String::with_capacity(v.len());
+    let mut rest = v;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        if let Some((c, len)) = char_ref(rest) {
+            out.push(c);
+            rest = &rest[len..];
+        } else {
+            out.push('&');
+            rest = &rest[1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The character reference at the start of `s` (which starts with `&`):
+/// the character and the length of the reference.
+fn char_ref(s: &str) -> Option<(char, usize)> {
+    for (name, c) in [
+        ("&amp;", '&'),
+        ("&quot;", '"'),
+        ("&apos;", '\''),
+        ("&lt;", '<'),
+        ("&gt;", '>'),
+    ] {
+        if s.starts_with(name) {
+            return Some((c, name.len()));
+        }
+    }
+    let b = s.as_bytes();
+    if b.get(1) != Some(&b'#') {
+        return None;
+    }
+    let (radix, start) = match b.get(2) {
+        Some(b'x' | b'X') => (16, 3),
+        _ => (10, 2),
+    };
+    let digits = b[start..]
+        .iter()
+        .take_while(|c| char::from(**c).is_digit(radix))
+        .count();
+    if digits == 0 {
+        return None;
+    }
+    let mut end = start + digits;
+    let code = u32::from_str_radix(&s[start..end], radix).unwrap_or(u32::MAX);
+    if b.get(end) == Some(&b';') {
+        end += 1;
+    }
+    // "Numeric character reference end state": null, surrogates and out of
+    // range code points become U+FFFD.
+    let c = char::from_u32(code)
+        .filter(|&c| c != '\0')
+        .unwrap_or('\u{FFFD}');
+    Some((c, end))
 }
 
 /// Whether a `<script type>` value is a JavaScript MIME type (classic
@@ -334,6 +390,18 @@ mod tests {
                 ("b.js", PreloadKind::Script),
                 ("e.js?a=1&b=2", PreloadKind::Script),
             ]
+        );
+    }
+
+    /// Numeric character references are decoded, as by the tokenizer (the
+    /// twitch.tv page escapes the `=` of a script URL's query as `&#x3D;`).
+    #[test]
+    fn decodes_numeric_character_references() {
+        let mut s = PreloadScanner::new(true);
+        let f = s.scan("<script src=\"c.js?sdk&#x3D;js&amp;v&#61;3&#X41&notref;&#;\"></script>");
+        assert_eq!(
+            urls(&f),
+            [("c.js?sdk=js&v=3A&notref;&#;", PreloadKind::Script)]
         );
     }
 
