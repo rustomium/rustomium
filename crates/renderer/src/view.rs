@@ -414,6 +414,14 @@ impl ViewHost for RendererView {
         true
     }
 
+    fn websocket_connect(
+        &self,
+        request: rustomium_bindings::websocket::SocketRequest,
+        sink: rustomium_bindings::websocket::SocketSink,
+    ) -> Result<Box<dyn rustomium_bindings::websocket::SocketHandle>, String> {
+        crate::websocket::connect(&self.net, request, sink)
+    }
+
     fn net_request_sync(&self, request: NetRequest) -> Result<NetResponse, String> {
         let prepared = crate::netapi::prepare(&self.document, &request)?;
         if let Some(r) = crate::netapi::data_response(&prepared) {

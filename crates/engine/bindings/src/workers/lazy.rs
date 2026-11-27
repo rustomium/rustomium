@@ -27,6 +27,8 @@ pub enum Lazy {
     Storage,
     /// `canvas.js` (window and worker realms).
     Canvas,
+    /// `websocket.js` (window and worker realms).
+    WebSocket,
 }
 
 impl Lazy {
@@ -36,6 +38,7 @@ impl Lazy {
             Lazy::Compat => "compat",
             Lazy::Storage => "storage",
             Lazy::Canvas => "canvas",
+            Lazy::WebSocket => "websocket",
         }
     }
 
@@ -45,6 +48,7 @@ impl Lazy {
             "compat" => Lazy::Compat,
             "storage" => Lazy::Storage,
             "canvas" => Lazy::Canvas,
+            "websocket" => Lazy::WebSocket,
             _ => return None,
         })
     }
@@ -56,6 +60,7 @@ impl Lazy {
             Lazy::Compat => super::scope::COMPAT_GLOBALS,
             Lazy::Storage => super::scope::STORAGE_GLOBALS,
             Lazy::Canvas => CANVAS_GLOBALS,
+            Lazy::WebSocket => &["WebSocket", "CloseEvent"],
         }
     }
 
@@ -66,6 +71,7 @@ impl Lazy {
             Lazy::Compat => COMPAT_MEMBERS,
             Lazy::Storage => STORAGE_MEMBERS,
             Lazy::Canvas => CANVAS_MEMBERS,
+            Lazy::WebSocket => &[],
         }
     }
 
@@ -84,6 +90,7 @@ impl Lazy {
             }
             Lazy::Storage => crate::storage::install_storage_prelude(vm),
             Lazy::Canvas => crate::canvas::install_canvas_prelude(vm),
+            Lazy::WebSocket => crate::websocket::install_websocket_prelude(vm),
         }
     }
 }

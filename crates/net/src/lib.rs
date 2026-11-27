@@ -14,6 +14,8 @@
 //! - `data:` URLs per the Fetch data: URL processor, `file:` URLs, `about:blank`.
 //! - An in-memory RFC 6265bis cookie jar with `SameSite` enforcement;
 //!   third-party cookies are blocked for renderer connections (NET-004).
+//! - WebSockets ([`websocket`]): RFC 6455 connections for renderers, with
+//!   the same site lock, cookie and mixed-content rules as fetches.
 //! - Site locks ([`site_lock`]): each renderer gets its own connection bound
 //!   to the site it was launched for; the service derives request origins
 //!   from the lock instead of trusting the renderer (SEC-001/004).
@@ -56,10 +58,12 @@ pub mod protocol;
 mod scheme;
 mod service;
 pub mod site_lock;
+pub mod websocket;
 
 pub use client::{
     ConnectionWatcher, CookieSink, FetchControl, FetchEvent, FetchHandle, HttpCacheStore,
-    NetClient, ObserverSink, Response, SCRIPT_COOKIE_TIMEOUT, SchemeHandler, fetch,
+    NetClient, ObserverSink, Response, SCRIPT_COOKIE_TIMEOUT, SchemeHandler, WebSocketEvent,
+    WebSocketHandle, WebSocketSink, fetch,
 };
 pub use config::{NetConfig, default_user_agent};
 pub use cookies::ScriptCookie;
@@ -72,7 +76,7 @@ pub use protocol::{
     ConnectionId, ConnectionTraffic, CredentialsMode, Destination, FetchRequest, FromNetwork,
     Observation, ObservedConnection, RedirectMode, RequestId, RequestMode, ResponseHead,
     ResponseType, SchemeRequest, SchemeRequestId, SchemeResponse, ToNetwork, TrafficReport,
-    is_custom_scheme,
+    WebSocketMessage, WebSocketRequest, is_custom_scheme,
 };
 pub use service::network_service_main;
 pub use site_lock::SiteLock;

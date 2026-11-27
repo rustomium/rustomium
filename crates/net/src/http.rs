@@ -78,6 +78,26 @@ pub(crate) fn build_client(config: &NetConfig) -> Result<HttpClient, NetError> {
         .build(https))
 }
 
+/// Builds the client for WebSocket handshakes: HTTP/1.1 only (ALPN
+/// `http/1.1`, since the upgrade needs HTTP/1.1) and no pooling (an
+/// upgraded connection belongs to its socket). Must be called within a
+/// Tokio runtime context.
+pub(crate) fn build_ws_client(config: &NetConfig) -> Result<HttpClient, NetError> {
+    let tls = tls_config(config)?;
+    let mut http = HttpConnector::new();
+    http.enforce_http(false);
+    http.set_connect_timeout(Some(Duration::from_millis(config.connect_timeout_ms)));
+    http.set_nodelay(true);
+    let https = hyper_rustls::HttpsConnectorBuilder::new()
+        .with_tls_config(tls)
+        .https_or_http()
+        .enable_http1()
+        .wrap_connector(http);
+    Ok(Client::builder(TokioExecutor::new())
+        .pool_max_idle_per_host(0)
+        .build(https))
+}
+
 /// Whether `e` or anything it wraps is a rustls error. I/O errors are
 /// unwrapped explicitly: hyper-rustls wraps the TLS error in two layers of
 /// `io::Error`, and `io::Error::source` skips the wrapped error itself.

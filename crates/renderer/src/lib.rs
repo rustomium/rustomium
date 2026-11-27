@@ -91,6 +91,7 @@ mod style_check;
 pub mod svg;
 mod view;
 mod webfonts;
+mod websocket;
 mod workers;
 
 use std::collections::HashMap;

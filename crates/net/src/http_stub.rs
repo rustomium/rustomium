@@ -14,3 +14,8 @@ pub(crate) fn build_client(_config: &NetConfig) -> Result<HttpClient, NetError> 
         "http (built without the `http` feature)".into(),
     ))
 }
+
+/// Always fails: this build has no HTTP support.
+pub(crate) fn build_ws_client(config: &NetConfig) -> Result<HttpClient, NetError> {
+    build_client(config)
+}

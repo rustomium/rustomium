@@ -303,6 +303,43 @@ impl ResponseHead {
     }
 }
 
+/// A WebSocket to open (<https://websockets.spec.whatwg.org/#dom-websocket-websocket>).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebSocketRequest {
+    /// The `ws:` or `wss:` URL (no fragment).
+    pub url: String,
+    /// Subprotocols offered (`Sec-WebSocket-Protocol`), distinct tokens.
+    pub protocols: Vec<String>,
+    /// The client's origin (`Origin`); on a renderer connection it must be
+    /// within the site lock (else the renderer is terminated) and defaults
+    /// to `null`.
+    pub origin: Option<String>,
+}
+
+/// A WebSocket data message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WebSocketMessage {
+    /// A text message.
+    Text(String),
+    /// A binary message.
+    Binary(Vec<u8>),
+}
+
+impl WebSocketMessage {
+    /// The payload length in bytes.
+    pub fn len(&self) -> usize {
+        match self {
+            WebSocketMessage::Text(t) => t.len(),
+            WebSocketMessage::Binary(b) => b.len(),
+        }
+    }
+
+    /// Whether the payload is empty.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
 /// Messages to the network service.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToNetwork {
@@ -441,6 +478,35 @@ pub enum ToNetwork {
     /// [`FromNetwork::Observed`] (the DevTools Network domain), replacing
     /// the previous list (empty: none). Control connection only.
     Observe(Vec<ObservedConnection>),
+    /// Opens a WebSocket (see [`crate::websocket`]). `id` shares the
+    /// request id space: a socket is aborted (no closing handshake) with
+    /// [`ToNetwork::Cancel`] and may deliver more messages after
+    /// [`ToNetwork::Credit`]. Answered with [`FromNetwork::WebSocketOpened`],
+    /// messages, and exactly one [`FromNetwork::WebSocketClosed`].
+    WebSocketOpen {
+        /// Socket id (a request id not in use).
+        id: RequestId,
+        /// What to connect to.
+        request: Box<WebSocketRequest>,
+    },
+    /// Sends a message on an open WebSocket (dropped while connecting or
+    /// once closing).
+    WebSocketSend {
+        /// Socket id.
+        id: RequestId,
+        /// The message (at most [`crate::websocket::MAX_MESSAGE`] bytes).
+        message: WebSocketMessage,
+    },
+    /// Starts the closing handshake (while connecting: fails the
+    /// connection).
+    WebSocketClose {
+        /// Socket id.
+        id: RequestId,
+        /// 1000 or 3000–4999; `None` sends a close frame without a code.
+        code: Option<u16>,
+        /// At most 123 bytes (empty without a code).
+        reason: String,
+    },
 }
 
 /// A connection whose requests are reported (see [`ToNetwork::Observe`]).
@@ -501,6 +567,17 @@ pub enum Observation {
     Failed {
         /// Why.
         error: NetError,
+    },
+    /// A WebSocket frame was sent or received (a WebSocket is reported as
+    /// a request to its `ws:`/`wss:` URL, the `101` response, its frames,
+    /// and `Done` or `Failed` when it closes).
+    WebSocketFrame {
+        /// Sent by the client.
+        sent: bool,
+        /// The RFC 6455 opcode.
+        opcode: u8,
+        /// The payload (at most [`MAX_OBSERVED_REQUEST_BODY`] of it).
+        data: Vec<u8>,
     },
 }
 
@@ -692,6 +769,45 @@ pub enum FromNetwork {
         /// What happened.
         event: Box<Observation>,
     },
+    /// A WebSocket's opening handshake succeeded.
+    WebSocketOpened {
+        /// Socket id.
+        id: RequestId,
+        /// The subprotocol the server selected (empty: none).
+        protocol: String,
+        /// The extensions in use (empty: none).
+        extensions: String,
+    },
+    /// A WebSocket message arrived (the consumer grants its length back
+    /// with [`ToNetwork::Credit`] once it handled it).
+    WebSocketMessage {
+        /// Socket id.
+        id: RequestId,
+        /// The message.
+        message: WebSocketMessage,
+    },
+    /// Bytes of queued messages were written to the network
+    /// (`bufferedAmount`).
+    WebSocketSent {
+        /// Socket id.
+        id: RequestId,
+        /// Payload bytes.
+        bytes: u64,
+    },
+    /// A WebSocket closed. Terminal.
+    WebSocketClosed {
+        /// Socket id.
+        id: RequestId,
+        /// The close code (1006: closed abnormally).
+        code: u16,
+        /// The close reason.
+        reason: String,
+        /// The closing handshake completed.
+        clean: bool,
+        /// Set when the connection failed (an `error` event fires before
+        /// `close`): why.
+        error: Option<String>,
+    },
 }
 
 impl FromNetwork {
@@ -711,6 +827,10 @@ impl FromNetwork {
             | FromNetwork::HttpCacheLookup { .. }
             | FromNetwork::HttpCacheStore { .. }
             | FromNetwork::HttpCacheRemove { .. }
+            | FromNetwork::WebSocketOpened { .. }
+            | FromNetwork::WebSocketMessage { .. }
+            | FromNetwork::WebSocketSent { .. }
+            | FromNetwork::WebSocketClosed { .. }
             | FromNetwork::Trace(_) => None,
         }
     }
@@ -910,6 +1030,22 @@ impl Validate for ToNetwork {
                 "bad cache entry",
             ),
             ToNetwork::LoadCookies(list) => check(list.len() <= 100_000, "too many cookies"),
+            ToNetwork::WebSocketOpen { request, .. } => request.validate(),
+            ToNetwork::WebSocketSend { message, .. } => check(
+                message.len() <= crate::websocket::MAX_MESSAGE,
+                "WebSocket message too large",
+            ),
+            ToNetwork::WebSocketClose { code, reason, .. } => {
+                check(
+                    code.is_none_or(crate::websocket::is_valid_script_close_code),
+                    "invalid WebSocket close code",
+                )?;
+                check(
+                    reason.len() <= crate::websocket::MAX_CLOSE_REASON
+                        && (code.is_some() || reason.is_empty()),
+                    "invalid WebSocket close reason",
+                )
+            }
             ToNetwork::GetScriptCookies { url, .. } => validate_script_cookie_url(url),
             ToNetwork::SetScriptCookie { url, cookie } => {
                 validate_script_cookie_url(url)?;
@@ -927,6 +1063,34 @@ impl Validate for ToNetwork {
                 }
             },
         }
+    }
+}
+
+impl Validate for WebSocketRequest {
+    fn validate(&self) -> Result<(), ValidationError> {
+        check(self.url.len() <= MAX_URL_LENGTH, "URL too long")?;
+        crate::websocket::http_url_for(&self.url).map_err(ValidationError::new)?;
+        check(
+            self.protocols.len() <= crate::websocket::MAX_PROTOCOLS
+                && self
+                    .protocols
+                    .iter()
+                    .all(|p| crate::websocket::is_valid_protocol(p)),
+            "invalid WebSocket subprotocols",
+        )?;
+        let mut seen = std::collections::HashSet::new();
+        check(
+            self.protocols.iter().all(|p| seen.insert(p.as_str())),
+            "duplicate WebSocket subprotocols",
+        )?;
+        if let Some(origin) = &self.origin {
+            check(origin.len() <= 4096, "origin too long")?;
+            check(
+                origin == "null" || validate_url(origin, "origin").is_ok(),
+                "invalid origin",
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -1014,8 +1178,30 @@ impl Validate for FromNetwork {
                     data.as_ref().is_none_or(|d| d.len() <= MAX_CHUNK),
                     "observed chunk too large",
                 ),
+                Observation::WebSocketFrame { data, .. } => check(
+                    data.len() <= MAX_OBSERVED_REQUEST_BODY,
+                    "observed frame too large",
+                ),
                 Observation::Done | Observation::Failed { .. } => Ok(()),
             },
+            FromNetwork::WebSocketOpened {
+                protocol,
+                extensions,
+                ..
+            } => check(
+                protocol.len() <= 256 && extensions.len() <= 4096,
+                "bad WebSocket handshake report",
+            ),
+            FromNetwork::WebSocketMessage { message, .. } => check(
+                message.len() <= crate::websocket::MAX_MESSAGE,
+                "WebSocket message too large",
+            ),
+            FromNetwork::WebSocketSent { .. } => Ok(()),
+            FromNetwork::WebSocketClosed { reason, error, .. } => check(
+                reason.len() <= crate::websocket::MAX_CLOSE_REASON
+                    && error.as_ref().is_none_or(|e| e.len() <= 4096),
+                "bad WebSocket close report",
+            ),
         }
     }
 }

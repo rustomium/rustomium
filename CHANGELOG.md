@@ -18,6 +18,21 @@ libraries have their own changelogs and versions.
   testing see them where they are drawn), and boxes stuck to the page carry their
   constraint in the display list, so the browser moves them in every frame while it
   scrolls the page, without waiting for the renderer.
+- **WebSockets**: `new WebSocket(url, protocols)` in pages, dedicated and shared workers
+  (`url`, `readyState`, `bufferedAmount`, `protocol`, `extensions`, `binaryType` `blob`/
+  `arraybuffer`, `send()` of strings, `ArrayBuffer`s, views and `Blob`s in order,
+  `close(code, reason)` with the spec's checks, `open`/`message`/`error`/`close` events,
+  `CloseEvent`, `MessageEvent.origin`). Connections live in the sandboxed network
+  service, never in the renderer: an RFC 6455 client over `ws:` and `wss:` (rustls, OS
+  certificate store) with the `Origin` checked against the renderer's site lock, cookies
+  only for the locked site (third-party cookies blocked, as for fetches), subprotocol
+  negotiation, pings answered by the service, no extensions offered, Fetch's bad ports
+  refused and `ws:` from `https:` pages refused (`SecurityError`, as in Chrome). Memory is
+  bounded: messages up to 32 MB, the service stops reading a socket while 8 MB wait for
+  the page, and more than 64 MB buffered for sending fails the connection. Navigating
+  away, removing a frame or ending a worker closes its sockets. Remote debugging and the
+  built-in developer tools' protocol hub get `Network.webSocketCreated`, handshake and
+  frame events.
 - **Developer tools (F12)**: F12, Ctrl+Shift+I or Ctrl+Shift+J (and "Developer tools"
   in the app menu) open our own developer tools for the active tab, in a window of their
   own next to the browser window (F12 again, in either window, closes them; they stay

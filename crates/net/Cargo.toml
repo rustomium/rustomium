@@ -29,7 +29,7 @@ ruzstd = { workspace = true, optional = true }
 # SHA-256 for HTTP Digest authentication (ring is already rustls' provider).
 ring = { workspace = true, optional = true }
 serde.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
 
 [features]
 default = ["http"]

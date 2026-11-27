@@ -241,6 +241,16 @@ pub trait ViewHost: std::fmt::Debug {
     }
     /// Cancels a pending request.
     fn net_abort(&self, _id: u64) {}
+    /// Opens a WebSocket (`new WebSocket()`, see [`crate::websocket`]):
+    /// its events go to `sink` from any thread. `Err`: the connection
+    /// fails at once (an `error` and a `close` event follow).
+    fn websocket_connect(
+        &self,
+        _request: crate::websocket::SocketRequest,
+        _sink: crate::websocket::SocketSink,
+    ) -> Result<Box<dyn crate::websocket::SocketHandle>, String> {
+        Err("WebSockets are not available here".into())
+    }
     /// Consumes the transient user activation (popups); `true` if the page
     /// had one.
     fn consume_user_activation(&self) -> bool {
@@ -1499,6 +1509,7 @@ pub(crate) fn install_prelude(vm: &mut Vm) {
     crate::storage::install_storage_prelude(vm);
     crate::workers::install_workers_prelude(vm);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Canvas);
+    crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WebSocket);
 }
 
 /// Runs [`PRELUDE`] alone in the current realm (worker realms run it with

@@ -498,6 +498,12 @@ impl DevTools {
                     len: len as usize,
                     data,
                 },
+                Observation::WebSocketFrame { sent, opcode, data } => NetEvent::WebSocketFrame {
+                    request: id,
+                    sent,
+                    opcode,
+                    data,
+                },
                 Observation::Done => NetEvent::Finished { request: id },
                 Observation::Failed { error } => {
                     let (error, canceled) = error_text(&error);

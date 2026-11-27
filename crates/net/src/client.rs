@@ -99,6 +99,38 @@ impl Response {
     }
 }
 
+/// What happened to a WebSocket ([`NetClient::open_websocket`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WebSocketEvent {
+    /// The opening handshake succeeded.
+    Opened {
+        /// The selected subprotocol (empty: none).
+        protocol: String,
+        /// The extensions in use (empty: none).
+        extensions: String,
+    },
+    /// A message arrived. Grant its length back with
+    /// [`WebSocketHandle::grant_credit`] once it was handled.
+    Message(crate::protocol::WebSocketMessage),
+    /// Bytes of sent messages left the buffer.
+    Sent(u64),
+    /// The socket closed. Terminal.
+    Closed {
+        /// The close code (1006: abnormal).
+        code: u16,
+        /// The reason.
+        reason: String,
+        /// The closing handshake completed.
+        clean: bool,
+        /// The connection failed (why).
+        error: Option<String>,
+    },
+}
+
+/// Receives a WebSocket's events, on the client's dispatcher thread (keep
+/// it short: queue the event for the consumer's loop).
+pub type WebSocketSink = Arc<dyn Fn(WebSocketEvent) + Send + Sync>;
+
 /// How long [`NetClient::script_cookies`] waits for the service.
 pub const SCRIPT_COOKIE_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -108,6 +140,8 @@ pub const SCRIPT_COOKIE_TIMEOUT: Duration = Duration::from_secs(2);
 #[derive(Default)]
 struct Routes {
     map: HashMap<RequestId, mpsc::UnboundedSender<FetchEvent>>,
+    /// Open WebSockets (see [`NetClient::open_websocket`]).
+    sockets: HashMap<RequestId, WebSocketSink>,
     /// Pending [`NetClient::script_cookies`] calls.
     cookie_waiters: HashMap<RequestId, std::sync::mpsc::Sender<Vec<crate::cookies::ScriptCookie>>>,
     closed: bool,
@@ -319,6 +353,16 @@ fn dispatch(
             Err(_) => continue,
         };
         let Some(id) = msg.id() else {
+            if matches!(
+                msg,
+                FromNetwork::WebSocketOpened { .. }
+                    | FromNetwork::WebSocketMessage { .. }
+                    | FromNetwork::WebSocketSent { .. }
+                    | FromNetwork::WebSocketClosed { .. }
+            ) {
+                dispatch_websocket(msg, pending);
+                continue;
+            }
             if let FromNetwork::Trace(bytes) = &msg {
                 // What the service recorded, for the browser's tracing session.
                 let chunk =
@@ -438,6 +482,10 @@ fn dispatch(
                 | FromNetwork::HttpCacheLookup { .. }
                 | FromNetwork::HttpCacheStore { .. }
                 | FromNetwork::HttpCacheRemove { .. }
+                | FromNetwork::WebSocketOpened { .. }
+                | FromNetwork::WebSocketMessage { .. }
+                | FromNetwork::WebSocketSent { .. }
+                | FromNetwork::WebSocketClosed { .. }
                 | FromNetwork::Trace(_) => {
                     continue;
                 }
@@ -457,6 +505,74 @@ fn dispatch(
     routes.cookie_waiters.clear();
     for (_, tx) in routes.map.drain() {
         let _ = tx.send(FetchEvent::Failed(NetError::ServiceUnavailable));
+    }
+    let sockets: Vec<WebSocketSink> = routes.sockets.drain().map(|(_, s)| s).collect();
+    drop(routes);
+    for sink in sockets {
+        sink(WebSocketEvent::Closed {
+            code: 1006,
+            reason: String::new(),
+            clean: false,
+            error: Some(NetError::ServiceUnavailable.to_string()),
+        });
+    }
+}
+
+/// Routes a WebSocket event from the service to its sink.
+fn dispatch_websocket(msg: FromNetwork, pending: &Pending) {
+    let valid = msg.validate();
+    let (id, event) = match msg {
+        FromNetwork::WebSocketOpened {
+            id,
+            protocol,
+            extensions,
+        } => (
+            id,
+            WebSocketEvent::Opened {
+                protocol,
+                extensions,
+            },
+        ),
+        FromNetwork::WebSocketMessage { id, message } => (id, WebSocketEvent::Message(message)),
+        FromNetwork::WebSocketSent { id, bytes } => (id, WebSocketEvent::Sent(bytes)),
+        FromNetwork::WebSocketClosed {
+            id,
+            code,
+            reason,
+            clean,
+            error,
+        } => (
+            id,
+            WebSocketEvent::Closed {
+                code,
+                reason,
+                clean,
+                error,
+            },
+        ),
+        _ => return,
+    };
+    // A malformed report ends the socket.
+    let event = match valid {
+        Ok(()) => event,
+        Err(e) => WebSocketEvent::Closed {
+            code: 1006,
+            reason: String::new(),
+            clean: false,
+            error: Some(NetError::Protocol(e.reason().to_owned()).to_string()),
+        },
+    };
+    let terminal = matches!(event, WebSocketEvent::Closed { .. });
+    let sink = {
+        let mut routes = pending.lock().unwrap_or_else(PoisonError::into_inner);
+        if terminal {
+            routes.sockets.remove(&id)
+        } else {
+            routes.sockets.get(&id).cloned()
+        }
+    };
+    if let Some(sink) = sink {
+        sink(event);
     }
 }
 
@@ -880,6 +996,69 @@ impl NetClient {
         }
     }
 
+    /// Opens a WebSocket (see [`crate::websocket`]); `sink` receives its
+    /// events. On a renderer's client, an origin outside the site lock is
+    /// replaced by `null` (as for fetches). Dropping the handle aborts the
+    /// socket.
+    pub fn open_websocket(
+        &self,
+        mut request: crate::protocol::WebSocketRequest,
+        sink: WebSocketSink,
+    ) -> WebSocketHandle {
+        if let (Some(lock), Some(origin)) = (self.inner.lock.get(), &request.origin)
+            && !lock.allows_origin(origin)
+        {
+            request.origin = Some("null".to_owned());
+        }
+        let id = RequestId(self.inner.next_id.fetch_add(1, Ordering::Relaxed));
+        let open = {
+            let mut routes = self
+                .inner
+                .pending
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if !routes.closed {
+                routes.sockets.insert(id, sink.clone());
+            }
+            !routes.closed
+        };
+        let msg = ToNetwork::WebSocketOpen {
+            id,
+            request: Box::new(request),
+        };
+        let error = match msg.validate() {
+            Err(e) => Some(e.reason().to_owned()),
+            Ok(()) if !open => Some(NetError::ServiceUnavailable.to_string()),
+            Ok(()) => self
+                .inner
+                .sender
+                .send(msg)
+                .err()
+                .map(|_| NetError::ServiceUnavailable.to_string()),
+        };
+        if let Some(error) = error {
+            let removed = self
+                .inner
+                .pending
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .sockets
+                .remove(&id);
+            if removed.is_some() || !open {
+                sink(WebSocketEvent::Closed {
+                    code: 1006,
+                    reason: String::new(),
+                    clean: false,
+                    error: Some(error),
+                });
+            }
+        }
+        WebSocketHandle {
+            id,
+            client: self.clone(),
+        }
+    }
+
     /// The cookies a script of a document at `url` may see
     /// (`document.cookie`, `cookieStore`), from the service's jar. Blocks
     /// for the round trip (at most [`SCRIPT_COOKIE_TIMEOUT`]; an empty list
@@ -1130,6 +1309,110 @@ impl Drop for FetchHandle {
                 .unwrap_or_else(PoisonError::into_inner)
                 .map
                 .remove(&self.id);
+            let _ = self
+                .client
+                .inner
+                .sender
+                .send(ToNetwork::Cancel { id: self.id });
+        }
+    }
+}
+
+/// An open WebSocket ([`NetClient::open_websocket`]). Dropping it aborts
+/// the socket (no closing handshake, no more events).
+#[derive(Debug)]
+pub struct WebSocketHandle {
+    id: RequestId,
+    client: NetClient,
+}
+
+impl WebSocketHandle {
+    /// The socket's id.
+    pub fn id(&self) -> RequestId {
+        self.id
+    }
+
+    /// Sends a message (dropped unless the socket is open). Larger than
+    /// [`crate::websocket::MAX_MESSAGE`]: the socket fails.
+    pub fn send(&self, message: crate::protocol::WebSocketMessage) {
+        if message.len() > crate::websocket::MAX_MESSAGE {
+            self.close_with_error("the message is too large");
+            return;
+        }
+        let _ = self.client.inner.sender.send(ToNetwork::WebSocketSend {
+            id: self.id,
+            message,
+        });
+    }
+
+    /// Starts the closing handshake (`code`: 1000 or 3000–4999; the reason
+    /// is cut to 123 bytes).
+    pub fn close(&self, code: Option<u16>, reason: &str) {
+        let mut reason = if code.is_some() { reason } else { "" };
+        let mut end = reason.len().min(crate::websocket::MAX_CLOSE_REASON);
+        while !reason.is_char_boundary(end) {
+            end -= 1;
+        }
+        reason = &reason[..end];
+        let code = code.filter(|c| crate::websocket::is_valid_script_close_code(*c));
+        let _ = self.client.inner.sender.send(ToNetwork::WebSocketClose {
+            id: self.id,
+            code,
+            reason: if code.is_some() {
+                reason.to_owned()
+            } else {
+                String::new()
+            },
+        });
+    }
+
+    /// Lets the socket deliver `bytes` more of messages (what the consumer
+    /// handled).
+    pub fn grant_credit(&self, bytes: u64) {
+        let _ = self.client.inner.sender.send(ToNetwork::Credit {
+            id: self.id,
+            bytes: bytes.min(crate::protocol::MAX_CREDIT),
+        });
+    }
+
+    /// Aborts the socket and reports `error` as its end.
+    fn close_with_error(&self, error: &str) {
+        let sink = self
+            .client
+            .inner
+            .pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .sockets
+            .remove(&self.id);
+        let _ = self
+            .client
+            .inner
+            .sender
+            .send(ToNetwork::Cancel { id: self.id });
+        if let Some(sink) = sink {
+            sink(WebSocketEvent::Closed {
+                code: 1006,
+                reason: String::new(),
+                clean: false,
+                error: Some(error.to_owned()),
+            });
+        }
+    }
+}
+
+impl Drop for WebSocketHandle {
+    fn drop(&mut self) {
+        let open = self
+            .client
+            .inner
+            .pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .sockets
+            .remove(&self.id)
+            .is_some();
+        if open {
             let _ = self
                 .client
                 .inner

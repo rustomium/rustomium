@@ -197,6 +197,14 @@ pub enum AgentMessage {
     },
     /// Service worker messages.
     Service(ServiceMessage),
+    /// An event of a WebSocket of the receiving agent (see
+    /// [`crate::websocket`]).
+    WebSocket {
+        /// The socket id.
+        socket: u64,
+        /// What happened.
+        event: crate::websocket::SocketEvent,
+    },
     /// Only wakes the agent.
     Wake,
 }

@@ -79,10 +79,25 @@ pub enum NetEvent {
         /// Canceled (by the page or a navigation).
         canceled: bool,
     },
+    /// A WebSocket frame (the socket is a request to its `ws:`/`wss:`
+    /// URL: `Request` is the handshake, `Response` its answer, `Finished`
+    /// or `Failed` the close).
+    WebSocketFrame {
+        /// The request id.
+        request: String,
+        /// Sent by the page.
+        sent: bool,
+        /// The RFC 6455 opcode.
+        opcode: u8,
+        /// The payload (possibly cut).
+        data: Vec<u8>,
+    },
 }
 
 #[derive(Debug)]
 struct Record {
+    /// A WebSocket (reported with the `Network.webSocket*` events).
+    websocket: bool,
     url: String,
     resource_type: String,
     mime: String,
@@ -209,6 +224,39 @@ impl NetworkLog {
                 post_data,
                 resource_type,
             } => {
+                if url.starts_with("ws:") || url.starts_with("wss:") {
+                    let created = json!({
+                        "requestId": request,
+                        "url": url,
+                        "initiator": { "type": "script" },
+                    });
+                    let handshake = json!({
+                        "requestId": request,
+                        "timestamp": cx.timestamp,
+                        "wallTime": cx.wall_time,
+                        "request": { "headers": headers_object(&headers) },
+                    });
+                    self.records.insert(
+                        request.clone(),
+                        Record {
+                            websocket: true,
+                            url,
+                            resource_type: "WebSocket".into(),
+                            mime: String::new(),
+                            body: Vec::new(),
+                            truncated: false,
+                            received: 0,
+                            finished: false,
+                            request_time: cx.timestamp,
+                        },
+                    );
+                    self.order.push_back(request);
+                    self.evict();
+                    return vec![
+                        ("Network.webSocketCreated", created),
+                        ("Network.webSocketWillSendHandshakeRequest", handshake),
+                    ];
+                }
                 let mut redirect = None;
                 if let Some(old) = self.records.get(&request) {
                     // A redirect hop: Chrome sends requestWillBeSent again
@@ -254,6 +302,7 @@ impl NetworkLog {
                     });
                 }
                 let record = Record {
+                    websocket: false,
                     url,
                     resource_type,
                     mime: String::new(),
@@ -285,6 +334,20 @@ impl NetworkLog {
                 let Some(record) = self.records.get_mut(&request) else {
                     return Vec::new();
                 };
+                if record.websocket {
+                    return vec![(
+                        "Network.webSocketHandshakeResponseReceived",
+                        json!({
+                            "requestId": request,
+                            "timestamp": cx.timestamp,
+                            "response": {
+                                "status": status,
+                                "statusText": status_text,
+                                "headers": headers_object(&headers),
+                            },
+                        }),
+                    )];
+                }
                 record.mime = mime_of(&headers);
                 let ms = (cx.timestamp - record.request_time) * 1000.0;
                 let protocol = match http_version.as_str() {
@@ -384,11 +447,28 @@ impl NetworkLog {
                     }),
                 )]
             }
+            NetEvent::WebSocketFrame {
+                request,
+                sent,
+                opcode,
+                data,
+            } => {
+                if !self.records.get(&request).is_some_and(|r| r.websocket) {
+                    return Vec::new();
+                }
+                NetworkLog::frame(request, sent, opcode, &data, cx)
+            }
             NetEvent::Finished { request } => {
                 let Some(record) = self.records.get_mut(&request) else {
                     return Vec::new();
                 };
                 record.finished = true;
+                if record.websocket {
+                    return vec![(
+                        "Network.webSocketClosed",
+                        json!({ "requestId": request, "timestamp": cx.timestamp }),
+                    )];
+                }
                 vec![(
                     "Network.loadingFinished",
                     json!({
@@ -407,6 +487,22 @@ impl NetworkLog {
                     return Vec::new();
                 };
                 record.finished = true;
+                if record.websocket {
+                    return vec![
+                        (
+                            "Network.webSocketFrameError",
+                            json!({
+                                "requestId": request,
+                                "timestamp": cx.timestamp,
+                                "errorMessage": error,
+                            }),
+                        ),
+                        (
+                            "Network.webSocketClosed",
+                            json!({ "requestId": request, "timestamp": cx.timestamp }),
+                        ),
+                    ];
+                }
                 vec![(
                     "Network.loadingFailed",
                     json!({
@@ -419,6 +515,33 @@ impl NetworkLog {
                 )]
             }
         }
+    }
+
+    /// CDP events for a WebSocket frame.
+    fn frame(
+        request: String,
+        sent: bool,
+        opcode: u8,
+        data: &[u8],
+        cx: &EventContext<'_>,
+    ) -> Events {
+        // Text frames as text, others base64 (as Chrome does).
+        let payload = match (opcode, std::str::from_utf8(data)) {
+            (1, Ok(t)) => t.to_owned(),
+            _ => crate::base64::encode(data),
+        };
+        vec![(
+            if sent {
+                "Network.webSocketFrameSent"
+            } else {
+                "Network.webSocketFrameReceived"
+            },
+            json!({
+                "requestId": request,
+                "timestamp": cx.timestamp,
+                "response": { "opcode": opcode, "mask": sent, "payloadData": payload },
+            }),
+        )]
     }
 
     /// `Network.getResponseBody`.
@@ -489,6 +612,55 @@ mod tests {
             from_cache: false,
             redirects: Vec::new(),
         }
+    }
+
+    #[test]
+    fn websockets() {
+        let mut log = NetworkLog::default();
+        let e = log.event(request("7", "wss://a.example/chat"), &cx());
+        let names: Vec<&str> = e.iter().map(|(n, _)| *n).collect();
+        assert_eq!(
+            names,
+            [
+                "Network.webSocketCreated",
+                "Network.webSocketWillSendHandshakeRequest"
+            ]
+        );
+        assert_eq!(e[0].1["url"], "wss://a.example/chat");
+        let mut r = response("7", "text/plain");
+        if let NetEvent::Response { status, .. } = &mut r {
+            *status = 101;
+        }
+        let e = log.event(r, &cx());
+        assert_eq!(e[0].0, "Network.webSocketHandshakeResponseReceived");
+        assert_eq!(e[0].1["response"]["status"], 101);
+        let frame = |sent, opcode, data: &[u8]| NetEvent::WebSocketFrame {
+            request: "7".into(),
+            sent,
+            opcode,
+            data: data.to_vec(),
+        };
+        let e = log.event(frame(true, 1, b"hi"), &cx());
+        assert_eq!(e[0].0, "Network.webSocketFrameSent");
+        assert_eq!(e[0].1["response"]["payloadData"], "hi");
+        let e = log.event(frame(false, 2, &[0, 255]), &cx());
+        assert_eq!(e[0].0, "Network.webSocketFrameReceived");
+        assert_eq!(e[0].1["response"]["payloadData"], "AP8=");
+        let e = log.event(
+            NetEvent::Finished {
+                request: "7".into(),
+            },
+            &cx(),
+        );
+        assert_eq!(e[0].0, "Network.webSocketClosed");
+        // Frames of unknown sockets are dropped.
+        let unknown = NetEvent::WebSocketFrame {
+            request: "8".into(),
+            sent: true,
+            opcode: 1,
+            data: b"x".to_vec(),
+        };
+        assert!(log.event(unknown, &cx()).is_empty());
     }
 
     #[test]

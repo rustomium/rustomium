@@ -143,6 +143,15 @@ pub trait WorkerEnvironment: Send + Sync + std::fmt::Debug {
     fn net(&self, client_url: &str, request: NetRequest) -> Result<NetResponse, String>;
     /// A storage backend for a runtime on the calling thread (IndexedDB,
     /// Cache API), if storage is available.
+    /// Opens a WebSocket for a worker (see
+    /// [`crate::ViewHost::websocket_connect`]); the default has none.
+    fn websocket_connect(
+        &self,
+        _request: crate::websocket::SocketRequest,
+        _sink: crate::websocket::SocketSink,
+    ) -> Result<Box<dyn crate::websocket::SocketHandle>, String> {
+        Err("WebSockets are not available here".into())
+    }
     fn storage(&self) -> Option<Rc<dyn crate::storage::StorageBackend>> {
         None
     }
@@ -663,7 +672,7 @@ fn array_buffer(vm: &mut Vm, bytes: Vec<u8>) -> Value {
 }
 
 /// Queues `callback(args)` as a task (a timer due now).
-fn queue_task(vm: &mut Vm, callback: Value, args: Vec<Value>) {
+pub(crate) fn queue_task(vm: &mut Vm, callback: Value, args: Vec<Value>) {
     let env = env(vm);
     let mut st = env.state.borrow_mut();
     st.next_timer_id = st.next_timer_id.wrapping_add(1).max(1);
@@ -1500,6 +1509,7 @@ fn handle_message(vm: &mut Vm, agent: &Rc<AgentContext>, m: AgentMessage) {
             );
         }
         AgentMessage::Service(s) => service::handle_message(vm, agent, s),
+        AgentMessage::WebSocket { socket, event } => crate::websocket::deliver(vm, socket, event),
     }
 }
 
