@@ -4534,6 +4534,12 @@ impl Context {
         } else {
             max_vertex = Some(first as u64 + count as u64 - 1);
         }
+        // Every enabled array needs a buffer (WebGL), used by the program
+        // or not.
+        if vao.attribs.iter().any(|a| a.enabled && a.buffer.is_none_or(|b| !self.buffers.contains_key(&b))) {
+            self.err(INVALID_OPERATION);
+            return;
+        }
         // Program data.
         let (kinds, draw_buffers) = self.draw_target_kinds();
         let Some(linked) = self.programs.get(&pid).and_then(|p| p.linked.as_ref()) else {

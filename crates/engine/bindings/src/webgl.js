@@ -62,8 +62,8 @@
     if (!o || o.kind !== kind) {
       throw new TypeError(`Failed to execute '${method}': parameter is not of type '${kinds[kind]}'.`);
     }
-    if (o.st !== st) { st.pendingError = 0x0502; return -1; }
-    if (o.deleted && !allowDeleted) { st.pendingError = 0x0502; return -1; }
+    if (o.st !== st) { st.pendingError ||= 0x0502; return -1; }
+    if (o.deleted && !allowDeleted) { st.pendingError ||= 0x0501; return -1; }
     return o.id;
   }
 
@@ -144,6 +144,22 @@
     return [v.buffer, v.byteOffset + off * es, Math.max(0, count) * es];
   }
 
+  // The ArrayBufferView type a pixel `type` requires (WebGL 1 §5.14.8 /
+  // WebGL 2 §3.7.6); a mismatch is INVALID_OPERATION.
+  function viewTypeOk(v, type) {
+    if (G.DataView && v instanceof G.DataView) return false;
+    switch (type) {
+      case 0x1401: return v instanceof Uint8Array || v instanceof Uint8ClampedArray;
+      case 0x1400: return v instanceof Int8Array;
+      case 0x1403: case 0x8363: case 0x8033: case 0x8034: case 0x140B: case 0x8D61: return v instanceof Uint16Array;
+      case 0x1402: return v instanceof Int16Array;
+      case 0x1405: case 0x8368: case 0x8C3B: case 0x8C3E: case 0x84FA: return v instanceof Uint32Array;
+      case 0x1404: return v instanceof Int32Array;
+      case 0x1406: return v instanceof Float32Array;
+      default: return true; // The native side reports bad enums.
+    }
+  }
+
   // Typed array for uniform values: plain arrays are converted.
   function uniformBytes(v, Ctor, srcOffset, srcLength) {
     let a = v;
@@ -160,11 +176,22 @@
     return [a.buffer, a.byteOffset + off * 4, Math.max(0, len) * 4];
   }
 
+  // Names passed to bindAttribLocation/get*Location: INVALID_VALUE when
+  // too long or not made of GLSL ES characters.
+  function validName(st, name) {
+    const max = st.webgl2 ? 1024 : 256;
+    if (name.length > max || !/^[\x09-\x0d\x20-\x7e]*$/.test(name) || /["$'@\\`]/.test(name)) {
+      st.pendingError ||= 0x0501;
+      return false;
+    }
+    return true;
+  }
+
   function locOf(st, loc, method) {
     if (loc === null || loc === undefined) return null;
     const l = LOCS.get(loc);
     if (!l) throw new TypeError(`Failed to execute '${method}': parameter 1 is not of type 'WebGLUniformLocation'.`);
-    if (l.st !== st) { st.pendingError = 0x0502; return false; }
+    if (l.st !== st) { st.pendingError ||= 0x0502; return false; }
     return l;
   }
 
@@ -302,8 +329,8 @@
       const st = S(this);
       need(arguments, 3, 'bufferData', st.iface);
       const h = live(st); if (!h) return;
-      if (data === null) { st.pendingError = 0x0501; return; }
-      if (typeof data === 'number' || typeof data !== 'object') {
+      if (data === null || data === undefined) { st.pendingError ||= 0x0501; return; }
+      if (typeof data !== 'object') {
         N.bufferData(h, u32(target), null, 0, 0, i64(data), u32(usage));
         return;
       }
@@ -344,8 +371,9 @@
       if (f === null || f === undefined) {
         N.texImage(h, u32(target), i32(level), u32(internal), w, hh, 1, border, format, type, null, 0, 0);
       } else if (typeof f === 'number') {
-        st.pendingError = 0x0502; // PIXEL_UNPACK_BUFFER uploads are not supported
+        st.pendingError ||= 0x0502; // PIXEL_UNPACK_BUFFER uploads are not supported
       } else if (isView(f)) {
+        if (!viewTypeOk(f, type)) { st.pendingError ||= 0x0502; return; }
         const [buf, o, l] = viewBytes(f, g, 0);
         N.texImage(h, u32(target), i32(level), u32(internal), w, hh, 1, border, format, type, buf, o, l);
       } else {
@@ -362,27 +390,28 @@
       }
       need(arguments, 9, 'texSubImage2D', st.iface);
       const w = i32(a), hh = i32(b), format = u32(c), type = u32(d);
-      if (e === null || e === undefined) { st.pendingError = 0x0501; return; }
+      if (e === null || e === undefined) { st.pendingError ||= 0x0501; return; }
       if (isView(e)) {
+        if (!viewTypeOk(e, type)) { st.pendingError ||= 0x0502; return; }
         const [buf, o, l] = viewBytes(e, f, 0);
         N.texSubImage(h, u32(target), i32(level), i32(x), i32(y), 0, w, hh, 1, format, type, buf, o, l);
       } else if (typeof e === 'number') {
-        st.pendingError = 0x0502;
+        st.pendingError ||= 0x0502;
       } else {
         texImageSource(this, st, h, u32(target), i32(level), 0, format, type, e, true, i32(x), i32(y), 0, 'texSubImage2D');
       }
     },
     copyTexImage2D(target, level, internal, x, y, w, hh, border) {
       const st = S(this); const h = live(st); if (!h) return;
-      if (i32(border) !== 0) { st.pendingError = 0x0501; return; }
+      if (i32(border) !== 0) { st.pendingError ||= 0x0501; return; }
       N.copyTexImage(h, u32(target), i32(level), u32(internal), 0, 0, i32(x), i32(y), i32(w), i32(hh), false);
     },
     copyTexSubImage2D(target, level, dx, dy, x, y, w, hh) {
       const st = S(this); const h = live(st); if (!h) return;
       N.copyTexImage(h, u32(target), i32(level), 0, i32(dx), i32(dy), i32(x), i32(y), i32(w), i32(hh), true);
     },
-    compressedTexImage2D() { const st = S(this); st.pendingError = 0x0500; },
-    compressedTexSubImage2D() { const st = S(this); st.pendingError = 0x0500; },
+    compressedTexImage2D() { const st = S(this); st.pendingError ||= 0x0500; },
+    compressedTexSubImage2D() { const st = S(this); st.pendingError ||= 0x0500; },
     generateMipmap(target) { const st = S(this); const h = live(st); if (h) N.generateMipmap(h, u32(target)); },
 
     // ---- renderbuffers / framebuffers
@@ -417,7 +446,7 @@
     shaderSource(shader, src) {
       const st = S(this); const h = live(st); if (!h) return;
       need(arguments, 2, 'shaderSource', st.iface);
-      const id = idOf(st, shader, 'shader', 'shaderSource'); if (id <= 0) { if (id === 0) st.pendingError = 0x0501; return; }
+      const id = idOf(st, shader, 'shader', 'shaderSource'); if (id <= 0) { if (id === 0) st.pendingError ||= 0x0501; return; }
       N.shaderSource(h, id, String(src));
     },
     compileShader(shader) {
@@ -455,7 +484,9 @@
     },
     bindAttribLocation(program, index, name) {
       const st = S(this); const h = live(st); if (!h) return;
-      const p = idOf(st, program, 'program', 'bindAttribLocation'); if (p > 0) N.bindAttribLocation(h, p, u32(index), String(name));
+      const n = String(name);
+      if (!validName(st, n)) return;
+      const p = idOf(st, program, 'program', 'bindAttribLocation'); if (p > 0) N.bindAttribLocation(h, p, u32(index), n);
     },
     linkProgram(program) {
       const st = S(this); const h = live(st); if (!h) return;
@@ -480,7 +511,9 @@
     },
     getAttribLocation(program, name) {
       const st = S(this); if (st.lost) return -1;
-      const p = idOf(st, program, 'program', 'getAttribLocation'); return p > 0 ? N.getAttribLocation(st.h, p, String(name)) : -1;
+      const n = String(name);
+      if (!validName(st, n)) return -1;
+      const p = idOf(st, program, 'program', 'getAttribLocation'); return p > 0 ? N.getAttribLocation(st.h, p, n) : -1;
     },
     _active(program, index, uniform, method) {
       const st = S(this); if (st.lost) return null;
@@ -493,8 +526,10 @@
     getUniformLocation(program, name) {
       const st = S(this); if (st.lost) return null;
       need(arguments, 2, 'getUniformLocation', st.iface);
+      const n = String(name);
+      if (!validName(st, n)) return null;
       const p = idOf(st, program, 'program', 'getUniformLocation'); if (p <= 0) return null;
-      const r = N.getUniformLocation(st.h, p, String(name));
+      const r = N.getUniformLocation(st.h, p, n);
       if (!r) return null;
       const loc = Object.create(WebGLUniformLocation.prototype);
       LOCS.set(loc, { st, p: r[0], link: r[1], u: r[2], e: r[3] });
@@ -535,7 +570,7 @@
     vertexAttrib4fv(i, v) { this._va(i, 0, [v[0], v[1], v[2], v[3]], v, 4); },
     _va(i, kind, vals, src, n) {
       const st = S(this); const h = live(st); if (!h) return;
-      if (src && (src.length === undefined || src.length < n)) { st.pendingError = 0x0501; return; }
+      if (src && (src.length === undefined || src.length < n)) { st.pendingError ||= 0x0501; return; }
       N.vertexAttrib(h, u32(i), kind, +vals[0], +vals[1], +vals[2], +vals[3]);
     },
 
@@ -587,13 +622,14 @@
     readPixels(x, y, w, hh, format, type, dst, dstOffset) {
       const st = S(this); const h = live(st); if (!h) return;
       need(arguments, 7, 'readPixels', st.iface);
-      if (dst === null || typeof dst === 'number') { st.pendingError = dst === null ? 0x0501 : 0x0502; return; }
+      if (dst === null || typeof dst === 'number') { st.pendingError ||= dst === null ? 0x0501 : 0x0502; return; }
       if (!isView(dst)) throw new TypeError("Failed to execute 'readPixels': parameter 7 is not of type 'ArrayBufferView'.");
+      if (!viewTypeOk(dst, u32(type))) { st.pendingError ||= 0x0502; return; }
       const r = N.readPixels(h, i32(x), i32(y), i32(w), i32(hh), u32(format), u32(type));
       if (!r) return;
       const off = dstOffset ? u32(dstOffset) * (dst.BYTES_PER_ELEMENT || 1) : 0;
       const bytes = new Uint8Array(r);
-      if (off + bytes.length > dst.byteLength) { st.pendingError = 0x0502; return; }
+      if (off + bytes.length > dst.byteLength) { st.pendingError ||= 0x0502; return; }
       new Uint8Array(dst.buffer, dst.byteOffset + off, bytes.length).set(bytes);
     },
     getParameter(pname) {
@@ -619,7 +655,7 @@
   for (const [c, r] of [[2, 2], [3, 3], [4, 4]]) {
     M[`uniformMatrix${c}fv`] = function (loc, transpose, v, so, sl) {
       const st = S(this);
-      if (transpose && !st.webgl2) { st.pendingError = 0x0501; return; }
+      if (transpose && !st.webgl2) { st.pendingError ||= 0x0501; return; }
       let data = uniformBytes(v, Float32Array, so, sl);
       if (transpose) data = transposeMat(data, c, r);
       uniformCall(this, `uniformMatrix${c}fv`, loc, 0, 0, c, r, data);
@@ -676,7 +712,7 @@
         const [b, o, l] = viewBytes(src, srcOffset, 0);
         N.texImage(h, u32(target), i32(level), u32(internal), i32(w), i32(hh), i32(d), i32(border), u32(format), u32(type), b, o, l);
       } else {
-        st.pendingError = 0x0502;
+        st.pendingError ||= 0x0502;
       }
     },
     texSubImage3D(target, level, x, y, z, w, hh, d, format, type, src, srcOffset) {
@@ -687,12 +723,12 @@
       } else if (src !== null && src !== undefined && typeof src === 'object') {
         texImageSource(this, st, h, u32(target), i32(level), 0, u32(format), u32(type), src, true, i32(x), i32(y), i32(z), 'texSubImage3D');
       } else {
-        st.pendingError = 0x0502;
+        st.pendingError ||= 0x0502;
       }
     },
-    copyTexSubImage3D() { const st = S(this); st.pendingError = 0x0502; },
-    compressedTexImage3D() { const st = S(this); st.pendingError = 0x0500; },
-    compressedTexSubImage3D() { const st = S(this); st.pendingError = 0x0500; },
+    copyTexSubImage3D() { const st = S(this); st.pendingError ||= 0x0502; },
+    compressedTexImage3D() { const st = S(this); st.pendingError ||= 0x0500; },
+    compressedTexSubImage3D() { const st = S(this); st.pendingError ||= 0x0500; },
     getFragDataLocation(program, name) {
       const st = S(this); if (st.lost) return -1;
       const p = idOf(st, program, 'program', 'getFragDataLocation'); return p > 0 ? N.getFragDataLocation(st.h, p, String(name)) : -1;
@@ -740,7 +776,7 @@
         const save = N.getParameter(h, 0x0B91);
         N.clearStencil(h, i32(v[0])); N.clear(h, 0x400); N.clearStencil(h, save);
       } else {
-        st.pendingError = 0x0500;
+        st.pendingError ||= 0x0500;
       }
     },
     createQuery() { return this._create('query'); },
@@ -797,7 +833,7 @@
     deleteTransformFeedback(t) { const o = OBJ.get(t); if (o) o.deleted = true; },
     isTransformFeedback(t) { const o = OBJ.get(t); return !!o && o.kind === 'transformFeedback' && !o.deleted; },
     bindTransformFeedback() {},
-    beginTransformFeedback() { const st = S(this); st.pendingError = 0x0502; },
+    beginTransformFeedback() { const st = S(this); st.pendingError ||= 0x0502; },
     endTransformFeedback() {},
     pauseTransformFeedback() {},
     resumeTransformFeedback() {},
@@ -918,14 +954,14 @@
         break;
       case 'webgl_lose_context':
         e.loseContext = () => {
-          if (st.lost) { st.pendingError = 0x0502; return; }
+          if (st.lost) { st.pendingError ||= 0x0502; return; }
           N.lose(h);
           st.lostByExt = true;
           setTimeout(() => fireLost(st), 0);
           st.lost = true;
         };
         e.restoreContext = () => {
-          if (!st.lostByExt || !st.lostFired) { st.pendingError = 0x0502; return; }
+          if (!st.lostByExt || !st.lostFired) { st.pendingError ||= 0x0502; return; }
           if (!st.restorable) return;
           setTimeout(() => {
             const nh = N.create(st.canvas, st.webgl2, ...attrArgs(st.attrs), ...canvasSize(st.canvas));
