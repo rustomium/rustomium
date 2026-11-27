@@ -330,6 +330,12 @@ impl Engine {
         self.styles.as_ref()
     }
 
+    /// Bumped by every change that restyles the whole document.
+    #[cfg(test)]
+    pub(crate) fn style_generation(&self) -> u64 {
+        self.style_generation
+    }
+
     /// Counters of the last incremental layout pass.
     #[cfg(test)]
     pub(crate) fn layout_stats(&self) -> rustomium_layout::IncrementalStats {
@@ -1353,6 +1359,127 @@ impl Engine {
         self.element_state = state;
         self.invalidate_style();
         true
+    }
+
+    /// [`Engine::set_element_state`] that restyles only what the change
+    /// can affect when the selectors tell (see [`Engine::hover_reach`]):
+    /// the elements whose `:hover` / `:active` state changed (the pointed
+    /// elements and their ancestors below the common one), and the
+    /// subtrees of those a `.menu:hover .item` reads, are noted as changed
+    /// in `dom`, so the next restyle is incremental (its `:has()`
+    /// invalidation covers `.card:has(a:hover)`). Everything is restyled
+    /// when a selector reads the state of an earlier sibling, or when a
+    /// formerly pointed element is gone.
+    pub(crate) fn set_element_state_scoped(&mut self, dom: &mut Dom, state: ElementState) -> bool {
+        /// Most elements noted for a scoped restyle (beyond, restyle all).
+        const MAX_NOTED: usize = 2000;
+        if state == self.element_state {
+            return false;
+        }
+        let old = self.element_state;
+        let reach = self.hover_reach();
+        let noted = (|| {
+            if reach.everything {
+                return Err("a selector reads the state of a sibling");
+            }
+            let mut changed = Vec::new();
+            for (a, b) in [(old.hover, state.hover), (old.active, state.active)] {
+                if a == b {
+                    continue;
+                }
+                if a.is_some_and(|n| !dom.contains(n)) {
+                    return Err("the element pointed before is gone");
+                }
+                let chain = |n: Option<NodeId>| -> Vec<NodeId> {
+                    n.filter(|&n| dom.contains(n))
+                        .map(|n| {
+                            std::iter::once(n)
+                                .chain(dom.ancestors(n))
+                                .filter(|&e| dom.element(e).is_some())
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+                let (ca, cb) = (chain(a), chain(b));
+                changed.extend(ca.iter().filter(|n| !cb.contains(n)));
+                changed.extend(cb.iter().filter(|n| !ca.contains(n)));
+            }
+            let mut noted = Vec::new();
+            if reach.elements || reach.ancestors {
+                noted.extend(changed.iter().copied());
+            }
+            if reach.subtrees {
+                for &n in &changed {
+                    if !dom
+                        .element(n)
+                        .is_some_and(|e| self.hover_reaches_subtree_of(e))
+                    {
+                        continue;
+                    }
+                    noted.extend(
+                        dom.descendants(n)
+                            .skip(1)
+                            .filter(|&d| dom.element(d).is_some())
+                            .take(MAX_NOTED + 1),
+                    );
+                    if noted.len() > MAX_NOTED {
+                        return Err("too many elements");
+                    }
+                }
+            }
+            if noted.len() > MAX_NOTED {
+                return Err("too many elements");
+            }
+            Ok(noted)
+        })();
+        if trace::enabled() {
+            let args = match &noted {
+                Ok(n) => rustomium_base::trace_args![("restyled", n.len())],
+                Err(why) => rustomium_base::trace_args![("restyled", "all"), ("why", *why)],
+            };
+            trace::instant(Category::Style, "Hover state changed", args);
+        }
+        let Ok(noted) = noted else {
+            return self.set_element_state(state);
+        };
+        for n in noted {
+            dom.note_state_change(n);
+        }
+        self.adopt_element_state(state);
+        true
+    }
+
+    /// Sets the element state of this engine and its frame engines without
+    /// invalidating their styles (the changes were noted in the DOM).
+    fn adopt_element_state(&mut self, state: ElementState) {
+        self.element_state = state;
+        for child in self.children.values_mut() {
+            child.engine.adopt_element_state(state);
+        }
+    }
+
+    /// Whether a change of the `:hover` / `:active` state of `e` may
+    /// restyle its descendants, in this document or its frames.
+    fn hover_reaches_subtree_of(&self, e: &rustomium_dom::ElementData) -> bool {
+        self.styles
+            .as_ref()
+            .is_none_or(|s| s.hover_reaches_subtree_of(e))
+            || self
+                .children
+                .values()
+                .any(|c| c.engine.hover_reaches_subtree_of(e))
+    }
+
+    /// What a change of the hovered or active element can restyle, in
+    /// this document and its frames (everything before the first restyle).
+    pub(crate) fn hover_reach(&self) -> rustomium_style::FocusReach {
+        let own = self
+            .styles
+            .as_ref()
+            .map_or(rustomium_style::FocusReach::EVERYTHING, |s| s.hover_reach());
+        self.children
+            .values()
+            .fold(own, |r, c| r.union(c.engine.hover_reach()))
     }
 
     /// The cursor for a document position (forces layout).

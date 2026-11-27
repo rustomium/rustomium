@@ -22,6 +22,20 @@ libraries have their own changelogs and versions.
   from a server that never answers (ad servers) stopped every other image of the page
   until they timed out a minute later. A download now gives its turn to the next image
   after 1.5 s and goes on alongside.
+- **Hovering links on busy pages reacts at once** (the pointer and the `:hover`
+  underline took up to a second or more on news sites such as cnn.com while they
+  load). User input now ends the renderer's run of page tasks between two tasks
+  (it ran up to 1 s of timers and scripts before looking at input again), the frame
+  showing a `:hover` / `:active` change goes out before the page's next tasks and
+  without waiting for the frame interval a slow frame set (up to 300 ms while the
+  page parses), and a hover change restyles only what it can affect: the elements
+  whose state changed, the subtrees `.menu:hover .item` reads, and the ancestors
+  `:has(a:hover)` reads (through the incremental restyle), in shadow trees and frames
+  too, instead of the whole document and every frame document. A full restyle is
+  left for selectors that read the hover state of an earlier sibling
+  (`li:hover + li`). On cnn.com the frame with the underline went from about 250 ms
+  after the pointer move (over 1 s at times while the page loads) to about 20 ms, on
+  ansa.it from about 170 ms to 40–90 ms.
 
 ## [0.1.0-alpha.6] - 2026-11-27
 

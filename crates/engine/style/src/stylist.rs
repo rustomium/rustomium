@@ -267,6 +267,31 @@ impl ComputedStyles {
         }
     }
 
+    /// What a change of the hovered or active element can restyle with
+    /// the rule maps these styles were resolved with, the shadow trees'
+    /// included ([`crate::FocusReach::EVERYTHING`] without them).
+    pub fn hover_reach(&self) -> crate::FocusReach {
+        match &self.cascade {
+            Some(c) => self
+                .shadow
+                .values()
+                .fold(c.features.deps.hover, |r, s| r.union(s.features.deps.hover)),
+            None => crate::FocusReach::EVERYTHING,
+        }
+    }
+
+    /// Whether a change of the `:hover` / `:active` state of `e` may
+    /// restyle its descendants (`.menu:hover .item` where `e` may be a
+    /// `.menu`).
+    pub fn hover_reaches_subtree_of(&self, e: &ElementData) -> bool {
+        match &self.cascade {
+            Some(c) => std::iter::once(c)
+                .chain(self.shadow.values())
+                .any(|c| c.features.deps.hover_reaches_subtree_of(e)),
+            None => true,
+        }
+    }
+
     /// The root element's styles.
     pub fn root_styles(&self) -> Option<&ElementStyles> {
         self.root.and_then(|r| self.element_styles(r))

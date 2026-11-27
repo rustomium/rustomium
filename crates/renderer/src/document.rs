@@ -880,8 +880,9 @@ impl Document {
         crate::stats::script(|| self.with_page(|p| p.net_response(id, result)));
     }
 
-    /// Runs due tasks, timers and microtasks.
-    pub(crate) fn run_event_loop(&mut self, now: Instant) {
+    /// Runs due tasks, timers and microtasks (for a while, or until
+    /// `input_arrived`).
+    pub(crate) fn run_event_loop(&mut self, now: Instant, input_arrived: &dyn Fn() -> bool) {
         /// Longest run of consecutive tasks between renderer loop turns
         /// (long enough that a page's start-up work, such as hydration,
         /// usually finishes in one run, as some pages expect).
@@ -892,8 +893,9 @@ impl Document {
                 p.set_time(t);
                 // Bounded: a page that keeps queueing tasks must not starve
                 // rendering, input and the browser's liveness probes (the loop
-                // comes back at once while tasks are ready).
-                p.run_for(TASK_SLICE);
+                // comes back at once while tasks are ready). User input
+                // ends the run early: it goes before the remaining tasks.
+                p.run_for_unless(TASK_SLICE, input_arrived);
             })
         });
         self.after_script();

@@ -257,6 +257,15 @@ pub(crate) struct Dependencies {
     /// How far a change of the focused element reaches (see
     /// [`FocusReach`]).
     pub(crate) focus: FocusReach,
+    /// How far a change of the hovered or active element reaches
+    /// (`:hover`, `:active`; see [`FocusReach`]: as these match the
+    /// element's ancestors too, `elements` covers every element whose
+    /// state changed).
+    pub(crate) hover: FocusReach,
+    /// What the compounds reading `:hover` / `:active` against ancestors
+    /// (`.menu:hover .item`) require of their element: only the subtrees
+    /// of the elements that may match one depend on their state.
+    hover_ancestors: Keys,
     /// What the compounds matched against earlier siblings (left of `+`,
     /// `~`) require of their element: removing an element that matches
     /// none of them changes nothing for its later siblings.
@@ -292,7 +301,8 @@ impl FocusReach {
         everything: true,
     };
 
-    fn union(self, o: FocusReach) -> FocusReach {
+    /// What either reaches.
+    pub fn union(self, o: FocusReach) -> FocusReach {
         FocusReach {
             elements: self.elements || o.elements,
             ancestors: self.ancestors || o.ancestors,
@@ -305,18 +315,37 @@ impl FocusReach {
 /// Whether `components` (or a selector nested in them) use a focus
 /// pseudo-class.
 fn mentions_focus(components: &[Component]) -> bool {
+    mentions(components, &|c| {
+        matches!(
+            c,
+            Component::Focus | Component::FocusVisible | Component::FocusWithin
+        )
+    })
+}
+
+/// Whether `components` (or a selector nested in them) use `:hover` or
+/// `:active`.
+fn mentions_hover(components: &[Component]) -> bool {
+    mentions(components, &|c| {
+        matches!(c, Component::Hover | Component::Active)
+    })
+}
+
+/// Whether `components` (or a selector nested in them) have a component
+/// `is`.
+fn mentions(components: &[Component], is: &dyn Fn(&Component) -> bool) -> bool {
     components.iter().any(|c| match c {
-        Component::Focus | Component::FocusVisible | Component::FocusWithin => true,
+        c if is(c) => true,
         Component::Is(l)
         | Component::Where(l)
         | Component::Not(l)
         | Component::HostContext(l)
         | Component::Slotted(l)
-        | Component::Host(Some(l)) => l.iter().any(|s| mentions_focus(&s.components)),
-        Component::Has(rels) => rels.iter().any(|r| mentions_focus(&r.selector.components)),
+        | Component::Host(Some(l)) => l.iter().any(|s| mentions(&s.components, is)),
+        Component::Has(rels) => rels.iter().any(|r| mentions(&r.selector.components, is)),
         Component::Nth(n) => {
             n.of.as_ref()
-                .is_some_and(|l| l.iter().any(|s| mentions_focus(&s.components)))
+                .is_some_and(|l| l.iter().any(|s| mentions(&s.components, is)))
         }
         _ => false,
     })
@@ -333,6 +362,12 @@ impl Dependencies {
 
     /// Whether `e` may be the earlier sibling a `+` / `~` reference
     /// matches.
+    /// Whether a change of the `:hover` / `:active` state of `e` may
+    /// restyle its descendants (see [`Dependencies::hover`]).
+    pub(crate) fn hover_reaches_subtree_of(&self, e: &ElementData) -> bool {
+        self.hover.subtrees && self.hover_ancestors.may_match(e)
+    }
+
     pub(crate) fn may_be_sibling_reference(&self, e: &ElementData) -> bool {
         self.sibling_compounds.may_match(e)
     }
@@ -344,6 +379,8 @@ impl Dependencies {
         self.sibling.stamp(&mut h);
         self.state_anywhere.hash(&mut h);
         self.focus.hash(&mut h);
+        self.hover.hash(&mut h);
+        self.hover_ancestors.stamp(&mut h);
         self.sibling_compounds.stamp(&mut h);
         self.stamp = h.finish() | 1;
     }
@@ -410,6 +447,32 @@ impl Dependencies {
             _ => none,
         };
         self.focus = self.focus.union(reach);
+        let hover = match (c, dirs) {
+            (Component::Is(_) | Component::Where(_) | Component::Not(_), _) => none,
+            (Component::Hover | Component::Active, Dirs::Subject) => FocusReach {
+                elements: true,
+                ..none
+            },
+            (Component::Hover | Component::Active, Dirs::Ancestor) => {
+                self.hover_ancestors.add(key);
+                FocusReach {
+                    subtrees: true,
+                    ..none
+                }
+            }
+            // `:has()` arguments: the elements whose state changed are
+            // enough, the restyle's `:has()` invalidation checks the
+            // compounds of their ancestors and earlier siblings.
+            (Component::Has(_), _) if mentions_hover(std::slice::from_ref(c)) => FocusReach {
+                elements: true,
+                ..none
+            },
+            // Earlier siblings, `:nth-*(of S)` arguments, shadow
+            // references.
+            _ if mentions_hover(std::slice::from_ref(c)) => FocusReach::EVERYTHING,
+            _ => none,
+        };
+        self.hover = self.hover.union(hover);
         match c {
             Component::Checked
             | Component::Indeterminate
@@ -700,6 +763,42 @@ mod tests {
         for s in [":focus + label", ":focus-within .x", "a:has(:focus)"] {
             assert!(focus(&[s]).3, "{s}");
         }
+        let hover = |s: &[&str]| {
+            let f = deps(s).hover;
+            (f.elements, f.ancestors, f.subtrees, f.everything)
+        };
+        assert_eq!(hover(&["a.b", "input:focus"]), (false, false, false, false));
+        assert_eq!(
+            hover(&["a:hover", "button:active", "a:not(:hover)"]),
+            (true, false, false, false)
+        );
+        assert_eq!(hover(&[".menu:hover .item"]), (false, false, true, false));
+        assert_eq!(hover(&[":is(.a:active > .b)"]), (false, false, true, false));
+        assert_eq!(
+            hover(&[".card:has(a:hover)", "a:not(:has(:active))"]),
+            (true, false, false, false)
+        );
+        for s in [
+            ":hover + label",
+            "li:nth-child(1 of :hover)",
+            ":host(:hover)",
+        ] {
+            assert!(hover(&[s]).3, "{s}");
+        }
+        let d = deps(&[".menu:hover .item", "nav#top:active a"]);
+        let el = |html: &str| {
+            let mut dom = rustomium_dom::Dom::new();
+            let doc = rustomium_dom::parse_document(&mut dom, html, Default::default());
+            let n = dom.descendants(doc).find(|&n| {
+                dom.element(n)
+                    .is_some_and(|e| e.attribute("data-t").is_some())
+            });
+            dom.element(n.expect("element")).expect("element").clone()
+        };
+        assert!(d.hover_reaches_subtree_of(&el("<ul data-t class=menu>")));
+        assert!(d.hover_reaches_subtree_of(&el("<nav data-t id=top>")));
+        assert!(!d.hover_reaches_subtree_of(&el("<div data-t class=item>")));
+        assert!(!deps(&["a:hover"]).hover_reaches_subtree_of(&el("<ul data-t class=menu>")));
         let d = deps(&[".toggle + label", "h1 ~ p"]);
         let e = |html: &str| {
             let mut dom = rustomium_dom::Dom::new();

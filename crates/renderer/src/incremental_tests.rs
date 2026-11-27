@@ -521,3 +521,144 @@ fn custom_element_definition_restyles() {
     });
     assert!(reports.is_empty(), "{reports:#?}");
 }
+
+#[test]
+fn hover_restyles_only_what_it_reaches() {
+    use crate::element_state::ElementState;
+    use rustomium_style::computed::StyleLookup;
+    const STYLES: &str = "<style>
+        a { color: blue; text-decoration: none }
+        a:hover { text-decoration: underline; color: red }
+        .menu:hover .item { font-weight: bold }
+        li:not(:hover) { padding-left: 1px }
+        button:active { color: green }
+        </style>";
+    let body = "<ul class=menu id=menu><li id=l1><a id=a1 href=#>one</a></li>
+        <li id=l2 class=item><a id=a2 href=#>two</a></li></ul>
+        <p id=p><a id=a3 href=#>three</a> <button id=b>press</button></p>";
+    // Each step: the state set incrementally gives the styles of a fresh
+    // engine resolving everything with that state.
+    let run = |extra: &str, expect_scoped: bool| {
+        let reports = verified(|| {
+            let mut p = Page::new(&format!("{STYLES}{extra}{body}"));
+            let (a1, a2, a3, b) = (p.id("a1"), p.id("a2"), p.id("a3"), p.id("b"));
+            let steps = [
+                ElementState {
+                    hover: Some(a1),
+                    active: None,
+                },
+                ElementState {
+                    hover: Some(a2),
+                    active: None,
+                },
+                ElementState {
+                    hover: Some(a3),
+                    active: None,
+                },
+                ElementState {
+                    hover: Some(b),
+                    active: Some(b),
+                },
+                ElementState {
+                    hover: Some(b),
+                    active: None,
+                },
+                ElementState {
+                    hover: None,
+                    active: None,
+                },
+            ];
+            for (i, state) in steps.into_iter().enumerate() {
+                let generation = p.engine.style_generation();
+                assert!(p.engine.set_element_state_scoped(&mut p.dom, state));
+                assert_eq!(
+                    p.engine.style_generation() == generation,
+                    expect_scoped,
+                    "step {i}: scoped restyle"
+                );
+                p.engine.ensure_layout(&p.dom, p.document);
+                let mut fresh = Engine::new(p.fonts.clone(), p.engine.viewport);
+                fresh.set_element_state(state);
+                fresh.ensure_layout(&p.dom, p.document);
+                let (x, y) = (
+                    p.engine.styles().expect("styles"),
+                    fresh.styles().expect("styles"),
+                );
+                for n in p.dom.descendants(p.document) {
+                    if p.dom.element(n).is_some() {
+                        assert!(
+                            x.element_styles(n) == y.element_styles(n),
+                            "step {i}: styles of {n:?} differ ({extra})"
+                        );
+                    }
+                }
+            }
+            // The underline follows the pointer.
+            let a3 = p.id("a3");
+            p.engine.set_element_state_scoped(
+                &mut p.dom,
+                ElementState {
+                    hover: Some(a3),
+                    active: None,
+                },
+            );
+            p.engine.ensure_layout(&p.dom, p.document);
+            let s = p.engine.styles().expect("styles");
+            let deco = |n| s.element_styles(n).map(|s| s.primary.text_decoration_line);
+            assert_ne!(deco(a3), deco(p.id("a1")));
+        });
+        assert!(reports.is_empty(), "{extra}: {reports:#?}");
+    };
+    run("", true);
+    // `:has()`: its invalidation re-checks the ancestors of what changed.
+    run(
+        "<style>ul:has(a:hover) { outline: 1px solid } p:has(:active) a { color: navy }</style>",
+        true,
+    );
+    // The state of an earlier sibling: everything.
+    run("<style>li:hover + li { color: gray }</style>", false);
+}
+
+#[test]
+fn hover_inside_shadow_trees() {
+    use crate::element_state::ElementState;
+    use rustomium_style::computed::StyleLookup;
+    let reports = verified(|| {
+        let mut p = Page::with_shadow(
+            "<style>#host:hover { color: red } .menu:hover p { margin-left: 3px }</style>
+             <div class=menu><div id=host>light <span id=light>slotted</span></div></div>
+             <p id=after>after</p>",
+            Some(
+                "<style>a:hover { text-decoration: underline } .bar:hover b { color: green }</style>
+                 <div class=bar><a id=inner href=#>inner <b id=bold>b</b></a></div><slot></slot>",
+            ),
+        );
+        let ids = ["inner", "bold", "light", "after", "host"];
+        for (i, id) in ids.iter().chain([&"inner"]).enumerate() {
+            let state = ElementState {
+                hover: Some(p.id(id)),
+                active: None,
+            };
+            let generation = p.engine.style_generation();
+            p.engine.set_element_state_scoped(&mut p.dom, state);
+            assert_eq!(p.engine.style_generation(), generation, "step {i}: scoped");
+            p.engine.ensure_layout(&p.dom, p.document);
+            let mut fresh = Engine::new(p.fonts.clone(), p.engine.viewport);
+            fresh.set_element_state(state);
+            fresh.ensure_layout(&p.dom, p.document);
+            let (x, y) = (
+                p.engine.styles().expect("styles"),
+                fresh.styles().expect("styles"),
+            );
+            for n in p.dom.shadow_including_descendants(p.document) {
+                if p.dom.element(n).is_some() {
+                    assert!(
+                        x.element_styles(n) == y.element_styles(n),
+                        "step {i} ({id}): styles of {n:?} differ"
+                    );
+                }
+            }
+        }
+    });
+    assert!(reports.is_empty(), "{reports:#?}");
+}

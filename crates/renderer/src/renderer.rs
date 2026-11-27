@@ -73,15 +73,18 @@ const MAX_DRAINED_INPUT: usize = 64;
 
 /// Whether `event` is user input (pointer, buttons, keys, wheel).
 fn is_user_input(event: &Event) -> bool {
+    matches!(event, Event::Browser(msg) if is_user_input_message(msg))
+}
+
+/// Whether `msg` is user input (pointer, buttons, keys, wheel).
+fn is_user_input_message(msg: &ToRenderer) -> bool {
     matches!(
-        event,
-        Event::Browser(
-            ToRenderer::PointerMove(_)
-                | ToRenderer::MouseButton { .. }
-                | ToRenderer::Click { .. }
-                | ToRenderer::Key { .. }
-                | ToRenderer::Wheel { .. }
-        )
+        msg,
+        ToRenderer::PointerMove(_)
+            | ToRenderer::MouseButton { .. }
+            | ToRenderer::Click { .. }
+            | ToRenderer::Key { .. }
+            | ToRenderer::Wheel { .. }
     )
 }
 
@@ -150,6 +153,10 @@ pub fn renderer_main(endpoint: Endpoint<FromRenderer, ToRenderer>) {
     // forwarder raises the flag the script watchdog watches.
     let script_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stop_flag = script_stop.clone();
+    // Counts the user input forwarded: page tasks yield to it (see
+    // `Renderer::input_seen`).
+    let input_epoch = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let input_count = input_epoch.clone();
     let forwarder = std::thread::Builder::new()
         .name("rustomium-renderer-ipc".into())
         .spawn(move || {
@@ -165,8 +172,14 @@ pub fn renderer_main(endpoint: Endpoint<FromRenderer, ToRenderer>) {
                             stop_flag.store(true, std::sync::atomic::Ordering::Release);
                         }
                         let stop = matches!(msg, ToRenderer::Shutdown);
+                        let input = is_user_input_message(&msg);
                         if forward.send(Event::Browser(msg)).is_err() || stop {
                             return;
+                        }
+                        // After the send: an epoch the loop has seen means
+                        // the event is in its queue.
+                        if input {
+                            input_count.fetch_add(1, std::sync::atomic::Ordering::Release);
                         }
                     }
                     Err(rustomium_ipc::RecvError::Disconnected) => {
@@ -239,6 +252,7 @@ pub fn renderer_main(endpoint: Endpoint<FromRenderer, ToRenderer>) {
             .send(Event::Media(m));
     }));
     renderer.slow_script = Some(slow_script);
+    renderer.input_epoch = input_epoch;
     renderer.run(&events);
     crate::stats::print_shutdown();
     crate::style_check::print_totals();
@@ -278,6 +292,9 @@ struct InputState {
     resized: bool,
     /// A mouse text selection in progress (see `selection_input.rs`).
     select_drag: Option<selection_input::SelectDrag>,
+    /// Input changed the `:hover` / `:active` state since the last frame:
+    /// the next one goes out before the page's tasks run.
+    restyled: bool,
 }
 
 struct Renderer {
@@ -304,6 +321,12 @@ struct Renderer {
     features: features::FeatureState,
     /// Reports slow script tasks (see [`FromRenderer::SlowScript`]).
     slow_script: Option<rustomium_script::SlowScriptNotice>,
+    /// User input events forwarded by the IPC thread so far...
+    input_epoch: Arc<std::sync::atomic::AtomicU64>,
+    /// ...and the count when the loop last took its queued events: page
+    /// tasks stop running (between two tasks) once it moves on, so input
+    /// is handled before the rest of the page's tasks.
+    input_seen: u64,
     /// The page is hidden ([`ToRenderer::SetHidden`]): no frames, no
     /// animation frames, throttled timers.
     hidden: bool,
@@ -393,6 +416,8 @@ impl Renderer {
             embedder: crate::protocol::EmbedderSettings::default(),
             features: features::FeatureState::default(),
             slow_script: None,
+            input_epoch: Arc::default(),
+            input_seen: 0,
             hidden: false,
             discovered: None,
             trim_at: None,
@@ -449,6 +474,9 @@ impl Renderer {
                 Some(e) => Ok(e),
                 None => events.recv_timeout(timeout),
             };
+            // Input forwarded after this point is still queued (or was
+            // just drained below): the page's tasks give way to it.
+            self.input_seen = self.input_epoch.load(std::sync::atomic::Ordering::Acquire);
             let busy = Instant::now();
             match event {
                 Ok(event) => {
@@ -1433,7 +1461,15 @@ impl Renderer {
         };
         let Some(doc) = self.doc.as_mut() else { return };
         let left = doc.engine.borrow().element_state.hover;
-        if doc.engine.borrow_mut().set_element_state(state) {
+        if doc.engine.borrow().element_state == state {
+            return;
+        }
+        // Only what the change can affect is restyled.
+        let engine = doc.engine.clone();
+        let changed = doc
+            .with_dom_mut(|dom, _| engine.borrow_mut().set_element_state_scoped(dom, state))
+            .unwrap_or_else(|| engine.borrow_mut().set_element_state(state));
+        if changed {
             // The pointer left a `<video controls>`: its control bar shows
             // a little longer (then hides if the video plays).
             if let Some(v) = left.filter(|&v| Some(v) != state.hover)
@@ -1445,7 +1481,11 @@ impl Renderer {
                     Some((v, Instant::now() + crate::forms::MEDIA_LINGER));
             }
             doc.dirty = true;
+            // Feedback for input goes out now: not after the frame
+            // interval a slow frame set, nor after the page's tasks.
+            doc.next_render_at = Instant::now();
             doc.with_page(|p| p.invalidate_layout());
+            self.input.restyled = true;
         }
     }
 
@@ -1894,8 +1934,8 @@ impl Renderer {
         // The first frame goes out as soon as it may (stylesheets and the
         // parser allow it), before the next run of script tasks: start-up
         // scripts that arrived together (preloaded) would otherwise hold it
-        // back.
-        if self.first_frame_due() {
+        // back. So does a frame showing what input changed (`:hover`).
+        if self.first_frame_due() || std::mem::take(&mut self.input.restyled) {
             self.discover();
             self.maybe_render();
         }
@@ -1912,7 +1952,10 @@ impl Renderer {
             doc.after_script();
         }
         if let Some(doc) = self.doc.as_mut() {
-            doc.run_event_loop(Instant::now());
+            let (epoch, seen) = (self.input_epoch.clone(), self.input_seen);
+            doc.run_event_loop(Instant::now(), &move || {
+                epoch.load(std::sync::atomic::Ordering::Acquire) != seen
+            });
         }
         self.process_outbox();
         self.forms_sync_focus(false);

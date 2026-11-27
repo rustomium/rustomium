@@ -907,16 +907,35 @@ impl Page {
     /// rendering and input between tasks, as browsers do. Returns whether
     /// tasks are still waiting.
     pub fn run_for(&mut self, budget: std::time::Duration) -> bool {
-        self.run_tasks(Some(std::time::Instant::now() + budget));
+        self.run_for_unless(budget, &|| false)
+    }
+
+    /// [`Page::run_for`] that also returns between two tasks once
+    /// `interrupt` says so (user input arrived: input tasks go before the
+    /// page's other tasks, as in browsers' schedulers).
+    pub fn run_for_unless(
+        &mut self,
+        budget: std::time::Duration,
+        interrupt: &dyn Fn() -> bool,
+    ) -> bool {
+        self.run_tasks_unless(Some(std::time::Instant::now() + budget), interrupt);
         !self.shared.halted() && self.has_tasks()
     }
 
     fn run_tasks(&mut self, deadline: Option<std::time::Instant>) {
+        self.run_tasks_unless(deadline, &|| false);
+    }
+
+    fn run_tasks_unless(
+        &mut self,
+        deadline: Option<std::time::Instant>,
+        interrupt: &dyn Fn() -> bool,
+    ) {
         loop {
             if self.shared.halted() {
                 return;
             }
-            if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+            if deadline.is_some_and(|d| std::time::Instant::now() >= d) || interrupt() {
                 return;
             }
             // A worker that called `close()` runs no further tasks (HTML

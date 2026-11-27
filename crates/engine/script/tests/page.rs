@@ -377,6 +377,30 @@ fn run_for_returns_while_a_page_keeps_queueing_tasks() {
 }
 
 #[test]
+fn run_for_unless_gives_way_to_input_between_tasks() {
+    // Input arriving while the page's tasks run ends the run after the
+    // current task (input is handled before the remaining tasks).
+    let mut p = page_with(&[]);
+    p.feed(
+        "<script>let n = 0; const ch = new MessageChannel();
+         ch.port1.onmessage = () => { n++; ch.port2.postMessage(0); };
+         ch.port2.postMessage(0);</script>",
+    );
+    p.finish();
+    p.run_for(std::time::Duration::from_millis(5));
+    p.eval("globalThis.before = n").unwrap();
+    let checks = std::cell::Cell::new(0);
+    let start = std::time::Instant::now();
+    assert!(p.run_for_unless(std::time::Duration::from_secs(10), &|| {
+        checks.set(checks.get() + 1);
+        checks.get() > 3
+    }));
+    assert!(start.elapsed() < std::time::Duration::from_secs(2));
+    p.eval("console.log(String(n - before))").unwrap();
+    assert_eq!(log(&mut p), ["3"], "three tasks ran before the input");
+}
+
+#[test]
 fn current_script_is_visible_to_the_scripts_microtasks() {
     // "Execute the script element" restores `currentScript` only after
     // the microtask checkpoint of "clean up after running script": promise
