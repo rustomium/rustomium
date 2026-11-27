@@ -657,3 +657,62 @@ fn frames_navigate_top_only_after_user_activation() {
     );
     tab.close();
 }
+
+const IO_TOP: &str = r#"<!doctype html><title>top</title>
+<style>body{margin:0} .spacer{height:1000px} iframe{display:block;border:0;width:200px;height:100px}</style>
+<div class=spacer></div><iframe src="http://localhost:PORT/io.html"></iframe><div class=spacer></div>
+<script>const seen = []; addEventListener('message', (e) => { seen.push(e.data); document.title = seen.join(' '); });</script>"#;
+
+const IO_FRAME: &str = r#"<!doctype html><style>html,body{margin:0;height:100%}</style><div id=t style="height:50px"></div><script>
+  new IntersectionObserver((entries) => {
+    for (const e of entries) parent.postMessage((e.isIntersecting ? 'in' : 'out') + ':' + (e.rootBounds === null), '*');
+  }).observe(document.getElementById('t'));
+</script>"#;
+
+/// IntersectionObserver in an out-of-process frame uses the tab's
+/// viewport as its implicit root: a frame below the fold is not
+/// intersecting until the page scrolls it into view (and its root bounds
+/// are null: the top-level document is cross-origin).
+#[test]
+fn intersection_observers_in_frames_see_the_tab_viewport() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            loop {
+                let mut h = String::new();
+                if reader.read_line(&mut h).is_err() || h.trim().is_empty() {
+                    break;
+                }
+            }
+            let body = if line.contains("/top.html") {
+                IO_TOP.replace("PORT", &port.to_string())
+            } else {
+                IO_FRAME.to_owned()
+            };
+            respond(&mut stream, "text/html", &body);
+        }
+    });
+    let mut tab = tab();
+    tab.navigate(
+        &format!("http://127.0.0.1:{port}/top.html"),
+        NavAction::Push,
+        0.0,
+    );
+    // The first observation once the browser said what shows: nothing.
+    let title = pump_until(&mut tab, 30, |t, _| t.contains("out"));
+    assert!(
+        title.starts_with("out:true") || title.contains("out:true"),
+        "{title}"
+    );
+    assert!(!title.contains("in:"), "below the fold: {title}");
+    // The page scrolls the frame into view (the 300 px viewport at 900).
+    tab.scrolled(0.0, 900.0);
+    let title = pump_until(&mut tab, 20, |t, _| t.contains("in:"));
+    assert!(title.ends_with("in:true"), "{title}");
+    tab.close();
+}

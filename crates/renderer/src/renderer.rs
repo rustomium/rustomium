@@ -1750,6 +1750,8 @@ impl Renderer {
         self.doc = None;
         self.fonts.borrow_mut().clear_web_fonts();
         self.doc = Some(doc);
+        // An out-of-process iframe's document sees what of it shows.
+        self.apply_frame_visibility();
         self.devtools_new_document();
         self.update();
     }

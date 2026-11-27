@@ -255,6 +255,12 @@ impl Engine {
             }
         };
         let sm = &query.scroll_margin;
+        // An out-of-process iframe: the implicit root is the tab's
+        // viewport, of which the browser says what shows (this viewport's
+        // coordinates; `None`: nothing).
+        let frame_root = self
+            .frame_visibility
+            .map(|v| v.map(|r| r.translate(-all.scroll.0, -all.scroll.1)));
         let out = query
             .targets
             .iter()
@@ -265,6 +271,20 @@ impl Engine {
                 let mut g = IntersectionGeometry::default();
                 let mut rendered = false;
                 match query.root {
+                    IntersectionRoot::Implicit if frame_root.is_some() => {
+                        // The top-level document is in another process
+                        // (and of another origin): no root bounds, no
+                        // rootMargin.
+                        let root = frame_root.flatten();
+                        if let Some((r, clipped, off)) = all.up(t, sm) {
+                            g.target = rect_f(r);
+                            rendered = true;
+                            g.intersection = clipped
+                                .zip(root)
+                                .and_then(|(c, root)| inclusive(c, root))
+                                .map(|c| rect_f(c.translate(-off.0, -off.1)));
+                        }
+                    }
                     IntersectionRoot::Implicit => {
                         let root = all.viewport_root(same_origin.then_some(&query.root_margin));
                         if same_origin {

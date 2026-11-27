@@ -41,7 +41,11 @@ libraries have their own changelogs and versions.
   feature off. As in Chrome, a cross-site frame may navigate the top-level page only
   once the user has interacted with it (or with `sandbox="allow-top-navigation"`, or
   `allow-top-navigation-by-user-activation` right after a click or key press); blocked
-  attempts log Chrome's "Unsafe attempt to initiate navigation" error to the console. Not yet: frames as DevTools targets,
+  attempts log Chrome's "Unsafe attempt to initiate navigation" error to the console.
+  `IntersectionObserver` in such a frame uses the tab's viewport as its implicit root
+  (the browser tells the frame what of it shows), so a frame scrolled out of the page's
+  view reports its targets as not intersecting; `rootBounds` is `null` there, as in
+  Chrome. Not yet: frames as DevTools targets,
   Tab-key focus across processes, find in page inside frames, session history for frame
   navigations, permission prompts from frames (denied).
 - **H.264 and AAC video and audio (Windows)**: most `.mp4` on the web now plays:

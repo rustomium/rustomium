@@ -172,6 +172,13 @@ pub(crate) struct Engine {
     /// The observed boxes of an intersection observation step in progress
     /// (see [`crate::observers`]): one walk for all its observers.
     pub(crate) observation: Option<crate::observers::Observed>,
+    /// For the top-level document of an out-of-process iframe: the part of
+    /// its viewport that shows in the tab's viewport, in document
+    /// coordinates (`Some(None)`: nothing shows), as the browser reports it
+    /// (`ToRenderer::FrameVisibility`); IntersectionObserver's implicit
+    /// root is the tab's viewport, so it clips by this. `None`: not such a
+    /// frame, or not known yet.
+    pub(crate) frame_visibility: Option<Option<Rect>>,
     /// The page's out-of-process frames: frame element → window id (they
     /// paint a placeholder the browser fills, see docs/design-oopif.md).
     pub(crate) remote_frames: HashMap<NodeId, u64>,
@@ -300,6 +307,7 @@ impl Engine {
             layout_count: 0,
             frame_docs: Vec::new(),
             observation: None,
+            frame_visibility: None,
             remote_frames: HashMap::new(),
             children: HashMap::new(),
             selection: crate::selection::EngineSelection::default(),

@@ -26,9 +26,10 @@ pub(crate) struct OopifState {
     pub(crate) context: Option<FrameContext>,
     /// The tab's out-of-process frames.
     pub(crate) tree: Vec<ReplicatedFrame>,
-    /// The visible part of this frame (see [`ToRenderer::FrameVisibility`]):
-    /// for IntersectionObserver roots of frame documents.
-    pub(crate) visibility: Option<[f32; 4]>,
+    /// The visible part of this frame (see [`ToRenderer::FrameVisibility`];
+    /// `None`: not reported yet): IntersectionObserver's implicit root for
+    /// this frame's document.
+    pub(crate) visibility: Option<Option<[f32; 4]>>,
 }
 
 /// What a new page needs (see `Document::new`).
@@ -149,11 +150,35 @@ impl Renderer {
                 self.oopif_task(move |vm| bind::navigate_local(vm, frame, &url));
             }
             ToRenderer::FrameVisibility { intersection } => {
-                self.oopif.visibility = intersection;
+                self.oopif.visibility = Some(intersection);
+                self.apply_frame_visibility();
             }
             other => return Some(other),
         }
         None
+    }
+
+    /// Hands the frame's visible part to the document's engine (a new
+    /// document gets it too) and lets intersection observers run.
+    pub(crate) fn apply_frame_visibility(&mut self) {
+        if self.oopif.context.is_none() {
+            return;
+        }
+        // Until the browser placed the frame, nothing of it shows.
+        let v = self.oopif.visibility.unwrap_or(None);
+        let Some(doc) = self.doc.as_mut() else {
+            return;
+        };
+        let rect = v.map(|[x, y, w, h]| rustomium_layout::Rect::new(x, y, w, h));
+        let changed = {
+            let mut engine = doc.engine.borrow_mut();
+            let changed = engine.frame_visibility != Some(rect);
+            engine.frame_visibility = Some(rect);
+            changed
+        };
+        if changed {
+            doc.with_page(|p| p.set_observations_due());
+        }
     }
 
     /// Runs an OOPIF event in the page, then sends what it queued.
