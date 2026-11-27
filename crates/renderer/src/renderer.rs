@@ -40,6 +40,7 @@ use crate::protocol::{
 };
 use crate::{Frame, Resources};
 
+mod accessibility;
 mod devtools;
 mod features;
 mod forms_input;
@@ -369,6 +370,8 @@ struct Renderer {
     devtools: devtools::DevToolsState,
     /// Out-of-process iframes (see `oopif.rs`).
     oopif: oopif::OopifState,
+    /// The accessibility tree (see `accessibility.rs`).
+    ax: accessibility::AxState,
 }
 
 fn keycode(key: &str) -> u32 {
@@ -446,6 +449,7 @@ impl Renderer {
             media_state: media::MediaState::default(),
             devtools: devtools::DevToolsState::default(),
             oopif: oopif::OopifState::default(),
+            ax: accessibility::AxState::default(),
         }
     }
 
@@ -570,6 +574,9 @@ impl Renderer {
             at(now + SETTLE_POLL);
         }
         if let Some(t) = self.trim_at {
+            at(t);
+        }
+        if let Some(t) = self.ax.deadline() {
             at(t);
         }
         if self.hidden {
@@ -719,6 +726,7 @@ impl Renderer {
             | ToRenderer::RemoteFrameRefused { .. }
             | ToRenderer::FrameNavigateLocal { .. }
             | ToRenderer::FrameVisibility { .. } => {}
+            ToRenderer::Accessibility(req) => self.accessibility_request(req),
             ToRenderer::Navigate { id, url } => self.navigate(id, &url),
             ToRenderer::Reload {
                 id,
@@ -2083,6 +2091,7 @@ impl Renderer {
         self.maybe_render();
         self.process_outbox();
         self.report_load_state();
+        self.accessibility_update();
         self.maybe_trim_memory();
     }
 

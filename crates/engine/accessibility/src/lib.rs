@@ -21,6 +21,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod bounds;
 pub mod mirror;
 pub mod name;
 pub mod protocol;
@@ -81,8 +82,14 @@ pub enum AxFrame {
         /// The offset.
         offset: (f32, f32),
     },
-    /// An out-of-process frame: its window id.
-    Remote(u64),
+    /// An out-of-process frame: its window id and the content-box origin
+    /// in the embedder's document coordinates.
+    Remote {
+        /// The window id.
+        window: u64,
+        /// The origin.
+        offset: (f32, f32),
+    },
 }
 
 /// What the tree builder reads: DOM, styles, layout and focus.

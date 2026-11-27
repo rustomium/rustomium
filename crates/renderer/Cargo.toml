@@ -29,6 +29,7 @@ rustomium-css-parser.workspace = true
 rustomium-layout.workspace = true
 rustomium-paint.workspace = true
 rustomium-forms.workspace = true
+rustomium-accessibility.workspace = true
 rustomium-svg.workspace = true
 rustomium-gfx.workspace = true
 rustomium-text.workspace = true

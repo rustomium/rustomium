@@ -4276,6 +4276,7 @@ dependencies = [
  "image-webp",
  "oxide-js",
  "png",
+ "rustomium-accessibility",
  "rustomium-alloc",
  "rustomium-base",
  "rustomium-bindings",

@@ -507,6 +507,9 @@ pub enum ToRenderer {
         /// The visible part (`[x, y, width, height]`).
         intersection: Option<[f32; 4]>,
     },
+    /// Accessibility: start or stop building the tree, or an action from
+    /// an assistive technology (`docs/design-accessibility.md`).
+    Accessibility(rustomium_accessibility::AxRequest),
 }
 
 pub use rustomium_bindings::oopif::top_navigation_allowed;
@@ -1037,6 +1040,9 @@ pub enum FromRenderer {
         /// Vertical delta.
         dy: f32,
     },
+    /// An incremental update of the document's accessibility tree (only
+    /// after [`ToRenderer::Accessibility`] enabled it).
+    AxUpdate(Box<rustomium_accessibility::AxTreeUpdate>),
 }
 
 /// A renderer's message for the browser's broker, which relays
@@ -1278,6 +1284,7 @@ impl Validate for FromRenderer {
                 Ok(())
             }
             FromRenderer::NavigateWindow { url, .. } => check_url(url),
+            FromRenderer::AxUpdate(u) => u.validate(),
             FromRenderer::FrameMessage(m) => {
                 if m.links.len() > MAX_MESSAGE_LINKS
                     || m.source_origin.len() > 2048
@@ -1455,6 +1462,7 @@ impl ToRenderer {
         );
         let name = match self {
             ToRenderer::Init { .. } => "Init",
+            ToRenderer::Accessibility(_) => "Accessibility",
             ToRenderer::FrameAck { .. } => "FrameAck",
             ToRenderer::Navigate { .. } => "Navigate",
             ToRenderer::NavigateHtml { .. } => "NavigateHtml",

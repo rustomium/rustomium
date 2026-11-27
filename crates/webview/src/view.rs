@@ -774,7 +774,9 @@ impl WebView {
             | FromRenderer::NavigateWindow { .. }
             | FromRenderer::RemoteFrameDetached { .. }
             | FromRenderer::FrameMessage(_)
-            | FromRenderer::WheelUnhandled { .. } => {}
+            | FromRenderer::WheelUnhandled { .. }
+            // Embedders get no accessibility tree yet (never enabled).
+            | FromRenderer::AxUpdate(_) => {}
             FromRenderer::Console { level, message } => {
                 let level = match level.as_str() {
                     "error" => ConsoleLevel::Error,

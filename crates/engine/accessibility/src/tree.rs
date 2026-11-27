@@ -202,7 +202,10 @@ pub fn build(src: &dyn AxSource, document: NodeId, max_nodes: usize) -> Built {
                             });
                         }
                     }
-                    Some(AxFrame::Remote(window)) => node.remote_frame = Some(window),
+                    Some(AxFrame::Remote { window, offset }) => {
+                        node.remote_frame = Some(window);
+                        node.child_offset = Some(offset);
+                    }
                     _ => {}
                 }
             }
