@@ -271,7 +271,7 @@ pub(crate) fn spawn_frame_renderer(
             waker,
         ),
         Model::MultiProcess(launcher) => rustomium_renderer::spawn_frame_renderer(
-            &*renderer_launcher(launcher),
+            &renderer_launcher(launcher),
             net,
             storage,
             lock,

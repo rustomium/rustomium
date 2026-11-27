@@ -754,6 +754,14 @@ impl WebView {
             FromRenderer::DevTools(_) => {}
             // Nor show site icons.
             FromRenderer::Favicon(_) => {}
+            // Out-of-process iframes are a browser feature: a view's
+            // renderer keeps every frame in-process (it never gets a
+            // frame setup), so it sends none of these.
+            FromRenderer::CreateRemoteFrame { .. }
+            | FromRenderer::NavigateWindow { .. }
+            | FromRenderer::RemoteFrameDetached { .. }
+            | FromRenderer::FrameMessage(_)
+            | FromRenderer::WheelUnhandled { .. } => {}
             FromRenderer::Console { level, message } => {
                 let level = match level.as_str() {
                     "error" => ConsoleLevel::Error,
