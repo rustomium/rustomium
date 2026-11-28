@@ -1077,6 +1077,13 @@ impl SelectorFeatures {
                             self.scan_in(s, Some(compound), in_ref || i > 0);
                         }
                     }
+                    // `:nth-*(of S)` counts the siblings matching S (its
+                    // `:has()` compounds are matched against them).
+                    Component::Nth(n) => {
+                        for s in n.of.iter().flat_map(|l| l.iter()) {
+                            self.scan_in(s, None, true);
+                        }
+                    }
                     // Other elements than the compound's.
                     Component::HostContext(list)
                     | Component::Slotted(list)

@@ -608,6 +608,14 @@ impl InvalidationMap {
                                     self.attr_selector(a);
                                     features.push((b'@', a.lower_name.clone()));
                                 }
+                                // A change of whether a sibling matches it.
+                                Component::Has(_) => {
+                                    let e = self.has.entry(compound_key(right)).or_default();
+                                    e.union(&Invalidation {
+                                        nth: Some(Box::new(nth.clone())),
+                                        ..Invalidation::default()
+                                    });
+                                }
                                 c => self.collect_features(std::slice::from_ref(c), &mut rest),
                             }
                         }
