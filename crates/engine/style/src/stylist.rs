@@ -1739,6 +1739,7 @@ impl Stylist {
             no_blocks: Arc::from([]),
             last_matched: None,
             reuse_matched: false,
+            custom_readers: Default::default(),
         };
         if let Some(t) = options.timeline {
             t.borrow_mut().begin_resolve();
@@ -1887,6 +1888,9 @@ struct MatchCounters {
     alone_new: u64,
     /// Elements styled from the blocks they matched before.
     reused: u64,
+    /// Elements kept as they were with their parent's new custom
+    /// properties (nothing they matched reads them).
+    kept_custom: u64,
 }
 
 thread_local! {
@@ -1905,6 +1909,7 @@ thread_local! {
             alone_custom: 0,
             alone_new: 0,
             reused: 0,
+            kept_custom: 0,
         })
     };
 }
@@ -1933,7 +1938,8 @@ impl MatchSpan {
                 .arg("candidates", c.candidates)
                 .arg("filtered", c.filtered)
                 .arg("matched", c.matched)
-                .arg("reused_matches", c.reused);
+                .arg("reused_matches", c.reused)
+                .arg("kept_custom", c.kept_custom);
             if c.alone_kept + c.alone_primary + c.alone_pseudo + c.alone_custom + c.alone_new > 0 {
                 self.0
                     .arg("alone_kept", c.alone_kept)
@@ -2069,7 +2075,10 @@ impl Stylist {
         // changed (see `crate::dependencies`). Not with shadow trees (slots
         // and host rules), and only with signatures of these rule maps.
         let deps = &data.features.deps;
-        let deps_positions = deps.ancestor.positions() || deps.sibling.positions();
+        let positions_of = |d: &Dependencies| {
+            d.ancestor.positions() || d.sibling.positions() || d.subject.positions()
+        };
+        let deps_positions = positions_of(deps);
         let shortcuts = !dom.has_shadow_roots() && deps.stamp != 0;
         // Signatures are compared only with those of the same references
         // (with changed rules, the elements they match are restyled whole).
@@ -2077,28 +2086,74 @@ impl Stylist {
         // With changed rule maps, a change is invalidated by the old ones too
         // (what the elements matched before), when their features are the
         // same (the tokens are comparable).
-        let old_inv = env
-            .rule_changes
-            .as_ref()
-            .map(|(old, _)| &old.features.inv)
-            .filter(|o| o.stamp == inv.stamp);
+        let old_features = env.rule_changes.as_ref().map(|(old, _)| &old.features);
+        // The old rule maps' invalidations (whatever their features).
+        let old_any = old_features.map(|o| &o.inv);
+        let old_deps = old_features.map(|o| &o.deps);
+        let old_inv = old_any.filter(|o| o.stamp == inv.stamp);
         let same_signatures = shortcuts
             && (env.rule_changes.is_none() || old_inv.is_some())
             && previous.sig_stamp == inv.stamp
             && inv.stamp != 0;
+        // Other attribute features: the tokens were computed with the old
+        // ones (see `InvalidationMap::changed_across`).
+        let across = old_any.filter(|o| {
+            shortcuts && o.stamp != inv.stamp && o.stamp != 0 && previous.sig_stamp == o.stamp
+        });
+        let attrs_across = across.and_then(|o| inv.attrs_across(o));
         let mut soft: Vec<NodeId> = Vec::new();
+        // What an element inserted or removed restyles through the gap it
+        // opens or closes (`a + b`; see `InvalidationMap::adjacency`), of
+        // every rule map (shadow trees' too).
+        let maps: Vec<&InvalidationMap> = std::iter::once(inv)
+            .chain(old_any)
+            .chain(shadow.values().map(|d| &d.features.inv))
+            .collect();
+        let mut gap = Invalidation::default();
+        for m in &maps {
+            gap.union(&m.adjacency);
+        }
+        let gap_nth = maps.iter().any(|m| m.adjacency_nth);
+        // (Without the shortcuts: how many siblings after it, whole.)
+        let gap_reach = (if gap.siblings.is_empty() {
+            0
+        } else {
+            gap.sibling_reach
+        })
+        .max(if gap.sibling_descendants.is_empty() {
+            0
+        } else {
+            gap.sibling_descendants_reach
+        });
+        // Applies `gap` after an element came or went before `first`, among
+        // the children of `parent`.
+        let apply_gap = |parent: NodeId,
+                         first: Option<NodeId>,
+                         roots: &mut Vec<NodeId>,
+                         soft: &mut Vec<NodeId>| {
+            if gap_nth {
+                roots.extend(dom.children(parent).filter(|&c| dom.element(c).is_some()));
+            } else {
+                invalidate_siblings(dom, previous, first, &gap, roots, soft);
+            }
+        };
         // A change of element `n` itself: `None` when its subtree and later
         // siblings must be restyled whole; else what its changed features
         // restyle besides itself (see `crate::invalidation`).
         let own_change = |n: NodeId| -> Option<Option<Invalidation>> {
-            if !same_signatures {
+            if !same_signatures && across.is_none() {
                 return None;
             }
             let (Some(e), Some(old)) = (dom.element(n), previous.tokens_of(n)) else {
                 return None;
             };
-            if deps.reaches_descendants_anyway(e) {
+            if deps.reaches_descendants_anyway(e)
+                || old_deps.is_some_and(|d| d.reaches_descendants_anyway(e))
+            {
                 return None;
+            }
+            if let Some(o) = across {
+                return Some(inv.changed_across(o, old, e, attrs_across.as_ref()));
             }
             let now = inv.tokens(e);
             if trace::enabled() {
@@ -2129,7 +2184,7 @@ impl Stylist {
         // `Children(parent)` then `Inserted(child)`): the positions that
         // changed are known from the inserted children.
         let mut only_insertions: crate::fxhash::FxHashMap<NodeId, i64> = Default::default();
-        if shortcuts && (deps.ancestor.positions() || deps.sibling.positions()) {
+        if shortcuts && (deps_positions || old_deps.is_some_and(positions_of)) {
             for &(_, change) in changes {
                 match change {
                     DomChange::Children(p) => *only_insertions.entry(p).or_default() += 1,
@@ -2245,10 +2300,11 @@ impl Stylist {
             }
             out
         };
-        // The children of `p` after its children changed: each restyled
-        // alone (its own position may match differently), with the
-        // subtrees of those whose positions an ancestor reference reads, and
-        // the siblings after those a sibling reference reads.
+        // The children of `p` after its children changed: those whose
+        // positions a subject reads restyled alone (they may match
+        // differently), with the subtrees of those whose positions an
+        // ancestor reference reads, and the siblings after those a sibling
+        // reference reads.
         let add_children_alone = |p: NodeId,
                                   inserted: Option<NodeId>,
                                   roots: &mut Vec<NodeId>,
@@ -2257,8 +2313,14 @@ impl Stylist {
                 add_children(p, roots);
                 return;
             }
-            soft.extend(dom.children(p).filter(|&c| dom.element(c).is_some()));
-            let by_siblings = moved(p, inserted, &deps.sibling);
+            soft.extend(moved(p, inserted, &deps.subject));
+            let mut by_siblings = moved(p, inserted, &deps.sibling);
+            let mut by_ancestors = moved(p, inserted, &deps.ancestor);
+            if let Some(o) = old_deps {
+                soft.extend(moved(p, inserted, &o.subject));
+                by_siblings.extend(moved(p, inserted, &o.sibling));
+                by_ancestors.extend(moved(p, inserted, &o.ancestor));
+            }
             if !by_siblings.is_empty() && features.nth_of {
                 add_children(p, roots);
                 return;
@@ -2266,19 +2328,26 @@ impl Stylist {
             // What the positions of the children that moved reach through
             // references (see `crate::invalidation`).
             let mut seen = crate::fxhash::FxHashSet::default();
-            for s in moved(p, inserted, &deps.ancestor)
-                .into_iter()
-                .chain(by_siblings)
-            {
+            for s in by_ancestors.into_iter().chain(by_siblings) {
                 if !seen.insert(s) {
                     continue;
                 }
                 let Some(e) = dom.element(s) else { continue };
                 let mut i = inv.position_changed(e);
-                if let Some(x) = old_inv.and_then(|o| o.position_changed(e)) {
+                if let Some(x) = old_any.and_then(|o| o.position_changed(e)) {
                     i.get_or_insert_with(Invalidation::default).union(&x);
                 }
                 if let Some(i) = i {
+                    if trace::enabled() && (i.descendants.whole || i.sibling_descendants.whole) {
+                        trace::instant(
+                            Category::Style,
+                            "Position change restyles subtrees",
+                            rustomium_base::trace_args![
+                                ("element", crate::verify::element_label(dom, s)),
+                                ("reach", i.describe()),
+                            ],
+                        );
+                    }
                     invalidate(dom, previous, s, &i, roots, soft);
                 }
             }
@@ -2302,23 +2371,103 @@ impl Stylist {
                 }
             }
         };
-        // Whether element `n` may be the earlier sibling a `+` / `~`
-        // reference matches (any element without the shortcuts).
-        let may_reference_siblings = |n: NodeId| {
-            !shortcuts
-                || dom.element(n).is_none_or(|e| {
-                    deps.may_be_sibling_reference(e)
-                        || shadow
-                            .values()
-                            .any(|d| d.features.deps.may_be_sibling_reference(e))
-                })
+        // A change of whether element `p` is `:empty`: what references
+        // reading it reach (its siblings; not its descendants: an empty
+        // element has none, and the children an element gains are
+        // inserted, restyled whole).
+        let empty_inv: Option<Invalidation> = {
+            let mut i = inv.empty_changed().cloned();
+            if let Some((old, _)) = &env.rule_changes
+                && let Some(x) = old.features.inv.empty_changed()
+            {
+                i.get_or_insert_with(Invalidation::default).union(x);
+            }
+            i.map(|mut i| {
+                i.descendants = FeatureSet::default();
+                i.children = FeatureSet::default();
+                i
+            })
         };
+        let empty_changed = |p: NodeId, roots: &mut Vec<NodeId>, soft: &mut Vec<NodeId>| {
+            if !shortcuts {
+                own_change_siblings(p, roots);
+            } else if let Some(i) = &empty_inv {
+                invalidate(dom, previous, p, i, roots, soft);
+            }
+        };
+        // The nodes inserted by these changes (and still in the document):
+        // other changes inside them are covered by their insertion (their
+        // subtrees are restyled whole, what their siblings match from the
+        // DOM as it is now).
+        let inserted_now: crate::fxhash::FxHashSet<NodeId> = if shortcuts {
+            changes
+                .iter()
+                .filter_map(|&(_, c)| match c {
+                    DomChange::Inserted(n) if in_document(n) => Some(n),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            Default::default()
+        };
+        let under_inserted = |n: NodeId| {
+            !inserted_now.is_empty()
+                && dom.contains(n)
+                && std::iter::once(n)
+                    .chain(dom.ancestors(n))
+                    .any(|a| inserted_now.contains(&a))
+        };
+        // (Traces: where the roots come from, by the index of their first.)
+        let mut sources: Vec<(usize, Option<DomChange>, &'static str)> = Vec::new();
+        let tracing = trace::enabled();
         for &(_, change) in changes {
+            if tracing {
+                sources.push((roots.len(), Some(change), "change"));
+            }
+            // Changes inside nodes inserted since (not their insertions).
+            match change {
+                DomChange::Data(n) | DomChange::Children(n) if under_inserted(n) => continue,
+                DomChange::Removed { parent, .. } if under_inserted(parent) => continue,
+                _ => {}
+            }
             match change {
                 // What later siblings matched through `+` / `~` with the
                 // removed element (positions are `Children` changes).
                 DomChange::Removed { node, parent, next } => {
                     if !features.sibling_combinators || !in_document(parent) {
+                        continue;
+                    }
+                    let first = next
+                        .filter(|&n| dom.contains(n) && dom.parent(n) == Some(parent))
+                        .and_then(|n| {
+                            if dom.element(n).is_some() {
+                                Some(n)
+                            } else {
+                                element_sibling(n, true)
+                            }
+                        });
+                    if shortcuts && (first.is_some() || next.is_none()) {
+                        // Only elements are matched; a node freed since is
+                        // assumed to have been one.
+                        if dom.contains(node) && dom.element(node).is_none() {
+                            continue;
+                        }
+                        let e = if dom.contains(node) {
+                            dom.element(node)
+                        } else {
+                            None
+                        };
+                        // The gap it leaves (`a + b`, `a + b + c`) …
+                        apply_gap(parent, first, &mut roots, &mut soft);
+                        // … and what referenced it (`.a ~ .b`).
+                        let mut i = inv.sibling_structure(e);
+                        if let Some(x) = old_any.and_then(|o| o.sibling_structure(e)) {
+                            i.get_or_insert_with(Invalidation::default).union(&x);
+                        }
+                        if let Some(i) = i {
+                            invalidated += 1;
+                            invalidate_siblings(dom, previous, first, &i, &mut roots, &mut soft);
+                        }
                         continue;
                     }
                     // (Shadow trees' rule maps count too.)
@@ -2327,19 +2476,24 @@ impl Stylist {
                     let referenced = !dom.contains(node)
                         || dom.element(node).is_some_and(|e| {
                             deps.may_be_sibling_reference(e)
+                                || old_deps.is_some_and(|d| d.may_be_sibling_reference(e))
                                 || shadow
                                     .values()
                                     .any(|d| d.features.deps.may_be_sibling_reference(e))
                         });
                     if !referenced {
-                        // It only came between the next element and its
-                        // earlier siblings (`a + b`).
+                        // It only came between the elements after it and
+                        // their earlier siblings (`a + b`, `a + b + c`).
                         let mut at =
                             next.filter(|&n| dom.contains(n) && dom.parent(n) == Some(parent));
+                        let mut left = gap_reach;
                         while let Some(s) = at {
+                            if left == 0 {
+                                break;
+                            }
                             if dom.element(s).is_some() {
                                 roots.push(s);
-                                break;
+                                left -= 1;
                             }
                             at = dom.next_sibling(s);
                         }
@@ -2380,12 +2534,42 @@ impl Stylist {
                             // element no sibling reference can match only
                             // comes between the next one and its earlier
                             // siblings (`a + b`).
-                            if features.nth_of || may_reference_siblings(n) {
+                            if shortcuts {
+                                // The gap it comes into (`a + b`) and what
+                                // references it (`.a ~ .b`); `:nth-*(… of
+                                // S)` counts are positions, which the
+                                // children's restyle above covers.
+                                if let Some(p) = dom.parent(n) {
+                                    apply_gap(p, element_sibling(n, true), &mut roots, &mut soft);
+                                }
+                                let e = dom.element(n);
+                                let mut i = inv.sibling_structure(e);
+                                if let Some(x) = old_any.and_then(|o| o.sibling_structure(e)) {
+                                    i.get_or_insert_with(Invalidation::default).union(&x);
+                                }
+                                if tracing && let Some(i) = &i {
+                                    trace::instant(
+                                        Category::Style,
+                                        "Insertion invalidates siblings",
+                                        rustomium_base::trace_args![
+                                            ("element", crate::verify::element_label(dom, n)),
+                                            ("reach", i.describe()),
+                                        ],
+                                    );
+                                }
+                                if let Some(i) = i {
+                                    invalidated += 1;
+                                    invalidate_siblings(
+                                        dom,
+                                        previous,
+                                        element_sibling(n, true),
+                                        &i,
+                                        &mut roots,
+                                        &mut soft,
+                                    );
+                                }
+                            } else {
                                 own_change_siblings(n, &mut roots);
-                            } else if features.sibling_combinators
-                                && let Some(s) = element_sibling(n, true)
-                            {
-                                roots.push(s);
                             }
                         } else {
                             match own_change(n) {
@@ -2422,11 +2606,8 @@ impl Stylist {
                         } else {
                             roots.push(p);
                         }
-                        // `:empty` of `p` may change what its siblings match
-                        // (when a sibling reference can match it).
-                        if !shortcuts || deps.sibling.empty && may_reference_siblings(p) {
-                            own_change_siblings(p, &mut roots);
-                        }
+                        // `:empty` of `p` may change what its siblings match.
+                        empty_changed(p, &mut roots, &mut soft);
                     }
                 }
                 DomChange::Children(p) => {
@@ -2460,14 +2641,14 @@ impl Stylist {
                         } else {
                             roots.push(p);
                         }
-                        // `:empty` of `p` may change what its siblings match
-                        // (when a sibling reference can match it).
-                        if !shortcuts || deps.sibling.empty && may_reference_siblings(p) {
-                            own_change_siblings(p, &mut roots);
-                        }
+                        // `:empty` of `p` may change what its siblings match.
+                        empty_changed(p, &mut roots, &mut soft);
                     }
                 }
             }
+        }
+        if tracing {
+            sources.push((roots.len(), None, "dir"));
         }
         if features.dir {
             // `:dir()` of an element with `dir=auto` (or a `<bdi>`) comes
@@ -2499,6 +2680,9 @@ impl Stylist {
             }
             roots.extend(extra);
         }
+        if tracing {
+            sources.push((roots.len(), None, "stylesheet"));
+        }
         let quirks = dom.document_mode(document) == DocumentMode::Quirks;
         let mctx = MatchingContext::new(dom, quirks, options.state);
         let mut has_matches = previous.has_matches.clone();
@@ -2507,6 +2691,19 @@ impl Stylist {
             // Stylesheets changed: the elements the changed rules match
             // (now; those they matched before and no longer do changed
             // through DOM changes, which restyle them anyway).
+            // A `:has()` compound gone with DOM changes: what it matched
+            // before is not known (its subjects matched rules that are gone,
+            // their descendants changed).
+            if !changes.is_empty()
+                && old
+                    .features
+                    .has
+                    .compounds
+                    .iter()
+                    .any(|o| !data.features.has.compounds.contains(o))
+            {
+                return fallback(":has() rules removed with DOM changes");
+            }
             let mut span = trace::span(Category::Style, "Stylesheet invalidation");
             has_matches = data.features.has.remap_matches(
                 &old.features.has,
@@ -2594,6 +2791,9 @@ impl Stylist {
                 .arg("keyframes", changed.keyframes.len())
                 .arg("elements", roots.len() + soft.len() - before);
         }
+        if tracing {
+            sources.push((roots.len(), None, ":has()"));
+        }
         if !data.features.has.is_empty() {
             let mut span = trace::span(Category::Style, ":has() invalidation");
             // The elements a `:has()` compound may match whose descendants
@@ -2628,16 +2828,14 @@ impl Stylist {
                         }
                     }
                 }
-                // The earlier siblings of a removed node (`:has(~ x)`,
-                // `:has(+ x)`): the walk below starts at its parent.
+                // The siblings of a removed or inserted node (`:has(~ x)`,
+                // `:has(+ x)`; the later ones too, whose later siblings'
+                // positions changed: `:has(~ :nth-of-type(2))`): the walk
+                // below starts at its parent.
                 if has.siblings
-                    && let DomChange::Removed { parent, next, .. } = change
+                    && let DomChange::Removed { parent: p, .. } | DomChange::Children(p) = change
                 {
-                    let next = next.filter(|&x| dom.contains(x) && dom.parent(x) == Some(parent));
-                    for c in dom.children(parent) {
-                        if Some(c) == next {
-                            break;
-                        }
+                    for c in dom.children(p) {
                         if dom.element(c).is_some_and(|e| has.may_match(e)) {
                             candidates.push((c, 0));
                         }
@@ -2707,11 +2905,18 @@ impl Stylist {
                     }
                     if matched != updated.contains(&(i, a)) {
                         changed = true;
-                        changed_referenced |= has.referenced[i];
-                        if has.referenced[i] {
+                        // (What the old rule maps reached through it too.)
+                        let old_reach = old_any.and_then(|o| o.of_has_compound(&sel.components));
+                        let referenced = has.referenced[i] || old_reach.is_some();
+                        changed_referenced |= referenced;
+                        if referenced {
                             match (&mut reach, &data.features.has_inv[i]) {
                                 (Some(r), Some(x)) => r.union(x),
+                                (Some(_), None) if !has.referenced[i] => {}
                                 _ => reach = None,
+                            }
+                            if let (Some(r), Some(x)) = (&mut reach, old_reach) {
+                                r.union(x);
                             }
                         }
                         if matched {
@@ -2794,6 +2999,9 @@ impl Stylist {
             }
             trace_has_work(&mctx, "invalidation");
         }
+        if tracing {
+            sources.push((roots.len(), None, "validity"));
+        }
         if features.validity {
             // A form or fieldset matches `:valid` / `:invalid` from its
             // descendants.
@@ -2807,6 +3015,9 @@ impl Stylist {
                 })
                 .collect();
             roots.extend(extra);
+        }
+        if tracing {
+            sources.push((roots.len(), None, "shadow"));
         }
         // Shadow trees whose rule maps changed (or that are new: attaching
         // a shadow root is not in the change log).
@@ -2842,11 +3053,50 @@ impl Stylist {
         if roots.contains(root) {
             return fallback("the root element changed");
         }
+        if tracing {
+            // The sources of the roots with large subtrees.
+            let mut seen = crate::fxhash::FxHashSet::default();
+            for (i, &r) in roots.iter().enumerate() {
+                if !seen.insert(r)
+                    || dom
+                        .descendants(r)
+                        .filter(|&d| dom.element(d).is_some())
+                        .nth(1000)
+                        .is_none()
+                {
+                    continue;
+                }
+                let Some(&(_, change, by)) = sources.iter().rev().find(|s| s.0 <= i) else {
+                    continue;
+                };
+                let (kind, of) = match change {
+                    Some(DomChange::Data(n)) => ("data", Some(n)),
+                    Some(DomChange::Inserted(n)) => ("inserted", Some(n)),
+                    Some(DomChange::Children(n)) => ("children", Some(n)),
+                    Some(DomChange::Removed { parent, .. }) => ("removed from", Some(parent)),
+                    None => (by, None),
+                };
+                trace::instant(
+                    Category::Style,
+                    "Large restyle root",
+                    rustomium_base::trace_args![
+                        ("root", crate::verify::element_label(dom, r)),
+                        ("by", kind),
+                        (
+                            "of",
+                            of.map(|n| crate::verify::element_label(dom, n))
+                                .unwrap_or_default()
+                        ),
+                    ],
+                );
+            }
+        }
         invalidation.arg("roots", roots.len());
         invalidation.arg("alone", soft.len());
         invalidation.arg("invalidation_sets", invalidated);
         invalidation.arg_with("references", || deps.describe());
         invalidation.arg_with("features", || inv.describe());
+        invalidation.arg_with("gap", || gap.describe());
         if invalidation.is_recording() {
             // What the restyled subtrees come from, and how big they are.
             let mut data = std::collections::HashSet::new();
@@ -3072,6 +3322,17 @@ impl Stylist {
         let shadow = self.shadow_cascades(dom, document, &media, quirks);
         drop(shadow_span);
         let mut features = data.features.clone();
+        // With other rule maps, what the old ones read counts too (what
+        // the elements matched before).
+        if let Some((old, _)) = &rule_changes {
+            let o = &old.features;
+            features.siblings |= o.siblings;
+            features.sibling_combinators |= o.sibling_combinators;
+            features.nth_of |= o.nth_of;
+            features.empty |= o.empty;
+            features.dir |= o.dir;
+            features.validity |= o.validity;
+        }
         let mut has_hosts = std::collections::HashSet::new();
         for (r, d) in shadow.iter() {
             if !d.features.has.is_empty()
@@ -3138,6 +3399,45 @@ impl Stylist {
                     }
                 }
             }
+        }
+        // Inside `display: none` subtrees that a full restyle styles
+        // anyway (they hold SVG elements, which `<use>`, paint servers,
+        // clip paths and masks can still use): the outermost such subtree
+        // is restyled whole, as a full restyle styles it.
+        let mut alone = alone;
+        {
+            let svg =
+                |n: NodeId| dom.element(n).map(|e| &e.namespace) == Some(&Some(Namespace::Svg));
+            let hidden = |a: NodeId| {
+                previous
+                    .element_styles(a)
+                    .is_some_and(|s| s.primary.display == Display::None)
+            };
+            let mut moved_up = Vec::new();
+            let mut has_svg: crate::fxhash::FxHashMap<NodeId, bool> = Default::default();
+            let mut lift = |r: &mut NodeId| -> bool {
+                let Some(ancestors) = flat_ancestors(dom, *r) else {
+                    return false;
+                };
+                // (Nearest first: the last hidden one is the outermost.)
+                let Some(&top) = ancestors.iter().rev().find(|&&a| hidden(a)) else {
+                    return false;
+                };
+                if *has_svg
+                    .entry(top)
+                    .or_insert_with(|| dom.descendants(top).any(svg))
+                {
+                    moved_up.push(top);
+                    *r = top;
+                    return true;
+                }
+                false
+            };
+            for r in &mut roots {
+                lift(r);
+            }
+            alone.retain_mut(|r| !lift(r));
+            roots.extend(moved_up);
         }
         // Restyled with their whole subtrees, or alone (unless also the
         // former).
@@ -3210,6 +3510,7 @@ impl Stylist {
             reuse_matched: !dom.has_shadow_roots()
                 && shadow.is_empty()
                 && previous.cascade.is_some(),
+            custom_readers: Default::default(),
         };
         let remove_subtree = |out: &mut ComputedStyles, r: NodeId| {
             if dom.has_shadow_roots() {
@@ -3364,6 +3665,10 @@ enum Visit {
     /// Restyled, its parent's values changed (from the blocks it matched
     /// before when possible); its children too if its values changed.
     Inherit,
+    /// Like `Inherit`, but only its parent's custom properties changed:
+    /// kept as it was when nothing it matched reads them (`var()`), with
+    /// the new custom properties.
+    CustomOnly,
     /// Kept (its parent kept its values): only roots below it and their
     /// ancestors are visited.
     Through,
@@ -3410,8 +3715,13 @@ fn invalidate(
 ) {
     if i.descendants.whole {
         roots.push(n);
-    } else if !i.descendants.is_empty() {
-        invalidate_descendants(dom, previous, n, &i.descendants, roots, alone);
+    } else {
+        if !i.descendants.is_empty() {
+            invalidate_descendants(dom, previous, n, &i.descendants, roots, alone);
+        }
+        if !i.children.is_empty() {
+            invalidate_children(dom, previous, n, &i.children, roots, alone);
+        }
     }
     if i.nth_of {
         // The positions its siblings count may change.
@@ -3435,6 +3745,19 @@ fn invalidate(
             }
         }
     }
+    invalidate_siblings(dom, previous, next_element_sibling(dom, n), i, roots, alone);
+}
+
+/// Applies the sibling part of invalidation `i` from element `first` on
+/// (the element right after the one that changed, came or went).
+fn invalidate_siblings(
+    dom: &Dom,
+    previous: &ComputedStyles,
+    first: Option<NodeId>,
+    i: &Invalidation,
+    roots: &mut Vec<NodeId>,
+    alone: &mut Vec<NodeId>,
+) {
     let reach_siblings = if i.siblings.is_empty() {
         0
     } else {
@@ -3446,13 +3769,13 @@ fn invalidate(
         i.sibling_descendants_reach
     };
     let reach = reach_siblings.max(reach_descendants);
-    let mut at = n;
+    let mut next = first;
     let mut distance = 0u32;
     while distance < reach {
-        let Some(s) = next_element_sibling(dom, at) else {
+        let Some(s) = next else {
             break;
         };
-        at = s;
+        next = next_element_sibling(dom, s);
         distance += 1;
         let Some(e) = dom.element(s) else { break };
         if distance <= reach_siblings && i.siblings.may_match(e) {
@@ -3465,6 +3788,34 @@ fn invalidate(
                 invalidate_descendants(dom, previous, s, &i.sibling_descendants, roots, alone);
             }
         }
+    }
+}
+
+/// Pushes to `alone` the element children of `n` that may have one of
+/// the features of `set` (all of `n` when it is not rendered: see
+/// [`invalidate_descendants`]).
+fn invalidate_children(
+    dom: &Dom,
+    previous: &ComputedStyles,
+    n: NodeId,
+    set: &FeatureSet,
+    roots: &mut Vec<NodeId>,
+    alone: &mut Vec<NodeId>,
+) {
+    let reached = dom
+        .element_children(n)
+        .filter(|&c| dom.element(c).is_some_and(|e| set.may_match(e)));
+    match previous.element_styles(n) {
+        None => {}
+        Some(s) if s.primary.display == Display::None => {
+            if dom
+                .element_children(n)
+                .any(|c| dom.element(c).is_some_and(|e| set.may_match(e)))
+            {
+                roots.push(n);
+            }
+        }
+        Some(_) => alone.extend(reached),
     }
 }
 
@@ -3636,6 +3987,9 @@ struct Resolver<'a, 'd> {
     /// previous styles were resolved with the same rule maps, without
     /// shadow trees).
     reuse_matched: bool,
+    /// Whether a declaration block reads or sets custom properties, by
+    /// its address (see [`Resolver::reads_custom_properties`]).
+    custom_readers: crate::fxhash::FxHashMap<usize, bool>,
 }
 
 /// Per-element traversal frame.
@@ -3887,7 +4241,7 @@ impl<'a> Resolver<'a, '_> {
                     (c, style.clone(), custom.clone(), *visit)
                 }
             };
-            if visit == Visit::Inherit && prune.alone.contains(&child) {
+            if matches!(visit, Visit::Inherit | Visit::CustomOnly) && prune.alone.contains(&child) {
                 visit = Visit::Alone;
             }
             if visit != Visit::Whole && prune.full.contains(&child) {
@@ -3927,20 +4281,42 @@ impl<'a> Resolver<'a, '_> {
             // (`@container` conditions too: the sizes are those of the last
             // layout, after which the subtrees of the containers whose sizes
             // changed were restyled; the containers are the same, see below.)
-            let reuse = (visit == Visit::Inherit && self.reuse_matched)
+            let reuse = (matches!(visit, Visit::Inherit | Visit::CustomOnly) && self.reuse_matched)
                 .then(|| out.matched_of(child).cloned())
                 .flatten();
             let is_root = ancestors.is_empty() && child == start;
-            let (styles, custom) = self.style_element(
-                child,
-                &parent_style,
-                &parent_custom,
-                is_root,
-                if is_root { None } else { parent_display },
-                ctx_root.0,
-                ctx_root.1,
-                reuse,
-            );
+            // Nothing it matched reads custom properties, and its parent's
+            // other values are the same: its values are too.
+            let kept = match (&reuse, out.element_styles(child)) {
+                (Some(m), Some(old))
+                    if visit == Visit::CustomOnly
+                        && !self.reads_custom_properties(m)
+                        && !self.animated(child, old) =>
+                {
+                    Some((old.clone(), parent_custom.clone()))
+                }
+                _ => None,
+            };
+            let (styles, custom) = match kept {
+                Some(k) => {
+                    if trace::enabled() {
+                        let mut c = COUNTERS.get();
+                        c.kept_custom += 1;
+                        COUNTERS.set(c);
+                    }
+                    k
+                }
+                None => self.style_element(
+                    child,
+                    &parent_style,
+                    &parent_custom,
+                    is_root,
+                    if is_root { None } else { parent_display },
+                    ctx_root.0,
+                    ctx_root.1,
+                    reuse,
+                ),
+            };
             let matched = self.last_matched.take();
             if let Some(m) = matched {
                 out.set_matched(child, m);
@@ -3948,7 +4324,9 @@ impl<'a> Resolver<'a, '_> {
             if let Some(e) = dom.element(child) {
                 out.set_tokens(child, inv.tokens(e));
             }
-            let alone = matches!(visit, Visit::Alone | Visit::Inherit);
+            let alone = matches!(visit, Visit::Alone | Visit::Inherit | Visit::CustomOnly);
+            // Only its custom properties changed (for its children).
+            let mut custom_only = false;
             if alone {
                 let old = out.element_styles(child);
                 let same_primary = old.is_some_and(|o| o.primary == styles.primary);
@@ -3962,6 +4340,7 @@ impl<'a> Resolver<'a, '_> {
                 if !same_custom {
                     custom_changed.insert(child);
                 }
+                custom_only = same_primary && !same_custom;
                 if trace::enabled() {
                     let mut c = COUNTERS.get();
                     match (old.is_some(), same_primary, same, same_custom) {
@@ -3995,7 +4374,10 @@ impl<'a> Resolver<'a, '_> {
                 // The children of an element restyled alone whose values
                 // changed inherit other values.
                 let mut kids = match visit {
-                    Visit::Alone | Visit::Inherit => Visit::Inherit,
+                    Visit::Alone | Visit::Inherit | Visit::CustomOnly if custom_only => {
+                        Visit::CustomOnly
+                    }
+                    Visit::Alone | Visit::Inherit | Visit::CustomOnly => Visit::Inherit,
                     v => v,
                 };
                 // A container that comes, goes or is renamed changes which
@@ -4044,6 +4426,50 @@ impl<'a> Resolver<'a, '_> {
                 self.filter.pop(e);
             }
         }
+    }
+
+    /// Whether a declaration of the blocks `m` reads or sets custom
+    /// properties (`var()`, `--x`).
+    fn reads_custom_properties(&mut self, m: &MatchedBlocks) -> bool {
+        let cache = &mut self.custom_readers;
+        let mut reads = |b: &OwnedBlock| {
+            *cache
+                .entry(Arc::as_ptr(&b.block) as usize)
+                .or_insert_with(|| {
+                    b.block.declarations.iter().any(|d| {
+                        matches!(
+                            d.decl,
+                            crate::properties::PropertyDeclaration::Custom(..)
+                                | crate::properties::PropertyDeclaration::Longhand(
+                                    _,
+                                    crate::properties::DeclaredValue::Unparsed(_)
+                                )
+                        )
+                    })
+                })
+        };
+        m.primary.iter().any(&mut reads)
+            || m.pseudo
+                .iter()
+                .flatten()
+                .flat_map(|l| l.iter())
+                .any(&mut reads)
+    }
+
+    /// Whether the timeline animates `element` or its pseudo-elements
+    /// (with their styles `old`): their values come from it.
+    fn animated(&self, element: NodeId, old: &ElementStyles) -> bool {
+        let Some(tl) = self.timeline else {
+            return false;
+        };
+        let tl = tl.borrow();
+        tl.wants((element, None), &old.primary)
+            || [
+                (PseudoElement::Before, &old.before),
+                (PseudoElement::After, &old.after),
+            ]
+            .into_iter()
+            .any(|(k, s)| s.as_ref().is_some_and(|s| tl.wants((element, Some(k)), s)))
     }
 
     /// Records `element` as a query container for its descendants.

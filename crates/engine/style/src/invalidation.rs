@@ -162,6 +162,8 @@ impl FeatureSet {
 pub(crate) struct Invalidation {
     /// Its descendants with these features.
     pub(crate) descendants: FeatureSet,
+    /// Its children with these features (`.a:first-child > *`).
+    pub(crate) children: FeatureSet,
     /// Its later element siblings with these features, up to
     /// `sibling_reach` elements after it (`u32::MAX`: all).
     pub(crate) siblings: FeatureSet,
@@ -205,6 +207,7 @@ impl Invalidation {
     /// Adds what `o` restyles.
     pub(crate) fn union(&mut self, o: &Invalidation) {
         self.descendants.union(&o.descendants);
+        self.children.union(&o.children);
         self.siblings.union(&o.siblings);
         self.sibling_reach = self.sibling_reach.max(o.sibling_reach);
         self.sibling_descendants.union(&o.sibling_descendants);
@@ -217,6 +220,41 @@ impl Invalidation {
             (a @ None, Some(b)) => *a = Some(b.clone()),
             _ => {}
         }
+    }
+
+    /// A summary (traces).
+    pub(crate) fn describe(&self) -> String {
+        let set = |f: &FeatureSet| {
+            if f.whole {
+                "all".to_owned()
+            } else {
+                let mut v: Vec<String> = f
+                    .ids
+                    .iter()
+                    .map(|s| format!("#{s}"))
+                    .chain(f.classes.iter().map(|s| format!(".{s}")))
+                    .chain(f.attrs.iter().map(|s| format!("[{s}]")))
+                    .chain(f.tags.iter().map(|s| s.to_string()))
+                    .collect();
+                v.sort();
+                v.truncate(8);
+                v.join(" ")
+            }
+        };
+        format!(
+            "descendants [{}]; children [{}]; siblings [{}] /{}; sibling descendants [{}] /{}{}",
+            set(&self.descendants),
+            set(&self.children),
+            set(&self.siblings),
+            self.sibling_reach,
+            set(&self.sibling_descendants),
+            self.sibling_descendants_reach,
+            if self.nth_of || self.nth.is_some() {
+                "; :nth-*(of)"
+            } else {
+                ""
+            }
+        )
     }
 
     /// Restyles everything a change can reach (shadow references).
@@ -232,6 +270,7 @@ impl Invalidation {
         match rel {
             Rel::Subject => {}
             Rel::Descendant => self.descendants.add(subject),
+            Rel::Child => self.children.add(subject),
             Rel::Sibling(d) => {
                 self.siblings.add(subject);
                 self.sibling_reach = self.sibling_reach.max(d);
@@ -247,6 +286,7 @@ impl Invalidation {
     #[cfg(test)]
     fn stamp(&self, h: &mut FxHasher) {
         self.descendants.stamp(h);
+        self.children.stamp(h);
         self.siblings.stamp(h);
         self.sibling_descendants.stamp(h);
         (
@@ -271,6 +311,8 @@ enum Rel {
     Subject,
     /// An ancestor of the subject.
     Descendant,
+    /// The parent of the subject (`>` right before it).
+    Child,
     /// An earlier sibling, at most this many elements before (`u32::MAX`:
     /// any).
     Sibling(u32),
@@ -288,6 +330,9 @@ impl Rel {
         match (self, outer) {
             (Rel::Everything, _) | (_, Rel::Everything) => Rel::Everything,
             (Rel::Subject, o) => o,
+            (Rel::Child, Rel::Subject) => Rel::Child,
+            (Rel::Child, o) => Rel::Descendant.then(o),
+            (Rel::Sibling(a), Rel::Child) => Rel::SiblingDescendant(a),
             // The subject is a descendant of the element or a sibling of
             // one of its descendants: a descendant either way.
             (Rel::Descendant, _) => Rel::Descendant,
@@ -339,10 +384,8 @@ pub(crate) struct InvalidationMap {
     by_key: FxHashMap<u64, Invalidation>,
     /// Some attribute name is a feature.
     any_attr: bool,
-    /// Some class is a feature.
-    any_class: bool,
-    /// Some ID is a feature.
-    any_id: bool,
+    /// The keys of the attribute features.
+    attr_keys: FxHashSet<u64>,
     /// The invalidations of the `:has()` compounds, by their components.
     has: FxHashMap<String, Invalidation>,
     /// The features by key (traces).
@@ -352,6 +395,10 @@ pub(crate) struct InvalidationMap {
     /// `li:last-child > a`), by what the compound reading the position
     /// requires of the element.
     positional: Vec<(FeatureSet, Invalidation)>,
+    /// What an element coming or going among its siblings restyles after
+    /// it through references to earlier siblings (`.a + .b`, `* ~ .c`), by
+    /// what the reference compound requires of the element.
+    sibling_refs: Vec<(FeatureSet, Invalidation)>,
     /// The attribute selectors of each attribute feature: its token says
     /// which of them an element matches (a value change that changes none
     /// changes nothing), unless it is in `by_value`.
@@ -359,8 +406,16 @@ pub(crate) struct InvalidationMap {
     /// Attribute features whose value is read otherwise (`:lang()`,
     /// `:dir()`, `:target`, `:any-link`): their value is the token.
     by_value: FxHashSet<u64>,
-    /// Identifies the feature keys (tokens computed with other keys are
-    /// not comparable); 0 until [`InvalidationMap::finish`].
+    /// What an element inserted or removed restyles after it through the
+    /// gap it opens or closes in `+` chains (`.a + .c + .b`: an element
+    /// coming between `.a` and `.c` changes what the `.b` after `.c`
+    /// matches), seen from the element before the gap.
+    pub(crate) adjacency: Invalidation,
+    /// A `+` in the S of `:nth-*(… of S)`: such a gap changes which
+    /// siblings match S, which all siblings count.
+    pub(crate) adjacency_nth: bool,
+    /// Identifies the attribute features (tokens computed with others do
+    /// not compare); 0 until [`InvalidationMap::finish`].
     pub(crate) stamp: u64,
 }
 
@@ -371,9 +426,11 @@ impl InvalidationMap {
         self.scan_in(selector, Rel::Subject, subject.as_deref());
     }
 
-    /// Computes the stamp once every selector was scanned.
+    /// Computes the stamp once every selector was scanned: the tokens of
+    /// classes and IDs do not depend on the features, those of attributes
+    /// do.
     pub(crate) fn finish(&mut self) {
-        let mut keys: Vec<u64> = self.by_key.keys().copied().collect();
+        let mut keys: Vec<u64> = self.attr_keys.iter().copied().collect();
         keys.sort_unstable();
         let mut h = FxHasher::default();
         keys.hash(&mut h);
@@ -403,6 +460,32 @@ impl InvalidationMap {
             Some((_, x)) => x.union(&i),
             None => self.positional.push((filter, i)),
         }
+    }
+
+    /// Records a compound matched against earlier siblings (see
+    /// `sibling_refs`).
+    fn sibling_ref(&mut self, compound: &[Component], rel: Rel, subject: Option<&[Feature]>) {
+        let mut filter = FeatureSet::default();
+        filter.add(subject_features(compound).as_deref());
+        let mut i = Invalidation::default();
+        i.add(rel, subject);
+        match self.sibling_refs.iter_mut().find(|(f, _)| *f == filter) {
+            Some((_, x)) => x.union(&i),
+            None => self.sibling_refs.push((filter, i)),
+        }
+    }
+
+    /// What `e` (`None`: an element no longer known) coming or going among
+    /// its siblings restyles after it through references to earlier
+    /// siblings (not the gap it opens or closes: see `adjacency`).
+    pub(crate) fn sibling_structure(&self, e: Option<&ElementData>) -> Option<Invalidation> {
+        let mut out: Option<Invalidation> = None;
+        for (f, i) in &self.sibling_refs {
+            if e.is_none_or(|e| f.may_match(e)) {
+                out.get_or_insert_with(Invalidation::default).union(i);
+            }
+        }
+        out
     }
 
     /// What a change of the position of `e` among its siblings restyles
@@ -438,14 +521,37 @@ impl InvalidationMap {
     pub(crate) fn describe(&self) -> String {
         let count =
             |f: &dyn Fn(&Invalidation) -> bool| self.by_key.values().filter(|i| f(i)).count();
+        let whole_refs: Vec<String> = self
+            .sibling_refs
+            .iter()
+            .filter(|(f, i)| f.whole && (i.sibling_descendants.whole || i.siblings.whole))
+            .map(|(_, i)| {
+                format!(
+                    "siblings {}/{}, sibling subtrees {}/{}",
+                    if i.siblings.whole { "all" } else { "some" },
+                    i.sibling_reach,
+                    if i.sibling_descendants.whole {
+                        "all"
+                    } else {
+                        "some"
+                    },
+                    i.sibling_descendants_reach
+                )
+            })
+            .collect();
         format!(
-            "{} features ({} descendants, {} whole subtree, {} siblings, {} :nth-of), {} :has() compounds",
+            "{} features ({} descendants, {} whole subtree, {} siblings, {} :nth-of), {} :has() compounds, adjacency reach {}/{}, {} sibling references ({} of any element reaching whole siblings: {})",
             self.by_key.len(),
             count(&|i| !i.descendants.is_empty()),
             count(&|i| i.descendants.whole),
             count(&|i| !i.siblings.is_empty() || !i.sibling_descendants.is_empty()),
             count(&|i| i.nth_of),
             self.has.len(),
+            self.adjacency.sibling_reach,
+            self.adjacency.sibling_descendants_reach,
+            self.sibling_refs.len(),
+            whole_refs.len(),
+            whole_refs.join("; "),
         )
     }
 
@@ -464,11 +570,14 @@ impl InvalidationMap {
 
     fn entry(&mut self, kind: u8, name: &str) -> &mut Invalidation {
         match kind {
-            b'.' => self.any_class = true,
-            b'#' => self.any_id = true,
+            // (Pseudo-class features have no tokens.)
+            b'.' | b'#' | b':' => {}
             _ => self.any_attr = true,
         }
         let k = key(kind, name);
+        if kind == b'@' {
+            self.attr_keys.insert(k);
+        }
         self.names
             .entry(k)
             .or_insert_with(|| format!("{}{}", kind as char, lower(name)).into());
@@ -499,6 +608,10 @@ impl InvalidationMap {
                 _ => compounds.push(part),
             }
         }
+        // A leftmost compound without components (`*` in `* + p`).
+        if compounds.len() == combinators.len() {
+            compounds.push(&[]);
+        }
         for (j, compound) in compounds.iter().enumerate() {
             // How the compound's element relates to the rightmost one's:
             // through sibling combinators up to the first descendant or
@@ -510,7 +623,9 @@ impl InvalidationMap {
                     Combinator::NextSibling => distance = distance.saturating_add(1),
                     Combinator::LaterSibling => distance = u32::MAX,
                     Combinator::Descendant | Combinator::Child => {
-                        rel = Some(if distance == 0 {
+                        rel = Some(if distance == 0 && j == 1 && c == Combinator::Child {
+                            Rel::Child
+                        } else if distance == 0 {
                             Rel::Descendant
                         } else {
                             Rel::SiblingDescendant(distance)
@@ -529,6 +644,26 @@ impl InvalidationMap {
                 None => Rel::Sibling(distance),
             }
             .then(outer);
+            if matches!(
+                rel,
+                Rel::Sibling(_) | Rel::SiblingDescendant(_) | Rel::Everything
+            ) {
+                self.sibling_ref(compound, rel, subject);
+            }
+            // A compound right of a `+`: an element inserted or removed
+            // just before its element changes what precedes it, which
+            // reaches what the compound's element reaches (seen from the
+            // gap, that element is the first after it).
+            if combinators.get(j) == Some(&Combinator::NextSibling) {
+                let from_gap = match rel {
+                    Rel::Subject => Rel::Sibling(1),
+                    Rel::Sibling(d) => Rel::Sibling(d.saturating_add(1)),
+                    Rel::Descendant | Rel::Child => Rel::SiblingDescendant(1),
+                    Rel::SiblingDescendant(d) => Rel::SiblingDescendant(d.saturating_add(1)),
+                    Rel::Everything => Rel::Everything,
+                };
+                self.adjacency.add(from_gap, subject);
+            }
             for c in *compound {
                 self.simple(c, compound, rel, subject);
             }
@@ -578,6 +713,9 @@ impl InvalidationMap {
                     self.scan_in(s, rel, subject);
                 }
             }
+            // Whether an element is empty: a pseudo-feature (see
+            // `empty_changed`).
+            Component::Empty => self.feature(b':', "empty", rel, subject),
             Component::OnlyChild | Component::OnlyOfType => self.position(compound, rel, subject),
             Component::Nth(n) => {
                 self.position(compound, rel, subject);
@@ -598,6 +736,14 @@ impl InvalidationMap {
                     };
                     let mut features = Vec::new();
                     let mut rest = Vec::new();
+                    // (Which siblings match S with `+` depends on gaps.)
+                    if list.iter().any(|s| {
+                        s.components
+                            .iter()
+                            .any(|c| matches!(c, Component::Combinator(Combinator::NextSibling)))
+                    }) {
+                        self.adjacency_nth = true;
+                    }
                     for s in list.iter() {
                         let right = s.rightmost_compound();
                         for c in right {
@@ -608,6 +754,7 @@ impl InvalidationMap {
                                     self.attr_selector(a);
                                     features.push((b'@', a.lower_name.clone()));
                                 }
+                                Component::Empty => features.push((b':', "empty".into())),
                                 // A change of whether a sibling matches it.
                                 Component::Has(_) => {
                                     let e = self.has.entry(compound_key(right)).or_default();
@@ -658,11 +805,10 @@ impl InvalidationMap {
         }
     }
 
-    /// The tokens of `e` among the features.
+    /// The tokens of `e`: its classes and ID (all of them, so tokens of
+    /// rule maps with other features compare), and its attributes among
+    /// the features.
     pub(crate) fn tokens(&self, e: &ElementData) -> Tokens {
-        if self.by_key.is_empty() {
-            return Box::default();
-        }
         let mut out: Vec<(u64, u64)> = Vec::new();
         for a in &e.attributes {
             if self.any_attr {
@@ -695,20 +841,12 @@ impl InvalidationMap {
                 continue;
             }
             match &*a.local_name {
-                "class" if self.any_class => {
+                "class" => {
                     for c in a.value.split_ascii_whitespace() {
-                        let k = key(b'.', c);
-                        if self.by_key.contains_key(&k) {
-                            out.push((k, token(b'.', c, "")));
-                        }
+                        out.push((key(b'.', c), token(b'.', c, "")));
                     }
                 }
-                "id" if self.any_id => {
-                    let k = key(b'#', &a.value);
-                    if self.by_key.contains_key(&k) {
-                        out.push((k, token(b'#', &a.value, "")));
-                    }
-                }
+                "id" => out.push((key(b'#', &a.value), token(b'#', &a.value, ""))),
                 _ => {}
             }
         }
@@ -718,6 +856,60 @@ impl InvalidationMap {
         out.sort_unstable_by_key(|t| t.1);
         out.dedup();
         out.into_boxed_slice()
+    }
+
+    /// Whether tokens of attribute feature `k` computed with `self` and
+    /// with `other` compare (the same attribute selectors tell them).
+    fn same_attr_tokens(&self, other: &InvalidationMap, k: u64) -> bool {
+        other.by_key.contains_key(&k)
+            && self.by_value.contains(&k) == other.by_value.contains(&k)
+            && self.attr_selectors.get(&k) == other.attr_selectors.get(&k)
+    }
+
+    /// What changes of attribute features of `self` whose tokens do not
+    /// compare with those computed with `old` restyle (see
+    /// [`InvalidationMap::changed_across`]).
+    pub(crate) fn attrs_across(&self, old: &InvalidationMap) -> Option<Invalidation> {
+        let mut out: Option<Invalidation> = None;
+        for &k in &self.attr_keys {
+            if !self.same_attr_tokens(old, k)
+                && let Some(i) = self.by_key.get(&k)
+            {
+                out.get_or_insert_with(Invalidation::default).union(i);
+            }
+        }
+        out
+    }
+
+    /// What a change of element `e` restyles besides it, with `self` the
+    /// rule maps now and `old` those its tokens `before` were computed
+    /// with (other features): what either reaches through the features
+    /// that changed, and `attrs` (from [`InvalidationMap::attrs_across`]:
+    /// the attribute features of `self` whose tokens do not compare, as if
+    /// they changed).
+    pub(crate) fn changed_across(
+        &self,
+        old: &InvalidationMap,
+        before: &[(u64, u64)],
+        e: &ElementData,
+        attrs: Option<&Invalidation>,
+    ) -> Option<Invalidation> {
+        let now = old.tokens(e);
+        let mut out = old.changed(before, &now);
+        for k in changed_keys(before, &now) {
+            // (Attribute features whose tokens compare; the others are in
+            // `attrs`.)
+            if self.attr_keys.contains(&k) && !self.same_attr_tokens(old, k) {
+                continue;
+            }
+            if let Some(i) = self.by_key.get(&k) {
+                out.get_or_insert_with(Invalidation::default).union(i);
+            }
+        }
+        if let Some(a) = attrs {
+            out.get_or_insert_with(Invalidation::default).union(a);
+        }
+        out
     }
 
     /// The features that differ between tokens `old` and `new`, with what
@@ -816,6 +1008,7 @@ impl InvalidationMap {
                     self.attr_selector(a);
                     out.push((b'@', a.lower_name.clone()));
                 }
+                Component::Empty => out.push((b':', "empty".into())),
                 Component::AnyLink | Component::Target | Component::Lang(_) | Component::Dir(_) => {
                     let names: &[&str] = match c {
                         Component::AnyLink => &["href"],
@@ -853,6 +1046,12 @@ impl InvalidationMap {
                 _ => {}
             }
         }
+    }
+
+    /// What a change of whether an element is `:empty` restyles besides
+    /// it, through references (`:empty + p`, `:nth-child(1 of :empty)`).
+    pub(crate) fn empty_changed(&self) -> Option<&Invalidation> {
+        self.by_key.get(&key(b':', "empty"))
     }
 
     /// The invalidation of a `:has()` compound (its simple selectors, as
@@ -952,7 +1151,8 @@ mod tests {
         assert!(!z.descendants.whole);
         assert!(z.descendants.classes.contains("ad"));
         assert!(z.descendants.classes.contains("b"));
-        assert!(z.descendants.tags.contains("p"));
+        // (`>`: its children only.)
+        assert!(z.children.tags.contains("p") && !z.descendants.tags.contains("p"));
         assert!(
             of(&m, b'#', "main")
                 .unwrap()
@@ -964,7 +1164,7 @@ mod tests {
         assert!(of(&m, b'.', "ad").is_none() && of(&m, b'@', "data-x").is_none());
         // Testing descendants.
         assert!(z.descendants.may_match(&element("<i data-t class='x AD'>")));
-        assert!(z.descendants.may_match(&element("<p data-t>")));
+        assert!(z.children.may_match(&element("<p data-t>")));
         assert!(!z.descendants.may_match(&element("<div data-t class=a>")));
         // Compounds in the middle invalidate the subject below them.
         let m = map(&[".a .b .c"]);
@@ -1086,8 +1286,9 @@ mod tests {
         let e = |h: &str| m.tokens(&element(h));
         let a = e("<div data-t class='zone other'>");
         let b = e("<div data-t class='other'>");
-        assert_eq!(a.len(), 1);
-        assert!(b.is_empty());
+        // (All classes.)
+        assert_eq!(a.len(), 2);
+        assert_eq!(b.len(), 1);
         let c = m.changed(&a, &b).unwrap();
         assert!(c.descendants.classes.contains("ad"));
         assert!(m.changed(&a, &a).is_none());
@@ -1141,9 +1342,11 @@ mod tests {
             .changed(&e("<div data-t id=top>"), &e("<div data-t id=bottom>"))
             .unwrap();
         assert!(i.descendants.classes.contains("z"));
-        // The stamp depends on the features only.
+        // The stamp depends on the attribute features only.
         assert_eq!(map(&[".a .b"]).stamp, map(&[".a .c"]).stamp);
-        assert_ne!(map(&[".a .b"]).stamp, map(&[".x .b"]).stamp);
+        assert_eq!(map(&[".a .b"]).stamp, map(&[".x .b"]).stamp);
+        assert_ne!(map(&["[x] .b"]).stamp, map(&["[y] .b"]).stamp);
+        assert_ne!(map(&["[x] .b"]).stamp, map(&["[x=a] .b"]).stamp);
         assert_ne!(
             map(&[".a .b"]).content_stamp(),
             map(&[".a .c"]).content_stamp()

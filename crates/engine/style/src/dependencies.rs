@@ -201,6 +201,10 @@ pub(crate) struct Dependencies {
     /// Compounds matched against earlier siblings (left of `+`, `~`), and
     /// the arguments of `:nth-*(… of S)`.
     pub(crate) sibling: RefTokens,
+    /// The subject compounds (positions only: `li:first-child`): an
+    /// insertion or removal restyles the siblings whose positions they
+    /// read, not all of them.
+    pub(crate) subject: RefTokens,
     /// Some selector uses a state pseudo-class anywhere (`:disabled` reads
     /// fieldset ancestors, `:checked` a control's state).
     pub(crate) state_anywhere: bool,
@@ -324,6 +328,7 @@ impl Dependencies {
         let mut h = FxHasher::default();
         self.ancestor.stamp(&mut h);
         self.sibling.stamp(&mut h);
+        self.subject.stamp(&mut h);
         self.state_anywhere.hash(&mut h);
         self.focus.hash(&mut h);
         self.hover.hash(&mut h);
@@ -447,20 +452,20 @@ impl Dependencies {
             | Component::Open => self.state_anywhere = true,
             _ => {}
         }
-        let targets: &[bool; 2] = match dirs {
-            Dirs::Subject => &[false, false],
-            Dirs::Ancestor => &[true, false],
-            Dirs::Sibling => &[false, true],
-            Dirs::Both => &[true, true],
+        let targets: &[bool; 3] = match dirs {
+            Dirs::Subject => &[false, false, true],
+            Dirs::Ancestor => &[true, false, false],
+            Dirs::Sibling => &[false, true, false],
+            Dirs::Both => &[true, true, false],
         };
         for (i, &on) in targets.iter().enumerate() {
             if !on {
                 continue;
             }
-            let t = if i == 0 {
-                &mut self.ancestor
-            } else {
-                &mut self.sibling
+            let t = match i {
+                0 => &mut self.ancestor,
+                1 => &mut self.sibling,
+                _ => &mut self.subject,
             };
             match c {
                 Component::Checked

@@ -2081,6 +2081,133 @@ fn incremental_restyles_follow_sibling_combinators_across_insertions_and_removal
 }
 
 #[test]
+fn incremental_restyles_with_other_features_keep_what_the_old_rules_reached() {
+    // A rule removed (other features: `.m` is no longer one) while what it
+    // matched changes: what it matched before is restyled.
+    let css = ".m li:first-child > a { color: red } .m [data-k] .y { color: blue } .n ~ i { color: green }";
+    let page = format!(
+        "<style id=s>{css}</style><ul class=m id=u><li><a id=x>x</a></li><li><b data-k id=k><i class=y></i></b></li></ul><p><b id=n class=n></b><i></i></p>"
+    );
+    // A position.
+    check_incremental(&page, |dom, d| {
+        let s = by_id(dom, d, "s");
+        dom.set_style_cssom_text(s, Some((css.into(), ".z { color: red }".into())));
+        let u = by_id(dom, d, "u");
+        let li = element(dom, d, "li", &[]);
+        let first = dom.first_child(u);
+        dom.insert_before(u, li, first).unwrap();
+    });
+    // An attribute and a class.
+    check_incremental(&page, |dom, d| {
+        let s = by_id(dom, d, "s");
+        dom.set_style_cssom_text(s, Some((css.into(), ".z { color: red }".into())));
+        let k = by_id(dom, d, "k");
+        dom.remove_attribute(k, "data-k");
+        let n = by_id(dom, d, "n");
+        dom.set_attribute(n, "class", "");
+    });
+    // New features: a class and an attribute that rules now read.
+    check_incremental(&page, |dom, d| {
+        let s = by_id(dom, d, "s");
+        dom.set_style_cssom_text(
+            s,
+            Some((css.into(), format!("{css} .q .y {{ color: red }} [data-w] i {{ margin: 1px }} .r + i {{ color: red }}"))),
+        );
+        let k = by_id(dom, d, "k");
+        dom.set_attribute(k, "class", "q");
+        dom.set_attribute(k, "data-w", "1");
+        let n = by_id(dom, d, "n");
+        dom.set_attribute(n, "class", "n r");
+    });
+}
+
+#[test]
+fn changes_inside_hidden_svg_restyle_incrementally() {
+    // A hidden icon sprite: its SVG elements keep styles (for `<use>`); a
+    // change inside it restyles that subtree, not the document.
+    let page = "<style>.on .p { fill: red } .k { stroke: blue } .x { color: green }</style>
+         <div id=h style='display:none'><div id=in><svg><symbol id=s><path id=p class=p /></symbol></svg></div><i id=i></i></div><p class=x>t</p>";
+    check_incremental(page, |dom, d| {
+        let p = by_id(dom, d, "p");
+        dom.set_attribute(p, "class", "p k");
+    });
+    check_incremental(page, |dom, d| {
+        let i = by_id(dom, d, "in");
+        dom.set_attribute(i, "class", "on");
+    });
+    check_incremental(page, |dom, d| {
+        let i = by_id(dom, d, "i");
+        dom.set_attribute(i, "class", "x");
+    });
+}
+
+#[test]
+fn insertions_among_many_siblings_restyle_what_reads_them() {
+    // 200 sections with 2 children each under the body; rules with sibling
+    // combinators, `:nth-child(… of S)`, `:empty` references and
+    // positional subjects elsewhere.
+    let css = ".tab:checked + label ~ .panel { color: red } li:nth-child(2 of .on) { color: blue }                .x:empty + .y { margin: 1px } .menu > li:first-child { padding: 1px } .ad ~ * .z { color: green }";
+    let sections: String = (0..200)
+        .map(|i| format!("<section><p>{i}</p><span></span></section>"))
+        .collect();
+    let html = format!("<style>{css}</style><div id=w>{sections}</div>");
+    // Inserting at the start: the new element, and what references read
+    // (`* ~ .panel`-like references need class `ad`, `tab`, ...).
+    let styled = styled_by_incremental(&html, |dom, d| {
+        let w = by_id(dom, d, "w");
+        let x = element(dom, d, "div", &[("class", "banner")]);
+        let first = dom.first_child(w);
+        dom.insert_before(w, x, first).unwrap();
+    });
+    assert!(styled <= 3, "{styled} elements restyled");
+    // Removing the first one.
+    let styled = styled_by_incremental(&html, |dom, d| {
+        let w = by_id(dom, d, "w");
+        let first = dom.first_child(w).unwrap();
+        dom.remove_child(w, first).unwrap();
+    });
+    assert!(styled <= 3, "{styled} elements restyled");
+    // Text into an empty element: `.x:empty + .y` reads it, nothing else.
+    let styled = styled_by_incremental(&html, |dom, d| {
+        let w = by_id(dom, d, "w");
+        let first = dom.first_child(w).unwrap();
+        let span = dom.last_child(first).unwrap();
+        let t = dom.create_text(d, "t");
+        dom.append_child(span, t).unwrap();
+    });
+    assert!(styled <= 2, "{styled} elements restyled");
+    // Each of these incremental restyles equals a full one.
+    check_incremental(&html, |dom, d| {
+        let w = by_id(dom, d, "w");
+        let x = element(dom, d, "input", &[("class", "ad")]);
+        let at = dom.children(w).nth(10);
+        dom.insert_before(w, x, at).unwrap();
+    });
+}
+
+#[test]
+fn incremental_restyles_follow_next_sibling_chains_across_unreferenced_elements() {
+    // An element no reference matches, removed or inserted between `.a`
+    // and `.c` of `.a + .c + .b`, changes what `.b` (two after it)
+    // matches.
+    let page = "<style>.a + .c + .b { color: red } .a + .c + .d ~ .e { color: blue }</style>
+         <div id=w><i class=a></i><span id=x></span><i class=c></i><i class=b></i><i class=d></i><i class=x></i><i class=e></i></div>";
+    check_incremental(page, |dom, d| {
+        let w = by_id(dom, d, "w");
+        let x = by_id(dom, d, "x");
+        dom.remove_child(w, x).unwrap();
+    });
+    let page = "<style>.a + .c + .b { color: red } .a + .c ~ .e { color: blue }</style>
+         <div id=w><i class=a></i><i id=c class=c></i><i class=b></i><i></i><i></i><i class=e></i></div>";
+    check_incremental(page, |dom, d| {
+        let w = by_id(dom, d, "w");
+        let c = by_id(dom, d, "c");
+        let x = element(dom, d, "span", &[]);
+        dom.insert_before(w, x, Some(c)).unwrap();
+    });
+}
+
+#[test]
 fn incremental_restyles_match_full_restyles() {
     // Attribute change: descendants inherit, descendant selectors.
     check_incremental(
@@ -3230,7 +3357,8 @@ fn inherited_changes_recompute_without_matching() {
         styled - reused <= 3,
         "{styled} elements restyled, {reused} reused"
     );
-    // Custom properties too.
+    // Custom properties too: only the elements whose rules read them are
+    // recomputed (the 50 spans; the items keep their values).
     let css = ".zone.v { --c: red } .item span { color: var(--c, blue) }";
     let html = zones(css, 2, 50, "ad");
     let (styled, reused) = restyled_by_incremental(&html, |dom, d| {
@@ -3238,9 +3366,18 @@ fn inherited_changes_recompute_without_matching() {
         dom.set_attribute(z, "class", "zone v");
     });
     assert!(
-        styled >= 100 && styled - reused <= 2,
+        (50..=52).contains(&styled) && styled - reused <= 2,
         "{styled} restyled, {reused} reused"
     );
+    // A custom property on the root, read deep down and by a pseudo-element.
+    let css = ":root.v { --c: red } .item span { color: var(--c, blue) } .item::after { content: 'x'; color: var(--c, blue) } .item { margin: 1px }";
+    let html = zones(css, 2, 20, "ad");
+    let (styled, _) = restyled_by_incremental(&html, |dom, d| {
+        let root = dom.document_element(d).unwrap();
+        dom.set_attribute(root, "class", "v");
+    });
+    // (The root, 40 items for their `::after`, 40 spans.)
+    assert!(styled <= 1 + 40 + 40, "{styled} restyled");
 }
 
 #[test]

@@ -112,7 +112,10 @@ fn selector(r: &mut Rng, depth: u32, max: usize) -> String {
 }
 
 fn declarations(r: &mut Rng, i: usize) -> String {
-    match r.below(9) {
+    match r.below(12) {
+        9 => format!("--w: {i}px"),
+        10 => "margin-top: var(--w, 3px)".to_owned(),
+        11 => "--u: var(--v, 2)".to_owned(),
         0 | 1 => format!("color: rgb({i}, 0, 0)"),
         2 => format!("margin-left: {i}px"),
         3 => format!("font-size: {}px", 10 + i),
@@ -194,9 +197,56 @@ fn mutate(r: &mut Rng, dom: &mut Dom, d: NodeId) -> String {
     }
     let e = els[r.below(els.len())];
     let label = format!("{e:?}");
-    match r.below(10) {
+    match r.below(13) {
+        // Custom properties on the root, the body or any element.
+        10 => {
+            let at = match r.below(3) {
+                0 => dom.document_element(d).unwrap_or(e),
+                1 => dom.parent(els[0]).unwrap_or(e),
+                _ => e,
+            };
+            let v = r.pick(&["--v: 3", "--w: 7px", "--v: 4; --w: 1px", "", "color: red"]);
+            dom.set_attribute(at, "style", v);
+            format!("style={v:?} on {at:?}")
+        }
+        // An element among the body's children.
+        11 => {
+            let body = dom.parent(els[0]).expect("body");
+            let tag = r.pick(TAGS);
+            let n = dom.create_element(
+                d,
+                Some(rustomium_dom::Namespace::Html),
+                None,
+                tag,
+                Vec::new(),
+            );
+            if r.chance(50) {
+                dom.set_attribute(n, "class", r.pick(CLASSES));
+            }
+            let kids: Vec<NodeId> = dom.element_children(body).collect();
+            let at = if kids.is_empty() || r.chance(30) {
+                None
+            } else {
+                Some(kids[r.below(kids.len())])
+            };
+            let _ = dom.insert_before(body, n, at);
+            format!("<{tag}> inserted in body before {at:?}")
+        }
+        // Something appended after the body.
+        12 => {
+            let html = dom.document_element(d).expect("html");
+            let n = dom.create_element(
+                d,
+                Some(rustomium_dom::Namespace::Html),
+                None,
+                r.pick(&["script", "div"]),
+                Vec::new(),
+            );
+            let _ = dom.append_child(html, n);
+            format!("{n:?} appended to html")
+        }
         0..=2 => {
-            let c = r.pick(CLASSES);
+            let c = r.pick(&["a", "b", "c", "d", "e", "f"]);
             let old = dom
                 .element(e)
                 .and_then(|x| x.attribute("class"))
@@ -227,7 +277,10 @@ fn mutate(r: &mut Rng, dom: &mut Dom, d: NodeId) -> String {
             }
         }
         5 => {
-            if r.chance(60) {
+            if r.chance(20) {
+                dom.set_attribute(e, "data-n", "");
+                format!("data-n on {label}")
+            } else if r.chance(60) {
                 let v = r.pick(&["1", "2", "22"]);
                 dom.set_attribute(e, "data-k", v);
                 format!("data-k={v} on {label}")
@@ -325,9 +378,19 @@ fn run(seed: u64, cases: usize, rounds: usize) -> (usize, u64, u64) {
                 let ns = rustomium_dom::Namespace::Html;
                 let t = dom.create_element(d, Some(ns.clone()), None, r.pick(TAGS), Vec::new());
                 dom.set_attribute(t, "class", r.pick(CLASSES));
-                for _ in 0..r.below(3) {
+                // Sometimes a large one.
+                let (kids, grandkids) = if r.chance(30) { (8, 4) } else { (3, 0) };
+                for _ in 0..r.below(kids) {
                     let c = dom.create_element(d, Some(ns.clone()), None, r.pick(TAGS), Vec::new());
                     dom.set_attribute(c, "class", r.pick(CLASSES));
+                    for _ in 0..r.below(grandkids + 1) {
+                        let g =
+                            dom.create_element(d, Some(ns.clone()), None, r.pick(TAGS), Vec::new());
+                        if r.chance(50) {
+                            dom.set_attribute(g, "class", r.pick(CLASSES));
+                        }
+                        let _ = dom.append_child(c, g);
+                    }
                     let _ = dom.append_child(t, c);
                 }
                 detached = Some(t);
@@ -343,8 +406,15 @@ fn run(seed: u64, cases: usize, rounds: usize) -> (usize, u64, u64) {
                         inserted.remove(i)
                     ));
                 } else {
+                    // Sometimes with a feature no rule had (`.f`, `#z`,
+                    // `[data-n]`): other invalidation maps.
+                    let extra = if r.chance(40) {
+                        r.pick(&[".f ", "#z ", "[data-n] ", ".a.f ", ".f + ", ".f ~ "])
+                    } else {
+                        ""
+                    };
                     let rule = format!(
-                        "{} {{ {} }}",
+                        "{extra}{} {{ {} }}",
                         selector(&mut r, 0, 3),
                         declarations(&mut r, 50)
                     );
