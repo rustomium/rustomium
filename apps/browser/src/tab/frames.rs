@@ -939,13 +939,20 @@ impl Tab {
                 }
             }
             // Permission prompts, fullscreen, file choosers and printing
-            // from frames: denied in v1 (no `allow` delegation yet).
+            // from frames: denied in v1 (no `allow` delegation yet). The
+            // keyboard layout too (the `keyboard-map` policy's default
+            // allowlist is 'self'); the battery status is not
+            // policy-controlled in Chrome.
             FromRenderer::PageRequest { id, request, .. } => {
                 use rustomium_renderer::protocol::PageRequest as R;
                 let reply = match request {
                     R::ChooseFiles { .. } => Some(PageReply::Files(Vec::new())),
                     R::Permission { .. } => Some(PageReply::Permission("denied".into())),
                     R::Fullscreen { .. } => Some(PageReply::Fullscreen(false)),
+                    R::KeyboardLayout => Some(PageReply::KeyboardLayout(Vec::new())),
+                    R::Battery => Some(PageReply::Battery(
+                        rustomium_renderer::system_info::battery(),
+                    )),
                     _ => Some(PageReply::Done),
                 };
                 if let (Some(reply), true) = (reply, id != 0) {

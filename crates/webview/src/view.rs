@@ -737,6 +737,13 @@ impl WebView {
                     PageRequest::Fullscreen { .. } => Some(PageReply::Fullscreen(false)),
                     PageRequest::Print => Some(PageReply::Done),
                     PageRequest::Notification { .. } => None,
+                    // The OS state the page may read, as in the browser.
+                    PageRequest::KeyboardLayout => Some(PageReply::KeyboardLayout(
+                        rustomium_renderer::system_info::keyboard_layout(),
+                    )),
+                    PageRequest::Battery => Some(PageReply::Battery(
+                        rustomium_renderer::system_info::battery(),
+                    )),
                 };
                 if let Some(reply) = reply
                     && id != 0

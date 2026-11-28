@@ -137,15 +137,21 @@
     return N.permission(name);
   };
   const statuses = new Set();
+  // Internal slots (not own properties: scripts enumerate them).
+  const slots = new WeakMap();
+  const slotOf = (s) => {
+    const v = slots.get(s);
+    if (!v) throw new TypeError('Illegal invocation');
+    return v;
+  };
   class PermissionStatus extends EventTarget {
     constructor(token, name) {
       if (token !== TOKEN) illegal();
       super();
-      this._name = name;
-      this._state = stateOf(name);
+      slots.set(this, { name, state: stateOf(name) });
     }
-    get name() { return this._name; }
-    get state() { return this._state; }
+    get name() { return slotOf(this).name; }
+    get state() { return slotOf(this).state; }
   }
   handler(PermissionStatus.prototype, 'change');
   tag(PermissionStatus, 'PermissionStatus');
@@ -181,9 +187,10 @@
     for (const ref of [...statuses]) {
       const s = ref.deref();
       if (!s) { statuses.delete(ref); continue; }
-      const now = stateOf(s._name);
-      if (now !== s._state) {
-        s._state = now;
+      const slot = slots.get(s);
+      const now = stateOf(slot.name);
+      if (now !== slot.state) {
+        slot.state = now;
         s.dispatchEvent(new Event('change'));
       }
     }
@@ -316,6 +323,200 @@
     for (const t of ['click', 'show', 'error', 'close']) handler(Notification.prototype, t);
     tag(Notification, 'Notification');
     global('Notification', Notification);
+  }
+
+  // ------------------------------------------------------------ Keyboard API
+  // https://wicg.github.io/keyboard-map/ and https://wicg.github.io/keyboard-lock/
+  // ([SecureContext]: removed from insecure contexts, see crypto.rs). The
+  // layout map comes from the browser (the OS keyboard layout: renderers
+  // cannot ask the OS); the `keyboard-map` permissions policy (default
+  // 'self') denies it to cross-origin frames, as Chrome does.
+  if (G.Navigator) {
+    const layouts = new WeakMap();
+    const layoutOf = (m) => {
+      const l = layouts.get(m);
+      if (!l) throw new TypeError('Illegal invocation');
+      return l;
+    };
+    // The `KeyboardLayoutMap Iterator` objects of the maplike methods.
+    const IterProto = Object.create(Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]())));
+    const iterInner = new WeakMap();
+    Object.defineProperty(IterProto, 'next', {
+      value: function next() {
+        const it = iterInner.get(this);
+        if (!it) throw new TypeError('Illegal invocation');
+        return it.next();
+      },
+      writable: true, configurable: true, enumerable: true,
+    });
+    Object.defineProperty(IterProto, Symbol.toStringTag, { value: 'KeyboardLayoutMap Iterator', configurable: true });
+    const iter = (inner) => {
+      const it = Object.create(IterProto);
+      iterInner.set(it, inner);
+      return it;
+    };
+    class KeyboardLayoutMap {
+      constructor(token, entries) {
+        if (token !== TOKEN) illegal();
+        layouts.set(this, new Map(entries));
+      }
+      get size() { return layoutOf(this).size; }
+      entries() { return iter(layoutOf(this).entries()); }
+      keys() { return iter(layoutOf(this).keys()); }
+      values() { return iter(layoutOf(this).values()); }
+      forEach(callback, thisArg) {
+        const l = layoutOf(this);
+        if (typeof callback !== 'function') throw new TypeError("Failed to execute 'forEach' on 'KeyboardLayoutMap': The callback provided as parameter 1 is not a function.");
+        for (const [k, v] of l) callback.call(thisArg, v, k, this);
+      }
+      get(key) {
+        const v = layoutOf(this).get(String(key));
+        return v === undefined ? undefined : v;
+      }
+      has(key) { return layoutOf(this).has(String(key)); }
+    }
+    Object.defineProperty(KeyboardLayoutMap.prototype, Symbol.iterator, {
+      value: KeyboardLayoutMap.prototype.entries, writable: true, configurable: true,
+    });
+    tag(KeyboardLayoutMap, 'KeyboardLayoutMap');
+    // The `KeyboardEvent.code` values `lock()` accepts
+    // (https://w3c.github.io/uievents-code/).
+    const CODES = new Set([
+      'Backquote', 'Backslash', 'BracketLeft', 'BracketRight', 'Comma', 'Equal', 'IntlBackslash',
+      'IntlRo', 'IntlYen', 'Minus', 'Period', 'Quote', 'Semicolon', 'Slash', 'AltLeft', 'AltRight',
+      'Backspace', 'CapsLock', 'ContextMenu', 'ControlLeft', 'ControlRight', 'Enter', 'MetaLeft',
+      'MetaRight', 'ShiftLeft', 'ShiftRight', 'Space', 'Tab', 'Convert', 'KanaMode', 'Lang1',
+      'Lang2', 'Lang3', 'Lang4', 'Lang5', 'NonConvert', 'Delete', 'End', 'Help', 'Home', 'Insert',
+      'PageDown', 'PageUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'NumLock',
+      'NumpadAdd', 'NumpadBackspace', 'NumpadClear', 'NumpadClearEntry', 'NumpadComma',
+      'NumpadDecimal', 'NumpadDivide', 'NumpadEnter', 'NumpadEqual', 'NumpadHash',
+      'NumpadMemoryAdd', 'NumpadMemoryClear', 'NumpadMemoryRecall', 'NumpadMemoryStore',
+      'NumpadMemorySubtract', 'NumpadMultiply', 'NumpadParenLeft', 'NumpadParenRight',
+      'NumpadStar', 'NumpadSubtract', 'Escape', 'Fn', 'FnLock', 'PrintScreen', 'ScrollLock',
+      'Pause', 'BrowserBack', 'BrowserFavorites', 'BrowserForward', 'BrowserHome',
+      'BrowserRefresh', 'BrowserSearch', 'BrowserStop', 'Eject', 'LaunchApp1', 'LaunchApp2',
+      'LaunchMail', 'MediaPlayPause', 'MediaSelect', 'MediaStop', 'MediaTrackNext',
+      'MediaTrackPrevious', 'Power', 'Sleep', 'AudioVolumeDown', 'AudioVolumeMute',
+      'AudioVolumeUp', 'WakeUp', 'Hyper', 'Super', 'Turbo', 'Abort', 'Resume', 'Suspend', 'Again',
+      'Copy', 'Cut', 'Find', 'Open', 'Paste', 'Props', 'Select', 'Undo', 'Hiragana', 'Katakana',
+    ]);
+    for (let i = 0; i < 26; i++) CODES.add('Key' + String.fromCharCode(65 + i));
+    for (let i = 0; i < 10; i++) { CODES.add('Digit' + i); CODES.add('Numpad' + i); }
+    for (let i = 1; i <= 24; i++) CODES.add('F' + i);
+    class Keyboard {
+      constructor(token) { if (token !== TOKEN) illegal(); }
+      getLayoutMap() {
+        return new Promise((resolve, reject) => {
+          if (!N.policyAllowed(G.document, 'keyboard-map')) {
+            reject(new DOMException('getLayoutMap() must be called from a top-level browsing context or allowed by the permission policy.', 'SecurityError'));
+            return;
+          }
+          const sent = N.request('keyboardLayout', null, (entries) => {
+            if (Array.isArray(entries)) resolve(new KeyboardLayoutMap(TOKEN, entries));
+            else reject(new DOMException('Failed to get keyboard layout map.', 'InvalidStateError'));
+          });
+          if (!sent) reject(new DOMException('Failed to get keyboard layout map.', 'InvalidStateError'));
+        });
+      }
+      lock(keyCodes) {
+        let codes;
+        try {
+          if (keyCodes === undefined) codes = [];
+          else if (keyCodes === null || (typeof keyCodes !== 'object' && typeof keyCodes !== 'function') || typeof keyCodes[Symbol.iterator] !== 'function') {
+            throw new TypeError("Failed to execute 'lock' on 'Keyboard': The provided value cannot be converted to a sequence.");
+          } else codes = Array.from(keyCodes, String);
+        } catch (e) {
+          return Promise.reject(e);
+        }
+        if (!N.isTopLevel()) {
+          return Promise.reject(new DOMException("Failed to execute 'lock' on 'Keyboard': lock() must be called from a primary top-level browsing context.", 'InvalidStateError'));
+        }
+        if (codes.length > 0 && !codes.some((c) => CODES.has(c))) {
+          return Promise.reject(new DOMException('No valid key codes passed into lock().', 'InvalidAccessError'));
+        }
+        // System keys are only captured in fullscreen, which we do not
+        // capture keys in (Esc always leaves it): the request succeeds,
+        // as Chrome's does outside fullscreen, without effect.
+        return Promise.resolve(undefined);
+      }
+      unlock() {}
+    }
+    tag(Keyboard, 'Keyboard');
+    global('Keyboard', Keyboard);
+    global('KeyboardLayoutMap', KeyboardLayoutMap);
+    const keyboard = new Keyboard(TOKEN);
+    getter(Navigator.prototype, 'keyboard', Object.getOwnPropertyDescriptor({ get keyboard() { return keyboard; } }, 'keyboard').get);
+  }
+
+  // ------------------------------------------------------------ Battery Status API
+  // https://w3c.github.io/battery/ ([SecureContext]). The status comes from
+  // the browser (the OS power status, or a desktop's without a battery:
+  // charging, level 1). Like Chrome, cross-origin frames get it too (Chrome
+  // does not enforce the spec's `battery` permissions policy).
+  if (G.Navigator && G.EventTarget) {
+    const POLL_MS = 30000;
+    const states = new WeakMap();
+    const stateOfBattery = (b) => {
+      const s = states.get(b);
+      if (!s) throw new TypeError('Illegal invocation');
+      return s;
+    };
+    class BatteryManager extends EventTarget {
+      constructor(token) {
+        if (token !== TOKEN) illegal();
+        super();
+        states.set(this, [true, 0, Infinity, 1]);
+      }
+      get charging() { return stateOfBattery(this)[0]; }
+      get chargingTime() { return stateOfBattery(this)[1]; }
+      get dischargingTime() { return stateOfBattery(this)[2]; }
+      get level() { return stateOfBattery(this)[3]; }
+    }
+    for (const t of ['chargingchange', 'chargingtimechange', 'dischargingtimechange', 'levelchange']) {
+      handler(BatteryManager.prototype, t);
+    }
+    tag(BatteryManager, 'BatteryManager');
+    global('BatteryManager', BatteryManager);
+    // The browser's status: [charging, chargingTime, dischargingTime,
+    // level] (times in seconds, -1: unknown, i.e. Infinity).
+    const status = (s) => {
+      if (!Array.isArray(s) || s.length !== 4) return null;
+      const t = (v) => (typeof v === 'number' && v >= 0 ? v : Infinity);
+      return [!!s[0], t(s[1]), t(s[2]), Math.min(1, Math.max(0, +s[3] || 0))];
+    };
+    let promise = null;
+    let manager = null;
+    const update = (s) => {
+      const now = status(s);
+      if (!now || !manager) return;
+      const old = states.get(manager);
+      states.set(manager, now);
+      const names = ['chargingchange', 'chargingtimechange', 'dischargingtimechange', 'levelchange'];
+      for (let i = 0; i < 4; i++) {
+        if (old[i] !== now[i]) manager.dispatchEvent(new Event(names[i]));
+      }
+    };
+    // Status changes: asked again now and then (the OS does not tell
+    // renderers).
+    const poll = () => {
+      setTimeout(() => {
+        if (N.request('battery', null, update)) poll();
+      }, POLL_MS);
+    };
+    method(Navigator.prototype, 'getBattery', function getBattery() {
+      if (promise) return promise;
+      promise = new Promise((resolve) => {
+        manager = new BatteryManager(TOKEN);
+        const done = (s) => {
+          const now = status(s);
+          if (now) states.set(manager, now);
+          resolve(manager);
+          poll();
+        };
+        if (!N.request('battery', null, done)) resolve(manager);
+      });
+      return promise;
+    });
   }
 
   // ------------------------------------------------------------ Fullscreen API

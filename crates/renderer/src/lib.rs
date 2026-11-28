@@ -91,6 +91,7 @@ pub mod srcset;
 mod stats;
 mod style_check;
 pub mod svg;
+pub mod system_info;
 mod view;
 mod webfonts;
 mod webgl;

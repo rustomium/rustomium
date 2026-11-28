@@ -338,6 +338,21 @@ pub(super) fn request(
                 }
             }
         }
+        // The OS state behind `navigator.keyboard.getLayoutMap()` (read on
+        // this, the UI thread: Windows keeps the active layout per thread)
+        // and `navigator.getBattery()`.
+        PageRequest::KeyboardLayout => {
+            reply(
+                state,
+                PageReply::KeyboardLayout(rustomium_renderer::system_info::keyboard_layout()),
+            );
+        }
+        PageRequest::Battery => {
+            reply(
+                state,
+                PageReply::Battery(rustomium_renderer::system_info::battery()),
+            );
+        }
         PageRequest::Print => {
             // Only after a click or key press (pages cannot open save
             // dialogs on their own).

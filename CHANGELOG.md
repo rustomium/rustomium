@@ -20,6 +20,18 @@ libraries have their own changelogs and versions.
   a GPU device of its own (the software adapter, WARP on Windows, when there is no GPU),
   as Chrome falls back to SwiftShader. Screenshots also get storage (in memory) and
   media players (silent), like a browser tab.
+- **Keyboard API** (`navigator.keyboard`): `getLayoutMap()` resolves a
+  `KeyboardLayoutMap` of the user's keyboard layout (on Windows the active layout, or the
+  first Latin one installed, read by the browser: renderers cannot ask the OS), with the
+  48 writing-system keys Chrome reports for US QWERTY. Cross-origin frames get Chrome's
+  `SecurityError` unless their frame allows `keyboard-map`; `lock()` resolves in
+  top-level documents (with Chrome's `InvalidAccessError` for key codes that do not
+  exist) and rejects in frames.
+- **Battery Status API** (`navigator.getBattery()`): a `BatteryManager` with the OS power
+  status (Windows `GetSystemPowerStatus`, mapped as Chrome does; a desktop without a
+  battery reports charging, level 1) and its change events. Like `navigator.keyboard`,
+  only in secure contexts. `navigator.gpu` stays absent: without WebGPU, Chrome's
+  `requestAdapter()` resolving `null` would not change what sites can do.
 
 ### Changed
 
@@ -41,6 +53,8 @@ libraries have their own changelogs and versions.
 
 ### Fixed
 
+- **`PermissionStatus` objects have no own properties** (they carried `_name` and
+  `_state`, which scripts enumerating them saw and Chrome's do not have).
 - **`screen`, `outerWidth`/`outerHeight` and `screenX`/`screenY` report the monitor and
   the browser window** (in CSS px of the monitor's scale; the work area without the
   taskbar for `availWidth`/`availHeight`/`availLeft`/`availTop`), the same in every

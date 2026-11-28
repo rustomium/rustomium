@@ -1,7 +1,8 @@
 //! Page requests that need the browser (see `rustomium_bindings::browser`):
 //! the file chooser of `<input type=file>`, permission prompts and the
 //! permission store's decisions, fullscreen, printing, notifications, the
-//! popup blocker's reports, files dropped on the page, and HTTP
+//! popup blocker's reports, the keyboard layout and battery status (the
+//! OS's, which this process cannot read), files dropped on the page, and HTTP
 //! authentication challenges of top-level navigations.
 //!
 //! The renderer forwards; the browser decides (it checks user activation,
@@ -10,7 +11,7 @@
 
 use std::sync::Arc;
 
-use rustomium_bindings::browser::{BrowserReply, BrowserRequest};
+use rustomium_bindings::browser::{BatteryStatus, BrowserReply, BrowserRequest};
 use rustomium_dom::forms::SelectedFile;
 use rustomium_net::ResponseHead;
 
@@ -46,6 +47,8 @@ fn to_protocol(request: BrowserRequest) -> PageRequest {
         BrowserRequest::Permission { name, origin } => PageRequest::Permission { name, origin },
         BrowserRequest::Fullscreen { enter } => PageRequest::Fullscreen { enter },
         BrowserRequest::Print => PageRequest::Print,
+        BrowserRequest::KeyboardLayout => PageRequest::KeyboardLayout,
+        BrowserRequest::Battery => PageRequest::Battery,
         BrowserRequest::Notification {
             origin,
             title,
@@ -96,6 +99,13 @@ impl Renderer {
                     PageReply::Permission(s) => BrowserReply::Permission(s),
                     PageReply::Fullscreen(b) => BrowserReply::Fullscreen(b),
                     PageReply::Done => BrowserReply::Done,
+                    PageReply::KeyboardLayout(keys) => BrowserReply::KeyboardLayout(keys),
+                    PageReply::Battery(b) => BrowserReply::Battery(BatteryStatus {
+                        charging: b.charging,
+                        charging_time: b.charging_time,
+                        discharging_time: b.discharging_time,
+                        level_percent: b.level_percent,
+                    }),
                 };
                 self.deliver_reply(id, reply);
             }

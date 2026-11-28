@@ -5,6 +5,10 @@ use oxide_js::Runtime;
 use rustomium_dom::{Dom, ParseOptions, parse_document};
 
 fn run(js: &str) -> Vec<String> {
+    run_at("https://example.test/", js)
+}
+
+fn run_at(url: &str, js: &str) -> Vec<String> {
     let mut rt = Runtime::new_bare();
     let mut dom = Dom::new();
     let doc = parse_document(
@@ -12,7 +16,7 @@ fn run(js: &str) -> Vec<String> {
         "<!doctype html><body><svg id=s><g id=g><circle id=c r=4 /></g></svg><style id=st>p { color: red }</style>",
         ParseOptions::default(),
     );
-    let env = rustomium_bindings::install(rt.vm_mut(), dom, "https://example.test/");
+    let env = rustomium_bindings::install(rt.vm_mut(), dom, url);
     rustomium_bindings::set_document(rt.vm_mut(), &env, doc);
     rt.set_step_limit(Some(50_000_000));
     if let Err(e) = rt.eval_script(js, "test.js") {
@@ -355,4 +359,73 @@ fn client_hints_and_network_information() {
             "rejected TypeError".into(),
         ]
     );
+}
+
+/// The Keyboard API and the Battery Status API without an embedder: no
+/// layout map (it comes from the browser), the battery of a desktop, and
+/// Chrome's argument checks of `lock()`.
+#[test]
+fn keyboard_and_battery_without_an_embedder() {
+    let out = run(&format!(
+        "{LOG}
+        const k = navigator.keyboard;
+        log(Object.prototype.toString.call(k), k === navigator.keyboard, Object.getPrototypeOf(Keyboard.prototype) === Object.prototype);
+        log(Object.getOwnPropertyNames(KeyboardLayoutMap.prototype).sort().join(','));
+        log(Object.getOwnPropertyDescriptor(Navigator.prototype, 'keyboard').get.name);
+        try {{ new Keyboard(); }} catch (e) {{ log('ctor', e.name); }}
+        k.getLayoutMap().then(null, (e) => log('map', e.name));
+        k.lock().then((v) => log('lock', String(v)));
+        k.lock(['KeyW', 'Bogus']).then((v) => log('lock2', String(v)));
+        k.lock(['Bogus']).then(null, (e) => log('lock3', e.name, e.message));
+        k.lock('KeyW').then(null, (e) => log('lock4', e.name));
+        log('unlock', String(k.unlock()));
+        const p = navigator.getBattery();
+        log(p === navigator.getBattery());
+        p.then((b) => log(Object.prototype.toString.call(b), b instanceof EventTarget, b.charging, b.chargingTime, b.dischargingTime, b.level, String(b.onlevelchange), Object.keys(b).length));
+        "
+    ));
+    assert_eq!(
+        out,
+        [
+            "[object Keyboard] true true",
+            "constructor,entries,forEach,get,has,keys,size,values",
+            "get keyboard",
+            "ctor TypeError",
+            "unlock undefined",
+            "true",
+            "map InvalidStateError",
+            "lock undefined",
+            "lock2 undefined",
+            "lock3 InvalidAccessError No valid key codes passed into lock().",
+            "lock4 TypeError",
+            "[object BatteryManager] true true 0 Infinity 1 null 0",
+        ]
+    );
+}
+
+/// `[SecureContext]`: insecure documents have neither API.
+#[test]
+fn keyboard_and_battery_need_a_secure_context() {
+    let out = run_at(
+        "http://example.test/",
+        &format!(
+            "{LOG}
+            log(isSecureContext, 'keyboard' in navigator, 'getBattery' in navigator, typeof Keyboard, typeof KeyboardLayoutMap, typeof BatteryManager);
+            "
+        ),
+    );
+    assert_eq!(out, ["false false false undefined undefined undefined"]);
+}
+
+/// `PermissionStatus` keeps its state in internal slots, not in own
+/// properties scripts can enumerate (Chrome's has none).
+#[test]
+fn permission_status_has_no_own_properties() {
+    let out = run(&format!(
+        "{LOG}
+        navigator.permissions.query({{ name: 'notifications' }}).then((p) =>
+          log(Object.getOwnPropertyNames(p).length, p.name, p.state));
+        "
+    ));
+    assert_eq!(out, ["0 notifications denied"]);
 }

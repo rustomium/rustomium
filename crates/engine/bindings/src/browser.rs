@@ -1,7 +1,10 @@
 //! Page features that need the browser's UI or privileged state: the file
 //! chooser of `<input type=file>` (`input.files`, `showPicker()`),
 //! permissions (`navigator.permissions.query()`, `Notification`), the
-//! Fullscreen API, `window.print()` and the popup blocker's reports.
+//! Fullscreen API, `window.print()`, the popup blocker's reports, and the
+//! OS state some APIs report: the keyboard layout
+//! (`navigator.keyboard.getLayoutMap()`) and the battery
+//! (`navigator.getBattery()`).
 //!
 //! The script-facing API is written in JavaScript ([`BROWSER_PRELUDE`]).
 //! Requests go to the embedder through [`crate::ViewHost::browser_request`]
@@ -58,6 +61,11 @@ pub enum BrowserRequest {
     },
     /// `window.print()` (answered with [`BrowserReply::Done`]).
     Print,
+    /// The OS keyboard layout (answered with
+    /// [`BrowserReply::KeyboardLayout`]).
+    KeyboardLayout,
+    /// The battery status (answered with [`BrowserReply::Battery`]).
+    Battery,
     /// Show a notification (`new Notification()` with the permission
     /// granted; not answered).
     Notification {
@@ -84,10 +92,42 @@ pub enum BrowserReply {
     Fullscreen(bool),
     /// Done.
     Done,
+    /// The keyboard layout: `KeyboardEvent.code` → the key's character
+    /// without modifiers (empty: unavailable).
+    KeyboardLayout(Vec<(String, String)>),
+    /// The battery status.
+    Battery(BatteryStatus),
     /// Files the user dropped on element `.0` (with request id 0): a file
     /// input gets them as its selection.
     DropFiles(NodeId, Vec<SelectedFile>),
 }
+
+/// The battery status the Battery Status API reports
+/// (<https://w3c.github.io/battery/>).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BatteryStatus {
+    /// Charging (or on AC power).
+    pub charging: bool,
+    /// Seconds until fully charged (`None`: unknown, `Infinity`).
+    pub charging_time: Option<u32>,
+    /// Seconds until empty (`None`: unknown or charging, `Infinity`).
+    pub discharging_time: Option<u32>,
+    /// The charge level in percent (0–100).
+    pub level_percent: u8,
+}
+
+impl BatteryStatus {
+    /// A desktop's without a battery: charging, full.
+    pub const NO_BATTERY: BatteryStatus = BatteryStatus {
+        charging: true,
+        charging_time: Some(0),
+        discharging_time: None,
+        level_percent: 100,
+    };
+}
+
+/// Most entries of a [`BrowserReply::KeyboardLayout`].
+pub const MAX_LAYOUT_KEYS: usize = 64;
 
 /// The state of a permission for an origin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -293,6 +333,27 @@ pub fn deliver_browser_reply(vm: &mut Vm, id: u64, reply: BrowserReply) {
     let arg = match reply {
         BrowserReply::Permission(s) => Value::str(&s),
         BrowserReply::Fullscreen(b) => Value::Bool(b),
+        BrowserReply::KeyboardLayout(keys) if !keys.is_empty() => {
+            let entries = keys
+                .into_iter()
+                .take(MAX_LAYOUT_KEYS)
+                .map(|(code, key)| {
+                    let pair = vm.new_array(vec![Value::str(&code), Value::str(&key)]);
+                    Value::Object(pair)
+                })
+                .collect();
+            Value::Object(vm.new_array(entries))
+        }
+        BrowserReply::KeyboardLayout(_) => Value::Null,
+        BrowserReply::Battery(b) => {
+            let time = |t: Option<u32>| Value::Number(t.map_or(-1.0, f64::from));
+            Value::Object(vm.new_array(vec![
+                Value::Bool(b.charging),
+                time(b.charging_time),
+                time(b.discharging_time),
+                Value::Number(f64::from(b.level_percent.min(100)) / 100.0),
+            ]))
+        }
         BrowserReply::Files(_) | BrowserReply::Done | BrowserReply::DropFiles(..) => {
             Value::Undefined
         }
@@ -457,6 +518,9 @@ fn n_request(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             BrowserRequest::Fullscreen { enter }
         }
         "print" => BrowserRequest::Print,
+        // The caller checked the `keyboard-map` policy.
+        "keyboardLayout" => BrowserRequest::KeyboardLayout,
+        "battery" => BrowserRequest::Battery,
         _ => return Ok(Value::Bool(false)),
     };
     let id = next_id(vm);
@@ -537,10 +601,46 @@ fn n_fullscreen_allowed(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let Some(doc) = node_arg(vm, &c.arg(0)) else {
         return Ok(Value::Bool(false));
     };
-    Ok(Value::Bool(fullscreen_allowed(&env(vm), doc)))
+    Ok(Value::Bool(policy_allows(&env(vm), doc, "fullscreen")))
 }
 
-fn fullscreen_allowed(env: &crate::Env, doc: NodeId) -> bool {
+/// `N.policyAllowed(document, feature)`: whether permissions policy
+/// `feature` (with the default allowlist `'self'`, like `keyboard-map`)
+/// allows `document` (see [`policy_allows`]).
+///
+/// <https://w3c.github.io/webappsec-permissions-policy/#algo-is-feature-enabled>
+fn n_policy_allowed(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(doc) = node_arg(vm, &c.arg(0)) else {
+        return Ok(Value::Bool(false));
+    };
+    let feature = vm.to_string(&c.arg(1))?.to_rust_string();
+    Ok(Value::Bool(policy_allows(&env(vm), doc, &feature)))
+}
+
+/// `N.isTopLevel()`: whether the running script's window is a top-level
+/// one (not in a frame, in this renderer or another).
+fn n_is_top_level(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+    let env = env(vm);
+    if crate::oopif::context(&env).is_some() {
+        return Ok(Value::Bool(false));
+    }
+    let top = crate::frames::current_window(vm).is_some_and(|w| w.parent.is_none());
+    Ok(Value::Bool(top))
+}
+
+/// Whether permissions policy `feature` allows `doc`: the top-level
+/// document, or a frame document whose frame allows it (`allow="feature
+/// ..."` listing the document's origin; for `fullscreen` also
+/// `allowfullscreen`; by default (`'self'`) only a document same-origin
+/// with its parent whose frame's `src` is same-origin too), all the way up.
+///
+/// A document in an out-of-process frame is denied (its frame's `allow`
+/// attribute is in another renderer), except for `fullscreen`, whose
+/// requests the browser denies for such frames itself.
+fn policy_allows(env: &crate::Env, doc: NodeId, feature: &str) -> bool {
+    if feature != "fullscreen" && crate::oopif::context(env).is_some() {
+        return false;
+    }
     let Some(mut w) = crate::frames::window_for_document(env, doc) else {
         return false;
     };
@@ -586,7 +686,7 @@ fn fullscreen_allowed(env: &crate::Env, doc: NodeId) -> bool {
         let directive = allow.as_deref().and_then(|a| {
             a.split(';').find_map(|d| {
                 let mut it = d.split_ascii_whitespace();
-                (it.next() == Some("fullscreen")).then(|| it.map(str::to_owned).collect::<Vec<_>>())
+                (it.next() == Some(feature)).then(|| it.map(str::to_owned).collect::<Vec<_>>())
             })
         });
         let ok = match directive {
@@ -605,7 +705,7 @@ fn fullscreen_allowed(env: &crate::Env, doc: NodeId) -> bool {
                         .is_ok_and(|u| u.origin().ascii_serialization() == own),
                 })
             }
-            None if allowfullscreen => true,
+            None if allowfullscreen && feature == "fullscreen" => true,
             None => own == parent_origin && declared == own,
         };
         if !ok {
@@ -618,6 +718,8 @@ fn fullscreen_allowed(env: &crate::Env, doc: NodeId) -> bool {
 
 const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("fullscreenAllowed", 1, n_fullscreen_allowed),
+    ("policyAllowed", 2, n_policy_allowed),
+    ("isTopLevel", 0, n_is_top_level),
     ("pickFiles", 1, n_pick_files),
     ("files", 1, n_files),
     ("filesVersion", 1, n_files_version),

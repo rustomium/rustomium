@@ -71,6 +71,48 @@ pub fn os_build() -> Option<u32> {
     }
 }
 
+/// The power status the OS reports (Windows: `GetSystemPowerStatus`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PowerStatus {
+    /// AC power: 0 offline, 1 online, 255 unknown.
+    pub ac_line: u8,
+    /// Battery flags: 128 no system battery, 255 unknown.
+    pub battery_flag: u8,
+    /// The charge in percent (255: unknown).
+    pub life_percent: u8,
+    /// Seconds of battery life left (`u32::MAX`: unknown or on AC power).
+    pub life_seconds: u32,
+}
+
+/// The system's power status (`None`: not available, or not Windows).
+pub fn power_status() -> Option<PowerStatus> {
+    #[cfg(windows)]
+    {
+        windows::power_status()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// The keyboard layouts of the user: the calling thread's active layout
+/// first, then every installed one. For each key of `scan_codes` (PC/AT
+/// set 1), the character it types without modifiers (a dead key: its
+/// spacing character; `None`: no character). Empty where the OS layout is
+/// not available (not Windows).
+pub fn keyboard_layouts(scan_codes: &[u16]) -> Vec<Vec<Option<char>>> {
+    #[cfg(windows)]
+    {
+        windows::keyboard_layouts(scan_codes)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = scan_codes;
+        Vec::new()
+    }
+}
+
 #[cfg(unix)]
 use unix as sys;
 #[cfg(windows)]

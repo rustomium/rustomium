@@ -770,6 +770,82 @@ pub(crate) fn os_build() -> Option<u32> {
     Some(info.dwBuildNumber)
 }
 
+pub(crate) fn power_status() -> Option<super::PowerStatus> {
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    // SAFETY: all-zero is a valid value of this plain C struct.
+    let mut s: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
+    // SAFETY: `s` is a valid, writable struct.
+    if unsafe { GetSystemPowerStatus(&mut s) } == 0 {
+        return None;
+    }
+    Some(super::PowerStatus {
+        ac_line: s.ACLineStatus,
+        battery_flag: s.BatteryFlag,
+        life_percent: s.BatteryLifePercent,
+        life_seconds: s.BatteryLifeTime,
+    })
+}
+
+pub(crate) fn keyboard_layouts(scan_codes: &[u16]) -> Vec<Vec<Option<char>>> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyboardLayout, GetKeyboardLayoutList, HKL, MAPVK_VSC_TO_VK_EX, MapVirtualKeyExW,
+        ToUnicodeEx,
+    };
+    /// `ToUnicodeEx` flag: leave the keyboard state (pending dead keys)
+    /// unchanged (Windows 10 1607 and later).
+    const NO_STATE_CHANGE: u32 = 1 << 2;
+    let chars = |hkl: HKL| -> Vec<Option<char>> {
+        let state = [0u8; 256];
+        scan_codes
+            .iter()
+            .map(|&scan| {
+                // SAFETY: plain values; `hkl` came from the system (an
+                // unknown one makes the call return 0).
+                let vk = unsafe { MapVirtualKeyExW(u32::from(scan), MAPVK_VSC_TO_VK_EX, hkl) };
+                if vk == 0 {
+                    return None;
+                }
+                let mut buf = [0u16; 8];
+                // SAFETY: `state` is the 256-byte key state the call reads;
+                // `buf` is writable for the length passed.
+                let n = unsafe {
+                    ToUnicodeEx(
+                        vk,
+                        u32::from(scan),
+                        state.as_ptr(),
+                        buf.as_mut_ptr(),
+                        buf.len() as i32,
+                        NO_STATE_CHANGE,
+                        hkl,
+                    )
+                };
+                // -1: a dead key (its spacing character is in `buf`).
+                let len = match n {
+                    -1 => 1,
+                    n if n >= 1 => (n as usize).min(buf.len()),
+                    _ => return None,
+                };
+                char::decode_utf16(buf[..len].iter().copied())
+                    .next()?
+                    .ok()
+                    .filter(|c| !c.is_control())
+            })
+            .collect()
+    };
+    // SAFETY: plain call (0: the calling thread).
+    let active = unsafe { GetKeyboardLayout(0) };
+    let mut out = vec![chars(active)];
+    let mut list: [HKL; 32] = [ptr::null_mut(); 32];
+    // SAFETY: `list` is writable for the count passed.
+    let n = unsafe { GetKeyboardLayoutList(list.len() as i32, list.as_mut_ptr()) };
+    for &hkl in list.iter().take(usize::try_from(n).unwrap_or(0)) {
+        if hkl != active {
+            out.push(chars(hkl));
+        }
+    }
+    out
+}
+
 pub(crate) fn physical_memory() -> Option<u64> {
     use windows_sys::Win32::System::ProcessStatus::{
         K32GetPerformanceInfo, PERFORMANCE_INFORMATION,

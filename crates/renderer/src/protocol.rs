@@ -746,6 +746,11 @@ pub enum PageRequest {
     },
     /// `window.print()`.
     Print,
+    /// The OS keyboard layout (`navigator.keyboard.getLayoutMap()`; the
+    /// renderer checked the `keyboard-map` permissions policy).
+    KeyboardLayout,
+    /// The battery status (`navigator.getBattery()`).
+    Battery,
     /// Show a notification.
     Notification {
         /// The requesting origin.
@@ -768,6 +773,38 @@ pub enum PageReply {
     Fullscreen(bool),
     /// Done (printing).
     Done,
+    /// The keyboard layout: `KeyboardEvent.code` → the key's character
+    /// (see [`crate::system_info::keyboard_layout`]; at most
+    /// [`MAX_LAYOUT_KEYS`] entries, empty: unavailable).
+    KeyboardLayout(Vec<(String, String)>),
+    /// The battery status.
+    Battery(BatteryInfo),
+}
+
+/// Most entries of a [`PageReply::KeyboardLayout`].
+pub const MAX_LAYOUT_KEYS: usize = rustomium_bindings::browser::MAX_LAYOUT_KEYS;
+
+/// The battery status (see [`crate::system_info::battery`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BatteryInfo {
+    /// Charging (or on AC power).
+    pub charging: bool,
+    /// Seconds until fully charged (`None`: unknown).
+    pub charging_time: Option<u32>,
+    /// Seconds until empty (`None`: unknown or charging).
+    pub discharging_time: Option<u32>,
+    /// The charge level in percent (0–100).
+    pub level_percent: u8,
+}
+
+impl BatteryInfo {
+    /// A desktop's without a battery: charging, full.
+    pub const NO_BATTERY: BatteryInfo = BatteryInfo {
+        charging: true,
+        charging_time: Some(0),
+        discharging_time: None,
+        level_percent: 100,
+    };
 }
 
 /// One decision of the permission store.
@@ -1507,7 +1544,10 @@ impl Validate for FromRenderer {
                     PageRequest::Permission { name, origin } => {
                         name.len() <= 64 && origin.len() <= 2048
                     }
-                    PageRequest::Fullscreen { .. } | PageRequest::Print => true,
+                    PageRequest::Fullscreen { .. }
+                    | PageRequest::Print
+                    | PageRequest::KeyboardLayout
+                    | PageRequest::Battery => true,
                     PageRequest::Notification {
                         origin,
                         title,
@@ -1696,6 +1736,18 @@ impl Validate for ToRenderer {
                 ..
             }
             | ToRenderer::DropFiles { files, .. } => check_files(files),
+            ToRenderer::PageReply {
+                reply: PageReply::KeyboardLayout(keys),
+                ..
+            } if keys.len() > MAX_LAYOUT_KEYS
+                || keys.iter().any(|(c, k)| c.len() > 32 || k.len() > 32) =>
+            {
+                Err(ValidationError::new("keyboard layout too large"))
+            }
+            ToRenderer::PageReply {
+                reply: PageReply::Battery(b),
+                ..
+            } if b.level_percent > 100 => Err(ValidationError::new("battery level above 100%")),
             ToRenderer::Permissions(list) if list.len() > 10_000 => {
                 Err(ValidationError::new("too many permissions"))
             }
@@ -1750,6 +1802,22 @@ b"
     #[test]
     fn validation() {
         assert!(FromRenderer::Title("x".repeat(5000)).validate().is_err());
+        let layout = |n: usize, key: &str| ToRenderer::PageReply {
+            id: 1,
+            reply: PageReply::KeyboardLayout(vec![("KeyQ".into(), key.into()); n]),
+        };
+        assert!(layout(48, "q").validate().is_ok());
+        assert!(layout(MAX_LAYOUT_KEYS + 1, "q").validate().is_err());
+        assert!(layout(1, &"q".repeat(33)).validate().is_err());
+        let battery = |level_percent| ToRenderer::PageReply {
+            id: 1,
+            reply: PageReply::Battery(BatteryInfo {
+                level_percent,
+                ..BatteryInfo::NO_BATTERY
+            }),
+        };
+        assert!(battery(100).validate().is_ok());
+        assert!(battery(101).validate().is_err());
         let icon = |width, height, len| {
             FromRenderer::Favicon(FaviconImage {
                 width,

@@ -139,6 +139,12 @@ impl Headless {
                             PageRequest::Print | PageRequest::Notification { .. } => {
                                 PageReply::Done
                             }
+                            PageRequest::KeyboardLayout => PageReply::KeyboardLayout(
+                                rustomium_renderer::system_info::keyboard_layout(),
+                            ),
+                            PageRequest::Battery => {
+                                PageReply::Battery(rustomium_renderer::system_info::battery())
+                            }
                         };
                         tab.page_reply(id, reply);
                     }

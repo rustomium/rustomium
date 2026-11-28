@@ -699,7 +699,7 @@ pub fn is_secure_context(vm: &Vm, realm: oxide_js::vm::RealmId) -> bool {
 }
 
 /// Removes the `[SecureContext]` members (`crypto.subtle`, `SubtleCrypto`,
-/// `CryptoKey`) from `realm`'s global if its window is not a secure
+/// `CryptoKey`, `navigator.keyboard`, `navigator.getBattery()`) from `realm`'s global if its window is not a secure
 /// context. Called once the window's document URL is known.
 pub fn apply_secure_context(vm: &mut Vm, realm: oxide_js::vm::RealmId) {
     if is_secure_context(vm, realm) {
@@ -708,15 +708,28 @@ pub fn apply_secure_context(vm: &mut Vm, realm: oxide_js::vm::RealmId) {
     let Some(global) = vm.realms.get(realm as usize).map(|r| r.global) else {
         return;
     };
-    for name in ["SubtleCrypto", "CryptoKey"] {
+    for name in [
+        "SubtleCrypto",
+        "CryptoKey",
+        "Keyboard",
+        "KeyboardLayoutMap",
+        "BatteryManager",
+    ] {
         let _ = vm.delete(global, &PropertyKey::from_static(name));
     }
-    let crypto = vm.get_v(&Value::Object(global), &PropertyKey::from_static("Crypto"));
-    if let Ok(Value::Object(c)) = crypto
-        && let Ok(Value::Object(proto)) =
-            vm.get_v(&Value::Object(c), &PropertyKey::from_static("prototype"))
-    {
-        let _ = vm.delete(proto, &PropertyKey::from_static("subtle"));
+    for (interface, members) in [
+        ("Crypto", &["subtle"][..]),
+        ("Navigator", &["keyboard", "getBattery"][..]),
+    ] {
+        let class = vm.get_v(&Value::Object(global), &PropertyKey::from_static(interface));
+        if let Ok(Value::Object(c)) = class
+            && let Ok(Value::Object(proto)) =
+                vm.get_v(&Value::Object(c), &PropertyKey::from_static("prototype"))
+        {
+            for &m in members {
+                let _ = vm.delete(proto, &PropertyKey::from_static(m));
+            }
+        }
     }
 }
 

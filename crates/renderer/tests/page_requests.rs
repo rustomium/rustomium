@@ -2,7 +2,9 @@
 //! local HTTP server: the file chooser of `<input type=file>` (`files`,
 //! `change`, multipart form submission and `FormData` uploads, dropped
 //! files), permissions and notifications, the popup blocker, the
-//! Fullscreen API, `window.print()` and HTTP authentication challenges.
+//! Fullscreen API, `window.print()`, HTTP authentication challenges, and
+//! the OS state the browser supplies: the keyboard layout map
+//! (`navigator.keyboard`) and the battery status (`navigator.getBattery()`).
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -12,7 +14,9 @@ use std::time::{Duration, Instant};
 
 use rustomium_ipc::{ThreadLauncher, Transport};
 use rustomium_net::{NetClient, NetConfig};
-use rustomium_renderer::protocol::{ChosenFile, PageReply, PageRequest, PermissionEntry};
+use rustomium_renderer::protocol::{
+    BatteryInfo, ChosenFile, PageReply, PageRequest, PermissionEntry,
+};
 use rustomium_renderer::{
     ClickModifiers, FromRenderer, LoadState, MouseButton, NavigationId, RendererHandle,
     RendererOptions, ToRenderer, Viewport, spawn_renderer,
@@ -112,6 +116,33 @@ print();\
 log.push('returned');\
 </script>";
 
+// The top-level document, a same-origin frame and two frames of
+// another origin (`localhost`), one with `allow="keyboard-map"`: each
+// reports its layout map, `lock()` and battery to the top.
+const KEYBOARD: &str = "<!doctype html><title>kb</title><script>\
+const got = {};const report = () => {\
+  if (Object.keys(got).length === 4) document.title = 'kb:' + ['top', 'same', 'cross', 'allowed'].map((k) => k + '=' + got[k]).join(' ');};addEventListener('message', (e) => {\
+  const f = ['same', 'cross', 'allowed'].find((id) => document.getElementById(id).contentWindow === e.source);\
+  got[f] = e.data; report();});const probe = async () => {\
+  const out = [];\
+  try { const m = await navigator.keyboard.getLayoutMap(); out.push(m.size + ':' + m.get('KeyQ') + ':' + [...m.keys()].join(',')); } catch (e) { out.push(e.name); }\
+  try { await navigator.keyboard.lock(['KeyW']); out.push('locked'); } catch (e) { out.push(e.name); }\
+  const b = await navigator.getBattery();\
+  out.push([b.charging, b.chargingTime, b.dischargingTime, b.level].join('/'));\
+  return out.join(';');};probe().then((r) => { got.top = r; report(); });\
+</script>\
+<iframe id=same src=/kbframe></iframe><iframe id=cross src=http://localhost:PORT/kbframe></iframe><iframe id=allowed allow=keyboard-map src=http://localhost:PORT/kbframe></iframe>";
+
+// The frames run the same probe.
+const KEYBOARD_FRAME: &str = "<!doctype html><script>\
+(async () => {\
+  const out = [];\
+  try { const m = await navigator.keyboard.getLayoutMap(); out.push(m.size + ':' + m.get('KeyQ') + ':' + [...m.keys()].join(',')); } catch (e) { out.push(e.name); }\
+  try { await navigator.keyboard.lock(['KeyW']); out.push('locked'); } catch (e) { out.push(e.name); }\
+  const b = await navigator.getBattery();\
+  out.push([b.charging, b.chargingTime, b.dischargingTime, b.level].join('/'));\
+  parent.postMessage(out.join(';'), '*');})();</script>";
+
 /// Requests per path (with bodies).
 type Hits = Arc<Mutex<HashMap<String, Vec<Vec<u8>>>>>;
 
@@ -146,6 +177,7 @@ fn read_request(s: &mut std::net::TcpStream) -> Vec<u8> {
 fn server() -> (String, Hits) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
+    let port = addr.port();
     let hits: Hits = Arc::default();
     let h = hits.clone();
     std::thread::spawn(move || {
@@ -176,6 +208,18 @@ fn server() -> (String, Hits) {
                     "/popup" => ("200 OK", "text/html", "", POPUP.as_bytes().to_vec()),
                     "/fullscreen" => ("200 OK", "text/html", "", FULLSCREEN.as_bytes().to_vec()),
                     "/print" => ("200 OK", "text/html", "", PRINT.as_bytes().to_vec()),
+                    "/keyboard" => (
+                        "200 OK",
+                        "text/html",
+                        "",
+                        KEYBOARD.replace("PORT", &port.to_string()).into_bytes(),
+                    ),
+                    "/kbframe" => (
+                        "200 OK",
+                        "text/html",
+                        "",
+                        KEYBOARD_FRAME.as_bytes().to_vec(),
+                    ),
                     "/submit" => (
                         "200 OK",
                         "text/html",
@@ -593,5 +637,70 @@ fn http_auth_challenges_of_navigations_are_reported() {
                 if url.ends_with("/secret") && challenge == "Basic realm=\"Members\"")),
         "{msgs:?}"
     );
+    r.shutdown();
+}
+
+/// `navigator.keyboard.getLayoutMap()` and `navigator.getBattery()` get the
+/// OS state from the browser (mocked here: an AZERTY-like layout and a
+/// discharging laptop). Cross-origin frames get a SecurityError for the
+/// layout map unless their frame allows `keyboard-map`, and `lock()` only
+/// works in the top-level document; the battery is not policy-controlled
+/// (as in Chrome).
+#[test]
+fn keyboard_layout_and_battery_come_from_the_browser() {
+    let (base, _hits) = server();
+    let r = renderer(net());
+    r.send(ToRenderer::Resize(VIEWPORT));
+    r.send(ToRenderer::Navigate {
+        id: NavigationId(1),
+        url: format!("{base}/keyboard"),
+    });
+    let layout = vec![
+        ("KeyQ".to_owned(), "a".to_owned()),
+        ("KeyW".to_owned(), "z".to_owned()),
+        ("Semicolon".to_owned(), "m".to_owned()),
+    ];
+    let battery = BatteryInfo {
+        charging: false,
+        charging_time: None,
+        discharging_time: Some(5400),
+        level_percent: 42,
+    };
+    let (mut layouts, mut batteries) = (0, 0);
+    let msgs = wait_for(&r, |m| match m {
+        FromRenderer::PageRequest { id, request, .. } => {
+            let reply = match request {
+                PageRequest::KeyboardLayout => {
+                    layouts += 1;
+                    PageReply::KeyboardLayout(layout.clone())
+                }
+                PageRequest::Battery => {
+                    batteries += 1;
+                    PageReply::Battery(battery)
+                }
+                other => panic!("unexpected request {other:?}"),
+            };
+            r.send(ToRenderer::PageReply { id: *id, reply });
+            false
+        }
+        FromRenderer::Title(t) => t.starts_with("kb:"),
+        _ => false,
+    });
+    let FromRenderer::Title(title) = msgs.last().unwrap() else {
+        unreachable!()
+    };
+    let map = "3:a:KeyQ,KeyW,Semicolon";
+    let bat = "false/Infinity/5400/0.42";
+    assert_eq!(
+        title,
+        &format!(
+            "kb:top={map};locked;{bat} same={map};InvalidStateError;{bat} \
+             cross=SecurityError;InvalidStateError;{bat} allowed={map};InvalidStateError;{bat}"
+        )
+    );
+    // The top-level document, the same-origin frame and the allowed one
+    // asked for the layout; each document for the battery.
+    assert_eq!(layouts, 3);
+    assert_eq!(batteries, 4);
     r.shutdown();
 }
