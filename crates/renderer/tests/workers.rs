@@ -10,12 +10,12 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustomium_ipc::{ThreadLauncher, Transport};
 use rustomium_net::{NetClient, NetConfig, SiteLock};
 use rustomium_renderer::{
-    NavigationId, RendererHandle, RendererOptions, Viewport, load_blocking,
+    FromRenderer, NavigationId, RendererHandle, RendererOptions, Viewport, load_blocking,
     spawn_site_renderer_with_storage,
 };
 use rustomium_storage::{Config, StorageHandle};
@@ -95,11 +95,24 @@ fn renderer(storage: &StorageHandle, url: &str) -> (RendererHandle, NetClient) {
     .expect("renderer")
 }
 
-fn title_of(storage: &StorageHandle, url: &str) -> String {
+/// The title of `url` once it is `want` (or what it is after a minute):
+/// the workers may answer after the load is reported complete (a second
+/// after the load event, see `Document::is_complete`).
+fn title_of(storage: &StorageHandle, url: &str, want: &str) -> String {
     let (r, _net) = renderer(storage, url);
     let out = load_blocking(&r, NavigationId(1), url, VIEWPORT, Duration::from_secs(60));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut title = out.title;
+    while title != want {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match r.recv_timeout(left) {
+            Ok(Some(FromRenderer::Title(t))) => title = t,
+            Ok(Some(_)) if !left.is_zero() => {}
+            _ => break,
+        }
+    }
     r.shutdown();
-    out.title
+    title
 }
 
 fn temp_profile(name: &str) -> PathBuf {
@@ -139,7 +152,10 @@ fn workers_use_the_renderer_network_and_storage() {
     let dir = temp_profile("worker");
     let storage = StorageHandle::launch_in_process(Config::new(Some(dir.join("Site Storage"))))
         .expect("storage");
-    assert_eq!(title_of(&storage, &url), "worker fetched 42");
+    assert_eq!(
+        title_of(&storage, &url, "worker fetched 42"),
+        "worker fetched 42"
+    );
     storage.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -178,14 +194,12 @@ fn pwa_reload_works_offline_after_the_service_worker_cached_the_shell() {
     let dir = temp_profile("pwa");
     let storage = StorageHandle::launch_in_process(Config::new(Some(dir.join("Site Storage"))))
         .expect("storage");
-    assert_eq!(title_of(&storage, &url), "installed 2");
+    assert_eq!(title_of(&storage, &url, "installed 2"), "installed 2");
     // The server goes down; a new renderer (as after a browser restart)
     // loads the page from the service worker's cache.
     online.store(false, Ordering::Release);
-    assert_eq!(
-        title_of(&storage, &url),
-        "offline shell from the service worker"
-    );
+    let offline = "offline shell from the service worker";
+    assert_eq!(title_of(&storage, &url, offline), offline);
     storage.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -266,10 +280,8 @@ new Worker('data:text/javascript,' + encodeURIComponent(src)).onmessage = done('
     let dir = temp_profile("object-url");
     let storage = StorageHandle::launch_in_process(Config::new(Some(dir.join("Site Storage"))))
         .expect("storage");
-    assert_eq!(
-        title_of(&storage, &url),
-        format!("blob: {origin} cdn | data: null TypeError")
-    );
+    let want = format!("blob: {origin} cdn | data: null TypeError");
+    assert_eq!(title_of(&storage, &url, &want), want);
     let mut origins = seen.lock().expect("log").clone();
     origins.sort();
     assert_eq!(origins, vec![origin, "null".to_owned()]);

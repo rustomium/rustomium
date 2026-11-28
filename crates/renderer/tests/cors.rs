@@ -7,11 +7,14 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustomium_ipc::{ThreadLauncher, Transport};
 use rustomium_net::{NetClient, NetConfig};
-use rustomium_renderer::{NavigationId, RendererOptions, Viewport, load_blocking, spawn_renderer};
+use rustomium_renderer::{
+    FromRenderer, NavigationId, RendererHandle, RendererOptions, Viewport, load_blocking,
+    spawn_renderer,
+};
 
 const PAGE: &str = r#"<!doctype html><title>pending</title><script>
   const api = 'http://localhost:PORT';
@@ -119,6 +122,21 @@ fn handle(mut stream: TcpStream, port: u16, preflights: &AtomicUsize) {
     }
 }
 
+/// `title`, or the first title after it for which `done` holds (a minute
+/// at most).
+fn title_once(r: &RendererHandle, mut title: String, done: impl Fn(&str) -> bool) -> String {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !done(&title) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match r.recv_timeout(left) {
+            Ok(Some(FromRenderer::Title(t))) => title = t,
+            Ok(Some(_)) if !left.is_zero() => {}
+            _ => break,
+        }
+    }
+    title
+}
+
 #[test]
 fn fetch_and_xhr_use_cors_preflights_enforced_by_the_network_service() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
@@ -158,7 +176,10 @@ fn fetch_and_xhr_use_cors_preflights_enforced_by_the_network_service() {
         Duration::from_secs(60),
     );
     assert!(out.complete);
-    let mut results: Vec<&str> = out.title.split(" | ").collect();
+    // The results may come after the load is reported complete (a second
+    // after the load event, see `Document::is_complete`).
+    let title = title_once(&r, out.title, |t| t != "pending");
+    let mut results: Vec<&str> = title.split(" | ").collect();
     results.sort_unstable();
     assert_eq!(
         results,
@@ -168,8 +189,7 @@ fn fetch_and_xhr_use_cors_preflights_enforced_by_the_network_service() {
             "put 200 cors done null",
             "xhr blocked",
         ],
-        "{}",
-        out.title
+        "{title}"
     );
     assert_eq!(preflights.load(Ordering::SeqCst), 2);
     let _ = r.shutdown();
