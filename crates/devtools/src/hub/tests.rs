@@ -543,13 +543,23 @@ fn network_domain() {
             request: "7.1".into(),
         },
     );
-    c.pump(&mut hub, &mut host, Duration::from_millis(100));
-    for m in [
+    // Until all four arrived (a loaded machine may take longer than a
+    // fixed pump).
+    let wanted = [
         "Network.requestWillBeSent",
         "Network.responseReceived",
         "Network.dataReceived",
         "Network.loadingFinished",
-    ] {
+    ];
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline
+        && !wanted
+            .iter()
+            .all(|m| c.events.iter().any(|e| e["method"] == *m))
+    {
+        c.pump(&mut hub, &mut host, Duration::from_millis(50));
+    }
+    for m in wanted {
         assert!(c.take_event(m).is_some(), "{m}");
     }
     let r = c.call(
