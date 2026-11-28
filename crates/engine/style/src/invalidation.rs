@@ -1,0 +1,1115 @@
+//! Invalidation sets (as Blink's `RuleFeatureSet` / `InvalidationSet`):
+//! what a change of a class, ID or attribute of an element must restyle
+//! besides the element itself.
+//!
+//! For every class, ID and attribute name that a selector mentions in a
+//! compound other than its subject (a *reference*: `.zone` in
+//! `.zone .ad`), [`InvalidationMap`] records an [`Invalidation`]:
+//!
+//! - **descendants**: the features of the subjects below the changed
+//!   element (`.zone .ad`: descendants with class `ad`), or the whole
+//!   subtree when a subject has none (`.zone *`, `.zone > :hover`);
+//! - **siblings**: how far after the changed element (`+`: 1, `+ * +`: 2,
+//!   `~`: any) and the features of the subjects there (`.a + .b`);
+//! - **sibling descendants**: the same for subjects in the subtrees of
+//!   those siblings (`.a ~ div .b`).
+//!
+//! The features of a subject are its most selective simple selector (an
+//! ID, a class, an attribute name, its type; or those of all the
+//! alternatives of an `:is()` / `:where()`): an element must have it to
+//! match, so testing an element for it is a cheap, safe filter. `:is()`,
+//! `:where()` and `:not()` arguments are flattened, their compounds
+//! related to the outer subject through the compound they are in.
+//! `:has()` compounds are features too (keyed by the compound): when the
+//! `:has()` invalidation finds that one changed for an element, its
+//! invalidation applies like a class change. `:nth-*(… of S)` features
+//! restyle all the siblings and the descendants (positions they count
+//! change); `:lang()` / `:dir()` read the ancestors' attributes. Shadow
+//! tree references (`:host()`, `:host-context()`, `::slotted()`) restyle
+//! everything they can reach (incremental restyles take no shortcut with
+//! shadow trees anyway).
+//!
+//! Each styled element keeps its [`Tokens`]: hashes of its classes, ID
+//! and attribute values whose names are features. A change of the element
+//! compares them with its current ones; the features of the tokens that
+//! differ give the invalidations to apply.
+
+use std::hash::{Hash, Hasher};
+
+use rustomium_dom::ElementData;
+
+use crate::fxhash::{FxHashMap, FxHashSet, FxHasher};
+use crate::selectors::{AttrSelector, Combinator, Component, Selector};
+
+/// What subjects an invalidation reaches: elements with one of these
+/// features (ASCII-lowercased), or any element.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub(crate) struct FeatureSet {
+    /// Any element.
+    pub(crate) whole: bool,
+    ids: FxHashSet<Box<str>>,
+    classes: FxHashSet<Box<str>>,
+    attrs: FxHashSet<Box<str>>,
+    tags: FxHashSet<Box<str>>,
+}
+
+/// The most selective simple selector of a subject compound.
+#[derive(Debug, Clone, PartialEq)]
+enum Feature {
+    Id(Box<str>),
+    Class(Box<str>),
+    Attr(Box<str>),
+    Tag(Box<str>),
+}
+
+fn lower(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.bytes().any(|b| b.is_ascii_uppercase()) {
+        std::borrow::Cow::Owned(s.to_ascii_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(s)
+    }
+}
+
+impl FeatureSet {
+    /// Whether nothing is reached.
+    pub(crate) fn is_empty(&self) -> bool {
+        !self.whole
+            && self.ids.is_empty()
+            && self.classes.is_empty()
+            && self.attrs.is_empty()
+            && self.tags.is_empty()
+    }
+
+    /// Adds the subjects with one of `features` (`None`: any element).
+    fn add(&mut self, features: Option<&[Feature]>) {
+        let Some(features) = features else {
+            self.whole = true;
+            return;
+        };
+        for f in features {
+            let _ = match f {
+                Feature::Id(s) => self.ids.insert(s.clone()),
+                Feature::Class(s) => self.classes.insert(s.clone()),
+                Feature::Attr(s) => self.attrs.insert(s.clone()),
+                Feature::Tag(s) => self.tags.insert(s.clone()),
+            };
+        }
+    }
+
+    fn union(&mut self, o: &FeatureSet) {
+        self.whole |= o.whole;
+        if self.whole {
+            return;
+        }
+        for (a, b) in [
+            (&mut self.ids, &o.ids),
+            (&mut self.classes, &o.classes),
+            (&mut self.attrs, &o.attrs),
+            (&mut self.tags, &o.tags),
+        ] {
+            a.extend(b.iter().cloned());
+        }
+    }
+
+    /// Whether `e` may be one of the subjects (compared ASCII
+    /// case-insensitively, which only widens the set).
+    pub(crate) fn may_match(&self, e: &ElementData) -> bool {
+        if self.whole {
+            return true;
+        }
+        if !self.tags.is_empty() && self.tags.contains(&*lower(&e.local_name)) {
+            return true;
+        }
+        for a in &e.attributes {
+            if !self.attrs.is_empty() && self.attrs.contains(&*lower(&a.local_name)) {
+                return true;
+            }
+            if a.namespace.is_some() {
+                continue;
+            }
+            match &*a.local_name {
+                "class" if !self.classes.is_empty() => {
+                    if a.value
+                        .split_ascii_whitespace()
+                        .any(|c| self.classes.contains(&*lower(c)))
+                    {
+                        return true;
+                    }
+                }
+                "id" if !self.ids.is_empty() && self.ids.contains(&*lower(&a.value)) => {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    #[cfg(test)]
+    fn stamp(&self, h: &mut FxHasher) {
+        self.whole.hash(h);
+        for set in [&self.ids, &self.classes, &self.attrs, &self.tags] {
+            let mut v: Vec<&str> = set.iter().map(|s| &**s).collect();
+            v.sort_unstable();
+            v.hash(h);
+        }
+    }
+}
+
+/// What a change of one feature of an element restyles besides the
+/// element itself.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub(crate) struct Invalidation {
+    /// Its descendants with these features.
+    pub(crate) descendants: FeatureSet,
+    /// Its later element siblings with these features, up to
+    /// `sibling_reach` elements after it (`u32::MAX`: all).
+    pub(crate) siblings: FeatureSet,
+    pub(crate) sibling_reach: u32,
+    /// The descendants with these features of its later element siblings
+    /// up to `sibling_descendants_reach` after it.
+    pub(crate) sibling_descendants: FeatureSet,
+    pub(crate) sibling_descendants_reach: u32,
+    /// The feature is in a compound of S other than its rightmost one in
+    /// `:nth-*(… of S)`: all the element's siblings (with their subtrees)
+    /// are restyled.
+    pub(crate) nth_of: bool,
+    /// The feature is in the rightmost compound of S in `:nth-*(… of S)`:
+    /// what the positions its siblings count reach.
+    pub(crate) nth: Option<Box<NthInvalidation>>,
+}
+
+/// What a change of a feature of S in `:nth-*(… of S)` restyles: a change
+/// of whether an element matches S changes the positions its siblings
+/// count among those matching S.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub(crate) struct NthInvalidation {
+    /// The siblings (the element included) that may match the compound
+    /// holding `:nth-*()`.
+    pub(crate) siblings: FeatureSet,
+    /// That compound is a subject: those siblings are restyled.
+    pub(crate) subjects: bool,
+    /// What a change of whether they match it restyles besides them.
+    pub(crate) then: Invalidation,
+}
+
+impl NthInvalidation {
+    fn union(&mut self, o: &NthInvalidation) {
+        self.siblings.union(&o.siblings);
+        self.subjects |= o.subjects;
+        self.then.union(&o.then);
+    }
+}
+
+impl Invalidation {
+    /// Adds what `o` restyles.
+    pub(crate) fn union(&mut self, o: &Invalidation) {
+        self.descendants.union(&o.descendants);
+        self.siblings.union(&o.siblings);
+        self.sibling_reach = self.sibling_reach.max(o.sibling_reach);
+        self.sibling_descendants.union(&o.sibling_descendants);
+        self.sibling_descendants_reach = self
+            .sibling_descendants_reach
+            .max(o.sibling_descendants_reach);
+        self.nth_of |= o.nth_of;
+        match (&mut self.nth, &o.nth) {
+            (Some(a), Some(b)) => a.union(b),
+            (a @ None, Some(b)) => *a = Some(b.clone()),
+            _ => {}
+        }
+    }
+
+    /// Restyles everything a change can reach (shadow references).
+    fn everything(&mut self) {
+        self.descendants.whole = true;
+        self.siblings.whole = true;
+        self.sibling_reach = u32::MAX;
+        self.sibling_descendants.whole = true;
+        self.sibling_descendants_reach = u32::MAX;
+    }
+
+    fn add(&mut self, rel: Rel, subject: Option<&[Feature]>) {
+        match rel {
+            Rel::Subject => {}
+            Rel::Descendant => self.descendants.add(subject),
+            Rel::Sibling(d) => {
+                self.siblings.add(subject);
+                self.sibling_reach = self.sibling_reach.max(d);
+            }
+            Rel::SiblingDescendant(d) => {
+                self.sibling_descendants.add(subject);
+                self.sibling_descendants_reach = self.sibling_descendants_reach.max(d);
+            }
+            Rel::Everything => self.everything(),
+        }
+    }
+
+    #[cfg(test)]
+    fn stamp(&self, h: &mut FxHasher) {
+        self.descendants.stamp(h);
+        self.siblings.stamp(h);
+        self.sibling_descendants.stamp(h);
+        (
+            self.sibling_reach,
+            self.sibling_descendants_reach,
+            self.nth_of,
+        )
+            .hash(h);
+        if let Some(n) = &self.nth {
+            n.siblings.stamp(h);
+            n.subjects.hash(h);
+            n.then.stamp(h);
+        }
+    }
+}
+
+/// Where the element a compound is matched against is, relative to the
+/// subject of the rule.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Rel {
+    /// The subject itself.
+    Subject,
+    /// An ancestor of the subject.
+    Descendant,
+    /// An earlier sibling, at most this many elements before (`u32::MAX`:
+    /// any).
+    Sibling(u32),
+    /// An earlier sibling (at most this far) of an ancestor of the
+    /// subject.
+    SiblingDescendant(u32),
+    /// Unknown (shadow tree references).
+    Everything,
+}
+
+impl Rel {
+    /// The relation of a compound related by `self` to an element that is
+    /// related by `outer` to the subject.
+    fn then(self, outer: Rel) -> Rel {
+        match (self, outer) {
+            (Rel::Everything, _) | (_, Rel::Everything) => Rel::Everything,
+            (Rel::Subject, o) => o,
+            // The subject is a descendant of the element or a sibling of
+            // one of its descendants: a descendant either way.
+            (Rel::Descendant, _) => Rel::Descendant,
+            (Rel::Sibling(a), Rel::Subject) => Rel::Sibling(a),
+            (Rel::Sibling(a), Rel::Sibling(b)) => Rel::Sibling(a.saturating_add(b)),
+            (Rel::Sibling(a), Rel::SiblingDescendant(b)) => {
+                Rel::SiblingDescendant(a.saturating_add(b))
+            }
+            (Rel::Sibling(a), Rel::Descendant) => Rel::SiblingDescendant(a),
+            (Rel::SiblingDescendant(a), _) => Rel::SiblingDescendant(a),
+        }
+    }
+}
+
+/// The feature key of a class, ID or attribute name (`kind`: `.`, `#`,
+/// `@`), lowercased.
+fn key(kind: u8, name: &str) -> u64 {
+    let mut h = FxHasher::default();
+    (kind, &*lower(name)).hash(&mut h);
+    h.finish()
+}
+
+/// The token of a class, ID or attribute value as written.
+fn token(kind: u8, name: &str, value: &str) -> u64 {
+    let mut h = FxHasher::default();
+    (kind, name, value, 0xa5u8).hash(&mut h);
+    h.finish()
+}
+
+/// The token of an attribute by the attribute selectors it matches.
+fn token_mask(name: &str, mask: u64) -> u64 {
+    let mut h = FxHasher::default();
+    (b'@', &*lower(name), mask, 0x5au8).hash(&mut h);
+    h.finish()
+}
+
+/// Most attribute selectors of one attribute name told apart in tokens
+/// (beyond, its value is the token).
+const MAX_ATTR_SELECTORS: usize = 63;
+
+/// An element's tokens among the features: (feature key, token), sorted
+/// by token.
+pub(crate) type Tokens = Box<[(u64, u64)]>;
+
+/// The invalidations of all selectors of a set of rule maps.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct InvalidationMap {
+    /// By feature key (see [`key`]).
+    by_key: FxHashMap<u64, Invalidation>,
+    /// Some attribute name is a feature.
+    any_attr: bool,
+    /// Some class is a feature.
+    any_class: bool,
+    /// Some ID is a feature.
+    any_id: bool,
+    /// The invalidations of the `:has()` compounds, by their components.
+    has: FxHashMap<String, Invalidation>,
+    /// The features by key (traces).
+    names: FxHashMap<u64, Box<str>>,
+    /// What a change of the position of an element among its siblings
+    /// restyles besides it (`:nth-*()`, `:first-child`, ... in references:
+    /// `li:last-child > a`).
+    pub(crate) positional: Invalidation,
+    /// The attribute selectors of each attribute feature: its token says
+    /// which of them an element matches (a value change that changes none
+    /// changes nothing), unless it is in `by_value`.
+    attr_selectors: FxHashMap<u64, Vec<AttrSelector>>,
+    /// Attribute features whose value is read otherwise (`:lang()`,
+    /// `:dir()`, `:target`, `:any-link`): their value is the token.
+    by_value: FxHashSet<u64>,
+    /// Identifies the feature keys (tokens computed with other keys are
+    /// not comparable); 0 until [`InvalidationMap::finish`].
+    pub(crate) stamp: u64,
+}
+
+impl InvalidationMap {
+    /// Records the invalidations of a rule's selector.
+    pub(crate) fn scan(&mut self, selector: &Selector) {
+        let subject = subject_features(selector.rightmost_compound());
+        self.scan_in(selector, Rel::Subject, subject.as_deref());
+    }
+
+    /// Computes the stamp once every selector was scanned.
+    pub(crate) fn finish(&mut self) {
+        let mut keys: Vec<u64> = self.by_key.keys().copied().collect();
+        keys.sort_unstable();
+        let mut h = FxHasher::default();
+        keys.hash(&mut h);
+        // (Attribute tokens depend on these.)
+        for k in &keys {
+            if self.by_value.contains(k) {
+                k.hash(&mut h);
+            }
+            if let Some(list) = self.attr_selectors.get(k) {
+                format!("{list:?}").hash(&mut h);
+            }
+        }
+        self.stamp = h.finish() | 1;
+    }
+
+    /// Records attribute selector `a` (see `attr_selectors`).
+    fn attr_selector(&mut self, a: &AttrSelector) {
+        let list = self
+            .attr_selectors
+            .entry(key(b'@', &a.lower_name))
+            .or_default();
+        if list.len() <= MAX_ATTR_SELECTORS && !list.contains(a) {
+            list.push(a.clone());
+        }
+    }
+
+    /// Records that the value of attribute `name` is read (see
+    /// `by_value`).
+    fn value_attr(&mut self, name: &str) {
+        self.by_value.insert(key(b'@', name));
+    }
+
+    /// A summary (traces).
+    pub(crate) fn describe(&self) -> String {
+        let count =
+            |f: &dyn Fn(&Invalidation) -> bool| self.by_key.values().filter(|i| f(i)).count();
+        format!(
+            "{} features ({} descendants, {} whole subtree, {} siblings, {} :nth-of), {} :has() compounds",
+            self.by_key.len(),
+            count(&|i| !i.descendants.is_empty()),
+            count(&|i| i.descendants.whole),
+            count(&|i| !i.siblings.is_empty() || !i.sibling_descendants.is_empty()),
+            count(&|i| i.nth_of),
+            self.has.len(),
+        )
+    }
+
+    /// A stamp of the whole map (tests).
+    #[cfg(test)]
+    pub(crate) fn content_stamp(&self) -> u64 {
+        let mut v: Vec<(&u64, &Invalidation)> = self.by_key.iter().collect();
+        v.sort_by_key(|a| *a.0);
+        let mut h = FxHasher::default();
+        for (k, i) in v {
+            k.hash(&mut h);
+            i.stamp(&mut h);
+        }
+        h.finish()
+    }
+
+    fn entry(&mut self, kind: u8, name: &str) -> &mut Invalidation {
+        match kind {
+            b'.' => self.any_class = true,
+            b'#' => self.any_id = true,
+            _ => self.any_attr = true,
+        }
+        let k = key(kind, name);
+        self.names
+            .entry(k)
+            .or_insert_with(|| format!("{}{}", kind as char, lower(name)).into());
+        self.by_key.entry(k).or_default()
+    }
+
+    fn feature(&mut self, kind: u8, name: &str, rel: Rel, subject: Option<&[Feature]>) {
+        if rel == Rel::Subject {
+            return;
+        }
+        self.entry(kind, name).add(rel, subject);
+    }
+
+    fn scan_in(&mut self, selector: &Selector, outer: Rel, subject: Option<&[Feature]>) {
+        // Components run right to left: compounds separated by the
+        // combinators between them, the rightmost first.
+        let mut compounds: Vec<&[Component]> = Vec::new();
+        let mut combinators: Vec<Combinator> = Vec::new();
+        for part in selector
+            .components
+            .split_inclusive(|c| matches!(c, Component::Combinator(_)))
+        {
+            match part.split_last() {
+                Some((Component::Combinator(c), rest)) => {
+                    compounds.push(rest);
+                    combinators.push(*c);
+                }
+                _ => compounds.push(part),
+            }
+        }
+        for (j, compound) in compounds.iter().enumerate() {
+            // How the compound's element relates to the rightmost one's:
+            // through sibling combinators up to the first descendant or
+            // child combinator.
+            let mut distance = 0u32;
+            let mut rel = None;
+            for &c in combinators[..j].iter().rev() {
+                match c {
+                    Combinator::NextSibling => distance = distance.saturating_add(1),
+                    Combinator::LaterSibling => distance = u32::MAX,
+                    Combinator::Descendant | Combinator::Child => {
+                        rel = Some(if distance == 0 {
+                            Rel::Descendant
+                        } else {
+                            Rel::SiblingDescendant(distance)
+                        });
+                        break;
+                    }
+                    Combinator::Slot => {
+                        rel = Some(Rel::Everything);
+                        break;
+                    }
+                }
+            }
+            let rel = match rel {
+                Some(r) => r,
+                None if j == 0 => Rel::Subject,
+                None => Rel::Sibling(distance),
+            }
+            .then(outer);
+            for c in *compound {
+                self.simple(c, compound, rel, subject);
+            }
+        }
+    }
+
+    fn simple(
+        &mut self,
+        c: &Component,
+        compound: &[Component],
+        rel: Rel,
+        subject: Option<&[Feature]>,
+    ) {
+        match c {
+            Component::Class(s) => self.feature(b'.', s, rel, subject),
+            Component::Id(s) => self.feature(b'#', s, rel, subject),
+            Component::Attribute(a) => {
+                self.attr_selector(a);
+                self.feature(b'@', &a.lower_name, rel, subject);
+            }
+            Component::AnyLink => {
+                self.value_attr("href");
+                self.feature(b'@', "href", rel, subject);
+            }
+            Component::Target => {
+                for n in ["id", "name"] {
+                    self.value_attr(n);
+                    self.feature(b'@', n, rel, subject);
+                }
+            }
+            // The language and direction come from the nearest ancestor
+            // (or the element) with the attribute.
+            Component::Lang(_) | Component::Dir(_) => {
+                let names: &[&str] = if matches!(c, Component::Lang(_)) {
+                    &["lang", "xml:lang"]
+                } else {
+                    &["dir"]
+                };
+                for n in names {
+                    self.value_attr(n);
+                    self.feature(b'@', n, rel, subject);
+                    self.feature(b'@', n, Rel::Descendant.then(rel), subject);
+                }
+            }
+            Component::Is(list) | Component::Where(list) | Component::Not(list) => {
+                for s in list.iter() {
+                    self.scan_in(s, rel, subject);
+                }
+            }
+            Component::OnlyChild | Component::OnlyOfType => self.positional.add(rel, subject),
+            Component::Nth(n) => {
+                self.positional.add(rel, subject);
+                if let Some(list) = &n.of {
+                    // A change of whether an element matches S changes the
+                    // positions its siblings count: those that may match
+                    // this compound are invalidated like a change of it.
+                    let mut then = Invalidation::default();
+                    then.add(rel, subject);
+                    let nth = NthInvalidation {
+                        siblings: {
+                            let mut f = FeatureSet::default();
+                            f.add(subject_features(compound).as_deref());
+                            f
+                        },
+                        subjects: rel == Rel::Subject,
+                        then,
+                    };
+                    let mut features = Vec::new();
+                    let mut rest = Vec::new();
+                    for s in list.iter() {
+                        let right = s.rightmost_compound();
+                        for c in right {
+                            match c {
+                                Component::Class(x) => features.push((b'.', x.clone())),
+                                Component::Id(x) => features.push((b'#', x.clone())),
+                                Component::Attribute(a) => {
+                                    self.attr_selector(a);
+                                    features.push((b'@', a.lower_name.clone()));
+                                }
+                                c => self.collect_features(std::slice::from_ref(c), &mut rest),
+                            }
+                        }
+                        // The compounds to the left read other elements
+                        // (and for S with combinators, a change of an
+                        // ancestor changes which of its descendants'
+                        // siblings match).
+                        self.collect_features(&s.components[right.len()..], &mut rest);
+                    }
+                    for (kind, name) in features {
+                        let e = self.entry(kind, &name);
+                        match &mut e.nth {
+                            Some(x) => x.union(&nth),
+                            None => e.nth = Some(Box::new(nth.clone())),
+                        }
+                    }
+                    for (kind, name) in rest {
+                        let e = self.entry(kind, &name);
+                        e.nth_of = true;
+                        e.descendants.whole = true;
+                    }
+                }
+            }
+            Component::Has(_) => {
+                // The `:has()` invalidation tells when the compound's
+                // match changes for an element.
+                if rel != Rel::Subject {
+                    let e = self.has.entry(compound_key(compound)).or_default();
+                    e.add(rel, subject);
+                }
+            }
+            Component::Host(Some(list))
+            | Component::HostContext(list)
+            | Component::Slotted(list) => {
+                for s in list.iter() {
+                    self.scan_in(s, Rel::Everything, subject);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The tokens of `e` among the features.
+    pub(crate) fn tokens(&self, e: &ElementData) -> Tokens {
+        if self.by_key.is_empty() {
+            return Box::default();
+        }
+        let mut out: Vec<(u64, u64)> = Vec::new();
+        for a in &e.attributes {
+            if self.any_attr {
+                let k = key(b'@', &a.local_name);
+                if self.by_key.contains_key(&k) {
+                    let selectors = self
+                        .attr_selectors
+                        .get(&k)
+                        .filter(|l| l.len() <= MAX_ATTR_SELECTORS && !self.by_value.contains(&k));
+                    out.push((
+                        k,
+                        match selectors {
+                            // Which of them it matches (and that it has the
+                            // attribute).
+                            Some(list) => {
+                                let mut mask = 1u64;
+                                for (i, s) in list.iter().enumerate() {
+                                    if crate::matching::attribute_matches(s, e) {
+                                        mask |= 2 << i;
+                                    }
+                                }
+                                token_mask(&a.local_name, mask)
+                            }
+                            None => token(b'@', &a.local_name, &a.value),
+                        },
+                    ));
+                }
+            }
+            if a.namespace.is_some() {
+                continue;
+            }
+            match &*a.local_name {
+                "class" if self.any_class => {
+                    for c in a.value.split_ascii_whitespace() {
+                        let k = key(b'.', c);
+                        if self.by_key.contains_key(&k) {
+                            out.push((k, token(b'.', c, "")));
+                        }
+                    }
+                }
+                "id" if self.any_id => {
+                    let k = key(b'#', &a.value);
+                    if self.by_key.contains_key(&k) {
+                        out.push((k, token(b'#', &a.value, "")));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if out.is_empty() {
+            return Box::default();
+        }
+        out.sort_unstable_by_key(|t| t.1);
+        out.dedup();
+        out.into_boxed_slice()
+    }
+
+    /// The features that differ between tokens `old` and `new`, with what
+    /// each restyles (traces).
+    pub(crate) fn describe_change(&self, old: &[(u64, u64)], new: &[(u64, u64)]) -> String {
+        let mut out = Vec::new();
+        for k in changed_keys(old, new) {
+            let Some(i) = self.by_key.get(&k) else {
+                continue;
+            };
+            let set = |f: &FeatureSet| {
+                if f.whole {
+                    "all".to_owned()
+                } else {
+                    format!(
+                        "{}",
+                        f.ids.len() + f.classes.len() + f.attrs.len() + f.tags.len()
+                    )
+                }
+            };
+            out.push(format!(
+                "{} (descendants {}, siblings {}/{}, sibling descendants {}/{}{})",
+                self.names.get(&k).map_or("?", |n| &**n),
+                set(&i.descendants),
+                set(&i.siblings),
+                i.sibling_reach,
+                set(&i.sibling_descendants),
+                i.sibling_descendants_reach,
+                match (i.nth_of, i.nth.is_some()) {
+                    (true, _) => ", :nth-*(of) all",
+                    (_, true) => ", :nth-*(of)",
+                    _ => "",
+                },
+            ));
+        }
+        out.join("; ")
+    }
+
+    /// What a change from tokens `old` to `new` restyles besides the
+    /// element (`None`: nothing).
+    pub(crate) fn changed(&self, old: &[(u64, u64)], new: &[(u64, u64)]) -> Option<Invalidation> {
+        let mut out: Option<Invalidation> = None;
+        for k in changed_keys(old, new) {
+            if let Some(inv) = self.by_key.get(&k) {
+                out.get_or_insert_with(Invalidation::default).union(inv);
+            }
+        }
+        out
+    }
+}
+
+/// The feature keys of the tokens in one of `old` and `new` only.
+fn changed_keys(old: &[(u64, u64)], new: &[(u64, u64)]) -> Vec<u64> {
+    {
+        let (mut i, mut j) = (0, 0);
+        let mut keys: Vec<u64> = Vec::new();
+        while i < old.len() || j < new.len() {
+            match (old.get(i), new.get(j)) {
+                (Some(a), Some(b)) if a.1 == b.1 => {
+                    i += 1;
+                    j += 1;
+                }
+                (Some(a), Some(b)) if a.1 < b.1 => {
+                    keys.push(a.0);
+                    i += 1;
+                }
+                (Some(_), Some(b)) => {
+                    keys.push(b.0);
+                    j += 1;
+                }
+                (Some(a), None) => {
+                    keys.push(a.0);
+                    i += 1;
+                }
+                (None, Some(b)) => {
+                    keys.push(b.0);
+                    j += 1;
+                }
+                (None, None) => break,
+            }
+        }
+        keys.sort_unstable();
+        keys.dedup();
+        keys
+    }
+}
+
+impl InvalidationMap {
+    /// The classes, IDs and attribute names anywhere in `components`.
+    fn collect_features(&mut self, components: &[Component], out: &mut Vec<(u8, Box<str>)>) {
+        for c in components {
+            match c {
+                Component::Class(s) => out.push((b'.', s.clone())),
+                Component::Id(s) => out.push((b'#', s.clone())),
+                Component::Attribute(a) => {
+                    self.attr_selector(a);
+                    out.push((b'@', a.lower_name.clone()));
+                }
+                Component::AnyLink | Component::Target | Component::Lang(_) | Component::Dir(_) => {
+                    let names: &[&str] = match c {
+                        Component::AnyLink => &["href"],
+                        Component::Target => &["id", "name"],
+                        Component::Lang(_) => &["lang", "xml:lang"],
+                        _ => &["dir"],
+                    };
+                    for n in names {
+                        self.value_attr(n);
+                        out.push((b'@', (*n).into()));
+                    }
+                }
+                Component::Is(l)
+                | Component::Where(l)
+                | Component::Not(l)
+                | Component::HostContext(l)
+                | Component::Slotted(l)
+                | Component::Host(Some(l)) => {
+                    for s in l.iter() {
+                        self.collect_features(&s.components, out);
+                    }
+                }
+                Component::Has(rels) => {
+                    for r in rels.iter() {
+                        self.collect_features(&r.selector.components, out);
+                    }
+                }
+                Component::Nth(n) => {
+                    if let Some(l) = &n.of {
+                        for s in l.iter() {
+                            self.collect_features(&s.components, out);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The invalidation of a `:has()` compound (its simple selectors, as
+    /// in [`crate::stylist`]'s `HasSubjects`), if it is a reference.
+    pub(crate) fn of_has_compound(&self, compound: &[Component]) -> Option<&Invalidation> {
+        self.has.get(&compound_key(compound))
+    }
+}
+
+/// Identifies a compound with `:has()` among those of the rule maps.
+fn compound_key(compound: &[Component]) -> String {
+    format!("{compound:?}")
+}
+
+/// What every element a subject compound matches has: one of the
+/// returned features (`None`: nothing in particular).
+fn subject_features(compound: &[Component]) -> Option<Vec<Feature>> {
+    let l = |s: &str| -> Box<str> { s.to_ascii_lowercase().into() };
+    let mut best: Option<(u8, Feature)> = None;
+    for c in compound {
+        let f = match c {
+            Component::Id(s) => (0, Feature::Id(l(s))),
+            Component::Class(s) => (1, Feature::Class(l(s))),
+            Component::Attribute(a) => (2, Feature::Attr(l(&a.lower_name))),
+            Component::LocalName { lower, .. } => (3, Feature::Tag(lower.clone())),
+            _ => continue,
+        };
+        if best.as_ref().is_none_or(|b| f.0 < b.0) {
+            best = Some(f);
+        }
+    }
+    if let Some((_, f)) = best {
+        return Some(vec![f]);
+    }
+    // An `:is()` / `:where()` whose alternatives all have features.
+    for c in compound {
+        if let Component::Is(list) | Component::Where(list) = c {
+            let mut all = Vec::new();
+            let ok = list
+                .iter()
+                .all(|s| match subject_features(s.rightmost_compound()) {
+                    Some(f) => {
+                        all.extend(f);
+                        true
+                    }
+                    None => false,
+                });
+            if ok && !all.is_empty() {
+                return Some(all);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::selectors::parse_selector_str;
+
+    fn map(selectors: &[&str]) -> InvalidationMap {
+        let mut m = InvalidationMap::default();
+        for s in selectors {
+            for sel in parse_selector_str(s).expect("valid").iter() {
+                m.scan(sel);
+            }
+        }
+        m.finish();
+        m
+    }
+
+    fn of<'a>(m: &'a InvalidationMap, kind: u8, name: &str) -> Option<&'a Invalidation> {
+        m.by_key.get(&key(kind, name))
+    }
+
+    fn element(html: &str) -> ElementData {
+        let mut dom = rustomium_dom::Dom::new();
+        let doc = rustomium_dom::parse_document(&mut dom, html, Default::default());
+        let n = dom
+            .descendants(doc)
+            .find(|&n| {
+                dom.element(n)
+                    .is_some_and(|e| e.attribute("data-t").is_some())
+            })
+            .expect("element");
+        dom.element(n).expect("element").clone()
+    }
+
+    #[test]
+    fn descendant_sets() {
+        let m = map(&[".zone .ad", ".zone > p", ".zone *", "#main [data-x]"]);
+        let z = of(&m, b'.', "zone").unwrap();
+        assert!(z.descendants.whole);
+        assert!(z.siblings.is_empty() && z.sibling_descendants.is_empty());
+        let m = map(&[".zone .ad", ".zone > p", "#main [data-x]", ".Zone .b.c"]);
+        let z = of(&m, b'.', "zone").unwrap();
+        assert!(!z.descendants.whole);
+        assert!(z.descendants.classes.contains("ad"));
+        assert!(z.descendants.classes.contains("b"));
+        assert!(z.descendants.tags.contains("p"));
+        assert!(
+            of(&m, b'#', "main")
+                .unwrap()
+                .descendants
+                .attrs
+                .contains("data-x")
+        );
+        // Subject compounds are not features.
+        assert!(of(&m, b'.', "ad").is_none() && of(&m, b'@', "data-x").is_none());
+        // Testing descendants.
+        assert!(z.descendants.may_match(&element("<i data-t class='x AD'>")));
+        assert!(z.descendants.may_match(&element("<p data-t>")));
+        assert!(!z.descendants.may_match(&element("<div data-t class=a>")));
+        // Compounds in the middle invalidate the subject below them.
+        let m = map(&[".a .b .c"]);
+        for k in ["a", "b"] {
+            let i = of(&m, b'.', k).unwrap();
+            assert!(
+                i.descendants.classes.contains("c") && !i.descendants.whole,
+                "{k}"
+            );
+        }
+        // Pseudo-elements: their originating element's features.
+        let m = map(&[".a p::before", ".b ::after"]);
+        assert!(of(&m, b'.', "a").unwrap().descendants.tags.contains("p"));
+        assert!(of(&m, b'.', "b").unwrap().descendants.whole);
+        // Attribute values and presence are keyed by the name.
+        let m = map(&["[data-state=open] .x", "[hidden] .y"]);
+        assert!(
+            of(&m, b'@', "data-state")
+                .unwrap()
+                .descendants
+                .classes
+                .contains("x")
+        );
+        assert!(
+            of(&m, b'@', "hidden")
+                .unwrap()
+                .descendants
+                .classes
+                .contains("y")
+        );
+    }
+
+    #[test]
+    fn sibling_sets() {
+        let m = map(&[
+            ".a + .b",
+            ".c ~ .d",
+            ".e + * + .f",
+            ".g + .h .i",
+            ".j ~ div > .k",
+        ]);
+        let a = of(&m, b'.', "a").unwrap();
+        assert_eq!(a.sibling_reach, 1);
+        assert!(a.siblings.classes.contains("b") && a.descendants.is_empty());
+        let c = of(&m, b'.', "c").unwrap();
+        assert_eq!(c.sibling_reach, u32::MAX);
+        assert_eq!(of(&m, b'.', "e").unwrap().sibling_reach, 2);
+        let g = of(&m, b'.', "g").unwrap();
+        assert!(g.siblings.is_empty());
+        assert_eq!(g.sibling_descendants_reach, 1);
+        assert!(g.sibling_descendants.classes.contains("i"));
+        // `.h` is an ancestor of the subject.
+        assert!(of(&m, b'.', "h").unwrap().descendants.classes.contains("i"));
+        let j = of(&m, b'.', "j").unwrap();
+        assert_eq!(j.sibling_descendants_reach, u32::MAX);
+        assert!(j.sibling_descendants.classes.contains("k"));
+        // Siblings of an ancestor's.
+        let m = map(&[".a + .b ~ .c"]);
+        assert_eq!(of(&m, b'.', "a").unwrap().sibling_reach, u32::MAX);
+        assert_eq!(of(&m, b'.', "b").unwrap().sibling_reach, u32::MAX);
+    }
+
+    #[test]
+    fn nested_selectors() {
+        // `:is()` / `:where()` / `:not()` are flattened.
+        let m = map(&[
+            "p:is(.x .y)",
+            "div:not(.n) .m",
+            ":where(.w + .v) .u",
+            ":is(.q, .r) .s",
+        ]);
+        let x = of(&m, b'.', "x").unwrap();
+        assert!(x.descendants.tags.contains("p"));
+        assert!(of(&m, b'.', "y").is_none());
+        assert!(of(&m, b'.', "n").unwrap().descendants.classes.contains("m"));
+        let w = of(&m, b'.', "w").unwrap();
+        assert_eq!(w.sibling_descendants_reach, 1);
+        assert!(w.sibling_descendants.classes.contains("u"));
+        assert!(of(&m, b'.', "v").unwrap().descendants.classes.contains("u"));
+        assert!(of(&m, b'.', "q").unwrap().descendants.classes.contains("s"));
+        // An `:is()` in a reference with a sibling inside.
+        let m = map(&[":is(.a + .b) .c", ".d :is(.e, .f)", ".g :is(.h, *)"]);
+        let a = of(&m, b'.', "a").unwrap();
+        assert!(a.sibling_descendants.classes.contains("c"));
+        assert!(of(&m, b'.', "b").unwrap().descendants.classes.contains("c"));
+        let d = &of(&m, b'.', "d").unwrap().descendants;
+        assert!(d.classes.contains("e") && d.classes.contains("f") && !d.whole);
+        assert!(of(&m, b'.', "g").unwrap().descendants.whole);
+        // `:nth-*(of S)`: the siblings that may match the compound.
+        let m = map(&["li:nth-child(2 of .sel)", ".x:nth-child(1 of .a .b) .y"]);
+        let s = of(&m, b'.', "sel").unwrap();
+        assert!(!s.nth_of && s.descendants.is_empty());
+        let nth = s.nth.as_ref().unwrap();
+        assert!(nth.subjects && nth.siblings.tags.contains("li"));
+        let b = of(&m, b'.', "b").unwrap().nth.as_ref().unwrap();
+        assert!(!b.subjects && b.siblings.classes.contains("x"));
+        assert!(b.then.descendants.classes.contains("y"));
+        // A feature of S to the left: everything.
+        let a = of(&m, b'.', "a").unwrap();
+        assert!(a.nth_of && a.descendants.whole);
+        // `:lang()`.
+        let m = map(&["p:lang(en)"]);
+        assert!(of(&m, b'@', "lang").unwrap().descendants.tags.contains("p"));
+        // `:has()` compounds: keyed by the compound.
+        let m = map(&["body:has(.full) .hero", ".card:has(img)"]);
+        assert!(of(&m, b'.', "full").is_none());
+        assert_eq!(m.has.len(), 1);
+        let inv = m.has.values().next().unwrap();
+        assert!(inv.descendants.classes.contains("hero"));
+        // Shadow references.
+        let m = map(&[":host-context(.dark) .x"]);
+        let d = of(&m, b'.', "dark").unwrap();
+        assert!(d.descendants.whole && d.siblings.whole);
+    }
+
+    #[test]
+    fn changed_tokens() {
+        let m = map(&[".zone .ad", "[data-x] .y", "#top .z"]);
+        let e = |h: &str| m.tokens(&element(h));
+        let a = e("<div data-t class='zone other'>");
+        let b = e("<div data-t class='other'>");
+        assert_eq!(a.len(), 1);
+        assert!(b.is_empty());
+        let c = m.changed(&a, &b).unwrap();
+        assert!(c.descendants.classes.contains("ad"));
+        assert!(m.changed(&a, &a).is_none());
+        assert!(
+            m.changed(&b, &e("<div data-t class='other more'>"))
+                .is_none()
+        );
+        // Attributes: what the attribute selectors match.
+        let x1 = e("<div data-t data-x=1>");
+        let x2 = e("<div data-t data-x=2>");
+        assert!(m.changed(&x1, &x2).is_none());
+        assert!(
+            m.changed(&x1, &e("<div data-t>"))
+                .unwrap()
+                .descendants
+                .classes
+                .contains("y")
+        );
+        let m = map(&["[class^=card] .y", "[data-v=a] .z", ":lang(en) .w"]);
+        let e = |h: &str| m.tokens(&element(h));
+        assert!(
+            m.changed(
+                &e("<i data-t class='card x'>"),
+                &e("<i data-t class='card y'>")
+            )
+            .is_none()
+        );
+        assert!(
+            m.changed(
+                &e("<i data-t class='card x'>"),
+                &e("<i data-t class='x card'>")
+            )
+            .is_some()
+        );
+        assert!(
+            m.changed(&e("<i data-t data-v=b>"), &e("<i data-t data-v=c>"))
+                .is_none()
+        );
+        assert!(
+            m.changed(&e("<i data-t data-v=b>"), &e("<i data-t data-v=a>"))
+                .is_some()
+        );
+        // Values read otherwise.
+        assert!(
+            m.changed(&e("<i data-t lang=fr>"), &e("<i data-t lang=de>"))
+                .is_some()
+        );
+        let m = map(&[".zone .ad", "[data-x] .y", "#top .z"]);
+        let e = |h: &str| m.tokens(&element(h));
+        let i = m
+            .changed(&e("<div data-t id=top>"), &e("<div data-t id=bottom>"))
+            .unwrap();
+        assert!(i.descendants.classes.contains("z"));
+        // The stamp depends on the features only.
+        assert_eq!(map(&[".a .b"]).stamp, map(&[".a .c"]).stamp);
+        assert_ne!(map(&[".a .b"]).stamp, map(&[".x .b"]).stamp);
+        assert_ne!(
+            map(&[".a .b"]).content_stamp(),
+            map(&[".a .c"]).content_stamp()
+        );
+    }
+}

@@ -9,14 +9,11 @@
 //! changed. The same goes for references to earlier siblings (`.a + .b`,
 //! `.a ~ .b`) and the siblings after an element.
 //!
-//! [`Dependencies`] collects, from every selector of the rule maps, the
-//! classes, IDs and attribute names that reference compounds mention, by
-//! direction, plus what tokens cannot describe (state pseudo-classes such
-//! as `:checked`, positional ones, `:has()`). An element's [`Signature`]
-//! hashes its tokens among them: style resolution stores it with the
-//! element's styles, and an incremental restyle compares it with the
-//! current one to tell whether a change of the element can reach its
-//! descendants or later siblings through selectors.
+//! [`Dependencies`] collects, from every selector of the rule maps, what
+//! classes, IDs and attributes cannot describe in the references, by
+//! direction: state pseudo-classes such as `:checked`, positional ones,
+//! `:has()`, focus and hover. What a change of a class, ID or attribute
+//! reaches is in [`crate::invalidation`].
 
 use std::hash::{Hash, Hasher};
 
@@ -25,12 +22,10 @@ use rustomium_dom::{ElementData, Namespace};
 use crate::fxhash::{FxHashSet, FxHasher};
 use crate::selectors::{Combinator, Component, NthKind, Selector};
 
-/// Tokens of one direction of references (ASCII-lowercased).
+/// What one direction of references reads besides classes, IDs and
+/// attributes.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub(crate) struct RefTokens {
-    classes: FxHashSet<Box<str>>,
-    ids: FxHashSet<Box<str>>,
-    attrs: FxHashSet<Box<str>>,
     /// State pseudo-classes (`:checked`, `:disabled`, `:open`, …) in the
     /// references: form controls and the like change without attributes.
     pub(crate) state: bool,
@@ -153,14 +148,6 @@ impl RefTokens {
     }
 
     fn stamp(&self, h: &mut FxHasher) {
-        for set in [&self.classes, &self.ids, &self.attrs] {
-            let mut v: Vec<&str> = set.iter().map(|s| &**s).collect();
-            v.sort_unstable();
-            v.len().hash(h);
-            for s in v {
-                s.hash(h);
-            }
-        }
         (
             self.state,
             self.forward,
@@ -171,43 +158,6 @@ impl RefTokens {
         )
             .hash(h);
         self.positioned.stamp(h);
-    }
-
-    /// The sum of the hashes of `e`'s tokens that are among these (order
-    /// and duplicates aside, any change of them changes it).
-    fn signature(&self, e: &ElementData) -> u64 {
-        if self.classes.is_empty() && self.ids.is_empty() && self.attrs.is_empty() {
-            return 0;
-        }
-        let one = |kind: u8, a: &str, b: &str| {
-            let mut h = FxHasher::default();
-            (kind, a, b).hash(&mut h);
-            h.finish()
-        };
-        let mut sum = 0u64;
-        for a in &e.attributes {
-            let name = lower(&a.local_name);
-            if self.attrs.contains(&*name) {
-                sum = sum.wrapping_add(one(b'@', &name, &a.value));
-            }
-            if a.namespace.is_some() {
-                continue;
-            }
-            match &*name {
-                "class" if !self.classes.is_empty() => {
-                    for c in a.value.split_ascii_whitespace() {
-                        if self.classes.contains(&*lower(c)) {
-                            sum = sum.wrapping_add(one(b'.', c, ""));
-                        }
-                    }
-                }
-                "id" if self.ids.contains(&*lower(&a.value)) => {
-                    sum = sum.wrapping_add(one(b'#', &a.value, ""));
-                }
-                _ => {}
-            }
-        }
-        sum
     }
 }
 
@@ -351,9 +301,6 @@ fn mentions(components: &[Component], is: &dyn Fn(&Component) -> bool) -> bool {
     })
 }
 
-/// An element's tokens among the references: (ancestor, sibling).
-pub(crate) type Signature = [u64; 2];
-
 impl Dependencies {
     /// Records the references of a rule's selector.
     pub(crate) fn scan(&mut self, selector: &Selector) {
@@ -420,6 +367,13 @@ impl Dependencies {
                     Dirs::Both
                 };
             }
+        }
+        // A leftmost compound without components (`*` in `* + p`) has no
+        // part of its own above.
+        if matches!(selector.components.last(), Some(Component::Combinator(_)))
+            && matches!(dirs, Dirs::Sibling | Dirs::Both)
+        {
+            self.sibling_compounds.add(outer_key);
         }
     }
 
@@ -491,15 +445,6 @@ impl Dependencies {
             | Component::PopoverOpen
             | Component::Fullscreen
             | Component::Open => self.state_anywhere = true,
-            // `:lang()` and `:dir()` read the ancestors' attributes.
-            Component::Lang(_) => {
-                for a in ["lang", "xml:lang"] {
-                    self.ancestor.attrs.insert(a.into());
-                }
-            }
-            Component::Dir(_) => {
-                self.ancestor.attrs.insert("dir".into());
-            }
             _ => {}
         }
         let targets: &[bool; 2] = match dirs {
@@ -518,22 +463,6 @@ impl Dependencies {
                 &mut self.sibling
             };
             match c {
-                Component::Class(s) => {
-                    t.classes.insert(s.to_ascii_lowercase().into());
-                }
-                Component::Id(s) => {
-                    t.ids.insert(s.to_ascii_lowercase().into());
-                }
-                Component::Attribute(a) => {
-                    t.attrs.insert(a.lower_name.to_ascii_lowercase().into());
-                }
-                Component::AnyLink => {
-                    t.attrs.insert("href".into());
-                }
-                Component::Target => {
-                    t.attrs.insert("id".into());
-                    t.attrs.insert("name".into());
-                }
                 Component::Checked
                 | Component::Indeterminate
                 | Component::Disabled
@@ -616,10 +545,7 @@ impl Dependencies {
     pub(crate) fn describe(&self) -> String {
         let f = |t: &RefTokens| {
             format!(
-                "{} classes, {} ids, {} attributes{}{}{}{}{}",
-                t.classes.len(),
-                t.ids.len(),
-                t.attrs.len(),
+                "{}{}{}{}{}",
                 if t.state { ", state" } else { "" },
                 match (t.forward, t.backward) {
                     (true, true) => ", positions",
@@ -631,6 +557,8 @@ impl Dependencies {
                 if t.empty { ", empty" } else { "" },
                 if t.has { ", :has()" } else { "" },
             )
+            .trim_start_matches(", ")
+            .to_owned()
         };
         format!(
             "ancestors: {}; siblings: {}{}",
@@ -638,11 +566,6 @@ impl Dependencies {
             f(&self.sibling),
             if self.state_anywhere { "; state" } else { "" }
         )
-    }
-
-    /// The signature of `e` (see [`Signature`]).
-    pub(crate) fn signature(&self, e: &ElementData) -> Signature {
-        [self.ancestor.signature(e), self.sibling.signature(e)]
     }
 
     /// Whether a change of `e` must restyle its whole subtree whatever its
@@ -732,19 +655,6 @@ mod tests {
             "div:not(.n) .m:hover",
             ".s ~ .t .u",
         ]);
-        let anc = &d.ancestor.classes;
-        let sib = &d.sibling.classes;
-        for c in ["menu", "open", "x", "s", "t"] {
-            assert!(anc.contains(c) || sib.contains(c), "{c}");
-        }
-        assert!(anc.contains("menu") && anc.contains("open") && anc.contains("x"));
-        assert!(anc.contains("n") && anc.contains("t"));
-        assert!(sib.contains("a") && sib.contains("z") && sib.contains("s"));
-        // Subject compounds are not references.
-        for c in ["item", "b", "y", "q", "m", "u"] {
-            assert!(!anc.contains(c) && !sib.contains(c), "{c}");
-        }
-        assert!(d.ancestor.attrs.contains("data-on"));
         assert!(!d.state_anywhere);
         assert!(deps(&["input:checked"]).state_anywhere);
         let focus = |s: &[&str]| {
@@ -842,6 +752,5 @@ mod tests {
         assert!(!deps(&["li:last-of-type a"]).ancestor.forward);
         assert!(deps(&[".c:has(.d) .e"]).ancestor.has);
         assert!(!deps(&[".c:has(.d)"]).ancestor.has);
-        assert!(deps(&["p:lang(en)"]).ancestor.attrs.contains("lang"));
     }
 }

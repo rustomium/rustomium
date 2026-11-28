@@ -700,7 +700,7 @@ impl Timeline {
         base: &Arc<ComputedValues>,
         before_change: Option<Arc<ComputedValues>>,
         keyframes: &dyn Fn(&str) -> Option<Arc<KeyframesRule>>,
-        compute: &mut dyn FnMut(&[&DeclarationBlock]) -> Arc<ComputedValues>,
+        compute: &mut dyn FnMut(&[&Arc<DeclarationBlock>]) -> Arc<ComputedValues>,
     ) -> Arc<ComputedValues> {
         if !self.wants(key, base) {
             return base.clone();
@@ -1227,7 +1227,7 @@ fn build_css_keyframes(
     rule: &KeyframesRule,
     base: &Arc<ComputedValues>,
     default_easing: &EasingFunction,
-    compute: &mut dyn FnMut(&[&DeclarationBlock]) -> Arc<ComputedValues>,
+    compute: &mut dyn FnMut(&[&Arc<DeclarationBlock>]) -> Arc<ComputedValues>,
 ) -> KeyframeSet {
     let mut offsets: Vec<f32> = rule
         .keyframes
@@ -1241,7 +1241,7 @@ fn build_css_keyframes(
         ..KeyframeSet::default()
     };
     for o in offsets {
-        let blocks: Vec<&DeclarationBlock> = rule.blocks_at(o).map(|b| &**b).collect();
+        let blocks: Vec<&Arc<DeclarationBlock>> = rule.blocks_at(o).collect();
         let mut props = Vec::new();
         let mut easing_declared = false;
         for b in &blocks {
@@ -1334,7 +1334,7 @@ fn build_css_keyframes(
 fn build_script_keyframes(
     frames: &[ScriptKeyframe],
     base: &Arc<ComputedValues>,
-    compute: &mut dyn FnMut(&[&DeclarationBlock]) -> Arc<ComputedValues>,
+    compute: &mut dyn FnMut(&[&Arc<DeclarationBlock>]) -> Arc<ComputedValues>,
 ) -> KeyframeSet {
     let mut set = KeyframeSet {
         base: Some(base.clone()),

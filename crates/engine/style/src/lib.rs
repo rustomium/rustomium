@@ -29,6 +29,7 @@ pub(crate) mod fxhash;
 pub mod grid;
 pub mod input;
 pub mod interpolate;
+mod invalidation;
 pub mod matching;
 pub mod media;
 pub mod outline;
@@ -44,6 +45,8 @@ pub mod ui;
 pub mod values;
 pub mod verify;
 
+#[cfg(test)]
+mod invalidation_tests;
 #[cfg(test)]
 mod tests;
 

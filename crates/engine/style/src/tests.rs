@@ -2013,7 +2013,8 @@ fn incremental_restyles_follow_sibling_combinators_across_insertions_and_removal
     });
     // Removing an element no `+` / `~` reference can match does not
     // restyle the subtrees after it (the list items are restyled alone for
-    // their positions; their 98 descendants are not).
+    // their positions; their 98 descendants are not, but those of the next
+    // one, which now follows what came before the removed one).
     let list: String = (0..50)
         .map(|i| format!("<li><input class=toggle><label>{i}</label></li>"))
         .collect();
@@ -2023,7 +2024,7 @@ fn incremental_restyles_follow_sibling_combinators_across_insertions_and_removal
         let li = dom.first_child(u).unwrap();
         dom.remove_child(u, li).unwrap();
     });
-    assert!(styled <= 50, "{styled} elements restyled");
+    assert!(styled <= 52, "{styled} elements restyled");
 }
 
 #[test]
@@ -3051,4 +3052,236 @@ fn property_names_come_from_the_property_table() {
             .iter()
             .all(|n| crate::properties::is_supported_property(n))
     );
+}
+
+/// Like [`styled_by_incremental`]; returns (elements styled, of those
+/// styled from the blocks they matched before).
+fn restyled_by_incremental(html: &str, change: impl FnOnce(&mut Dom, NodeId)) -> (u64, u64) {
+    let reused = crate::stylist::reused_matches();
+    let styled = styled_by_incremental(html, change);
+    (styled, crate::stylist::reused_matches() - reused)
+}
+
+/// `n` zones of `per` items each; the items of class `kind`.
+fn zones(css: &str, n: usize, per: usize, kind: &str) -> String {
+    let mut html = format!("<style>{css}</style><main id=main>");
+    for z in 0..n {
+        html.push_str(&format!("<section class=zone id=z{z}>"));
+        for i in 0..per {
+            let c = if i % 50 == 0 { kind } else { "item" };
+            html.push_str(&format!("<div class={c}><span>{i}</span></div>"));
+        }
+        html.push_str("</section>");
+    }
+    html.push_str("</main>");
+    html
+}
+
+#[test]
+fn class_changes_restyle_what_invalidation_sets_reach() {
+    // `.zone.on .ad`: adding `on` restyles the zone and its two `.ad`
+    // descendants, not its 400 other elements nor the later zones.
+    let css = ".zone.on .ad { color: red } .zone ~ .zone { margin: 1px }";
+    let html = zones(css, 4, 100, "ad");
+    let styled = styled_by_incremental(&html, |dom, d| {
+        let z = by_id(dom, d, "z1");
+        dom.set_attribute(z, "class", "zone on");
+    });
+    // (The zone, the two `.ad` and their children, which inherit.)
+    assert!(styled <= 5, "{styled} elements restyled");
+    // Removing it again, and a class no reference mentions.
+    let html = zones(".zone.on .ad { color: red }", 2, 100, "ad")
+        .replace("class=zone id=z0", "class='zone on' id=z0");
+    let styled = styled_by_incremental(&html, |dom, d| {
+        let z = by_id(dom, d, "z0");
+        dom.set_attribute(z, "class", "zone other");
+    });
+    assert!(styled <= 5, "{styled} elements restyled");
+    // A subject without features (`.zone.on *`): the whole subtree.
+    let html = zones(".zone.on > * { color: red }", 2, 100, "ad");
+    let styled = styled_by_incremental(&html, |dom, d| {
+        let z = by_id(dom, d, "z1");
+        dom.set_attribute(z, "class", "zone on");
+    });
+    assert!((200..=210).contains(&styled), "{styled} elements restyled");
+    // Siblings: `.zone.on + .zone .ad`: the next zone's `.ad` only.
+    let html = zones(".zone.on + .zone .ad { color: red }", 4, 100, "ad");
+    let styled = styled_by_incremental(&html, |dom, d| {
+        let z = by_id(dom, d, "z1");
+        dom.set_attribute(z, "class", "zone on");
+    });
+    assert!(styled <= 5, "{styled} elements restyled");
+    // `~` reaches all later siblings with the feature.
+    let html = zones(".zone.on ~ .zone { color: red }", 6, 20, "ad");
+    let styled = styled_by_incremental(&html, |dom, d| {
+        let z = by_id(dom, d, "z1");
+        dom.set_attribute(z, "class", "zone on");
+    });
+    // (z1 and z2..z5; their descendants inherit the new color.)
+    assert!(styled <= 5 + 4 * 40, "{styled} elements restyled");
+    // IDs and attribute values.
+    let html = zones(
+        "#z2.zone .ad, [data-state=open] .ad { color: red }",
+        4,
+        100,
+        "ad",
+    );
+    let styled = styled_by_incremental(&html, |dom, d| {
+        let z = by_id(dom, d, "z1");
+        dom.set_attribute(z, "id", "z2x");
+        let m = by_id(dom, d, "main");
+        dom.set_attribute(m, "data-state", "open");
+    });
+    assert!(styled <= 2 + 2 * (8 + 2), "{styled} elements restyled");
+}
+
+#[test]
+fn has_changes_restyle_what_invalidation_sets_reach() {
+    // `main:has(.full) .ad`: inserting a `.full` restyles `main` and the
+    // `.ad` elements (with their children), not every element in `main`.
+    let html = zones("main:has(.full) .ad { color: red }", 4, 100, "ad");
+    let styled = styled_by_incremental(&html, |dom, d| {
+        let z = by_id(dom, d, "z3");
+        let item = dom.last_child(z).unwrap();
+        let x = element(dom, d, "p", &[("class", "full")]);
+        dom.append_child(item, x).unwrap();
+    });
+    // (`main`, the new element and its sibling, 8 `.ad` and their 8
+    // children.)
+    assert!(styled <= 1 + 2 + 8 + 8, "{styled} elements restyled");
+}
+
+#[test]
+fn inherited_changes_recompute_without_matching() {
+    // `.zone.dark` changes the color its descendants inherit: they are
+    // recomputed from the rules they matched, not matched again.
+    let css = ".zone.dark { color: white } .item { margin: 1px } .item span { padding: 2px }";
+    let html = zones(css, 2, 100, "ad");
+    let (styled, reused) = restyled_by_incremental(&html, |dom, d| {
+        let z = by_id(dom, d, "z0");
+        dom.set_attribute(z, "class", "zone dark");
+    });
+    assert!(styled >= 200, "{styled} elements restyled");
+    assert!(
+        styled - reused <= 2,
+        "{styled} elements restyled, {reused} reused"
+    );
+    // An element in that subtree whose own class changed is matched.
+    let (styled, reused) = restyled_by_incremental(&html, |dom, d| {
+        let z = by_id(dom, d, "z0");
+        dom.set_attribute(z, "class", "zone dark");
+        let item = dom.first_child(z).unwrap();
+        dom.set_attribute(item, "class", "item ad");
+    });
+    assert!(
+        styled - reused <= 3,
+        "{styled} elements restyled, {reused} reused"
+    );
+    // Custom properties too.
+    let css = ".zone.v { --c: red } .item span { color: var(--c, blue) }";
+    let html = zones(css, 2, 50, "ad");
+    let (styled, reused) = restyled_by_incremental(&html, |dom, d| {
+        let z = by_id(dom, d, "z1");
+        dom.set_attribute(z, "class", "zone v");
+    });
+    assert!(
+        styled >= 100 && styled - reused <= 2,
+        "{styled} restyled, {reused} reused"
+    );
+}
+
+#[test]
+fn root_element_changes_restyle_incrementally() {
+    // A class on `<html>` (scripts mark features and loaded fonts there).
+    let html = zones(
+        "html.js .ad { color: red } html.dark { color: white } html.big { font-size: 20px } .ad span { width: 2rem }",
+        2,
+        100,
+        "ad",
+    );
+    let (styled, reused) = restyled_by_incremental(&html, |dom, d| {
+        let root = dom.document_element(d).unwrap();
+        dom.set_attribute(root, "class", "js");
+    });
+    assert!(
+        styled <= 1 + 4 + 4,
+        "{styled} elements restyled ({reused} reused)"
+    );
+    // An inherited value: recomputed, not matched again.
+    let (styled, reused) = restyled_by_incremental(&html, |dom, d| {
+        let root = dom.document_element(d).unwrap();
+        dom.set_attribute(root, "class", "dark");
+    });
+    assert!(
+        styled > 400 && styled - reused <= 1,
+        "{styled} restyled, {reused} reused"
+    );
+    // The root's font size changes `rem`: everything is restyled.
+    check_incremental(&html, |dom, d| {
+        let root = dom.document_element(d).unwrap();
+        dom.set_attribute(root, "class", "big js");
+    });
+    check_incremental(&html, |dom, d| {
+        let root = dom.document_element(d).unwrap();
+        dom.set_attribute(root, "style", "font-size: 30px; display: none");
+    });
+}
+
+#[test]
+fn has_anchors_inside_inserted_subtrees_are_recorded() {
+    let html = "<style>.card:has(img) { color: red }</style><main id=m></main>";
+    let (mut dom, d) = doc(html);
+    let mut stylist = Stylist::new();
+    let s0 = stylist.resolve(&dom, d, &DEVICE);
+    let v0 = dom.version();
+    let m = by_id(&dom, d, "m");
+    let wrap = element(&mut dom, d, "section", &[]);
+    let card = element(&mut dom, d, "div", &[("class", "card"), ("id", "card")]);
+    let inner = element(&mut dom, d, "div", &[]);
+    let img = element(&mut dom, d, "img", &[]);
+    dom.append_child(inner, img).unwrap();
+    dom.append_child(card, inner).unwrap();
+    dom.append_child(wrap, card).unwrap();
+    // (Built before the last restyle, inserted after it.)
+    let s0 = stylist
+        .resolve_incremental(&dom, d, &DEVICE, ResolveOptions::default(), &s0, v0)
+        .unwrap();
+    let v0 = dom.version();
+    dom.append_child(m, wrap).unwrap();
+    let s1 = stylist
+        .resolve_incremental(&dom, d, &DEVICE, ResolveOptions::default(), &s0, v0)
+        .unwrap();
+    let v1 = dom.version();
+    let full1 = Stylist::new().resolve(&dom, d, &DEVICE);
+    assert!(s1.element_styles(card) == full1.element_styles(card));
+    assert!(s1.element_styles(card) != s0.element_styles(m));
+    dom.remove_child(inner, img).unwrap();
+    let s2 = stylist
+        .resolve_incremental(&dom, d, &DEVICE, ResolveOptions::default(), &s1, v1)
+        .unwrap();
+    let full = Stylist::new().resolve(&dom, d, &DEVICE);
+    let c = by_id(&dom, d, "card");
+    assert!(s2.element_styles(c) == full.element_styles(c));
+}
+
+#[test]
+fn removals_reach_siblings_through_universal_sibling_compounds() {
+    // `* + :not(.e) > .b`: the leftmost compound has no components.
+    let css = ".b.e:is(*) { color: rgb(1, 0, 0) }
+.c > p.c:not(.c.e[data-k=\"1\"] .e.d) { margin-left: 2px }
+* + :not(.e) > .b.b { border-top: 3px solid }
+.a.e:has(+ .c.e)::before { content: \"3\"; color: rgb(0, 3, 0) }
+span.e + .a.d + #y { border-top: 5px solid }
+:is(.d, section) p.e { margin-left: 6px }
+.e ~ * { display: none }";
+    let html = format!("<style>{css}</style><body><div class=\"a\" id=a><span id=y><section></section></span><div class=\"d\"><div class=\"e b\" id=x><section class=\"b\" id=y><section id=x>t</section></section><span class=\"d\" id=y><section></section><span class=\"b e\">t</span></span></div></div><div class=\"a e\" data-k=2></div></div><section class=\"c\" id=c>t</section></body>");
+    check_incremental(&html, |dom, d| {
+        let a = by_id(dom, d, "a");
+        let s = element(dom, d, "section", &[]);
+        dom.append_child(a, s).unwrap();
+        let c = by_id(dom, d, "c");
+        dom.remove_attribute(c, "id");
+        let first = dom.first_child(a).unwrap();
+        dom.remove_child(a, first).unwrap();
+    });
 }

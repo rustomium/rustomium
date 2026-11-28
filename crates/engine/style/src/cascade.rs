@@ -174,7 +174,7 @@ impl CascadeKey {
 #[derive(Debug, Clone)]
 pub(crate) struct ApplicableBlock<'a> {
     pub key: CascadeKey,
-    pub block: &'a DeclarationBlock,
+    pub block: &'a Arc<DeclarationBlock>,
     pub important: bool,
 }
 
