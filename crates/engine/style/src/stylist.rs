@@ -4410,7 +4410,12 @@ impl<'a> Resolver<'a, '_> {
                 if !same_custom {
                     custom_changed.insert(child);
                 }
-                custom_only = same_primary && !same_custom;
+                // (The children of a `display: contents` element are
+                // blockified by the display of its parent, which may have
+                // changed: they are recomputed.)
+                let contents_inherits = styles.primary.display == Display::Contents
+                    && matches!(visit, Visit::Inherit | Visit::CustomOnly);
+                custom_only = same_primary && !same_custom && !contents_inherits;
                 if trace::enabled() {
                     let mut c = COUNTERS.get();
                     match (old.is_some(), same_primary, same, same_custom) {
@@ -4422,7 +4427,7 @@ impl<'a> Resolver<'a, '_> {
                     }
                     COUNTERS.set(c);
                 }
-                if same && same_custom {
+                if same && same_custom && !contents_inherits {
                     // Same values: its descendants inherit and match as
                     // before, only roots below it are visited. (It takes
                     // the new ones like any restyled element: incremental

@@ -3534,3 +3534,13 @@ span.e + .a.d + #y { border-top: 5px solid }
         dom.remove_child(a, first).unwrap();
     });
 }
+
+#[test]
+fn blockification_through_display_contents_follows_the_parent() {
+    let page = "<style>.flex { display: flex } .contents { display: contents } .inline { display: inline }</style>
+        <div id=f class=flex><div class=contents><div class=inline>x</div></div></div>";
+    check_incremental(page, |dom, d| {
+        let f = by_id(dom, d, "f");
+        dom.set_attribute(f, "class", "");
+    });
+}
