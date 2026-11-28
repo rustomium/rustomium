@@ -209,6 +209,65 @@ fn is_ascii_ws(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\x0C' | '\r')
 }
 
+/// Whether element `e` matches attribute selector `a`.
+pub(crate) fn attribute_matches(a: &AttrSelector, e: &ElementData) -> bool {
+    let html = is_html(e);
+    let name: &str = if html { &a.lower_name } else { &a.name };
+    let mut values = e.attributes.iter().filter(|attr| {
+        *attr.local_name == *name
+            && match &a.namespace {
+                AttrNamespace::None => attr.namespace.is_none(),
+                AttrNamespace::Any => true,
+                AttrNamespace::Specific(ns) => attr.namespace.as_ref() == Some(ns),
+            }
+    });
+    let insensitive = match a.case {
+        AttrCase::Insensitive => true,
+        AttrCase::Sensitive => false,
+        AttrCase::Default => html && html_case_insensitive_attr(&a.lower_name),
+    };
+    values.any(|attr| {
+        let v = attr.value.as_str();
+        let want: &str = &a.value;
+        match a.operator {
+            AttrOperator::Exists => true,
+            AttrOperator::Equals => eq_case(v, want, insensitive),
+            AttrOperator::Includes => {
+                !want.is_empty()
+                    && !want.contains(is_ascii_ws)
+                    && v.split(is_ascii_ws).any(|w| eq_case(w, want, insensitive))
+            }
+            AttrOperator::DashMatch => {
+                eq_case(v, want, insensitive)
+                    || (v.len() > want.len()
+                        && v.as_bytes()[want.len()] == b'-'
+                        && v.is_char_boundary(want.len())
+                        && eq_case(&v[..want.len()], want, insensitive))
+            }
+            AttrOperator::Prefix => {
+                !want.is_empty()
+                    && v.len() >= want.len()
+                    && v.is_char_boundary(want.len())
+                    && eq_case(&v[..want.len()], want, insensitive)
+            }
+            AttrOperator::Suffix => {
+                !want.is_empty()
+                    && v.len() >= want.len()
+                    && v.is_char_boundary(v.len() - want.len())
+                    && eq_case(&v[v.len() - want.len()..], want, insensitive)
+            }
+            AttrOperator::Substring => {
+                !want.is_empty()
+                    && if insensitive {
+                        v.to_ascii_lowercase().contains(&want.to_ascii_lowercase())
+                    } else {
+                        v.contains(want)
+                    }
+            }
+        }
+    })
+}
+
 impl<'a> MatchingContext<'a> {
     /// A context for matching in `dom`.
     pub fn new(dom: &'a Dom, quirks: bool, state: &'a dyn ElementStateProvider) -> Self {
@@ -554,61 +613,7 @@ impl<'a> MatchingContext<'a> {
     }
 
     fn matches_attribute(&self, a: &AttrSelector, e: &ElementData) -> bool {
-        let html = is_html(e);
-        let name: &str = if html { &a.lower_name } else { &a.name };
-        let mut values = e.attributes.iter().filter(|attr| {
-            *attr.local_name == *name
-                && match &a.namespace {
-                    AttrNamespace::None => attr.namespace.is_none(),
-                    AttrNamespace::Any => true,
-                    AttrNamespace::Specific(ns) => attr.namespace.as_ref() == Some(ns),
-                }
-        });
-        let insensitive = match a.case {
-            AttrCase::Insensitive => true,
-            AttrCase::Sensitive => false,
-            AttrCase::Default => html && html_case_insensitive_attr(&a.lower_name),
-        };
-        values.any(|attr| {
-            let v = attr.value.as_str();
-            let want: &str = &a.value;
-            match a.operator {
-                AttrOperator::Exists => true,
-                AttrOperator::Equals => eq_case(v, want, insensitive),
-                AttrOperator::Includes => {
-                    !want.is_empty()
-                        && !want.contains(is_ascii_ws)
-                        && v.split(is_ascii_ws).any(|w| eq_case(w, want, insensitive))
-                }
-                AttrOperator::DashMatch => {
-                    eq_case(v, want, insensitive)
-                        || (v.len() > want.len()
-                            && v.as_bytes()[want.len()] == b'-'
-                            && v.is_char_boundary(want.len())
-                            && eq_case(&v[..want.len()], want, insensitive))
-                }
-                AttrOperator::Prefix => {
-                    !want.is_empty()
-                        && v.len() >= want.len()
-                        && v.is_char_boundary(want.len())
-                        && eq_case(&v[..want.len()], want, insensitive)
-                }
-                AttrOperator::Suffix => {
-                    !want.is_empty()
-                        && v.len() >= want.len()
-                        && v.is_char_boundary(v.len() - want.len())
-                        && eq_case(&v[v.len() - want.len()..], want, insensitive)
-                }
-                AttrOperator::Substring => {
-                    !want.is_empty()
-                        && if insensitive {
-                            v.to_ascii_lowercase().contains(&want.to_ascii_lowercase())
-                        } else {
-                            v.contains(want)
-                        }
-                }
-            }
-        })
+        attribute_matches(a, e)
     }
 
     fn nth_info(&self, el: NodeId) -> NthInfo {
