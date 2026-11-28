@@ -5,6 +5,8 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.8] - 2026-11-28
+
 ### Added
 
 - **`navigator.userAgentData`** (User-Agent Client Hints): `brands`, `mobile`, `platform`,
@@ -32,93 +34,6 @@ libraries have their own changelogs and versions.
   battery reports charging, level 1) and its change events. Like `navigator.keyboard`,
   only in secure contexts. `navigator.gpu` stays absent: without WebGPU, Chrome's
   `requestAdapter()` resolving `null` would not change what sites can do.
-
-### Changed
-
-- **A class, ID or attribute change restyles what selectors read of it**, not the
-  element's whole subtree (Blink-style invalidation sets): `.zone.on .ad` restyles the
-  `.ad` elements inside the zone, `.a + .b` the next sibling, `:nth-child(2 of .x)` the
-  siblings it counts, `[class^=card]` nothing when the class still starts with `card`;
-  `:has()` compounds and `:first-child`-like positions reached through selectors work the
-  same way. Elements that only inherit changed values are recomputed from the rules they
-  matched before instead of matching their selectors again, a class on `<html>` no longer
-  restyles the whole document, and the elements a stylesheet change matches are restyled
-  without their subtrees. On cnn.com the 38 restyles that follow a single class change
-  (its script reads `offsetTop` after marking each zone) restyle 180 elements in total
-  instead of 32 800; elements restyled in the first 15 s: cnn.com 167 000 → 133 000,
-  ansa.it 75 000 → 49 000 (full restyles 16 → 5), Wikipedia 57 000 → 46 000. Restyles that
-  missed changes were fixed on the way (found by a randomized comparison with full
-  restyles): `:has(~ x)` after removals, `:has()` inside subtrees built before being
-  inserted, `:first-child` next to insertions, `* + x`, removals between `a + b`.
-- **Insertions, removals and stylesheet changes restyle what selectors read of them**,
-  not every later sibling or subtree: an element coming or going among its siblings
-  restyles the siblings whose `.a ~ .b`-like references may match it and those behind the
-  gap it opens in `+` chains; after children change only the siblings whose positions a
-  selector reads are restyled (no longer every child, for the UA's `summary:first-of-type`
-  rules); `:empty` and `X > *` references reach the siblings and children they name;
-  changes inside nodes inserted in the same batch, and inside hidden SVG sprites, no
-  longer restyle the document; a subject without features of its own is narrowed by its
-  parent's (`.items > :not(:last-child)`); stylesheet changes that bring other attribute
-  features keep the incremental path (class and ID tokens no longer depend on the rule
-  maps). Elements whose parent only changed custom properties keep their values when
-  nothing they match reads `var()`. First 15 s, elements restyled (same machine and load,
-  counts are what to trust): cnn.com 133 600 → 32 900 (restyles over 1000 elements 34 → 11;
-  the ~30 body-level restyles of ~3700 elements are gone; match and cascade 5.4 s → 2.1 s),
-  repubblica.it 19 100 → 9 000, Wikipedia 46 200 → 21 900, ansa.it 42 300 → 28 000;
-  GitHub unchanged (19 000).
-
-### Fixed
-
-- **Restyles that missed changes** (found by the randomized comparison with full
-  restyles, WPT and `reftest --verify-style`): an element that no selector names inserted
-  or removed inside a `+` chain (`.a + .c + .b`), `:has(~ :nth-of-type(2))` of later
-  siblings after a removal, `:has()` arguments with `+` / `~` inside
-  (`:has(.p + .c ~ .d .e)`), positions read by removed rules, and the children of a
-  `display: contents` element whose parent stopped being a flex container (they stayed
-  blockified). 112 more WPT `css/` subtests pass (100 in `css/selectors`).
-- **Subresources and icon links of a DOM change that a frame rendered before discovery
-  ran are loaded**: the renderer looked for new images, stylesheets and icon links only
-  while a frame was pending, so a change rendered first was never searched (a page with
-  `<link rel=icon>` sometimes got `/favicon.ico` instead).
-- **`PermissionStatus` objects have no own properties** (they carried `_name` and
-  `_state`, which scripts enumerating them saw and Chrome's do not have).
-- **The `device-width`, `device-height` and `device-aspect-ratio` media features use the
-  monitor** (in CSS px, as `screen.width`/`screen.height`), in stylesheets, `<link media>`,
-  `<source media>` and `matchMedia()`, instead of the viewport (still the stand-in when
-  the browser sends no screen information); moving the window to another monitor
-  evaluates them again (styles and `matchMedia` `change` events).
-- **The browser could hang forever when exiting** (seen with `--screenshot`, about 1 run
-  in 100 on a busy machine, and in test runs): on Windows, `ExitProcess` ends the other
-  threads wherever they are, and the exiting thread's allocator hook then waited for a lock
-  one of them held. At process exit the allocator no longer takes its shared locks.
-- **Seeking back in audio from a server without range support** works while the file is
-  still downloading: it used to fail with a decode error ("stream can only be seeked
-  forward") whenever the decoder had already read past the target; the bytes kept are
-  read again, or the file is downloaded again from the start.
-- **`screen`, `outerWidth`/`outerHeight` and `screenX`/`screenY` report the monitor and
-  the browser window** (in CSS px of the monitor's scale; the work area without the
-  taskbar for `availWidth`/`availHeight`/`availLeft`/`availTop`), the same in every
-  frame, out-of-process frames included, and follow the window as it moves or resizes.
-  They returned the viewport, and inside a frame the frame's size. `screen.orientation`
-  follows the screen.
-- **`Notification.permission` in out-of-process frames** is `denied` for frames of
-  another origin than the page, as in Chrome (and as frames in the page's process
-  already answered); top-level documents start at `default` / `prompt`.
-- **Media elements without a media service fail with `MEDIA_ERR_SRC_NOT_SUPPORTED`**
-  (code 4, as Chrome reports undecodable `data:` URLs) instead of a decode error; in
-  `--screenshot` mode they never fired `error` at all.
-- **`getContext('webgl')` no longer blocks a page for 5 seconds** when no GL service
-  answers (headless loads): it returns `null` at once.
-- **`CompressionStream('gzip')` writes zlib's header**: the operating system byte zlib
-  and Chrome write, instead of "unknown".
-- **Storage APIs in `--screenshot` mode**: `localStorage`, IndexedDB, the Cache API and
-  `navigator.storage.estimate()` work there now (they failed with "The Cache API is not
-  available in this context", which Kasada's fingerprinting frame hit). Cross-site
-  frames keep their storage partitioned by the top-level site.
-
-## [0.1.0-alpha.7] - 2026-11-28
-
-### Added
 
 - **Accessibility for screen readers** (Narrator, NVDA, JAWS through UI Automation on
   Windows; Orca through AT-SPI on Linux; VoiceOver through NSAccessibility on macOS, via
@@ -318,6 +233,38 @@ libraries have their own changelogs and versions.
 
 ### Changed
 
+- **A class, ID or attribute change restyles what selectors read of it**, not the
+  element's whole subtree (Blink-style invalidation sets): `.zone.on .ad` restyles the
+  `.ad` elements inside the zone, `.a + .b` the next sibling, `:nth-child(2 of .x)` the
+  siblings it counts, `[class^=card]` nothing when the class still starts with `card`;
+  `:has()` compounds and `:first-child`-like positions reached through selectors work the
+  same way. Elements that only inherit changed values are recomputed from the rules they
+  matched before instead of matching their selectors again, a class on `<html>` no longer
+  restyles the whole document, and the elements a stylesheet change matches are restyled
+  without their subtrees. On cnn.com the 38 restyles that follow a single class change
+  (its script reads `offsetTop` after marking each zone) restyle 180 elements in total
+  instead of 32 800; elements restyled in the first 15 s: cnn.com 167 000 → 133 000,
+  ansa.it 75 000 → 49 000 (full restyles 16 → 5), Wikipedia 57 000 → 46 000. Restyles that
+  missed changes were fixed on the way (found by a randomized comparison with full
+  restyles): `:has(~ x)` after removals, `:has()` inside subtrees built before being
+  inserted, `:first-child` next to insertions, `* + x`, removals between `a + b`.
+- **Insertions, removals and stylesheet changes restyle what selectors read of them**,
+  not every later sibling or subtree: an element coming or going among its siblings
+  restyles the siblings whose `.a ~ .b`-like references may match it and those behind the
+  gap it opens in `+` chains; after children change only the siblings whose positions a
+  selector reads are restyled (no longer every child, for the UA's `summary:first-of-type`
+  rules); `:empty` and `X > *` references reach the siblings and children they name;
+  changes inside nodes inserted in the same batch, and inside hidden SVG sprites, no
+  longer restyle the document; a subject without features of its own is narrowed by its
+  parent's (`.items > :not(:last-child)`); stylesheet changes that bring other attribute
+  features keep the incremental path (class and ID tokens no longer depend on the rule
+  maps). Elements whose parent only changed custom properties keep their values when
+  nothing they match reads `var()`. First 15 s, elements restyled (same machine and load,
+  counts are what to trust): cnn.com 133 600 → 32 900 (restyles over 1000 elements 34 → 11;
+  the ~30 body-level restyles of ~3700 elements are gone; match and cascade 5.4 s → 2.1 s),
+  repubblica.it 19 100 → 9 000, Wikipedia 46 200 → 21 900, ansa.it 42 300 → 28 000;
+  GitHub unchanged (19 000).
+
 - **Restyles touch less of the page** (cnn.com spent more than half of its first ten
   seconds restyling its 4000 elements). A transition or animation that starts or ends
   restyles its own element instead of the whole document; a stylesheet change that adds
@@ -333,6 +280,53 @@ libraries have their own changelogs and versions.
   comes at 2.6 s instead of 3.3 s; on ansa.it restyling takes 1.2 s instead of 1.8 s.
 
 ### Fixed
+
+- **Restyles that missed changes** (found by the randomized comparison with full
+  restyles, WPT and `reftest --verify-style`): an element that no selector names inserted
+  or removed inside a `+` chain (`.a + .c + .b`), `:has(~ :nth-of-type(2))` of later
+  siblings after a removal, `:has()` arguments with `+` / `~` inside
+  (`:has(.p + .c ~ .d .e)`), positions read by removed rules, and the children of a
+  `display: contents` element whose parent stopped being a flex container (they stayed
+  blockified). 112 more WPT `css/` subtests pass (100 in `css/selectors`).
+- **Subresources and icon links of a DOM change that a frame rendered before discovery
+  ran are loaded**: the renderer looked for new images, stylesheets and icon links only
+  while a frame was pending, so a change rendered first was never searched (a page with
+  `<link rel=icon>` sometimes got `/favicon.ico` instead).
+- **`PermissionStatus` objects have no own properties** (they carried `_name` and
+  `_state`, which scripts enumerating them saw and Chrome's do not have).
+- **The `device-width`, `device-height` and `device-aspect-ratio` media features use the
+  monitor** (in CSS px, as `screen.width`/`screen.height`), in stylesheets, `<link media>`,
+  `<source media>` and `matchMedia()`, instead of the viewport (still the stand-in when
+  the browser sends no screen information); moving the window to another monitor
+  evaluates them again (styles and `matchMedia` `change` events).
+- **The browser could hang forever when exiting** (seen with `--screenshot`, about 1 run
+  in 100 on a busy machine, and in test runs): on Windows, `ExitProcess` ends the other
+  threads wherever they are, and the exiting thread's allocator hook then waited for a lock
+  one of them held. At process exit the allocator no longer takes its shared locks.
+- **Seeking back in audio from a server without range support** works while the file is
+  still downloading: it used to fail with a decode error ("stream can only be seeked
+  forward") whenever the decoder had already read past the target; the bytes kept are
+  read again, or the file is downloaded again from the start.
+- **`screen`, `outerWidth`/`outerHeight` and `screenX`/`screenY` report the monitor and
+  the browser window** (in CSS px of the monitor's scale; the work area without the
+  taskbar for `availWidth`/`availHeight`/`availLeft`/`availTop`), the same in every
+  frame, out-of-process frames included, and follow the window as it moves or resizes.
+  They returned the viewport, and inside a frame the frame's size. `screen.orientation`
+  follows the screen.
+- **`Notification.permission` in out-of-process frames** is `denied` for frames of
+  another origin than the page, as in Chrome (and as frames in the page's process
+  already answered); top-level documents start at `default` / `prompt`.
+- **Media elements without a media service fail with `MEDIA_ERR_SRC_NOT_SUPPORTED`**
+  (code 4, as Chrome reports undecodable `data:` URLs) instead of a decode error; in
+  `--screenshot` mode they never fired `error` at all.
+- **`getContext('webgl')` no longer blocks a page for 5 seconds** when no GL service
+  answers (headless loads): it returns `null` at once.
+- **`CompressionStream('gzip')` writes zlib's header**: the operating system byte zlib
+  and Chrome write, instead of "unknown".
+- **Storage APIs in `--screenshot` mode**: `localStorage`, IndexedDB, the Cache API and
+  `navigator.storage.estimate()` work there now (they failed with "The Cache API is not
+  available in this context", which Kasada's fingerprinting frame hit). Cross-site
+  frames keep their storage partitioned by the top-level site.
 
 - **cnn.com no longer reports "IMA SDK is either not loaded from a google domain" or
   takes the browser for an ad blocker.** cnn inserts the IMA SDK's `<script>` and
@@ -455,7 +449,6 @@ libraries have their own changelogs and versions.
   move asked whether that element was a `<video controls>` and the tab's renderer
   stopped ("stale or foreign NodeId"). Lists that rebuild their rows under the pointer
   hit it (the developer tools' request list did).
-
 
 ## [0.1.0-alpha.6] - 2026-11-27
 
