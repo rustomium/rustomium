@@ -94,7 +94,7 @@ cargo xtask browse                  # real-window smoke test on ~10 live sites (
 cargo +nightly fuzz run html_tree  # fuzzing (targets in fuzz/)
 ```
 
-The whole test suite: `cargo test --release --workspace --no-fail-fast` (about 20 minutes on a
+The whole test suite: `cargo test --release --workspace --no-fail-fast` (about 10 minutes on a
 24-core machine). Many tests run a browser end to end against a local HTTP server with
 deadlines of a minute or so, which hold on a busy machine but not on a saturated one: next to
 other heavy builds, prefer `cargo build -j <n>` for those builds, or run the heavy binaries with
