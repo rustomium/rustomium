@@ -6969,6 +6969,7 @@ dependencies = [
  "rustomium-url",
  "rustomium-webgl",
  "rustomium-webgl-gpu",
+ "rustomium-webrtc",
  "rustomium-webview",
  "serde_json",
  "wast",

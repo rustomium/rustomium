@@ -230,6 +230,9 @@ const TREES: &[&str] = &[
     "accname",
     "wai-aria",
     "html-aam",
+    // WebRTC (signalling in the page, transport on an in-process network
+    // service: loopback tests connect over real UDP).
+    "webrtc",
 ];
 
 /// Directory names never searched below [`TREES`] (as in the WPT

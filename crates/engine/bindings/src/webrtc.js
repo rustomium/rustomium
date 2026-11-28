@@ -156,6 +156,16 @@
   }
   tag(RTCSessionDescription, 'RTCSessionDescription');
   const desc = (d) => (d ? new RTCSessionDescription(d) : null);
+  // The same object while the description is unchanged (attributes are
+  // compared by identity).
+  const cachedDesc = (s, key) => {
+    const d = s.desc && s.desc[key];
+    if (!d) return null;
+    s.descCache = s.descCache || {};
+    const c = s.descCache[key];
+    if (c && c.type === d.type && c.sdp === d.sdp) return c;
+    return (s.descCache[key] = new RTCSessionDescription(d));
+  };
 
   class RTCIceCandidate {
     constructor(init) {
@@ -581,6 +591,22 @@
     if (!rest || rest.startsWith('//') || rest.includes('@')) return 'parse';
     const q = m[2].split('?')[1];
     if (q !== undefined && !/^transport=(udp|tcp)$/.test(q)) return 'parse';
+    // host[:port] with an IPv6 address in brackets; port 1-65535.
+    let host, port;
+    if (rest.startsWith('[')) {
+      const end = rest.indexOf(']');
+      if (end < 0) return 'parse';
+      host = rest.slice(1, end);
+      const after = rest.slice(end + 1);
+      if (after && !after.startsWith(':')) return 'parse';
+      port = after ? after.slice(1) : undefined;
+    } else {
+      const parts = rest.split(':');
+      if (parts.length > 2) return 'parse';
+      [host, port] = parts;
+    }
+    if (!host) return 'parse';
+    if (port !== undefined && (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535)) return 'parse';
     return null;
   };
 
@@ -596,7 +622,10 @@
       return s;
     };
     const servers = [];
-    if (config.iceServers !== undefined && config.iceServers !== null) {
+    if (config.iceServers === null || (config.iceServers !== undefined && typeof config.iceServers !== 'object')) {
+      throw new TypeError(`${where}: Failed to read the 'iceServers' property from 'RTCConfiguration': The provided value cannot be converted to a sequence.`);
+    }
+    if (config.iceServers !== undefined) {
       for (const s of Array.from(config.iceServers)) {
         if (!s || s.urls === undefined) throw new TypeError(`${where}: Failed to read the 'iceServers' property from 'RTCConfiguration': Failed to read the 'urls' property from 'RTCIceServer': Required member is undefined.`);
         const urls = typeof s.urls === 'string' ? [s.urls] : Array.from(s.urls, String);
@@ -604,11 +633,15 @@
           const p = urlProblem(u);
           if (p === 'scheme') throw fail(`${where}: '${u}' is not a valid stun or turn URL.`, 'SyntaxError');
           if (p) throw fail(`${where}: ICE server parsing failed: Invalid transport parameter in ICE URI`, 'SyntaxError');
-          if (/^turns?:/.test(u) && (s.username === undefined || s.credential === undefined)) {
-            throw fail(`${where}: Both username and credential are required when the URL scheme is "turn" or "turns".`, 'InvalidAccessError');
+          if (/^turns?:/.test(u)) {
+            if (s.username === undefined || s.credential === undefined) {
+              throw fail(`${where}: Both username and credential are required when the URL scheme is "turn" or "turns".`, 'InvalidAccessError');
+            }
+            if (String(s.credential) === '') throw fail(`${where}: Invalid credential: empty.`, 'InvalidAccessError');
+            if (utf8Length(String(s.username)) > 509) throw fail(`${where}: Invalid username: longer than 509 bytes.`, 'InvalidAccessError');
           }
         }
-        const o = { urls: typeof s.urls === 'string' ? s.urls : urls };
+        const o = { urls };
         if (s.username !== undefined) o.username = String(s.username);
         if (s.credential !== undefined) o.credential = String(s.credential);
         servers.push(o);
@@ -787,12 +820,12 @@
       if (st.ready) s.ready = true;
     }
 
-    get localDescription() { const s = pcState(this); return s.desc ? desc(s.desc.local) : null; }
-    get currentLocalDescription() { const s = pcState(this); return s.desc ? desc(s.desc.currentLocal) : null; }
-    get pendingLocalDescription() { const s = pcState(this); return s.desc ? desc(s.desc.pendingLocal) : null; }
-    get remoteDescription() { const s = pcState(this); return s.desc ? desc(s.desc.remote) : null; }
-    get currentRemoteDescription() { const s = pcState(this); return s.desc ? desc(s.desc.currentRemote) : null; }
-    get pendingRemoteDescription() { const s = pcState(this); return s.desc ? desc(s.desc.pendingRemote) : null; }
+    get localDescription() { const s = pcState(this); return cachedDesc(s, 'pendingLocal') || cachedDesc(s, 'currentLocal'); }
+    get currentLocalDescription() { return cachedDesc(pcState(this), 'currentLocal'); }
+    get pendingLocalDescription() { return cachedDesc(pcState(this), 'pendingLocal'); }
+    get remoteDescription() { const s = pcState(this); return cachedDesc(s, 'pendingRemote') || cachedDesc(s, 'currentRemote'); }
+    get currentRemoteDescription() { return cachedDesc(pcState(this), 'currentRemote'); }
+    get pendingRemoteDescription() { return cachedDesc(pcState(this), 'pendingRemote'); }
     get signalingState() { return pcState(this).signaling; }
     get iceGatheringState() { return pcState(this).gathering; }
     get iceConnectionState() { const s = pcState(this); return s.closed ? 'closed' : s.ice; }
@@ -851,7 +884,8 @@
         const r = JSON.parse(N.offer(s.id, JSON.stringify(options)));
         applyState(this);
         if (r.error) throw mkErr('createOffer', r.error);
-        return new RTCSessionDescription({ type: 'offer', sdp: r.sdp });
+        // A dictionary, keys in Chrome's order.
+        return { sdp: r.sdp, type: 'offer' };
       });
     }
 
@@ -865,7 +899,7 @@
         await waitReady(s);
         const r = JSON.parse(N.answer(s.id));
         if (r.error) throw mkErr('createAnswer', r.error);
-        return new RTCSessionDescription({ type: 'answer', sdp: r.sdp });
+        return { sdp: r.sdp, type: 'answer' };
       });
     }
 
@@ -921,13 +955,13 @@
         return Promise.resolve();
       }
       let init = c;
-      if (init instanceof RTCIceCandidate) init = init.toJSON();
+      if (init instanceof RTCIceCandidate) init = { candidate: init.candidate, sdpMid: init.sdpMid, sdpMLineIndex: init.sdpMLineIndex, usernameFragment: init.usernameFragment };
       init = init === undefined || init === null ? {} : init;
       const candidate = init.candidate === undefined || init.candidate === null ? '' : String(init.candidate);
       const sdpMid = init.sdpMid === undefined || init.sdpMid === null ? null : String(init.sdpMid);
       const idx = init.sdpMLineIndex === undefined || init.sdpMLineIndex === null ? null : Number(init.sdpMLineIndex);
       if (candidate !== '' && sdpMid === null && idx === null) return Promise.reject(new TypeError(exec('addIceCandidate', 'Candidate missing values for both sdpMid and sdpMLineIndex')));
-      const ufrag = init.usernameFragment === undefined || init.usernameFragment === null ? null : String(init.usernameFragment);
+      const ufrag = init.usernameFragment === undefined || init.usernameFragment === null || init.usernameFragment === '' ? null : String(init.usernameFragment);
       return chain(this, 'addIceCandidate', () => {
         const s = PCS.get(this);
         const r = JSON.parse(N.addCandidate(s.id, candidate, sdpMid, idx, ufrag));

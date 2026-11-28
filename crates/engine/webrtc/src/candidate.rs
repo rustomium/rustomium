@@ -181,6 +181,13 @@ impl Candidate {
                 }
             }
         }
+        // RFC 8839: raddr and rport are required for all but host candidates
+        // (Chrome refuses such lines too).
+        if c.kind != CandidateType::Host
+            && (c.related_address.is_none() || c.related_port.is_none())
+        {
+            return Err(bad());
+        }
         Ok(c)
     }
 

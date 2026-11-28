@@ -653,7 +653,7 @@ impl WptView {
 
     /// Whether requests are waiting for a service worker's answer.
     pub(crate) fn waiting(&self) -> bool {
-        self.pending.get() > 0
+        self.pending.get() > 0 || rtc_busy()
     }
 
     /// Loads the images of `<img>` elements whose source changed (HTML
@@ -981,6 +981,41 @@ impl WptView {
 }
 
 impl ViewHost for WptView {
+    /// WebRTC on a network service of this process (loopback tests connect
+    /// two peer connections of the page over real UDP).
+    fn rtc_open(
+        &self,
+        certificate: bool,
+        sink: rustomium_bindings::webrtc::RtcSink,
+    ) -> Result<Box<dyn rustomium_bindings::webrtc::RtcPort>, String> {
+        static NET: std::sync::OnceLock<Option<rustomium_net::NetClient>> =
+            std::sync::OnceLock::new();
+        let net = NET
+            .get_or_init(|| {
+                rustomium_net::NetClient::launch_in_process(rustomium_net::NetConfig::default())
+                    .ok()
+            })
+            .as_ref()
+            .ok_or("no network service")?;
+        #[derive(Debug)]
+        struct Port(rustomium_net::RtcHandle);
+        impl rustomium_bindings::webrtc::RtcPort for Port {
+            fn send(&self, command: rustomium_webrtc::transport::RtcCommand) {
+                rtc_touch();
+                self.0.send(command);
+            }
+            fn id(&self) -> Option<rustomium_webrtc::transport::RtcId> {
+                Some(self.0.id())
+            }
+        }
+        rtc_touch();
+        let sink: rustomium_bindings::webrtc::RtcSink = std::sync::Arc::new(move |e| {
+            rtc_touch();
+            sink(e);
+        });
+        Ok(Box::new(Port(net.open_rtc(sink, certificate))))
+    }
+
     fn webgl_transport(&self) -> Option<Rc<dyn rustomium_webgl::context::Transport>> {
         self.webgl.borrow().as_ref().map(|l| l.0.clone())
     }
@@ -1207,4 +1242,28 @@ type Intercepted = Vec<(u64, NetRequest, Option<Result<NetResponse, String>>)>;
 
 fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Real time of the last WebRTC command or event (ms since the first).
+static RTC_ACTIVITY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn rtc_clock() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis() as u64
+        + 1
+}
+
+fn rtc_touch() {
+    RTC_ACTIVITY.store(rtc_clock(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// WebRTC work is in flight (a command or event within the last 300 ms of
+/// real time): the virtual clock waits, as for service workers, so the
+/// network service's ICE, DTLS and SCTP (real time) can answer.
+fn rtc_busy() -> bool {
+    let last = RTC_ACTIVITY.load(std::sync::atomic::Ordering::Relaxed);
+    last != 0 && rtc_clock().saturating_sub(last) < 300
 }

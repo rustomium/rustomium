@@ -5,6 +5,19 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+### Added
+
+- **WebRTC data channels** (`docs/design-webrtc.md`, D-29): `RTCPeerConnection`
+  (offers and answers, implicit `setLocalDescription`, trickle ICE, signaling/ICE/connection
+  states, `negotiationneeded`, `getStats()`, `generateCertificate()`), `RTCDataChannel`
+  (reliable and partially reliable, ordered or not, negotiated ids, text, binary and Blob
+  messages, `bufferedAmount`), `RTCSessionDescription`, `RTCIceCandidate`,
+  `RTCRtpSender/Receiver/Transceiver` with `getCapabilities()`, the transport and event
+  interfaces. ICE, DTLS and SCTP run in the sandboxed network service (str0m); pages see
+  host candidates only as random mDNS names, never a local IP address. Offers and codec
+  capabilities are the same as Chrome's; data channels interoperate with Chrome. Media
+  (remote audio/video, camera and microphone) comes later.
+
 ## [0.1.0-alpha.8] - 2026-11-28
 
 ### Added

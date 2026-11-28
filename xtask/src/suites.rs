@@ -102,6 +102,8 @@ pub(crate) const WPT: Suite = Suite {
         "/accname/",
         "/wai-aria/",
         "/html-aam/",
+        // WebRTC (`cargo xtask wpt webrtc/`).
+        "/webrtc/",
     ],
 };
 
