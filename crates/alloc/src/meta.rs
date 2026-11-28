@@ -730,7 +730,12 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// An empty segment for pages of `kind`, from the cache or the OS.
 pub(crate) fn new_segment(kind: u8) -> Option<&'static Segment> {
-    let cached = lock(&CACHE).pop();
+    // At process exit an ended thread may hold the cache's lock.
+    let cached = if os::process_exiting() {
+        None
+    } else {
+        lock(&CACHE).pop()
+    };
     let seg = match cached {
         Some(seg) => seg,
         None => {
@@ -773,7 +778,10 @@ pub(crate) fn new_segment(kind: u8) -> Option<&'static Segment> {
 pub(crate) fn release_segment(seg: &'static Segment) {
     debug_assert!(seg.is_empty());
     seg.decommit_all();
-    lock(&CACHE).push(seg);
+    // At process exit (see `new_segment`) the segment is simply left.
+    if !os::process_exiting() {
+        lock(&CACHE).push(seg);
+    }
 }
 
 /// The highest sum of [`COMMITTED`] so far.
@@ -828,6 +836,10 @@ pub(crate) fn abandon(seg: &'static Segment) {
 
 /// Takes an abandoned segment over, if any.
 pub(crate) fn reclaim() -> Option<&'static Segment> {
+    // At process exit (see `new_segment`) a new segment does.
+    if os::process_exiting() {
+        return None;
+    }
     lock(&ABANDONED).pop()
 }
 

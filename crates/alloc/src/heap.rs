@@ -492,12 +492,29 @@ struct ThreadExit;
 
 impl Drop for ThreadExit {
     fn drop(&mut self) {
+        // At process exit the other threads are gone, maybe in the middle
+        // of `abandon` or holding `POOL`: waiting for those locks would
+        // hang the exit forever. The heap stays as it is (and in use by
+        // this thread's last allocations); the memory goes with the process.
+        if crate::os::process_exiting() {
+            return;
+        }
         if let State::Active(heap) = STATE.replace(State::Dead) {
             heap.abandon();
             let mut pool = lock(&POOL);
             heap.pool_next.set(*pool);
             *pool = Some(heap);
         }
+    }
+}
+
+/// Takes the heap pool's lock and never gives it back (a thread killed
+/// while holding it, for tests).
+#[cfg(test)]
+pub(crate) fn hold_pool_lock_forever() -> ! {
+    let _pool = lock(&POOL);
+    loop {
+        std::thread::park();
     }
 }
 

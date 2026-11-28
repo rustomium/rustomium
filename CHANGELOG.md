@@ -83,6 +83,10 @@ libraries have their own changelogs and versions.
   `<source media>` and `matchMedia()`, instead of the viewport (still the stand-in when
   the browser sends no screen information); moving the window to another monitor
   evaluates them again (styles and `matchMedia` `change` events).
+- **The browser could hang forever when exiting** (seen with `--screenshot`, about 1 run
+  in 100 on a busy machine, and in test runs): on Windows, `ExitProcess` ends the other
+  threads wherever they are, and the exiting thread's allocator hook then waited for a lock
+  one of them held. At process exit the allocator no longer takes its shared locks.
 - **Seeking back in audio from a server without range support** works while the file is
   still downloading: it used to fail with a decode error ("stream can only be seeked
   forward") whenever the decoder had already read past the target; the bytes kept are

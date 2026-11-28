@@ -85,7 +85,8 @@ fn lock() -> std::sync::MutexGuard<'static, Cache> {
 /// A mapping of at least `len` bytes aligned to [`SEG_SIZE`]: from the
 /// cache (`(base, len, false)`) or the OS (`(base, len, true)`, zeroed).
 fn get(len: usize, align: usize) -> Option<(usize, usize, bool)> {
-    if align <= SEG_SIZE && len <= CACHE_MAX_ENTRY {
+    // (Not at process exit: an ended thread may hold the cache's lock.)
+    if align <= SEG_SIZE && len <= CACHE_MAX_ENTRY && !os::process_exiting() {
         let mut c = lock();
         // Best fit, but not more than twice the request.
         let mut best: Option<usize> = None;
@@ -113,7 +114,7 @@ fn get(len: usize, align: usize) -> Option<(usize, usize, bool)> {
 ///
 /// `(base, len)` must be a live huge mapping that nothing uses any more.
 unsafe fn put(base: usize, len: usize) {
-    if len <= CACHE_MAX_ENTRY && base.is_multiple_of(SEG_SIZE) {
+    if len <= CACHE_MAX_ENTRY && base.is_multiple_of(SEG_SIZE) && !os::process_exiting() {
         let mut c = lock();
         // Make room: drop the oldest entries while over budget.
         while c.count > 0 && (c.count == CACHE_ENTRIES || c.total + len > CACHE_MAX_TOTAL) {

@@ -82,6 +82,28 @@ pub(crate) unsafe fn commit(ptr: NonNull<u8>, size: usize) -> bool {
     unsafe { imp::commit(ptr, size) }
 }
 
+/// Whether the process is exiting: on Windows, `ExitProcess` has already
+/// ended every other thread (wherever they were, possibly holding the
+/// allocator's locks) and runs the exiting thread's thread-local
+/// destructors.
+#[cfg(windows)]
+pub(crate) fn process_exiting() -> bool {
+    #[link(name = "ntdll", kind = "raw-dylib")]
+    unsafe extern "system" {
+        fn RtlDllShutdownInProgress() -> u8;
+    }
+    // SAFETY: no arguments and no preconditions; it reads the loader's
+    // shutdown flag.
+    unsafe { RtlDllShutdownInProgress() != 0 }
+}
+
+/// Whether the process is exiting (other systems keep the other threads
+/// running through `exit`, and run no thread-local destructors for it).
+#[cfg(not(windows))]
+pub(crate) fn process_exiting() -> bool {
+    false
+}
+
 #[cfg(windows)]
 mod imp {
     use std::ffi::c_void;

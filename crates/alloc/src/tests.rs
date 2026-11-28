@@ -339,3 +339,55 @@ fn purged_free_blocks_keep_neighbours() {
         blocks.into_iter().flatten().for_each(free);
     }
 }
+
+/// The exit child's role (see [`process_exit_does_not_wait_for_locks_of_ended_threads`]).
+const EXIT_CHILD: &str = "RUSTOMIUM_ALLOC_EXIT_CHILD";
+
+/// The child side: a thread holds the heap pool's lock when this thread,
+/// which has a heap, exits the process. On Windows `ExitProcess` ends the
+/// other thread first, then runs this thread's exit hook.
+#[test]
+fn exit_child() {
+    if std::env::var_os(EXIT_CHILD).is_none() {
+        return;
+    }
+    let layout = Layout::from_size_align(64, 8).unwrap();
+    let p = unsafe { A.alloc(layout) };
+    assert!(!p.is_null());
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        tx.send(()).unwrap();
+        crate::heap::hold_pool_lock_forever()
+    });
+    rx.recv().unwrap();
+    // The other thread has the lock (it takes it before anything else).
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    std::process::exit(0);
+}
+
+/// Exiting the process while another thread holds an allocator lock ends
+/// it (it used to hang forever in the exit hook of the exiting thread's
+/// heap: seen as test runs and `rustomium --screenshot` never exiting).
+#[test]
+fn process_exit_does_not_wait_for_locks_of_ended_threads() {
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "tests::exit_child", "--test-threads=1"])
+        .env(EXIT_CHILD, "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            panic!("the process did not exit (an exit hook waits for a lock)");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert!(status.success(), "{status}");
+}
