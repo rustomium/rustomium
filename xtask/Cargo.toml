@@ -22,7 +22,7 @@ rustomium-forms.workspace = true
 rustomium-gfx.workspace = true
 rustomium-html-parser.workspace = true
 rustomium-layout.workspace = true
-rustomium-net = { workspace = true, features = ["http"] }
+rustomium-net = { workspace = true, features = ["http", "webrtc"] }
 rustomium-paint.workspace = true
 rustomium-renderer.workspace = true
 rustomium-script.workspace = true

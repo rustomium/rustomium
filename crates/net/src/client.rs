@@ -131,6 +131,10 @@ pub enum WebSocketEvent {
 /// it short: queue the event for the consumer's loop).
 pub type WebSocketSink = Arc<dyn Fn(WebSocketEvent) + Send + Sync>;
 
+/// Receives a peer connection's events, on the client's dispatcher
+/// thread (keep it short).
+pub type RtcSink = Arc<dyn Fn(crate::rtc_protocol::RtcEvent) + Send + Sync>;
+
 /// How long [`NetClient::script_cookies`] waits for the service.
 pub const SCRIPT_COOKIE_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -140,6 +144,8 @@ pub const SCRIPT_COOKIE_TIMEOUT: Duration = Duration::from_secs(2);
 #[derive(Default)]
 struct Routes {
     map: HashMap<RequestId, mpsc::UnboundedSender<FetchEvent>>,
+    /// Open peer connections and certificates (see [`NetClient::open_rtc`]).
+    rtc: HashMap<crate::rtc_protocol::RtcId, RtcSink>,
     /// Open WebSockets (see [`NetClient::open_websocket`]).
     sockets: HashMap<RequestId, WebSocketSink>,
     /// Pending [`NetClient::script_cookies`] calls.
@@ -363,6 +369,10 @@ fn dispatch(
                 dispatch_websocket(msg, pending);
                 continue;
             }
+            if matches!(msg, FromNetwork::Rtc { .. }) {
+                dispatch_rtc(msg, pending);
+                continue;
+            }
             if let FromNetwork::Trace(bytes) = &msg {
                 // What the service recorded, for the browser's tracing session.
                 let chunk =
@@ -486,6 +496,7 @@ fn dispatch(
                 | FromNetwork::WebSocketMessage { .. }
                 | FromNetwork::WebSocketSent { .. }
                 | FromNetwork::WebSocketClosed { .. }
+                | FromNetwork::Rtc { .. }
                 | FromNetwork::Trace(_) => {
                     continue;
                 }
@@ -507,6 +518,7 @@ fn dispatch(
         let _ = tx.send(FetchEvent::Failed(NetError::ServiceUnavailable));
     }
     let sockets: Vec<WebSocketSink> = routes.sockets.drain().map(|(_, s)| s).collect();
+    let peers: Vec<RtcSink> = routes.rtc.drain().map(|(_, s)| s).collect();
     drop(routes);
     for sink in sockets {
         sink(WebSocketEvent::Closed {
@@ -515,6 +527,38 @@ fn dispatch(
             clean: false,
             error: Some(NetError::ServiceUnavailable.to_string()),
         });
+    }
+    for sink in peers {
+        sink(crate::rtc_protocol::RtcEvent::Closed {
+            error: Some(NetError::ServiceUnavailable.to_string()),
+        });
+    }
+}
+
+/// Routes a peer connection event to its sink (a malformed one ends it).
+fn dispatch_rtc(msg: FromNetwork, pending: &Pending) {
+    use crate::rtc_protocol::RtcEvent;
+    let valid = msg.validate();
+    let FromNetwork::Rtc { id, event } = msg else {
+        return;
+    };
+    let event = match valid {
+        Ok(()) => *event,
+        Err(e) => RtcEvent::Closed {
+            error: Some(NetError::Protocol(e.reason().to_owned()).to_string()),
+        },
+    };
+    let terminal = matches!(event, RtcEvent::Closed { .. });
+    let sink = {
+        let mut routes = pending.lock().unwrap_or_else(PoisonError::into_inner);
+        if terminal {
+            routes.rtc.remove(&id)
+        } else {
+            routes.rtc.get(&id).cloned()
+        }
+    };
+    if let Some(sink) = sink {
+        sink(event);
     }
 }
 
@@ -1015,6 +1059,37 @@ impl NetClient {
         }
     }
 
+    /// Opens a peer connection or certificate slot (see
+    /// [`crate::rtc_protocol`]): `sink` receives its events until one is
+    /// [`RtcEvent::Closed`](crate::rtc_protocol::RtcEvent::Closed). Send
+    /// [`RtcCommand::Create`](crate::rtc_protocol::RtcCommand::Create) (or
+    /// `GenerateCertificate`) with [`RtcHandle::send`]; dropping the handle
+    /// closes it.
+    pub fn open_rtc(&self, sink: RtcSink, certificate: bool) -> RtcHandle {
+        let id = crate::rtc_protocol::RtcId(self.inner.next_id.fetch_add(1, Ordering::Relaxed));
+        let open = {
+            let mut routes = self
+                .inner
+                .pending
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if !routes.closed {
+                routes.rtc.insert(id, sink.clone());
+            }
+            !routes.closed
+        };
+        if !open {
+            sink(crate::rtc_protocol::RtcEvent::Closed {
+                error: Some(NetError::ServiceUnavailable.to_string()),
+            });
+        }
+        RtcHandle {
+            id,
+            client: self.clone(),
+            certificate,
+        }
+    }
+
     /// Opens a WebSocket (see [`crate::websocket`]); `sink` receives its
     /// events. On a renderer's client, an origin outside the site lock is
     /// replaced by `null` (as for fetches). Dropping the handle aborts the
@@ -1334,6 +1409,67 @@ impl Drop for FetchHandle {
                 .sender
                 .send(ToNetwork::Cancel { id: self.id });
         }
+    }
+}
+
+/// A peer connection or certificate ([`NetClient::open_rtc`]). Dropping it
+/// closes the connection (or forgets the certificate); no events follow.
+#[derive(Debug)]
+pub struct RtcHandle {
+    id: crate::rtc_protocol::RtcId,
+    client: NetClient,
+    certificate: bool,
+}
+
+impl RtcHandle {
+    /// Its id (certificates are named by it in
+    /// [`PeerConfig::certificate`](crate::rtc_protocol::PeerConfig::certificate)).
+    pub fn id(&self) -> crate::rtc_protocol::RtcId {
+        self.id
+    }
+
+    /// Sends a command; an invalid one ends the connection with an error.
+    pub fn send(&self, command: crate::rtc_protocol::RtcCommand) {
+        if let Err(e) = command.validate() {
+            let sink = self
+                .client
+                .inner
+                .pending
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .rtc
+                .remove(&self.id);
+            if let Some(sink) = sink {
+                sink(crate::rtc_protocol::RtcEvent::Closed {
+                    error: Some(e.reason().to_owned()),
+                });
+            }
+            return;
+        }
+        let _ = self.client.inner.sender.send(ToNetwork::Rtc {
+            id: self.id,
+            command: Box::new(command),
+        });
+    }
+}
+
+impl Drop for RtcHandle {
+    fn drop(&mut self) {
+        self.client
+            .inner
+            .pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .rtc
+            .remove(&self.id);
+        let _ = self.client.inner.sender.send(ToNetwork::Rtc {
+            id: self.id,
+            command: Box::new(if self.certificate {
+                crate::rtc_protocol::RtcCommand::DropCertificate
+            } else {
+                crate::rtc_protocol::RtcCommand::Close
+            }),
+        });
     }
 }
 

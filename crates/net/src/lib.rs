@@ -57,6 +57,9 @@ pub mod mime;
 #[cfg(feature = "http")]
 mod orb;
 pub mod protocol;
+#[cfg(feature = "webrtc")]
+mod rtc;
+pub mod rtc_protocol;
 mod scheme;
 mod service;
 pub mod site_lock;
@@ -64,8 +67,8 @@ pub mod websocket;
 
 pub use client::{
     ConnectionWatcher, CookieSink, FetchControl, FetchEvent, FetchHandle, HttpCacheStore,
-    NetClient, ObserverSink, Response, SCRIPT_COOKIE_TIMEOUT, SchemeHandler, WebSocketEvent,
-    WebSocketHandle, WebSocketSink, fetch,
+    NetClient, ObserverSink, Response, RtcHandle, RtcSink, SCRIPT_COOKIE_TIMEOUT, SchemeHandler,
+    WebSocketEvent, WebSocketHandle, WebSocketSink, fetch,
 };
 pub use config::{NetConfig, default_user_agent};
 pub use cookies::ScriptCookie;

@@ -168,6 +168,7 @@ pub fn network_service_main(endpoint: Endpoint<FromNetwork, ToNetwork>) {
         traffic,
         id: ConnectionId(0),
         observed: Observed::default(),
+        rtc: RtcPeers::default(),
         control: sender.clone(),
     };
     all_tasks
@@ -219,6 +220,9 @@ struct Connection {
     observed: Observed,
     /// The control connection, where observations go.
     control: Sender<FromNetwork>,
+    /// WebRTC peer connections (see `crate::rtc`).
+    #[cfg_attr(not(feature = "webrtc"), allow(dead_code))]
+    rtc: RtcPeers,
 }
 
 /// What handling one message decided.
@@ -360,6 +364,7 @@ impl Connection {
             traffic: self.traffic.clone(),
             id: connection,
             observed: self.observed.clone(),
+            rtc: RtcPeers::default(),
             control: self.sender.clone(),
         };
         all_tasks
@@ -650,6 +655,7 @@ impl Connection {
                 Next::Continue
             }
             ToNetwork::Shutdown => Next::Stop,
+            ToNetwork::Rtc { id, command } => self.rtc_command(id, *command),
             ToNetwork::WebSocketOpen { id, request } => self.open_websocket(id, *request),
             ToNetwork::WebSocketSend { id, message } => {
                 self.websocket_command(id, message.len() as u64, |queued| {
@@ -1074,5 +1080,45 @@ impl RequestObserver {
                 error: error.clone(),
             },
         });
+    }
+}
+
+#[cfg(feature = "webrtc")]
+type RtcPeers = crate::rtc::Peers;
+#[cfg(not(feature = "webrtc"))]
+type RtcPeers = ();
+
+impl Connection {
+    /// A command for a peer connection (see [`crate::rtc`]).
+    fn rtc_command(
+        &self,
+        id: crate::rtc_protocol::RtcId,
+        command: crate::rtc_protocol::RtcCommand,
+    ) -> Next {
+        #[cfg(feature = "webrtc")]
+        {
+            let (traffic, counters) = (self.traffic.clone(), self.counters.clone());
+            let env = crate::rtc::Env {
+                sender: self.sender.clone(),
+                account: Arc::new(move |rx, tx| traffic.add(&counters, rx, tx)),
+                runtime: self.runtime.clone(),
+            };
+            match self.rtc.command(&env, self.lock.as_ref(), id, command) {
+                Ok(()) => Next::Continue,
+                Err(v) => Next::Violation(v),
+            }
+        }
+        #[cfg(not(feature = "webrtc"))]
+        {
+            if matches!(command, crate::rtc_protocol::RtcCommand::Create(_)) {
+                let _ = self.sender.send(FromNetwork::Rtc {
+                    id,
+                    event: Box::new(crate::rtc_protocol::RtcEvent::Closed {
+                        error: Some("WebRTC needs the `webrtc` feature".into()),
+                    }),
+                });
+            }
+            Next::Continue
+        }
     }
 }

@@ -46,7 +46,7 @@ tokio.workspace = true
 
 [dev-dependencies]
 # The tests load pages over HTTP from local servers.
-rustomium-net = { workspace = true, features = ["http"] }
+rustomium-net = { workspace = true, features = ["http", "webrtc"] }
 # Tests run pages with the full standard library, like the browser.
 oxide-js = { workspace = true, features = ["intl", "temporal"] }
 # The Media Source Extensions tests play real VP9/AV1 and Opus through the

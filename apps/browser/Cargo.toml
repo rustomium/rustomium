@@ -20,7 +20,7 @@ serde_json.workspace = true
 rustomium-base.workspace = true
 rustomium-ipc.workspace = true
 rustomium-sandbox.workspace = true
-rustomium-net = { workspace = true, features = ["http"] }
+rustomium-net = { workspace = true, features = ["http", "webrtc"] }
 rustomium-storage.workspace = true
 rustomium-renderer.workspace = true
 rustomium-webgl.workspace = true

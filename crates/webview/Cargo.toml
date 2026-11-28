@@ -24,7 +24,7 @@ default = ["gpu", "network", "intl", "temporal"]
 gpu = ["rustomium-gfx/gpu"]
 # HTTP(S) loading (hyper + rustls). Without it only `load_html`, `data:`,
 # `about:blank`, `file:` and custom schemes load.
-network = ["rustomium-net/http"]
+network = ["rustomium-net/http", "rustomium-net/webrtc"]
 # ECMA-402 `Intl` in page JavaScript (forwards to oxide-js's `intl`; ICU4X
 # data, most of the JS engine's size).
 intl = ["oxide-js/intl"]

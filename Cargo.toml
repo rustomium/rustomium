@@ -126,6 +126,13 @@ rustls-platform-verifier = { version = "0.7.1", default-features = false }
 ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 tokio = { version = "1.54.1", default-features = false, features = ["rt", "rt-multi-thread", "net", "time", "sync", "macros"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+# WebRTC transport in the network service (docs/design-webrtc.md, D-29): str0m, a sans-IO
+# ICE/DTLS/SCTP/SRTP stack (MIT OR Apache-2.0, forbid(unsafe_code)), without its crypto
+# backends: our own provider on ring + RustCrypto with dimpl (str0m's DTLS) on RustCrypto.
+str0m = { version = "0.26.0", default-features = false }
+dimpl = { version = "0.9.0", default-features = false, features = ["rust-crypto"] }
+socket2 = { version = "0.6.5", features = ["all"] }
+time = { version = "0.3.55", default-features = false, features = ["std"] }
 # Web platform APIs (bindings, text): Web Crypto reuses ring (already used by rustls) plus
 # RustCrypto `aes` for AES-CBC/CTR; WOFF/WOFF2 web fonts are decoded with `wuff` (MIT, no unsafe).
 aes = "0.9.4"

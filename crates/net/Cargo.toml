@@ -29,10 +29,28 @@ ruzstd = { workspace = true, optional = true }
 # SHA-256 for HTTP Digest authentication (ring is already rustls' provider).
 ring = { workspace = true, optional = true }
 serde.workspace = true
+# WebRTC (feature `webrtc`, see src/rtc).
+str0m = { workspace = true, optional = true }
+dimpl = { workspace = true, optional = true }
+rcgen = { workspace = true, optional = true }
+aes = { workspace = true, optional = true }
+socket2 = { workspace = true, optional = true }
+time = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["io-util"] }
 
 [features]
-default = ["http"]
+default = ["http", "webrtc"]
+# WebRTC peer connections: ICE, DTLS, SCTP data channels on UDP sockets
+# (str0m), mDNS host candidates, STUN.
+webrtc = [
+    "dep:str0m",
+    "dep:dimpl",
+    "dep:rcgen",
+    "dep:aes",
+    "dep:socket2",
+    "dep:time",
+    "dep:ring",
+]
 # HTTP(S) with hyper + rustls and content decoding. Without it the service
 # only loads `about:blank`, `data:`, `file:` and embedder-handled schemes.
 http = [

@@ -511,6 +511,13 @@ pub enum ToNetwork {
         /// At most 123 bytes (empty without a code).
         reason: String,
     },
+    /// A command for a peer connection (see [`crate::rtc_protocol`]).
+    Rtc {
+        /// The peer connection (or certificate).
+        id: crate::rtc_protocol::RtcId,
+        /// What to do.
+        command: Box<crate::rtc_protocol::RtcCommand>,
+    },
 }
 
 /// A connection whose requests are reported (see [`ToNetwork::Observe`]).
@@ -812,6 +819,13 @@ pub enum FromNetwork {
         /// `close`): why.
         error: Option<String>,
     },
+    /// An event of a peer connection (see [`crate::rtc_protocol`]).
+    Rtc {
+        /// The peer connection.
+        id: crate::rtc_protocol::RtcId,
+        /// What happened.
+        event: Box<crate::rtc_protocol::RtcEvent>,
+    },
 }
 
 impl FromNetwork {
@@ -835,6 +849,7 @@ impl FromNetwork {
             | FromNetwork::WebSocketMessage { .. }
             | FromNetwork::WebSocketSent { .. }
             | FromNetwork::WebSocketClosed { .. }
+            | FromNetwork::Rtc { .. }
             | FromNetwork::Trace(_) => None,
         }
     }
@@ -1038,6 +1053,7 @@ impl Validate for ToNetwork {
                 "bad cache entry",
             ),
             ToNetwork::LoadCookies(list) => check(list.len() <= 100_000, "too many cookies"),
+            ToNetwork::Rtc { command, .. } => command.validate(),
             ToNetwork::WebSocketOpen { request, .. } => request.validate(),
             ToNetwork::WebSocketSend { message, .. } => check(
                 message.len() <= crate::websocket::MAX_MESSAGE,
@@ -1204,6 +1220,7 @@ impl Validate for FromNetwork {
                 message.len() <= crate::websocket::MAX_MESSAGE,
                 "WebSocket message too large",
             ),
+            FromNetwork::Rtc { event, .. } => event.validate(),
             FromNetwork::WebSocketSent { .. } => Ok(()),
             FromNetwork::WebSocketClosed { reason, error, .. } => check(
                 reason.len() <= crate::websocket::MAX_CLOSE_REASON
