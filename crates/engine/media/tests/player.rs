@@ -20,7 +20,10 @@ use rustomium_media::{
 };
 use rustomium_net::{NetClient, NetConfig, SiteLock};
 
-const WAIT: Duration = Duration::from_secs(20);
+/// How long to wait for an event. Generous: on a loaded machine (a full
+/// workspace test run next to other builds) seconds pass before the test
+/// server accepts a connection; the tests take a second or two alone.
+const WAIT: Duration = Duration::from_secs(60);
 
 fn audio_service() -> AudioService {
     static SERVICE: OnceLock<AudioService> = OnceLock::new();
@@ -91,12 +94,17 @@ fn server(files: Vec<(&'static str, Vec<u8>)>) -> (String, Log) {
                         k.eq_ignore_ascii_case("range").then(|| v.trim().to_owned())
                     });
                     log.lock().unwrap().push((path.clone(), range.clone()));
-                    let name = path.trim_start_matches("/norange");
+                    // `/norange/…` ignores Range; `/stall/…` too, and holds
+                    // the second half of the body back for a while.
+                    let stall = path.starts_with("/stall/");
+                    let name = path
+                        .trim_start_matches("/norange")
+                        .trim_start_matches("/stall");
                     let Some((_, body)) = files.iter().find(|(n, _)| *n == name) else {
                         let _ = s.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
                         continue;
                     };
-                    let ranges = !path.starts_with("/norange/");
+                    let ranges = !path.starts_with("/norange/") && !stall;
                     let from = range
                         .as_deref()
                         .and_then(|r| r.strip_prefix("bytes="))
@@ -131,8 +139,20 @@ fn server(files: Vec<(&'static str, Vec<u8>)>) -> (String, Log) {
                             r
                         }
                     };
-                    if s.write_all(&response).is_err() {
+                    let (now, later) = response.split_at(if stall {
+                        response.len() - body.len() / 2
+                    } else {
+                        response.len()
+                    });
+                    if s.write_all(now).is_err() {
                         return;
+                    }
+                    if !later.is_empty() {
+                        // Longer than the test takes, even on a loaded machine.
+                        std::thread::sleep(Duration::from_secs(30));
+                        if s.write_all(later).is_err() {
+                            return;
+                        }
                     }
                 }
             });
@@ -413,6 +433,52 @@ fn servers_without_ranges_and_missing_files() {
             ..
         })
     ));
+    p.host.shutdown();
+}
+
+/// A seek behind what the decoder has read while a server without ranges
+/// is still sending: served from the bytes kept (it used to fail as a seek
+/// on a forward-only stream, `MEDIA_ERR_DECODE`, whenever the decoder had
+/// read past the target before the download completed).
+#[test]
+fn seeking_back_without_ranges_before_the_download_completes() {
+    let (base, _) = server(vec![("/tone.wav", wav(8_000, 2.0))]);
+    let mut p = page(906);
+    let key = p.player();
+    p.load(
+        key,
+        1,
+        &format!("{base}/stall/tone.wav"),
+        Preload::Auto,
+        false,
+    );
+    // The first second arrives; the rest is held back.
+    let (mut buffered, mut metadata) = (false, false);
+    let mut seen = p.until(1, "the first second", |e| {
+        buffered |= matches!(e, PlayerEvent::Buffered(r) if r.first().is_some_and(|r| r.1 > 0.9));
+        metadata |= matches!(e, PlayerEvent::Metadata { .. });
+        buffered && metadata
+    });
+    // Forward (reading on to the target), then back behind the bytes read.
+    for target in [0.75, 0.25] {
+        p.client.send(RendererToMedia::Seek {
+            key,
+            seconds: target,
+        });
+        let step = p.until(1, "seeked", |e| {
+            matches!(e, PlayerEvent::Seeked { .. } | PlayerEvent::Error { .. })
+        });
+        assert!(
+            matches!(step.last(), Some(PlayerEvent::Seeked { seconds }) if (seconds - target).abs() < 0.05),
+            "seek to {target}: {step:?}"
+        );
+        seen.extend(step);
+    }
+    // All while the rest was held back.
+    assert!(
+        !seen.contains(&PlayerEvent::Network(NetworkActivity::Complete)),
+        "{seen:?}"
+    );
     p.host.shutdown();
 }
 

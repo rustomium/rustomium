@@ -83,6 +83,10 @@ libraries have their own changelogs and versions.
   `<source media>` and `matchMedia()`, instead of the viewport (still the stand-in when
   the browser sends no screen information); moving the window to another monitor
   evaluates them again (styles and `matchMedia` `change` events).
+- **Seeking back in audio from a server without range support** works while the file is
+  still downloading: it used to fail with a decode error ("stream can only be seeked
+  forward") whenever the decoder had already read past the target; the bytes kept are
+  read again, or the file is downloaded again from the start.
 - **`screen`, `outerWidth`/`outerHeight` and `screenX`/`screenY` report the monitor and
   the browser window** (in CSS px of the monitor's scale; the work area without the
   taskbar for `availWidth`/`availHeight`/`availLeft`/`availTop`), the same in every

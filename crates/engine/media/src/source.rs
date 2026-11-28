@@ -145,6 +145,9 @@ struct State {
     read_pos: u64,
     preload: Preload,
     bytes_per_second: Option<f64>,
+    /// The decoder is open: it may seek anywhere, also without ranges
+    /// (see [`SourceHandle::decoder_opened`]).
+    rewindable: bool,
 }
 
 impl State {
@@ -329,6 +332,7 @@ pub fn open(
             read_pos: 0,
             preload,
             bytes_per_second: None,
+            rewindable: false,
         }),
         cv: Condvar::new(),
     });
@@ -355,6 +359,17 @@ impl SourceHandle {
     /// Lets reads proceed again.
     pub fn resume(&self) {
         self.shared.lock().interrupt = false;
+    }
+
+    /// The decoder has opened the resource: from now on its reader is
+    /// seekable even without range support, so a seek behind the bytes
+    /// already read works (from the bytes kept, or by downloading again
+    /// from the start) instead of failing as a forward-only stream. Before
+    /// this the reader is seekable only with ranges or once complete, so
+    /// opening never reads from the end of a resource it cannot fetch out
+    /// of order (trailing metadata probes).
+    pub fn decoder_opened(&self) {
+        self.shared.lock().rewindable = true;
     }
 
     /// Changes how much to download ahead.
@@ -535,7 +550,7 @@ impl Seek for NetSource {
 impl symphonia::core::io::MediaSource for NetSource {
     fn is_seekable(&self) -> bool {
         let st = self.shared.lock();
-        st.ranges || (st.complete && st.total.is_some())
+        st.ranges || st.rewindable || (st.complete && st.total.is_some())
     }
 
     fn byte_len(&self) -> Option<u64> {
@@ -848,6 +863,7 @@ mod tests {
             read_pos: 0,
             preload: Preload::Auto,
             bytes_per_second: None,
+            rewindable: false,
         }
     }
 

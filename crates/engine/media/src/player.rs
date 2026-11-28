@@ -210,6 +210,8 @@ fn decode_thread(shared: &Arc<DecodeShared>, cx: DecodeContext) {
             return;
         }
     };
+    // Seeks behind what was read must work without ranges too.
+    handle.decoder_opened();
     let info = decoder.info().clone();
     shared.lock().max_frames = (f64::from(info.format.sample_rate) * DECODE_AHEAD) as usize;
     note(DecoderNote::Opened(Opened {
