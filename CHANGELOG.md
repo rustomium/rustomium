@@ -50,9 +50,32 @@ libraries have their own changelogs and versions.
   missed changes were fixed on the way (found by a randomized comparison with full
   restyles): `:has(~ x)` after removals, `:has()` inside subtrees built before being
   inserted, `:first-child` next to insertions, `* + x`, removals between `a + b`.
+- **Insertions, removals and stylesheet changes restyle what selectors read of them**,
+  not every later sibling or subtree: an element coming or going among its siblings
+  restyles the siblings whose `.a ~ .b`-like references may match it and those behind the
+  gap it opens in `+` chains; after children change only the siblings whose positions a
+  selector reads are restyled (no longer every child, for the UA's `summary:first-of-type`
+  rules); `:empty` and `X > *` references reach the siblings and children they name;
+  changes inside nodes inserted in the same batch, and inside hidden SVG sprites, no
+  longer restyle the document; a subject without features of its own is narrowed by its
+  parent's (`.items > :not(:last-child)`); stylesheet changes that bring other attribute
+  features keep the incremental path (class and ID tokens no longer depend on the rule
+  maps). Elements whose parent only changed custom properties keep their values when
+  nothing they match reads `var()`. First 15 s, elements restyled (same machine and load,
+  counts are what to trust): cnn.com 133 600 → 32 900 (restyles over 1000 elements 34 → 11;
+  the ~30 body-level restyles of ~3700 elements are gone; match and cascade 5.4 s → 2.1 s),
+  repubblica.it 19 100 → 9 000, Wikipedia 46 200 → 21 900, ansa.it 42 300 → 28 000;
+  GitHub unchanged (19 000).
 
 ### Fixed
 
+- **Restyles that missed changes** (found by the randomized comparison with full
+  restyles, WPT and `reftest --verify-style`): an element that no selector names inserted
+  or removed inside a `+` chain (`.a + .c + .b`), `:has(~ :nth-of-type(2))` of later
+  siblings after a removal, `:has()` arguments with `+` / `~` inside
+  (`:has(.p + .c ~ .d .e)`), positions read by removed rules, and the children of a
+  `display: contents` element whose parent stopped being a flex container (they stayed
+  blockified). 112 more WPT `css/` subtests pass (100 in `css/selectors`).
 - **`PermissionStatus` objects have no own properties** (they carried `_name` and
   `_state`, which scripts enumerating them saw and Chrome's do not have).
 - **The `device-width`, `device-height` and `device-aspect-ratio` media features use the
