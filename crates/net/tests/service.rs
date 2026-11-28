@@ -266,6 +266,25 @@ fn plain_http_get_with_default_headers() {
     );
     assert!(h.contains("x-test: 1"), "{h}");
     assert!(h.contains(&format!("host: {addr}")), "{h}");
+    // The low-entropy client hints (a loopback host is potentially
+    // trustworthy), consistent with the user agent.
+    let brands =
+        rustomium_base::client_hints::brands(&rustomium_net::default_user_agent(), false).unwrap();
+    assert!(
+        h.contains(&format!(
+            "sec-ch-ua: {}",
+            rustomium_base::client_hints::header_value(&brands)
+        )),
+        "{h}"
+    );
+    assert!(h.contains("sec-ch-ua-mobile: ?0"), "{h}");
+    assert!(
+        h.contains(&format!(
+            "sec-ch-ua-platform: \"{}\"",
+            rustomium_base::client_hints::platform()
+        )),
+        "{h}"
+    );
 
     let r = client
         .fetch(FetchRequest::get(format!("http://{addr}/missing")))

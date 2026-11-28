@@ -37,6 +37,7 @@ mod features;
 mod manager;
 mod page;
 mod print;
+mod screen;
 mod session;
 mod tasks;
 
@@ -478,8 +479,10 @@ impl App {
             tab.navigate(&url, NavAction::Push, 0.0);
             state.tabs.push(tab);
         }
+        let screen = screen::screen_info(&state.window);
         for tab in &mut state.tabs {
             tab.resize(viewport);
+            tab.set_screen(screen);
         }
         Self::update_chrome(state);
     }
@@ -1273,6 +1276,8 @@ impl ApplicationHandler<WakeUp> for App {
                 }
                 self.sync_tabs();
             }
+            // `screenX`/`screenY` follow the window (and `screen` its monitor).
+            WindowEvent::Moved(_) => self.sync_tabs(),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 // A `Resized` event with the new physical size follows; update
                 // the logical size now so layout uses the new factor.

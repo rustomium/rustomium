@@ -60,6 +60,101 @@ impl Viewport {
     }
 }
 
+/// The screen a tab is shown on and the browser window around it, in CSS
+/// px of the screen's scale (desktop coordinates for positions): what
+/// `window.screen`, `outerWidth`/`outerHeight`, `screenX`/`screenY` and
+/// the `device-*` media features report, the same in every frame of the
+/// tab (out-of-process frames included).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ScreenInfo {
+    /// The screen's left edge.
+    pub x: f32,
+    /// The screen's top edge.
+    pub y: f32,
+    /// The screen's width.
+    pub width: f32,
+    /// The screen's height.
+    pub height: f32,
+    /// The work area (the screen without the taskbar): left.
+    pub avail_x: f32,
+    /// The work area's top.
+    pub avail_y: f32,
+    /// The work area's width.
+    pub avail_width: f32,
+    /// The work area's height.
+    pub avail_height: f32,
+    /// Bits per pixel (`screen.colorDepth`).
+    pub color_depth: u8,
+    /// The browser window's outer left edge.
+    pub window_x: f32,
+    /// The browser window's outer top edge.
+    pub window_y: f32,
+    /// The browser window's outer width.
+    pub window_width: f32,
+    /// The browser window's outer height.
+    pub window_height: f32,
+}
+
+impl ScreenInfo {
+    /// A screen and window exactly the size of `viewport` (headless
+    /// browsers, embedders that tell nothing).
+    pub fn of_viewport(viewport: Viewport) -> ScreenInfo {
+        let (w, h) = (viewport.width, viewport.height);
+        ScreenInfo {
+            x: 0.0,
+            y: 0.0,
+            width: w,
+            height: h,
+            avail_x: 0.0,
+            avail_y: 0.0,
+            avail_width: w,
+            avail_height: h,
+            color_depth: 24,
+            window_x: 0.0,
+            window_y: 0.0,
+            window_width: w,
+            window_height: h,
+        }
+    }
+
+    /// The info with every value finite and within sane bounds.
+    pub fn sanitized(self) -> ScreenInfo {
+        let pos = |v: f32| {
+            if v.is_finite() {
+                v.clamp(-65_536.0, 65_536.0)
+            } else {
+                0.0
+            }
+        };
+        let size = |v: f32| {
+            if v.is_finite() {
+                v.clamp(1.0, 65_536.0)
+            } else {
+                1.0
+            }
+        };
+        ScreenInfo {
+            x: pos(self.x),
+            y: pos(self.y),
+            width: size(self.width),
+            height: size(self.height),
+            avail_x: pos(self.avail_x),
+            avail_y: pos(self.avail_y),
+            avail_width: size(self.avail_width),
+            avail_height: size(self.avail_height),
+            color_depth: if matches!(self.color_depth, 8..=48) {
+                self.color_depth
+            } else {
+                24
+            },
+            window_x: pos(self.window_x),
+            window_y: pos(self.window_y),
+            window_width: size(self.window_width),
+            window_height: size(self.window_height),
+        }
+    }
+}
+
 /// Options fixed for the lifetime of a renderer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RendererOptions {
@@ -234,6 +329,9 @@ pub enum ToRenderer {
     Ping(u64),
     /// The viewport changed.
     Resize(Viewport),
+    /// The screen and the browser window changed (see [`ScreenInfo`]; sent
+    /// when the renderer starts and on every change).
+    Screen(ScreenInfo),
     /// The page became hidden (`true`: a background tab, a minimized or
     /// covered window) or visible. Renderers start visible. While hidden
     /// the renderer sets `document.visibilityState` to `hidden`, runs no
@@ -1470,6 +1568,7 @@ impl ToRenderer {
             ToRenderer::Stop => "Stop",
             ToRenderer::Ping { .. } => "Ping",
             ToRenderer::Resize { .. } => "Resize",
+            ToRenderer::Screen(_) => "Screen",
             ToRenderer::SetHidden { .. } => "SetHidden",
             ToRenderer::Scroll { .. } => "Scroll",
             ToRenderer::PointerMove { .. } => "PointerMove",

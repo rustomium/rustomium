@@ -39,6 +39,33 @@ pub(crate) fn sync_gpu(renderer: &rustomium_gfx::WindowRenderer) {
     });
 }
 
+/// Whether this browser has no window (headless and screenshot modes):
+/// WebGL then draws on a device of its own ([`Gpu::headless`]).
+static HEADLESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The headless device was tried (once: a failure is not retried).
+static HEADLESS_TRIED: OnceLock<()> = OnceLock::new();
+
+/// Gives WebGL a device of its own, created on first use (browsers
+/// without a window: there is no compositor device to share).
+pub(crate) fn use_headless_device() {
+    HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn ensure_headless_device() {
+    if !HEADLESS.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    HEADLESS_TRIED.get_or_init(|| match Gpu::headless() {
+        Ok((gpu, info)) => {
+            if std::env::var_os("RUSTOMIUM_WEBGL_LOG").is_some() {
+                eprintln!("rustomium: WebGL on {info}");
+            }
+            *GPU.lock().unwrap_or_else(PoisonError::into_inner) = Some(gpu);
+        }
+        Err(e) => eprintln!("rustomium: no GPU adapter for WebGL: {e}"),
+    });
+}
+
 /// Answers `FromRenderer::WebGlConnect`: starts the renderer's GL service
 /// and hands it the link (`None` when WebGL is unavailable).
 pub(crate) fn connect(renderer: &RendererHandle) {
@@ -49,6 +76,7 @@ pub(crate) fn connect(renderer: &RendererHandle) {
 }
 
 fn start(renderer: &RendererHandle) -> Result<rustomium_ipc::os::TransferToken, String> {
+    ensure_headless_device();
     let gpu = GPU
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

@@ -144,12 +144,17 @@ fn origins(vm: &Vm) -> (String, String) {
     let current = crate::frames::current_window(vm)
         .map(|w| w.origin.borrow().clone())
         .unwrap_or_default();
-    let top = env
-        .windows
-        .borrow()
-        .first()
-        .map(|w| w.origin.borrow().clone())
-        .unwrap_or_default();
+    // An out-of-process frame's top-level document is in another
+    // renderer: the browser told its origin.
+    let top = match crate::oopif::context(&env) {
+        Some(c) => c.top_origin,
+        None => env
+            .windows
+            .borrow()
+            .first()
+            .map(|w| w.origin.borrow().clone())
+            .unwrap_or_default(),
+    };
     (current, top)
 }
 

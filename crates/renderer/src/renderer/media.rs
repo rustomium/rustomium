@@ -511,7 +511,7 @@ impl Renderer {
         let sender = self.media.sender();
         with_broker(|b| b.lock().sender = sender);
         let synced = self.sync_players();
-        let lost = match notice {
+        let (lost, refused) = match notice {
             None => {
                 if synced {
                     self.process_outbox();
@@ -522,8 +522,8 @@ impl Renderer {
                 self.send(FromRenderer::Media(r));
                 return;
             }
-            Some(ClientNotice::Refused(e)) => vec![e],
-            Some(ClientNotice::Lost(list, _)) => list,
+            Some(ClientNotice::Refused(e)) => (vec![e], true),
+            Some(ClientNotice::Lost(list, _)) => (list, false),
         };
         let lost: Vec<u64> = lost
             .into_iter()
@@ -533,7 +533,13 @@ impl Renderer {
             return;
         }
         if let Some(doc) = self.doc.as_mut() {
-            doc.with_page(|p| p.media_players_lost(&lost));
+            doc.with_page(|p| {
+                if refused {
+                    p.media_players_refused(&lost);
+                } else {
+                    p.media_players_lost(&lost);
+                }
+            });
             doc.dirty = true;
             doc.after_script();
         }

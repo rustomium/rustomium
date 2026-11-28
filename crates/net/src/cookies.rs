@@ -126,7 +126,9 @@ pub struct CookieJar {
 mod persist;
 pub use persist::PersistentCookie;
 
-fn is_secure_scheme(url: &Url) -> bool {
+/// Whether `url` is potentially trustworthy: `https:`/`wss:` or a loopback
+/// host (`Secure` cookies and client hints).
+pub(crate) fn is_secure_scheme(url: &Url) -> bool {
     if matches!(url.scheme(), "https" | "wss") {
         return true;
     }

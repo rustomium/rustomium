@@ -40,7 +40,13 @@ static AUDIO: OnceLock<AudioService> = OnceLock::new();
 pub(crate) fn audio() -> AudioService {
     AUDIO
         .get_or_init(|| {
-            let a = AudioService::start(AudioConfig::from_env());
+            let mut config = AudioConfig::from_env();
+            if SILENT.load(std::sync::atomic::Ordering::Relaxed)
+                && config.sink == rustomium_media::SinkChoice::Auto
+            {
+                config.sink = rustomium_media::SinkChoice::Null;
+            }
+            let a = AudioService::start(config);
             eprintln!(
                 "rustomium: audio output: {} sink, {} Hz, {} channels",
                 a.sink_name(),
@@ -51,6 +57,14 @@ pub(crate) fn audio() -> AudioService {
         })
         .clone()
 }
+
+/// Makes the audio service, when it starts, use the null sink unless
+/// `RUSTOMIUM_AUDIO_SINK` asks for the device (screenshots play silently).
+pub(crate) fn use_silent_audio() {
+    SILENT.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+static SILENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The audio service if something started it.
 pub(crate) fn audio_if_started() -> Option<AudioService> {

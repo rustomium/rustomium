@@ -78,7 +78,7 @@
     let token = false;
     class ScreenOrientation extends EventTarget {
       constructor() { if (!token) illegal(); super(); this.onchange = null; }
-      get type() { return G.innerWidth >= G.innerHeight ? 'landscape-primary' : 'portrait-primary'; }
+      get type() { return G.screen.width >= G.screen.height ? 'landscape-primary' : 'portrait-primary'; }
       get angle() { return 0; }
       lock() { return Promise.reject(new DOMException('The page is not fullscreen.', 'NotSupportedError')); }
       unlock() {}
@@ -818,6 +818,86 @@
         return false;
       }
     });
+    // https://wicg.github.io/ua-client-hints/#navigatoruadata — the values
+    // come from the user-agent string (`rustomium_base::client_hints`), as
+    // the `Sec-CH-UA*` request headers do. [SecureContext]: whether the
+    // context is secure is only known after the preludes ran, so the
+    // getter answers `undefined` in insecure contexts.
+    const hints = N.uaData();
+    if (hints && !('userAgentData' in NP)) {
+      const h = JSON.parse(hints);
+      const freezeList = (l) => Object.freeze(l.map((b) => ({ brand: b.brand, version: b.version })));
+      let token = false;
+      class NavigatorUAData {
+        constructor() { if (!token) illegal(); }
+        get brands() { return brandList; }
+        get mobile() { return false; }
+        get platform() { return h.platform; }
+        getHighEntropyValues(wanted) {
+          try {
+            if (arguments.length < 1) throw new TypeError("Failed to execute 'getHighEntropyValues' on 'NavigatorUAData': 1 argument required, but only 0 present.");
+            if (wanted === null || typeof wanted !== 'object' || typeof wanted[Symbol.iterator] !== 'function') {
+              throw new TypeError("Failed to execute 'getHighEntropyValues' on 'NavigatorUAData': The provided value cannot be converted to a sequence.");
+            }
+            const asked = new Set(Array.from(wanted, String));
+            const all = {
+              architecture: h.architecture, bitness: h.bitness, formFactors: h.formFactors,
+              fullVersionList: h.fullVersionList, model: '', platformVersion: h.platformVersion,
+              uaFullVersion: h.uaFullVersion, wow64: false,
+            };
+            // A dictionary: members in lexicographic order (WebIDL).
+            const out = {};
+            for (const k of ['architecture', 'bitness', 'brands', 'formFactors', 'fullVersionList', 'mobile',
+              'model', 'platform', 'platformVersion', 'uaFullVersion', 'wow64']) {
+              if (k === 'brands') out.brands = h.brands.map((b) => ({ brand: b.brand, version: b.version }));
+              else if (k === 'mobile') out.mobile = false;
+              else if (k === 'platform') out.platform = h.platform;
+              else if (asked.has(k)) {
+                const v = all[k];
+                out[k] = Array.isArray(v) ? v.map((x) => (typeof x === 'object' ? { brand: x.brand, version: x.version } : x)) : v;
+              }
+            }
+            return Promise.resolve(out);
+          } catch (e) {
+            return Promise.reject(e);
+          }
+        }
+        toJSON() {
+          return { brands: h.brands.map((b) => ({ brand: b.brand, version: b.version })), mobile: false, platform: h.platform };
+        }
+      }
+      Object.defineProperty(NavigatorUAData.prototype, Symbol.toStringTag, { value: 'NavigatorUAData', configurable: true });
+      const brandList = freezeList(h.brands);
+      token = true;
+      const uaData = new NavigatorUAData();
+      token = false;
+      global('NavigatorUAData', NavigatorUAData);
+      getter(NP, 'userAgentData', function userAgentData() { return G.isSecureContext === false ? undefined : uaData; });
+    }
+    // https://wicg.github.io/netinfo/ — the values Chrome reports on a
+    // desktop with a good connection (it rounds them and caps `downlink`
+    // at 10 Mbit/s so they cannot identify a network).
+    if (G.EventTarget && !('connection' in NP)) {
+      let token = false;
+      class NetworkInformation extends EventTarget {
+        constructor() { if (!token) illegal(); super(); }
+        get effectiveType() { return '4g'; }
+        get rtt() { return 50; }
+        get downlink() { return 10; }
+        get saveData() { return false; }
+      }
+      let onchange = null;
+      def(NetworkInformation.prototype, 'onchange', {
+        get() { return onchange; },
+        set(v) { onchange = typeof v === 'function' || (typeof v === 'object' && v !== null) ? v : null; },
+      });
+      Object.defineProperty(NetworkInformation.prototype, Symbol.toStringTag, { value: 'NetworkInformation', configurable: true });
+      token = true;
+      const connection = new NetworkInformation();
+      token = false;
+      global('NetworkInformation', NetworkInformation);
+      getter(NP, 'connection', function connection_() { return connection; });
+    }
     if (!('permissions' in NP)) {
       class PermissionStatus extends EventTarget {
         constructor(name, state) { super(); this._name = name; this._state = state; this.onchange = null; }

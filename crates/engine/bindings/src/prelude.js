@@ -287,30 +287,41 @@
   // 1457 device px at 1.5x is 971.67 CSS px; scripts read 972).
   replaceable('innerWidth', () => Math.round(N.viewport()[0]));
   replaceable('innerHeight', () => Math.round(N.viewport()[1]));
-  replaceable('outerWidth', () => Math.round(N.viewport()[0]));
-  replaceable('outerHeight', () => Math.round(N.viewport()[1]));
+  // The screen and the top-level browser window, from the browser (the
+  // same in every frame): [x, y, w, h, availX, availY, availW, availH,
+  // depth, windowX, windowY, windowW, windowH]. Without them the viewport
+  // stands in for both.
+  const screenInfo = () => {
+    const s = N.screen();
+    if (s) return s;
+    const [w, h] = N.viewport();
+    return [0, 0, w, h, 0, 0, w, h, 24, 0, 0, w, h];
+  };
+  const screenAt = (i) => Math.round(screenInfo()[i]);
+  replaceable('outerWidth', () => screenAt(11));
+  replaceable('outerHeight', () => screenAt(12));
   replaceable('devicePixelRatio', () => N.viewport()[2]);
   replaceable('scrollX', () => scroll()[0]);
   replaceable('scrollY', () => scroll()[1]);
   replaceable('pageXOffset', () => scroll()[0]);
   replaceable('pageYOffset', () => scroll()[1]);
-  replaceable('screenX', () => 0);
-  replaceable('screenY', () => 0);
-  replaceable('screenLeft', () => 0);
-  replaceable('screenTop', () => 0);
+  replaceable('screenX', () => screenAt(9));
+  replaceable('screenY', () => screenAt(10));
+  replaceable('screenLeft', () => screenAt(9));
+  replaceable('screenTop', () => screenAt(10));
   global('scrollTo', windowScrollTo);
   global('scroll', windowScrollTo);
   global('scrollBy', windowScrollBy);
   class Screen {
     constructor(token) { if (token !== TOKEN) illegal(); }
-    get width() { return Math.round(N.viewport()[0]); }
-    get height() { return Math.round(N.viewport()[1]); }
-    get availWidth() { return Math.round(N.viewport()[0]); }
-    get availHeight() { return Math.round(N.viewport()[1]); }
-    get availLeft() { return 0; }
-    get availTop() { return 0; }
-    get colorDepth() { return 24; }
-    get pixelDepth() { return 24; }
+    get width() { return screenAt(2); }
+    get height() { return screenAt(3); }
+    get availWidth() { return screenAt(6); }
+    get availHeight() { return screenAt(7); }
+    get availLeft() { return screenAt(4); }
+    get availTop() { return screenAt(5); }
+    get colorDepth() { return screenAt(8); }
+    get pixelDepth() { return screenAt(8); }
     // Window Management API: one screen.
     get isExtended() { return false; }
   }

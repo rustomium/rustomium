@@ -12,7 +12,7 @@ use rustomium_net::SiteLock;
 use rustomium_renderer::protocol::EditCommand;
 use rustomium_renderer::{
     Disposition, EmbedderSettings, Frame, FromRenderer, LoadState as RLoadState, NavigationId,
-    RendererHandle, RendererOptions, ToRenderer, Viewport,
+    RendererHandle, RendererOptions, ScreenInfo, ToRenderer, Viewport,
 };
 use serde_json::Value;
 
@@ -83,6 +83,9 @@ pub struct WebView {
     /// Increases with every new renderer (replies to an old one are dropped).
     epoch: u64,
     viewport: Viewport,
+    /// The screen and window the embedder reported (`None`: the viewport
+    /// stands in for both).
+    screen: Option<rustomium_renderer::ScreenInfo>,
     history: History,
     pending: Option<Pending>,
     next_nav: u64,
@@ -202,6 +205,7 @@ impl WebView {
             renderer: None,
             epoch: 0,
             viewport,
+            screen: None,
             history: History::default(),
             pending: None,
             next_nav: 1,
@@ -433,6 +437,9 @@ impl WebView {
                         host_bridge: self.options.bridge_global.clone(),
                     }));
                     r.send(ToRenderer::Resize(self.viewport));
+                    if let Some(screen) = self.screen {
+                        r.send(ToRenderer::Screen(screen));
+                    }
                     self.epoch += 1;
                     self.sent_scroll = (0.0, 0.0);
                     self.renderer = Some(r);
@@ -1070,6 +1077,18 @@ impl WebView {
         });
     }
 
+    /// Sets the screen the view is shown on and the window around it
+    /// (`window.screen`, `outerWidth`, `screenX`, …; CSS px). `None`, the
+    /// default: the view's size stands in for both.
+    pub fn set_screen(&mut self, screen: Option<ScreenInfo>) {
+        let screen = screen.map(ScreenInfo::sanitized);
+        if screen != self.screen {
+            self.screen = screen;
+            let info = screen.unwrap_or_else(|| ScreenInfo::of_viewport(self.viewport));
+            self.send(ToRenderer::Screen(info));
+        }
+    }
+
     /// Sets the preferred colour scheme (`prefers-color-scheme`).
     pub fn set_color_scheme(&mut self, scheme: ColorScheme) {
         self.set_viewport(Viewport {
@@ -1083,6 +1102,9 @@ impl WebView {
         if viewport != self.viewport {
             self.viewport = viewport;
             self.send(ToRenderer::Resize(viewport));
+            if self.screen.is_none() {
+                self.send(ToRenderer::Screen(ScreenInfo::of_viewport(viewport)));
+            }
             self.clamp_scroll();
             self.sync_scroll();
         }

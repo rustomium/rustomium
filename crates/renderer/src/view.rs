@@ -104,6 +104,34 @@ thread_local! {
     static PERMISSIONS: RefCell<Vec<(String, String, String)>> = const { RefCell::new(Vec::new()) };
 }
 
+thread_local! {
+    /// The screen and browser window (`ToRenderer::Screen`).
+    static SCREEN: std::cell::Cell<Option<crate::protocol::ScreenInfo>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Sets the screen and window this renderer's documents are shown in.
+pub(crate) fn set_screen(info: crate::protocol::ScreenInfo) {
+    SCREEN.with(|s| s.set(Some(info)));
+}
+
+/// The screen and window for the bindings ([`ViewHost::screen`]).
+fn screen_info() -> Option<rustomium_bindings::ScreenInfo> {
+    let s = SCREEN.with(std::cell::Cell::get)?;
+    let rect = |x: f32, y: f32, w: f32, h: f32| rustomium_bindings::RectF {
+        x: f64::from(x),
+        y: f64::from(y),
+        width: f64::from(w),
+        height: f64::from(h),
+    };
+    Some(rustomium_bindings::ScreenInfo {
+        screen: rect(s.x, s.y, s.width, s.height),
+        avail: rect(s.avail_x, s.avail_y, s.avail_width, s.avail_height),
+        color_depth: s.color_depth,
+        window: rect(s.window_x, s.window_y, s.window_width, s.window_height),
+    })
+}
+
 /// Replaces the permission decisions this renderer knows.
 pub(crate) fn set_permissions(list: Vec<(String, String, String)>) {
     PERMISSIONS.with(|p| *p.borrow_mut() = list);
@@ -318,6 +346,10 @@ impl ViewHost for RendererView {
             device_pixel_ratio: f64::from(v.scale),
             dark: v.dark,
         }
+    }
+
+    fn screen(&self) -> Option<rustomium_bindings::ScreenInfo> {
+        screen_info()
     }
 
     fn scroll_offset(&self) -> (f64, f64) {

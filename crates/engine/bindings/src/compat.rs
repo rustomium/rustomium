@@ -205,8 +205,39 @@ fn n_object_url(_vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Undefined)
 }
 
+/// `N.uaData()`: the User-Agent Client Hints of the user-agent string as
+/// JSON (`null`: it claims no Chrome version, so there are none).
+fn n_ua_data(_vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+    use rustomium_base::client_hints as ch;
+    let ua = rustomium_base::user_agent();
+    let (Some(brands), Some(full)) = (ch::brands(&ua, false), ch::brands(&ua, true)) else {
+        return Ok(Value::Null);
+    };
+    let list = |l: &[ch::Brand]| {
+        l.iter()
+            .map(|b| serde_json::json!({ "brand": b.brand, "version": b.version }))
+            .collect::<Vec<_>>()
+    };
+    let chrome = full
+        .iter()
+        .find(|b| b.brand == "Chromium")
+        .map_or(String::new(), |b| b.version.clone());
+    let json = serde_json::json!({
+        "brands": list(&brands),
+        "fullVersionList": list(&full),
+        "platform": ch::platform(),
+        "platformVersion": ch::platform_version(),
+        "architecture": ch::architecture(),
+        "bitness": ch::bitness(),
+        "uaFullVersion": chrome,
+        "formFactors": ["Desktop"],
+    });
+    Ok(Value::str(&json.to_string()))
+}
+
 const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("objectUrl", 2, n_object_url),
+    ("uaData", 0, n_ua_data),
     ("imageStatus", 1, n_image_status),
     ("setCssom", 3, n_set_cssom),
     ("domVersion", 0, n_dom_version),

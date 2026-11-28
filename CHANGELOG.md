@@ -5,6 +5,45 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+### Added
+
+- **`navigator.userAgentData`** (User-Agent Client Hints): `brands`, `mobile`, `platform`,
+  `getHighEntropyValues()` (architecture, bitness, form factors, full version list,
+  platform version, ...) and `toJSON()`, derived from the user-agent string with
+  Chrome's GREASE brand algorithm (`Chromium` 142, `rustOmium`, `Not_A Brand`; never
+  `Google Chrome`). Requests to secure origins carry the matching `Sec-CH-UA`,
+  `Sec-CH-UA-Mobile` and `Sec-CH-UA-Platform` headers, as Chrome sends them.
+- **`navigator.connection`** (Network Information API): `effectiveType`, `rtt`,
+  `downlink`, `saveData` and `onchange`, with the rounded values Chrome reports on a
+  desktop (also in workers).
+- **WebGL in `--headless` and `--screenshot` modes**: without a window, WebGL draws on
+  a GPU device of its own (the software adapter, WARP on Windows, when there is no GPU),
+  as Chrome falls back to SwiftShader. Screenshots also get storage (in memory) and
+  media players (silent), like a browser tab.
+
+### Fixed
+
+- **`screen`, `outerWidth`/`outerHeight` and `screenX`/`screenY` report the monitor and
+  the browser window** (in CSS px of the monitor's scale; the work area without the
+  taskbar for `availWidth`/`availHeight`/`availLeft`/`availTop`), the same in every
+  frame, out-of-process frames included, and follow the window as it moves or resizes.
+  They returned the viewport, and inside a frame the frame's size. `screen.orientation`
+  follows the screen.
+- **`Notification.permission` in out-of-process frames** is `denied` for frames of
+  another origin than the page, as in Chrome (and as frames in the page's process
+  already answered); top-level documents start at `default` / `prompt`.
+- **Media elements without a media service fail with `MEDIA_ERR_SRC_NOT_SUPPORTED`**
+  (code 4, as Chrome reports undecodable `data:` URLs) instead of a decode error; in
+  `--screenshot` mode they never fired `error` at all.
+- **`getContext('webgl')` no longer blocks a page for 5 seconds** when no GL service
+  answers (headless loads): it returns `null` at once.
+- **`CompressionStream('gzip')` writes zlib's header**: the operating system byte zlib
+  and Chrome write, instead of "unknown".
+- **Storage APIs in `--screenshot` mode**: `localStorage`, IndexedDB, the Cache API and
+  `navigator.storage.estimate()` work there now (they failed with "The Cache API is not
+  available in this context", which Kasada's fingerprinting frame hit). Cross-site
+  frames keep their storage partitioned by the top-level site.
+
 ## [0.1.0-alpha.7] - 2026-11-28
 
 ### Added

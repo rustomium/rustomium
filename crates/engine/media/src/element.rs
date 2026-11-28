@@ -1133,14 +1133,25 @@ impl MediaElement {
     /// The media process is gone (crashed): a decode error for a loaded
     /// resource.
     pub fn player_lost(&mut self, now: f64) -> Vec<Action> {
+        self.player_gone(MediaErrorCode::Decode, "the media process ended", now)
+    }
+
+    /// The browser gave the element no player (no media service): its
+    /// media cannot be played, like media of an unsupported type
+    /// (`MEDIA_ERR_SRC_NOT_SUPPORTED`).
+    pub fn player_refused(&mut self, now: f64) -> Vec<Action> {
+        self.player_gone(MediaErrorCode::SrcNotSupported, "no media player", now)
+    }
+
+    fn player_gone(&mut self, code: MediaErrorCode, message: &str, now: f64) -> Vec<Action> {
         let mut out = Vec::new();
         if self.load > 0 && self.error.is_none() && self.network != NetworkState::Empty {
             let load = self.load;
             out.extend(self.player_event(
                 load,
                 PlayerEvent::Error {
-                    code: MediaErrorCode::Decode,
-                    message: "the media process ended".into(),
+                    code,
+                    message: message.into(),
                 },
                 now,
                 &|_| false,

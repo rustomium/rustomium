@@ -308,6 +308,7 @@ impl Tab {
             o => format!("{o}/"),
         };
         let viewport = self.viewport;
+        let screen = self.screen_info();
         let hidden = self.hidden;
         let r = match crate::process::spawn_frame_renderer(
             &self.net,
@@ -363,6 +364,7 @@ impl Tab {
             }
             .sanitized(),
         ));
+        r.send(ToRenderer::Screen(screen));
         if hidden {
             r.send(ToRenderer::SetHidden(true));
         }
@@ -1267,6 +1269,15 @@ impl Tab {
     }
 
     /// Shows or hides every frame.
+    /// Sends the tab's screen info to every frame renderer.
+    pub(super) fn frames_screen(&self, info: rustomium_renderer::ScreenInfo) {
+        for f in &self.frames {
+            if let Some(r) = &f.renderer {
+                r.send(ToRenderer::Screen(info));
+            }
+        }
+    }
+
     pub(super) fn frames_hidden(&self, hidden: bool) {
         for f in &self.frames {
             if let Some(r) = &f.renderer {

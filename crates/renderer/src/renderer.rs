@@ -121,6 +121,8 @@ pub(crate) fn custom_scheme_request(document: &Url, url: &Url) -> Option<FetchRe
 /// Entry point of a renderer (see [`crate::spawn_renderer`]).
 pub fn renderer_main(endpoint: Endpoint<FromRenderer, ToRenderer>) {
     let Endpoint { sender, receiver } = endpoint;
+    // `navigator.userAgentData`'s `platformVersion`.
+    rustomium_base::client_hints::set_os_build(rustomium_ipc::os::os_build());
     // `prefers-reduced-motion: reduce` (the user's preference, passed down
     // through the environment).
     if std::env::var_os("RUSTOMIUM_REDUCED_MOTION").is_some_and(|v| v != "0") {
@@ -782,6 +784,9 @@ impl Renderer {
                         self.input.resized = true;
                     }
                 }
+            }
+            ToRenderer::Screen(info) => {
+                crate::view::set_screen(info.sanitized());
             }
             ToRenderer::Scroll { x, y } => {
                 if let Some(doc) = self.doc.as_mut() {

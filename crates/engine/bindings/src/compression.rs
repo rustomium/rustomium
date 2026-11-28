@@ -54,6 +54,15 @@ impl Format {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodecError(pub &'static str);
 
+/// zlib's `OS_CODE` (`zutil.h`): the gzip header's OS byte.
+const GZIP_OS: u8 = if cfg!(windows) {
+    10
+} else if cfg!(target_os = "macos") {
+    19
+} else {
+    3
+};
+
 enum Encoder {
     Gzip(GzEncoder<Vec<u8>>),
     Deflate(ZlibEncoder<Vec<u8>>),
@@ -64,7 +73,14 @@ impl Encoder {
     fn new(f: Format) -> Encoder {
         let level = Compression::default();
         match f {
-            Format::Gzip => Encoder::Gzip(GzEncoder::new(Vec::new(), level)),
+            // The header zlib (and so Chrome) writes: no name or time,
+            // XFL 0 at the default level, and zlib's OS code for this
+            // system (flate2 says 255, "unknown").
+            Format::Gzip => Encoder::Gzip(
+                flate2::GzBuilder::new()
+                    .operating_system(GZIP_OS)
+                    .write(Vec::new(), level),
+            ),
             Format::Deflate => Encoder::Deflate(ZlibEncoder::new(Vec::new(), level)),
             Format::DeflateRaw => Encoder::DeflateRaw(DeflateEncoder::new(Vec::new(), level)),
         }
@@ -518,6 +534,14 @@ mod tests {
             assert_eq!(run(f, true, &bytes).unwrap(), d, "{f:?} byte by byte");
             assert_eq!(run(f, true, &[&run(f, false, &[]).unwrap()]).unwrap(), b"");
         }
+    }
+
+    #[test]
+    fn gzip_header_is_zlibs() {
+        // Chrome's header for the same input: no flags, mtime 0, XFL 0,
+        // zlib's OS code.
+        let z = run(Format::Gzip, false, &[b"hello"]).unwrap();
+        assert_eq!(&z[..10], &[31, 139, 8, 0, 0, 0, 0, 0, 0, GZIP_OS]);
     }
 
     #[test]

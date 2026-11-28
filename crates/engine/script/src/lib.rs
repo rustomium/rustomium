@@ -1267,6 +1267,15 @@ impl Page {
         });
     }
 
+    /// The browser gave the media elements `elements` no player: they fail
+    /// like unsupported media (`MEDIA_ERR_SRC_NOT_SUPPORTED`).
+    pub fn media_players_refused(&mut self, elements: &[u64]) {
+        self.guard(|vm, s| {
+            rustomium_bindings::media::players_refused(vm, elements);
+            loader::microtask_checkpoint(vm, s)
+        });
+    }
+
     /// Navigates the nested browsing context of the frame element `frame`
     /// to `url` (relative to the frame's document), e.g. for a link inside
     /// the frame or one whose `target` names it.

@@ -60,6 +60,19 @@ fn wav(seconds: f64) -> Vec<u8> {
     v
 }
 
+/// An `Audio` with a `data:` URL that is no media file (an MP3 frame
+/// header and zeros, as bot-protection scripts probe with): `error` with
+/// `MEDIA_ERR_SRC_NOT_SUPPORTED`, as in Chrome. Also reports whether
+/// `getContext('webgl')` answered at once.
+const DATA_ERROR: &str = "<script>\
+const a = new Audio('data:audio/mpeg;base64,/+NIZAAAAAAAAAAAAAAAAAAAAAAAWGluZwAAAA8AAAAAAAACQABAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQECAgICAgICAgICAgICAgICAgICAgICAgP//////////////////////////////////8AAAA5TEFNRTMuOThyAc0AAAAAAAAAABQgJAJAQgAAgAAAAkCsIfbmAAAAAAAAAAAAAAAAAAAA');\
+const t0 = performance.now();\
+const gl = document.createElement('canvas').getContext('webgl');\
+const quick = performance.now() - t0 < 1000;\
+a.onloadedmetadata = () => { document.title = 'error|none'; };\
+a.onerror = () => { document.title = 'error|' + a.error.code + '|' + a.networkState + '|' + (gl === null) + '|' + quick; };\
+</script>";
+
 const LOG: &str = "<script>\
 window.log = [];\
 const watch = (el, name) => {\
@@ -177,6 +190,11 @@ a.addEventListener('ended', () => {{ document.title = 'ended|' + document.visibi
 </script>"
             )
             .into_bytes(),
+        ),
+        (
+            "/data-error",
+            "text/html",
+            format!("<!doctype html><title>start</title>{DATA_ERROR}").into_bytes(),
         ),
         (
             "/controls",
@@ -456,6 +474,58 @@ fn source_children_fall_back_and_errors_are_reported() {
         "sources|tone.ogg|1|true|4|3|NotSupportedError|b:error"
     );
     t.host.shutdown();
+}
+
+#[test]
+fn undecodable_data_urls_fire_error() {
+    let base = server();
+    let t = tab();
+    t.load(1, &format!("{base}/data-error"));
+    // (This test answers no GL requests, so only the error is checked.)
+    let title = t.title("error|");
+    assert!(title.starts_with("error|4|3|"), "{title}");
+    t.host.shutdown();
+}
+
+/// A headless load without a browser behind it (`load_blocking`) refuses
+/// media players at once: media elements fail with
+/// `MEDIA_ERR_SRC_NOT_SUPPORTED`.
+#[test]
+fn headless_loads_refuse_players() {
+    let base = server();
+    let net = NetClient::launch_in_process(NetConfig::default()).expect("net");
+    let r = spawn_renderer(
+        &ThreadLauncher {
+            transport: Transport::InProcessSerialized,
+        },
+        net,
+        RendererOptions {
+            system_fonts: false,
+            javascript: true,
+            logging: false,
+        },
+        None,
+    )
+    .expect("renderer");
+    let mut out = rustomium_renderer::load_blocking(
+        &r,
+        NavigationId(1),
+        &format!("{base}/data-error"),
+        VIEWPORT,
+        Duration::from_secs(30),
+    );
+    assert!(out.complete);
+    rustomium_renderer::settle_after_load(
+        &r,
+        NavigationId(1),
+        &mut out,
+        Duration::from_millis(300),
+        Duration::from_secs(10),
+    );
+    // (Whether WebGL answered at once is checked in `headless.rs`: the
+    // GL link broker is per process, and tests here run in parallel.)
+    assert!(out.title.starts_with("error|4|3|true|"), "{}", out.title);
+    r.shutdown();
 }
 
 #[test]

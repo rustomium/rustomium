@@ -755,6 +755,21 @@ impl Child {
 /// CPU time and memory of process `pid` (see `super::usage`); `None` if it
 /// cannot be opened or has exited.
 /// Installed physical memory in bytes (`GetPerformanceInfo`).
+pub(crate) fn os_build() -> Option<u32> {
+    use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
+    use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
+    // SAFETY: all-zero is a valid value of this plain C struct.
+    let mut info: OSVERSIONINFOW = unsafe { std::mem::zeroed() };
+    info.dwOSVersionInfoSize = std::mem::size_of::<OSVERSIONINFOW>() as u32;
+    // SAFETY: `info` is a valid, writable struct with its size set; unlike
+    // `GetVersionExW`, `RtlGetVersion` reports the real version whatever
+    // the application manifest says.
+    if unsafe { RtlGetVersion(&mut info) } != 0 {
+        return None;
+    }
+    Some(info.dwBuildNumber)
+}
+
 pub(crate) fn physical_memory() -> Option<u64> {
     use windows_sys::Win32::System::ProcessStatus::{
         K32GetPerformanceInfo, PERFORMANCE_INFORMATION,

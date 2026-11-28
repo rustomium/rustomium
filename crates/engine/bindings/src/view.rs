@@ -33,6 +33,21 @@ pub struct ViewportInfo {
     pub dark: bool,
 }
 
+/// The screen and the browser window (CSS px; desktop coordinates for
+/// positions): `window.screen`, `outerWidth`, `screenX`, … (see
+/// [`ViewHost::screen`]).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ScreenInfo {
+    /// The screen's rectangle.
+    pub screen: RectF,
+    /// The work area (`availLeft`, `availTop`, `availWidth`, `availHeight`).
+    pub avail: RectF,
+    /// Bits per pixel.
+    pub color_depth: u8,
+    /// The browser window's outer rectangle.
+    pub window: RectF,
+}
+
 /// A rectangle in CSS px.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct RectF {
@@ -237,6 +252,11 @@ pub trait ViewHost: std::fmt::Debug {
     /// The viewport.
     fn viewport(&self) -> ViewportInfo {
         ViewportInfo::default()
+    }
+    /// The screen and the browser window (`None`: unknown, the viewport
+    /// stands in for both).
+    fn screen(&self) -> Option<ScreenInfo> {
+        None
     }
     /// The document's scroll offset.
     fn scroll_offset(&self) -> (f64, f64) {
@@ -651,6 +671,22 @@ fn n_viewport(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
         vm,
         &[v.width, v.height, dpr, f64::from(u8::from(v.dark))],
     ))
+}
+
+/// `N.screen()`: `[x, y, width, height, availX, availY, availWidth,
+/// availHeight, colorDepth, windowX, windowY, windowWidth, windowHeight]`
+/// or `null` when the embedder tells nothing.
+fn n_screen(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(s) = host(vm).and_then(|h| h.screen()) else {
+        return Ok(Value::Null);
+    };
+    let r = |r: RectF| [r.x, r.y, r.width, r.height];
+    let mut v = Vec::with_capacity(13);
+    v.extend(r(s.screen));
+    v.extend(r(s.avail));
+    v.push(f64::from(s.color_depth));
+    v.extend(r(s.window));
+    Ok(numbers(vm, &v))
 }
 
 fn n_scroll(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
@@ -1605,6 +1641,7 @@ pub fn call_hook(vm: &mut Vm, name: &str, args: &[Value]) -> JsResult<Option<Val
 
 const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("viewport", 0, n_viewport),
+    ("screen", 0, n_screen),
     ("scroll", 0, n_scroll),
     ("scrollTo", 2, n_scroll_to),
     ("scrollElement", 3, n_scroll_element),

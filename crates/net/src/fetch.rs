@@ -301,6 +301,21 @@ fn build_request(
             headers.append(name, value.as_bytes());
         }
     };
+    // The low-entropy User-Agent Client Hints, on potentially trustworthy
+    // URLs only, as Chrome sends them (before `User-Agent`).
+    if crate::cookies::is_secure_scheme(url)
+        && let Some(brands) = rustomium_base::client_hints::brands(&ctx.config.user_agent, false)
+    {
+        set_default(
+            "sec-ch-ua",
+            &rustomium_base::client_hints::header_value(&brands),
+        );
+        set_default("sec-ch-ua-mobile", "?0");
+        set_default(
+            "sec-ch-ua-platform",
+            &format!("\"{}\"", rustomium_base::client_hints::platform()),
+        );
+    }
     set_default("user-agent", &ctx.config.user_agent);
     set_default("accept", default_accept(request.destination));
     set_default("accept-language", &ctx.config.accept_language);

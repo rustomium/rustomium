@@ -190,24 +190,29 @@ pub(crate) fn launch_media() -> Result<ChildProcess<ToMedia, FromMedia>, LaunchE
     }
 }
 
-/// Starts a renderer for documents of `lock`'s site.
+/// Starts a renderer for documents of `lock`'s site, with a connection to
+/// `storage` (session storage namespace 1) if given.
 pub(crate) fn spawn_renderer(
     net: &NetClient,
     lock: SiteLock,
     options: RendererOptions,
     waker: Option<Waker>,
+    storage: Option<&rustomium_storage::StorageHandle>,
 ) -> Result<RendererHandle, LaunchError> {
+    let storage = storage.map(|s| (s, 1));
     match model() {
-        Model::SingleProcess => rustomium_renderer::spawn_site_renderer(
+        Model::SingleProcess => rustomium_renderer::spawn_site_renderer_with_storage(
             &ThreadLauncher::default(),
             net,
+            storage,
             lock,
             options,
             waker,
         ),
-        Model::MultiProcess(launcher) => rustomium_renderer::spawn_site_renderer(
+        Model::MultiProcess(launcher) => rustomium_renderer::spawn_site_renderer_with_storage(
             &renderer_launcher(launcher),
             net,
+            storage,
             lock,
             options,
             waker,

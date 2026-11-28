@@ -9,7 +9,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rustomium_gfx::{CpuRenderer, DisplayList, Size};
 use rustomium_net::{NetConfig, SiteLock};
 use rustomium_renderer::{
-    NavigationId, RendererOptions, Viewport, load_blocking, settle_after_load,
+    FromRenderer, NavigationId, RendererHandle, RendererOptions, Viewport, load_blocking_with,
+    settle_after_load_with,
 };
 use rustomium_text::FontContext;
 use rustomium_ui::{
@@ -61,6 +62,21 @@ const SETTLE_QUIET: Duration = Duration::from_millis(1500);
 /// ...or at most this long after `load` (pages that animate forever).
 const SETTLE_MAX: Duration = Duration::from_secs(5);
 
+/// The browser services of a screenshot's renderers: media players
+/// through the media broker (as tab 1) and the GL service.
+fn services(renderer: &RendererHandle, net: &rustomium_net::NetClient, msg: FromRenderer) {
+    match msg {
+        FromRenderer::Media(request) => {
+            if let Err(reason) = crate::media::from_renderer(renderer, net, 1, request) {
+                eprintln!("rustomium: terminating the renderer: {reason}");
+                renderer.terminate();
+            }
+        }
+        FromRenderer::WebGlConnect => crate::webgl::connect(renderer),
+        other => rustomium_renderer::refuse_services(renderer, other),
+    }
+}
+
 pub(crate) fn screenshot_url(o: &UrlScreenshot) -> ExitCode {
     let start = Instant::now();
     let net = match crate::process::launch_network(NetConfig::default()) {
@@ -79,14 +95,24 @@ pub(crate) fn screenshot_url(o: &UrlScreenshot) -> ExitCode {
             Err(e) => eprintln!("rustomium: no disk cache in {}: {e}", dir.display()),
         }
     }
+    // The page gets what a browser tab has: storage (in memory: a
+    // screenshot keeps nothing), media players (silent) and WebGL (on a
+    // device of its own).
+    let storage =
+        rustomium_storage::StorageHandle::launch_in_process(rustomium_storage::Config::new(None))
+            .map_err(|e| eprintln!("rustomium: no storage service: {e}"))
+            .ok();
+    crate::media::use_silent_audio();
+    crate::webgl::use_headless_device();
     let lock = SiteLock::for_url_str(&o.url);
-    let renderer = match crate::process::spawn_renderer(&net, lock, o.renderer, None) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("rustomium: cannot start a renderer: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let renderer =
+        match crate::process::spawn_renderer(&net, lock, o.renderer, None, storage.as_ref()) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("rustomium: cannot start a renderer: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
     let theme = if o.dark {
         Theme::dark()
     } else {
@@ -121,7 +147,15 @@ pub(crate) fn screenshot_url(o: &UrlScreenshot) -> ExitCode {
     }
     .sanitized();
     let nav_start = SystemTime::now();
-    let mut outcome = load_blocking(&renderer, NavigationId(1), &o.url, viewport, o.timeout);
+    let mut services = |r: &RendererHandle, msg: FromRenderer| services(r, &net, msg);
+    let mut outcome = load_blocking_with(
+        &renderer,
+        NavigationId(1),
+        &o.url,
+        viewport,
+        o.timeout,
+        &mut services,
+    );
     // (time waited, whether the frames went quiet before the limit)
     let mut settle = (Duration::ZERO, false);
     if outcome.complete {
@@ -129,12 +163,13 @@ pub(crate) fn screenshot_url(o: &UrlScreenshot) -> ExitCode {
         // as GitHub's file list): wait until the frames stop changing.
         let left = o.timeout.saturating_sub(start.elapsed());
         let limit = left.min(SETTLE_MAX);
-        let waited = settle_after_load(
+        let waited = settle_after_load_with(
             &renderer,
             NavigationId(1),
             &mut outcome,
             SETTLE_QUIET,
             limit,
+            &mut services,
         );
         settle = (waited, waited < limit);
     }
@@ -168,10 +203,19 @@ pub(crate) fn screenshot_url(o: &UrlScreenshot) -> ExitCode {
     let mut tabs_complete = 0usize;
     let mut extra = Vec::new();
     for url in &o.bench.tabs {
-        match crate::process::spawn_renderer(&net, SiteLock::for_url_str(url), o.renderer, None) {
+        let lock = SiteLock::for_url_str(url);
+        match crate::process::spawn_renderer(&net, lock, o.renderer, None, storage.as_ref()) {
             Ok(r) => {
                 tabs_complete += usize::from(
-                    load_blocking(&r, NavigationId(1), url, viewport, o.timeout).complete,
+                    load_blocking_with(
+                        &r,
+                        NavigationId(1),
+                        url,
+                        viewport,
+                        o.timeout,
+                        &mut services,
+                    )
+                    .complete,
                 );
                 extra.push(r);
             }

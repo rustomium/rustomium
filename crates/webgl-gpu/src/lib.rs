@@ -35,6 +35,88 @@ pub struct Gpu {
     pub lost: Arc<AtomicBool>,
 }
 
+impl Gpu {
+    /// A device of its own for browsers without a window (headless and
+    /// screenshot modes): a hardware adapter if there is one, else the
+    /// software fallback adapter (WARP on Windows, lavapipe elsewhere), as
+    /// Chrome falls back to SwiftShader. Returns the adapter's description.
+    pub fn headless() -> Result<(Gpu, String), String> {
+        let mut backend_options = wgpu::BackendOptions::from_env_or_default();
+        backend_options.dx12.shader_compiler = match wgpu::Dx12Compiler::from_env() {
+            Some(c @ wgpu::Dx12Compiler::DynamicDxc { .. }) => c,
+            _ => wgpu::Dx12Compiler::Fxc,
+        };
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::from_env().unwrap_or_default(),
+            flags: wgpu::InstanceFlags::from_build_config().with_env(),
+            backend_options,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let request = |software: bool| {
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::from_env().unwrap_or_default(),
+                force_fallback_adapter: software,
+                compatible_surface: None,
+                apply_limit_buckets: false,
+            }))
+        };
+        let adapter = request(false)
+            .or_else(|_| request(true))
+            .map_err(|e| e.to_string())?;
+        let info = adapter.get_info();
+        let info = format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type);
+        // The features and limits of the window's device (gfx `window.rs`).
+        let wanted = wgpu::Features::CLEAR_TEXTURE
+            | wgpu::Features::PIPELINE_CACHE
+            | wgpu::Features::FLOAT32_FILTERABLE
+            | wgpu::Features::FLOAT32_BLENDABLE;
+        let limits = {
+            let a = adapter.limits();
+            let mut l = wgpu::Limits::default();
+            l.max_vertex_buffers = a.max_vertex_buffers.clamp(l.max_vertex_buffers, 16);
+            l.max_texture_dimension_2d = a
+                .max_texture_dimension_2d
+                .clamp(l.max_texture_dimension_2d, 16384);
+            l
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("rustomium headless WebGL"),
+            required_features: adapter.features() & wanted,
+            required_limits: limits,
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            ..Default::default()
+        }))
+        .map_err(|e| format!("{info}: {e}"))?;
+        let lost = Arc::new(AtomicBool::new(false));
+        {
+            let lost = lost.clone();
+            device.set_device_lost_callback(move |_, _| lost.store(true, Ordering::Release));
+        }
+        {
+            // The default handler panics: log, and give up on the device
+            // after out-of-memory or internal errors.
+            let lost = lost.clone();
+            let logged = AtomicU64::new(0);
+            device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
+                if logged.fetch_add(1, Ordering::Relaxed) < 5 {
+                    eprintln!("rustomium: GPU error: {error}");
+                }
+                if !matches!(error, wgpu::Error::Validation { .. }) {
+                    lost.store(true, Ordering::Release);
+                }
+            }));
+        }
+        Ok((
+            Gpu {
+                device,
+                queue,
+                lost,
+            },
+            info,
+        ))
+    }
+}
+
 /// A presented WebGL image.
 #[derive(Clone, Debug)]
 pub struct Surface {

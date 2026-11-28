@@ -317,3 +317,42 @@ fn platform_functions_read_as_native_code() {
         ]
     );
 }
+
+/// `navigator.userAgentData` (User-Agent Client Hints) follows the
+/// user-agent string with Chrome's GREASE brand list, and
+/// `navigator.connection` answers as Chrome's on a desktop.
+#[test]
+fn client_hints_and_network_information() {
+    let out = run(&format!(
+        "{LOG}
+        const u = navigator.userAgentData;
+        log(Object.prototype.toString.call(u), u.mobile, u.platform, Object.isFrozen(u.brands), u.brands === u.brands);
+        log(u.brands.map((b) => b.brand + '/' + b.version).join(','));
+        log(JSON.stringify(u) === JSON.stringify({{ brands: u.brands, mobile: false, platform: u.platform }}));
+        u.getHighEntropyValues(['platformVersion', 'fullVersionList', 'architecture', 'nonsense']).then((v) =>
+          log(Object.keys(v).join(','), v.architecture, v.fullVersionList.map((b) => b.version).join(',')));
+        u.getHighEntropyValues().then(null, (e) => log('rejected', e.name));
+        const c = navigator.connection;
+        log(Object.prototype.toString.call(c), c.effectiveType, c.rtt, c.downlink, c.saveData, c instanceof EventTarget, c.type, c.onchange);
+        "
+    ));
+    let platform = rustomium_base::client_hints::platform();
+    let v = rustomium_base::COMPAT_CHROME_VERSION;
+    let ours = rustomium_base::VERSION.split('-').next().unwrap();
+    let major = ours.split('.').next().unwrap();
+    assert_eq!(
+        out,
+        [
+            format!("[object NavigatorUAData] false {platform} true true"),
+            format!("Chromium/{v},rustOmium/{major},Not_A Brand/99"),
+            "true".into(),
+            // (`type` is undefined on desktops, `onchange` null.)
+            "[object NetworkInformation] 4g 50 10 false true  ".into(),
+            format!(
+                "architecture,brands,fullVersionList,mobile,platform,platformVersion {} {v}.0.0.0,{ours},99.0.0.0",
+                rustomium_base::client_hints::architecture()
+            ),
+            "rejected TypeError".into(),
+        ]
+    );
+}

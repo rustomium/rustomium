@@ -714,7 +714,7 @@
     const nav = G.navigator || {};
     const navValues = {};
     for (const k of ['userAgent', 'appCodeName', 'appName', 'appVersion', 'platform', 'product', 'language',
-      'languages', 'onLine', 'hardwareConcurrency', 'deviceMemory', 'locks', 'userAgentData', 'gpu']) {
+      'languages', 'onLine', 'hardwareConcurrency', 'deviceMemory', 'locks', 'userAgentData', 'connection', 'gpu']) {
       try { navValues[k] = nav[k]; } catch (e) { /* missing */ }
     }
     // `navigator.storage` comes with the storage prelude, which a worker

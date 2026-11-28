@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use rustomium_net::{NetClient, SiteLock};
 use rustomium_renderer::{
     ClickModifiers, Disposition, Frame, FromRenderer, LoadState, MouseButton, NavigationId,
-    PageCursor, RendererHandle, RendererOptions, ToRenderer, Viewport, Waker,
+    PageCursor, RendererHandle, RendererOptions, ScreenInfo, ToRenderer, Viewport, Waker,
 };
 
 use rustomium_renderer::protocol::{DevToolsOut, EditCommand, EmbedderSettings};
@@ -217,6 +217,11 @@ pub(crate) struct Tab {
     pub(crate) url: String,
     pub(crate) loading: bool,
     viewport: Viewport,
+    /// The screen and browser window the tab is shown in (`None`: the
+    /// viewport stands in, headless browsers).
+    screen: Option<ScreenInfo>,
+    /// The screen info last sent to the renderers.
+    screen_sent: Option<ScreenInfo>,
     /// Scroll to apply when the current navigation completes.
     restore_scroll: Option<f32>,
     /// The next frame of this navigation starts a new document (scroll to top).
@@ -349,6 +354,8 @@ impl Tab {
             url: String::new(),
             loading: false,
             viewport,
+            screen: None,
+            screen_sent: None,
             restore_scroll: None,
             reset_scroll_for: None,
             last_scroll: (0.0, 0.0),
@@ -449,6 +456,7 @@ impl Tab {
                     // Cross-site frames in their own processes.
                     self.setup_main_renderer(&r);
                     r.send(ToRenderer::Resize(self.viewport));
+                    r.send(ToRenderer::Screen(self.screen_info()));
                     if self.hidden {
                         r.send(ToRenderer::SetHidden(true));
                     }
@@ -729,7 +737,32 @@ impl Tab {
         if viewport != self.viewport {
             self.viewport = viewport;
             self.send(ToRenderer::Resize(viewport));
+            self.send_screen();
         }
+    }
+
+    /// Updates the screen and browser window the tab is shown in.
+    pub(crate) fn set_screen(&mut self, screen: Option<ScreenInfo>) {
+        self.screen = screen.map(ScreenInfo::sanitized);
+        self.send_screen();
+    }
+
+    /// The screen and window for the renderers: the same for the page and
+    /// every frame (out-of-process frames included).
+    pub(crate) fn screen_info(&self) -> ScreenInfo {
+        self.screen
+            .unwrap_or_else(|| ScreenInfo::of_viewport(self.viewport))
+    }
+
+    /// Sends the screen info to the tab's renderers if it changed.
+    fn send_screen(&mut self) {
+        let info = self.screen_info();
+        if self.screen_sent == Some(info) {
+            return;
+        }
+        self.screen_sent = Some(info);
+        self.send(ToRenderer::Screen(info));
+        self.frames_screen(info);
     }
 
     /// The pointer moved over the page (document coordinates).

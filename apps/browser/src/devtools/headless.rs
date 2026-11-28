@@ -238,6 +238,8 @@ fn frontends(devtools: &mut super::DevTools, browser: &mut Headless) {
 /// Runs the headless browser until a client calls `Browser.close` (or the
 /// process is ended).
 pub(crate) fn run(options: HeadlessOptions) -> ExitCode {
+    // No window, so no compositor device: WebGL gets one of its own.
+    crate::webgl::use_headless_device();
     let signal = Arc::new((Mutex::new(false), Condvar::new()));
     let wake = signal.clone();
     let waker: Waker = Arc::new(move || {

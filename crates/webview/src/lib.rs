@@ -124,6 +124,7 @@ pub use context::{
 #[cfg(feature = "gpu")]
 pub use rustomium_gfx::wgpu;
 pub use rustomium_gfx::{Color, DisplayList, RgbaImage};
+pub use rustomium_renderer::ScreenInfo;
 pub use serde_json;
 pub use types::{
     ColorScheme, ConsoleLevel, Cursor, KeyboardEvent, LoadState, Modifiers, MouseButton,

@@ -154,3 +154,86 @@ fn indexeddb_through_the_service() {
     r.shutdown();
     storage.shutdown();
 }
+
+const FRAME_PAGE: &str = "<!doctype html><title>?</title><script>
+(async () => {
+  const out = [];
+  try { localStorage.setItem('k', 'v'); out.push('ls=' + localStorage.getItem('k')); } catch (e) { out.push('ls ' + e.name); }
+  try { const c = await caches.open('c'); await c.put('/x', new Response('body')); const r = await c.match('/x'); out.push('cache=' + await r.text()); } catch (e) { out.push('cache ' + e.name + ' ' + e.message); }
+  try { const e = await navigator.storage.estimate(); out.push('estimate=' + (typeof e.usage) + ',' + (e.quota > 0)); } catch (e) { out.push('estimate ' + e.name + ' ' + e.message); }
+  try { out.push('persisted=' + await navigator.storage.persisted()); } catch (e) { out.push('persisted ' + e.name); }
+  await new Promise((res) => {
+    const r = indexedDB.open('db', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('s').put(7, 'k');
+    r.onsuccess = () => { r.result.transaction('s').objectStore('s').get('k').onsuccess = (e) => { out.push('idb=' + e.target.result); res(); }; };
+    r.onerror = () => { out.push('idb ' + r.error.name); res(); };
+  });
+  document.title = 'done ' + out.join(' ');
+})();
+</script>";
+
+/// Waits for a title starting with `prefix`.
+fn wait_title(r: &RendererHandle, prefix: &str) -> String {
+    let mut title = String::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !title.starts_with(prefix) && std::time::Instant::now() < deadline {
+        if let Ok(Some(FromRenderer::Title(t))) = r.recv_timeout(Duration::from_millis(100)) {
+            title = t;
+        }
+    }
+    title
+}
+
+/// A cross-site frame's renderer (D-26) has storage partitioned by the
+/// top-level site, as in Chrome: every storage API works there, and what
+/// it stores is not what the same origin stores as a top-level document.
+#[test]
+fn cross_site_frames_get_partitioned_storage() {
+    let base = serve(FRAME_PAGE);
+    let url = base.replace("127.0.0.1", "localhost");
+    let storage = StorageHandle::launch_in_process(Config::new(None)).expect("storage");
+    let net = NetClient::launch_in_process(NetConfig::default()).expect("net");
+    let launcher = ThreadLauncher {
+        transport: Transport::InProcessSerialized,
+    };
+    let r = rustomium_renderer::spawn_frame_renderer(
+        &launcher,
+        &net,
+        Some((&storage, 1)),
+        SiteLock::for_url_str(&url),
+        Some(SiteLock::for_url_str(&base)),
+        RendererOptions {
+            system_fonts: false,
+            javascript: true,
+            logging: false,
+        },
+        None,
+    )
+    .expect("renderer");
+    r.send(rustomium_renderer::ToRenderer::Resize(VIEWPORT));
+    r.send(rustomium_renderer::ToRenderer::Navigate {
+        id: NavigationId(1),
+        url: url.clone(),
+    });
+    let title = wait_title(&r, "done");
+    assert_eq!(
+        title,
+        "done ls=v cache=body estimate=number,true persisted=false idb=7"
+    );
+    r.shutdown();
+    // The same origin as a top-level document has its own storage.
+    let first_party = serve(READ_PAGE).replace("127.0.0.1", "localhost");
+    let (top, _net) = renderer(&storage, &first_party, 1);
+    top.send(rustomium_renderer::ToRenderer::Resize(VIEWPORT));
+    top.send(rustomium_renderer::ToRenderer::Navigate {
+        id: NavigationId(1),
+        url: first_party,
+    });
+    assert_eq!(wait_title(&top, "read"), "read ls=null cache=false");
+    top.shutdown();
+    storage.shutdown();
+}
+
+const READ_PAGE: &str = "<!doctype html><title>?</title><script>
+caches.has('c').then((c) => { document.title = 'read ls=' + localStorage.getItem('k') + ' cache=' + c; });
+</script>";

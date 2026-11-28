@@ -58,6 +58,19 @@ mod windows;
 
 pub use usage::{ProcessUsage, physical_memory, process_usage};
 
+/// The operating system's build number (Windows: e.g. 26100 for Windows 11
+/// 24H2; `None` elsewhere).
+pub fn os_build() -> Option<u32> {
+    #[cfg(windows)]
+    {
+        windows::os_build()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 #[cfg(unix)]
 use unix as sys;
 #[cfg(windows)]

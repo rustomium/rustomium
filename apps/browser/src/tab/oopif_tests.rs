@@ -716,3 +716,73 @@ fn intersection_observers_in_frames_see_the_tab_viewport() {
     assert!(title.ends_with("in:true"), "{title}");
     tab.close();
 }
+
+const SCREEN_TOP: &str = r#"<!doctype html><title>top</title>
+<style>body{margin:0} iframe{border:0;width:200px;height:100px}</style>
+<iframe src="http://localhost:PORT/screen.html"></iframe>
+<script>
+  const own = [screen.width, screen.availHeight, outerWidth, outerHeight, screenX, screenY, innerWidth, Notification.permission].join(',');
+  addEventListener('message', (e) => { document.title = 'top ' + own + ' frame ' + e.data; });
+</script>"#;
+
+const SCREEN_FRAME: &str = r#"<!doctype html><script>
+  parent.postMessage([screen.width, screen.availHeight, outerWidth, outerHeight, screenX, screenY, innerWidth, Notification.permission].join(','), '*');
+</script>"#;
+
+/// `screen`, `outerWidth`/`outerHeight` and `screenX`/`screenY` are the
+/// tab's screen and window in every frame, out-of-process ones included
+/// (only `innerWidth` is the frame's own). Notifications are blocked in
+/// cross-origin frames, as in Chrome, also out of process.
+#[test]
+fn frames_see_the_tabs_screen_and_window() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            loop {
+                let mut h = String::new();
+                if reader.read_line(&mut h).is_err() || h.trim().is_empty() {
+                    break;
+                }
+            }
+            let body = if line.contains("/top.html") {
+                SCREEN_TOP.replace("PORT", &port.to_string())
+            } else {
+                SCREEN_FRAME.to_owned()
+            };
+            respond(&mut stream, "text/html", &body);
+        }
+    });
+    let mut tab = tab();
+    tab.set_screen(Some(rustomium_renderer::ScreenInfo {
+        x: 0.0,
+        y: 0.0,
+        width: 1920.0,
+        height: 1080.0,
+        avail_x: 0.0,
+        avail_y: 0.0,
+        avail_width: 1920.0,
+        avail_height: 1040.0,
+        color_depth: 24,
+        window_x: 100.0,
+        window_y: 50.0,
+        window_width: 1024.0,
+        window_height: 768.0,
+    }));
+    tab.navigate(
+        &format!("http://127.0.0.1:{port}/top.html"),
+        NavAction::Push,
+        0.0,
+    );
+    let title = pump_until(&mut tab, 30, |t, _| t.contains("frame"));
+    assert_eq!(
+        title,
+        "top 1920,1040,1024,768,100,50,400,default frame 1920,1040,1024,768,100,50,200,denied"
+    );
+    assert_eq!(tab.frame_count(), 1, "the frame ran in its own process");
+    tab.close();
+}

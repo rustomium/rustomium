@@ -1360,12 +1360,29 @@ fn sync_captions(vm: &Vm, el: NodeId, lines: Vec<String>) {
 /// The players of these elements are gone (the media process ended or
 /// refused a player).
 pub fn players_lost(vm: &mut Vm, ids: &[u64]) {
+    players_gone(vm, ids, false);
+}
+
+/// The browser gave the elements with ids `ids` no player (no media
+/// service): they fail with `MEDIA_ERR_SRC_NOT_SUPPORTED`.
+pub fn players_refused(vm: &mut Vm, ids: &[u64]) {
+    players_gone(vm, ids, true);
+}
+
+fn players_gone(vm: &mut Vm, ids: &[u64], refused: bool) {
     let t = now(vm);
     for id in ids {
         let Some(el) = env(vm).media.borrow().by_id.get(id).copied() else {
             continue;
         };
-        if let Some(a) = with_state(vm, el, |s| s.player_lost(t)) {
+        let a = with_state(vm, el, |s| {
+            if refused {
+                s.player_refused(t)
+            } else {
+                s.player_lost(t)
+            }
+        });
+        if let Some(a) = a {
             apply(vm, el, a);
         }
         detach_media_source(vm, el);

@@ -107,11 +107,14 @@ use rustomium_ipc::os::SharedMemory;
 use rustomium_ipc::{ChildExit, ChildProcess, Killer, LaunchError, ProcessKind, ProcessLauncher};
 use rustomium_net::{NetClient, SiteLock};
 
-pub use headless::{LoadOutcome, load_blocking, settle_after_load};
+pub use headless::{
+    LoadOutcome, Services, load_blocking, load_blocking_with, refuse_services, settle_after_load,
+    settle_after_load_with,
+};
 pub use layout_host::LayoutHost;
 pub use protocol::{
     ClickModifiers, Disposition, EmbedderSettings, FromRenderer, LoadState, MouseButton,
-    NavigationId, PageCursor, RendererOptions, ToRenderer, Viewport,
+    NavigationId, PageCursor, RendererOptions, ScreenInfo, ToRenderer, Viewport,
 };
 pub use remote::FrameStats;
 pub use renderer::{AUTOPLAY_POLICY_ENV, renderer_main};

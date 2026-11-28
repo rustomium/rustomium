@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod client_hints;
 pub mod trace;
 
 /// Product name shown in the UI and in the user-agent string.

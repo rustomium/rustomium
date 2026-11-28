@@ -78,14 +78,54 @@ fn follow(
     true
 }
 
+/// The services of the browser a headless load stands in for: called
+/// with every message [`load_blocking_with`] and [`settle_after_load_with`]
+/// do not handle themselves (media players, WebGL, …).
+pub type Services<'a> = &'a mut dyn FnMut(&RendererHandle, FromRenderer);
+
+/// The services of a bare headless load: none. Media players, audio
+/// outputs and the GL link are refused at once, so pages see unsupported
+/// media (`MEDIA_ERR_SRC_NOT_SUPPORTED`) and `null` WebGL contexts instead
+/// of waiting for an answer that never comes.
+pub fn refuse_services(renderer: &RendererHandle, msg: FromRenderer) {
+    use rustomium_media::{MediaReply, MediaRequest};
+    match msg {
+        FromRenderer::Media(MediaRequest::CreatePlayer { request }) => {
+            renderer.send(ToRenderer::Media(MediaReply::PlayerRefused { request }));
+        }
+        FromRenderer::Media(MediaRequest::CreateAudioOutput { request, .. }) => {
+            renderer.send(ToRenderer::Media(MediaReply::AudioOutputRefused {
+                request,
+            }));
+        }
+        FromRenderer::WebGlConnect => {
+            renderer.send(ToRenderer::WebGlLink(None));
+        }
+        _ => {}
+    }
+}
+
 /// Loads `url` in `renderer` with `viewport` and waits until it completes
-/// or `timeout` passes. Uses navigation id `id`.
+/// or `timeout` passes. Uses navigation id `id`. Services are refused
+/// ([`refuse_services`]).
 pub fn load_blocking(
     renderer: &RendererHandle,
     id: NavigationId,
     url: &str,
     viewport: Viewport,
     timeout: Duration,
+) -> LoadOutcome {
+    load_blocking_with(renderer, id, url, viewport, timeout, &mut refuse_services)
+}
+
+/// [`load_blocking`] with the embedder's `services`.
+pub fn load_blocking_with(
+    renderer: &RendererHandle,
+    id: NavigationId,
+    url: &str,
+    viewport: Viewport,
+    timeout: Duration,
+    services: Services<'_>,
 ) -> LoadOutcome {
     let start = Instant::now();
     let deadline = start + timeout;
@@ -156,7 +196,7 @@ pub fn load_blocking(
                 out.load_time = Some(start.elapsed());
                 break;
             }
-            _ => {}
+            other => services(renderer, other),
         }
     }
     if let Some(f) = renderer.frames().take()
@@ -178,6 +218,18 @@ pub fn settle_after_load(
     outcome: &mut LoadOutcome,
     quiet: Duration,
     max: Duration,
+) -> Duration {
+    settle_after_load_with(renderer, id, outcome, quiet, max, &mut refuse_services)
+}
+
+/// [`settle_after_load`] with the embedder's `services`.
+pub fn settle_after_load_with(
+    renderer: &RendererHandle,
+    id: NavigationId,
+    outcome: &mut LoadOutcome,
+    quiet: Duration,
+    max: Duration,
+    services: Services<'_>,
 ) -> Duration {
     let start = Instant::now();
     let deadline = start + max;
@@ -233,7 +285,7 @@ pub fn settle_after_load(
                 id: nav,
                 state: LoadState::Complete,
             })) if nav == current(outcome) => outcome.complete = true,
-            Ok(Some(_)) => {}
+            Ok(Some(other)) => services(renderer, other),
             Ok(None) => {}
             Err(_) => break,
         }

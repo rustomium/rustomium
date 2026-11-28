@@ -58,8 +58,8 @@ pub use host_bridge::HostCall;
 pub use state::{ConsoleMessage, Env, FrameLoad, Sandbox, ScriptHooks, Timer};
 pub use view::{
     BoxSizes, CookieInfo, ElementMetrics, IntersectionGeometry, IntersectionQuery,
-    IntersectionRoot, MarginLength, NavigationRequest, NetRequest, NetResponse, RectF, ViewHost,
-    ViewportInfo,
+    IntersectionRoot, MarginLength, NavigationRequest, NetRequest, NetResponse, RectF, ScreenInfo,
+    ViewHost, ViewportInfo,
 };
 
 /// The generated glue.
