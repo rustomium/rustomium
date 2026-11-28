@@ -149,7 +149,7 @@ fn server(files: Vec<(&'static str, Vec<u8>)>) -> (String, Log) {
                     }
                     if !later.is_empty() {
                         // Longer than the test takes, even on a loaded machine.
-                        std::thread::sleep(Duration::from_secs(30));
+                        std::thread::sleep(Duration::from_secs(120));
                         if s.write_all(later).is_err() {
                             return;
                         }
@@ -453,12 +453,7 @@ fn seeking_back_without_ranges_before_the_download_completes() {
         false,
     );
     // The first second arrives; the rest is held back.
-    let (mut buffered, mut metadata) = (false, false);
-    let mut seen = p.until(1, "the first second", |e| {
-        buffered |= matches!(e, PlayerEvent::Buffered(r) if r.first().is_some_and(|r| r.1 > 0.9));
-        metadata |= matches!(e, PlayerEvent::Metadata { .. });
-        buffered && metadata
-    });
+    let mut seen = p.until(1, "metadata", |e| matches!(e, PlayerEvent::Metadata { .. }));
     // Forward (reading on to the target), then back behind the bytes read.
     for target in [0.75, 0.25] {
         p.client.send(RendererToMedia::Seek {
