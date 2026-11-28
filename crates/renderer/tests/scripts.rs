@@ -211,8 +211,20 @@ fn stylesheet_links_fire_load_and_error() {
 fn fetch_and_xhr_load_local_files() {
     let r = renderer(true);
     let out = load(&r, &page_url("fetch.html"));
+    // The page sets its title once all four requests have settled, which
+    // may be after the load event (they do not delay it).
+    let all = |t: &str| t.matches(" | ").count() == 3;
+    let mut title = out.title;
+    if !all(&title) {
+        wait_for(&r, Duration::from_secs(60), |m| {
+            if let FromRenderer::Title(t) = m {
+                title.clone_from(t);
+            }
+            all(&title)
+        });
+    }
     assert_eq!(
-        out.title,
+        title,
         "cross:TypeError | fetch:200:true:hello from data.json:42 | missing:TypeError | xhr:200:4:42"
     );
     let _ = r.shutdown();
@@ -423,7 +435,9 @@ fn navigation_scroll_and_popups_from_script() {
         id: NavigationId(1),
         url: url.clone(),
     });
-    let (msgs, _) = wait_for(&r, Duration::from_secs(20), |m| {
+    // The whole page load: a minute, like `load` (under a loaded machine's
+    // full test run, 20 s were not always enough to even start it).
+    let (msgs, _) = wait_for(&r, Duration::from_secs(60), |m| {
         matches!(m, FromRenderer::Navigate { .. })
     });
     assert_eq!(

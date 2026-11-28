@@ -51,9 +51,17 @@ fn server() -> (String, Hits) {
             let Ok(mut s) = s else { continue };
             let h = h.clone();
             std::thread::spawn(move || {
-                let mut buf = vec![0u8; 8192];
-                let n = s.read(&mut buf).unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                // The whole request head: it may arrive in pieces (a
+                // header left unread would also make the close a reset).
+                let mut head = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut buf) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let req = String::from_utf8_lossy(&head).to_string();
                 let path = req.split_whitespace().nth(1).unwrap_or("/").to_owned();
                 let path = path.split('?').next().unwrap_or("/").to_owned();
                 h.lock()
@@ -159,9 +167,15 @@ fn net(cache: bool) -> NetClient {
     n
 }
 
+/// How long a step may take before the test fails. Generous: on a loaded
+/// machine (a full workspace test run next to other builds) whole seconds
+/// pass before a server thread accepts a connection; seen: 7 s in several
+/// test processes at once. The tests pass in well under a second alone.
+const STEP_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// Collects messages until `stop` holds (or a timeout).
 fn wait_for(r: &RendererHandle, mut stop: impl FnMut(&FromRenderer) -> bool) -> Vec<FromRenderer> {
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + STEP_TIMEOUT;
     let mut msgs = Vec::new();
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -253,7 +267,7 @@ fn favicon_of(r: &RendererHandle, id: u64, url: &str) -> (u32, u32, Vec<u8>) {
 }
 
 fn load(r: &RendererHandle, id: u64, url: &str) {
-    let out = load_blocking(r, NavigationId(id), url, VIEWPORT, Duration::from_secs(30));
+    let out = load_blocking(r, NavigationId(id), url, VIEWPORT, STEP_TIMEOUT);
     assert!(out.complete, "{url} did not load");
 }
 

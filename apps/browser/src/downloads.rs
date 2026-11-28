@@ -745,9 +745,16 @@ mod tests {
                 let body = body.clone();
                 std::thread::spawn(move || {
                     s.set_nonblocking(false).ok();
+                    // The whole request head (it may come in pieces).
+                    let mut req = Vec::new();
                     let mut buf = [0u8; 4096];
-                    let n = s.read(&mut buf).unwrap_or(0);
-                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match s.read(&mut buf) {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => req.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    let req = String::from_utf8_lossy(&req).to_string();
                     let path = req.split_whitespace().nth(1).unwrap_or("/").to_owned();
                     let range = req
                         .lines()
@@ -810,7 +817,9 @@ mod tests {
     }
 
     fn wait(id: i64, stopped: bool, done: impl Fn(&DownloadRecord) -> bool) -> DownloadRecord {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        // Generous: under a full workspace test run next to other builds,
+        // seconds pass before the server thread even accepts a connection.
+        let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             let rec = manager().get(id).expect("record");
             if done(&rec) && (!stopped || !lock(&manager().state).running.contains_key(&id)) {
