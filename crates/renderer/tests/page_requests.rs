@@ -121,9 +121,8 @@ log.push('returned');\
 // reports its layout map, `lock()` and battery to the top.
 const KEYBOARD: &str = "<!doctype html><title>kb</title><script>\
 const got = {};const report = () => {\
-  if (Object.keys(got).length === 4) document.title = 'kb:' + ['top', 'same', 'cross', 'allowed'].map((k) => k + '=' + got[k]).join(' ');};addEventListener('message', (e) => {\
-  const f = ['same', 'cross', 'allowed'].find((id) => document.getElementById(id).contentWindow === e.source);\
-  got[f] = e.data; report();});const probe = async () => {\
+  if (['top', 'same', 'cross', 'allowed'].every((k) => k in got)) document.title = 'kb:' + ['top', 'same', 'cross', 'allowed'].map((k) => k + '=' + got[k]).join(' ');};addEventListener('message', (e) => {\
+  got[e.data[0]] = e.data[1]; report();});const probe = async () => {\
   const out = [];\
   try { const m = await navigator.keyboard.getLayoutMap(); out.push(m.size + ':' + m.get('KeyQ') + ':' + [...m.keys()].join(',')); } catch (e) { out.push(e.name); }\
   try { await navigator.keyboard.lock(['KeyW']); out.push('locked'); } catch (e) { out.push(e.name); }\
@@ -131,9 +130,9 @@ const got = {};const report = () => {\
   out.push([b.charging, b.chargingTime, b.dischargingTime, b.level].join('/'));\
   return out.join(';');};probe().then((r) => { got.top = r; report(); });\
 </script>\
-<iframe id=same src=/kbframe></iframe><iframe id=cross src=http://localhost:PORT/kbframe></iframe><iframe id=allowed allow=keyboard-map src=http://localhost:PORT/kbframe></iframe>";
+<iframe name=same src=/kbframe></iframe><iframe name=cross src=http://localhost:PORT/kbframe></iframe><iframe name=allowed allow=keyboard-map src=http://localhost:PORT/kbframe></iframe>";
 
-// The frames run the same probe.
+// The frames run the same probe (and say which frame they are).
 const KEYBOARD_FRAME: &str = "<!doctype html><script>\
 (async () => {\
   const out = [];\
@@ -141,7 +140,7 @@ const KEYBOARD_FRAME: &str = "<!doctype html><script>\
   try { await navigator.keyboard.lock(['KeyW']); out.push('locked'); } catch (e) { out.push(e.name); }\
   const b = await navigator.getBattery();\
   out.push([b.charging, b.chargingTime, b.dischargingTime, b.level].join('/'));\
-  parent.postMessage(out.join(';'), '*');})();</script>";
+  parent.postMessage([name, out.join(';')], '*');})();</script>";
 
 /// Requests per path (with bodies).
 type Hits = Arc<Mutex<HashMap<String, Vec<Vec<u8>>>>>;
