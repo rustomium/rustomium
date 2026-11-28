@@ -2248,13 +2248,6 @@ impl Stylist {
         // alone (its own position may match differently), with the
         // subtrees of those whose positions an ancestor reference reads, and
         // the siblings after those a sibling reference reads.
-        let positional = {
-            let mut p = inv.positional.clone();
-            if let Some(o) = old_inv {
-                p.union(&o.positional);
-            }
-            p
-        };
         let add_children_alone = |p: NodeId,
                                   inserted: Option<NodeId>,
                                   roots: &mut Vec<NodeId>,
@@ -2276,8 +2269,16 @@ impl Stylist {
                 .into_iter()
                 .chain(by_siblings)
             {
-                if seen.insert(s) {
-                    invalidate(dom, previous, s, &positional, roots, soft);
+                if !seen.insert(s) {
+                    continue;
+                }
+                let Some(e) = dom.element(s) else { continue };
+                let mut i = inv.position_changed(e);
+                if let Some(x) = old_inv.and_then(|o| o.position_changed(e)) {
+                    i.get_or_insert_with(Invalidation::default).union(&x);
+                }
+                if let Some(i) = i {
+                    invalidate(dom, previous, s, &i, roots, soft);
                 }
             }
         };
@@ -3565,8 +3566,11 @@ fn flat_ancestors(dom: &Dom, n: NodeId) -> Option<Vec<NodeId>> {
     None
 }
 
+/// Matched blocks by address, importance and priority.
+type BlockKeys = Vec<(usize, bool, CascadeKey)>;
+
 /// Sharing key: parent style, root flag, custom properties and matched blocks.
-type ShareKey = (usize, usize, bool, usize, Vec<(usize, bool, CascadeKey)>);
+type ShareKey = (usize, usize, bool, usize, BlockKeys);
 
 /// A declaration block an element matched, kept with its styles.
 #[derive(Debug, Clone)]
@@ -3625,7 +3629,7 @@ struct Resolver<'a, 'd> {
     /// first.
     containers: Vec<crate::container::ContainerInfo>,
     /// The blocks elements matched, interned by their addresses and keys.
-    matched_primary: HashMap<Vec<(usize, bool, CascadeKey)>, Arc<[OwnedBlock]>>,
+    matched_primary: HashMap<BlockKeys, Arc<[OwnedBlock]>>,
     /// No blocks.
     no_blocks: Arc<[OwnedBlock]>,
     /// What the last [`Resolver::style_element`] matched.
@@ -3856,7 +3860,12 @@ impl<'a> Resolver<'a, '_> {
         // how they are visited).
         let mut stack: Vec<RestyleFrame> = Vec::new();
         let mut pending = Some((start, parent_style, parent_custom, start_mode));
+        // The elements restyled alone whose custom properties changed: a
+        // child that inherits them unchanged (the same map) changed too,
+        // without comparing them (pages with hundreds of variables).
+        let mut custom_changed: crate::fxhash::FxHashSet<NodeId> = Default::default();
         loop {
+            let parent_id = stack.last().map(|f| f.0);
             let (child, parent_style, parent_custom, mut visit) = match pending.take() {
                 Some(p) => p,
                 None => {
@@ -3946,9 +3955,15 @@ impl<'a> Resolver<'a, '_> {
                 let old = out.element_styles(child);
                 let same_primary = old.is_some_and(|o| o.primary == styles.primary);
                 let same = same_primary && old == Some(&styles);
-                let same_custom = out
-                    .custom_of(child)
-                    .is_some_and(|c| Arc::ptr_eq(c, &custom) || c.same_values(&custom));
+                let inherits_changed = Arc::ptr_eq(&custom, &parent_custom)
+                    && parent_id.is_some_and(|p| custom_changed.contains(&p));
+                let same_custom = !inherits_changed
+                    && out
+                        .custom_of(child)
+                        .is_some_and(|c| Arc::ptr_eq(c, &custom) || c.same_values(&custom));
+                if !same_custom {
+                    custom_changed.insert(child);
+                }
                 if trace::enabled() {
                     let mut c = COUNTERS.get();
                     match (old.is_some(), same_primary, same, same_custom) {

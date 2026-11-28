@@ -3274,7 +3274,9 @@ fn removals_reach_siblings_through_universal_sibling_compounds() {
 span.e + .a.d + #y { border-top: 5px solid }
 :is(.d, section) p.e { margin-left: 6px }
 .e ~ * { display: none }";
-    let html = format!("<style>{css}</style><body><div class=\"a\" id=a><span id=y><section></section></span><div class=\"d\"><div class=\"e b\" id=x><section class=\"b\" id=y><section id=x>t</section></section><span class=\"d\" id=y><section></section><span class=\"b e\">t</span></span></div></div><div class=\"a e\" data-k=2></div></div><section class=\"c\" id=c>t</section></body>");
+    let html = format!(
+        "<style>{css}</style><body><div class=\"a\" id=a><span id=y><section></section></span><div class=\"d\"><div class=\"e b\" id=x><section class=\"b\" id=y><section id=x>t</section></section><span class=\"d\" id=y><section></section><span class=\"b e\">t</span></span></div></div><div class=\"a e\" data-k=2></div></div><section class=\"c\" id=c>t</section></body>"
+    );
     check_incremental(&html, |dom, d| {
         let a = by_id(dom, d, "a");
         let s = element(dom, d, "section", &[]);

@@ -349,8 +349,9 @@ pub(crate) struct InvalidationMap {
     names: FxHashMap<u64, Box<str>>,
     /// What a change of the position of an element among its siblings
     /// restyles besides it (`:nth-*()`, `:first-child`, ... in references:
-    /// `li:last-child > a`).
-    pub(crate) positional: Invalidation,
+    /// `li:last-child > a`), by what the compound reading the position
+    /// requires of the element.
+    positional: Vec<(FeatureSet, Invalidation)>,
     /// The attribute selectors of each attribute feature: its token says
     /// which of them an element matches (a value change that changes none
     /// changes nothing), unless it is in `by_value`.
@@ -386,6 +387,34 @@ impl InvalidationMap {
             }
         }
         self.stamp = h.finish() | 1;
+    }
+
+    /// Records a compound reading positions among siblings (see
+    /// `positional`).
+    fn position(&mut self, compound: &[Component], rel: Rel, subject: Option<&[Feature]>) {
+        if rel == Rel::Subject {
+            return;
+        }
+        let mut filter = FeatureSet::default();
+        filter.add(subject_features(compound).as_deref());
+        let mut i = Invalidation::default();
+        i.add(rel, subject);
+        match self.positional.iter_mut().find(|(f, _)| *f == filter) {
+            Some((_, x)) => x.union(&i),
+            None => self.positional.push((filter, i)),
+        }
+    }
+
+    /// What a change of the position of `e` among its siblings restyles
+    /// besides it (`None`: nothing).
+    pub(crate) fn position_changed(&self, e: &ElementData) -> Option<Invalidation> {
+        let mut out: Option<Invalidation> = None;
+        for (f, i) in &self.positional {
+            if f.may_match(e) {
+                out.get_or_insert_with(Invalidation::default).union(i);
+            }
+        }
+        out
     }
 
     /// Records attribute selector `a` (see `attr_selectors`).
@@ -549,9 +578,9 @@ impl InvalidationMap {
                     self.scan_in(s, rel, subject);
                 }
             }
-            Component::OnlyChild | Component::OnlyOfType => self.positional.add(rel, subject),
+            Component::OnlyChild | Component::OnlyOfType => self.position(compound, rel, subject),
             Component::Nth(n) => {
-                self.positional.add(rel, subject);
+                self.position(compound, rel, subject);
                 if let Some(list) = &n.of {
                     // A change of whether an element matches S changes the
                     // positions its siblings count: those that may match
