@@ -2198,8 +2198,11 @@ impl Renderer {
     fn discover(&mut self) {
         let viewport = self.viewport;
         let Some(doc) = self.doc.as_mut() else { return };
-        // Discover only after DOM changes (a resize or showing the page
-        // resets `discovered`).
+        // Discover once per DOM version (a resize or showing the page
+        // resets `discovered`), whether or not a frame was rendered since
+        // the change: a render clears `dirty`, and a version it hid was
+        // never discovered (its new subresources and icon links were
+        // missed, and a page with an icon link got `/favicon.ico`).
         let seen = (
             doc.generation,
             doc.dom_version().unwrap_or(0),
@@ -2207,7 +2210,7 @@ impl Renderer {
         );
         // Lazy images released since the last discovery load now.
         let lazy = std::mem::take(&mut doc.lazy_ready);
-        if doc.dirty && self.discovered != Some(seen) || lazy {
+        if self.discovered != Some(seen) || lazy {
             self.discovered = Some(seen);
             let generation = doc.loads;
             for r in doc.discover(viewport) {

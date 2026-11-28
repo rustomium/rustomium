@@ -76,6 +76,10 @@ libraries have their own changelogs and versions.
   (`:has(.p + .c ~ .d .e)`), positions read by removed rules, and the children of a
   `display: contents` element whose parent stopped being a flex container (they stayed
   blockified). 112 more WPT `css/` subtests pass (100 in `css/selectors`).
+- **Subresources and icon links of a DOM change that a frame rendered before discovery
+  ran are loaded**: the renderer looked for new images, stylesheets and icon links only
+  while a frame was pending, so a change rendered first was never searched (a page with
+  `<link rel=icon>` sometimes got `/favicon.ico` instead).
 - **`PermissionStatus` objects have no own properties** (they carried `_name` and
   `_state`, which scripts enumerating them saw and Chrome's do not have).
 - **The `device-width`, `device-height` and `device-aspect-ratio` media features use the
