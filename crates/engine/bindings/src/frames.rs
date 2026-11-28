@@ -584,6 +584,7 @@ fn discard_window(vm: &mut Vm, w: &WindowInfo) {
         st.layout_observers.retain(|o| o.realm != realm);
         st.script_realms.retain(|(_, r)| *r != realm);
         crate::websocket::discard_realm(&env, realm);
+        crate::webrtc::discard_realm(&env, realm);
         crate::webaudio::discard_realm(&env, realm);
         st.time_origins.remove(&realm);
         if let (Some(f), Some(d)) = (st.focused, doc) {

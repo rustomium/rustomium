@@ -1441,7 +1441,7 @@ impl RtcHandle {
                 .remove(&self.id);
             if let Some(sink) = sink {
                 sink(crate::rtc_protocol::RtcEvent::Closed {
-                    error: Some(e.reason().to_owned()),
+                    error: Some(e.to_owned()),
                 });
             }
             return;

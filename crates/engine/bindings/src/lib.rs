@@ -46,6 +46,7 @@ pub mod text_tracks;
 pub mod view;
 pub mod webaudio;
 pub mod webgl;
+pub mod webrtc;
 pub mod websocket;
 pub mod workers;
 
@@ -129,6 +130,7 @@ fn install_with(
         webgl: Default::default(),
         media: std::cell::RefCell::new(Default::default()),
         websockets: std::cell::RefCell::new(Default::default()),
+        webrtc: std::cell::RefCell::new(Default::default()),
         webaudio: std::cell::RefCell::new(Default::default()),
     });
     vm.embedder = Some(env.clone());

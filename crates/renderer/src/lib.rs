@@ -95,6 +95,7 @@ pub mod system_info;
 mod view;
 mod webfonts;
 mod webgl;
+mod webrtc;
 mod websocket;
 mod workers;
 

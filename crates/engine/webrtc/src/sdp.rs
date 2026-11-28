@@ -92,6 +92,9 @@ impl Sdp {
             if raw.is_empty() {
                 continue;
             }
+            if first && raw != "v=0" {
+                return Err(parse_error(format!("{raw} Expect line: v=")));
+            }
             let mut chars = raw.chars();
             let kind = chars.next().unwrap_or(' ');
             if !kind.is_ascii_lowercase() || chars.next() != Some('=') {
@@ -100,9 +103,7 @@ impl Sdp {
             let value = raw[2..].to_owned();
             if first {
                 if kind != 'v' || value != "0" {
-                    return Err(parse_error(format!(
-                        "Expect line: v= Invalid SDP line. {raw}"
-                    )));
+                    return Err(parse_error(format!("{raw} Expect line: v=")));
                 }
                 first = false;
             }
@@ -124,7 +125,7 @@ impl Sdp {
             }
         }
         if first {
-            return Err(parse_error("Expect line: v=0"));
+            return Err(parse_error(" Expect line: v="));
         }
         if !sdp.session.iter().any(|l| l.kind == 'o') {
             return Err(parse_error("Expect line: o="));

@@ -1053,7 +1053,7 @@ impl Validate for ToNetwork {
                 "bad cache entry",
             ),
             ToNetwork::LoadCookies(list) => check(list.len() <= 100_000, "too many cookies"),
-            ToNetwork::Rtc { command, .. } => command.validate(),
+            ToNetwork::Rtc { command, .. } => command.validate().map_err(ValidationError::new),
             ToNetwork::WebSocketOpen { request, .. } => request.validate(),
             ToNetwork::WebSocketSend { message, .. } => check(
                 message.len() <= crate::websocket::MAX_MESSAGE,
@@ -1220,7 +1220,7 @@ impl Validate for FromNetwork {
                 message.len() <= crate::websocket::MAX_MESSAGE,
                 "WebSocket message too large",
             ),
-            FromNetwork::Rtc { event, .. } => event.validate(),
+            FromNetwork::Rtc { event, .. } => event.validate().map_err(ValidationError::new),
             FromNetwork::WebSocketSent { .. } => Ok(()),
             FromNetwork::WebSocketClosed { reason, error, .. } => check(
                 reason.len() <= crate::websocket::MAX_CLOSE_REASON

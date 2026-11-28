@@ -21,6 +21,7 @@ pub mod caps;
 pub mod error;
 pub mod jsep;
 pub mod sdp;
+pub mod transport;
 
 pub use candidate::{Candidate, CandidateType};
 pub use caps::{Capabilities, Kind};

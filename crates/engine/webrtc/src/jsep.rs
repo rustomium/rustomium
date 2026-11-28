@@ -734,6 +734,8 @@ impl Session {
         if kind == SdpType::Rollback {
             return self.rollback(true);
         }
+        // Chrome parses before it checks the state.
+        let sdp = Sdp::parse(text)?;
         let ok_state = match kind {
             SdpType::Offer => matches!(
                 state,
@@ -748,12 +750,6 @@ impl Session {
         if !ok_state {
             return Err(state_error("local", kind, state));
         }
-        let sdp = Sdp::parse(text).map_err(|e| {
-            Error::new(
-                ErrorKind::Operation,
-                format!("Failed to set local {} sdp: {}", kind.as_str(), e.message),
-            )
-        })?;
         // The description must be one we made (munging is limited to what
         // keeps its structure, as in Chrome).
         let created = match &self.last_created {
@@ -918,6 +914,7 @@ impl Session {
         if kind == SdpType::Rollback {
             return self.rollback(false);
         }
+        let sdp = Sdp::parse(text)?;
         let ok_state = match kind {
             SdpType::Offer => matches!(
                 state,
@@ -933,8 +930,6 @@ impl Session {
             return Err(state_error("remote", kind, state));
         }
         let what = format!("Failed to set remote {} sdp:", kind.as_str());
-        let sdp = Sdp::parse(text)
-            .map_err(|e| Error::new(ErrorKind::Operation, format!("{what} {}", e.message)))?;
         check_remote(&sdp, &what)?;
         let mut applied = Applied::default();
         // Candidates that came in the description.

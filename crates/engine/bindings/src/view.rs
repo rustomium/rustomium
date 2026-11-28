@@ -376,6 +376,17 @@ pub trait ViewHost: std::fmt::Debug {
     ) -> Result<Box<dyn crate::websocket::SocketHandle>, String> {
         Err("WebSockets are not available here".into())
     }
+    /// Opens a WebRTC peer connection (or, with `certificate`, a slot for
+    /// a generated certificate) on the embedder's transport (see
+    /// [`crate::webrtc`]): its events go to `sink` from any thread. `Err`:
+    /// none; the connection negotiates but never connects.
+    fn rtc_open(
+        &self,
+        _certificate: bool,
+        _sink: crate::webrtc::RtcSink,
+    ) -> Result<Box<dyn crate::webrtc::RtcPort>, String> {
+        Err("WebRTC is not available here".into())
+    }
     /// Consumes the transient user activation (popups); `true` if the page
     /// had one.
     fn consume_user_activation(&self) -> bool {
@@ -1714,6 +1725,7 @@ pub(crate) fn install_prelude(vm: &mut Vm) {
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::Canvas);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WebSocket);
     crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WebAudio);
+    crate::workers::lazy::install(vm, crate::workers::lazy::Lazy::WebRtc);
 }
 
 /// Runs [`PRELUDE`] alone in the current realm (worker realms run it with

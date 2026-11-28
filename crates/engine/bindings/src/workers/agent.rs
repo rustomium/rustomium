@@ -205,6 +205,14 @@ pub enum AgentMessage {
         /// What happened.
         event: crate::websocket::SocketEvent,
     },
+    /// An event of a peer connection of the receiving agent (see
+    /// [`crate::webrtc`]).
+    Rtc {
+        /// The connection id.
+        peer: u64,
+        /// What happened.
+        event: rustomium_webrtc::transport::RtcEvent,
+    },
     /// An event of an audio context of the receiving agent (see
     /// [`crate::webaudio`]).
     WebAudio {

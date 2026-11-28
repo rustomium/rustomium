@@ -4614,6 +4614,7 @@ dependencies = [
  "rustomium-webaudio",
  "rustomium-webgl",
  "rustomium-webidl-codegen",
+ "rustomium-webrtc",
  "serde_json",
 ]
 
@@ -4774,6 +4775,7 @@ dependencies = [
  "rustomium-base",
  "rustomium-ipc",
  "rustomium-url",
+ "rustomium-webrtc",
  "ruzstd",
  "serde",
  "socket2",
@@ -4958,6 +4960,9 @@ version = "0.0.0"
 [[package]]
 name = "rustomium-webrtc"
 version = "0.0.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "rustomium-webview"

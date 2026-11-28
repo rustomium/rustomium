@@ -345,6 +345,8 @@ pub struct Env {
     pub media: RefCell<crate::media::MediaRegistry>,
     /// The runtime's WebSockets (see [`crate::websocket`]).
     pub websockets: RefCell<crate::websocket::Sockets>,
+    /// The runtime's peer connections (see [`crate::webrtc`]).
+    pub webrtc: RefCell<crate::webrtc::Peers>,
     /// The audio contexts (see [`crate::webaudio`]).
     pub webaudio: RefCell<crate::webaudio::WebAudio>,
 }

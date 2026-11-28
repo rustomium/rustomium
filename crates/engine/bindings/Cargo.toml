@@ -27,6 +27,8 @@ rustomium-media.workspace = true
 # The Web Audio rendering engine (AudioContext's graph renders in the
 # renderer, design-media.md §8).
 rustomium-webaudio.workspace = true
+# WebRTC signalling (SDP, JSEP); the transport is the embedder's.
+rustomium-webrtc.workspace = true
 # `wasm`: structured cloning of `WebAssembly.Module` (and the `WebAssembly`
 # global of window and worker realms).
 oxide-js = { workspace = true, features = ["wasm"] }
