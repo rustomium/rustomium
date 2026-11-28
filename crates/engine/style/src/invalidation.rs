@@ -399,6 +399,11 @@ pub(crate) struct InvalidationMap {
     /// it through references to earlier siblings (`.a + .b`, `* ~ .c`), by
     /// what the reference compound requires of the element.
     sibling_refs: Vec<(FeatureSet, Invalidation)>,
+    /// Positions read by compounds without features whose subjects have
+    /// none either (`:first-child *`: any insertion restyles the subtrees
+    /// of the siblings), and the first such selectors (traces).
+    costly_positions: usize,
+    costly_sources: Vec<String>,
     /// The attribute selectors of each attribute feature: its token says
     /// which of them an element matches (a value change that changes none
     /// changes nothing), unless it is in `by_value`.
@@ -423,7 +428,11 @@ impl InvalidationMap {
     /// Records the invalidations of a rule's selector.
     pub(crate) fn scan(&mut self, selector: &Selector) {
         let subject = subject_features(selector.rightmost_compound());
+        let before = self.costly_positions;
         self.scan_in(selector, Rel::Subject, subject.as_deref());
+        if self.costly_positions != before && self.costly_sources.len() < 4 {
+            self.costly_sources.push(selector.describe());
+        }
     }
 
     /// Computes the stamp once every selector was scanned: the tokens of
@@ -456,6 +465,9 @@ impl InvalidationMap {
         filter.add(subject_features(compound).as_deref());
         let mut i = Invalidation::default();
         i.add(rel, subject);
+        if filter.whole && i.descendants.whole {
+            self.costly_positions += 1;
+        }
         match self.positional.iter_mut().find(|(f, _)| *f == filter) {
             Some((_, x)) => x.union(&i),
             None => self.positional.push((filter, i)),
@@ -552,7 +564,15 @@ impl InvalidationMap {
             self.sibling_refs.len(),
             whole_refs.len(),
             whole_refs.join("; "),
-        )
+        ) + &if self.costly_sources.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "; positions reaching whole subtrees ({}): {}",
+                self.costly_positions,
+                self.costly_sources.join(", ")
+            )
+        }
     }
 
     /// A stamp of the whole map (tests).

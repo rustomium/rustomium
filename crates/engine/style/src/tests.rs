@@ -2122,6 +2122,27 @@ fn incremental_restyles_with_other_features_keep_what_the_old_rules_reached() {
 }
 
 #[test]
+fn has_with_sibling_combinators_inside_follows_earlier_siblings() {
+    // A class of an earlier sibling of the anchor, read inside `:has()`
+    // through `.c ~ .d` (from WPT's is-pseudo-containing-complex-in-has).
+    let page = "<style>div { color: grey } .green:has(#descendant:is(.p + .c ~ .d .e)) { color: green }</style>
+        <div><div class=p></div><div id=parent_previous></div><div id=parent class=d>
+        <div class=p></div><div id=previous></div><div class=p></div>
+        <div id=has_scope class='d green'><div class=p></div><div id=child_previous></div>
+        <div id=child class=d><div id=descendant class='b e'></div></div></div></div></div>";
+    check_incremental(page, |dom, d| {
+        let p = by_id(dom, d, "previous");
+        dom.set_attribute(p, "class", "c");
+    });
+    check_incremental(page, |dom, d| {
+        let p = by_id(dom, d, "parent");
+        let x = element(dom, d, "div", &[("class", "c")]);
+        let before = by_id(dom, d, "previous");
+        dom.insert_before(p, x, Some(before)).unwrap();
+    });
+}
+
+#[test]
 fn changes_inside_hidden_svg_restyle_incrementally() {
     // A hidden icon sprite: its SVG elements keep styles (for `<use>`); a
     // change inside it restyles that subtree, not the document.

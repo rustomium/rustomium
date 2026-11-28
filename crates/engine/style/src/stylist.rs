@@ -723,6 +723,10 @@ struct HasSubjects {
     /// A relative selector starting with `+` or `~` (the subject is an
     /// earlier sibling).
     siblings: bool,
+    /// A relative selector has sibling combinators inside (`:has(.a ~ .b
+    /// .c)`, `:has(:is(.a + .b))`): a change of an element changes what
+    /// the subtrees of its later siblings match.
+    inner_siblings: bool,
     /// A relative selector reads the ancestors' attributes (`:lang()`,
     /// `:dir()`): a change of an element can change what compounds inside
     /// its subtree match.
@@ -851,6 +855,28 @@ impl HasSubjects {
             .any(|r| reads_ancestors(&r.selector.components))
         {
             self.reads_ancestors = true;
+        }
+        fn inner_siblings(components: &[Component]) -> bool {
+            components.iter().any(|c| match c {
+                Component::Combinator(Combinator::NextSibling | Combinator::LaterSibling) => true,
+                Component::Is(l) | Component::Where(l) | Component::Not(l) => {
+                    l.iter().any(|s| inner_siblings(&s.components))
+                }
+                Component::Nth(n) => n.of.is_some(),
+                _ => false,
+            })
+        }
+        // (The relative selector ends with its leading combinator and the
+        // anchor.)
+        if relative.iter().any(|r| {
+            let c = &r.selector.components;
+            let end = c
+                .iter()
+                .rposition(|x| matches!(x, Component::Combinator(_)))
+                .unwrap_or(c.len());
+            inner_siblings(&c[..end])
+        }) {
+            self.inner_siblings = true;
         }
         let id = compound.iter().find_map(|c| match c {
             Component::Id(id) => Some(id),
@@ -2806,6 +2832,8 @@ impl Stylist {
             // ones). Ancestors already walked at that distance or closer
             // (with their ancestors and previous siblings) end the walk.
             let mut walked: crate::fxhash::FxHashMap<NodeId, usize> = Default::default();
+            // (Sibling subtrees already added for `inner_siblings`.)
+            let mut inner_walked: crate::fxhash::FxHashSet<NodeId> = Default::default();
             for &(_, change) in changes {
                 let (DomChange::Data(n)
                 | DomChange::Inserted(n)
@@ -2825,6 +2853,34 @@ impl Stylist {
                     for d in dom.descendants(n).skip(1) {
                         if dom.element(d).is_some_and(|e| has.may_match(e)) {
                             candidates.push((d, 0));
+                        }
+                    }
+                }
+                // Sibling combinators inside the arguments: the later
+                // siblings of the element (all the children of a parent whose
+                // children changed) and their subtrees.
+                if has.inner_siblings {
+                    let mut first = match change {
+                        DomChange::Data(x) | DomChange::Inserted(x) => {
+                            if dom.element(x).is_some() {
+                                dom.next_sibling(x)
+                            } else {
+                                None
+                            }
+                        }
+                        DomChange::Children(p) | DomChange::Removed { parent: p, .. } => {
+                            dom.first_child(p)
+                        }
+                    };
+                    while let Some(s) = first {
+                        first = dom.next_sibling(s);
+                        if dom.element(s).is_none() || !inner_walked.insert(s) {
+                            continue;
+                        }
+                        for d in dom.descendants(s) {
+                            if dom.element(d).is_some_and(|e| has.may_match(e)) {
+                                candidates.push((d, 0));
+                            }
                         }
                     }
                 }
