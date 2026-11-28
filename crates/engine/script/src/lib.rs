@@ -1416,6 +1416,16 @@ impl Page {
         });
     }
 
+    /// The screen changed (not the viewport): fires `matchMedia` change
+    /// events.
+    pub fn notify_media_changed(&mut self) {
+        self.invalidate_layout();
+        self.guard(|vm, s| {
+            rustomium_bindings::view::call_hook(vm, "mediaChanged", &[])?;
+            loader::microtask_checkpoint(vm, s)
+        });
+    }
+
     /// Layout inputs other than the DOM changed (stylesheets, images,
     /// viewport): cached computed styles are refreshed.
     pub fn invalidate_layout(&mut self) {

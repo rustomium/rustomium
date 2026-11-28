@@ -884,7 +884,12 @@ fn n_media(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     use rustomium_style::computed::{ColorScheme, Device};
     use rustomium_style::media::{MediaContext, MediaQueryList};
     let q = string(vm, &c.arg(0))?;
-    let v = host(vm).map(|h| h.viewport()).unwrap_or_default();
+    let h = host(vm);
+    let v = h.as_ref().map(|h| h.viewport()).unwrap_or_default();
+    // `device-*` features: the screen (the viewport when unknown).
+    let screen = h
+        .and_then(|h| h.screen())
+        .map(|s| (s.screen.width as f32, s.screen.height as f32));
     let media = MediaContext {
         device: Device {
             viewport_width: v.width as f32,
@@ -901,6 +906,7 @@ fn n_media(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             },
         },
         scripting: true,
+        screen,
     };
     Ok(Value::Bool(MediaQueryList::parse_str(&q).evaluate(&media)))
 }

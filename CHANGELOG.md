@@ -55,6 +55,11 @@ libraries have their own changelogs and versions.
 
 - **`PermissionStatus` objects have no own properties** (they carried `_name` and
   `_state`, which scripts enumerating them saw and Chrome's do not have).
+- **The `device-width`, `device-height` and `device-aspect-ratio` media features use the
+  monitor** (in CSS px, as `screen.width`/`screen.height`), in stylesheets, `<link media>`,
+  `<source media>` and `matchMedia()`, instead of the viewport (still the stand-in when
+  the browser sends no screen information); moving the window to another monitor
+  evaluates them again (styles and `matchMedia` `change` events).
 - **`screen`, `outerWidth`/`outerHeight` and `screenX`/`screenY` report the monitor and
   the browser window** (in CSS px of the monitor's scale; the work area without the
   taskbar for `availWidth`/`availHeight`/`availLeft`/`availTop`), the same in every

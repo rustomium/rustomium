@@ -306,6 +306,9 @@ struct InputState {
     scrolled: bool,
     /// The viewport changed since the last `resize` event.
     resized: bool,
+    /// The screen's size changed since `matchMedia` lists were last
+    /// checked (the `device-*` media features).
+    screen_resized: bool,
     /// A mouse text selection in progress (see `selection_input.rs`).
     select_drag: Option<selection_input::SelectDrag>,
     /// Input changed the `:hover` / `:active` state since the last frame:
@@ -786,7 +789,17 @@ impl Renderer {
                 }
             }
             ToRenderer::Screen(info) => {
-                crate::view::set_screen(info.sanitized());
+                // The `device-*` media features changed: styles and
+                // `matchMedia` lists are evaluated again.
+                if crate::view::set_screen(info.sanitized())
+                    && let Some(doc) = self.doc.as_mut()
+                {
+                    self.discovered = None;
+                    doc.engine.borrow_mut().invalidate_style();
+                    doc.dirty = true;
+                    doc.next_render_at = Instant::now();
+                    self.input.screen_resized = true;
+                }
             }
             ToRenderer::Scroll { x, y } => {
                 if let Some(doc) = self.doc.as_mut() {
@@ -2081,7 +2094,14 @@ impl Renderer {
         if std::mem::take(&mut self.input.resized)
             && let Some(doc) = self.doc.as_mut()
         {
+            self.input.screen_resized = false;
             doc.with_page(|p| p.notify_viewport_changed());
+            doc.after_script();
+        }
+        if std::mem::take(&mut self.input.screen_resized)
+            && let Some(doc) = self.doc.as_mut()
+        {
+            doc.with_page(|p| p.notify_media_changed());
             doc.after_script();
         }
         if std::mem::take(&mut self.input.scrolled)

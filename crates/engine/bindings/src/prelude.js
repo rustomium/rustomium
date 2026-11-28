@@ -746,8 +746,7 @@
     const d = doc();
     if (d) N.dispatch(d, trusted(new Event('scroll', { bubbles: true })));
   });
-  N.setHook('viewportChanged', function () {
-    N.dispatch(G, trusted(new Event('resize')));
+  const checkMedia = function () {
     for (const q of watchedQueries) {
       const st = hidden.get(q);
       const now = N.media(st.query);
@@ -759,7 +758,13 @@
         N.dispatch(q, e);
       }
     }
+  };
+  N.setHook('viewportChanged', function () {
+    N.dispatch(G, trusted(new Event('resize')));
+    checkMedia();
   });
+  // The screen changed (the `device-*` media features).
+  N.setHook('mediaChanged', checkMedia);
   const ME = MouseEvent.prototype;
   const field = (e, name, fallback) => {
     const v = N.field(e, name);

@@ -1,6 +1,7 @@
 //! `window.screen`, `outerWidth`/`outerHeight` and `screenX`/`screenY`
 //! report the screen and the browser window the embedder sends
-//! (`ToRenderer::Screen`), not the viewport.
+//! (`ToRenderer::Screen`), not the viewport; so do the `device-*` media
+//! features, in stylesheets and in `matchMedia()`.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -12,10 +13,14 @@ use rustomium_renderer::{
     NavigationId, RendererOptions, ScreenInfo, ToRenderer, Viewport, load_blocking, spawn_renderer,
 };
 
-const PAGE: &str = "<!doctype html><title>?</title><script>
+const PAGE: &str = "<!doctype html><title>?</title>
+<style>#m { width: 1px } @media (min-device-width: 1200px) and (device-aspect-ratio: 16/9) { #m { width: 7px } }</style>
+<div id=m></div><script>
 document.title = [screen.width, screen.height, screen.availLeft, screen.availTop, screen.availWidth,
   screen.availHeight, screen.colorDepth, screen.pixelDepth, outerWidth, outerHeight, screenX, screenY,
-  screenLeft, screenTop, innerWidth, innerHeight, devicePixelRatio, screen.orientation.type].join(',');
+  screenLeft, screenTop, innerWidth, innerHeight, devicePixelRatio, screen.orientation.type,
+  matchMedia('(device-width: 1920px)').matches, matchMedia('(device-height: 400px)').matches,
+  getComputedStyle(document.getElementById('m')).width].join(',');
 </script>";
 
 fn serve() -> String {
@@ -89,7 +94,7 @@ fn screen_and_window_come_from_the_embedder() {
     };
     assert_eq!(
         title(Some(screen)),
-        "1920,1080,1280,0,1920,1032,24,24,800,600,1301,20,1301,20,600,400,1.5,landscape-primary"
+        "1920,1080,1280,0,1920,1032,24,24,800,600,1301,20,1301,20,600,400,1.5,landscape-primary,true,false,7px"
     );
 }
 
@@ -99,6 +104,6 @@ fn screen_and_window_come_from_the_embedder() {
 fn the_viewport_stands_in_without_screen_info() {
     assert_eq!(
         title(None),
-        "600,400,0,0,600,400,24,24,600,400,0,0,0,0,600,400,1.5,landscape-primary"
+        "600,400,0,0,600,400,24,24,600,400,0,0,0,0,600,400,1.5,landscape-primary,false,true,1px"
     );
 }

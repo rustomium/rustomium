@@ -244,6 +244,7 @@ fn eval(c: &MediaCondition, size: (f32, f32)) -> Option<bool> {
                     color_scheme: crate::computed::ColorScheme::Light,
                 },
                 scripting: true,
+                screen: None,
             };
             Some(f.evaluate(&ctx))
         }

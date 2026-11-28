@@ -953,6 +953,7 @@ impl Ctx {
         let media = MediaContext {
             device,
             scripting: false,
+            screen: None,
         };
 
         // Metadata and subresources, in document order.

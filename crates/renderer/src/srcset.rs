@@ -224,6 +224,7 @@ mod tests {
                 color_scheme: ColorScheme::Light,
             },
             scripting: false,
+            screen: None,
         }
     }
 

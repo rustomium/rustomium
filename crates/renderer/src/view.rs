@@ -111,8 +111,11 @@ thread_local! {
 }
 
 /// Sets the screen and window this renderer's documents are shown in.
-pub(crate) fn set_screen(info: crate::protocol::ScreenInfo) {
+/// Returns whether the screen's size changed (the `device-*` media
+/// features).
+pub(crate) fn set_screen(info: crate::protocol::ScreenInfo) -> bool {
     SCREEN.with(|s| s.set(Some(info)));
+    rustomium_style::media::set_screen_size(Some((info.width, info.height)))
 }
 
 /// The screen and window for the bindings ([`ViewHost::screen`]).

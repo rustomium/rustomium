@@ -1294,10 +1294,7 @@ impl Document {
     }
 
     fn media_context(&self, viewport: Viewport) -> MediaContext {
-        MediaContext {
-            device: device(viewport),
-            scripting: matches!(self.tree, Tree::Scripted(_)),
-        }
+        MediaContext::new(device(viewport), matches!(self.tree, Tree::Scripted(_)))
     }
 
     /// Finds new elements (title, `<base>`, stylesheets, images) and returns

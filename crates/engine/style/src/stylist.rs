@@ -1473,10 +1473,7 @@ impl Stylist {
         document: NodeId,
         device: &Device,
     ) -> Vec<FontFaceRule> {
-        let media = MediaContext {
-            device: *device,
-            scripting: dom.scripting_enabled(document),
-        };
+        let media = MediaContext::new(*device, dom.scripting_enabled(document));
         self.collect(dom, document, &media, false)
             .font_faces
             .clone()
@@ -1703,10 +1700,7 @@ impl Stylist {
                 && matches!(dom.data(document), NodeData::Document(_))
                 && dom.scripting_enabled(document)
         });
-        let media = MediaContext {
-            device: *device,
-            scripting,
-        };
+        let media = MediaContext::new(*device, scripting);
         let collect_span = trace::span(Category::Style, "Collect rules");
         let data = self.collect(dom, document, &media, quirks);
         drop(collect_span);
@@ -3047,10 +3041,7 @@ impl Stylist {
         let scripting = options
             .scripting
             .unwrap_or_else(|| dom.scripting_enabled(document));
-        let media = MediaContext {
-            device: *device,
-            scripting,
-        };
+        let media = MediaContext::new(*device, scripting);
         let collect_span = trace::span(Category::Style, "Collect rules");
         let data = self.collect(dom, document, &media, quirks);
         drop(collect_span);

@@ -410,6 +410,7 @@ fn media_queries() {
                 ..DEVICE
             },
             scripting: true,
+            screen: None,
         })
     };
     assert!(mq("screen", 800.0));
@@ -442,6 +443,58 @@ fn media_queries() {
     );
     assert_eq!(s.color, Rgba::BLACK);
     assert_eq!(s.width, Size::LengthPercentage(LengthPercentage::px(2.0)));
+}
+
+#[test]
+fn device_media_features_use_the_screen() {
+    let mq = |q: &str, screen: Option<(f32, f32)>| {
+        crate::media::MediaQueryList::parse_str(q).evaluate(&crate::media::MediaContext {
+            device: DEVICE,
+            scripting: true,
+            screen,
+        })
+    };
+    // The viewport without a screen.
+    assert!(mq("(device-width: 800px)", None));
+    assert!(mq("(device-height: 600px)", None));
+    assert!(mq("(device-aspect-ratio: 4/3)", None));
+    let screen = Some((1920.0, 1080.0));
+    assert!(mq("(device-width: 1920px)", screen));
+    assert!(mq("(min-device-width: 1200px)", screen));
+    assert!(!mq("(max-device-width: 1000px)", screen));
+    assert!(mq("(device-height: 1080px)", screen));
+    assert!(mq("(device-aspect-ratio: 16/9)", screen));
+    assert!(mq(
+        "(device-width > 1000px) and (device-height < 1200px)",
+        screen
+    ));
+    // `width` and the like stay the viewport's.
+    assert!(mq("(width: 800px) and (aspect-ratio: 4/3)", screen));
+    // In a document: the thread's screen, and a change of it rebuilds the
+    // rule maps.
+    let html = format!(
+        "{STD}<style>p {{ color: red }} @media (min-device-width: 1200px) {{ p {{ color: green }} }}</style><p id=x></p>"
+    );
+    let (dom, d) = doc(&html);
+    let id = by_id(&dom, d, "x");
+    let color = |s: &crate::ComputedStyles| s.element_styles(id).unwrap().primary.color;
+    let mut stylist = Stylist::new();
+    assert!(!crate::media::set_screen_size(None));
+    let styles = stylist.resolve(&dom, d, &DEVICE);
+    assert_eq!(color(&styles), rgb(255, 0, 0));
+    assert!(crate::media::set_screen_size(Some((1920.0, 1080.0))));
+    // (An incremental restyle sees other rule maps: it resolves all.)
+    let since = dom.version();
+    assert!(
+        stylist
+            .resolve_incremental(&dom, d, &DEVICE, ResolveOptions::default(), &styles, since)
+            .is_none()
+    );
+    let styles = stylist.resolve(&dom, d, &DEVICE);
+    assert_eq!(color(&styles), rgb(0, 128, 0));
+    assert!(crate::media::set_screen_size(None));
+    let styles = stylist.resolve(&dom, d, &DEVICE);
+    assert_eq!(color(&styles), rgb(255, 0, 0));
 }
 
 #[test]

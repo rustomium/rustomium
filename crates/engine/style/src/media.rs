@@ -18,6 +18,39 @@ pub struct MediaContext {
     pub device: Device,
     /// Whether scripting is enabled (`@media (scripting)`).
     pub scripting: bool,
+    /// The screen's width and height in CSS px (`device-width`,
+    /// `device-height`, `device-aspect-ratio`); `None`: unknown, the
+    /// viewport's are used.
+    pub screen: Option<(f32, f32)>,
+}
+
+impl MediaContext {
+    /// The context of `device` on this thread's screen (see
+    /// [`set_screen_size`]).
+    pub fn new(device: Device, scripting: bool) -> MediaContext {
+        MediaContext {
+            device,
+            scripting,
+            screen: screen_size(),
+        }
+    }
+}
+
+thread_local! {
+    /// The screen the documents styled on this thread are shown on.
+    static SCREEN_SIZE: std::cell::Cell<Option<(f32, f32)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Sets the size in CSS px of the screen the documents styled on this
+/// thread are shown on (`None`: unknown). Returns whether it changed.
+pub fn set_screen_size(size: Option<(f32, f32)>) -> bool {
+    let size = size.filter(|&(w, h)| w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0);
+    SCREEN_SIZE.with(|s| s.replace(size) != size)
+}
+
+/// The size of this thread's screen (see [`set_screen_size`]).
+pub fn screen_size() -> Option<(f32, f32)> {
+    SCREEN_SIZE.with(std::cell::Cell::get)
 }
 
 static REDUCED_MOTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -455,13 +488,21 @@ impl MediaFeature {
         let d = &ctx.device;
         let w = f64::from(d.viewport_width);
         let h = f64::from(d.viewport_height);
+        let (sw, sh) = ctx
+            .screen
+            .map_or((w, h), |(sw, sh)| (f64::from(sw), f64::from(sh)));
         let num = |v: f64| Some(FeatureValue::Number(v));
         let ident = |s: &str| Some(FeatureValue::Ident(s.into()));
+        let ratio = |w: f64, h: f64| num(if h > 0.0 { w / h } else { 0.0 });
         // The feature's current value; `None` = unknown feature.
         let current: Option<FeatureValue> = match &*self.name {
-            "width" | "device-width" => num(w),
-            "height" | "device-height" => num(h),
-            "aspect-ratio" | "device-aspect-ratio" => num(if h > 0.0 { w / h } else { 0.0 }),
+            "width" => num(w),
+            "height" => num(h),
+            "aspect-ratio" => ratio(w, h),
+            // (Deprecated, still evaluated by browsers.)
+            "device-width" => num(sw),
+            "device-height" => num(sh),
+            "device-aspect-ratio" => ratio(sw, sh),
             "orientation" => ident(if h >= w { "portrait" } else { "landscape" }),
             "resolution" | "device-pixel-ratio" => num(f64::from(d.device_pixel_ratio)),
             "prefers-color-scheme" => ident(match d.color_scheme {
