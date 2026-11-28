@@ -3834,7 +3834,8 @@ fn invalidate_siblings(
         next = next_element_sibling(dom, s);
         distance += 1;
         let Some(e) = dom.element(s) else { break };
-        if distance <= reach_siblings && i.siblings.may_match(e) {
+        let parent = dom.parent(s).and_then(|p| dom.element(p));
+        if distance <= reach_siblings && i.siblings.may_match_in(e, parent) {
             alone.push(s);
         }
         if distance <= reach_descendants {
@@ -3858,15 +3859,18 @@ fn invalidate_children(
     roots: &mut Vec<NodeId>,
     alone: &mut Vec<NodeId>,
 ) {
+    // (Not `n`'s current features: the change may be of them, and `n`'s
+    // own invalidation is the one applied.)
+    let parent = None;
     let reached = dom
         .element_children(n)
-        .filter(|&c| dom.element(c).is_some_and(|e| set.may_match(e)));
+        .filter(|&c| dom.element(c).is_some_and(|e| set.may_match_in(e, parent)));
     match previous.element_styles(n) {
         None => {}
         Some(s) if s.primary.display == Display::None => {
             if dom
                 .element_children(n)
-                .any(|c| dom.element(c).is_some_and(|e| set.may_match(e)))
+                .any(|c| dom.element(c).is_some_and(|e| set.may_match_in(e, parent)))
             {
                 roots.push(n);
             }
@@ -3900,9 +3904,19 @@ fn invalidate_descendants(
     roots: &mut Vec<NodeId>,
     alone: &mut Vec<NodeId>,
 ) {
+    // The parent of a descendant for subjects filtered by their parent's
+    // features; not `n`'s (the change may be of them, and `n`'s own
+    // invalidation is the one applied).
+    let parent_of = |d: NodeId| {
+        dom.parent(d)
+            .filter(|&p| p != n)
+            .and_then(|p| dom.element(p))
+    };
     let reached = |r: NodeId| {
-        dom.descendants(r)
-            .any(|d| dom.element(d).is_some_and(|e| set.may_match(e)))
+        dom.descendants(r).any(|d| {
+            dom.element(d)
+                .is_some_and(|e| set.may_match_in(e, parent_of(d)))
+        })
     };
     match previous.element_styles(n) {
         None => return,
@@ -3922,12 +3936,12 @@ fn invalidate_descendants(
                 // Not rendered (nor anything below).
                 None => {}
                 Some(s) if s.primary.display == Display::None => {
-                    if set.may_match(e) || reached(c) {
+                    if set.may_match_in(e, parent_of(c)) || reached(c) {
                         roots.push(c);
                     }
                 }
                 Some(_) => {
-                    if set.may_match(e) {
+                    if set.may_match_in(e, parent_of(c)) {
                         alone.push(c);
                     }
                     descend = true;

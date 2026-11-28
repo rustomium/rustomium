@@ -51,6 +51,9 @@ pub(crate) struct FeatureSet {
     classes: FxHashSet<Box<str>>,
     attrs: FxHashSet<Box<str>>,
     tags: FxHashSet<Box<str>>,
+    /// Elements whose parent has one of these features (subjects with
+    /// none of their own: `.items > :not(:last-child)`).
+    parents: Option<Box<FeatureSet>>,
 }
 
 /// The most selective simple selector of a subject compound.
@@ -60,6 +63,8 @@ enum Feature {
     Class(Box<str>),
     Attr(Box<str>),
     Tag(Box<str>),
+    /// Its parent has the feature.
+    ChildOf(Box<Feature>),
 }
 
 fn lower(s: &str) -> std::borrow::Cow<'_, str> {
@@ -78,6 +83,7 @@ impl FeatureSet {
             && self.classes.is_empty()
             && self.attrs.is_empty()
             && self.tags.is_empty()
+            && self.parents.is_none()
     }
 
     /// Adds the subjects with one of `features` (`None`: any element).
@@ -92,6 +98,12 @@ impl FeatureSet {
                 Feature::Class(s) => self.classes.insert(s.clone()),
                 Feature::Attr(s) => self.attrs.insert(s.clone()),
                 Feature::Tag(s) => self.tags.insert(s.clone()),
+                Feature::ChildOf(f) => {
+                    self.parents
+                        .get_or_insert_with(Default::default)
+                        .add(Some(std::slice::from_ref(&**f)));
+                    true
+                }
             };
         }
     }
@@ -109,13 +121,30 @@ impl FeatureSet {
         ] {
             a.extend(b.iter().cloned());
         }
+        if let Some(p) = &o.parents {
+            self.parents.get_or_insert_with(Default::default).union(p);
+        }
     }
 
     /// Whether `e` may be one of the subjects (compared ASCII
-    /// case-insensitively, which only widens the set).
+    /// case-insensitively, which only widens the set), whatever its
+    /// parent.
     pub(crate) fn may_match(&self, e: &ElementData) -> bool {
+        self.may_match_in(e, None)
+    }
+
+    /// Whether `e`, child of `parent` (`None`: unknown), may be one of the
+    /// subjects.
+    pub(crate) fn may_match_in(&self, e: &ElementData, parent: Option<&ElementData>) -> bool {
         if self.whole {
             return true;
+        }
+        if let Some(p) = &self.parents {
+            match parent {
+                Some(parent) if p.may_match_in(parent, None) => return true,
+                None => return true,
+                Some(_) => {}
+            }
         }
         if !self.tags.is_empty() && self.tags.contains(&*lower(&e.local_name)) {
             return true;
@@ -152,6 +181,9 @@ impl FeatureSet {
             let mut v: Vec<&str> = set.iter().map(|s| &**s).collect();
             v.sort_unstable();
             v.hash(h);
+        }
+        if let Some(p) = &self.parents {
+            p.stamp(h);
         }
     }
 }
@@ -427,7 +459,30 @@ pub(crate) struct InvalidationMap {
 impl InvalidationMap {
     /// Records the invalidations of a rule's selector.
     pub(crate) fn scan(&mut self, selector: &Selector) {
-        let subject = subject_features(selector.rightmost_compound());
+        let right = selector.rightmost_compound();
+        // A subject without features of its own, child of a compound with
+        // some (`.items > :not(:last-child)`): children of elements with
+        // them.
+        let subject = subject_features(right).or_else(|| {
+            let rest = &selector.components[right.len()..];
+            let (Some(Component::Combinator(Combinator::Child)), Some(parent)) = (
+                rest.first(),
+                rest.get(1..).map(|r| {
+                    let end = r
+                        .iter()
+                        .position(|c| matches!(c, Component::Combinator(_)))
+                        .unwrap_or(r.len());
+                    &r[..end]
+                }),
+            ) else {
+                return None;
+            };
+            subject_features(parent).map(|fs| {
+                fs.into_iter()
+                    .map(|f| Feature::ChildOf(Box::new(f)))
+                    .collect()
+            })
+        });
         let before = self.costly_positions;
         self.scan_in(selector, Rel::Subject, subject.as_deref());
         if self.costly_positions != before && self.costly_sources.len() < 4 {
@@ -1186,6 +1241,16 @@ mod tests {
         assert!(z.descendants.may_match(&element("<i data-t class='x AD'>")));
         assert!(z.children.may_match(&element("<p data-t>")));
         assert!(!z.descendants.may_match(&element("<div data-t class=a>")));
+        // A subject without features: the children of its parent compound's.
+        let m = map(&[".zone .items > :not(:last-child)"]);
+        let z = of(&m, b'.', "zone").unwrap();
+        assert!(!z.descendants.whole);
+        let items = element("<div data-t class=items>");
+        let other = element("<div data-t class=x>");
+        let child = element("<p data-t>");
+        assert!(z.descendants.may_match_in(&child, Some(&items)));
+        assert!(!z.descendants.may_match_in(&child, Some(&other)));
+        assert!(z.descendants.may_match(&child));
         // Compounds in the middle invalidate the subject below them.
         let m = map(&[".a .b .c"]);
         for k in ["a", "b"] {

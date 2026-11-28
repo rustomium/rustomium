@@ -2143,6 +2143,42 @@ fn has_with_sibling_combinators_inside_follows_earlier_siblings() {
 }
 
 #[test]
+fn child_references_with_stylesheet_changes() {
+    // (From the randomized test.) `.b > *` after `.b` is removed from the
+    // parent while a rule with another sibling feature is inserted.
+    let css = ".b > p#x { margin-left: 1px } .b > * { color: rgb(5, 0, 0) } * span.a .b { display: none }";
+    let page = format!(
+        "<style id=s>{css}</style><body style=''><p id=y class=e>t<section class=f></section></p><section id=sec class=b lang=fr><div id=t class=b><div class=d lang=en></div><p class=a></p></div></section></body>"
+    );
+    check_incremental(&page, |dom, d| {
+        let s = by_id(dom, d, "s");
+        dom.set_style_cssom_text(
+            s,
+            Some((
+                css.into(),
+                format!(
+                    "{css} .f ~ :nth-child(2n) > section.a.a#x {{ margin-top: var(--w, 3px) }}"
+                ),
+            )),
+        );
+        let sec = by_id(dom, d, "sec");
+        dom.set_attribute(sec, "class", "");
+    });
+}
+
+#[test]
+fn child_references_after_the_parents_class_changes() {
+    let css = ".b > * { color: rgb(5, 0, 0) }";
+    let page = format!(
+        "<style id=s>{css}</style><body><section id=sec class=b><div id=t class=b><p class=a></p></div></section></body>"
+    );
+    check_incremental(&page, |dom, d| {
+        let sec = by_id(dom, d, "sec");
+        dom.set_attribute(sec, "class", "");
+    });
+}
+
+#[test]
 fn changes_inside_hidden_svg_restyle_incrementally() {
     // A hidden icon sprite: its SVG elements keep styles (for `<use>`); a
     // change inside it restyles that subtree, not the document.
