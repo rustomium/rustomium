@@ -31,6 +31,7 @@ members = [
     "crates/engine/media",
     "crates/engine/media-native",
     "crates/engine/webaudio",
+    "crates/engine/webrtc",
     "crates/engine/forms",
     "crates/engine/accessibility",
     "crates/engine/svg",
@@ -186,6 +187,7 @@ rustomium-script = { path = "crates/engine/script", version = "0.0.0" }
 rustomium-media = { path = "crates/engine/media", version = "0.0.0" }
 rustomium-media-native = { path = "crates/engine/media-native", version = "0.0.0" }
 rustomium-webaudio = { path = "crates/engine/webaudio", version = "0.0.0" }
+rustomium-webrtc = { path = "crates/engine/webrtc", version = "0.0.0" }
 rustomium-forms = { path = "crates/engine/forms", version = "0.0.0" }
 rustomium-accessibility = { path = "crates/engine/accessibility", version = "0.0.0" }
 rustomium-svg = { path = "crates/engine/svg", version = "0.0.0" }

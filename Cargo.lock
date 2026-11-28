@@ -4429,6 +4429,10 @@ name = "rustomium-webidl-codegen"
 version = "0.0.0"
 
 [[package]]
+name = "rustomium-webrtc"
+version = "0.0.0"
+
+[[package]]
 name = "rustomium-webview"
 version = "0.1.0-alpha.1"
 dependencies = [
