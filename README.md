@@ -94,6 +94,14 @@ cargo xtask browse                  # real-window smoke test on ~10 live sites (
 cargo +nightly fuzz run html_tree  # fuzzing (targets in fuzz/)
 ```
 
+The whole test suite: `cargo test --release --workspace --no-fail-fast` (about 20 minutes on a
+24-core machine). Many tests run a browser end to end against a local HTTP server with
+deadlines of a minute or so, which hold on a busy machine but not on a saturated one: next to
+other heavy builds, prefer `cargo build -j <n>` for those builds, or run the heavy binaries with
+fewer threads (`cargo test --release -p rustomium-renderer -- --test-threads=8`). Tests that
+start the `rustomium` executable wait for it with a bound (`apps/browser/tests/support`) and
+fail with its output instead of hanging the run.
+
 `cargo xtask browse` starts the release browser in a real window with a fresh temporary profile and `--enable-logging`, and drives it through a test-only automation channel on standard input (`RUSTOMIUM_AUTOMATION=stdin`; off otherwise): a search and a click on a result, about ten live sites in several tabs, back and forward, tab switches by click and keyboard, scrolling. It fails if a tab switch or scroll does not repaint the window (captures of the browser window only, Windows for now), on any renderer crash, termination or panic, if a tab has no live renderer process, or if, with the tabs idle in the background, a process uses more than 5 % of a core or the browser more than 1.5 GB of private memory. Sites that do not load are retried once and then skipped as network failures (with a `curl` probe in the report); a run where most sites failed this way is reported as inconclusive, not as a browser failure. Options: `--sites`, `--no-build`, `--exe`, limits (`--help`); results go to `target/browse/<date>-<time>/`.
 
 ### V8's mjsunit tests

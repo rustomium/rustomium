@@ -14,6 +14,8 @@ use rustomium_renderer::{
 };
 use rustomium_sandbox::OsProcessLauncher;
 
+mod support;
+
 const PAGE: &str = "data:text/html,<!doctype html><title>t</title>\
 <style>body{margin:8px;font:16px sans-serif}div{width:40px;height:30px;background:%23c33}</style>\
 <h1>Hello from a sandboxed renderer</h1><p>Some <b>text</b>.</p><div></div>\
@@ -303,20 +305,21 @@ fn frames_do_not_resend_resources() {
 }
 
 fn screenshot(extra: &[&str], out: &PathBuf, page: &PathBuf) -> String {
-    let output = Command::new(exe())
-        .args(extra)
-        .args([
-            "--content-only",
-            "--width",
-            "400",
-            "--height",
-            "300",
-            "--screenshot",
-        ])
-        .arg(out)
-        .arg(page)
-        .output()
-        .expect("run rustomium");
+    let output = support::run(
+        Command::new(exe())
+            .args(extra)
+            .args([
+                "--content-only",
+                "--width",
+                "400",
+                "--height",
+                "300",
+                "--screenshot",
+            ])
+            .arg(out)
+            .arg(page),
+        Duration::from_secs(120),
+    );
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     assert!(output.status.success(), "{stderr}");
     stderr

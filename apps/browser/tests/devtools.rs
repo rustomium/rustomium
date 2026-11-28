@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 use rustomium_devtools::ws::Client;
 use serde_json::{Value, json};
 
+mod support;
+
 const TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The browser process, ended when dropped.
@@ -594,14 +596,14 @@ fn rejects_web_pages() {
     let (status, body) = http(&browser.addr, "PUT", "/json/new?about:blank");
     assert_eq!(status, 200, "{body}");
     // Only loopback addresses are served.
-    let out = Command::new(env!("CARGO_BIN_EXE_rustomium"))
-        .args([
+    let out = support::run(
+        Command::new(env!("CARGO_BIN_EXE_rustomium")).args([
             "--headless",
             "--remote-debugging-port=0",
             "--remote-debugging-address=0.0.0.0",
-        ])
-        .output()
-        .unwrap();
+        ]),
+        TIMEOUT,
+    );
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("loopback"));
 }
