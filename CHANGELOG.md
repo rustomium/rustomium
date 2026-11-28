@@ -21,6 +21,24 @@ libraries have their own changelogs and versions.
   as Chrome falls back to SwiftShader. Screenshots also get storage (in memory) and
   media players (silent), like a browser tab.
 
+### Changed
+
+- **A class, ID or attribute change restyles what selectors read of it**, not the
+  element's whole subtree (Blink-style invalidation sets): `.zone.on .ad` restyles the
+  `.ad` elements inside the zone, `.a + .b` the next sibling, `:nth-child(2 of .x)` the
+  siblings it counts, `[class^=card]` nothing when the class still starts with `card`;
+  `:has()` compounds and `:first-child`-like positions reached through selectors work the
+  same way. Elements that only inherit changed values are recomputed from the rules they
+  matched before instead of matching their selectors again, a class on `<html>` no longer
+  restyles the whole document, and the elements a stylesheet change matches are restyled
+  without their subtrees. On cnn.com the 38 restyles that follow a single class change
+  (its script reads `offsetTop` after marking each zone) restyle 180 elements in total
+  instead of 32 800; elements restyled in the first 15 s: cnn.com 167 000 → 133 000,
+  ansa.it 75 000 → 49 000 (full restyles 16 → 5), Wikipedia 57 000 → 46 000. Restyles that
+  missed changes were fixed on the way (found by a randomized comparison with full
+  restyles): `:has(~ x)` after removals, `:has()` inside subtrees built before being
+  inserted, `:first-child` next to insertions, `* + x`, removals between `a + b`.
+
 ### Fixed
 
 - **`screen`, `outerWidth`/`outerHeight` and `screenX`/`screenY` report the monitor and
