@@ -371,13 +371,13 @@ fn a_publisher_of_the_same_site_sends_through_the_peer_connection() {
         })
         .collect();
     let start = Instant::now();
-    for i in 0..20usize {
+    for (i, packet) in opus.iter().enumerate() {
         pubs[0].0.send(RtcCommand::SendFrame(Box::new(OutFrame {
             pt: OPUS,
             rtp_time: 960 * i as u32,
             keyframe: false,
             audio_level: Some(30),
-            data: opus[i].clone(),
+            data: packet.clone(),
         })));
         if let Some(f) = vp8.get(i) {
             pubs[1].0.send(RtcCommand::SendFrame(Box::new(OutFrame {

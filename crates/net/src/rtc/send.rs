@@ -228,8 +228,10 @@ impl Send {
         let s = self.sections.get_mut(mid)?;
         // A newer publisher replaces the old one (replaceTrack restarts
         // the media process's sender).
-        if let Some(old) = s.publisher.replace(Publisher { key, sender }) {
-            if old.key != key {
+        if let Some(old) = s.publisher.replace(Publisher { key, sender })
+            && old.key != key
+        {
+            {
                 let _ = old.sender.send(FromNetwork::Rtc {
                     id: old.key.1,
                     event: Box::new(RtcEvent::Closed { error: None }),

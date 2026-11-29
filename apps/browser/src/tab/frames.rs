@@ -266,6 +266,7 @@ impl Tab {
     }
 
     /// A renderer asks for an out-of-process frame. `Err`: it lied.
+    #[allow(clippy::too_many_arguments)]
     fn create_frame(
         &mut self,
         sender: u64,

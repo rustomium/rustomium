@@ -924,7 +924,10 @@ fn n_get_user_media(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     }
     Ok(Value::Bool(crate::browser::request_with_callback(
         vm,
-        crate::browser::BrowserRequest::Media { origin, request },
+        crate::browser::BrowserRequest::Media {
+            origin,
+            request: Box::new(request),
+        },
         cb,
     )))
 }

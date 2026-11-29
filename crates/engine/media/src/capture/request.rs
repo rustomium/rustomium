@@ -515,17 +515,24 @@ mod tests {
         );
         exact.device_id.values = vec![device_id_for(salt, origin, &cam.id)];
         assert!(select_device(&d, DeviceKind::VideoInput, &exact, salt, origin).is_ok());
-        let mut huge = TrackConstraints::default();
-        huge.width = Range {
-            min: Some(5000.0),
-            ..Range::default()
+        let huge = TrackConstraints {
+            width: Range {
+                min: Some(5000.0),
+                ..Range::default()
+            },
+            ..TrackConstraints::default()
         };
         assert_eq!(
             select_device(&d, DeviceKind::VideoInput, &huge, salt, origin).unwrap_err(),
             "width"
         );
-        let mut ar = TrackConstraints::default();
-        ar.aspect_ratio.ideal = Some(16.0 / 9.0);
+        let ar = TrackConstraints {
+            aspect_ratio: Range {
+                ideal: Some(16.0 / 9.0),
+                ..Range::default()
+            },
+            ..TrackConstraints::default()
+        };
         assert_eq!(
             wanted_mode(&ar),
             VideoMode {

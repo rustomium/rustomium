@@ -363,7 +363,7 @@ pub(super) fn request(
             if crate::capture::fake_ui() == Some(true)
                 || names.iter().all(|n| crate::capture::granted(&top, n))
             {
-                start_capture(state, tab_id, id, origin, request, waker);
+                start_capture(state, tab_id, id, origin, *request, waker);
                 return;
             }
             let origin = top;
@@ -400,7 +400,7 @@ pub(super) fn request(
                         PromptButton::new("Allow while visiting the site", true),
                     ],
                 },
-                Action::Media(id, origin, Box::new(request)),
+                Action::Media(id, origin, request),
             );
         }
         PageRequest::Devices { origin } => {

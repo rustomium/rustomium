@@ -72,7 +72,12 @@ pub(crate) struct H264Encoder {
 
 impl H264Encoder {
     pub(crate) fn new(width: u32, height: u32, bitrate: u32, fps: u32) -> Result<Self, String> {
-        if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 || width > 4096 {
+        if width == 0
+            || height == 0
+            || !width.is_multiple_of(2)
+            || !height.is_multiple_of(2)
+            || width > 4096
+        {
             return Err(format!("unsupported H.264 picture size {width}x{height}"));
         }
         let lib = platform().map_err(|e| e.to_string())?;

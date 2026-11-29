@@ -84,7 +84,7 @@ pub enum BrowserRequest {
         /// The requesting document's origin.
         origin: String,
         /// The normalized constraints.
-        request: rustomium_media::capture::request::CaptureRequest,
+        request: Box<rustomium_media::capture::request::CaptureRequest>,
     },
     /// `enumerateDevices()` (answered with [`BrowserReply::Devices`]).
     Devices {
