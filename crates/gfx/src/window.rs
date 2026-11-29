@@ -399,6 +399,13 @@ impl WindowRenderer {
             self.generation += 1;
             let generation = self.generation;
             let what = if software { "software adapter" } else { "GPU" };
+            // Mark the start as pending *before* touching the driver: a
+            // driver that faults (or hangs until the user kills the
+            // process) while the device, the surface or Vello's pipelines
+            // are created must count against the GPU at the next start.
+            if let Some(guard) = &mut self.guard {
+                guard.begin();
+            }
             let attempt = catch_unwind(AssertUnwindSafe(|| {
                 let (dev, surface) = GpuDevice::new(window, software, generation)?;
                 let s = GpuSurface::new(&dev, surface, width, height)?;
@@ -409,13 +416,15 @@ impl WindowRenderer {
                     // Surfaces of a previous device are moved over when they
                     // next render (their generation no longer matches).
                     self.gpu = Some(dev);
-                    if let Some(guard) = &mut self.guard {
-                        guard.begin();
-                    }
                     return Ok(SurfaceKind::Gpu(Box::new(s)));
                 }
                 Ok(Err(e)) => fallbacks.push(format!("{what}: {e}")),
                 Err(p) => fallbacks.push(format!("{what}: panicked: {}", panic_text(&*p))),
+            }
+            // A failure reported as an error or a panic is not a crash: the
+            // CPU path takes over and the next start may try the GPU again.
+            if let Some(guard) = &mut self.guard {
+                guard.confirm();
             }
         }
         CpuSurface::new(window.clone(), width, height)

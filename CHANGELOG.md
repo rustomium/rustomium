@@ -37,6 +37,10 @@ libraries have their own changelogs and versions.
 
 ### Fixed
 
+- A GPU driver that crashes or hangs while the window's GPU device and shaders are being
+  set up now counts against the GPU: after two such starts in a row the browser starts on
+  the CPU by itself. Before, such a crash happened before the start was recorded, so the
+  browser never started without `--disable-gpu`.
 - Incremental restyles: a position change of an element read by a compound nested in a
   sibling reference (`section:not(:last-child > .x) ~ p`) was missed; SVG removed from a
   `display: none` subtree left styles on elements a full restyle no longer styles.
