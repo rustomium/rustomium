@@ -59,7 +59,8 @@ pub(crate) fn with_cors(
     request
 }
 
-/// Most stylesheets (including imports) loaded per document.
+/// Most stylesheets (including imports) loaded per document (the page's
+/// and each frame document's count separately).
 const MAX_STYLESHEETS: usize = 64;
 /// Deepest `@import` chain followed.
 const MAX_IMPORT_DEPTH: u32 = 4;
@@ -171,6 +172,8 @@ pub(crate) struct ResourceRequest {
 
 struct SheetEntry {
     owner: NodeId,
+    /// The owner's document (the page's or a frame's).
+    doc: NodeId,
     /// Root sheet key (itself for `<link>` sheets).
     root: u64,
     depth: u32,
@@ -230,7 +233,12 @@ pub(crate) struct Document {
     ratio_only: HashMap<u64, f32>,
     /// CSS image fetches (backgrounds, masks).
     css: crate::css_images::CssImageLoader,
-    sheet_count: usize,
+    /// Stylesheets requested per document (see [`MAX_STYLESHEETS`]).
+    sheet_counts: HashMap<NodeId, usize>,
+    /// The documents whose subresources were discovered last time (the
+    /// page's and its frames'), to forget those of discarded frame
+    /// documents.
+    discovered_docs: Vec<NodeId>,
     pending: HashSet<u64>,
     blocking: HashSet<u64>,
     /// Script fetches in flight.
@@ -425,7 +433,8 @@ impl Document {
             unclean: HashSet::new(),
             ratio_only: HashMap::new(),
             css: crate::css_images::CssImageLoader::default(),
-            sheet_count: 0,
+            sheet_counts: HashMap::new(),
+            discovered_docs: Vec::new(),
             pending: HashSet::new(),
             blocking: HashSet::new(),
             script_fetches: HashSet::new(),
@@ -1304,6 +1313,7 @@ impl Document {
             Base(String),
             Sheet {
                 node: NodeId,
+                doc: NodeId,
                 href: String,
                 blocking: bool,
                 cors: rustomium_script::CorsSetting,
@@ -1328,11 +1338,36 @@ impl Document {
         // HTML `img` elements met walking the documents.
         let mut images = 0;
         let frame_docs: Vec<NodeId> = self.frame_docs().into_iter().map(|(_, d)| d).collect();
+        // Documents discovered before that are gone (discarded frame
+        // documents), and the elements of theirs discovery handled.
+        let mut gone_docs: Vec<NodeId> = Vec::new();
+        let mut gone_nodes: Vec<NodeId> = Vec::new();
+        let mut live_docs = None;
         {
             let Some((dom, document)) = self.dom() else {
                 return Vec::new();
             };
             let dom = &*dom;
+            let live: Vec<NodeId> = std::iter::once(document)
+                .chain(frame_docs.iter().copied().filter(|&d| dom.contains(d)))
+                .collect();
+            if live != self.discovered_docs {
+                gone_docs = self
+                    .discovered_docs
+                    .iter()
+                    .copied()
+                    .filter(|d| !live.contains(d))
+                    .collect();
+                if !gone_docs.is_empty() {
+                    gone_nodes = self
+                        .seen
+                        .keys()
+                        .copied()
+                        .filter(|&n| !dom.contains(n) || !live.contains(&dom.node_document(n)))
+                        .collect();
+                }
+                live_docs = Some(live);
+            }
             let nodes = std::iter::once(document)
                 .chain(frame_docs.iter().copied().filter(|&d| dom.contains(d)))
                 .flat_map(|d| dom.descendants(d));
@@ -1393,6 +1428,7 @@ impl Document {
                                     .is_none_or(|m| MediaQueryList::parse_str(m).evaluate(&media));
                                 found.push(Found::Sheet {
                                     node: n,
+                                    doc: dom.node_document(n),
                                     href: href.clone(),
                                     blocking,
                                     cors: rustomium_script::CorsSetting::from_attribute(
@@ -1495,6 +1531,12 @@ impl Document {
                 }
             }
         }
+        if let Some(live) = live_docs {
+            self.discovered_docs = live;
+        }
+        if !gone_docs.is_empty() {
+            self.forget_documents(&gone_docs, &gone_nodes);
+        }
         for (n, key) in seen_now {
             self.seen.insert(n, key);
         }
@@ -1519,11 +1561,13 @@ impl Document {
                 }
                 Found::Sheet {
                     node,
+                    doc,
                     href,
                     blocking,
                     cors,
                 } => {
-                    if self.sheet_count >= MAX_STYLESHEETS {
+                    let count = self.sheet_counts.entry(doc).or_default();
+                    if *count >= MAX_STYLESHEETS {
                         continue;
                     }
                     let Ok(url) = self.base.join(&href) else {
@@ -1534,11 +1578,12 @@ impl Document {
                     };
                     let request = with_cors(request, cors);
                     let key = self.key();
-                    self.sheet_count += 1;
+                    *self.sheet_counts.entry(doc).or_default() += 1;
                     self.resources.insert(
                         key,
                         Resource::Sheet(SheetEntry {
                             owner: node,
+                            doc,
                             root: key,
                             depth: 0,
                             sheet: None,
@@ -1753,14 +1798,21 @@ impl Document {
                 let Some(Resource::Sheet(entry)) = self.resources.get(&key) else {
                     return requests;
                 };
+                if !self.discovered_docs.contains(&entry.doc) {
+                    // Its document was discarded while it loaded.
+                    self.resources.remove(&key);
+                    return requests;
+                }
                 self.sheets_loaded += 1;
-                let (root, depth, owner) = (entry.root, entry.depth, entry.owner);
+                let (root, depth, owner, doc) = (entry.root, entry.depth, entry.owner, entry.doc);
                 let sheet = Stylesheet::parse(&text, Origin::Author, Some(&url));
                 let base = Url::parse(&url).unwrap_or_else(|_| self.url.clone());
                 let mut children = Vec::new();
                 if depth < MAX_IMPORT_DEPTH {
                     for (index, import) in sheet.imports.iter().enumerate() {
-                        if !import.supports || self.sheet_count >= MAX_STYLESHEETS {
+                        if !import.supports
+                            || self.sheet_counts.get(&doc).copied().unwrap_or(0) >= MAX_STYLESHEETS
+                        {
                             continue;
                         }
                         let Ok(u) = base.join(import.url.trim()) else {
@@ -1770,11 +1822,12 @@ impl Document {
                             continue;
                         };
                         let child = self.key();
-                        self.sheet_count += 1;
+                        *self.sheet_counts.entry(doc).or_default() += 1;
                         self.resources.insert(
                             child,
                             Resource::Sheet(SheetEntry {
                                 owner,
+                                doc,
                                 root,
                                 depth: depth + 1,
                                 sheet: None,
@@ -1913,6 +1966,35 @@ impl Document {
                     .children
                     .iter()
                     .all(|&(_, c)| self.sheet_tree_done(c, depth + 1)))
+    }
+
+    /// Drops what discovery kept for documents that are gone (discarded
+    /// frame documents): their stylesheets (parsed sheets and the
+    /// stylist's entries for their `<link>`s), their stylesheet counts
+    /// and the elements of theirs it handled (`nodes`). Sheets still
+    /// loading are dropped when they finish.
+    fn forget_documents(&mut self, docs: &[NodeId], nodes: &[NodeId]) {
+        let mut owners = Vec::new();
+        self.resources.retain(|key, r| match r {
+            Resource::Sheet(e) if docs.contains(&e.doc) && !self.pending.contains(key) => {
+                if e.root == *key {
+                    owners.push(e.owner);
+                }
+                self.failed_sheets.remove(key);
+                false
+            }
+            _ => true,
+        });
+        for d in docs {
+            self.sheet_counts.remove(d);
+        }
+        for n in nodes {
+            self.seen.remove(n);
+        }
+        let mut engine = self.engine.borrow_mut();
+        for owner in owners {
+            engine.stylist.remove_external_stylesheet(owner);
+        }
     }
 
     /// Builds the sheet `key` with its loaded imports attached.

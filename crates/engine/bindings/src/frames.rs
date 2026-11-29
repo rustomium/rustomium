@@ -449,6 +449,17 @@ fn set_frame_document(
     crate::crypto::apply_secure_context(vm, w.realm);
     connect_frames_in(vm, doc);
     crate::media::connect_media_in(vm, doc);
+    if let Some(h) = crate::view::host_of(vm) {
+        let frames: Vec<(NodeId, NodeId)> = env
+            .windows
+            .borrow()
+            .iter()
+            // Out-of-process frames render elsewhere.
+            .filter(|w| w.remote.get() == 0)
+            .filter_map(|w| Some((w.frame?, w.document.get()?)))
+            .collect();
+        h.frames_changed(frames);
+    }
 }
 
 /// A frame's document arrived (a [`crate::FrameLoad::Pending`] load or a

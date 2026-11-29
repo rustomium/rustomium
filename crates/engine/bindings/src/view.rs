@@ -426,6 +426,10 @@ pub trait ViewHost: std::fmt::Debug {
     fn selection_text(&self, _dom: &Dom, _document: NodeId) -> Option<String> {
         None
     }
+    /// The page's (same-renderer) frames changed: (frame element, its
+    /// document), so layout and style queries about a frame document that
+    /// was just installed (its `load` listeners) reach the frame's layout.
+    fn frames_changed(&self, _frames: Vec<(NodeId, NodeId)>) {}
     /// Writes to the system clipboard; `false` if unavailable.
     fn write_clipboard(&self, _text: &str, _html: Option<&str>) -> bool {
         false

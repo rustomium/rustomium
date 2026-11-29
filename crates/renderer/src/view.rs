@@ -569,10 +569,10 @@ impl ViewHost for RendererView {
     }
 
     fn caret_position(&self, dom: &Dom, document: NodeId, x: f64, y: f64) -> Option<(NodeId, u32)> {
-        let mut engine = self.engine.borrow_mut();
-        let hit = engine.hit_test(dom, document, x as f32, y as f32);
-        let tree = engine.ensure_layout(dom, document);
-        let p = crate::selection::caret_position(tree, dom, hit, x as f32, y as f32)?;
+        let p = self
+            .engine
+            .borrow_mut()
+            .caret_position(dom, document, x as f32, y as f32)?;
         Some((p.node, p.offset))
     }
 
@@ -582,9 +582,9 @@ impl ViewHost for RendererView {
         document: NodeId,
         range: &rustomium_dom::RangeBounds,
     ) -> Vec<rustomium_script::RectF> {
-        let mut engine = self.engine.borrow_mut();
-        let tree = engine.ensure_layout(dom, document);
-        crate::selection::range_rects(tree, dom, range)
+        self.engine
+            .borrow_mut()
+            .range_rects(dom, document, range)
             .into_iter()
             .map(|r| rustomium_script::RectF {
                 x: f64::from(r.x),
@@ -596,10 +596,17 @@ impl ViewHost for RendererView {
     }
 
     fn selection_text(&self, dom: &Dom, document: NodeId) -> Option<String> {
-        let b = crate::selection::current_selection(dom, document)?;
+        self.engine.borrow_mut().selection_text(dom, document)
+    }
+
+    fn frames_changed(&self, frames: Vec<(NodeId, NodeId)>) {
         let mut engine = self.engine.borrow_mut();
-        let tree = engine.ensure_layout(dom, document);
-        Some(crate::selection::rendered_text(tree, dom, &b))
+        if engine.frame_docs != frames {
+            engine.frame_docs = frames;
+            // Frame documents are laid out (and styled) by their own
+            // engines; this document only relays out.
+            engine.invalidate_layout();
+        }
     }
 
     fn write_clipboard(&self, text: &str, html: Option<&str>) -> bool {

@@ -689,3 +689,31 @@ fn frame_scripts_get_computed_styles_and_geometry() {
     );
     let _ = r.shutdown();
 }
+
+/// Each frame document loads its own `<link>` stylesheets: the limit on
+/// stylesheets per document used to count those of every document a
+/// frame ever showed, so after 64 of them frames rendered unstyled
+/// (Speedometer, which loads every suite in a frame, ran from its third
+/// iteration on without the suites' CSS: Editor-CodeMirror's editor grew
+/// to the height of its 30 000 lines and took 15 s per step).
+#[test]
+fn frame_documents_load_their_own_stylesheets() {
+    let r = renderer(true);
+    let url = page_url("iframe-sheets.html");
+    r.send(ToRenderer::Resize(VIEWPORT));
+    r.send(ToRenderer::Navigate {
+        id: NavigationId(1),
+        url,
+    });
+    let (msgs, _) = wait_for(
+        &r,
+        Duration::from_secs(120),
+        |m| matches!(m, FromRenderer::Title(t) if t.starts_with("sheets:")),
+    );
+    assert_eq!(
+        title_of(&msgs).as_deref(),
+        Some("sheets: 70/70"),
+        "{msgs:?}"
+    );
+    let _ = r.shutdown();
+}

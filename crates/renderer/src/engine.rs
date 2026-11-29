@@ -1128,6 +1128,10 @@ impl Engine {
                 child.document = doc;
                 child.engine.scroll = (0.0, 0.0);
                 child.parent_generation = u64::MAX;
+                // The previous document's `<link>` sheets.
+                child.engine.stylist.retain_external_stylesheets(|owner| {
+                    dom.contains(owner) && dom.node_document(owner) == doc
+                });
             }
             child.content = content;
             child.engine.viewport = viewport;
@@ -1196,6 +1200,86 @@ impl Engine {
         }
         self.sync_frame_engines(dom, document, 0);
         self.engine_for(doc)
+    }
+
+    /// The engine that lays out `doc`: this one, or the (synced) engine
+    /// of the frame showing it when `doc` is one of this page's frame
+    /// documents.
+    ///
+    /// Queries about a frame document (`Range.getClientRects()`,
+    /// `caretPositionFromPoint()`, the selection's text) used to lay out
+    /// the frame document with the page's engine: in the page's viewport,
+    /// replacing the page's own layout until the next DOM change (or,
+    /// with a current layout, answering from the page's layout, where
+    /// the frame's text is not).
+    pub(crate) fn engine_for_document(&mut self, dom: &Dom, doc: NodeId) -> &mut Engine {
+        if !self.frame_docs.iter().any(|&(_, d)| d == doc) {
+            return self;
+        }
+        // The page's document: up the chain of frame elements.
+        let mut top = doc;
+        for _ in 0..=16 {
+            match self.frame_docs.iter().find(|&&(_, d)| d == top) {
+                Some(&(f, _)) if dom.contains(f) => top = dom.node_document(f),
+                _ => break,
+            }
+        }
+        if top == doc || self.frame_docs.iter().any(|&(_, d)| d == top) {
+            return self;
+        }
+        self.sync_frame_engines(dom, top, 0);
+        if self.engine_for(doc).is_none() {
+            return self;
+        }
+        self.engine_for(doc).map(|(e, _)| e).expect("checked")
+    }
+
+    /// `Range.getClientRects()` of a range in `doc` (the page's document
+    /// or a frame's), in that document's coordinates (forces layout).
+    pub(crate) fn range_rects(
+        &mut self,
+        dom: &Dom,
+        doc: NodeId,
+        range: &rustomium_dom::RangeBounds,
+    ) -> Vec<Rect> {
+        let engine = self.engine_for_document(dom, doc);
+        let tree = engine.ensure_layout(dom, doc);
+        crate::selection::range_rects(tree, dom, range)
+    }
+
+    /// The DOM position nearest to the point (`x`, `y`) of `doc`'s
+    /// viewport scrolled by `scroll` (the page's scroll offset, which the
+    /// caller added): `caretPositionFromPoint()` (forces layout).
+    pub(crate) fn caret_position(
+        &mut self,
+        dom: &Dom,
+        doc: NodeId,
+        x: f32,
+        y: f32,
+    ) -> Option<rustomium_dom::BoundaryPoint> {
+        let page_scroll = self.scroll;
+        let in_frame = self.frame_docs.iter().any(|&(_, d)| d == doc);
+        let engine = self.engine_for_document(dom, doc);
+        // A frame document's point: in its own scroll offset.
+        let (x, y) = if in_frame {
+            (
+                x - page_scroll.0 + engine.scroll.0,
+                y - page_scroll.1 + engine.scroll.1,
+            )
+        } else {
+            (x, y)
+        };
+        let hit = engine.hit_test(dom, doc, x, y);
+        let tree = engine.ensure_layout(dom, doc);
+        crate::selection::caret_position(tree, dom, hit, x, y)
+    }
+
+    /// The rendered text of `doc`'s selection (forces layout).
+    pub(crate) fn selection_text(&mut self, dom: &Dom, doc: NodeId) -> Option<String> {
+        let b = crate::selection::current_selection(dom, doc)?;
+        let engine = self.engine_for_document(dom, doc);
+        let tree = engine.ensure_layout(dom, doc);
+        Some(crate::selection::rendered_text(tree, dom, &b))
     }
 
     /// Lays out this document and syncs its frame engines, recursively.

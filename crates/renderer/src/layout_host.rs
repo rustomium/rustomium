@@ -279,10 +279,10 @@ impl ViewHost for LayoutHost {
     }
 
     fn caret_position(&self, dom: &Dom, document: NodeId, x: f64, y: f64) -> Option<(NodeId, u32)> {
-        let mut engine = self.engine.borrow_mut();
-        let hit = engine.hit_test(dom, document, x as f32, y as f32);
-        let tree = engine.ensure_layout(dom, document);
-        let p = crate::selection::caret_position(tree, dom, hit, x as f32, y as f32)?;
+        let p = self
+            .engine
+            .borrow_mut()
+            .caret_position(dom, document, x as f32, y as f32)?;
         Some((p.node, p.offset))
     }
 
@@ -292,19 +292,16 @@ impl ViewHost for LayoutHost {
         document: NodeId,
         range: &rustomium_dom::RangeBounds,
     ) -> Vec<RectF> {
-        let mut engine = self.engine.borrow_mut();
-        let tree = engine.ensure_layout(dom, document);
-        crate::selection::range_rects(tree, dom, range)
+        self.engine
+            .borrow_mut()
+            .range_rects(dom, document, range)
             .into_iter()
             .map(rect)
             .collect()
     }
 
     fn selection_text(&self, dom: &Dom, document: NodeId) -> Option<String> {
-        let b = crate::selection::current_selection(dom, document)?;
-        let mut engine = self.engine.borrow_mut();
-        let tree = engine.ensure_layout(dom, document);
-        Some(crate::selection::rendered_text(tree, dom, &b))
+        self.engine.borrow_mut().selection_text(dom, document)
     }
 
     fn set_script_animation(&self, spec: rustomium_bindings::compat::ScriptAnimationSpec) {

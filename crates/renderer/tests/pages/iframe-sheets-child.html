@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="iframe-sheets.css" id="l">
+</head>
+<body>
+<div id="b">box</div>
+<script>
+  const sheet = new Promise((resolve) => {
+    document.getElementById('l').addEventListener('load', resolve);
+    document.getElementById('l').addEventListener('error', resolve);
+  });
+  const loaded = new Promise((resolve) => addEventListener('load', resolve));
+  Promise.all([sheet, loaded]).then(() => {
+    const b = document.getElementById('b');
+    // Range geometry of the frame's own text (laid out by the frame).
+    const r = document.createRange();
+    r.selectNodeContents(b.firstChild);
+    const rect = r.getBoundingClientRect();
+    parent.postMessage(getComputedStyle(b).width + ' ' + Math.round(rect.left) + ',' + Math.round(rect.top), '*');
+  });
+</script>
+</body>
+</html>

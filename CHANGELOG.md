@@ -5,6 +5,28 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Frames stopped loading stylesheets after 64.** The limit of 64
+  stylesheets per document counted the `<link>` sheets of every document a
+  frame had shown, so once 64 had loaded, every later frame document
+  rendered without its CSS. Speedometer, which loads each suite in a frame,
+  ran from its third iteration on with unstyled suites: Editor-CodeMirror's
+  editor was no longer height-limited, CodeMirror rendered all 29 870 lines
+  of its document and each iteration took 13–16 s instead of ~0.2 s (the
+  456× gap in the alpha.9 report), and the Complex-DOM suites looked faster
+  than they are. Each frame document now has its own limit, and the
+  stylesheets of discarded frame documents are released (they stayed in
+  memory, and in the page's style engine, for the life of the page).
+- `Range.getClientRects()`/`getBoundingClientRect()`, `caretPositionFromPoint()`
+  and the selection's text in a frame were computed with the page's layout
+  (empty rectangles, or a layout of the frame document in the page's
+  viewport that replaced the page's own until the next change); they now
+  use the frame's.
+- Layout and style queries from a frame document's `load` listeners see
+  the frame document (it was only known to the page's engine at the next
+  rendering).
+
 ## [0.1.0-alpha.9] - 2026-11-29
 
 ### Added

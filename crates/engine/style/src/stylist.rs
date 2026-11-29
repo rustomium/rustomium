@@ -1680,6 +1680,16 @@ impl Stylist {
         self.external.retain(|e| e.owner != owner);
     }
 
+    /// Keeps the stylesheets of the `<link>` elements for which `keep`
+    /// returns true (e.g. those of a frame's current document).
+    pub fn retain_external_stylesheets(&mut self, mut keep: impl FnMut(NodeId) -> bool) {
+        let before = self.external.len();
+        self.external.retain(|e| keep(e.owner));
+        if self.external.len() != before {
+            self.sheet_lists.clear();
+        }
+    }
+
     /// Replaces the parsed sheet of a `<style>` element (e.g. after its
     /// `@import`s were attached). Keyed by the element's text content.
     pub fn set_style_element_sheet(&mut self, text: &str, sheet: Arc<Stylesheet>) {
