@@ -31,6 +31,10 @@
 //!   `currentTime` advancing from 0 while it plays. Pause holds the
 //!   output (frames keep arriving and are dropped), play resumes live.
 
+// Without the native codecs only G.711/G.722 decode; the video pipeline
+// stays (it drops every frame) so the player compiles the same way.
+#![cfg_attr(not(feature = "native"), allow(dead_code))]
+
 mod g7xx;
 
 use std::collections::{BTreeMap, VecDeque};

@@ -432,7 +432,9 @@ impl Receive {
             let m: str0m::media::Mid = mid.as_str().into();
             let mut api = rtc.direct_api();
             let Some(stream) = api.stream_rx_by_mid(m, None) else {
-                // No stream yet: the first frames are key frames anyway.
+                // No stream yet (the first frames are key frames anyway):
+                // look again later rather than at once.
+                s.last_keyframe_request = Some(now);
                 continue;
             };
             stream.request_keyframe(KeyframeRequestKind::Pli);

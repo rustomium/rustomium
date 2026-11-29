@@ -17,6 +17,18 @@ libraries have their own changelogs and versions.
   host candidates only as random mDNS names, never a local IP address. Offers and codec
   capabilities are the same as Chrome's; data channels interoperate with Chrome. Media
   (remote audio/video, camera and microphone) comes later.
+- **WebRTC remote audio and video** (WebRTC v2, `docs/design-webrtc.md`): remote tracks
+  play in `<video>`/`<audio>` with `srcObject = stream` (autoplay with sound, as Chrome
+  allows for MediaStreams), and in Web Audio through `createMediaStreamSource()`. Opus,
+  G.711 (PCMU/PCMA), G.722, VP8, VP9, AV1 and H.264 (where the OS decodes it) are
+  received; packet loss is repaired with NACK/RTX, decoders ask for key frames (PLI),
+  receiver reports and transport-wide congestion control feedback are sent, a jitter
+  buffer smooths audio and video is lip-synced to audio by the RTCP sender reports.
+  Tracks unmute when media arrives and group into streams by their `msid`;
+  `getStats()` reports `inbound-rtp`, `codec`, `remote-outbound-rtp` and `media-playout`
+  like Chrome; `RTCRtpReceiver.getSynchronizationSources()` and `getParameters()` work.
+  Decoding runs in the site's media process, which receives the frames from the network
+  service directly; the renderer never handles media.
 
 ### Changed
 
@@ -55,6 +67,8 @@ libraries have their own changelogs and versions.
 
 ### Fixed
 
+- **WebRTC data channels**: messages up to the remote's `max-message-size` (262144 against
+  Chrome, was 64 KiB) and empty messages (`send('')`) are delivered.
 - A GPU driver that crashes or hangs while the window's GPU device and shaders are being
   set up now counts against the GPU: after two such starts in a row the browser starts on
   the CPU by itself. Before, such a crash happened before the start was recorded, so the
