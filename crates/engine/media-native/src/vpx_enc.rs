@@ -344,9 +344,15 @@ mod tests {
         assert!(worst > 30.0, "{codec:?}: worst PSNR {worst:.1} dB");
         enc.set_bitrate(200_000);
         let pic = picture(w, h, 40);
-        assert!(enc.encode(&planes(&pic, w, h), 40 * 3000, 3000, false).is_ok());
+        assert!(
+            enc.encode(&planes(&pic, w, h), 40 * 3000, 3000, false)
+                .is_ok()
+        );
         let small = picture(160, 120, 0);
-        assert!(enc.encode(&planes(&small, 160, 120), 0, 3000, false).is_err());
+        assert!(
+            enc.encode(&planes(&small, 160, 120), 0, 3000, false)
+                .is_err()
+        );
     }
 
     #[test]

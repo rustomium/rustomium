@@ -18,6 +18,10 @@
 //! [`demux`]ers and the bundled decoders, feature `native`), [`element`]
 //! (the `HTMLMediaElement` state machine).
 //!
+//! WebRTC v3 adds [`capture`]: the capture process (cameras,
+//! microphones, fake devices), its broker in the browser and the media
+//! process's hub that previews and encodes granted sources.
+//!
 //! All FFI (codecs, OS media frameworks, audio devices aside) lives in
 //! `rustomium-media-native`; this crate forbids `unsafe`.
 
@@ -26,6 +30,7 @@
 pub mod audio;
 mod av;
 pub mod caps;
+pub mod capture;
 pub mod client;
 pub mod decode;
 pub mod demux;

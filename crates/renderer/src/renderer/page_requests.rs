@@ -58,6 +58,9 @@ fn to_protocol(request: BrowserRequest) -> PageRequest {
             title,
             body,
         },
+        BrowserRequest::Media { origin, request } => PageRequest::Media { origin, request },
+        BrowserRequest::Devices { origin } => PageRequest::Devices { origin },
+        BrowserRequest::StopCapture { source } => PageRequest::StopCapture { source },
     }
 }
 
@@ -106,6 +109,10 @@ impl Renderer {
                         discharging_time: b.discharging_time,
                         level_percent: b.level_percent,
                     }),
+                    PageReply::Media(r) => BrowserReply::Media(r),
+                    PageReply::Devices(d) => BrowserReply::Devices(d),
+                    PageReply::CaptureEnded(s) => BrowserReply::CaptureEnded(s),
+                    PageReply::DevicesChanged => BrowserReply::DevicesChanged,
                 };
                 self.deliver_reply(id, reply);
             }

@@ -96,6 +96,8 @@ pub(crate) enum MediaOp {
     DecodeAudio(u64, Vec<u8>),
     /// A media element's audio goes to the page's Web Audio graph.
     Capture(u64),
+    /// A sender command for the media process (WebRTC v3).
+    Send(rustomium_media::protocol::RendererToMedia),
 }
 
 thread_local! {
@@ -142,7 +144,13 @@ pub(crate) fn set_permissions(list: Vec<(String, String, String)>) {
 
 /// Permissions the store decides (the rest are denied: not implemented).
 /// `autoplay` is never prompted for: the user allows it in site settings.
-const PROMPTABLE: &[&str] = &["notifications", "popups", "autoplay"];
+const PROMPTABLE: &[&str] = &[
+    "notifications",
+    "popups",
+    "autoplay",
+    "camera",
+    "microphone",
+];
 
 /// The state of permission `name` for `origin` in this renderer.
 pub(crate) fn permission_state(
@@ -645,6 +653,11 @@ impl ViewHost for RendererView {
             .borrow_mut()
             .media
             .push(MediaOp::Destroy(element));
+    }
+
+    fn media_send(&self, command: rustomium_media::protocol::RendererToMedia) -> bool {
+        self.outbox.borrow_mut().media.push(MediaOp::Send(command));
+        true
     }
 
     fn media_grab_frame(

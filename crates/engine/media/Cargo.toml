@@ -17,6 +17,8 @@ rustomium-ipc.workspace = true
 rustomium-net.workspace = true
 rustomium-url.workspace = true
 serde.workspace = true
+# Per-origin device ids (HMAC-SHA-256) and capture source ids.
+ring.workspace = true
 # Demuxing and decoding of MP3, FLAC, Vorbis, WAV (media process).
 symphonia.workspace = true
 # Sample-rate conversion in the audio service.

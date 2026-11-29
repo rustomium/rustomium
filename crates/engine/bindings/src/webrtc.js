@@ -102,6 +102,7 @@
         if (st.enabled === !!v) return;
         st.enabled = !!v;
         notifyTrack(this);
+        if (st.senders) for (const fn of Array.from(st.senders)) fn();
       }
       get muted() { return TS.get(this).muted; }
       get readyState() { return TS.get(this).state; }
@@ -111,8 +112,13 @@
         const st = TS.get(this);
         const c = new MediaStreamTrack(TOKEN, this.kind, this.label, st.src);
         const cs = TS.get(c);
-        cs.enabled = st.enabled; cs.muted = st.muted; cs.state = st.state;
+        cs.enabled = st.enabled; cs.muted = st.muted; cs.state = st.state; cs.hint = st.hint;
         if (st.clones) st.clones.add(c); else st.clones = new Set([c]);
+        if (st.local) {
+          cs.local = Object.assign({}, st.local, { constraints: Object.assign({}, st.local.constraints) });
+          const src = SOURCES.get(st.local.source);
+          if (src && st.state === 'live') src.tracks.add(c);
+        }
         return c;
       }
       stop() {
@@ -120,11 +126,20 @@
         if (st.state === 'ended') return;
         st.state = 'ended';
         notifyTrack(this);
+        if (st.local) releaseSource(st.local.source);
       }
-      getCapabilities() { return {}; }
-      getConstraints() { return {}; }
-      getSettings() { return {}; }
-      applyConstraints() { return Promise.resolve(); }
+      getCapabilities() { return TS.get(this).local ? capabilitiesOf(this) : {}; }
+      getConstraints() { const l = TS.get(this).local; return l ? Object.assign({}, l.constraints) : {}; }
+      getSettings() { return TS.get(this).local ? settingsOf(this) : {}; }
+      applyConstraints(c) {
+        const st = TS.get(this);
+        if (c !== undefined && c !== null && typeof c !== 'object') return Promise.reject(new TypeError("Failed to execute 'applyConstraints' on 'MediaStreamTrack': The provided value is not of type 'MediaTrackConstraints'."));
+        if (!st.local || st.state === 'ended') return Promise.resolve();
+        const bad = applyTo(this, c || {});
+        if (bad) return Promise.reject(new OverconstrainedError(bad, 'Cannot satisfy constraints'));
+        notifyTrack(this);
+        return Promise.resolve();
+      }
     };
     for (const e of ['mute', 'unmute', 'ended']) handler(MediaStreamTrack.prototype, e);
     tag(MediaStreamTrack, 'MediaStreamTrack');
@@ -201,9 +216,10 @@
     RTC.isStream = (v) => v instanceof MediaStream;
     // The tracks media elements can play: [{peer, mid, kind, enabled}].
     RTC.describe = (stream) => MS.get(stream).tracks
-      .filter((t) => TS.get(t).state === 'live' && TS.get(t).src)
+      .filter((t) => TS.get(t).state === 'live' && (TS.get(t).src || TS.get(t).local))
       .map((t) => {
         const st = TS.get(t);
+        if (st.local) return { source: st.local.source, kind: st.kind, enabled: st.enabled };
         const src = st.src();
         return { peer: src.peer, mid: src.mid, kind: st.kind, enabled: st.enabled };
       });
@@ -228,6 +244,335 @@
     tag(MediaStreamTrackEvent, 'MediaStreamTrackEvent');
     global('MediaStreamTrackEvent', MediaStreamTrackEvent);
   }
+
+
+  // ------------------------------------------------------- media capture (v3)
+  //
+  // navigator.mediaDevices: getUserMedia() asks the browser (permission,
+  // devices) and gets capture sources; local tracks name their source and
+  // media elements and senders play it through the media process. Shapes,
+  // messages and defaults follow Chrome 158.
+  // https://w3c.github.io/mediacapture-main/
+
+  // source id → { tracks: Set, kind, label, deviceId, groupId, settings, ... }
+  const SOURCES = new Map();
+  const liveOfSource = (src) => Array.from(src.tracks).filter((t) => TS.get(t).state === 'live');
+  const releaseSource = (sourceId) => {
+    const src = SOURCES.get(sourceId);
+    if (!src || src.released || liveOfSource(src).length) return;
+    src.released = true;
+    SOURCES.delete(sourceId);
+    if (sourceId > 0) N.stopCapture(sourceId);
+  };
+  RTC.trackSource = (t) => { const st = TS.get(t); return st && st.local && st.state === 'live' ? st.local.source : null; };
+  RTC.trackEnabled = (t) => { const st = TS.get(t); return !!(st && st.enabled); };
+
+  const SUPPORTED = {
+    aspectRatio: true, autoGainControl: true, brightness: true, channelCount: true, colorTemperature: true,
+    contrast: true, deviceId: true, displaySurface: true, echoCancellation: true, exposureCompensation: true,
+    exposureMode: true, exposureTime: true, facingMode: true, focusDistance: true, focusMode: true,
+    frameRate: true, groupId: true, height: true, iso: true, latency: true, noiseSuppression: true,
+    pan: true, pointsOfInterest: true, resizeMode: true, sampleRate: true, sampleSize: true, saturation: true,
+    sharpness: true, suppressLocalAudioPlayback: true, tilt: true, torch: true, voiceIsolation: true,
+    whiteBalanceMode: true, width: true, zoom: true,
+  };
+
+  class OverconstrainedError extends DOMException {
+    constructor(constraint, message) {
+      super(message === undefined ? '' : String(message), 'OverconstrainedError');
+      hidden(this, '__c', constraint === undefined ? '' : String(constraint));
+    }
+    get constraint() { return this.__c; }
+  }
+  tag(OverconstrainedError, 'OverconstrainedError');
+
+  const GUM = "Failed to execute 'getUserMedia' on 'MediaDevices'";
+  // Constraint normalization: bare values are ideal; {exact, ideal, min, max}.
+  const numC = (v) => {
+    if (v === undefined) return undefined;
+    if (typeof v === 'number') return { ideal: v };
+    if (v !== null && typeof v === 'object') {
+      const o = {};
+      for (const k of ['min', 'max', 'exact', 'ideal']) if (v[k] !== undefined) o[k] = Number(v[k]);
+      return o;
+    }
+    return undefined;
+  };
+  const strC = (v) => {
+    if (v === undefined) return undefined;
+    const list = (x) => (Array.isArray(x) ? x.map(String) : [String(x)]);
+    if (typeof v === 'string' || Array.isArray(v)) return { values: list(v), exact: false };
+    if (v !== null && typeof v === 'object') {
+      if (v.exact !== undefined) return { values: list(v.exact), exact: true };
+      if (v.ideal !== undefined) return { values: list(v.ideal), exact: false };
+      return { values: [], exact: false };
+    }
+    return undefined;
+  };
+  const boolC = (v) => {
+    if (v === undefined) return undefined;
+    if (typeof v === 'boolean') return [v, false];
+    if (v !== null && typeof v === 'object') {
+      if (v.exact !== undefined) return [!!v.exact, true];
+      if (v.ideal !== undefined) return [!!v.ideal, false];
+    }
+    return undefined;
+  };
+  const NUMS = { width: 'width', height: 'height', aspectRatio: 'aspect_ratio', frameRate: 'frame_rate', sampleRate: 'sample_rate', sampleSize: 'sample_size', channelCount: 'channel_count', latency: 'latency' };
+  const STRS = { deviceId: 'device_id', groupId: 'group_id', facingMode: 'facing_mode', resizeMode: 'resize_mode' };
+  const BOOLS = { echoCancellation: 'echo_cancellation', autoGainControl: 'auto_gain_control', noiseSuppression: 'noise_suppression' };
+  function normalizeTrack(c) {
+    const out = {};
+    for (const k of Object.keys(NUMS)) out[NUMS[k]] = {};
+    for (const k of Object.keys(STRS)) out[STRS[k]] = { values: [], exact: false };
+    for (const k of Object.keys(BOOLS)) out[BOOLS[k]] = null;
+    if (c === true || c === undefined || c === null || typeof c !== 'object') return out;
+    // The first advanced set counts as ideal where nothing else says.
+    const sets = [c, ...(Array.isArray(c.advanced) ? c.advanced.slice(0, 1) : [])];
+    for (let i = sets.length - 1; i >= 0; i--) {
+      const set = sets[i];
+      if (!set || typeof set !== 'object') continue;
+      for (const k of Object.keys(NUMS)) { const v = numC(set[k]); if (v) out[NUMS[k]] = v; }
+      for (const k of Object.keys(STRS)) { const v = strC(set[k]); if (v) out[STRS[k]] = v; }
+      for (const k of Object.keys(BOOLS)) { const v = boolC(set[k]); if (v) out[BOOLS[k]] = v; }
+    }
+    return out;
+  }
+  const wants = (v) => v === true || (v !== null && typeof v === 'object');
+
+  function makeLocalTrack(g) {
+    const kind = g.kind === 'VideoInput' ? 'video' : 'audio';
+    const t = new MediaStreamTrack(TOKEN, kind, g.label, null);
+    const st = TS.get(t);
+    st.muted = false;
+    st.local = { source: g.source, settings: g.settings, deviceId: g.device_id, groupId: g.group_id, ec: g.echo_cancellation, agc: g.auto_gain_control, ns: g.noise_suppression, constraints: {}, size: null, fps: null };
+    let src = SOURCES.get(g.source);
+    if (!src) { src = { tracks: new Set() }; SOURCES.set(g.source, src); }
+    src.tracks.add(t);
+    return t;
+  }
+
+  // The browser ended a source (device gone, stopped or revoked).
+  N.onCaptureEnded = (sourceId) => {
+    const src = SOURCES.get(sourceId);
+    if (!src) return;
+    for (const t of liveOfSource(src)) {
+      const st = TS.get(t);
+      st.state = 'ended';
+      notifyTrack(t);
+      queueTask(() => fire(t, new Event('ended')));
+    }
+    src.released = true;
+    SOURCES.delete(sourceId);
+  };
+
+  function settingsOf(t) {
+    const st = TS.get(t);
+    const l = st.local;
+    if (!l) return {};
+    if (st.kind === 'video') {
+      const w = l.size ? l.size[0] : l.settings.width;
+      const h = l.size ? l.size[1] : l.settings.height;
+      return {
+        aspectRatio: Math.round((w / h) * 1e4) / 1e4, deviceId: l.deviceId, frameRate: l.fps || l.settings.fps,
+        groupId: l.groupId, height: h, resizeMode: l.size ? 'crop-and-scale' : 'none', width: w,
+      };
+    }
+    return {
+      autoGainControl: l.agc, channelCount: 1, deviceId: l.deviceId, echoCancellation: l.ec, groupId: l.groupId,
+      latency: 0.01, noiseSuppression: l.ns, sampleRate: 48000, sampleSize: 16, voiceIsolation: false,
+    };
+  }
+  function capabilitiesOf(t) {
+    const st = TS.get(t);
+    const l = st.local;
+    if (!l) return {};
+    if (st.kind === 'video') {
+      const mw = l.settings.max_width || l.settings.width, mh = l.settings.max_height || l.settings.height;
+      return {
+        aspectRatio: { max: mw, min: 1 / mh }, deviceId: l.deviceId, frameRate: { max: l.settings.max_fps || l.settings.fps, min: 1 },
+        groupId: l.groupId, height: { max: mh, min: 1 }, resizeMode: ['none', 'crop-and-scale'], width: { max: mw, min: 1 },
+      };
+    }
+    return {
+      autoGainControl: [true, false], channelCount: { max: 1, min: 1 }, deviceId: l.deviceId,
+      echoCancellation: [true, false], groupId: l.groupId, latency: { max: 0.01, min: 0.01 },
+      noiseSuppression: [true, false], sampleRate: { max: 48000, min: 48000 }, sampleSize: { max: 16, min: 16 },
+      voiceIsolation: [true, false],
+    };
+  }
+  // applyConstraints: what the source can give within its capabilities
+  // (sizes are produced by scaling: Chrome's crop-and-scale).
+  function applyTo(t, c) {
+    const st = TS.get(t);
+    const l = st.local;
+    const n = normalizeTrack(c);
+    const caps = capabilitiesOf(t);
+    const within = (r, lo, hi) => {
+      if (!r) return true;
+      if (r.exact !== undefined && (r.exact < lo || r.exact > hi)) return false;
+      if (r.min !== undefined && r.min > hi) return false;
+      if (r.max !== undefined && r.max < lo) return false;
+      return true;
+    };
+    if (st.kind === 'video') {
+      if (!within(n.width, 1, caps.width.max)) return 'width';
+      if (!within(n.height, 1, caps.height.max)) return 'height';
+      if (!within(n.frame_rate, 1, caps.frameRate.max)) return 'frameRate';
+      if (n.device_id.exact && n.device_id.values.length && !n.device_id.values.includes(l.deviceId)) return 'deviceId';
+      const pick = (r, def, max) => {
+        let v = r.exact !== undefined ? r.exact : r.ideal !== undefined ? r.ideal : def;
+        if (r.min !== undefined) v = Math.max(v, r.min);
+        if (r.max !== undefined) v = Math.min(v, r.max);
+        return Math.max(1, Math.min(max, Math.round(v)));
+      };
+      const w = pick(n.width, l.settings.width, caps.width.max);
+      const h = pick(n.height, n.width.exact !== undefined || n.width.ideal !== undefined ? Math.round(w * l.settings.height / l.settings.width) : l.settings.height, caps.height.max);
+      l.size = w === l.settings.width && h === l.settings.height ? null : [w, h];
+      l.fps = pick(n.frame_rate, l.settings.fps, caps.frameRate.max);
+      if (l.fps === l.settings.fps) l.fps = null;
+    } else {
+      if (!within(n.sample_rate, 48000, 48000)) return 'sampleRate';
+      if (!within(n.channel_count, 1, 1)) return 'channelCount';
+      if (n.device_id.exact && n.device_id.values.length && !n.device_id.values.includes(l.deviceId)) return 'deviceId';
+      if (n.echo_cancellation) l.ec = n.echo_cancellation[0];
+      if (n.auto_gain_control) l.agc = n.auto_gain_control[0];
+      if (n.noise_suppression) l.ns = n.noise_suppression[0];
+    }
+    l.constraints = c && typeof c === 'object' ? Object.assign({}, c) : {};
+    return null;
+  }
+
+  const KIND_NAMES = { audioinput: 'audioinput', videoinput: 'videoinput', audiooutput: 'audiooutput' };
+  class MediaDeviceInfo {
+    constructor(token, d) {
+      if (token !== TOKEN) throw illegal();
+      hidden(this, '__d', d);
+    }
+    get deviceId() { return this.__d.device_id; }
+    get kind() { return KIND_NAMES[this.__d.kind] || this.__d.kind; }
+    get label() { return this.__d.label; }
+    get groupId() { return this.__d.group_id; }
+    toJSON() { return { deviceId: this.deviceId, kind: this.kind, label: this.label, groupId: this.groupId }; }
+  }
+  tag(MediaDeviceInfo, 'MediaDeviceInfo');
+  class InputDeviceInfo extends MediaDeviceInfo {
+    getCapabilities() {
+      if (!this.__d.label) return {};
+      if (this.__d.kind === 'videoinput') {
+        return { aspectRatio: { max: 1920, min: 1 / 1080 }, deviceId: this.deviceId, facingMode: [], frameRate: { max: 30, min: 1 }, groupId: this.groupId, height: { max: 1080, min: 1 }, resizeMode: ['none', 'crop-and-scale'], width: { max: 1920, min: 1 } };
+      }
+      return { autoGainControl: [true, false], channelCount: { max: 1, min: 1 }, deviceId: this.deviceId, echoCancellation: [true, false], groupId: this.groupId, latency: { max: 0.01, min: 0.01 }, noiseSuppression: [true, false], sampleRate: { max: 48000, min: 48000 }, sampleSize: { max: 16, min: 16 }, voiceIsolation: [true, false] };
+    }
+  }
+  tag(InputDeviceInfo, 'InputDeviceInfo');
+
+  const DEVICES = new Set();
+  N.onDevicesChanged = () => {
+    for (const ref of Array.from(DEVICES)) {
+      const md = ref.deref();
+      if (!md) { DEVICES.delete(ref); continue; }
+      fire(md, new Event('devicechange'));
+    }
+  };
+
+  class MediaDevices extends EventTarget {
+    constructor(token) {
+      if (token !== TOKEN) throw illegal();
+      super();
+      DEVICES.add(new WeakRef(this));
+    }
+    enumerateDevices() {
+      return new Promise((resolve) => {
+        const ok = N.enumerateDevices((json) => {
+          let list = [];
+          try { list = JSON.parse(json); } catch (e) { list = []; }
+          resolve(list.map((d) => (d.kind === 'audiooutput' ? new MediaDeviceInfo(TOKEN, d) : new InputDeviceInfo(TOKEN, d))));
+        });
+        if (!ok) resolve([]);
+      });
+    }
+    getSupportedConstraints() { return Object.assign({}, SUPPORTED); }
+    getUserMedia(constraints) {
+      return new Promise((resolve, reject) => {
+        if (constraints !== undefined && (constraints === null || typeof constraints !== 'object')) {
+          throw new TypeError(`${GUM}: The provided value is not of type 'MediaStreamConstraints'.`);
+        }
+        const c = constraints || {};
+        const audio = wants(c.audio), video = wants(c.video);
+        if (!audio && !video) throw new TypeError(`${GUM}: At least one of audio and video must be requested`);
+        const request = { audio: audio ? normalizeTrack(c.audio) : null, video: video ? normalizeTrack(c.video) : null };
+        for (const k of ['audio', 'video']) {
+          const tc = c[k];
+          if (tc && typeof tc === 'object' && tc.advanced !== undefined && !Array.isArray(tc.advanced)) {
+            throw new TypeError(`${GUM}: Failed to read the 'advanced' property from 'MediaTrackConstraints': The provided value cannot be converted to a sequence.`);
+          }
+        }
+        const sent = N.getUserMedia(JSON.stringify(request), (json) => {
+          let r;
+          try { r = JSON.parse(json); } catch (e) { r = { error: { name: 'AbortError', message: 'Unknown error' } }; }
+          if (r.error) {
+            if (r.error.name === 'OverconstrainedError') reject(new OverconstrainedError(r.error.constraint, ''));
+            else reject(fail(r.error.message, r.error.name));
+            return;
+          }
+          const tracks = r.tracks.map(makeLocalTrack);
+          const s = new MediaStream(tracks);
+          for (const t of tracks) {
+            const l = TS.get(t).local;
+            const tc = c[t.kind];
+            if (tc && typeof tc === 'object') l.constraints = Object.assign({}, tc);
+          }
+          resolve(s);
+        });
+        if (typeof sent === 'string') {
+          const e = JSON.parse(sent).error;
+          reject(e.name === 'TypeError' ? new TypeError(`${GUM}: ${e.message}`) : fail(e.message, e.name));
+        } else if (!sent) reject(fail('Permission denied', 'NotAllowedError'));
+      });
+    }
+    getDisplayMedia() {
+      return Promise.reject(fail('Permission denied', 'NotAllowedError'));
+    }
+    setCaptureHandleConfig() {}
+  }
+  handler(MediaDevices.prototype, 'devicechange');
+  tag(MediaDevices, 'MediaDevices');
+  RTC.mediaDevicesClass = MediaDevices;
+  RTC.newMediaDevices = () => new MediaDevices(TOKEN);
+
+  // Legacy callback forms (Chrome keeps webkitGetUserMedia).
+  const legacyGum = function (constraints, success, error) {
+    if (arguments.length < 3) throw new TypeError(`Failed to execute 'webkitGetUserMedia' on 'Navigator': 3 arguments required, but only ${arguments.length} present.`);
+    if (typeof success !== 'function') throw new TypeError("Failed to execute 'webkitGetUserMedia' on 'Navigator': The callback provided as parameter 2 is not a function.");
+    const md = navigator.mediaDevices;
+    if (!md) return;
+    md.getUserMedia(constraints).then((s) => success(s), (e) => { if (typeof error === 'function') error(e); });
+  };
+  RTC.legacyGetUserMedia = legacyGum;
+
+  if (typeof G.Navigator === 'function') {
+    const devices = new WeakMap();
+    Object.defineProperty(Navigator.prototype, 'mediaDevices', {
+      configurable: true, enumerable: true,
+      get() {
+        if (!G.isSecureContext) return undefined;
+        let d = devices.get(this);
+        if (!d) { d = new MediaDevices(TOKEN); devices.set(this, d); }
+        return d;
+      },
+    });
+    for (const name of ['getUserMedia', 'webkitGetUserMedia']) {
+      const f = function (constraints, success, error) { return legacyGum.call(this, constraints, success, error); };
+      Object.defineProperty(f, 'name', { value: name });
+      Object.defineProperty(f, 'length', { value: 3 });
+      Object.defineProperty(Navigator.prototype, name, { value: f, writable: true, configurable: true, enumerable: true });
+    }
+  }
+  global('MediaDevices', MediaDevices);
+  global('MediaDeviceInfo', MediaDeviceInfo);
+  global('InputDeviceInfo', InputDeviceInfo);
+  global('OverconstrainedError', OverconstrainedError);
 
   // ------------------------------------------------- descriptions, candidates
 
@@ -417,10 +762,39 @@
     return r === null ? null : JSON.parse(r);
   };
   let paramsId = 0;
+  let NEXT_SENDER = 1;
+  // Tells the media process what this sender sends (its track's source,
+  // enabled flag and encoding parameters), once the transport named the
+  // section (`sender` event).
+  function syncSender(sender) {
+    const ss = sender.__s;
+    const s = PCS.get(ss.pc);
+    if (!s || s.closed || ss.t.mid === null || !ss.token) return;
+    const track = ss.track;
+    const source = track ? RTC.trackSource(track) : null;
+    const enc = ss.encodings[0] || {};
+    N.sendMedia(s.id, ss.t.index, ss.key, source === null ? -1 : source, track ? RTC.trackEnabled(track) : false, JSON.stringify({
+      active: enc.active !== false, maxBitrate: enc.maxBitrate === undefined ? null : enc.maxBitrate,
+      maxFramerate: enc.maxFramerate === undefined ? null : enc.maxFramerate,
+      scaleResolutionDownBy: enc.scaleResolutionDownBy === undefined ? 1 : enc.scaleResolutionDownBy,
+    }), track ? track.id : '');
+  }
+  function watchTrack(sender, track) {
+    const ss = sender.__s;
+    if (ss.watched) { const st = TS.get(ss.watched); if (st && st.senders) st.senders.delete(ss.watch); }
+    ss.watched = null;
+    if (!track) return;
+    const st = TS.get(track);
+    if (!st.senders) st.senders = new Set();
+    st.senders.add(ss.watch);
+    ss.watched = track;
+  }
   class RTCRtpSender {
     constructor(token, pc, t) {
       if (token !== TOKEN) throw illegal();
-      hidden(this, '__s', { pc, t, track: null, tid: '' });
+      const ss = { pc, t, track: null, tid: '', key: NEXT_SENDER++, token: false, streams: [], id: uuid(), encodings: [{ active: true }], watched: null };
+      hidden(this, '__s', ss);
+      ss.watch = () => syncSender(this);
     }
     get track() { return this.__s.track; }
     get transport() { const s = PCS.get(this.__s.pc); return this.__s.t.mid === null ? null : s.dtlsTransport; }
@@ -433,23 +807,72 @@
       return capabilities(kind, true);
     }
     getParameters() {
-      this.__s.tid = uuid();
+      const ss = this.__s;
+      ss.tid = uuid();
+      const t = ss.t;
       return {
-        codecs: this.__s.t.codecs(), headerExtensions: [], rtcp: { cname: '', reducedSize: false },
-        encodings: [{ active: true, adaptivePtime: false, networkPriority: 'low', priority: 'low' }],
-        transactionId: this.__s.tid,
+        codecs: t.codecs(),
+        headerExtensions: (t.extensions || []).map((e) => ({ id: e.id, uri: e.uri, encrypted: false })),
+        rtcp: { cname: ss.t.mid === null ? '' : (PCS.get(ss.pc).cname || ''), reducedSize: !!t.rsize },
+        encodings: ss.encodings.map((e) => {
+          const o = { active: e.active !== false };
+          if (e.maxBitrate !== undefined) o.maxBitrate = e.maxBitrate;
+          if (e.maxFramerate !== undefined) o.maxFramerate = e.maxFramerate;
+          if (ss.t.kind === 'video') o.scaleResolutionDownBy = e.scaleResolutionDownBy === undefined ? 1 : e.scaleResolutionDownBy;
+          o.adaptivePtime = false; o.networkPriority = e.networkPriority || 'low'; o.priority = e.priority || 'low';
+          return o;
+        }),
+        transactionId: ss.tid,
+        degradationPreference: ss.degradation || 'balanced',
       };
     }
     setParameters(p) {
-      if (!p || p.transactionId !== this.__s.tid) return Promise.reject(fail("Failed to execute 'setParameters' on 'RTCRtpSender': Read-only field modified in setParameters().", 'InvalidModificationError'));
+      const ss = this.__s;
+      const op = "Failed to execute 'setParameters' on 'RTCRtpSender'";
+      if (PCS.get(ss.pc).closed) return Promise.reject(fail(`${op}: The peer connection is closed.`, 'InvalidStateError'));
+      if (ss.t.stopped) return Promise.reject(fail(`${op}: The transceiver is stopped.`, 'InvalidStateError'));
+      if (!p || p.transactionId !== ss.tid || !Array.isArray(p.encodings) || p.encodings.length !== ss.encodings.length) {
+        return Promise.reject(fail(`${op}: Read-only field modified in setParameters().`, 'InvalidModificationError'));
+      }
+      for (const e of p.encodings) {
+        if (e.scaleResolutionDownBy !== undefined && !(Number(e.scaleResolutionDownBy) >= 1)) {
+          return Promise.reject(new RangeError(`${op}: Attempted to set RtpParameters scale_resolution_down_by to an invalid value. scale_resolution_down_by must be >= 1.0`));
+        }
+        if (e.maxFramerate !== undefined && !(Number(e.maxFramerate) >= 0)) {
+          return Promise.reject(new RangeError(`${op}: Attempted to set RtpParameters max_framerate to an invalid value. max_framerate must be >= 0.0`));
+        }
+      }
+      ss.tid = '';
+      ss.encodings = p.encodings.map((e) => {
+        const o = { active: e.active === undefined ? true : !!e.active };
+        if (e.maxBitrate !== undefined) o.maxBitrate = Number(e.maxBitrate) >>> 0;
+        if (e.maxFramerate !== undefined) o.maxFramerate = Number(e.maxFramerate);
+        if (e.scaleResolutionDownBy !== undefined) o.scaleResolutionDownBy = Number(e.scaleResolutionDownBy);
+        if (e.priority !== undefined) o.priority = String(e.priority);
+        if (e.networkPriority !== undefined) o.networkPriority = String(e.networkPriority);
+        return o;
+      });
+      if (p.degradationPreference !== undefined) ss.degradation = String(p.degradationPreference);
+      syncSender(this);
       return Promise.resolve();
     }
     replaceTrack(track) {
       if (track !== null && !(track instanceof MediaStreamTrack)) return Promise.reject(new TypeError("Failed to execute 'replaceTrack' on 'RTCRtpSender': parameter 1 is not of type 'MediaStreamTrack'."));
-      this.__s.track = track;
+      const ss = this.__s;
+      if (PCS.get(ss.pc).closed) return Promise.reject(fail("Failed to execute 'replaceTrack' on 'RTCRtpSender': The peer connection is closed.", 'InvalidStateError'));
+      if (track && track.kind !== ss.t.kind) return Promise.reject(new TypeError("Failed to execute 'replaceTrack' on 'RTCRtpSender': Track kind does not match transceiver kind"));
+      if (ss.t.stopped) return Promise.reject(fail("Failed to execute 'replaceTrack' on 'RTCRtpSender': The transceiver is stopped.", 'InvalidStateError'));
+      ss.track = track;
+      watchTrack(this, track);
+      syncSender(this);
       return Promise.resolve();
     }
-    setStreams() {}
+    setStreams(...streams) {
+      const ss = this.__s;
+      if (PCS.get(ss.pc).closed) throw fail("Failed to execute 'setStreams' on 'RTCRtpSender': The peer connection is closed.", 'InvalidStateError');
+      ss.streams = streams.map((x) => x.id);
+      updateNegotiationNeeded(ss.pc);
+    }
     getStats() { return this.__s.pc.getStats(); }
     createEncodedStreams() { throw fail("Failed to execute 'createEncodedStreams' on 'RTCRtpSender': Encoded audio streams not supported", 'InvalidStateError'); }
   }
@@ -833,6 +1256,16 @@
     });
   }
 
+  // The senders' identities (track id, streams) for our descriptions.
+  function syncIdentities(pc) {
+    const s = PCS.get(pc);
+    for (const tr of s.transceivers) {
+      if (!tr) continue;
+      const ss = tr.sender.__s;
+      N.setSender(s.id, tr.__t.index, ss.track ? ss.track.id : ss.id, JSON.stringify(ss.streams));
+    }
+  }
+
   // The operations chain.
   function chain(pc, name, op) {
     const s = PCS.get(pc);
@@ -857,6 +1290,7 @@
     const st = JSON.parse(N.state(s.id));
     s.desc = st;
     s.maxMessageSize = st.sctp === null ? null : st.sctp;
+    s.cname = st.cname;
     s.canTrickle = st.canTrickle;
     st.transceivers.forEach((t, i) => {
       let tr = s.transceivers[i];
@@ -1007,6 +1441,7 @@
         const s = PCS.get(this);
         await waitReady(s);
         if (s.closed) throw fail(exec('createOffer', "The RTCPeerConnection's signalingState is 'closed'."), 'InvalidStateError');
+        syncIdentities(this);
         const r = JSON.parse(N.offer(s.id, JSON.stringify(options)));
         applyState(this);
         if (r.error) throw mkErr('createOffer', r.error);
@@ -1023,6 +1458,7 @@
       return chain(this, 'createAnswer', async () => {
         const s = PCS.get(this);
         await waitReady(s);
+        syncIdentities(this);
         const r = JSON.parse(N.answer(s.id));
         if (r.error) throw mkErr('createAnswer', r.error);
         return { sdp: r.sdp, type: 'answer' };
@@ -1044,6 +1480,7 @@
         // Implicit: make the description (https://w3c.github.io/webrtc-pc/#dom-peerconnection-setlocaldescription).
         if (type === undefined || ((type === 'offer' || type === 'answer' || type === 'pranswer') && sdp === '')) {
           if (type === undefined) type = (s.signaling === 'stable' || s.signaling === 'have-local-offer' || s.signaling === 'have-remote-pranswer') ? 'offer' : 'answer';
+          syncIdentities(this);
           const r = JSON.parse(type === 'offer' ? N.offer(s.id, '{}') : N.answer(s.id));
           if (r.error) throw mkErr('setLocalDescription', r.error);
           sdp = r.sdp;
@@ -1160,7 +1597,11 @@
       if (typeof r !== 'number') { const e = JSON.parse(r).error; throw fail(op(e.message), e.name); }
       const tr = new RTCRtpTransceiver(TOKEN, this, r, kind);
       tr.__t.direction = direction;
-      if (track) tr.sender.__s.track = track;
+      if (track) { tr.sender.__s.track = track; watchTrack(tr.sender, track); }
+      if (init.streams !== undefined) tr.sender.__s.streams = Array.from(init.streams, (x) => x.id);
+      if (Array.isArray(init.sendEncodings) && init.sendEncodings.length) {
+        tr.sender.__s.encodings = [Object.assign({ active: true }, init.sendEncodings[0])];
+      }
       s.transceivers[r] = tr;
       updateNegotiationNeeded(this);
       return tr;
@@ -1171,15 +1612,42 @@
       if (!(track instanceof MediaStreamTrack)) throw new TypeError(exec('addTrack', "parameter 1 is not of type 'MediaStreamTrack'."));
       if (s.closed) throw fail(exec('addTrack', "The RTCPeerConnection's signalingState is 'closed'."), 'InvalidStateError');
       if (this.getSenders().some((x) => x.track === track)) throw fail(exec('addTrack', 'A sender already exists for the track.'), 'InvalidAccessError');
-      const reuse = s.transceivers.find((t) => t && !t.__t.stopped && t.__t.kind === track.kind && t.sender.track === null && t.__t.current === null);
-      if (reuse) { reuse.sender.__s.track = track; return reuse.sender; }
-      return this.addTransceiver(track, { direction: 'sendrecv', streams }).sender;
+      // An unused transceiver of the kind (also one a remote offer made)
+      // sends it (JSEP: addTrack reuses it and makes it send).
+      const reuse = s.transceivers.find((t) => t && !t.__t.stopped && t.__t.kind === track.kind && t.sender.track === null && !t.__t.sendUsed);
+      if (reuse) {
+        reuse.sender.__s.track = track;
+        reuse.__t.sendUsed = true;
+        reuse.sender.__s.streams = streams.map((x) => x.id);
+        watchTrack(reuse.sender, track);
+        const d = reuse.__t.direction;
+        if (d === 'recvonly' || d === 'inactive') {
+          reuse.__t.direction = d === 'recvonly' ? 'sendrecv' : 'sendonly';
+          N.setDirection(s.id, reuse.__t.index, reuse.__t.direction);
+        }
+        syncSender(reuse.sender);
+        updateNegotiationNeeded(this);
+        return reuse.sender;
+      }
+      const tr = this.addTransceiver(track, { direction: 'sendrecv', streams });
+      tr.__t.sendUsed = true;
+      return tr.sender;
     }
     removeTrack(sender) {
       const s = pcState(this);
       if (!(sender instanceof RTCRtpSender)) throw new TypeError(exec('removeTrack', "parameter 1 is not of type 'RTCRtpSender'."));
       if (s.closed) throw fail(exec('removeTrack', "The RTCPeerConnection's signalingState is 'closed'."), 'InvalidStateError');
+      if (sender.__s.pc !== this) throw fail(exec('removeTrack', 'The sender was not created by this peer connection.'), 'InvalidAccessError');
+      if (sender.__s.track === null) return;
       sender.__s.track = null;
+      watchTrack(sender, null);
+      syncSender(sender);
+      const t = sender.__s.t;
+      if (!t.stopped) {
+        const d = t.direction;
+        const next = d === 'sendrecv' ? 'recvonly' : d === 'sendonly' ? 'inactive' : d;
+        if (next !== d) { t.direction = next; N.setDirection(s.id, t.index, next); }
+      }
       updateNegotiationNeeded(this);
     }
     getSenders() { return pcState(this).transceivers.filter((t) => t && !t.__t.stopped).map((t) => t.sender); }
@@ -1244,7 +1712,11 @@
     }
     setSignaling(pc, st.signaling);
     startGatheringIfNeeded(pc, r);
-    if (st.signaling === 'stable') s.needed = false;
+    if (st.signaling === 'stable') {
+      s.needed = false;
+      // The negotiated codecs may have changed: the senders follow.
+      for (const tr of s.transceivers) if (tr) syncSender(tr.sender);
+    }
     if (r.tracks && r.tracks.length) fireTracks(pc, r.tracks);
   }
 
@@ -1280,6 +1752,11 @@
       }
     }
     for (const m of d.inbound || []) inboundStats(s, m, now, entries);
+    for (const m of d.outbound || []) outboundStats(s, m, now, entries);
+    if (s.negotiated && d.availableOutgoingBitrate) {
+      const pair = entries.find((e) => e[0] === 'T01');
+      if (pair) pair[1].availableOutgoingBitrate = d.availableOutgoingBitrate;
+    }
     // Chrome orders by id.
     entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
     return new RTCStatsReport(TOKEN, entries);
@@ -1348,10 +1825,73 @@
     }
   }
 
+  // outbound-rtp, its codec, media-source and remote-inbound-rtp (Chrome's
+  // ids and members).
+  function outboundStats(s, m, now, entries) {
+    if (!m.ssrc) return;
+    const tr = s.transceivers.find((t) => t && t.__t.mid === m.mid);
+    const video = m.kind === 'video';
+    const K = video ? 'V' : 'A';
+    const id = 'OT01' + K + m.ssrc;
+    const codec = tr && m.payloadType !== null ? (tr.__t.negotiatedCodecs || []).find((c) => c.payloadType === m.payloadType) : null;
+    const codecId = codec ? 'COT01_' + codec.payloadType + (codec.sdpFmtpLine ? '_' + codec.sdpFmtpLine : '') : undefined;
+    if (codec) {
+      const c = { id: codecId, timestamp: now, type: 'codec', transportId: 'T01', payloadType: codec.payloadType, mimeType: codec.mimeType, clockRate: codec.clockRate };
+      if (codec.channels) c.channels = codec.channels;
+      if (codec.sdpFmtpLine) c.sdpFmtpLine = codec.sdpFmtpLine;
+      entries.push([codecId, c]);
+    }
+    const e = m.encode || {};
+    const track = tr ? tr.sender.track : null;
+    const sourceId = track ? 'S' + K + (tr.sender.__s.key) : undefined;
+    const r = {
+      id, timestamp: now, type: 'outbound-rtp', ssrc: m.ssrc, kind: m.kind, transportId: 'T01', codecId, mid: m.mid,
+      packetsSent: m.packetsSent, bytesSent: m.bytesSent, headerBytesSent: m.headerBytesSent,
+      retransmittedPacketsSent: 0, retransmittedBytesSent: 0, nackCount: m.nackCount,
+      targetBitrate: e.targetBitrate || 0, totalPacketSendDelay: 0, active: e.active !== false,
+      mediaSourceId: sourceId,
+    };
+    if (m.rtxSsrc) r.rtxSsrc = m.rtxSsrc;
+    if (m.remote) r.remoteId = 'RI' + K + m.ssrc;
+    if (e.encoderImplementation) r.encoderImplementation = e.encoderImplementation;
+    if (video) {
+      Object.assign(r, {
+        framesEncoded: e.framesEncoded || 0, keyFramesEncoded: e.keyFramesEncoded || 0, framesSent: m.framesSent,
+        hugeFramesSent: 0, totalEncodeTime: e.totalEncodeTime || 0, totalEncodedBytesTarget: 0,
+        firCount: m.firCount, pliCount: m.pliCount, qualityLimitationReason: e.qualityLimitationReason || 'none',
+        qualityLimitationDurations: { bandwidth: 0, cpu: 0, none: 0, other: 0 }, qualityLimitationResolutionChanges: 0,
+        powerEfficientEncoder: false, scalabilityMode: 'L1T1',
+      });
+      if (e.frameWidth) { r.frameWidth = e.frameWidth; r.frameHeight = e.frameHeight; r.framesPerSecond = e.framesPerSecond; }
+    }
+    entries.push([id, r]);
+    if (track && sourceId && !entries.some((x) => x[0] === sourceId)) {
+      const ms = { id: sourceId, timestamp: now, type: 'media-source', kind: m.kind, trackIdentifier: track.id };
+      if (video) {
+        ms.frames = e.sourceFrames || 0;
+        if (e.sourceWidth) { ms.width = e.sourceWidth; ms.height = e.sourceHeight; ms.framesPerSecond = e.sourceFramesPerSecond; }
+      } else {
+        Object.assign(ms, { audioLevel: e.sourceAudioLevel || 0, totalAudioEnergy: e.sourceTotalAudioEnergy || 0, totalSamplesDuration: e.sourceTotalSamplesDuration || 0, echoReturnLoss: -100, echoReturnLossEnhancement: -100 });
+      }
+      entries.push([sourceId, ms]);
+    }
+    if (m.remote) {
+      const ri = {
+        id: 'RI' + K + m.ssrc, timestamp: now, type: 'remote-inbound-rtp', ssrc: m.ssrc, kind: m.kind, transportId: 'T01', codecId,
+        jitter: m.remote.jitter, packetsLost: m.remote.packetsLost, localId: id, fractionLost: m.remote.fractionLost,
+        roundTripTimeMeasurements: m.remote.roundTripTimeMeasurements, totalRoundTripTime: m.remote.totalRoundTripTime,
+      };
+      if (m.remote.roundTripTime !== null && m.remote.roundTripTime !== undefined) ri.roundTripTime = m.remote.roundTripTime;
+      entries.push(['RI' + K + m.ssrc, ri]);
+    }
+  }
+
   // ------------------------------------------------------------- events from the transport
 
   N.hook(function (kind, id, payload, data) {
     const p = JSON.parse(payload);
+    if (kind === 'captureended') { N.onCaptureEnded(p.source); return; }
+    if (kind === 'devicechange') { N.onDevicesChanged(); return; }
     if (kind === 'certificate') {
       const w = CERT_WAIT.get(id);
       if (!w) return;
@@ -1454,6 +1994,12 @@
         // can subscribe now.
         const tr = s.transceivers.find((t) => t && t.__t.mid === p.mid);
         if (tr) notifyTrack(tr.receiver.track);
+        break;
+      }
+      case 'sender': {
+        // The transport named a sending section: its sender can publish.
+        const tr = s.transceivers.find((t) => t && t.__t.mid === p.mid);
+        if (tr) { tr.sender.__s.token = true; syncSender(tr.sender); }
         break;
       }
       case 'flowing': {

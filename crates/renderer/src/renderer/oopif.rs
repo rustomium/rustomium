@@ -48,6 +48,7 @@ fn bind_context(c: &FrameContext) -> bind::FrameContext {
         top: c.top,
         name: c.name.clone(),
         sandbox: c.sandbox.clone(),
+        allow: c.allow.clone(),
         top_origin: c.top_origin.clone(),
     }
 }
@@ -204,12 +205,14 @@ impl Renderer {
                     url,
                     name,
                     sandbox,
+                    allow,
                 } => FromRenderer::CreateRemoteFrame {
                     frame,
                     parent,
                     url,
                     name,
                     sandbox,
+                    allow,
                 },
                 OopifOut::Navigate {
                     target,

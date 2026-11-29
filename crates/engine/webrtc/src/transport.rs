@@ -195,6 +195,11 @@ pub struct PeerStats {
     pub srtp_cipher: String,
     /// The receiving media sections (`inbound-rtp`, `remote-outbound-rtp`).
     pub inbound: Vec<InboundStats>,
+    /// The sending media sections (`outbound-rtp`, `remote-inbound-rtp`,
+    /// `media-source`; WebRTC v3).
+    pub outbound: Vec<OutboundStats>,
+    /// The bandwidth estimate (bit/s; `availableOutgoingBitrate`), if any.
+    pub available_outgoing_bitrate: Option<u64>,
 }
 
 // ------------------------------------------------------------------ media (v2)
@@ -271,6 +276,20 @@ pub struct MediaSection {
     /// The remote's announced streams: (SSRC, RTX SSRC) from `a=ssrc` and
     /// `a=ssrc-group:FID`.
     pub ssrcs: Vec<(u32, Option<u32>)>,
+    /// We send on it (`currentDirection` sends; WebRTC v3): our streams.
+    pub send: Option<SendSection>,
+}
+
+/// The sending side of a section (WebRTC v3, `docs/design-webrtc.md`
+/// §13): the streams our description announced.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendSection {
+    /// The media SSRC (`a=ssrc`).
+    pub ssrc: u32,
+    /// The RTX SSRC (`a=ssrc-group:FID`), when RTX was negotiated.
+    pub rtx: Option<u32>,
+    /// The RTCP CNAME.
+    pub cname: String,
 }
 
 /// The capability naming one receiving section: 128 random bits, valid
@@ -492,6 +511,130 @@ pub struct SourceInfo {
     pub audio_level: Option<u8>,
 }
 
+// ------------------------------------------------------------------ sending (v3)
+//
+// Sending media (`docs/design-webrtc.md` §13): the renderer's sections
+// name our SSRCs ([`MediaSection::send`]); the service answers each new
+// sending section with a [`TrackToken`] ([`RtcEvent::Sender`]). The
+// renderer hands it to its media process, which publishes on its own
+// site-locked connection ([`RtcCommand::Publish`]) and sends encoded
+// frames ([`RtcCommand::SendFrame`]); the service packetizes, paces and
+// retransmits them and tells the publisher the bandwidth estimate and key
+// frame requests ([`RtcEvent::EncoderControl`]).
+
+/// An encoded frame from a publisher.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutFrame {
+    /// The negotiated payload type it is encoded for.
+    pub pt: u8,
+    /// Its RTP time in the codec's clock (the service adds the stream's
+    /// random offset).
+    pub rtp_time: u32,
+    /// A key frame (video).
+    pub keyframe: bool,
+    /// The `ssrc-audio-level` value (0–127, -dBov), audio.
+    pub audio_level: Option<u8>,
+    /// The frame (at most [`MAX_FRAME_BYTES`]).
+    pub data: Vec<u8>,
+}
+
+/// What a publisher (the media process) reports about its source and
+/// encoder, for `outbound-rtp` and `media-source` (cumulative). Times in
+/// µs.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct EncodeStats {
+    /// Frames encoded.
+    pub frames_encoded: u64,
+    /// Key frames encoded.
+    pub key_frames_encoded: u64,
+    /// Time spent encoding.
+    pub total_encode_time_us: u64,
+    /// The last encoded frame's width.
+    pub frame_width: u32,
+    /// Its height.
+    pub frame_height: u32,
+    /// Encoded frames per second × 1000 (recent).
+    pub frames_per_second_milli: u32,
+    /// The encoder's target bitrate (bit/s).
+    pub target_bitrate: u32,
+    /// `libvpx`, `libopus`, `MediaFoundationVideoEncodeAccelerator`.
+    pub encoder_implementation: String,
+    /// `none`, `bandwidth`, `cpu`.
+    pub quality_limitation: String,
+    /// The encoding is active (`setParameters`).
+    pub active: bool,
+    /// Samples (audio frames) encoded.
+    pub samples_encoded: u64,
+    /// `media-source`: the track's identifier.
+    pub track_identifier: String,
+    /// `media-source`: the source's audio level (0–32767, linear).
+    pub source_audio_level: u32,
+    /// `media-source`: audio energy × 10⁹.
+    pub source_total_audio_energy_e9: u64,
+    /// `media-source`: duration of the samples captured.
+    pub source_total_samples_duration_us: u64,
+    /// `media-source`: the source's frame size.
+    pub source_width: u32,
+    /// See `source_width`.
+    pub source_height: u32,
+    /// `media-source`: frames captured.
+    pub source_frames: u64,
+    /// `media-source`: frames per second × 1000.
+    pub source_fps_milli: u32,
+}
+
+/// The receiver's report of a sending section (`remote-inbound-rtp`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RemoteInbound {
+    /// Packets lost (the remote's cumulative count).
+    pub packets_lost: i64,
+    /// Fraction lost × 1000 (last report).
+    pub fraction_lost_milli: u32,
+    /// Jitter, µs.
+    pub jitter_us: u64,
+    /// The last round trip time, µs.
+    pub round_trip_time_us: Option<u64>,
+    /// Round trip times measured, summed (µs).
+    pub total_round_trip_time_us: u64,
+    /// Round trip times measured.
+    pub round_trip_time_measurements: u64,
+    /// Reports received.
+    pub reports_received: u64,
+}
+
+/// `outbound-rtp` of one sending section.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct OutboundStats {
+    /// The section.
+    pub mid: String,
+    /// Audio or video.
+    pub kind: Option<MediaKind>,
+    /// The media SSRC.
+    pub ssrc: u32,
+    /// The RTX SSRC.
+    pub rtx_ssrc: Option<u32>,
+    /// The payload type of the last frame.
+    pub pt: Option<u8>,
+    /// Packets sent (with retransmissions).
+    pub packets_sent: u64,
+    /// Bytes sent (payload, with retransmissions).
+    pub bytes_sent: u64,
+    /// RTP header bytes sent.
+    pub header_bytes_sent: u64,
+    /// Frames sent.
+    pub frames_sent: u64,
+    /// NACKs received.
+    pub nack_count: u64,
+    /// PLIs received.
+    pub pli_count: u64,
+    /// FIRs received.
+    pub fir_count: u64,
+    /// The receiver's reports.
+    pub remote: Option<RemoteInbound>,
+    /// What the publisher reported.
+    pub encode: EncodeStats,
+}
+
 /// A command for one peer connection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RtcCommand {
@@ -563,6 +706,18 @@ pub enum RtcCommand {
     RequestKeyframe,
     /// A subscriber's decode and playout counters (cumulative).
     ReportDecode(Box<DecodeStats>),
+    /// Publishes to a sending section of a peer connection of a connection
+    /// with the same site lock (the media process's own connection, v3):
+    /// [`RtcEvent::Subscribed`] and [`RtcEvent::EncoderControl`]s follow,
+    /// or [`RtcEvent::Closed`] for an unknown token.
+    Publish {
+        /// The section's token ([`RtcEvent::Sender`]).
+        token: TrackToken,
+    },
+    /// An encoded frame of a publisher.
+    SendFrame(Box<OutFrame>),
+    /// A publisher's source and encoder counters (cumulative).
+    ReportEncode(Box<EncodeStats>),
 }
 
 /// What happened to a peer connection.
@@ -670,6 +825,22 @@ pub enum RtcEvent {
     },
     /// A frame for a subscriber.
     Frame(Box<MediaFrame>),
+    /// A sending section's token (once per section, v3).
+    Sender {
+        /// The section.
+        mid: String,
+        /// Its token for [`RtcCommand::Publish`].
+        token: TrackToken,
+    },
+    /// For a publisher: encode at this bitrate (the bandwidth estimate's
+    /// share), and send a key frame now (a PLI or FIR arrived, or the
+    /// publisher just started).
+    EncoderControl {
+        /// Target bitrate, bit/s.
+        bitrate: u32,
+        /// Send a key frame.
+        keyframe: bool,
+    },
 }
 
 /// A mid the transport takes (RFC 8843 `token` characters, at most 16).
@@ -708,6 +879,15 @@ impl MediaSection {
                 .iter()
                 .all(|(id, uri)| *id >= 1 && uri.len() <= 256),
             "bad header extension",
+        )?;
+        check(
+            self.send.as_ref().is_none_or(|s| {
+                s.ssrc != 0
+                    && s.rtx.is_none_or(|r| r != 0 && r != s.ssrc)
+                    && s.cname.len() <= 64
+                    && s.cname.bytes().all(|b| b.is_ascii_graphic())
+            }),
+            "bad send streams",
         )
     }
 }
@@ -793,6 +973,18 @@ impl RtcCommand {
                 )?;
                 sections.iter().try_for_each(MediaSection::validate)
             }
+            RtcCommand::SendFrame(f) => check(
+                f.pt < 128
+                    && f.data.len() <= MAX_FRAME_BYTES
+                    && f.audio_level.is_none_or(|l| l <= 127),
+                "bad frame",
+            ),
+            RtcCommand::ReportEncode(e) => check(
+                e.encoder_implementation.len() <= 64
+                    && e.quality_limitation.len() <= 16
+                    && e.track_identifier.len() <= 64,
+                "bad encoder report",
+            ),
             RtcCommand::DropCertificate
             | RtcCommand::Gather
             | RtcCommand::CloseChannel { .. }
@@ -800,6 +992,7 @@ impl RtcCommand {
             | RtcCommand::GetStats { .. }
             | RtcCommand::Close
             | RtcCommand::Subscribe { .. }
+            | RtcCommand::Publish { .. }
             | RtcCommand::RequestKeyframe
             | RtcCommand::ReportDecode(_) => Ok(()),
         }
@@ -857,12 +1050,19 @@ impl RtcEvent {
                     && stats.tls_version.len() <= 8
                     && stats.srtp_cipher.len() <= 64
                     && stats.inbound.len() <= MAX_MEDIA_SECTIONS
-                    && stats.inbound.iter().all(|s| is_mid(&s.mid)),
+                    && stats.inbound.iter().all(|s| is_mid(&s.mid))
+                    && stats.outbound.len() <= MAX_MEDIA_SECTIONS
+                    && stats.outbound.iter().all(|s| {
+                        is_mid(&s.mid)
+                            && s.encode.encoder_implementation.len() <= 64
+                            && s.encode.quality_limitation.len() <= 16
+                            && s.encode.track_identifier.len() <= 64
+                    }),
                 "bad stats",
             ),
-            RtcEvent::Receiver { mid, .. } | RtcEvent::Flowing { mid } => {
-                check(is_mid(mid), "bad mid")
-            }
+            RtcEvent::Receiver { mid, .. }
+            | RtcEvent::Flowing { mid }
+            | RtcEvent::Sender { mid, .. } => check(is_mid(mid), "bad mid"),
             RtcEvent::Sources { mid, sources } => {
                 check(is_mid(mid) && sources.len() <= MAX_SOURCES, "bad sources")
             }
@@ -875,7 +1075,8 @@ impl RtcEvent {
             | RtcEvent::Connected
             | RtcEvent::Sent { .. }
             | RtcEvent::ChannelClosed { .. }
-            | RtcEvent::Subscribed { .. } => Ok(()),
+            | RtcEvent::Subscribed { .. }
+            | RtcEvent::EncoderControl { .. } => Ok(()),
         }
     }
 }

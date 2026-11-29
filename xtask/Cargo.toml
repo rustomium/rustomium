@@ -28,6 +28,7 @@ rustomium-paint.workspace = true
 rustomium-renderer.workspace = true
 rustomium-script.workspace = true
 rustomium-bindings.workspace = true
+rustomium-ipc.workspace = true
 # decodeAudioData in WPT runs (the browser decodes in its media process).
 rustomium-media.workspace = true
 rustomium-storage.workspace = true

@@ -35,6 +35,8 @@ rustomium-extensions.workspace = true
 rustomium-devtools.workspace = true
 # Media processes, the media broker and the audio service (docs/design-media.md).
 rustomium-media.workspace = true
+# Permissions policy parsing of `<iframe allow>` (WebRTC v3 capture in frames).
+rustomium-bindings.workspace = true
 winit.workspace = true
 accesskit.workspace = true
 accesskit_winit.workspace = true

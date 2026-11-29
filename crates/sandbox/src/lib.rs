@@ -19,6 +19,7 @@
 //! | Renderer | Strict | restricted token (restricting SID `Users`, user and groups deny-only), low integrity, job (1 process, UI limits, 4 GiB) | user+net namespaces*, Landlock read-only system dirs*, seccomp allowlist (`AF_UNIX` sockets only, no `execve`) | Seatbelt: no IP sockets, writes, exec/fork, home reads |
 //! | Utility (media) | Strict | as for renderers | as for renderers | as for renderers |
 //! | Network | Medium | low integrity, privileges removed, job (1 process, UI limits, 2 GiB) | Landlock read-only `/`*, seccomp allowlist with sockets | Seatbelt: no writes, no exec |
+//! | Utility (capture) | Device | as Medium but **medium integrity** (cameras and audio endpoints refuse low-integrity callers) | as Medium | as Medium |
 //!
 //! \* best effort: skipped where the kernel or distribution does not allow it.
 //!
@@ -54,9 +55,13 @@ pub const NO_SANDBOX_SWITCH: &str = "--no-sandbox";
 /// a [`ProcessKind::Utility`], sandboxed at [`Level::Strict`] like a
 /// renderer. Start one with [`OsProcessLauncher::process_type`].
 pub const MEDIA_PROCESS_TYPE: &str = "media";
+/// The `--process-type` of the capture process (WebRTC v3,
+/// docs/design-webrtc.md §13.1): a [`ProcessKind::Utility`] at
+/// [`Level::Device`], the only process that opens cameras and microphones.
+pub const CAPTURE_PROCESS_TYPE: &str = "capture";
 /// `--process-type` values of [`ProcessKind::Utility`] processes, which
 /// name the utility's role instead of the kind.
-pub const UTILITY_ROLES: &[&str] = &[MEDIA_PROCESS_TYPE];
+pub const UTILITY_ROLES: &[&str] = &[MEDIA_PROCESS_TYPE, CAPTURE_PROCESS_TYPE];
 
 /// How tightly a process is sandboxed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -67,6 +72,10 @@ pub enum Level {
     /// Service processes (network): may read files and use the network,
     /// may not write the profile or start programs.
     Medium,
+    /// Device access (the capture process): as [`Level::Medium`], but at
+    /// medium integrity on Windows (camera and audio endpoint activation
+    /// refuse low-integrity callers).
+    Device,
 }
 
 impl Level {
@@ -79,12 +88,21 @@ impl Level {
         }
     }
 
+    /// The level of a child started with `--process-type=<role>` of
+    /// `kind` (a utility's role may name its own).
+    pub fn for_role(kind: ProcessKind, role: Option<&str>) -> Option<Level> {
+        match (kind, role) {
+            (ProcessKind::Utility, Some(CAPTURE_PROCESS_TYPE)) => Some(Level::Device),
+            _ => Level::for_kind(kind),
+        }
+    }
+
     /// Memory cap for one process of this level, in bytes.
     pub fn memory_limit(self) -> usize {
         const GIB: usize = 1024 * 1024 * 1024;
         let gib: usize = match self {
             Level::Strict => 4,
-            Level::Medium => 2,
+            Level::Medium | Level::Device => 2,
         };
         // 32-bit targets cannot express 4 GiB.
         gib.saturating_mul(GIB)
@@ -127,6 +145,12 @@ pub fn lockdown(kind: ProcessKind) -> io::Result<Report> {
     let level = Level::for_kind(kind).ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "the browser is not sandboxed")
     })?;
+    lockdown_level(level)
+}
+
+/// Applies the sandbox of `level` to the calling (child) process (see
+/// [`lockdown`]; for a utility whose role names its level).
+pub fn lockdown_level(level: Level) -> io::Result<Report> {
     #[cfg(target_os = "linux")]
     {
         let r = linux::lockdown(level)?;
@@ -171,6 +195,7 @@ pub struct OsProcessLauncher {
     exe: PathBuf,
     sandbox: bool,
     process_type: Option<String>,
+    level: Option<Level>,
     args: Option<Vec<String>>,
     extra_args: Vec<String>,
     env: Vec<(String, String)>,
@@ -183,6 +208,7 @@ impl OsProcessLauncher {
             exe: exe.into(),
             sandbox: true,
             process_type: None,
+            level: None,
             args: None,
             extra_args: Vec::new(),
             env: Vec::new(),
@@ -215,6 +241,13 @@ impl OsProcessLauncher {
     /// [`MEDIA_PROCESS_TYPE`]). The sandbox still follows the kind.
     pub fn process_type(mut self, value: impl Into<String>) -> OsProcessLauncher {
         self.process_type = Some(value.into());
+        self
+    }
+
+    /// Sandboxes children at `level` instead of their kind's level (the
+    /// capture process: [`Level::Device`]).
+    pub fn level(mut self, level: Level) -> OsProcessLauncher {
+        self.level = Some(level);
         self
     }
 
@@ -262,7 +295,7 @@ impl OsProcessLauncher {
         }
         #[cfg(windows)]
         if self.sandbox
-            && let Some(level) = Level::for_kind(kind)
+            && let Some(level) = self.level.or(Level::for_kind(kind))
         {
             let appcontainer = match level {
                 Level::Strict if std::env::var_os("RUSTOMIUM_NO_APPCONTAINER").is_none() => {

@@ -135,6 +135,14 @@ impl BrowserShell {
                     ),
                 );
             }
+            if let Some(c) = n.capture {
+                let name = match info.capture {
+                    (true, true) => "This tab is using your camera and microphone: stop",
+                    (true, false) => "This tab is using your camera: stop",
+                    _ => "This tab is using your microphone: stop",
+                };
+                self.ui.set_semantics(c, named(Role::Button, name));
+            }
         }
         self.annotate_overlays();
     }

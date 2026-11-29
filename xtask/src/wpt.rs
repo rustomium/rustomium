@@ -233,6 +233,9 @@ const TREES: &[&str] = &[
     // WebRTC (signalling in the page, transport on an in-process network
     // service: loopback tests connect over real UDP).
     "webrtc",
+    // Media Capture and Streams (fake devices, granted as with Chrome's
+    // `--use-fake-ui-for-media-stream`).
+    "mediacapture-streams",
 ];
 
 /// Directory names never searched below [`TREES`] (as in the WPT

@@ -145,6 +145,12 @@ impl Headless {
                             PageRequest::Battery => {
                                 PageReply::Battery(rustomium_renderer::system_info::battery())
                             }
+                            // Headless DevTools has no capture UI.
+                            PageRequest::Media { .. } => PageReply::Media(Err(
+                                rustomium_media::capture::request::CaptureError::denied(),
+                            )),
+                            PageRequest::Devices { .. } => PageReply::Devices(Vec::new()),
+                            PageRequest::StopCapture { .. } => continue,
                         };
                         tab.page_reply(id, reply);
                     }

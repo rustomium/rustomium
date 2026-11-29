@@ -104,6 +104,8 @@ pub(crate) const WPT: Suite = Suite {
         "/html-aam/",
         // WebRTC (`cargo xtask wpt webrtc/`).
         "/webrtc/",
+        // Media Capture and Streams (`getUserMedia`, WebRTC v3).
+        "/mediacapture-streams/",
     ],
 };
 

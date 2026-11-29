@@ -340,12 +340,18 @@ mod encoder_tests {
                 v: (&pic[wu * hu + cw * ch..], cw),
             };
             let force = t == 15;
-            for f in enc.encode(&p, i64::from(t) * 33_333, 33_333, force).unwrap() {
+            for f in enc
+                .encode(&p, i64::from(t) * 33_333, 33_333, force)
+                .unwrap()
+            {
                 assert!(f.data.starts_with(&[0, 0, 0, 1]) || f.data.starts_with(&[0, 0, 1]));
                 if f.keyframe {
                     keys += 1;
                 }
-                for pic in dec.decode(&f.data, i64::from(t) * 33_333, f.keyframe).unwrap() {
+                for pic in dec
+                    .decode(&f.data, i64::from(t) * 33_333, f.keyframe)
+                    .unwrap()
+                {
                     let i = (pic.pts / 33_333) as usize;
                     if i >= 3 && i < sent.len() {
                         worst = worst.min(psnr(&sent[i], &pic));
@@ -356,7 +362,10 @@ mod encoder_tests {
         }
         decoded += dec.drain().unwrap().len();
         assert!(decoded >= 25, "{decoded} pictures decoded");
-        assert!(keys >= 2, "{keys} key frames (the first and the forced one)");
+        assert!(
+            keys >= 2,
+            "{keys} key frames (the first and the forced one)"
+        );
         assert!(worst > 28.0, "worst PSNR {worst:.1} dB ({})", enc.name());
         enc.set_bitrate(300_000);
     }

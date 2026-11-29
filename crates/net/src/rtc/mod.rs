@@ -18,9 +18,11 @@
 mod crypto;
 mod mdns;
 mod media;
+mod send;
 mod stun;
 
 use media::{PeerInput, Receive as MediaReceive};
+use send::Send as MediaSend;
 
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -93,6 +95,8 @@ pub(crate) struct Peers {
     /// This connection's subscriptions to receiving sections (the media
     /// process's): id to the peer it subscribed to.
     subs: Mutex<HashMap<RtcId, mpsc::UnboundedSender<PeerInput>>>,
+    /// This connection's publications to sending sections (v3).
+    pubs: Mutex<HashMap<RtcId, mpsc::UnboundedSender<PeerInput>>>,
 }
 
 impl Default for Peers {
@@ -103,6 +107,7 @@ impl Default for Peers {
             peers: Mutex::default(),
             certificates: Mutex::default(),
             subs: Mutex::default(),
+            pubs: Mutex::default(),
         }
     }
 }
@@ -125,6 +130,14 @@ impl Drop for Peers {
             .drain()
         {
             let _ = peer.send(PeerInput::Unsubscribe { key: (key, id) });
+        }
+        for (id, peer) in self
+            .pubs
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain()
+        {
+            let _ = peer.send(PeerInput::Unpublish { key: (key, id) });
         }
     }
 }
@@ -258,9 +271,10 @@ impl Peers {
                 let (tx, rx) = mpsc::unbounded_channel();
                 let sender = env.sender.clone();
                 let receive = MediaReceive::new(lock.map(|l| l.lock.clone()), tx.clone());
-                let task = env
-                    .runtime
-                    .spawn(run(id, *config, cert, env.clone(), rx, receive));
+                let sending = MediaSend::new(lock.map(|l| l.lock.clone()), tx.clone());
+                let task =
+                    env.runtime
+                        .spawn(run(id, *config, cert, env.clone(), rx, receive, sending));
                 let abort = task.abort_handle();
                 // A panic in the stack ends this connection only.
                 env.runtime.spawn(async move {
@@ -284,8 +298,57 @@ impl Peers {
                     },
                 );
             }
+            RtcCommand::Publish { token } => {
+                let found = media::find_track(&token, lock.map(|l| &l.lock), true);
+                let mut pubs = self.pubs.lock().unwrap_or_else(PoisonError::into_inner);
+                match found {
+                    Some((peer, mid, _)) if !pubs.contains_key(&id) && pubs.len() < MAX_PEERS => {
+                        let _ = peer.send(PeerInput::Publish {
+                            key: (self.conn, id),
+                            sender: env.sender.clone(),
+                            mid,
+                        });
+                        pubs.insert(id, peer);
+                    }
+                    _ => {
+                        send(
+                            &env.sender,
+                            id,
+                            RtcEvent::Closed {
+                                error: Some("no such track".into()),
+                            },
+                        );
+                    }
+                }
+            }
+            RtcCommand::SendFrame(frame) => {
+                if let Some(p) = self
+                    .pubs
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(&id)
+                {
+                    let _ = p.send(PeerInput::OutFrame {
+                        key: (self.conn, id),
+                        frame,
+                    });
+                }
+            }
+            RtcCommand::ReportEncode(stats) => {
+                if let Some(p) = self
+                    .pubs
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(&id)
+                {
+                    let _ = p.send(PeerInput::Encode {
+                        key: (self.conn, id),
+                        stats,
+                    });
+                }
+            }
             RtcCommand::Subscribe { token } => {
-                let found = media::find_track(&token, lock.map(|l| &l.lock));
+                let found = media::find_track(&token, lock.map(|l| &l.lock), false);
                 let mut subs = self.subs.lock().unwrap_or_else(PoisonError::into_inner);
                 match found {
                     Some((peer, mid, _)) if !subs.contains_key(&id) && subs.len() < MAX_PEERS => {
@@ -341,6 +404,17 @@ impl Peers {
                     .remove(&id)
                 {
                     let _ = p.send(PeerInput::Unsubscribe {
+                        key: (self.conn, id),
+                    });
+                    return Ok(());
+                }
+                if let Some(p) = self
+                    .pubs
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&id)
+                {
+                    let _ = p.send(PeerInput::Unpublish {
                         key: (self.conn, id),
                     });
                     return Ok(());
@@ -460,6 +534,28 @@ struct Peer {
     closing: bool,
     /// Receiving media.
     media: MediaReceive,
+    /// Sending media (v3).
+    send: MediaSend,
+}
+
+/// Origins with camera or microphone permission (the browser's list).
+static MEDIA_ACCESS: std::sync::RwLock<Option<std::collections::HashSet<String>>> =
+    std::sync::RwLock::new(None);
+
+/// Sets the origins whose peer connections expose host addresses (WebRTC
+/// v3: after camera or microphone permission, as Chrome).
+pub(crate) fn set_media_access(origins: Vec<String>) {
+    *MEDIA_ACCESS.write().unwrap_or_else(PoisonError::into_inner) =
+        Some(origins.into_iter().collect());
+}
+
+fn has_media_access(origin: Option<&str>) -> bool {
+    let Some(origin) = origin else { return false };
+    MEDIA_ACCESS
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .is_some_and(|s| s.contains(origin))
 }
 
 /// The local addresses to gather on: the default-route IPv4 and IPv6
@@ -523,6 +619,7 @@ async fn run(
     env: Env,
     mut commands: mpsc::UnboundedReceiver<PeerInput>,
     media: MediaReceive,
+    sending: MediaSend,
 ) {
     let fingerprint = crypto::sha256(&cert.certificate).to_vec();
     let creds = ice_credentials();
@@ -534,8 +631,11 @@ async fn run(
         // Any message a page may send fits (the default 128 KiB would
         // never take a larger one).
         .set_sctp_max_buffered_amount(crate::rtc_protocol::MAX_CHANNEL_MESSAGE)
-        // Receive statistics for getStats() (inbound-rtp).
+        // Receive and send statistics for getStats() (inbound-rtp,
+        // outbound-rtp).
         .set_stats_interval(Some(Duration::from_millis(500)))
+        // Bandwidth estimation for sending (TWCC, when negotiated; v3).
+        .enable_bwe(Some(str0m::bwe::Bitrate::bps(send::START_BITRATE)))
         .build(Instant::now());
     if !send(
         &env.sender,
@@ -581,6 +681,7 @@ async fn run(
         local_reported: HashMap::new(),
         closing: false,
         media,
+        send: sending,
     };
     let error = peer.serve(&mut commands).await;
     if !peer.closing {
@@ -637,6 +738,31 @@ impl Peer {
                     Some(PeerInput::Unsubscribe { key }) => self.media.unsubscribe(key),
                     Some(PeerInput::Keyframe { key }) => self.media.keyframe(key),
                     Some(PeerInput::Decode { key, stats }) => self.media.decode(key, *stats),
+                    Some(PeerInput::Publish { key, sender, mid }) => {
+                        let id = key.1;
+                        match self.send.publish(key, sender.clone(), &mid) {
+                            Some(kind) => {
+                                send(&sender, id, RtcEvent::Subscribed { kind });
+                                self.send.announce(&mid);
+                                if self.send.wants_bwe() {
+                                    self.rtc.bwe().set_bitrate(
+                                        str0m::bwe::Bitrate::bps(0),
+                                        str0m::bwe::Bitrate::bps(2_500_000),
+                                    );
+                                }
+                            }
+                            None => {
+                                send(&sender, id, RtcEvent::Closed {
+                                    error: Some("no such track".into()),
+                                });
+                            }
+                        }
+                    }
+                    Some(PeerInput::OutFrame { key, frame }) => {
+                        self.send.frame(&mut self.rtc, key, *frame);
+                    }
+                    Some(PeerInput::Encode { key, stats }) => self.send.encode(key, *stats),
+                    Some(PeerInput::Unpublish { key }) => self.send.unpublish(key),
                     // The client is gone.
                     None => return None,
                 },
@@ -777,6 +903,13 @@ impl Peer {
                 }
             }
             Event::MediaIngressStats(s) => self.media.ingress(&s),
+            Event::MediaEgressStats(s) => self.send.egress(&s),
+            Event::KeyframeRequest(r) => self.send.keyframe_request(&r.mid.to_string()),
+            Event::EgressBitrateEstimate(e) => match e {
+                str0m::bwe::BweKind::Twcc { estimate, .. } => self.send.estimate(estimate),
+                str0m::bwe::BweKind::Remb { estimate, .. } => self.send.estimate(estimate),
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -885,7 +1018,11 @@ impl Peer {
                 self.unconsumed = self.unconsumed.saturating_sub(bytes);
             }
             RtcCommand::SetMedia(sections) => {
+                let sending = sections.clone();
                 for e in self.media.set(&mut self.rtc, sections) {
+                    self.emit(e);
+                }
+                for e in self.send.set(&mut self.rtc, &sending) {
                     self.emit(e);
                 }
             }
@@ -893,6 +1030,8 @@ impl Peer {
                 let mut stats = self.stats.clone();
                 stats.local = self.local_reported.values().next().cloned();
                 stats.inbound = self.media.stats();
+                stats.outbound = self.send.stats();
+                stats.available_outgoing_bitrate = self.send.available();
                 let api = self.rtc.direct_api();
                 if let Some(v) = api.dtls_protocol_version() {
                     let v = format!("{v:?}");
@@ -920,6 +1059,9 @@ impl Peer {
             | RtcCommand::DropCertificate
             | RtcCommand::Create(_)
             | RtcCommand::Subscribe { .. }
+            | RtcCommand::Publish { .. }
+            | RtcCommand::SendFrame(_)
+            | RtcCommand::ReportEncode(_)
             | RtcCommand::RequestKeyframe
             | RtcCommand::ReportDecode(_) => {}
         }
@@ -931,6 +1073,9 @@ impl Peer {
         }
         self.gathering = true;
         if !self.config.relay_only {
+            // With camera or microphone permission the real addresses are
+            // used (no mDNS names), as Chrome (WebRTC v3).
+            let expose = has_media_access(self.config.origin.as_deref());
             for ip in local_addresses() {
                 let Ok(std) = std::net::UdpSocket::bind((ip, 0)) else {
                     continue;
@@ -948,10 +1093,15 @@ impl Peer {
                 let Some(priority) = self.rtc.add_local_candidate(c).map(Candidate::prio) else {
                     continue;
                 };
-                let Some(name) = mdns::register(ip) else {
-                    continue;
+                let name = if expose {
+                    ip.to_string()
+                } else {
+                    let Some(name) = mdns::register(ip) else {
+                        continue;
+                    };
+                    self.names.0.push(name.clone());
+                    name
                 };
-                self.names.0.push(name.clone());
                 self.host_ips.push(ip);
                 let sock = Arc::new(sock);
                 let index = self.sockets.len();

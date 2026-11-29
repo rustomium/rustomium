@@ -32,7 +32,7 @@ pub const MAX_CHOSEN_FILES: usize = 1000;
 pub const MAX_CHOSEN_BYTES: u64 = 30 * 1024 * 1024;
 
 /// A request to the browser.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum BrowserRequest {
     /// Show the file chooser of an `<input type=file>` (answered with
     /// [`BrowserReply::Files`]; an empty list means canceled).
@@ -76,11 +76,31 @@ pub enum BrowserRequest {
         /// The body text.
         body: String,
     },
+    /// `getUserMedia()` (WebRTC v3; answered with [`BrowserReply::Media`]).
+    /// The renderer checked the secure context and the `camera` /
+    /// `microphone` permissions policy; the browser decides (prompt,
+    /// stored decision) and opens the devices.
+    Media {
+        /// The requesting document's origin.
+        origin: String,
+        /// The normalized constraints.
+        request: rustomium_media::capture::request::CaptureRequest,
+    },
+    /// `enumerateDevices()` (answered with [`BrowserReply::Devices`]).
+    Devices {
+        /// The requesting document's origin.
+        origin: String,
+    },
+    /// Every track of capture source `source` stopped (not answered).
+    StopCapture {
+        /// The source.
+        source: u64,
+    },
 }
 
 /// The browser's answer to a [`BrowserRequest`], or (with request id 0) an
 /// event the browser started.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum BrowserReply {
     /// The chosen files (empty: canceled).
     Files(Vec<SelectedFile>),
@@ -100,6 +120,20 @@ pub enum BrowserReply {
     /// Files the user dropped on element `.0` (with request id 0): a file
     /// input gets them as its selection.
     DropFiles(NodeId, Vec<SelectedFile>),
+    /// `getUserMedia()`'s tracks, or why not.
+    Media(
+        Result<
+            Vec<rustomium_media::capture::request::GrantedTrack>,
+            rustomium_media::capture::request::CaptureError,
+        >,
+    ),
+    /// `enumerateDevices()`'s list.
+    Devices(Vec<rustomium_media::capture::request::PageDevice>),
+    /// (Request id 0.) Capture source `.0` ended (device gone, the user
+    /// stopped it or revoked the permission): its tracks end.
+    CaptureEnded(u64),
+    /// (Request id 0.) Devices were added or removed (`devicechange`).
+    DevicesChanged,
 }
 
 /// The battery status the Battery Status API reports
@@ -300,11 +334,20 @@ pub fn deliver_browser_reply(vm: &mut Vm, id: u64, reply: BrowserReply) {
         return;
     }
     if id == 0 {
-        if let BrowserReply::Fullscreen(false) = reply {
-            let r = crate::view::call_hook(vm, "fullscreenExited", &[]);
-            if let Err(t) = r {
-                let _ = crate::dom::events::report_exception(vm, t);
+        let r = match reply {
+            BrowserReply::Fullscreen(false) => crate::view::call_hook(vm, "fullscreenExited", &[]),
+            BrowserReply::CaptureEnded(source) => {
+                crate::webrtc::capture_ended(vm, source);
+                Ok(None)
             }
+            BrowserReply::DevicesChanged => {
+                crate::webrtc::devices_changed(vm);
+                Ok(None)
+            }
+            _ => Ok(None),
+        };
+        if let Err(t) = r {
+            let _ = crate::dom::events::report_exception(vm, t);
         }
         return;
     }
@@ -354,9 +397,21 @@ pub fn deliver_browser_reply(vm: &mut Vm, id: u64, reply: BrowserReply) {
                 Value::Number(f64::from(b.level_percent.min(100)) / 100.0),
             ]))
         }
-        BrowserReply::Files(_) | BrowserReply::Done | BrowserReply::DropFiles(..) => {
-            Value::Undefined
+        BrowserReply::Media(r) => Value::str(
+            &match r {
+                Ok(tracks) => serde_json::json!({ "tracks": tracks }),
+                Err(e) => serde_json::json!({ "error": e }),
+            }
+            .to_string(),
+        ),
+        BrowserReply::Devices(list) => {
+            Value::str(&serde_json::to_string(&list).unwrap_or_else(|_| "[]".into()))
         }
+        BrowserReply::Files(_)
+        | BrowserReply::Done
+        | BrowserReply::DropFiles(..)
+        | BrowserReply::CaptureEnded(_)
+        | BrowserReply::DevicesChanged => Value::Undefined,
     };
     if let Err(t) = vm.call(&cb, Value::Undefined, &[arg]) {
         let _ = crate::dom::events::report_exception(vm, t);
@@ -536,6 +591,45 @@ fn n_request(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Bool(true))
 }
 
+/// Sends `request` to the browser with `cb` called with the answer;
+/// returns whether it went (WebRTC v3's capture requests).
+pub(crate) fn request_with_callback(vm: &mut Vm, request: BrowserRequest, cb: Value) -> bool {
+    let Some(host) = crate::view::host_of(vm) else {
+        return false;
+    };
+    let id = next_id(vm);
+    let env = env(vm);
+    env.state.borrow_mut().net_callbacks.push((id, cb));
+    if !host.browser_request(id, request) {
+        env.state
+            .borrow_mut()
+            .net_callbacks
+            .retain(|(i, _)| *i != id);
+        return false;
+    }
+    true
+}
+
+/// Sends a request that is not answered.
+pub(crate) fn notify_browser(vm: &Vm, request: BrowserRequest) -> bool {
+    crate::view::host_of(vm).is_some_and(|h| h.browser_request(0, request))
+}
+
+/// The running script's document origin and the top-level one.
+pub(crate) fn document_origins(vm: &Vm) -> (String, String) {
+    origins(vm)
+}
+
+/// Whether permissions policy `feature` allows the running script's
+/// document.
+pub(crate) fn current_policy_allows(vm: &Vm, feature: &str) -> bool {
+    let env = env(vm);
+    let Some(doc) = crate::frames::current_window(vm).and_then(|w| w.document.get()) else {
+        return false;
+    };
+    policy_allows(&env, doc, feature)
+}
+
 /// `N.notify(title, body)`: shows a notification (the permission was
 /// checked by the caller; the browser checks it again).
 fn n_notify(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
@@ -628,6 +722,27 @@ fn n_is_top_level(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Bool(top))
 }
 
+/// Whether an `<iframe allow>` value delegates `feature` to a frame whose
+/// document has origin `own` (and whose `src` is its own origin, as for
+/// a cross-site frame): `feature` alone (`'src'`), `*`, or the origin.
+pub fn allow_delegates(allow: Option<&str>, feature: &str, own: &str) -> bool {
+    let Some(allow) = allow else { return false };
+    allow.split(';').any(|d| {
+        let mut it = d.split_ascii_whitespace();
+        if it.next() != Some(feature) {
+            return false;
+        }
+        let list: Vec<&str> = it.collect();
+        list.is_empty()
+            || list.iter().any(|t| match *t {
+                "*" | "'src'" => true,
+                "'none'" | "'self'" => false,
+                o => rustomium_url::Url::parse(o)
+                    .is_ok_and(|u| u.origin().ascii_serialization() == own),
+            })
+    })
+}
+
 /// Whether permissions policy `feature` allows `doc`: the top-level
 /// document, or a frame document whose frame allows it (`allow="feature
 /// ..."` listing the document's origin; for `fullscreen` also
@@ -638,8 +753,19 @@ fn n_is_top_level(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
 /// attribute is in another renderer), except for `fullscreen`, whose
 /// requests the browser denies for such frames itself.
 fn policy_allows(env: &crate::Env, doc: NodeId, feature: &str) -> bool {
-    if feature != "fullscreen" && crate::oopif::context(env).is_some() {
-        return false;
+    if feature != "fullscreen"
+        && let Some(c) = crate::oopif::context(env)
+    {
+        // An out-of-process frame: its iframe's `allow` attribute (from
+        // the browser) for the frame's own origin; only for the capture
+        // features (WebRTC v3), the browser checks it again.
+        if !matches!(feature, "camera" | "microphone") {
+            return false;
+        }
+        let own = crate::frames::window_for_document(env, doc)
+            .map(|w| w.origin.borrow().clone())
+            .unwrap_or_default();
+        return allow_delegates(c.allow.as_deref(), feature, &own);
     }
     let Some(mut w) = crate::frames::window_for_document(env, doc) else {
         return false;

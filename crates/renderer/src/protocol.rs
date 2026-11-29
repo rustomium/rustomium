@@ -625,6 +625,8 @@ pub struct FrameContext {
     pub name: String,
     /// The `<iframe sandbox>` attribute, if any.
     pub sandbox: Option<String>,
+    /// The `<iframe allow>` attribute, if any (permissions policy).
+    pub allow: Option<String>,
     /// The origin of the tab's top-level document (X-Frame-Options).
     pub top_origin: String,
     /// The referrer of the frame's navigations (the embedding page's
@@ -721,7 +723,7 @@ pub struct ChosenFile {
 /// A page's request that needs the browser (see
 /// `rustomium_bindings::browser::BrowserRequest`). The browser checks each
 /// one against the tab (user activation, the committed origin).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum PageRequest {
     /// Show a file chooser (`<input type=file>`).
     ChooseFiles {
@@ -760,10 +762,27 @@ pub enum PageRequest {
         /// The body.
         body: String,
     },
+    /// `getUserMedia()` (WebRTC v3): answered with [`PageReply::Media`].
+    Media {
+        /// The requesting document's origin.
+        origin: String,
+        /// The normalized constraints.
+        request: rustomium_media::capture::request::CaptureRequest,
+    },
+    /// `enumerateDevices()`: answered with [`PageReply::Devices`].
+    Devices {
+        /// The requesting document's origin.
+        origin: String,
+    },
+    /// Every track of capture source `source` stopped (not answered).
+    StopCapture {
+        /// The source.
+        source: u64,
+    },
 }
 
 /// The browser's answer to a [`PageRequest`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum PageReply {
     /// The chosen files (empty: canceled).
     Files(Vec<ChosenFile>),
@@ -779,6 +798,19 @@ pub enum PageReply {
     KeyboardLayout(Vec<(String, String)>),
     /// The battery status.
     Battery(BatteryInfo),
+    /// `getUserMedia()`'s tracks, or why not.
+    Media(
+        Result<
+            Vec<rustomium_media::capture::request::GrantedTrack>,
+            rustomium_media::capture::request::CaptureError,
+        >,
+    ),
+    /// `enumerateDevices()`'s list.
+    Devices(Vec<rustomium_media::capture::request::PageDevice>),
+    /// (Request id 0.) Capture source `.0` ended.
+    CaptureEnded(u64),
+    /// (Request id 0.) Devices were added or removed.
+    DevicesChanged,
 }
 
 /// Most entries of a [`PageReply::KeyboardLayout`].
@@ -1148,6 +1180,8 @@ pub enum FromRenderer {
         name: String,
         /// The iframe's `sandbox` attribute.
         sandbox: Option<String>,
+        /// The iframe's `allow` attribute (permissions policy).
+        allow: Option<String>,
     },
     /// Navigate the window `target` of another process (the renderer's own
     /// remote frame, the tab's top window, its parent) to `url`.
@@ -1410,10 +1444,17 @@ impl Validate for FromRenderer {
     fn validate(&self) -> Result<(), ValidationError> {
         match self {
             FromRenderer::CreateRemoteFrame {
-                url, name, sandbox, ..
+                url,
+                name,
+                sandbox,
+                allow,
+                ..
             } => {
                 check_url(url)?;
-                if name.len() > 2048 || sandbox.as_ref().is_some_and(|s| s.len() > 2048) {
+                if name.len() > 2048
+                    || sandbox.as_ref().is_some_and(|s| s.len() > 2048)
+                    || allow.as_ref().is_some_and(|s| s.len() > 2048)
+                {
                     return Err(ValidationError::new("frame attributes too long"));
                 }
                 Ok(())
@@ -1553,6 +1594,11 @@ impl Validate for FromRenderer {
                         title,
                         body,
                     } => origin.len() <= 2048 && title.len() <= 1024 && body.len() <= 4096,
+                    PageRequest::Media { origin, request } => {
+                        origin.len() <= 2048 && request.valid()
+                    }
+                    PageRequest::Devices { origin } => origin.len() <= 2048,
+                    PageRequest::StopCapture { .. } => true,
                 };
                 if ok {
                     Ok(())

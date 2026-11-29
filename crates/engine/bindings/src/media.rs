@@ -151,11 +151,14 @@ struct Entry {
 }
 
 /// A track of a `MediaStream` set as `srcObject`: a remote WebRTC track
-/// (peer connection, mid), as webrtc.js describes it.
+/// (peer connection, mid) or a local capture source (WebRTC v3), as
+/// webrtc.js describes it.
 #[derive(Debug, Clone, PartialEq)]
 struct StreamRef {
     peer: u64,
     mid: Option<String>,
+    /// A local track's capture source.
+    source: Option<u64>,
     video: bool,
     enabled: bool,
 }
@@ -167,9 +170,14 @@ fn stream_refs(json: &str) -> Vec<StreamRef> {
         .into_iter()
         .flatten()
         .filter_map(|t| {
+            let source = t.get("source").and_then(serde_json::Value::as_u64);
             Some(StreamRef {
-                peer: t.get("peer")?.as_u64()?,
+                peer: match source {
+                    Some(_) => 0,
+                    None => t.get("peer")?.as_u64()?,
+                },
                 mid: t.get("mid").and_then(|m| m.as_str()).map(str::to_owned),
+                source,
                 video: t.get("kind")?.as_str()? == "video",
                 enabled: t
                     .get("enabled")
@@ -188,14 +196,19 @@ fn stream_tracks(vm: &Vm, refs: &[StreamRef]) -> Vec<rustomium_media::protocol::
     let env = env(vm);
     refs.iter()
         .filter_map(|r| {
-            let token = crate::webrtc::receiver_token(&env, r.peer, r.mid.as_deref()?)?;
+            let source = match r.source {
+                Some(id) => rustomium_media::protocol::TrackSource::Capture(id),
+                None => rustomium_media::protocol::TrackSource::Remote(
+                    crate::webrtc::receiver_token(&env, r.peer, r.mid.as_deref()?)?,
+                ),
+            };
             Some(rustomium_media::protocol::StreamTrack {
                 kind: if r.video {
                     MediaKind::Video
                 } else {
                     MediaKind::Audio
                 },
-                token,
+                source,
                 enabled: r.enabled,
             })
         })

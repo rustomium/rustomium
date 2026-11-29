@@ -552,6 +552,8 @@ struct Player {
     events: EventSink,
     need_ring: RingRequest,
     net: Option<NetClient>,
+    /// The process's capture sources (local `MediaStream` tracks).
+    hub: Option<Arc<crate::capture::hub::Hub>>,
     ring: Option<PcmRingWriter>,
     ring_format: Option<PcmFormat>,
     ring_requested: Option<PcmFormat>,
@@ -972,6 +974,7 @@ impl Player {
                     crate::live::LiveConfig {
                         load: *load,
                         net: self.net.clone(),
+                        hub: self.hub.clone(),
                         events: self.events.clone(),
                         need_ring: self.need_ring.clone(),
                         video_out: self.video_out.clone(),
@@ -1121,8 +1124,11 @@ impl Player {
             }
             RendererToMedia::GrabFrame { request, .. } => self.grab_frame(request),
             RendererToMedia::Mse { load, cmd, .. } => self.mse_command(load, cmd),
-            // Handled by the process (the decoder runs beside the player).
-            RendererToMedia::DecodeAudio { .. } => {}
+            // Handled by the process (the decoder runs beside the player;
+            // senders are the process's).
+            RendererToMedia::DecodeAudio { .. }
+            | RendererToMedia::Send { .. }
+            | RendererToMedia::StopSend { .. } => {}
             RendererToMedia::SetLoop { looping, .. } => {
                 self.looping = looping;
                 if let Some(s) = &self.session {
@@ -1837,6 +1843,7 @@ impl PlayerHandle {
     /// [`PlayerHandle::ring`] and [`PlayerHandle::video_ring`].
     pub fn start(
         net: Option<NetClient>,
+        hub: Option<Arc<crate::capture::hub::Hub>>,
         events: EventSink,
         need_ring: RingRequest,
         need_video_ring: VideoRingRequest,
@@ -1846,6 +1853,7 @@ impl PlayerHandle {
             events,
             need_ring,
             net,
+            hub,
             ring: None,
             ring_format: None,
             ring_requested: None,

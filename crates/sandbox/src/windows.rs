@@ -131,7 +131,7 @@ pub(crate) fn tokens(level: Level) -> io::Result<(OwnedHandle, Option<OwnedHandl
             // SAFETY: DuplicateTokenEx succeeded; the handle is ours.
             Some(unsafe { OwnedHandle::from_raw_handle(imp.cast()) })
         }
-        Level::Medium => None,
+        Level::Medium | Level::Device => None,
     };
     Ok((primary, initial))
 }
@@ -221,7 +221,7 @@ fn restricted_token(level: Level, initial: bool) -> io::Result<OwnedHandle> {
                 }
             }
         }
-        Level::Medium => {
+        Level::Medium | Level::Device => {
             // Only the administrator-like groups: DISABLE_MAX_PRIVILEGE plus
             // deny-only for every group except Users/Everyone/logon/integrity
             // would break file access granted to the user, which the network
@@ -257,7 +257,11 @@ fn restricted_token(level: Level, initial: bool) -> io::Result<OwnedHandle> {
     let restricted = unsafe { OwnedHandle::from_raw_handle(restricted.cast()) };
     let rh = restricted.as_raw_handle() as HANDLE;
 
-    // Low integrity.
+    // Low integrity (not for device access: the camera Frame Server and
+    // audio endpoint activation refuse low-integrity callers).
+    if level == Level::Device {
+        return Ok(restricted);
+    }
     let label = TOKEN_MANDATORY_LABEL {
         Label: SID_AND_ATTRIBUTES {
             Sid: low.psid(),

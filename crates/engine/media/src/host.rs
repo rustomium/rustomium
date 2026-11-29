@@ -111,6 +111,9 @@ struct State {
     decoders: Option<Vec<DecoderSupport>>,
     launches: u32,
     closed: bool,
+    /// Capture sources granted to the renderer (WebRTC v3): id → ring
+    /// (sent again to a restarted media process).
+    sources: HashMap<u64, (rustomium_ipc::os::SharedMemory, crate::capture::SourceRing)>,
 }
 
 struct Shared {
@@ -291,6 +294,48 @@ impl MediaHost {
         }
         state.players.insert(key, PlayerResources::default());
         MediaReply::PlayerCreated { request, key }
+    }
+
+    /// Hands capture source `source` (a session the browser opened for
+    /// this renderer) to the renderer's media process, starting the
+    /// process if needed (WebRTC v3).
+    pub fn add_capture_source(
+        &self,
+        source: u64,
+        ring: rustomium_ipc::os::SharedMemory,
+        layout: crate::capture::SourceRing,
+    ) -> Result<(), String> {
+        let mut state = self.shared.lock();
+        if state.closed {
+            return Err("the renderer is gone".into());
+        }
+        if state.media.is_none() {
+            start(&self.shared, &mut state)?;
+        }
+        let m = state.media.as_ref().ok_or("no media process")?;
+        let token = m
+            .transferer
+            .shared_memory(&ring)
+            .map_err(|e| e.to_string())?;
+        m.sender
+            .send(ToMedia::CaptureSource {
+                source,
+                ring: token,
+                layout,
+            })
+            .map_err(|_| "the media process exited".to_owned())?;
+        state.sources.insert(source, (ring, layout));
+        Ok(())
+    }
+
+    /// Capture source `source` ended (the media process's readers stop).
+    pub fn remove_capture_source(&self, source: u64) {
+        let mut state = self.shared.lock();
+        if state.sources.remove(&source).is_some()
+            && let Some(m) = &state.media
+        {
+            let _ = m.sender.send(ToMedia::CaptureEnded { source });
+        }
     }
 
     /// Players of the renderer.
@@ -481,6 +526,15 @@ fn start(shared: &Arc<Shared>, state: &mut State) -> Result<(), String> {
         let sender = sender.clone();
         rustomium_base::trace::register_remote(move |c| sender.send(ToMedia::Trace(c)).is_ok())
     });
+    for (&source, (ring, layout)) in &state.sources {
+        if let Ok(token) = transferer.shared_memory(ring) {
+            let _ = sender.send(ToMedia::CaptureSource {
+                source,
+                ring: token,
+                layout: *layout,
+            });
+        }
+    }
     state.media = Some(Running {
         generation,
         sender,

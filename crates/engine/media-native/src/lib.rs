@@ -24,6 +24,7 @@
 // per-OS modules and the codec wrappers.
 
 pub mod av1;
+pub mod camera;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod ffmpeg;
 #[cfg(windows)]

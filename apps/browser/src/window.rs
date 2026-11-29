@@ -986,6 +986,9 @@ impl App {
                 let audio = crate::media::toggle_mute(tab);
                 state.shell.set_tab_audio(tab, audio);
             }
+            // The tab's camera/microphone indicator: stop its capture (the
+            // tracks end at the next poll).
+            ShellCommand::StopTabCapture { tab } => crate::capture::stop_tab(tab),
         }
     }
 

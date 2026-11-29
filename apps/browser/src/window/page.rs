@@ -29,6 +29,13 @@ enum Action {
     Popups(String),
     /// A notification (closing it does nothing).
     Notification,
+    /// A camera/microphone prompt (WebRTC v3): (request id, origin, the
+    /// request).
+    Media(
+        u64,
+        String,
+        Box<rustomium_media::capture::request::CaptureRequest>,
+    ),
 }
 
 #[derive(Debug, Clone)]
@@ -121,6 +128,55 @@ fn origin_of(url: &str) -> Option<String> {
         return None;
     }
     Some(u.origin().ascii_serialization())
+}
+
+/// Whether `origin` is a secure context's (HTTPS, or HTTP on loopback).
+fn secure_origin(origin: &str) -> bool {
+    if origin.starts_with("https://") {
+        return true;
+    }
+    let host = host_of(origin);
+    let host = host.rsplit_once(':').map_or(host, |(h, p)| {
+        if p.bytes().all(|b| b.is_ascii_digit()) {
+            h
+        } else {
+            host
+        }
+    });
+    matches!(host, "localhost" | "[::1]")
+        || host.starts_with("127.")
+        || host.ends_with(".localhost")
+}
+
+/// Starts the capture of a granted request (devices open on a thread).
+fn start_capture(
+    state: &mut WindowState,
+    tab_id: u64,
+    id: u64,
+    origin: String,
+    request: rustomium_media::capture::request::CaptureRequest,
+    waker: &rustomium_renderer::Waker,
+) {
+    let Some(tab) = tab_of(state, tab_id) else {
+        return;
+    };
+    let net = tab.net().clone();
+    let started = tab.renderer().is_some_and(|r| {
+        crate::media::ensure_host(r, &net, tab_id)
+            .then(|| {
+                crate::capture::open(tab_id, r.id(), id, origin, request, waker.clone());
+            })
+            .is_some()
+    });
+    if !started {
+        tab.page_reply(
+            id,
+            PageReply::Media(Err(rustomium_media::capture::request::CaptureError::new(
+                "AbortError",
+                "Starting videoinput failed",
+            ))),
+        );
+    }
 }
 
 fn host_of(origin: &str) -> &str {
@@ -278,6 +334,90 @@ pub(super) fn request(
                 },
                 Action::Permission(id, origin, name),
             );
+        }
+        PageRequest::Media { origin, request } => {
+            use rustomium_media::capture::request::CaptureError;
+            // The tab's committed origin, or a same-site frame of it whose
+            // `allow` attribute delegated the permission (the renderer
+            // checked the policy; cross-site frames are out of process and
+            // refused in frames.rs). Secure contexts only. Decisions are
+            // the top-level origin's (permission delegation, as Chrome).
+            let Some(top) = origin_of(url) else {
+                reply(state, PageReply::Media(Err(CaptureError::denied())));
+                return;
+            };
+            let same_site = rustomium_net::SiteLock::for_url_str(&origin)
+                == rustomium_net::SiteLock::for_url_str(&top);
+            if !same_site || !secure_origin(&origin) || !secure_origin(&top) {
+                reply(state, PageReply::Media(Err(CaptureError::denied())));
+                return;
+            }
+            let names = crate::capture::permissions_of(&request);
+            let denied = names
+                .iter()
+                .any(|n| crate::profile::permission(&top, n).as_deref() == Some("denied"));
+            if denied || crate::capture::fake_ui() == Some(false) {
+                reply(state, PageReply::Media(Err(CaptureError::denied())));
+                return;
+            }
+            if crate::capture::fake_ui() == Some(true)
+                || names.iter().all(|n| crate::capture::granted(&top, n))
+            {
+                start_capture(state, tab_id, id, origin, request, waker);
+                return;
+            }
+            let origin = top;
+            // At most one capture prompt per tab: later requests wait as
+            // dismissed (Chrome queues them; pages retry).
+            let waiting = with(|s| {
+                s.prompts
+                    .iter()
+                    .any(|p| p.view.tab == tab_id && matches!(p.action, Action::Media(..)))
+            });
+            if waiting {
+                reply(state, PageReply::Media(Err(CaptureError::dismissed())));
+                return;
+            }
+            let host = host_of(&origin).to_owned();
+            let mut lines = Vec::new();
+            if request.video.is_some() {
+                lines.push("Use your camera".to_owned());
+            }
+            if request.audio.is_some() {
+                lines.push("Use your microphone".to_owned());
+            }
+            queue(
+                |tag| PagePromptView {
+                    tab: tab_id,
+                    tag,
+                    icon: Icon::Bell,
+                    title: format!("{host} wants to"),
+                    lines,
+                    fields: Vec::new(),
+                    buttons: vec![
+                        PromptButton::new("Never allow", false),
+                        PromptButton::new("Allow this time", false),
+                        PromptButton::new("Allow while visiting the site", true),
+                    ],
+                },
+                Action::Media(id, origin, Box::new(request)),
+            );
+        }
+        PageRequest::Devices { origin } => {
+            if origin_of(url).as_deref() != Some(origin.as_str()) || !secure_origin(&origin) {
+                reply(state, PageReply::Devices(Vec::new()));
+                return;
+            }
+            let renderer = tab_of(state, tab_id).and_then(|t| t.renderer().map(|r| r.id()));
+            match renderer {
+                Some(r) => crate::capture::devices(tab_id, r, id, origin, waker.clone()),
+                None => reply(state, PageReply::Devices(Vec::new())),
+            }
+        }
+        PageRequest::StopCapture { source } => {
+            if let Some(r) = tab_of(state, tab_id).and_then(|t| t.renderer().map(|r| r.id())) {
+                crate::capture::stop(r, source);
+            }
         }
         PageRequest::Notification {
             origin,
@@ -547,6 +687,34 @@ impl App {
                 }
             }
             Action::Notification => {}
+            Action::Media(id, origin, request) => {
+                use rustomium_media::capture::request::CaptureError;
+                let names = crate::capture::permissions_of(&request);
+                match answer.button {
+                    Some(2) => {
+                        for n in &names {
+                            crate::profile::set_permission(&origin, n, Some("granted"));
+                        }
+                        tab.refresh_permissions();
+                    }
+                    Some(1) => {
+                        crate::capture::grant_once(&origin, &names);
+                        tab.refresh_permissions();
+                    }
+                    Some(_) => {
+                        for n in &names {
+                            crate::profile::set_permission(&origin, n, Some("denied"));
+                        }
+                        tab.refresh_permissions();
+                        tab.page_reply(id, PageReply::Media(Err(CaptureError::denied())));
+                    }
+                    None => tab.page_reply(id, PageReply::Media(Err(CaptureError::dismissed()))),
+                }
+                if matches!(answer.button, Some(1 | 2)) {
+                    let waker = self.waker.clone();
+                    start_capture(state, answer.tab, id, origin, *request, &waker);
+                }
+            }
         }
         sync_chrome(state);
         if state.shell.needs_redraw() {
@@ -609,9 +777,84 @@ impl App {
         if !dropped.is_empty() {
             self.drop_files(dropped);
         }
+        self.poll_capture();
         for state in &mut self.windows {
             for t in &mut state.tabs {
                 t.refresh_permissions();
+            }
+        }
+    }
+
+    /// Capture (WebRTC v3): finished grants and device lists to their
+    /// documents, ended sessions and device changes to the renderers,
+    /// one-time grants expiring with the last tab of their origin, and the
+    /// in-use indicators.
+    fn poll_capture(&mut self) {
+        for (tab, renderer, id, reply) in crate::capture::finished() {
+            let t = self
+                .windows
+                .iter_mut()
+                .flat_map(|w| w.tabs.iter_mut())
+                .find(|t| t.id == tab);
+            let delivered = t.is_some_and(|t| t.reply_to_renderer(renderer, id, reply.clone()));
+            // The document is gone: its new sources end at once.
+            if !delivered && let rustomium_renderer::protocol::PageReply::Media(Ok(tracks)) = reply
+            {
+                for tr in tracks {
+                    crate::capture::stop(renderer, tr.source);
+                }
+            }
+        }
+        for (renderer, source) in crate::capture::ended() {
+            for t in self.windows.iter_mut().flat_map(|w| w.tabs.iter_mut()) {
+                if t.reply_to_renderer(
+                    renderer,
+                    0,
+                    rustomium_renderer::protocol::PageReply::CaptureEnded(source),
+                ) {
+                    break;
+                }
+            }
+        }
+        if crate::capture::devices_changed() {
+            for t in self.windows.iter_mut().flat_map(|w| w.tabs.iter_mut()) {
+                t.page_reply(0, rustomium_renderer::protocol::PageReply::DevicesChanged);
+            }
+        }
+        // The network service exposes host addresses to origins with
+        // camera or microphone permission (as Chrome).
+        static SENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+        let version = crate::profile::permissions_version();
+        if SENT.swap(version, std::sync::atomic::Ordering::AcqRel) != version
+            && let Some(net) = crate::profile::current_net()
+        {
+            let mut access: Vec<String> = crate::profile::permission_entries()
+                .into_iter()
+                .filter(|(_, n, st)| (n == "camera" || n == "microphone") && st == "granted")
+                .map(|(o, _, _)| o)
+                .chain(crate::capture::once_entries().into_iter().map(|(o, _)| o))
+                .collect();
+            access.sort();
+            access.dedup();
+            net.set_media_access(access);
+        }
+        let mut origins: std::collections::HashSet<String> = self
+            .windows
+            .iter()
+            .flat_map(|w| w.tabs.iter())
+            .filter_map(|t| origin_of(&t.url))
+            .collect();
+        origins.extend(crate::capture::capturing_origins());
+        crate::capture::expire_once(&origins);
+        for state in &mut self.windows {
+            let mut changed = false;
+            for t in &state.tabs {
+                changed |= state
+                    .shell
+                    .set_tab_capture(t.id, crate::capture::tab_capture(t.id));
+            }
+            if changed {
+                state.window.request_redraw();
             }
         }
     }

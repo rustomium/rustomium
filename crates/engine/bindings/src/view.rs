@@ -536,6 +536,11 @@ pub trait ViewHost: std::fmt::Debug {
     }
     /// The media element `element` is gone: end its player.
     fn media_destroy(&self, _element: u64) {}
+    /// A sender command for the renderer's media process (WebRTC v3:
+    /// `RendererToMedia::Send`/`StopSend`). Returns whether it was taken.
+    fn media_send(&self, _command: rustomium_media::protocol::RendererToMedia) -> bool {
+        false
+    }
     /// Asks element `element`'s player for its current video frame
     /// (`GrabFrame` with id `request`) and waits at most `timeout` for the
     /// answer: `(load, frame)`. `None`: no player, no media process, or no

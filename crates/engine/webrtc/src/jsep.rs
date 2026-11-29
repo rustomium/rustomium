@@ -139,6 +139,23 @@ pub struct Transceiver {
     /// The negotiated codecs (`getParameters().codecs`): (pt, mime, clock,
     /// channels, fmtp).
     pub codecs: Vec<NegotiatedCodec>,
+    /// Our streams when it sends (v3): SSRCs and `a=msid`.
+    pub sender: SenderIds,
+}
+
+/// A transceiver's sending identity (WebRTC v3): what a sending section of
+/// our descriptions announces (`a=msid`, `a=ssrc`, `a=ssrc-group:FID`),
+/// as Chrome writes it for every sending transceiver.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SenderIds {
+    /// The media SSRC (0: not set; nothing is announced).
+    pub ssrc: u32,
+    /// The RTX SSRC (video).
+    pub rtx: u32,
+    /// The sender's track id (`a=msid` appdata).
+    pub track: String,
+    /// The streams (`addTrack(track, ...streams)`; empty: `-`).
+    pub streams: Vec<String>,
 }
 
 /// A codec of a negotiated section.
@@ -261,6 +278,8 @@ pub struct Session {
     negotiated: Option<Negotiated>,
     /// We made the offer of the negotiation in progress (or the last one).
     offerer: bool,
+    /// The RTCP CNAME of our sending streams (v3).
+    cname: String,
 }
 
 fn state_error(op: &str, kind: SdpType, state: SignalingState) -> Error {
@@ -301,6 +320,7 @@ impl Session {
             next_mid: 0,
             negotiated: None,
             offerer: false,
+            cname: String::new(),
         }
     }
 
@@ -352,8 +372,37 @@ impl Session {
             from_remote: false,
             mline: None,
             codecs: Vec::new(),
+            sender: SenderIds::default(),
         });
         Ok(self.transceivers.len() - 1)
+    }
+
+    /// The sending identity of transceiver `index` (its SSRCs are kept
+    /// once set; the track and streams follow `addTrack`/`setStreams`).
+    pub fn set_sender(&mut self, index: usize, ids: SenderIds) {
+        if let Some(t) = self.transceivers.get_mut(index) {
+            let keep = t.sender.ssrc != 0;
+            let (ssrc, rtx) = (t.sender.ssrc, t.sender.rtx);
+            t.sender = ids;
+            if keep {
+                t.sender.ssrc = ssrc;
+                t.sender.rtx = rtx;
+            }
+        }
+    }
+
+    /// The RTCP CNAME of our streams.
+    pub fn set_cname(&mut self, cname: &str) {
+        self.cname = cname
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .take(32)
+            .collect();
+    }
+
+    /// The RTCP CNAME of our streams.
+    pub fn cname(&self) -> &str {
+        &self.cname
     }
 
     /// `transceiver.direction = …`.
@@ -536,7 +585,7 @@ impl Session {
                             .iter()
                             .map(|e| (e.id, e.uri))
                             .collect();
-                        rtp_section(
+                        let mut m = rtp_section(
                             t.kind,
                             &mid,
                             &transport,
@@ -545,7 +594,11 @@ impl Session {
                             &codecs,
                             &exts,
                             true,
-                        )
+                        );
+                        if t.direction.sends() {
+                            add_send_lines(&mut m, &t.sender, &self.cname);
+                        }
+                        m
                     };
                     if !t.stopped {
                         mids.push(mid.clone());
@@ -694,7 +747,7 @@ impl Session {
                             .collect();
                         let exts: Vec<(u8, &str)> =
                             exts.iter().map(|(i, u)| (*i, u.as_str())).collect();
-                        rtp_section(
+                        let mut m = rtp_section(
                             kind,
                             &mid,
                             &transport,
@@ -703,7 +756,11 @@ impl Session {
                             &accepted,
                             &exts,
                             rm.attr("rtcp-rsize").is_some(),
-                        )
+                        );
+                        if direction.sends() {
+                            add_send_lines(&mut m, &tr.sender, &self.cname);
+                        }
+                        m
                     }
                 }
                 _ => rejected_section(&rm.line.kind, &rm.line.proto, &mid),
@@ -1299,6 +1356,17 @@ impl Session {
                 }
             }
             ssrcs.truncate(crate::transport::MAX_SECTION_SSRCS);
+            let has_rtx = t
+                .codecs
+                .iter()
+                .any(|c| c.mime.eq_ignore_ascii_case("video/rtx"));
+            let send = (t.current_direction.is_some_and(Direction::sends) && t.sender.ssrc != 0)
+                .then(|| crate::transport::SendSection {
+                    ssrc: t.sender.ssrc,
+                    rtx: (has_rtx && t.sender.rtx != 0 && t.sender.rtx != t.sender.ssrc)
+                        .then_some(t.sender.rtx),
+                    cname: self.cname.clone(),
+                });
             out.push(MediaSection {
                 mid: mid.clone(),
                 kind: match t.kind {
@@ -1309,6 +1377,7 @@ impl Session {
                 codecs,
                 extensions,
                 ssrcs,
+                send,
             });
             if out.len() >= crate::transport::MAX_MEDIA_SECTIONS {
                 break;
@@ -1676,6 +1745,51 @@ fn rtp_section(
         }
     }
     m
+}
+
+/// Chrome's lines for a sending section: `a=msid` after the direction,
+/// then `a=ssrc-group:FID` (when the section has RTX) and the `a=ssrc`
+/// lines at the end.
+fn add_send_lines(m: &mut Media, sender: &SenderIds, cname: &str) {
+    if sender.ssrc == 0 || sender.track.is_empty() {
+        return;
+    }
+    let streams: Vec<&str> = if sender.streams.is_empty() {
+        vec!["-"]
+    } else {
+        sender.streams.iter().map(String::as_str).collect()
+    };
+    let at = m
+        .lines
+        .iter()
+        .position(|l| l.kind == 'a' && matches!(l.value.as_str(), "sendrecv" | "sendonly"))
+        .map_or(m.lines.len(), |i| i + 1);
+    for (k, s) in streams.iter().enumerate() {
+        m.lines.insert(
+            at + k,
+            attr_line("msid", Some(&format!("{s} {}", sender.track))),
+        );
+    }
+    let rtx = m.attrs("rtpmap").any(|v| {
+        v.split_ascii_whitespace()
+            .nth(1)
+            .is_some_and(|n| n.to_ascii_lowercase().starts_with("rtx/"))
+    }) && sender.rtx != 0
+        && sender.rtx != sender.ssrc;
+    let mut ssrcs = vec![sender.ssrc];
+    if rtx {
+        m.push_attr(
+            "ssrc-group",
+            Some(&format!("FID {} {}", sender.ssrc, sender.rtx)),
+        );
+        ssrcs.push(sender.rtx);
+    }
+    for ssrc in ssrcs {
+        m.push_attr("ssrc", Some(&format!("{ssrc} cname:{cname}")));
+        for s in &streams {
+            m.push_attr("ssrc", Some(&format!("{ssrc} msid:{s} {}", sender.track)));
+        }
+    }
 }
 
 /// A section's codecs as (pt, name, clock, channels, fmtp).

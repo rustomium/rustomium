@@ -325,6 +325,11 @@ pub(crate) fn permissions_for(lock: Option<&SiteLock>) -> Vec<PermissionEntry> {
     };
     crate::profile::permission_entries()
         .into_iter()
+        .chain(
+            crate::capture::once_entries()
+                .into_iter()
+                .map(|(o, n)| (o, n, "granted".to_owned())),
+        )
         .filter(|(origin, _, _)| SiteLock::for_url_str(origin) == *lock)
         .map(|(origin, name, state)| PermissionEntry {
             origin,

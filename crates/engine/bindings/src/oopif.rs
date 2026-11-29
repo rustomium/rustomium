@@ -50,6 +50,8 @@ pub struct FrameContext {
     pub name: String,
     /// The iframe's `sandbox` attribute, if any.
     pub sandbox: Option<String>,
+    /// The iframe's `allow` attribute (permissions policy), if any.
+    pub allow: Option<String>,
     /// The origin of the tab's top-level document.
     pub top_origin: String,
 }
@@ -128,6 +130,8 @@ pub enum OopifOut {
         name: String,
         /// The iframe's `sandbox` attribute.
         sandbox: Option<String>,
+        /// The iframe's `allow` attribute.
+        allow: Option<String>,
     },
     /// Navigate the window `target` (in another process) to `url`.
     Navigate {
@@ -467,11 +471,13 @@ pub(crate) fn navigate_frame(vm: &mut Vm, w: &WindowInfo, frame: NodeId, url: &s
     if let Some(x) = env.windows.borrow().iter().find(|x| x.global == w.global) {
         x.remote.set(id);
     }
-    let (name, sandbox) = {
+    let (name, sandbox, allow) = {
         let dom = env.dom.borrow();
         (
             dom.get_attribute(frame, "name").unwrap_or("").to_owned(),
             dom.get_attribute(frame, "sandbox").map(str::to_owned),
+            dom.get_attribute(frame, "allow")
+                .map(|a| a.chars().take(2048).collect()),
         )
     };
     push(
@@ -482,6 +488,7 @@ pub(crate) fn navigate_frame(vm: &mut Vm, w: &WindowInfo, frame: NodeId, url: &s
             url: url.to_owned(),
             name,
             sandbox,
+            allow,
         },
     );
     true

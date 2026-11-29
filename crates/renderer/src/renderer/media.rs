@@ -303,6 +303,8 @@ fn fail_decodes(why: &str) {
 #[derive(Debug, Default)]
 pub(super) struct MediaState {
     elements: HashSet<u64>,
+    /// Sender commands waiting for the media process's link.
+    sends: Vec<RendererToMedia>,
     /// The player key each element's page knows (absent: none).
     keys: HashMap<u64, u64>,
 }
@@ -330,6 +332,14 @@ impl Renderer {
                     .media
                     .player_of(element)
                     .map(|key| MediaRequest::CaptureAudio { key }),
+                MediaOp::Send(cmd) => {
+                    // The link exists once a capture source was granted
+                    // (the browser starts the media process for it).
+                    if !self.media.send_raw(cmd.clone()) && self.media_state.sends.len() < 1024 {
+                        self.media_state.sends.push(cmd);
+                    }
+                    None
+                }
                 MediaOp::AudioOutput(request, format) => {
                     Some(MediaRequest::CreateAudioOutput { request, format })
                 }
@@ -510,6 +520,11 @@ impl Renderer {
         }
         let sender = self.media.sender();
         with_broker(|b| b.lock().sender = sender);
+        if self.media.is_connected() {
+            for cmd in std::mem::take(&mut self.media_state.sends) {
+                self.media.send_raw(cmd);
+            }
+        }
         let synced = self.sync_players();
         let (lost, refused) = match notice {
             None => {

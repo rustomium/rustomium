@@ -204,6 +204,21 @@ pub enum ToMedia {
         /// The ring's shared memory.
         ring: TransferToken,
     },
+    /// A capture source the browser granted the renderer (WebRTC v3): its
+    /// ring and geometry. The id is the renderer's name for it.
+    CaptureSource {
+        /// The source id.
+        source: u64,
+        /// The ring's shared memory.
+        ring: TransferToken,
+        /// Its geometry.
+        layout: crate::capture::SourceRing,
+    },
+    /// A capture source ended (stopped, revoked, device gone).
+    CaptureEnded {
+        /// The source id.
+        source: u64,
+    },
     /// Report which OS decoders work in this process
     /// ([`FromMedia::Decoders`]).
     ProbeDecoders,
@@ -348,17 +363,71 @@ pub const MAX_STREAM_TRACKS: usize = 16;
 /// A track of a `MediaStream` a media element plays (`srcObject`): a
 /// remote WebRTC track, named by its receiving section's token (the media
 /// process subscribes to it on its own site-locked network connection,
-/// `docs/design-webrtc.md` §3.3).
+/// `docs/design-webrtc.md` §3.3), or a local capture source (WebRTC v3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct StreamTrack {
     /// Audio or video.
     pub kind: rustomium_net::rtc_protocol::MediaKind,
-    /// The receiving section's token.
-    pub token: rustomium_net::rtc_protocol::TrackToken,
+    /// Where it comes from.
+    pub source: TrackSource,
     /// The track is enabled (`MediaStreamTrack.enabled`; a disabled track
     /// renders silence or black).
     pub enabled: bool,
 }
+
+/// Where a [`StreamTrack`]'s media comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TrackSource {
+    /// A remote track: its receiving section's token.
+    Remote(rustomium_net::rtc_protocol::TrackToken),
+    /// A capture source the browser granted the renderer (its id).
+    Capture(u64),
+}
+
+/// A codec a sender may encode (the negotiated ones, in the answer's order
+/// of preference).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendCodec {
+    /// The negotiated payload type.
+    pub pt: u8,
+    /// The encoding name (`opus`, `VP8`, `VP9`, `H264`, ...).
+    pub name: String,
+    /// The RTP clock rate.
+    pub clock: u32,
+    /// Audio channels of the format.
+    pub channels: Option<u8>,
+    /// `a=fmtp`.
+    pub fmtp: Option<String>,
+}
+
+/// `RTCRtpEncodingParameters` a sender applies.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SendEncoding {
+    /// `active`.
+    pub active: bool,
+    /// `maxBitrate` (bit/s).
+    pub max_bitrate: Option<u32>,
+    /// `maxFramerate`.
+    pub max_framerate: Option<f64>,
+    /// `scaleResolutionDownBy` (≥ 1).
+    pub scale_down: f64,
+}
+
+impl Default for SendEncoding {
+    fn default() -> SendEncoding {
+        SendEncoding {
+            active: true,
+            max_bitrate: None,
+            max_framerate: None,
+            scale_down: 1.0,
+        }
+    }
+}
+
+/// Most codecs of a [`RendererToMedia::Send`].
+pub const MAX_SEND_CODECS: usize = 64;
+/// Most senders of one renderer.
+pub const MAX_SENDERS: usize = 512;
 
 /// Commands of a renderer's media element for its player.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -497,6 +566,35 @@ pub enum RendererToMedia {
         /// Echoed in the answer.
         request: u64,
     },
+    /// Start or reconfigure an `RTCRtpSender` (WebRTC v3): encode capture
+    /// source `source` (none: send nothing) with the first codec of
+    /// `codecs` this process can encode and publish the frames with the
+    /// sending section's `token`. A sender is the renderer's own number,
+    /// not a player key.
+    Send {
+        /// The renderer's sender id.
+        sender: u64,
+        /// The sending section's token ([`rustomium_net::rtc_protocol::RtcEvent::Sender`]).
+        token: rustomium_net::rtc_protocol::TrackToken,
+        /// Audio or video.
+        kind: rustomium_net::rtc_protocol::MediaKind,
+        /// The capture source (`replaceTrack(null)`: none).
+        source: Option<u64>,
+        /// The track is enabled (else black frames or silence are sent).
+        enabled: bool,
+        /// The negotiated codecs, preferred first.
+        codecs: Vec<SendCodec>,
+        /// The encoding parameters.
+        encoding: SendEncoding,
+        /// The track's id (`media-source` `trackIdentifier`).
+        track_id: String,
+    },
+    /// Stop a sender (`stop()`, the transceiver stopped, the connection
+    /// closed).
+    StopSend {
+        /// The renderer's sender id.
+        sender: u64,
+    },
     /// Part of a compressed audio file to decode whole
     /// (`decodeAudioData`); the file is decoded once `last` arrives and
     /// answered with [`PlayerEvent::AudioDecoded`] chunks.
@@ -538,6 +636,8 @@ impl RendererToMedia {
             | RendererToMedia::GrabFrame { key, .. }
             | RendererToMedia::DecodeAudio { key, .. }
             | RendererToMedia::Mse { key, .. } => *key,
+            // Not a player's (handled before players are looked up).
+            RendererToMedia::Send { .. } | RendererToMedia::StopSend { .. } => PlayerKey(0),
         }
     }
 }
@@ -579,6 +679,35 @@ impl Validate for RendererToMedia {
                 check(seconds.is_finite() && *seconds >= 0.0, "bad seek time")
             }
             RendererToMedia::Mse { cmd, .. } => cmd.validate(),
+            RendererToMedia::Send {
+                codecs,
+                encoding,
+                track_id,
+                ..
+            } => {
+                check(codecs.len() <= MAX_SEND_CODECS, "too many codecs")?;
+                check(
+                    codecs.iter().all(|c| {
+                        c.pt < 128
+                            && !c.name.is_empty()
+                            && c.name.len() <= 32
+                            && c.clock > 0
+                            && c.fmtp.as_ref().is_none_or(|f| f.len() <= 1024)
+                    }),
+                    "bad send codec",
+                )?;
+                check(track_id.len() <= 64, "bad track id")?;
+                check(
+                    encoding.scale_down.is_finite()
+                        && encoding.scale_down >= 1.0
+                        && encoding.scale_down <= 1024.0
+                        && encoding
+                            .max_framerate
+                            .is_none_or(|f| f.is_finite() && f >= 0.0),
+                    "bad encoding",
+                )
+            }
+            RendererToMedia::StopSend { .. } => Ok(()),
             RendererToMedia::DecodeAudio { bytes, .. } => {
                 check(bytes.len() <= MAX_DECODE_CHUNK, "decode chunk too large")
             }

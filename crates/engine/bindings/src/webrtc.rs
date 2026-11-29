@@ -62,6 +62,10 @@ pub const GLOBALS: &[&str] = &[
     "webkitMediaStream",
     "MediaStreamTrack",
     "MediaStreamTrackEvent",
+    "MediaDevices",
+    "MediaDeviceInfo",
+    "InputDeviceInfo",
+    "OverconstrainedError",
 ];
 
 /// What the embedder's transport is told (on the page's thread).
@@ -91,6 +95,52 @@ struct Entry {
     receivers: HashMap<String, rustomium_webrtc::transport::TrackToken>,
     /// The receiving sections' latest sources (`getSynchronizationSources`).
     sources: HashMap<String, Vec<rustomium_webrtc::transport::SourceInfo>>,
+    /// The sending sections' tokens (for the media process's senders).
+    senders: HashMap<String, rustomium_webrtc::transport::TrackToken>,
+    /// Senders started in the media process (their keys).
+    started: std::collections::HashSet<u64>,
+}
+
+impl Drop for Entry {
+    fn drop(&mut self) {
+        stop_senders(self);
+    }
+}
+
+/// Stops the media process's senders of a connection.
+fn stop_senders(e: &mut Entry) {
+    if e.started.is_empty() {
+        return;
+    }
+    let keys: Vec<u64> = e.started.drain().collect();
+    MEDIA_OUT.with(|m| {
+        if let Some(host) = m.borrow().as_ref().and_then(std::rc::Weak::upgrade) {
+            for sender in keys {
+                host.media_send(rustomium_media::protocol::RendererToMedia::StopSend { sender });
+            }
+        }
+    });
+}
+
+thread_local! {
+    /// The view host, for stopping senders when a connection is dropped.
+    static MEDIA_OUT: std::cell::RefCell<Option<std::rc::Weak<dyn crate::view::ViewHost>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// A random SSRC (never 0).
+fn random_ssrc() -> u32 {
+    (random_u64() as u32).max(1)
+}
+
+/// A Chrome-shaped RTCP CNAME (16 characters).
+fn random_cname() -> String {
+    const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    let mut b = [0u8; 16];
+    let _ = ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut b);
+    b.iter()
+        .map(|x| CHARS[usize::from(*x) % CHARS.len()] as char)
+        .collect()
 }
 
 /// The token of receiving section `mid` of peer connection `peer` (the
@@ -252,6 +302,7 @@ fn n_create(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         peers.map.get(&c.0).map(|_| c)
     });
     let mut session = Session::new(capabilities(), random_u64());
+    session.set_cname(&random_cname());
     let pending = port.is_some();
     if let Some(p) = &port {
         p.send(RtcCommand::Create(Box::new(PeerConfig {
@@ -275,6 +326,8 @@ fn n_create(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             ufrag,
             receivers: HashMap::new(),
             sources: HashMap::new(),
+            senders: HashMap::new(),
+            started: std::collections::HashSet::new(),
         },
     );
     Ok(Value::Number(id as f64))
@@ -337,6 +390,8 @@ fn n_certificate(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             ufrag: String::new(),
             receivers: HashMap::new(),
             sources: HashMap::new(),
+            senders: HashMap::new(),
+            started: std::collections::HashSet::new(),
         },
     );
     Ok(Value::Number(id as f64))
@@ -529,6 +584,7 @@ fn n_state(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
                 if m == 0 { cap } else { m.min(cap) }
             }),
             "negotiationNeeded": s.negotiation_needed(),
+            "cname": s.cname(),
             "canTrickle": trickle,
             "ready": !e.pending,
         }))
@@ -714,6 +770,215 @@ fn n_stop_transceiver(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Undefined)
 }
 
+/// `N.setSender(id, index, trackId, streamsJSON)`: transceiver `index`'s
+/// sending identity for our descriptions (its SSRCs are made once).
+fn n_set_sender(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let id = id_of(vm, &c.arg(0))?;
+    let i = vm.to_number(&c.arg(1))? as usize;
+    let track: String = arg_string(vm, &c.arg(2))?.chars().take(64).collect();
+    let streams: Vec<String> = json_arg(vm, &c.arg(3))?
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str())
+        .filter(|v| !v.is_empty() && v.len() <= 64 && v.bytes().all(|b| b.is_ascii_graphic()))
+        .take(8)
+        .map(str::to_owned)
+        .collect();
+    let track = if track.bytes().all(|b| b.is_ascii_graphic()) {
+        track
+    } else {
+        String::new()
+    };
+    with_entry(vm, id, |e| {
+        e.session.as_mut().map(|s| {
+            s.set_sender(
+                i,
+                rustomium_webrtc::jsep::SenderIds {
+                    ssrc: random_ssrc(),
+                    rtx: random_ssrc(),
+                    track,
+                    streams,
+                },
+            );
+        })
+    });
+    Ok(Value::Undefined)
+}
+
+/// `N.sendMedia(id, index, key, source, enabled, encodingJSON, trackId)`:
+/// tells the media process what sender `key` of transceiver `index` sends
+/// (`source` -1: nothing).
+fn n_send_media(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    use rustomium_media::protocol::{RendererToMedia, SendCodec, SendEncoding};
+    let id = id_of(vm, &c.arg(0))?;
+    let i = vm.to_number(&c.arg(1))? as usize;
+    let key = id_of(vm, &c.arg(2))?;
+    let source = vm.to_number(&c.arg(3))?;
+    let source = (source.is_finite() && source > 0.0).then_some(source as u64);
+    let enabled = c.arg(4).to_boolean();
+    let enc = json_arg(vm, &c.arg(5))?;
+    let track_id: String = arg_string(vm, &c.arg(6))?.chars().take(64).collect();
+    let num = |k: &str| enc.get(k).and_then(Json::as_f64);
+    let encoding = SendEncoding {
+        active: enc.get("active").and_then(Json::as_bool).unwrap_or(true),
+        max_bitrate: num("maxBitrate").map(|b| b.clamp(0.0, f64::from(u32::MAX)) as u32),
+        max_framerate: num("maxFramerate").filter(|f| f.is_finite() && *f >= 0.0),
+        scale_down: num("scaleResolutionDownBy")
+            .filter(|s| s.is_finite())
+            .unwrap_or(1.0)
+            .clamp(1.0, 1024.0),
+    };
+    let Some(host) = crate::view::host_of(vm) else {
+        return Ok(Value::Bool(false));
+    };
+    MEDIA_OUT.with(|m| *m.borrow_mut() = Some(std::rc::Rc::downgrade(&host)));
+    let cmd = with_entry(vm, id, |e| {
+        let s = e.session.as_ref()?;
+        let t = s.transceivers().get(i)?;
+        let mid = t.mid.as_ref()?;
+        let token = *e.senders.get(mid)?;
+        let kind = match t.kind {
+            Kind::Audio => rustomium_webrtc::transport::MediaKind::Audio,
+            Kind::Video => rustomium_webrtc::transport::MediaKind::Video,
+        };
+        let codecs: Vec<SendCodec> = t
+            .codecs
+            .iter()
+            .filter(|c| {
+                let name = c.mime.split('/').nth(1).unwrap_or("").to_ascii_lowercase();
+                !matches!(
+                    name.as_str(),
+                    "rtx" | "red" | "ulpfec" | "flexfec-03" | "cn" | "telephone-event"
+                ) && c.pt < 128
+            })
+            .take(rustomium_media::protocol::MAX_SEND_CODECS)
+            .map(|c| SendCodec {
+                pt: c.pt,
+                name: c
+                    .mime
+                    .split('/')
+                    .nth(1)
+                    .unwrap_or("")
+                    .chars()
+                    .take(32)
+                    .collect(),
+                clock: c.clock.max(1),
+                channels: c.channels,
+                fmtp: c.fmtp.as_ref().map(|f| f.chars().take(1024).collect()),
+            })
+            .collect();
+        let sends = t.current_direction.is_some_and(Direction::sends) && !t.stopped;
+        e.started.insert(key);
+        Some(RendererToMedia::Send {
+            sender: key,
+            token,
+            kind,
+            source: source.filter(|_| sends),
+            enabled,
+            codecs,
+            encoding,
+            track_id,
+        })
+    })
+    .flatten();
+    Ok(Value::Bool(cmd.is_some_and(|cmd| host.media_send(cmd))))
+}
+
+/// `N.getUserMedia(constraintsJSON, callback)`: asks the browser; `true`
+/// if it went, or the error as JSON (the permissions policy refused).
+fn n_get_user_media(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let json = arg_string(vm, &c.arg(0))?;
+    let cb = c.arg(1);
+    let request: rustomium_media::capture::request::CaptureRequest =
+        match serde_json::from_str(&json) {
+            Ok(r) => r,
+            Err(_) => {
+                return Ok(ret(
+                    json!({ "error": { "name": "TypeError", "message": "Invalid constraints" } }),
+                ));
+            }
+        };
+    let (origin, _) = crate::browser::document_origins(vm);
+    for (wanted, feature) in [
+        (request.video.is_some(), "camera"),
+        (request.audio.is_some(), "microphone"),
+    ] {
+        if wanted && !crate::browser::current_policy_allows(vm, feature) {
+            crate::dom::window::console_message(
+                vm,
+                "warn",
+                &format!(
+                    "[Violation] Permissions policy violation: {feature} is not allowed in this document."
+                ),
+            );
+            return Ok(ret(
+                json!({ "error": { "name": "NotAllowedError", "message": "Permission denied" } }),
+            ));
+        }
+    }
+    if !request.valid() {
+        return Ok(ret(
+            json!({ "error": { "name": "TypeError", "message": "Invalid constraints" } }),
+        ));
+    }
+    Ok(Value::Bool(crate::browser::request_with_callback(
+        vm,
+        crate::browser::BrowserRequest::Media { origin, request },
+        cb,
+    )))
+}
+
+/// `N.enumerateDevices(callback)`.
+fn n_enumerate_devices(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let (origin, _) = crate::browser::document_origins(vm);
+    Ok(Value::Bool(crate::browser::request_with_callback(
+        vm,
+        crate::browser::BrowserRequest::Devices { origin },
+        c.arg(0),
+    )))
+}
+
+/// `N.stopCapture(source)`: every track of the source stopped.
+fn n_stop_capture(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let source = id_of(vm, &c.arg(0))?;
+    if source > 0 {
+        crate::browser::notify_browser(vm, crate::browser::BrowserRequest::StopCapture { source });
+    }
+    Ok(Value::Undefined)
+}
+
+/// The browser ended capture source `source`: the realms' tracks end.
+pub(crate) fn capture_ended(vm: &mut Vm, source: u64) {
+    for realm in hook_realms(vm) {
+        queue(
+            vm,
+            realm,
+            0,
+            "captureended",
+            json!({ "source": source }),
+            None,
+        );
+    }
+}
+
+/// Devices were added or removed: `devicechange` in every realm.
+pub(crate) fn devices_changed(vm: &mut Vm) {
+    for realm in hook_realms(vm) {
+        queue(vm, realm, 0, "devicechange", json!({}), None);
+    }
+}
+
+fn hook_realms(vm: &Vm) -> Vec<RealmId> {
+    let env = env(vm);
+    let st = env.state.borrow();
+    st.realm_hooks
+        .iter()
+        .filter(|(_, n, _)| n == HOOK)
+        .map(|(r, _, _)| *r)
+        .collect()
+}
+
 /// `N.channel(id, channel, optionsJSON)`: opens a data channel.
 fn n_channel(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let id = id_of(vm, &c.arg(0))?;
@@ -839,6 +1104,7 @@ fn n_close(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
                 if let Some(s) = e.session.as_mut() {
                     s.close();
                 }
+                stop_senders(e);
                 e.port.take()
             }
             _ => None,
@@ -913,6 +1179,11 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("close", 1, n_close),
     ("capabilities", 2, n_capabilities),
     ("sources", 2, n_sources),
+    ("setSender", 4, n_set_sender),
+    ("sendMedia", 7, n_send_media),
+    ("getUserMedia", 2, n_get_user_media),
+    ("enumerateDevices", 1, n_enumerate_devices),
+    ("stopCapture", 1, n_stop_capture),
     ("rtcShared", 1, crate::media::n_rtc_shared),
     ("hook", 1, n_hook),
     ("trusted", 1, crate::view::n_trusted),
@@ -1123,6 +1394,8 @@ pub(crate) fn deliver(vm: &mut Vm, id: u64, event: RtcEvent) {
                 json!({
                     "request": request,
                     "inbound": stats.inbound.iter().map(inbound_json).collect::<Vec<_>>(),
+                    "outbound": stats.outbound.iter().map(outbound_json).collect::<Vec<_>>(),
+                    "availableOutgoingBitrate": stats.available_outgoing_bitrate,
                     "bytesSent": stats.bytes_sent, "bytesReceived": stats.bytes_received,
                     "packetsSent": stats.packets_sent, "packetsReceived": stats.packets_received,
                     "dataChannelsOpened": stats.channels_opened, "dataChannelsClosed": stats.channels_closed,
@@ -1149,6 +1422,12 @@ pub(crate) fn deliver(vm: &mut Vm, id: u64, event: RtcEvent) {
                 ("receiver".into(), json!({ "mid": mid }), None)
             }
             RtcEvent::Flowing { mid } => ("flowing".into(), json!({ "mid": mid }), None),
+            RtcEvent::Sender { mid, token } => {
+                if entry.senders.len() < rustomium_webrtc::transport::MAX_MEDIA_SECTIONS {
+                    entry.senders.insert(mid.clone(), token);
+                }
+                ("sender".into(), json!({ "mid": mid }), None)
+            }
             RtcEvent::Sources { mid, sources } => {
                 // Kept for the synchronous getters; no task.
                 if entry.receivers.contains_key(&mid) {
@@ -1156,11 +1435,48 @@ pub(crate) fn deliver(vm: &mut Vm, id: u64, event: RtcEvent) {
                 }
                 return;
             }
-            // Only for subscribers (the media process).
-            RtcEvent::Subscribed { .. } | RtcEvent::Frame(_) => return,
+            // Only for subscribers and publishers (the media process).
+            RtcEvent::Subscribed { .. } | RtcEvent::Frame(_) | RtcEvent::EncoderControl { .. } => {
+                return;
+            }
         };
     }
     queue(vm, realm, id, &payload.0, payload.1, payload.2);
+}
+
+/// An `outbound-rtp` entry's numbers for the page side (times in seconds).
+fn outbound_json(s: &rustomium_webrtc::transport::OutboundStats) -> Json {
+    let e = &s.encode;
+    let secs = |us: u64| us as f64 / 1e6;
+    json!({
+        "mid": s.mid,
+        "kind": match s.kind {
+            Some(rustomium_webrtc::transport::MediaKind::Video) => "video",
+            _ => "audio",
+        },
+        "ssrc": s.ssrc, "rtxSsrc": s.rtx_ssrc, "payloadType": s.pt,
+        "packetsSent": s.packets_sent, "bytesSent": s.bytes_sent, "headerBytesSent": s.header_bytes_sent,
+        "framesSent": s.frames_sent, "nackCount": s.nack_count, "pliCount": s.pli_count, "firCount": s.fir_count,
+        "remote": s.remote.as_ref().map(|r| json!({
+            "packetsLost": r.packets_lost, "fractionLost": f64::from(r.fraction_lost_milli) / 1000.0,
+            "jitter": secs(r.jitter_us), "roundTripTime": r.round_trip_time_us.map(secs),
+            "totalRoundTripTime": secs(r.total_round_trip_time_us),
+            "roundTripTimeMeasurements": r.round_trip_time_measurements,
+        })),
+        "encode": {
+            "framesEncoded": e.frames_encoded, "keyFramesEncoded": e.key_frames_encoded,
+            "totalEncodeTime": secs(e.total_encode_time_us), "frameWidth": e.frame_width,
+            "frameHeight": e.frame_height, "framesPerSecond": f64::from(e.frames_per_second_milli) / 1000.0,
+            "targetBitrate": e.target_bitrate, "encoderImplementation": e.encoder_implementation,
+            "qualityLimitationReason": e.quality_limitation, "active": e.active,
+            "sourceAudioLevel": f64::from(e.source_audio_level) / 32767.0,
+            "sourceTotalAudioEnergy": e.source_total_audio_energy_e9 as f64 / 1e9,
+            "sourceTotalSamplesDuration": secs(e.source_total_samples_duration_us),
+            "sourceWidth": e.source_width, "sourceHeight": e.source_height,
+            "sourceFrames": e.source_frames,
+            "sourceFramesPerSecond": f64::from(e.source_fps_milli) / 1000.0,
+        },
+    })
 }
 
 /// An `inbound-rtp` entry's numbers for the page side (times in seconds).

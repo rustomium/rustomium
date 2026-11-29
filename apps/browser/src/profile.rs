@@ -112,6 +112,11 @@ pub(crate) fn permission_entries() -> Vec<(String, String, String)> {
     with_permissions(|v| v.permission_entries(), false)
 }
 
+/// Marks the permissions changed (one-time grants, WebRTC v3).
+pub(crate) fn bump_permissions() {
+    PERMISSIONS_VERSION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+
 /// Changes whenever a site permission does.
 pub(crate) fn permissions_version() -> u64 {
     PERMISSIONS_VERSION.load(std::sync::atomic::Ordering::Acquire)
@@ -699,6 +704,9 @@ pub(crate) fn internal_page(url: &str) -> Option<Internal> {
                 lock(&d.prefs).values.reset_permissions(&origin);
                 let _ = lock(&d.prefs).save();
                 PERMISSIONS_VERSION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                // Revoked camera/microphone access ends the origin's
+                // capture at once (WebRTC v3).
+                crate::capture::revoked(&origin, None);
             }
             settings_redirect("Site settings reset")
         }

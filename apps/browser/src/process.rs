@@ -18,7 +18,7 @@ use rustomium_ipc::{ChildProcess, LaunchError, ProcessKind, ProcessLauncher, Thr
 use rustomium_media::{FromMedia, ToMedia, media_process_main};
 use rustomium_net::{NetClient, NetConfig, SiteLock, network_service_main};
 use rustomium_renderer::{RendererHandle, RendererOptions, Waker, renderer_main};
-use rustomium_sandbox::{MEDIA_PROCESS_TYPE, OsProcessLauncher};
+use rustomium_sandbox::{CAPTURE_PROCESS_TYPE, MEDIA_PROCESS_TYPE, OsProcessLauncher};
 
 /// How child "processes" run.
 #[derive(Debug, Clone)]
@@ -190,6 +190,29 @@ pub(crate) fn launch_media() -> Result<ChildProcess<ToMedia, FromMedia>, LaunchE
     }
 }
 
+/// Starts the capture process (WebRTC v3, docs/design-webrtc.md §13.1): a
+/// utility process at `Level::Device` (it opens cameras and microphones),
+/// or a thread.
+pub(crate) fn launch_capture() -> Result<
+    ChildProcess<rustomium_media::capture::ToCapture, rustomium_media::capture::FromCapture>,
+    LaunchError,
+> {
+    match model() {
+        Model::SingleProcess => ThreadLauncher::default().launch(
+            ProcessKind::Utility,
+            rustomium_media::capture::capture_process_main,
+        ),
+        Model::MultiProcess(launcher) => launcher
+            .clone()
+            .process_type(CAPTURE_PROCESS_TYPE)
+            .level(rustomium_sandbox::Level::Device)
+            .launch(
+                ProcessKind::Utility,
+                rustomium_media::capture::capture_process_main,
+            ),
+    }
+}
+
 /// Starts a renderer for documents of `lock`'s site, with a connection to
 /// `storage` (session storage namespace 1) if given.
 pub(crate) fn spawn_renderer(
@@ -301,11 +324,14 @@ pub(crate) fn child_main(args: &[String]) -> Option<ExitCode> {
         Err(e) => return fail("no IPC channel", &e),
     };
     let logging = args.iter().any(|a| a == LOGGING_SWITCH);
-    let media = rustomium_sandbox::child_process_role(args) == Some(MEDIA_PROCESS_TYPE);
+    let role = rustomium_sandbox::child_process_role(args);
+    let media = role == Some(MEDIA_PROCESS_TYPE);
+    let capture = role == Some(CAPTURE_PROCESS_TYPE);
     rustomium_base::trace::set_process_name(match kind {
         ProcessKind::Renderer => "Renderer",
         ProcessKind::Network => "Network",
         _ if media => "Media",
+        _ if capture => "Capture",
         _ => "Utility",
     });
     if let Some(limits) = args
@@ -332,7 +358,9 @@ pub(crate) fn child_main(args: &[String]) -> Option<ExitCode> {
     if sandboxed {
         // Layers the kernel does not offer (Landlock, user namespaces) are
         // skipped; the report says which ones are in force.
-        match rustomium_sandbox::lockdown(kind) {
+        let level = rustomium_sandbox::Level::for_role(kind, role)
+            .unwrap_or(rustomium_sandbox::Level::Strict);
+        match rustomium_sandbox::lockdown_level(level) {
             Ok(report) if logging => eprintln!(
                 "rustomium {} process: sandbox {:?}: {}",
                 kind.switch_value(),
@@ -364,6 +392,9 @@ pub(crate) fn child_main(args: &[String]) -> Option<ExitCode> {
                 ProcessKind::Utility if media => {
                     media_process_main(link.into_endpoint().map_err(|e| e.to_string())?)
                 }
+                ProcessKind::Utility if capture => rustomium_media::capture::capture_process_main(
+                    link.into_endpoint().map_err(|e| e.to_string())?,
+                ),
                 other => return Err(format!("unsupported process type {}", other.switch_value())),
             }
             Ok(())

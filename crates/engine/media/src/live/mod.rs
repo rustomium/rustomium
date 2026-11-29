@@ -36,6 +36,8 @@
 #![cfg_attr(not(feature = "native"), allow(dead_code))]
 
 mod g7xx;
+mod local;
+pub(crate) mod send;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
@@ -48,7 +50,7 @@ use rustomium_net::{NetClient, RtcHandle};
 
 use crate::av::{Frame, VideoOut};
 use crate::player::{EventSink, RingRequest};
-use crate::protocol::{MediaErrorCode, PlayerEvent, ReadyState, StreamTrack};
+use crate::protocol::{MediaErrorCode, PlayerEvent, ReadyState, StreamTrack, TrackSource};
 use crate::ring::pcm::{PcmFormat, PcmRingWriter};
 
 /// Audio kept in the PCM ring ahead of the device.
@@ -75,6 +77,8 @@ const MAX_BUFFERED: f64 = 2.0;
 pub(crate) struct LiveConfig {
     pub load: u64,
     pub net: Option<NetClient>,
+    /// The process's capture sources (local tracks, WebRTC v3).
+    pub hub: Option<Arc<crate::capture::hub::Hub>>,
     pub events: EventSink,
     pub need_ring: RingRequest,
     pub video_out: Arc<Mutex<VideoOut>>,
@@ -187,7 +191,11 @@ impl Shared {
 /// An input of a media thread.
 enum In {
     Frame(Box<MediaFrame>, Instant),
+    /// A frame of a local source.
+    Local(crate::capture::hub::LocalFrame),
     Ring(PcmRingWriter),
+    /// The track was enabled or disabled.
+    Enabled(bool),
     /// Something in the shared state changed (play, pause, gain).
     Wake,
     Stop,
@@ -196,7 +204,8 @@ enum In {
 /// A subscription and its thread.
 struct Track {
     track: StreamTrack,
-    handle: Arc<RtcHandle>,
+    /// The remote track's subscription (`None`: a local source).
+    handle: Option<Arc<RtcHandle>>,
     tx: mpsc::Sender<In>,
 }
 
@@ -204,6 +213,7 @@ struct Track {
 pub(crate) struct Live {
     shared: Arc<Shared>,
     net: Option<NetClient>,
+    hub: Option<Arc<crate::capture::hub::Hub>>,
     need_ring: RingRequest,
     video_out: Arc<Mutex<VideoOut>>,
     video_element: bool,
@@ -236,13 +246,17 @@ impl Live {
         let mut live = Live {
             shared,
             net: cfg.net,
+            hub: cfg.hub,
             need_ring: cfg.need_ring,
             video_out: cfg.video_out,
             video_element: cfg.video_element,
             audio: None,
             video: None,
         };
-        if live.net.is_none() {
+        let local_only = tracks
+            .iter()
+            .all(|t| matches!(t.source, TrackSource::Capture(_)));
+        if live.net.is_none() && !(local_only && live.hub.is_some()) {
             live.shared.emit(PlayerEvent::Error {
                 code: MediaErrorCode::SrcNotSupported,
                 message: "no network connection".into(),
@@ -260,10 +274,10 @@ impl Live {
             .iter()
             .find(|t| t.kind == MediaKind::Video && self.video_element)
             .copied();
-        if self.audio.as_ref().map(|t| t.track.token) != audio.map(|t| t.token) {
+        if self.audio.as_ref().map(|t| t.track.source) != audio.map(|t| t.source) {
             self.audio = audio.and_then(|t| self.subscribe(t));
         }
-        if self.video.as_ref().map(|t| t.track.token) != video.map(|t| t.token) {
+        if self.video.as_ref().map(|t| t.track.source) != video.map(|t| t.source) {
             self.video = video.and_then(|t| self.subscribe(t));
         }
         // Enabled flags (a disabled track renders silence or black).
@@ -272,7 +286,7 @@ impl Live {
                 && t.track.enabled != n.enabled
             {
                 t.track.enabled = n.enabled;
-                let _ = t.tx.send(In::Wake);
+                let _ = t.tx.send(In::Enabled(n.enabled));
             }
         }
         {
@@ -284,6 +298,10 @@ impl Live {
     }
 
     fn subscribe(&self, track: StreamTrack) -> Option<Track> {
+        let token = match track.source {
+            TrackSource::Remote(token) => token,
+            TrackSource::Capture(id) => return self.subscribe_local(track, id),
+        };
         let net = self.net.as_ref()?;
         let (tx, rx) = mpsc::channel();
         let sink_tx = tx.clone();
@@ -299,7 +317,7 @@ impl Live {
             }),
             false,
         ));
-        handle.send(RtcCommand::Subscribe { token: track.token });
+        handle.send(RtcCommand::Subscribe { token });
         let shared = self.shared.clone();
         let h = handle.clone();
         let enabled = track.enabled;
@@ -317,7 +335,42 @@ impl Live {
                     .spawn(move || VideoThread::new(shared, h, out, enabled).run(&rx));
             }
         }
-        Some(Track { track, handle, tx })
+        Some(Track {
+            track,
+            handle: Some(handle),
+            tx,
+        })
+    }
+
+    /// A local source of this process's capture hub (a renderer naming a
+    /// source it was not granted gets nothing: the hub does not know it).
+    fn subscribe_local(&self, track: StreamTrack, id: u64) -> Option<Track> {
+        let hub = self.hub.as_ref()?;
+        let video = hub.is_video(id)?;
+        if video != (track.kind == MediaKind::Video) {
+            return None;
+        }
+        let frames = hub.subscribe(id)?;
+        let (tx, rx) = mpsc::channel();
+        local::forward(frames, tx.clone());
+        let shared = self.shared.clone();
+        let enabled = track.enabled;
+        if video {
+            let out = self.video_out.clone();
+            let _ = std::thread::Builder::new()
+                .name("rustomium-media-local-video".into())
+                .spawn(move || local::LocalVideo::new(shared, out, enabled).run(&rx));
+        } else {
+            let need_ring = self.need_ring.clone();
+            let _ = std::thread::Builder::new()
+                .name("rustomium-media-local-audio".into())
+                .spawn(move || local::LocalAudio::new(shared, need_ring, enabled).run(&rx));
+        }
+        Some(Track {
+            track,
+            handle: None,
+            tx,
+        })
     }
 
     fn wake(&self) {
@@ -546,7 +599,11 @@ impl AudioThread {
             match rx.recv_timeout(Duration::from_millis(10)) {
                 Ok(In::Frame(f, at)) => self.frame(*f, at),
                 Ok(In::Ring(r)) => self.set_ring(r),
-                Ok(In::Wake) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Ok(In::Enabled(e)) => {
+                    self.enabled = e;
+                    self.applied_gain = None;
+                }
+                Ok(In::Wake | In::Local(_)) | Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Ok(In::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
             self.pump();
@@ -992,7 +1049,9 @@ impl VideoThread {
             });
             match rx.recv_timeout(wait) {
                 Ok(In::Frame(f, at)) => self.frame(*f, at),
-                Ok(In::Ring(_) | In::Wake) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Ok(In::Enabled(e)) => self.enabled = e,
+                Ok(In::Ring(_) | In::Wake | In::Local(_))
+                | Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Ok(In::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
             self.present();

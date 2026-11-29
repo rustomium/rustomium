@@ -4585,6 +4585,7 @@ dependencies = [
  "rustomium-accessibility",
  "rustomium-alloc",
  "rustomium-base",
+ "rustomium-bindings",
  "rustomium-canvas",
  "rustomium-devtools",
  "rustomium-extensions",
@@ -4775,6 +4776,7 @@ name = "rustomium-media"
 version = "0.0.0"
 dependencies = [
  "cpal",
+ "ring",
  "rubato",
  "rustomium-base",
  "rustomium-ipc",
@@ -7029,6 +7031,7 @@ dependencies = [
  "rustomium-forms",
  "rustomium-gfx",
  "rustomium-html-parser",
+ "rustomium-ipc",
  "rustomium-layout",
  "rustomium-media",
  "rustomium-net",

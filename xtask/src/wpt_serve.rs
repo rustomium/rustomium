@@ -460,6 +460,27 @@ pub(crate) struct WptView {
     raw: RefCell<HashMap<NodeId, String>>,
     /// The GL link (`cargo xtask webgl-cts`); WebGL is unavailable without.
     webgl: RefCell<Option<GlLink>>,
+    /// Capture requests (`getUserMedia()`, `enumerateDevices()`): fake
+    /// devices, granted as with `--use-fake-ui-for-media-stream`.
+    capture: RefCell<Vec<(u64, rustomium_bindings::browser::BrowserRequest)>>,
+}
+
+/// The fake capture devices of WPT runs (a capture process on a thread).
+fn capture_broker() -> &'static rustomium_media::capture::broker::CaptureBroker {
+    use rustomium_ipc::ProcessLauncher;
+    static B: std::sync::OnceLock<rustomium_media::capture::broker::CaptureBroker> =
+        std::sync::OnceLock::new();
+    B.get_or_init(|| {
+        rustomium_media::capture::broker::CaptureBroker::new(
+            std::sync::Arc::new(|| {
+                rustomium_ipc::ThreadLauncher::default().launch(
+                    rustomium_ipc::ProcessKind::Utility,
+                    rustomium_media::capture::capture_process_main,
+                )
+            }),
+            true,
+        )
+    })
 }
 
 impl WptView {
@@ -485,7 +506,64 @@ impl WptView {
             intercepted: std::sync::Arc::default(),
             pending: std::cell::Cell::new(0),
             webgl: RefCell::default(),
+            capture: RefCell::default(),
         }
+    }
+
+    /// Answers capture requests (fake devices, auto-granted): returns
+    /// whether any was answered.
+    fn pump_capture(&self, page: &mut Page) -> bool {
+        use rustomium_bindings::browser::{BrowserReply, BrowserRequest};
+        use rustomium_media::capture::request::{open_tracks, page_devices};
+        let requests = std::mem::take(&mut *self.capture.borrow_mut());
+        let any = !requests.is_empty();
+        const SALT: &[u8] = b"wpt";
+        for (id, r) in requests {
+            let reply = match r {
+                BrowserRequest::Media { origin, request } => {
+                    let b = capture_broker();
+                    BrowserReply::Media(
+                        open_tracks(
+                            b,
+                            &request,
+                            SALT,
+                            &origin,
+                            std::time::Duration::from_secs(5),
+                        )
+                        .map(|opened| {
+                            opened
+                                .into_iter()
+                                .map(|t| {
+                                    // No media process here: the
+                                    // session is not needed beyond
+                                    // its settings.
+                                    b.close(t.session.session);
+                                    t.track
+                                })
+                                .collect()
+                        }),
+                    )
+                }
+                BrowserRequest::Devices { origin } => {
+                    let list = capture_broker().devices(std::time::Duration::from_secs(5));
+                    let mut out = page_devices(&list, SALT, &origin, true, true);
+                    out.push(rustomium_media::capture::request::PageDevice {
+                        kind: "audiooutput".into(),
+                        device_id: "default".into(),
+                        group_id: rustomium_media::capture::device_id_for(
+                            SALT,
+                            &origin,
+                            "group:output",
+                        ),
+                        label: "Default".into(),
+                    });
+                    BrowserReply::Devices(out)
+                }
+                _ => continue,
+            };
+            page.deliver_browser_reply(id, reply);
+        }
+        any
     }
 
     /// Gives pages WebGL through `transport`.
@@ -549,8 +627,9 @@ impl WptView {
     /// Delivers network responses and image `load` / `error` events.
     /// Returns whether anything was delivered.
     pub(crate) fn pump(&self, page: &mut Page) -> bool {
+        let captured = self.pump_capture(page);
         let requests = std::mem::take(&mut *self.net.borrow_mut());
-        let mut any = !requests.is_empty();
+        let mut any = captured || !requests.is_empty();
         let agent = page.agent().clone();
         let registry = rustomium_bindings::workers::service::ServiceWorkers::of(&agent.cluster());
         let inbox = agent.inbox.id();
@@ -1023,6 +1102,37 @@ impl ViewHost for WptView {
     /// WPT runs with the autoplay policy off (as browsers run it).
     fn autoplay_allowed(&self, _origin: &str) -> bool {
         true
+    }
+
+    /// Capture requests: fake devices, granted (as WPT runs Chrome with
+    /// `--use-fake-device-for-media-stream --use-fake-ui-for-media-stream`).
+    fn browser_request(
+        &self,
+        id: u64,
+        request: rustomium_bindings::browser::BrowserRequest,
+    ) -> bool {
+        use rustomium_bindings::browser::BrowserRequest;
+        match request {
+            BrowserRequest::Media { .. } | BrowserRequest::Devices { .. } => {
+                self.capture.borrow_mut().push((id, request));
+                true
+            }
+            BrowserRequest::StopCapture { .. } => true,
+            _ => false,
+        }
+    }
+
+    /// Camera and microphone are granted (fake UI); the rest as before.
+    fn permission_state(
+        &self,
+        _origin: &str,
+        name: &str,
+    ) -> rustomium_bindings::browser::PermissionState {
+        if name == "camera" || name == "microphone" {
+            rustomium_bindings::browser::PermissionState::Granted
+        } else {
+            rustomium_bindings::browser::PermissionState::Denied
+        }
     }
 
     /// `decodeAudioData` with the media process's decoders, in-process.

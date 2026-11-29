@@ -40,6 +40,27 @@ libraries have their own changelogs and versions.
 - **Linux native crash report**: a crash signal (SIGSEGV, SIGBUS, SIGILL, SIGFPE,
   SIGABRT) in the browser process writes the faulting address and module (e.g. a GPU
   driver) to the log, as on Windows.
+- **Camera, microphone and two-way WebRTC calls** (WebRTC v3, `docs/design-webrtc.md` §13):
+  `navigator.mediaDevices.getUserMedia()` (constraints with `exact`/`ideal`/`min`/`max`,
+  `OverconstrainedError`, Chrome's messages), `enumerateDevices()` (per-origin device ids,
+  labels only after permission), `getSupportedConstraints()`, `devicechange`, the legacy
+  `webkitGetUserMedia`; local `MediaStreamTrack`s with `stop()`, `clone()`, `enabled`,
+  `ended`, `getSettings()`, `getCapabilities()`, `getConstraints()`, `applyConstraints()`.
+  The browser asks before a site may use the camera or microphone ("Allow while visiting
+  the site", "Allow this time", "Never allow"), remembers the decision per site (Settings →
+  Site settings resets it and ends a running capture), shows a camera or microphone in the
+  tab while a page captures, and answers `navigator.permissions.query()`. Devices are opened
+  by a new capture process (cameras through Media Foundation, microphones through WASAPI);
+  frames reach the site's media process through shared memory, never the page. A camera
+  previews in `<video srcObject>`; tracks added to an `RTCPeerConnection` are encoded there
+  (Opus, VP8, VP9, H.264 through Media Foundation) and sent with RTX, key frames on PLI/FIR
+  and the transport-wide bandwidth estimate setting the bitrate; `RTCRtpSender.replaceTrack()`
+  and `setParameters()` (`active`, `maxBitrate`, `maxFramerate`, `scaleResolutionDownBy`)
+  work, `getStats()` reports `outbound-rtp`, `media-source` and `remote-inbound-rtp`.
+  After camera or microphone permission, a site's peer connections use real host
+  addresses instead of mDNS names, as Chrome does. `--use-fake-device-for-media-stream` and
+  `--use-fake-ui-for-media-stream[=deny]` (Chrome's switches) give synthetic devices and
+  answer prompts automatically for tests. No echo cancellation of our own yet.
 
 ### Changed
 

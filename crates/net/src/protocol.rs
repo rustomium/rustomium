@@ -474,6 +474,14 @@ pub enum ToNetwork {
     /// Forgets every HTTP authentication credential (clearing browsing
     /// data). Control connection only.
     ClearHttpAuth,
+    /// The origins with camera or microphone permission (WebRTC v3,
+    /// docs/design-webrtc.md §13.6): their peer connections gather host
+    /// candidates with real addresses on every interface, as Chrome does.
+    /// The whole list each time. Control connection only.
+    SetMediaAccess {
+        /// Origins (ASCII serializations).
+        origins: Vec<String>,
+    },
     /// Asks for the bytes each connection moved so far (the task manager,
     /// UI-051); answered with [`FromNetwork::Traffic`]. Control connection
     /// only.
@@ -1035,6 +1043,10 @@ impl Validate for ToNetwork {
                     "bad extra headers",
                 )
             }
+            ToNetwork::SetMediaAccess { origins } => check(
+                origins.len() <= 10_000 && origins.iter().all(|o| o.len() <= 2048),
+                "bad media access list",
+            ),
             ToNetwork::SetHttpAuth {
                 origin,
                 realm,

@@ -266,6 +266,15 @@ impl Connection {
                 }
                 return true;
             }
+            ToNetwork::SetMediaAccess { origins } => {
+                if msg.validate().is_ok() {
+                    #[cfg(feature = "webrtc")]
+                    crate::rtc::set_media_access(origins.clone());
+                    #[cfg(not(feature = "webrtc"))]
+                    let _ = origins;
+                }
+                return true;
+            }
             ToNetwork::SetHttpAuth {
                 origin,
                 realm,
@@ -714,6 +723,10 @@ impl Connection {
             },
             ToNetwork::Trace(_) => match self.lock {
                 Some(_) => Next::Violation("tracing on a renderer connection".into()),
+                None => Next::Continue,
+            },
+            ToNetwork::SetMediaAccess { .. } => match self.lock {
+                Some(_) => Next::Violation("media access on a renderer connection".into()),
                 None => Next::Continue,
             },
             ToNetwork::SetHttpAuth { .. } | ToNetwork::ClearHttpAuth => match self.lock {

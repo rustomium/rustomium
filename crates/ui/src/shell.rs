@@ -195,6 +195,12 @@ pub enum ShellCommand {
         /// The tab.
         tab: u64,
     },
+    /// The camera/microphone indicator in tab `tab` was clicked: stop the
+    /// tab's capture (WebRTC v3).
+    StopTabCapture {
+        /// The tab.
+        tab: u64,
+    },
 }
 
 /// What a tab's speaker shows (UI-002).
@@ -230,6 +236,9 @@ pub struct TabInfo {
     pub omnibox: String,
     /// The speaker indicator.
     pub audio: TabAudio,
+    /// The tab uses the camera / the microphone (WebRTC v3; a red camera
+    /// or microphone shows in the tab).
+    pub capture: (bool, bool),
     /// The page's icon (a globe without one).
     pub favicon: Option<Favicon>,
 }
@@ -280,6 +289,7 @@ impl TabInfo {
             url: url.into(),
             omnibox: url.into(),
             audio: TabAudio::None,
+            capture: (false, false),
             favicon: None,
         }
     }
@@ -463,6 +473,8 @@ struct TabNodes {
     close: WidgetId,
     /// The speaker button, when the tab has one.
     audio: Option<WidgetId>,
+    /// The capture indicator (a button: click stops the capture).
+    capture: Option<WidgetId>,
 }
 
 /// The browser window UI.
@@ -1286,6 +1298,25 @@ impl BrowserShell {
         }
     }
 
+    /// Sets a tab's capture indicator (camera, microphone); returns
+    /// whether it changed.
+    pub fn set_tab_capture(&mut self, id: u64, capture: (bool, bool)) -> bool {
+        if let Some(i) = self.tab_index(id)
+            && self.tabs[i].capture != capture
+        {
+            self.tabs[i].capture = capture;
+            self.rebuild_tabs();
+            return true;
+        }
+        false
+    }
+
+    /// A tab's capture indicator (camera, microphone).
+    pub fn tab_capture(&self, id: u64) -> (bool, bool) {
+        self.tab_index(id)
+            .map_or((false, false), |i| self.tabs[i].capture)
+    }
+
     /// A tab's speaker indicator.
     pub fn tab_audio(&self, id: u64) -> TabAudio {
         self.tab_index(id)
@@ -1639,6 +1670,15 @@ impl BrowserShell {
                             self.commands
                                 .push(ShellCommand::ToggleTabMute { tab: t.id });
                         }
+                    } else if let Some(i) = self
+                        .tab_nodes
+                        .iter()
+                        .position(|n| n.capture == Some(source))
+                    {
+                        if let Some(t) = self.tabs.get(i) {
+                            self.commands
+                                .push(ShellCommand::StopTabCapture { tab: t.id });
+                        }
                     } else if let Some(i) = self.tab_nodes.iter().position(|n| n.tab == source) {
                         self.activate_tab(i);
                     }
@@ -1945,6 +1985,23 @@ impl BrowserShell {
                     .width(Length::Flex(1.0))
                     .height(Length::Flex(1.0)),
             );
+            // The capture indicator (WebRTC v3): the camera, else the
+            // microphone, while the page captures.
+            let capture = match info.capture {
+                (true, _) => Some(Icon::Camera),
+                (false, true) => Some(Icon::Microphone),
+                (false, false) => None,
+            };
+            let capture = capture.map(|icon| {
+                self.ui.add(
+                    tab,
+                    Button {
+                        tab_stop: false,
+                        ..Button::new(icon).icon_size(16.0)
+                    },
+                    Style::fixed(20.0, 20.0),
+                )
+            });
             // The speaker (UI-002): click to mute or unmute the tab.
             let audio = match info.audio {
                 TabAudio::None => None,
@@ -1969,7 +2026,12 @@ impl BrowserShell {
                 },
                 Style::fixed(20.0, 20.0),
             );
-            self.tab_nodes.push(TabNodes { tab, close, audio });
+            self.tab_nodes.push(TabNodes {
+                tab,
+                close,
+                audio,
+                capture,
+            });
         }
         self.new_tab = self.ui.add(
             self.tabs_area,

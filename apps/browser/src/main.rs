@@ -7,6 +7,7 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod broadcast;
+mod capture;
 mod clipboard;
 mod console;
 mod crash;
@@ -363,6 +364,7 @@ fn browser_main(start: Instant, parsed: Result<Args, String>) -> ExitCode {
     if let Some(on) = args.jit {
         process::set_jit(on);
     }
+    capture::init(&std::env::args().skip(1).collect::<Vec<_>>());
     process::init(
         args.single_process,
         !args.no_sandbox,
@@ -506,6 +508,7 @@ fn browser_main(start: Instant, parsed: Result<Args, String>) -> ExitCode {
         render_path,
         devtools,
     });
+    capture::shutdown();
     profile::shutdown();
     crash::window_exit(code)
 }

@@ -55,6 +55,10 @@ pub enum Icon {
     Speaker,
     /// A speaker with a cross (the tab is muted).
     SpeakerMuted,
+    /// A video camera (the tab uses the camera; WebRTC v3).
+    Camera,
+    /// A microphone (the tab uses the microphone).
+    Microphone,
 }
 
 fn p(rect: Rect, x: f32, y: f32) -> (f32, f32) {
@@ -341,6 +345,53 @@ pub fn draw_icon(list: &mut DisplayList, icon: Icon, rect: Rect, color: Color) {
                 line(&mut path, rect, &[(17.0, 7.5), (12.5, 12.5)]);
                 list.stroke(Shape::Path(path), color, StrokeStyle::round(1.5 * s));
             }
+        }
+        Icon::Camera => {
+            // A body and a lens cone, filled in the recording red.
+            let red = Color::rgb(0xd9, 0x30, 0x25);
+            let mut body = Path::new();
+            line(
+                &mut body,
+                rect,
+                &[(2.5, 6.0), (12.5, 6.0), (12.5, 14.0), (2.5, 14.0)],
+            );
+            body.close();
+            list.fill(Shape::Path(body), red);
+            let mut lens = Path::new();
+            line(
+                &mut lens,
+                rect,
+                &[(13.5, 9.0), (17.5, 6.5), (17.5, 13.5), (13.5, 11.0)],
+            );
+            lens.close();
+            list.fill(Shape::Path(lens), red);
+            let _ = color;
+        }
+        Icon::Microphone => {
+            let red = Color::rgb(0xd9, 0x30, 0x25);
+            let mut capsule = Path::new();
+            line(
+                &mut capsule,
+                rect,
+                &[(8.0, 3.0), (12.0, 3.0), (12.0, 11.0), (8.0, 11.0)],
+            );
+            capsule.close();
+            list.fill(Shape::Path(capsule), red);
+            line(
+                &mut path,
+                rect,
+                &[
+                    (5.5, 9.0),
+                    (5.5, 11.0),
+                    (7.5, 13.5),
+                    (12.5, 13.5),
+                    (14.5, 11.0),
+                    (14.5, 9.0),
+                ],
+            );
+            line(&mut path, rect, &[(10.0, 13.5), (10.0, 17.0)]);
+            list.stroke(Shape::Path(path), red, StrokeStyle::round(1.4 * s));
+            let _ = color;
         }
         Icon::Lock => {
             line(

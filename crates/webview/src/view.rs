@@ -744,6 +744,13 @@ impl WebView {
                     PageRequest::Battery => Some(PageReply::Battery(
                         rustomium_renderer::system_info::battery(),
                     )),
+                    // No capture broker in a web view: no devices, and
+                    // getUserMedia() is denied.
+                    PageRequest::Media { .. } => Some(PageReply::Media(Err(
+                        rustomium_media::capture::request::CaptureError::denied(),
+                    ))),
+                    PageRequest::Devices { .. } => Some(PageReply::Devices(Vec::new())),
+                    PageRequest::StopCapture { .. } => None,
                 };
                 if let Some(reply) = reply
                     && id != 0

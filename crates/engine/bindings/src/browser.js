@@ -247,20 +247,26 @@
   // preludes ran (`isSecureContext` was not set yet here, so no page had
   // `navigator.mediaDevices`); the getter answers `undefined` in insecure
   // contexts instead.
-  if (G.Navigator && G.EventTarget && !('mediaDevices' in Navigator.prototype)) {
-    const notAllowed = () => Promise.reject(new DOMException('Permission denied', 'NotAllowedError'));
-    class MediaDevices extends EventTarget {
-      constructor(token) { if (token !== TOKEN) illegal(); super(); }
-      enumerateDevices() { return Promise.resolve([]); }
-      getSupportedConstraints() { return {}; }
-      getUserMedia() { return notAllowed(); }
-      getDisplayMedia() { return notAllowed(); }
+  // The API itself lives in the WebRTC prelude (webrtc.js, loaded on first
+  // use); these stubs load it, and it replaces them.
+  if (G.Navigator && !('mediaDevices' in Navigator.prototype)) {
+    const mdGetter = function () {
+      if (!G.isSecureContext) return undefined;
+      void G.RTCPeerConnection;
+      const d = Object.getOwnPropertyDescriptor(Navigator.prototype, 'mediaDevices');
+      return d && d.get && d.get !== mdGetter ? d.get.call(this) : undefined;
+    };
+    getter(Navigator.prototype, 'mediaDevices', mdGetter);
+    for (const name of ['getUserMedia', 'webkitGetUserMedia']) {
+      const stub = function (...args) {
+        void G.RTCPeerConnection;
+        const f = Navigator.prototype[name];
+        if (typeof f === 'function' && f !== stub) return f.apply(this, args);
+        return undefined;
+      };
+      Object.defineProperty(stub, 'name', { value: name });
+      Object.defineProperty(Navigator.prototype, name, { value: stub, writable: true, configurable: true, enumerable: true });
     }
-    handler(MediaDevices.prototype, 'devicechange');
-    tag(MediaDevices, 'MediaDevices');
-    global('MediaDevices', MediaDevices);
-    const devices = new MediaDevices(TOKEN);
-    getter(Navigator.prototype, 'mediaDevices', function () { return G.isSecureContext ? devices : undefined; });
   }
 
   // ------------------------------------------------------------ Notification

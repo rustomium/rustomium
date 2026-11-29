@@ -763,6 +763,15 @@ impl NetClient {
         });
     }
 
+    /// The origins with camera or microphone permission (their peer
+    /// connections expose host addresses, WebRTC v3).
+    pub fn set_media_access(&self, origins: Vec<String>) {
+        let _ = self
+            .inner
+            .sender
+            .send(ToNetwork::SetMediaAccess { origins });
+    }
+
     /// Forgets every HTTP authentication credential.
     pub fn clear_http_auth(&self) {
         let _ = self.inner.sender.send(ToNetwork::ClearHttpAuth);

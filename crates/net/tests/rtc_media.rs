@@ -140,6 +140,7 @@ fn sections() -> Vec<MediaSection> {
             )],
             extensions: exts(true),
             ssrcs: vec![(1111, None)],
+            send: None,
         },
         MediaSection {
             mid: "1".into(),
@@ -156,6 +157,7 @@ fn sections() -> Vec<MediaSection> {
             )],
             extensions: exts(false),
             ssrcs: vec![(2222, Some(2223))],
+            send: None,
         },
         MediaSection {
             mid: "2".into(),
@@ -173,6 +175,7 @@ fn sections() -> Vec<MediaSection> {
             extensions: exts(false),
             // Not announced: mapped by the mid header extension.
             ssrcs: Vec::new(),
+            send: None,
         },
     ]
 }

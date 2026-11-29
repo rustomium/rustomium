@@ -77,6 +77,10 @@ struct MediaProcess {
     idle_since: Instant,
     /// `decodeAudioData` files being received: (player, request) → bytes.
     decodes: HashMap<(PlayerKey, u64), Vec<u8>>,
+    /// The capture sources granted to the renderer (WebRTC v3).
+    hub: Arc<crate::capture::hub::Hub>,
+    /// The renderer's senders (encoders, WebRTC v3).
+    senders: crate::live::send::Senders,
 }
 
 /// What handling a message decided.
@@ -125,6 +129,7 @@ impl MediaProcess {
                     let video_control = self.control.clone();
                     let handle = PlayerHandle::start(
                         self.net.clone(),
+                        Some(self.hub.clone()),
                         Arc::new(move |load, event| {
                             if let Some(s) =
                                 out.lock().unwrap_or_else(PoisonError::into_inner).as_ref()
@@ -171,6 +176,19 @@ impl MediaProcess {
                     player.handle.video_ring(writer);
                 }
             }
+            ToMedia::CaptureSource {
+                source,
+                ring,
+                layout,
+            } => {
+                if let Ok(shm) = SharedMemory::claim(ring) {
+                    self.hub.add(source, shm, layout);
+                }
+            }
+            ToMedia::CaptureEnded { source } => {
+                self.hub.remove(source);
+                self.idle_since = Instant::now();
+            }
             ToMedia::ProbeDecoders => {
                 let _ = self.control.send(FromMedia::Decoders(probe_decoders()));
             }
@@ -185,11 +203,16 @@ impl MediaProcess {
     }
 
     fn renderer(&mut self, msg: RendererToMedia) {
-        let key = msg.key();
         if let Err(e) = msg.validate() {
             self.violation(format!("invalid media command: {}", e.reason()));
             return;
         }
+        // Senders are named by the renderer, not by player keys.
+        let msg = match self.senders.command(msg, self.net.as_ref(), &self.hub) {
+            Some(m) => m,
+            None => return,
+        };
+        let key = msg.key();
         if !self.players.contains_key(&key) {
             // Keys are capabilities: the browser never created this one for
             // the renderer.
@@ -287,6 +310,8 @@ impl MediaProcess {
 
     fn idle_expired(&self) -> bool {
         self.players.is_empty()
+            && self.hub.is_empty()
+            && self.senders.is_empty()
             && self
                 .idle_exit
                 .is_some_and(|d| self.idle_since.elapsed() >= d)
@@ -337,11 +362,13 @@ pub fn media_process_main(endpoint: Endpoint<FromMedia, ToMedia>) {
         idle_exit: None,
         idle_since: Instant::now(),
         decodes: HashMap::new(),
+        hub: Arc::default(),
+        senders: crate::live::send::Senders::default(),
     };
     let mut generation = 0;
     loop {
         // With players there is nothing to time: block until a message.
-        let input = if process.players.is_empty() {
+        let input = if process.players.is_empty() && process.hub.is_empty() {
             match rx.recv_timeout(TICK) {
                 Ok(input) => input,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -387,6 +414,8 @@ pub fn media_process_main(endpoint: Endpoint<FromMedia, ToMedia>) {
         }
     }
     process.players.clear();
+    process.senders.clear();
+    process.hub.clear();
     *process.out.lock().unwrap_or_else(PoisonError::into_inner) = None;
     drop(process.net.take());
 }

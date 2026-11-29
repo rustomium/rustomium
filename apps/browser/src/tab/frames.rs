@@ -65,6 +65,8 @@ pub(crate) struct ChildFrame {
     /// The URL of its current (or loading) document.
     pub(crate) url: String,
     sandbox: Option<String>,
+    /// The iframe's `allow` attribute (permissions policy).
+    pub(crate) allow: Option<String>,
     next_nav: u64,
     /// Its newest picture.
     last: Option<Arc<Frame>>,
@@ -197,6 +199,72 @@ impl Tab {
         }
     }
 
+    /// `getUserMedia()` of an out-of-process frame (WebRTC v3): allowed
+    /// when the iframe's `allow` attribute delegates the permission to
+    /// the frame's committed origin and the **top-level** origin holds it
+    /// (permission delegation, as Chrome); no prompt is shown for frames
+    /// yet (a top-level page must have been granted it). The devices open
+    /// for the frame's renderer; the answer arrives through the capture
+    /// poll. Returns an immediate answer.
+    fn frame_media(
+        &mut self,
+        sender: u64,
+        window: u64,
+        id: u64,
+        origin: &str,
+        request: &rustomium_media::capture::request::CaptureRequest,
+    ) -> Option<rustomium_renderer::protocol::PageReply> {
+        use rustomium_media::capture::request::CaptureError;
+        use rustomium_renderer::protocol::PageReply;
+        let denied = Some(PageReply::Media(Err(CaptureError::denied())));
+        let f = self.frames.iter().find(|f| f.node.window == window)?;
+        let top = origin_of(&self.url);
+        let names = crate::capture::permissions_of(request);
+        let delegated = f.node.origin == origin
+            && names.iter().all(|n| {
+                rustomium_bindings::browser::allow_delegates(f.allow.as_deref(), n, origin)
+            });
+        let granted = crate::capture::fake_ui() == Some(true)
+            || (crate::capture::fake_ui().is_none()
+                && names.iter().all(|n| crate::capture::granted(&top, n)));
+        if !delegated || !granted {
+            return denied;
+        }
+        let r = self.renderer_by_id(sender)?;
+        let waker = self.waker.clone()?;
+        if !crate::media::ensure_host(r, &self.net, self.id) {
+            return denied;
+        }
+        crate::capture::open(
+            self.id,
+            sender,
+            id,
+            origin.to_owned(),
+            request.clone(),
+            waker,
+        );
+        None
+    }
+
+    /// Sends `reply` to the renderer `renderer` of this tab (its main one
+    /// or a frame's); `false` if the tab has no such renderer.
+    pub(crate) fn reply_to_renderer(
+        &mut self,
+        renderer: u64,
+        id: u64,
+        reply: rustomium_renderer::protocol::PageReply,
+    ) -> bool {
+        if self.main_id() == Some(renderer) {
+            self.page_reply(id, reply);
+            return true;
+        }
+        if self.renderer_by_id(renderer).is_none() {
+            return false;
+        }
+        self.send_to(renderer, ToRenderer::PageReply { id, reply });
+        true
+    }
+
     /// A renderer asks for an out-of-process frame. `Err`: it lied.
     fn create_frame(
         &mut self,
@@ -206,6 +274,7 @@ impl Tab {
         url: String,
         name: String,
         sandbox: Option<String>,
+        allow: Option<String>,
     ) -> Result<(), String> {
         if tracing() {
             eprintln!(
@@ -261,6 +330,7 @@ impl Tab {
             lock: lock.clone(),
             url: url.clone(),
             sandbox,
+            allow,
             next_nav: 1,
             last: None,
             scroll: (0.0, 0.0),
@@ -347,6 +417,7 @@ impl Tab {
             top,
             name: f.node.name.clone(),
             sandbox: f.sandbox.clone(),
+            allow: f.allow.clone(),
             top_origin,
             referrer,
         }));
@@ -661,7 +732,8 @@ impl Tab {
                 url,
                 name,
                 sandbox,
-            } => self.create_frame(sender, frame, parent, url, name, sandbox)?,
+                allow,
+            } => self.create_frame(sender, frame, parent, url, name, sandbox, allow)?,
             FromRenderer::NavigateWindow {
                 target,
                 url,
@@ -945,6 +1017,16 @@ impl Tab {
             // policy-controlled in Chrome.
             FromRenderer::PageRequest { id, request, .. } => {
                 use rustomium_renderer::protocol::PageRequest as R;
+                if let R::Media { origin, request } = &request {
+                    if let Some(reply) = self.frame_media(sender, window, id, origin, request) {
+                        self.send_to(sender, ToRenderer::PageReply { id, reply });
+                    }
+                    return;
+                }
+                if let R::StopCapture { source } = &request {
+                    crate::capture::stop(sender, *source);
+                    return;
+                }
                 let reply = match request {
                     R::ChooseFiles { .. } => Some(PageReply::Files(Vec::new())),
                     R::Permission { .. } => Some(PageReply::Permission("denied".into())),
@@ -953,6 +1035,13 @@ impl Tab {
                     R::Battery => Some(PageReply::Battery(
                         rustomium_renderer::system_info::battery(),
                     )),
+                    // Capture in cross-site frames needs `allow` delegation
+                    // (not yet: docs/design-webrtc.md §13.3).
+                    R::Media { .. } => Some(PageReply::Media(Err(
+                        rustomium_media::capture::request::CaptureError::denied(),
+                    ))),
+                    R::Devices { .. } => Some(PageReply::Devices(Vec::new())),
+                    R::StopCapture { .. } => None,
                     _ => Some(PageReply::Done),
                 };
                 if let (Some(reply), true) = (reply, id != 0) {

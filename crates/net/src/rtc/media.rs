@@ -60,6 +60,24 @@ pub(crate) enum PeerInput {
         key: SubKey,
         stats: Box<DecodeStats>,
     },
+    /// A publisher for sending section `mid` (v3).
+    Publish {
+        key: SubKey,
+        sender: Sender<FromNetwork>,
+        mid: String,
+    },
+    /// A publisher's encoded frame.
+    OutFrame {
+        key: SubKey,
+        frame: Box<crate::rtc_protocol::OutFrame>,
+    },
+    /// A publisher's counters.
+    Encode {
+        key: SubKey,
+        stats: Box<crate::rtc_protocol::EncodeStats>,
+    },
+    /// The publisher is gone.
+    Unpublish { key: SubKey },
 }
 
 /// A registered token.
@@ -68,6 +86,8 @@ struct TrackRef {
     peer: mpsc::UnboundedSender<PeerInput>,
     mid: String,
     kind: MediaKind,
+    /// A sending section's token (publish), else a receiving one's.
+    send: bool,
 }
 
 static TRACKS: LazyLock<Mutex<HashMap<TrackToken, TrackRef>>> = LazyLock::new(Default::default);
@@ -77,10 +97,44 @@ static TRACKS: LazyLock<Mutex<HashMap<TrackToken, TrackRef>>> = LazyLock::new(De
 pub(crate) fn find_track(
     token: &TrackToken,
     lock: Option<&SiteLock>,
+    send: bool,
 ) -> Option<(mpsc::UnboundedSender<PeerInput>, String, MediaKind)> {
     let tracks = TRACKS.lock().unwrap_or_else(PoisonError::into_inner);
     let t = tracks.get(token)?;
-    (t.lock.as_ref() == lock).then(|| (t.peer.clone(), t.mid.clone(), t.kind))
+    (t.lock.as_ref() == lock && t.send == send).then(|| (t.peer.clone(), t.mid.clone(), t.kind))
+}
+
+/// Registers a token for section `mid` of the peer `peer`.
+pub(crate) fn register_token(
+    lock: Option<SiteLock>,
+    peer: mpsc::UnboundedSender<PeerInput>,
+    mid: &str,
+    kind: MediaKind,
+    send: bool,
+) -> TrackToken {
+    let token = new_token();
+    TRACKS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(
+            token,
+            TrackRef {
+                lock,
+                peer,
+                mid: mid.to_owned(),
+                kind,
+                send,
+            },
+        );
+    token
+}
+
+/// Forgets tokens (their peer connection is gone).
+pub(crate) fn drop_tokens(tokens: &[TrackToken]) {
+    let mut tracks = TRACKS.lock().unwrap_or_else(PoisonError::into_inner);
+    for t in tokens {
+        tracks.remove(t);
+    }
 }
 
 fn new_token() -> TrackToken {
@@ -237,11 +291,7 @@ pub(crate) struct Receive {
 
 impl Drop for Receive {
     fn drop(&mut self) {
-        let mut tracks = TRACKS.lock().unwrap_or_else(PoisonError::into_inner);
-        for t in &self.tokens {
-            tracks.remove(t);
-        }
-        drop(tracks);
+        drop_tokens(&self.tokens);
         for s in self.sections.values() {
             for sub in &s.subscribers {
                 let _ = sub.sender.send(FromNetwork::Rtc {
@@ -301,7 +351,7 @@ impl Receive {
         }
         let mut out = Vec::new();
         for s in sections {
-            if !s.receive {
+            if !s.receive && s.send.is_none() {
                 continue;
             }
             let mid: str0m::media::Mid = s.mid.as_str().into();
@@ -316,6 +366,9 @@ impl Receive {
                 );
             }
             api.set_remote_pts(mid, s.codecs.iter().map(|c| c.pt.into()).collect());
+            if !s.receive {
+                continue;
+            }
             for (ssrc, rtx) in &s.ssrcs {
                 api.expect_stream_rx((*ssrc).into(), rtx.map(Into::into), mid, None);
             }
@@ -333,19 +386,7 @@ impl Receive {
                 sec.codecs = codecs;
                 continue;
             }
-            let token = new_token();
-            TRACKS
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(
-                    token,
-                    TrackRef {
-                        lock: self.lock.clone(),
-                        peer: self.me.clone(),
-                        mid: s.mid.clone(),
-                        kind: s.kind,
-                    },
-                );
+            let token = register_token(self.lock.clone(), self.me.clone(), &s.mid, s.kind, false);
             self.tokens.push(token);
             self.sections.insert(
                 s.mid.clone(),

@@ -316,6 +316,7 @@ fn crashed_and_lying_frames_end_alone() {
         url: "http://example.test/".into(),
         name: String::new(),
         sandbox: None,
+        allow: None,
     };
     assert!(tab.frame_request(child, forged, &mut out).is_err());
     let foreign_parent = FromRenderer::CreateRemoteFrame {
@@ -324,6 +325,7 @@ fn crashed_and_lying_frames_end_alone() {
         url: "http://example.test/".into(),
         name: String::new(),
         sandbox: None,
+        allow: None,
     };
     assert!(tab.frame_request(child, foreign_parent, &mut out).is_err());
     // Messages it may send pass.

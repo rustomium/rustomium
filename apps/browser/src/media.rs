@@ -156,6 +156,95 @@ fn with_hosts<R>(f: impl FnOnce(&mut HashMap<u64, MediaHost>) -> R) -> R {
     f(guard.get_or_insert_with(HashMap::new))
 }
 
+/// The media host of `renderer` (made on first use).
+fn host_for<'a>(
+    hosts: &'a mut HashMap<u64, MediaHost>,
+    renderer: &RendererHandle,
+    net: &NetClient,
+    tab: u64,
+    lock: rustomium_net::SiteLock,
+) -> &'a mut MediaHost {
+    match hosts.entry(renderer.id()) {
+        Entry::Occupied(e) => e.into_mut(),
+        Entry::Vacant(v) => {
+            let sender = Mutex::new(renderer.sender());
+            let terminator = renderer.terminator();
+            let id = renderer.id();
+            let players = renderer.video_players();
+            let port = RendererPort {
+                transferer: renderer.transferer().clone(),
+                deliver: Box::new(move |reply| {
+                    // The compositor learns about players before the
+                    // renderer can name them in a display list.
+                    match &reply {
+                        MediaReply::PlayerCreated { key, .. } => {
+                            crate::video::player_created(id, key.0);
+                            players.allow(key.0);
+                        }
+                        MediaReply::ProcessGone { .. } => crate::video::media_gone(id),
+                        _ => {}
+                    }
+                    let _ = sender
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .send(ToRenderer::Media(reply));
+                }),
+                terminate: Box::new(move |reason| {
+                    eprintln!("rustomium: terminating a renderer: {reason}");
+                    terminator.terminate();
+                }),
+            };
+            v.insert(MediaHost::new(
+                HostConfig {
+                    lock,
+                    group: tab,
+                    idle_exit: IDLE_EXIT,
+                },
+                Arc::new(crate::process::launch_media),
+                Some(net.clone()),
+                port,
+                Some(Arc::new(audio)),
+            ))
+        }
+    }
+}
+
+/// Makes sure `renderer` (of tab `tab`) has a media host, for capture
+/// sources (WebRTC v3); `false` for a renderer without a site lock.
+pub(crate) fn ensure_host(renderer: &RendererHandle, net: &NetClient, tab: u64) -> bool {
+    let Some(lock) = renderer.site_lock().cloned() else {
+        return false;
+    };
+    with_hosts(|hosts| {
+        host_for(hosts, renderer, net, tab, lock);
+    });
+    true
+}
+
+/// Hands a capture source to renderer `renderer`'s media process.
+pub(crate) fn add_capture_source(
+    renderer: u64,
+    source: u64,
+    ring: rustomium_ipc::os::SharedMemory,
+    layout: rustomium_media::capture::SourceRing,
+) -> Result<(), String> {
+    with_hosts(|hosts| {
+        hosts
+            .get(&renderer)
+            .ok_or_else(|| "the renderer has no media host".to_owned())?
+            .add_capture_source(source, ring, layout)
+    })
+}
+
+/// A capture source of renderer `renderer` ended.
+pub(crate) fn remove_capture_source(renderer: u64, source: u64) {
+    with_hosts(|hosts| {
+        if let Some(h) = hosts.get(&renderer) {
+            h.remove_capture_source(source);
+        }
+    });
+}
+
 /// A media request from `renderer`, the renderer of tab `tab`. An error
 /// is a violation: the caller terminates the renderer.
 pub(crate) fn from_renderer(
@@ -185,49 +274,7 @@ pub(crate) fn from_renderer(
         return Err("media request from a renderer without media".into());
     };
     with_hosts(|hosts| {
-        let host = match hosts.entry(renderer.id()) {
-            Entry::Occupied(e) => e.into_mut(),
-            Entry::Vacant(v) => {
-                let sender = Mutex::new(renderer.sender());
-                let terminator = renderer.terminator();
-                let id = renderer.id();
-                let players = renderer.video_players();
-                let port = RendererPort {
-                    transferer: renderer.transferer().clone(),
-                    deliver: Box::new(move |reply| {
-                        // The compositor learns about players before the
-                        // renderer can name them in a display list.
-                        match &reply {
-                            MediaReply::PlayerCreated { key, .. } => {
-                                crate::video::player_created(id, key.0);
-                                players.allow(key.0);
-                            }
-                            MediaReply::ProcessGone { .. } => crate::video::media_gone(id),
-                            _ => {}
-                        }
-                        let _ = sender
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .send(ToRenderer::Media(reply));
-                    }),
-                    terminate: Box::new(move |reason| {
-                        eprintln!("rustomium: terminating a renderer: {reason}");
-                        terminator.terminate();
-                    }),
-                };
-                v.insert(MediaHost::new(
-                    HostConfig {
-                        lock,
-                        group: tab,
-                        idle_exit: IDLE_EXIT,
-                    },
-                    Arc::new(crate::process::launch_media),
-                    Some(net.clone()),
-                    port,
-                    Some(Arc::new(audio)),
-                ))
-            }
-        };
+        let host = host_for(hosts, renderer, net, tab, lock);
         let destroyed = match &request {
             MediaRequest::DestroyPlayer { key } => Some(key.0),
             MediaRequest::CreatePlayer { .. }
@@ -275,6 +322,7 @@ pub(crate) fn terminate_media(pid: u32) -> bool {
 
 /// The renderer `id` is gone: its media process ends too.
 pub(crate) fn renderer_gone(id: u64) {
+    crate::capture::renderer_gone(id);
     crate::video::renderer_gone(id);
     let host = with_hosts(|hosts| hosts.remove(&id));
     if let Some(host) = host {
