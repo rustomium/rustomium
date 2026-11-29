@@ -3,7 +3,8 @@
 //! safe APIs, so that every other media crate can stay
 //! `#![forbid(unsafe_code)]`.
 //!
-//! - [`opus`]: the bundled libopus decoder (milestone M1).
+//! - [`opus`]: the bundled libopus decoder (milestone M1); [`opus_enc`]: its
+//!   encoder (WebRTC v3).
 //! - [`vpx`] (libvpx: VP8, VP9) and [`av1`] (rav1d): the bundled video
 //!   decoders (milestone M2), producing [`video::Picture`]s.
 //! - The OS decoder probe: on Windows it starts Media Foundation and
@@ -29,10 +30,14 @@ mod ffmpeg;
 mod mf;
 #[cfg(windows)]
 mod mf_dec;
+#[cfg(windows)]
+mod mf_enc;
 pub mod opus;
+pub mod opus_enc;
 pub mod os;
 pub mod video;
 pub mod vpx;
+pub mod vpx_enc;
 
 use std::fmt;
 

@@ -76,13 +76,16 @@ CONFIG_LIST = (["dependency_tracking", "external_build", "install_docs",
                   "always_adjust_bpm", "bitstream_debug", "mismatch_debug"]
                + EXPERIMENT_LIST)
 
-# What `configure --disable-encoders --enable-vp9-highbitdepth
+# What `configure --enable-realtime-only --enable-vp9-highbitdepth
 # --size-limit=8192x8192 --disable-postproc --disable-vp9-postproc` enables
 # (common to every target).
 CONFIG_ON = {"dependency_tracking", "pic", "multithread", "vp8_decoder",
              "vp9_decoder", "vp8", "vp9", "decoders", "spatial_resampling",
              "static", "os_support", "temporal_denoising", "vp9_highbitdepth",
-             "size_limit"}
+             "size_limit",
+             # WebRTC v3: the real-time VP8 and VP9 encoders (`configure
+             # --enable-realtime-only`, as Chromium builds them).
+             "vp8_encoder", "vp9_encoder", "encoders", "realtime_only"}
 
 # These depend on the target OS rather than the CPU; the headers choose at
 # compile time. HAVE_PTHREAD_SETNAME_NP is tested with #ifdef upstream, so it
@@ -367,8 +370,10 @@ def sources(src, cfg):
     add("vpx_util/", "vpx_util/vpx_util.mk", "UTIL_SRCS")
     mk.run(os.path.join(src, "vp8/vp8_common.mk"))
     add("vp8/", "vp8/vp8dx.mk", "VP8_DX_SRCS")
+    add("vp8/", "vp8/vp8cx.mk", "VP8_CX_SRCS")
     mk.run(os.path.join(src, "vp9/vp9_common.mk"))
     add("vp9/", "vp9/vp9dx.mk", "VP9_DX_SRCS")
+    add("vp9/", "vp9/vp9cx.mk", "VP9_CX_SRCS")
 
     out = []
     seen = set()

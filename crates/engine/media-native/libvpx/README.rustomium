@@ -1,5 +1,5 @@
-libvpx 1.17.0, VP8 and VP9 decoder sources only
-================================================
+libvpx 1.17.0, VP8 and VP9 decoder and real-time encoder sources
+=================================================================
 
 Source: https://github.com/webmproject/libvpx/archive/refs/tags/v1.17.0.tar.gz
 SHA-256: 1020f184046187baa2985dbde38e0691f49c44088bca7a1842b0236c6081dc0a
@@ -8,12 +8,12 @@ PATENTS. Authors: AUTHORS. third_party/x86inc/x86inc.asm (x264's assembly
 macros, as modified by libvpx, see third_party/x86inc/README.libvpx) is ISC
 (third_party/x86inc/LICENSE).
 
-What is here: 272 files (111 .c, 129 .h, 27 .asm, the licence files),
-2.8 MB, every one byte-identical to the same path in the tarball: the C and
-assembly files the VP8 and VP9 decoders need on x86_64 (SSE2...AVX2
+What is here: 482 files, 7.5 MB, every one byte-identical to the same path
+in the tarball: the C and assembly files the VP8 and VP9 decoders and (since
+WebRTC v3) the real-time VP8 and VP9 encoders need on x86_64 (SSE2...AVX2
 intrinsics and nasm assembly) and in portable C, and every header they
-include, transitively. Nothing is modified. Not included: the encoders,
-other CPUs' SIMD code (arm, mips, ppc, loongarch), AVX-512, post-processing,
+include, transitively. Nothing is modified. Not included: two-pass and
+"good quality" encoding (CONFIG_REALTIME_ONLY), other CPUs' SIMD code (arm, mips, ppc, loongarch), AVX-512, post-processing,
 tests, tools, examples and the build system (configure, *.mk, rtcd.pl;
 see below).
 
@@ -26,8 +26,9 @@ plus nasm) with a checked-in configuration in ../libvpx-config/:
   `nasm` on PATH) and the `no-asm` feature is off.
 - generic/: portable C, everything else (other CPUs, no nasm, `no-asm`).
 
-Both are decoder only (CONFIG_VP8_DECODER=1, CONFIG_VP9_DECODER=1, encoders
-off), with CONFIG_VP9_HIGHBITDEPTH=1 (VP9 profile 2/3, 10/12-bit),
+Both have the VP8/VP9 decoders and encoders (CONFIG_VP8_DECODER,
+CONFIG_VP9_DECODER, CONFIG_VP8_ENCODER, CONFIG_VP9_ENCODER,
+CONFIG_REALTIME_ONLY as Chromium builds them), with CONFIG_VP9_HIGHBITDEPTH=1 (VP9 profile 2/3, 10/12-bit),
 CONFIG_MULTITHREAD=1 (pthreads, or libvpx's Win32 shim in
 vpx_util/vpx_pthread.h on Windows), post-processing off, and
 CONFIG_SIZE_LIMIT with DECODE_WIDTH_LIMIT/DECODE_HEIGHT_LIMIT 8192 (bounds

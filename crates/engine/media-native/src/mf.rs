@@ -328,6 +328,45 @@ pub(crate) fn enumerate(
     Ok(out)
 }
 
+/// Lists the transforms of `category` that produce `output` (any input;
+/// encoders, WebRTC v3).
+pub(crate) fn enumerate_output(
+    lib: &Mfplat,
+    category: GUID,
+    output: &MFT_REGISTER_TYPE_INFO,
+    flags: MFT_ENUM_FLAG,
+) -> Result<Vec<IMFActivate>, ProbeError> {
+    let mut array: *mut Option<IMFActivate> = std::ptr::null_mut();
+    let mut count = 0u32;
+    // SAFETY: resolved `MFTEnumEx`; a null input type means "any"; valid
+    // pointers to the output type and the out-parameters.
+    let hr = unsafe {
+        (lib.enum_ex)(
+            category,
+            flags,
+            std::ptr::null(),
+            output,
+            &mut array,
+            &mut count,
+        )
+    };
+    if hr.is_err() {
+        return Err(err(ProbeStage::Enumerate, hr.0));
+    }
+    let mut out = Vec::new();
+    if !array.is_null() {
+        for i in 0..count as usize {
+            // SAFETY: as in `enumerate`.
+            if let Some(activate) = unsafe { array.add(i).read() } {
+                out.push(activate);
+            }
+        }
+        // SAFETY: as in `enumerate`.
+        unsafe { CoTaskMemFree(Some(array as *const c_void)) };
+    }
+    Ok(out)
+}
+
 pub(crate) fn friendly_name(activate: &IMFActivate) -> String {
     let mut name = PWSTR::null();
     let mut len = 0u32;

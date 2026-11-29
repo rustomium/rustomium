@@ -47,7 +47,7 @@ const MAX_OUTPUTS_PER_CALL: usize = 64;
 /// 8 channels × f32, twice: HE-AAC doubles the frames).
 const AUDIO_OUTPUT_BYTES: u32 = 2 * 2048 * 8 * 4;
 
-fn hr_text(context: &str, e: &windows::core::Error) -> String {
+pub(crate) fn hr_text(context: &str, e: &windows::core::Error) -> String {
     format!("{context} failed ({:#010x})", e.code().0 as u32)
 }
 
@@ -56,7 +56,7 @@ fn probe_text(e: ProbeError) -> String {
 }
 
 /// Copies `data` into a new sample with time `pts_us`.
-fn input_sample(
+pub(crate) fn input_sample(
     lib: &Mfplat,
     data: &[u8],
     pts_us: i64,
@@ -96,7 +96,7 @@ fn input_sample(
 }
 
 /// One locked output buffer's bytes, copied out.
-fn sample_bytes(sample: &IMFSample) -> windows::core::Result<(Vec<u8>, Option<usize>)> {
+pub(crate) fn sample_bytes(sample: &IMFSample) -> windows::core::Result<(Vec<u8>, Option<usize>)> {
     // SAFETY: a live sample returned by the transform.
     let buffer = unsafe { sample.ConvertToContiguousBuffer() }?;
     if let Ok(b2) = buffer.cast::<IMF2DBuffer>() {
@@ -140,22 +140,22 @@ fn sample_bytes(sample: &IMFSample) -> windows::core::Result<(Vec<u8>, Option<us
 }
 
 /// What `ProcessOutput` produced.
-enum Output {
+pub(crate) enum Output {
     Sample(IMFSample),
     NeedInput,
     StreamChange,
 }
 
-/// A synchronous decoder transform.
-struct Transform {
-    lib: &'static Mfplat,
+/// A synchronous decoder (or encoder) transform.
+pub(crate) struct Transform {
+    pub(crate) lib: &'static Mfplat,
     transform: IMFTransform,
     /// The transform allocates its output samples.
     provides: bool,
     /// Bytes of an output sample (when we allocate it).
     out_size: u32,
     /// The decoder's name.
-    name: String,
+    pub(crate) name: String,
 }
 
 impl Transform {
@@ -205,6 +205,35 @@ impl Transform {
         Err(last)
     }
 
+    /// Wraps an activated transform (the encoders set their own types).
+    pub(crate) fn wrap(lib: &'static Mfplat, transform: IMFTransform, name: String) -> Transform {
+        Transform {
+            lib,
+            transform,
+            provides: false,
+            out_size: 0,
+            name,
+        }
+    }
+
+    /// The COM object.
+    pub(crate) fn raw(&self) -> &IMFTransform {
+        &self.transform
+    }
+
+    /// Reads the output stream's allocation needs (after the types are set).
+    pub(crate) fn read_output_info(&mut self) -> Result<(), String> {
+        // SAFETY: stream 0 of a live transform.
+        let info = unsafe { self.transform.GetOutputStreamInfo(0) }
+            .map_err(|e| hr_text("GetOutputStreamInfo", &e))?;
+        self.provides = info.dwFlags
+            & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0)
+                as u32
+            != 0;
+        self.out_size = info.cbSize;
+        Ok(())
+    }
+
     /// Picks the first available output type `accept` takes (in the
     /// transform's order of preference, then ours), sets it and reads the
     /// output stream's allocation needs.
@@ -241,19 +270,19 @@ impl Transform {
         Ok(t)
     }
 
-    fn message(&self, m: windows::Win32::Media::MediaFoundation::MFT_MESSAGE_TYPE) {
+    pub(crate) fn message(&self, m: windows::Win32::Media::MediaFoundation::MFT_MESSAGE_TYPE) {
         // SAFETY: a live transform; these messages take no parameter.
         let _ = unsafe { self.transform.ProcessMessage(m, 0) };
     }
 
-    fn start(&self) {
+    pub(crate) fn start(&self) {
         self.message(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING);
         self.message(MFT_MESSAGE_NOTIFY_START_OF_STREAM);
     }
 
     /// Gives the transform one sample: `Ok(false)` if it does not accept
     /// input now (outputs must be taken first).
-    fn input(&self, sample: &IMFSample) -> Result<bool, String> {
+    pub(crate) fn input(&self, sample: &IMFSample) -> Result<bool, String> {
         // SAFETY: stream 0 of a live transform, a live sample (the
         // transform takes its own reference).
         match unsafe { self.transform.ProcessInput(0, sample, 0) } {
@@ -264,7 +293,7 @@ impl Transform {
     }
 
     /// Takes one output.
-    fn output(&self, min_size: u32) -> Result<Output, String> {
+    pub(crate) fn output(&self, min_size: u32) -> Result<Output, String> {
         let mine = if self.provides {
             None
         } else {

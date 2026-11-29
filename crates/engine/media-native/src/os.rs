@@ -214,3 +214,150 @@ impl OsAudioDecoder {
         self.inner.flush();
     }
 }
+
+/// An OS H.264 encoder (WebRTC v3): Media Foundation's encoder transform
+/// on Windows (Constrained Baseline, low latency, CBR, Annex B output);
+/// not available elsewhere.
+pub struct OsH264Encoder {
+    #[cfg(windows)]
+    inner: crate::mf_enc::H264Encoder,
+}
+
+impl fmt::Debug for OsH264Encoder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OsH264Encoder")
+            .field("name", &self.name())
+            .finish()
+    }
+}
+
+impl OsH264Encoder {
+    /// An encoder for `width`×`height` (even) pictures at `bitrate` bit/s
+    /// and about `fps` frames per second.
+    pub fn new(
+        width: u32,
+        height: u32,
+        bitrate: u32,
+        fps: u32,
+    ) -> Result<OsH264Encoder, VideoError> {
+        #[cfg(windows)]
+        {
+            let inner = crate::mf_enc::H264Encoder::new(width, height, bitrate, fps)
+                .map_err(VideoError::Encode)?;
+            Ok(OsH264Encoder { inner })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (width, height, bitrate, fps);
+            Err(VideoError::new("no OS H.264 encoder on this platform"))
+        }
+    }
+
+    /// The encoder's name as the OS reports it.
+    pub fn name(&self) -> &str {
+        #[cfg(windows)]
+        {
+            self.inner.name()
+        }
+        #[cfg(not(windows))]
+        {
+            ""
+        }
+    }
+
+    /// The picture size it encodes.
+    pub fn size(&self) -> (u32, u32) {
+        #[cfg(windows)]
+        {
+            self.inner.size()
+        }
+        #[cfg(not(windows))]
+        {
+            (0, 0)
+        }
+    }
+
+    /// Changes the target bitrate (bit/s).
+    pub fn set_bitrate(&mut self, bitrate: u32) {
+        #[cfg(windows)]
+        self.inner.set_bitrate(bitrate);
+        #[cfg(not(windows))]
+        let _ = bitrate;
+    }
+
+    /// Encodes one picture (time and duration in µs; `keyframe` forces an
+    /// IDR picture). Returns the access units produced (Annex B).
+    pub fn encode(
+        &mut self,
+        picture: &crate::vpx_enc::I420<'_>,
+        pts_us: i64,
+        duration_us: i64,
+        keyframe: bool,
+    ) -> Result<Vec<crate::vpx_enc::EncodedVideo>, VideoError> {
+        #[cfg(windows)]
+        {
+            self.inner.encode(picture, pts_us, duration_us, keyframe)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (picture, pts_us, duration_us, keyframe);
+            Err(VideoError::new("no OS H.264 encoder on this platform"))
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod encoder_tests {
+    use super::*;
+    use crate::vpx_enc::I420;
+    use crate::vpx_enc::testpic::{picture, psnr};
+
+    #[test]
+    fn h264_round_trip_through_media_foundation() {
+        let (w, h) = (320u32, 240u32);
+        let mut enc = match OsH264Encoder::new(w, h, 1_000_000, 30) {
+            Ok(e) => e,
+            Err(e) => {
+                eprintln!("skipped: {e}");
+                return;
+            }
+        };
+        let mut dec = OsVideoDecoder::new(OsCodec::H264, w, h).unwrap();
+        let (wu, hu) = (w as usize, h as usize);
+        let (cw, ch) = (wu / 2, hu / 2);
+        let mut decoded = 0;
+        let mut keys = 0;
+        let mut worst = f64::MAX;
+        let mut sent = Vec::new();
+        for t in 0..30u32 {
+            let pic = picture(w, h, t);
+            sent.push(pic.clone());
+            let p = I420 {
+                width: w,
+                height: h,
+                y: (&pic[..wu * hu], wu),
+                u: (&pic[wu * hu..wu * hu + cw * ch], cw),
+                v: (&pic[wu * hu + cw * ch..], cw),
+            };
+            let force = t == 15;
+            for f in enc.encode(&p, i64::from(t) * 33_333, 33_333, force).unwrap() {
+                assert!(f.data.starts_with(&[0, 0, 0, 1]) || f.data.starts_with(&[0, 0, 1]));
+                if f.keyframe {
+                    keys += 1;
+                }
+                for pic in dec.decode(&f.data, i64::from(t) * 33_333, f.keyframe).unwrap() {
+                    let i = (pic.pts / 33_333) as usize;
+                    if i >= 3 && i < sent.len() {
+                        worst = worst.min(psnr(&sent[i], &pic));
+                    }
+                    decoded += 1;
+                }
+            }
+        }
+        decoded += dec.drain().unwrap().len();
+        assert!(decoded >= 25, "{decoded} pictures decoded");
+        assert!(keys >= 2, "{keys} key frames (the first and the forced one)");
+        assert!(worst > 28.0, "worst PSNR {worst:.1} dB ({})", enc.name());
+        enc.set_bitrate(300_000);
+    }
+}

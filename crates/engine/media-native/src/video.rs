@@ -133,6 +133,15 @@ pub enum VideoError {
     Init(String),
     /// The data is corrupt or unsupported, or the decoder failed.
     Decode(String),
+    /// An encoder could not be created or failed (WebRTC v3).
+    Encode(String),
+}
+
+impl VideoError {
+    /// An encoder error.
+    pub fn new(msg: impl Into<String>) -> VideoError {
+        VideoError::Encode(msg.into())
+    }
 }
 
 impl fmt::Display for VideoError {
@@ -140,6 +149,7 @@ impl fmt::Display for VideoError {
         match self {
             VideoError::Init(m) => write!(f, "cannot create the video decoder: {m}"),
             VideoError::Decode(m) => write!(f, "video decode error: {m}"),
+            VideoError::Encode(m) => write!(f, "video encoder error: {m}"),
         }
     }
 }

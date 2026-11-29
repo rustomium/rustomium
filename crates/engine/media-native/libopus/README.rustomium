@@ -1,5 +1,5 @@
-libopus 1.5.2, decoder sources only
-===================================
+libopus 1.5.2, decoder and encoder sources
+==========================================
 
 Source: https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz
 SHA-256: 65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1
@@ -7,9 +7,14 @@ License: BSD-3-Clause (COPYING), plus the royalty-free patent licenses it
 lists. Authors: AUTHORS.
 
 What is here: the release's COPYING and AUTHORS, `include/*.h`, and from
-`celt/`, `silk/` and `src/` every header plus the C files the decoder needs
-(the list in ../build.rs). Nothing is modified. Not included: the encoder,
-the DNN/LPCNet code (`dnn/`, off by default upstream), SIMD/assembly
+`celt/`, `silk/`, `silk/float/` and `src/` every header plus the C files the
+decoder needs (SOURCES in ../build.rs) and, since WebRTC v3, the files of
+the floating-point encoder (ENCODER_SOURCES: celt_encoder.c, silk's encoder
+and `silk/float/`, opus_encoder.c, analysis.c, mlp.c, mlp_data.c,
+repacketizer.c; the SILK_SOURCES, SILK_SOURCES_FLOAT, OPUS_SOURCES and
+OPUS_SOURCES_FLOAT lists of the release's *_sources.mk). Nothing is
+modified. Not included: the DNN/LPCNet code (`dnn/`, off by default
+upstream), the fixed-point encoder (`silk/fixed/`), SIMD/assembly
 (`celt/x86`, `celt/arm`, `silk/x86`, `silk/arm`), tests and build systems.
 
 To update: unpack a new release, copy the same set of files over these,

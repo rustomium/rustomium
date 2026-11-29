@@ -1,15 +1,16 @@
 //! Builds the bundled C decoders (docs/design-media.md §3.2) with `cc`, no
 //! CMake:
 //!
-//! - libopus (D2): no assembly, no SIMD dispatch, decoder sources only.
+//! - libopus (D2): no assembly, no SIMD dispatch; the decoder, and since
+//!   WebRTC v3 the encoder (floating point).
 //! - libvpx (VP8 + VP9 decoders, M2): see `libvpx()` below.
 //!
 //! The sources are libopus 1.5.2 (BSD-3-Clause, `libopus/COPYING`),
 //! unmodified, taken from the release tarball
 //! <https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz>
 //! (SHA-256 `65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1`);
-//! only the decoder's files of `celt/`, `silk/` and `src/` and the public
-//! headers are vendored (`libopus/README.rustomium`).
+//! only the decoder's and encoder's files of `celt/`, `silk/`, `silk/float/`
+//! and `src/` and the public headers are vendored (`libopus/README.rustomium`).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -87,6 +88,76 @@ const SOURCES: &[&str] = &[
     "src/opus_multistream_decoder.c",
 ];
 
+/// The encoder's C files (WebRTC v3: celt's encoder, silk's floating-point
+/// encoder, the Opus encoder with its analysis and repacketizer; no DNN).
+const ENCODER_SOURCES: &[&str] = &[
+    "celt/celt_encoder.c",
+    "silk/A2NLSF.c",
+    "silk/HP_variable_cutoff.c",
+    "silk/LP_variable_cutoff.c",
+    "silk/NLSF_VQ.c",
+    "silk/NLSF_VQ_weights_laroia.c",
+    "silk/NLSF_del_dec_quant.c",
+    "silk/NLSF_encode.c",
+    "silk/NSQ.c",
+    "silk/NSQ_del_dec.c",
+    "silk/VAD.c",
+    "silk/VQ_WMat_EC.c",
+    "silk/ana_filt_bank_1.c",
+    "silk/biquad_alt.c",
+    "silk/check_control_input.c",
+    "silk/control_SNR.c",
+    "silk/control_audio_bandwidth.c",
+    "silk/control_codec.c",
+    "silk/debug.c",
+    "silk/enc_API.c",
+    "silk/encode_indices.c",
+    "silk/encode_pulses.c",
+    "silk/float/LPC_analysis_filter_FLP.c",
+    "silk/float/LPC_inv_pred_gain_FLP.c",
+    "silk/float/LTP_analysis_filter_FLP.c",
+    "silk/float/LTP_scale_ctrl_FLP.c",
+    "silk/float/apply_sine_window_FLP.c",
+    "silk/float/autocorrelation_FLP.c",
+    "silk/float/burg_modified_FLP.c",
+    "silk/float/bwexpander_FLP.c",
+    "silk/float/corrMatrix_FLP.c",
+    "silk/float/encode_frame_FLP.c",
+    "silk/float/energy_FLP.c",
+    "silk/float/find_LPC_FLP.c",
+    "silk/float/find_LTP_FLP.c",
+    "silk/float/find_pitch_lags_FLP.c",
+    "silk/float/find_pred_coefs_FLP.c",
+    "silk/float/inner_product_FLP.c",
+    "silk/float/k2a_FLP.c",
+    "silk/float/noise_shape_analysis_FLP.c",
+    "silk/float/pitch_analysis_core_FLP.c",
+    "silk/float/process_gains_FLP.c",
+    "silk/float/regularize_correlations_FLP.c",
+    "silk/float/residual_energy_FLP.c",
+    "silk/float/scale_copy_vector_FLP.c",
+    "silk/float/scale_vector_FLP.c",
+    "silk/float/schur_FLP.c",
+    "silk/float/sort_FLP.c",
+    "silk/float/warped_autocorrelation_FLP.c",
+    "silk/float/wrappers_FLP.c",
+    "silk/init_encoder.c",
+    "silk/inner_prod_aligned.c",
+    "silk/interpolate.c",
+    "silk/process_NLSFs.c",
+    "silk/quant_LTP_gains.c",
+    "silk/sigm_Q15.c",
+    "silk/stereo_LR_to_MS.c",
+    "silk/stereo_encode_pred.c",
+    "silk/stereo_find_predictor.c",
+    "silk/stereo_quant_pred.c",
+    "src/analysis.c",
+    "src/mlp.c",
+    "src/mlp_data.c",
+    "src/opus_encoder.c",
+    "src/repacketizer.c",
+];
+
 fn main() {
     opus();
     libvpx();
@@ -108,6 +179,7 @@ fn opus() {
         .include(root.join("include"))
         .include(root.join("celt"))
         .include(root.join("silk"))
+        .include(root.join("silk").join("float"))
         .include(root.join("src"))
         .define("OPUS_BUILD", None)
         // Runtime checks that abort on internal inconsistencies (the
@@ -125,7 +197,7 @@ fn opus() {
             .define("HAVE_LRINT", None)
             .define("HAVE_LRINTF", None);
     }
-    for s in SOURCES {
+    for s in SOURCES.iter().chain(ENCODER_SOURCES) {
         build.file(root.join(s));
     }
     if let Err(e) = build.try_compile("rustomium_opus") {
@@ -138,7 +210,8 @@ fn opus() {
 }
 
 /// libvpx 1.17.0 (BSD-3-Clause, `libvpx/LICENSE` + `libvpx/PATENTS`), VP8 and
-/// VP9 decoders only, sources unmodified (`libvpx/README.rustomium`).
+/// VP9 decoders and (WebRTC v3) real-time encoders, sources unmodified
+/// (`libvpx/README.rustomium`), plus our encoder shim `src/vpx_enc_shim.c`.
 ///
 /// libvpx's `configure` does not work with MSVC, so the configuration is
 /// checked in (`libvpx-config/`, written by `libvpx-config/generate.py`):
@@ -268,6 +341,9 @@ fn libvpx() {
         }
     }
 
+    // Our shim over the encoders' configuration (src/vpx_enc_shim.c).
+    lib.file(manifest.join("src").join("vpx_enc_shim.c"));
+    println!("cargo:rerun-if-changed=src/vpx_enc_shim.c");
     lib.objects(objects);
     if let Err(e) = lib.try_compile("rustomium_vpx") {
         vpx_failed(e);
