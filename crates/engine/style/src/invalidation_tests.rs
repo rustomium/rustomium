@@ -436,6 +436,26 @@ fn run(seed: u64, cases: usize, rounds: usize) -> (usize, u64, u64) {
                     )),
                 );
             }
+            // A `<style>` appended (its rules indexed after the others').
+            if std::env::var_os("NO_RULES").is_none() && r.chance(5) {
+                let html = dom.document_element(d).expect("html");
+                let el = dom.create_element(
+                    d,
+                    Some(rustomium_dom::Namespace::Html),
+                    None,
+                    "style",
+                    Vec::new(),
+                );
+                let rule = format!(
+                    "{} {{ {} }}",
+                    selector(&mut r, 0, 3),
+                    declarations(&mut r, 70)
+                );
+                let t = dom.create_text(d, &rule);
+                let _ = dom.append_child(el, t);
+                let _ = dom.append_child(html, el);
+                log.push(format!("round {round}: <style> appended: {rule}"));
+            }
             let before = crate::stylist::styled_elements();
             let Some(incremental) = stylist.resolve_incremental(
                 &dom,

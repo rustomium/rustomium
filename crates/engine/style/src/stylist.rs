@@ -377,6 +377,9 @@ pub struct Stylist {
     /// The invalidation features of the last document and shadow rule
     /// maps merged (see [`MergedFeatures`]), by the maps' addresses.
     merged: Option<(Vec<usize>, Arc<MergedFeatures>)>,
+    /// The selector features of each sheet's rules for a media context
+    /// (see [`Stylist::sheet_features`]), by the sheet's address.
+    sheet_features: HashMap<usize, (Arc<Stylesheet>, MediaContext, Arc<SelectorFeatures>)>,
     /// Whether a sheet owner changed between two DOM versions (see
     /// [`sheet_owners_changed`]).
     owner_changes: Option<(u64, u64, bool)>,
@@ -413,7 +416,7 @@ impl Default for Stylist {
 }
 
 /// One rule in a [`RuleMap`].
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct RuleEntry {
     selectors: Arc<[Selector]>,
     index: usize,
@@ -463,7 +466,7 @@ impl Candidate {
 }
 
 /// Rules bucketed by the rightmost compound's most specific key.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct RuleMap {
     entries: Vec<RuleEntry>,
     by_id: HashMap<Box<str>, Vec<Candidate>>,
@@ -691,7 +694,7 @@ impl RuleMap {
 }
 
 /// The layer tree of one origin.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct LayerRegistry {
     /// (name, children in order of first declaration); index 0 is the root (unlayered).
     nodes: Vec<(Arc<str>, Vec<usize>)>,
@@ -744,7 +747,7 @@ impl LayerRegistry {
 }
 
 /// Rule maps for one resolution (of the document, or of one shadow tree).
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct CascadeData {
     primary: RuleMap,
     /// Rules whose subject is the shadow host (`:host`, `:host()`).
@@ -989,6 +992,31 @@ impl Touches {
 type HasMatches = crate::fxhash::FxHashSet<(usize, NodeId)>;
 
 impl HasSubjects {
+    /// Adds the compounds of `o` after its own (their indices shift by
+    /// the number of its compounds).
+    fn union(&mut self, o: &HasSubjects) {
+        let base = self.compounds.len();
+        self.any |= o.any;
+        self.siblings |= o.siblings;
+        self.inner_siblings |= o.inner_siblings;
+        self.reads_ancestors |= o.reads_ancestors;
+        self.ids.extend(o.ids.iter().cloned());
+        self.classes.extend(o.classes.iter().cloned());
+        self.tags.extend(o.tags.iter().cloned());
+        self.compounds.extend(o.compounds.iter().cloned());
+        self.reach.extend(o.reach.iter().copied());
+        self.referenced.extend(o.referenced.iter().copied());
+        self.reads.extend(o.reads.iter().cloned());
+        for (k, v) in &o.by_key {
+            self.by_key
+                .entry(*k)
+                .or_default()
+                .extend(v.iter().map(|i| i + base));
+        }
+        self.any_compounds
+            .extend(o.any_compounds.iter().map(|i| i + base));
+    }
+
     fn is_empty(&self) -> bool {
         !self.any && self.ids.is_empty() && self.classes.is_empty() && self.tags.is_empty()
     }
@@ -1262,6 +1290,46 @@ impl CascadeData {
 }
 
 impl SelectorFeatures {
+    /// The features of the selectors of the rules `ranges` of the maps of
+    /// `data` (by map, as [`CascadeData::maps`] orders them), unfinished.
+    fn scan_ranges(data: &CascadeData, ranges: &[std::ops::Range<usize>]) -> SelectorFeatures {
+        let mut f = SelectorFeatures::default();
+        for (map, r) in data.maps().iter().zip(ranges) {
+            for entry in &map.entries[r.clone()] {
+                f.scan(entry.selector());
+                f.deps.scan(entry.selector());
+                f.inv.scan(entry.selector());
+            }
+        }
+        f
+    }
+
+    /// Adds the features of `o` (unfinished: see [`SelectorFeatures::finish`]).
+    fn union(&mut self, o: &SelectorFeatures) {
+        self.has.union(&o.has);
+        self.siblings |= o.siblings;
+        self.sibling_combinators |= o.sibling_combinators;
+        self.nth_of |= o.nth_of;
+        self.empty |= o.empty;
+        self.dir |= o.dir;
+        self.validity |= o.validity;
+        self.deps.union(&o.deps);
+        self.inv.union(&o.inv);
+    }
+
+    /// Computes the stamps and the `:has()` compounds' invalidations once
+    /// every selector was scanned or added.
+    fn finish(&mut self) {
+        self.deps.finish();
+        self.inv.finish();
+        self.has_inv = self
+            .has
+            .compounds
+            .iter()
+            .map(|(_, s)| self.inv.of_has_compound(&s.components).cloned())
+            .collect();
+    }
+
     fn scan(&mut self, selector: &Selector) {
         self.scan_in(selector, None, false);
     }
@@ -1348,26 +1416,6 @@ impl SelectorFeatures {
                 _ => {}
             }
         }
-    }
-
-    fn of(data: &CascadeData) -> SelectorFeatures {
-        let mut f = SelectorFeatures::default();
-        for map in data.maps() {
-            for entry in &map.entries {
-                f.scan(entry.selector());
-                f.deps.scan(entry.selector());
-                f.inv.scan(entry.selector());
-            }
-        }
-        f.deps.finish();
-        f.inv.finish();
-        f.has_inv = f
-            .has
-            .compounds
-            .iter()
-            .map(|(_, s)| f.inv.of_has_compound(&s.components).cloned())
-            .collect();
-        f
     }
 }
 
@@ -1561,6 +1609,7 @@ impl Stylist {
             sheet_lists: HashMap::new(),
             merged: None,
             owner_changes: None,
+            sheet_features: HashMap::new(),
         }
     }
 
@@ -1757,6 +1806,33 @@ impl Stylist {
         {
             return c.data.clone();
         }
+        if trace::enabled()
+            && let Some(c) = &self.cascade_cache
+        {
+            let prefix = c
+                .sheets
+                .iter()
+                .zip(&sheets)
+                .take_while(|(a, b)| Arc::ptr_eq(a, b))
+                .count();
+            let suffix = c.sheets[prefix..]
+                .iter()
+                .rev()
+                .zip(sheets[prefix..].iter().rev())
+                .take_while(|(a, b)| Arc::ptr_eq(a, b))
+                .count();
+            trace::instant(
+                Category::Style,
+                "Rule maps rebuilt",
+                rustomium_base::trace_args![
+                    ("old", c.sheets.len()),
+                    ("new", sheets.len()),
+                    ("prefix", prefix),
+                    ("suffix", suffix),
+                    ("media", c.media != *media)
+                ],
+            );
+        }
         let data = Arc::new(self.build_cascade(&sheets, media, quirks));
         self.cascade_cache = Some(CachedCascade {
             sheets,
@@ -1769,7 +1845,7 @@ impl Stylist {
 
     /// Builds the rule maps of the UA, user and `author` sheets.
     fn build_cascade(
-        &self,
+        &mut self,
         author: &[Arc<Stylesheet>],
         media: &MediaContext,
         quirks: bool,
@@ -1788,22 +1864,23 @@ impl Stylist {
             order: 0,
             containers: Vec::new(),
         };
-        let ua = self.ua.clone();
-        c.add_sheet(&ua, Origin::UserAgent, 0, 0);
+        let mut all: Vec<(Arc<Stylesheet>, Origin)> = vec![(self.ua.clone(), Origin::UserAgent)];
         if quirks {
-            let q = self.quirks.clone();
-            c.add_sheet(&q, Origin::UserAgent, 0, 0);
+            all.push((self.quirks.clone(), Origin::UserAgent));
         }
-        for u in self.user.clone() {
-            c.add_sheet(&u, Origin::User, 0, 0);
-        }
-        for sheet in author {
-            c.add_sheet(sheet, Origin::Author, 0, 0);
+        all.extend(self.user.iter().map(|u| (u.clone(), Origin::User)));
+        all.extend(author.iter().map(|a| (a.clone(), Origin::Author)));
+        let mut features = SelectorFeatures::default();
+        for (sheet, origin) in &all {
+            let before: Vec<usize> = c.data.maps().iter().map(|m| m.entries.len()).collect();
+            c.add_sheet(sheet, *origin, 0, 0);
+            features.union(&self.sheet_features(&c.data, sheet, media, &before));
         }
         for l in &mut c.data.layers {
             l.compute_ranks();
         }
-        c.data.features = SelectorFeatures::of(&c.data);
+        features.finish();
+        c.data.features = features;
         let mut others = vec![self.ua.clone()];
         if quirks {
             others.push(self.quirks.clone());
@@ -1812,6 +1889,40 @@ impl Stylist {
         c.data.sheets = (others, author.to_vec());
         c.data.built_for = Some((*media, quirks));
         c.data
+    }
+
+    /// The selector features of the rules of `sheet` just added to `data`
+    /// (those from the lengths `before` of its maps on), cached by sheet
+    /// and media: a stylesheet change scans only the sheets that changed.
+    fn sheet_features(
+        &mut self,
+        data: &CascadeData,
+        sheet: &Arc<Stylesheet>,
+        media: &MediaContext,
+        before: &[usize],
+    ) -> Arc<SelectorFeatures> {
+        let key = Arc::as_ptr(sheet) as usize;
+        if let Some((s, m, f)) = self.sheet_features.get(&key)
+            && Arc::ptr_eq(s, sheet)
+            && m == media
+        {
+            return f.clone();
+        }
+        let ranges: Vec<std::ops::Range<usize>> = data
+            .maps()
+            .iter()
+            .zip(before)
+            .map(|(m, &b)| b..m.entries.len())
+            .collect();
+        let f = Arc::new(SelectorFeatures::scan_ranges(data, &ranges));
+        if self.sheet_features.len() > 512 {
+            // (Sheets no list holds any more.)
+            self.sheet_features
+                .retain(|_, (s, _, _)| Arc::strong_count(s) > 1);
+        }
+        self.sheet_features
+            .insert(key, (sheet.clone(), *media, f.clone()));
+        f
     }
 
     /// The author rules of shadow tree `root`: its `<style>` elements (and
@@ -1885,13 +1996,17 @@ impl Stylist {
             order: 0,
             containers: Vec::new(),
         };
+        let mut features = SelectorFeatures::default();
         for sheet in &sheets {
+            let before: Vec<usize> = c.data.maps().iter().map(|m| m.entries.len()).collect();
             c.add_sheet(sheet, Origin::Author, 0, 0);
+            features.union(&self.sheet_features(&c.data, sheet, media, &before));
         }
         for l in &mut c.data.layers {
             l.compute_ranks();
         }
-        c.data.features = SelectorFeatures::of(&c.data);
+        features.finish();
+        c.data.features = features;
         let data = Arc::new(c.data);
         self.shadow_cache.insert(
             root,
@@ -1959,12 +2074,8 @@ impl Stylist {
         let _span = trace::span(Category::Style, "Merged invalidation features");
         let mut m = MergedFeatures::default();
         for d in std::iter::once(data).chain(maps.iter().copied()) {
-            for map in d.maps() {
-                for entry in &map.entries {
-                    m.inv.scan(entry.selector());
-                    m.deps.scan(entry.selector());
-                }
-            }
+            m.inv.union(&d.features.inv);
+            m.deps.union(&d.features.deps);
         }
         m.inv.finish();
         m.deps.finish();

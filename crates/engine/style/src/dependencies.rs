@@ -92,6 +92,13 @@ impl Key {
 }
 
 impl Keys {
+    fn union(&mut self, o: &Keys) {
+        self.any |= o.any;
+        self.classes.extend(o.classes.iter().cloned());
+        self.ids.extend(o.ids.iter().cloned());
+        self.tags.extend(o.tags.iter().cloned());
+    }
+
     fn add(&mut self, key: Option<&Key>) {
         match key {
             None => self.any = true,
@@ -137,6 +144,16 @@ impl Keys {
 }
 
 impl RefTokens {
+    fn union(&mut self, o: &RefTokens) {
+        self.state |= o.state;
+        self.forward |= o.forward;
+        self.backward |= o.backward;
+        self.empty |= o.empty;
+        self.edges |= o.edges;
+        self.has |= o.has;
+        self.positioned.union(&o.positioned);
+    }
+
     /// Whether a reference may read the position of `e` among its siblings.
     pub(crate) fn may_read_position_of(&self, e: &ElementData) -> bool {
         self.positions() && self.positioned.may_match(e)
@@ -306,6 +323,19 @@ fn mentions(components: &[Component], is: &dyn Fn(&Component) -> bool) -> bool {
 }
 
 impl Dependencies {
+    /// Adds the references of `o` (the selectors of both, as if scanned
+    /// together); [`Dependencies::finish`] follows.
+    pub(crate) fn union(&mut self, o: &Dependencies) {
+        self.ancestor.union(&o.ancestor);
+        self.sibling.union(&o.sibling);
+        self.subject.union(&o.subject);
+        self.state_anywhere |= o.state_anywhere;
+        self.focus = self.focus.union(o.focus);
+        self.hover = self.hover.union(o.hover);
+        self.hover_ancestors.union(&o.hover_ancestors);
+        self.sibling_compounds.union(&o.sibling_compounds);
+    }
+
     /// Records the references of a rule's selector.
     pub(crate) fn scan(&mut self, selector: &Selector) {
         self.scan_in(selector, Dirs::Subject, None);

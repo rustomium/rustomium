@@ -485,6 +485,61 @@ pub(crate) struct InvalidationMap {
 }
 
 impl InvalidationMap {
+    /// Adds the invalidations of `o` (the selectors of both, as if scanned
+    /// together); [`InvalidationMap::finish`] follows.
+    pub(crate) fn union(&mut self, o: &InvalidationMap) {
+        for (k, i) in &o.by_key {
+            match self.by_key.get_mut(k) {
+                Some(x) => x.union(i),
+                None => {
+                    self.by_key.insert(*k, i.clone());
+                }
+            }
+        }
+        self.any_attr |= o.any_attr;
+        self.attr_keys.extend(o.attr_keys.iter().copied());
+        for (k, i) in &o.has {
+            match self.has.get_mut(k) {
+                Some(x) => x.union(i),
+                None => {
+                    self.has.insert(k.clone(), i.clone());
+                }
+            }
+        }
+        for (k, n) in &o.names {
+            self.names.entry(*k).or_insert_with(|| n.clone());
+        }
+        for (f, i) in &o.positional {
+            match self.positional.iter_mut().find(|(g, _)| g == f) {
+                Some((_, x)) => x.union(i),
+                None => self.positional.push((f.clone(), i.clone())),
+            }
+        }
+        for (f, i) in &o.sibling_refs {
+            match self.sibling_refs.iter_mut().find(|(g, _)| g == f) {
+                Some((_, x)) => x.union(i),
+                None => self.sibling_refs.push((f.clone(), i.clone())),
+            }
+        }
+        self.costly_positions += o.costly_positions;
+        for s in &o.costly_sources {
+            if self.costly_sources.len() < 4 {
+                self.costly_sources.push(s.clone());
+            }
+        }
+        for (k, list) in &o.attr_selectors {
+            let mine = self.attr_selectors.entry(*k).or_default();
+            for a in list {
+                if mine.len() <= MAX_ATTR_SELECTORS && !mine.contains(a) {
+                    mine.push(a.clone());
+                }
+            }
+        }
+        self.by_value.extend(o.by_value.iter().copied());
+        self.adjacency.union(&o.adjacency);
+        self.adjacency_nth |= o.adjacency_nth;
+    }
+
     /// Records the invalidations of a rule's selector.
     pub(crate) fn scan(&mut self, selector: &Selector) {
         let right = selector.rightmost_compound();
