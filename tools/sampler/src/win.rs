@@ -177,7 +177,7 @@ impl Proc {
         let mut added = false;
         for &m in &mods[..n] {
             let base = m as u64;
-            if !self.known.insert(base) {
+            if self.known.contains(&base) {
                 continue;
             }
             let mut info: MODULEINFO = MODULEINFO {
@@ -193,9 +193,12 @@ impl Proc {
                     GetModuleFileNameExW(self.handle, m, path.as_mut_ptr(), path.len() as u32),
                 )
             };
+            // A module of a process that is still starting may not be
+            // readable yet: try again at the next refresh.
             if ok == 0 || len == 0 {
                 continue;
             }
+            self.known.insert(base);
             let full = &path[..len as usize];
             let s = String::from_utf16_lossy(full);
             // Rust links with `/PDBALTPATH:%_PDB%` (file name only): add
@@ -610,7 +613,10 @@ pub(crate) fn main() -> ExitCode {
                 );
             }
         }
-        if now - last_modules > Duration::from_millis(1000) {
+        // Often while the process starts (its modules load then, and a
+        // short-lived one may exit before a slower refresh).
+        let every = if now - started < Duration::from_secs(3) { 50 } else { 1000 };
+        if now - last_modules > Duration::from_millis(every) {
             last_modules = now;
             for p in procs.values_mut() {
                 if !p.exited {

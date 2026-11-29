@@ -151,6 +151,16 @@ struct FuncStats {
     bytes: usize,
 }
 
+/// Whether to print the IR and machine code of a function compiled under
+/// this name (`OXJS_JIT_DUMP=<name>`, with `OXJS_JIT_SYNC=1`: background
+/// compilations are not dumped).
+fn dump_requested(name: &str) -> bool {
+    static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| std::env::var("OXJS_JIT_DUMP").ok())
+        .as_deref()
+        .is_some_and(|n| n == name)
+}
+
 fn stats_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("OXJS_JIT_STATS").is_some_and(|v| v == "1"))
@@ -433,10 +443,23 @@ impl Inner {
         let start = std::time::Instant::now();
         let func = job.translate(&mut self.fctx)?;
         self.ctx.func = func;
+        let dump = dump_requested(&code.name.to_rust_string());
+        if dump {
+            eprintln!("; oxide-js-jit: {} (CLIF)
+{}", code.name, self.ctx.func.display());
+            self.ctx.set_disasm(true);
+        }
         let Some(Ok(m)) = self.module.as_mut() else {
             return None;
         };
         let ok = m.module.define_function(id, &mut self.ctx).is_ok();
+        if dump {
+            if let Some(v) = self.ctx.compiled_code().and_then(|c| c.vcode.as_ref()) {
+                eprintln!("; oxide-js-jit: {} (machine code)
+{v}", code.name);
+            }
+            self.ctx.set_disasm(false);
+        }
         let bytes = self
             .ctx
             .compiled_code()
