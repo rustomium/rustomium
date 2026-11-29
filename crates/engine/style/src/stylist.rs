@@ -3536,12 +3536,30 @@ impl Stylist {
                         }
                     }
                 }
+                // Insertions touch what the inserted subtrees have now (one
+                // touch for all of them: walks from many insertions merge
+                // nothing).
+                let mut inserted_keys = Vec::new();
+                for &(_, change) in changes {
+                    if let DomChange::Inserted(n) = change
+                        && in_document(n)
+                    {
+                        for d in dom.descendants(n) {
+                            if let Some(e) = dom.element(d) {
+                                tree_keys(e, &mut inserted_keys);
+                            }
+                        }
+                    }
+                }
                 if unknown {
-                    0
+                    (0, touches.id(HasTouch::tree(inserted_keys)))
                 } else {
-                    touches.id(HasTouch::tree(keys))
+                    keys.append(&mut inserted_keys);
+                    let t = touches.id(HasTouch::tree(keys));
+                    (t, t)
                 }
             };
+            let (removed_touch, inserted_touch) = removed_touch;
             let structural_touch = touches.id(HasTouch::tree(Vec::new()));
             // (For traces: changes touching anything, by kind.)
             let mut all_touches = [0u32; 4];
@@ -3583,15 +3601,7 @@ impl Stylist {
                     }
                     // Elements inserted: what the subtree has (its own
                     // compounds are matched in full below).
-                    DomChange::Inserted(n) => {
-                        let mut keys = Vec::new();
-                        for d in dom.descendants(n) {
-                            if let Some(e) = dom.element(d) {
-                                tree_keys(e, &mut keys);
-                            }
-                        }
-                        touches.id(HasTouch::tree(keys))
-                    }
+                    DomChange::Inserted(_) => inserted_touch,
                     DomChange::Removed { .. } => removed_touch,
                     // Children inserted or removed (logged with those).
                     DomChange::Children(p) if tree_parents.contains(&p) => structural_touch,
