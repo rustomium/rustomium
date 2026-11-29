@@ -58,6 +58,33 @@ libraries have their own changelogs and versions.
   function's bytecode, Cranelift IR and machine code, and
   `OXJS_INTERP_PROFILE=1` which code the interpreter runs.
 
+- **Startup is back to alpha.6 speed**: every child process gets the OS media decoders
+  (H.264, HEVC, AAC) on its command line, and the first renderer of every run waited
+  about 100 ms for the browser to probe Media Foundation (which also loaded the
+  framework and its worker threads into the browser process). The answer is now kept
+  in `os-codecs.txt` of the local data directory, keyed by the build and the system's
+  decoder libraries and trusted for a week, so later runs probe nothing: headless
+  `--screenshot` reaches its first frame in about 75 ms again (was 175 ms), and the
+  browser process of an empty session has 5 fewer threads and 1.6 MB less private memory.
+- **`<video preload="none">` starts no media process** until it is played (or its
+  `preload` changes): HTML's optional suspension now happens in the renderer, which
+  creates no player for it, instead of in a player that then waits. Pages such as
+  Wikipedia articles (a video thumbnail) save the process (about 22 MB working set).
+- **Headless screenshots of animated pages**: frames that only advance animations
+  repeating forever (Wikipedia's pulsating "new feature" dot, spinners) no longer keep
+  `--screenshot` waiting for the page to go quiet until its 5 s limit; the renderer marks
+  such frames (`FrameReady::endless_animation`). Wikipedia and GitHub screenshots finish
+  about 3.5 s sooner.
+- **MotionMark runs further**: `new frame.contentWindow.Image()` (images created from a
+  frame's window and not inserted anywhere) never loaded, which stalled the Leaves test;
+  a frame's own scripts and `load` handlers measured nothing (empty computed style, zero
+  rectangles) until the page had rendered the new frame document, which broke the
+  canvas stages' sizes; and `getComputedStyle()` refused elements of other windows.
+- `RUSTOMIUM_TRACE` also records headless `--screenshot` runs (the trace is written
+  before the renderers shut down).
+- Script fetches that `requestAnimationFrame` callbacks start (module loaders) go out
+  before that frame is painted, not after it.
+
 ## [0.1.0-alpha.9] - 2026-11-29
 
 ### Added
