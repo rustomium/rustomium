@@ -39,14 +39,19 @@ libraries have their own changelogs and versions.
   when they have the same type, ID, classes, `style` attribute and presentational hints and
   match the same attribute, pseudo-class, sibling, `:has()` and `@container` rules; only
   those rules are matched for it. Exact: `--verify-style` and `RUSTOMIUM_VERIFY_STYLE=1`
-  compare with resolves without sharing (full restyles too).
+  compare with resolves without sharing (full restyles too). On cnn.com a fifth of the
+  restyled elements share, but matching per element is only a few percent cheaper (a third
+  of its rules need revalidation); on ansa.it 40% share and 30% fewer rules are looked at.
+  `RUSTOMIUM_NO_STYLE_SHARING=1` turns it off.
 - **Cheaper stylesheet changes**: each stylesheet's rules are indexed once (per media and
   quirks mode) and a resolution's rule maps are merged from them, so inserting, removing or
   changing a `<style>` (CSSOM `insertRule` too) in the middle of the list indexes only that
   sheet; the list of stylesheets is updated from the DOM changes instead of walking the
   document. `:has()` invalidation for inserted and removed elements evaluates only the
   `:has()` rules their elements may match (positions, siblings and `:empty` still reach
-  all). On cnn.com, style invalidation in the first 15 s takes about 0.31 s instead of 0.47 s.
+  all). On cnn.com (first 15 s, six paired runs) style invalidation takes about 0.35 s
+  instead of 0.49 s (`:has()` 0.21 → 0.12 s) and collecting rules 0.15 s instead of 0.21 s;
+  on ansa.it invalidation takes 0.09 s instead of 0.14 s.
 
 ### Fixed
 
