@@ -94,7 +94,8 @@ pub mod kind {
     pub const ARRAY_LENGTH: u8 = 6;
     /// Store: adds a writable, enumerable, configurable data property at
     /// `slot` (shape `w7` after the transition); the key is missing from
-    /// the receiver's `depth` prototypes.
+    /// the receiver's `depth` prototypes or a writable data property of
+    /// one of them (their shapes are guarded).
     pub const ADD: u8 = 7;
     /// Primitive string receiver: its length.
     pub const PRIM_LENGTH: u8 = 8;
@@ -684,7 +685,8 @@ impl Vm {
             return;
         }
         // A property was added: cache the transition if it is the plain
-        // `[[Set]]` creation path (the key is missing from the chain).
+        // `[[Set]]` creation path (the key is missing from the chain or a
+        // writable data property of it).
         if a != attrs::WEC
             || !ob.extensible
             || self.shapes.lookup_transition(before, key, attrs::WEC) != Some(shape)
@@ -708,7 +710,15 @@ impl Vm {
             let Some(ps) = po.props.shape() else {
                 return;
             };
-            if po.props.shaped_slot(&self.shapes, key).is_some() {
+            // A writable data property of the chain does not change what
+            // `[[Set]]` does (it still creates an own data property on the
+            // receiver), and the prototype's shape guard keeps it a
+            // writable data property: classes whose prototypes hold
+            // defaults (`x: 0` in the prototype, `this.x = x` in the
+            // constructor) cache the transition too.
+            if let Some((_, pa)) = po.props.shaped_slot(&self.shapes, key)
+                && pa & (attrs::ACCESSOR | attrs::WRITABLE) != attrs::WRITABLE
+            {
                 return;
             }
             chain[depth] = cur.to_bits();
