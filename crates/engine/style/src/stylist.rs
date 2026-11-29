@@ -5847,6 +5847,26 @@ impl<'a> Resolver<'a, '_> {
         out
     }
 
+    /// [`Resolver::share_lookup`], timed for traces when `timed`.
+    fn timed_share_lookup(
+        &mut self,
+        timed: bool,
+        element: NodeId,
+        e: &ElementData,
+        parent: NodeId,
+        parent_style: &Arc<ComputedValues>,
+        parent_custom: &Arc<CustomProperties>,
+    ) -> Result<(Arc<MatchedBlocks>, u64), Option<Box<ShareEntry>>> {
+        let t = timed.then(std::time::Instant::now);
+        let r = self.share_lookup(element, e, parent, parent_style, parent_custom);
+        if let Some(t) = t {
+            let mut c = COUNTERS.get();
+            c.share_ns += t.elapsed().as_nanos() as u64;
+            COUNTERS.set(c);
+        }
+        r
+    }
+
     /// Looks in the style sharing cache (see [`StyleSharing`]) for an
     /// element whose blocks `element` (a child of `parent` in the flat
     /// tree, with its style and custom properties) may take: `Ok` with
@@ -5859,7 +5879,7 @@ impl<'a> Resolver<'a, '_> {
         parent: NodeId,
         parent_style: &Arc<ComputedValues>,
         parent_custom: &Arc<CustomProperties>,
-    ) -> Result<(Arc<MatchedBlocks>, u64), Option<ShareEntry>> {
+    ) -> Result<(Arc<MatchedBlocks>, u64), Option<Box<ShareEntry>>> {
         let dom = self.mctx.dom;
         if dom.shadow_root(element).is_some()
             || dom.assigned_slot(element).is_some()
@@ -5870,7 +5890,7 @@ impl<'a> Resolver<'a, '_> {
         let Some(sh) = self.sharing.as_ref() else {
             return Err(None);
         };
-        let mut entry = ShareEntry {
+        let mut entry = Box::new(ShareEntry {
             element,
             ident: 0,
             parent_ident: sh.ident_of(parent),
@@ -5892,7 +5912,7 @@ impl<'a> Resolver<'a, '_> {
             reval_siblings: None,
             known: None,
             matched: None,
-        };
+        });
         entry.hints = self.presentational_hints(element, e);
         let Some(sh) = self.sharing.as_ref() else {
             return Err(None);
@@ -6095,16 +6115,14 @@ impl<'a> Resolver<'a, '_> {
         let reuse = match reuse {
             Some(m) => Some(m),
             None => match share_parent.filter(|_| !is_root && self.sharing.is_some()) {
-                Some(p) => match {
-                    let t = timed.map(|_| std::time::Instant::now());
-                    let r = self.share_lookup(element, e, p, parent, parent_custom);
-                    if let Some(t) = t {
-                        let mut c = COUNTERS.get();
-                        c.share_ns += t.elapsed().as_nanos() as u64;
-                        COUNTERS.set(c);
-                    }
-                    r
-                } {
+                Some(p) => match self.timed_share_lookup(
+                    timed.is_some(),
+                    element,
+                    e,
+                    p,
+                    parent,
+                    parent_custom,
+                ) {
                     Ok((m, ident)) => {
                         shared_ident = Some(ident);
                         Some(m)
@@ -6398,7 +6416,7 @@ impl<'a> Resolver<'a, '_> {
                 if sh.entries.len() >= SHARING_CACHE_SIZE {
                     sh.entries.remove(0);
                 }
-                sh.entries.push(entry);
+                sh.entries.push(*entry);
             }
         }
         (
