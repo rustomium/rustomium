@@ -34,6 +34,19 @@ libraries have their own changelogs and versions.
   features are kept per sheet); each incremental restyle no longer copies the selector
   feature tables. On cnn.com, style invalidation in the first 15 s takes about 0.47 s instead
   of 1.16 s.
+- **Style sharing cache**: an element whose parent's subtree matched like a recently styled
+  element's (siblings, and cousins whose parents shared) takes that element's matched rules
+  when they have the same type, ID, classes, `style` attribute and presentational hints and
+  match the same attribute, pseudo-class, sibling, `:has()` and `@container` rules; only
+  those rules are matched for it. Exact: `--verify-style` and `RUSTOMIUM_VERIFY_STYLE=1`
+  compare with resolves without sharing (full restyles too).
+- **Cheaper stylesheet changes**: each stylesheet's rules are indexed once (per media and
+  quirks mode) and a resolution's rule maps are merged from them, so inserting, removing or
+  changing a `<style>` (CSSOM `insertRule` too) in the middle of the list indexes only that
+  sheet; the list of stylesheets is updated from the DOM changes instead of walking the
+  document. `:has()` invalidation for inserted and removed elements evaluates only the
+  `:has()` rules their elements may match (positions, siblings and `:empty` still reach
+  all). On cnn.com, style invalidation in the first 15 s takes about 0.31 s instead of 0.47 s.
 
 ### Fixed
 
