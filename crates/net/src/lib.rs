@@ -59,6 +59,9 @@ mod orb;
 pub mod protocol;
 #[cfg(feature = "webrtc")]
 mod rtc;
+#[cfg(feature = "webrtc")]
+#[doc(hidden)]
+pub use rtc::test_support as rtc_test_support;
 pub mod rtc_protocol;
 mod scheme;
 mod service;

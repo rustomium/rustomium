@@ -73,4 +73,5 @@ http = [
 hyper = { workspace = true, features = ["server"] }
 hyper-util = { workspace = true, features = ["server", "server-auto"] }
 rcgen.workspace = true
+str0m.workspace = true
 tokio-rustls.workspace = true

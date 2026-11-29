@@ -346,7 +346,8 @@ impl Gcm {
         output: &mut [u8],
     ) -> Result<usize, CryptoError> {
         let tag_len = self.0.algorithm().tag_len();
-        if input.len() < tag_len || output.len() < input.len() {
+        // str0m sizes `output` for the plaintext (the input without its tag).
+        if input.len() < tag_len || output.len() < input.len() - tag_len {
             return Err(CryptoError::Other("SRTP input too short".into()));
         }
         let aad: Vec<u8> = aads.concat();
@@ -460,7 +461,8 @@ mod tests {
         let mut sealed = [0u8; 21];
         c.encrypt(&[1; 12], &[9; 12], b"hello", &mut sealed)
             .unwrap();
-        let mut plain = [0u8; 21];
+        // The output holds just the plaintext (str0m sizes it so).
+        let mut plain = [0u8; 5];
         let n = c
             .decrypt(&[1; 12], &[&[9; 6], &[9; 6]], &sealed, &mut plain)
             .unwrap();
