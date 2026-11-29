@@ -154,6 +154,35 @@ iteration; see the README's testbench section for the comparison with Chrome).
   them (`OXJS_JIT_NO_FEEDBACK=1` ignores the feedback). Machine code: regexp −17%,
   navier-stokes −17%, crypto −11%, ansa.it 5.46 → 4.10 MB; compile time ansa.it 1.94 → 1.45 s;
   steady state unchanged (float-mm.c and gaussian-blur compile identical code).
+- Baseline JIT coverage: generator and async function code is compiled (compiled code leaves at
+  every suspension, a resumed frame re-enters after it; `jit_push_compiled` never runs such a
+  callee's frame directly), and so is code that resolves names at run time (sloppy direct `eval`,
+  `with`), whose `LdaName`-style instructions go through the VM. oxjs, ms per iteration: ARES-6
+  ML 2460 → 1173 (its matrix operators are built with `eval` and were 95% of its interpreted
+  instructions), Basic 103 → 72 (a generator was 96%). `OXJS_INTERP_PROFILE=1` prints which code
+  blocks the interpreter runs (sampled at its safepoints) with their JIT state.
+- Inline caches: a property addition may shadow a writable data property of a guarded prototype
+  (`ADD` sites; classes with defaults in the prototype, Octane raytrace 401 → 196 together with
+  the next item); `DefineNamed` (object literals) has a site of its own (kind `DEFINE`), and
+  compiled code runs `CreateObject` / `DefineNamed` without `Vm::step` (`{x: i, y: 2}`:
+  139 → 73 ns).
+- Calls: `Function.prototype.call` / `apply` (marked by `NativeData::special` /
+  `NativeSpecial`) called by `Call` with a bytecode target push its frame directly (`apply`:
+  dense Arrays and arguments objects with their original `length`); native callees skip
+  `Vm::call` and the temporary roots (`Vm::call_native_rooted`): `Math.abs(i)` in a loop
+  48 → 37 ns.
+- `SetKeyed` on an Array creates a hole or the next element of its dense storage in place when no
+  prototype has elements or is exotic (`new Array(n)` filled in order): stanford-crypto-aes
+  151 → 109 ms, SunSpider crypto-aes 26 → 22 ms, access-nsieve 16 → 9 ms.
+- `instanceof` remembers a function shape without an own `@@hasInstance` inheriting from
+  %Function.prototype% (`Vm::has_instance_default`); `Intrinsics::extra` uses the fast hasher;
+  `CreateDataPropertyOrThrow` / `DefinePropertyOrThrow` format the key only for their errors.
+  earley-boyer 173 → 148 ms.
+- Bytecode: an integer literal right operand is an immediate (`BinaryInt`) for any left operand;
+  loops whose test is a truthy literal have none. JIT: the accumulator and VM addresses are
+  loaded once per entry. float-mm.c 1.2×, gaussian-blur 171 → 146 ms.
+- `OXJS_JIT_DUMP=<name>` (with `OXJS_JIT_SYNC=1`) prints a compiled function's bytecode,
+  Cranelift IR (bytecode pcs as source locations) and machine code.
 
 ### Page-load script time
 

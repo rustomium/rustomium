@@ -449,8 +449,11 @@ impl Inner {
             for (pc, i) in code.insns.iter().enumerate() {
                 eprintln!("{pc:5} {i:?}");
             }
-            eprintln!("; oxide-js-jit: {} (CLIF)
-{}", code.name, self.ctx.func.display());
+            eprintln!(
+                "; oxide-js-jit: {} (CLIF)\n{}",
+                code.name,
+                self.ctx.func.display()
+            );
             self.ctx.set_disasm(true);
         }
         let Some(Ok(m)) = self.module.as_mut() else {
@@ -459,8 +462,7 @@ impl Inner {
         let ok = m.module.define_function(id, &mut self.ctx).is_ok();
         if dump {
             if let Some(v) = self.ctx.compiled_code().and_then(|c| c.vcode.as_ref()) {
-                eprintln!("; oxide-js-jit: {} (machine code)
-{v}", code.name);
+                eprintln!("; oxide-js-jit: {} (machine code)\n{v}", code.name);
             }
             self.ctx.set_disasm(false);
         }

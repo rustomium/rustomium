@@ -615,7 +615,11 @@ pub(crate) fn main() -> ExitCode {
         }
         // Often while the process starts (its modules load then, and a
         // short-lived one may exit before a slower refresh).
-        let every = if now - started < Duration::from_secs(3) { 50 } else { 1000 };
+        let every = if now - started < Duration::from_secs(3) {
+            50
+        } else {
+            1000
+        };
         if now - last_modules > Duration::from_millis(every) {
             last_modules = now;
             for p in procs.values_mut() {

@@ -40,6 +40,23 @@ libraries have their own changelogs and versions.
 - Layout and style queries from a frame document's `load` listeners see
   the frame document (it was only known to the page's engine at the next
   rendering).
+- **Faster JavaScript** (oxide-js; oxjs, milliseconds per iteration
+  before → after, interleaved A/B runs): the baseline JIT now also compiles
+  generators, async functions and code that uses `eval` or `with` (ARES-6
+  ML 2460 → 1173, Basic 103 → 72); adding a property that shadows a
+  prototype's default value and object literal properties hit inline
+  caches (Octane raytrace 401 → 196); `Function.prototype.call`/`apply`
+  called from JavaScript push the callee's frame directly; calls of
+  built-ins, `instanceof` (earley-boyer 173 → 148), stores that fill or
+  append array elements (stanford-crypto-aes 151 → 109, SunSpider
+  access-nsieve 16 → 9), integer operands of any expression and loops with
+  constant conditions (float-mm.c 1.2×, gaussian-blur 171 → 146) are
+  cheaper. See `docs/perf-baseline.md` §9 for all subtests and the input
+  for the optimizing-JIT decision (PC-P3).
+- `rustomium-sampler` symbolizes short-lived processes (a run under about a
+  second came out as 100% JIT code); `OXJS_JIT_DUMP=<function>` prints a
+  function's bytecode, Cranelift IR and machine code, and
+  `OXJS_INTERP_PROFILE=1` which code the interpreter runs.
 
 ## [0.1.0-alpha.9] - 2026-11-29
 
