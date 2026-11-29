@@ -375,6 +375,9 @@ impl Dependencies {
         // one (counted both ways: an ancestor of an earlier sibling is an
         // ancestor too, and so on).
         let mut dirs = outer;
+        // Only the subject compound matches the outer compound's element
+        // (`section:not(:last-child > .x)`: `:last-child` is its parent's).
+        let mut subject = true;
         for part in selector
             .components
             .split_inclusive(|c| matches!(c, Component::Combinator(_)))
@@ -384,7 +387,8 @@ impl Dependencies {
                 _ => (part, None),
             };
             let own = Key::of(compound);
-            let key = own.as_ref().or(outer_key);
+            let key = own.as_ref().or(if subject { outer_key } else { None });
+            subject = false;
             for c in compound {
                 self.simple(c, dirs, key);
             }
@@ -408,7 +412,8 @@ impl Dependencies {
         if matches!(selector.components.last(), Some(Component::Combinator(_)))
             && matches!(dirs, Dirs::Sibling | Dirs::Both)
         {
-            self.sibling_compounds.add(outer_key);
+            // (Not the subject compound: any element.)
+            self.sibling_compounds.add(None);
         }
     }
 

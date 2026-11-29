@@ -168,6 +168,15 @@ fn tree(r: &mut Rng, depth: u32, budget: &mut usize, out: &mut String) {
             return;
         }
         *budget -= 1;
+        // Sometimes SVG (styled even under `display: none`).
+        if r.chance(4) {
+            out.push_str(&format!(
+                "<svg{}><g{}><rect></rect></g></svg>",
+                attrs(r),
+                attrs(r)
+            ));
+            continue;
+        }
         let tag = r.pick(TAGS);
         out.push_str(&format!("<{tag}{}>", attrs(r)));
         if r.chance(20) {
@@ -965,4 +974,38 @@ fn random_shadow_changes_of_one_seed() {
     let seed: u64 = std::env::var("SEED").unwrap().parse().unwrap();
     let cases: usize = std::env::var("CASES").map_or(500, |c| c.parse().unwrap());
     run_shadow(seed, cases, 8);
+}
+
+/// A position read in a compound related to a sibling reference
+/// (`section:not(:last-child > …) ~ x`: the section's parent's position)
+/// is not filtered by the reference's own key.
+#[test]
+fn positions_of_a_references_parent() {
+    let html = "<!doctype html><style>section:not(:last-child > :not(.a)) ~ :not(.a) { width: 4em }</style><body><section></section><span class=b></span></body>";
+    let mut dom = Dom::new();
+    let d = parse_document(&mut dom, html, ParseOptions::default());
+    let mut stylist = Stylist::new();
+    let styles = stylist.resolve(&dom, d, &DEVICE);
+    let since = dom.version();
+    let h = dom.document_element(d).unwrap();
+    let n = dom.create_element(
+        d,
+        Some(rustomium_dom::Namespace::Html),
+        None,
+        "div",
+        Vec::new(),
+    );
+    let _ = dom.append_child(h, n);
+    let inc = stylist
+        .resolve_incremental(&dom, d, &DEVICE, ResolveOptions::default(), &styles, since)
+        .expect("inc");
+    let full = Stylist::new().resolve(&dom, d, &DEVICE);
+    let span = dom
+        .descendants(d)
+        .find(|&x| dom.element(x).is_some_and(|e| &*e.local_name == "span"))
+        .unwrap();
+    assert_eq!(
+        inc.element_styles(span).map(|s| s.primary.width),
+        full.element_styles(span).map(|s| s.primary.width)
+    );
 }

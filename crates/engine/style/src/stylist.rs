@@ -2876,6 +2876,25 @@ impl Stylist {
                 // What later siblings matched through `+` / `~` with the
                 // removed element (positions are `Children` changes).
                 DomChange::Removed { node, parent, next } => {
+                    // SVG removed from a `display: none` subtree: which of its
+                    // elements a full restyle styles may change (see
+                    // `restyle_roots`).
+                    if in_document(parent)
+                        && dom.element(parent).is_some()
+                        && (!dom.contains(node)
+                            || dom.descendants(node).any(|d| {
+                                dom.element(d).map(|e| &e.namespace) == Some(&Some(Namespace::Svg))
+                            }))
+                        && std::iter::once(parent)
+                            .chain(dom.ancestors(parent))
+                            .any(|a| {
+                                previous
+                                    .element_styles(a)
+                                    .is_some_and(|s| s.primary.display == Display::None)
+                            })
+                    {
+                        roots.push(parent);
+                    }
                     // A slot removed from a shadow tree (a node freed since
                     // may have been one).
                     if shortcuts
@@ -3950,7 +3969,10 @@ impl Stylist {
         // Inside `display: none` subtrees that a full restyle styles
         // anyway (they hold SVG elements, which `<use>`, paint servers,
         // clip paths and masks can still use): the outermost such subtree
-        // is restyled whole, as a full restyle styles it.
+        // is restyled whole for the subtrees restyled whole (insertions
+        // and removals there change which elements are styled), and for
+        // the elements restyled alone below an ancestor without styles;
+        // the others are restyled alone like elsewhere.
         let mut alone = alone;
         {
             let svg =
@@ -3962,7 +3984,7 @@ impl Stylist {
             };
             let mut moved_up = Vec::new();
             let mut has_svg: crate::fxhash::FxHashMap<NodeId, bool> = Default::default();
-            let mut lift = |r: &mut NodeId| -> bool {
+            let mut lift = |r: &mut NodeId, whole: bool| -> bool {
                 let Some(ancestors) = flat_ancestors(dom, *r) else {
                     return false;
                 };
@@ -3970,9 +3992,16 @@ impl Stylist {
                 let Some(&top) = ancestors.iter().rev().find(|&&a| hidden(a)) else {
                     return false;
                 };
-                if *has_svg
-                    .entry(top)
-                    .or_insert_with(|| dom.descendants(top).any(svg))
+                let unstyled_between = ancestors
+                    .iter()
+                    .take_while(|&&a| a != top)
+                    .any(|&a| previous.element_styles(a).is_none());
+                // (A subtree restyled whole: whatever SVG it held before.)
+                if whole
+                    || unstyled_between
+                        && *has_svg
+                            .entry(top)
+                            .or_insert_with(|| dom.descendants(top).any(svg))
                 {
                     moved_up.push(top);
                     *r = top;
@@ -3981,9 +4010,9 @@ impl Stylist {
                 false
             };
             for r in &mut roots {
-                lift(r);
+                lift(r, true);
             }
-            alone.retain_mut(|r| !lift(r));
+            alone.retain_mut(|r| !lift(r, false));
             roots.extend(moved_up);
         }
         // Restyled with their whole subtrees, or alone (unless also the
@@ -4137,6 +4166,10 @@ impl Stylist {
                             .is_some_and(|s| s.primary.display == Display::None)
                     })
                     .all(|&a| dom.descendants(a).any(svg));
+                if styled_anyway && !missing {
+                    work.push((r, ancestors));
+                    continue;
+                }
                 if svg(r) || dom.descendants(r).any(svg) || styled_anyway {
                     return fallback("SVG in a hidden subtree");
                 }
