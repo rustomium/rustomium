@@ -29,8 +29,26 @@ libraries have their own changelogs and versions.
   like Chrome; `RTCRtpReceiver.getSynchronizationSources()` and `getParameters()` work.
   Decoding runs in the site's media process, which receives the frames from the network
   service directly; the renderer never handles media.
+- **H.264, HEVC and AAC on Linux** (`docs/linux-parity.md`): as Firefox does, the
+  distribution's FFmpeg (`libavcodec.so.58` to `.62`, FFmpeg 4 to 8) is loaded at run
+  time in the sandboxed media process and decodes them in software, for `<video>`,
+  `<audio>`, Media Source Extensions, `decodeAudioData()` and WebRTC's H.264 receive
+  path. The AppImage ships no FFmpeg and does not link against it; without it (or with
+  a build lacking these decoders, like Fedora's `ffmpeg-free`) `canPlayType()`,
+  `MediaSource.isTypeSupported()` and `MediaCapabilities` report the codecs as
+  unsupported, as before. `RUSTOMIUM_NO_FFMPEG=1` turns it off.
+- **Linux native crash report**: a crash signal (SIGSEGV, SIGBUS, SIGILL, SIGFPE,
+  SIGABRT) in the browser process writes the faulting address and module (e.g. a GPU
+  driver) to the log, as on Windows.
 
 ### Changed
+
+- **Linux desktop integration**: started without a terminal (a desktop launcher, whose
+  output goes to the session journal), the browser writes its log to
+  `$XDG_STATE_HOME/rustomium/logs` as Windows does, and reports fatal errors with zenity
+  or kdialog when installed; windows carry the `rustomium` Wayland app id / X11 class
+  (the desktop entry's icon) and the window icon on X11; the clipboard also works on
+  Wayland compositors with the data-control protocol (KDE, wlroots) without XWayland.
 
 - **Incremental restyles on pages with shadow trees** (web components, GitHub, Lit):
   attaching a shadow root or assigning slots no longer resets the DOM change log (it

@@ -85,6 +85,12 @@ command -v cc >/dev/null || die "a C compiler (cc) is needed: sudo apt install b
 # Audio output (cpal) links the system's libasound.so.2, present on every
 # desktop distribution; building needs its headers.
 pkg-config --exists alsa 2>/dev/null   || die "the ALSA development files are needed for audio output: sudo apt install libasound2-dev pkg-config"
+command -v objdump >/dev/null || die "objdump is needed to check the binary: sudo apt install binutils"
+# H.264/HEVC/AAC use the system's FFmpeg at run time (dlopen): nothing to build
+# against, but say whether this machine can test them.
+if ! ldconfig -p 2>/dev/null | grep -qE 'libavcodec\.so\.(58|59|60|61|62) '; then
+  echo "    note: no FFmpeg libavcodec (58-62) here: the AppImage builds, but H.264/HEVC/AAC cannot be tested on this machine (sudo apt install ffmpeg)" >&2
+fi
 
 ZIG_DIR="$TOOLS/zig-x86_64-linux-$ZIG_VERSION"
 if [[ -n "$GLIBC" ]]; then
@@ -140,6 +146,17 @@ fi
 [[ -x "$BIN" ]] || die "$BIN not found (build first or drop --skip-build)"
 GLIBC_MIN="$(objdump -T "$BIN" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)"
 step "binary needs glibc >= $GLIBC_MIN"
+# Shared libraries the binary links against: only glibc's, libgcc and ALSA.
+# Everything else (FFmpeg for H.264/HEVC/AAC, fontconfig, X11/Wayland, Vulkan,
+# D-Bus) is loaded with dlopen when present, so the AppImage starts without it.
+NEEDED="$(objdump -p "$BIN" | awk '/NEEDED/ {print $2}' | sort | tr '\n' ' ')"
+echo "    links: $NEEDED"
+for lib in $NEEDED; do
+  case "$lib" in
+    libc.so.*|libm.so.*|libdl.so.*|libpthread.so.*|librt.so.*|libgcc_s.so.*|ld-linux*|libasound.so.2) ;;
+    *) die "unexpected link-time dependency $lib (load it with dlopen, or add it to the README's requirements)" ;;
+  esac
+done
 
 # --- AppDir ------------------------------------------------------------------
 WORK="$CARGO_TARGET_DIR/appimage"

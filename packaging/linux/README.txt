@@ -37,6 +37,30 @@ Renderers and the network service are separate processes started from the
 same binary and sandboxed with seccomp, Landlock and namespaces where the
 kernel allows it (best effort).
 
+Audio and video
+---------------
+WebM/MP4 with VP8, VP9, AV1, Opus, Vorbis, FLAC, MP3 and WAV are decoded
+by code built into rustOmium. H.264, HEVC and AAC are not: as Firefox does,
+rustOmium uses your distribution's FFmpeg libraries for them, loaded at run
+time (libavcodec.so.58 to .62, i.e. FFmpeg 4 to 8). The AppImage contains no
+FFmpeg and starts without it; those formats are then reported as
+unsupported. To enable them, install FFmpeg's libraries, for example:
+  Debian/Ubuntu:  sudo apt install ffmpeg     (or just libavcodec61)
+  Fedora:         the ffmpeg-libs package from RPM Fusion (Fedora's own
+                  ffmpeg-free lacks the H.264, HEVC and AAC decoders)
+  Arch:           sudo pacman -S ffmpeg
+Decoding is done in software, inside the sandboxed media process (no
+VA-API). RUSTOMIUM_NO_FFMPEG=1 turns FFmpeg off.
+
+Sound goes to ALSA's default device (libasound.so.2). On PipeWire and
+PulseAudio desktops that is the sound server, through the pipewire-alsa or
+alsa-plugins-pulseaudio plugin most distributions install by default.
+
+When rustOmium is started without a terminal (from a desktop launcher), its
+messages go to a log file in $XDG_STATE_HOME/rustomium/logs (usually
+~/.local/state/rustomium/logs), including a line naming the module of a
+native crash; fatal errors are shown with zenity or kdialog if installed.
+
 Data and privacy
 ----------------
 rustOmium keeps your profile (history, bookmarks, cookies, site data, open
