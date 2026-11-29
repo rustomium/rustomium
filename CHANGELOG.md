@@ -18,6 +18,29 @@ libraries have their own changelogs and versions.
   capabilities are the same as Chrome's; data channels interoperate with Chrome. Media
   (remote audio/video, camera and microphone) comes later.
 
+### Changed
+
+- **Incremental restyles on pages with shadow trees** (web components, GitHub, Lit):
+  attaching a shadow root or assigning slots no longer resets the DOM change log (it
+  caused full restyles and relayouts); class, ID and attribute changes are invalidated
+  precisely inside and around shadow trees (`:host()`, `:host-context()`, `::slotted()`
+  reach only the host, its subtree or the slotted element); a host is restyled whole only
+  when slot assignment can change; shadow trees with the same stylesheets share their
+  rule maps; focus changes restyle only what the focus pseudo-classes reach.
+- **Cheaper style invalidation**: a class or attribute change evaluates only the `:has()`
+  rules whose arguments read a feature that changed; the elements matching the rules of a
+  new or changed stylesheet are found with the ancestor Bloom filter, as a full restyle
+  matches; a stylesheet change rescans only the selectors of the sheets that changed (their
+  features are kept per sheet); each incremental restyle no longer copies the selector
+  feature tables. On cnn.com, style invalidation in the first 15 s takes about 0.47 s instead
+  of 1.16 s.
+
+### Fixed
+
+- Incremental restyles: a position change of an element read by a compound nested in a
+  sibling reference (`section:not(:last-child > .x) ~ p`) was missed; SVG removed from a
+  `display: none` subtree left styles on elements a full restyle no longer styles.
+
 ## [0.1.0-alpha.8] - 2026-11-28
 
 ### Added

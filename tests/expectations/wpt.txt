@@ -24914,7 +24914,6 @@ css/css-animations/display-none-dont-cancel.tentative.html#Animating from displa
 css/css-animations/display-none-dont-cancel.tentative.html#display:none animating to display:inline should be inline for the whole animation.
 css/css-animations/display-none-prevents-starting-in-subtree.html#Elements in a "display: none" tree cannot start CSS Animations.
 css/css-animations/display-none-to-display-block-dont-cancel.tentative.html#display:none animating to display:block should be block for the whole animation.
-css/css-animations/display-none-to-display-block-while-running.tentative.html#An animation returning display to block displays the element while it is still running
 css/css-animations/event-dispatch.tentative.html#Active -> Active (backwards)
 css/css-animations/event-dispatch.tentative.html#Active -> Active (forwards)
 css/css-animations/event-dispatch.tentative.html#Active -> After
@@ -31384,10 +31383,6 @@ css/css-break/relpos-inline-hit-testing.html#line4
 css/css-break/table/border-spacing.html#Table with border spacing
 css/css-break/table/repeated-section/hit-test-relative-in-transform.tentative.html#second
 css/css-break/table/repeated-section/hit-test-relative.tentative.html#second
-css/css-break/table/repeated-section/hit-test.tentative.html#after first
-css/css-break/table/repeated-section/hit-test.tentative.html#after second
-css/css-break/table/repeated-section/hit-test.tentative.html#before second
-css/css-break/table/repeated-section/hit-test.tentative.html#first
 css/css-break/table/repeated-section/hit-test.tentative.html#second
 css/css-break/table/table-parts-offsetheight.html#cell
 css/css-break/table/table-parts-offsetheight.html#col
@@ -39987,7 +39982,6 @@ css/css-contain/content-visibility/content-visibility-030.html#IntersectionObser
 css/css-contain/content-visibility/content-visibility-031.html#ResizeObserver skipped while hidden
 css/css-contain/content-visibility/content-visibility-035.html#Testing focus and force layout on element with hidden flat-tree ancestor
 css/css-contain/content-visibility/content-visibility-038.html#Measure Forced Layout
-css/css-contain/content-visibility/content-visibility-039.html#Measure Forced SVG Text
 css/css-contain/content-visibility/content-visibility-047.html
 css/css-contain/content-visibility/content-visibility-047.html#Tab order navigation skips hidden subtrees
 css/css-contain/content-visibility/content-visibility-048.html#Fragment navigation with content-visibility; range across blocks
@@ -40218,8 +40212,6 @@ css/css-contain/content-visibility/content-visibility-svg-rect.html#isPointInFil
 css/css-contain/content-visibility/content-visibility-svg-rect.html#isPointInStroke() should return true in a c-v:hidden subtree.
 css/css-contain/content-visibility/content-visibility-svg-text.html#getCTM() should return nonzero values in a c-v:hidden subtree.
 css/css-contain/content-visibility/content-visibility-svg-text.html#getCharNumAtPosition() should return nonzero values in a c-v:hidden subtree.
-css/css-contain/content-visibility/content-visibility-svg-text.html#getComputedTextLength() should return nonzero values in a c-v:hidden subtree.
-css/css-contain/content-visibility/content-visibility-svg-text.html#getNumberOfChars() should return nonzero values in a c-v:hidden subtree.
 css/css-contain/content-visibility/content-visibility-svg-text.html#getScreenCTM() should return nonzero values in a c-v:hidden subtree.
 css/css-contain/content-visibility/content-visibility-svg-textpath.html#getBBox() computes layout for <textPath> referencing <path> in a content-visibility: hidden subtree
 css/css-contain/content-visibility/content-visibility-svg-textpath.html#getBBox() computes layout for offset-path referencing <path> in a content-visibility: hidden subtree
@@ -40580,10 +40572,6 @@ css/css-display/display-contents-blockify-dynamic.html#Dynamic changes to `displ
 css/css-display/display-contents-blockify-dynamic.html#Dynamic changes to `display` from `grid` to `block` should cause children to get de-blockified despite being children of `display: contents` elements
 css/css-display/display-contents-focusable-001.html#element with display:contents is focusable
 css/css-display/display-contents-pseudo-click-target.html#Clicking a display: contents pseudo-element targets that element
-css/css-display/display-contents-svg-tspan-child-character-positions.html#Querying character positions across a display:contents tspan in SVG text should terminate
-css/css-display/display-contents-svg-tspan-child-display-changed.html#Toggling display between inline and contents on a tspan in SVG text should not crash
-css/css-display/display-contents-svg-tspan-child-removed.html#Removing a display:contents tspan from SVG text should not crash
-css/css-display/display-contents-svg-tspan-child-text-inserted.html#Inserting text into a display:contents tspan in SVG text should not crash
 css/css-display/display-first-letter-001.html#display of first-letter
 css/css-display/display-first-line-001.html#display of first-line
 css/css-display/display-math-on-non-mathml-elements.html#computed display on <div style="display: inline math;">
@@ -41318,7 +41306,6 @@ css/css-flexbox/inheritance.html#Property order has initial value 0
 css/css-flexbox/inline-flex.html
 css/css-flexbox/inline-flexbox-wrap-vertically-width-calculation.html
 css/css-flexbox/intrinsic-size/col-wrap-005.html#body > div 1
-css/css-flexbox/intrinsic-size/col-wrap-018.html#body > div 1
 css/css-flexbox/intrinsic-size/col-wrap-019.html#body > div 1
 css/css-flexbox/intrinsic-size/col-wrap-baseline-001.html#.flex 1
 css/css-flexbox/intrinsic-size/col-wrap-baseline-001.html#.flex 2
@@ -41664,7 +41651,6 @@ css/css-font-loading/fontface-width.html#Setting either width alias updates the 
 css/css-font-loading/fontface-width.html#Setting width to an invalid value throws and preserves its value
 css/css-font-loading/fontface-width.html#The width constructor descriptor initializes both aliases
 css/css-font-loading/fontface-width.html#The width constructor descriptor takes precedence over stretch
-css/css-font-loading/fontfaceset-check-error-status.html#check() returns false for a family whose only matching face has already failed to load
 css/css-font-loading/fontfaceset-clear-css-connected.html#fontfaceset-clear-css-connected
 css/css-font-loading/fontfaceset-delete-css-connected.html#fontfaceset-delete-css-connected
 css/css-font-loading/fontfaceset-has.html#fontfaceset-has
@@ -68987,7 +68973,6 @@ css/css-overflow/scroll-with-ancestor-border-radius.html
 css/css-overflow/scroll-with-ancestor-border-radius.html#Wheel-scroll out of rounded corner skips that scroller
 css/css-overflow/scroll-with-border-radius.html
 css/css-overflow/scroll-with-border-radius.html#Wheel-scroll out of rounded corner skips that scroller
-css/css-overflow/scrollable-overflow-fixed-positioned-initial-containing-block.html#position: fixed fixed with ICB as CB should not affect scrollable overflow of Document element.
 css/css-overflow/scrollable-overflow-float.html
 css/css-overflow/scrollable-overflow-height-with-flex-item-margin-inline-end-rtl.html#Check scrollHeight with overflow: auto
 css/css-overflow/scrollable-overflow-height-with-flex-item-margin-inline-end-rtl.html#Check scrollHeight with overflow: hidden
@@ -85848,7 +85833,6 @@ css/css-text/text-fit/text-autospace.html#"text-autospace" and "per-line-all" wo
 css/css-text/text-fit/text-spacing-trim-fit-width.html#[consistent] Check that text-spacing-trim: trim-start scales larger than none because of trimmed start margin
 css/css-text/text-fit/text-spacing-trim-fit-width.html#[per-line-all] Check that text-spacing-trim: trim-start scales larger than none because of trimmed start margin
 css/css-text/text-indent/percentage-value-intrinsic-size.html
-css/css-text/text-indent/percentage-value-intrinsic-size.html##container 1
 css/css-text/text-justify/distribute-alias.tentative.html#text-justify: distribute is a parse-time alias of inter-character
 css/css-text/text-justify/text-justify-interpolation.html#CSS Animations: property <text-justify> from [auto] to [inter-character] at (-0.3) should be [auto]
 css/css-text/text-justify/text-justify-interpolation.html#CSS Animations: property <text-justify> from [auto] to [inter-character] at (0) should be [auto]
@@ -98892,7 +98876,6 @@ css/css-values/various-values-important.html#CSS Values: !important flag parsing
 css/css-values/various-values-important.html#CSS Values: !important flag parsing 1
 css/css-values/various-values-important.html#CSS Values: !important flag parsing 2
 css/css-values/various-values-important.html#CSS Values: !important flag parsing 3
-css/css-values/viewport-relative-lengths-scaled-viewport.html#viewport relative units in scaled viewport
 css/css-values/viewport-units-after-font-load.html#Viewport units are correctly updated after resize even if a font load has happened before
 css/css-values/viewport-units-compute.html#calc(1dvw + 10%) computes to 12px
 css/css-values/viewport-units-css2-001.html#vh length applied to border-spacing
@@ -113448,18 +113431,6 @@ css/selectors/invalidation/focus-pseudo-classes-when-ancestor-changes.html#Sibli
 css/selectors/invalidation/fullscreen-pseudo-class-in-has.html
 css/selectors/invalidation/fullscreen-pseudo-class-in-has.html#:fullscreen pseudo-class invalidation with requestFullscreen + exitFullscreen
 css/selectors/invalidation/fullscreen-pseudo-class-in-has.html#:fullscreen pseudo-class invalidation with requestFullscreen + remove
-css/selectors/invalidation/has-in-ancestor-position.html#remove element div.test after next_sibling
-css/selectors/invalidation/has-in-ancestor-position.html#remove element div.test after subject_ancestor
-css/selectors/invalidation/has-in-ancestor-position.html#remove element div.test before next_sibling
-css/selectors/invalidation/has-in-ancestor-position.html#remove element div>div[test_attr] after next_sibling
-css/selectors/invalidation/has-in-ancestor-position.html#remove element div>div[test_attr] after subject_ancestor
-css/selectors/invalidation/has-in-ancestor-position.html#remove element div>div[test_attr] before next_sibling
-css/selectors/invalidation/has-in-ancestor-position.html#remove element div[test_attr] after next_sibling
-css/selectors/invalidation/has-in-ancestor-position.html#remove element div[test_attr] after subject_ancestor
-css/selectors/invalidation/has-in-ancestor-position.html#remove element div[test_attr] before next_sibling
-css/selectors/invalidation/has-in-ancestor-position.html#remove tree div>div.test after next_sibling
-css/selectors/invalidation/has-in-ancestor-position.html#remove tree div>div.test after subject_ancestor
-css/selectors/invalidation/has-in-ancestor-position.html#remove tree div>div.test before next_sibling
 css/selectors/invalidation/has-with-nesting-parent-containing-complex.html##anchor1 becomes rgb(0, 0, 255) after adding .ancestor to #grand_parent1
 css/selectors/invalidation/has-with-nesting-parent-containing-complex.html##anchor1 becomes rgb(0, 0, 255) after adding .ancestor to #parent1
 css/selectors/invalidation/has-with-nesting-parent-containing-complex.html##anchor2 becomes rgb(173, 216, 230) after adding .ancestor to #grand_parent2
@@ -113547,62 +113518,16 @@ css/selectors/invalidation/input-in-range-in-has-with-readonly.html#:out-of-rang
 css/selectors/invalidation/input-pseudo-classes-in-has.html#:checked & :indeterminate invalidation on <input>
 css/selectors/invalidation/input-pseudo-classes-in-has.html#:default invalidation with input[type=checkbox] and assignment to .checked
 css/selectors/invalidation/input-pseudo-classes-in-has.html#:out-of-range invalidation
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .blue:has(~ #indirect_next:is(.p + .f_has_scope ~ .g)) ] #direct_next.classList.remove('f_has_scope') : check #has_scope color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .blue:has(~ #indirect_next:is(.p + .f_has_scope ~ .g)) ] #previous.classList.add('f_has_scope') : check #has_scope color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .blue:has(~ #indirect_next:is(.p + .f_has_scope ~ .g)) ] #previous.classList.remove('f_has_scope') : check #has_scope color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .darkblue:has(~ #indirect_next:is(.p + .f_indirect_next_child ~ .g)) ~ #indirect_next #indirect_next_child ] #previous.classList.add('f_indirect_next_child') : check #indirect_next_child color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .darkblue:has(~ #indirect_next:is(.p + .f_indirect_next_child ~ .g)) ~ #indirect_next #indirect_next_child ] insert/remove .f_indirect_next_child before #direct_next) : (removal) check #indirect_next_child color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .darkblue:has(~ #indirect_next:is(.p + .f_indirect_next_child ~ .g)) ~ #indirect_next #indirect_next_child ] insert/remove .f_indirect_next_child before #previous) : (removal) check #indirect_next_child color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .darkblue:has(~ #indirect_next:is(.p + .f_indirect_next_child ~ .g)) ~ #indirect_next #indirect_next_child ] insert/remove .invalid before #direct_next) : (removal) check #indirect_next_child color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .darkblue:has(~ #indirect_next:is(.p + .f_indirect_next_child ~ .g)) ~ #indirect_next #indirect_next_child ] insert/remove .invalid before #previous) : (removal) check #indirect_next_child color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .darkgreen:has(#descendant:is(.p + .c_indirect_next ~ .d .e)) ~ #indirect_next ] #parent_previous.classList.add('c_indirect_next') : check #indirect_next color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .darkgreen:has(#descendant:is(.p + .c_indirect_next ~ .d .e)) ~ #indirect_next ] #previous.classList.remove('c_indirect_next') : check #indirect_next color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .darkgreen:has(#descendant:is(.p + .c_indirect_next ~ .d .e)) ~ #indirect_next ] insert/remove .c_indirect_next before #parent_previous) : (removal) check #indirect_next color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .darkgreen:has(#descendant:is(.p + .c_indirect_next ~ .d .e)) ~ #indirect_next ] insert/remove .invalid before #parent_previous) : (removal) check #indirect_next color
 css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .darkred:has(#descendant:is(.a_indirect_next .b)) ~ #indirect_next ] #parent.classList.add('a_indirect_next') : check #indirect_next color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .green:has(#descendant:is(.p + .c_has_scope ~ .d .e)) ] #parent_previous.classList.add('c_has_scope') : check #has_scope color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .green:has(#descendant:is(.p + .c_has_scope ~ .d .e)) ] #previous.classList.remove('c_has_scope') : check #has_scope color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .green:has(#descendant:is(.p + .c_has_scope ~ .d .e)) ] insert/remove .c_has_scope before #parent_previous) : (removal) check #has_scope color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .green:has(#descendant:is(.p + .c_has_scope ~ .d .e)) ] insert/remove .invalid before #parent_previous) : (removal) check #has_scope color
 css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .greenyellow:has(~ #indirect_next:is(.h_indirect_next .i)) ~ #indirect_next ] #parent.classList.add('h_indirect_next') : check #indirect_next color
 css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .ivory:has(~ #indirect_next:is(.h_descendant .i)) #descendant ] #parent.classList.add('h_descendant') : check #descendant color
 css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .khaki:has(~ #indirect_next:is(.h_indirect_next_child .i)) ~ #indirect_next #indirect_next_child ] #parent.classList.add('h_indirect_next_child') : check #indirect_next_child color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .lightblue:has(~ #indirect_next:is(.p + .f_indirect_next ~ .g)) ~ #indirect_next ] #direct_next.classList.remove('f_indirect_next') : check #indirect_next color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .lightblue:has(~ #indirect_next:is(.p + .f_indirect_next ~ .g)) ~ #indirect_next ] #previous.classList.add('f_indirect_next') : check #indirect_next color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .lightblue:has(~ #indirect_next:is(.p + .f_indirect_next ~ .g)) ~ #indirect_next ] #previous.classList.remove('f_indirect_next') : check #indirect_next color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .lightgreen:has(#descendant:is(.p + .c_descendant ~ .d .e)) #descendant ] #parent_previous.classList.add('c_descendant') : check #descendant color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .lightgreen:has(#descendant:is(.p + .c_descendant ~ .d .e)) #descendant ] insert/remove .c_descendant before #parent_previous) : (removal) check #descendant color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .lightgreen:has(#descendant:is(.p + .c_descendant ~ .d .e)) #descendant ] insert/remove .c_descendant before #previous) : (removal) check #descendant color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .lightgreen:has(#descendant:is(.p + .c_descendant ~ .d .e)) #descendant ] insert/remove .invalid before #parent_previous) : (removal) check #descendant color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .lightgreen:has(#descendant:is(.p + .c_descendant ~ .d .e)) #descendant ] insert/remove .invalid before #previous) : (removal) check #descendant color
 css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .orange:has(#descendant:is(:is(.m, .n) .o)) ] #parent.classList.add('m') : check #has_scope color
 css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .orange:has(#descendant:is(:is(.m, .n) .o)) ] #parent.classList.add('n') : check #has_scope color
 css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .orangered:has(#descendant:is(.a_descendant .b)) #descendant ] #parent.classList.add('a_descendant') : check #descendant color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .orchid:has(~ #indirect_next:is(.p + .j_indirect_next ~ .k .l)) ~ #indirect_next ] #parent_previous.classList.add('j_indirect_next') : check #indirect_next color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .orchid:has(~ #indirect_next:is(.p + .j_indirect_next ~ .k .l)) ~ #indirect_next ] insert/remove .invalid before #parent_previous) : (removal) check #indirect_next color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .orchid:has(~ #indirect_next:is(.p + .j_indirect_next ~ .k .l)) ~ #indirect_next ] insert/remove .j_indirect_next before #parent_previous) : (removal) check #indirect_next color
 css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .pink:has(#descendant:is(.a_indirect_next_child .b)) ~ #indirect_next #indirect_next_child ] #parent.classList.add('a_indirect_next_child') : check #indirect_next_child color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .plum:has(~ #indirect_next:is(.p + .j_indirect_next_child ~ .k .l)) ~ #indirect_next #indirect_next_child ] #parent_previous.classList.add('j_indirect_next_child') : check #indirect_next_child color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .plum:has(~ #indirect_next:is(.p + .j_indirect_next_child ~ .k .l)) ~ #indirect_next #indirect_next_child ] insert/remove .invalid before #parent_previous) : (removal) check #indirect_next_child color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .plum:has(~ #indirect_next:is(.p + .j_indirect_next_child ~ .k .l)) ~ #indirect_next #indirect_next_child ] insert/remove .j_indirect_next_child before #parent_previous) : (removal) check #indirect_next_child color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .purple:has(~ #indirect_next:is(.p + .j_has_scope ~ .k .l)) ] #parent_previous.classList.add('j_has_scope') : check #has_scope color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .purple:has(~ #indirect_next:is(.p + .j_has_scope ~ .k .l)) ] insert/remove .invalid before #parent_previous) : (removal) check #has_scope color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .purple:has(~ #indirect_next:is(.p + .j_has_scope ~ .k .l)) ] insert/remove .j_has_scope before #parent_previous) : (removal) check #has_scope color
 css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .red:has(#descendant:is(.a_has_scope .b)) ] #parent.classList.add('a_has_scope') : check #has_scope color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .skyblue:has(~ #indirect_next:is(.p + .f_descendant ~ .g)) #descendant ] #previous.classList.add('f_descendant') : check #descendant color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .skyblue:has(~ #indirect_next:is(.p + .f_descendant ~ .g)) #descendant ] insert/remove .f_descendant before #direct_next) : (removal) check #descendant color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .skyblue:has(~ #indirect_next:is(.p + .f_descendant ~ .g)) #descendant ] insert/remove .f_descendant before #previous) : (removal) check #descendant color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .skyblue:has(~ #indirect_next:is(.p + .f_descendant ~ .g)) #descendant ] insert/remove .invalid before #direct_next) : (removal) check #descendant color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .skyblue:has(~ #indirect_next:is(.p + .f_descendant ~ .g)) #descendant ] insert/remove .invalid before #previous) : (removal) check #descendant color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .violet:has(~ #indirect_next:is(.p + .j_descendant ~ .k .l)) #descendant ] #parent_previous.classList.add('j_descendant') : check #descendant color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .violet:has(~ #indirect_next:is(.p + .j_descendant ~ .k .l)) #descendant ] insert/remove .invalid before #parent_previous) : (removal) check #descendant color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .violet:has(~ #indirect_next:is(.p + .j_descendant ~ .k .l)) #descendant ] insert/remove .j_descendant before #parent_previous) : (removal) check #descendant color
 css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .yellow:has(~ #indirect_next:is(.h_has_scope .i)) ] #parent.classList.add('h_has_scope') : check #has_scope color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .yellowgreen:has(#descendant:is(.p + .c_indirect_next_child ~ .d .e)) ~ #indirect_next #indirect_next_child ] #parent_previous.classList.add('c_indirect_next_child') : check #indirect_next_child color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .yellowgreen:has(#descendant:is(.p + .c_indirect_next_child ~ .d .e)) ~ #indirect_next #indirect_next_child ] insert/remove .c_indirect_next_child before #parent_previous) : (removal) check #indirect_next_child color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .yellowgreen:has(#descendant:is(.p + .c_indirect_next_child ~ .d .e)) ~ #indirect_next #indirect_next_child ] insert/remove .c_indirect_next_child before #previous) : (removal) check #indirect_next_child color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .yellowgreen:has(#descendant:is(.p + .c_indirect_next_child ~ .d .e)) ~ #indirect_next #indirect_next_child ] insert/remove .invalid before #parent_previous) : (removal) check #indirect_next_child color
-css/selectors/invalidation/is-pseudo-containing-complex-in-has.html#[ .yellowgreen:has(#descendant:is(.p + .c_indirect_next_child ~ .d .e)) ~ #indirect_next #indirect_next_child ] insert/remove .invalid before #previous) : (removal) check #indirect_next_child color
 css/selectors/invalidation/is-pseudo-containing-sibling-relationship-in-has.html#Initially red
 css/selectors/invalidation/is-where-pseudo-containing-hard-pseudo-and-never-matching.html#subject1 color after focus is red
 css/selectors/invalidation/is-where-pseudo-containing-hard-pseudo-and-never-matching.html#subject2 color after focus is orangered
@@ -113619,58 +113544,16 @@ css/selectors/invalidation/media-pseudo-classes-in-has.html#Test :seeking pseudo
 css/selectors/invalidation/modal-pseudo-class-in-has.html
 css/selectors/invalidation/modal-pseudo-class-in-has.html#:modal pseudo-class invalidation with requestFullscreen + exitFullscreen
 css/selectors/invalidation/modal-pseudo-class-in-has.html#:modal pseudo-class invalidation with requestFullscreen + remove
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .blue:has(~ #indirect_next:not(.p + .f_has_scope ~ .g)) ] #previous.classList.add('f_has_scope') : check #has_scope color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .darkblue:has(~ #indirect_next:not(.p + .f_indirect_next_child ~ .g)) ~ #indirect_next #indirect_next_child ] #previous.classList.add('f_indirect_next_child') : check #indirect_next_child color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .darkblue:has(~ #indirect_next:not(.p + .f_indirect_next_child ~ .g)) ~ #indirect_next #indirect_next_child ] insert/remove .f_indirect_next_child before #direct_next) : (removal) check #indirect_next_child color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .darkblue:has(~ #indirect_next:not(.p + .f_indirect_next_child ~ .g)) ~ #indirect_next #indirect_next_child ] insert/remove .f_indirect_next_child before #previous) : (removal) check #indirect_next_child color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .darkblue:has(~ #indirect_next:not(.p + .f_indirect_next_child ~ .g)) ~ #indirect_next #indirect_next_child ] insert/remove .invalid before #direct_next) : (removal) check #indirect_next_child color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .darkblue:has(~ #indirect_next:not(.p + .f_indirect_next_child ~ .g)) ~ #indirect_next #indirect_next_child ] insert/remove .invalid before #previous) : (removal) check #indirect_next_child color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .darkgreen:has(#descendant:not(.p + .c_indirect_next ~ .d .e)) ~ #indirect_next ] #parent_previous.classList.add('c_indirect_next') : check #indirect_next color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .darkgreen:has(#descendant:not(.p + .c_indirect_next ~ .d .e)) ~ #indirect_next ] #previous.classList.remove('c_indirect_next') : check #indirect_next color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .darkgreen:has(#descendant:not(.p + .c_indirect_next ~ .d .e)) ~ #indirect_next ] insert/remove .c_indirect_next before #parent_previous) : (removal) check #indirect_next color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .darkgreen:has(#descendant:not(.p + .c_indirect_next ~ .d .e)) ~ #indirect_next ] insert/remove .invalid before #parent_previous) : (removal) check #indirect_next color
 css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .darkred:has(#descendant:not(.a_indirect_next .b)) ~ #indirect_next ] #parent.classList.add('a_indirect_next') : check #indirect_next color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .green:has(#descendant:not(.p + .c_has_scope ~ .d .e)) ] #parent_previous.classList.add('c_has_scope') : check #has_scope color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .green:has(#descendant:not(.p + .c_has_scope ~ .d .e)) ] #previous.classList.remove('c_has_scope') : check #has_scope color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .green:has(#descendant:not(.p + .c_has_scope ~ .d .e)) ] insert/remove .c_has_scope before #parent_previous) : (removal) check #has_scope color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .green:has(#descendant:not(.p + .c_has_scope ~ .d .e)) ] insert/remove .invalid before #parent_previous) : (removal) check #has_scope color
 css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .greenyellow:has(~ #indirect_next:not(.h_indirect_next .i)) ~ #indirect_next ] #parent.classList.add('h_indirect_next') : check #indirect_next color
 css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .ivory:has(~ #indirect_next:not(.h_descendant .i)) #descendant ] #parent.classList.add('h_descendant') : check #descendant color
 css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .khaki:has(~ #indirect_next:not(.h_indirect_next_child .i)) ~ #indirect_next #indirect_next_child ] #parent.classList.add('h_indirect_next_child') : check #indirect_next_child color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .lightblue:has(~ #indirect_next:not(.p + .f_indirect_next ~ .g)) ~ #indirect_next ] #direct_next.classList.remove('f_indirect_next') : check #indirect_next color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .lightblue:has(~ #indirect_next:not(.p + .f_indirect_next ~ .g)) ~ #indirect_next ] #previous.classList.add('f_indirect_next') : check #indirect_next color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .lightblue:has(~ #indirect_next:not(.p + .f_indirect_next ~ .g)) ~ #indirect_next ] #previous.classList.remove('f_indirect_next') : check #indirect_next color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .lightgreen:has(#descendant:not(.p + .c_descendant ~ .d .e)) #descendant ] #parent_previous.classList.add('c_descendant') : check #descendant color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .lightgreen:has(#descendant:not(.p + .c_descendant ~ .d .e)) #descendant ] insert/remove .c_descendant before #parent_previous) : (removal) check #descendant color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .lightgreen:has(#descendant:not(.p + .c_descendant ~ .d .e)) #descendant ] insert/remove .c_descendant before #previous) : (removal) check #descendant color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .lightgreen:has(#descendant:not(.p + .c_descendant ~ .d .e)) #descendant ] insert/remove .invalid before #parent_previous) : (removal) check #descendant color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .lightgreen:has(#descendant:not(.p + .c_descendant ~ .d .e)) #descendant ] insert/remove .invalid before #previous) : (removal) check #descendant color
 css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .orange:has(#descendant:not(.m:not(.n) .o)) ] #parent.classList.add('m') : check #has_scope color
 css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .orange:has(#descendant:not(.m:not(.n) .o)) ] #parent.classList.remove('n') : check #has_scope color
 css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .orangered:has(#descendant:not(.a_descendant .b)) #descendant ] #parent.classList.add('a_descendant') : check #descendant color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .orchid:has(~ #indirect_next:not(.p + .j_indirect_next ~ .k .l)) ~ #indirect_next ] #parent_previous.classList.add('j_indirect_next') : check #indirect_next color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .orchid:has(~ #indirect_next:not(.p + .j_indirect_next ~ .k .l)) ~ #indirect_next ] insert/remove .invalid before #parent_previous) : (removal) check #indirect_next color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .orchid:has(~ #indirect_next:not(.p + .j_indirect_next ~ .k .l)) ~ #indirect_next ] insert/remove .j_indirect_next before #parent_previous) : (removal) check #indirect_next color
 css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .pink:has(#descendant:not(.a_indirect_next_child .b)) ~ #indirect_next #indirect_next_child ] #parent.classList.add('a_indirect_next_child') : check #indirect_next_child color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .plum:has(~ #indirect_next:not(.p + .j_indirect_next_child ~ .k .l)) ~ #indirect_next #indirect_next_child ] #parent_previous.classList.add('j_indirect_next_child') : check #indirect_next_child color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .plum:has(~ #indirect_next:not(.p + .j_indirect_next_child ~ .k .l)) ~ #indirect_next #indirect_next_child ] insert/remove .invalid before #parent_previous) : (removal) check #indirect_next_child color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .plum:has(~ #indirect_next:not(.p + .j_indirect_next_child ~ .k .l)) ~ #indirect_next #indirect_next_child ] insert/remove .j_indirect_next_child before #parent_previous) : (removal) check #indirect_next_child color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .purple:has(~ #indirect_next:not(.p + .j_has_scope ~ .k .l)) ] #parent_previous.classList.add('j_has_scope') : check #has_scope color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .purple:has(~ #indirect_next:not(.p + .j_has_scope ~ .k .l)) ] insert/remove .invalid before #parent_previous) : (removal) check #has_scope color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .purple:has(~ #indirect_next:not(.p + .j_has_scope ~ .k .l)) ] insert/remove .j_has_scope before #parent_previous) : (removal) check #has_scope color
 css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .red:has(#descendant:not(.a_has_scope .b)) ] #parent.classList.add('a_has_scope') : check #has_scope color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .skyblue:has(~ #indirect_next:not(.p + .f_descendant ~ .g)) #descendant ] #previous.classList.add('f_descendant') : check #descendant color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .skyblue:has(~ #indirect_next:not(.p + .f_descendant ~ .g)) #descendant ] insert/remove .f_descendant before #direct_next) : (removal) check #descendant color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .skyblue:has(~ #indirect_next:not(.p + .f_descendant ~ .g)) #descendant ] insert/remove .f_descendant before #previous) : (removal) check #descendant color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .violet:has(~ #indirect_next:not(.p + .j_descendant ~ .k .l)) #descendant ] #parent_previous.classList.add('j_descendant') : check #descendant color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .violet:has(~ #indirect_next:not(.p + .j_descendant ~ .k .l)) #descendant ] insert/remove .invalid before #parent_previous) : (removal) check #descendant color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .violet:has(~ #indirect_next:not(.p + .j_descendant ~ .k .l)) #descendant ] insert/remove .j_descendant before #parent_previous) : (removal) check #descendant color
 css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .yellow:has(~ #indirect_next:not(.h_has_scope .i)) ] #parent.classList.add('h_has_scope') : check #has_scope color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .yellowgreen:has(#descendant:not(.p + .c_indirect_next_child ~ .d .e)) ~ #indirect_next #indirect_next_child ] #parent_previous.classList.add('c_indirect_next_child') : check #indirect_next_child color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .yellowgreen:has(#descendant:not(.p + .c_indirect_next_child ~ .d .e)) ~ #indirect_next #indirect_next_child ] insert/remove .c_indirect_next_child before #parent_previous) : (removal) check #indirect_next_child color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .yellowgreen:has(#descendant:not(.p + .c_indirect_next_child ~ .d .e)) ~ #indirect_next #indirect_next_child ] insert/remove .c_indirect_next_child before #previous) : (removal) check #indirect_next_child color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .yellowgreen:has(#descendant:not(.p + .c_indirect_next_child ~ .d .e)) ~ #indirect_next #indirect_next_child ] insert/remove .invalid before #parent_previous) : (removal) check #indirect_next_child color
-css/selectors/invalidation/not-pseudo-containing-complex-in-has.html#[ .yellowgreen:has(#descendant:not(.p + .c_indirect_next_child ~ .d .e)) ~ #indirect_next #indirect_next_child ] insert/remove .invalid before #previous) : (removal) check #indirect_next_child color
 css/selectors/invalidation/open-pseudo-class-in-has.html#:open pseudo-class invalidation with select.showPicker()
 css/selectors/invalidation/option-disabled-when-ancestor-changes.html#optgroup :disabled and :has(optgroup:disabled) invalidate when ancestor fieldset disabled toggles
 css/selectors/invalidation/option-disabled-when-ancestor-changes.html#optgroup :disabled and :has(optgroup:disabled) invalidate when ancestor select disabled toggles
