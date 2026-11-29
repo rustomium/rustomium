@@ -835,6 +835,7 @@
         return Promise.reject(fail(`${op}: Read-only field modified in setParameters().`, 'InvalidModificationError'));
       }
       for (const e of p.encodings) {
+        if (ss.t.kind !== 'video') continue;
         if (e.scaleResolutionDownBy !== undefined && !(Number(e.scaleResolutionDownBy) >= 1)) {
           return Promise.reject(new RangeError(`${op}: Attempted to set RtpParameters scale_resolution_down_by to an invalid value. scale_resolution_down_by must be >= 1.0`));
         }
@@ -842,12 +843,16 @@
           return Promise.reject(new RangeError(`${op}: Attempted to set RtpParameters max_framerate to an invalid value. max_framerate must be >= 0.0`));
         }
       }
-      ss.tid = '';
+      // The parameters stay usable until the event loop turns (spec).
+      const tid = ss.tid;
+      queueTask(() => { if (ss.tid === tid) ss.tid = ''; });
+      const video = ss.t.kind === 'video';
       ss.encodings = p.encodings.map((e) => {
         const o = { active: e.active === undefined ? true : !!e.active };
         if (e.maxBitrate !== undefined) o.maxBitrate = Number(e.maxBitrate) >>> 0;
-        if (e.maxFramerate !== undefined) o.maxFramerate = Number(e.maxFramerate);
-        if (e.scaleResolutionDownBy !== undefined) o.scaleResolutionDownBy = Number(e.scaleResolutionDownBy);
+        // Audio senders drop the video-only members (Chrome).
+        if (video && e.maxFramerate !== undefined) o.maxFramerate = Number(e.maxFramerate);
+        if (video && e.scaleResolutionDownBy !== undefined) o.scaleResolutionDownBy = Number(e.scaleResolutionDownBy);
         if (e.priority !== undefined) o.priority = String(e.priority);
         if (e.networkPriority !== undefined) o.networkPriority = String(e.networkPriority);
         return o;
@@ -1600,7 +1605,9 @@
       if (track) { tr.sender.__s.track = track; watchTrack(tr.sender, track); }
       if (init.streams !== undefined) tr.sender.__s.streams = Array.from(init.streams, (x) => x.id);
       if (Array.isArray(init.sendEncodings) && init.sendEncodings.length) {
-        tr.sender.__s.encodings = [Object.assign({ active: true }, init.sendEncodings[0])];
+        const e = Object.assign({ active: true }, init.sendEncodings[0]);
+        if (kind !== 'video') { delete e.maxFramerate; delete e.scaleResolutionDownBy; }
+        tr.sender.__s.encodings = [e];
       }
       s.transceivers[r] = tr;
       updateNegotiationNeeded(this);

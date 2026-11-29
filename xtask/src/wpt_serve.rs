@@ -463,6 +463,28 @@ pub(crate) struct WptView {
     /// Capture requests (`getUserMedia()`, `enumerateDevices()`): fake
     /// devices, granted as with `--use-fake-ui-for-media-stream`.
     capture: RefCell<Vec<(u64, rustomium_bindings::browser::BrowserRequest)>>,
+    /// Granted sources and the senders that encode them (no media
+    /// process here): source → capture session.
+    media: rustomium_media::capture::InProcessMedia,
+    sessions: RefCell<Vec<(u64, u64)>>,
+}
+
+impl Drop for WptView {
+    fn drop(&mut self) {
+        for (source, session) in self.sessions.borrow_mut().drain(..) {
+            self.media.remove_source(source);
+            capture_broker().close(session);
+        }
+    }
+}
+
+/// The in-process network service of WPT runs (WebRTC).
+fn wpt_net() -> Option<&'static rustomium_net::NetClient> {
+    static NET: std::sync::OnceLock<Option<rustomium_net::NetClient>> = std::sync::OnceLock::new();
+    NET.get_or_init(|| {
+        rustomium_net::NetClient::launch_in_process(rustomium_net::NetConfig::default()).ok()
+    })
+    .as_ref()
 }
 
 /// The fake capture devices of WPT runs (a capture process on a thread).
@@ -507,6 +529,8 @@ impl WptView {
             pending: std::cell::Cell::new(0),
             webgl: RefCell::default(),
             capture: RefCell::default(),
+            media: rustomium_media::capture::InProcessMedia::default(),
+            sessions: RefCell::default(),
         }
     }
 
@@ -534,10 +558,14 @@ impl WptView {
                             opened
                                 .into_iter()
                                 .map(|t| {
-                                    // No media process here: the
-                                    // session is not needed beyond
-                                    // its settings.
-                                    b.close(t.session.session);
+                                    self.sessions
+                                        .borrow_mut()
+                                        .push((t.track.source, t.session.session));
+                                    self.media.add_source(
+                                        t.track.source,
+                                        t.session.ring,
+                                        t.session.layout,
+                                    );
                                     t.track
                                 })
                                 .collect()
@@ -1067,15 +1095,7 @@ impl ViewHost for WptView {
         certificate: bool,
         sink: rustomium_bindings::webrtc::RtcSink,
     ) -> Result<Box<dyn rustomium_bindings::webrtc::RtcPort>, String> {
-        static NET: std::sync::OnceLock<Option<rustomium_net::NetClient>> =
-            std::sync::OnceLock::new();
-        let net = NET
-            .get_or_init(|| {
-                rustomium_net::NetClient::launch_in_process(rustomium_net::NetConfig::default())
-                    .ok()
-            })
-            .as_ref()
-            .ok_or("no network service")?;
+        let net = wpt_net().ok_or("no network service")?;
         #[derive(Debug)]
         struct Port(rustomium_net::RtcHandle);
         impl rustomium_bindings::webrtc::RtcPort for Port {
@@ -1089,7 +1109,16 @@ impl ViewHost for WptView {
         }
         rtc_touch();
         let sink: rustomium_bindings::webrtc::RtcSink = std::sync::Arc::new(move |e| {
-            rtc_touch();
+            // Media keeps flowing for as long as a call lasts: its reports
+            // do not hold the virtual clock (only signalling does).
+            if !matches!(
+                e,
+                rustomium_webrtc::transport::RtcEvent::Sources { .. }
+                    | rustomium_webrtc::transport::RtcEvent::Flowing { .. }
+                    | rustomium_webrtc::transport::RtcEvent::Stats { .. }
+            ) {
+                rtc_touch();
+            }
             sink(e);
         });
         Ok(Box::new(Port(net.open_rtc(sink, certificate))))
@@ -1117,8 +1146,27 @@ impl ViewHost for WptView {
                 self.capture.borrow_mut().push((id, request));
                 true
             }
-            BrowserRequest::StopCapture { .. } => true,
+            BrowserRequest::StopCapture { source } => {
+                let mut s = self.sessions.borrow_mut();
+                if let Some(i) = s.iter().position(|(x, _)| *x == source) {
+                    let (_, session) = s.remove(i);
+                    self.media.remove_source(source);
+                    capture_broker().close(session);
+                }
+                true
+            }
             _ => false,
+        }
+    }
+
+    /// Senders encode in process (WPT has no media process).
+    fn media_send(&self, command: rustomium_media::protocol::RendererToMedia) -> bool {
+        match wpt_net() {
+            Some(net) => {
+                self.media.command(command, net);
+                true
+            }
+            None => false,
         }
     }
 

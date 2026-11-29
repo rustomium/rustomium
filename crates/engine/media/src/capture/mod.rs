@@ -421,3 +421,40 @@ mod tests {
         );
     }
 }
+
+/// Capture sources and senders without a media process, for embedders
+/// that run pages in process with a network client of their own (the WPT
+/// runner): the same hub and encoders as the media process.
+#[derive(Default)]
+pub struct InProcessMedia {
+    hub: std::sync::Arc<hub::Hub>,
+    senders: std::sync::Mutex<crate::live::send::Senders>,
+}
+
+impl std::fmt::Debug for InProcessMedia {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InProcessMedia").finish_non_exhaustive()
+    }
+}
+
+impl InProcessMedia {
+    /// Starts reading a granted source's ring.
+    pub fn add_source(&self, id: u64, ring: rustomium_ipc::os::SharedMemory, layout: SourceRing) {
+        self.hub.add(id, ring, layout);
+    }
+
+    /// A source ended.
+    pub fn remove_source(&self, id: u64) {
+        self.hub.remove(id);
+    }
+
+    /// A sender command (`RendererToMedia::Send`/`StopSend`); others are
+    /// ignored. The senders publish through `net`.
+    pub fn command(&self, msg: crate::protocol::RendererToMedia, net: &rustomium_net::NetClient) {
+        let _ = self
+            .senders
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .command(msg, Some(net), &self.hub);
+    }
+}

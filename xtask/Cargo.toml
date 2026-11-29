@@ -30,7 +30,8 @@ rustomium-script.workspace = true
 rustomium-bindings.workspace = true
 rustomium-ipc.workspace = true
 # decodeAudioData in WPT runs (the browser decodes in its media process).
-rustomium-media.workspace = true
+# `native`: the encoders of WebRTC v3 senders in WPT runs (no media process there).
+rustomium-media = { workspace = true, features = ["native"] }
 rustomium-storage.workspace = true
 rustomium-style.workspace = true
 rustomium-svg.workspace = true
