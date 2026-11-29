@@ -1691,7 +1691,11 @@ impl Stylist {
         let h = hash_str(text);
         self.style_cache
             .entry(h)
-            .or_insert_with(|| Arc::new(Stylesheet::parse(text, Origin::Author, None)))
+            .or_insert_with(|| {
+                let mut span = trace::span(Category::Style, "Parse stylesheet");
+                span.arg("bytes", text.len());
+                Arc::new(Stylesheet::parse(text, Origin::Author, None))
+            })
             .clone()
     }
 

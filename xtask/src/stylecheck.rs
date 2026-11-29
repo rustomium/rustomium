@@ -4,9 +4,10 @@
 //! [`StyleChecker::check`] restyles a document incrementally from the
 //! styles of its last check (with [`Stylist::resolve_incremental`], as the
 //! renderer does after DOM changes) and compares the result with a full
-//! resolve ([`rustomium_style::verify::compare_styles`]). Each check starts
-//! from correct (full) styles, so a mismatch belongs to the changes since
-//! the previous check, which the report lists.
+//! resolve ([`rustomium_style::verify::compare_styles`]) without the style
+//! sharing cache (the first check of a document compares a full resolve
+//! with it). Each check starts from correct (full) styles, so a mismatch
+//! belongs to the changes since the previous check, which the report lists.
 //!
 //! WPT tests are checked after every round of their event loop (script
 //! mutations). Reftests have no scripts, so [`mutate_and_check`] makes them
@@ -165,11 +166,31 @@ impl<'a> StyleChecker<'a> {
         let mut use_styles = None;
         let changes = self.journal.describe(dom, document);
         let device = self.device;
+        // (Every element matched: the style sharing cache is checked too.)
         let opts = ResolveOptions {
             container_sizes: Some(&self.container_sizes),
+            no_style_sharing: true,
             ..ResolveOptions::default()
         };
         let full = self.stylist.resolve_with(dom, document, &device, opts);
+        if self.previous.is_none() {
+            // The first styles: a full resolve with the style sharing cache.
+            let opts = ResolveOptions {
+                container_sizes: Some(&self.container_sizes),
+                ..ResolveOptions::default()
+            };
+            let shared = self.stylist.resolve_with(dom, document, &device, opts);
+            self.checks += 1;
+            let found =
+                rustomium_style::verify::compare_styles(dom, document, &shared, &full, &|_| false);
+            self.mismatches += found.len() as u64;
+            for m in found {
+                let line = format!("{m} | full resolve with style sharing");
+                if self.reports.len() < MAX_REPORTS && !self.reports.contains(&line) {
+                    self.reports.push(line);
+                }
+            }
+        }
         if let Some((since, previous)) = self.previous.take() {
             let opts = ResolveOptions {
                 container_sizes: Some(&self.container_sizes),
