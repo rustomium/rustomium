@@ -16,6 +16,7 @@ encoding_rs.workspace = true
 # test262 needs the full standard library (`Intl`, `Temporal`).
 oxide-js = { workspace = true, features = ["intl", "temporal", "jit", "wasm"] }
 oxide-js-wasm.workspace = true
+rustomium-base.workspace = true
 rustomium-css-parser.workspace = true
 rustomium-dom.workspace = true
 rustomium-forms.workspace = true

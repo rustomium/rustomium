@@ -52,7 +52,10 @@ pub(crate) const SUITES: &[Suite] = &[
             const subtests = {};
             for (const [k, m] of Object.entries(c._metrics))
                 if (!k.includes('/') && !/^(Iteration-|Geomean$|Score$)/.test(k)) subtests[k] = m.mean;
-            return {state: 'done', score: s.mean, delta: s.delta, subtests};
+            const values = {};
+            for (const [k, m] of Object.entries(c._metrics))
+                if (!/^(Geomean$|Score$)/.test(k) && Array.isArray(m.values)) values[k] = m.values.map(v => Math.round(v * 10) / 10);
+            return {state: 'done', score: s.mean, delta: s.delta, subtests, values};
         })()"#,
         unit: "runs/min",
         subtest_unit: "ms",
@@ -160,6 +163,9 @@ pub(crate) struct SuiteResult {
     /// Per-subtest values (see [`Suite::subtest_unit`]); on a time-out,
     /// the subtests that completed.
     pub(crate) subtests: serde_json::Map<String, Value>,
+    /// Per-iteration values of every metric the suite reports (steps and
+    /// their sync/async parts included), when it reports them.
+    pub(crate) values: serde_json::Map<String, Value>,
 }
 
 impl SuiteResult {
@@ -171,6 +177,7 @@ impl SuiteResult {
             "message": self.message,
             "last_progress": self.progress,
             "subtests": self.subtests,
+            "values": self.values,
         })
     }
 
@@ -182,6 +189,7 @@ impl SuiteResult {
             message: message.into(),
             progress: String::new(),
             subtests: serde_json::Map::new(),
+            values: serde_json::Map::new(),
         }
     }
 }
@@ -257,6 +265,11 @@ pub(crate) fn drive(
                             },
                             progress,
                             subtests,
+                            values: v
+                                .get("values")
+                                .and_then(Value::as_object)
+                                .cloned()
+                                .unwrap_or_default(),
                         };
                     }
                     Some("error") => {

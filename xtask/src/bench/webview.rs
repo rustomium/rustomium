@@ -27,6 +27,12 @@ pub(crate) fn run_js_child(args: &[String]) -> ExitCode {
     };
     let timeout = Duration::from_secs(timeout.parse().unwrap_or(600));
     let start = Instant::now();
+    // `RUSTOMIUM_TRACE=<file.json>`: a performance trace of the run (the
+    // engine runs on threads of this process).
+    let trace_file = std::env::var_os("RUSTOMIUM_TRACE").filter(|f| !f.is_empty());
+    if trace_file.is_some() {
+        rustomium_base::trace::begin();
+    }
     let mut view = match WebView::new(WebViewOptions {
         size: (1280.0, 800.0),
         forward_console: true,
@@ -82,6 +88,13 @@ pub(crate) fn run_js_child(args: &[String]) -> ExitCode {
     let mut out = result.to_json();
     out["console_errors"] = json!(errors);
     out["engine_seconds"] = json!(start.elapsed().as_secs());
+    if let Some(file) = trace_file {
+        let traces = rustomium_base::trace::end(Duration::from_secs(10));
+        let json = rustomium_base::trace::to_chrome_json(&traces, &[]);
+        if let Err(e) = std::fs::write(&file, json) {
+            eprintln!("cannot write {}: {e}", file.to_string_lossy());
+        }
+    }
     println!("{out}");
     ExitCode::SUCCESS
 }

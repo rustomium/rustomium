@@ -7025,6 +7025,7 @@ dependencies = [
  "oxide-js-wasm",
  "pollster",
  "rustomium-alloc",
+ "rustomium-base",
  "rustomium-bindings",
  "rustomium-css-parser",
  "rustomium-dom",
