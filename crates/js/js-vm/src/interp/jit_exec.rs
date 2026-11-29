@@ -159,6 +159,21 @@ impl Vm {
                 let code = self.frames[fi].code.clone();
                 return self.jit_sta_global_in(fi, name, &code.ics[ic as usize]);
             }
+            // Object literals (no detour through `step`).
+            Insn::CreateObject => {
+                let o = self.new_object();
+                self.acc = Value::Object(o);
+            }
+            Insn::DefineNamed { obj, ic, .. } => {
+                if let Value::Object(o) = self.stack[rb + obj as usize] {
+                    let code = self.frames[fi].code.clone();
+                    let v = self.acc.clone();
+                    if self.ic_define(&code.ics[ic as usize], o, &v) {
+                        return Ok(Flow::Next);
+                    }
+                }
+                return self.step(fi, rb, insn);
+            }
             Insn::GetKeyed { obj } => return self.jit_get_keyed_in(rb, obj),
             Insn::SetKeyed { obj, key } => return self.jit_set_keyed_in(fi, rb, obj, key),
             Insn::Call {

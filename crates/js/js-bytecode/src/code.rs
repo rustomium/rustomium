@@ -247,9 +247,13 @@ pub enum Insn {
         obj: Reg,
         key: Reg,
     },
+    /// CreateDataPropertyOrThrow(obj, name, acc) in an object literal,
+    /// through inline-cache site `ic` (see `oxide_js_vm::ic`, kind
+    /// `DEFINE`).
     DefineNamed {
         obj: Reg,
         name: u32,
+        ic: u32,
     },
     /// Defines a method/accessor (closure in acc) and sets its home object.
     DefineMethod {

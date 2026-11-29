@@ -558,6 +558,8 @@ pub(crate) fn translate(
     for pc in 0..n {
         let block = tx.blocks[pc];
         tx.b.switch_to_block(block);
+        // The bytecode pc, shown as `@xxxx` in dumps (`OXJS_JIT_DUMP`).
+        tx.b.set_srcloc(cranelift_codegen::ir::SourceLoc::new(pc as u32));
         if tx.runs[pc] > 0 {
             tx.charge(tx.runs[pc]);
         }

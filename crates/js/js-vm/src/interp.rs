@@ -1224,15 +1224,21 @@ impl Vm {
                     self.create_data_property_or_throw(o, k, v)?;
                 }
             }
-            Insn::DefineNamed { obj, name } => {
+            Insn::DefineNamed { obj, name, ic } => {
                 let o = self.reg(rb, obj);
-                let k = self.key_const(fi, name);
                 let v = self.acc.clone();
                 if let Value::Object(o) = o {
-                    self.shapes.named_store.set(true);
-                    let r = self.create_data_property_or_throw(o, k, v);
-                    self.shapes.named_store.set(false);
-                    r?;
+                    let code = self.frames[fi].code.clone();
+                    let site = &code.ics[ic as usize];
+                    if !self.ic_define(site, o, &v) {
+                        let k = self.key_const(fi, name);
+                        let before = self.obj(o).props.shape();
+                        self.shapes.named_store.set(true);
+                        let r = self.create_data_property_or_throw(o, k.clone(), v);
+                        self.shapes.named_store.set(false);
+                        r?;
+                        self.ic_fill_define(site, o, &k, before);
+                    }
                 }
             }
             Insn::DefineMethod {

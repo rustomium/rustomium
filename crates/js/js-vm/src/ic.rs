@@ -99,6 +99,11 @@ pub mod kind {
     pub const ADD: u8 = 7;
     /// Primitive string receiver: its length.
     pub const PRIM_LENGTH: u8 = 8;
+    /// `DefineNamed` (object literals): defines a new writable,
+    /// enumerable, configurable data property at `slot` of an extensible
+    /// ordinary object with shape `w0` (shape `w7` after the transition);
+    /// the prototype chain is not consulted.
+    pub const DEFINE: u8 = 10;
     /// Primitive receiver: data property at `slot` of prototype `depth`
     /// of its chain, which starts at the realm's prototype for the
     /// primitive's type (`w1`).
@@ -651,6 +656,54 @@ impl Vm {
         let (ob, shapes) = self.obj_mut_storing_shapes(o, v);
         ob.props
             .push_shaped(shapes, head_shape(h), new_shape, Slot::Data(v.clone()))
+    }
+
+    /// `DefineNamed` through a site: true if done.
+    #[inline]
+    pub(crate) fn ic_define(&mut self, ic: &InlineCache, o: ObjRef, v: &Value) -> bool {
+        let h = ic.0[0].get();
+        if head_kind(h) != kind::DEFINE {
+            return false;
+        }
+        let ob = self.obj(o);
+        if !matches!(ob.kind, ObjectKind::Ordinary)
+            || !ob.extensible
+            || ob.props.shape() != Some(head_shape(h))
+        {
+            return false;
+        }
+        let new_shape = ic.0[7].get() as u32;
+        let (ob, shapes) = self.obj_mut_storing_shapes(o, v);
+        ob.props
+            .push_shaped(shapes, head_shape(h), new_shape, Slot::Data(v.clone()))
+    }
+
+    /// Records how a `DefineNamed` of `key` on `recv` resolved (`before`:
+    /// the receiver's shape before): cached if it added a data property
+    /// with the default attributes through the plain transition.
+    pub(crate) fn ic_fill_define(
+        &self,
+        ic: &InlineCache,
+        recv: ObjRef,
+        key: &PropertyKey,
+        before: Option<u32>,
+    ) {
+        let ob = self.obj(recv);
+        let (Some(before), Some(shape)) = (before, ob.props.shape()) else {
+            return;
+        };
+        if !matches!(ob.kind, ObjectKind::Ordinary) || !ob.extensible || before == shape {
+            return;
+        }
+        let Some((slot, a)) = ob.props.shaped_slot(&self.shapes, key) else {
+            return;
+        };
+        if a != attrs::WEC || self.shapes.lookup_transition(before, key, attrs::WEC) != Some(shape)
+        {
+            return;
+        }
+        ic.0[7].set(u64::from(shape));
+        ic.0[0].set(head(before, kind::DEFINE, 0, slot));
     }
 
     /// Records how a store of `key` on `recv` resolved. `before` is the

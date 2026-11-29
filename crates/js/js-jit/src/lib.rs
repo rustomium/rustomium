@@ -445,6 +445,10 @@ impl Inner {
         self.ctx.func = func;
         let dump = dump_requested(&code.name.to_rust_string());
         if dump {
+            eprintln!("; oxide-js-jit: {} (bytecode)", code.name);
+            for (pc, i) in code.insns.iter().enumerate() {
+                eprintln!("{pc:5} {i:?}");
+            }
             eprintln!("; oxide-js-jit: {} (CLIF)
 {}", code.name, self.ctx.func.display());
             self.ctx.set_disasm(true);

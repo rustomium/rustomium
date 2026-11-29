@@ -818,7 +818,8 @@ impl Compiler<'_> {
                         } else if let Some(name) = self.static_key(&p.key) {
                             self.named_expr(p.value, Some(name.clone()))?;
                             let n = self.str_const(name);
-                            self.emit(Insn::DefineNamed { obj, name: n });
+                            let ic = self.new_ic();
+                            self.emit(Insn::DefineNamed { obj, name: n, ic });
                         } else {
                             let k = self.computed_key(&p.key)?;
                             self.named_expr_dyn(p.value, k)?;
