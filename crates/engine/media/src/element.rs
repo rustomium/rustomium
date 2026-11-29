@@ -234,6 +234,11 @@ pub struct MediaElement {
     /// Video frames presented or dropped, and dropped, since the load
     /// (`getVideoPlaybackQuality()`).
     frames: (u64, u64),
+    /// The URL of a `preload="none"` load that waits for `play()` or a
+    /// `preload` change before its player is created (HTML's optional
+    /// suspension in the resource fetch algorithm): a page full of such
+    /// videos starts no media process.
+    deferred: Option<String>,
 }
 
 impl Default for MediaElement {
@@ -423,6 +428,7 @@ impl MediaElement {
             video_size: (0, 0),
             show_poster: true,
             frames: (0, 0),
+            deferred: None,
         }
     }
 
@@ -618,6 +624,18 @@ impl MediaElement {
         if attrs.looping != self.attrs.looping {
             out.push(Action::Send(Command::Loop(attrs.looping)));
         }
+        if self.deferred.is_some() {
+            self.attrs = attrs;
+            // A deferred load goes ahead once `preload` (or `autoplay`)
+            // asks for more than nothing.
+            if self.effective_preload(attrs) != Preload::None
+                && let Some(url) = self.deferred.take()
+            {
+                self.network = NetworkState::Loading;
+                self.send_load(url, &mut out);
+            }
+            return out;
+        }
         if attrs.preload != self.attrs.preload && self.network != NetworkState::Empty {
             out.push(Action::Send(Command::Preload(
                 self.effective_preload(attrs),
@@ -677,6 +695,7 @@ impl MediaElement {
         self.error = None;
         self.can_autoplay = true;
         self.playing_sent = false;
+        self.deferred = None;
         self.mode = None;
         self.network = NetworkState::NoSource;
         out.push(Action::Select);
@@ -778,6 +797,24 @@ impl MediaElement {
 
     fn fetch(&mut self, url: String, out: &mut Vec<Action>) {
         self.load += 1;
+        // `preload="none"` on a paused element: the network goes idle
+        // ("suspend") and nothing is fetched, or created, until `play()`
+        // or a `preload` change. Media sources and blobs (the resource
+        // fetch algorithm's local mode) are not deferred.
+        if self.paused
+            && self.effective_preload(self.attrs) == Preload::None
+            && !url.starts_with("blob:")
+        {
+            self.deferred = Some(url);
+            self.network = NetworkState::Idle;
+            Self::fire(out, "suspend");
+            return;
+        }
+        self.send_load(url, out);
+    }
+
+    /// Sends load `self.load` of `url` to the player (created for it).
+    fn send_load(&mut self, url: String, out: &mut Vec<Action>) {
         let play = !self.paused;
         if play {
             self.playing_sent = true;
@@ -848,7 +885,11 @@ impl MediaElement {
             } else {
                 self.notify_playing(out);
             }
-            if self.load > 0 {
+            if let Some(url) = self.deferred.take() {
+                // The deferred load starts now, playing when ready.
+                self.network = NetworkState::Loading;
+                self.send_load(url, out);
+            } else if self.load > 0 {
                 self.playing_sent = true;
                 out.push(Action::Send(Command::Play));
             }
@@ -1333,6 +1374,76 @@ mod tests {
         assert!(matches!(sent(&a)[0], Command::Load { load: 1, .. }));
         assert_eq!(e.network_state(), NetworkState::Loading);
         e
+    }
+
+    fn deferred(url: &str) -> MediaElement {
+        let mut e = MediaElement::new(false);
+        e.set_attributes(Attributes {
+            preload: Preload::None,
+            ..Attributes::default()
+        });
+        e.load(0.0);
+        let a = e.select(Candidates::Attribute(Some(url.into())));
+        assert_eq!(fired(&a), ["loadstart", "suspend"]);
+        assert!(sent(&a).is_empty(), "no player for preload=none: {a:?}");
+        assert_eq!(e.network_state(), NetworkState::Idle);
+        e
+    }
+
+    #[test]
+    fn preload_none_creates_no_player_until_play() {
+        let mut e = deferred("https://a/v.webm");
+        let a = e.play(7, true, 0.0);
+        assert!(
+            matches!(&sent(&a)[0], Command::Load { load: 1, url, play: true, .. } if url == "https://a/v.webm"),
+            "{a:?}"
+        );
+        assert!(!sent(&a).contains(&Command::Play), "the load plays");
+        assert_eq!(e.network_state(), NetworkState::Loading);
+        // A new load forgets the deferred one.
+        let mut e = deferred("https://a/v.webm");
+        e.load(0.0);
+        let a = e.play(8, true, 0.0);
+        assert!(!sent(&a).iter().any(|c| matches!(c, Command::Load { .. })));
+    }
+
+    #[test]
+    fn preload_none_loads_when_preload_changes() {
+        let mut e = deferred("https://a/v.webm");
+        let a = e.set_attributes(Attributes {
+            preload: Preload::None,
+            looping: true,
+            ..Attributes::default()
+        });
+        assert!(sent(&a).iter().all(|c| !matches!(c, Command::Load { .. })));
+        let a = e.set_attributes(Attributes {
+            preload: Preload::Metadata,
+            looping: true,
+            ..Attributes::default()
+        });
+        let cmds = sent(&a);
+        assert!(
+            matches!(
+                &cmds[0],
+                Command::Load {
+                    play: false,
+                    preload: Preload::Metadata,
+                    ..
+                }
+            ),
+            "{cmds:?}"
+        );
+        assert!(cmds.contains(&Command::Loop(true)));
+        assert_eq!(e.network_state(), NetworkState::Loading);
+        // Media sources attach at once.
+        let mut e = MediaElement::new(false);
+        e.set_attributes(Attributes {
+            preload: Preload::None,
+            ..Attributes::default()
+        });
+        e.load(0.0);
+        let a = e.select(Candidates::Attribute(Some("blob:https://a/1".into())));
+        assert!(matches!(sent(&a)[0], Command::Load { .. }));
     }
 
     #[test]
