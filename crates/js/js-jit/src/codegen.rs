@@ -211,6 +211,12 @@ struct Tx<'a, 'b> {
     /// block), so loads of its fields are not repeated after stores to
     /// values.
     ctx_mem: MemFlagsData,
+    /// The accumulator's and the VM's addresses, loaded once at the entry
+    /// (they do not change while compiled code runs, also across direct
+    /// calls, which share the context block): one load less per
+    /// instruction, which cannot be forwarded across the run leaders.
+    acc_ptr: V,
+    vm_ptr: V,
 }
 
 fn mem() -> MemFlagsData {
@@ -507,6 +513,8 @@ pub(crate) fn translate(
     b.switch_to_block(entry);
     let ctx = b.block_params(entry)[0];
     let pc = b.block_params(entry)[1];
+    let acc_ptr = b.ins().load(PTR, ctx_mem, ctx, rt::OFF_ACC);
+    let vm_ptr = b.ins().load(PTR, ctx_mem, ctx, rt::OFF_VM);
 
     b.ins().jump(dispatch, &[BlockArg::Value(pc)]);
 
@@ -537,6 +545,8 @@ pub(crate) fn translate(
         call_index,
         pending_edges: Vec::new(),
         ctx_mem,
+        acc_ptr,
+        vm_ptr,
     };
     tx.emit_dispatch(n);
     tx.b.switch_to_block(exit);
@@ -635,7 +645,12 @@ impl Tx<'_, '_> {
     }
 
     fn acc_addr(&mut self) -> V {
-        self.ctx_load(PTR, rt::OFF_ACC)
+        self.acc_ptr
+    }
+
+    /// The VM's address.
+    pub(crate) fn vm_addr(&mut self) -> V {
+        self.vm_ptr
     }
 
     fn tag(&mut self, a: V) -> V {
@@ -887,7 +902,7 @@ impl Tx<'_, '_> {
 
     /// The VM's "an `[[IsHTMLDDA]]` object exists" flag as an `i32`.
     fn html_dda_used(&mut self) -> V {
-        let vm = self.ctx_load(PTR, rt::OFF_VM);
+        let vm = self.vm_addr();
         let off = oxide_js_vm::Vm::jit_html_dda_offset() as i32;
         self.b.ins().uload8(types::I32, mem(), vm, off)
     }

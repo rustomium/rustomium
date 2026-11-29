@@ -2261,6 +2261,58 @@ impl Vm {
         self.get_v(o, &key)
     }
 
+    /// `[[Set]]` of index `i` on Array `o` where it creates an element in
+    /// the dense storage: a hole below the dense end, or the element at
+    /// the dense end (below `length`, as in arrays made by `new Array(n)`,
+    /// or at `length`, growing it). True if done; false when anything
+    /// could observe the difference: a non-extensible array, a read-only
+    /// `length`, or a prototype that is exotic or has elements of its own
+    /// (an inherited index could be a setter or read-only).
+    fn array_store_grow(&mut self, o: ObjRef, i: u32, v: &Value) -> bool {
+        let ob = self.obj(o);
+        let ObjectKind::Array {
+            length,
+            length_writable,
+        } = ob.kind
+        else {
+            return false;
+        };
+        let Some(d) = ob.props.dense() else {
+            return false;
+        };
+        let at = i as usize;
+        let fill = at < d.len() && matches!(d[at], Value::Empty);
+        let append = at == d.len() && (i < length || (i == length && length_writable));
+        if !ob.extensible || !(fill || append) || i >= u32::MAX - 1 {
+            return false;
+        }
+        let mut p = ob.proto;
+        while let Some(po) = p {
+            let pob = self.obj(po);
+            if !matches!(pob.kind, ObjectKind::Ordinary | ObjectKind::Array { .. })
+                || !pob.props.dense().is_some_and(|d| d.is_empty())
+            {
+                return false;
+            }
+            p = pob.proto;
+        }
+        let ob = self.obj_mut_storing(o, v);
+        let Some(d) = ob.props.dense_mut() else {
+            return false;
+        };
+        if fill {
+            d[at] = v.clone();
+        } else {
+            d.push(v.clone());
+            if let ObjectKind::Array { length, .. } = &mut ob.kind
+                && i >= *length
+            {
+                *length = i + 1;
+            }
+        }
+        true
+    }
+
     fn set_keyed(&mut self, o: &Value, k: &Value, v: Value, strict: bool) -> JsResult<()> {
         if let (Value::Object(obj), Value::Number(n)) = (o, k)
             && *n >= 0.0
@@ -2278,6 +2330,9 @@ impl Vm {
                 && !matches!(slot, Value::Empty)
             {
                 *slot = v;
+                return Ok(());
+            }
+            if self.array_store_grow(obj, i, &v) {
                 return Ok(());
             }
         }

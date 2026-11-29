@@ -87,7 +87,7 @@ impl Tx<'_, '_> {
         stored: Option<V>,
     ) -> V {
         let l = &o.l;
-        let vm = self.ctx_load(PTR, crate::rt::OFF_VM);
+        let vm = self.vm_addr();
         let base = self.b.ins().load(PTR, mem(), vm, off(l.heap_base));
         let i = self.b.ins().uextend(types::I64, index);
         let byte = self.b.ins().imul_imm_s(i, l.stride as i64);

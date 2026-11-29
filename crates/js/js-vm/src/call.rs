@@ -620,8 +620,9 @@ impl Vm {
         key: PropertyKey,
         desc: PropertyDescriptor,
     ) -> JsResult<()> {
-        let k = key.to_js_string();
+        let k = key.clone();
         if !self.define_own_property(o, key, desc)? {
+            let k = k.to_js_string();
             return Err(self.type_error(&format!("Cannot redefine property: {k}")));
         }
         Ok(())
@@ -644,8 +645,11 @@ impl Vm {
         key: PropertyKey,
         v: Value,
     ) -> JsResult<()> {
-        let k = key.to_js_string();
+        // The key's text only for the error (formatting it for every
+        // definition cost an allocation per array element in `map`).
+        let k = key.clone();
         if !self.create_data_property(o, key, v)? {
+            let k = k.to_js_string();
             return Err(self.type_error(&format!("Cannot define property {k}")));
         }
         Ok(())
@@ -1085,6 +1089,25 @@ impl Vm {
         if !target.is_object() {
             return Err(self.type_error("Right-hand side of 'instanceof' is not an object"));
         }
+        // A function of a shape seen before without an own @@hasInstance,
+        // inheriting from the %Function.prototype% seen then: its
+        // @@hasInstance is the default (that property is non-writable and
+        // non-configurable), no lookup needed.
+        let fn_shape = match target {
+            Value::Object(t) => {
+                let ob = self.obj(*t);
+                match (&ob.kind, ob.props.shape(), ob.proto) {
+                    (ObjectKind::Function(_), Some(s), Some(p)) => {
+                        if self.has_instance_default == Some((s, p)) {
+                            return self.ordinary_has_instance(target, v);
+                        }
+                        Some((s, p))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
         let key = PropertyKey::Symbol(self.symbols.has_instance.clone());
         let h = self.get_method(target, &key)?;
         // The default %Function.prototype%[@@hasInstance] is
@@ -1092,6 +1115,13 @@ impl Vm {
         if let Value::Object(ho) = &h
             && self.intrinsics().extra.get("FunctionPrototypeHasInstance") == Some(ho)
         {
+            if let (Some((s, p)), Value::Object(t)) = (fn_shape, target)
+                && p == self.intrinsics().function_prototype
+                && self.obj(*t).props.shape() == Some(s)
+                && self.obj(*t).props.shaped_slot(&self.shapes, &key).is_none()
+            {
+                self.has_instance_default = Some((s, p));
+            }
             return self.ordinary_has_instance(target, v);
         }
         if !h.is_undefined() {

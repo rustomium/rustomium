@@ -100,7 +100,7 @@ impl Tx<'_, '_> {
         let realm = self.b.ins().load(types::I32, mem(), fr, 0);
         let realm = self.b.ins().uextend(types::I64, realm);
         let c2 = self.b.ins().icmp(IntCC::Equal, srealm, realm);
-        let vm = self.ctx_load(PTR, rt::OFF_VM);
+        let vm = self.vm_addr();
         let nrealms = self
             .b
             .ins()

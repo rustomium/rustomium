@@ -1,6 +1,8 @@
 //! Statements ([§14](https://tc39.es/ecma262/#sec-ecmascript-language-statements-and-declarations)).
 
-use oxide_js_parser::ast::{ForHead, ForInit, PatKind, StmtId, StmtKind, VarDecl, VarKind};
+use oxide_js_parser::ast::{
+    ExprId, ExprKind, ForHead, ForInit, PatKind, StmtId, StmtKind, VarDecl, VarKind,
+};
 use oxide_js_parser::atom::Atom;
 
 use super::{
@@ -16,6 +18,16 @@ impl Compiler<'_> {
             self.stmt(s)?;
         }
         Ok(())
+    }
+
+    /// Whether loop test `e` is a literal that is always truthy (`1`,
+    /// `true`): the loop needs no test.
+    fn always_true(&self, e: ExprId) -> bool {
+        match self.ast[self.unparen(e)].kind {
+            ExprKind::Bool(b) => b,
+            ExprKind::Number(n) => n != 0.0 && !n.is_nan(),
+            _ => false,
+        }
     }
 
     fn reset_completion(&mut self) {
@@ -109,8 +121,11 @@ impl Compiler<'_> {
                 let idx = self.push_breakable(labels, true, true);
                 let (brk, cont) = self.breakable_labels(idx);
                 self.bind(cont);
-                self.expr(*test)?;
-                self.emit_jump(Insn::JumpIfFalse(0), brk);
+                // `while (1)` / `while (true)` (compiled C loops): no test.
+                if !self.always_true(*test) {
+                    self.expr(*test)?;
+                    self.emit_jump(Insn::JumpIfFalse(0), brk);
+                }
                 self.sub_stmt(*body)?;
                 self.jump(cont);
                 self.pop_breakable(idx);
@@ -734,7 +749,9 @@ impl Compiler<'_> {
         let (brk, cont) = self.breakable_labels(idx);
         let top = self.new_label();
         self.bind(top);
-        if let Some(t) = test {
+        if let Some(t) = test
+            && !self.always_true(t)
+        {
             self.expr(t)?;
             self.emit_jump(Insn::JumpIfFalse(0), brk);
         }

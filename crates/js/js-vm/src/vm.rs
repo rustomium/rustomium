@@ -245,6 +245,10 @@ pub struct Vm {
     /// Shapes of unmapped / mapped arguments objects (learned from the
     /// first one created).
     pub(crate) arguments_shapes: [Option<ShapeId>; 2],
+    /// `instanceof`: a function shape without an own `@@hasInstance` and
+    /// the %Function.prototype% its functions inherit the default one from
+    /// (non-writable, non-configurable), see `Vm::instance_of`.
+    pub(crate) has_instance_default: Option<(ShapeId, ObjRef)>,
     /// Shape of iterator result objects `{value, done}`.
     pub(crate) iter_result_shape: Option<ShapeId>,
     /// The megamorphic property cache (see `ic`; allocated on first use).
@@ -397,6 +401,7 @@ impl Vm {
             lazy_sloppy_shape: ShapeId::MAX,
             sloppy_shapes: (ShapeId::MAX, ShapeId::MAX, ShapeId::MAX),
             arguments_shapes: [None; 2],
+            has_instance_default: None,
             iter_result_shape: None,
             mega: Vec::new(),
             symbol_registry: HashMap::new(),

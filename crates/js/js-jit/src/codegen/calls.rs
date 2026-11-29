@@ -129,7 +129,7 @@ impl Tx<'_, '_> {
         let b2 = self.b.ins().band(c3, c4);
         let c = self.b.ins().band(a, b2);
         self.guard(c, slow);
-        let vm = self.ctx_load(PTR, rt::OFF_VM);
+        let vm = self.vm_addr();
         let fv = f.frames;
         let sv = f.stack;
         let flen = self.load64(vm, fv + o.vec_len as usize);

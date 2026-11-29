@@ -259,6 +259,25 @@ impl Compiler<'_> {
                         return Ok(());
                     }
                 }
+                // Any left operand and an integer literal on the right
+                // (`(a * b) | 0`, `x >> 2` in asm.js-style code): the
+                // literal is an immediate, no accumulator load.
+                let r = self.unparen(*right);
+                if let ExprKind::Number(n) = ast[r].kind
+                    && n.fract() == 0.0
+                    && n.abs() <= f64::from(i32::MAX)
+                    && !(n == 0.0 && n.is_sign_negative())
+                {
+                    self.expr(*left)?;
+                    let l = self.alloc_reg()?;
+                    self.emit(Insn::Star(l));
+                    self.emit(Insn::BinaryInt {
+                        op: bin_op(*op),
+                        lhs: l,
+                        imm: n as i32,
+                    });
+                    return Ok(());
+                }
                 // A local register on the left that the right side cannot
                 // change is used in place (no copy to a temporary).
                 let l = match self.pure_reg(*left) {
