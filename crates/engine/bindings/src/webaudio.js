@@ -1014,6 +1014,33 @@
   const SOURCES = new WeakSet();
   iface(MediaElementAudioSourceNode, 'MediaElementAudioSourceNode');
 
+  // A MediaStream's audio in a graph (WebRTC's remote tracks): the first
+  // audio track (by id, as the spec says) plays through an internal
+  // <audio> element whose player sends its PCM to this context.
+  class MediaStreamAudioSourceNode extends AudioNode {
+    constructor(context, options) {
+      const where = "Failed to construct 'MediaStreamAudioSourceNode'";
+      if (arguments.length < 2) throw new TypeError(`${where}: 2 arguments required, but only ${arguments.length} present.`);
+      const o = dict(options);
+      if (!(typeof G.MediaStream === 'function' && o.mediaStream instanceof G.MediaStream)) throw new TypeError(`${where}: Failed to read the 'mediaStream' property from 'MediaStreamAudioSourceOptions': Required member is undefined.`);
+      const tracks = o.mediaStream.getAudioTracks().sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      if (tracks.length === 0) throw fail(`${where}: MediaStream has no audio track`, 'InvalidStateError');
+      super(TOKEN);
+      const cs = ctxState(context, where);
+      if (cs.offline) throw new TypeError(`${where}: parameter 1 is not of type 'AudioContext'.`);
+      const s = initNode(this, context, 'external', 0, 0, { inputs: 0, outputs: 1 }, undefined, where);
+      s.stream = o.mediaStream;
+      const el = G.document.createElement('audio');
+      s.element = el;
+      N.capture(cs.id, s.id, el);
+      el.srcObject = new G.MediaStream([tracks[0]]);
+      const p = el.play();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    }
+    get mediaStream() { return state(this).stream; }
+  }
+  iface(MediaStreamAudioSourceNode, 'MediaStreamAudioSourceNode');
+
   // ------------------------------------------------------------ ScriptProcessorNode (deprecated)
 
   class AudioProcessingEvent extends Event {
@@ -1306,7 +1333,11 @@
       if (arguments.length < 1) throw new TypeError("Failed to execute 'createMediaElementSource' on 'AudioContext': 1 argument required, but only 0 present.");
       return new MediaElementAudioSourceNode(this, { mediaElement });
     }
-    createMediaStreamSource() { throw fail("Failed to execute 'createMediaStreamSource' on 'AudioContext': MediaStream is not supported.", 'NotSupportedError'); }
+    createMediaStreamSource(mediaStream) {
+      if (arguments.length < 1) throw new TypeError("Failed to execute 'createMediaStreamSource' on 'AudioContext': 1 argument required, but only 0 present.");
+      if (!(typeof G.MediaStream === 'function' && mediaStream instanceof G.MediaStream)) throw new TypeError("Failed to execute 'createMediaStreamSource' on 'AudioContext': parameter 1 is not of type 'MediaStream'.");
+      return new MediaStreamAudioSourceNode(this, { mediaStream });
+    }
     createMediaStreamDestination() { throw fail("Failed to execute 'createMediaStreamDestination' on 'AudioContext': MediaStream is not supported.", 'NotSupportedError'); }
   }
   iface(AudioContext, 'AudioContext');

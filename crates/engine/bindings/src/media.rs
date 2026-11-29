@@ -145,6 +145,69 @@ struct Entry {
     media_source: Option<MediaSourceRef>,
     /// `srcObject` (a `MediaSource`, as the object URL standing for it).
     src_object: Option<String>,
+    /// `srcObject` is a `MediaStream` (`src_object` is then an internal
+    /// URL standing for it): its tracks.
+    stream: Option<Vec<StreamRef>>,
+}
+
+/// A track of a `MediaStream` set as `srcObject`: a remote WebRTC track
+/// (peer connection, mid), as webrtc.js describes it.
+#[derive(Debug, Clone, PartialEq)]
+struct StreamRef {
+    peer: u64,
+    mid: Option<String>,
+    video: bool,
+    enabled: bool,
+}
+
+/// Parses webrtc.js's description of a stream's tracks.
+fn stream_refs(json: &str) -> Vec<StreamRef> {
+    let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| {
+            Some(StreamRef {
+                peer: t.get("peer")?.as_u64()?,
+                mid: t.get("mid").and_then(|m| m.as_str()).map(str::to_owned),
+                video: t.get("kind")?.as_str()? == "video",
+                enabled: t.get("enabled").and_then(serde_json::Value::as_bool).unwrap_or(true),
+            })
+        })
+        .take(rustomium_media::protocol::MAX_STREAM_TRACKS)
+        .collect()
+}
+
+/// The tracks of `refs` whose receiving sections the transport has named
+/// (the others join with a later [`n_stream_tracks`]).
+fn stream_tracks(vm: &Vm, refs: &[StreamRef]) -> Vec<rustomium_media::protocol::StreamTrack> {
+    use rustomium_webrtc::transport::MediaKind;
+    let env = env(vm);
+    refs.iter()
+        .filter_map(|r| {
+            let token = crate::webrtc::receiver_token(&env, r.peer, r.mid.as_deref()?)?;
+            Some(rustomium_media::protocol::StreamTrack {
+                kind: if r.video {
+                    MediaKind::Video
+                } else {
+                    MediaKind::Audio
+                },
+                token,
+                enabled: r.enabled,
+            })
+        })
+        .collect()
+}
+
+/// Whether element `el` plays a `MediaStream` (Chrome exempts those from
+/// the autoplay gesture requirement).
+fn plays_stream(vm: &Vm, el: NodeId) -> bool {
+    env(vm)
+        .media
+        .borrow()
+        .elements
+        .get(&el)
+        .is_some_and(|e| e.stream.is_some())
 }
 
 /// The media elements of one realm (in [`crate::Env`]).
@@ -171,6 +234,8 @@ pub struct MediaRegistry {
     /// (a page may use one realm's `MediaSource` with another's `URL` or
     /// media element).
     mse_shared: Option<Value>,
+    /// webrtc.js's stream tables (see [`n_rtc_shared`]).
+    rtc_shared: Option<Value>,
 }
 
 /// media.js's hooks of one realm.
@@ -261,6 +326,9 @@ pub(crate) fn trace_roots(env: &crate::Env, marker: &mut oxide_js::vm::GcMarker<
     if let Some(v) = &reg.mse_shared {
         marker.mark(v);
     }
+    if let Some(v) = &reg.rtc_shared {
+        marker.mark(v);
+    }
     for (ms, hook) in reg.mse_urls.values() {
         marker.mark(ms);
         marker.mark(hook);
@@ -331,6 +399,7 @@ fn ensure(vm: &mut Vm, el: NodeId) -> Option<u64> {
             captions: Vec::new(),
             media_source: None,
             src_object: None,
+            stream: None,
         },
     );
     reg.by_id.insert(id, el);
@@ -445,6 +514,7 @@ fn load_params(vm: &Vm, el: NodeId) -> LoadParams {
         referrer,
         video,
         mse: false,
+        stream: None,
     }
 }
 
@@ -612,6 +682,14 @@ fn apply(vm: &mut Vm, el: NodeId, actions: Vec<Action>) {
                                 "rustomium: media element: load {load} of {u} (media source: {})",
                                 ms.is_some()
                             );
+                        }
+                        let stream = env(vm).media.borrow().elements.get(&el).and_then(|e| {
+                            (e.src_object.as_deref() == Some(url.as_str()))
+                                .then(|| e.stream.clone())
+                                .flatten()
+                        });
+                        if let Some(refs) = stream {
+                            params.stream = Some(stream_tracks(vm, &refs));
                         }
                         if let Some(ms) = ms {
                             if attach_media_source(vm, el, ms) {
@@ -1064,7 +1142,7 @@ pub fn deliver(vm: &mut Vm, id: u64, load: u64, event: PlayerEvent) {
         }
     }
     let t = now(vm);
-    let allowed_unmuted = autoplay_allowed(vm, false);
+    let allowed_unmuted = autoplay_allowed(vm, false) || plays_stream(vm, el);
     let actions = with_state(vm, el, |s| {
         s.player_event(load, event, t, &|muted| muted || allowed_unmuted)
     });
@@ -1103,7 +1181,9 @@ pub(crate) fn video_source_info(vm: &Vm, node: NodeId) -> Option<(bool, u32, u32
 /// Whether `<video>` `node` playing `src` leaves a canvas origin-clean
 /// (see the module documentation).
 fn video_origin_clean(vm: &Vm, node: NodeId, src: &str) -> bool {
-    if env(vm).dom.borrow().has_attribute(node, "crossorigin") {
+    // A MediaStream's remote WebRTC tracks are origin-clean (as Chrome;
+    // only peerIdentity-isolated tracks would not be).
+    if plays_stream(vm, node) || env(vm).dom.borrow().has_attribute(node, "crossorigin") {
         return true;
     }
     let Ok(url) = rustomium_url::Url::parse(src) else {
@@ -1577,7 +1657,7 @@ fn n_play(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         return Ok(Value::Undefined);
     };
     let muted = with_state(vm, el, |s| s.muted() || s.volume() == 0.0).unwrap_or(false);
-    let allowed = autoplay_allowed(vm, muted);
+    let allowed = autoplay_allowed(vm, muted) || plays_stream(vm, el);
     if media_log() {
         eprintln!("rustomium: media element: play() muted={muted} allowed={allowed}");
     }
@@ -2031,9 +2111,73 @@ fn n_set_src_object(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     };
     if let Some(e) = env(vm).media.borrow_mut().elements.get_mut(&el) {
         e.src_object = url;
+        e.stream = None;
     }
     load(vm, el);
     Ok(Value::Undefined)
+}
+
+/// `N.setSrcStream(el, tracksJSON)`: `srcObject` is a `MediaStream` with
+/// these tracks (webrtc.js's description); then the load runs.
+fn n_set_src_stream(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let Some(el) = el_arg(vm, &c.arg(0)) else {
+        return Ok(Value::Undefined);
+    };
+    let json = vm.to_string(&c.arg(1))?.to_rust_string();
+    let refs = stream_refs(&json);
+    if let Some(e) = env(vm).media.borrow_mut().elements.get_mut(&el) {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // Internal: names the stream for the load algorithm only.
+        e.src_object = Some(format!("blob:rustomium-media-stream/{n}"));
+        e.stream = Some(refs);
+    }
+    load(vm, el);
+    Ok(Value::Undefined)
+}
+
+/// `N.streamTracks(el, tracksJSON)`: the `MediaStream` played by `el`
+/// gained or lost tracks (or one was enabled, disabled, or named by the
+/// transport).
+fn n_stream_tracks(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(el) = el_arg(vm, &c.arg(0)) else {
+        return Ok(Value::Undefined);
+    };
+    let json = vm.to_string(&c.arg(1))?.to_rust_string();
+    let refs = stream_refs(&json);
+    let (id, load) = {
+        let env = env(vm);
+        let mut reg = env.media.borrow_mut();
+        let Some(e) = reg.elements.get_mut(&el) else {
+            return Ok(Value::Undefined);
+        };
+        if e.stream.is_none() {
+            return Ok(Value::Undefined);
+        }
+        e.stream = Some(refs.clone());
+        (e.id, e.state.load_id())
+    };
+    if load == 0 {
+        return Ok(Value::Undefined);
+    }
+    let tracks = stream_tracks(vm, &refs);
+    if let Some(host) = crate::view::host_of(vm) {
+        let params = load_params(vm, el);
+        host.media_command(id, MediaCommand::StreamTracks { load, tracks }, params);
+    }
+    Ok(Value::Undefined)
+}
+
+/// `N.rtcShared(tables?)`: webrtc.js's stream tables, shared with
+/// media.js (`srcObject = mediaStream`); set by the first prelude that
+/// asks.
+pub(crate) fn n_rtc_shared(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let env = env(vm);
+    let mut reg = env.media.borrow_mut();
+    if reg.rtc_shared.is_none() && matches!(c.arg(0), Value::Object(_)) {
+        reg.rtc_shared = Some(c.arg(0));
+    }
+    Ok(reg.rtc_shared.clone().unwrap_or(Value::Undefined))
 }
 
 /// `N.isTypeSupported(type)`.
@@ -2202,6 +2346,9 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("mseRegister", 3, n_mse_register),
     ("mseSend", 7, n_mse_send),
     ("setSrcObject", 2, n_set_src_object),
+    ("setSrcStream", 2, n_set_src_stream),
+    ("streamTracks", 2, n_stream_tracks),
+    ("rtcShared", 1, n_rtc_shared),
     ("isTypeSupported", 1, n_is_type_supported),
     ("videoDecoding", 4, n_video_decoding),
     ("get", 2, n_get),

@@ -51,7 +51,7 @@
 
 pub(crate) mod clock;
 #[cfg(feature = "native")]
-mod picture;
+pub(crate) mod picture;
 #[cfg(feature = "native")]
 mod video;
 

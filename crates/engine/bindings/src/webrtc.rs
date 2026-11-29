@@ -87,6 +87,26 @@ struct Entry {
     /// Waiting for the transport's credentials (`Created`).
     pending: bool,
     ufrag: String,
+    /// The receiving sections' tokens (for the media process).
+    receivers: HashMap<String, rustomium_webrtc::transport::TrackToken>,
+    /// The receiving sections' latest sources (`getSynchronizationSources`).
+    sources: HashMap<String, Vec<rustomium_webrtc::transport::SourceInfo>>,
+}
+
+/// The token of receiving section `mid` of peer connection `peer` (the
+/// bindings' id), for a media element playing its track.
+pub(crate) fn receiver_token(
+    env: &crate::Env,
+    peer: u64,
+    mid: &str,
+) -> Option<rustomium_webrtc::transport::TrackToken> {
+    env.webrtc
+        .borrow()
+        .map
+        .get(&peer)?
+        .receivers
+        .get(mid)
+        .copied()
 }
 
 /// The peer connections and certificates of one runtime.
@@ -253,6 +273,8 @@ fn n_create(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             session: Some(session),
             pending,
             ufrag,
+            receivers: HashMap::new(),
+            sources: HashMap::new(),
         },
     );
     Ok(Value::Number(id as f64))
@@ -313,6 +335,8 @@ fn n_certificate(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
             session: None,
             pending: false,
             ufrag: String::new(),
+            receivers: HashMap::new(),
+            sources: HashMap::new(),
         },
     );
     Ok(Value::Number(id as f64))
@@ -402,6 +426,11 @@ fn applied_json(entry: &Entry, a: &rustomium_webrtc::Applied) -> Json {
             RtcCommand::AddCandidate(Box::new(remote_candidate(c))),
         );
     }
+    if a.completed
+        && let Some(s) = &entry.session
+    {
+        send_cmd(entry, RtcCommand::SetMedia(s.media_sections()));
+    }
     json!({
         "newTransceivers": a.new_transceivers,
         "tracks": a.tracks,
@@ -463,6 +492,9 @@ fn n_state(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
                 json!({
                     "kind": t.kind.as_str(),
                     "mid": t.mid,
+                    "streams": remote_streams(s, t.mline),
+                    "extensions": negotiated_extensions(s, t.mline),
+                    "rsize": answer_section(s, t.mline).is_some_and(|m| m.attr("rtcp-rsize").is_some()),
                     "direction": t.direction.as_str(),
                     "currentDirection": t.current_direction.map(Direction::as_str),
                     "stopped": t.stopped,
@@ -502,6 +534,78 @@ fn n_state(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
         }))
     });
     Ok(ret(r.flatten().unwrap_or(Json::Null)))
+}
+
+/// The remote streams of section `mline` (`a=msid:<stream> <track>`, or
+/// the legacy `a=ssrc:<n> msid:`): `-` names none; a section without any
+/// msid gets Chrome's `default` stream.
+fn remote_streams(s: &Session, mline: Option<usize>) -> Vec<String> {
+    let Some(m) = mline.and_then(|i| s.remote_description()?.sdp.media.get(i)) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = Vec::new();
+    let mut any = false;
+    let legacy = m.attrs("ssrc").filter_map(|v| {
+        let (_, rest) = v.split_once(' ')?;
+        rest.strip_prefix("msid:")
+    });
+    for v in m.attrs("msid").chain(legacy) {
+        any = true;
+        let id = v.split_ascii_whitespace().next().unwrap_or("-");
+        if id != "-" && id.len() <= 256 && !out.iter().any(|x| x == id) && out.len() < 16 {
+            out.push(id.to_owned());
+        }
+    }
+    if !any {
+        out.push("default".into());
+    }
+    out
+}
+
+/// Section `mline` of the answer of the last completed negotiation.
+fn answer_section(s: &Session, mline: Option<usize>) -> Option<&rustomium_webrtc::sdp::Media> {
+    let (local, remote) = (s.current_local()?, s.current_remote()?);
+    let answer = if local.kind == SdpType::Offer {
+        remote
+    } else {
+        local
+    };
+    answer.sdp.media.get(mline?)
+}
+
+/// The header extensions negotiated for section `mline` (`getParameters()`).
+fn negotiated_extensions(s: &Session, mline: Option<usize>) -> Vec<Json> {
+    answer_section(s, mline)
+        .map(|m| {
+            m.attrs("extmap")
+                .filter_map(|v| {
+                    let mut p = v.split_ascii_whitespace();
+                    let id = p.next()?.split('/').next()?.parse::<u8>().ok()?;
+                    Some(json!({ "id": id, "uri": p.next()? }))
+                })
+                .take(32)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `N.sources(id, mid)` → the section's sources as JSON (newest first).
+fn n_sources(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let id = id_of(vm, &c.arg(0))?;
+    let mid = arg_string(vm, &c.arg(1))?;
+    let list = with_entry(vm, id, |e| e.sources.get(&mid).cloned()).flatten();
+    let list: Vec<Json> = list
+        .unwrap_or_default()
+        .iter()
+        .map(|s| {
+            json!({
+                "source": s.source, "contributing": s.contributing,
+                "timestamp": s.timestamp_ms, "rtpTimestamp": s.rtp_timestamp,
+                "audioLevel": s.audio_level,
+            })
+        })
+        .collect();
+    Ok(ret(Json::Array(list)))
 }
 
 /// `N.addCandidate(id, candidate, mid, mline, ufrag)` → `{}` or `{error}`.
@@ -808,6 +912,8 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("stats", 2, n_stats),
     ("close", 1, n_close),
     ("capabilities", 2, n_capabilities),
+    ("sources", 2, n_sources),
+    ("rtcShared", 1, crate::media::n_rtc_shared),
     ("hook", 1, n_hook),
     ("trusted", 1, crate::view::n_trusted),
     ("dispatch", 2, crate::view::n_dispatch),
@@ -1016,6 +1122,7 @@ pub(crate) fn deliver(vm: &mut Vm, id: u64, event: RtcEvent) {
                 "stats".into(),
                 json!({
                     "request": request,
+                    "inbound": stats.inbound.iter().map(inbound_json).collect::<Vec<_>>(),
                     "bytesSent": stats.bytes_sent, "bytesReceived": stats.bytes_received,
                     "packetsSent": stats.packets_sent, "packetsReceived": stats.packets_received,
                     "dataChannelsOpened": stats.channels_opened, "dataChannelsClosed": stats.channels_closed,
@@ -1033,9 +1140,70 @@ pub(crate) fn deliver(vm: &mut Vm, id: u64, event: RtcEvent) {
                 entry.port = None;
                 ("closed".into(), json!({ "error": error }), None)
             }
+            RtcEvent::Receiver { mid, token } => {
+                if entry.receivers.len() < rustomium_webrtc::transport::MAX_MEDIA_SECTIONS {
+                    entry.receivers.insert(mid.clone(), token);
+                }
+                ("receiver".into(), json!({ "mid": mid }), None)
+            }
+            RtcEvent::Flowing { mid } => ("flowing".into(), json!({ "mid": mid }), None),
+            RtcEvent::Sources { mid, sources } => {
+                // Kept for the synchronous getters; no task.
+                if entry.receivers.contains_key(&mid) {
+                    entry.sources.insert(mid, sources);
+                }
+                return;
+            }
+            // Only for subscribers (the media process).
+            RtcEvent::Subscribed { .. } | RtcEvent::Frame(_) => return,
         };
     }
     queue(vm, realm, id, &payload.0, payload.1, payload.2);
+}
+
+/// An `inbound-rtp` entry's numbers for the page side (times in seconds).
+fn inbound_json(s: &rustomium_webrtc::transport::InboundStats) -> Json {
+    let d = &s.decode;
+    let secs = |us: u64| us as f64 / 1e6;
+    json!({
+        "mid": s.mid,
+        "kind": match s.kind {
+            Some(rustomium_webrtc::transport::MediaKind::Video) => "video",
+            _ => "audio",
+        },
+        "ssrc": s.ssrc, "payloadType": s.pt,
+        "packetsReceived": s.packets_received, "bytesReceived": s.bytes_received,
+        "headerBytesReceived": s.header_bytes_received, "packetsLost": s.packets_lost,
+        "jitter": secs(s.jitter_us), "nackCount": s.nack_count, "pliCount": s.pli_count,
+        "firCount": s.fir_count, "framesReceived": s.frames_received,
+        "keyFramesReceived": s.key_frames_received,
+        "lastPacketReceivedTimestamp": s.last_packet_received_ms,
+        "remote": s.remote.as_ref().map(|r| json!({
+            "packetsSent": r.packets_sent, "bytesSent": r.bytes_sent,
+            "remoteTimestamp": r.remote_timestamp_ms, "reportsSent": r.reports_sent,
+        })),
+        "framesDecoded": d.frames_decoded, "keyFramesDecoded": d.key_frames_decoded,
+        "framesDropped": d.frames_dropped, "framesRendered": d.frames_rendered,
+        "frameWidth": d.frame_width, "frameHeight": d.frame_height,
+        "totalDecodeTime": secs(d.total_decode_time_us),
+        "totalInterFrameDelay": secs(d.total_inter_frame_delay_us),
+        "totalSquaredInterFrameDelay": d.total_squared_inter_frame_delay_ms2 as f64 / 1e6,
+        "totalSamplesReceived": d.total_samples_received,
+        "concealedSamples": d.concealed_samples,
+        "silentConcealedSamples": d.silent_concealed_samples,
+        "concealmentEvents": d.concealment_events,
+        "insertedSamplesForDeceleration": d.inserted_samples_for_deceleration,
+        "removedSamplesForAcceleration": d.removed_samples_for_acceleration,
+        "audioLevel": f64::from(d.audio_level) / 32767.0,
+        "totalAudioEnergy": d.total_audio_energy_e9 as f64 / 1e9,
+        "totalSamplesDuration": secs(d.total_samples_duration_us),
+        "jitterBufferDelay": secs(d.jitter_buffer_delay_us),
+        "jitterBufferTargetDelay": secs(d.jitter_buffer_target_delay_us),
+        "jitterBufferMinimumDelay": secs(d.jitter_buffer_minimum_delay_us),
+        "jitterBufferEmittedCount": d.jitter_buffer_emitted_count,
+        "freezeCount": d.freeze_count,
+        "totalFreezesDuration": secs(d.total_freezes_duration_us),
+    })
 }
 
 fn queue(vm: &mut Vm, realm: RealmId, id: u64, kind: &str, payload: Json, data: Option<Value>) {

@@ -70,26 +70,57 @@
 
   // ------------------------------------------------------- media streams
 
+  // Stream tables shared with media.js (`srcObject = stream`): a remote
+  // track's source is its receiver's (peer connection, mid); media
+  // elements watch the streams they play.
+  const RTC = N.rtcShared() || N.rtcShared({});
+  // track → state; stream → state (both set below).
+  const TS = new WeakMap();
+  const MS = new WeakMap();
+  const notifyStream = (stream) => {
+    const st = MS.get(stream);
+    if (st) for (const fn of Array.from(st.watchers)) { try { fn(); } catch (e) { /* the element's */ } }
+  };
+  const notifyTrack = (track) => {
+    const st = TS.get(track);
+    if (st) for (const s of Array.from(st.streams)) notifyStream(s);
+  };
   let MediaStreamTrack = G.MediaStreamTrack;
   if (typeof MediaStreamTrack !== 'function') {
-    const TS = new WeakMap();
     MediaStreamTrack = class MediaStreamTrack extends EventTarget {
-      constructor(token, kind, label) {
+      constructor(token, kind, label, src) {
         if (token !== TOKEN) throw illegal();
         super();
-        TS.set(this, { kind, label, id: uuid(), enabled: true, muted: true, state: 'live', hint: '' });
+        TS.set(this, { kind, label, id: uuid(), enabled: true, muted: true, state: 'live', hint: '', src: src || null, streams: new Set() });
       }
       get kind() { return TS.get(this).kind; }
       get id() { return TS.get(this).id; }
       get label() { return TS.get(this).label; }
       get enabled() { return TS.get(this).enabled; }
-      set enabled(v) { TS.get(this).enabled = !!v; }
+      set enabled(v) {
+        const st = TS.get(this);
+        if (st.enabled === !!v) return;
+        st.enabled = !!v;
+        notifyTrack(this);
+      }
       get muted() { return TS.get(this).muted; }
       get readyState() { return TS.get(this).state; }
       get contentHint() { return TS.get(this).hint; }
       set contentHint(v) { TS.get(this).hint = String(v); }
-      clone() { return new MediaStreamTrack(TOKEN, this.kind, this.label); }
-      stop() { TS.get(this).state = 'ended'; }
+      clone() {
+        const st = TS.get(this);
+        const c = new MediaStreamTrack(TOKEN, this.kind, this.label, st.src);
+        const cs = TS.get(c);
+        cs.enabled = st.enabled; cs.muted = st.muted; cs.state = st.state;
+        if (st.clones) st.clones.add(c); else st.clones = new Set([c]);
+        return c;
+      }
+      stop() {
+        const st = TS.get(this);
+        if (st.state === 'ended') return;
+        st.state = 'ended';
+        notifyTrack(this);
+      }
       getCapabilities() { return {}; }
       getConstraints() { return {}; }
       getSettings() { return {}; }
@@ -99,18 +130,33 @@
     tag(MediaStreamTrack, 'MediaStreamTrack');
     global('MediaStreamTrack', MediaStreamTrack);
   }
-  const newTrack = (kind) => new MediaStreamTrack(TOKEN, kind, 'remote ' + kind);
+  const newTrack = (kind, src) => new MediaStreamTrack(TOKEN, kind, 'remote ' + kind, src);
+  // A track's mute state from the transport (all its clones follow).
+  const setMuted = (track, muted) => {
+    const st = TS.get(track);
+    if (!st) return;
+    for (const t of [track, ...(st.clones || [])]) {
+      const ts = TS.get(t);
+      if (ts.muted === muted || ts.state === 'ended') continue;
+      ts.muted = muted;
+      t.dispatchEvent(new Event(muted ? 'mute' : 'unmute'));
+    }
+  };
 
   let MediaStream = G.MediaStream;
+  let remoteStream = () => new MediaStream();
+  let addRemoteTrack = (stream, t) => stream.addTrack(t);
   if (typeof MediaStream !== 'function') {
-    const MS = new WeakMap();
+    const link = (stream, t) => { const ts = TS.get(t); if (ts) ts.streams.add(stream); };
     MediaStream = class MediaStream extends EventTarget {
       constructor(arg) {
         super();
         let tracks = [];
         if (arg instanceof MediaStream) tracks = arg.getTracks();
         else if (arg !== undefined) tracks = Array.from(arg);
-        MS.set(this, { id: uuid(), tracks: [...new Set(tracks)] });
+        if (tracks.some((t) => !(t instanceof MediaStreamTrack))) throw new TypeError("Failed to construct 'MediaStream': Failed to convert value to 'MediaStreamTrack'.");
+        MS.set(this, { id: uuid(), tracks: [...new Set(tracks)], watchers: new Set() });
+        for (const t of MS.get(this).tracks) link(this, t);
       }
       get id() { return MS.get(this).id; }
       get active() { return MS.get(this).tracks.some((t) => t.readyState === 'live'); }
@@ -118,23 +164,67 @@
       getAudioTracks() { return this.getTracks().filter((t) => t.kind === 'audio'); }
       getVideoTracks() { return this.getTracks().filter((t) => t.kind === 'video'); }
       getTrackById(id) { return this.getTracks().find((t) => t.id === id) || null; }
-      addTrack(t) { const s = MS.get(this); if (!s.tracks.includes(t)) s.tracks.push(t); }
-      removeTrack(t) { const s = MS.get(this); s.tracks = s.tracks.filter((x) => x !== t); }
+      addTrack(t) {
+        if (!(t instanceof MediaStreamTrack)) throw new TypeError("Failed to execute 'addTrack' on 'MediaStream': parameter 1 is not of type 'MediaStreamTrack'.");
+        const s = MS.get(this);
+        if (s.tracks.includes(t)) return;
+        s.tracks.push(t);
+        link(this, t);
+        notifyStream(this);
+      }
+      removeTrack(t) {
+        if (!(t instanceof MediaStreamTrack)) throw new TypeError("Failed to execute 'removeTrack' on 'MediaStream': parameter 1 is not of type 'MediaStreamTrack'.");
+        const s = MS.get(this);
+        if (!s.tracks.includes(t)) return;
+        s.tracks = s.tracks.filter((x) => x !== t);
+        const ts = TS.get(t);
+        if (ts) ts.streams.delete(this);
+        notifyStream(this);
+      }
       clone() { return new MediaStream(this.getTracks().map((t) => t.clone())); }
+    };
+    // A remote stream of the peer connection with id `id` (spec: "set the
+    // associated remote streams"; fires addtrack/removetrack).
+    remoteStream = (id) => {
+      const s = new MediaStream();
+      MS.get(s).id = id;
+      return s;
+    };
+    addRemoteTrack = (stream, t) => {
+      const s = MS.get(stream);
+      if (s.tracks.includes(t)) return;
+      s.tracks.push(t);
+      link(stream, t);
+      notifyStream(stream);
+      stream.dispatchEvent(new MediaStreamTrackEvent('addtrack', { track: t }));
+    };
+    RTC.isStream = (v) => v instanceof MediaStream;
+    // The tracks media elements can play: [{peer, mid, kind, enabled}].
+    RTC.describe = (stream) => MS.get(stream).tracks
+      .filter((t) => TS.get(t).state === 'live' && TS.get(t).src)
+      .map((t) => {
+        const st = TS.get(t);
+        const src = st.src();
+        return { peer: src.peer, mid: src.mid, kind: st.kind, enabled: st.enabled };
+      });
+    RTC.watch = (stream, fn) => {
+      const st = MS.get(stream);
+      st.watchers.add(fn);
+      return () => st.watchers.delete(fn);
     };
     handler(MediaStream.prototype, 'addtrack');
     handler(MediaStream.prototype, 'removetrack');
     tag(MediaStream, 'MediaStream');
     global('MediaStream', MediaStream);
     global('webkitMediaStream', MediaStream);
-    class MediaStreamTrackEvent extends Event {
+    var MediaStreamTrackEvent = class MediaStreamTrackEvent extends Event {
       constructor(type, init) {
         if (!init || !(init.track instanceof MediaStreamTrack)) throw new TypeError("Failed to construct 'MediaStreamTrackEvent': Failed to read the 'track' property from 'MediaStreamTrackEventInit': Required member is undefined.");
         super(type, init);
         hidden(this, '__track', init.track);
       }
       get track() { return this.__track; }
-    }
+    };
     tag(MediaStreamTrackEvent, 'MediaStreamTrackEvent');
     global('MediaStreamTrackEvent', MediaStreamTrackEvent);
   }
@@ -368,7 +458,7 @@
   class RTCRtpReceiver {
     constructor(token, pc, t, kind) {
       if (token !== TOKEN) throw illegal();
-      hidden(this, '__r', { pc, t, track: newTrack(kind), hint: null, jitter: null });
+      hidden(this, '__r', { pc, t, track: newTrack(kind, () => ({ peer: PCS.get(pc).id, mid: t.mid })), hint: null, jitter: null });
     }
     get track() { return this.__r.track; }
     get transport() { const s = PCS.get(this.__r.pc); return this.__r.t.mid === null ? null : s.dtlsTransport; }
@@ -383,13 +473,37 @@
       if (arguments.length < 1) throw new TypeError("Failed to execute 'getCapabilities' on 'RTCRtpReceiver': 1 argument required, but only 0 present.");
       return capabilities(kind, false);
     }
-    getParameters() { return { codecs: this.__r.t.codecs(), headerExtensions: [], rtcp: { reducedSize: false }, encodings: [] }; }
-    getContributingSources() { return []; }
-    getSynchronizationSources() { return []; }
+    getParameters() {
+      const t = this.__r.t;
+      return {
+        codecs: t.codecs(),
+        headerExtensions: (t.extensions || []).map((e) => ({ id: e.id, uri: e.uri, encrypted: false })),
+        rtcp: { reducedSize: !!t.rsize },
+      };
+    }
+    // https://w3c.github.io/webrtc-pc/#dom-rtcrtpreceiver-getsynchronizationsources
+    getContributingSources() { return sourcesOf(this, true); }
+    getSynchronizationSources() { return sourcesOf(this, false); }
     getStats() { return this.__r.pc.getStats(); }
     createEncodedStreams() { throw fail("Failed to execute 'createEncodedStreams' on 'RTCRtpReceiver': Encoded audio streams not supported", 'InvalidStateError'); }
   }
   tag(RTCRtpReceiver, 'RTCRtpReceiver');
+
+  // Sources of the last 10 s, newest first (timestamps on the epoch clock,
+  // as Chrome: performance.timeOrigin + performance.now()).
+  function sourcesOf(receiver, contributing) {
+    const r = receiver.__r;
+    const s = PCS.get(r.pc);
+    if (!s || r.t.mid === null) return [];
+    let list;
+    try { list = JSON.parse(N.sources(s.id, r.t.mid)); } catch (e) { return []; }
+    const now = Date.now();
+    return list.filter((x) => x.contributing === contributing && now - x.timestamp <= 10000).map((x) => {
+      const o = { timestamp: x.timestamp, source: x.source, rtpTimestamp: x.rtpTimestamp };
+      if (r.t.kind === 'audio') o.audioLevel = x.audioLevel === null || x.audioLevel === undefined ? 0 : Math.pow(10, -x.audioLevel / 20);
+      return o;
+    });
+  }
 
   const DIRECTIONS = ['sendrecv', 'sendonly', 'recvonly', 'inactive', 'stopped'];
   class RTCRtpTransceiver {
@@ -754,6 +868,11 @@
       tr.__t.mid = t.mid;
       tr.__t.current = t.currentDirection;
       tr.__t.negotiatedCodecs = t.codecs;
+      tr.__t.streams = t.streams || [];
+      tr.__t.extensions = t.extensions || [];
+      tr.__t.rsize = !!t.rsize;
+      // A receiver that stopped receiving mutes its track.
+      if (!(t.currentDirection === 'recvonly' || t.currentDirection === 'sendrecv')) setMuted(tr.receiver.track, true);
       if (t.stopped && !tr.__t.stopped) { tr.__t.stopped = true; tr.receiver.track.stop(); }
     });
     if (result && result.negotiated && st.sctp !== null && !s.sctp) s.sctp = new RTCSctpTransport(TOKEN, pc);
@@ -781,8 +900,15 @@
       const tr = s.transceivers[i];
       if (!tr || s.tracked.has(tr)) continue;
       s.tracked.add(tr);
-      const stream = new MediaStream([tr.receiver.track]);
-      fire(pc, new RTCTrackEvent('track', { receiver: tr.receiver, track: tr.receiver.track, streams: [stream], transceiver: tr }));
+      const track = tr.receiver.track;
+      // The remote streams named by a=msid: one MediaStream per id.
+      const streams = (tr.__t.streams || []).map((id) => {
+        let stream = s.remoteStreams.get(id);
+        if (!stream) { stream = remoteStream(id); s.remoteStreams.set(id, stream); }
+        return stream;
+      });
+      for (const stream of streams) addRemoteTrack(stream, track);
+      fire(pc, new RTCTrackEvent('track', { receiver: tr.receiver, track, streams, transceiver: tr }));
     }
   }
 
@@ -807,7 +933,7 @@
       }));
       const s = {
         id, config: cfg, closed: false, signaling: 'stable', gathering: 'new', ice: 'new', dtls: 'new', connection: 'new',
-        chain: [], needed: false, desc: null, transceivers: [], channels: new Map(), tracked: new Set(),
+        chain: [], needed: false, desc: null, transceivers: [], channels: new Map(), tracked: new Set(), remoteStreams: new Map(),
         localCandidates: [], remoteCandidates: [], sctp: null, maxMessageSize: null, canTrickle: null,
         ready: false, readyWaiters: [], negotiated: false, controlling: false, statsWaiters: new Map(), nextStats: 1,
         pendingCandidates: [],
@@ -1149,9 +1275,73 @@
         }]);
       }
     }
+    for (const m of d.inbound || []) inboundStats(s, m, now, entries);
     // Chrome orders by id.
     entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
     return new RTCStatsReport(TOKEN, entries);
+  }
+
+  // inbound-rtp, its codec and remote-outbound-rtp (Chrome's ids and
+  // members), and media-playout for audio.
+  function inboundStats(s, m, now, entries) {
+    if (!m.ssrc) return;
+    const tr = s.transceivers.find((t) => t && t.__t.mid === m.mid);
+    const video = m.kind === 'video';
+    const K = video ? 'V' : 'A';
+    const id = 'IT01' + K + m.ssrc;
+    const codec = tr && m.payloadType !== null ? (tr.__t.negotiatedCodecs || []).find((c) => c.payloadType === m.payloadType) : null;
+    const codecId = codec ? 'CIT01_' + codec.payloadType + (codec.sdpFmtpLine ? '_' + codec.sdpFmtpLine : '') : undefined;
+    if (codec) {
+      const c = { id: codecId, timestamp: now, type: 'codec', transportId: 'T01', payloadType: codec.payloadType, mimeType: codec.mimeType, clockRate: codec.clockRate };
+      if (codec.channels) c.channels = codec.channels;
+      if (codec.sdpFmtpLine) c.sdpFmtpLine = codec.sdpFmtpLine;
+      entries.push([codecId, c]);
+    }
+    const r = {
+      id, timestamp: now, type: 'inbound-rtp', ssrc: m.ssrc, kind: m.kind, transportId: 'T01', codecId,
+      jitter: m.jitter, packetsLost: m.packetsLost, trackIdentifier: tr ? tr.receiver.track.id : '', mid: m.mid,
+      packetsReceived: m.packetsReceived, packetsDiscarded: 0, fecPacketsReceived: 0, fecPacketsDiscarded: 0,
+      bytesReceived: m.bytesReceived, headerBytesReceived: m.headerBytesReceived,
+      jitterBufferDelay: m.jitterBufferDelay, jitterBufferTargetDelay: m.jitterBufferTargetDelay,
+      jitterBufferMinimumDelay: m.jitterBufferMinimumDelay, jitterBufferEmittedCount: m.jitterBufferEmittedCount,
+      nackCount: m.nackCount,
+    };
+    if (m.lastPacketReceivedTimestamp) r.lastPacketReceivedTimestamp = m.lastPacketReceivedTimestamp;
+    if (m.remote) r.remoteId = 'RO' + K + m.ssrc;
+    if (video) {
+      Object.assign(r, {
+        framesReceived: m.framesReceived, framesDecoded: m.framesDecoded, keyFramesDecoded: m.keyFramesDecoded,
+        framesDropped: m.framesDropped, framesRendered: m.framesRendered, totalDecodeTime: m.totalDecodeTime,
+        totalProcessingDelay: m.jitterBufferDelay + m.totalDecodeTime, totalAssemblyTime: 0,
+        framesAssembledFromMultiplePackets: 0, totalInterFrameDelay: m.totalInterFrameDelay,
+        totalSquaredInterFrameDelay: m.totalSquaredInterFrameDelay, pauseCount: 0, totalPausesDuration: 0,
+        freezeCount: m.freezeCount, totalFreezesDuration: m.totalFreezesDuration,
+        firCount: m.firCount, pliCount: m.pliCount,
+      });
+      if (m.frameWidth) { r.frameWidth = m.frameWidth; r.frameHeight = m.frameHeight; }
+    } else {
+      Object.assign(r, {
+        totalSamplesReceived: m.totalSamplesReceived, concealedSamples: m.concealedSamples,
+        silentConcealedSamples: m.silentConcealedSamples, concealmentEvents: m.concealmentEvents,
+        insertedSamplesForDeceleration: m.insertedSamplesForDeceleration,
+        removedSamplesForAcceleration: m.removedSamplesForAcceleration, audioLevel: m.audioLevel,
+        totalAudioEnergy: m.totalAudioEnergy, totalSamplesDuration: m.totalSamplesDuration, playoutId: 'AP',
+      });
+      entries.push(['AP', {
+        id: 'AP', timestamp: now, type: 'media-playout', kind: 'audio', synthesizedSamplesDuration: m.concealedSamples / 48000,
+        synthesizedSamplesEvents: m.concealmentEvents, totalSamplesDuration: m.totalSamplesDuration,
+        totalPlayoutDelay: m.jitterBufferDelay, totalSamplesCount: m.totalSamplesReceived,
+      }]);
+    }
+    entries.push([id, r]);
+    if (m.remote) {
+      entries.push(['RO' + K + m.ssrc, {
+        id: 'RO' + K + m.ssrc, timestamp: now, type: 'remote-outbound-rtp', ssrc: m.ssrc, kind: m.kind,
+        transportId: 'T01', codecId, packetsSent: m.remote.packetsSent, bytesSent: m.remote.bytesSent,
+        localId: id, remoteTimestamp: m.remote.remoteTimestamp, reportsSent: m.remote.reportsSent,
+        roundTripTimeMeasurements: 0, totalRoundTripTime: 0,
+      }]);
+    }
   }
 
   // ------------------------------------------------------------- events from the transport
@@ -1253,6 +1443,18 @@
         const d = DCS.get(dc);
         if (d.readyState === 'open') { d.readyState = 'closing'; fire(dc, new Event('closing')); }
         closeChannel(dc, false);
+        break;
+      }
+      case 'receiver': {
+        // The transport named the section: elements playing its track
+        // can subscribe now.
+        const tr = s.transceivers.find((t) => t && t.__t.mid === p.mid);
+        if (tr) notifyTrack(tr.receiver.track);
+        break;
+      }
+      case 'flowing': {
+        const tr = s.transceivers.find((t) => t && t.__t.mid === p.mid);
+        if (tr) setMuted(tr.receiver.track, false);
         break;
       }
       case 'closed': {

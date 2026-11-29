@@ -84,6 +84,7 @@ pub const GLOBALS: &[&str] = &[
     "ChannelSplitterNode",
     "ChannelMergerNode",
     "MediaElementAudioSourceNode",
+    "MediaStreamAudioSourceNode",
     "PeriodicWave",
     "ScriptProcessorNode",
     "AudioProcessingEvent",

@@ -4817,6 +4817,7 @@ dependencies = [
  "rustomium-ipc",
  "rustomium-layout",
  "rustomium-media",
+ "rustomium-media-native",
  "rustomium-net",
  "rustomium-paint",
  "rustomium-script",
@@ -4828,6 +4829,7 @@ dependencies = [
  "rustomium-webgl",
  "serde",
  "serde_json",
+ "str0m",
  "tokio",
  "zune-jpeg",
 ]

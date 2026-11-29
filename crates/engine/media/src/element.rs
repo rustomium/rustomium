@@ -86,6 +86,14 @@ pub enum Command {
         /// The command.
         cmd: crate::protocol::MseCommand,
     },
+    /// The `MediaStream` of load `load` changed its tracks (from the
+    /// bindings, not the state machine).
+    StreamTracks {
+        /// The load playing the stream.
+        load: u64,
+        /// All its tracks now.
+        tracks: Vec<crate::protocol::StreamTrack>,
+    },
     /// Part of a file for `decodeAudioData` (sent through the renderer's
     /// decoder player, [`crate::client::DECODER`]; not from the state
     /// machine).

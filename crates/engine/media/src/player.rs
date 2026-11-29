@@ -584,6 +584,9 @@ struct Player {
     ended: bool,
     last_time: Option<Instant>,
     tx: mpsc::Sender<Input>,
+    /// A `MediaStream` load (instead of `session`): its load id and
+    /// pipeline.
+    live: Option<(u64, crate::live::Live)>,
 }
 
 fn lock_out(out: &Mutex<VideoOut>) -> MutexGuard<'_, VideoOut> {
@@ -592,7 +595,10 @@ fn lock_out(out: &Mutex<VideoOut>) -> MutexGuard<'_, VideoOut> {
 
 impl Player {
     fn emit(&self, event: PlayerEvent) {
-        let load = self.session.as_ref().map_or(0, |s| s.load);
+        let load = match &self.live {
+            Some((load, _)) => *load,
+            None => self.session.as_ref().map_or(0, |s| s.load),
+        };
         (self.events)(load, event);
     }
 
@@ -939,8 +945,113 @@ impl Player {
         self.emit(PlayerEvent::Error { code, message });
     }
 
-    fn command(&mut self, cmd: RendererToMedia) {
+    /// A command for a `MediaStream` load; `false` if it is not one.
+    fn live_command(&mut self, cmd: &RendererToMedia) -> bool {
         match cmd {
+            RendererToMedia::LoadStream {
+                load,
+                tracks,
+                video,
+                play,
+                ..
+            } => {
+                self.stop_session();
+                self.live = None;
+                lock_out(&self.video_out).forget();
+                if let Some(r) = &mut self.ring {
+                    r.set_hold(true);
+                    r.discard_queued();
+                }
+                // The live pipeline asks for a ring of its own format.
+                self.ring = None;
+                self.ring_format = None;
+                self.ring_requested = None;
+                self.playing = *play;
+                let gain = self.gain();
+                let live = crate::live::Live::start(
+                    crate::live::LiveConfig {
+                        load: *load,
+                        net: self.net.clone(),
+                        events: self.events.clone(),
+                        need_ring: self.need_ring.clone(),
+                        video_out: self.video_out.clone(),
+                        video_element: *video,
+                        playing: *play,
+                        gain,
+                    },
+                    tracks,
+                );
+                live.set_visible(self.visible);
+                self.live = Some((*load, live));
+                true
+            }
+            RendererToMedia::StreamTracks { load, tracks, .. } => {
+                if let Some((l, live)) = &mut self.live
+                    && l == load
+                {
+                    live.set_tracks(tracks);
+                }
+                true
+            }
+            _ => {
+                if self.live.is_none() {
+                    return false;
+                }
+                match cmd {
+                    RendererToMedia::Play { .. } => {
+                        self.playing = true;
+                        if let Some((_, live)) = &self.live {
+                            live.set_playing(true);
+                        }
+                    }
+                    RendererToMedia::Pause { .. } => {
+                        self.playing = false;
+                        if let Some((load, live)) = &self.live {
+                            live.set_playing(false);
+                            let t = live.current_time();
+                            (self.events)(
+                                *load,
+                                PlayerEvent::Time {
+                                    seconds: t,
+                                    advancing: false,
+                                },
+                            );
+                        }
+                    }
+                    RendererToMedia::SetVolume { volume, muted, .. } => {
+                        self.volume = *volume;
+                        self.muted = *muted;
+                        let g = self.gain();
+                        if let Some((_, live)) = &self.live {
+                            live.set_gain(g);
+                        }
+                    }
+                    RendererToMedia::SetVisible { visible, .. } => {
+                        self.visible = *visible;
+                        if let Some((_, live)) = &self.live {
+                            live.set_visible(*visible);
+                        }
+                    }
+                    RendererToMedia::GrabFrame { request, .. } => self.grab_frame(*request),
+                    // A new resource ends the stream's load.
+                    RendererToMedia::Load { .. } | RendererToMedia::Reset { .. } => {
+                        self.live = None;
+                        return false;
+                    }
+                    // Live media: no seeking, rate, preload or loop.
+                    _ => {}
+                }
+                true
+            }
+        }
+    }
+
+    fn command(&mut self, cmd: RendererToMedia) {
+        if self.live_command(&cmd) {
+            return;
+        }
+        match cmd {
+            RendererToMedia::LoadStream { .. } | RendererToMedia::StreamTracks { .. } => {}
             RendererToMedia::Load { .. } => self.load(cmd),
             RendererToMedia::Reset { .. } => {
                 self.stop_session();
@@ -1666,6 +1777,10 @@ impl Player {
     }
 
     fn timeout(&self) -> Option<Duration> {
+        if self.live.is_some() {
+            // The live pipeline's threads keep their own time.
+            return None;
+        }
         let session = self.session.as_ref()?;
         if session.failed {
             return None;
@@ -1755,6 +1870,7 @@ impl PlayerHandle {
             ended: false,
             last_time: None,
             tx: tx.clone(),
+            live: None,
         };
         let _ = std::thread::Builder::new()
             .name("rustomium-media-player".into())
@@ -1776,7 +1892,10 @@ impl PlayerHandle {
                         None => player.tick(),
                         Some(Input::Stop) => break,
                         Some(Input::Command(cmd)) => player.command(cmd),
-                        Some(Input::Ring(ring)) => player.set_ring(ring),
+                        Some(Input::Ring(ring)) => match &player.live {
+                            Some((_, live)) => live.ring(ring),
+                            None => player.set_ring(ring),
+                        },
                         Some(Input::VideoRing(ring)) => lock_out(&player.video_out).set_ring(ring),
                         Some(Input::Source(load, e)) if Some(load) == current => {
                             player.source_event(e);

@@ -342,6 +342,24 @@ impl Preload {
     }
 }
 
+/// Most tracks of a [`RendererToMedia::LoadStream`].
+pub const MAX_STREAM_TRACKS: usize = 16;
+
+/// A track of a `MediaStream` a media element plays (`srcObject`): a
+/// remote WebRTC track, named by its receiving section's token (the media
+/// process subscribes to it on its own site-locked network connection,
+/// `docs/design-webrtc.md` §3.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct StreamTrack {
+    /// Audio or video.
+    pub kind: rustomium_net::rtc_protocol::MediaKind,
+    /// The receiving section's token.
+    pub token: rustomium_net::rtc_protocol::TrackToken,
+    /// The track is enabled (`MediaStreamTrack.enabled`; a disabled track
+    /// renders silence or black).
+    pub enabled: bool,
+}
+
 /// Commands of a renderer's media element for its player.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum RendererToMedia {
@@ -372,6 +390,30 @@ pub enum RendererToMedia {
         /// `url` is a `MediaSource` object URL: nothing is fetched, the
         /// page appends the media ([`RendererToMedia::Mse`]).
         mse: bool,
+    },
+    /// Play a `MediaStream` (`srcObject`) as load `load`: live media, no
+    /// duration, not seekable (replaces whatever the player had).
+    LoadStream {
+        /// The player.
+        key: PlayerKey,
+        /// Identifies this load in the player's events.
+        load: u64,
+        /// The stream's tracks (the first audio and video ones play).
+        tracks: Vec<StreamTrack>,
+        /// The element is a `<video>`.
+        video: bool,
+        /// Play at once (autoplay, or `play()` before the load).
+        play: bool,
+    },
+    /// The stream of load `load` gained or lost tracks, or one was
+    /// enabled or disabled.
+    StreamTracks {
+        /// The player.
+        key: PlayerKey,
+        /// The load.
+        load: u64,
+        /// All its tracks now.
+        tracks: Vec<StreamTrack>,
     },
     /// A `MediaSource` command of the load `load` (ignored for other
     /// loads, and when the load is not a `MediaSource` one).
@@ -482,6 +524,8 @@ impl RendererToMedia {
     pub fn key(&self) -> PlayerKey {
         match self {
             RendererToMedia::Load { key, .. }
+            | RendererToMedia::LoadStream { key, .. }
+            | RendererToMedia::StreamTracks { key, .. }
             | RendererToMedia::Reset { key }
             | RendererToMedia::Play { key }
             | RendererToMedia::Pause { key }
@@ -519,6 +563,10 @@ impl Validate for RendererToMedia {
                     matches!(parsed.scheme(), "http" | "https" | "data" | "blob"),
                     "unsupported media URL scheme",
                 )
+            }
+            RendererToMedia::LoadStream { tracks, .. }
+            | RendererToMedia::StreamTracks { tracks, .. } => {
+                check(tracks.len() <= MAX_STREAM_TRACKS, "too many stream tracks")
             }
             RendererToMedia::Reset { .. }
             | RendererToMedia::Play { .. }

@@ -166,8 +166,8 @@
     const l = v.toLowerCase();
     return l === 'none' || l === 'metadata' ? l : (l === '' || l === 'auto' ? 'auto' : 'metadata');
   }, function (v) { this.setAttribute('preload', String(v)); });
-  // srcObject: a MediaSource (MediaStream does not exist yet); defined
-  // with the media source code below.
+  // srcObject: a MediaSource or a MediaStream; defined with the media
+  // source code below.
 
   // https://html.spec.whatwg.org/multipage/media.html#dom-video-videowidth
   if (G.HTMLVideoElement) {
@@ -1301,7 +1301,14 @@
       writable: true, configurable: true,
     });
     // srcObject = mediaSource: loads it like a src (the URL is internal).
+    // srcObject = mediaStream (WebRTC's remote tracks, webrtc.js): plays
+    // live; the element follows the stream's track changes.
     const srcObjects = new WeakMap();
+    const release = (o) => {
+      if (!o) return;
+      if (o.url) N.mseRegister(o.url);
+      if (o.unwatch) o.unwatch();
+    };
     getter(P, 'srcObject', function () {
       brand(this);
       const o = srcObjects.get(this);
@@ -1309,17 +1316,26 @@
     }, function (v) {
       const el = brand(this);
       if (v === null || v === undefined) {
-        const o = srcObjects.get(el);
-        if (o) N.mseRegister(o.url);
+        release(srcObjects.get(el));
         srcObjects.delete(el);
         N.setSrcObject(el, null);
         return;
       }
+      const rtc = N.rtcShared();
+      if (rtc && rtc.isStream && rtc.isStream(v)) {
+        release(srcObjects.get(el));
+        const o = { obj: v, url: null, unwatch: null };
+        o.unwatch = rtc.watch(v, () => {
+          if (srcObjects.get(el) === o) N.streamTracks(el, JSON.stringify(rtc.describe(v)));
+        });
+        srcObjects.set(el, o);
+        N.setSrcStream(el, JSON.stringify(rtc.describe(v)));
+        return;
+      }
       if (!isMs(v)) throw new TypeError("Failed to set the 'srcObject' property on 'HTMLMediaElement': The provided value is not of type '(MediaSourceHandle or MediaStream)'.");
-      const old = srcObjects.get(el);
-      if (old) N.mseRegister(old.url);
+      release(srcObjects.get(el));
       const url = newUrl(v);
-      srcObjects.set(el, { obj: v, url });
+      srcObjects.set(el, { obj: v, url, unwatch: null });
       N.setSrcObject(el, url);
     });
   }

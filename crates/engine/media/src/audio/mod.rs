@@ -511,11 +511,15 @@ fn mixer_thread(weak: &Weak<Shared>) {
             let mut mixer = shared.lock_mixer();
             if !mixer.active() {
                 // Nothing to play: let the queue drain (the sink plays
-                // silence) instead of mixing silence; nothing is audible.
-                for g in mixer.groups.values_mut() {
-                    g.peak = 0.0;
-                }
+                // silence) instead of mixing silence. Once it has drained
+                // nothing is audible; before, a live stream refilled in
+                // small pieces (WebRTC) is still playing.
                 idle = queued == 0;
+                if idle {
+                    for g in mixer.groups.values_mut() {
+                        g.peak = 0.0;
+                    }
+                }
                 break;
             }
             shared.idle.store(false, Ordering::Relaxed);
