@@ -281,3 +281,35 @@ fn implicit_he_aac_decodes() {
     let seconds = all.len() as f64 / f64::from(f.channels) / f64::from(f.sample_rate);
     assert!((1.9..2.3).contains(&seconds), "{seconds} s");
 }
+
+/// The live (WebRTC) decoder: same pictures, no frame-threading delay.
+#[test]
+fn h264_low_latency_decoder_keeps_every_picture() {
+    let mut d = open("h264-aac.mp4");
+    let track = d
+        .tracks()
+        .iter()
+        .find(|t| t.kind == TrackKind::Video)
+        .unwrap()
+        .clone();
+    if !os_codecs().h264 {
+        return;
+    }
+    let mut dec = OsVideoDecoder::new_low_latency(OsCodec::H264).expect("H.264 decoder");
+    let config = NalConfig::parse_avcc(&track.codec_private).unwrap();
+    let mut pictures = Vec::new();
+    let mut au = Vec::new();
+    for p in packets(&mut *d, track.id) {
+        config.to_annex_b(&p.data, p.keyframe, &mut au).unwrap();
+        pictures.extend(dec.decode(&au, p.pts_us, p.keyframe).expect("decode"));
+    }
+    let before_drain = pictures.len();
+    pictures.extend(dec.drain().expect("drain"));
+    assert_eq!(pictures.len(), 60);
+    // Only the B-frame reordering delay is left (a few frames).
+    assert!(
+        before_drain >= 54,
+        "{before_drain} pictures before the drain"
+    );
+    assert!(pictures.windows(2).all(|w| w[1].pts > w[0].pts));
+}

@@ -8,12 +8,11 @@
 //!   decoders (milestone M2), producing [`video::Picture`]s.
 //! - The OS decoder probe: on Windows it starts Media Foundation and
 //!   activates its H.264/AAC/... decoder transforms ([`probe_os_decoder`]);
-//!   elsewhere it reports [`ProbeStage::Unsupported`].
+//!   on Linux it loads the system's FFmpeg (`dlopen`) and opens its
+//!   decoders; elsewhere it reports [`ProbeStage::Unsupported`].
 //! - [`os`]: the OS decoders themselves (milestone M4): H.264/HEVC video
-//!   and AAC audio through Media Foundation on Windows; elsewhere they
-//!   cannot be created (VideoToolbox and FFmpeg come later).
-//!
-//! Later milestones add VideoToolbox and the `dlopen`ed FFmpeg decoders.
+//!   and AAC audio through Media Foundation on Windows and FFmpeg on Linux;
+//!   elsewhere they cannot be created (VideoToolbox comes later).
 //!
 //! The probe runs inside the media process, so it works under that
 //! process's sandbox: what fails there and why is in
@@ -24,6 +23,8 @@
 // per-OS modules and the codec wrappers.
 
 pub mod av1;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod ffmpeg;
 #[cfg(windows)]
 mod mf;
 #[cfg(windows)]
@@ -150,13 +151,32 @@ fn probe(codec: OsCodec, hardware: &[bool]) -> Result<DecoderInfo, ProbeError> {
     {
         mf::probe(codec, hardware)
     }
-    #[cfg(not(windows))]
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    {
+        ffmpeg::probe(codec, hardware)
+    }
+    #[cfg(not(any(windows, all(target_os = "linux", target_pointer_width = "64"))))]
     {
         let _ = (codec, hardware);
         Err(ProbeError {
             stage: ProbeStage::Unsupported,
             code: 0,
         })
+    }
+}
+
+/// Loads the OS decoder libraries now, if they are loaded at run time
+/// (FFmpeg on Linux), so that a process can do it before it enters its
+/// sandbox. Returns what was loaded (`None` where nothing is loaded
+/// up front), or why it could not be.
+pub fn preload_os_decoders() -> Option<Result<String, String>> {
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    {
+        Some(ffmpeg::preload())
+    }
+    #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+    {
+        None
     }
 }
 

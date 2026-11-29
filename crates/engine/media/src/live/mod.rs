@@ -902,10 +902,8 @@ impl VideoDecoder {
                     return Err("H.264 needs an OS decoder, and this system has none".into());
                 }
                 VideoDecoder::Os(
-                    rustomium_media_native::os::OsVideoDecoder::new(
+                    rustomium_media_native::os::OsVideoDecoder::new_low_latency(
                         rustomium_media_native::OsCodec::H264,
-                        0,
-                        0,
                     )
                     .map_err(e)?,
                 )

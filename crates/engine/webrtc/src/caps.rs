@@ -303,7 +303,12 @@ pub struct Capabilities {
 impl Default for Capabilities {
     fn default() -> Capabilities {
         Capabilities {
-            h264: cfg!(windows),
+            // Systems with an OS H.264 decoder: Media Foundation (Windows),
+            // FFmpeg (Linux, when installed; the bindings ask the probe).
+            h264: cfg!(any(
+                windows,
+                all(target_os = "linux", target_pointer_width = "64")
+            )),
         }
     }
 }

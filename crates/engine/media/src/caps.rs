@@ -1,14 +1,16 @@
 //! Which OS decoders this system has (docs/design-media.md §3.1, M4):
 //! H.264, HEVC and AAC are never bundled, so `canPlayType()`,
 //! `MediaSource.isTypeSupported()` and `MediaCapabilities.decodingInfo()`
-//! report them only when the OS can decode them, and Windows N editions
-//! without the Media Feature Pack (no Media Foundation), Linux and macOS
-//! (not implemented yet) honestly say "no".
+//! report them only when the OS can decode them (Media Foundation on
+//! Windows, the system's FFmpeg loaded with `dlopen` on Linux), and Windows N
+//! editions without the Media Feature Pack, Linux systems without FFmpeg
+//! (or with a build lacking these decoders) and macOS (not implemented
+//! yet) honestly say "no".
 //!
 //! The answer is probed **once per browser run**, in the browser process
 //! at startup ([`probe`]: create each decoder, set its input type, release
 //! it), and handed to every child process on its command line
-//! ([`SWITCH`]), so renderers never load Media Foundation and every process
+//! ([`SWITCH`]), so renderers never load Media Foundation or FFmpeg and every process
 //! gives the same answer. A process that was not told (single-process
 //! mode, tests) probes on first use. The `RUSTOMIUM_OS_CODECS` environment
 //! variable overrides the probe (`none` simulates a system without OS
@@ -27,11 +29,12 @@ pub const ENV: &str = "RUSTOMIUM_OS_CODECS";
 /// The OS decoders available.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct OsCodecs {
-    /// H.264 / AVC video (Microsoft H264 Video Decoder MFT).
+    /// H.264 / AVC video (Microsoft H264 Video Decoder MFT; FFmpeg `h264`).
     pub h264: bool,
-    /// H.265 / HEVC video (the HEVC Video Extensions from the Store).
+    /// H.265 / HEVC video (the HEVC Video Extensions from the Store; FFmpeg
+    /// `hevc`).
     pub hevc: bool,
-    /// AAC audio, LC and HE (Microsoft AAC Audio Decoder MFT).
+    /// AAC audio, LC and HE (Microsoft AAC Audio Decoder MFT; FFmpeg `aac`).
     pub aac: bool,
 }
 
@@ -111,6 +114,28 @@ pub fn os_codecs() -> OsCodecs {
     })
 }
 
+/// Loads the OS decoder libraries that are loaded at run time (FFmpeg on
+/// Linux) if this process's codec list says there are any: the media
+/// process calls it before it enters its sandbox. Returns a line for the
+/// log, if something was attempted.
+pub fn preload_decoders() -> Option<String> {
+    #[cfg(feature = "native")]
+    {
+        let codecs = os_codecs();
+        if codecs == OsCodecs::NONE {
+            return None;
+        }
+        match rustomium_media_native::preload_os_decoders()? {
+            Ok(lib) => Some(format!("OS decoders: {lib}")),
+            Err(e) => Some(format!("OS decoders unavailable: {e}")),
+        }
+    }
+    #[cfg(not(feature = "native"))]
+    {
+        None
+    }
+}
+
 /// Asks the OS which decoders exist and accept their codec (on a thread
 /// of its own, so the caller's COM state is untouched). Takes a few tens
 /// of milliseconds on Windows; without the `native` feature, and on other
@@ -177,7 +202,10 @@ mod tests {
     #[test]
     fn the_probe_matches_the_platform() {
         let c = probe();
-        if !cfg!(all(windows, feature = "native")) {
+        // Windows: Media Foundation; Linux: FFmpeg, if installed.
+        let os_decoders =
+            cfg!(windows) || cfg!(all(target_os = "linux", target_pointer_width = "64"));
+        if !(os_decoders && cfg!(feature = "native")) {
             assert_eq!(c, OsCodecs::NONE);
         }
         eprintln!("OS codecs: {c:?}");

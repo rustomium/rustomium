@@ -66,13 +66,16 @@ fn main() {
 }
 
 /// Where the moving square starts in frame `n`.
+#[cfg(windows)]
 fn square_x(n: u32) -> u32 {
     (n * 2) % (WIDTH - 16)
 }
 
 /// Picture size.
+#[cfg(windows)]
 const WIDTH: u32 = 176;
 /// Picture size.
+#[cfg(windows)]
 const HEIGHT: u32 = 100;
 
 #[cfg(windows)]

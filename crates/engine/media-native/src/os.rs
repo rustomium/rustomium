@@ -8,7 +8,10 @@
 //!   Microsoft AAC Audio Decoder MFT), loaded at run time; Windows N
 //!   editions without the Media Feature Pack have none, and creating a
 //!   decoder fails (as [`crate::probe_os_decoder`] predicts).
-//! - Elsewhere: not available yet (VideoToolbox, `dlopen`ed FFmpeg).
+//! - Linux: the system's FFmpeg (`libavcodec.so.58` to `.62`), loaded
+//!   with `dlopen` at run time; without it (or without its patented
+//!   decoders) creating a decoder fails the same way.
+//! - Elsewhere: not available yet (VideoToolbox).
 //!
 //! Video input is one access unit in Annex B form (start codes, parameter
 //! sets in band before key frames; `rustomium-media`'s `NalConfig`
@@ -19,10 +22,60 @@ use std::fmt;
 use crate::OsCodec;
 use crate::video::{Picture, VideoError};
 
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+use crate::ffmpeg::{AudioDecoder as AudioImpl, VideoDecoder as VideoImpl};
+#[cfg(windows)]
+use crate::mf_dec::{AudioDecoder as AudioImpl, VideoDecoder as VideoImpl};
+
+/// Uninhabited stand-ins where there are no OS decoders.
+#[cfg(not(any(windows, all(target_os = "linux", target_pointer_width = "64"))))]
+mod none {
+    use crate::video::{Picture, VideoError};
+
+    pub(crate) enum VideoImpl {}
+    pub(crate) enum AudioImpl {}
+
+    impl VideoImpl {
+        pub(crate) fn name(&self) -> &str {
+            match *self {}
+        }
+        pub(crate) fn decode(
+            &mut self,
+            _: &[u8],
+            _: i64,
+            _: bool,
+        ) -> Result<Vec<Picture>, VideoError> {
+            match *self {}
+        }
+        pub(crate) fn drain(&mut self) -> Result<Vec<Picture>, VideoError> {
+            match *self {}
+        }
+        pub(crate) fn flush(&mut self) {
+            match *self {}
+        }
+    }
+
+    impl AudioImpl {
+        pub(crate) fn rate(&self) -> u32 {
+            match *self {}
+        }
+        pub(crate) fn channels(&self) -> u32 {
+            match *self {}
+        }
+        pub(crate) fn decode(&mut self, _: &[u8], _: i64, _: &mut Vec<f32>) -> Result<(), String> {
+            match *self {}
+        }
+        pub(crate) fn flush(&mut self) {
+            match *self {}
+        }
+    }
+}
+#[cfg(not(any(windows, all(target_os = "linux", target_pointer_width = "64"))))]
+use none::{AudioImpl, VideoImpl};
+
 /// An OS video decoder.
 pub struct OsVideoDecoder {
-    #[cfg(windows)]
-    inner: crate::mf_dec::VideoDecoder,
+    inner: VideoImpl,
     codec: OsCodec,
 }
 
@@ -39,19 +92,40 @@ impl OsVideoDecoder {
     /// A decoder for `codec` (a video codec); `width`/`height` are the
     /// container's coded size (0 if unknown), a hint only.
     pub fn new(codec: OsCodec, width: u32, height: u32) -> Result<OsVideoDecoder, VideoError> {
+        Self::create(codec, width, height, false)
+    }
+
+    /// A decoder for a live stream (WebRTC): pictures come out as soon as
+    /// possible, without the delay of frame-parallel decoding. (Media
+    /// Foundation's decoders always run in low-latency mode.)
+    pub fn new_low_latency(codec: OsCodec) -> Result<OsVideoDecoder, VideoError> {
+        Self::create(codec, 0, 0, true)
+    }
+
+    fn create(
+        codec: OsCodec,
+        width: u32,
+        height: u32,
+        low_latency: bool,
+    ) -> Result<OsVideoDecoder, VideoError> {
         #[cfg(windows)]
-        {
-            let inner =
-                crate::mf_dec::VideoDecoder::new(codec, width, height).map_err(VideoError::Init)?;
-            Ok(OsVideoDecoder { inner, codec })
-        }
-        #[cfg(not(windows))]
-        {
+        let inner = {
+            let _ = low_latency;
+            VideoImpl::new(codec, width, height).map_err(VideoError::Init)?
+        };
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        let inner = {
             let _ = (width, height);
-            Err(VideoError::Init(format!(
+            VideoImpl::new(codec, low_latency).map_err(VideoError::Init)?
+        };
+        #[cfg(not(any(windows, all(target_os = "linux", target_pointer_width = "64"))))]
+        let inner: VideoImpl = {
+            let _ = (width, height, low_latency);
+            return Err(VideoError::Init(format!(
                 "no OS decoder for {codec:?} on this platform"
-            )))
-        }
+            )));
+        };
+        Ok(OsVideoDecoder { inner, codec })
     }
 
     /// The codec.
@@ -61,14 +135,7 @@ impl OsVideoDecoder {
 
     /// The OS decoder's name.
     pub fn name(&self) -> &str {
-        #[cfg(windows)]
-        {
-            self.inner.name()
-        }
-        #[cfg(not(windows))]
-        {
-            ""
-        }
+        self.inner.name()
     }
 
     /// Decodes one access unit (Annex B) presented at `pts` (passed
@@ -82,41 +149,24 @@ impl OsVideoDecoder {
         pts: i64,
         keyframe: bool,
     ) -> Result<Vec<Picture>, VideoError> {
-        #[cfg(windows)]
-        {
-            self.inner.decode(data, pts, keyframe)
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = (data, pts, keyframe);
-            Ok(Vec::new())
-        }
+        self.inner.decode(data, pts, keyframe)
     }
 
     /// The pictures still inside the decoder (end of stream); decoding
     /// can go on afterwards.
     pub fn drain(&mut self) -> Result<Vec<Picture>, VideoError> {
-        #[cfg(windows)]
-        {
-            self.inner.drain()
-        }
-        #[cfg(not(windows))]
-        {
-            Ok(Vec::new())
-        }
+        self.inner.drain()
     }
 
     /// Forgets the frames in flight (the next access unit is a key frame).
     pub fn flush(&mut self) {
-        #[cfg(windows)]
         self.inner.flush();
     }
 }
 
 /// An OS AAC decoder producing interleaved `f32`.
 pub struct OsAudioDecoder {
-    #[cfg(windows)]
-    inner: crate::mf_dec::AudioDecoder,
+    inner: AudioImpl,
 }
 
 impl fmt::Debug for OsAudioDecoder {
@@ -132,12 +182,12 @@ impl OsAudioDecoder {
     /// An AAC decoder (LC, HE-AAC v1/v2) for the `AudioSpecificConfig`
     /// `asc`, with the stream's sample rate and channel count.
     pub fn new_aac(asc: &[u8], sample_rate: u32, channels: u32) -> Result<OsAudioDecoder, String> {
-        #[cfg(windows)]
+        #[cfg(any(windows, all(target_os = "linux", target_pointer_width = "64")))]
         {
-            let inner = crate::mf_dec::AudioDecoder::new_aac(asc, sample_rate, channels)?;
+            let inner = AudioImpl::new_aac(asc, sample_rate, channels)?;
             Ok(OsAudioDecoder { inner })
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, all(target_os = "linux", target_pointer_width = "64"))))]
         {
             let _ = (asc, sample_rate, channels);
             Err("no OS AAC decoder on this platform".into())
@@ -146,44 +196,21 @@ impl OsAudioDecoder {
 
     /// Output sample rate (HE-AAC: the rate with SBR).
     pub fn rate(&self) -> u32 {
-        #[cfg(windows)]
-        {
-            self.inner.rate()
-        }
-        #[cfg(not(windows))]
-        {
-            0
-        }
+        self.inner.rate()
     }
 
     /// Output channels.
     pub fn channels(&self) -> u32 {
-        #[cfg(windows)]
-        {
-            self.inner.channels()
-        }
-        #[cfg(not(windows))]
-        {
-            0
-        }
+        self.inner.channels()
     }
 
     /// Decodes one raw AAC frame, appending its samples to `out`.
     pub fn decode(&mut self, data: &[u8], pts_us: i64, out: &mut Vec<f32>) -> Result<(), String> {
-        #[cfg(windows)]
-        {
-            self.inner.decode(data, pts_us, out)
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = (data, pts_us, out);
-            Err("no OS AAC decoder on this platform".into())
-        }
+        self.inner.decode(data, pts_us, out)
     }
 
     /// Forgets the decoder state (after a seek).
     pub fn flush(&mut self) {
-        #[cfg(windows)]
         self.inner.flush();
     }
 }

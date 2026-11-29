@@ -320,6 +320,15 @@ pub(crate) fn child_main(args: &[String]) -> Option<ExitCode> {
     }
     // The browser's OS codec probe (before the sandbox: nothing to load).
     rustomium_media::caps::set_from_args(args);
+    if media {
+        // Libraries the OS decoders load at run time (FFmpeg on Linux) are
+        // loaded while the process can still open anything.
+        if let Some(line) = rustomium_media::caps::preload_decoders()
+            && logging
+        {
+            eprintln!("rustomium media process: {line}");
+        }
+    }
     if sandboxed {
         // Layers the kernel does not offer (Landlock, user namespaces) are
         // skipped; the report says which ones are in force.

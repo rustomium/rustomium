@@ -172,6 +172,26 @@ fn os_decoders_with_and_without_the_media_sandbox() {
                 "the unsandboxed control should find the H.264 decoder"
             );
         }
+    } else if cfg!(all(target_os = "linux", target_pointer_width = "64")) {
+        // FFmpeg (dlopen): not installed, or without its H.264 decoder.
+        if let Err((stage, _)) = &h264.1 {
+            assert!(
+                [ProbeStage::LoadLibrary, ProbeStage::NoDecoder]
+                    .iter()
+                    .any(|s| &format!("{s:?}") == stage),
+                "unexpected probe failure {stage}"
+            );
+        } else {
+            // What works unsandboxed must work in the media sandbox too.
+            let Report::Results(_, boxed) = &sandboxed else {
+                unreachable!()
+            };
+            assert!(
+                boxed[0].1.is_ok(),
+                "H.264 fails in the sandbox: {:?}",
+                boxed[0]
+            );
+        }
     } else {
         assert!(matches!(&h264.1, Err((s, 0)) if s == "Unsupported"));
     }
