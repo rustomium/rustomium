@@ -118,6 +118,12 @@ impl<'a> DirectApi<'a> {
         self.rtc.dtls.protocol_version()
     }
 
+    /// The negotiated SRTP protection profile's name (rustomium patch,
+    /// for statistics).
+    pub fn srtp_profile(&self) -> Option<&str> {
+        self.rtc.srtp_profile.as_deref()
+    }
+
     /// Sets the remote DTLS fingerprint.
     pub fn set_remote_fingerprint(&mut self, dtls_fingerprint: Fingerprint) {
         self.rtc.remote_fingerprint = Some(dtls_fingerprint);

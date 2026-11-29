@@ -1268,6 +1268,10 @@
         packetsReceived: d.packetsReceived || 0, packetsSent: d.packetsSent || 0, dtlsState: d.dtlsState || s.dtls,
         iceRole: s.controlling ? 'controlling' : 'controlled', iceState: s.ice, selectedCandidatePairChanges: 0,
       }]);
+      const tr = entries[entries.length - 1][1];
+      if (d.tlsVersion) tr.tlsVersion = d.tlsVersion;
+      if (d.dtlsCipher) tr.dtlsCipher = d.dtlsCipher;
+      if (d.srtpCipher) tr.srtpCipher = d.srtpCipher;
       if (d.local) {
         entries.push(['I' + d.local.port, {
           id: 'I' + d.local.port, timestamp: now, type: 'local-candidate', transportId: 'T01', address: d.local.address,

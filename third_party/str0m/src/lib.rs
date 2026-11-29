@@ -919,6 +919,8 @@ pub struct Rtc {
     ice: IceAgent,
     dtls: Dtls,
     dtls_connected: bool,
+    /// The negotiated SRTP protection profile (rustomium patch).
+    pub(crate) srtp_profile: Option<String>,
     dtls_buf: Vec<u8>,
     next_dtls_timeout: Option<Instant>,
     sctp: RtcSctp,
@@ -1297,6 +1299,7 @@ impl Rtc {
             )
             .expect("DTLS to init without problem"),
             dtls_connected: false,
+            srtp_profile: None,
             dtls_buf: vec![0; 2000],
             next_dtls_timeout: None,
             session,
@@ -1704,6 +1707,7 @@ impl Rtc {
                     use config::KeyingMaterial;
                     let km_bytes = km.as_ref().to_vec();
                     debug!("DTLS set SRTP keying material and profile: {}", profile);
+                    self.srtp_profile = Some(profile.to_string());
                     let active = self.dtls.is_active().expect("DTLS must be inited by now");
                     self.session.set_keying_material(
                         KeyingMaterial::new(&km_bytes),

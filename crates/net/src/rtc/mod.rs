@@ -896,6 +896,20 @@ impl Peer {
                 let mut stats = self.stats.clone();
                 stats.local = self.local_reported.values().next().cloned();
                 stats.inbound = self.media.stats();
+                let api = self.rtc.direct_api();
+                if let Some(v) = api.dtls_protocol_version() {
+                    let v = format!("{v:?}");
+                    stats.tls_version = if v.contains("13") { "FEFC" } else { "FEFD" }.into();
+                }
+                if let Some(p) = api.srtp_profile() {
+                    stats.srtp_cipher = match p {
+                        "SRTP_AES128_CM_SHA1_80" => "SRTP_AES128_CM_HMAC_SHA1_80",
+                        other => other,
+                    }
+                    .chars()
+                    .take(64)
+                    .collect();
+                }
                 self.emit(RtcEvent::Stats {
                     request,
                     stats: Box::new(stats),

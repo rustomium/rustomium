@@ -189,6 +189,10 @@ pub struct PeerStats {
     pub dtls_state: String,
     /// The negotiated DTLS cipher suite, if any.
     pub dtls_cipher: String,
+    /// The DTLS version (`FEFD`: DTLS 1.2, `FEFC`: DTLS 1.3), if known.
+    pub tls_version: String,
+    /// The SRTP protection profile (`SRTP_AEAD_AES_128_GCM`, ...), if known.
+    pub srtp_cipher: String,
     /// The receiving media sections (`inbound-rtp`, `remote-outbound-rtp`).
     pub inbound: Vec<InboundStats>,
 }
@@ -847,6 +851,8 @@ impl RtcEvent {
             RtcEvent::Stats { stats, .. } => check(
                 stats.dtls_state.len() <= 32
                     && stats.dtls_cipher.len() <= 128
+                    && stats.tls_version.len() <= 8
+                    && stats.srtp_cipher.len() <= 64
                     && stats.inbound.len() <= MAX_MEDIA_SECTIONS
                     && stats.inbound.iter().all(|s| is_mid(&s.mid)),
                 "bad stats",

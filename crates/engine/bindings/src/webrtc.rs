@@ -1128,6 +1128,8 @@ pub(crate) fn deliver(vm: &mut Vm, id: u64, event: RtcEvent) {
                     "dataChannelsOpened": stats.channels_opened, "dataChannelsClosed": stats.channels_closed,
                     "messagesSent": stats.messages_sent, "messagesReceived": stats.messages_received,
                     "dtlsState": stats.dtls_state,
+                    "tlsVersion": stats.tls_version, "srtpCipher": stats.srtp_cipher,
+                    "dtlsCipher": stats.dtls_cipher,
                     "local": stats.local.as_ref().map(|c| json!({
                         "address": c.address, "port": c.port,
                         "candidateType": local_candidate(c, "").kind.as_str(),

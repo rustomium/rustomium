@@ -44,7 +44,7 @@ const GROUP: u64 = 902;
 
 /// Pixels the page samples (x, y), also computed from the reference
 /// decode.
-const SAMPLES: [(u32, u32); 5] = [(10, 10), (88, 72), (150, 20), (30, 120), (170, 140)];
+const SAMPLES: [(u32, u32); 5] = [(10, 10), (88, 50), (150, 20), (30, 90), (170, 95)];
 
 const PAGE: &str = r#"<!doctype html><title>pending</title>
 <button id=b style="position:absolute;left:0;top:0;width:200px;height:100px">start</button>
@@ -106,7 +106,7 @@ const statsOf = async (pc, kind) => {
   g.drawImage(v, 0, 0);
   const d = g.getImageData(0, 0, c.width, c.height).data;
   const px = (x, y) => { const i = (y * c.width + x) * 4; return d[i] + ',' + d[i + 1] + ',' + d[i + 2]; };
-  log.push('pixels ' + [[10, 10], [88, 72], [150, 20], [30, 120], [170, 140]].map(([x, y]) => px(x, y)).join(' '));
+  log.push('pixels ' + [[10, 10], [88, 50], [150, 20], [30, 90], [170, 95]].map(([x, y]) => px(x, y)).join(' '));
   const vs = await statsOf(pc, 'video');
   const as = await statsOf(pc, 'audio');
   log.push('vstats ' + (vs.framesDecoded >= 45) + ' ' + (vs.keyFramesDecoded >= 15) + ' ' + vs.frameWidth + 'x' + vs.frameHeight + ' ' + (vs.packetsReceived > 0) + ' ' + (typeof vs.codecId === 'string'));
@@ -173,17 +173,78 @@ fn opus_packets() -> Vec<Vec<u8>> {
     out
 }
 
-/// The reference decode of the vector's first frame, as RGBA (the
+/// H.264 key frames (Annex B) of the Media Foundation fixture (a luma
+/// ramp with a white square), 176×100.
+fn h264_keyframes() -> Vec<Vec<u8>> {
+    use rustomium_media::demux::{TrackCodec, TrackKind, avc::NalConfig};
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../engine/media/tests/fixtures/h264-aac.mp4"
+    );
+    let file = std::fs::read(path).unwrap();
+    let mut d = rustomium_media::demux::open(Box::new(std::io::Cursor::new(file))).unwrap();
+    let track = d
+        .tracks()
+        .iter()
+        .find(|t| t.kind == TrackKind::Video && matches!(t.codec, TrackCodec::Video(_)))
+        .cloned()
+        .unwrap();
+    let config = NalConfig::parse_avcc(&track.codec_private).unwrap();
+    let mut out = Vec::new();
+    while let Ok(Some(p)) = d.next_packet() {
+        if p.track == track.id && p.keyframe {
+            let mut annex_b = Vec::new();
+            config.to_annex_b(&p.data, true, &mut annex_b).unwrap();
+            out.push(annex_b);
+        }
+    }
+    assert!(!out.is_empty());
+    out
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Video {
+    Vp8,
+    H264,
+}
+
+impl Video {
+    /// The frames to send, and the frame sent repeatedly in phase 2.
+    fn frames(self) -> Vec<Vec<u8>> {
+        match self {
+            Video::Vp8 => vp8_frames(),
+            // Key frames only: no B-frames (WebRTC H.264 has none).
+            Video::H264 => h264_keyframes(),
+        }
+    }
+}
+
+/// The reference decode of the first frame sent in phase 2, as RGBA (the
 /// canvas path's conversion).
-fn reference_pixels() -> Vec<String> {
+fn reference_pixels(video: Video) -> Vec<String> {
     use rustomium_media::ring::video::{ColorInfo, FrameInfo, PixelFormat, VideoFrame};
-    let frames = vp8_frames();
-    let mut dec = rustomium_media_native::vpx::VpxDecoder::new(
-        rustomium_media_native::vpx::VpxCodec::Vp8,
-        1,
-    )
-    .unwrap();
-    let p = dec.decode(&frames[0], 0).unwrap().remove(0);
+    let frames = video.frames();
+    let p = match video {
+        Video::Vp8 => {
+            let mut dec = rustomium_media_native::vpx::VpxDecoder::new(
+                rustomium_media_native::vpx::VpxCodec::Vp8,
+                1,
+            )
+            .unwrap();
+            dec.decode(&frames[0], 0).unwrap().remove(0)
+        }
+        Video::H264 => {
+            let mut dec = rustomium_media_native::os::OsVideoDecoder::new(
+                rustomium_media_native::OsCodec::H264,
+                0,
+                0,
+            )
+            .unwrap();
+            let mut pics = dec.decode(&frames[0], 0, true).unwrap();
+            pics.extend(dec.drain().unwrap());
+            pics.remove(0)
+        }
+    };
     let info = FrameInfo::packed(
         1,
         0,
@@ -209,6 +270,7 @@ fn reference_pixels() -> Vec<String> {
 struct Sender {
     offers: mpsc::Receiver<(String, mpsc::Sender<String>)>,
     phase2: Arc<Mutex<bool>>,
+    video: Video,
 }
 
 impl Sender {
@@ -234,7 +296,11 @@ impl Sender {
         let _ = reply.send(answer.to_sdp_string());
         let mut mids: Vec<(Mid, MediaKind)> = Vec::new();
         let mut connected = false;
-        let vp8 = vp8_frames();
+        let vp8 = self.video.frames();
+        let codec = match self.video {
+            Video::Vp8 => Codec::Vp8,
+            Video::H264 => Codec::H264,
+        };
         let opus = opus_packets();
         let (mut ai, mut vi) = (0u64, 0u64);
         let start = Instant::now();
@@ -271,7 +337,7 @@ impl Sender {
                             let Some(w) = rtc.writer(mid) else { continue };
                             let Some(pt) = w
                                 .payload_params()
-                                .find(|p| p.spec().codec == Codec::Vp8)
+                                .find(|p| p.spec().codec == codec)
                                 .map(|p| p.pt())
                             else {
                                 continue;
@@ -394,7 +460,7 @@ struct Tab {
     host: MediaHost,
 }
 
-fn tab() -> Tab {
+fn tab(group: u64) -> Tab {
     let service = NetClient::launch_in_process(NetConfig::default()).expect("net");
     let lock = SiteLock::Site("http://127.0.0.1".into());
     // The renderer's connection has the site lock its media process gets
@@ -424,7 +490,7 @@ fn tab() -> Tab {
     let host = MediaHost::new(
         HostConfig {
             lock,
-            group: GROUP,
+            group,
             idle_exit: Duration::ZERO,
         },
         Arc::new(|| ThreadLauncher::default().launch(ProcessKind::Utility, media_process_main)),
@@ -496,17 +562,18 @@ impl Tab {
     }
 }
 
-#[test]
-fn remote_audio_and_video_play() {
+fn play(video: Video, size: &str) {
     let (offer_tx, offer_rx) = mpsc::channel();
     let phase2 = Arc::new(Mutex::new(false));
     let base = server(offer_tx, phase2.clone());
     let sender = Sender {
         offers: offer_rx,
         phase2,
+        video,
     };
     std::thread::spawn(move || sender.run());
-    let t = tab();
+    let group = GROUP + video as u64;
+    let t = tab(group);
     // The page counts decoded frames from getStats().
     t.r.send(ToRenderer::Resize(VIEWPORT));
     t.r.send(ToRenderer::Navigate {
@@ -521,19 +588,19 @@ fn remote_audio_and_video_play() {
     assert_eq!(log[1], "stream 2 1");
     assert_eq!(
         log[2],
-        "video 176x144 meta 1 resize true paused false duration Infinity"
+        format!("video {size} meta 1 resize true paused false duration Infinity")
     );
-    assert_eq!(log[3], format!("pixels {}", reference_pixels().join(" ")));
-    assert_eq!(log[4], "vstats true true 176x144 true true");
+    assert_eq!(log[3], format!("pixels {}", reference_pixels(video).join(" ")));
+    assert_eq!(log[4], format!("vstats true true {size} true true"));
     assert_eq!(log[5], "astats true true true true");
     assert_eq!(log[6], "sources 1 true true");
     assert_eq!(log[7], "params true true");
     // The audio plays in the tab's group (null sink): the tone's level.
     let deadline = Instant::now() + Duration::from_secs(5);
-    while audio().group_peak(GROUP) < 0.1 && Instant::now() < deadline {
+    while audio().group_peak(group) < 0.1 && Instant::now() < deadline {
         t.pump(Duration::from_millis(50));
     }
-    let peak = audio().group_peak(GROUP);
+    let peak = audio().group_peak(group);
     assert!(peak > 0.1 && peak < 0.4, "peak {peak}");
     // A Web Audio graph gets the stream's audio.
     t.click(50.0, 50.0);
@@ -541,4 +608,18 @@ fn remote_audio_and_video_play() {
     assert_eq!(w, "webaudio|true|true");
     t.host.shutdown();
     let _ = t.r.shutdown();
+}
+
+#[test]
+fn remote_vp8_and_opus_play() {
+    play(Video::Vp8, "176x144");
+}
+
+#[test]
+fn remote_h264_plays() {
+    if !rustomium_media::caps::os_codecs().h264 {
+        eprintln!("skipped: no OS H.264 decoder");
+        return;
+    }
+    play(Video::H264, "176x100");
 }
