@@ -2472,6 +2472,8 @@ struct MatchCounters {
     /// Elements styled from the blocks a similar element matched (the
     /// style sharing cache).
     style_shared: u64,
+    /// Time spent looking for them (hits and misses).
+    share_ns: u64,
     /// Elements kept as they were with their parent's new custom
     /// properties (nothing they matched reads them).
     kept_custom: u64,
@@ -2494,6 +2496,7 @@ thread_local! {
             alone_new: 0,
             reused: 0,
             style_shared: 0,
+            share_ns: 0,
             kept_custom: 0,
         })
     };
@@ -2525,6 +2528,7 @@ impl MatchSpan {
                 .arg("matched", c.matched)
                 .arg("reused_matches", c.reused)
                 .arg("style_shared", c.style_shared)
+                .arg("share_lookup_ms", c.share_ns as f64 / 1e6)
                 .arg("kept_custom", c.kept_custom);
             if c.alone_kept + c.alone_primary + c.alone_pseudo + c.alone_custom + c.alone_new > 0 {
                 self.0
@@ -4984,6 +4988,8 @@ struct ShareEntry {
     hints: Option<Arc<DeclarationBlock>>,
     /// Its flat tree parent.
     parent: NodeId,
+    /// A hash of its local name, classes, ID and `style` attribute.
+    sig: u64,
     /// The revalidation rules it matched, sorted (`None` only before it
     /// was styled), and those between siblings.
     reval: Option<Vec<(usize, u32)>>,
@@ -5871,6 +5877,7 @@ impl<'a> Resolver<'a, '_> {
             },
             hints: None,
             parent,
+            sig: 0,
             reval: None,
             reval_siblings: None,
             known: None,
@@ -5880,10 +5887,19 @@ impl<'a> Resolver<'a, '_> {
         let Some(sh) = self.sharing.as_ref() else {
             return Err(None);
         };
-        let attr = |x: &ElementData, n: &str| x.attribute_ns(None, n).map(str::to_owned);
-        let (class, id, style) = (attr(e, "class"), attr(e, "id"), attr(e, "style"));
+        let (class, id, style) = (
+            e.attribute_ns(None, "class"),
+            e.attribute_ns(None, "id"),
+            e.attribute_ns(None, "style"),
+        );
+        entry.sig = {
+            let mut h = crate::fxhash::FxHasher::default();
+            (&*e.local_name, class, id, style).hash(&mut h);
+            h.finish()
+        };
         let similar = |c: &ShareEntry| {
-            c.parent_ident == entry.parent_ident
+            c.sig == entry.sig
+                && c.parent_ident == entry.parent_ident
                 && Arc::ptr_eq(&c.parent_style, &entry.parent_style)
                 && Arc::ptr_eq(&c.parent_custom, &entry.parent_custom)
                 && c.container == entry.container
@@ -5896,9 +5912,9 @@ impl<'a> Resolver<'a, '_> {
                 && dom.element(c.element).is_some_and(|x| {
                     x.local_name == e.local_name
                         && x.namespace == e.namespace
-                        && x.attribute_ns(None, "class") == class.as_deref()
-                        && x.attribute_ns(None, "id") == id.as_deref()
-                        && x.attribute_ns(None, "style") == style.as_deref()
+                        && x.attribute_ns(None, "class") == class
+                        && x.attribute_ns(None, "id") == id
+                        && x.attribute_ns(None, "style") == style
                 })
         };
         let found: Vec<usize> = (0..sh.entries.len())
@@ -6069,7 +6085,16 @@ impl<'a> Resolver<'a, '_> {
         let reuse = match reuse {
             Some(m) => Some(m),
             None => match share_parent.filter(|_| !is_root && self.sharing.is_some()) {
-                Some(p) => match self.share_lookup(element, e, p, parent, parent_custom) {
+                Some(p) => match {
+                    let t = timed.map(|_| std::time::Instant::now());
+                    let r = self.share_lookup(element, e, p, parent, parent_custom);
+                    if let Some(t) = t {
+                        let mut c = COUNTERS.get();
+                        c.share_ns += t.elapsed().as_nanos() as u64;
+                        COUNTERS.set(c);
+                    }
+                    r
+                } {
                     Ok((m, ident)) => {
                         shared_ident = Some(ident);
                         Some(m)

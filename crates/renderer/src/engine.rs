@@ -56,6 +56,14 @@ fn incremental_styles() -> bool {
     *ON
 }
 
+/// `RUSTOMIUM_NO_STYLE_SHARING=1` turns the style sharing cache off
+/// (debugging, measurements): every element is matched against the rules.
+fn no_style_sharing() -> bool {
+    static OFF: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("RUSTOMIUM_NO_STYLE_SHARING").is_some());
+    *OFF
+}
+
 /// `RUSTOMIUM_VERIFY_STYLE=1`: restyles are checked against full ones
 /// (see [`crate::style_check`]).
 fn verify_styles() -> bool {
@@ -467,6 +475,7 @@ impl Engine {
                     },
                     timeline: Some(&self.timeline),
                     container_sizes: Some(&self.container_sizes),
+                    no_style_sharing: no_style_sharing(),
                     ..ResolveOptions::default()
                 },
                 previous,
@@ -513,6 +522,7 @@ impl Engine {
                 },
                 timeline: Some(&self.timeline),
                 container_sizes: Some(&self.container_sizes),
+                no_style_sharing: no_style_sharing(),
                 ..ResolveOptions::default()
             },
             previous,
@@ -535,6 +545,7 @@ impl Engine {
                 },
                 timeline: Some(&self.timeline),
                 container_sizes: Some(&self.container_sizes),
+                no_style_sharing: no_style_sharing(),
                 // The newest styles: transitions start from them.
                 previous: self
                     .style_only
