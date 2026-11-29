@@ -1159,6 +1159,12 @@ impl Page {
     /// `clipboardAction`, `lightDismiss`, `escape`, …) with the given
     /// arguments, followed by a microtask checkpoint. Returns the hook's
     /// result as a boolean (`None` if it is missing or threw).
+    /// Whether an event of type `type_` fired at `node` could reach a
+    /// listener (see [`rustomium_bindings::dom::events::may_reach_listener`]).
+    pub fn may_reach_listener(&self, node: NodeId, type_: &str) -> bool {
+        rustomium_bindings::dom::events::may_reach_listener(self.rt.vm(), node, type_)
+    }
+
     pub fn call_hook(&mut self, name: &str, args: &[InitValue]) -> Option<bool> {
         let mut result = None;
         let name = name.to_owned();

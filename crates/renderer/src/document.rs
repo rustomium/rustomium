@@ -1067,6 +1067,11 @@ impl Document {
         use rustomium_script::InitValue;
         self.with_page(|p| {
             for e in events {
+                // Nothing can observe it: no page task (and no garbage
+                // event objects) for it.
+                if !p.may_reach_listener(e.target.0, e.kind.event_type()) {
+                    continue;
+                }
                 let pseudo = match e.target.1 {
                     Some(rustomium_style::selectors::PseudoElement::Before) => "::before",
                     Some(rustomium_style::selectors::PseudoElement::After) => "::after",

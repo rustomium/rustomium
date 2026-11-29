@@ -334,6 +334,51 @@ pub fn stored<T: FromStored>(vm: &mut Vm, this: ObjRef, name: &str) -> JsResult<
     }
 }
 
+/// Whether an event of type `type_` dispatched at `node` (bubbling) could
+/// reach a listener or an event handler: one registered on the node, an
+/// ancestor (shadow hosts included) or the window, or an `on<type>`
+/// content attribute there. Lets the embedder skip events nothing can
+/// observe (`transitionend` for every element of a transitioned list).
+pub fn may_reach_listener(vm: &Vm, node: NodeId, type_: &str) -> bool {
+    let env = env(vm);
+    let dom = env.dom.borrow();
+    if !dom.contains(node) {
+        return false;
+    }
+    let listens = |o: ObjRef| {
+        target_data(vm, o).is_some_and(|d| {
+            d.listeners
+                .iter()
+                .any(|l| l.type_ == type_ && !l.removed.get())
+                || d.handlers
+                    .iter()
+                    .any(|(t, h)| t == type_ && !matches!(h, Value::Null))
+        })
+    };
+    let attr = format!("on{type_}");
+    let mut cur = Some(node);
+    let mut root = node;
+    while let Some(n) = cur {
+        if dom.element(n).is_some_and(|e| e.attribute(&attr).is_some()) {
+            return true;
+        }
+        if let Some(rustomium_dom::Reflector(bits)) = dom.reflector(n) {
+            let o = ObjRef::from_bits(bits);
+            if vm
+                .host_data(o)
+                .is_some_and(|h| h.external == Some(n.to_bits()))
+                && listens(o)
+            {
+                return true;
+            }
+        }
+        root = n;
+        cur = dom.parent(n).or_else(|| dom.shadow_host(n));
+    }
+    drop(dom);
+    crate::frames::window_for_document(&env, root).is_none_or(|w| listens(w.global))
+}
+
 /// Whether `o` is an event target host object.
 pub fn is_event_target(vm: &Vm, o: ObjRef) -> bool {
     target_data(vm, o).is_some()
