@@ -135,7 +135,11 @@ b.onclick = async () => {
 /// The default-route address (what the service's sockets bind).
 fn local_ip() -> IpAddr {
     let s = UdpSocket::bind("0.0.0.0:0").unwrap();
-    match s.connect("8.8.8.8:53").ok().and_then(|()| s.local_addr().ok()) {
+    match s
+        .connect("8.8.8.8:53")
+        .ok()
+        .and_then(|()| s.local_addr().ok())
+    {
         Some(a) if !a.ip().is_unspecified() => a.ip(),
         _ => IpAddr::V4(Ipv4Addr::LOCALHOST),
     }
@@ -386,7 +390,10 @@ impl Sender {
     }
 }
 
-fn server(offers: mpsc::Sender<(String, mpsc::Sender<String>)>, phase2: Arc<Mutex<bool>>) -> String {
+fn server(
+    offers: mpsc::Sender<(String, mpsc::Sender<String>)>,
+    phase2: Arc<Mutex<bool>>,
+) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let offers = Arc::new(Mutex::new(offers));
@@ -590,7 +597,10 @@ fn play(video: Video, size: &str) {
         log[2],
         format!("video {size} meta 1 resize true paused false duration Infinity")
     );
-    assert_eq!(log[3], format!("pixels {}", reference_pixels(video).join(" ")));
+    assert_eq!(
+        log[3],
+        format!("pixels {}", reference_pixels(video).join(" "))
+    );
     assert_eq!(log[4], format!("vstats true true {size} true true"));
     assert_eq!(log[5], "astats true true true true");
     assert_eq!(log[6], "sources 1 true true");

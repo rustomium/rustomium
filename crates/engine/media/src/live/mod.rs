@@ -94,7 +94,7 @@ struct State {
     arrival_zero: Option<Instant>,
     /// The audio clock: (when, RTP time playing, clock rate, the audio
     /// stream's sender report).
-    audio_clock: Option<(Instant, u64, u32, Option<(u64, u32)>)>,
+    audio_clock: Option<AudioClock>,
     /// Playback position bookkeeping (`currentTime`).
     position: f64,
     since: Option<Instant>,
@@ -107,6 +107,10 @@ struct State {
     audio_started: bool,
     quality: (u64, u64),
 }
+
+/// The audio clock: (when, RTP time playing, clock rate, the audio
+/// stream's sender report).
+type AudioClock = (Instant, u64, u32, Option<(u64, u32)>);
 
 struct Shared {
     load: u64,
@@ -288,10 +292,8 @@ impl Live {
                 RtcEvent::Frame(f) => {
                     let _ = sink_tx.send(In::Frame(f, Instant::now()));
                 }
-                RtcEvent::Closed { error } => {
-                    if let Some(e) = error {
-                        eprintln!("rustomium: media: remote track unavailable: {e}");
-                    }
+                RtcEvent::Closed { error: Some(e) } => {
+                    eprintln!("rustomium: media: remote track unavailable: {e}");
                 }
                 _ => {}
             }),
@@ -400,7 +402,7 @@ enum AudioDecoder {
     Opus(rustomium_media_native::opus::OpusDecoder),
     Pcmu,
     Pcma,
-    G722(g7xx::G722Decoder),
+    G722(Box<g7xx::G722Decoder>),
 }
 
 impl AudioDecoder {
@@ -414,7 +416,9 @@ impl AudioDecoder {
             FrameCodec::Opus => {
                 let layout = rustomium_media_native::opus::OpusLayout::simple(2).ok()?;
                 (
-                    AudioDecoder::Opus(rustomium_media_native::opus::OpusDecoder::new(&layout).ok()?),
+                    AudioDecoder::Opus(
+                        rustomium_media_native::opus::OpusDecoder::new(&layout).ok()?,
+                    ),
                     PcmFormat {
                         sample_rate: 48_000,
                         channels: 2,
@@ -423,7 +427,7 @@ impl AudioDecoder {
             }
             FrameCodec::Pcmu => (AudioDecoder::Pcmu, mono(8000)),
             FrameCodec::Pcma => (AudioDecoder::Pcma, mono(8000)),
-            FrameCodec::G722 => (AudioDecoder::G722(g7xx::G722Decoder::default()), mono(16_000)),
+            FrameCodec::G722 => (AudioDecoder::G722(Box::default()), mono(16_000)),
             _ => return None,
         })
     }
@@ -588,7 +592,9 @@ impl AudioThread {
             self.report = Some(r);
         }
         // Jitter (RFC 3550 §6.4.1), in seconds.
-        let transit = at.duration_since(self.shared.lock().arrival_zero.unwrap_or(at)).as_secs_f64()
+        let transit = at
+            .duration_since(self.shared.lock().arrival_zero.unwrap_or(at))
+            .as_secs_f64()
             - f.rtp_time as f64 / f64::from(self.clock);
         if let Some(last) = self.last_transit {
             let d = (transit - last).abs();
@@ -681,13 +687,14 @@ impl AudioThread {
             }
         }
         // Catch up when far behind (accumulated delay).
-        if self.buffered() > self.target + CATCH_UP && self.jb.len() > 1 {
-            if let Some((k, _)) = self.jb.pop_first() {
-                self.next = Some(k + self.frame_ticks);
-                let removed = self.frame_ticks * u64::from(self.format.sample_rate)
-                    / u64::from(self.clock);
-                self.stats.removed_samples_for_acceleration += removed;
-            }
+        if self.buffered() > self.target + CATCH_UP
+            && self.jb.len() > 1
+            && let Some((k, _)) = self.jb.pop_first()
+        {
+            self.next = Some(k + self.frame_ticks);
+            let removed =
+                self.frame_ticks * u64::from(self.format.sample_rate) / u64::from(self.clock);
+            self.stats.removed_samples_for_acceleration += removed;
         }
         while self.ring_ahead() < RING_AHEAD {
             // The next frame is not here: wait for it while the ring still
@@ -698,8 +705,7 @@ impl AudioThread {
             let have_next = self.next.is_some_and(|n| {
                 self.jb.first_key_value().is_some_and(|(&k, w)| {
                     k <= n + self.frame_ticks / 2
-                        && (w.at.elapsed().as_secs_f64() + ahead >= self.target
-                            || ahead < MIN_RING)
+                        && (w.at.elapsed().as_secs_f64() + ahead >= self.target || ahead < MIN_RING)
                 })
             });
             if !have_next && ahead > MIN_RING {
@@ -800,8 +806,7 @@ impl AudioThread {
         if n == 0 {
             return false;
         }
-        self.segments
-            .push_back((at, n, start_rtp, ticks_per_frame));
+        self.segments.push_back((at, n, start_rtp, ticks_per_frame));
         while self.segments.len() > 64 {
             self.segments.pop_front();
         }
@@ -883,8 +888,12 @@ impl VideoDecoder {
         let cores = std::thread::available_parallelism().map_or(2, |n| n.get() as u32);
         let e = |e: rustomium_media_native::video::VideoError| e.to_string();
         Ok(match codec {
-            FrameCodec::Vp8 => VideoDecoder::Vpx(VpxDecoder::new(VpxCodec::Vp8, cores.min(4)).map_err(e)?),
-            FrameCodec::Vp9 => VideoDecoder::Vpx(VpxDecoder::new(VpxCodec::Vp9, cores.min(4)).map_err(e)?),
+            FrameCodec::Vp8 => {
+                VideoDecoder::Vpx(VpxDecoder::new(VpxCodec::Vp8, cores.min(4)).map_err(e)?)
+            }
+            FrameCodec::Vp9 => {
+                VideoDecoder::Vpx(VpxDecoder::new(VpxCodec::Vp9, cores.min(4)).map_err(e)?)
+            }
             FrameCodec::Av1 => VideoDecoder::Av1(
                 rustomium_media_native::av1::Av1Decoder::new(cores.clamp(2, 8)).map_err(e)?,
             ),
@@ -979,13 +988,10 @@ impl VideoThread {
 
     fn run(mut self, rx: &mpsc::Receiver<In>) {
         loop {
-            let wait = self
-                .pending
-                .front()
-                .map_or(Duration::from_millis(50), |r| {
-                    r.at.saturating_duration_since(Instant::now())
-                        .min(Duration::from_millis(50))
-                });
+            let wait = self.pending.front().map_or(Duration::from_millis(50), |r| {
+                r.at.saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(50))
+            });
             match rx.recv_timeout(wait) {
                 Ok(In::Frame(f, at)) => self.frame(*f, at),
                 Ok(In::Ring(_) | In::Wake) | Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -1131,7 +1137,8 @@ impl VideoThread {
                 };
             }
         }
-        own.max(now - Duration::from_millis(1)).min(now + Duration::from_secs(1))
+        own.max(now - Duration::from_millis(1))
+            .min(now + Duration::from_secs(1))
     }
 
     fn present(&mut self) {

@@ -9,11 +9,7 @@ pub(crate) fn ulaw(code: u8) -> i16 {
     let exponent = (u >> 4) & 0x07;
     let mantissa = i32::from(u & 0x0f);
     let magnitude = (((mantissa << 3) + 0x84) << exponent) - 0x84;
-    (if u & 0x80 != 0 {
-        -magnitude
-    } else {
-        magnitude
-    }) as i16
+    (if u & 0x80 != 0 { -magnitude } else { magnitude }) as i16
 }
 
 /// A G.711 A-law sample as a linear 16-bit value.
@@ -27,11 +23,7 @@ pub(crate) fn alaw(code: u8) -> i16 {
         ((mantissa << 4) + 0x108) << (exponent - 1)
     };
     // The sign bit set means positive in A-law.
-    (if a & 0x80 != 0 {
-        magnitude
-    } else {
-        -magnitude
-    }) as i16
+    (if a & 0x80 != 0 { magnitude } else { -magnitude }) as i16
 }
 
 fn sat(v: i32) -> i32 {
@@ -270,7 +262,7 @@ mod tests {
 
         fn encode(&mut self, pcm: &[i16]) -> Vec<u8> {
             let mut out = Vec::new();
-            for pair in pcm.chunks_exact(2) {
+            for pair in pcm.as_chunks::<2>().0 {
                 // Transmit QMF.
                 self.x.copy_within(2.., 0);
                 self.x[22] = i32::from(pair[0]);
@@ -320,7 +312,8 @@ mod tests {
             .map(|n| {
                 let t = n as f64 / 16000.0;
                 (8000.0 * (2.0 * std::f64::consts::PI * 1000.0 * t).sin()
-                    + 4000.0 * (2.0 * std::f64::consts::PI * 5000.0 * t).sin()) as i16
+                    + 4000.0 * (2.0 * std::f64::consts::PI * 5000.0 * t).sin())
+                    as i16
             })
             .collect();
         let coded = Encoder::new().encode(&pcm);

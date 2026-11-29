@@ -15,7 +15,8 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use rustomium_net::rtc_protocol::{
-    CandidateKind, FrameCodec, MediaCodec, MediaFrame, MediaKind, MediaSection, RemoteCandidate, RemoteParams, RtcCommand, RtcEvent, TrackToken,
+    CandidateKind, FrameCodec, MediaCodec, MediaFrame, MediaKind, MediaSection, RemoteCandidate,
+    RemoteParams, RtcCommand, RtcEvent, TrackToken,
 };
 use rustomium_net::{NetClient, NetConfig, RtcHandle, SiteLock};
 use rustomium_url::Url;
@@ -36,7 +37,11 @@ fn renderer(service: &NetClient, url: &str) -> NetClient {
 /// address, or loopback without a network).
 fn local_ip() -> IpAddr {
     let s = UdpSocket::bind("0.0.0.0:0").unwrap();
-    match s.connect("8.8.8.8:53").ok().and_then(|()| s.local_addr().ok()) {
+    match s
+        .connect("8.8.8.8:53")
+        .ok()
+        .and_then(|()| s.local_addr().ok())
+    {
         Some(a) if !a.ip().is_unspecified() => a.ip(),
         _ => IpAddr::V4(Ipv4Addr::LOCALHOST),
     }
@@ -86,19 +91,23 @@ const H264: u8 = 102;
 const H264_RTX: u8 = 103;
 
 fn sections() -> Vec<MediaSection> {
-    let codec = |pt, name: &str, clock, channels, fmtp: Option<&str>, rtx, fb: &[&str]| MediaCodec {
-        pt,
-        name: name.into(),
-        clock,
-        channels,
-        fmtp: fmtp.map(Into::into),
-        rtx,
-        red: None,
-        feedback: fb.iter().map(|s| s.to_string()).collect(),
-    };
+    let codec =
+        |pt, name: &str, clock, channels, fmtp: Option<&str>, rtx, fb: &[&str]| MediaCodec {
+            pt,
+            name: name.into(),
+            clock,
+            channels,
+            fmtp: fmtp.map(Into::into),
+            rtx,
+            red: None,
+            feedback: fb.iter().map(|s| s.to_string()).collect(),
+        };
     let exts = |audio: bool| {
         let mut v = vec![
-            (2, "http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time".to_string()),
+            (
+                2,
+                "http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time".to_string(),
+            ),
             (
                 3,
                 "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01"
@@ -107,7 +116,10 @@ fn sections() -> Vec<MediaSection> {
             (4, "urn:ietf:params:rtp-hdrext:sdes:mid".to_string()),
         ];
         if audio {
-            v.insert(0, (1, "urn:ietf:params:rtp-hdrext:ssrc-audio-level".to_string()));
+            v.insert(
+                0,
+                (1, "urn:ietf:params:rtp-hdrext:ssrc-audio-level".to_string()),
+            );
         }
         v
     };
@@ -133,7 +145,15 @@ fn sections() -> Vec<MediaSection> {
             mid: "1".into(),
             kind: MediaKind::Video,
             receive: true,
-            codecs: vec![codec(VP8, "VP8", 90_000, None, None, Some(VP8_RTX), &video_fb)],
+            codecs: vec![codec(
+                VP8,
+                "VP8",
+                90_000,
+                None,
+                None,
+                Some(VP8_RTX),
+                &video_fb,
+            )],
             extensions: exts(false),
             ssrcs: vec![(2222, Some(2223))],
         },
@@ -276,7 +296,7 @@ impl TestPeer {
                         && !(64..96).contains(&(b[1] & 0x7f));
                     if rtp && b[1] & 0x7f != OPUS {
                         self.sent_rtp += 1;
-                        if self.drop_every > 0 && self.sent_rtp % self.drop_every == 0 {
+                        if self.drop_every > 0 && self.sent_rtp.is_multiple_of(self.drop_every) {
                             self.dropped += 1;
                             continue;
                         }
@@ -299,14 +319,17 @@ impl TestPeer {
                         .set_read_timeout(Some(wait.max(Duration::from_millis(1))));
                     match self.sock.recv_from(&mut buf) {
                         Ok((n, from)) => {
-                            if let Ok(r) = Receive::new(Protocol::Udp, from, self.local, &buf[..n]) {
+                            if let Ok(r) = Receive::new(Protocol::Udp, from, self.local, &buf[..n])
+                            {
                                 self.rtc
                                     .handle_input(Input::Receive(Instant::now(), r))
                                     .unwrap();
                             }
                         }
                         Err(_) => {
-                            self.rtc.handle_input(Input::Timeout(Instant::now())).unwrap();
+                            self.rtc
+                                .handle_input(Input::Timeout(Instant::now()))
+                                .unwrap();
                         }
                     }
                 }
@@ -316,8 +339,13 @@ impl TestPeer {
 
     fn write(&mut self, mid: &str, pt: u8, rtp: u64, clock: Frequency, data: &[u8]) {
         let w = self.rtc.writer(mid.into()).expect("writer");
-        w.write(pt.into(), Instant::now(), MediaTime::new(rtp, clock), data.to_vec())
-            .unwrap();
+        w.write(
+            pt.into(),
+            Instant::now(),
+            MediaTime::new(rtp, clock),
+            data.to_vec(),
+        )
+        .unwrap();
     }
 }
 
@@ -333,7 +361,11 @@ impl Events {
                     return t;
                 }
             }
-            assert!(Instant::now() < deadline, "timed out at {}", std::panic::Location::caller());
+            assert!(
+                Instant::now() < deadline,
+                "timed out at {}",
+                std::panic::Location::caller()
+            );
             peer.pump(Instant::now() + Duration::from_millis(10));
         }
     }
@@ -410,7 +442,9 @@ fn frames_reach_a_subscriber_of_the_same_site() {
         tokens.push(t);
     }
     tokens.sort_by(|a, b| a.0.cmp(&b.0));
-    events.wait(&mut peer, |e| matches!(e, RtcEvent::Connected).then_some(()));
+    events.wait(&mut peer, |e| {
+        matches!(e, RtcEvent::Connected).then_some(())
+    });
 
     // Another site cannot use a token.
     let (foreign, fe) = open(&other);
@@ -429,7 +463,14 @@ fn frames_reach_a_subscriber_of_the_same_site() {
             RtcEvent::Closed { error } => panic!("subscription {i} refused: {error:?}"),
             _ => None,
         });
-        assert_eq!(kind, if i == 0 { MediaKind::Audio } else { MediaKind::Video });
+        assert_eq!(
+            kind,
+            if i == 0 {
+                MediaKind::Audio
+            } else {
+                MediaKind::Video
+            }
+        );
         subs.push((h, ev));
     }
 
@@ -521,14 +562,12 @@ fn frames_reach_a_subscriber_of_the_same_site() {
     }
 
     // Statistics.
-    subs[1]
-        .0
-        .send(RtcCommand::ReportDecode(Box::new(
-            rustomium_net::rtc_protocol::DecodeStats {
-                frames_decoded: 29,
-                ..Default::default()
-            },
-        )));
+    subs[1].0.send(RtcCommand::ReportDecode(Box::new(
+        rustomium_net::rtc_protocol::DecodeStats {
+            frames_decoded: 29,
+            ..Default::default()
+        },
+    )));
     // Until a sender report arrived (str0m sends them every second or so).
     let deadline = Instant::now() + Duration::from_secs(10);
     let stats = loop {

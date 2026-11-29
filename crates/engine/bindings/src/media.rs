@@ -171,7 +171,10 @@ fn stream_refs(json: &str) -> Vec<StreamRef> {
                 peer: t.get("peer")?.as_u64()?,
                 mid: t.get("mid").and_then(|m| m.as_str()).map(str::to_owned),
                 video: t.get("kind")?.as_str()? == "video",
-                enabled: t.get("enabled").and_then(serde_json::Value::as_bool).unwrap_or(true),
+                enabled: t
+                    .get("enabled")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(true),
             })
         })
         .take(rustomium_media::protocol::MAX_STREAM_TRACKS)

@@ -787,7 +787,10 @@ impl RtcCommand {
                 check(data.len() <= MAX_CHANNEL_MESSAGE, "message too large")
             }
             RtcCommand::SetMedia(sections) => {
-                check(sections.len() <= MAX_MEDIA_SECTIONS, "too many media sections")?;
+                check(
+                    sections.len() <= MAX_MEDIA_SECTIONS,
+                    "too many media sections",
+                )?;
                 sections.iter().try_for_each(MediaSection::validate)
             }
             RtcCommand::DropCertificate
@@ -860,10 +863,9 @@ impl RtcEvent {
             RtcEvent::Receiver { mid, .. } | RtcEvent::Flowing { mid } => {
                 check(is_mid(mid), "bad mid")
             }
-            RtcEvent::Sources { mid, sources } => check(
-                is_mid(mid) && sources.len() <= MAX_SOURCES,
-                "bad sources",
-            ),
+            RtcEvent::Sources { mid, sources } => {
+                check(is_mid(mid) && sources.len() <= MAX_SOURCES, "bad sources")
+            }
             RtcEvent::Frame(f) => check(
                 f.data.len() <= MAX_FRAME_BYTES && f.clock > 0 && f.pt < 128,
                 "bad frame",

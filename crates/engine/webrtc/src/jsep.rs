@@ -1253,7 +1253,10 @@ impl Session {
                     }
                     // Audio RED (RFC 2198): `a=fmtp:63 111/111`.
                     "red" if t.kind == Kind::Audio => {
-                        let primary = fmtp.split('/').next().and_then(|a| a.trim().parse::<u8>().ok());
+                        let primary = fmtp
+                            .split('/')
+                            .next()
+                            .and_then(|a| a.trim().parse::<u8>().ok());
                         if let Some(p) = codecs.iter_mut().find(|p| Some(p.pt) == primary) {
                             p.red = Some(c.pt);
                         }

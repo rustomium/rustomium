@@ -594,10 +594,7 @@ impl Peer {
     }
 
     /// Runs until the renderer closes the connection (`None`) or it fails.
-    async fn serve(
-        &mut self,
-        commands: &mut mpsc::UnboundedReceiver<PeerInput>,
-    ) -> Option<String> {
+    async fn serve(&mut self, commands: &mut mpsc::UnboundedReceiver<PeerInput>) -> Option<String> {
         loop {
             self.media.request_keyframes(&mut self.rtc);
             for e in self.media.due_sources() {

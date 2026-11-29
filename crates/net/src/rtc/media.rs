@@ -56,7 +56,10 @@ pub(crate) enum PeerInput {
     /// The subscriber's decoder needs a key frame.
     Keyframe { key: SubKey },
     /// The subscriber's counters.
-    Decode { key: SubKey, stats: Box<DecodeStats> },
+    Decode {
+        key: SubKey,
+        stats: Box<DecodeStats>,
+    },
 }
 
 /// A registered token.
@@ -101,9 +104,7 @@ fn epoch_us(t: SystemTime) -> u64 {
 fn extension(uri: &str) -> Option<Extension> {
     Some(match uri {
         "urn:ietf:params:rtp-hdrext:ssrc-audio-level" => Extension::AudioLevel,
-        "http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time" => {
-            Extension::AbsoluteSendTime
-        }
+        "http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time" => Extension::AbsoluteSendTime,
         "http://www.webrtc.org/experiments/rtp-hdrext/abs-capture-time" => {
             Extension::AbsoluteCaptureTime
         }
@@ -118,9 +119,7 @@ fn extension(uri: &str) -> Option<Extension> {
         }
         "http://www.webrtc.org/experiments/rtp-hdrext/video-timing" => Extension::VideoTiming,
         "urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id" => Extension::RtpStreamId,
-        "urn:ietf:params:rtp-hdrext:sdes:repaired-rtp-stream-id" => {
-            Extension::RepairedRtpStreamId
-        }
+        "urn:ietf:params:rtp-hdrext:sdes:repaired-rtp-stream-id" => Extension::RepairedRtpStreamId,
         "urn:ietf:params:rtp-hdrext:sdes:mid" => Extension::RtpMid,
         "http://www.webrtc.org/experiments/rtp-hdrext/color-space" => Extension::ColorSpace,
         _ => return None,
@@ -335,15 +334,18 @@ impl Receive {
                 continue;
             }
             let token = new_token();
-            TRACKS.lock().unwrap_or_else(PoisonError::into_inner).insert(
-                token,
-                TrackRef {
-                    lock: self.lock.clone(),
-                    peer: self.me.clone(),
-                    mid: s.mid.clone(),
-                    kind: s.kind,
-                },
-            );
+            TRACKS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(
+                    token,
+                    TrackRef {
+                        lock: self.lock.clone(),
+                        peer: self.me.clone(),
+                        mid: s.mid.clone(),
+                        kind: s.kind,
+                    },
+                );
             self.tokens.push(token);
             self.sections.insert(
                 s.mid.clone(),
@@ -454,7 +456,11 @@ impl Receive {
                 let src = s
                     .sources_dirty
                     .then(|| s.sources_sent.map(|t| t + SOURCES_EVERY));
-                [k, src].into_iter().flatten().map(|t| t.unwrap_or_else(Instant::now)).min()
+                [k, src]
+                    .into_iter()
+                    .flatten()
+                    .map(|t| t.unwrap_or_else(Instant::now))
+                    .min()
             })
             .min()
     }

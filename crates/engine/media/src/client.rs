@@ -250,15 +250,15 @@ impl MediaClient {
 
     fn send_cmd(&self, key: PlayerKey, cmd: Command, params: &LoadParams) -> bool {
         let msg = match cmd {
-            Command::Load {
-                load, play, ..
-            } if params.stream.is_some() => RendererToMedia::LoadStream {
-                key,
-                load,
-                tracks: params.stream.clone().unwrap_or_default(),
-                video: params.video,
-                play,
-            },
+            Command::Load { load, play, .. } if params.stream.is_some() => {
+                RendererToMedia::LoadStream {
+                    key,
+                    load,
+                    tracks: params.stream.clone().unwrap_or_default(),
+                    video: params.video,
+                    play,
+                }
+            }
             Command::StreamTracks { load, tracks } => {
                 RendererToMedia::StreamTracks { key, load, tracks }
             }
