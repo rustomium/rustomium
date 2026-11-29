@@ -18,9 +18,7 @@
 //!   and the `is` value of elements, used by `:defined` and by the custom
 //!   element registry in the bindings.
 
-use std::collections::HashMap;
-
-use crate::node::{Dom, Namespace, NodeData, NodeId, NodeType};
+use crate::node::{Dom, Namespace, NodeData, NodeId, NodeMap, NodeType};
 
 /// A shadow root's mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -109,25 +107,25 @@ pub struct CustomElementInfo {
 /// state.
 #[derive(Debug, Default)]
 pub(crate) struct ShadowStates {
-    roots: HashMap<NodeId, ShadowRootData>,
-    host_root: HashMap<NodeId, NodeId>,
-    custom: HashMap<NodeId, CustomElementInfo>,
+    roots: NodeMap<ShadowRootData>,
+    host_root: NodeMap<NodeId>,
+    custom: NodeMap<CustomElementInfo>,
     /// Manually assigned nodes of slots (`slot.assign()`).
-    manual: HashMap<NodeId, Vec<NodeId>>,
+    manual: NodeMap<Vec<NodeId>>,
     /// Last observed assigned nodes per slot (for `slotchange`).
-    assigned: HashMap<NodeId, Vec<NodeId>>,
+    assigned: NodeMap<Vec<NodeId>>,
     /// `adoptedStyleSheets` texts of documents and shadow roots.
-    adopted: HashMap<NodeId, Vec<String>>,
+    adopted: NodeMap<Vec<String>>,
     /// CSSOM-modified sheets of `<style>` elements: (text content the
     /// sheet was created from, current sheet text).
-    cssom: HashMap<NodeId, (String, String)>,
+    cssom: NodeMap<(String, String)>,
 }
 
 impl ShadowStates {
     pub(crate) fn remove(&mut self, id: NodeId) {
         // Called for every freed node: skip hashing for the (usually
         // empty) maps.
-        fn take<V>(map: &mut HashMap<NodeId, V>, id: NodeId) -> Option<V> {
+        fn take<V>(map: &mut NodeMap<V>, id: NodeId) -> Option<V> {
             if map.is_empty() {
                 None
             } else {

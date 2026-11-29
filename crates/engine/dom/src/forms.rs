@@ -14,7 +14,6 @@
 //! Cloning an element copies its state (the "cloning steps" of `input`,
 //! `textarea` and `option`); freeing a node drops it.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::node::{Dom, NodeId};
@@ -165,7 +164,7 @@ pub struct ControlState {
 #[derive(Debug, Default, Clone)]
 #[allow(clippy::box_collection)]
 pub(crate) struct FormStates {
-    map: Option<Box<HashMap<NodeId, ControlState>>>,
+    map: Option<Box<crate::node::NodeMap<ControlState>>>,
 }
 
 impl FormStates {

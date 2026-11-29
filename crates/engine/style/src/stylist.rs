@@ -2246,6 +2246,20 @@ impl Stylist {
         self.resolve_with(dom, document, device, options)
     }
 
+    /// Bounds the caches of parsed `style` attributes and presentational
+    /// hints (scripts that animate through `style` make a new text every
+    /// frame). Between resolves only: blocks are compared by address
+    /// while styles are resolved.
+    fn trim_caches(&mut self) {
+        const MAX: usize = 8192;
+        if self.attr_cache.len() > MAX {
+            self.attr_cache.clear();
+        }
+        if self.hint_cache.len() > MAX {
+            self.hint_cache.clear();
+        }
+    }
+
     /// Resolves styles for the whole document.
     pub fn resolve_with(
         &mut self,
@@ -2254,6 +2268,7 @@ impl Stylist {
         device: &Device,
         options: ResolveOptions<'_>,
     ) -> ComputedStyles {
+        self.trim_caches();
         let quirks = dom.contains(document)
             && matches!(dom.data(document), NodeData::Document(_))
             && dom.document_mode(document) == DocumentMode::Quirks;
@@ -2294,13 +2309,13 @@ impl Stylist {
             mctx: &mctx,
             device,
             filter: AncestorFilter::new(),
-            share: HashMap::new(),
+            share: Default::default(),
             candidates: Vec::new(),
             timeline: options.timeline,
             container_sizes: options.container_sizes,
             previous: options.previous,
             containers: Vec::new(),
-            matched_primary: HashMap::new(),
+            matched_primary: Default::default(),
             no_blocks: Arc::from([]),
             last_matched: None,
             reuse_matched: false,
@@ -2622,6 +2637,7 @@ impl Stylist {
         since: u64,
         extra: &[NodeId],
     ) -> Option<ComputedStyles> {
+        self.trim_caches();
         let mut invalidation = trace::span(Category::Style, "Invalidation");
         let Some(logged) = dom.changes_since(since) else {
             return fallback("the change log does not reach back");
@@ -4378,13 +4394,13 @@ impl Stylist {
             mctx: &mctx,
             device,
             filter: AncestorFilter::new(),
-            share: HashMap::new(),
+            share: Default::default(),
             candidates: Vec::new(),
             timeline: options.timeline,
             container_sizes: options.container_sizes,
             previous: Some(previous),
             containers: Vec::new(),
-            matched_primary: HashMap::new(),
+            matched_primary: Default::default(),
             no_blocks: Arc::from([]),
             last_matched: None,
             // (With other rule maps too: the elements that match changed
@@ -4929,7 +4945,7 @@ struct Resolver<'a, 'd> {
     mctx: &'a MatchingContext<'d>,
     device: &'a Device,
     filter: AncestorFilter,
-    share: HashMap<ShareKey, (Arc<ComputedValues>, Arc<CustomProperties>)>,
+    share: crate::fxhash::FxHashMap<ShareKey, (Arc<ComputedValues>, Arc<CustomProperties>)>,
     candidates: Vec<usize>,
     timeline: Option<&'a std::cell::RefCell<crate::timeline::Timeline>>,
     container_sizes: Option<&'a HashMap<NodeId, (f32, f32)>>,
@@ -4939,7 +4955,7 @@ struct Resolver<'a, 'd> {
     /// first.
     containers: Vec<crate::container::ContainerInfo>,
     /// The blocks elements matched, interned by their addresses and keys.
-    matched_primary: HashMap<BlockKeys, Arc<[OwnedBlock]>>,
+    matched_primary: crate::fxhash::FxHashMap<BlockKeys, Arc<[OwnedBlock]>>,
     /// No blocks.
     no_blocks: Arc<[OwnedBlock]>,
     /// What the last [`Resolver::style_element`] matched.
@@ -6170,11 +6186,15 @@ impl<'a> Resolver<'a, '_> {
                     )
             })
             .map(|text| {
-                self.stylist
-                    .attr_cache
-                    .entry(text.to_owned())
-                    .or_insert_with(|| Arc::new(DeclarationBlock::parse_style_attribute(text)))
-                    .clone()
+                let cache = &mut self.stylist.attr_cache;
+                match cache.get(text) {
+                    Some(b) => b.clone(),
+                    None => {
+                        let b = Arc::new(DeclarationBlock::parse_style_attribute(text));
+                        cache.insert(text.to_owned(), b.clone());
+                        b
+                    }
+                }
             });
         if let Some(m) = &reuse {
             blocks.extend(m.primary.iter().map(OwnedBlock::applicable));

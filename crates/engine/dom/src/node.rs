@@ -5,6 +5,44 @@
 use std::fmt;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
+/// A fast hasher for [`NodeId`] keys (multiply-rotate, as rustc's
+/// `FxHasher`). Node ids come from the arena, not from pages, so hash
+/// flooding is not a concern; SipHash showed up in style resolution and
+/// node frees through the DOM's side tables.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NodeIdHasher(u64);
+
+impl std::hash::Hasher for NodeIdHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(u64::from(b));
+        }
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.write_u64(u64::from(i));
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.write_u64(i as u64);
+    }
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+/// A `HashMap` keyed by [`NodeId`] with [`NodeIdHasher`].
+pub type NodeMap<V> =
+    std::collections::HashMap<NodeId, V, std::hash::BuildHasherDefault<NodeIdHasher>>;
+/// A `HashSet` of [`NodeId`]s with [`NodeIdHasher`].
+pub type NodeSet = std::collections::HashSet<NodeId, std::hash::BuildHasherDefault<NodeIdHasher>>;
+
 /// A generational reference to a node in a [`Dom`].
 ///
 /// Stale ids (of freed nodes) are detected: accessors return `None` or

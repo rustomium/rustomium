@@ -5,6 +5,20 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+### Changed
+
+- Faster restyles: the style sharing cache and the interned match lists
+  hash with a fast hasher instead of SipHash (a fifth of incremental restyle
+  time on Speedometer's Complex-DOM suites), as do the DOM's shadow-root,
+  slot and form-control side tables (`flat_tree_parent`, node frees); parsed
+  `style` attributes are looked up without copying the text, and the caches
+  of parsed `style` attributes and presentational hints are bounded (pages
+  that animate through `style` grew them without limit).
+- CSS transition and animation events (`transitionrun`/`start`/`end`,
+  `animationstart`/`end`/…) are dispatched only when a listener or event
+  handler can receive them; a transitioned list no longer runs one page
+  task per element.
+
 ### Fixed
 
 - **Frames stopped loading stylesheets after 64.** The limit of 64
