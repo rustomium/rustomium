@@ -1,0 +1,14 @@
+<!doctype html>
+<title>loading</title>
+<iframe id=f srcdoc="<!doctype html><p>frame"></iframe>
+<script>
+  // `new Image()` of a frame's window (not in any document) loads too, as
+  // MotionMark's tests preload their images from inside their frame.
+  const f = document.getElementById('f');
+  f.onload = () => {
+    const img = new f.contentWindow.Image();
+    img.onload = () => { document.title = 'frame-preload:' + (img.naturalWidth > 0); };
+    img.onerror = () => { document.title = 'frame-preload:error'; };
+    img.src = 'logo.png';
+  };
+</script>

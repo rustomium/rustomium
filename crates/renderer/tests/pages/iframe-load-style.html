@@ -1,0 +1,14 @@
+<!doctype html>
+<title>loading</title>
+<iframe style="width: 400px; height: 300px" srcdoc="<!doctype html>
+  <div id=d style='padding: 3px; width: 100px'>d</div>
+  <script>
+    // Style and layout at once, from the frame's own load handler (before
+    // the page renders the new frame), as MotionMark's stages measure
+    // themselves; and the parent's getComputedStyle on the frame's element.
+    addEventListener('load', () => {
+      const d = document.getElementById('d');
+      parent.document.title = [getComputedStyle(d).paddingTop, d.getBoundingClientRect().width,
+        parent.getComputedStyle(d).paddingTop].join(' ');
+    });
+  </script>"></iframe>

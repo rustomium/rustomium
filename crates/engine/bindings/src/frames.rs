@@ -308,7 +308,25 @@ pub fn connect_frame(vm: &mut Vm, frame: NodeId) {
         remote: std::cell::Cell::new(0),
     });
     define_frame_index(vm, parent.global, index);
+    frames_changed(vm);
     process_frame_attributes(vm, frame, true);
+}
+
+/// Tells the view host the in-process frames and their documents (see
+/// `ViewHost::frames_changed`).
+fn frames_changed(vm: &Vm) {
+    let Some(host) = crate::view::host_of(vm) else {
+        return;
+    };
+    let frames: Vec<(NodeId, NodeId)> = env(vm)
+        .windows
+        .borrow()
+        .iter()
+        // Out-of-process frames render elsewhere.
+        .filter(|w| w.remote.get() == 0)
+        .filter_map(|w| Some((w.frame?, w.document.get()?)))
+        .collect();
+    host.frames_changed(frames);
 }
 
 /// "Process the iframe attributes": navigates the frame to its `srcdoc`,
@@ -447,6 +465,7 @@ fn set_frame_document(
         h.external = Some(doc.to_bits());
     }
     crate::crypto::apply_secure_context(vm, w.realm);
+    frames_changed(vm);
     connect_frames_in(vm, doc);
     crate::media::connect_media_in(vm, doc);
     if let Some(h) = crate::view::host_of(vm) {

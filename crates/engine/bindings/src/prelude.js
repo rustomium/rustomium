@@ -613,7 +613,8 @@
   getter(EP, 'attributeStyleMap', function () { return undefined; });
 
   global('getComputedStyle', function getComputedStyle(el, pseudo) {
-    if (!(el instanceof Element)) throw new TypeError("Failed to execute 'getComputedStyle': parameter 1 is not of type 'Element'.");
+    // Elements of any window (a frame's, through `parent.getComputedStyle`).
+    if (!isElement(el)) throw new TypeError("Failed to execute 'getComputedStyle': parameter 1 is not of type 'Element'.");
     let p = null;
     if (typeof pseudo === 'string') {
       const t = pseudo.replace(/^::?/, '').toLowerCase();

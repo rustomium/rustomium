@@ -601,6 +601,44 @@ fn img_load_and_error_events_and_preloading() {
 }
 
 #[test]
+fn a_frame_measures_itself_in_its_load_handler() {
+    let r = renderer(true);
+    r.send(ToRenderer::Resize(VIEWPORT));
+    r.send(ToRenderer::Navigate {
+        id: NavigationId(1),
+        url: page_url("iframe-load-style.html"),
+    });
+    let (msgs, _) = wait_for(
+        &r,
+        Duration::from_secs(60),
+        |m| matches!(m, FromRenderer::Title(t) if t != "loading" && !t.is_empty()),
+    );
+    assert_eq!(title_of(&msgs).as_deref(), Some("3px 106 3px"), "{msgs:?}");
+    let _ = r.shutdown();
+}
+
+#[test]
+fn img_preloading_from_a_frame_window() {
+    let r = renderer(true);
+    r.send(ToRenderer::Resize(VIEWPORT));
+    r.send(ToRenderer::Navigate {
+        id: NavigationId(1),
+        url: page_url("img-events-frame.html"),
+    });
+    let (msgs, _) = wait_for(
+        &r,
+        Duration::from_secs(60),
+        |m| matches!(m, FromRenderer::Title(t) if t != "loading" && !t.is_empty()),
+    );
+    assert_eq!(
+        title_of(&msgs).as_deref(),
+        Some("frame-preload:true"),
+        "{msgs:?}"
+    );
+    let _ = r.shutdown();
+}
+
+#[test]
 fn a_page_that_never_goes_idle_still_answers_and_renders() {
     // Regression test for pages freezing their tab: tasks that keep
     // queueing tasks used to keep the renderer in its event loop forever

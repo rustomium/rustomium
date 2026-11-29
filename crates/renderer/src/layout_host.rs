@@ -206,6 +206,10 @@ impl ViewHost for LayoutHost {
         self.engine.borrow_mut().metrics(dom, document, node)
     }
 
+    fn frames_changed(&self, frames: Vec<(NodeId, NodeId)>) {
+        self.set_frames(frames);
+    }
+
     fn intersections(
         &self,
         dom: &Dom,

@@ -1509,19 +1509,33 @@ impl Document {
             }
             // `<img>` elements that are not in the document still load
             // their image (`new Image()` preloading, HTML "update the image
-            // data"), so their `load` / `error` events fire. Visiting every
-            // node of the arena is skipped when all its images were met.
+            // data"), so their `load` / `error` events fire; those of the
+            // frame documents too (`new frame.contentWindow.Image()`, as
+            // MotionMark's tests preload their images). Visiting every node
+            // of the arena is skipped when all its images were met.
             let disconnected = dom.html_image_count() > images;
             for n in disconnected.then(|| dom.all_nodes()).into_iter().flatten() {
                 let Some(e) = dom.element(n) else { continue };
                 if e.namespace != Some(Namespace::Html)
                     || &*e.local_name != "img"
-                    || dom.node_document(n) != document
                     || dom.is_connected(n)
                 {
                     continue;
                 }
-                if let Some(sel) = select_image(dom, n, &media)
+                let owner = dom.node_document(n);
+                if owner != document && !frame_docs.contains(&owner) {
+                    continue;
+                }
+                let selected = select_image(dom, n, &media).map(|mut sel| {
+                    // Frame documents resolve against their own base.
+                    if owner != document
+                        && let Ok(u) = self.base_of(dom, n).join(sel.url.trim())
+                    {
+                        sel.url = u.href();
+                    }
+                    sel
+                });
+                if let Some(sel) = selected
                     && self.seen.get(&n) != Some(&sel.url)
                 {
                     seen_now.push((n, sel.url.clone()));
