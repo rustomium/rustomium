@@ -210,7 +210,8 @@ pub fn load_blocking_with(
 /// After [`load_blocking`] completed, keeps taking frames until the page
 /// has produced none for `quiet` (or `max` has passed): work that pages
 /// start after the `load` event, such as `fetch()` requests whose results
-/// React renders a moment later, is then in the frame. Updates
+/// React renders a moment later, is then in the frame. Frames that only
+/// advance animations repeating forever do not count. Updates
 /// `outcome.frame` and returns how long it waited.
 pub fn settle_after_load(
     renderer: &RendererHandle,
@@ -242,13 +243,20 @@ pub fn settle_after_load_with(
             break;
         }
         match renderer.recv_timeout(until - now) {
-            Ok(Some(FromRenderer::FrameReady { .. })) => {
+            Ok(Some(FromRenderer::FrameReady {
+                endless_animation, ..
+            })) => {
                 if let Some(f) = renderer.frames().take()
                     && f.navigation == current(outcome)
                 {
                     outcome.frame = Some(f);
                 }
-                quiet_until = Instant::now() + quiet;
+                // Animations that never end (a pulsating dot, a spinner)
+                // would hold the screenshot until `max`: their frames do
+                // not count as activity.
+                if !endless_animation {
+                    quiet_until = Instant::now() + quiet;
+                }
             }
             Ok(Some(FromRenderer::Title(t))) => outcome.title = t,
             Ok(Some(FromRenderer::Committed {

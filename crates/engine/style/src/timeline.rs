@@ -1048,6 +1048,47 @@ impl Timeline {
         out
     }
 
+    /// Whether every effect still running or yet to run repeats forever
+    /// (CSS and script animations with infinite iterations): no
+    /// transition, and no animation that will end or has yet to start, is
+    /// in progress. True for an idle timeline. Such a document never stops
+    /// rendering by itself; `rustomium --screenshot` does not wait for it.
+    pub fn only_endless_effects(&self) -> bool {
+        let now = self.now;
+        let endless = |t: &Timing| t.iterations.is_infinite() && t.duration > 0.0;
+        let pending = |t: &Timing, local: f64, rate_negative: bool| {
+            matches!(
+                t.sample(local, rate_negative).phase,
+                Phase::Before | Phase::Active
+            )
+        };
+        for e in self.elements.values() {
+            if !e.transitions.is_empty() {
+                return false;
+            }
+            for a in &e.css {
+                if a.paused_local.is_none()
+                    && !endless(&a.timing)
+                    && pending(&a.timing, a.local(now), false)
+                {
+                    return false;
+                }
+            }
+        }
+        for st in &self.script {
+            let Some(a) = &st.anim else { continue };
+            if a.hold.is_some() || a.rate == 0.0 || endless(&a.timing) {
+                continue;
+            }
+            if let Some(local) = a.local(now)
+                && pending(&a.timing, local, a.rate < 0.0)
+            {
+                return false;
+            }
+        }
+        true
+    }
+
     /// When the next frame is needed: `Some(now)` (or earlier) while
     /// something animates, the start of the next delayed effect, or `None`
     /// when nothing will change by itself.
@@ -1381,6 +1422,35 @@ fn build_script_keyframes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_endless_effects_ignores_animations_that_repeat_forever() {
+        let anim = |id: u64, iterations: f64, delay: f64| ScriptAnimation {
+            id,
+            target: (NodeId::from_bits(id), None),
+            keyframes: Vec::new(),
+            timing: Timing {
+                delay,
+                duration: 1000.0,
+                iterations,
+                ..Timing::default()
+            },
+            start: Some(0.0),
+            hold: None,
+            rate: 1.0,
+        };
+        let mut tl = Timeline::new();
+        assert!(tl.only_endless_effects(), "idle");
+        tl.set_script_animation(anim(1, f64::INFINITY, 0.0));
+        tl.set_time(500.0);
+        assert!(tl.only_endless_effects(), "a spinner");
+        tl.set_script_animation(anim(2, 2.0, 0.0));
+        assert!(!tl.only_endless_effects(), "one that ends at 2000 ms");
+        tl.set_time(2500.0);
+        assert!(tl.only_endless_effects(), "it ended");
+        tl.set_script_animation(anim(3, 1.0, 5000.0));
+        assert!(!tl.only_endless_effects(), "one that has yet to start");
+    }
 
     #[test]
     fn timing_phases() {

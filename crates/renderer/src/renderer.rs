@@ -2162,6 +2162,7 @@ impl Renderer {
                         self.images_released = true;
                         self.send(FromRenderer::FrameReady {
                             frame: self.frame_id,
+                            endless_animation: false,
                         });
                     }
                 }
@@ -2269,6 +2270,10 @@ impl Renderer {
             doc.run_animation_frame(now);
             doc.next_render_at = now + MIN_FRAME_INTERVAL;
             self.discover();
+            // Fetches the callbacks asked for (scripts a loader inserts
+            // from `requestAnimationFrame`) start before this frame is
+            // painted, not after it.
+            self.process_outbox();
         }
         let Some(doc) = self.doc.as_mut() else { return };
         // CSS and script animations (only frames that change something
@@ -2307,6 +2312,10 @@ impl Renderer {
             self.discover();
         }
         let Some(doc) = self.doc.as_mut() else { return };
+        // A frame that only advances animations that never end (nothing
+        // else changed): headless screenshots do not wait for those.
+        let endless_animation =
+            !doc.dirty && doc.anim_dirty && doc.engine.borrow().only_endless_animations();
         let started = Instant::now();
         let parse_done = doc.parse_done();
         let mut span = rustomium_base::trace::span(rustomium_base::trace::Category::Paint, "Frame");
@@ -2378,6 +2387,7 @@ impl Renderer {
         if sent {
             self.send(FromRenderer::FrameReady {
                 frame: self.frame_id,
+                endless_animation,
             });
         }
         // Images left out of that frame (too many new pixels for one

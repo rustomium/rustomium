@@ -230,6 +230,8 @@ pub(crate) fn screenshot_url(o: &UrlScreenshot) -> ExitCode {
         let _ = std::io::stdout().flush();
         std::thread::sleep(hold);
     }
+    // `RUSTOMIUM_TRACE`: collected while the renderers still run.
+    crate::tracing::before_exit();
     for r in extra {
         let _ = r.shutdown();
     }

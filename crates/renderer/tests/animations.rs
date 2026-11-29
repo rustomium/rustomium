@@ -157,6 +157,38 @@ fn short_animation_fires_events_then_draws_no_frames() {
 }
 
 #[test]
+fn endless_animations_do_not_hold_a_settling_screenshot() {
+    let r = renderer();
+    let url = file_url(&pages().join("animation-endless.html"));
+    let mut out = load_blocking(&r, NavigationId(1), &url, VIEWPORT, Duration::from_secs(60));
+    assert!(out.complete);
+    // The spinner keeps drawing, in frames that say so.
+    let mut endless = 0;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while endless < 3 && Instant::now() < deadline {
+        if let Ok(Some(FromRenderer::FrameReady {
+            endless_animation: true,
+            ..
+        })) = r.recv_timeout(Duration::from_millis(100))
+        {
+            endless += 1;
+        }
+    }
+    assert_eq!(endless, 3, "the animation draws frames");
+    // Waiting for the page to go quiet does not wait for it.
+    let waited = settle_after_load(
+        &r,
+        NavigationId(1),
+        &mut out,
+        Duration::from_millis(500),
+        Duration::from_secs(10),
+    );
+    assert!(waited < Duration::from_secs(5), "waited {waited:?}");
+    assert!(out.frame.is_some());
+    let _ = r.shutdown();
+}
+
+#[test]
 fn transitions_run_in_frame_documents() {
     let r = renderer();
     let url = file_url(&pages().join("iframe-transition.html"));

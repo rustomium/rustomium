@@ -948,6 +948,11 @@ pub enum FromRenderer {
     FrameReady {
         /// Increasing frame number.
         frame: u64,
+        /// The frame only advanced animations that repeat forever (CSS or
+        /// script animations with infinite iterations); nothing else
+        /// changed. A page showing such frames never goes quiet:
+        /// headless screenshots do not wait for them.
+        endless_animation: bool,
     },
     /// The data of a frame (renderer processes, see [`crate::remote`]).
     /// Consumed by the browser-side handle, which puts the decoded frame

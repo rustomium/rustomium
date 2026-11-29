@@ -239,6 +239,16 @@ impl Engine {
             .reduce(f64::min)
     }
 
+    /// Whether every running animation of this document and its frame
+    /// documents repeats forever (see `Timeline::only_endless_effects`).
+    pub(crate) fn only_endless_animations(&self) -> bool {
+        self.timeline.borrow().only_endless_effects()
+            && self
+                .children
+                .values()
+                .all(|c| c.engine.only_endless_animations())
+    }
+
     /// Takes the animation events to dispatch (frame documents' too).
     pub(crate) fn take_animation_events(&self) -> Vec<AnimationEvent> {
         let mut events = self.timeline.borrow_mut().take_events();
