@@ -25,9 +25,13 @@
 //! invalidation applies like a class change. `:nth-*(… of S)` features
 //! restyle all the siblings and the descendants (positions they count
 //! change); `:lang()` / `:dir()` read the ancestors' attributes. Shadow
-//! tree references (`:host()`, `:host-context()`, `::slotted()`) restyle
-//! everything they can reach (incremental restyles take no shortcut with
-//! shadow trees anyway).
+//! tree references reach across trees (see [`SHADOW_SELF`]): the features
+//! in `:host(…)` restyle the host (and its shadow tree, when the host is
+//! not the subject), those in `:host-context(…)` the flat-tree subtree of
+//! the element that changed, those in `::slotted(…)` the slotted element.
+//! With shadow trees, the maps of every tree are merged (an element's
+//! change is invalidated with every tree's references: only more is
+//! restyled).
 //!
 //! Each styled element keeps its [`Tokens`]: hashes of its classes, ID
 //! and attribute values whose names are features. A change of the element
@@ -211,7 +215,20 @@ pub(crate) struct Invalidation {
     /// The feature is in the rightmost compound of S in `:nth-*(… of S)`:
     /// what the positions its siblings count reach.
     pub(crate) nth: Option<Box<NthInvalidation>>,
+    /// Shadow tree references to the element (see [`SHADOW_SELF`],
+    /// [`SHADOW_HOST`], [`SHADOW_CONTEXT`]).
+    pub(crate) shadow: u8,
 }
+
+/// The element itself is restyled (`:host(.a)` as the subject of a rule
+/// of its shadow tree, `::slotted(.a)`).
+pub(crate) const SHADOW_SELF: u8 = 1;
+/// The element's flat-tree subtree is restyled if it is a shadow host
+/// (`:host(.a) .x`: the host's shadow tree).
+pub(crate) const SHADOW_HOST: u8 = 2;
+/// The element's flat-tree subtree is restyled (`:host-context(.a)`: the
+/// shadow hosts at or below it).
+pub(crate) const SHADOW_CONTEXT: u8 = 4;
 
 /// What a change of a feature of S in `:nth-*(… of S)` restyles: a change
 /// of whether an element matches S changes the positions its siblings
@@ -247,6 +264,7 @@ impl Invalidation {
             .sibling_descendants_reach
             .max(o.sibling_descendants_reach);
         self.nth_of |= o.nth_of;
+        self.shadow |= o.shadow;
         match (&mut self.nth, &o.nth) {
             (Some(a), Some(b)) => a.union(b),
             (a @ None, Some(b)) => *a = Some(b.clone()),
@@ -312,6 +330,7 @@ impl Invalidation {
                 self.sibling_descendants_reach = self.sibling_descendants_reach.max(d);
             }
             Rel::Everything => self.everything(),
+            Rel::Shadow(k) => self.shadow |= k,
         }
     }
 
@@ -325,6 +344,7 @@ impl Invalidation {
             self.sibling_reach,
             self.sibling_descendants_reach,
             self.nth_of,
+            self.shadow,
         )
             .hash(h);
         if let Some(n) = &self.nth {
@@ -351,8 +371,11 @@ enum Rel {
     /// An earlier sibling (at most this far) of an ancestor of the
     /// subject.
     SiblingDescendant(u32),
-    /// Unknown (shadow tree references).
+    /// Unknown.
     Everything,
+    /// A shadow tree reference to the element (`:host()`,
+    /// `:host-context()`, `::slotted()` arguments): `SHADOW_*` bits.
+    Shadow(u8),
 }
 
 impl Rel {
@@ -361,6 +384,11 @@ impl Rel {
     fn then(self, outer: Rel) -> Rel {
         match (self, outer) {
             (Rel::Everything, _) | (_, Rel::Everything) => Rel::Everything,
+            // In a shadow reference's argument: the element itself, or an
+            // ancestor of it (its flat-tree subtree holds the host).
+            (Rel::Subject, Rel::Shadow(k)) => Rel::Shadow(k),
+            (Rel::Descendant | Rel::Child, Rel::Shadow(_)) => Rel::Shadow(SHADOW_CONTEXT),
+            (_, Rel::Shadow(_)) | (Rel::Shadow(_), _) => Rel::Everything,
             (Rel::Subject, o) => o,
             (Rel::Child, Rel::Subject) => Rel::Child,
             (Rel::Child, o) => Rel::Descendant.then(o),
@@ -735,7 +763,7 @@ impl InvalidationMap {
                     Rel::Sibling(d) => Rel::Sibling(d.saturating_add(1)),
                     Rel::Descendant | Rel::Child => Rel::SiblingDescendant(1),
                     Rel::SiblingDescendant(d) => Rel::SiblingDescendant(d.saturating_add(1)),
-                    Rel::Everything => Rel::Everything,
+                    Rel::Everything | Rel::Shadow(_) => Rel::Everything,
                 };
                 self.adjacency.add(from_gap, subject);
             }
@@ -861,19 +889,53 @@ impl InvalidationMap {
                     }
                 }
             }
-            Component::Has(_) => {
+            Component::Has(rels) => {
                 // The `:has()` invalidation tells when the compound's
                 // match changes for an element.
                 if rel != Rel::Subject {
                     let e = self.has.entry(compound_key(compound)).or_default();
                     e.add(rel, subject);
                 }
+                // The attributes its arguments read have tokens: the
+                // `:has()` invalidation evaluates only the compounds whose
+                // arguments read a feature that changed (see
+                // [`read_features`]).
+                let mut v = Vec::new();
+                for r in rels.iter() {
+                    self.collect_features(&r.selector.components, &mut v);
+                }
+                for (kind, name) in v {
+                    if kind == b'@' {
+                        self.entry(b'@', &name);
+                    }
+                }
             }
-            Component::Host(Some(list))
-            | Component::HostContext(list)
-            | Component::Slotted(list) => {
+            // The host (`:host(.a)` styles the host itself as a subject,
+            // its shadow tree otherwise), its ancestors (`:host-context()`)
+            // or the slotted element (`::slotted()`, always the subject).
+            Component::Host(Some(list)) => {
+                let k = match rel {
+                    Rel::Subject => SHADOW_SELF,
+                    Rel::Descendant | Rel::Child => SHADOW_HOST,
+                    _ => SHADOW_HOST | SHADOW_CONTEXT,
+                };
                 for s in list.iter() {
-                    self.scan_in(s, Rel::Everything, subject);
+                    self.scan_in(s, Rel::Shadow(k), subject);
+                }
+            }
+            Component::HostContext(list) => {
+                for s in list.iter() {
+                    self.scan_in(s, Rel::Shadow(SHADOW_CONTEXT), subject);
+                }
+            }
+            Component::Slotted(list) => {
+                let k = if rel == Rel::Subject {
+                    SHADOW_SELF
+                } else {
+                    SHADOW_CONTEXT
+                };
+                for s in list.iter() {
+                    self.scan_in(s, Rel::Shadow(k), subject);
                 }
             }
             _ => {}
@@ -922,6 +984,12 @@ impl InvalidationMap {
                     }
                 }
                 "id" => out.push((key(b'#', &a.value), token(b'#', &a.value, ""))),
+                // What decides slot assignment, whatever the features (see
+                // [`attr_changed`]).
+                "slot" => out.push((key(b'$', "slot"), token(b'$', "slot", &a.value))),
+                "name" if &*e.local_name == "slot" => {
+                    out.push((key(b'$', "name"), token(b'$', "name", &a.value)));
+                }
                 _ => {}
             }
         }
@@ -1034,6 +1102,87 @@ impl InvalidationMap {
         }
         out
     }
+}
+
+/// Whether attribute `name` of `e` (`slot`, or `name` of a `<slot>`: the
+/// attributes deciding slot assignment, which [`InvalidationMap::tokens`]
+/// always records) differs from what tokens `old` recorded.
+pub(crate) fn attr_changed(old: &[(u64, u64)], e: &ElementData, name: &str) -> bool {
+    let k = key(b'$', name);
+    let before = old.iter().find(|t| t.0 == k).map(|t| t.1);
+    let now = e.attribute_ns(None, name).map(|v| token(b'$', name, v));
+    before != now
+}
+
+/// The feature key of a class (`kind` `.`), ID (`#`), attribute name
+/// (`@`) or type (`t`), as tokens record them.
+pub(crate) fn feature_key(kind: u8, name: &str) -> u64 {
+    key(kind, name)
+}
+
+/// Adds to `keys` the feature keys of what `components` read of the
+/// elements they are matched against that a change of an element's
+/// attributes can change (its classes, ID and attributes, as in its
+/// tokens); answers whether they also read state that changes without
+/// its attributes (`:checked`, `:defined`, `:focus`, …). Types, positions
+/// and `:empty` change only with insertions and removals.
+pub(crate) fn read_features(components: &[Component], keys: &mut Vec<u64>) -> bool {
+    let mut state = false;
+    for c in components {
+        match c {
+            Component::Combinator(_)
+            | Component::LocalName { .. }
+            | Component::Namespace(_)
+            | Component::Root
+            | Component::Empty
+            | Component::OnlyChild
+            | Component::OnlyOfType
+            | Component::Never
+            | Component::Always
+            | Component::RelativeAnchor
+            | Component::Scope
+            | Component::Heading(_)
+            | Component::Host(None) => {}
+            Component::Id(s) => keys.push(key(b'#', s)),
+            Component::Class(s) => keys.push(key(b'.', s)),
+            Component::Attribute(a) => keys.push(key(b'@', &a.lower_name)),
+            Component::AnyLink => keys.push(key(b'@', "href")),
+            // (The ID's token is keyed by its value: any ID change.)
+            Component::Target => state = true,
+            Component::Lang(_) => {
+                keys.push(key(b'@', "lang"));
+                keys.push(key(b'@', "xml:lang"));
+            }
+            Component::Dir(_) => keys.push(key(b'@', "dir")),
+            Component::Nth(n) => {
+                for s in n.of.iter().flat_map(|l| l.iter()) {
+                    state |= read_features(&s.components, keys);
+                }
+            }
+            Component::Is(l)
+            | Component::Where(l)
+            | Component::Not(l)
+            | Component::HostContext(l)
+            | Component::Slotted(l)
+            | Component::Host(Some(l)) => {
+                for s in l.iter() {
+                    state |= read_features(&s.components, keys);
+                }
+            }
+            Component::Has(rels) => {
+                for r in rels.iter() {
+                    state |= read_features(&r.selector.components, keys);
+                }
+            }
+            _ => state = true,
+        }
+    }
+    state
+}
+
+/// The feature keys whose tokens differ between `old` and `new` (sorted).
+pub(crate) fn changed_feature_keys(old: &[(u64, u64)], new: &[(u64, u64)]) -> Vec<u64> {
+    changed_keys(old, new)
 }
 
 /// The feature keys of the tokens in one of `old` and `new` only.
@@ -1359,10 +1508,19 @@ mod tests {
         assert_eq!(m.has.len(), 1);
         let inv = m.has.values().next().unwrap();
         assert!(inv.descendants.classes.contains("hero"));
-        // Shadow references.
-        let m = map(&[":host-context(.dark) .x"]);
+        // Shadow references: the element's flat-tree subtree (the hosts at
+        // or below it), the host's, the host or the slotted element alone.
+        let m = map(&[
+            ":host-context(.dark) .x",
+            ":host(.open) .y",
+            ":host([disabled])",
+            "::slotted(.sel)",
+        ]);
         let d = of(&m, b'.', "dark").unwrap();
-        assert!(d.descendants.whole && d.siblings.whole);
+        assert!(d.shadow == SHADOW_CONTEXT && !d.descendants.whole && !d.siblings.whole);
+        assert_eq!(of(&m, b'.', "open").unwrap().shadow, SHADOW_HOST);
+        assert_eq!(of(&m, b'@', "disabled").unwrap().shadow, SHADOW_SELF);
+        assert_eq!(of(&m, b'.', "sel").unwrap().shadow, SHADOW_SELF);
     }
 
     #[test]

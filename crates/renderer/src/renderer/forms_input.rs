@@ -108,8 +108,8 @@ impl Renderer {
     /// Restyles for a focus change from `old` to `new`: the elements whose
     /// focus changed, with their ancestors (`:focus-within`) and subtrees
     /// (`.menu:focus .item`) when the selectors read those; everything when
-    /// a selector reads the focus of an earlier sibling or inside `:has()`,
-    /// or with shadow trees. Elements of frame documents are only noted as
+    /// a selector reads the focus of an earlier sibling or inside `:has()`.
+    /// Elements of frame documents are only noted as
     /// changed: frame engines do not match focus pseudo-classes (their
     /// form UI state has no focus), so nothing else of theirs changes.
     fn restyle_focus_change(&mut self, old: Option<NodeId>, new: Option<NodeId>) {
@@ -124,22 +124,40 @@ impl Renderer {
                     .flatten()
                     .filter(|&n| dom.contains(n))
                     .partition(|&n| dom.node_document(n) == document);
-                if !changed.is_empty() && (reach.everything || dom.has_shadow_roots()) {
+                if !changed.is_empty() && reach.everything {
                     return false;
                 }
                 let mut noted = framed;
                 for &n in &changed {
                     noted.push(n);
                     if reach.ancestors {
-                        noted.extend(dom.ancestors(n).filter(|&a| dom.element(a).is_some()));
+                        // (Across shadow boundaries: hosts too.)
+                        let mut at = dom.parent(n).or_else(|| dom.shadow_host(n));
+                        while let Some(a) = at {
+                            if dom.element(a).is_some() {
+                                noted.push(a);
+                            }
+                            at = dom.parent(a).or_else(|| dom.shadow_host(a));
+                        }
                     }
                     if reach.subtrees {
-                        noted.extend(
-                            dom.descendants(n)
-                                .skip(1)
-                                .filter(|&d| dom.element(d).is_some())
-                                .take(MAX_NOTED + 1),
-                        );
+                        // (Shadow trees included: `:host(:focus) .x`.)
+                        if dom.has_shadow_roots() {
+                            noted.extend(
+                                dom.shadow_including_descendants(n)
+                                    .into_iter()
+                                    .skip(1)
+                                    .filter(|&d| dom.element(d).is_some())
+                                    .take(MAX_NOTED + 1),
+                            );
+                        } else {
+                            noted.extend(
+                                dom.descendants(n)
+                                    .skip(1)
+                                    .filter(|&d| dom.element(d).is_some())
+                                    .take(MAX_NOTED + 1),
+                            );
+                        }
                     }
                     if noted.len() > MAX_NOTED {
                         return false;

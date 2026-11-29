@@ -535,3 +535,414 @@ fn random_changes_of_one_seed() {
     let cases: usize = std::env::var("CASES").map_or(500, |c| c.parse().unwrap());
     run(seed, cases, 8);
 }
+
+// ---------------------------------------------------------------------
+// Shadow trees: hosts with their own stylesheets (`:host`, `:host()`,
+// `:host-context()`, `::slotted()`), slots and slot assignment, adopted
+// sheets, shadow roots attached between restyles.
+// ---------------------------------------------------------------------
+
+/// A selector of a shadow tree's stylesheet.
+fn shadow_selector(r: &mut Rng) -> String {
+    let c = r.pick(CLASSES);
+    match r.below(12) {
+        0 => ":host".to_owned(),
+        1 => format!(":host(.{c})"),
+        2 => format!(":host([data-k{}])", r.pick(&["", "=\"1\"", "^=\"2\""])),
+        3 => format!(":host-context(.{c})"),
+        4 => format!(":host(.{c}) {}", compound(r, 1)),
+        5 => format!(":host-context(.{c}) {}", compound(r, 1)),
+        6 => format!("::slotted(.{c})"),
+        7 => format!(
+            "::slotted({})",
+            r.pick(&["*", "span", "[data-k]", "#x", ".a.b"])
+        ),
+        8 => format!(
+            "slot{} {}",
+            r.pick(&["", "[name=s1]", ":not([name])"]),
+            r.pick(&["", "> b"])
+        ),
+        9 => format!(":host(:not(.{c})) > {}", compound(r, 1)),
+        _ => selector(r, 1, 3),
+    }
+}
+
+fn shadow_stylesheet(r: &mut Rng) -> String {
+    let mut css = String::new();
+    for i in 0..(2 + r.below(8)) {
+        css.push_str(&format!(
+            "{} {{ {} }}\n",
+            shadow_selector(r),
+            declarations(r, 60 + i)
+        ));
+    }
+    css
+}
+
+/// Markup of a shadow tree: elements and slots.
+fn shadow_markup(r: &mut Rng) -> String {
+    let mut out = String::new();
+    let mut budget = 3 + r.below(8);
+    tree(r, 2, &mut budget, &mut out);
+    for _ in 0..r.below(3) {
+        let slot = r.pick(&[
+            "<slot></slot>",
+            "<slot name=s1></slot>",
+            "<slot name=s2><b>f</b></slot>",
+        ]);
+        if r.chance(50) {
+            out.insert_str(0, slot);
+        } else {
+            out.push_str(slot);
+        }
+    }
+    if r.chance(30) {
+        out = format!("<div class={}>{out}</div>", r.pick(CLASSES));
+    }
+    out
+}
+
+/// Attaches a shadow root with random content and stylesheet to `host`.
+fn attach(r: &mut Rng, dom: &mut Dom, host: NodeId) {
+    use rustomium_dom::{ShadowRootData, ShadowRootMode, SlotAssignmentMode};
+    let mut data = ShadowRootData::new(host, ShadowRootMode::Open);
+    if r.chance(10) {
+        data.slot_assignment = SlotAssignmentMode::Manual;
+    }
+    let root = dom.attach_shadow_root(host, data);
+    let markup = format!(
+        "<style>{}</style>{}",
+        shadow_stylesheet(r),
+        shadow_markup(r)
+    );
+    let frag = rustomium_dom::parse_fragment(dom, host, &markup);
+    let kids: Vec<NodeId> = dom.children(frag).collect();
+    for k in kids {
+        let _ = dom.append_child(root, k);
+    }
+    if r.chance(20) {
+        let sheet = shadow_stylesheet(r);
+        dom.set_adopted_style_sheets(root, vec![sheet]);
+    }
+}
+
+/// The elements of the document's shadow trees.
+fn shadow_elements(dom: &Dom, d: NodeId) -> Vec<NodeId> {
+    dom.shadow_including_descendants(d)
+        .into_iter()
+        .filter(|&n| dom.element(n).is_some() && dom.in_shadow_tree(n))
+        .collect()
+}
+
+fn new_element(r: &mut Rng, dom: &mut Dom, d: NodeId) -> NodeId {
+    let tag = r.pick(TAGS);
+    let n = dom.create_element(
+        d,
+        Some(rustomium_dom::Namespace::Html),
+        None,
+        tag,
+        Vec::new(),
+    );
+    if r.chance(60) {
+        dom.set_attribute(n, "class", r.pick(CLASSES));
+    }
+    n
+}
+
+/// A change of an element inside a shadow tree; a description.
+fn mutate_in_shadow(r: &mut Rng, dom: &mut Dom, d: NodeId, e: NodeId) -> String {
+    match r.below(6) {
+        0 | 1 => {
+            let c = r.pick(CLASSES);
+            let old = dom
+                .element(e)
+                .and_then(|x| x.attribute("class"))
+                .unwrap_or("")
+                .to_owned();
+            let mut list: Vec<&str> = old.split_ascii_whitespace().collect();
+            if let Some(i) = list.iter().position(|x| *x == c) {
+                list.remove(i);
+            } else {
+                list.push(c);
+            }
+            dom.set_attribute(e, "class", &list.join(" "));
+            format!("toggle .{c} on shadow {e:?}")
+        }
+        2 => {
+            let v = r.pick(&["1", "2", "22"]);
+            dom.set_attribute(e, "data-k", v);
+            format!("data-k={v} on shadow {e:?}")
+        }
+        3 => {
+            let n = new_element(r, dom, d);
+            let at = dom.first_child(e);
+            let _ = dom.insert_before(e, n, at);
+            format!("{n:?} inserted in shadow {e:?}")
+        }
+        4 => {
+            let p = dom.parent(e).expect("parent");
+            let _ = dom.remove_child(p, e);
+            format!("shadow {e:?} removed")
+        }
+        _ => {
+            // A slot inserted before it.
+            let s = dom.create_element(
+                d,
+                Some(rustomium_dom::Namespace::Html),
+                None,
+                "slot",
+                Vec::new(),
+            );
+            if r.chance(50) {
+                dom.set_attribute(s, "name", r.pick(&["s1", "s2"]));
+            }
+            let p = dom.parent(e).expect("parent");
+            let _ = dom.insert_before(p, s, Some(e));
+            format!("slot {s:?} inserted before shadow {e:?}")
+        }
+    }
+}
+
+/// One random change involving shadow trees; a description.
+fn mutate_shadow(r: &mut Rng, dom: &mut Dom, d: NodeId) -> String {
+    let light = elements(dom, d);
+    let shadow = shadow_elements(dom, d);
+    let hosts: Vec<NodeId> = light
+        .iter()
+        .chain(&shadow)
+        .copied()
+        .filter(|&n| dom.shadow_root(n).is_some())
+        .collect();
+    match r.below(12) {
+        // A class, attribute or tree change inside a shadow tree.
+        0..=3 if !shadow.is_empty() => {
+            let e = shadow[r.below(shadow.len())];
+            mutate_in_shadow(r, dom, d, e)
+        }
+        // The `slot` attribute of a host's child.
+        4 | 5 if !hosts.is_empty() => {
+            let h = hosts[r.below(hosts.len())];
+            let kids: Vec<NodeId> = dom.element_children(h).collect();
+            if kids.is_empty() {
+                let n = new_element(r, dom, d);
+                dom.set_attribute(n, "slot", r.pick(&["s1", "s2"]));
+                let _ = dom.append_child(h, n);
+                return format!("{n:?} with a slot appended to host {h:?}");
+            }
+            let k = kids[r.below(kids.len())];
+            if r.chance(30) {
+                dom.remove_attribute(k, "slot");
+                format!("no slot on {k:?}")
+            } else {
+                let v = r.pick(&["s1", "s2", "s3"]);
+                dom.set_attribute(k, "slot", v);
+                format!("slot={v} on {k:?}")
+            }
+        }
+        // A slot renamed or removed.
+        6 => {
+            let slots: Vec<NodeId> = shadow.iter().copied().filter(|&n| dom.is_slot(n)).collect();
+            if slots.is_empty() {
+                return "nothing".into();
+            }
+            let s = slots[r.below(slots.len())];
+            if r.chance(30) {
+                let p = dom.parent(s).expect("parent");
+                let _ = dom.remove_child(p, s);
+                format!("slot {s:?} removed")
+            } else if r.chance(50) {
+                dom.remove_attribute(s, "name");
+                format!("slot {s:?} unnamed")
+            } else {
+                let v = r.pick(&["s1", "s2"]);
+                dom.set_attribute(s, "name", v);
+                format!("slot {s:?} named {v}")
+            }
+        }
+        // A shadow root attached to an element.
+        7 => {
+            let free: Vec<NodeId> = light
+                .iter()
+                .chain(&shadow)
+                .copied()
+                .filter(|&n| dom.shadow_root(n).is_none() && dom.valid_shadow_host(n))
+                .collect();
+            if free.is_empty() {
+                return "nothing".into();
+            }
+            let h = free[r.below(free.len())];
+            attach(r, dom, h);
+            format!("shadow root attached to {h:?}")
+        }
+        // Adopted sheets of a shadow root replaced.
+        8 if !hosts.is_empty() => {
+            let h = hosts[r.below(hosts.len())];
+            let root = dom.shadow_root(h).expect("root");
+            let sheets = if r.chance(30) {
+                Vec::new()
+            } else {
+                vec![shadow_stylesheet(r)]
+            };
+            dom.set_adopted_style_sheets(root, sheets);
+            format!("adopted sheets of {h:?} replaced")
+        }
+        // Manual slot assignment.
+        9 if !hosts.is_empty() => {
+            let h = hosts[r.below(hosts.len())];
+            let root = dom.shadow_root(h).expect("root");
+            let slots: Vec<NodeId> = dom.descendants(root).filter(|&n| dom.is_slot(n)).collect();
+            let kids: Vec<NodeId> = dom.element_children(h).collect();
+            if slots.is_empty() {
+                return "nothing".into();
+            }
+            let s = slots[r.below(slots.len())];
+            let nodes: Vec<NodeId> = kids.into_iter().filter(|_| r.chance(50)).collect();
+            dom.set_manually_assigned_nodes(s, nodes);
+            format!("nodes assigned to slot {s:?}")
+        }
+        // Light-DOM changes (hosts' children included).
+        _ => mutate(r, dom, d),
+    }
+}
+
+/// The document with its shadow trees, for failure messages.
+fn shadow_tree_dump(dom: &Dom, d: NodeId) -> String {
+    let mut t = String::new();
+    for x in dom.shadow_including_descendants(d) {
+        let mut depth = 0;
+        let mut at = x;
+        while let Some(p) = dom.parent(at).or_else(|| dom.shadow_host(at)) {
+            depth += 1;
+            at = p;
+        }
+        let label = match dom.element(x) {
+            Some(e) => format!(
+                "<{} {:?}>",
+                e.local_name,
+                e.attributes
+                    .iter()
+                    .map(|a| format!("{}={}", a.local_name, a.value))
+                    .collect::<Vec<_>>()
+            ),
+            None if dom.is_shadow_root(x) => {
+                format!("#shadow-root {:?}", dom.adopted_style_sheets(x))
+            }
+            None => dom
+                .character_data(x)
+                .map(|c| format!("{c:?}"))
+                .unwrap_or_default(),
+        };
+        t.push_str(&format!("{}{x:?} {label}\n", "  ".repeat(depth)));
+    }
+    t
+}
+
+/// Like [`run`], with shadow trees.
+fn run_shadow(seed: u64, cases: usize, rounds: usize) -> (usize, u64, u64) {
+    let mut r = Rng(seed);
+    let mut stats = (0usize, 0u64, 0u64);
+    for case in 0..cases {
+        let css = stylesheet(&mut r);
+        let mut body = String::new();
+        let mut budget = 15 + r.below(40);
+        tree(&mut r, 0, &mut budget, &mut body);
+        let html = format!("<!doctype html><style>{css}</style><body>{body}</body>");
+        let mut dom = Dom::new();
+        let d = parse_document(&mut dom, &html, ParseOptions::default());
+        let light = elements(&dom, d);
+        if light.is_empty() {
+            continue;
+        }
+        for _ in 0..(1 + r.below(3)) {
+            let h = light[r.below(light.len())];
+            if dom.shadow_root(h).is_none() && dom.valid_shadow_host(h) {
+                attach(&mut r, &mut dom, h);
+                // Some of its children assigned to named slots.
+                let kids: Vec<NodeId> = dom.element_children(h).collect();
+                for k in kids {
+                    if r.chance(40) {
+                        dom.set_attribute(k, "slot", r.pick(&["s1", "s2"]));
+                    }
+                }
+            }
+        }
+        let mut stylist = Stylist::new();
+        let mut styles = stylist.resolve(&dom, d, &DEVICE);
+        let mut log = Vec::new();
+        for round in 0..rounds {
+            let since = dom.version();
+            for _ in 0..(1 + r.below(3)) {
+                log.push(format!(
+                    "round {round}: {}",
+                    mutate_shadow(&mut r, &mut dom, d)
+                ));
+            }
+            let before = crate::stylist::styled_elements();
+            let Some(incremental) = stylist.resolve_incremental(
+                &dom,
+                d,
+                &DEVICE,
+                ResolveOptions::default(),
+                &styles,
+                since,
+            ) else {
+                styles = stylist.resolve(&dom, d, &DEVICE);
+                continue;
+            };
+            stats.0 += 1;
+            stats.1 += crate::stylist::styled_elements() - before;
+            let full = Stylist::new().resolve(&dom, d, &DEVICE);
+            stats.2 += full.styled_elements as u64;
+            for n in dom.shadow_including_descendants(d) {
+                let Some(e) = dom.element(n) else { continue };
+                let (a, b) = (incremental.element_styles(n), full.element_styles(n));
+                if a == b {
+                    continue;
+                }
+                let diff = match (a, b) {
+                    (Some(a), Some(b)) => format!(
+                        "{:?}",
+                        crate::verify::value_differences(&a.primary, &b.primary)
+                    ),
+                    _ => format!("styled: {} / {}", a.is_some(), b.is_some()),
+                };
+                panic!(
+                    "{diff}\n{}\nseed {seed} case {case}: <{} class={:?}> ({n:?}) differs\n\
+                     after:\n{}\ncss:\n{css}\nhtml: {html}",
+                    shadow_tree_dump(&dom, d),
+                    e.local_name,
+                    e.attribute("class"),
+                    log.join("\n"),
+                );
+            }
+            styles = incremental;
+        }
+    }
+    stats
+}
+
+#[test]
+fn random_shadow_changes_restyle_like_full_restyles() {
+    let (restyles, styled, full) = run_shadow(0x5eed_5ad0_0000_0001, 300, 6);
+    eprintln!("{restyles} incremental restyles styled {styled} of {full} elements");
+    assert!(restyles > 1000, "{restyles} incremental restyles");
+    assert!(styled * 2 < full, "{styled} of {full} elements styled");
+}
+
+/// A longer run (`cargo test -p rustomium-style -- --ignored random`).
+#[test]
+#[ignore]
+fn random_shadow_changes_restyle_like_full_restyles_long() {
+    for seed in 1..40u64 {
+        run_shadow(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0x5ad0, 500, 8);
+    }
+}
+
+/// Replays one seed of the long shadow run (`SEED=<seed> [CASES=<n>]`).
+#[test]
+#[ignore]
+fn random_shadow_changes_of_one_seed() {
+    let seed: u64 = std::env::var("SEED").unwrap().parse().unwrap();
+    let cases: usize = std::env::var("CASES").map_or(500, |c| c.parse().unwrap());
+    run_shadow(seed, cases, 8);
+}

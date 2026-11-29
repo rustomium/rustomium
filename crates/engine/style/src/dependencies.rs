@@ -531,8 +531,7 @@ impl Dependencies {
                     }
                 }
             }
-            // Host and slot references only occur with shadow trees, where
-            // restyles take no shortcut; counted anyway.
+            // Host and slot references (shadow trees): both directions.
             Component::Host(Some(list))
             | Component::HostContext(list)
             | Component::Slotted(list) => {

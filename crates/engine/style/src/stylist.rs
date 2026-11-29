@@ -292,12 +292,15 @@ impl ComputedStyles {
     }
 
     /// What a focus change can restyle with the rule maps these styles
-    /// were resolved with ([`crate::FocusReach::EVERYTHING`] without them, or
-    /// with shadow trees, whose rule maps are not summarized).
+    /// were resolved with, the shadow trees' included
+    /// ([`crate::FocusReach::EVERYTHING`] without them).
     pub fn focus_reach(&self) -> crate::FocusReach {
         match &self.cascade {
-            Some(c) if self.shadow.is_empty() => c.features.deps.focus,
-            _ => crate::FocusReach::EVERYTHING,
+            Some(c) => self
+                .shadow
+                .values()
+                .fold(c.features.deps.focus, |r, s| r.union(s.features.deps.focus)),
+            None => crate::FocusReach::EVERYTHING,
         }
     }
 
@@ -371,6 +374,24 @@ pub struct Stylist {
     /// The stylesheets of a document or shadow root as of a DOM version
     /// (see [`Stylist::document_stylesheets`]).
     sheet_lists: HashMap<NodeId, (u64, Vec<DocumentStylesheet>)>,
+    /// The invalidation features of the last document and shadow rule
+    /// maps merged (see [`MergedFeatures`]), by the maps' addresses.
+    merged: Option<(Vec<usize>, Arc<MergedFeatures>)>,
+    /// Whether a sheet owner changed between two DOM versions (see
+    /// [`sheet_owners_changed`]).
+    owner_changes: Option<(u64, u64, bool)>,
+}
+
+/// The invalidation features and references of a document's rule maps and
+/// of its shadow trees' together. With shadow trees, an element's tokens
+/// and changes are judged with them: a change of an element is invalidated
+/// with the references of every tree's rules (only more is restyled than
+/// its own tree's would), and shadow references (`:host()`,
+/// `:host-context()`, `::slotted()`) reach across trees.
+#[derive(Debug, Default)]
+struct MergedFeatures {
+    inv: InvalidationMap,
+    deps: Dependencies,
 }
 
 /// Rule maps of the shadow trees of a document, by shadow root.
@@ -490,6 +511,75 @@ fn bucket_key(compound: &[Component], fold: &dyn Fn(&str) -> Box<str>) -> Option
 }
 
 impl RuleMap {
+    /// A map of `selectors` alone (no declarations), to find the elements
+    /// they match ([`RuleMap::matching_elements`]).
+    fn of_selectors(selectors: &[Selector], quirks: bool) -> RuleMap {
+        let mut map = RuleMap::default();
+        let list: Arc<[Selector]> = selectors.iter().cloned().collect();
+        let block = Arc::new(DeclarationBlock::default());
+        for i in 0..list.len() {
+            let hashes = ancestor_hashes(&list[i]);
+            map.insert(
+                RuleEntry {
+                    selectors: list.clone(),
+                    index: i,
+                    hashes,
+                    block: block.clone(),
+                    origin: Origin::Author,
+                    layer: 0,
+                    order: u32::try_from(i).unwrap_or(u32::MAX),
+                    containers: None,
+                },
+                quirks,
+            );
+        }
+        map
+    }
+
+    /// The elements of `document` (not of its shadow trees) that one of
+    /// the selectors matches.
+    fn matching_elements(
+        &self,
+        mctx: &MatchingContext<'_>,
+        document: NodeId,
+        quirks: bool,
+    ) -> Vec<NodeId> {
+        let dom = mctx.dom;
+        let mut out = Vec::new();
+        if self.entries.is_empty() {
+            return out;
+        }
+        let mut filter = AncestorFilter::new();
+        // The elements pushed to the filter: the ancestors of the node.
+        let mut stack: Vec<NodeId> = Vec::new();
+        let mut candidates = Vec::new();
+        for n in dom.descendants(document) {
+            while let Some(&top) = stack.last() {
+                if dom.parent(n) == Some(top) {
+                    break;
+                }
+                if let Some(e) = dom.element(top) {
+                    filter.pop(e);
+                }
+                stack.pop();
+            }
+            let Some(e) = dom.element(n) else { continue };
+            candidates.clear();
+            let is_root = dom.parent_element(n).is_none();
+            self.candidates(e, quirks, is_root, &filter, &mut candidates);
+            if candidates.iter().any(|&i| {
+                let entry = &self.entries[i];
+                (entry.hashes.len() <= 4 || entry.hashes.iter().all(|&h| filter.may_contain(h)))
+                    && mctx.matches(entry.selector(), n)
+            }) {
+                out.push(n);
+            }
+            filter.push(e);
+            stack.push(n);
+        }
+        out
+    }
+
     fn insert(&mut self, entry: RuleEntry, quirks: bool) {
         let fold = |s: &str| -> Box<str> {
             if quirks {
@@ -746,11 +836,63 @@ struct HasSubjects {
     /// element than the one a rule styles (`.a:has(.b) .c`): a change of
     /// whether it matches reaches that element's descendants or siblings.
     referenced: Vec<bool>,
-    /// The compounds by their key (kind: 0 ID, 1 class, 2 type; the name
-    /// ASCII-lowercased), and those keyed [`HasKey::Any`]: an element is
-    /// only matched against those its ID, classes and type may satisfy.
-    by_key: crate::fxhash::FxHashMap<(u8, Box<str>), Vec<usize>>,
+    /// The compounds by their key (its feature key: see
+    /// [`crate::invalidation::feature_key`]; `t` for types), and those
+    /// keyed [`HasKey::Any`]: an element is only matched against those its
+    /// ID, classes and type may satisfy.
+    by_key: crate::fxhash::FxHashMap<u64, Vec<usize>>,
     any_compounds: Vec<usize>,
+    /// For each compound, the feature keys of what it reads that an
+    /// attribute change can change (sorted; see
+    /// [`crate::invalidation::read_features`]), and whether it reads state
+    /// changing without attributes: a change of an element's attributes
+    /// only changes whether its ancestors match the compounds that read
+    /// one of the features that changed.
+    reads: Vec<(Box<[u64]>, bool)>,
+}
+
+/// What changes may have changed for the elements a `:has()` compound is
+/// evaluated on (see [`HasSubjects::reads`]).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum HasTouch {
+    /// Anything (insertions, removals, text, elements without tokens).
+    All,
+    /// Attributes with these feature keys (sorted), and state outside
+    /// attributes.
+    Keys(Vec<u64>),
+}
+
+impl HasTouch {
+    fn union(&self, o: &HasTouch) -> HasTouch {
+        match (self, o) {
+            (HasTouch::Keys(a), HasTouch::Keys(b)) => {
+                let mut v: Vec<u64> = a.iter().chain(b).copied().collect();
+                v.sort_unstable();
+                v.dedup();
+                HasTouch::Keys(v)
+            }
+            _ => HasTouch::All,
+        }
+    }
+
+    /// Whether `self` covers `o` (a walk with `o` need not go on).
+    fn covers(&self, o: &HasTouch) -> bool {
+        match (self, o) {
+            (HasTouch::All, _) => true,
+            (HasTouch::Keys(_), HasTouch::All) => false,
+            (HasTouch::Keys(a), HasTouch::Keys(b)) => b.iter().all(|k| a.binary_search(k).is_ok()),
+        }
+    }
+
+    /// Whether a compound reading `reads` may match differently.
+    fn reaches(&self, reads: &(Box<[u64]>, bool)) -> bool {
+        match self {
+            HasTouch::All => true,
+            HasTouch::Keys(keys) => {
+                reads.1 || reads.0.iter().any(|k| keys.binary_search(k).is_ok())
+            }
+        }
+    }
 }
 
 /// How many levels below the anchor `r` looks (see [`HasSubjects::reach`]).
@@ -783,18 +925,6 @@ enum HasKey {
 }
 
 impl HasKey {
-    /// The key of the subject compound of `selector` (what every element
-    /// it matches has).
-    fn of_subject(selector: &Selector) -> HasKey {
-        let lower = |s: &str| -> Box<str> { s.to_ascii_lowercase().into() };
-        match bucket_key(selector.rightmost_compound(), &lower) {
-            Some((0, k)) => HasKey::Id(k),
-            Some((1, k)) => HasKey::Class(k),
-            Some((3, k)) => HasKey::Tag(k),
-            _ => HasKey::Any,
-        }
-    }
-
     fn matches(&self, e: &ElementData) -> bool {
         match self {
             HasKey::Id(id) => e
@@ -807,6 +937,50 @@ impl HasKey {
             HasKey::Tag(t) => e.local_name.eq_ignore_ascii_case(t),
             HasKey::Any => true,
         }
+    }
+}
+
+/// Interned [`HasTouch`]es (index 0: [`HasTouch::All`]).
+#[derive(Debug)]
+struct Touches {
+    list: Vec<HasTouch>,
+    ids: crate::fxhash::FxHashMap<HasTouch, usize>,
+}
+
+impl Default for Touches {
+    fn default() -> Self {
+        let mut ids = crate::fxhash::FxHashMap::default();
+        ids.insert(HasTouch::All, 0);
+        Touches {
+            list: vec![HasTouch::All],
+            ids,
+        }
+    }
+}
+
+impl Touches {
+    fn id(&mut self, t: HasTouch) -> usize {
+        if let Some(&i) = self.ids.get(&t) {
+            return i;
+        }
+        self.list.push(t.clone());
+        self.ids.insert(t, self.list.len() - 1);
+        self.list.len() - 1
+    }
+
+    fn merge(&mut self, a: usize, b: usize) -> usize {
+        if a == b || a == 0 {
+            return a;
+        }
+        if b == 0 {
+            return 0;
+        }
+        let u = self.list[a].union(&self.list[b]);
+        self.id(u)
+    }
+
+    fn covers(&self, a: usize, b: usize) -> bool {
+        a == b || self.list[a].covers(&self.list[b])
     }
 }
 
@@ -918,12 +1092,21 @@ impl HasSubjects {
             .map(relative_reach)
             .try_fold(0, |max, r| r.map(|r| max.max(r)));
         let index = self.compounds.len();
+        let fk = crate::invalidation::feature_key;
         match &key {
-            HasKey::Id(k) => self.by_key.entry((0, k.clone())).or_default().push(index),
-            HasKey::Class(k) => self.by_key.entry((1, k.clone())).or_default().push(index),
-            HasKey::Tag(k) => self.by_key.entry((2, k.clone())).or_default().push(index),
+            HasKey::Id(k) => self.by_key.entry(fk(b'#', k)).or_default().push(index),
+            HasKey::Class(k) => self.by_key.entry(fk(b'.', k)).or_default().push(index),
+            HasKey::Tag(k) => self.by_key.entry(fk(b't', k)).or_default().push(index),
             HasKey::Any => self.any_compounds.push(index),
         }
+        // What it reads: its own simple selectors and its arguments'
+        // (and those of `compound` it is matched as part of).
+        let mut keys = Vec::new();
+        let mut state = crate::invalidation::read_features(&selector.components, &mut keys);
+        state |= crate::invalidation::read_features(compound, &mut keys);
+        keys.sort_unstable();
+        keys.dedup();
+        self.reads.push((keys.into_boxed_slice(), state));
         self.compounds.push((key, selector));
         self.reach.push(reach);
         self.referenced.push(referenced);
@@ -931,27 +1114,35 @@ impl HasSubjects {
 
     /// The compounds whose key `e` has (in order).
     fn candidates(&self, e: &ElementData) -> Vec<usize> {
-        let mut out = self.any_compounds.clone();
+        let mut out = Vec::new();
+        self.candidates_into(e, &mut out);
+        out
+    }
+
+    /// [`HasSubjects::candidates`] into `out` (cleared first).
+    fn candidates_into(&self, e: &ElementData, out: &mut Vec<usize>) {
+        out.clear();
+        out.extend_from_slice(&self.any_compounds);
         if !self.by_key.is_empty() {
-            let lower = |s: &str| -> Box<str> { s.to_ascii_lowercase().into() };
-            let mut add = |key: (u8, Box<str>)| {
+            // (Feature keys hash ASCII-lowercased names: no allocation.)
+            let fk = crate::invalidation::feature_key;
+            let mut add = |key: u64| {
                 if let Some(v) = self.by_key.get(&key) {
                     out.extend_from_slice(v);
                 }
             };
             if let Some(id) = e.attribute_ns(None, "id") {
-                add((0, lower(id)));
+                add(fk(b'#', id));
             }
             if let Some(class) = e.attribute_ns(None, "class") {
                 for c in class.split_ascii_whitespace() {
-                    add((1, lower(c)));
+                    add(fk(b'.', c));
                 }
             }
-            add((2, lower(&e.local_name)));
+            add(fk(b't', &e.local_name));
             out.sort_unstable();
             out.dedup();
         }
-        out
     }
 
     /// The `:has()` compounds `element` matches now.
@@ -1054,6 +1245,22 @@ impl HasSubjects {
     }
 }
 
+impl CascadeData {
+    /// Every rule map.
+    fn maps(&self) -> [&RuleMap; 8] {
+        [
+            &self.primary,
+            &self.host,
+            &self.slotted,
+            &self.before,
+            &self.after,
+            &self.marker,
+            &self.selection,
+            &self.backdrop,
+        ]
+    }
+}
+
 impl SelectorFeatures {
     fn scan(&mut self, selector: &Selector) {
         self.scan_in(selector, None, false);
@@ -1145,16 +1352,7 @@ impl SelectorFeatures {
 
     fn of(data: &CascadeData) -> SelectorFeatures {
         let mut f = SelectorFeatures::default();
-        for map in [
-            &data.primary,
-            &data.host,
-            &data.slotted,
-            &data.before,
-            &data.after,
-            &data.marker,
-            &data.selection,
-            &data.backdrop,
-        ] {
+        for map in data.maps() {
             for entry in &map.entries {
                 f.scan(entry.selector());
                 f.deps.scan(entry.selector());
@@ -1361,6 +1559,8 @@ impl Stylist {
             cascade_cache: None,
             shadow_cache: HashMap::new(),
             sheet_lists: HashMap::new(),
+            merged: None,
+            owner_changes: None,
         }
     }
 
@@ -1429,8 +1629,24 @@ impl Stylist {
         // Scripts that force a restyle after each DOM change would walk
         // the whole document (and hash every `<style>` text) each time:
         // reuse the list while no change since can affect it.
-        if let Some((version, list)) = self.sheet_lists.get(&document)
-            && sheet_list_current(dom, document, *version, list)
+        // (Whether a sheet owner changed is the same question for every
+        // shadow root listed at the same version: answered once.)
+        let owners_changed = match self.sheet_lists.get(&document) {
+            Some((version, _)) => match self.owner_changes {
+                Some((since, now, changed)) if since == *version && now == dom.version() => {
+                    Some(changed)
+                }
+                _ => {
+                    let changed = sheet_owners_changed(dom, *version);
+                    self.owner_changes = Some((*version, dom.version(), changed));
+                    Some(changed)
+                }
+            },
+            None => None,
+        };
+        if let Some((_, list)) = self.sheet_lists.get(&document)
+            && owners_changed == Some(false)
+            && sheet_list_current(dom, document, list)
         {
             let list = list.clone();
             self.sheet_lists
@@ -1630,6 +1846,31 @@ impl Stylist {
         {
             return c.data.clone();
         }
+        // Shadow trees of the same component usually have the same sheets:
+        // one set of rule maps for all of them.
+        let same = |c: &CachedCascade| {
+            c.media == *media
+                && c.quirks == quirks
+                && c.sheets.len() == sheets.len()
+                && c.sheets.iter().zip(&sheets).all(|(a, b)| Arc::ptr_eq(a, b))
+        };
+        if let Some(data) = self
+            .shadow_cache
+            .values()
+            .find(|c| same(c))
+            .map(|c| c.data.clone())
+        {
+            self.shadow_cache.insert(
+                root,
+                CachedCascade {
+                    sheets,
+                    media: *media,
+                    quirks,
+                    data: data.clone(),
+                },
+            );
+            return data;
+        }
         let mut c = Collector {
             data: CascadeData {
                 layers: [
@@ -1674,11 +1915,14 @@ impl Stylist {
     ) -> Arc<ShadowCascades> {
         let mut shadow = ShadowCascades::new();
         if dom.has_shadow_roots() {
-            for n in dom.shadow_including_descendants(document) {
-                if dom.is_shadow_root(n) {
-                    let d = self.collect_shadow(dom, n, media, quirks);
-                    shadow.insert(n, d);
-                }
+            // (The arena's shadow roots, not a walk of the document.)
+            let roots: Vec<NodeId> = dom
+                .shadow_roots()
+                .filter(|&r| dom.contains(r) && dom.shadow_including_root(r) == document)
+                .collect();
+            for n in roots {
+                let d = self.collect_shadow(dom, n, media, quirks);
+                shadow.insert(n, d);
             }
         }
         if self.shadow_cache.len() > shadow.len() {
@@ -1688,6 +1932,45 @@ impl Stylist {
                 .retain(|r, _| dom.contains(*r) && dom.is_shadow_root(*r));
         }
         Arc::new(shadow)
+    }
+
+    /// The invalidation features of `data` and the shadow trees' rule maps
+    /// together (`None` without shadow trees: `data`'s own).
+    fn merged_features(
+        &mut self,
+        data: &Arc<CascadeData>,
+        shadow: &ShadowCascades,
+    ) -> Option<Arc<MergedFeatures>> {
+        if shadow.is_empty() {
+            return None;
+        }
+        let mut maps: Vec<&Arc<CascadeData>> = shadow.values().collect();
+        maps.sort_unstable_by_key(|d| Arc::as_ptr(d) as usize);
+        maps.dedup_by_key(|d| Arc::as_ptr(d) as usize);
+        let key: Vec<usize> = std::iter::once(data)
+            .chain(maps.iter().copied())
+            .map(|d| Arc::as_ptr(d) as usize)
+            .collect();
+        if let Some((k, m)) = &self.merged
+            && *k == key
+        {
+            return Some(m.clone());
+        }
+        let _span = trace::span(Category::Style, "Merged invalidation features");
+        let mut m = MergedFeatures::default();
+        for d in std::iter::once(data).chain(maps.iter().copied()) {
+            for map in d.maps() {
+                for entry in &map.entries {
+                    m.inv.scan(entry.selector());
+                    m.deps.scan(entry.selector());
+                }
+            }
+        }
+        m.inv.finish();
+        m.deps.finish();
+        let m = Arc::new(m);
+        self.merged = Some((key, m.clone()));
+        Some(m)
     }
 
     /// Resolves styles for the whole document with no dynamic state.
@@ -1747,11 +2030,14 @@ impl Stylist {
         let shadow = self.shadow_cascades(dom, document, &media, quirks);
         drop(shadow_span);
         out.shadow = shadow.clone();
+        let merged = self.merged_features(&data, &shadow);
+        let inv = merged.as_ref().map_or(&data.features.inv, |m| &m.inv);
         let mctx = MatchingContext::new(dom, quirks, options.state);
         let mut resolver = Resolver {
             stylist: self,
             shadow: &shadow,
             data: &data,
+            inv,
             mctx: &mctx,
             device,
             filter: AncestorFilter::new(),
@@ -1775,8 +2061,8 @@ impl Stylist {
         span.end(resolver.share.len());
         trace_has_work(&mctx, "full restyle");
         out.distinct_styles = resolver.share.len();
-        out.sig_stamp = data.features.inv.stamp;
-        let deps = &data.features.deps;
+        out.sig_stamp = inv.stamp;
+        let deps = merged.as_ref().map_or(&data.features.deps, |m| &m.deps);
         if deps.ancestor.positions() || deps.sibling.positions() {
             for n in dom.descendants(root) {
                 if dom.element(n).is_some() {
@@ -1797,16 +2083,26 @@ impl Stylist {
 }
 
 /// Whether the stylesheet list `list` of `root` (a document or shadow root)
-/// at DOM version `version` is still its list: no `<style>` or `<link>`
-/// element (or a `<style>`'s text) changed, was inserted or went away.
-fn sheet_list_current(dom: &Dom, root: NodeId, version: u64, list: &[DocumentStylesheet]) -> bool {
+/// is still its list, given that no sheet owner changed since it was made
+/// ([`sheet_owners_changed`]): no owner went away.
+fn sheet_list_current(dom: &Dom, root: NodeId, list: &[DocumentStylesheet]) -> bool {
+    // Removed owners (an insertion elsewhere could not have moved one
+    // without logging it as inserted).
+    list.iter()
+        .all(|s| dom.contains(s.owner) && dom.ancestors(s.owner).any(|a| a == root))
+}
+
+/// Whether a `<style>` or `<link>` element (or a `<style>`'s text) may have
+/// changed or been inserted since DOM version `version` (removed ones are
+/// checked by [`sheet_list_current`]).
+fn sheet_owners_changed(dom: &Dom, version: u64) -> bool {
     /// Beyond this many changes, collecting again is as cheap.
     const MAX_CHANGES: usize = 4096;
     let Some(changes) = dom.changes_since(version) else {
-        return false;
+        return true;
     };
     if changes.len() > MAX_CHANGES {
-        return false;
+        return true;
     }
     let sheet_owner = |n: NodeId| {
         dom.element(n).is_some_and(|e| {
@@ -1823,22 +2119,19 @@ fn sheet_list_current(dom: &Dom, root: NodeId, version: u64, list: &[DocumentSty
                 // The element itself (attributes, CSSOM text, children)
                 // or the text inside a `<style>`.
                 if sheet_owner(n) || dom.parent(n).is_some_and(sheet_owner) {
-                    return false;
+                    return true;
                 }
             }
             DomChange::Inserted(n) => {
                 if dom.contains(n) && dom.descendants(n).any(sheet_owner) {
-                    return false;
+                    return true;
                 }
             }
-            // Removed owners are checked below.
+            // Removed owners: see `sheet_list_current`.
             DomChange::Removed { .. } => {}
         }
     }
-    // Removed owners (an insertion elsewhere could not have moved one
-    // without logging it as inserted).
-    list.iter()
-        .all(|s| dom.contains(s.owner) && dom.ancestors(s.owner).any(|a| a == root))
+    false
 }
 
 /// `RUSTOMIUM_TRACE_STYLE=1`: report why an incremental restyle falls back
@@ -2098,17 +2391,19 @@ impl Stylist {
         // The elements whose subtrees are restyled.
         let mut roots: Vec<NodeId> = Vec::new();
         // Elements restyled alone: their subtrees only where their values
-        // changed (see `crate::dependencies`). Not with shadow trees (slots
-        // and host rules), and only with signatures of these rule maps.
-        let deps = &data.features.deps;
+        // changed (see `crate::dependencies`), only with signatures of
+        // these rule maps. With shadow trees, the features of every tree's
+        // rule maps together.
+        let merged = env.merged.clone();
+        let deps = merged.as_ref().map_or(&data.features.deps, |m| &m.deps);
         let positions_of = |d: &Dependencies| {
             d.ancestor.positions() || d.sibling.positions() || d.subject.positions()
         };
         let deps_positions = positions_of(deps);
-        let shortcuts = !dom.has_shadow_roots() && deps.stamp != 0;
+        let shortcuts = deps.stamp != 0;
         // Signatures are compared only with those of the same references
         // (with changed rules, the elements they match are restyled whole).
-        let inv = &data.features.inv;
+        let inv = merged.as_ref().map_or(&data.features.inv, |m| &m.inv);
         // With changed rule maps, a change is invalidated by the old ones too
         // (what the elements matched before), when their features are the
         // same (the tokens are comparable).
@@ -2384,7 +2679,10 @@ impl Stylist {
         // positions, which `Children` changes cover.
         let own_change_siblings = |n: NodeId, roots: &mut Vec<NodeId>| {
             if features.nth_of {
-                if let Some(p) = dom.parent_element(n) {
+                if let Some(p) = dom
+                    .parent(n)
+                    .filter(|&p| dom.element(p).is_some() || dom.is_shadow_root(p))
+                {
                     add_children(p, roots);
                 }
             } else if features.sibling_combinators {
@@ -2443,6 +2741,13 @@ impl Stylist {
                     .chain(dom.ancestors(n))
                     .any(|a| inserted_now.contains(&a))
         };
+        // Nodes removed from nodes not in the document (removed since, or
+        // never inserted): what a removed subtree held when it was removed
+        // is not known.
+        let removed_outside = dom.has_shadow_roots()
+            && changes.iter().any(
+                |&(_, c)| matches!(c, DomChange::Removed { parent, .. } if !in_document(parent)),
+            );
         // (Traces: where the roots come from, by the index of their first.)
         let mut sources: Vec<(usize, Option<DomChange>, &'static str)> = Vec::new();
         let tracing = trace::enabled();
@@ -2460,6 +2765,22 @@ impl Stylist {
                 // What later siblings matched through `+` / `~` with the
                 // removed element (positions are `Children` changes).
                 DomChange::Removed { node, parent, next } => {
+                    // A slot removed from a shadow tree (a node freed since
+                    // may have been one).
+                    if shortcuts
+                        && in_document(parent)
+                        && let Some(h) = dom
+                            .containing_shadow_root(parent)
+                            .and_then(|r| dom.shadow_host(r))
+                        && dom.first_child(h).is_some()
+                        && (!dom.contains(node)
+                            || (removed_outside && dom.element(node).is_some())
+                            || dom
+                                .descendants(node)
+                                .any(|d| dom.is_html_element(d, "slot")))
+                    {
+                        roots.push(h);
+                    }
                     if !features.sibling_combinators || !in_document(parent) {
                         continue;
                     }
@@ -2543,13 +2864,41 @@ impl Stylist {
                         continue;
                     }
                     if let Some(h) = host_of_slottable(n).or_else(|| host_of_slot(n)) {
+                        // Nodes move between slots when the `slot`
+                        // attribute of a host's child or the `name` of a
+                        // slot changes; other changes are the element's own.
+                        let moves = match (change, dom.element(n), previous.tokens_of(n)) {
+                            (DomChange::Data(_), Some(e), Some(old)) => {
+                                crate::invalidation::attr_changed(old, e, "slot")
+                                    || (dom.is_slot(n)
+                                        && crate::invalidation::attr_changed(old, e, "name"))
+                            }
+                            _ => true,
+                        };
+                        if moves {
+                            roots.push(h);
+                        }
+                    }
+                    // A slot inserted into a shadow tree (inside `n`).
+                    if shortcuts
+                        && matches!(change, DomChange::Inserted(_))
+                        && dom.element(n).is_some()
+                        && let Some(h) = dom
+                            .containing_shadow_root(n)
+                            .and_then(|r| dom.shadow_host(r))
+                        && dom.first_child(h).is_some()
+                        && dom.descendants(n).any(|d| dom.is_slot(d))
+                    {
                         roots.push(h);
                     }
                     if dom.element(n).is_some() {
                         if matches!(change, DomChange::Inserted(_)) {
                             roots.push(n);
                             if features.siblings
-                                && let Some(p) = dom.parent_element(n)
+                                && let Some(p) = dom.parent_element(n).or_else(|| {
+                                    dom.parent(n)
+                                        .filter(|&p| shortcuts && dom.is_shadow_root(p))
+                                })
                             {
                                 add_children_alone(p, Some(n), &mut roots, &mut soft);
                             }
@@ -2641,8 +2990,19 @@ impl Stylist {
                         continue;
                     }
                     if dom.shadow_root(p).is_some() {
-                        // Light-DOM children came or went.
+                        // Light-DOM children came or went (or the shadow
+                        // root was attached).
                         roots.push(p);
+                    } else if shortcuts {
+                        // (Slots that come or go: their `Inserted` and
+                        // `Removed` changes.)
+                        if dom.is_shadow_root(p) {
+                            // The shadow root's own children: positions.
+                            if features.siblings {
+                                add_children_alone(p, None, &mut roots, &mut soft);
+                            }
+                            continue;
+                        }
                     } else if let Some(sr) = dom.containing_shadow_root(p)
                         && let Some(h) = dom.shadow_host(sr)
                         && dom.first_child(h).is_some()
@@ -2737,45 +3097,11 @@ impl Stylist {
                 &mctx,
                 document,
             );
-            // The selectors by the key of their subject compound: each
-            // element is matched against those its ID, classes and type
-            // may satisfy (ASCII-lowercased, which only widens them).
-            let mut by_key: crate::fxhash::FxHashMap<(u8, Box<str>), Vec<usize>> =
-                Default::default();
-            let mut any_key: Vec<usize> = Vec::new();
-            for (i, s) in selectors.iter().enumerate() {
-                match HasKey::of_subject(s) {
-                    HasKey::Id(k) => by_key.entry((0, k)).or_default().push(i),
-                    HasKey::Class(k) => by_key.entry((1, k)).or_default().push(i),
-                    HasKey::Tag(k) => by_key.entry((2, k)).or_default().push(i),
-                    HasKey::Any => any_key.push(i),
-                }
-            }
-            let lower = |s: &str| -> Box<str> { s.to_ascii_lowercase().into() };
-            let matches_changed = |e: &ElementData, n: NodeId| {
-                if any_key.iter().any(|&i| mctx.matches(&selectors[i], n)) {
-                    return true;
-                }
-                if by_key.is_empty() {
-                    return false;
-                }
-                let test = |key: (u8, Box<str>)| {
-                    by_key
-                        .get(&key)
-                        .is_some_and(|v| v.iter().any(|&i| mctx.matches(&selectors[i], n)))
-                };
-                if let Some(id) = e.attribute_ns(None, "id")
-                    && test((0, lower(id)))
-                {
-                    return true;
-                }
-                if let Some(class) = e.attribute_ns(None, "class")
-                    && class.split_ascii_whitespace().any(|c| test((1, lower(c))))
-                {
-                    return true;
-                }
-                test((2, lower(&e.local_name)))
-            };
+            // The selectors in a rule map of their own: each element is
+            // matched against those of its buckets that its ancestors may
+            // match (the ancestor filter), as in a full restyle.
+            let changed_map = RuleMap::of_selectors(selectors, quirks);
+            let mut changed_matches = changed_map.matching_elements(&mctx, document, quirks);
             let before = roots.len() + soft.len();
             // The elements (or pseudo-elements) animated with keyframes
             // that changed.
@@ -2798,9 +3124,19 @@ impl Stylist {
                     })
                 })
             };
+            changed_matches.sort_unstable_by_key(|n| (n.index(), n.generation()));
+            let matches_changed = |n: NodeId| {
+                changed_matches
+                    .binary_search_by_key(&(n.index(), n.generation()), |m| {
+                        (m.index(), m.generation())
+                    })
+                    .is_ok()
+            };
             for n in dom.descendants(document) {
-                let Some(e) = dom.element(n) else { continue };
-                if matches_changed(e, n)
+                if dom.element(n).is_none() {
+                    continue;
+                }
+                if matches_changed(n)
                     || !changed.keyframes.is_empty() && animated_with_changed_keyframes(n)
                 {
                     // A rule applies to its subject only: the descendants
@@ -2826,14 +3162,37 @@ impl Stylist {
             // (or later siblings) changed: restyled where a compound's
             // match changed.
             let has = &data.features.has;
-            let mut candidates = Vec::new();
             // Candidates with their distance above the nearest change
             // (compounds that only look a few levels down skip the farther
-            // ones). Ancestors already walked at that distance or closer
-            // (with their ancestors and previous siblings) end the walk.
-            let mut walked: crate::fxhash::FxHashMap<NodeId, usize> = Default::default();
+            // ones) and what the changes below them touched (compounds
+            // reading none of the features that changed skip them).
+            let mut candidates: crate::fxhash::FxHashMap<NodeId, (usize, usize)> =
+                Default::default();
+            let mut touches = Touches::default();
+            // The tokens of the elements changed are comparable with those
+            // recorded (see `HasTouch`).
+            let tokens_comparable = previous.sig_stamp == inv.stamp && inv.stamp != 0;
+            let add = |candidates: &mut crate::fxhash::FxHashMap<NodeId, (usize, usize)>,
+                       touches: &mut Touches,
+                       a: NodeId,
+                       distance: usize,
+                       t: usize| {
+                match candidates.get_mut(&a) {
+                    Some(c) => {
+                        c.0 = c.0.min(distance);
+                        c.1 = touches.merge(c.1, t);
+                    }
+                    None => {
+                        candidates.insert(a, (distance, t));
+                    }
+                }
+            };
+            // Ancestors already walked at that distance or closer, for
+            // changes touching no more (with their ancestors and previous
+            // siblings), end the walk.
+            let mut walked: crate::fxhash::FxHashMap<NodeId, (usize, usize)> = Default::default();
             // (Sibling subtrees already added for `inner_siblings`.)
-            let mut inner_walked: crate::fxhash::FxHashSet<NodeId> = Default::default();
+            let mut inner_walked: crate::fxhash::FxHashSet<(NodeId, usize)> = Default::default();
             for &(_, change) in changes {
                 let (DomChange::Data(n)
                 | DomChange::Inserted(n)
@@ -2842,6 +3201,24 @@ impl Stylist {
                 if !in_document(n) {
                     continue;
                 }
+                // (The document's `:has()` arguments do not see inside
+                // shadow trees.)
+                if dom.has_shadow_roots() && dom.containing_shadow_root(n).is_some() {
+                    continue;
+                }
+                // What it touched: attributes of an element (the features
+                // whose tokens changed), or anything.
+                let t = match change {
+                    DomChange::Data(n) if tokens_comparable => {
+                        match (dom.element(n), previous.tokens_of(n)) {
+                            (Some(e), Some(old)) => touches.id(HasTouch::Keys(
+                                crate::invalidation::changed_feature_keys(old, &inv.tokens(e)),
+                            )),
+                            _ => 0,
+                        }
+                    }
+                    _ => 0,
+                };
                 // The compounds inside an inserted subtree (built before
                 // it was inserted, they were not matched), and inside the
                 // subtree of an element whose attributes changed when
@@ -2852,7 +3229,7 @@ impl Stylist {
                 {
                     for d in dom.descendants(n).skip(1) {
                         if dom.element(d).is_some_and(|e| has.may_match(e)) {
-                            candidates.push((d, 0));
+                            add(&mut candidates, &mut touches, d, 0, t);
                         }
                     }
                 }
@@ -2874,12 +3251,12 @@ impl Stylist {
                     };
                     while let Some(s) = first {
                         first = dom.next_sibling(s);
-                        if dom.element(s).is_none() || !inner_walked.insert(s) {
+                        if dom.element(s).is_none() || !inner_walked.insert((s, t)) {
                             continue;
                         }
                         for d in dom.descendants(s) {
                             if dom.element(d).is_some_and(|e| has.may_match(e)) {
-                                candidates.push((d, 0));
+                                add(&mut candidates, &mut touches, d, 0, t);
                             }
                         }
                     }
@@ -2893,7 +3270,7 @@ impl Stylist {
                 {
                     for c in dom.children(p) {
                         if dom.element(c).is_some_and(|e| has.may_match(e)) {
-                            candidates.push((c, 0));
+                            add(&mut candidates, &mut touches, c, 0, t);
                         }
                     }
                 }
@@ -2904,18 +3281,24 @@ impl Stylist {
                 };
                 let mut distance = 0;
                 while let Some(a) = at {
-                    if walked.get(&a).is_some_and(|&d| d <= distance) {
-                        break;
+                    match walked.get(&a).copied() {
+                        Some((d, w)) if d <= distance && touches.covers(w, t) => break,
+                        Some((d, w)) => {
+                            let m = touches.merge(w, t);
+                            walked.insert(a, (d.min(distance), m));
+                        }
+                        None => {
+                            walked.insert(a, (distance, t));
+                        }
                     }
-                    walked.insert(a, distance);
                     if dom.element(a).is_some_and(|e| has.may_match(e)) {
-                        candidates.push((a, distance));
+                        add(&mut candidates, &mut touches, a, distance, t);
                     }
                     if has.siblings {
                         let mut prev = dom.previous_sibling(a);
                         while let Some(p) = prev {
                             if dom.element(p).is_some_and(|e| has.may_match(e)) {
-                                candidates.push((p, distance));
+                                add(&mut candidates, &mut touches, p, distance, t);
                             }
                             prev = dom.previous_sibling(p);
                         }
@@ -2924,12 +3307,14 @@ impl Stylist {
                     distance += 1;
                 }
             }
-            // Nearest distance first, so each candidate is checked once at
-            // its smallest distance.
-            candidates.sort_by_key(|&(_, d)| d);
+            // (In a stable order.)
+            let mut candidates: Vec<(NodeId, (usize, usize))> = candidates.into_iter().collect();
+            candidates.sort_unstable_by_key(|&(a, (d, _))| (d, a.index()));
             span.arg("walked", walked.len())
-                .arg("candidates", candidates.len());
+                .arg("candidates", candidates.len())
+                .arg("touches", touches.list.len());
             let mut checked = crate::fxhash::FxHashSet::default();
+            let mut compounds = Vec::new();
             let mut has_changed: Vec<NodeId> = Vec::new();
             let updated = Arc::make_mut(&mut has_matches);
             let mut evaluated = 0u64;
@@ -2937,19 +3322,21 @@ impl Stylist {
             let mut per_compound: Option<Vec<(u64, u64)>> = span
                 .is_recording()
                 .then(|| vec![(0, 0); has.compounds.len()]);
-            for (a, distance) in candidates {
+            for (a, (distance, t)) in candidates {
                 if !checked.insert(a) {
                     continue;
                 }
                 let Some(e) = dom.element(a) else { continue };
+                let touch = &touches.list[t];
                 let mut changed = false;
                 let mut changed_referenced = false;
                 // What the referenced compounds that changed restyle
                 // (`None`: unknown).
                 let mut reach: Option<Invalidation> = Some(Invalidation::default());
-                for i in has.candidates(e) {
+                has.candidates_into(e, &mut compounds);
+                for &i in &compounds {
                     let sel = &has.compounds[i].1;
-                    if has.reach[i].is_some_and(|r| r < distance) {
+                    if has.reach[i].is_some_and(|r| r < distance) || !touch.reaches(&has.reads[i]) {
                         continue;
                     }
                     evaluated += 1;
@@ -3377,17 +3764,11 @@ impl Stylist {
         let shadow_span = trace::span(Category::Style, "Shadow tree rule maps");
         let shadow = self.shadow_cascades(dom, document, &media, quirks);
         drop(shadow_span);
-        let mut features = data.features.clone();
+        let mut features = FeatureFlags::of(&data.features);
         // With other rule maps, what the old ones read counts too (what
         // the elements matched before).
         if let Some((old, _)) = &rule_changes {
-            let o = &old.features;
-            features.siblings |= o.siblings;
-            features.sibling_combinators |= o.sibling_combinators;
-            features.nth_of |= o.nth_of;
-            features.empty |= o.empty;
-            features.dir |= o.dir;
-            features.validity |= o.validity;
+            features.union(FeatureFlags::of(&old.features));
         }
         let mut has_hosts = std::collections::HashSet::new();
         for (r, d) in shadow.iter() {
@@ -3396,19 +3777,16 @@ impl Stylist {
             {
                 has_hosts.insert(h);
             }
-            features.siblings |= d.features.siblings;
-            features.sibling_combinators |= d.features.sibling_combinators;
-            features.nth_of |= d.features.nth_of;
-            features.empty |= d.features.empty;
-            features.dir |= d.features.dir;
-            features.validity |= d.features.validity;
+            features.union(FeatureFlags::of(&d.features));
         }
+        let merged = self.merged_features(&data, &shadow);
         Some(IncrementalEnv {
             rule_changes,
             root,
             quirks,
             data,
             shadow,
+            merged,
             features,
             has_hosts,
         })
@@ -3434,8 +3812,10 @@ impl Stylist {
             quirks,
             data,
             shadow,
+            merged,
             ..
         } = env;
+        let inv = merged.as_ref().map_or(&data.features.inv, |m| &m.inv);
         if dom.has_shadow_roots() {
             // A subtree of a shadow tree with slots of that tree: elements
             // assigned to them are outside the subtree in the DOM, and must
@@ -3548,6 +3928,7 @@ impl Stylist {
             stylist: self,
             shadow: &shadow,
             data: &data,
+            inv,
             mctx: &mctx,
             device,
             filter: AncestorFilter::new(),
@@ -3563,9 +3944,7 @@ impl Stylist {
             // (With other rule maps too: the elements that match changed
             // rules now are restyled whole, those that matched them before
             // and no longer do had DOM changes that invalidate them.)
-            reuse_matched: !dom.has_shadow_roots()
-                && shadow.is_empty()
-                && previous.cascade.is_some(),
+            reuse_matched: previous.cascade.is_some(),
             custom_readers: Default::default(),
         };
         let remove_subtree = |out: &mut ComputedStyles, r: NodeId| {
@@ -3680,14 +4059,20 @@ impl Stylist {
         out.distinct_styles = out.distinct_styles.max(resolver.share.len());
         // New rule maps: the tokens of the elements not restyled were
         // computed with other features.
-        let inv = &data.features.inv;
         if out.sig_stamp != inv.stamp {
-            for n in dom.descendants(root) {
+            let mut retoken = |n: NodeId| {
                 if let Some(e) = dom.element(n)
                     && out.element_styles(n).is_some()
                 {
                     out.set_tokens(n, inv.tokens(e));
                 }
+            };
+            if dom.has_shadow_roots() {
+                dom.shadow_including_descendants(root)
+                    .into_iter()
+                    .for_each(&mut retoken);
+            } else {
+                dom.descendants(root).for_each(&mut retoken);
             }
             out.sig_stamp = inv.stamp;
         }
@@ -3740,6 +4125,39 @@ struct Prune<'a> {
     above: &'a crate::fxhash::FxHashSet<NodeId>,
 }
 
+/// The flags of [`SelectorFeatures`] (of several rule maps together).
+#[derive(Debug, Default, Clone, Copy)]
+struct FeatureFlags {
+    siblings: bool,
+    sibling_combinators: bool,
+    nth_of: bool,
+    empty: bool,
+    dir: bool,
+    validity: bool,
+}
+
+impl FeatureFlags {
+    fn of(f: &SelectorFeatures) -> FeatureFlags {
+        FeatureFlags {
+            siblings: f.siblings,
+            sibling_combinators: f.sibling_combinators,
+            nth_of: f.nth_of,
+            empty: f.empty,
+            dir: f.dir,
+            validity: f.validity,
+        }
+    }
+
+    fn union(&mut self, o: FeatureFlags) {
+        self.siblings |= o.siblings;
+        self.sibling_combinators |= o.sibling_combinators;
+        self.nth_of |= o.nth_of;
+        self.empty |= o.empty;
+        self.dir |= o.dir;
+        self.validity |= o.validity;
+    }
+}
+
 /// What [`Stylist::incremental_env`] found.
 struct IncrementalEnv {
     /// The rule maps of `previous` and the selectors of the rules that
@@ -3749,9 +4167,12 @@ struct IncrementalEnv {
     quirks: bool,
     data: Arc<CascadeData>,
     shadow: Arc<ShadowCascades>,
+    /// The invalidation features of `data` and `shadow` together (`None`
+    /// without shadow trees).
+    merged: Option<Arc<MergedFeatures>>,
     /// The document's and the shadow trees' selector features together
-    /// (`has` is the document's; see `has_hosts`).
-    features: SelectorFeatures,
+    /// (`:has()`: see `has_hosts`).
+    features: FeatureFlags,
     /// Hosts whose shadow tree has `:has()` rules: any change inside them
     /// (shadow tree or light DOM) restyles the whole host.
     has_hosts: std::collections::HashSet<NodeId>,
@@ -3760,7 +4181,8 @@ struct IncrementalEnv {
 /// Applies invalidation `i` of a change of element `n` (see
 /// [`crate::invalidation`]): the elements it reaches are restyled alone
 /// (pushed to `alone`), or with their subtrees (`roots`) where it says
-/// so. Not with shadow trees.
+/// so (in the element's own tree; shadow tree references reach its
+/// flat-tree subtree).
 fn invalidate(
     dom: &Dom,
     previous: &ComputedStyles,
@@ -3769,6 +4191,15 @@ fn invalidate(
     roots: &mut Vec<NodeId>,
     alone: &mut Vec<NodeId>,
 ) {
+    // Shadow tree references (see `crate::invalidation::SHADOW_SELF`).
+    if i.shadow & crate::invalidation::SHADOW_SELF != 0 {
+        alone.push(n);
+    }
+    if i.shadow & crate::invalidation::SHADOW_CONTEXT != 0
+        || (i.shadow & crate::invalidation::SHADOW_HOST != 0 && dom.shadow_root(n).is_some())
+    {
+        roots.push(n);
+    }
     if i.descendants.whole {
         roots.push(n);
     } else {
@@ -3779,15 +4210,19 @@ fn invalidate(
             invalidate_children(dom, previous, n, &i.children, roots, alone);
         }
     }
+    // (Siblings under a shadow root too.)
+    let parent = dom
+        .parent(n)
+        .filter(|&p| dom.element(p).is_some() || dom.is_shadow_root(p));
     if i.nth_of {
         // The positions its siblings count may change.
-        if let Some(p) = dom.parent_element(n) {
+        if let Some(p) = parent {
             roots.extend(dom.element_children(p));
         }
         return;
     }
     if let Some(nth) = &i.nth
-        && let Some(p) = dom.parent_element(n)
+        && let Some(p) = parent
     {
         // The positions the siblings that may match the `:nth-*(of S)`
         // compound count may change.
@@ -4033,6 +4468,8 @@ struct MatchedBlocks {
 struct Resolver<'a, 'd> {
     stylist: &'a mut Stylist,
     data: &'a CascadeData,
+    /// The features the elements' tokens are computed with.
+    inv: &'a InvalidationMap,
     /// Rule maps of the shadow trees, by shadow root.
     shadow: &'a ShadowCascades,
     mctx: &'a MatchingContext<'d>,
@@ -4152,7 +4589,7 @@ impl<'a> Resolver<'a, '_> {
             out.set_matched(root, m);
         }
         if let Some(e) = dom.element(root) {
-            out.set_tokens(root, self.data.features.inv.tokens(e));
+            out.set_tokens(root, self.inv.tokens(e));
         }
         while let Some((frame, kids)) = stack.last_mut() {
             let Some(child) = kids.next(dom) else {
@@ -4203,7 +4640,7 @@ impl<'a> Resolver<'a, '_> {
                 out.set_matched(child, m);
             }
             if let Some(e) = dom.element(child) {
-                out.set_tokens(child, self.data.features.inv.tokens(e));
+                out.set_tokens(child, self.inv.tokens(e));
             }
         }
     }
@@ -4270,7 +4707,7 @@ impl<'a> Resolver<'a, '_> {
             remove_subtree(out, start);
             Visit::Whole
         };
-        let inv = &self.data.features.inv;
+        let inv = self.inv;
         // Whether an element with these styles has its children styled.
         let descends = |element: NodeId, style: &ComputedValues| {
             style.display != Display::None
