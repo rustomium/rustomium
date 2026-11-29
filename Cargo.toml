@@ -163,7 +163,7 @@ landlock = "0.4.8"
 seccompiler = "0.5.0"
 
 # Internal
-rustomium-base = { path = "crates/base", version = "0.1.0-alpha.8" }
+rustomium-base = { path = "crates/base", version = "0.1.0-alpha.9" }
 rustomium-alloc = { path = "crates/alloc", version = "0.0.0" }
 rustomium-ipc = { path = "crates/ipc", version = "0.0.0" }
 rustomium-sandbox = { path = "crates/sandbox", version = "0.0.0" }

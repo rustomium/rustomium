@@ -5,6 +5,8 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.9] - 2026-11-29
+
 ### Added
 
 - **WebRTC data channels** (`docs/design-webrtc.md`, D-29): `RTCPeerConnection`
