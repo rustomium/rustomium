@@ -439,14 +439,6 @@ impl ViewHost for RendererView {
         self.engine.borrow_mut().metrics(dom, document, node)
     }
 
-    fn frames_changed(&self, frames: Vec<(NodeId, NodeId)>) {
-        let mut engine = self.engine.borrow_mut();
-        if engine.frame_docs != frames {
-            engine.frame_docs = frames;
-            engine.invalidate_layout();
-        }
-    }
-
     fn intersections(
         &self,
         dom: &Dom,

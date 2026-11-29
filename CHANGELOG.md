@@ -75,11 +75,11 @@ libraries have their own changelogs and versions.
   `--screenshot` waiting for the page to go quiet until its 5 s limit; the renderer marks
   such frames (`FrameReady::endless_animation`). Wikipedia and GitHub screenshots finish
   about 3.5 s sooner.
-- **MotionMark runs further**: `new frame.contentWindow.Image()` (images created from a
+- **MotionMark runs through**: `new frame.contentWindow.Image()` (images created from a
   frame's window and not inserted anywhere) never loaded, which stalled the Leaves test;
-  a frame's own scripts and `load` handlers measured nothing (empty computed style, zero
-  rectangles) until the page had rendered the new frame document, which broke the
-  canvas stages' sizes; and `getComputedStyle()` refused elements of other windows.
+  `SVGTransform`, `SVGTransformList` and the `transform`, `gradientTransform` and
+  `patternTransform` lists were missing (the Suits test); and `getComputedStyle()` refused elements of other windows (the frame queries above now
+  also cover a frame's initial document).
 - `RUSTOMIUM_TRACE` also records headless `--screenshot` runs (the trace is written
   before the renderers shut down).
 - Script fetches that `requestAnimationFrame` callbacks start (module loaders) go out

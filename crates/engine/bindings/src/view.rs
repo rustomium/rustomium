@@ -447,12 +447,6 @@ pub trait ViewHost: std::fmt::Debug {
     fn frame_size(&self, _dom: &Dom, _document: NodeId, _frame: NodeId) -> Option<(f64, f64)> {
         None
     }
-    /// The page's in-process nested browsing contexts changed (a frame
-    /// was created or got a new document): `(frame element, document)`
-    /// of each. Style and layout queries made before the next rendering
-    /// (a frame's own scripts, its `load` handlers) then find the new
-    /// document.
-    fn frames_changed(&self, _frames: Vec<(NodeId, NodeId)>) {}
     /// Registers a font loaded by a script (`FontFace`): WOFF, WOFF2 or
     /// OpenType `data` for `family`, with its CSS descriptors.
     fn register_font(
