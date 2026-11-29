@@ -251,16 +251,30 @@ fn recursion_depth() {
 }
 
 #[test]
-fn generators_and_async_stay_interpreted() {
+fn generators_and_async_functions_are_compiled() {
+    // Compiled code leaves at every suspension and resumes after it; a
+    // call still creates the generator / promise.
     let (r, stats) = check(
-        "function* gen(n) { for (var i = 0; i < n; i++) yield i; } \
-         var s = 0; for (var v of gen(100)) s += v; \
-         async function af(x) { return x; } af(1); \
-         s",
+        "function* gen(n) { for (var i = 0; i < n; i++) { var x = yield i; if (x) i += x; } return 'end'; }
+         var s = 0; for (var v of gen(100)) s += v;
+         var g = gen(10), log = []; log.push(g.next().value, g.next(3).value, g.next().value);
+         log.push(g.return(7).value, g.next().done);
+         var fins = 0; function* inner() { try { yield 1; yield 2; } finally { fins++; } }
+         function* outer() { var r = yield* inner(); yield 3; }
+         for (var k = 0; k < 30; k++) { var t = 0; for (var v of outer()) t += v; } log.push(t);
+         var it = outer(); it.next(); log.push(it.return(9).value);
+         function* thrower() { try { yield 1; } catch (e) { yield 'caught ' + e; } }
+         var th = thrower(); th.next(); log.push(th.throw('x').value);
+         var order = [];
+         async function af(x) { order.push('a' + x); var y = await x; order.push('b' + y); return y * 2; }
+         var ps = []; for (var j = 0; j < 20; j++) ps.push(af(j)); order.push('sync');
+         async function* ag() { yield 1; yield await 2; }
+         var agi = ag(); agi.next().then(function (r) { order.push('ag' + r.value); });
+         Promise.all(ps).then(function (v) { order.push('sum' + v.reduce(function (a, b) { return a + b; })); });
+         [s, log.join('/'), fins, typeof af(1).then, order.length].join()",
     );
-    assert_eq!(r, "4950");
-    // The script body and the loop compiled; the generator did not.
-    assert!(stats.functions >= 1);
+    assert_eq!(r, "string 4950,0/4/5/7/true/6/9/caught x,31,function,22");
+    assert!(stats.functions >= 3);
 }
 
 #[test]
@@ -1112,5 +1126,63 @@ fn typed_array_detach_and_resize_during_compiled_loop() {
          out.push(sum(fixed, 8), sum(trk, 8), fixed.length, trk.length); fill(fixed, 8); fill(trk, 8); \
          rb.resize(64); out.push(sum(fixed, 8), sum(trk, 16)); \
          out.join()",
+    );
+}
+
+#[test]
+fn dynamic_scope_code_is_compiled() {
+    // Names resolved at run time (sloppy direct eval, `with`) go through
+    // the VM from compiled code; the results match the interpreter.
+    let r = check_compiled(
+        "var out = [];
+         function viaEval(n) {
+             eval('var k = 10;');
+             var s = 0;
+             for (var i = 0; i < n; i++) { s += k + i; if (i == 5) eval('k = 20'); }
+             return s;
+         }
+         out.push(viaEval(10));
+         var made = eval('(function made(m) { var t = 0; for (var i = 0; i < m.length; i++) t += Math.abs(m[i]); return t; })');
+         out.push(made([1, -2, 3]));
+         function viaWith(o, n) {
+             var s = 0;
+             with (o) { for (var i = 0; i < n; i++) { s += x; x = x + 1; } }
+             return s;
+         }
+         var o = { x: 1 };
+         out.push(viaWith(o, 4), o.x);
+         var p = new Proxy({ y: 2 }, { has: function (t, k) { return k === 'y'; } });
+         function viaProxy(n) { var s = 0; with (p) { for (var i = 0; i < n; i++) s += y; } return s; }
+         out.push(viaProxy(3));
+         out.join()",
+    );
+    assert_eq!(r, "string 185,6,10,5,6");
+}
+
+#[test]
+fn call_and_apply_push_frames_directly() {
+    // `f.call` / `f.apply` from bytecode push f's frame themselves when
+    // that is unobservable; anything else takes the built-ins.
+    let r = check_compiled(
+        "var out = [];
+         function f(a, b) { 'use strict'; return (this === undefined ? 'u' : typeof this) + (a + b) + arguments.length; }
+         function viaArgs() { return f.apply(null, arguments); }
+         function sloppy() { return typeof this; }
+         var holes = [1, , 3];
+         var proxied = new Proxy([5, 6], {});
+         var s = '';
+         for (var i = 0; i < 20; i++) {
+             s = f.call(undefined, i, 1) + f.call() + f.apply(undefined, [i, 2]) + f.apply({}, null)
+                 + viaArgs(i, 3, 4) + f.apply(1, holes) + f.apply(null, proxied) + f.apply(null, { length: 2, 0: 7, 1: 8 })
+                 + sloppy.call(5) + sloppy.apply(null) + Math.max.apply(null, [i, 3]);
+         }
+         out.push(s);
+         try { f.apply(null, 5); } catch (e) { out.push(e instanceof TypeError); }
+         try { (class K {}).call(); } catch (e) { out.push(e instanceof TypeError); }
+         out.join()",
+    );
+    assert_eq!(
+        r,
+        "string u202uNaN0u212objectNaN0object223numberNaN3object112object152objectobject19,true,true"
     );
 }

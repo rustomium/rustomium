@@ -524,6 +524,9 @@ impl Vm {
                 tick -= 1;
                 if tick == 0 {
                     self.frames[fi].pc = pc;
+                    if crate::vm::interp_profile::on() {
+                        crate::vm::interp_profile::add(&code, quantum);
+                    }
                     match self.safepoint(roots_mark, quantum) {
                         Ok(q) => {
                             quantum = q;
@@ -1804,6 +1807,24 @@ impl Vm {
             )?;
             return Ok(true);
         }
+        if let Value::Object(o) = self.stack[rb + callee as usize]
+            && let ObjectKind::Native(n) = &self.obj(o).kind
+        {
+            let (f, realm, special) = (n.f, n.realm, n.special);
+            if special != crate::object::NativeSpecial::None
+                && self.call_special(rb, special, this, args, argc)?
+            {
+                return Ok(true);
+            }
+            // The callee, `this` and the arguments stay in this frame's
+            // registers (rooted) while the built-in runs.
+            let t = self.stack[rb + this as usize].clone();
+            let a = self.regs_to_vec(rb + args as usize, argc as usize);
+            let r = self.call_native_rooted(o, f, realm, t, &a);
+            self.give_arg_vec(a);
+            self.acc = r?;
+            return Ok(false);
+        }
         let c = self.stack[rb + callee as usize].clone();
         if !self.is_callable(&c) {
             return Err(self.not_callable_error(false));
@@ -1814,6 +1835,121 @@ impl Vm {
         self.give_arg_vec(a);
         self.acc = r?;
         Ok(false)
+    }
+
+    /// `Function.prototype.call` / `apply` called by `Call` with a
+    /// bytecode function as their `this`: pushes the target's frame
+    /// directly (true), as the built-in would call it, instead of running
+    /// it in a nested activation. Returns false (nothing done) when the
+    /// built-in must run: another target, or an `apply` argument list that
+    /// is not a dense Array or arguments object (reading it could run
+    /// code).
+    fn call_special(
+        &mut self,
+        rb: usize,
+        special: crate::object::NativeSpecial,
+        this: u32,
+        args: u32,
+        argc: u32,
+    ) -> JsResult<bool> {
+        use crate::object::NativeSpecial;
+        let Value::Object(target) = self.stack[rb + this as usize] else {
+            return Ok(false);
+        };
+        let ObjectKind::Function(fd) = &self.obj(target).kind else {
+            return Ok(false);
+        };
+        if !runs_inline(&fd.code)
+            || matches!(
+                fd.code.kind,
+                CodeKind::ClassConstructor | CodeKind::DerivedConstructor
+            )
+        {
+            return Ok(false);
+        }
+        let start = rb + args as usize;
+        let argc = argc as usize;
+        let new_this = if argc > 0 {
+            self.stack[start].clone()
+        } else {
+            Value::Undefined
+        };
+        match special {
+            NativeSpecial::FunctionCall => {
+                let (from, n) = if argc > 0 {
+                    (start + 1, argc - 1)
+                } else {
+                    (start, 0)
+                };
+                self.push_function_frame(
+                    target,
+                    new_this,
+                    ArgSrc::Stack(from, n),
+                    Value::Undefined,
+                    false,
+                )?;
+                Ok(true)
+            }
+            NativeSpecial::FunctionApply => {
+                let list = if argc > 1 {
+                    self.stack[start + 1].clone()
+                } else {
+                    Value::Undefined
+                };
+                let mut vals = self.take_values(0);
+                match list {
+                    Value::Undefined | Value::Null => {}
+                    Value::Object(l) => {
+                        let Some(len) = self.unobservable_length(l) else {
+                            self.recycle_values(vals);
+                            return Ok(false);
+                        };
+                        if !self.dense_values_into(l, len, &mut vals) {
+                            self.recycle_values(vals);
+                            return Ok(false);
+                        }
+                    }
+                    _ => {
+                        self.recycle_values(vals);
+                        return Ok(false);
+                    }
+                }
+                let r = self.push_function_frame(
+                    target,
+                    new_this,
+                    ArgSrc::Slice(&vals),
+                    Value::Undefined,
+                    false,
+                );
+                self.recycle_values(vals);
+                r?;
+                Ok(true)
+            }
+            NativeSpecial::None => Ok(false),
+        }
+    }
+
+    /// The `length` of an Array, or of an arguments object whose `length`
+    /// is still the data property it was created with, if reading it runs
+    /// no code.
+    fn unobservable_length(&self, o: ObjRef) -> Option<usize> {
+        let ob = self.obj(o);
+        match &ob.kind {
+            ObjectKind::Array { length, .. } => Some(*length as usize),
+            ObjectKind::Arguments(a) => {
+                let mapped = usize::from(a.is_some());
+                if ob.props.shape().is_none() || ob.props.shape() != self.arguments_shapes[mapped] {
+                    return None;
+                }
+                match ob.props.slot_value(0) {
+                    Some(Value::Number(n)) if *n >= 0.0 && n.fract() == 0.0 && *n < 1e9 => {
+                        Some(*n as usize)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     /// The TypeError of a call (`construct`: a `new`) at the active

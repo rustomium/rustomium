@@ -69,6 +69,23 @@ pub struct NativeData {
     /// Captured values (closures created by the engine, e.g. promise
     /// resolving functions).
     pub slots: Vec<Value>,
+    /// A built-in the interpreter's `Call` runs itself (see
+    /// [`NativeSpecial`]).
+    pub special: NativeSpecial,
+}
+
+/// Built-ins whose effect the interpreter's `Call` performs directly when
+/// that is unobservable, instead of calling the native function (which
+/// would run the target in a nested interpreter activation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NativeSpecial {
+    /// An ordinary built-in.
+    #[default]
+    None,
+    /// `Function.prototype.call`.
+    FunctionCall,
+    /// `Function.prototype.apply`.
+    FunctionApply,
 }
 
 /// A bound function exotic object.

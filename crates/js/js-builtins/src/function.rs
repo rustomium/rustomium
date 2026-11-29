@@ -1,7 +1,7 @@
 //! Function constructor and prototype ([§20.2](https://tc39.es/ecma262/#sec-function-objects)).
 
 use oxide_js_vm::eval::DynamicFunctionKind;
-use oxide_js_vm::object::BoundData;
+use oxide_js_vm::object::{BoundData, NativeSpecial};
 use oxide_js_vm::shape::attrs;
 use oxide_js_vm::{CallCtx, JsObject, JsResult, ObjectKind, PropertyKey, Value, Vm};
 
@@ -22,7 +22,7 @@ pub(crate) fn init(vm: &mut Vm) {
     define_global(vm, "Function", Value::Object(ctor));
     vm.intrinsics_mut().function = ctor;
 
-    vm.define_method(proto, "apply", 2, |vm, c| {
+    let apply = vm.define_method(proto, "apply", 2, |vm, c| {
         if !vm.is_callable(&c.this) {
             return Err(vm.type_error("Function.prototype.apply called on non-function"));
         }
@@ -36,8 +36,9 @@ pub(crate) fn init(vm: &mut Vm) {
         vm.recycle_values(args);
         r
     });
+    vm.set_native_special(apply, NativeSpecial::FunctionApply);
     vm.define_method(proto, "bind", 1, bind);
-    vm.define_method(proto, "call", 1, |vm, c| {
+    let call = vm.define_method(proto, "call", 1, |vm, c| {
         if !vm.is_callable(&c.this) {
             return Err(vm.type_error("Function.prototype.call called on non-function"));
         }
@@ -48,6 +49,7 @@ pub(crate) fn init(vm: &mut Vm) {
         vm.recycle_values(args);
         r
     });
+    vm.set_native_special(call, NativeSpecial::FunctionCall);
     vm.define_method(proto, "toString", 0, to_string);
     let hi = PropertyKey::Symbol(vm.symbols.has_instance.clone());
     let f = vm.new_native(

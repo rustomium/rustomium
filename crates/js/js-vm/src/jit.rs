@@ -669,7 +669,10 @@ impl Vm {
     }
 
     fn jit_compile(&mut self, backend: &Rc<dyn JitBackend>, code: &CodeBlock) -> Option<u32> {
-        let ok = !code.is_async && !code.is_generator && code.insns.len() <= MAX_INSNS;
+        // Generator and async code is compiled too: compiled code leaves
+        // at every suspension (see `JitBackend`), and a call of such a
+        // function never runs its frame directly (`jit_push_compiled`).
+        let ok = code.insns.len() <= MAX_INSNS;
         let traced = crate::trace::active().map(|h| (h, std::time::Instant::now()));
         let compiled = ok.then(|| backend.compile(code)).flatten();
         if let Some((h, start)) = traced {

@@ -40,7 +40,7 @@ impl Vm {
             Ok(Flow::Next) => self.frames[fi].pc as i64,
             Ok(Flow::Call) => self.jit_callee(),
             Ok(Flow::Yield(..) | Flow::Await(_) | Flow::GeneratorStart) => {
-                // Generator and async code is never compiled.
+                // Compiled code leaves at suspensions instead.
                 let e = self.type_error("internal error: suspension in compiled code");
                 self.jit_throw(e)
             }
@@ -257,6 +257,8 @@ impl Vm {
         if state == 0
             || (state >> 32) as u32 != self.jit_running
             || code.lazy.is_some()
+            || code.is_generator
+            || code.is_async
             || matches!(
                 code.kind,
                 CodeKind::ClassConstructor | CodeKind::DerivedConstructor

@@ -158,9 +158,14 @@ impl Source {
 
     /// Whether the code can be compiled at all (see [`dynamic_scope`]).
     pub(crate) fn compilable(&self) -> bool {
+        // Code that resolves names at run time (in a `with` statement or
+        // in the scope of a sloppy direct `eval`) is compiled too: those
+        // instructions go through the VM, the rest of the code (loops,
+        // property accesses, calls) runs compiled. ARES-6 ML builds its
+        // matrix operators with `eval`; left to the interpreter they were
+        // 95% of its interpreted time.
         self.insns.len() < i32::MAX as usize
             && (self.num_regs as usize) < (i32::MAX as usize) / L::SIZE
-            && !self.insns.iter().any(dynamic_scope)
     }
 }
 
@@ -384,24 +389,6 @@ fn light(insn: &Insn) -> bool {
             | Insn::LdaArg(_)
             | Insn::LdaThisArg
             | Insn::ThrowIfHole(_)
-    )
-}
-
-/// Whether `insn` resolves a name at run time (code in a `with` statement
-/// or in the scope of a sloppy direct `eval`). Such code is left to the
-/// interpreter: each of these instructions is a VM call either way, and
-/// compiled code would only add the cost of entering and leaving the VM.
-fn dynamic_scope(insn: &Insn) -> bool {
-    matches!(
-        insn,
-        Insn::LdaName { .. }
-            | Insn::LdaNameOrUndef { .. }
-            | Insn::StaName { .. }
-            | Insn::LdaNameThis { .. }
-            | Insn::ResolveName { .. }
-            | Insn::LdaNameRef { .. }
-            | Insn::StaNameRef { .. }
-            | Insn::PushWith
     )
 }
 
@@ -1310,7 +1297,9 @@ impl Tx<'_, '_> {
             // The caller pops the frame (the interpreter, or `rt` for a
             // direct call).
             Insn::Return => self.exit_return(pc),
-            // Suspensions: generator code is never compiled anyway.
+            // Suspensions (generators, async functions): the interpreter
+            // suspends the frame; a resumed frame re-enters compiled code
+            // after the instruction (a leader).
             Insn::GeneratorStart | Insn::Yield | Insn::YieldRaw | Insn::Await => {
                 self.exit_at(pc);
             }

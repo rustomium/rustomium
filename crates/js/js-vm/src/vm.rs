@@ -1172,6 +1172,7 @@ impl Vm {
                 realm: self.realms.len() as RealmId,
                 is_constructor: false,
                 slots: Vec::new(),
+                special: crate::object::NativeSpecial::None,
             })),
         ));
         let global = self.alloc(JsObject::new(Some(object_prototype), ObjectKind::Ordinary));
@@ -1339,6 +1340,7 @@ impl Vm {
                 realm: self.realm,
                 is_constructor: ctor,
                 slots: Vec::new(),
+                special: crate::object::NativeSpecial::None,
             })),
         ));
         self.define_value(
@@ -1382,6 +1384,14 @@ impl Vm {
         o
     }
 
+    /// Marks built-in `f` as one the interpreter's `Call` may perform
+    /// itself (see [`NativeSpecial`](crate::object::NativeSpecial)).
+    pub fn set_native_special(&mut self, f: ObjRef, special: crate::object::NativeSpecial) {
+        if let ObjectKind::Native(n) = &mut self.obj_mut(f).kind {
+            n.special = special;
+        }
+    }
+
     /// Creates a built-in function with captured slots (no name/length).
     pub fn new_native_closure(&mut self, f: NativeFn, slots: Vec<Value>, length: u32) -> ObjRef {
         let proto = self.intrinsics().function_prototype;
@@ -1392,6 +1402,7 @@ impl Vm {
                 realm: self.realm,
                 is_constructor: false,
                 slots,
+                special: crate::object::NativeSpecial::None,
             })),
         ));
         self.define_value(
@@ -1469,6 +1480,32 @@ impl Vm {
     }
 
     /// Calls a native function with rooting and realm switching.
+    /// [`Vm::call_native`] for a call whose callee, `this` and arguments
+    /// are kept alive by the caller (copies of a frame's registers) and
+    /// whose result the caller stores in a root: nothing to root here.
+    #[inline]
+    pub(crate) fn call_native_rooted(
+        &mut self,
+        callee: ObjRef,
+        f: NativeFn,
+        realm: RealmId,
+        this: Value,
+        args: &[Value],
+    ) -> JsResult<Value> {
+        self.check_stack()?;
+        let saved = self.realm;
+        self.realm = realm;
+        let ctx = CallCtx {
+            this,
+            args,
+            new_target: None,
+            callee,
+        };
+        let r = f(self, &ctx);
+        self.realm = saved;
+        r
+    }
+
     pub(crate) fn call_native(
         &mut self,
         callee: ObjRef,
@@ -1631,6 +1668,68 @@ impl Drop for Vm {
         if self.gc_count > 0 && env_flag("OXJS_GC_STATS") == Some(true) {
             eprintln!("oxjs-gc-stats {}", self.gc_pauses.to_json());
         }
+        interp_profile::dump();
+    }
+}
+
+/// `OXJS_INTERP_PROFILE=1`: which code the interpreter runs. At each
+/// interpreter safepoint the instructions of the quantum just run are
+/// charged to the top frame's code block (a sampling profile at no cost
+/// when off); the blocks with the most are printed to stderr when the VM
+/// is dropped, with their JIT state (code the baseline JIT never compiled
+/// shows up here).
+pub(crate) mod interp_profile {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    use oxide_js_bytecode::code::{CodeBlock, JitInfo};
+
+    thread_local! {
+        static COUNTS: RefCell<HashMap<usize, (String, usize, u64, u64)>> = RefCell::new(HashMap::new());
+    }
+
+    /// Whether the profile is on.
+    pub(crate) fn on() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| super::env_flag("OXJS_INTERP_PROFILE") == Some(true))
+    }
+
+    /// Charges `steps` interpreted instructions to `code`.
+    #[cold]
+    pub(crate) fn add(code: &CodeBlock, steps: u32) {
+        COUNTS.with(|c| {
+            let mut c = c.borrow_mut();
+            let e = c
+                .entry(std::ptr::from_ref(code) as usize)
+                .or_insert_with(|| (code.name.to_rust_string(), code.insns.len(), 0, 0));
+            e.2 += u64::from(steps);
+            e.3 = code.jit.state.get();
+        });
+    }
+
+    pub(super) fn dump() {
+        if !on() {
+            return;
+        }
+        COUNTS.with(|c| {
+            let c = c.borrow();
+            let total: u64 = c.values().map(|e| e.2).sum();
+            let mut v: Vec<_> = c.values().collect();
+            v.sort_by_key(|e| std::cmp::Reverse(e.2));
+            eprintln!("oxjs-interp-profile: {total} interpreted instructions sampled");
+            for (name, insns, steps, state) in v.into_iter().take(40) {
+                let jit = match *state {
+                    0 => "not compiled",
+                    JitInfo::FAILED => "compile failed",
+                    _ => "compiled",
+                };
+                eprintln!(
+                    "oxjs-interp-profile: {:6.2}% {:>6} insns  {jit:<14} {name}",
+                    100.0 * *steps as f64 / total.max(1) as f64,
+                    insns
+                );
+            }
+        });
     }
 }
 

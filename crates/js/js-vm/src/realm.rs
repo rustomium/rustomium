@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use oxide_js_bytecode::hash::FastHashMap;
 use oxide_js_gc::Tracer;
 
 use crate::heap::trace_value;
@@ -13,14 +14,15 @@ macro_rules! intrinsics {
         #[derive(Debug, Clone)]
         pub struct Intrinsics {
             $($(#[$m])* pub $name: ObjRef,)*
-            /// Additional intrinsics registered by the built-ins by name.
-            pub extra: HashMap<&'static str, ObjRef>,
+            /// Additional intrinsics registered by the built-ins by name
+            /// (looked up on hot paths: `instanceof`, `RegExp` exec).
+            pub extra: FastHashMap<&'static str, ObjRef>,
         }
 
         impl Intrinsics {
             /// All intrinsics set to `placeholder` (filled in during realm setup).
             pub fn new(placeholder: ObjRef) -> Intrinsics {
-                Intrinsics { $($name: placeholder,)* extra: HashMap::new() }
+                Intrinsics { $($name: placeholder,)* extra: FastHashMap::default() }
             }
 
             pub(crate) fn trace(&self, t: &mut Tracer) {
@@ -235,7 +237,7 @@ impl Realm {
     /// Drops the contents of a dead realm.
     pub(crate) fn release(&mut self) {
         self.dead = true;
-        self.intrinsics.extra = HashMap::new();
+        self.intrinsics.extra = FastHashMap::default();
         self.global_lex = Default::default();
         self.global_lex_values = Vec::new();
         self.var_names = Default::default();
