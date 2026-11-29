@@ -34,6 +34,7 @@ pub mod matching;
 pub mod media;
 pub mod outline;
 pub mod properties;
+mod rule_map;
 pub mod selectors;
 mod sheet_diff;
 pub mod stylesheet;
@@ -47,6 +48,8 @@ pub mod verify;
 
 #[cfg(test)]
 mod invalidation_tests;
+#[cfg(test)]
+mod sharing_tests;
 #[cfg(test)]
 mod tests;
 

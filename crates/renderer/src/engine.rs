@@ -480,7 +480,11 @@ impl Engine {
                 return (styles, true);
             }
         }
-        (self.resolve_all_styles(dom, document), false)
+        let styles = self.resolve_all_styles(dom, document);
+        if verify_styles() {
+            self.verify_styles("full restyle", dom, document, &styles);
+        }
+        (styles, false)
     }
 
     /// Restyles inside the size containers `changed` (their sizes changed
@@ -566,6 +570,9 @@ impl Engine {
                 },
                 timeline: Some(&timeline),
                 container_sizes: Some(&self.container_sizes),
+                // (Every element matched: the style sharing cache is
+                // checked too.)
+                no_style_sharing: true,
                 ..ResolveOptions::default()
             },
         );

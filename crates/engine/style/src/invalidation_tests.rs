@@ -479,8 +479,24 @@ fn run(seed: u64, cases: usize, rounds: usize) -> (usize, u64, u64) {
             };
             stats.0 += 1;
             stats.1 += crate::stylist::styled_elements() - before;
-            let full = Stylist::new().resolve(&dom, d, &DEVICE);
+            let full = Stylist::new().resolve_unshared(&dom, d, &DEVICE);
             stats.2 += full.styled_elements as u64;
+            // A full resolve with the style sharing cache is exact too.
+            let shared = Stylist::new().resolve(&dom, d, &DEVICE);
+            for n in dom.shadow_including_descendants(d) {
+                if dom.element(n).is_some() && shared.element_styles(n) != full.element_styles(n) {
+                    panic!(
+                        "seed {seed} case {case}: shared full resolve differs at {}
+after:
+{}",
+                        crate::verify::element_label(&dom, n),
+                        log.join(
+                            "
+"
+                        )
+                    );
+                }
+            }
             for n in dom.descendants(d) {
                 if let Some(e) = dom.element(n) {
                     let (a, b) = (incremental.element_styles(n), full.element_styles(n));
@@ -925,8 +941,24 @@ fn run_shadow(seed: u64, cases: usize, rounds: usize) -> (usize, u64, u64) {
             };
             stats.0 += 1;
             stats.1 += crate::stylist::styled_elements() - before;
-            let full = Stylist::new().resolve(&dom, d, &DEVICE);
+            let full = Stylist::new().resolve_unshared(&dom, d, &DEVICE);
             stats.2 += full.styled_elements as u64;
+            // A full resolve with the style sharing cache is exact too.
+            let shared = Stylist::new().resolve(&dom, d, &DEVICE);
+            for n in dom.shadow_including_descendants(d) {
+                if dom.element(n).is_some() && shared.element_styles(n) != full.element_styles(n) {
+                    panic!(
+                        "seed {seed} case {case}: shared full resolve differs at {}
+after:
+{}",
+                        crate::verify::element_label(&dom, n),
+                        log.join(
+                            "
+"
+                        )
+                    );
+                }
+            }
             for n in dom.shadow_including_descendants(d) {
                 let Some(e) = dom.element(n) else { continue };
                 let (a, b) = (incremental.element_styles(n), full.element_styles(n));
@@ -1004,7 +1036,7 @@ fn positions_of_a_references_parent() {
     let inc = stylist
         .resolve_incremental(&dom, d, &DEVICE, ResolveOptions::default(), &styles, since)
         .expect("inc");
-    let full = Stylist::new().resolve(&dom, d, &DEVICE);
+    let full = Stylist::new().resolve_unshared(&dom, d, &DEVICE);
     let span = dom
         .descendants(d)
         .find(|&x| dom.element(x).is_some_and(|e| &*e.local_name == "span"))

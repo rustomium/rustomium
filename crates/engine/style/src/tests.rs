@@ -1772,7 +1772,7 @@ fn check_incremental(html: &str, change: impl FnOnce(&mut Dom, NodeId)) {
     let incremental = stylist
         .resolve_incremental(&dom, d, &DEVICE, ResolveOptions::default(), &before, since)
         .unwrap_or_else(|| panic!("not incremental: {html}"));
-    let full = Stylist::new().resolve(&dom, d, &DEVICE);
+    let full = Stylist::new().resolve_unshared(&dom, d, &DEVICE);
     for n in dom.descendants(d) {
         if let Some(e) = dom.element(n) {
             assert!(
@@ -1798,7 +1798,7 @@ fn styled_by_incremental(html: &str, change: impl FnOnce(&mut Dom, NodeId)) -> u
         .resolve_incremental(&dom, d, &DEVICE, ResolveOptions::default(), &before, since)
         .unwrap_or_else(|| panic!("not incremental: {html}"));
     let styled = crate::stylist::styled_elements() - styled;
-    let full = Stylist::new().resolve(&dom, d, &DEVICE);
+    let full = Stylist::new().resolve_unshared(&dom, d, &DEVICE);
     for n in dom.descendants(d) {
         if let Some(e) = dom.element(n) {
             assert!(
@@ -2783,7 +2783,7 @@ fn changes_under_hidden_subtrees_with_svg_stay_styled() {
     assert!(before.element_styles(t).is_some());
     let since = dom.version();
     dom.set_attribute(t, "class", "on");
-    let full = Stylist::new().resolve(&dom, d, &DEVICE);
+    let full = Stylist::new().resolve_unshared(&dom, d, &DEVICE);
     if let Some(incremental) =
         stylist.resolve_incremental(&dom, d, &DEVICE, ResolveOptions::default(), &before, since)
     {
@@ -3214,7 +3214,7 @@ fn removals_restyle_subtrees_whose_read_positions_changed() {
         styles = stylist
             .resolve_incremental(&dom, d, &DEVICE, ResolveOptions::default(), &styles, since)
             .expect("incremental");
-        let full = Stylist::new().resolve(&dom, d, &DEVICE);
+        let full = Stylist::new().resolve_unshared(&dom, d, &DEVICE);
         for n in dom.descendants(d) {
             assert!(
                 styles.element_styles(n) == full.element_styles(n),
@@ -3499,14 +3499,14 @@ fn has_anchors_inside_inserted_subtrees_are_recorded() {
         .resolve_incremental(&dom, d, &DEVICE, ResolveOptions::default(), &s0, v0)
         .unwrap();
     let v1 = dom.version();
-    let full1 = Stylist::new().resolve(&dom, d, &DEVICE);
+    let full1 = Stylist::new().resolve_unshared(&dom, d, &DEVICE);
     assert!(s1.element_styles(card) == full1.element_styles(card));
     assert!(s1.element_styles(card) != s0.element_styles(m));
     dom.remove_child(inner, img).unwrap();
     let s2 = stylist
         .resolve_incremental(&dom, d, &DEVICE, ResolveOptions::default(), &s1, v1)
         .unwrap();
-    let full = Stylist::new().resolve(&dom, d, &DEVICE);
+    let full = Stylist::new().resolve_unshared(&dom, d, &DEVICE);
     let c = by_id(&dom, d, "card");
     assert!(s2.element_styles(c) == full.element_styles(c));
 }
