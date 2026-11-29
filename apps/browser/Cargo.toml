@@ -72,6 +72,16 @@ media-no-asm = ["media", "rustomium-media/no-asm"]
 # Console attachment and message boxes for the GUI-subsystem executable (src/console.rs).
 windows-sys.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+# Standard handles (src/console.rs) and the native crash handler (src/native_crash.rs).
+libc.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The clipboard on Wayland without XWayland: the wlr/ext data-control protocols
+# (wl-clipboard-rs, MIT OR Apache-2.0; KDE, wlroots compositors). Elsewhere, and
+# where the compositor lacks them, arboard uses X11 (XWayland).
+arboard = { workspace = true, features = ["wayland-data-control"] }
+
 [dev-dependencies]
 # The DevTools protocol tests (tests/devtools.rs) read JSON replies.
 serde_json.workspace = true

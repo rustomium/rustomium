@@ -145,10 +145,19 @@ pub fn probe() -> OsCodecs {
     {
         use rustomium_media_native::{OsCodec, probe_os_decoder};
         let run = || {
-            let ok = |c: OsCodec| match probe_os_decoder(c) {
+            use rustomium_media_native::ProbeStage;
+            // The framework missing altogether is said once, not per codec.
+            let mut missing = false;
+            let mut ok = |c: OsCodec| match probe_os_decoder(c) {
                 Ok(_) => true,
+                Err(e) if e.stage == ProbeStage::LoadLibrary => {
+                    if !std::mem::replace(&mut missing, true) {
+                        eprintln!("rustomium: media: no OS decoders (H.264, HEVC, AAC): {e}");
+                    }
+                    false
+                }
                 Err(e) => {
-                    if e.stage != rustomium_media_native::ProbeStage::Unsupported {
+                    if e.stage != ProbeStage::Unsupported {
                         eprintln!("rustomium: media: no OS {c:?} decoder: {e}");
                     }
                     false

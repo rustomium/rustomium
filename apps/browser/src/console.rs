@@ -6,12 +6,17 @@
 //! files when the output is redirected (these just work), console handles,
 //! or nothing. For command-line modes [`attach_parent_console`] attaches to
 //! the terminal's console so `--version`, `--help`, `--screenshot` and
-//! errors are visible. Elsewhere these functions do nothing.
+//! errors are visible.
+//!
+//! On Linux the handles are inherited; standard error "is missing" when it
+//! is closed or a socket (the session journal when started from
+//! a desktop launcher), so such starts write a log file as on Windows, and
+//! message boxes are zenity or kdialog dialogs when one is installed.
 
 #[cfg(windows)]
 pub(crate) use imp::*;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 mod stub {
     /// Whether standard error goes somewhere (always true outside Windows).
     pub(crate) fn has_stderr() -> bool {
@@ -30,9 +35,86 @@ mod stub {
     pub(crate) fn message_box(_title: &str, _text: &str, _error: bool) {}
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub(crate) use stub::*;
 
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+mod linux {
+    use std::fs::File;
+    use std::os::fd::IntoRawFd;
+    use std::process::{Command, Stdio};
+
+    /// Whether `fd` is open and not a socket. A socket is what desktop
+    /// launchers connect it to (the session journal), where few users look;
+    /// `/dev/null` counts as open, as `NUL` does on Windows.
+    fn usable(fd: libc::c_int) -> bool {
+        // SAFETY: an all-zero `stat` is a valid value to be overwritten.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: fstat writes into `st`; any descriptor number is allowed.
+        if unsafe { libc::fstat(fd, &mut st) } != 0 {
+            return false;
+        }
+        st.st_mode & libc::S_IFMT != libc::S_IFSOCK
+    }
+
+    /// Whether standard error goes to a terminal, file or pipe.
+    pub(crate) fn has_stderr() -> bool {
+        usable(libc::STDERR_FILENO)
+    }
+
+    /// The terminal's handles are inherited; returns whether standard
+    /// error is usable.
+    pub(crate) fn attach_parent_console() -> bool {
+        has_stderr()
+    }
+
+    /// Sends standard output and error (when they are not usable) to
+    /// `file`, for the rest of the process. Child processes inherit it.
+    pub(crate) fn redirect_output(file: File) {
+        let fd = file.into_raw_fd();
+        for which in [libc::STDOUT_FILENO, libc::STDERR_FILENO] {
+            if !usable(which) {
+                // SAFETY: `fd` stays open (leaked above) for the rest of the
+                // process; dup2 replaces the standard descriptor atomically.
+                unsafe { libc::dup2(fd, which) };
+            }
+        }
+    }
+
+    /// Shows a modal dialog through zenity or kdialog when one is installed
+    /// and a display is available (blocks until dismissed); otherwise
+    /// nothing (the text is in the log already).
+    pub(crate) fn message_box(title: &str, text: &str, error: bool) {
+        let display = ["WAYLAND_DISPLAY", "DISPLAY"]
+            .iter()
+            .any(|v| std::env::var_os(v).is_some_and(|d| !d.is_empty()));
+        if !display {
+            return;
+        }
+        let zenity = Command::new("zenity")
+            .arg(if error { "--error" } else { "--info" })
+            .args(["--no-markup", "--title", title, "--text", text])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if zenity.is_ok() {
+            return;
+        }
+        let _ = Command::new("kdialog")
+            .args(["--title", title])
+            .arg(if error { "--error" } else { "--msgbox" })
+            .arg(text)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) use linux::*;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod imp {

@@ -208,6 +208,15 @@ pub(crate) fn run(options: WindowOptions) -> ExitCode {
     }
 }
 
+/// The window icon on Linux (X11 shows it; Wayland uses the desktop
+/// entry's).
+#[cfg(target_os = "linux")]
+fn linux_window_icon() -> Option<winit::window::Icon> {
+    static ICON: &[u8] = include_bytes!("../../../resources/icons/rustomium-64.png");
+    let image = rustomium_gfx::RgbaImage::from_png(ICON).ok()?;
+    winit::window::Icon::from_rgba(image.data, image.width, image.height).ok()
+}
+
 impl App {
     fn create_window(
         &mut self,
@@ -228,6 +237,20 @@ impl App {
             use winit::platform::windows::WindowAttributesExtWindows;
             attributes = attributes
                 .with_undecorated_shadow(self.options.custom_frame && init.devtools_for.is_none());
+        }
+        // The Wayland app id and X11 WM_CLASS name the desktop entry
+        // (rustomium.desktop), whose icon the shell then shows; X11 also
+        // takes the window icon itself (an AppImage run without desktop
+        // integration has no installed icon).
+        #[cfg(target_os = "linux")]
+        {
+            use winit::platform::{
+                wayland::WindowAttributesExtWayland, x11::WindowAttributesExtX11,
+            };
+            attributes =
+                WindowAttributesExtWayland::with_name(attributes, "rustomium", "rustomium");
+            attributes = WindowAttributesExtX11::with_name(attributes, "rustomium", "rustomium");
+            attributes = attributes.with_window_icon(linux_window_icon());
         }
         if let Some(size) = init.size {
             attributes = attributes.with_inner_size(size);
