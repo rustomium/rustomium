@@ -41,6 +41,9 @@ libraries have their own changelogs and versions.
   set up now counts against the GPU: after two such starts in a row the browser starts on
   the CPU by itself. Before, such a crash happened before the start was recorded, so the
   browser never started without `--disable-gpu`.
+- A native crash of the browser process (for example inside a graphics driver) is now
+  written to the log, with the exception, the faulting module and offset, and reported in
+  a message box when there is no terminal. The process used to vanish without a trace.
 - Incremental restyles: a position change of an element read by a compound nested in a
   sibling reference (`section:not(:last-child > .x) ~ p`) was missed; SVG removed from a
   `display: none` subtree left styles on elements a full restyle no longer styles.

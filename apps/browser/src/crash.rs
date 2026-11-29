@@ -60,6 +60,7 @@ pub(crate) fn init(cli: bool) {
             st.log = Some(path);
         }
     }
+    crate::native_crash::install(st.silent);
     let _ = STATE.set(st);
     let default = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
@@ -88,6 +89,9 @@ pub(crate) fn run(main: impl FnOnce() -> ExitCode) -> ExitCode {
         // Test hook for the crash report (packaging smoke tests).
         if std::env::var_os("RUSTOMIUM_TEST_CRASH").is_some_and(|v| v == "panic") {
             panic!("RUSTOMIUM_TEST_CRASH=panic");
+        }
+        if std::env::var_os("RUSTOMIUM_TEST_CRASH").is_some_and(|v| v == "native") {
+            crate::native_crash::fault();
         }
         main()
     };

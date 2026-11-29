@@ -17,6 +17,7 @@ mod frame_tree;
 mod headless;
 mod history;
 mod media;
+mod native_crash;
 mod page_requests;
 mod passwords;
 mod process;
