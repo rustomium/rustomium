@@ -20,6 +20,8 @@ use rustomium_net::{NetClient, NetConfig, SiteLock, network_service_main};
 use rustomium_renderer::{RendererHandle, RendererOptions, Waker, renderer_main};
 use rustomium_sandbox::{CAPTURE_PROCESS_TYPE, MEDIA_PROCESS_TYPE, OsProcessLauncher};
 
+mod codecs;
+
 /// How child "processes" run.
 #[derive(Debug, Clone)]
 pub(crate) enum Model {
@@ -60,8 +62,8 @@ pub(crate) fn set_jit(on: bool) {
 /// The OS media decoders this system has (`rustomium_media::caps`): the
 /// switch that hands the browser's probe to a child process, so renderers
 /// (for `canPlayType` and friends) and media processes never probe Media
-/// Foundation themselves. Waits for the probe [`init`] started (a few tens
-/// of milliseconds at most, once).
+/// Foundation themselves. Waits for the probe [`init`] started when no
+/// earlier run's answer was kept (about 100 ms, once).
 fn os_codecs_switch() -> String {
     format!(
         "{}{}",
@@ -124,13 +126,10 @@ pub(crate) fn init(
         }
     };
     let _ = MODEL.set(model);
-    // Probe the OS media decoders in the background now; the first child
-    // launch picks the answer up (single-process renderers read it too).
-    let _ = std::thread::Builder::new()
-        .name("rustomium-os-codecs".into())
-        .spawn(|| {
-            rustomium_media::caps::os_codecs();
-        });
+    // The OS media decoders: the answer kept from an earlier run, or a
+    // probe in the background now; the first child launch picks the answer
+    // up (single-process renderers read it too).
+    codecs::init();
 }
 
 fn model() -> &'static Model {

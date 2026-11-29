@@ -198,7 +198,7 @@ pub(crate) fn retry_gpu() -> bool {
 
 /// `%LOCALAPPDATA%\rustOmium` on Windows, `$XDG_STATE_HOME/rustomium` (or
 /// `~/.local/state/rustomium`) elsewhere.
-fn local_data_dir() -> Option<PathBuf> {
+pub(crate) fn local_data_dir() -> Option<PathBuf> {
     let var = |name: &str| {
         std::env::var_os(name)
             .filter(|v| !v.is_empty())
