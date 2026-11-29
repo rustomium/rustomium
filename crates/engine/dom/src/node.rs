@@ -590,6 +590,22 @@ impl Dom {
         self.record_change(DomChange::Data(id));
     }
 
+    /// Records that what `id`'s children are in the flat tree changed
+    /// without a change of its DOM children (a shadow root attached to
+    /// it, slot assignments): incremental consumers see it like a change
+    /// of its children (restyle and relayout of the host), instead of
+    /// losing the change log.
+    /// Bumps the version for a change no consumer can see (nothing is
+    /// logged, the log stays valid).
+    pub(crate) fn note_invisible_change(&mut self) {
+        self.version = self.version.wrapping_add(1);
+    }
+
+    pub(crate) fn record_children_change(&mut self, id: NodeId) {
+        self.version = self.version.wrapping_add(1);
+        self.record_change(DomChange::Children(id));
+    }
+
     /// Records that state of `id` kept outside the DOM changed (the
     /// embedder's focus): incremental consumers see it like an attribute
     /// change. Ignored for stale ids.

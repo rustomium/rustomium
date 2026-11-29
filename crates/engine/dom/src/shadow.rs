@@ -216,7 +216,8 @@ impl Dom {
         let data = ShadowRootData { host, ..data };
         self.shadow.roots.insert(root, data);
         self.shadow.host_root.insert(host, root);
-        self.bump_version();
+        // The host's flat-tree children are now its shadow root's.
+        self.record_children_change(host);
         root
     }
 
@@ -260,6 +261,13 @@ impl Dom {
         self.shadow.host_root.get(&host).copied()
     }
 
+    /// Every shadow root in the arena (of any document, connected or
+    /// not), in no particular order: finding the shadow roots of a
+    /// document this way costs nothing for its other nodes.
+    pub fn shadow_roots(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.shadow.roots.keys().copied()
+    }
+
     /// Whether `id` is a shadow root.
     pub fn is_shadow_root(&self, id: NodeId) -> bool {
         self.shadow.roots.contains_key(&id)
@@ -272,7 +280,13 @@ impl Dom {
 
     /// The state of shadow root `root`, mutably.
     pub fn shadow_root_data_mut(&mut self, root: NodeId) -> Option<&mut ShadowRootData> {
-        self.bump_version();
+        // (Logged as a change of the host's flat-tree children: the mode
+        // of slot assignment may change.)
+        if let Some(host) = self.shadow_host(root) {
+            self.record_children_change(host);
+        } else {
+            self.bump_version();
+        }
         self.shadow.roots.get_mut(&root)
     }
 
@@ -457,13 +471,34 @@ impl Dom {
     /// Sets the manually assigned nodes of `slot` (removing them from any
     /// other slot's manual assignment).
     pub fn set_manually_assigned_nodes(&mut self, slot: NodeId, nodes: Vec<NodeId>) {
+        // The hosts whose slots' assignments change: their flat-tree
+        // children change (logged as such, not a reset of the change log).
+        let mut touched = vec![slot];
         for (s, v) in self.shadow.manual.iter_mut() {
             if *s != slot {
+                let before = v.len();
                 v.retain(|n| !nodes.contains(n));
+                if v.len() != before {
+                    touched.push(*s);
+                }
             }
         }
         self.shadow.manual.insert(slot, nodes);
-        self.bump_version();
+        let mut hosts: Vec<NodeId> = touched
+            .into_iter()
+            .filter(|&s| self.contains(s))
+            .filter_map(|s| self.containing_shadow_root(s))
+            .filter_map(|r| self.shadow_host(r))
+            .collect();
+        hosts.sort_unstable_by_key(|h| (h.index(), h.generation()));
+        hosts.dedup();
+        if hosts.is_empty() {
+            // (A slot outside any shadow tree assigns nothing.)
+            self.note_invisible_change();
+        }
+        for h in hosts {
+            self.record_children_change(h);
+        }
     }
 
     /// "Find slottables" for `slot`.
