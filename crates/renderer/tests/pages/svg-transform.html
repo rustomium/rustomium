@@ -1,0 +1,8 @@
+<!doctype html><title>loading</title><svg id=s><defs><linearGradient id=g></linearGradient></defs><rect id=r transform="translate(5,6) scale(2)"></rect></svg><script>
+try {
+var s=document.getElementById('s'), g=document.getElementById('g'), r=document.getElementById('r');
+var t=s.createSVGTransform(); t.setRotate(30,0,0); g.gradientTransform.baseVal.initialize(t);
+var l=r.transform.baseVal;
+document.title=[g.getAttribute('gradientTransform'), l.numberOfItems, l.getItem(0).type, l.getItem(1).matrix.a].join('|');
+} catch (e) { document.title='E '+e; }
+</script>

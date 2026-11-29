@@ -618,6 +618,27 @@ fn a_frame_measures_itself_in_its_load_handler() {
 }
 
 #[test]
+fn svg_transform_lists_reflect_their_attributes() {
+    let r = renderer(true);
+    r.send(ToRenderer::Resize(VIEWPORT));
+    r.send(ToRenderer::Navigate {
+        id: NavigationId(1),
+        url: page_url("svg-transform.html"),
+    });
+    let (msgs, _) = wait_for(
+        &r,
+        Duration::from_secs(60),
+        |m| matches!(m, FromRenderer::Title(t) if t != "loading" && !t.is_empty()),
+    );
+    assert_eq!(
+        title_of(&msgs).as_deref(),
+        Some("rotate(30 0 0)|2|2|2"),
+        "{msgs:?}"
+    );
+    let _ = r.shutdown();
+}
+
+#[test]
 fn img_preloading_from_a_frame_window() {
     let r = renderer(true);
     r.send(ToRenderer::Resize(VIEWPORT));

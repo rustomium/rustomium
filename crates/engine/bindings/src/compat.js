@@ -373,6 +373,176 @@
       method(VP, 'unpauseAnimations', function unpauseAnimations() {});
       method(VP, 'getCurrentTime', function getCurrentTime() { return 0; });
     }
+
+    // SVGTransform, SVGTransformList and the `transform`,
+    // `gradientTransform` and `patternTransform` animated lists
+    // (https://svgwg.org/svg2-draft/coords.html#InterfaceSVGTransform): a
+    // list reflects its attribute, and changes write it back. MotionMark's
+    // Suits test rotates gradients through them.
+    if (missing('SVGTransform')) {
+      const TYPES = { UNKNOWN: 0, MATRIX: 1, TRANSLATE: 2, SCALE: 3, ROTATE: 4, SKEWX: 5, SKEWY: 6 };
+      const TT = {};
+      const num = (v) => {
+        const n = +v;
+        if (!Number.isFinite(n)) throw new TypeError('The provided double value is non-finite.');
+        return n;
+      };
+      const fmt = (n) => String(+(+n).toFixed(6));
+      class SVGTransform {
+        constructor(token) {
+          if (token !== TT) throw new TypeError('Illegal constructor');
+          this._type = TYPES.MATRIX; this._angle = 0; this._m = new G.DOMMatrix(); this._list = null;
+          this._cx = 0; this._cy = 0;
+        }
+        get type() { return this._type; }
+        get angle() { return this._angle; }
+        get matrix() { return this._m; }
+        _set(type, m, angle) {
+          this._type = type; this._m = m; this._angle = angle;
+          if (this._list) this._list._write();
+        }
+        setMatrix(m) { this._set(TYPES.MATRIX, new G.DOMMatrix([m.a, m.b, m.c, m.d, m.e, m.f]), 0); }
+        setTranslate(tx, ty) { this._set(TYPES.TRANSLATE, new G.DOMMatrix([1, 0, 0, 1, num(tx), num(ty)]), 0); }
+        setScale(sx, sy) { this._set(TYPES.SCALE, new G.DOMMatrix([num(sx), 0, 0, num(sy), 0, 0]), 0); }
+        setRotate(angle, cx, cy) {
+          const a = num(angle), x = num(cx), y = num(cy);
+          const r = a * Math.PI / 180, c = Math.cos(r), sn = Math.sin(r);
+          this._cx = x; this._cy = y;
+          this._set(TYPES.ROTATE, new G.DOMMatrix([c, sn, -sn, c, x - c * x + sn * y, y - sn * x - c * y]), a);
+        }
+        setSkewX(angle) { const a = num(angle); this._set(TYPES.SKEWX, new G.DOMMatrix([1, 0, Math.tan(a * Math.PI / 180), 1, 0, 0]), a); }
+        setSkewY(angle) { const a = num(angle); this._set(TYPES.SKEWY, new G.DOMMatrix([1, Math.tan(a * Math.PI / 180), 0, 1, 0, 0]), a); }
+        _text() {
+          const m = this._m;
+          switch (this._type) {
+            case TYPES.TRANSLATE: return `translate(${fmt(m.e)} ${fmt(m.f)})`;
+            case TYPES.SCALE: return `scale(${fmt(m.a)} ${fmt(m.d)})`;
+            case TYPES.ROTATE: return `rotate(${fmt(this._angle)} ${fmt(this._cx)} ${fmt(this._cy)})`;
+            case TYPES.SKEWX: return `skewX(${fmt(this._angle)})`;
+            case TYPES.SKEWY: return `skewY(${fmt(this._angle)})`;
+            default: return `matrix(${[m.a, m.b, m.c, m.d, m.e, m.f].map(fmt).join(' ')})`;
+          }
+        }
+      }
+      for (const [k, v] of Object.entries(TYPES)) {
+        Object.defineProperty(SVGTransform, `SVG_TRANSFORM_${k}`, { value: v, enumerable: true });
+        Object.defineProperty(SVGTransform.prototype, `SVG_TRANSFORM_${k}`, { value: v, enumerable: true });
+      }
+      const fromText = (text) => {
+        const out = [];
+        const re = /(matrix|translate|scale|rotate|skewX|skewY)\s*\(([^)]*)\)/g;
+        let m;
+        while ((m = re.exec(String(text || '')))) {
+          const a = m[2].split(/[\s,]+/).filter(Boolean).map(Number);
+          if (a.some((v) => !Number.isFinite(v))) continue;
+          const t = new SVGTransform(TT);
+          if (m[1] === 'matrix') {
+            if (a.length !== 6) continue;
+            t.setMatrix({ a: a[0], b: a[1], c: a[2], d: a[3], e: a[4], f: a[5] });
+          } else if (m[1] === 'translate') t.setTranslate(a[0] || 0, a[1] || 0);
+          else if (m[1] === 'scale') t.setScale(a.length ? a[0] : 1, a.length > 1 ? a[1] : (a.length ? a[0] : 1));
+          else if (m[1] === 'rotate') t.setRotate(a[0] || 0, a[1] || 0, a[2] || 0);
+          else if (m[1] === 'skewX') t.setSkewX(a[0] || 0);
+          else t.setSkewY(a[0] || 0);
+          out.push(t);
+        }
+        return out;
+      };
+      class SVGTransformList {
+        constructor(token, el, attr) {
+          if (token !== TT) throw new TypeError('Illegal constructor');
+          this._el = el; this._attr = attr; this._items = []; this._seen = null;
+        }
+        _sync() {
+          const text = this._el.getAttribute(this._attr);
+          if (text !== this._seen) {
+            for (const t of this._items) t._list = null;
+            this._items = fromText(text);
+            for (const t of this._items) t._list = this;
+            this._seen = text;
+          }
+          return this._items;
+        }
+        _write() {
+          const text = this._items.map((t) => t._text()).join(' ');
+          this._seen = text;
+          this._el.setAttribute(this._attr, text);
+        }
+        _own(t) {
+          if (!(t instanceof SVGTransform)) throw new TypeError("parameter 1 is not of type 'SVGTransform'.");
+          if (t._list) {
+            // An item of a list goes in as a copy.
+            const c = new SVGTransform(TT);
+            c._type = t._type; c._m = t._m; c._angle = t._angle; c._cx = t._cx; c._cy = t._cy;
+            t = c;
+          }
+          t._list = this;
+          return t;
+        }
+        _drop() { for (const t of this._items) t._list = null; }
+        get numberOfItems() { return this._sync().length; }
+        get length() { return this._sync().length; }
+        _at(i) {
+          const items = this._sync();
+          if (!(i >= 0 && i < items.length)) throw new DOMException('The index is not in the allowed range.', 'IndexSizeError');
+          return items[i];
+        }
+        getItem(i) { return this._at(i >>> 0); }
+        clear() { this._sync(); this._drop(); this._items = []; this._write(); }
+        initialize(t) { this._sync(); this._drop(); t = this._own(t); this._items = [t]; this._write(); return t; }
+        appendItem(t) { this._sync(); t = this._own(t); this._items.push(t); this._write(); return t; }
+        insertItemBefore(t, i) {
+          this._sync(); t = this._own(t);
+          this._items.splice(Math.min(i >>> 0, this._items.length), 0, t); this._write(); return t;
+        }
+        replaceItem(t, i) {
+          const old = this._at(i >>> 0); old._list = null;
+          t = this._own(t); this._items[i >>> 0] = t; this._write(); return t;
+        }
+        removeItem(i) {
+          const old = this._at(i >>> 0);
+          this._items.splice(i >>> 0, 1); old._list = null; this._write(); return old;
+        }
+        createSVGTransformFromMatrix(m) { const t = new SVGTransform(TT); t.setMatrix(m); return t; }
+        consolidate() {
+          const items = this._sync();
+          if (items.length === 0) return null;
+          let m = new G.DOMMatrix();
+          for (const t of items) m = m.multiply(t._m);
+          const t = new SVGTransform(TT); t.setMatrix(m);
+          return this.initialize(t);
+        }
+      }
+      class SVGAnimatedTransformList {
+        constructor(token, list) {
+          if (token !== TT) throw new TypeError('Illegal constructor');
+          this._list = list;
+        }
+        get baseVal() { return this._list; }
+        get animVal() { return this._list; }
+      }
+      for (const [name, value] of [['SVGTransform', SVGTransform], ['SVGTransformList', SVGTransformList], ['SVGAnimatedTransformList', SVGAnimatedTransformList]]) {
+        Object.defineProperty(G, name, { value, writable: true, configurable: true, enumerable: false });
+      }
+      const lists = new WeakMap();
+      const animated = (proto, name, attr) => {
+        if (!proto || Object.prototype.hasOwnProperty.call(proto, name)) return;
+        getter(proto, name, function () {
+          let per = lists.get(this);
+          if (!per) { per = {}; lists.set(this, per); }
+          return per[attr] || (per[attr] = new SVGAnimatedTransformList(TT, new SVGTransformList(TT, this, attr)));
+        });
+      };
+      animated(G.SVGGraphicsElement && SVGGraphicsElement.prototype, 'transform', 'transform');
+      animated(G.SVGGradientElement && SVGGradientElement.prototype, 'gradientTransform', 'gradientTransform');
+      animated(G.SVGPatternElement && SVGPatternElement.prototype, 'patternTransform', 'patternTransform');
+      if (G.SVGSVGElement) {
+        method(SVGSVGElement.prototype, 'createSVGTransform', function createSVGTransform() { return new SVGTransform(TT); });
+        method(SVGSVGElement.prototype, 'createSVGTransformFromMatrix', function createSVGTransformFromMatrix(m) {
+          const t = new SVGTransform(TT); t.setMatrix(m); return t;
+        });
+      }
+    }
   }
 
   // ------------------------------------------------------------ DOMMatrix, DOMPoint
