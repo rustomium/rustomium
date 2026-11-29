@@ -918,6 +918,18 @@ pub(crate) fn process_usage(pid: u32) -> Option<super::ProcessUsage> {
 }
 
 /// The calling thread's id.
+pub(super) fn set_fine_timers(on: bool) {
+    use windows_sys::Win32::Media::{timeBeginPeriod, timeEndPeriod};
+    // SAFETY: plain calls without pointers; the caller balances them.
+    unsafe {
+        if on {
+            timeBeginPeriod(1);
+        } else {
+            timeEndPeriod(1);
+        }
+    }
+}
+
 pub(super) fn current_thread_id() -> u64 {
     // SAFETY: GetCurrentThreadId has no preconditions.
     u64::from(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() })

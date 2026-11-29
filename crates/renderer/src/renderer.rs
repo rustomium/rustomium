@@ -316,6 +316,44 @@ struct InputState {
     restyled: bool,
 }
 
+/// Deadlines nearer than this ask for fine OS timers...
+const FINE_TIMERS_BELOW: Duration = Duration::from_millis(50);
+/// ...which are given back after this long without one.
+const FINE_TIMERS_FOR: Duration = Duration::from_secs(2);
+
+/// The renderer loop's request for fine OS timers (see
+/// `rustomium_ipc::os::set_fine_timers`): held while frames, animations or
+/// short timers are due, given back when the page has been idle for
+/// [`FINE_TIMERS_FOR`] and when the loop ends.
+#[derive(Default)]
+struct FineTimers {
+    /// When the last near deadline was seen, while the request is held.
+    near_at: Option<Instant>,
+}
+
+impl FineTimers {
+    fn update(&mut self, timeout: Duration) {
+        let now = Instant::now();
+        if timeout < FINE_TIMERS_BELOW {
+            if self.near_at.is_none() {
+                rustomium_ipc::os::set_fine_timers(true);
+            }
+            self.near_at = Some(now);
+        } else if self.near_at.is_some_and(|t| now - t > FINE_TIMERS_FOR) {
+            rustomium_ipc::os::set_fine_timers(false);
+            self.near_at = None;
+        }
+    }
+}
+
+impl Drop for FineTimers {
+    fn drop(&mut self) {
+        if self.near_at.take().is_some() {
+            rustomium_ipc::os::set_fine_timers(false);
+        }
+    }
+}
+
 struct Renderer {
     /// Markup for the next internal page navigation (`NavigateHtml`).
     internal_html: Option<String>,
@@ -510,10 +548,15 @@ impl Renderer {
         // An event received after the drain budget ran out, handled first
         // in the next iteration.
         let mut held: Option<Event> = None;
+        // Fine OS timers while deadlines are near (frames, animations,
+        // short timers), since the last near one (see
+        // `rustomium_ipc::os::set_fine_timers`).
+        let mut fine_timers = FineTimers::default();
         loop {
             let timeout = self.next_deadline().map_or(Duration::from_secs(3600), |d| {
                 d.saturating_duration_since(Instant::now())
             });
+            fine_timers.update(timeout);
             let event = match held.take() {
                 Some(e) => Ok(e),
                 None => events.recv_timeout(timeout),

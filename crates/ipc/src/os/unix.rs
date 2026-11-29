@@ -510,6 +510,9 @@ pub(crate) fn clock_ticks_per_second() -> u64 {
 }
 
 /// The calling thread's id (Linux: the kernel's; elsewhere: the pthread id).
+/// Timers are fine-grained already.
+pub(super) fn set_fine_timers(_on: bool) {}
+
 pub(super) fn current_thread_id() -> u64 {
     #[cfg(target_os = "linux")]
     {

@@ -546,6 +546,15 @@ pub fn child_link() -> io::Result<LinkEnd> {
     })
 }
 
+/// Asks the OS for 1 ms timer resolution (`on`), or gives the request
+/// back. On Windows, waits otherwise end on the 15.6 ms system tick: a
+/// renderer waiting 16 ms for its next frame woke after 31 ms, so
+/// `requestAnimationFrame` ran at 32 Hz. Calls must be balanced; elsewhere
+/// a no-op.
+pub fn set_fine_timers(on: bool) {
+    sys::set_fine_timers(on);
+}
+
 /// The calling thread's OS id (for traces: `rustomium_base::trace`
 /// takes it through `set_thread_id_source`).
 pub fn current_thread_id() -> u64 {
