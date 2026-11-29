@@ -540,6 +540,37 @@ impl InvalidationMap {
         self.adjacency_nth |= o.adjacency_nth;
     }
 
+    /// Records the features of the `:host()` and `:host-context()`
+    /// arguments anywhere in `components` as reaching the flat-tree subtree
+    /// of the element that changes.
+    fn shadow_refs_in(&mut self, components: &[Component], subject: Option<&[Feature]>) {
+        for c in components {
+            match c {
+                Component::Host(Some(l)) | Component::HostContext(l) => {
+                    for s in l.iter() {
+                        self.scan_in(s, Rel::Shadow(SHADOW_CONTEXT), subject);
+                    }
+                }
+                Component::Is(l) | Component::Where(l) | Component::Not(l) => {
+                    for s in l.iter() {
+                        self.shadow_refs_in(&s.components, subject);
+                    }
+                }
+                Component::Nth(n) => {
+                    for s in n.of.iter().flat_map(|l| l.iter()) {
+                        self.shadow_refs_in(&s.components, subject);
+                    }
+                }
+                Component::Has(rels) => {
+                    for r in rels.iter() {
+                        self.shadow_refs_in(&r.selector.components, subject);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Records the invalidations of a rule's selector.
     pub(crate) fn scan(&mut self, selector: &Selector) {
         let right = selector.rightmost_compound();
@@ -963,6 +994,12 @@ impl InvalidationMap {
                     if kind == b'@' {
                         self.entry(b'@', &name);
                     }
+                }
+                // Shadow references inside the arguments (`:has(:host-context(.a)
+                // .x)`): the host's ancestors or the host; their flat-tree
+                // subtrees hold the subject.
+                for r in rels.iter() {
+                    self.shadow_refs_in(&r.selector.components, subject);
                 }
             }
             // The host (`:host(.a)` styles the host itself as a subject,

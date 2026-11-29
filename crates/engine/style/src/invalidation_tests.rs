@@ -574,7 +574,7 @@ fn random_changes_of_one_seed() {
 /// A selector of a shadow tree's stylesheet.
 fn shadow_selector(r: &mut Rng) -> String {
     let c = r.pick(CLASSES);
-    match r.below(12) {
+    match r.below(13) {
         0 => ":host".to_owned(),
         1 => format!(":host(.{c})"),
         2 => format!(":host([data-k{}])", r.pick(&["", "=\"1\"", "^=\"2\""])),
@@ -592,6 +592,11 @@ fn shadow_selector(r: &mut Rng) -> String {
             r.pick(&["", "> b"])
         ),
         9 => format!(":host(:not(.{c})) > {}", compound(r, 1)),
+        10 => format!(
+            "{}:has(:host-context(.{c}) {})",
+            compound(r, 1),
+            compound(r, 1)
+        ),
         _ => selector(r, 1, 3),
     }
 }
