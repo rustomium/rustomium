@@ -43,6 +43,9 @@ pub(crate) struct RuleEntry {
     /// sharing cache compares (see [`needs_revalidation`]; rules inside
     /// `@container` too).
     pub(crate) revalidate: bool,
+    /// Whether it needs revalidation between siblings (see
+    /// [`needs_sibling_revalidation`]; implies `revalidate`).
+    pub(crate) revalidate_siblings: bool,
 }
 
 impl RuleEntry {
@@ -161,6 +164,32 @@ pub(crate) fn needs_revalidation(selector: &Selector) -> bool {
         }
         _ => false,
     })
+}
+
+/// Whether whether `selector` matches an element depends on more than its
+/// local name, namespace, ID and classes and its parent (and what is
+/// above): its subject compound needs revalidation (see
+/// [`needs_revalidation`]) or the combinator after it is a sibling
+/// combinator. Siblings that agree on those match the other selectors
+/// alike: everything else is matched on their common parent and above.
+pub(crate) fn needs_sibling_revalidation(selector: &Selector) -> bool {
+    let c = &selector.components;
+    let end = c
+        .iter()
+        .position(|x| matches!(x, Component::Combinator(_)))
+        .unwrap_or(c.len());
+    let subject = Selector {
+        components: c[..end].to_vec(),
+        specificity: 0,
+        pseudo_element: None,
+    };
+    needs_revalidation(&subject)
+        || matches!(
+            c.get(end),
+            Some(Component::Combinator(
+                Combinator::NextSibling | Combinator::LaterSibling | Combinator::Slot
+            ))
+        )
 }
 
 /// The rules of some buckets (all of a map's, or its revalidation rules).
@@ -290,6 +319,8 @@ pub(crate) struct RuleMap {
     all: Buckets,
     /// The rules with [`RuleEntry::revalidate`].
     reval: Buckets,
+    /// The rules with [`RuleEntry::revalidate_siblings`].
+    reval_siblings: Buckets,
 }
 
 impl RuleMap {
@@ -310,6 +341,7 @@ impl RuleMap {
                     order: u32::try_from(i).unwrap_or(u32::MAX),
                     containers: None,
                     revalidate: false,
+                    revalidate_siblings: false,
                 },
                 quirks,
             );
@@ -363,11 +395,16 @@ impl RuleMap {
     /// Adds a rule (its `revalidate` flag is computed here).
     pub(crate) fn insert(&mut self, mut entry: RuleEntry, quirks: bool) {
         entry.revalidate = entry.containers.is_some() || needs_revalidation(entry.selector());
+        entry.revalidate_siblings =
+            entry.revalidate && needs_sibling_revalidation(entry.selector());
         let key = bucket_key(entry.selector().rightmost_compound(), quirks);
         let c = Candidate::new(self.entries.len(), &ancestor_hashes(entry.selector()));
         self.all.push(key, c);
         if entry.revalidate {
             self.reval.push(key, c);
+        }
+        if entry.revalidate_siblings {
+            self.reval_siblings.push(key, c);
         }
         self.entries.push(entry);
     }
@@ -384,6 +421,7 @@ impl RuleMap {
         }));
         self.all.append(&o.all, base);
         self.reval.append(&o.reval, base);
+        self.reval_siblings.append(&o.reval_siblings, base);
     }
 
     /// Candidate rule indices for an element: the rules of its buckets
@@ -427,16 +465,23 @@ impl RuleMap {
             .collect()
     }
 
-    /// Like [`RuleMap::candidates`], of the revalidation rules alone.
+    /// Like [`RuleMap::candidates`], of the revalidation rules alone (of
+    /// those between siblings with `siblings`).
     pub(crate) fn revalidation_candidates(
         &self,
+        siblings: bool,
         e: &ElementData,
         quirks: bool,
         is_root: bool,
         filter: &AncestorFilter,
         out: &mut Vec<usize>,
     ) -> u64 {
-        self.reval.candidates(e, quirks, is_root, filter, out)
+        let b = if siblings {
+            &self.reval_siblings
+        } else {
+            &self.reval
+        };
+        b.candidates(e, quirks, is_root, filter, out)
     }
 }
 
@@ -476,6 +521,33 @@ mod tests {
             ":lang(en)",
         ] {
             assert!(reval(s), "{s}");
+        }
+    }
+
+    #[test]
+    fn sibling_revalidation_looks_at_the_subject() {
+        let sib = |s: &str| {
+            let list = crate::selectors::parse_selector_str(s).expect("parses");
+            needs_sibling_revalidation(&list[0])
+        };
+        for s in [
+            ".a:hover .b",
+            "[x] > p",
+            "li:first-child span",
+            ".a + .b .c",
+            ":has(.x) p",
+        ] {
+            assert!(!sib(s), "{s}");
+        }
+        for s in [
+            "p:hover",
+            "li:first-child",
+            ".a + .b",
+            ".a ~ p",
+            "p[x]",
+            "p:has(.x)",
+        ] {
+            assert!(sib(s), "{s}");
         }
     }
 

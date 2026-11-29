@@ -1495,6 +1495,7 @@ impl Collector<'_> {
                                     containers: (!self.containers.is_empty())
                                         .then(|| self.containers.clone().into()),
                                     revalidate: false,
+                                    revalidate_siblings: false,
                                 },
                                 self.quirks,
                             );
@@ -2008,6 +2009,10 @@ impl Stylist {
         if trace::enabled() {
             let mut args: trace::Args = rustomium_base::trace_args![
                 ("rules", data.primary.entries.len()),
+                (
+                    "revalidation_rules",
+                    data.primary.entries.iter().filter(|e| e.revalidate).count()
+                ),
                 ("sheets", sheets.len())
             ];
             for (i, b) in data.primary.largest_buckets(8).into_iter().enumerate() {
@@ -2292,6 +2297,7 @@ impl Stylist {
             custom_readers: Default::default(),
             sharing: (!options.no_style_sharing).then(StyleSharing::default),
             share_parent: None,
+            known_revalidation: None,
         };
         if let Some(t) = options.timeline {
             t.borrow_mut().begin_resolve();
@@ -4364,6 +4370,7 @@ impl Stylist {
             custom_readers: Default::default(),
             sharing: (!options.no_style_sharing).then(StyleSharing::default),
             share_parent: None,
+            known_revalidation: None,
         };
         let remove_subtree = |out: &mut ComputedStyles, r: NodeId| {
             if dom.has_shadow_roots() {
@@ -4925,6 +4932,10 @@ struct Resolver<'a, 'd> {
     /// The flat tree parent of the element [`Resolver::style_element`]
     /// styles next (set by the traversals; `None`: not shared).
     share_parent: Option<NodeId>,
+    /// The revalidation rules the element being styled matched (sorted;
+    /// see [`Resolver::revalidation_matches`]), when known, and whether
+    /// only those between siblings.
+    known_revalidation: Option<(Vec<(usize, u32)>, bool)>,
 }
 
 /// Most elements the style sharing cache keeps.
@@ -4956,7 +4967,7 @@ struct StyleSharing {
     next_ident: u64,
     /// While an element is matched: the revalidation rules it matched
     /// (by map address and rule index).
-    recording: Option<Vec<(usize, u32)>>,
+    recording: Option<Vec<(usize, u32, bool)>>,
 }
 
 /// A styled element in the [`StyleSharing`] cache.
@@ -4971,9 +4982,15 @@ struct ShareEntry {
     container: usize,
     scope: Option<NodeId>,
     hints: Option<Arc<DeclarationBlock>>,
+    /// Its flat tree parent.
+    parent: NodeId,
     /// The revalidation rules it matched, sorted (`None` only before it
-    /// was styled).
+    /// was styled), and those between siblings.
     reval: Option<Vec<(usize, u32)>>,
+    reval_siblings: Option<Vec<(usize, u32)>>,
+    /// While it is styled: what [`Resolver::share_lookup`] matched of the
+    /// revalidation rules (see [`Resolver::known_revalidation`]).
+    known: Option<(Vec<(usize, u32)>, bool)>,
     /// The blocks it matched (`None` only before it was styled).
     matched: Option<Arc<MatchedBlocks>>,
 }
@@ -5537,19 +5554,42 @@ impl<'a> Resolver<'a, '_> {
             if ua_user_only && entry.origin == Origin::Author {
                 continue;
             }
-            if !self.mctx.matches(entry.selector(), element) {
-                continue;
-            }
-            matched += 1;
-            if let Some(cs) = &entry.containers
-                && !cs.iter().all(|c| c.matches(&self.containers))
-            {
-                continue;
+            // (Revalidation rules already matched for the style sharing
+            // cache: as they did.)
+            let known = match &self.known_revalidation {
+                Some((k, siblings_only))
+                    if entry.revalidate && (!siblings_only || entry.revalidate_siblings) =>
+                {
+                    Some(
+                        k.binary_search(&(std::ptr::from_ref(map) as usize, i as u32))
+                            .is_ok(),
+                    )
+                }
+                _ => None,
+            };
+            match known {
+                Some(false) => continue,
+                Some(true) => matched += 1,
+                None => {
+                    if !self.mctx.matches(entry.selector(), element) {
+                        continue;
+                    }
+                    matched += 1;
+                    if let Some(cs) = &entry.containers
+                        && !cs.iter().all(|c| c.matches(&self.containers))
+                    {
+                        continue;
+                    }
+                }
             }
             if entry.revalidate
                 && let Some(rec) = self.sharing.as_mut().and_then(|s| s.recording.as_mut())
             {
-                rec.push((std::ptr::from_ref(map) as usize, i as u32));
+                rec.push((
+                    std::ptr::from_ref(map) as usize,
+                    i as u32,
+                    entry.revalidate_siblings,
+                ));
             }
             let layers = &self.data.layers[origin_index(entry.origin)];
             let rank = layers.ranks.get(entry.layer).copied().unwrap_or(0);
@@ -5830,7 +5870,10 @@ impl<'a> Resolver<'a, '_> {
                 dom.containing_shadow_root(element)
             },
             hints: None,
+            parent,
             reval: None,
+            reval_siblings: None,
+            known: None,
             matched: None,
         };
         entry.hints = self.presentational_hints(element, e);
@@ -5865,13 +5908,34 @@ impl<'a> Resolver<'a, '_> {
         if found.is_empty() {
             return Err(Some(entry));
         }
-        let reval = self.revalidation_matches(element, e);
+        // What it matches of the revalidation rules: between siblings, of
+        // those whose subject compound needs it (the rest is matched on
+        // the common parent and above), else all.
+        let siblings: Vec<bool> = found
+            .iter()
+            .map(|&i| sh.entries[i].parent == parent)
+            .collect();
+        let sibling_list = siblings
+            .iter()
+            .any(|&s| s)
+            .then(|| self.revalidation_matches(element, e, true));
+        let all_list = siblings
+            .iter()
+            .any(|&s| !s)
+            .then(|| self.revalidation_matches(element, e, false));
         let Some(sh) = self.sharing.as_mut() else {
             return Err(None);
         };
-        for i in found {
-            if sh.entries[i].reval.as_ref() == Some(&reval)
-                && let Some(m) = sh.entries[i].matched.clone()
+        for (&i, &sibling) in found.iter().zip(&siblings) {
+            let c = &sh.entries[i];
+            let (theirs, mine) = if sibling {
+                (&c.reval_siblings, &sibling_list)
+            } else {
+                (&c.reval, &all_list)
+            };
+            if theirs.is_some()
+                && theirs == mine
+                && let Some(m) = c.matched.clone()
             {
                 let hit = sh.entries.remove(i);
                 let ident = hit.ident;
@@ -5879,14 +5943,23 @@ impl<'a> Resolver<'a, '_> {
                 return Ok((m, ident));
             }
         }
-        entry.reval = Some(reval);
+        entry.known = match (all_list, sibling_list) {
+            (Some(all), _) => Some((all, false)),
+            (None, Some(sib)) => Some((sib, true)),
+            (None, None) => None,
+        };
         Err(Some(entry))
     }
 
     /// The revalidation rules (see [`crate::rule_map::needs_revalidation`])
     /// that apply to `element` (not a shadow host, slotted or the root),
     /// in the maps [`Resolver::style_element`] matches it against, sorted.
-    fn revalidation_matches(&mut self, element: NodeId, e: &ElementData) -> Vec<(usize, u32)> {
+    fn revalidation_matches(
+        &mut self,
+        element: NodeId,
+        e: &ElementData,
+        siblings: bool,
+    ) -> Vec<(usize, u32)> {
         let data: &'a CascadeData = self.data;
         let shadow: &'a ShadowCascades = self.shadow;
         let dom = self.mctx.dom;
@@ -5898,14 +5971,14 @@ impl<'a> Resolver<'a, '_> {
         let maps = |d: &'a CascadeData| [&d.primary, &d.before, &d.after, &d.marker, &d.selection];
         let mut out = Vec::new();
         for map in maps(data) {
-            self.revalidate_scoped(map, element, e, own.is_some(), &mut out);
+            self.revalidate_scoped(map, element, e, own.is_some(), siblings, &mut out);
         }
         if let Some(root) = own
             && let Some(sd) = shadow.get(&root)
         {
             let saved = self.mctx.set_scope(Some(root));
             for map in maps(sd) {
-                self.revalidate_scoped(map, element, e, false, &mut out);
+                self.revalidate_scoped(map, element, e, false, siblings, &mut out);
             }
             self.mctx.set_scope(saved);
         }
@@ -5921,12 +5994,20 @@ impl<'a> Resolver<'a, '_> {
         element: NodeId,
         e: &ElementData,
         ua_user_only: bool,
+        siblings: bool,
         out: &mut Vec<(usize, u32)>,
     ) {
         let mut candidates = std::mem::take(&mut self.candidates);
         candidates.clear();
         let is_root = self.mctx.dom.parent_element(element).is_none();
-        map.revalidation_candidates(e, self.mctx.quirks, is_root, &self.filter, &mut candidates);
+        map.revalidation_candidates(
+            siblings,
+            e,
+            self.mctx.quirks,
+            is_root,
+            &self.filter,
+            &mut candidates,
+        );
         for &i in &candidates {
             let entry = &map.entries[i];
             if ua_user_only && entry.origin == Origin::Author {
@@ -6002,11 +6083,12 @@ impl<'a> Resolver<'a, '_> {
             },
         };
         let shared = shared_ident.is_some();
-        if new_entry.as_ref().is_some_and(|n| n.reval.is_none())
+        if new_entry.is_some()
             && let Some(sh) = &mut self.sharing
         {
             sh.recording = Some(Vec::new());
         }
+        self.known_revalidation = new_entry.as_mut().and_then(|n| n.known.take());
         let mut blocks: Vec<ApplicableBlock<'_>> = Vec::new();
         // Presentational hints (author level, below all author rules).
         let hints = match (&reuse, &new_entry) {
@@ -6260,6 +6342,7 @@ impl<'a> Resolver<'a, '_> {
                 pseudo: pseudo_matched,
             })),
         };
+        self.known_revalidation = None;
         if let Some(sh) = &mut self.sharing {
             let recorded = sh.recording.take();
             if let Some(ident) = shared_ident {
@@ -6267,12 +6350,11 @@ impl<'a> Resolver<'a, '_> {
                 sh.idents.insert(element, ident);
             }
             if let (Some(mut entry), Some(m)) = (new_entry, &self.last_matched) {
-                // (Unless computed in full while looking for a candidate.)
-                if entry.reval.is_none() {
-                    entry.reval = recorded.map(|mut r| {
-                        r.sort_unstable();
-                        r
-                    });
+                if let Some(mut r) = recorded {
+                    r.sort_unstable();
+                    entry.reval_siblings =
+                        Some(r.iter().filter(|x| x.2).map(|x| (x.0, x.1)).collect());
+                    entry.reval = Some(r.into_iter().map(|x| (x.0, x.1)).collect());
                 }
                 entry.matched = Some(m.clone());
                 entry.ident = sh.next_ident;
