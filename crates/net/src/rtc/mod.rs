@@ -1003,7 +1003,12 @@ impl Peer {
             return;
         }
         if p.sctp_port.is_some() {
-            api.start_sctp(p.dtls_client);
+            // RFC 8841: 0 is "any size"; our own bound applies then.
+            let max = match p.max_message_size {
+                0 => crate::rtc_protocol::MAX_CHANNEL_MESSAGE as u32,
+                m => m,
+            };
+            api.start_sctp_with_max_message_size(p.dtls_client, Some(max));
         }
     }
 

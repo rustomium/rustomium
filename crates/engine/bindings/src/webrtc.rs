@@ -392,6 +392,7 @@ fn applied_json(entry: &Entry, a: &rustomium_webrtc::Applied) -> Json {
                 ice_controlling: n.ice_controlling,
                 ice_lite: n.remote_ice_lite,
                 sctp_port: n.sctp.map(|(p, _)| p),
+                max_message_size: n.sctp.map_or(65_536, |(_, m)| m),
             })),
         );
     }

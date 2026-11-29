@@ -72,13 +72,14 @@ const fail = (e) => { log.push('FAIL ' + (e && e.name) + ' ' + (e && e.message))
   const got = [];
   const done = new Promise((r) => {
     bc.onmessage = (e) => {
-      got.push(typeof e.data === 'string' ? e.data : '[' + new Uint8Array(e.data).join(',') + ']');
-      if (got.length === 3) r();
+      got.push(typeof e.data === 'string' ? '<' + e.data + '>' : '[' + new Uint8Array(e.data).join(',') + ']');
+      if (got.length === 4) r();
     };
   });
   chat.send('hello');
   chat.send(new Uint8Array([1, 2, 3]));
   chat.send(new Blob(['blob']));
+  chat.send('');
   await done;
   log.push('b got ' + got.join(' '));
   const back = new Promise((r) => { chat.onmessage = (e) => r(e.data); });
@@ -87,7 +88,10 @@ const fail = (e) => { log.push('FAIL ' + (e && e.name) + ' ' + (e && e.message))
   const negGot = new Promise((r) => { neg.onmessage = (e) => r(new Uint8Array(e.data).length); });
   negB.send(new ArrayBuffer(1000));
   log.push('negotiated ' + neg.id + ' ' + await negGot);
-  try { chat.send('x'.repeat(70000)); } catch (e) { log.push('too big ' + e.name); }
+  const bigGot = new Promise((r) => { chat.onmessage = (e) => r(e.data.byteLength); });
+  bc.send(new ArrayBuffer(200000));
+  log.push('big ' + await bigGot);
+  try { chat.send('x'.repeat(300000)); } catch (e) { log.push('too big ' + e.name); }
   log.push('mdns ' + (candidates.length > 0 && candidates.every((c) => / [0-9a-f-]{36}\.local \d+ typ host/.test(c))));
   log.push('states ' + states.join(','));
   const stats = await a.getStats();
@@ -160,10 +164,11 @@ fn loopback_peer_connections_exchange_data() {
         "negotiationneeded fired",
         "signaling have-local-offer gathering gathering",
         "stable stable stable needed 0",
-        "open open chat id true sctp connected 65536",
-        "b got hello [1,2,3] [98,108,111,98]",
+        "open open chat id true sctp connected 262144",
+        "b got <hello> [1,2,3] [98,108,111,98] <>",
         "a got pong",
         "negotiated 5 1000",
+        "big 200000",
         "too big TypeError",
         "mdns true",
         "states connecting,connected",

@@ -203,6 +203,9 @@ pub struct Applied {
     pub tracks: Vec<usize>,
     /// The local description needs candidate gathering to start.
     pub start_gathering: bool,
+    /// A negotiation completed (the media sections may have changed:
+    /// see [`Session::media_sections`]).
+    pub completed: bool,
 }
 
 /// `RTCOfferOptions` (with the legacy `offerToReceive*`).
@@ -832,6 +835,7 @@ impl Session {
                 }
                 self.signaling = SignalingState::Stable;
                 applied.negotiated = self.complete_negotiation()?;
+                applied.completed = true;
                 applied.tracks = self.receiving_transceivers();
             }
             SdpType::Rollback => {}
@@ -1057,6 +1061,7 @@ impl Session {
                 }
                 self.signaling = SignalingState::Stable;
                 applied.negotiated = self.complete_negotiation()?;
+                applied.completed = true;
                 applied.tracks = self.receiving_transceivers();
             }
             SdpType::Rollback => {}
@@ -1176,6 +1181,137 @@ impl Session {
     /// The last negotiated transport parameters.
     pub fn negotiated(&self) -> Option<&Negotiated> {
         self.negotiated.as_ref()
+    }
+
+    /// The media sections of the last completed negotiation, for the
+    /// transport's receive side: codecs, RTCP feedback and header
+    /// extensions from the answer (both sides use its payload types and
+    /// extension ids), the remote's announced SSRCs from its description.
+    pub fn media_sections(&self) -> Vec<crate::transport::MediaSection> {
+        use crate::transport::{MediaCodec, MediaKind, MediaSection};
+        let (Some(local), Some(remote)) = (&self.current_local, &self.current_remote) else {
+            return Vec::new();
+        };
+        let answer = if local.kind == SdpType::Offer {
+            remote
+        } else {
+            local
+        };
+        let mut out = Vec::new();
+        for t in &self.transceivers {
+            let (Some(mid), Some(i), false) = (&t.mid, t.mline, t.stopped) else {
+                continue;
+            };
+            let (Some(am), Some(rm)) = (answer.sdp.media.get(i), remote.sdp.media.get(i)) else {
+                continue;
+            };
+            if am.rejected() || rm.rejected() || !crate::transport::is_mid(mid) {
+                continue;
+            }
+            let helper = |name: &str| {
+                matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    "rtx" | "red" | "ulpfec" | "flexfec-03"
+                )
+            };
+            let feedback = |pt: u8| -> Vec<String> {
+                am.attrs("rtcp-fb")
+                    .filter_map(|v| {
+                        let (p, fb) = v.split_once(' ')?;
+                        (p == "*" || p.parse::<u8>().ok() == Some(pt)).then(|| fb.trim().to_owned())
+                    })
+                    .take(16)
+                    .collect()
+            };
+            let mut codecs: Vec<MediaCodec> = t
+                .codecs
+                .iter()
+                .filter(|c| {
+                    let name = c.mime.split('/').nth(1).unwrap_or("");
+                    !helper(name) && c.pt < 128
+                })
+                .map(|c| MediaCodec {
+                    pt: c.pt,
+                    name: c.mime.split('/').nth(1).unwrap_or("").to_owned(),
+                    clock: c.clock,
+                    channels: c.channels,
+                    fmtp: c.fmtp.clone(),
+                    rtx: None,
+                    red: None,
+                    feedback: feedback(c.pt),
+                })
+                .collect();
+            for c in &t.codecs {
+                let name = c.mime.split('/').nth(1).unwrap_or("").to_ascii_lowercase();
+                let fmtp = c.fmtp.as_deref().unwrap_or("");
+                match name.as_str() {
+                    "rtx" => {
+                        let apt = fmtp_param(fmtp, "apt").and_then(|a| a.parse::<u8>().ok());
+                        if let Some(p) = codecs.iter_mut().find(|p| Some(p.pt) == apt) {
+                            p.rtx = Some(c.pt);
+                        }
+                    }
+                    // Audio RED (RFC 2198): `a=fmtp:63 111/111`.
+                    "red" if t.kind == Kind::Audio => {
+                        let primary = fmtp.split('/').next().and_then(|a| a.trim().parse::<u8>().ok());
+                        if let Some(p) = codecs.iter_mut().find(|p| Some(p.pt) == primary) {
+                            p.red = Some(c.pt);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            codecs.truncate(crate::transport::MAX_SECTION_CODECS);
+            let extensions: Vec<(u8, String)> = am
+                .attrs("extmap")
+                .filter_map(|v| {
+                    let mut parts = v.split_ascii_whitespace();
+                    let id = parts.next()?.split('/').next()?.parse::<u8>().ok()?;
+                    let uri = parts.next()?;
+                    (id >= 1 && uri.len() <= 256).then(|| (id, uri.to_owned()))
+                })
+                .take(crate::transport::MAX_SECTION_EXTENSIONS)
+                .collect();
+            // a=ssrc-group:FID <media> <rtx>, then plain a=ssrc lines.
+            let mut ssrcs: Vec<(u32, Option<u32>)> = Vec::new();
+            for g in rm.attrs("ssrc-group") {
+                let mut p = g.split_ascii_whitespace();
+                if p.next() != Some("FID") {
+                    continue;
+                }
+                if let (Some(Ok(m)), Some(Ok(r))) =
+                    (p.next().map(str::parse), p.next().map(str::parse))
+                    && !ssrcs.iter().any(|(s, _)| *s == m)
+                {
+                    ssrcs.push((m, Some(r)));
+                }
+            }
+            for s in rm.attrs("ssrc") {
+                let Some(Ok(ssrc)) = s.split_ascii_whitespace().next().map(str::parse::<u32>)
+                else {
+                    continue;
+                };
+                if !ssrcs.iter().any(|(m, r)| *m == ssrc || *r == Some(ssrc)) {
+                    ssrcs.push((ssrc, None));
+                }
+            }
+            ssrcs.truncate(crate::transport::MAX_SECTION_SSRCS);
+            out.push(MediaSection {
+                mid: mid.clone(),
+                kind: match t.kind {
+                    Kind::Audio => MediaKind::Audio,
+                    Kind::Video => MediaKind::Video,
+                },
+                receive: t.current_direction.is_some_and(Direction::receives),
+                codecs,
+                extensions,
+                ssrcs,
+            });
+            if out.len() >= crate::transport::MAX_MEDIA_SECTIONS {
+                break;
+            }
+        }
+        out
     }
 
     /// `localDescription`.

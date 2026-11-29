@@ -1,0 +1,46 @@
+# str0m 0.26.0 (https://github.com/algesten/str0m, MIT OR Apache-2.0),
+# vendored with the small patches listed in PATCHES.md. Only the library
+# sources are kept (no tests, examples or crypto backends: rustomium-net
+# brings its own provider). Drop this copy once the patches are upstream.
+[package]
+name = "str0m"
+version = "0.26.0"
+authors = ["Martin Algesten <martin@algesten.se>", "Hugo Tunius <h@tunius.se>", "Davide Bertola <dade@dadeb.it>"]
+description = "WebRTC library in Sans-IO style"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/algesten/str0m"
+readme = "README.md"
+edition = "2024"
+rust-version = "1.89.0"
+publish = false
+
+[lib]
+name = "str0m"
+path = "src/lib.rs"
+test = false
+doctest = false
+
+[features]
+default = []
+pii = ["str0m-proto/pii", "is/pii"]
+unversioned = []
+_internal_dont_use_log_stats = []
+_internal_test_exports = ["str0m-proto/_internal_test_exports", "is/_internal_test_exports"]
+
+[dependencies]
+arrayvec = "0.7.6"
+base64ct = "1"
+combine = "4.6.6"
+dimpl = { version = "0.9.0", default-features = false }
+fastrand = "2.0.1"
+is = { version = "0.12.1", default-features = false }
+sctp-proto = "0.10.9"
+serde = { version = "1.0.152", features = ["derive"] }
+str0m-proto = { version = "0.8.0", default-features = false, features = ["dtls"] }
+subtle = "2.0.0"
+time = "0.3.47"
+tracing = "0.1.37"
+
+[lints.rust]
+# The upstream crypto-backend features are not part of this copy.
+unexpected_cfgs = "allow"

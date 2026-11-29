@@ -82,6 +82,7 @@ impl Peer {
             ice_controlling: controlling,
             ice_lite: false,
             sctp_port: Some(5000),
+            max_message_size: 262_144,
         }
     }
 
@@ -198,9 +199,21 @@ fn two_peers_connect_and_exchange_messages() {
         .then_some(())
     });
 
-    // A large binary message back.
-    // str0m's direct API keeps the remote max-message-size at 64 KiB.
-    let big: Vec<u8> = (0..65_536u32).map(|i| i as u8).collect();
+    // An empty message (RFC 8831 §6.6: one byte with the "empty" PPID).
+    a.handle.send(RtcCommand::Send {
+        channel: 1,
+        binary: false,
+        data: Vec::new(),
+    });
+    let got = b.wait(&mut seen, |e| match e {
+        RtcEvent::Message { data, binary, .. } => Some((data.clone(), *binary)),
+        _ => None,
+    });
+    assert_eq!(got, (Vec::new(), false));
+
+    // A large binary message back: the remote's max-message-size (262144)
+    // applies, not str0m's 64 KiB default.
+    let big: Vec<u8> = (0..200_000u32).map(|i| i as u8).collect();
     b.handle.send(RtcCommand::Send {
         channel: remote,
         binary: true,
@@ -279,7 +292,7 @@ fn two_peers_connect_and_exchange_messages() {
         RtcEvent::Stats { request: 3, stats } => Some(stats.clone()),
         _ => None,
     });
-    assert!(stats.bytes_received > 65_536 && stats.messages_sent >= 1);
+    assert!(stats.bytes_received > 200_000 && stats.messages_sent >= 1);
     assert!(stats.local.unwrap().address.ends_with(".local"));
     assert_eq!(stats.dtls_state, "connected");
 }
