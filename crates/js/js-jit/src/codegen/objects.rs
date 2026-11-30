@@ -254,7 +254,7 @@ impl Tx<'_, '_> {
     /// an ordinary object or a function with the site's shape, and each
     /// prototype level the site's object with the site's shape (see
     /// `oxide_js_vm::ic`).
-    fn proto_data_slot(&mut self, o: &ObjLayout, ra: V, site: V, depth: usize, slow: Block) -> V {
+    pub(super) fn proto_data_slot(&mut self, o: &ObjLayout, ra: V, site: V, depth: usize, slow: Block) -> V {
         let l = &o.l;
         let ob = self.value_object(o, ra, slow, None);
         let head = self.b.ins().load(types::I64, mem(), site, 0);

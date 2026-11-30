@@ -69,6 +69,7 @@
 #![deny(unsafe_code)]
 
 mod codegen;
+mod inline;
 mod opt;
 mod rt;
 #[cfg(feature = "wasm")]
@@ -149,9 +150,17 @@ struct Inner {
     opt_threshold: Option<u32>,
     /// Optimized compilations so far.
     opt_compiles: usize,
+    /// Calls inlined by the optimized compilations so far.
+    opt_inlined: usize,
     /// Optimized compilations in the background: baseline function index
     /// -> module id and entry points.
     opt_pending: std::collections::HashMap<u32, (FuncId, Vec<bool>)>,
+    /// Code blocks of inlined callees and the alias tables of inlined
+    /// calls (optimized code embeds the addresses of their inline-cache
+    /// sites and of the tables).
+    inlined: Vec<Rc<CodeBlock>>,
+    #[allow(clippy::vec_box)] // stable addresses: compiled code embeds them
+    alias_tables: Vec<Box<[u32]>>,
 }
 
 thread_local! {
@@ -176,6 +185,12 @@ fn dump_requested(name: &str) -> bool {
     NAME.get_or_init(|| std::env::var("OXJS_JIT_DUMP").ok())
         .as_deref()
         .is_some_and(|n| n == name)
+}
+
+/// `OXJS_OPT_INLINE=0`: the optimizing tier inlines no calls.
+fn inline_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("OXJS_OPT_INLINE").map_or(true, |v| v != "0"))
 }
 
 /// `OXJS_OPT_DUMP=<name>`: dump the optimizing tier's plan, IR and machine
@@ -357,7 +372,10 @@ impl Jit {
                 slots: Vec::new(),
                 opt_threshold: None,
                 opt_compiles: 0,
+                opt_inlined: 0,
                 opt_pending: std::collections::HashMap::new(),
+                inlined: Vec::new(),
+                alias_tables: Vec::new(),
             })),
         })
     }
@@ -402,6 +420,11 @@ impl Jit {
     pub fn opt_stats(&self) -> (usize, u64) {
         let c = self.inner.borrow().as_ref().map_or(0, |i| i.opt_compiles);
         (c, OPT_DEOPTS.with(std::cell::Cell::get))
+    }
+
+    /// Calls the optimized compilations inlined so far.
+    pub fn opt_inlined(&self) -> usize {
+        self.inner.borrow().as_ref().map_or(0, |i| i.opt_inlined)
     }
 
     /// See `rt::h_tier_up`: whether the baseline code of `slot`'s function
@@ -458,6 +481,17 @@ impl Jit {
             .as_ref()
             .and_then(|i| i.slots.get(func as usize))
             .and_then(|s| s.entry_at(pc))
+    }
+
+    /// The address of the optimized entry of function `func` in its slot
+    /// (null while none is installed), if the tier may optimize it.
+    fn opt_entry_addr(&self, func: u32) -> Option<usize> {
+        self.inner
+            .borrow()
+            .as_ref()
+            .and_then(|i| i.slots.get(func as usize))
+            .filter(|s| s.state.get() != rt::OPT_DISABLED)
+            .map(|s| std::ptr::from_ref(&s.entry) as usize)
     }
 
     /// The entry point of compiled function `func`.
@@ -670,7 +704,12 @@ impl Inner {
                     .map(|(f, off)| (pc, (op, f, off)))
             })
             .collect();
-        let plan = opt::analyze(&src, &failed, inline, &math, &strs, conservative)?;
+        let inlines = if inline && inline_enabled() {
+            self.inline_candidates(i, code, &failed)
+        } else {
+            Vec::new()
+        };
+        let plan = opt::analyze(&src, &failed, inline, &math, &strs, conservative, &inlines)?;
         // Forced (threshold 0, for conformance runs): everything that
         // unboxes anything, profitable or not.
         let forced = self.opt_threshold == Some(0);
@@ -679,8 +718,19 @@ impl Inner {
         } else {
             plan.useful(&src)
         }) {
+            if stats_enabled() {
+                eprintln!(
+                    "oxjs-jit-stats: not optimized {} ({} insns, weights {:?}, {} calls inline of {})",
+                    code.name,
+                    code.insns.len(),
+                    plan.weight_profile(&src),
+                    plan.inline.iter().filter(|c| c.is_some()).count(),
+                    inlines.len()
+                );
+            }
             return None;
         }
+        self.opt_inlined += plan.inline.iter().filter(|c| c.is_some()).count();
         let name = code.name.to_rust_string();
         let weights = if stats_enabled() {
             plan.weight_profile(&src)
@@ -713,6 +763,7 @@ impl Inner {
         };
         if self.background && !dump {
             let entries = plan.entry.clone();
+            let ninline = plan.inline.iter().filter(|c| c.is_some()).count();
             let job = Box::new(worker::Job {
                 src,
                 sig,
@@ -727,9 +778,10 @@ impl Inner {
             });
             if stats_enabled() {
                 eprintln!(
-                    "oxjs-jit-stats: queued optimized {name} ({} insns, weights {:?}, analysis {:.2} ms, deopts {failed:?})",
+                    "oxjs-jit-stats: queued optimized {name} ({} insns, weights {:?}, {} calls inline, analysis {:.2} ms, deopts {failed:?})",
                     code.insns.len(),
                     weights,
+                    ninline,
                     analysis_start.elapsed().as_secs_f64() * 1e3
                 );
             }
@@ -787,6 +839,67 @@ impl Inner {
             );
         }
         Some(())
+    }
+
+    /// The calls of function `i` (code `code`) to inline (see
+    /// [`inline`]): monomorphic sites whose callee qualifies, except those
+    /// that bailed out before.
+    fn inline_candidates(
+        &mut self,
+        i: usize,
+        code: &CodeBlock,
+        failed: &[u32],
+    ) -> Vec<(usize, std::sync::Arc<inline::InlineCall>)> {
+        let Some(o) = self.layout.as_deref().copied() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut k = 0;
+        for (pc, insn) in code.insns.iter().enumerate() {
+            let oxide_js_bytecode::code::Insn::Call { argc, .. } = *insn else {
+                continue;
+            };
+            let Some(site) = self.calls.get(i).and_then(|c| c.get(k)) else {
+                break;
+            };
+            k += 1;
+            if failed.contains(&(opt::REASON_INLINE | pc as u32))
+                || !site.is_ready()
+                || site.captures.get() != 1
+            {
+                continue;
+            }
+            let Some(callee) = site.callee.borrow().clone() else {
+                continue;
+            };
+            let Some(pool) = self.pools.get(site.func.get() as usize) else {
+                continue;
+            };
+            let Some((regs, this_object)) = inline::classify(&callee, argc) else {
+                continue;
+            };
+            let raw = regs
+                .iter()
+                .filter(|r| matches!(r, inline::InlReg::Raw(_)))
+                .count() as u32;
+            let table = inline::alias_table(&regs);
+            let aliases = (table.as_ptr() as usize, table.len() as u32);
+            self.alias_tables.push(table);
+            out.push((
+                pc,
+                std::sync::Arc::new(inline::InlineCall {
+                    src: codegen::Source::new(&callee),
+                    code_word: site.template_word(o.f.frame_code / 8),
+                    pool: pool.as_ptr() as i64,
+                    this_object,
+                    regs,
+                    raw,
+                    aliases,
+                }),
+            ));
+            self.inlined.push(callee);
+        }
+        out
     }
 
     /// Installs the background compilations that finished.

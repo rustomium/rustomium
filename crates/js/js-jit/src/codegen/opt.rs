@@ -107,8 +107,13 @@ impl<'a> Tx<'a, '_> {
         self.opt.as_mut().expect("optimizing mode")
     }
 
-    fn plan(&self) -> &Plan {
+    pub(super) fn plan(&self) -> &Plan {
         self.o().plan
+    }
+
+    /// The instruction being lowered.
+    pub(super) fn o_pc(&self) -> usize {
+        self.o().pc
     }
 
     // ------------------------------------------------ baseline tier-up
@@ -324,7 +329,7 @@ impl<'a> Tx<'a, '_> {
     }
 
     /// Writes unboxed register `r` back to the frame.
-    fn flush_reg(&mut self, r: u32) {
+    pub(super) fn flush_reg(&mut self, r: u32) {
         self.flush_reg_at(r, None);
     }
 
@@ -371,7 +376,7 @@ impl<'a> Tx<'a, '_> {
     }
 
     /// Moves the accumulator to memory.
-    fn materialize_acc(&mut self) {
+    pub(super) fn materialize_acc(&mut self) {
         let acc = self.o().acc;
         self.box_acc(acc);
         self.o_mut().acc = Acc::Mem;
@@ -603,7 +608,7 @@ impl<'a> Tx<'a, '_> {
         if self.runs[pc] > 0 {
             self.o_mut().acc = Acc::Mem;
         }
-        if !self.opt_native(pc) {
+        if !self.opt_inline_call(pc) && !self.opt_native(pc) {
             self.generic(pc);
         }
         self.fill_deopts();
@@ -844,12 +849,30 @@ impl<'a> Tx<'a, '_> {
         let t = plan.reg_ty(arg);
         if plan.unboxed(callee)
             || plan.unboxed(this)
-            || !(t.is_num() || (plan.spec[pc] && t == Ty::Any))
+            || !(op == StrOp::ArrayPush || t.is_num() || (plan.spec[pc] && t == Ty::Any))
         {
             return false;
         }
         let d = self.deopt_block(pc);
         self.guard_builtin(&o, callee, f, off, d);
+        if op == StrOp::ArrayPush {
+            // The value is stored boxed: from the frame.
+            self.flush_reg(arg);
+            let ctx = self.ctx();
+            let ta = self.reg_addr(this);
+            let va = self.reg_addr(arg);
+            let n = self
+                .call(self.sig_push, self.helpers.array_push, &[ctx, ta, va])
+                .expect("array_push returns a value");
+            let ok = self
+                .b
+                .ins()
+                .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, n, 0);
+            self.guard(ok, d);
+            self.set_acc_num(Num { v: n, int: true });
+            self.opt_goto(pc, pc + 1);
+            return true;
+        }
         let x = self.reg_num(arg, pc);
         let x = self.num_f64(x);
         match op {
@@ -865,6 +888,7 @@ impl<'a> Tx<'a, '_> {
                 self.guard(ok, d);
                 self.set_acc_num(Num { v: u, int: true });
             }
+            StrOp::ArrayPush => unreachable!("handled above"),
             StrOp::FromCharCode => {
                 // The accumulator is overwritten: its old (boxed) value is
                 // dropped by the helper's assignment.

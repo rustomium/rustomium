@@ -41,6 +41,7 @@ use crate::rt::{self, Helpers, ObjLayout};
 mod calls;
 mod elements;
 mod globals;
+mod inline;
 mod objects;
 mod opt;
 
@@ -156,12 +157,12 @@ impl Source {
     }
 
     /// Site `i`'s head word when the code was submitted.
-    fn ic_head(&self, i: u32) -> u64 {
+    pub(crate) fn ic_head(&self, i: u32) -> u64 {
         self.ic_heads.get(i as usize).copied().unwrap_or(0)
     }
 
     /// The address of inline-cache site `i`.
-    fn ic_addr(&self, i: u32) -> Option<i64> {
+    pub(crate) fn ic_addr(&self, i: u32) -> Option<i64> {
         let i = i as usize;
         (i < self.ic_heads.len())
             .then(|| (self.ics + i * std::mem::size_of::<InlineCache>()) as i64)
@@ -240,6 +241,8 @@ struct Tx<'a, 'b> {
     sig_str_unit: SigRef,
     sig_str_store: SigRef,
     sig_str_len: SigRef,
+    sig_inline_bail: SigRef,
+    sig_push: SigRef,
     /// Optimizing mode: the analysis and the lowering state (see the `opt`
     /// module); `None` for the baseline translation.
     opt: Option<opt::OptTx<'a>>,
@@ -530,6 +533,12 @@ pub(crate) fn translate(
     let sig_str_unit = b.import_signature(sig(cc, &[PTR, types::F64], Some(types::I32)));
     let sig_str_store = b.import_signature(sig(cc, &[PTR, types::F64], None));
     let sig_str_len = b.import_signature(sig(cc, &[PTR], Some(types::I32)));
+    let sig_push = b.import_signature(sig(cc, &[PTR, PTR, PTR], Some(types::I32)));
+    let sig_inline_bail = b.import_signature(sig(
+        cc,
+        &[PTR, PTR, PTR, types::I32, PTR],
+        Some(types::I64),
+    ));
     let mut ncalls = 0u32;
     let call_index = code
         .insns
@@ -603,6 +612,8 @@ pub(crate) fn translate(
         sig_str_unit,
         sig_str_store,
         sig_str_len,
+        sig_inline_bail,
+        sig_push,
         opt: None,
     };
     if let Some(plan) = plan {

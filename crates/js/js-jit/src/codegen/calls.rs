@@ -285,7 +285,12 @@ impl Tx<'_, '_> {
         self.ctx_store(this_at, rt::OFF_THIS);
 
         // ------------------------------------------------------------ call
-        let entry = self.b.ins().load(PTR, mem(), site, rt::SITE_ENTRY);
+        // The optimized entry when one is installed, else the baseline's.
+        let base_entry = self.b.ins().load(PTR, mem(), site, rt::SITE_ENTRY);
+        let opt_at = self.b.ins().load(PTR, mem(), site, rt::SITE_OPT_ENTRY);
+        let opt_entry = self.b.ins().load(PTR, mem(), opt_at, 0);
+        let has_opt = self.b.ins().icmp_imm_s(IntCC::NotEqual, opt_entry, 0);
+        let entry = self.b.ins().select(has_opt, opt_entry, base_entry);
         let zero = self.iconst32(0);
         let ctx = self.ctx();
         let call = self

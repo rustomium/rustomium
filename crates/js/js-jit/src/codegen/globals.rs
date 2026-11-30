@@ -41,7 +41,7 @@ fn off(x: usize) -> i32 {
 impl Tx<'_, '_> {
     /// The address of a field of the running frame's record, at `field`
     /// within the record (the context block points at its `this`).
-    fn frame_field(&mut self, o: &ObjLayout, field: usize) -> V {
+    pub(super) fn frame_field(&mut self, o: &ObjLayout, field: usize) -> V {
         let this = self.ctx_load(PTR, rt::OFF_THIS);
         self.b
             .ins()
@@ -81,7 +81,7 @@ impl Tx<'_, '_> {
 
     /// The address of the value of the global the site (of kind `k`)
     /// caches, or a jump to `miss`.
-    fn global_slot(
+    pub(super) fn global_slot(
         &mut self,
         o: &ObjLayout,
         icl: &IcLayout,

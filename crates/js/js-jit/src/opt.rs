@@ -15,6 +15,9 @@ pub(crate) const OPT_MAX_INSNS: usize = 500;
 pub(crate) const OPT_MAX_REGS: u32 = 2048;
 /// Invalidations after which a function stays in the baseline tier.
 pub(crate) const MAX_RECOMPILES: u32 = 8;
+/// The weight of an inlined call in [`Plan::useful`] (a generic call
+/// weighs 3).
+const INLINE_WEIGHT: usize = 6;
 
 /// Abstract type of a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -490,6 +493,9 @@ pub(crate) enum StrOp {
     CharCodeAt,
     /// `String.fromCharCode(c)`: a one-unit string.
     FromCharCode,
+    /// `a.push(v)`: an append to a dense Array (deopt otherwise), the new
+    /// length as an int32.
+    ArrayPush,
 }
 
 impl StrOp {
@@ -499,6 +505,7 @@ impl StrOp {
         match self {
             StrOp::CharCodeAt => ("String.prototype", "charCodeAt"),
             StrOp::FromCharCode => ("String", "fromCharCode"),
+            StrOp::ArrayPush => ("Array.prototype", "push"),
         }
     }
 }
@@ -522,6 +529,7 @@ pub(crate) fn str_candidates(code: &Source) -> Vec<(usize, StrOp)> {
         let op = match callee_name(code, pc, callee) {
             Some("charCodeAt") => StrOp::CharCodeAt,
             Some("fromCharCode") => StrOp::FromCharCode,
+            Some("push") => StrOp::ArrayPush,
             _ => continue,
         };
         out.push((pc, op));
@@ -532,6 +540,9 @@ pub(crate) fn str_candidates(code: &Source) -> Vec<(usize, StrOp)> {
 /// A deopt reason recorded by `rt::h_deopt`: a guard of the instruction at
 /// the pc, or the entry check of a register at an entry point.
 pub(crate) const REASON_ENTRY: u32 = 1 << 24;
+/// Deopt reason of a bail-out of the call at the pc (in the low bits)
+/// that optimized code ran inline (see `crate::inline`).
+pub(crate) const REASON_INLINE: u32 = 1 << 25;
 
 /// What the optimizing tier knows about a code block.
 #[derive(Debug)]
@@ -577,6 +588,8 @@ pub(crate) struct Plan {
     /// `GetNamed` (own data property) whose value is speculated to be a
     /// Number: it goes straight into the following `Star`'s register.
     pub(crate) named_num: Vec<bool>,
+    /// Calls run inline (see `crate::inline`).
+    pub(crate) inline: Vec<Option<std::sync::Arc<crate::inline::InlineCall>>>,
 }
 
 /// Whether `insn` overwrites the accumulator without reading it (`Some(true)`),
@@ -663,9 +676,9 @@ impl Plan {
         s
     }
 
-    /// Whether the plan unboxes any register.
+    /// Whether the plan unboxes any register or inlines a call.
     pub(crate) fn unboxes(&self) -> bool {
-        self.rep.iter().any(|&r| r != Rep::Boxed)
+        self.rep.iter().any(|&r| r != Rep::Boxed) || self.inline.iter().any(Option::is_some)
     }
 
     /// Whether optimizing pays: the plan unboxes something and the code
@@ -674,7 +687,7 @@ impl Plan {
     /// accesses objects gains nothing and pays the write-backs around its
     /// generic instructions and an extra entry layer per call.
     pub(crate) fn useful(&self, code: &Source) -> bool {
-        if !self.rep.iter().any(|&r| r != Rep::Boxed) {
+        if !self.unboxes() {
             return false;
         }
         let (native, generic) = self.weights(code, None);
@@ -689,10 +702,22 @@ impl Plan {
         // around each call.
         let l = in_loop(code);
         let (loop_native, loop_generic) = self.weights(code, Some(&l));
+        // Inlined calls pay on their own (the code around them is the
+        // baseline's): one in a loop, or enough of them in straight-line
+        // code.
+        let inlined = |only: Option<&[bool]>| {
+            self.inline
+                .iter()
+                .enumerate()
+                .filter(|&(pc, c)| c.is_some() && only.is_none_or(|o| o[pc]))
+                .count()
+        };
         (loop_native >= 4
             && 2 * loop_native >= loop_generic
             && 4 * (loop_native + loop_generic) >= native + generic)
             || 2 * native >= 3 * generic.max(4)
+            || inlined(Some(&l)) > 0
+            || 4 * INLINE_WEIGHT * inlined(None) >= generic
     }
 
     /// The weights of the whole code and of its loop bodies (`OXJS_JIT_STATS`).
@@ -737,7 +762,10 @@ impl Plan {
                 Insn::Call { .. } => self.math[pc].is_some() || self.strcall[pc].is_some(),
                 _ => false,
             };
-            if is_native {
+            if self.inline[pc].is_some() {
+                // The call's machinery and the callee's own entry are gone.
+                native += INLINE_WEIGHT;
+            } else if is_native {
                 native += 1;
             } else {
                 generic += match insn {
@@ -785,6 +813,7 @@ pub(crate) fn analyze(
     math_calls: &[(usize, MathCall)],
     str_calls: &[(usize, StrCall)],
     conservative: bool,
+    inlines: &[(usize, std::sync::Arc<crate::inline::InlineCall>)],
 ) -> Option<Plan> {
     let n = code.insns.len();
     let nr = code.num_regs as usize;
@@ -795,6 +824,9 @@ pub(crate) fn analyze(
     let mut failed_pc = vec![false; n];
     let mut force_boxed = vec![false; nr];
     for &f in failed {
+        if f & REASON_INLINE != 0 {
+            continue;
+        }
         if f & REASON_ENTRY != 0 {
             if let Some(b) = force_boxed.get_mut((f & 0xff_ffff) as usize) {
                 *b = true;
@@ -949,6 +981,7 @@ pub(crate) fn analyze(
         if pc < n && !failed_pc[pc] && inline {
             strcall[pc] = Some(s);
             if let Insn::Call { args, .. } = insns[pc]
+                && s.0 != StrOp::ArrayPush
                 && let Some(e) = evidence.get_mut(args as usize)
             {
                 *e = true;
@@ -1120,6 +1153,7 @@ pub(crate) fn analyze(
             } else if let (Some((op, ..)), Insn::Call { args, .. }) = (strcall[pc], insns[pc]) {
                 let t = ty.get(args as usize).copied().unwrap_or(Ty::Any);
                 match op {
+                    StrOp::ArrayPush => Ty::I32,
                     _ if !(t.is_num() || (spec[pc] && t == Ty::Any)) => Ty::Any,
                     StrOp::CharCodeAt => Ty::I32,
                     StrOp::FromCharCode => Ty::NonNum,
@@ -1301,6 +1335,15 @@ pub(crate) fn analyze(
         strcall,
         str_length,
         named_num,
+        inline: {
+            let mut v = vec![None; n];
+            for (pc, c) in inlines {
+                if *pc < n && matches!(insns[*pc], Insn::Call { .. }) {
+                    v[*pc] = Some(c.clone());
+                }
+            }
+            v
+        },
     })
 }
 

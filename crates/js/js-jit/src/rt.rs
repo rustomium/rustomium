@@ -153,6 +153,11 @@ pub(crate) struct Helpers {
     pub(crate) from_char_code: i64,
     /// [`h_str_length`]: `(string) -> i32`.
     pub(crate) str_length: i64,
+    /// [`h_inline_bail`]: `(ctx, site, aliases, n, slot) -> frames or exit
+    /// code`.
+    pub(crate) inline_bail: i64,
+    /// [`h_array_push`]: `(ctx, this, value) -> length or -1`.
+    pub(crate) array_push: i64,
 }
 
 impl Helpers {
@@ -192,6 +197,8 @@ impl Helpers {
             char_code_at: h_char_code_at as *const () as i64,
             from_char_code: h_from_char_code as *const () as i64,
             str_length: h_str_length as *const () as i64,
+            inline_bail: h_inline_bail as *const () as i64,
+            array_push: h_array_push as *const () as i64,
         }
     }
 }
@@ -400,6 +407,11 @@ pub(crate) const TEMPLATE_WORDS: usize = 32;
 pub(crate) struct CallSite {
     /// 1 when the template below is valid.
     ready: std::cell::Cell<u64>,
+    /// The address of the callee's optimized entry (in its `OptSlot`), or
+    /// of `no_opt` (valid with `ready`): compiled code calls optimized
+    /// callees directly, not through their baseline prologue.
+    opt_entry: std::cell::Cell<usize>,
+    no_opt: std::cell::Cell<usize>,
     /// The callee's compiled entry (valid with `ready`).
     entry: std::cell::Cell<*const u8>,
     /// The callee code's register count.
@@ -410,14 +422,20 @@ pub(crate) struct CallSite {
     /// The handle of the callee realm's global `this` (sloppy callees).
     global_this: std::cell::Cell<u64>,
     /// The backend's function index of the cached entry (`u32::MAX`: none).
-    func: std::cell::Cell<u32>,
+    pub(crate) func: std::cell::Cell<u32>,
     pub(crate) op: JitCallOp,
     template: [std::cell::Cell<u64>; TEMPLATE_WORDS],
+    /// The code of the callee the template was captured from and the
+    /// number of captures of another callee (the optimizing tier inlines
+    /// monomorphic sites).
+    pub(crate) callee: std::cell::RefCell<Option<std::rc::Rc<oxide_js_bytecode::code::CodeBlock>>>,
+    pub(crate) captures: std::cell::Cell<u32>,
 }
 
 /// Field offsets of [`CallSite`] for the code generator.
 pub(crate) const SITE_READY: i32 = offset_of!(CallSite, ready) as i32;
 pub(crate) const SITE_ENTRY: i32 = offset_of!(CallSite, entry) as i32;
+pub(crate) const SITE_OPT_ENTRY: i32 = offset_of!(CallSite, opt_entry) as i32;
 pub(crate) const SITE_NUM_REGS: i32 = offset_of!(CallSite, num_regs) as i32;
 pub(crate) const SITE_THIS_MODE: i32 = offset_of!(CallSite, this_mode) as i32;
 pub(crate) const SITE_GLOBAL_THIS: i32 = offset_of!(CallSite, global_this) as i32;
@@ -427,6 +445,8 @@ impl CallSite {
     pub(crate) fn new(op: JitCallOp) -> CallSite {
         CallSite {
             ready: std::cell::Cell::new(0),
+            opt_entry: std::cell::Cell::new(0),
+            no_opt: std::cell::Cell::new(0),
             entry: std::cell::Cell::new(std::ptr::null()),
             num_regs: std::cell::Cell::new(0),
             this_mode: std::cell::Cell::new(0),
@@ -434,6 +454,8 @@ impl CallSite {
             func: std::cell::Cell::new(u32::MAX),
             op,
             template: std::array::from_fn(|_| std::cell::Cell::new(0)),
+            callee: std::cell::RefCell::new(None),
+            captures: std::cell::Cell::new(0),
         }
     }
 
@@ -445,7 +467,7 @@ impl CallSite {
     ///
     /// `ctx` must be the context block of a live [`run`] whose backend has
     /// the checked layout `o`; no mutable reference to the VM may be live.
-    unsafe fn capture(&self, ctx: *mut Ctx, o: &ObjLayout, entry: *const u8) {
+    unsafe fn capture(&self, ctx: *mut Ctx, o: &ObjLayout, entry: *const u8, opt: Option<usize>) {
         let f = &o.f;
         // SAFETY: as documented; the frame and value vectors are read in
         // place through the VM's offsets and the measured `Vec` layout, and
@@ -467,11 +489,32 @@ impl CallSite {
                 w.set(top.add(i * 8).cast::<u64>().read_unaligned());
             }
             self.entry.set(entry);
+            self.opt_entry
+                .set(opt.unwrap_or(std::ptr::from_ref(&self.no_opt) as usize));
             self.num_regs.set((slen - regs) as u64);
             self.this_mode.set(u64::from(strict));
             self.global_this.set(global_this);
             self.ready.set(1);
+            let code = vm.jit_top_code();
+            let same = matches!(
+                (&*self.callee.borrow(), &code),
+                (Some(a), Some(b)) if std::rc::Rc::ptr_eq(a, b)
+            );
+            if !same {
+                self.captures.set(self.captures.get().saturating_add(1));
+                *self.callee.borrow_mut() = code;
+            }
         }
+    }
+
+    /// Whether the frame template is valid.
+    pub(crate) fn is_ready(&self) -> bool {
+        self.ready.get() != 0
+    }
+
+    /// Word `i` of the frame template.
+    pub(crate) fn template_word(&self, i: usize) -> u64 {
+        self.template.get(i).map_or(0, std::cell::Cell::get)
     }
 }
 
@@ -508,9 +551,38 @@ extern "C" fn h_call(ctx: *mut Ctx, site: *const CallSite) -> i64 {
             e
         };
         if let (Some(e), Some(o)) = (entry, jit.layout()) {
-            site.capture(ctx, &o, e);
+            site.capture(ctx, &o, e, jit.opt_entry_addr(func));
         }
         enter_callee(ctx, pc, entry)
+    }
+}
+
+/// A call that optimized code ran inline must continue in the interpreter
+/// (a check in the inlined body failed): pushes the callee's frame
+/// ([`Vm::jit_push_inlined`]; `aliases` points at `n` words) and records
+/// the failure (the caller is recompiled without inlining the call).
+/// Returns the number of frames or a negative exit code; compiled code
+/// then writes the callee's other registers and finishes the call with
+/// [`h_finish`] from the callee's pc where the check failed.
+extern "C" fn h_inline_bail(
+    ctx: *mut Ctx,
+    site: *const CallSite,
+    aliases: *const u32,
+    n: u32,
+    slot: *const OptSlot,
+) -> i64 {
+    // SAFETY: only called by optimized code, with its context block, one
+    // of its call sites, its function's slot and `n` words at `aliases`
+    // (kept alive with the code).
+    unsafe {
+        let op = &(*site).op;
+        h_deopt(ctx, slot, crate::opt::REASON_INLINE | op.pc);
+        let aliases = if n == 0 {
+            &[][..]
+        } else {
+            std::slice::from_raw_parts(aliases, n as usize)
+        };
+        with_vm(ctx, |vm| vm.jit_push_inlined(op, aliases))
     }
 }
 
@@ -882,6 +954,19 @@ extern "C" fn h_from_char_code(dst: *mut Value, x: f64) {
     // SAFETY: compiled code passes the accumulator's address; nothing else
     // references it during the call. The old value is dropped.
     unsafe { *dst = Value::String(oxide_js_vm::value::JsStr::from_unit(u)) };
+}
+
+/// `a.push(v)` for optimized code ([`Vm::jit_array_push`]): the new
+/// length, or -1 if it is not a plain append.
+extern "C" fn h_array_push(ctx: *mut Ctx, this: *const Value, v: *const Value) -> i32 {
+    // SAFETY: only called by optimized code with its context block and the
+    // addresses of two registers of its frame, read (cloned) before the VM
+    // is borrowed; the helper does not call into JavaScript or resize the
+    // VM's stacks.
+    unsafe {
+        let (this, v) = ((*this).clone(), (*v).clone());
+        with_vm_light(ctx, |vm| vm.jit_array_push(&this, &v)) as i32
+    }
 }
 
 /// A primitive string's `length` for optimized code, or -1 when `*s` is

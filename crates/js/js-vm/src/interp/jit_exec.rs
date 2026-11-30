@@ -297,7 +297,25 @@ impl Vm {
             }
             _ => return None,
         };
-        let code = code.clone();
+        self.jit_push_frame(rb, op, o, this);
+        // Recursion without loops never reaches a back-edge safepoint: check
+        // the budget at calls too.
+        if self.jit_budget <= 0
+            && let Err(e) = self.jit_charge()
+        {
+            return Some(self.jit_throw(e));
+        }
+        Some(ENTER_BASE - i64::from(state as u32))
+    }
+
+    /// Pushes the frame of a call of bytecode function `o` (the value of
+    /// `op.callee`) with the bound `this`, as a call does.
+    #[inline]
+    fn jit_push_frame(&mut self, rb: usize, op: &JitCallOp, o: crate::value::ObjRef, this: Value) {
+        let ObjectKind::Function(fd) = &self.obj(o).kind else {
+            return;
+        };
+        let code = fd.code.clone();
         let (env, realm, sm) = (fd.env, fd.realm, fd.script_or_module);
         let num_regs = code.num_regs as usize;
         let argc = op.argc as usize;
@@ -324,14 +342,101 @@ impl Vm {
             resume_return: false,
             script_or_module: sm,
         });
-        // Recursion without loops never reaches a back-edge safepoint: check
-        // the budget at calls too.
-        if self.jit_budget <= 0
-            && let Err(e) = self.jit_charge()
-        {
-            return Some(self.jit_throw(e));
+    }
+
+    /// `Array.prototype.push(v)` with `this` for optimized code, when it is
+    /// a plain append: `this` is an extensible Array with dense elements
+    /// (no holes past them) and a writable `length`, and nothing on its
+    /// prototype chain can have indexed properties. Returns the new length,
+    /// or -1 (nothing done: the call runs as a call).
+    pub fn jit_array_push(&mut self, this: &Value, v: &Value) -> i64 {
+        let Value::Object(o) = *this else {
+            return -1;
+        };
+        let mut cur = self.obj(o).proto;
+        let mut depth = 0;
+        while let Some(c) = cur {
+            depth += 1;
+            let ob = self.obj(c);
+            if depth > 100
+                || !matches!(ob.kind, ObjectKind::Ordinary | ObjectKind::Array { .. })
+                || !ob.props.dense().is_some_and(Vec::is_empty)
+            {
+                return -1;
+            }
+            cur = ob.proto;
         }
-        Some(ENTER_BASE - i64::from(state as u32))
+        let ob = self.obj(o);
+        let ObjectKind::Array {
+            length,
+            length_writable: true,
+        } = ob.kind
+        else {
+            return -1;
+        };
+        if !ob.extensible
+            || length >= i32::MAX as u32
+            || ob.props.dense().is_none_or(|d| d.len() != length as usize)
+        {
+            return -1;
+        }
+        let ob = self.obj_mut_storing(o, v);
+        let Some(d) = ob.props.dense_mut() else {
+            return -1;
+        };
+        d.push(v.clone());
+        let n = d.len() as u32;
+        if let ObjectKind::Array { length, .. } = &mut ob.kind {
+            *length = n;
+        }
+        i64::from(n)
+    }
+
+    /// Materializes the frame of a call that optimized code ran inline
+    /// (the callee's body was compiled into the caller's code) and that
+    /// must continue in the interpreter: pushes the frame of the call at
+    /// `op` of the top frame (whose callee compiled code checked: a plain
+    /// bytecode function, `this` binding without conversion, frame and
+    /// native stack limits) and sets the callee's registers that alias the
+    /// call's values: `aliases` holds pairs `(register, what)`, `what` 0 for
+    /// `this`, 1 for the function, `2 + i` for argument `i`. Returns the
+    /// number of frames (the callee's frame is the top one), or a negative
+    /// exit code.
+    pub fn jit_push_inlined(&mut self, op: &JitCallOp, aliases: &[u32]) -> i64 {
+        let fi = self.frames.len() - 1;
+        let rb = self.frames[fi].regs;
+        let callee = self.stack[rb + op.callee as usize].clone();
+        let Value::Object(o) = callee else {
+            let e = self.type_error("internal error: inlined callee is not a function");
+            return self.jit_throw(e);
+        };
+        let ObjectKind::Function(fd) = &self.obj(o).kind else {
+            let e = self.type_error("internal error: inlined callee is not a function");
+            return self.jit_throw(e);
+        };
+        let this = match &self.stack[rb + op.this as usize] {
+            t if fd.code.kind == CodeKind::Arrow || fd.code.strict => t.clone(),
+            Value::Object(t) => Value::Object(*t),
+            Value::Undefined | Value::Null => {
+                Value::Object(self.realms[fd.realm as usize].global_this)
+            }
+            t => t.clone(),
+        };
+        self.frames[fi].pc = op.pc as usize + 1;
+        self.jit_push_frame(rb, op, o, this);
+        let top = &self.frames[self.frames.len() - 1];
+        let (regs, base, argc) = (top.regs, top.base, top.argc);
+        let this = top.this.clone();
+        for p in aliases.as_chunks::<2>().0 {
+            let v = match p[1] {
+                0 => this.clone(),
+                1 => Value::Object(o),
+                i if i - 2 < argc => self.stack[base + (i - 2) as usize].clone(),
+                _ => Value::Undefined,
+            };
+            self.stack[regs + p[0] as usize] = v;
+        }
+        self.frames.len() as i64
     }
 
     /// Finishes a direct call whose callee's compiled code returned (exit

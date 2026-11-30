@@ -1512,3 +1512,112 @@ fn opt_int_typed_arrays() {
          r.push(h(i32, 16)); r.join()",
     );
 }
+
+/// Runs `src` interpreted and with callers optimized after their call
+/// sites were captured (inlining); returns the result and the number of
+/// inlined calls and deopts (bail-outs) of the optimized runs.
+fn check_inline(src: &str) -> (String, usize, u64) {
+    let expected = eval(&mut new_vm(), src);
+    let mut inlined = 0;
+    let mut deopts = 0;
+    for (threshold, opt) in [(2, 30), (2, 31), (5, 100)] {
+        let (mut vm, jit) = opt_vm(threshold, opt);
+        let got = eval(&mut vm, src);
+        assert_eq!(
+            got, expected,
+            "threshold {threshold}, optimizing threshold {opt}, script:\n{src}"
+        );
+        inlined += jit.opt_inlined();
+        deopts += jit.opt_stats().1;
+    }
+    (expected, inlined, deopts)
+}
+
+const INLINE_PRELUDE: &str = "var HELD = 4, SUSP = 2; \
+    function T(s) { this.state = s; this.prio = 3; this.name = 't' + s; } \
+    T.prototype.isHeld = function () { return (this.state & HELD) != 0 || this.state == SUSP; }; \
+    T.prototype.mark = function () { this.state = this.state | 1; }; \
+    T.prototype.getName = function () { return this.name; }; \
+    T.prototype.plus = function (x, y) { var p = this.prio; return p + x + (y === undefined ? 100 : y); }; \
+    function stronger(a, b) { return a.prio < b.prio; } \
+    function run(os, n) { var t = 0, s = ''; for (var i = 0; i < n; i++) { var o = os[i % os.length]; \
+        if (o.isHeld()) t++; o.mark(); t += o.plus(i); s = o.getName(); if (stronger(o, os[0])) t += 2; } return t + s; } \
+    var os = [new T(4), new T(2), new T(0)]; os[2].prio = 1; var r = []; \
+    for (var k = 0; k < 200; k++) r.push(run(os, 6)); ";
+
+#[test]
+fn opt_inline_small_callees() {
+    let (r, inlined, _) = check_inline(&format!("{INLINE_PRELUDE} r.slice(195).join()"));
+    assert!(inlined > 0, "nothing inlined: {r}");
+}
+
+#[test]
+fn opt_inline_bailouts_continue_in_the_interpreter() {
+    // Shape changes, non-numbers, a missing argument and a callee
+    // replaced after compilation: the inlined bodies bail out (or the
+    // callee guard fails) and the results match the interpreter's.
+    let (r, inlined, deopts) = check_inline(&format!(
+        "{INLINE_PRELUDE} var odd = new T(4); delete odd.prio; odd.prio = 'x'; odd.extra = 1; r.push(run([odd, os[1]], 4)); \
+         var w = new T(1); w.state = 'q'; r.push(run([w], 3)); \
+         var f = new T(0); f.state = 1.5; r.push(run([f], 3)); \
+         T.prototype.getName = function () {{ return 'renamed'; }}; r.push(run(os, 3)); \
+         for (var k = 0; k < 100; k++) r.push(run(os, 6)); r.slice(195).join()"
+    ));
+    assert!(inlined > 0, "nothing inlined: {r}");
+    assert!(deopts > 0, "no bail-out: {r}");
+}
+
+#[test]
+fn opt_inline_exceptions_and_stack_traces() {
+    // A bail-out materializes the callee's frame: exceptions thrown by
+    // the callee's code come from its frame, with the same stack trace.
+    let (r, inlined, _) = check_inline(&format!(
+        "{INLINE_PRELUDE} var e1; try {{ run([null], 1); }} catch (e) {{ e1 = e; }} \
+         var e2; try {{ run([os[0], {{ state: 1, prio: 1, isHeld: T.prototype.isHeld, mark: T.prototype.mark, \
+           plus: function () {{ throw new Error('inner'); }}, getName: T.prototype.getName }}], 2); }} catch (e) {{ e2 = e; }} \
+         var g = new T(0); Object.defineProperty(g, 'name', {{ get: function () {{ throw new RangeError('getter'); }} }}); \
+         var e3; try {{ run([g], 1); }} catch (e) {{ e3 = e; }} \
+         [String(e1).slice(0, 9), String(e2), String(e3), e3.stack.split(String.fromCharCode(10)).length, r.length].join('|')"
+    ));
+    assert!(inlined > 0, "nothing inlined: {r}");
+}
+
+#[test]
+fn opt_inline_this_and_arguments() {
+    // Sloppy callees get the global object for `this` (not inlined), strict ones
+    // the value as passed; callees reading `arguments` or their function
+    // are not inlined or alias the call's values.
+    let (r, _, _) = check_inline(
+        "function sl() { return this === undefined ? 'u' : typeof this; } \
+         function st() { 'use strict'; return this === undefined ? 'u' : typeof this; } \
+         function args(a, b) { return arguments.length + (b === undefined ? 'n' : b); } \
+         var self = function me(x) { return me === self ? x * 2 : -1; }; \
+         function loop(n) { var s = ''; for (var i = 0; i < n; i++) { s = sl() + st() + st.call(5) + sl.call(5) + args(1) + args(1, 2) + self(i); } return s; } \
+         var r = []; for (var k = 0; k < 200; k++) r.push(loop(3)); r.slice(198).join()",
+    );
+    assert!(!r.is_empty());
+}
+
+#[test]
+fn opt_array_push() {
+    // Appends to dense arrays run through the helper; frozen, sealed,
+    // holey, non-writable-length arrays, array-likes, a prototype with
+    // elements and a replaced `push` take the call (after a deopt).
+    let (r, st) = check_opt(
+        "function fill(a, n, v) { for (var i = 0; i < n; i++) a.push(i * v); return a.length; } \
+         function one(a, v) { var n = 0; for (var i = 0; i < 2; i++) n = a.push(v); return n; } \
+         var r = []; var a = []; r.push(fill(a, 50, 1.5), a[49]); \
+         var f = Object.freeze([1]); try { one(f, 2); } catch (e) { r.push(String(e).slice(0, 9)); } \
+         var s = Object.seal([1]); try { one(s, 2); } catch (e) { r.push(String(e).slice(0, 9)); } \
+         var h = [1, , 3]; h.length = 6; r.push(one(h, 'x'), h.length, 3 in h); \
+         var nl = [1, 2]; Object.defineProperty(nl, 'length', { writable: false }); try { one(nl, 0); } catch (e) { r.push(String(e).slice(0, 9)); } \
+         var like = { length: 1, push: Array.prototype.push }; r.push(one(like, 7), like[2]); \
+         function Sub() {} Sub.prototype = Object.create(Array.prototype); Object.defineProperty(Sub.prototype, '0', { set: function (v) { r.push('setter ' + v); }, configurable: true }); \
+         var sub = new Sub(); r.push(Array.prototype.push.call(sub, 9)); \
+         var w = [9]; w.push = function (v) { return -v; }; r.push(one(w, 4)); \
+         var big = []; for (var k = 0; k < 20; k++) fill(big, 10, k); r.push(big.length, big[199]); \
+         var objs = []; for (var k = 0; k < 30; k++) one(objs, { k: k }); r.push(objs.length, objs[59].k); \
+         r.join()",
+    );
+    assert!(st.0 > 0, "nothing optimized: {r}");
+}
