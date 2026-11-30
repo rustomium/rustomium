@@ -1356,6 +1356,40 @@ impl<'m> Gen<'m> {
                     })
             })
         };
+        // Special operations are inherited: an interface that declares only
+        // a named getter still supports the indexed properties of its
+        // ancestors (`HTMLFormControlsCollection` → `HTMLCollection`).
+        let mut inherited: Vec<&Operation> = Vec::new();
+        // ([LegacyUnenumerableNamedProperties] applies to derived
+        // interfaces too.)
+        let mut unenumerable_names = iface.ext_attrs.has("LegacyUnenumerableNamedProperties");
+        let mut parent = iface.inherits.clone();
+        while let Some(p) = parent {
+            let Some(pi) = self.m.interfaces.get(&p) else {
+                break;
+            };
+            unenumerable_names |= pi.ext_attrs.has("LegacyUnenumerableNamedProperties");
+            for (m, _) in &pi.members {
+                if let Member::Operation(o) = m
+                    && !o.specials.is_empty()
+                {
+                    inherited.push(o);
+                }
+            }
+            parent = pi.inherits.clone();
+        }
+        let has_in = |ops: &[&Operation], s: Special, named: bool| {
+            ops.iter().any(|o| {
+                o.specials.contains(&s)
+                    && o.args.first().is_some_and(|a| {
+                        let t = self.norm(&a.ty);
+                        matches!(t.kind, TypeKind::DomString | TypeKind::UsvString) == named
+                    })
+            })
+        };
+        let own_legacy = has(Special::Getter, false) || has(Special::Getter, true);
+        let has =
+            |s: Special, named: bool| has(s, named) || (own_legacy && has_in(&inherited, s, named));
         let indexed_getter = has(Special::Getter, false);
         let named_getter = has(Special::Getter, true);
         let indexed_setter = has(Special::Setter, false);
@@ -1435,7 +1469,7 @@ fn {sn}__x_own_keys(vm: &mut Vm, o: ObjRef) -> JsResult<Vec<PropertyKey>> {{ {rt
                 opt(named_getter, &format!("{sn}__l_nget")),
                 opt(named_setter, &format!("{sn}__l_nset")),
                 opt(named_deleter, &format!("{sn}__l_ndel")),
-                iface.ext_attrs.has("LegacyUnenumerableNamedProperties"),
+                unenumerable_names,
                 iface.ext_attrs.has("LegacyOverrideBuiltIns"),
             );
         }
