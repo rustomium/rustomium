@@ -1620,6 +1620,7 @@ impl ImageProvider for Images<'_> {
             Some(viewport),
             &options,
         )
+        .map(|(list, _)| list)
     }
 
     fn css_image_sized(&self, url: &str, width: f32, height: f32) -> Option<Image> {

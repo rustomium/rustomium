@@ -315,7 +315,7 @@ impl rustomium_svg::ForeignObjects for Provider<'_> {
 
 /// Most filtered HTML elements whose result is kept (repaints of an
 /// unchanged element reuse it).
-const MAX_FILTER_CACHE: usize = 16;
+const MAX_FILTER_CACHE: usize = 64;
 
 /// A filtered HTML element's result and what it was made from.
 struct FilterEntry {
@@ -324,7 +324,8 @@ struct FilterEntry {
     scale: f32,
     border_box: rustomium_gfx::Rect,
     transform: rustomium_gfx::Affine,
-    viewport: rustomium_gfx::Rect,
+    /// The visible area, when the result depends on it.
+    viewport: Option<rustomium_gfx::Rect>,
     filters: Arc<[rustomium_style::svg::FilterFunction]>,
     content: DisplayList,
     output: DisplayList,
@@ -512,17 +513,24 @@ impl ImageProvider for Provider<'_> {
             .filter
             .clone()?;
         let version = self.dom.version();
-        if let Some(hit) = filter_cache().iter().find(|e| {
-            e.node == node
-                && e.version == version
-                && e.scale == self.scale
-                && e.border_box == border_box
-                && e.transform == transform
-                && e.viewport == viewport
-                && *e.filters == *filters
-                && e.content.same_as(content)
-        }) {
-            return Some(hit.output.clone());
+        {
+            let mut cache = filter_cache();
+            if let Some(i) = cache.iter().position(|e| {
+                e.node == node
+                    && e.version == version
+                    && e.scale == self.scale
+                    && e.border_box == border_box
+                    && e.transform == transform
+                    && e.viewport.is_none_or(|v| v == viewport)
+                    && *e.filters == *filters
+                    && e.content.same_as(content)
+            }) {
+                // Most recently used last.
+                let hit = cache.remove(i)?;
+                let out = hit.output.clone();
+                cache.push_back(hit);
+                return Some(out);
+            }
         }
         let ids = self
             .ids
@@ -548,6 +556,7 @@ impl ImageProvider for Provider<'_> {
             Some(viewport),
             &options,
         )?;
+        let (out, limited) = out;
         let mut cache = filter_cache();
         if cache.len() >= MAX_FILTER_CACHE {
             cache.pop_front();
@@ -558,7 +567,7 @@ impl ImageProvider for Provider<'_> {
             scale: self.scale,
             border_box,
             transform,
-            viewport,
+            viewport: limited.then_some(viewport),
             filters,
             content: content.clone(),
             output: out.clone(),

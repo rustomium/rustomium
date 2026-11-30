@@ -225,6 +225,7 @@ impl Renderer<'_> {
             let margin = limit.width().max(limit.height()) * 0.5;
             let limit = path::map_rect(inv, limit.inflate(margin, margin));
             region = region.intersect(&limit);
+            self.filter_limited = true;
             if !(region.width() > 0.0 && region.height() > 0.0) {
                 return;
             }

@@ -217,7 +217,8 @@ pub fn render_inline(
 /// transforms; the raster resolution follows it) and `visible` is the part
 /// of that space shown, which limits filter regions too large to
 /// rasterize. `raster_scale` is the device scale. Returns `None` when the
-/// element has no filter.
+/// element has no filter, else the result and whether it depends on
+/// `visible` (a region was limited to it).
 #[allow(clippy::too_many_arguments)]
 pub fn filter_html(
     dom: &Dom,
@@ -229,10 +230,11 @@ pub fn filter_html(
     transform: rustomium_gfx::Affine,
     visible: Option<rustomium_gfx::Rect>,
     options: &RenderOptions<'_>,
-) -> Option<DisplayList> {
+) -> Option<(DisplayList, bool)> {
     let mut r = render::Renderer::new(dom, styles, ids, options);
     r.filter_limit = visible;
-    r.filter_html(node, content, border_box, transform)
+    let out = r.filter_html(node, content, border_box, transform)?;
+    Some((out, r.filter_limited))
 }
 
 /// The bounding boxes (in the root's coordinate space, i.e. relative to the

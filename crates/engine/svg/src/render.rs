@@ -181,6 +181,8 @@ pub(crate) struct Renderer<'a> {
     /// The visible part of the root space: limits filter regions too
     /// large to rasterize.
     pub(crate) filter_limit: Option<Rect>,
+    /// A filter region was limited by [`Renderer::filter_limit`].
+    pub(crate) filter_limited: bool,
 }
 
 impl<'a> Renderer<'a> {
@@ -202,6 +204,7 @@ impl<'a> Renderer<'a> {
             collect_boxes: false,
             boxes: Vec::new(),
             filter_limit: None,
+            filter_limited: false,
         }
     }
 
