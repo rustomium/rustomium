@@ -517,6 +517,8 @@ pub(crate) struct Plan {
     pub(crate) covered: Vec<bool>,
     /// Element accesses compiled for typed arrays (others: dense elements).
     pub(crate) typed: Vec<bool>,
+    /// Typed-array loads of int32 element kinds only (others deoptimize).
+    pub(crate) typed_int: Vec<bool>,
     /// `GetNamed` of an Array's `length` (an unboxed int32).
     pub(crate) array_length: Vec<bool>,
     /// `Math` calls run inline.
@@ -809,6 +811,16 @@ pub(crate) fn analyze(
         })
         .collect();
 
+    // Typed-array loads that only saw int32 element kinds load int32s.
+    let typed_int: Vec<bool> = (0..n)
+        .map(|pc| {
+            typed[pc]
+                && feedback
+                    .and_then(|f| f.get(pc))
+                    .is_some_and(|&b| b & JitInfo::SEEN_WIDE_ELEMENT == 0)
+        })
+        .collect();
+
     // `length` loads whose site saw Arrays.
     let array_length: Vec<bool> = insns
         .iter()
@@ -875,6 +887,7 @@ pub(crate) fn analyze(
                     &spec,
                     &failed_pc,
                     &typed,
+                    &typed_int,
                     &array_length,
                     &math,
                 )
@@ -1026,6 +1039,7 @@ pub(crate) fn analyze(
         acc_live,
         covered: (0..n).map(|pc| !handler_succ[pc].is_empty()).collect(),
         typed,
+        typed_int,
         array_length,
         math,
         named_num,
@@ -1042,6 +1056,7 @@ fn acc_out(
     spec: &[bool],
     failed: &[bool],
     typed: &[bool],
+    typed_int: &[bool],
     array_length: &[bool],
     math: &[Option<MathCall>],
 ) -> Ty {
@@ -1083,7 +1098,13 @@ fn acc_out(
         Insn::Unary(op) => unary_kind(op, a, spec[pc], failed[pc]).ty(),
         Insn::CreateObject | Insn::CreateArray | Insn::CreateClosure(_) => Ty::NonNum,
         // Typed array elements are Numbers (BigInt arrays are not inline).
-        Insn::GetKeyed { .. } if typed[pc] && a.is_num() => Ty::F64,
+        Insn::GetKeyed { .. } if typed[pc] && a.is_num() => {
+            if typed_int[pc] {
+                Ty::I32
+            } else {
+                Ty::F64
+            }
+        }
         Insn::GetNamed { .. } if array_length[pc] => Ty::I32,
         Insn::Call { args, argc, .. }
             if math[pc].is_some()

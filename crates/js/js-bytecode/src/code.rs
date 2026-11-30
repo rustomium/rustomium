@@ -723,6 +723,9 @@ impl JitInfo {
     /// saw an operand that is not a Number (the optimizing tier does not
     /// speculate on its operands).
     pub const SEEN_NON_NUMBER: u8 = 8;
+    /// Feedback bit: this `GetKeyed` read a typed array whose elements are
+    /// not all int32s (`Uint32`, floats, BigInts).
+    pub const SEEN_WIDE_ELEMENT: u8 = 16;
 
     /// Starts recording feedback for a code block of `len` instructions
     /// (the VM does this once the code is warm): from then on, an

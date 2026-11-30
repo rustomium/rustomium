@@ -864,8 +864,26 @@ impl Vm {
                                         continue;
                                     }
                                 } else if let Some(v) = self.typed_get_fast(ob, i) {
+                                    // Elements that are not always int32s.
+                                    let wide = !matches!(
+                                        &ob.kind,
+                                        ObjectKind::TypedArray(t) if matches!(
+                                            t.kind,
+                                            crate::object::TypedKind::Int8
+                                                | crate::object::TypedKind::Uint8
+                                                | crate::object::TypedKind::Uint8Clamped
+                                                | crate::object::TypedKind::Int16
+                                                | crate::object::TypedKind::Uint16
+                                                | crate::object::TypedKind::Int32
+                                        )
+                                    );
                                     self.acc = v;
-                                    code.jit.note(pc - 1, JitInfo::SEEN_TYPED_ARRAY);
+                                    let bits = if wide {
+                                        JitInfo::SEEN_TYPED_ARRAY | JitInfo::SEEN_WIDE_ELEMENT
+                                    } else {
+                                        JitInfo::SEEN_TYPED_ARRAY
+                                    };
+                                    code.jit.note(pc - 1, bits);
                                     continue;
                                 }
                             }

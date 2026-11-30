@@ -1473,3 +1473,14 @@ fn opt_differential_fuzz() {
         check(&p);
     }
 }
+
+#[test]
+fn opt_int_typed_arrays() {
+    check_opt(
+        "function h(a, n) { var x = 0; for (var i = 0; i < n; i++) x = (x * 31 + (a[i] ^ (a[(i + 1) & 15] >>> 2))) | 0; return x; } \
+         var i32 = new Int32Array(16), u8 = new Uint8Array(16); for (var i = 0; i < 16; i++) { i32[i] = i * 123457 - 99999; u8[i] = i * 17; } \
+         var r = []; for (var k = 0; k < 40; k++) r[0] = h(i32, 16); r.push(h(u8, 16)); \
+         var f = new Float64Array(16); f[3] = 2.75; r.push(h(f, 16)); var u32 = new Uint32Array(16); u32[2] = 4000000000; r.push(h(u32, 16)); \
+         r.push(h(i32, 16)); r.join()",
+    );
+}

@@ -961,8 +961,11 @@ impl<'a> Tx<'a, '_> {
                 .icmp_imm_s(IntCC::Equal, k, i64::from(kind_tags::TYPED_ARRAY));
             self.guard(ta, d);
             let (tk, addr) = self.typed_element(&o, &icl, ob, i, d);
+            let int = self.plan().typed_int[pc];
             let done = self.b.create_block();
-            let r = self.b.append_block_param(done, types::F64);
+            let r = self
+                .b
+                .append_block_param(done, if int { types::I32 } else { types::F64 });
             let blocks: Vec<Block> = KINDS.iter().map(|_| self.b.create_block()).collect();
             self.kind_switch(tk, &blocks, d);
             for (n, kind) in KINDS.iter().enumerate() {
@@ -971,6 +974,22 @@ impl<'a> Tx<'a, '_> {
                     self.b.ins().jump(d, &[]);
                     continue;
                 };
+                if int {
+                    // Int32 kinds only (Uint32 and floats deoptimize).
+                    let x = match (ty.bits(), signed, ty.is_float()) {
+                        (_, _, true) | (32, false, _) => {
+                            self.b.ins().jump(d, &[]);
+                            continue;
+                        }
+                        (8, true, _) => self.b.ins().sload8(types::I32, raw(), addr, 0),
+                        (8, false, _) => self.b.ins().uload8(types::I32, raw(), addr, 0),
+                        (16, true, _) => self.b.ins().sload16(types::I32, raw(), addr, 0),
+                        (16, false, _) => self.b.ins().uload16(types::I32, raw(), addr, 0),
+                        _ => self.b.ins().load(types::I32, raw(), addr, 0),
+                    };
+                    self.b.ins().jump(done, &[BlockArg::Value(x)]);
+                    continue;
+                }
                 let f = if ty == types::F64 {
                     self.b.ins().load(types::F64, raw(), addr, 0)
                 } else if ty == types::F32 {
@@ -993,7 +1012,7 @@ impl<'a> Tx<'a, '_> {
                 self.b.ins().jump(done, &[BlockArg::Value(f)]);
             }
             self.b.switch_to_block(done);
-            self.set_acc_num(Num { v: r, int: false });
+            self.set_acc_num(Num { v: r, int });
         } else {
             let ord = self
                 .b
