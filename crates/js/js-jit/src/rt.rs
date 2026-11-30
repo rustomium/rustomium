@@ -816,7 +816,8 @@ extern "C" fn h_deopt(_ctx: *mut Ctx, slot: *const OptSlot, reason: u32) {
             slot.counter.set(i64::MAX / 2);
         } else {
             slot.state.set(OPT_IDLE);
-            slot.counter.set(slot.retry);
+            // Back off: each invalidation doubles the wait.
+            slot.counter.set(slot.retry.saturating_mul(1 << n.min(16)));
         }
     }
 }

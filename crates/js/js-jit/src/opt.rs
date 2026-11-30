@@ -10,7 +10,11 @@ use oxide_js_bytecode::code::{BinOp, Constant, Handler, Insn, JitInfo, UnOp};
 use crate::codegen::{ConstKind, Source};
 
 /// Largest code block (in instructions) the optimizing tier compiles.
-pub(crate) const OPT_MAX_INSNS: usize = 4000;
+pub(crate) const OPT_MAX_INSNS: usize = 500;
+/// After this many invalidations a function is recompiled without
+/// speculating on values of unknown type (only proven types and the
+/// interpreter's typed-array / inline-cache feedback are used).
+pub(crate) const CONSERVATIVE_AFTER: u32 = 2;
 /// Largest register count the optimizing tier compiles.
 pub(crate) const OPT_MAX_REGS: u32 = 2048;
 /// Invalidations after which a function stays in the baseline tier.
@@ -612,10 +616,79 @@ impl Plan {
         s
     }
 
-    /// Whether the plan unboxes anything (otherwise the optimized code
-    /// would be the baseline's).
-    pub(crate) fn useful(&self) -> bool {
+    /// Whether the plan unboxes any register.
+    pub(crate) fn unboxes(&self) -> bool {
         self.rep.iter().any(|&r| r != Rep::Boxed)
+    }
+
+    /// Whether optimizing pays: the plan unboxes something and the code
+    /// runs enough instructions on unboxed values, in a loop or compared
+    /// with its generic instructions. Code that mostly calls, allocates and
+    /// accesses objects gains nothing and pays the write-backs around its
+    /// generic instructions and an extra entry layer per call.
+    pub(crate) fn useful(&self, code: &Source) -> bool {
+        if !self.rep.iter().any(|&r| r != Rep::Boxed) {
+            return false;
+        }
+        let (native, generic) = self.weights(code);
+        let has_loop = code
+            .insns
+            .iter()
+            .enumerate()
+            .any(|(pc, i)| crate::codegen::target(i).is_some_and(|t| (t as usize) <= pc));
+        (has_loop && native >= 4 && native >= generic) || native >= 2 * generic.max(4)
+    }
+
+    /// Instructions lowered on unboxed values and generic ones (calls
+    /// weigh more: each pays write-backs and the call path).
+    fn weights(&self, code: &Source) -> (usize, usize) {
+        let mut native = 0;
+        let mut generic = 0;
+        for (pc, insn) in code.insns.iter().enumerate() {
+            let k = |op, l, r| binary_kind(op, l, r, self.spec[pc], self.failed[pc]);
+            let is_native = match *insn {
+                Insn::Binary { op, lhs } => {
+                    matches!(k(op, self.reg_ty(lhs), self.acc_in[pc]), OpKind::Native(_))
+                }
+                Insn::BinaryReg { op, lhs, rhs } => {
+                    matches!(k(op, self.reg_ty(lhs), self.reg_ty(rhs)), OpKind::Native(_))
+                }
+                Insn::BinaryInt { op, lhs, .. } => {
+                    matches!(k(op, self.reg_ty(lhs), Ty::I32), OpKind::Native(_))
+                }
+                Insn::Unary(op) => matches!(
+                    unary_kind(op, self.acc_in[pc], self.spec[pc], self.failed[pc]),
+                    OpKind::Native(_)
+                ),
+                Insn::Ldar(r) | Insn::Star(r) => self.unboxed(r),
+                Insn::Mov { src, dst } => self.unboxed(src) || self.unboxed(dst),
+                Insn::GetKeyed { .. } => self.acc_in[pc].is_num(),
+                Insn::SetKeyed { key, .. } => self.reg_ty(key).is_num(),
+                Insn::GetNamed { .. } => self.array_length[pc] || self.named_num[pc],
+                Insn::Call { .. } => self.math[pc].is_some(),
+                _ => false,
+            };
+            if is_native {
+                native += 1;
+            } else {
+                generic += match insn {
+                    Insn::Call { .. }
+                    | Insn::CallSpread { .. }
+                    | Insn::CallEval { .. }
+                    | Insn::New { .. }
+                    | Insn::NewSpread { .. } => 3,
+                    Insn::Jump(_)
+                    | Insn::JumpIfTrue(_)
+                    | Insn::JumpIfFalse(_)
+                    | Insn::LdaInt(_)
+                    | Insn::LdaConst(_)
+                    | Insn::Return
+                    | Insn::Nop => 0,
+                    _ => 1,
+                };
+            }
+        }
+        (native, generic)
     }
 }
 
@@ -625,6 +698,7 @@ pub(crate) fn analyze(
     failed: &[u32],
     inline: bool,
     math_calls: &[(usize, MathCall)],
+    conservative: bool,
 ) -> Option<Plan> {
     let n = code.insns.len();
     let nr = code.num_regs as usize;
@@ -792,7 +866,8 @@ pub(crate) fn analyze(
     let feedback = code.feedback.as_deref();
     let spec: Vec<bool> = (0..n)
         .map(|pc| {
-            !failed_pc[pc]
+            !conservative
+                && !failed_pc[pc]
                 && feedback
                     .and_then(|f| f.get(pc))
                     .is_none_or(|&b| b & JitInfo::SEEN_NON_NUMBER == 0)
@@ -838,7 +913,8 @@ pub(crate) fn analyze(
     let named_num: Vec<bool> = (0..n)
         .map(|pc| match (insns[pc], insns.get(pc + 1)) {
             (Insn::GetNamed { ic, .. }, Some(&Insn::Star(r))) => {
-                inline
+                !conservative
+                    && inline
                     && !failed_pc[pc]
                     && code.ic_kind(ic) == oxide_js_vm::ic::kind::OWN_DATA
                     && candidate[r as usize]
@@ -917,14 +993,14 @@ pub(crate) fn analyze(
             match *insn {
                 Insn::Star(r) => {
                     let mut t = acc_in[pc];
-                    if t == Ty::Any && candidate[r as usize] && !failed_pc[pc] {
+                    if t == Ty::Any && candidate[r as usize] && !failed_pc[pc] && !conservative {
                         t = Ty::F64;
                     }
                     new_ty[r as usize] = new_ty[r as usize].join(t);
                 }
                 Insn::Mov { src, dst } => {
                     let mut t = ty[src as usize];
-                    if t == Ty::Any && candidate[dst as usize] && !failed_pc[pc] {
+                    if t == Ty::Any && candidate[dst as usize] && !failed_pc[pc] && !conservative {
                         t = Ty::F64;
                     }
                     new_ty[dst as usize] = new_ty[dst as usize].join(t);

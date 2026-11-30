@@ -527,11 +527,20 @@ impl Inner {
             let t = self.opt_threshold.unwrap_or(0);
             self.slots.push(Box::new(rt::OptSlot::new(i, t)));
         }
-        let slot = &self.slots[index as usize];
+        let slot = &mut self.slots[index as usize];
         let opt = self.opt_threshold.is_some() && opt::eligible(code);
-        if !opt {
+        if opt {
+            // Larger functions need more heat (compile time grows faster
+            // than linearly with the size), like the baseline's tier-up.
+            let t = oxide_js_vm::jit::tier_up_threshold(
+                self.opt_threshold.unwrap_or(0),
+                code.insns.len(),
+            );
+            **slot = rt::OptSlot::new(index, t);
+        } else {
             slot.state.set(rt::OPT_DISABLED);
         }
+        let slot = &self.slots[index as usize];
         let data = codegen::Data {
             pool: pool.as_ptr() as usize,
             calls: calls.as_ptr() as usize,
@@ -651,8 +660,16 @@ impl Inner {
                     .map(|(f, off)| (pc, (op, f, off)))
             })
             .collect();
-        let plan = opt::analyze(&src, &failed, inline, &math)?;
-        if !plan.useful() {
+        let conservative = slot.invalidations.get() >= opt::CONSERVATIVE_AFTER;
+        let plan = opt::analyze(&src, &failed, inline, &math, conservative)?;
+        // Forced (threshold 0, for conformance runs): everything that
+        // unboxes anything, profitable or not.
+        let forced = self.opt_threshold == Some(0);
+        if !(if forced {
+            plan.unboxes()
+        } else {
+            plan.useful(&src)
+        }) {
             return None;
         }
         let name = code.name.to_rust_string();
