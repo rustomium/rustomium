@@ -50,6 +50,9 @@ ring.workspace = true
 tokio.workspace = true
 # Page JavaScript gets `Intl` and `Temporal` (the engine crates enable none).
 oxide-js = { workspace = true, features = ["intl", "temporal"] }
+# The local time zone, read by renderer processes before their sandbox
+# closes (the version oxide-js-builtins uses).
+iana-time-zone = "0.1.65"
 # Our own global allocator (feature `custom-alloc`).
 rustomium-alloc = { workspace = true, optional = true }
 

@@ -8,8 +8,10 @@
 //!    namespaces (Ubuntu 24.04 AppArmor policy) make this fail; the other
 //!    layers still apply.
 //! 2. **Landlock** (best effort, kernel 5.13+): strict children may only
-//!    read system directories (libraries, `/etc`, fonts) and use
-//!    `/dev/null`; the user's home is out of reach and nothing is writable.
+//!    read system directories (libraries, `/etc`, `/usr/share`) and use
+//!    `/dev/null`; the user's home, the font directories (installed fonts
+//!    come from the browser's font service, D-30) and the font
+//!    configuration are out of reach and nothing is writable.
 //!    TCP bind/connect are denied too where the kernel supports it (ABI 4).
 //!    Medium children may read everything but write nothing.
 //! 3. **seccomp-bpf** (always): an allowlist of system calls; anything else
@@ -72,7 +74,9 @@ fn namespaces(level: Level) -> bool {
     true
 }
 
-/// Directories a strict child may read.
+/// Directories a strict child may read. The entries of `/usr`, `/etc`
+/// and `/usr/local` are expanded (see [`strict_read_paths`]) so the font
+/// directories and the font configuration among them can be left out.
 const STRICT_READ: &[&str] = &[
     "/usr",
     "/lib",
@@ -81,12 +85,66 @@ const STRICT_READ: &[&str] = &[
     "/etc",
     "/opt",
     "/nix/store",
-    "/var/cache/fontconfig",
     "/proc/self",
     "/sys/devices/system/cpu",
     "/sys/fs/cgroup",
     "/dev/urandom",
 ];
+
+/// Directories whose entries are listed one by one, and the entries of
+/// each that need further expansion.
+const EXPANDED: &[(&str, &[&str])] = &[
+    ("/usr", &["share", "local"]),
+    ("/usr/local", &["share"]),
+    ("/usr/share", &[]),
+    ("/usr/local/share", &[]),
+    ("/etc", &[]),
+];
+
+/// Whether an entry of an expanded directory holds fonts or font
+/// configuration (`fonts`, `fontconfig`, `fonts-*`, `consolefonts`,
+/// `X11` font paths are below `fonts` too).
+fn is_font_entry(name: &str) -> bool {
+    name.to_ascii_lowercase().contains("font")
+}
+
+/// The paths of [`STRICT_READ`] with the [`EXPANDED`] directories replaced
+/// by their entries, minus font entries.
+pub(crate) fn strict_read_paths() -> Vec<std::path::PathBuf> {
+    fn expand(dir: &str, out: &mut Vec<std::path::PathBuf>) {
+        let further = EXPANDED
+            .iter()
+            .find(|(d, _)| *d == dir)
+            .map_or(&[][..], |(_, f)| *f);
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if is_font_entry(name) {
+                continue;
+            }
+            let path = std::path::Path::new(dir).join(name);
+            if further.contains(&name) {
+                expand(&path.to_string_lossy(), out);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for p in STRICT_READ {
+        if EXPANDED.iter().any(|(d, _)| d == p) {
+            expand(p, &mut out);
+        } else {
+            out.push(std::path::PathBuf::from(p));
+        }
+    }
+    out
+}
 
 fn landlock(level: Level) -> Result<bool, io::Error> {
     let abi = ABI::V5;
@@ -101,7 +159,10 @@ fn landlock(level: Level) -> Result<bool, io::Error> {
     let mut created = ruleset.create().map_err(os_err)?;
     created = match level {
         Level::Strict => created
-            .add_rules(path_beneath_rules(STRICT_READ, AccessFs::from_read(abi)))
+            .add_rules(path_beneath_rules(
+                strict_read_paths(),
+                AccessFs::from_read(abi),
+            ))
             .map_err(os_err)?
             .add_rules(path_beneath_rules(["/dev/null"], AccessFs::from_all(abi)))
             .map_err(os_err)?,

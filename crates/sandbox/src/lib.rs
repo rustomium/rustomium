@@ -305,8 +305,17 @@ impl OsProcessLauncher {
             };
             match appcontainer {
                 // AppContainer: low integrity, no capabilities (so no
-                // network), file access only where granted.
+                // network), file access only where granted; renderers on
+                // a token that opens no files at all once they run
+                // (`windows::lockdown_tokens`).
                 Some(sid) => {
+                    if kind == ProcessKind::Renderer
+                        && std::env::var_os("RUSTOMIUM_NO_RENDERER_LOCKDOWN").is_none()
+                    {
+                        let (primary, initial) = windows::lockdown_tokens(&sid)?;
+                        cmd.token(primary);
+                        cmd.thread_token(initial);
+                    }
                     cmd.appcontainer(sid);
                 }
                 None => {

@@ -443,6 +443,105 @@ pub(crate) fn child_link() -> io::Result<RawLink> {
     claim_link(r, w)
 }
 
+#[link(name = "ntdll", kind = "raw-dylib")]
+unsafe extern "system" {
+    // `NtQueryInformationProcess` (winternl.h), for `ProcessBasicInformation`.
+    fn NtQueryInformationProcess(
+        process: HANDLE,
+        class: u32,
+        info: *mut core::ffi::c_void,
+        len: u32,
+        returned: *mut u32,
+    ) -> i32;
+}
+
+/// `PROCESS_BASIC_INFORMATION` (winternl.h).
+#[repr(C)]
+struct ProcessBasicInformation {
+    exit_status: isize,
+    peb: *mut core::ffi::c_void,
+    affinity: usize,
+    base_priority: isize,
+    pid: usize,
+    parent_pid: usize,
+}
+
+/// Offset of `PEB::ProcessParameters` and of
+/// `RTL_USER_PROCESS_PARAMETERS::LoaderThreads` (64-bit layouts, stable
+/// since Windows 10; the loader reads the latter at start-up, like the
+/// `MaxLoaderThreads` image execution option).
+#[cfg(target_pointer_width = "64")]
+const PEB_PROCESS_PARAMETERS: usize = 0x20;
+#[cfg(target_pointer_width = "64")]
+const PARAMETERS_LOADER_THREADS: usize = 0x40c;
+
+/// Makes the suspended child load its DLLs on its main thread only (no
+/// parallel loader workers).
+#[cfg(target_pointer_width = "64")]
+fn serial_loader(process: &OwnedHandle) -> io::Result<()> {
+    use windows_sys::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
+    let h = process.as_raw_handle() as HANDLE;
+    let mut info = ProcessBasicInformation {
+        exit_status: 0,
+        peb: ptr::null_mut(),
+        affinity: 0,
+        base_priority: 0,
+        pid: 0,
+        parent_pid: 0,
+    };
+    let mut returned = 0u32;
+    // SAFETY: valid process handle (full access, we created it); class 0
+    // (ProcessBasicInformation) fills a structure of exactly this size.
+    let status = unsafe {
+        NtQueryInformationProcess(
+            h,
+            0,
+            (&raw mut info).cast(),
+            size_of::<ProcessBasicInformation>() as u32,
+            &mut returned,
+        )
+    };
+    if status < 0 || info.peb.is_null() {
+        return Err(io::Error::other(format!(
+            "NtQueryInformationProcess: {status:#x}"
+        )));
+    }
+    let mut params: usize = 0;
+    // SAFETY: reads a pointer-sized field of the child's PEB into `params`.
+    check(unsafe {
+        ReadProcessMemory(
+            h,
+            info.peb
+                .cast::<u8>()
+                .wrapping_add(PEB_PROCESS_PARAMETERS)
+                .cast(),
+            (&raw mut params).cast(),
+            size_of::<usize>(),
+            ptr::null_mut(),
+        )
+    })?;
+    if params == 0 {
+        return Err(io::Error::other("child has no process parameters"));
+    }
+    let one: u32 = 1;
+    // SAFETY: writes a u32 into the child's (suspended, not yet started)
+    // process parameters, at the `LoaderThreads` field.
+    check(unsafe {
+        WriteProcessMemory(
+            h,
+            (params + PARAMETERS_LOADER_THREADS) as *const core::ffi::c_void,
+            (&raw const one).cast(),
+            size_of::<u32>(),
+            ptr::null_mut(),
+        )
+    })
+}
+
+#[cfg(not(target_pointer_width = "64"))]
+fn serial_loader(_process: &OwnedHandle) -> io::Result<()> {
+    Ok(())
+}
+
 /// Platform options for [`super::Command`].
 #[derive(Debug, Default)]
 pub(crate) struct PlatformOptions {
@@ -780,6 +879,14 @@ pub(crate) fn spawn(
         }
     }
     if let Some(imp) = &options.thread_token {
+        // Only the main thread has the initial token: the loader must not
+        // map the imports on worker threads, which run with the primary
+        // token (that may not open the DLL files at all).
+        if let Err(e) = serial_loader(&process) {
+            // SAFETY: valid process handle; the suspended child never runs.
+            unsafe { TerminateProcess(process.as_raw_handle() as HANDLE, 1) };
+            return Err(e);
+        }
         let th = thread.as_raw_handle() as HANDLE;
         // SAFETY: `th` is the suspended main thread (a valid handle with
         // THREAD_SET_THREAD_TOKEN access), `imp` an impersonation token.

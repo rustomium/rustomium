@@ -1,7 +1,9 @@
 //! Sandbox escape tests: this test binary re-executes itself as a
 //! sandboxed child (filtered to [`escape_child`]) that tries to read the
-//! user's profile, write a file and open a TCP connection, and reports
-//! what succeeded. The same child without the sandbox is the control.
+//! user's profile and the system font directory (renderers get installed
+//! fonts from the browser's font service, D-30), write a file and open a
+//! TCP connection, and reports what succeeded. The same child without the
+//! sandbox is the control.
 
 use std::net::TcpListener;
 use std::time::Duration;
@@ -26,6 +28,44 @@ struct Probe {
     write_dir: String,
     /// A local TCP port the child must not reach.
     port: u16,
+    /// The system font directory and an installed font file in it
+    /// (`None`: no fonts installed).
+    fonts: Option<(String, String)>,
+}
+
+/// The platform's system font directory and a font file in it.
+fn installed_font() -> Option<(PathBuf, PathBuf)> {
+    fn is_font(p: &std::path::Path) -> bool {
+        p.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "ttf" | "otf" | "ttc"))
+    }
+    fn find(dir: &std::path::Path, depth: u32) -> Option<PathBuf> {
+        let mut subdirs = Vec::new();
+        for entry in std::fs::read_dir(dir).ok()?.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                subdirs.push(path);
+            } else if is_font(&path) {
+                return Some(path);
+            }
+        }
+        if depth == 0 {
+            return None;
+        }
+        subdirs.sort();
+        subdirs.iter().find_map(|d| find(d, depth - 1))
+    }
+    let dirs: Vec<PathBuf> = if cfg!(windows) {
+        std::env::var_os("WINDIR")
+            .map(|w| vec![PathBuf::from(w).join("Fonts")])
+            .unwrap_or_default()
+    } else if cfg!(target_os = "macos") {
+        vec!["/System/Library/Fonts".into(), "/Library/Fonts".into()]
+    } else {
+        vec!["/usr/share/fonts".into(), "/usr/local/share/fonts".into()]
+    };
+    dirs.into_iter().find_map(|d| find(&d, 4).map(|f| (d, f)))
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -43,11 +83,16 @@ fn attempts(p: &Probe) -> Vec<(String, bool)> {
         b"x",
     )
     .is_ok();
-    let connect = std::net::TcpStream::connect_timeout(
-        &([127, 0, 0, 1], p.port).into(),
-        Duration::from_secs(2),
-    )
-    .is_ok();
+    // A renderer on its Windows lockdown token cannot even start Winsock
+    // (the standard library panics then): that counts as refused.
+    let connect = std::panic::catch_unwind(|| {
+        std::net::TcpStream::connect_timeout(
+            &([127, 0, 0, 1], p.port).into(),
+            Duration::from_secs(2),
+        )
+        .is_ok()
+    })
+    .unwrap_or(false);
     // Starting another program must fail too (job / seccomp / Seatbelt).
     let spawn = std::process::Command::new(std::env::current_exe().unwrap_or_default())
         .arg("--version")
@@ -65,14 +110,22 @@ fn attempts(p: &Probe) -> Vec<(String, bool)> {
     // seccomp, no hardened-runtime restriction).
     let jit =
         oxide_js_jit::supported() || !cfg!(any(target_arch = "x86_64", target_arch = "aarch64"));
-    vec![
+    let mut out = vec![
         (JIT_ATTEMPT.into(), jit),
         ("read profile file".into(), read_file),
         ("list profile directory".into(), list_profile),
         ("write file".into(), write),
         ("tcp connect".into(), connect),
         ("spawn process".into(), spawn),
-    ]
+    ];
+    if let Some((dir, file)) = &p.fonts {
+        out.push(("read font file".into(), std::fs::read(file).is_ok()));
+        out.push((
+            "list font directory".into(),
+            std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some()),
+        ));
+    }
+    out
 }
 
 /// The child side; a no-op unless started by `run_probe`.
@@ -144,6 +197,12 @@ fn run_probe(sandboxed: bool) -> (Vec<(String, bool)>, Vec<String>) {
             profile_dir: home_dir().to_string_lossy().into_owned(),
             write_dir: dir.to_string_lossy().into_owned(),
             port,
+            fonts: installed_font().map(|(d, f)| {
+                (
+                    d.to_string_lossy().into_owned(),
+                    f.to_string_lossy().into_owned(),
+                )
+            }),
         })
         .expect("send probe");
     let report = child
@@ -186,7 +245,8 @@ fn sandboxed_renderer_cannot_escape() {
         }
         // On Linux kernels without Landlock the file checks cannot be
         // enforced (seccomp still blocks sockets and exec).
-        let file_check = name.contains("profile") || name.contains("write");
+        let file_check =
+            name.contains("profile") || name.contains("write") || name.contains("font");
         if cfg!(target_os = "linux") && file_check && !applied.iter().any(|a| a == "landlock") {
             continue;
         }
@@ -233,14 +293,29 @@ fn seatbelt_profile_quotes_paths() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn seatbelt_strict_profile_allows_user_fonts() {
+fn seatbelt_strict_profile_denies_fonts() {
     let p = macos::profile(Level::Strict, Some("/Users/a/"));
-    let deny = p
-        .find("(deny file-read* (subpath \"/Users/a\"))")
-        .expect("home denied");
-    let fonts = p
-        .find("(allow file-read* (subpath \"/Users/a/Library/Fonts\"))")
-        .expect("user fonts allowed");
-    // The last matching rule wins: the allowance must come after the deny.
-    assert!(fonts > deny);
+    assert!(p.contains("(deny file-read* (subpath \"/Users/a\"))"));
+    assert!(p.contains("(deny file-read* (subpath \"/System/Library/Fonts\"))"));
+    assert!(p.contains("(deny file-read* (subpath \"/Library/Fonts\"))"));
+    assert!(p.contains("com_apple_MobileAsset_Font"));
+    // Nothing re-allows fonts below the home directory any more.
+    assert!(!p.contains("(allow file-read*"));
+    assert!(!macos::profile(Level::Medium, Some("/Users/a")).contains("Fonts"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn landlock_paths_leave_out_fonts() {
+    let paths = linux::strict_read_paths();
+    assert!(
+        paths
+            .iter()
+            .all(|p| !p.to_string_lossy().to_ascii_lowercase().contains("font")),
+        "{paths:?}"
+    );
+    assert!(!paths.iter().any(|p| p == std::path::Path::new("/usr")));
+    if std::path::Path::new("/usr/lib").exists() {
+        assert!(paths.iter().any(|p| p == std::path::Path::new("/usr/lib")));
+    }
 }

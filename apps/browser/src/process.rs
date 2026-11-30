@@ -48,6 +48,30 @@ const SCRIPT_LIMITS_SWITCH: &str = "--script-limits=";
 /// preference).
 const NO_JIT_SWITCH: &str = "--no-jit";
 
+/// The switch that tells renderer processes the local time zone
+/// (`--time-zone=<IANA name>`): on Windows the OS reports it through
+/// WinRT, which a renderer on its lockdown token cannot load (D-30).
+const TIME_ZONE_SWITCH: &str = "--time-zone=";
+
+/// The local time zone switch for renderer processes (`None`: unknown, or
+/// `TZ` is set, which renderers read themselves).
+fn time_zone_switch() -> Option<String> {
+    static TZ: OnceLock<Option<String>> = OnceLock::new();
+    TZ.get_or_init(|| {
+        if std::env::var_os("TZ").is_some() {
+            return None;
+        }
+        let tz = iana_time_zone::get_timezone().ok()?;
+        let ok = !tz.is_empty()
+            && tz.len() <= 64
+            && tz
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"/_+-".contains(&b));
+        ok.then(|| format!("{TIME_ZONE_SWITCH}{tz}"))
+    })
+    .clone()
+}
+
 /// Set when the baseline JIT is off for renderers (see [`set_jit`]).
 static JIT_OFF: AtomicBool = AtomicBool::new(false);
 
@@ -75,7 +99,10 @@ fn os_codecs_switch() -> String {
 /// The launcher for a renderer process, with the switches that depend on
 /// settings made after [`init`] and on the OS codec probe.
 fn renderer_launcher(launcher: &OsProcessLauncher) -> OsProcessLauncher {
-    let l = launcher.clone().arg(os_codecs_switch());
+    let mut l = launcher.clone().arg(os_codecs_switch());
+    if let Some(tz) = time_zone_switch() {
+        l = l.arg(tz);
+    }
     if JIT_OFF.load(Ordering::Relaxed) {
         l.arg(NO_JIT_SWITCH)
     } else {
@@ -350,6 +377,9 @@ pub(crate) fn child_main(args: &[String]) -> Option<ExitCode> {
     }
     // The browser's OS codec probe (before the sandbox: nothing to load).
     rustomium_media::caps::set_from_args(args);
+    if let Some(tz) = args.iter().find_map(|a| a.strip_prefix(TIME_ZONE_SWITCH)) {
+        oxide_js::set_default_time_zone(Some(tz));
+    }
     if media {
         // Libraries the OS decoders load at run time (FFmpeg on Linux) are
         // loaded while the process can still open anything.

@@ -112,28 +112,120 @@ fn token_info(token: &OwnedHandle, class: i32) -> io::Result<Vec<u64>> {
 /// threads or touches web content; from then on only the primary token
 /// applies.
 pub(crate) fn tokens(level: Level) -> io::Result<(OwnedHandle, Option<OwnedHandle>)> {
-    let primary = restricted_token(level, false)?;
+    let primary = restricted_token(level, Restrict::Users)?;
     let initial = match level {
-        Level::Strict => {
-            let initial = restricted_token(level, true)?;
-            let mut imp: HANDLE = ptr::null_mut();
-            // SAFETY: valid token handle; null attributes; valid out-pointer.
-            check(unsafe {
-                DuplicateTokenEx(
-                    initial.as_raw_handle() as HANDLE,
-                    0,
-                    ptr::null(),
-                    SecurityImpersonation,
-                    TokenImpersonation,
-                    &mut imp,
-                )
-            })?;
-            // SAFETY: DuplicateTokenEx succeeded; the handle is ours.
-            Some(unsafe { OwnedHandle::from_raw_handle(imp.cast()) })
-        }
+        Level::Strict => Some(impersonation(restricted_token(level, Restrict::Initial)?)?),
         Level::Medium | Level::Device => None,
     };
     Ok((primary, initial))
+}
+
+/// The tokens of a renderer in its AppContainer: the process becomes an
+/// AppContainer from a *restricted* primary token whose only restricting
+/// SID is `RESTRICTED`, which no file ACL of the system grants. The access
+/// check of a restricted AppContainer token must pass for the AppContainer,
+/// the normal SIDs *and* the restricting SIDs, so once the main thread
+/// drops its initial token ([`lower_token`]) the renderer cannot open any
+/// file: not the font directory (`C:\Windows\Fonts` grants "ALL
+/// APPLICATION PACKAGES" and "ALL RESTRICTED APPLICATION PACKAGES" read
+/// access exactly like `System32`, so no AppContainer setting can tell them
+/// apart), not system DLLs (images it needs are loaded before), not the
+/// browser's directory. Its installed fonts come from the browser's font
+/// service (D-30). Registry keys that grant `RESTRICTED` read access (most
+/// of `HKLM\Software`) stay readable.
+///
+/// The main thread starts impersonating the initial token of
+/// [`tokens`] (`Users`, `Everyone`, `RESTRICTED`) made an AppContainer
+/// token of the same container (a process in a container cannot
+/// impersonate a token outside it), so the loader can map the
+/// executable's imports.
+pub(crate) fn lockdown_tokens(container: &[u8]) -> io::Result<(OwnedHandle, OwnedHandle)> {
+    let primary = restricted_token(Level::Strict, Restrict::Lockdown)?;
+    let initial = restricted_token(Level::Strict, Restrict::Initial)?;
+    let initial = impersonation(lowbox(&initial, container)?)?;
+    Ok((primary, initial))
+}
+
+#[link(name = "ntdll", kind = "raw-dylib")]
+unsafe extern "system" {
+    // ntdll (documented in the WDK's ntifs.h as `NtCreateLowBoxToken`):
+    // makes an AppContainer ("lowbox") token from `existing`.
+    fn NtCreateLowBoxToken(
+        token: *mut HANDLE,
+        existing: HANDLE,
+        desired_access: u32,
+        object_attributes: *const core::ffi::c_void,
+        package_sid: PSID,
+        capability_count: u32,
+        capabilities: *const SID_AND_ATTRIBUTES,
+        handle_count: u32,
+        handles: *const HANDLE,
+    ) -> i32;
+}
+
+/// `token` as a token of the AppContainer with SID `container` (no
+/// capabilities).
+fn lowbox(token: &OwnedHandle, container: &[u8]) -> io::Result<OwnedHandle> {
+    const TOKEN_ALL_ACCESS: u32 = 0xF01FF;
+    let mut out: HANDLE = ptr::null_mut();
+    // The SID bytes are copied into an aligned buffer the call can read.
+    let mut sid = vec![0u64; container.len().div_ceil(8)];
+    // SAFETY: `sid` has at least `container.len()` bytes; the regions do
+    // not overlap.
+    unsafe {
+        std::ptr::copy_nonoverlapping(container.as_ptr(), sid.as_mut_ptr().cast(), container.len())
+    };
+    // SAFETY: `token` is a valid token handle; `sid` holds a valid SID
+    // (from the AppContainer profile); no attributes, capabilities or
+    // handles; `out` is a valid out-pointer.
+    let status = unsafe {
+        NtCreateLowBoxToken(
+            &mut out,
+            token.as_raw_handle() as HANDLE,
+            TOKEN_ALL_ACCESS,
+            ptr::null(),
+            sid.as_mut_ptr().cast(),
+            0,
+            ptr::null(),
+            0,
+            ptr::null(),
+        )
+    };
+    if status < 0 {
+        return Err(io::Error::other(format!(
+            "NtCreateLowBoxToken: {status:#x}"
+        )));
+    }
+    // SAFETY: the call succeeded; the handle is ours.
+    Ok(unsafe { OwnedHandle::from_raw_handle(out.cast()) })
+}
+
+fn impersonation(token: OwnedHandle) -> io::Result<OwnedHandle> {
+    let mut imp: HANDLE = ptr::null_mut();
+    // SAFETY: valid token handle; null attributes; valid out-pointer.
+    check(unsafe {
+        DuplicateTokenEx(
+            token.as_raw_handle() as HANDLE,
+            0,
+            ptr::null(),
+            SecurityImpersonation,
+            TokenImpersonation,
+            &mut imp,
+        )
+    })?;
+    // SAFETY: DuplicateTokenEx succeeded; the handle is ours.
+    Ok(unsafe { OwnedHandle::from_raw_handle(imp.cast()) })
+}
+
+/// The restricting SIDs of a strict token.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Restrict {
+    /// `Users`: what every user may read (the restricted-token sandbox).
+    Users,
+    /// `Users`, `Everyone` and `RESTRICTED`: process start-up only.
+    Initial,
+    /// `RESTRICTED` only: no files at all (see [`lockdown_tokens`]).
+    Lockdown,
 }
 
 /// Drops the main thread's initial impersonation token (see [`tokens`]).
@@ -143,9 +235,9 @@ pub(crate) fn lower_token() -> io::Result<()> {
     check(unsafe { RevertToSelf() })
 }
 
-/// Builds a restricted token for `level`; `initial` adds `Everyone` and
-/// `RESTRICTED` to the restricting SIDs (process start-up only).
-fn restricted_token(level: Level, initial: bool) -> io::Result<OwnedHandle> {
+/// Builds a restricted token for `level` with the restricting SIDs of
+/// `restrict` (strict level only).
+fn restricted_token(level: Level, restrict_to: Restrict) -> io::Result<OwnedHandle> {
     let mut raw: HANDLE = ptr::null_mut();
     // SAFETY: pseudo-handle of the current process; valid out-pointer.
     check(unsafe {
@@ -208,11 +300,19 @@ fn restricted_token(level: Level, initial: bool) -> io::Result<OwnedHandle> {
                     });
                 }
             }
-            restrict.push(SID_AND_ATTRIBUTES {
-                Sid: users.psid(),
-                Attributes: 0,
-            });
-            if initial {
+            if restrict_to != Restrict::Lockdown {
+                restrict.push(SID_AND_ATTRIBUTES {
+                    Sid: users.psid(),
+                    Attributes: 0,
+                });
+            }
+            if restrict_to == Restrict::Lockdown {
+                restrict.push(SID_AND_ATTRIBUTES {
+                    Sid: restricted_code.psid(),
+                    Attributes: 0,
+                });
+            }
+            if restrict_to == Restrict::Initial {
                 for sid in [&world, &restricted_code] {
                     restrict.push(SID_AND_ATTRIBUTES {
                         Sid: sid.psid(),
@@ -280,9 +380,10 @@ fn restricted_token(level: Level, initial: bool) -> io::Result<OwnedHandle> {
     })?;
 
     // Default DACL for objects the child creates: SYSTEM, the user and (so
-    // that the restricting check passes for its own objects) Users.
+    // that the restricting check passes for its own objects) Users and
+    // RESTRICTED.
     if level == Level::Strict {
-        let sids = [system.psid(), user, users.psid()];
+        let sids = [system.psid(), user, users.psid(), restricted_code.psid()];
         let mut acl_size = size_of::<ACL>() as u32;
         for s in sids {
             // SAFETY: valid SIDs.

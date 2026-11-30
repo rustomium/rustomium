@@ -5,8 +5,9 @@
 //! and the other system frameworks need many Mach services that a
 //! deny-default profile must enumerate; that tightening is follow-up work):
 //! strict children cannot open IP sockets, write files, execute or fork
-//! programs, or read the user's home directory; medium children cannot
-//! write files or execute programs.
+//! programs, or read the user's home directory or the font directories
+//! (installed fonts come from the browser's font service, D-30); medium
+//! children cannot write files or execute programs.
 
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::io;
@@ -20,8 +21,16 @@ unsafe extern "C" {
     fn sandbox_free_error(errorbuf: *mut c_char);
 }
 
-/// Font directories below the home directory that strict children may read.
-const USER_FONT_DIRS: &[&str] = &["Library/Fonts", "Library/FontCollections"];
+/// Font directories strict children may not read (the user's own,
+/// `~/Library/Fonts`, is in the denied home directory).
+pub(crate) const FONT_DIRS: &[&str] = &[
+    "/System/Library/Fonts",
+    "/Library/Fonts",
+    "/Network/Library/Fonts",
+];
+
+/// Downloadable system fonts (mobile assets) strict children may not read.
+const FONT_ASSETS_REGEX: &str = "^/System/Library/AssetsV2/com_apple_MobileAsset_Font";
 
 /// Quotes `s` as an SBPL string literal.
 fn sbpl_string(s: &str) -> String {
@@ -64,19 +73,18 @@ pub(crate) fn profile(level: Level, home: Option<&str>) -> String {
                 "(deny file-read* (subpath {}))\n",
                 sbpl_string(home)
             ));
-            // Fonts the user installed: renderers with system fonts
-            // enumerate and read them lazily (CoreText), after this profile
-            // is in force. In SBPL the last matching rule wins, so these
-            // re-allow reads below the denied home directory. The system
-            // font directories (/System/Library/Fonts, /Library/Fonts) and
-            // the font caches outside the home are not denied.
-            for dir in USER_FONT_DIRS {
-                p.push_str(&format!(
-                    "(allow file-read* (subpath {}))\n",
-                    sbpl_string(&format!("{home}/{dir}"))
-                ));
-            }
         }
+        // Installed fonts reach renderers through the browser's font
+        // service: no font files, no CoreText enumeration in the child.
+        for dir in FONT_DIRS {
+            p.push_str(&format!(
+                "(deny file-read* (subpath {}))\n",
+                sbpl_string(dir)
+            ));
+        }
+        p.push_str(&format!(
+            "(deny file-read* (regex #\"{FONT_ASSETS_REGEX}\"))\n"
+        ));
     }
     p
 }
