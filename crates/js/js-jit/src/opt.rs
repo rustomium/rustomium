@@ -866,9 +866,29 @@ pub(crate) fn analyze(
 
     // ------------------------------------------- feedback, speculation
     let feedback = code.feedback.as_deref();
+    // Deopts by kind of speculation: a kind that failed at two places of
+    // the code is turned off for the whole code (neighbouring instructions
+    // usually fail the same way, one recompilation at a time otherwise).
+    let mut kinds = [0u32; 4];
+    for (pc, &f) in failed_pc.iter().enumerate() {
+        if f {
+            let k = match insns[pc] {
+                Insn::GetNamed { .. } => 0,
+                Insn::Star(_) | Insn::Mov { .. } => 1,
+                Insn::GetKeyed { .. } | Insn::SetKeyed { .. } => 2,
+                _ => 3,
+            };
+            kinds[k] += 1;
+        }
+    }
+    let no_named = kinds[0] >= 2;
+    let no_star = kinds[1] >= 2;
+    let no_typed = kinds[2] >= 2;
+    let no_operands = kinds[3] >= 2;
     let spec: Vec<bool> = (0..n)
         .map(|pc| {
             !conservative
+                && !no_operands
                 && !failed_pc[pc]
                 && feedback
                     .and_then(|f| f.get(pc))
@@ -881,6 +901,7 @@ pub(crate) fn analyze(
     let typed: Vec<bool> = (0..n)
         .map(|pc| {
             inline
+                && !no_typed
                 && !failed_pc[pc]
                 && feedback
                     .and_then(|f| f.get(pc))
@@ -916,6 +937,7 @@ pub(crate) fn analyze(
         .map(|pc| match (insns[pc], insns.get(pc + 1)) {
             (Insn::GetNamed { ic, .. }, Some(&Insn::Star(r))) => {
                 !conservative
+                    && !no_named
                     && inline
                     && !failed_pc[pc]
                     && code.ic_kind(ic) == oxide_js_vm::ic::kind::OWN_DATA
@@ -995,14 +1017,24 @@ pub(crate) fn analyze(
             match *insn {
                 Insn::Star(r) => {
                     let mut t = acc_in[pc];
-                    if t == Ty::Any && candidate[r as usize] && !failed_pc[pc] && !conservative {
+                    if t == Ty::Any
+                        && candidate[r as usize]
+                        && !failed_pc[pc]
+                        && !conservative
+                        && !no_star
+                    {
                         t = Ty::F64;
                     }
                     new_ty[r as usize] = new_ty[r as usize].join(t);
                 }
                 Insn::Mov { src, dst } => {
                     let mut t = ty[src as usize];
-                    if t == Ty::Any && candidate[dst as usize] && !failed_pc[pc] && !conservative {
+                    if t == Ty::Any
+                        && candidate[dst as usize]
+                        && !failed_pc[pc]
+                        && !conservative
+                        && !no_star
+                    {
                         t = Ty::F64;
                     }
                     new_ty[dst as usize] = new_ty[dst as usize].join(t);
@@ -1197,7 +1229,9 @@ fn acc_out(
 
 /// Whether the optimizing tier compiles `code` at all.
 pub(crate) fn eligible(code: &oxide_js_bytecode::code::CodeBlock) -> bool {
-    !code.is_generator
+    let (lo, hi) = size_window();
+    (lo..=hi).contains(&code.insns.len())
+        && !code.is_generator
         && !code.is_async
         && code.insns.len() <= OPT_MAX_INSNS
         && code.num_regs <= OPT_MAX_REGS
@@ -1205,4 +1239,19 @@ pub(crate) fn eligible(code: &oxide_js_bytecode::code::CodeBlock) -> bool {
             .consts
             .iter()
             .any(|c| matches!(c, Constant::EvalInfo(_)))
+}
+
+/// `OXJS_OPT_INSNS=<min>-<max>`: only code blocks of that size are
+/// optimized (a diagnostic for finding which functions lose time).
+fn size_window() -> (usize, usize) {
+    static W: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
+    *W.get_or_init(|| {
+        std::env::var("OXJS_OPT_INSNS")
+            .ok()
+            .and_then(|v| {
+                let (a, b) = v.split_once('-')?;
+                Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+            })
+            .unwrap_or((0, usize::MAX))
+    })
 }
