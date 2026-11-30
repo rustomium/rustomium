@@ -314,6 +314,25 @@
   const wrappers = new WeakMap();
   const SAFE_SYMBOLS = [Symbol.toStringTag, Symbol.hasInstance, Symbol.isConcatSpreadable, 'then'];
 
+  // The window itself once it became accessible (`document.domain`): a
+  // wrapper handed out earlier then forwards to it.
+  function accessible(win) {
+    return N.accessible(win);
+  }
+  // `obj[k]` for a wrapper forwarding to `obj`: methods are bound to it
+  // (calls through the wrapper have the wrapper as `this`), one bound
+  // function per method so that identity holds.
+  const boundMethods = new WeakMap();
+  function forward(obj, k) {
+    const v = Reflect.get(obj, k);
+    if (typeof v !== 'function') return v;
+    let m = boundMethods.get(obj);
+    if (!m) boundMethods.set(obj, m = new Map());
+    let b = m.get(v);
+    if (!b) m.set(v, b = v.bind(obj));
+    return b;
+  }
+
   function locationWrapper(win) {
     const target = Object.create(null);
     const methods = {
@@ -321,11 +340,15 @@
     };
     return new Proxy(target, {
       get(t, k) {
+        const w = accessible(win);
+        if (w) return forward(w.location, k);
         if (k === 'replace') return methods.replace;
         if (SAFE_SYMBOLS.includes(k)) return undefined;
         throw blocked(k);
       },
       set(t, k, v) {
+        const w = accessible(win);
+        if (w) return Reflect.set(w.location, k, v);
         if (k === 'href') {
           N.navigate(win, String(v));
           return true;
@@ -371,6 +394,8 @@
     const target = Object.create(null);
     p = new Proxy(target, {
       get(t, k) {
+        const w = accessible(win);
+        if (w) return forward(w, k);
         if (typeof k === 'string') {
           if (Object.prototype.hasOwnProperty.call(getters, k)) return getters[k]();
           if (Object.prototype.hasOwnProperty.call(fns, k)) return fns[k];
@@ -386,6 +411,8 @@
         throw blocked(k);
       },
       set(t, k, v) {
+        const w = accessible(win);
+        if (w) return Reflect.set(w, k, v);
         if (k === 'location') {
           N.navigate(win, String(v));
           return true;
@@ -418,4 +445,16 @@
     return p;
   }
   N.registerRealmHook('crossOriginWindow', crossOriginWindow);
+  N.registerRealmHook('existingWrapper', (win) => wrappers.get(win));
+
+  // Agent clusters are site-keyed (`Origin-Agent-Cluster` is not read; see
+  // frames.rs `same_origin_domain`).
+  // https://html.spec.whatwg.org/multipage/browsers.html#dom-originagentcluster
+  if (!Object.prototype.hasOwnProperty.call(G, 'originAgentCluster')) {
+    Object.defineProperty(G, 'originAgentCluster', {
+      get: function originAgentCluster() { return false; },
+      enumerable: true,
+      configurable: true,
+    });
+  }
 })

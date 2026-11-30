@@ -172,14 +172,81 @@ pub fn window_origin(env: &Env, global: ObjRef) -> String {
         .unwrap_or_else(opaque_origin)
 }
 
-/// Whether the windows `a` and `b` are same origin (`document.domain` is
-/// not supported).
+/// Whether the windows `a` and `b` are same origin (ignoring
+/// `document.domain`; see [`same_origin_domain`]).
 pub fn same_origin(env: &Env, a: ObjRef, b: ObjRef) -> bool {
     a == b || window_origin(env, a) == window_origin(env, b)
 }
 
+/// The domain `document.domain` gave the origin of the window's current
+/// document, if any.
+pub fn window_domain(w: &WindowInfo) -> Option<String> {
+    w.domain
+        .borrow()
+        .as_ref()
+        .filter(|(doc, _)| w.document.get() == Some(*doc))
+        .map(|(_, d)| d.clone())
+}
+
+/// The scheme of a serialized tuple origin.
+fn origin_scheme(origin: &str) -> &str {
+    origin.split_once("://").map_or(origin, |(s, _)| s)
+}
+
+/// Whether the windows `a` and `b` are "same origin-domain": same origin
+/// when neither document set `document.domain`, or the same scheme and
+/// the same domain when both did (whatever their ports and hosts).
+///
+/// Agent clusters are site-keyed (the HTML default without
+/// `Origin-Agent-Cluster: ?1`, as in Firefox and Safari; Chrome keys by
+/// origin unless `?0`), so `document.domain` relaxes these checks between
+/// same-site documents. Such documents share a renderer (the process lock
+/// is a site), so the check is always local.
+///
+/// <https://html.spec.whatwg.org/multipage/browsers.html#same-origin-domain>
+pub fn same_origin_domain(env: &Env, a: ObjRef, b: ObjRef) -> bool {
+    if a == b {
+        return true;
+    }
+    let (Some(wa), Some(wb)) = (window_for_global(env, a), window_for_global(env, b)) else {
+        return same_origin(env, a, b);
+    };
+    let oa = wa.origin.borrow().clone();
+    let ob = wb.origin.borrow().clone();
+    match (window_domain(&wa), window_domain(&wb)) {
+        (None, None) => oa == ob,
+        (Some(da), Some(db)) => {
+            da == db && origin_scheme(&oa) == origin_scheme(&ob) && !oa.starts_with("null")
+        }
+        _ => false,
+    }
+}
+
+/// The effective domain of the origin of `doc` (the domain set by
+/// `document.domain`, else the host); `None` for an opaque origin. A
+/// document without a browsing context has the origin of the window that
+/// created it.
+///
+/// <https://html.spec.whatwg.org/multipage/browsers.html#concept-origin-effective-domain>
+pub fn effective_domain(vm: &Vm, doc: NodeId) -> Option<String> {
+    let w = window_for_document(&env(vm), doc).or_else(|| current_window(vm))?;
+    if let Some(d) = window_domain(&w) {
+        return Some(d);
+    }
+    origin_host(&w.origin.borrow()).map(|h| h.to_string())
+}
+
+/// The host of a serialized tuple origin (`None` when opaque).
+pub fn origin_host(origin: &str) -> Option<rustomium_url::Host> {
+    if origin.starts_with("null") {
+        return None;
+    }
+    rustomium_url::Url::parse(origin).ok()?.host().cloned()
+}
+
 /// Whether the current realm's window may access the window `target`
-/// directly (otherwise only the cross-origin subset is available).
+/// directly (otherwise only the cross-origin subset is available): they
+/// are same origin-domain.
 pub fn can_access(vm: &Vm, target: ObjRef) -> bool {
     let env = env(vm);
     // Windows in other processes (out-of-process iframes, proxies).
@@ -187,7 +254,7 @@ pub fn can_access(vm: &Vm, target: ObjRef) -> bool {
         return false;
     }
     match current_window(vm) {
-        Some(w) => same_origin(&env, w.global, target),
+        Some(w) => same_origin_domain(&env, w.global, target),
         None => true,
     }
 }
@@ -199,13 +266,31 @@ pub fn can_access(vm: &Vm, target: ObjRef) -> bool {
 /// `opener`, `window`, `self` and indexed frames; anything else throws a
 /// `SecurityError`).
 pub fn window_value(vm: &mut Vm, target: ObjRef) -> ObjRef {
+    let realm = vm.realm;
     if can_access(vm, target) {
+        // A window that became accessible (`document.domain`) after this
+        // realm got its wrapper: the same (now forwarding) wrapper.
+        let wrapped = env(vm)
+            .state
+            .borrow()
+            .cross_origin_wrapped
+            .contains(&(realm, target));
+        if wrapped
+            && let Some(f) = realm_hook(vm, realm, "existingWrapper")
+            && let Ok(Value::Object(o)) = vm.call(&f, Value::Undefined, &[Value::Object(target)])
+        {
+            return o;
+        }
         return target;
     }
-    let realm = vm.realm;
     if let Some(f) = realm_hook(vm, realm, "crossOriginWindow")
         && let Ok(Value::Object(o)) = vm.call(&f, Value::Undefined, &[Value::Object(target)])
     {
+        let env = env(vm);
+        let mut st = env.state.borrow_mut();
+        if !st.cross_origin_wrapped.contains(&(realm, target)) {
+            st.cross_origin_wrapped.push((realm, target));
+        }
         return o;
     }
     // Without the prelude, hand out nothing useful.
@@ -307,6 +392,7 @@ pub fn connect_frame(vm: &mut Vm, frame: NodeId) {
         id: std::cell::Cell::new(0),
         remote: std::cell::Cell::new(0),
         fallback: std::cell::Cell::new(false),
+        domain: std::cell::RefCell::new(None),
     });
     define_frame_index(vm, parent.global, index);
     frames_changed(vm);
@@ -616,6 +702,8 @@ fn discard_window(vm: &mut Vm, w: &WindowInfo) {
         // window: message events, storage results).
         st.timers.retain(|t| t.realm != Some(realm));
         st.realm_hooks.retain(|(r, _, _)| *r != realm);
+        st.cross_origin_wrapped
+            .retain(|(r, g)| *r != realm && *g != w.global);
         st.layout_observers.retain(|o| o.realm != realm);
         st.script_realms.retain(|(_, r)| *r != realm);
         crate::websocket::discard_realm(&env, realm);
@@ -1354,6 +1442,18 @@ fn n_top(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 }
 
 /// `N.wrap(win)`: the window as the current realm may see it.
+/// `N.accessible(win)`: the window itself when the current realm may
+/// access it (same origin-domain, in this process), else null.
+fn n_accessible(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    if crate::oopif::remote_id(vm, &c.arg(0)).is_some() {
+        return Ok(Value::Null);
+    }
+    Ok(match global_arg(vm, &c.arg(0)) {
+        Some(g) if can_access(vm, g) => Value::Object(g),
+        _ => Value::Null,
+    })
+}
+
 fn n_wrap(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     if let Some(id) = crate::oopif::remote_id(vm, &c.arg(0)) {
         return Ok(window_by_id(vm, id));
@@ -1547,6 +1647,7 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("parent", 1, n_parent),
     ("top", 1, n_top),
     ("wrap", 1, n_wrap),
+    ("accessible", 1, n_accessible),
     ("origin", 1, n_origin),
     ("navigate", 3, n_navigate),
     ("isRemote", 1, n_is_remote),

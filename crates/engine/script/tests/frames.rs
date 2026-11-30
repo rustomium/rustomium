@@ -725,3 +725,78 @@ fn a_discarded_realm_lives_while_any_of_its_cells_is_reachable() {
     p.eval("console.log(kept.get())").unwrap();
     assert_eq!(log(&mut p), ["2-3-4 object", "2-3-4 object"]);
 }
+
+/// `document.domain`: the setter's checks (public suffixes, other hosts,
+/// sandboxes, documents without a browsing context, the
+/// `document-domain` permissions policy) and same origin-domain access
+/// between same-site frames once both set it.
+#[test]
+fn document_domain_relaxes_same_site_access() {
+    let mut p = page(
+        "https://www.example.co.uk/",
+        &[(
+            "/kid.html",
+            "<script>window.secret = 'kid secret';\
+             addEventListener('message', (e) => { document.domain = e.data; parent.postMessage('set ' + document.domain, '*'); });\
+             </script>",
+        )],
+        &[],
+    );
+    p.load(
+        r#"<!doctype html>
+        <iframe id=k src="https://shop.example.co.uk/kid.html"></iframe>
+        <iframe id=s sandbox="allow-scripts allow-same-origin" srcdoc="<script>
+            try { document.domain = document.domain; } catch (e) { parent.console.log('sandboxed ' + e.name); }
+          </script>"></iframe>
+        <iframe id=pp allow="document-domain 'none'" srcdoc="<script>
+            try { document.domain = 'example.co.uk'; } catch (e) { parent.console.log('policy ' + e.name); }
+          </script>"></iframe>
+        <iframe id=sd srcdoc="<script>window.inner = 1;</script>"></iframe>
+        <script>
+          const tryAccess = (label) => {
+            try { console.log(label, k.contentWindow.secret, k.contentDocument !== null); }
+            catch (e) { console.log(label, e.name, k.contentDocument); }
+          };
+          const bad = (v) => { try { document.domain = v; console.log('accepted', v); } catch (e) { console.log(v, e.name); } };
+          let step = 0;
+          addEventListener('message', (e) => {
+            console.log(e.data);
+            tryAccess('after child');
+            console.log('srcdoc', sd.contentDocument.domain, sd.contentWindow.inner);
+          });
+          onload = () => {
+            console.log(document.domain, new Document().domain);
+            for (const v of ['co.uk', '.example.co.uk', 'ample.co.uk', 'other.test', '', 'example.co.uk:443']) bad(v);
+            try { document.implementation.createHTMLDocument().domain = 'example.co.uk'; } catch (e) { console.log('no context', e.name); }
+            tryAccess('before');
+            const w = k.contentWindow;
+            document.domain = 'EXAMPLE.co.uk';
+            console.log('parent set', document.domain);
+            tryAccess('one side');
+            w.postMessage('example.co.uk', '*');
+          };
+        </script>"#,
+        1000.0,
+    );
+    assert_eq!(
+        log(&mut p),
+        [
+            "sandboxed SecurityError",
+            "policy SecurityError",
+            "www.example.co.uk www.example.co.uk",
+            "co.uk SecurityError",
+            ".example.co.uk SecurityError",
+            "ample.co.uk SecurityError",
+            "other.test SecurityError",
+            " SecurityError",
+            "example.co.uk:443 SecurityError",
+            "no context SecurityError",
+            "before SecurityError null",
+            "parent set example.co.uk",
+            "one side SecurityError null",
+            "set example.co.uk",
+            "after child kid secret true",
+            "srcdoc example.co.uk 1",
+        ]
+    );
+}

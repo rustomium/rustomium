@@ -237,6 +237,9 @@ const TREES: &[&str] = &[
     // Media Capture and Streams (fake devices, granted as with Chrome's
     // `--use-fake-ui-for-media-stream`).
     "mediacapture-streams",
+    // Origins: `document.domain`, cross-origin objects, origin inheritance
+    // and origin-keyed agent clusters.
+    "html/browsers/origin",
 ];
 
 /// Directory names never searched below [`TREES`] (as in the WPT
@@ -269,10 +272,19 @@ fn test_dirs(root: &Path) -> Result<Vec<String>, String> {
         }
         Ok(())
     }
-    let mut out: Vec<String> = DIRS.iter().map(|d| (*d).to_owned()).collect();
+    // Another checkout (`WPT_ROOT`) may hold only some of the directories.
+    let partial = std::env::var_os("WPT_ROOT").is_some();
+    let mut out: Vec<String> = DIRS
+        .iter()
+        .filter(|d| !partial || root.join(d).is_dir())
+        .map(|d| (*d).to_owned())
+        .collect();
     for tree in TREES {
         // A checkout made before a tree was added to the sparse list.
         if !root.join(tree).is_dir() {
+            if partial {
+                continue;
+            }
             eprintln!("xtask: {tree} is not checked out; run `cargo xtask fetch wpt`");
             continue;
         }
@@ -1008,6 +1020,15 @@ fn run_test(root: &Path, job: &Job) -> Vec<(String, Outcome)> {
     out
 }
 
+/// The WPT checkout: `tests/third_party/wpt`, or `WPT_ROOT` (another
+/// checkout of the same revision, e.g. a sparse one with more paths).
+fn wpt_root() -> Result<PathBuf, String> {
+    match std::env::var_os("WPT_ROOT") {
+        Some(r) => Ok(PathBuf::from(r)),
+        None => suites::require(&WPT),
+    }
+}
+
 /// Whether a test asks for WPT's long timeout (6x).
 fn is_long(html: &str) -> bool {
     let h = html.to_ascii_lowercase();
@@ -1018,7 +1039,7 @@ fn is_long(html: &str) -> bool {
 
 /// The worker process side of [`run_jobs`] (`xtask wpt --worker`).
 fn worker() -> ExitCode {
-    let root = match suites::require(&WPT) {
+    let root = match wpt_root() {
         Ok(r) => r,
         Err(e) => {
             eprintln!("xtask: {e}");
@@ -1138,7 +1159,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     if opts.verify_style {
         crate::stylecheck::enable();
     }
-    let root = match suites::require(&WPT) {
+    let root = match wpt_root() {
         Ok(r) => r,
         Err(e) => {
             eprintln!("xtask: {e}");

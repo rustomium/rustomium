@@ -53,6 +53,114 @@ pub(crate) fn serialize_cookies(list: &[crate::view::CookieInfo]) -> String {
     out
 }
 
+/// The `document.domain` setter: checks that `doc` has a browsing context
+/// that is not sandboxed (the sandboxed `document.domain` browsing
+/// context flag, set by any `sandbox` attribute up the frame chain), that
+/// the `document-domain` permissions policy allows it, and that `value`
+/// is the effective domain or a parent domain of it that is not a public
+/// suffix; then sets the domain of the document's origin.
+///
+/// Agent clusters are site-keyed (see
+/// [`crate::frames::same_origin_domain`]), so the domain always takes
+/// effect: there is no origin-keyed bail-out (`Origin-Agent-Cluster`
+/// response headers are not read).
+///
+/// <https://html.spec.whatwg.org/multipage/browsers.html#dom-document-domain>
+pub(crate) fn set_document_domain(vm: &mut Vm, doc: NodeId, value: &str) -> JsResult<()> {
+    let security = |vm: &mut Vm, msg: &str| {
+        Err(rt::dom_exception(
+            vm,
+            "SecurityError",
+            &format!("Failed to set the 'domain' property on 'Document': {msg}"),
+        ))
+    };
+    let env = env(vm);
+    let Some(w) = crate::frames::window_for_document(&env, doc) else {
+        return security(vm, "The document has no browsing context.");
+    };
+    let mut cur = Some(w.clone());
+    let mut depth = 0;
+    while let Some(x) = cur {
+        if x.sandbox.get().active {
+            return security(vm, "Assignment is forbidden for sandboxed iframes.");
+        }
+        depth += 1;
+        if depth > crate::frames::MAX_FRAME_DEPTH + 1 {
+            break;
+        }
+        cur = x
+            .parent
+            .and_then(|p| crate::frames::window_for_global(&env, p));
+    }
+    // An out-of-process frame: its iframe's attributes come from the
+    // browser.
+    if crate::oopif::context(&env).is_some_and(|c| c.sandbox.is_some()) {
+        return security(vm, "Assignment is forbidden for sandboxed iframes.");
+    }
+    if !crate::browser::document_domain_allowed(&env, doc) {
+        return security(
+            vm,
+            "Access to 'document.domain' is disallowed by permissions policy.",
+        );
+    }
+    let origin = w.origin.borrow().clone();
+    let effective = crate::frames::window_domain(&w)
+        .and_then(|d| crate::frames::origin_host(&format!("http://{d}")))
+        .or_else(|| crate::frames::origin_host(&origin))
+        .filter(|h| !h.is_empty());
+    let Some(effective) = effective else {
+        return security(vm, "The document's origin has no domain.");
+    };
+    let Some(host) = effective.registrable_domain_suffix(value) else {
+        return security(vm, &format!("'{value}' is not a suffix of '{effective}'."));
+    };
+    // `about:blank` and `about:srcdoc` documents share their creator's
+    // origin (the same origin object): the domain applies to the whole
+    // group of such same-origin frames around this document.
+    let windows = env.windows.borrow();
+    let inherits = |x: &crate::state::WindowInfo| {
+        *x.origin.borrow() == origin
+            && x.document.get().is_some_and(|d| {
+                with_dom(vm, |dom| {
+                    dom.document_data(d).is_none_or(|data| {
+                        data.url.as_deref().is_none_or(|u| u.starts_with("about:"))
+                    })
+                })
+            })
+    };
+    let mut root = w.clone();
+    for _ in 0..=crate::frames::MAX_FRAME_DEPTH {
+        let Some(p) = root
+            .parent
+            .and_then(|p| windows.iter().find(|x| x.global == p))
+        else {
+            break;
+        };
+        if !inherits(&root) || *p.origin.borrow() != origin {
+            break;
+        }
+        root = p.clone();
+    }
+    let mut group = vec![root.global];
+    let mut i = 0;
+    while i < group.len() && group.len() <= 64 {
+        let g = group[i];
+        for x in windows.iter() {
+            if x.parent == Some(g) && inherits(x) && !group.contains(&x.global) {
+                group.push(x.global);
+            }
+        }
+        i += 1;
+    }
+    let host = host.to_string();
+    for x in windows.iter().filter(|x| group.contains(&x.global)) {
+        if let Some(d) = x.document.get() {
+            *x.domain.borrow_mut() = Some((d, host.clone()));
+        }
+    }
+    Ok(())
+}
+
 /// The document base URL (the first `<base href>` resolved, else the URL).
 pub fn document_base_url(vm: &Vm, doc: NodeId) -> String {
     let url = document_url(vm, doc);
@@ -248,12 +356,12 @@ impl DocumentMethods for Imp {
             None => Ok(None),
         }
     }
+    // https://html.spec.whatwg.org/multipage/browsers.html#dom-document-domain
     fn domain(vm: &mut Vm, this: NodeId) -> JsResult<String> {
-        let url = document_url(vm, this);
-        Ok(crate::dom::window::url_parts(&url).host)
+        Ok(crate::frames::effective_domain(vm, this).unwrap_or_default())
     }
-    fn set_domain(_vm: &mut Vm, _this: NodeId, _value: String) -> JsResult<()> {
-        Ok(())
+    fn set_domain(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
+        set_document_domain(vm, this, &value)
     }
     fn referrer(_vm: &mut Vm, _this: NodeId) -> JsResult<String> {
         Ok(String::new())

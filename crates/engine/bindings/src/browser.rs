@@ -848,6 +848,61 @@ fn policy_allows(env: &crate::Env, doc: NodeId, feature: &str) -> bool {
     false
 }
 
+/// Whether the `document-domain` permissions policy (default allowlist
+/// `*`) allows `doc`: no frame up the chain has an `allow` directive for
+/// it that excludes the framed document's origin.
+///
+/// <https://html.spec.whatwg.org/multipage/infrastructure.html#document-domain-feature>
+pub(crate) fn document_domain_allowed(env: &crate::Env, doc: NodeId) -> bool {
+    let Some(mut w) = crate::frames::window_for_document(env, doc) else {
+        return false;
+    };
+    for _ in 0..=crate::frames::MAX_FRAME_DEPTH {
+        let (Some(frame), Some(parent)) = (w.frame, w.parent) else {
+            // The top window of an out-of-process frame: its iframe's
+            // `allow` attribute (from the browser).
+            return crate::oopif::context(env).is_none_or(|c| {
+                let own = w.origin.borrow().clone();
+                !c.allow.as_deref().is_some_and(|a| {
+                    a.split(';')
+                        .any(|d| d.split_ascii_whitespace().next() == Some("document-domain"))
+                }) || allow_delegates(c.allow.as_deref(), "document-domain", &own)
+            });
+        };
+        let Some(pw) = crate::frames::window_for_global(env, parent) else {
+            return true;
+        };
+        let allow = {
+            let dom = env.dom.borrow();
+            dom.get_attribute(frame, "allow").map(str::to_owned)
+        };
+        let own = w.origin.borrow().clone();
+        let parent_origin = pw.origin.borrow().clone();
+        let directive = allow.as_deref().and_then(|a| {
+            a.split(';').find_map(|d| {
+                let mut it = d.split_ascii_whitespace();
+                (it.next() == Some("document-domain"))
+                    .then(|| it.map(str::to_owned).collect::<Vec<_>>())
+            })
+        });
+        if let Some(list) = directive {
+            let ok = list.is_empty()
+                || list.iter().any(|t| match t.as_str() {
+                    "*" | "'src'" => true,
+                    "'self'" => own == parent_origin,
+                    "'none'" => false,
+                    o => rustomium_url::Url::parse(o)
+                        .is_ok_and(|u| u.origin().ascii_serialization() == own),
+                });
+            if !ok {
+                return false;
+            }
+        }
+        w = pw;
+    }
+    true
+}
+
 const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("fullscreenAllowed", 1, n_fullscreen_allowed),
     ("policyAllowed", 2, n_policy_allowed),

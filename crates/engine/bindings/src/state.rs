@@ -140,6 +140,12 @@ pub struct WindowInfo {
     /// its fallback content, and its document is neither exposed nor
     /// rendered.
     pub fallback: Cell<bool>,
+    /// The domain of the document's origin set by `document.domain` (with
+    /// the document it applies to; another document of the window has
+    /// a fresh origin, without a domain).
+    ///
+    /// <https://html.spec.whatwg.org/multipage/browsers.html#concept-origin-domain>
+    pub domain: RefCell<Option<(NodeId, String)>>,
 }
 
 /// A console message.
@@ -295,6 +301,12 @@ pub struct LoopState {
     /// Functions registered per realm by the frames prelude
     /// (`crossOriginWindow`, `receiveMessage`).
     pub realm_hooks: Vec<(oxide_js::vm::RealmId, String, Value)>,
+    /// Windows a realm got a cross-origin wrapper for (see
+    /// [`crate::frames::window_value`]): once accessible through
+    /// `document.domain`, the realm keeps getting the same wrapper (which
+    /// forwards), so `WindowProxy` identity holds. Only compared, never
+    /// dereferenced.
+    pub cross_origin_wrapped: Vec<(oxide_js::vm::RealmId, oxide_js::vm::ObjRef)>,
     /// Nesting depth of editing commands (re-entrancy guard).
     pub editing_depth: u32,
     /// Documents with a `selectionchange` event queued.

@@ -52,6 +52,7 @@ pub(crate) const WPT: Suite = Suite {
         // Platform APIs: Web Crypto, frames and messaging, font loading.
         "/WebCryptoAPI/",
         "/html/browsers/windows/",
+        "/html/browsers/origin/",
         "/html/infrastructure/safe-passing-of-structured-data/",
         "/webmessaging/",
         // Page Visibility.

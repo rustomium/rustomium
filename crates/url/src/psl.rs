@@ -157,6 +157,36 @@ impl Host {
             _ => false,
         }
     }
+
+    /// Whether `host_suffix` (a string, parsed as a host of a special URL)
+    /// "is a registrable domain suffix of or is equal to" this host: equal
+    /// to it, or a parent domain of it that is not a public suffix (the
+    /// `document.domain` setter's check). Returns the parsed host when so.
+    ///
+    /// <https://html.spec.whatwg.org/multipage/browsers.html#is-a-registrable-domain-suffix-of-or-is-equal-to>
+    pub fn registrable_domain_suffix(&self, host_suffix: &str) -> Option<Host> {
+        if host_suffix.is_empty() {
+            return None;
+        }
+        let host = Host::parse(host_suffix, false).ok()?;
+        if host == *self {
+            return Some(host);
+        }
+        let (Host::Domain(suffix), Host::Domain(original)) = (&host, self) else {
+            return None;
+        };
+        let dotted = format!(".{suffix}");
+        if !original.ends_with(&dotted) {
+            return None;
+        }
+        // A public suffix, or a suffix of the original's public suffix.
+        if public_suffix(suffix).is_none_or(|ps| ps == *suffix)
+            || public_suffix(original).is_some_and(|ps| ps.ends_with(&dotted))
+        {
+            return None;
+        }
+        Some(host)
+    }
 }
 
 /// A site: scheme plus registrable domain (or the whole host when it has
@@ -309,5 +339,46 @@ mod tests {
         assert!(o("https://example.com:1/").is_same_site(&o("https://example.com:2/")));
         let h = |s: &str| Url::parse(s).unwrap().host().cloned().unwrap();
         assert!(h("https://x.example.org/").is_schemelessly_same_site(&h("http://example.org/")));
+    }
+}
+
+#[cfg(test)]
+mod domain_suffix_tests {
+    use super::*;
+    use crate::Url;
+
+    #[test]
+    fn registrable_domain_suffix() {
+        let h = |s: &str| Url::parse(s).unwrap().host().cloned().unwrap();
+        let ok = |orig: &str, s: &str| h(orig).registrable_domain_suffix(s).map(|x| x.to_string());
+        assert_eq!(
+            ok("http://a.b.example.com/", "example.com").as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(
+            ok("http://a.b.example.com/", "B.Example.COM").as_deref(),
+            Some("b.example.com")
+        );
+        assert_eq!(
+            ok("http://example.com/", "example.com").as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(ok("http://example.com/", "com"), None);
+        assert_eq!(ok("http://example.com/", ".com"), None);
+        assert_eq!(ok("http://example.com/", ""), None);
+        assert_eq!(ok("http://example.com/", "ample.com"), None);
+        assert_eq!(ok("http://www.example.co.uk/", "co.uk"), None);
+        assert_eq!(ok("http://a.github.io/", "github.io"), None);
+        assert_eq!(ok("http://web-platform.test/", "test"), None);
+        assert_eq!(
+            ok("http://www1.web-platform.test/", "web-platform.test").as_deref(),
+            Some("web-platform.test")
+        );
+        assert_eq!(
+            ok("http://127.0.0.1/", "127.0.0.1").as_deref(),
+            Some("127.0.0.1")
+        );
+        assert_eq!(ok("http://127.0.0.1/", "0.0.1"), None);
+        assert_eq!(ok("http://example.com/", "example.com:80"), None);
     }
 }
