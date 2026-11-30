@@ -626,21 +626,41 @@ impl Plan {
         if !self.rep.iter().any(|&r| r != Rep::Boxed) {
             return false;
         }
-        let (native, generic) = self.weights(code);
-        let has_loop = code
-            .insns
-            .iter()
-            .enumerate()
-            .any(|(pc, i)| crate::codegen::target(i).is_some_and(|t| (t as usize) <= pc));
-        (has_loop && native >= 4) || native >= 2 * generic.max(4)
+        let (native, generic) = self.weights(code, None);
+        // Loops: at least a third of their weight runs on unboxed values,
+        // and they are at least a quarter of the code. Below that the
+        // optimized code runs no faster than the baseline's and only its
+        // compilation costs: box2d's 240-430 instruction functions, mostly
+        // property accesses around a short loop, take tens of milliseconds
+        // of compilation each on a worker thread, which slows the main
+        // thread through the shared caches and memory bandwidth; a loop
+        // that mostly calls (delta-blue's `Plan.execute`) pays write-backs
+        // around each call.
+        let l = in_loop(code);
+        let (loop_native, loop_generic) = self.weights(code, Some(&l));
+        (loop_native >= 4
+            && 2 * loop_native >= loop_generic
+            && 4 * (loop_native + loop_generic) >= native + generic)
+            || 2 * native >= 3 * generic.max(4)
+    }
+
+    /// The weights of the whole code and of its loop bodies (`OXJS_JIT_STATS`).
+    pub(crate) fn weight_profile(&self, code: &Source) -> [usize; 4] {
+        let l = in_loop(code);
+        let (n, g) = self.weights(code, None);
+        let (ln, lg) = self.weights(code, Some(&l));
+        [n, g, ln, lg]
     }
 
     /// Instructions lowered on unboxed values and generic ones (calls
     /// weigh more: each pays write-backs and the call path).
-    fn weights(&self, code: &Source) -> (usize, usize) {
+    fn weights(&self, code: &Source, only: Option<&[bool]>) -> (usize, usize) {
         let mut native = 0;
         let mut generic = 0;
         for (pc, insn) in code.insns.iter().enumerate() {
+            if only.is_some_and(|o| !o[pc]) {
+                continue;
+            }
             let k = |op, l, r| binary_kind(op, l, r, self.spec[pc], self.failed[pc]);
             let is_native = match *insn {
                 Insn::Binary { op, lhs } => {
@@ -686,6 +706,22 @@ impl Plan {
         }
         (native, generic)
     }
+}
+
+/// Whether each instruction lies between a loop header and one of its
+/// back-edges.
+pub(crate) fn in_loop(code: &Source) -> Vec<bool> {
+    let mut l = vec![false; code.insns.len()];
+    for (pc, i) in code.insns.iter().enumerate() {
+        if let Some(t) = crate::codegen::target(i)
+            && (t as usize) <= pc
+        {
+            for x in &mut l[t as usize..=pc] {
+                *x = true;
+            }
+        }
+    }
+    l
 }
 
 /// Analyses `code`; `failed`: deopt reasons recorded so far.
@@ -854,8 +890,37 @@ pub(crate) fn analyze(
             }
         }
     }
+    // Registers some instruction uses as an object (a property access's
+    // base, a callee): bytecode temporaries are reused, and a temporary
+    // that holds an object in one expression and a Number in another would
+    // fail its Number guard at each store of an object (one recompilation
+    // per site). Such registers stay boxed.
+    let mut object_use = vec![false; nr];
+    for insn in insns.iter() {
+        let r = match *insn {
+            Insn::GetNamed { obj, .. }
+            | Insn::GetKeyed { obj }
+            | Insn::SetNamed { obj, .. }
+            | Insn::SetKeyed { obj, .. }
+            | Insn::DeleteKeyed { obj }
+            | Insn::GetMethod { obj, .. }
+            | Insn::GetPrivate { obj }
+            | Insn::SetPrivate { obj, .. }
+            | Insn::DefineNamed { obj, .. }
+            | Insn::DefineOwn { obj, .. } => obj,
+            Insn::Call { callee, .. }
+            | Insn::CallEval { callee, .. }
+            | Insn::CallSpread { callee, .. }
+            | Insn::New { callee, .. }
+            | Insn::NewSpread { callee, .. } => callee,
+            _ => continue,
+        };
+        if let Some(o) = object_use.get_mut(r as usize) {
+            *o = true;
+        }
+    }
     let candidate: Vec<bool> = (0..nr)
-        .map(|r| evidence[r] && native_use[r] && !force_boxed[r])
+        .map(|r| evidence[r] && native_use[r] && !force_boxed[r] && !object_use[r])
         .collect();
 
     // ------------------------------------------- feedback, speculation

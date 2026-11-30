@@ -802,6 +802,12 @@ extern "C" fn h_deopt(_ctx: *mut Ctx, slot: *const OptSlot, reason: u32) {
     // SAFETY: only called by optimized code with its function's slot.
     let slot = unsafe { &*slot };
     crate::OPT_DEOPTS.with(|c| c.set(c.get() + 1));
+    if crate::stats_enabled() {
+        eprintln!(
+            "oxjs-jit-stats: deopt in function {} at {reason:#x}",
+            slot.func
+        );
+    }
     if let Ok(mut f) = slot.failed.try_borrow_mut()
         && !f.contains(&reason)
     {

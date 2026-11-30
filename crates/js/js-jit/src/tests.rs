@@ -1247,6 +1247,20 @@ fn opt_int32_overflow_deopts() {
 }
 
 #[test]
+fn opt_temporaries_holding_objects_do_not_deopt() {
+    // Bytecode temporaries hold an object (`o.a`) in one expression and a
+    // Number (`o.a.x`) in another: such registers stay boxed instead of
+    // failing a Number guard at each store of an object.
+    let (r, st) = check_opt(
+        "function f(o, n) { var s = 0; for (var i = 0; i < n; i++) { s = s + o.a.x * o.b.y - o.a.y * o.b.x; } return s; } \
+         var o = { a: { x: 1.5, y: 2 }, b: { x: 3, y: 4.25 } }; \
+         [f(o, 10), f(o, 1000)].join()",
+    );
+    assert_eq!(r, "string 3.75,375");
+    assert_eq!(st.1, 0, "deopts: {st:?}");
+}
+
+#[test]
 fn opt_type_change_mid_loop() {
     let (r, st) = check_opt(
         "function sum(a) { var s = 0; for (var i = 0; i < a.length; i++) s = s * 1 + a[i]; return s; } \

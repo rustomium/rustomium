@@ -14,9 +14,10 @@
 //! relocation; a function that would need one is reported as failed and
 //! stays interpreted.
 
+use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use cranelift_codegen::Context;
 use cranelift_codegen::control::ControlPlane;
@@ -76,26 +77,50 @@ pub(crate) struct Done {
     pub(crate) time: std::time::Duration,
 }
 
-/// The job queue of the worker threads (`None` if none could start).
-static QUEUE: OnceLock<Option<Mutex<Sender<Box<Job>>>>> = OnceLock::new();
+/// The pending jobs: baseline compilations go before optimized ones (an
+/// optimized compilation of a large function takes tens of milliseconds;
+/// functions waiting for their baseline code meanwhile run in the
+/// interpreter).
+#[derive(Default)]
+struct Pending {
+    baseline: VecDeque<Box<Job>>,
+    opt: VecDeque<Box<Job>>,
+}
+
+/// The job queue of the worker threads.
+struct Queue {
+    jobs: Mutex<Pending>,
+    ready: Condvar,
+}
+
+/// The queue (`None` if no worker thread could start).
+static QUEUE: OnceLock<Option<Arc<Queue>>> = OnceLock::new();
 
 /// Queues `job`; gives it back if there is no worker thread.
 pub(crate) fn submit(job: Box<Job>) -> Result<(), Box<Job>> {
-    match QUEUE.get_or_init(start) {
-        Some(queue) => match queue.lock() {
-            Ok(tx) => tx.send(job).map_err(|e| e.0),
-            Err(_) => Err(job),
-        },
-        None => Err(job),
+    let Some(queue) = QUEUE.get_or_init(start) else {
+        return Err(job);
+    };
+    let Ok(mut jobs) = queue.jobs.lock() else {
+        return Err(job);
+    };
+    if job.plan.is_some() {
+        jobs.opt.push_back(job);
+    } else {
+        jobs.baseline.push_back(job);
     }
+    queue.ready.notify_one();
+    Ok(())
 }
 
 /// Starts the worker threads: one per four cores, at most two (compiled
 /// code is small and baseline compilation is quick; the threads mostly
 /// sleep).
-fn start() -> Option<Mutex<Sender<Box<Job>>>> {
-    let (tx, rx) = mpsc::channel::<Box<Job>>();
-    let rx = Arc::new(Mutex::new(rx));
+fn start() -> Option<Arc<Queue>> {
+    let queue = Arc::new(Queue {
+        jobs: Mutex::new(Pending::default()),
+        ready: Condvar::new(),
+    });
     let n = std::thread::available_parallelism().map_or(1, |n| (n.get() / 4).clamp(1, 2));
     let mut started = 0;
     for i in 0..n {
@@ -103,30 +128,35 @@ fn start() -> Option<Mutex<Sender<Box<Job>>>> {
         else {
             break;
         };
-        let rx = rx.clone();
+        let q = queue.clone();
         let spawned = std::thread::Builder::new()
             .name(format!("oxide-js-jit-{i}"))
             .stack_size(8 << 20)
-            .spawn(move || work(&isa, &fast, &rx));
+            .spawn(move || work(&isa, &fast, &q));
         if spawned.is_ok() {
             started += 1;
         }
     }
-    (started > 0).then(|| Mutex::new(tx))
+    (started > 0).then_some(queue)
 }
 
-/// A worker thread: compiles jobs until the queue is gone.
-fn work(isa: &OwnedTargetIsa, fast: &OwnedTargetIsa, rx: &Mutex<Receiver<Box<Job>>>) {
+/// A worker thread: compiles jobs (for the life of the process).
+fn work(isa: &OwnedTargetIsa, fast: &OwnedTargetIsa, queue: &Queue) {
     let mut ctx = Context::new();
     let mut fctx = FunctionBuilderContext::new();
     loop {
         let job = {
-            let Ok(rx) = rx.lock() else {
+            let Ok(mut jobs) = queue.jobs.lock() else {
                 return;
             };
-            match rx.recv() {
-                Ok(job) => job,
-                Err(_) => return,
+            loop {
+                if let Some(job) = jobs.baseline.pop_front().or_else(|| jobs.opt.pop_front()) {
+                    break job;
+                }
+                jobs = match queue.ready.wait(jobs) {
+                    Ok(j) => j,
+                    Err(_) => return,
+                };
             }
         };
         ctx.clear();

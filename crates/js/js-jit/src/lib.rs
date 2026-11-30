@@ -647,6 +647,7 @@ impl Inner {
         if !opt::eligible(code) || self.funcs.get(i).is_none_or(|p| p.is_null()) {
             return None;
         }
+        let analysis_start = std::time::Instant::now();
         let src = codegen::Source::new(code);
         let failed = slot.failed.borrow().clone();
         let inline = self.layout.as_deref().is_some_and(|o| o.ic.is_some());
@@ -673,7 +674,14 @@ impl Inner {
             return None;
         }
         let name = code.name.to_rust_string();
-        let dump = opt_dump_requested(&name);
+        let weights = if stats_enabled() {
+            plan.weight_profile(&src)
+        } else {
+            [0; 4]
+        };
+        // Anonymous functions are selected by size: `OXJS_OPT_DUMP=#<insns>`.
+        let dump =
+            opt_dump_requested(&name) || opt_dump_requested(&format!("#{}", code.insns.len()));
         if dump {
             eprintln!(
                 "; oxide-js-opt: {name} (plan, deopts {failed:?})\n{}",
@@ -709,6 +717,14 @@ impl Inner {
                 reply: self.done_tx.clone(),
                 plan: Some(Box::new(plan)),
             });
+            if stats_enabled() {
+                eprintln!(
+                    "oxjs-jit-stats: queued optimized {name} ({} insns, weights {:?}, analysis {:.2} ms, deopts {failed:?})",
+                    code.insns.len(),
+                    weights,
+                    analysis_start.elapsed().as_secs_f64() * 1e3
+                );
+            }
             if worker::submit(job).is_ok() {
                 self.opt_pending.insert(slot.func, (id, entries));
                 self.pending += 1;
