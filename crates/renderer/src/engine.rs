@@ -221,6 +221,8 @@ pub(crate) struct Engine {
     /// valid for one set of layout inputs (see
     /// [`Engine::computed_style_property`]).
     computed_cache: ComputedCache,
+    /// See [`Engine::hidden_styles`].
+    hidden_cache: Option<(LayoutKey, ComputedStyles)>,
     /// Inside [`Engine::paint`] (layouts there are not forced by scripts).
     painting: bool,
     /// Restyle / relayout verification bookkeeping (see
@@ -339,6 +341,7 @@ impl Engine {
             container_sizes: HashMap::new(),
             layout_cache: RefCell::new(rustomium_layout::LayoutCache::new()),
             computed_cache: ComputedCache::default(),
+            hidden_cache: None,
             painting: false,
             check: crate::style_check::Journal::default(),
         }
@@ -555,6 +558,49 @@ impl Engine {
                 ..ResolveOptions::default()
             },
         )
+    }
+
+    /// The styles of the document with the `display: none` subtrees that
+    /// contain `node` styled too (they are not otherwise), resolved on the
+    /// side (a copy of the timeline; nothing live changes) and kept while
+    /// the inputs stay the same. `None` if `node` is not in `document`.
+    fn hidden_styles(
+        &mut self,
+        dom: &Dom,
+        document: NodeId,
+        node: NodeId,
+    ) -> Option<&ComputedStyles> {
+        if !dom.contains(node) || dom.element(node).is_none() || dom.node_document(node) != document
+        {
+            return None;
+        }
+        let key = self.key(dom);
+        let fresh = self
+            .hidden_cache
+            .as_ref()
+            .is_some_and(|(k, s)| k.same_styles(&key) && s.element_styles(node).is_some());
+        if !fresh {
+            let timeline = RefCell::new(self.timeline.borrow().clone());
+            let device = crate::document::device(self.viewport);
+            let styles = self.stylist.resolve_with(
+                dom,
+                document,
+                &device,
+                ResolveOptions {
+                    state: &crate::forms::FormElementState {
+                        base: &self.element_state,
+                        dom,
+                        ui: &self.forms,
+                    },
+                    timeline: Some(&timeline),
+                    container_sizes: Some(&self.container_sizes),
+                    style_hidden: Some(node),
+                    ..ResolveOptions::default()
+                },
+            );
+            self.hidden_cache = Some((key, styles));
+        }
+        self.hidden_cache.as_ref().map(|(_, s)| s)
     }
 
     /// `RUSTOMIUM_VERIFY_STYLE=1`: compares `styles` (after an incremental
@@ -1979,13 +2025,18 @@ impl Engine {
         } else {
             Vec::new()
         };
-        let Some(styles) = all.element_styles(node) else {
-            return Vec::new();
-        };
-        let cv = match pseudo {
+        let pick = |styles: &rustomium_style::computed::ElementStyles| match pseudo {
             Some("before") => styles.before.clone(),
             Some("after") => styles.after.clone(),
             _ => Some(styles.primary.clone()),
+        };
+        let cv = match all.element_styles(node) {
+            Some(styles) => pick(styles),
+            // Unrendered (inside a `display: none` subtree): styled on the
+            // side, for this query only.
+            None => self
+                .hidden_styles(dom, document, node)
+                .and_then(|s| s.element_styles(node).and_then(pick)),
         };
         let Some(cv) = cv else {
             return Vec::new();
@@ -2527,6 +2578,24 @@ fn serialize_computed(cv: &ComputedValues, used: Option<(f32, f32)>) -> Vec<(Str
     p("text-align", keyword(&cv.text_align));
     p("text-indent", length_percentage(cv.text_indent));
     p("text-transform", keyword(&cv.text_transform));
+    {
+        use rustomium_style::computed::{TextWrapMode as W, WhiteSpaceCollapse as C};
+        p("white-space-collapse", keyword(&cv.white_space_collapse));
+        p("text-wrap-mode", keyword(&cv.text_wrap_mode));
+        // The shorthand serializes to its legacy keyword when one matches.
+        p(
+            "white-space",
+            match (cv.white_space_collapse, cv.text_wrap_mode) {
+                (C::Collapse, W::Wrap) => "normal".into(),
+                (C::Preserve, W::Nowrap) => "pre".into(),
+                (C::Collapse, W::Nowrap) => "nowrap".into(),
+                (C::Preserve, W::Wrap) => "pre-wrap".into(),
+                (C::PreserveBreaks, W::Wrap) => "pre-line".into(),
+                (C::BreakSpaces, W::Wrap) => "break-spaces".into(),
+                (c, w) => format!("{} {}", keyword(&c), keyword(&w)),
+            },
+        );
+    }
     p("direction", keyword(&cv.direction));
     p(
         "letter-spacing",

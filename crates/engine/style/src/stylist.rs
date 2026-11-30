@@ -1581,6 +1581,10 @@ pub struct ResolveOptions<'a> {
     /// No style sharing cache: every element is matched against the rules
     /// (a reference resolve for checking that sharing is exact).
     pub no_style_sharing: bool,
+    /// Also style the `display: none` subtrees that contain this element
+    /// (unrendered elements have no styles otherwise), for
+    /// `getComputedStyle()` on an element inside one.
+    pub style_hidden: Option<NodeId>,
 }
 
 impl Default for ResolveOptions<'_> {
@@ -1592,6 +1596,7 @@ impl Default for ResolveOptions<'_> {
             container_sizes: None,
             previous: None,
             no_style_sharing: false,
+            style_hidden: None,
         }
     }
 }
@@ -2323,6 +2328,7 @@ impl Stylist {
             sharing: (!options.no_style_sharing).then(StyleSharing::default),
             share_parent: None,
             known_revalidation: None,
+            style_hidden: options.style_hidden,
         };
         if let Some(t) = options.timeline {
             t.borrow_mut().begin_resolve();
@@ -4408,6 +4414,7 @@ impl Stylist {
             sharing: (!options.no_style_sharing).then(StyleSharing::default),
             share_parent: None,
             known_revalidation: None,
+            style_hidden: None,
         };
         let remove_subtree = |out: &mut ComputedStyles, r: NodeId| {
             if dom.has_shadow_roots() {
@@ -4957,6 +4964,8 @@ struct Resolver<'a, 'd> {
     no_blocks: Arc<[OwnedBlock]>,
     /// What the last [`Resolver::style_element`] matched.
     last_matched: Option<Arc<MatchedBlocks>>,
+    /// See [`ResolveOptions::style_hidden`].
+    style_hidden: Option<NodeId>,
     /// Whether the blocks elements matched before can be reused (the
     /// previous styles were resolved with the same rule maps, without
     /// shadow trees).
@@ -5096,6 +5105,7 @@ impl<'a> Resolver<'a, '_> {
         let ctx_root = (root_font, root_lh);
         // Iterative DFS over the flat tree: (frame, children to visit).
         let mut stack: Vec<(Frame, Kids)> = Vec::new();
+        let style_hidden = self.style_hidden;
         let push = |stack: &mut Vec<(Frame, Kids)>,
                     filter: &mut AncestorFilter,
                     element: NodeId,
@@ -5105,6 +5115,7 @@ impl<'a> Resolver<'a, '_> {
             // styled: SVG elements can be rendered through `<use>`, or used
             // as paint servers, clip paths and masks (hidden icon sprites).
             if styles.primary.display == Display::None
+                && !style_hidden.is_some_and(|t| dom.is_inclusive_ancestor(element, t))
                 && !dom
                     .descendants(element)
                     .any(|d| dom.element(d).map(|e| &e.namespace) == Some(&Some(Namespace::Svg)))
