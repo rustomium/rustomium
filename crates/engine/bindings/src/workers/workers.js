@@ -150,6 +150,15 @@
     return { ports, buffers, others };
   }
 
+  // The stack an error or DOMException keeps (its `stack` accessor's;
+  // else an own data property's), carried by clones.
+  function stackOf(v) {
+    const s = N.errorStack(v);
+    if (s !== undefined) return s;
+    const d = Object.getOwnPropertyDescriptor(v, 'stack');
+    return d && typeof d.value === 'string' ? d.value : undefined;
+  }
+
   // The structured serialization algorithm: returns a record (nested arrays,
   // see clone.rs) and the transferred ports. Transferred ArrayBuffers are
   // detached here.
@@ -208,9 +217,7 @@
           try { const n = v.name; if (ERRORS.includes(n)) name = n; } catch (e) { /* keep Error */ }
           const md = Object.getOwnPropertyDescriptor(v, 'message');
           const message = md && 'value' in md ? String(md.value) : undefined;
-          const sd = Object.getOwnPropertyDescriptor(v, 'stack');
-          const stack = sd && typeof sd.value === 'string' ? sd.value : undefined;
-          return ['e', id, name, message, stack];
+          return ['e', id, name, message, stackOf(v)];
         }
         case '[object Array]': {
           const out = [];
@@ -224,8 +231,8 @@
         const bytes = N.wasmModuleBytes(v);
         if (bytes !== undefined) return ['wasm', id, bytes];
       }
-      if (typeof G.DOMException === 'function' && v instanceof G.DOMException) {
-        return ['x', id, String(v.message), String(v.name)];
+      if (N.isDOMException(v)) {
+        return ['x', id, String(v.message), String(v.name), stackOf(v)];
       }
       const canvas = canvasHook();
       if (canvas) {
@@ -291,10 +298,10 @@
         case 'e': {
           const C = { EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError }[rec[2]] || Error;
           out = rec[3] === undefined ? new C() : new C(rec[3]);
-          if (rec[4] !== undefined) Object.defineProperty(out, 'stack', { value: rec[4], writable: true, configurable: true });
+          N.setErrorStack(out, rec[4]);
           break;
         }
-        case 'x': out = new DOMException(rec[2], rec[3]); break;
+        case 'x': out = new DOMException(rec[2], rec[3]); N.setErrorStack(out, rec[4]); break;
         case 'wasm':
           if (typeof G.WebAssembly !== 'object') throw fail('WebAssembly.Module could not be cloned.', 'DataCloneError');
           out = new G.WebAssembly.Module(rec[2]);

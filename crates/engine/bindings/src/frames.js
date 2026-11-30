@@ -21,6 +21,15 @@
   const TYPED = ['Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array',
     'Uint32Array', 'Float32Array', 'Float64Array', 'BigInt64Array', 'BigUint64Array'];
 
+  // The stack an error or DOMException keeps (its `stack` accessor's;
+  // else an own data property's), carried by clones.
+  function stackOf(value) {
+    const s = N.errorStack(value);
+    if (s !== undefined) return s;
+    const d = Object.getOwnPropertyDescriptor(value, 'stack');
+    return d && typeof d.value === 'string' ? d.value : undefined;
+  }
+
   // A realm-neutral record of `value` (nested arrays of primitives).
   function serialize(value, memory) {
     const t = typeof value;
@@ -67,20 +76,20 @@
         return ['s', id, items.map((v) => serialize(v, memory))];
       }
       case '[object Error]':
-        return ['e', id, String(value.name), String(value.message)];
+        return ['e', id, String(value.name), String(value.message), stackOf(value)];
       case '[object Array]': {
         const out = [];
         for (const k of Object.keys(value)) out.push([k, serialize(value[k], memory)]);
         return ['a', id, value.length, out];
       }
       case '[object Object]': {
-        if (value instanceof DOMException) return ['x', id, value.message, value.name];
+        if (N.isDOMException(value)) return ['x', id, value.message, value.name, stackOf(value)];
         const out = [];
         for (const k of Object.keys(value)) out.push([k, serialize(value[k], memory)]);
         return ['o', id, out];
       }
       default: {
-        if (value instanceof DOMException) return ['x', id, value.message, value.name];
+        if (N.isDOMException(value)) return ['x', id, value.message, value.name, stackOf(value)];
         // ImageData / ImageBitmap (the canvas.js clone hook, once loaded).
         const d = Object.getOwnPropertyDescriptor(G, 'ImageData');
         const canvas = d && !d.get ? G.__rustomiumCanvasClone : undefined;
@@ -129,10 +138,12 @@
       case 'e': {
         const C = { EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError }[rec[2]] || Error;
         out = new C(rec[3]);
+        N.setErrorStack(out, rec[4]);
         break;
       }
       case 'x':
         out = new DOMException(rec[2], rec[3]);
+        N.setErrorStack(out, rec[4]);
         break;
       case 'imgdata':
       case 'imgbmp':

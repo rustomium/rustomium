@@ -495,3 +495,38 @@ fn permission_query_follows_the_permissions_policy() {
         ]
     );
 }
+
+/// `structuredClone` carries the `stack` of errors and of thrown
+/// `DOMException`s (as an own accessor, like the originals'), also for a
+/// `DOMException` of another realm.
+#[test]
+fn structured_clone_keeps_error_stacks() {
+    let out = run(&format!(
+        "{LOG}
+        const e = new TypeError('bad');
+        const ec = structuredClone(e);
+        log(typeof e.stack, ec.stack === e.stack, typeof Object.getOwnPropertyDescriptor(ec, 'stack').get);
+        let d;
+        try {{ document.createElement(''); }} catch (x) {{ d = x; }}
+        const dc = structuredClone(d);
+        log(typeof d.stack, dc.stack === d.stack, dc.name, dc instanceof DOMException);
+        log(structuredClone(new DOMException('m', 'AbortError')).stack);
+        const f = document.createElement('iframe');
+        f.srcdoc = 'x';
+        document.body.appendChild(f);
+        let fd;
+        try {{ f.contentDocument.createElement(''); }} catch (x) {{ fd = x; }}
+        const fc = structuredClone(fd);
+        log(fd instanceof DOMException, fc instanceof DOMException, fc.stack === fd.stack);
+        "
+    ));
+    assert_eq!(
+        out,
+        [
+            "string true function",
+            "string true InvalidCharacterError true",
+            "",
+            "false true true",
+        ]
+    );
+}

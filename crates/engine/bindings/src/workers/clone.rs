@@ -121,6 +121,8 @@ pub enum SerializedValue {
         name: String,
         /// Its message.
         message: WStr,
+        /// The `stack` string, if any.
+        stack: Option<WStr>,
     },
     /// A `Blob` (its bytes are immutable, so they are shared).
     Blob {
@@ -240,7 +242,9 @@ impl SerializedValue {
                 32 + message.as_ref().map_or(0, |m| m.len() * 2)
                     + stack.as_ref().map_or(0, |s| s.len() * 2)
             }
-            S::DomException { message, .. } => 32 + message.len() * 2,
+            S::DomException { message, stack, .. } => {
+                32 + message.len() * 2 + stack.as_ref().map_or(0, |s| s.len() * 2)
+            }
             S::Blob { bytes, .. } | S::File { bytes, .. } | S::WasmModule(bytes) => {
                 32 + bytes.len()
             }
@@ -481,9 +485,14 @@ impl Reader {
             "x" => {
                 let message = a(vm, 2)?;
                 let name = a(vm, 3)?;
+                let stack = a(vm, 4)?;
                 S::DomException {
                     name: rstr(vm, &name)?,
                     message: wstr(vm, &message)?,
+                    stack: match stack {
+                        Value::Undefined | Value::Null => None,
+                        s => Some(wstr(vm, &s)?),
+                    },
                 }
             }
             "a" => {
@@ -563,6 +572,37 @@ impl Reader {
 /// [`SerializedValue`] (copying every string and buffer).
 pub fn from_record(vm: &mut Vm, record: &Value) -> JsResult<SerializedValue> {
     Reader { next_id: 0 }.read(vm, record, 0)
+}
+
+/// `N.errorStack(value)`: the `stack` string an error or `DOMException`
+/// keeps (what its own `stack` accessor reads; no script runs), or
+/// `undefined`.
+pub(crate) fn n_error_stack(vm: &mut Vm, c: &oxide_js::vm::CallCtx<'_>) -> JsResult<Value> {
+    let v = vm.stack_getter(&c.arg(0));
+    Ok(if matches!(v, Value::String(_)) {
+        v
+    } else {
+        Value::Undefined
+    })
+}
+
+/// `N.setErrorStack(object, stack)`: gives a deserialized error or
+/// `DOMException` the `stack` of the original (an own `stack` accessor,
+/// as errors have).
+pub(crate) fn n_set_error_stack(vm: &mut Vm, c: &oxide_js::vm::CallCtx<'_>) -> JsResult<Value> {
+    if let (Some(o), stack @ Value::String(_)) = (c.arg(0).as_object(), c.arg(1)) {
+        vm.define_stack_accessor(o);
+        vm.set_stack_value(o, Some(stack));
+    }
+    Ok(Value::Undefined)
+}
+
+/// `N.isDOMException(value)`: brand check (any realm's `DOMException`).
+pub(crate) fn n_is_dom_exception(vm: &mut Vm, c: &oxide_js::vm::CallCtx<'_>) -> JsResult<Value> {
+    Ok(Value::Bool(crate::dom::exception::is_dom_exception(
+        vm,
+        &c.arg(0),
+    )))
 }
 
 /// A new `ArrayBuffer` in the current realm.
@@ -701,7 +741,17 @@ impl Writer {
                 message.as_ref().map_or(Value::Undefined, s),
                 stack.as_ref().map_or(Value::Undefined, s),
             ],
-            S::DomException { name, message } => vec![tag("x"), id, s(message), Value::str(name)],
+            S::DomException {
+                name,
+                message,
+                stack,
+            } => vec![
+                tag("x"),
+                id,
+                s(message),
+                Value::str(name),
+                stack.as_ref().map_or(Value::Undefined, s),
+            ],
             S::WasmModule(bytes) => {
                 let ab = new_array_buffer(vm, bytes.to_vec());
                 vec![tag("wasm"), id, ab]
@@ -964,10 +1014,21 @@ fn put_value(out: &mut Vec<u8>, v: &SerializedValue, depth: usize) {
                 }
             }
         }
-        S::DomException { name, message } => {
+        S::DomException {
+            name,
+            message,
+            stack,
+        } => {
             out.push(23);
             put_bytes(out, name.as_bytes());
             put_wstr(out, message);
+            match stack {
+                Some(s) => {
+                    out.push(1);
+                    put_wstr(out, s);
+                }
+                None => out.push(0),
+            }
         }
         S::Blob { mime, bytes } => {
             out.push(24);
@@ -1190,9 +1251,16 @@ impl WireReader<'_> {
             }
             23 => {
                 let name = self.text()?;
+                let message = self.wstr()?;
+                let stack = match self.byte()? {
+                    0 => None,
+                    1 => Some(self.wstr()?),
+                    _ => return None,
+                };
                 S::DomException {
                     name,
-                    message: self.wstr()?,
+                    message,
+                    stack,
                 }
             }
             24 => {
@@ -1311,6 +1379,8 @@ mod tests {
                 S::DomException {
                     name: "NotFoundError".into(),
                     message: w("gone"),
+                    stack: Some(w("NotFoundError: gone
+    at x.js:1:1")),
                 },
             ),
             (

@@ -37,6 +37,11 @@ pub fn create(vm: &mut Vm, proto: Option<ObjRef>, message: &str, name: &str) -> 
     Value::Object(o)
 }
 
+/// Whether `v` is a `DOMException` (of any realm).
+pub fn is_dom_exception(vm: &Vm, v: &Value) -> bool {
+    v.as_object().is_some_and(|o| data(vm, o).is_some())
+}
+
 fn data(vm: &Vm, o: ObjRef) -> Option<&ExceptionData> {
     vm.host_data(o)?.payload::<ExceptionData>()
 }

@@ -1460,6 +1460,13 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("origin", 1, n_origin),
     ("navigate", 3, n_navigate),
     ("isRemote", 1, n_is_remote),
+    ("errorStack", 1, crate::workers::clone::n_error_stack),
+    ("setErrorStack", 2, crate::workers::clone::n_set_error_stack),
+    (
+        "isDOMException",
+        1,
+        crate::workers::clone::n_is_dom_exception,
+    ),
     ("post", 3, n_post),
     ("trusted", 1, crate::view::n_trusted),
     ("dispatch", 2, crate::view::n_dispatch),
