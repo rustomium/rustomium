@@ -64,7 +64,7 @@ libraries have their own changelogs and versions.
   framework and its worker threads into the browser process). The answer is now kept
   in `os-codecs.txt` of the local data directory, keyed by the build and the system's
   decoder libraries and trusted for a week, so later runs probe nothing: headless
-  `--screenshot` reaches its first frame in about 75 ms again (was 175 ms), and the
+  `--screenshot` reaches its first frame in about 70 ms again (was 163 ms), and the
   browser process of an empty session has 5 fewer threads and 1.6 MB less private memory.
 - **`<video preload="none">` starts no media process** until it is played (or its
   `preload` changes): HTML's optional suspension now happens in the renderer, which
@@ -73,13 +73,17 @@ libraries have their own changelogs and versions.
 - **Headless screenshots of animated pages**: frames that only advance animations
   repeating forever (Wikipedia's pulsating "new feature" dot, spinners) no longer keep
   `--screenshot` waiting for the page to go quiet until its 5 s limit; the renderer marks
-  such frames (`FrameReady::endless_animation`). Wikipedia and GitHub screenshots finish
-  about 3.5 s sooner.
+  such frames (`FrameReady::endless_animation`). Wikipedia and GitHub screenshots take about
+  0.55 s instead of 4–6 s (net of the 1.5 s quiet window).
 - **MotionMark runs through**: `new frame.contentWindow.Image()` (images created from a
   frame's window and not inserted anywhere) never loaded, which stalled the Leaves test;
   `SVGTransform`, `SVGTransformList` and the `transform`, `gradientTransform` and
   `patternTransform` lists were missing (the Suits test); and `getComputedStyle()` refused elements of other windows (the frame queries above now
   also cover a frame's initial document).
+- **`requestAnimationFrame` at 60 Hz on Windows** (was 32–34 Hz): the renderer's waits
+  ended on the 15.6 ms system timer tick, so its 16 ms frame deadline became 31 ms. The
+  renderer now asks for 1 ms timer resolution while frames, animations or short timers
+  are due, and gives it back after 2 s without one.
 - `RUSTOMIUM_TRACE` also records headless `--screenshot` runs (the trace is written
   before the renderers shut down).
 - Script fetches that `requestAnimationFrame` callbacks start (module loaders) go out
