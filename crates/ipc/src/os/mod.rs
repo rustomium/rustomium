@@ -268,7 +268,7 @@ impl LinkEnd {
         if token.local {
             return match unpark(token.a)? {
                 Parked::Link(end) => Ok(end),
-                Parked::Shm(_) => Err(wrong_kind()),
+                Parked::Shm(_) | Parked::File(_) => Err(wrong_kind()),
             };
         }
         Ok(LinkEnd {
@@ -369,12 +369,90 @@ impl SharedMemory {
         if token.local {
             return match unpark(token.a)? {
                 Parked::Shm(shm) => Ok(shm),
-                Parked::Link(_) => Err(wrong_kind()),
+                Parked::Link(_) | Parked::File(_) => Err(wrong_kind()),
             };
         }
         Ok(SharedMemory {
             map: Arc::new(sys::Mapping::claim(token.a, token.b)?),
         })
+    }
+}
+
+/// A file opened read-only that children may map (a font file the browser
+/// shares with renderers, which cannot open it themselves). Cheap to clone.
+#[derive(Clone)]
+pub struct SharedFile {
+    section: Arc<sys::FileSection>,
+}
+
+impl fmt::Debug for SharedFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SharedFile")
+            .field("len", &self.len())
+            .finish()
+    }
+}
+
+impl SharedFile {
+    /// Opens the file at `path` for reading (empty files are refused).
+    pub fn open(path: &Path) -> io::Result<SharedFile> {
+        Ok(SharedFile {
+            section: Arc::new(sys::FileSection::open(path)?),
+        })
+    }
+
+    /// Size in bytes.
+    pub fn len(&self) -> usize {
+        self.section.len()
+    }
+
+    /// Whether the file is empty (never: empty files are refused).
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Maps the file in this process.
+    pub fn view(&self) -> io::Result<FileView> {
+        Ok(FileView {
+            view: self.section.view()?,
+        })
+    }
+}
+
+/// A read-only mapping of a [`SharedFile`]. Unlike [`SharedMemory`] it
+/// hands out references to its bytes: no process can write them (the file
+/// was opened for reading and is mapped read-only), so they cannot change
+/// under a reader.
+#[derive(Debug)]
+pub struct FileView {
+    view: sys::ReadOnlyView,
+}
+
+impl FileView {
+    /// Maps a file transferred with [`Transferer::shared_file`]. Each token
+    /// can be claimed once.
+    pub fn claim(token: TransferToken) -> io::Result<FileView> {
+        claim_once(token)?;
+        if token.local {
+            return match unpark(token.a)? {
+                Parked::File(f) => f.view(),
+                Parked::Link(_) | Parked::Shm(_) => Err(wrong_kind()),
+            };
+        }
+        Ok(FileView {
+            view: sys::ReadOnlyView::claim(token.a, token.b)?,
+        })
+    }
+
+    /// The bytes.
+    pub fn bytes(&self) -> &[u8] {
+        self.view.bytes()
+    }
+}
+
+impl AsRef<[u8]> for FileView {
+    fn as_ref(&self) -> &[u8] {
+        self.bytes()
     }
 }
 
@@ -399,6 +477,7 @@ fn serial() -> u64 {
 enum Parked {
     Link(LinkEnd),
     Shm(SharedMemory),
+    File(SharedFile),
 }
 
 static NEXT_PARKED: AtomicU64 = AtomicU64::new(1);
@@ -510,6 +589,22 @@ impl Transferer {
                 io::ErrorKind::InvalidInput,
                 "an in-process link cannot cross a process boundary",
             )),
+        }
+    }
+
+    /// Lets the target map `file` read-only (this process keeps it).
+    pub fn shared_file(&self, file: &SharedFile) -> io::Result<TransferToken> {
+        match &self.kind {
+            TransfererKind::Local => Ok(park(Parked::File(file.clone()))),
+            TransfererKind::Os(target) => {
+                let a = sys::transfer_file(target, &file.section)?;
+                Ok(TransferToken {
+                    local: false,
+                    a,
+                    b: file.len() as u64,
+                    serial: serial(),
+                })
+            }
         }
     }
 
@@ -709,6 +804,35 @@ mod tests {
         Blob(Vec<u8>),
         Link(TransferToken),
         Shm(TransferToken),
+        File(TransferToken),
+    }
+
+    fn temp_file(name: &str, data: &[u8]) -> PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("rustomium-ipc-{}-{name}", std::process::id()));
+        std::fs::write(&path, data).unwrap();
+        path
+    }
+
+    #[test]
+    fn shared_files_map_read_only() {
+        let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        let path = temp_file("shared", &data);
+        let file = SharedFile::open(&path).unwrap();
+        assert_eq!(file.len(), data.len());
+        assert_eq!(file.view().unwrap().bytes(), &data[..]);
+        let token = Transferer::local().shared_file(&file).unwrap();
+        let view = FileView::claim(token).unwrap();
+        assert!(FileView::claim(token).is_err());
+        assert!(SharedMemory::claim(token).is_err());
+        assert_eq!(view.as_ref(), &data[..]);
+        drop(file);
+        assert_eq!(view.bytes()[99_999], data[99_999]);
+        let empty = temp_file("empty", b"");
+        assert!(SharedFile::open(&empty).is_err());
+        drop(view);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&empty);
     }
 
     #[test]
@@ -794,6 +918,12 @@ mod tests {
                     shm.write(5, b"world").unwrap();
                     ep.sender.send(Msg::Blob(data)).unwrap();
                 }
+                Msg::File(token) => {
+                    let view = FileView::claim(token).unwrap();
+                    let b = view.bytes();
+                    let summary = vec![b[0], b[b.len() - 1], (b.len() % 256) as u8];
+                    ep.sender.send(Msg::Blob(summary)).unwrap();
+                }
             }
         }
     }
@@ -841,6 +971,22 @@ mod tests {
             .unwrap();
         assert_eq!(ep.receiver.recv().unwrap(), Msg::Blob(b"hello".to_vec()));
         assert_eq!(shm.read(5, 5).unwrap(), b"world");
+
+        // A file the child maps read-only.
+        let mut data = vec![0x11u8; 70_001];
+        data[0] = 1;
+        data[70_000] = 2;
+        let path = temp_file("child", &data);
+        let file = SharedFile::open(&path).unwrap();
+        ep.sender
+            .send(Msg::File(transferer.shared_file(&file).unwrap()))
+            .unwrap();
+        assert_eq!(
+            ep.receiver.recv().unwrap(),
+            Msg::Blob(vec![1, 2, (70_001 % 256) as u8])
+        );
+        drop(file);
+        let _ = std::fs::remove_file(&path);
 
         // In-process links cannot be sent to another process.
         assert!(transferer.link(local_link().0).is_err());

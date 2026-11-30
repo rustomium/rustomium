@@ -229,6 +229,110 @@ pub(crate) fn transfer_mapping(target: &Target, mapping: &Mapping) -> io::Result
     target.courier.send(&mapping.fd)
 }
 
+/// Gives the child the file's descriptor (opened read-only).
+pub(crate) fn transfer_file(target: &Target, file: &FileSection) -> io::Result<u64> {
+    target.courier.send(&file.fd)
+}
+
+/// A file opened read-only to share with children (a font file the
+/// browser shares with renderers).
+#[derive(Debug)]
+pub(crate) struct FileSection {
+    fd: OwnedFd,
+    len: usize,
+}
+
+impl FileSection {
+    pub(crate) fn open(path: &Path) -> io::Result<FileSection> {
+        let file = std::fs::File::open(path)?;
+        let len = usize::try_from(file.metadata()?.len())
+            .ok()
+            .filter(|&l| l > 0 && l <= isize::MAX as usize)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad file size"))?;
+        Ok(FileSection {
+            fd: file.into(),
+            len,
+        })
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    /// A view of the file in this process.
+    pub(crate) fn view(&self) -> io::Result<ReadOnlyView> {
+        ReadOnlyView::map(self.fd.as_fd(), self.len)
+    }
+}
+
+/// A private read-only mapping of a font file. The descriptor was opened
+/// read-only, so this process cannot change the bytes; installed font
+/// files are not rewritten in place (a package update replaces the file,
+/// which leaves existing mappings intact).
+#[derive(Debug)]
+pub(crate) struct ReadOnlyView {
+    ptr: *const u8,
+    len: usize,
+}
+
+// SAFETY: the mapping is immutable memory owned by this struct.
+unsafe impl Send for ReadOnlyView {}
+// SAFETY: see `Send`.
+unsafe impl Sync for ReadOnlyView {}
+
+impl ReadOnlyView {
+    fn map(fd: std::os::fd::BorrowedFd<'_>, len: usize) -> io::Result<ReadOnlyView> {
+        let size = rustix::fs::fstat(fd)?.st_size;
+        if u64::try_from(size).unwrap_or(0) < len as u64 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "file smaller than announced",
+            ));
+        }
+        // SAFETY: a fresh private read-only mapping of `len` bytes of a file
+        // at least that large, at an address chosen by the kernel; it does
+        // not alias any Rust object.
+        let ptr = unsafe {
+            rustix::mm::mmap(
+                std::ptr::null_mut(),
+                len,
+                rustix::mm::ProtFlags::READ,
+                rustix::mm::MapFlags::PRIVATE,
+                fd,
+                0,
+            )?
+        };
+        Ok(ReadOnlyView {
+            ptr: ptr.cast::<u8>().cast_const(),
+            len,
+        })
+    }
+
+    pub(crate) fn claim(seq: u64, len: u64) -> io::Result<ReadOnlyView> {
+        let len = usize::try_from(len)
+            .ok()
+            .filter(|&l| l > 0 && l <= isize::MAX as usize)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "bad file size"))?;
+        let fd = child_courier()?.receive(seq)?;
+        // The mapping keeps the file; the descriptor closes here.
+        Self::map(fd.as_fd(), len)
+    }
+
+    pub(crate) fn bytes(&self) -> &[u8] {
+        // SAFETY: `ptr`/`len` describe a read-only mapping that lives as
+        // long as `self`.
+        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+    }
+}
+
+impl Drop for ReadOnlyView {
+    fn drop(&mut self) {
+        // SAFETY: `ptr`/`len` describe a mapping created by `mmap` above,
+        // unmapped exactly once; references into it borrow `self`.
+        let _ = unsafe { rustix::mm::munmap(self.ptr.cast_mut().cast(), self.len) };
+    }
+}
+
 static CHILD_COURIER: std::sync::OnceLock<Courier> = std::sync::OnceLock::new();
 
 fn child_courier() -> io::Result<&'static Courier> {

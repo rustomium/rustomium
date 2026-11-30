@@ -25,8 +25,8 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE};
 use windows_sys::Win32::System::Memory::{
-    CreateFileMappingW, FILE_MAP_ALL_ACCESS, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
-    PAGE_READWRITE, UnmapViewOfFile,
+    CreateFileMappingW, FILE_MAP_ALL_ACCESS, FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS,
+    MapViewOfFile, PAGE_READONLY, PAGE_READWRITE, SECTION_MAP_READ, SECTION_QUERY, UnmapViewOfFile,
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
@@ -105,6 +105,16 @@ fn duplicate(
     process: Option<&OwnedHandle>,
     inherit: bool,
 ) -> io::Result<u64> {
+    duplicate_with(h, process, inherit, None)
+}
+
+/// [`duplicate`] with the same access (`None`) or only `access`.
+fn duplicate_with(
+    h: BorrowedHandle<'_>,
+    process: Option<&OwnedHandle>,
+    inherit: bool,
+    access: Option<u32>,
+) -> io::Result<u64> {
     let mut out: HANDLE = ptr::null_mut();
     // SAFETY: GetCurrentProcess returns a pseudo-handle that needs no closing.
     let current = unsafe { GetCurrentProcess() };
@@ -118,9 +128,13 @@ fn duplicate(
             h.as_raw_handle() as HANDLE,
             target,
             &mut out,
-            0,
+            access.unwrap_or(0),
             i32::from(inherit),
-            DUPLICATE_SAME_ACCESS,
+            if access.is_some() {
+                0
+            } else {
+                DUPLICATE_SAME_ACCESS
+            },
         )
     })?;
     Ok(out as u64)
@@ -165,6 +179,16 @@ pub(crate) fn transfer_link(target: &Target, link: RawLink) -> io::Result<(u64, 
 
 pub(crate) fn transfer_mapping(target: &Target, mapping: &Mapping) -> io::Result<u64> {
     duplicate(mapping.handle.as_handle(), Some(&target.process), false)
+}
+
+/// Gives the child a handle to `section` that can only map it for reading.
+pub(crate) fn transfer_file(target: &Target, section: &FileSection) -> io::Result<u64> {
+    duplicate_with(
+        section.handle.as_handle(),
+        Some(&target.process),
+        false,
+        Some(SECTION_QUERY | SECTION_MAP_READ),
+    )
 }
 
 /// Takes ownership of a handle value that the parent process duplicated
@@ -291,6 +315,115 @@ impl Drop for Mapping {
         unsafe {
             UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
                 Value: self.ptr.cast(),
+            });
+        }
+    }
+}
+
+/// A read-only section backed by a file (a font file the browser shares
+/// with renderers): views of it share the file's pages with the system
+/// cache, and the file cannot be truncated while a view exists.
+#[derive(Debug)]
+pub(crate) struct FileSection {
+    handle: OwnedHandle,
+    len: usize,
+}
+
+impl FileSection {
+    pub(crate) fn open(path: &Path) -> io::Result<FileSection> {
+        let file = File::open(path)?;
+        let len = usize::try_from(file.metadata()?.len())
+            .ok()
+            .filter(|&l| l > 0 && l <= isize::MAX as usize)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad file size"))?;
+        // SAFETY: `file` is an open file handle with read access; a null
+        // name creates an unnamed section; size 0 means the file's size;
+        // null security attributes make the handle non-inheritable.
+        let h = unsafe {
+            CreateFileMappingW(
+                file.as_raw_handle() as HANDLE,
+                ptr::null(),
+                PAGE_READONLY,
+                0,
+                0,
+                ptr::null(),
+            )
+        };
+        if h.is_null() {
+            return Err(last_error());
+        }
+        // The section keeps the file open on its own; `file` closes here.
+        // SAFETY: CreateFileMappingW succeeded, so `h` is a fresh handle.
+        let handle = unsafe { own(h) };
+        Ok(FileSection { handle, len })
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    /// A view of the section in this process.
+    pub(crate) fn view(&self) -> io::Result<ReadOnlyView> {
+        ReadOnlyView::map(self.handle.as_handle(), self.len)
+    }
+}
+
+/// A read-only view of a section. Nothing in any process can write the
+/// bytes through the section (it was created `PAGE_READONLY` over a file
+/// opened for reading), so handing out references into it is sound.
+#[derive(Debug)]
+pub(crate) struct ReadOnlyView {
+    ptr: *const u8,
+    len: usize,
+}
+
+// SAFETY: the view is immutable memory owned by this struct.
+unsafe impl Send for ReadOnlyView {}
+// SAFETY: see `Send`: shared references to immutable bytes.
+unsafe impl Sync for ReadOnlyView {}
+
+impl ReadOnlyView {
+    fn map(section: BorrowedHandle<'_>, len: usize) -> io::Result<ReadOnlyView> {
+        // SAFETY: `section` is a section handle with (at least) map-read
+        // access; mapping `len` bytes fails cleanly if the section is
+        // smaller.
+        let view =
+            unsafe { MapViewOfFile(section.as_raw_handle() as HANDLE, FILE_MAP_READ, 0, 0, len) };
+        if view.Value.is_null() {
+            return Err(last_error());
+        }
+        Ok(ReadOnlyView {
+            ptr: view.Value.cast::<u8>().cast_const(),
+            len,
+        })
+    }
+
+    pub(crate) fn claim(value: u64, len: u64) -> io::Result<ReadOnlyView> {
+        let len = usize::try_from(len)
+            .ok()
+            .filter(|&l| l > 0 && l <= isize::MAX as usize)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "bad section size"))?;
+        // SAFETY: tokens are only produced by `transfer_file` in the parent
+        // and claimed once (see `super::claim_once`).
+        let handle = unsafe { claim_handle(value)? };
+        // The view keeps the section alive; the handle closes here.
+        Self::map(handle.as_handle(), len)
+    }
+
+    pub(crate) fn bytes(&self) -> &[u8] {
+        // SAFETY: `ptr`/`len` describe a mapped view that lives as long as
+        // `self` and whose bytes never change (see the type's docs).
+        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+    }
+}
+
+impl Drop for ReadOnlyView {
+    fn drop(&mut self) {
+        // SAFETY: `ptr` is the base address returned by MapViewOfFile and is
+        // unmapped exactly once; references into it borrow `self`.
+        unsafe {
+            UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
+                Value: self.ptr.cast_mut().cast(),
             });
         }
     }
