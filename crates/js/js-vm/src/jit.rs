@@ -607,6 +607,17 @@ impl Vm {
         }
     }
 
+    /// Register 0 of frame `index` (counted from the bottom of the frame
+    /// stack), for compiled code writing a frame back after a helper pushed
+    /// frames above it; valid like [`Vm::jit_frame`]'s pointers.
+    pub fn jit_regs_of(&mut self, index: usize) -> *mut Value {
+        let p = self.stack.as_mut_ptr();
+        match self.frames.get(index) {
+            Some(f) => p.wrapping_add(f.regs),
+            None => p,
+        }
+    }
+
     /// The step budget of compiled code: `(budget, quantum)`, the
     /// instructions compiled code may run until its next safepoint and the
     /// budget at the last safepoint (so `quantum - budget` instructions ran

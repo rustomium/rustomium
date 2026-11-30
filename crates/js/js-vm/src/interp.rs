@@ -663,6 +663,7 @@ impl Vm {
                         self.frames[fi].pc = pc;
                         let l = self.stack[rb + lhs as usize].clone();
                         let r = std::mem::take(&mut self.acc);
+                        note_non_number(&code, pc - 1, &l, &r);
                         match self.binary_op(op, &l, &r) {
                             Ok(v) => self.acc = v,
                             Err(e) => {
@@ -694,6 +695,7 @@ impl Vm {
                         self.frames[fi].pc = pc;
                         let l = self.stack[rb + lhs as usize].clone();
                         let r = self.stack[rb + rhs as usize].clone();
+                        note_non_number(&code, pc - 1, &l, &r);
                         match self.binary_op(op, &l, &r) {
                             Ok(v) => self.acc = v,
                             Err(e) => break e,
@@ -720,6 +722,7 @@ impl Vm {
                         }
                         self.frames[fi].pc = pc;
                         let l = self.stack[rb + lhs as usize].clone();
+                        note_non_number(&code, pc - 1, &l, &Value::Number(y));
                         match self.binary_op(op, &l, &Value::Number(y)) {
                             Ok(v) => self.acc = v,
                             Err(e) => break e,
@@ -748,6 +751,7 @@ impl Vm {
                         }
                         self.frames[fi].pc = pc;
                         let v = std::mem::take(&mut self.acc);
+                        note_non_number(&code, pc - 1, &v, &Value::Number(0.0));
                         match self.unary_op(op, &v) {
                             Ok(r) => self.acc = r,
                             Err(e) => {
@@ -2348,6 +2352,16 @@ impl Vm {
         }
         let key = self.to_property_key(k)?;
         self.set_v(o, key, v, strict)
+    }
+}
+
+/// Records [`JitInfo::SEEN_NON_NUMBER`] for the operator instruction at `pc`
+/// if an operand is not a Number (the optimizing JIT then does not
+/// speculate on its operands).
+#[inline]
+pub(crate) fn note_non_number(code: &CodeBlock, pc: usize, l: &Value, r: &Value) {
+    if !matches!(l, Value::Number(_)) || !matches!(r, Value::Number(_)) {
+        code.jit.note(pc, JitInfo::SEEN | JitInfo::SEEN_NON_NUMBER);
     }
 }
 

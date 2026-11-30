@@ -1,0 +1,982 @@
+//! The optimizing tier's lowering (see `docs/design-optjit.md` and
+//! [`crate::opt`]): the baseline translation with numbers unboxed.
+//!
+//! Registers the plan unboxes are Cranelift variables (`i32` or `f64`); the
+//! accumulator is tracked here (in memory, or an unboxed `i32` / `f64` /
+//! Boolean in a variable) and is in memory at every leader (boxed at the
+//! incoming edges when it is live there). Instructions on unboxed values are
+//! lowered here without tag checks; values of unknown type consumed as
+//! numbers are guarded, and a failed guard *deoptimizes*: it writes the
+//! frame back (the accumulator and the unboxed registers that are defined)
+//! and returns the instruction's pc to the interpreter, which runs it again.
+//! Every other instruction is lowered by the baseline's emitter after its
+//! unboxed operands are written back; the baseline's exits write back the
+//! unboxed registers through [`Tx::opt_flush_exit`].
+//!
+//! The baseline translation (no plan) gets the optimizing tier's hooks
+//! here too: the hotness counter at the function entry and at loop
+//! back-edges, and the transfer into the optimized code (at pc 0, or OSR at
+//! a loop header).
+
+use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
+use cranelift_codegen::ir::{Block, BlockArg, InstBuilder, JumpTableData, Value as V, types};
+use cranelift_frontend::{FunctionBuilder, Variable};
+use oxide_js_bytecode::code::{BinOp, Insn, UnOp};
+use oxide_js_vm::value::layout as L;
+
+use super::{ConstKind, PTR, Rhs, Tx, mem};
+use crate::opt::{OpKind, Plan, REASON_ENTRY, Rep, Ty, binary_kind, number_ty, unary_kind};
+use crate::rt;
+
+/// Where the accumulator is during the lowering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Acc {
+    /// In the VM's accumulator.
+    Mem,
+    /// An unboxed `i32` (in `acc_i32`).
+    I32,
+    /// An unboxed `f64` (in `acc_f64`).
+    F64,
+    /// An unboxed Boolean (`i8` 0 / 1 in `acc_b`).
+    Bool,
+}
+
+/// The lowering state of the optimizing tier.
+pub(crate) struct OptTx<'a> {
+    plan: &'a Plan,
+    vars: Vec<Option<Variable>>,
+    acc: Acc,
+    acc_i32: Variable,
+    acc_f64: Variable,
+    acc_b: Variable,
+    /// The instruction being lowered.
+    pc: usize,
+    /// Deopt blocks to fill once the instruction is complete:
+    /// `(block, pc, accumulator)`; and those made so far by key.
+    pending: Vec<(Block, usize, Acc)>,
+    made: std::collections::HashMap<(usize, u8), Block>,
+    /// The number of frames when the code was entered (its frame is the top
+    /// one then), for writing the frame back after helpers pushed frames.
+    depth: Option<V>,
+}
+
+impl<'a> OptTx<'a> {
+    pub(super) fn new(b: &mut FunctionBuilder<'_>, plan: &'a Plan) -> OptTx<'a> {
+        let vars = plan
+            .rep
+            .iter()
+            .map(|r| match r {
+                Rep::I32 => Some(b.declare_var(types::I32)),
+                Rep::F64 => Some(b.declare_var(types::F64)),
+                Rep::Boxed => None,
+            })
+            .collect();
+        OptTx {
+            plan,
+            vars,
+            acc: Acc::Mem,
+            acc_i32: b.declare_var(types::I32),
+            acc_f64: b.declare_var(types::F64),
+            acc_b: b.declare_var(types::I8),
+            pc: 0,
+            pending: Vec::new(),
+            made: std::collections::HashMap::new(),
+            depth: None,
+        }
+    }
+}
+
+/// A number during the lowering: an `i32` (`int`) or an `f64`.
+#[derive(Clone, Copy)]
+struct Num {
+    v: V,
+    int: bool,
+}
+
+impl<'a> Tx<'a, '_> {
+    fn o(&self) -> &OptTx<'a> {
+        self.opt.as_ref().expect("optimizing mode")
+    }
+
+    fn o_mut(&mut self) -> &mut OptTx<'a> {
+        self.opt.as_mut().expect("optimizing mode")
+    }
+
+    fn plan(&self) -> &Plan {
+        self.o().plan
+    }
+
+    // ------------------------------------------------ baseline tier-up
+
+    /// The baseline function's entry: at pc 0, continue in the optimized
+    /// code if it is installed, else count the call (and tier up when the
+    /// counter runs out); then the dispatch.
+    pub(super) fn emit_tier_up_entry(&mut self, pc: V) {
+        if self.slot == 0 {
+            self.b.ins().jump(self.dispatch, &[BlockArg::Value(pc)]);
+            return;
+        }
+        let slot = self.b.ins().iconst(PTR, self.slot);
+        let chk = self.b.create_block();
+        let is0 = self.b.ins().icmp_imm_s(IntCC::Equal, pc, 0);
+        self.b
+            .ins()
+            .brif(is0, chk, &[], self.dispatch, &[BlockArg::Value(pc)]);
+        self.b.switch_to_block(chk);
+        let e = self.b.ins().load(PTR, mem(), slot, rt::SLOT_OPT_ENTRY);
+        let has = self.b.ins().icmp_imm_s(IntCC::NotEqual, e, 0);
+        let go = self.b.create_block();
+        let cnt = self.b.create_block();
+        self.b.ins().brif(has, go, &[], cnt, &[]);
+        self.b.switch_to_block(go);
+        self.call_opt_entry(slot, 0);
+        self.b.switch_to_block(cnt);
+        let zero = self.iconst32(0);
+        let tier = self.cold_block();
+        self.count_down(slot, tier, self.dispatch, &[BlockArg::Value(zero)]);
+        self.b.switch_to_block(tier);
+        let ctx = self.ctx();
+        let r = self
+            .call(self.sig_tier, self.helpers.tier_up, &[ctx, slot, zero])
+            .expect("tier-up returns a value");
+        let go2 = self.b.create_block();
+        self.b
+            .ins()
+            .brif(r, go2, &[], self.dispatch, &[BlockArg::Value(zero)]);
+        self.b.switch_to_block(go2);
+        self.call_opt_entry(slot, 0);
+    }
+
+    /// Decrements the slot's counter; jumps to `tier` when it ran out,
+    /// else to `cont`.
+    fn count_down(&mut self, slot: V, tier: Block, cont: Block, args: &[BlockArg]) {
+        let c = self.b.ins().load(types::I64, mem(), slot, rt::SLOT_COUNTER);
+        let c = self.b.ins().iadd_imm_s(c, -1);
+        self.b.ins().store(mem(), c, slot, rt::SLOT_COUNTER);
+        let out = self.b.ins().icmp_imm_s(IntCC::SignedLessThanOrEqual, c, 0);
+        self.b.ins().brif(out, tier, &[], cont, args);
+    }
+
+    /// Runs the slot's optimized entry from `pc` and returns its exit code.
+    fn call_opt_entry(&mut self, slot: V, pc: usize) {
+        let e = self.b.ins().load(PTR, mem(), slot, rt::SLOT_OPT_ENTRY);
+        let ctx = self.ctx();
+        let p = self.iconst32(pc as i64);
+        let inst = self.b.ins().call_indirect(self.sig_entry, e, &[ctx, p]);
+        let r = self.b.inst_results(inst)[0];
+        self.b.ins().return_(&[r]);
+    }
+
+    /// At a baseline back-edge to `target`: counts the iteration and, once
+    /// the counter runs out and the optimized code is ready, continues in it
+    /// at the loop header (on-stack replacement).
+    pub(super) fn tier_up_backedge(&mut self, target: usize) {
+        if self.slot == 0 || self.opt.is_some() {
+            return;
+        }
+        let slot = self.b.ins().iconst(PTR, self.slot);
+        let tier = self.cold_block();
+        let cont = self.b.create_block();
+        self.count_down(slot, tier, cont, &[]);
+        self.b.switch_to_block(tier);
+        let ctx = self.ctx();
+        let p = self.iconst32(target as i64);
+        let r = self
+            .call(self.sig_tier, self.helpers.tier_up, &[ctx, slot, p])
+            .expect("tier-up returns a value");
+        let go = self.cold_block();
+        self.b.ins().brif(r, go, &[], cont, &[]);
+        self.b.switch_to_block(go);
+        self.call_opt_entry(slot, target);
+        self.b.switch_to_block(cont);
+    }
+
+    // --------------------------------------------------- entry points
+
+    /// The optimized code's dispatch: its entry points load the unboxed
+    /// registers live there (checking their types); other pcs return to the
+    /// interpreter.
+    pub(super) fn emit_opt_dispatch(&mut self, n: usize) {
+        self.b.switch_to_block(self.dispatch);
+        let pc = self.b.block_params(self.dispatch)[0];
+        let pc64 = self.b.ins().uextend(types::I64, pc);
+        let default = self
+            .b
+            .func
+            .dfg
+            .block_call(self.exit, &[BlockArg::Value(pc64)]);
+        let mut entries = Vec::new();
+        let table: Vec<_> = (0..=n)
+            .map(|i| {
+                if i < n && self.plan().entry[i] {
+                    let e = self.b.create_block();
+                    entries.push((i, e));
+                    self.b.func.dfg.block_call(e, &[])
+                } else {
+                    default
+                }
+            })
+            .collect();
+        let jt = self
+            .b
+            .create_jump_table(JumpTableData::new(default, &table));
+        self.b.ins().br_table(pc, jt);
+        let slot = self.slot;
+        for (i, e) in entries {
+            self.b.switch_to_block(e);
+            let loads = self.plan().entry_loads[i].clone();
+            let mut fails = Vec::new();
+            for r in loads {
+                let a = self.reg_addr(r);
+                let fail = self.cold_block();
+                let is_num = self.tag_is(a, L::TAG_NUMBER);
+                self.guard(is_num, fail);
+                let f = self.number(a);
+                let rep = self.plan().rep[r as usize];
+                let v = if rep == Rep::I32 {
+                    let (ok, i) = self.f64_to_i32_exact(f);
+                    self.guard(ok, fail);
+                    i
+                } else {
+                    f
+                };
+                let var = self.o().vars[r as usize].expect("unboxed register");
+                self.b.def_var(var, v);
+                fails.push((fail, r));
+            }
+            let blk = self.blocks[i];
+            self.b.ins().jump(blk, &[]);
+            // A failed check leaves the frame as it is (nothing was
+            // unboxed yet): the interpreter runs from the entry pc.
+            for (fail, r) in fails {
+                self.b.switch_to_block(fail);
+                let s = self.b.ins().iconst(PTR, slot);
+                let reason = self.iconst32(i64::from(REASON_ENTRY | r));
+                let ctx = self.ctx();
+                self.call(self.sig_deopt, self.helpers.deopt, &[ctx, s, reason]);
+                let p = self.b.ins().iconst(types::I64, i as i64);
+                self.b.ins().return_(&[p]);
+            }
+        }
+    }
+
+    /// `(f is an int32 other than -0, its value)`.
+    fn f64_to_i32_exact(&mut self, f: V) -> (V, V) {
+        let i = self.b.ins().fcvt_to_sint_sat(types::I32, f);
+        let back = self.b.ins().fcvt_from_sint(types::F64, i);
+        let same = self.b.ins().fcmp(FloatCC::Equal, back, f);
+        // -0: equal to 0 but with the sign bit set.
+        let bits = self
+            .b
+            .ins()
+            .bitcast(types::I64, cranelift_codegen::ir::MemFlagsData::new(), f);
+        let neg_zero = self.b.ins().icmp_imm_s(IntCC::Equal, bits, i64::MIN);
+        let not_nz = self.b.ins().bxor_imm_s(neg_zero, 1);
+        let ok = self.b.ins().band(same, not_nz);
+        (ok, i)
+    }
+
+    // ------------------------------------------------ write-back, deopt
+
+    /// Records the frame depth at the entry (see [`OptTx`]).
+    pub(super) fn opt_prologue(&mut self) {
+        let d = match self.obj {
+            Some(o) => {
+                let vm = self.vm_addr();
+                self.b.ins().load(
+                    types::I64,
+                    mem(),
+                    vm,
+                    (o.f.frames + o.vec_len as usize) as i32,
+                )
+            }
+            None => {
+                let ctx = self.ctx();
+                self.call(self.sig_depth, self.helpers.depth, &[ctx])
+                    .expect("depth returns a value")
+            }
+        };
+        self.o_mut().depth = Some(d);
+    }
+
+    /// Writes unboxed register `r` back to the frame at register address
+    /// `base` (the context's registers if `None`).
+    fn flush_reg_at(&mut self, r: u32, base: Option<V>) {
+        let Some(var) = self.o().vars.get(r as usize).copied().flatten() else {
+            return;
+        };
+        let v = self.b.use_var(var);
+        let f = if self.plan().rep[r as usize] == Rep::I32 {
+            self.b.ins().fcvt_from_sint(types::F64, v)
+        } else {
+            v
+        };
+        let a = match base {
+            Some(b) => self.b.ins().iadd_imm_s(b, i64::from(r) * L::SIZE as i64),
+            None => self.reg_addr(r),
+        };
+        self.store_number(a, f);
+    }
+
+    /// Writes unboxed register `r` back to the frame.
+    fn flush_reg(&mut self, r: u32) {
+        self.flush_reg_at(r, None);
+    }
+
+    /// At an exit from the instruction being lowered: writes back the
+    /// unboxed registers defined there (no-op in the baseline).
+    pub(super) fn opt_flush_exit(&mut self) {
+        let Some(o) = &self.opt else {
+            return;
+        };
+        let regs = o.plan.exit_regs(o.pc);
+        if regs.is_empty() {
+            return;
+        }
+        // A helper may have pushed frames: find this frame's registers.
+        let depth = o.depth.expect("prologue ran");
+        let ctx = self.ctx();
+        let base = self
+            .call(self.sig_frame_regs, self.helpers.frame_regs, &[ctx, depth])
+            .expect("frame_regs returns a value");
+        for r in regs {
+            self.flush_reg_at(r, Some(base));
+        }
+    }
+
+    /// Stores an accumulator held as `acc` into the VM's accumulator.
+    fn box_acc(&mut self, acc: Acc) {
+        let a = self.acc_addr();
+        match acc {
+            Acc::Mem => {}
+            Acc::I32 => {
+                let v = self.b.use_var(self.o().acc_i32);
+                let f = self.b.ins().fcvt_from_sint(types::F64, v);
+                self.store_number(a, f);
+            }
+            Acc::F64 => {
+                let v = self.b.use_var(self.o().acc_f64);
+                self.store_number(a, v);
+            }
+            Acc::Bool => {
+                let v = self.b.use_var(self.o().acc_b);
+                self.store_bool(a, v, false);
+            }
+        }
+    }
+
+    /// Moves the accumulator to memory.
+    fn materialize_acc(&mut self) {
+        let acc = self.o().acc;
+        self.box_acc(acc);
+        self.o_mut().acc = Acc::Mem;
+    }
+
+    /// The block deoptimizing at `pc` with the current accumulator (filled
+    /// once the instruction is lowered, see [`Tx::fill_deopts`]).
+    fn deopt_block(&mut self, pc: usize) -> Block {
+        let acc = self.o().acc;
+        let key = (pc, acc as u8);
+        if let Some(&b) = self.o().made.get(&key) {
+            return b;
+        }
+        let blk = self.cold_block();
+        let o = self.o_mut();
+        o.pending.push((blk, pc, acc));
+        o.made.insert(key, blk);
+        blk
+    }
+
+    /// Continues if `cond`, else deoptimizes at `pc`.
+    fn guard_deopt(&mut self, cond: V, pc: usize) {
+        let d = self.deopt_block(pc);
+        self.guard(cond, d);
+    }
+
+    /// Fills the deopt blocks requested so far.
+    fn fill_deopts(&mut self) {
+        let pending = std::mem::take(&mut self.o_mut().pending);
+        for (blk, pc, acc) in pending {
+            self.b.switch_to_block(blk);
+            self.box_acc(acc);
+            let regs = self.plan().exit_regs(pc);
+            for r in regs {
+                self.flush_reg(r);
+            }
+            let s = self.b.ins().iconst(PTR, self.slot);
+            let reason = self.iconst32(pc as i64);
+            let ctx = self.ctx();
+            self.call(self.sig_deopt, self.helpers.deopt, &[ctx, s, reason]);
+            let p = self.b.ins().iconst(types::I64, pc as i64);
+            self.b.ins().return_(&[p]);
+        }
+    }
+
+    // ---------------------------------------------------------- numbers
+
+    fn num_f64(&mut self, n: Num) -> V {
+        if n.int {
+            self.b.ins().fcvt_from_sint(types::F64, n.v)
+        } else {
+            n.v
+        }
+    }
+
+    /// ToInt32.
+    fn num_int32(&mut self, n: Num) -> V {
+        if n.int {
+            return n.v;
+        }
+        let f = n.v;
+        let done = self.b.create_block();
+        let r = self.b.append_block_param(done, types::I32);
+        let fast = self.b.create_block();
+        let slow = self.cold_block();
+        let ok = self.int_convertible(f);
+        self.b.ins().brif(ok, fast, &[], slow, &[]);
+        self.b.switch_to_block(fast);
+        let i = self.emit_to_int32(f);
+        self.b.ins().jump(done, &[BlockArg::Value(i)]);
+        self.b.switch_to_block(slow);
+        let i = self
+            .call(self.sig_f2i, self.helpers.to_int32, &[f])
+            .expect("to_int32 returns a value");
+        self.b.ins().jump(done, &[BlockArg::Value(i)]);
+        self.b.switch_to_block(done);
+        r
+    }
+
+    /// The Number at address `a` of type `ty` (guarded unless `ty` is a
+    /// number type; deopt at `pc`).
+    fn mem_num(&mut self, a: V, ty: Ty, pc: usize) -> Num {
+        if !ty.is_num() {
+            let is_num = self.tag_is(a, L::TAG_NUMBER);
+            self.guard_deopt(is_num, pc);
+        }
+        let f = self.number(a);
+        if ty == Ty::I32 {
+            let i = self.b.ins().fcvt_to_sint_sat(types::I32, f);
+            Num { v: i, int: true }
+        } else {
+            Num { v: f, int: false }
+        }
+    }
+
+    /// The accumulator as a number (before instruction `pc`).
+    fn acc_num(&mut self, pc: usize) -> Num {
+        match self.o().acc {
+            Acc::I32 => Num {
+                v: self.b.use_var(self.o().acc_i32),
+                int: true,
+            },
+            Acc::F64 => Num {
+                v: self.b.use_var(self.o().acc_f64),
+                int: false,
+            },
+            Acc::Bool | Acc::Mem => {
+                self.materialize_acc();
+                let ty = self.plan().acc_in[pc];
+                let a = self.acc_addr();
+                self.mem_num(a, ty, pc)
+            }
+        }
+    }
+
+    /// Register `r` as a number (before instruction `pc`).
+    fn reg_num(&mut self, r: u32, pc: usize) -> Num {
+        if let Some(var) = self.o().vars.get(r as usize).copied().flatten() {
+            let int = self.plan().rep[r as usize] == Rep::I32;
+            return Num {
+                v: self.b.use_var(var),
+                int,
+            };
+        }
+        let ty = self.plan().reg_ty(r);
+        let a = self.reg_addr(r);
+        self.mem_num(a, ty, pc)
+    }
+
+    /// Sets the accumulator to number `n`.
+    fn set_acc_num(&mut self, n: Num) {
+        if n.int {
+            let var = self.o().acc_i32;
+            self.b.def_var(var, n.v);
+            self.o_mut().acc = Acc::I32;
+        } else {
+            let var = self.o().acc_f64;
+            self.b.def_var(var, n.v);
+            self.o_mut().acc = Acc::F64;
+        }
+    }
+
+    fn set_acc_bool(&mut self, c: V) {
+        let var = self.o().acc_b;
+        self.b.def_var(var, c);
+        self.o_mut().acc = Acc::Bool;
+    }
+
+    /// Converts number `n` to register `r`'s representation.
+    fn num_rep(&mut self, n: Num, r: u32) -> V {
+        match self.plan().rep[r as usize] {
+            Rep::I32 => {
+                debug_assert!(n.int, "an i32 register gets an f64");
+                n.v
+            }
+            _ => self.num_f64(n),
+        }
+    }
+
+    // ---------------------------------------------------------- control
+
+    /// Jumps from instruction `pc` to `target` (a leader if it is not
+    /// `pc + 1`), boxing the accumulator if it is live there.
+    fn opt_goto(&mut self, pc: usize, target: usize) {
+        self.prepare_edge(target);
+        let blk = self.edge(pc, target);
+        self.b.ins().jump(blk, &[]);
+    }
+
+    /// Before an edge to `target`: leaders take the accumulator in memory.
+    fn prepare_edge(&mut self, target: usize) {
+        let leader = target >= self.runs.len() || self.runs[target] > 0;
+        if leader && self.o().acc != Acc::Mem {
+            let live = self.plan().acc_live.get(target).copied().unwrap_or(false);
+            if live {
+                let acc = self.o().acc;
+                self.box_acc(acc);
+            }
+        }
+    }
+
+    /// Branches on `c` (an `i8`) from instruction `from` to `t` or `f`.
+    fn opt_branch(&mut self, from: usize, c: V, t: usize, f: usize) {
+        self.prepare_edge(t);
+        self.prepare_edge(f);
+        let tb = self.edge(from, t);
+        let fb = self.edge(from, f);
+        self.b.ins().brif(c, tb, &[], fb, &[]);
+    }
+
+    /// The accumulator's truthiness as an `i8`, if it is known to be a
+    /// Boolean or a Number.
+    fn acc_truth(&mut self, pc: usize) -> Option<V> {
+        let zero_cmp = |tx: &mut Self, f: V| {
+            let z = tx.b.ins().f64const(0.0);
+            tx.b.ins().fcmp(FloatCC::OrderedNotEqual, f, z)
+        };
+        match self.o().acc {
+            Acc::Bool => Some(self.b.use_var(self.o().acc_b)),
+            Acc::I32 => {
+                let v = self.b.use_var(self.o().acc_i32);
+                Some(self.b.ins().icmp_imm_s(IntCC::NotEqual, v, 0))
+            }
+            Acc::F64 => {
+                let v = self.b.use_var(self.o().acc_f64);
+                Some(zero_cmp(self, v))
+            }
+            Acc::Mem => match self.plan().acc_in[pc] {
+                Ty::Bool => {
+                    let a = self.acc_addr();
+                    let v = self.b.ins().uload8(types::I32, mem(), a, L::BOOL_OFFSET);
+                    Some(self.b.ins().icmp_imm_s(IntCC::NotEqual, v, 0))
+                }
+                Ty::I32 | Ty::F64 => {
+                    let a = self.acc_addr();
+                    let f = self.number(a);
+                    Some(zero_cmp(self, f))
+                }
+                _ => None,
+            },
+        }
+    }
+
+    // ------------------------------------------------------ instructions
+
+    /// Lowers instruction `pc` in optimizing mode.
+    pub(super) fn opt_emit(&mut self, pc: usize) {
+        self.o_mut().pc = pc;
+        if self.runs[pc] > 0 {
+            self.o_mut().acc = Acc::Mem;
+        }
+        if !self.opt_native(pc) {
+            self.generic(pc);
+        }
+        self.fill_deopts();
+    }
+
+    /// Any instruction, through the baseline's emitter.
+    fn generic(&mut self, pc: usize) {
+        self.materialize_acc();
+        let regs = if self.plan().covered[pc] {
+            self.plan().exit_regs(pc)
+        } else {
+            self.plan().reads[pc].clone()
+        };
+        for r in regs {
+            self.flush_reg(r);
+        }
+        self.emit(pc);
+        self.o_mut().acc = Acc::Mem;
+    }
+
+    /// Lowers `pc` on unboxed values if it can; false: use [`Tx::generic`].
+    fn opt_native(&mut self, pc: usize) -> bool {
+        let insn = self.code.insns[pc];
+        match insn {
+            Insn::LdaInt(i) => {
+                let v = self.iconst32(i64::from(i));
+                self.set_acc_num(Num { v, int: true });
+                self.opt_goto(pc, pc + 1);
+                true
+            }
+            Insn::LdaConst(c) => match self.code.consts.get(c as usize) {
+                Some(&ConstKind::Number(x)) => {
+                    let n = if number_ty(x) == Ty::I32 {
+                        Num {
+                            v: self.iconst32(x as i64),
+                            int: true,
+                        }
+                    } else {
+                        Num {
+                            v: self.b.ins().f64const(x),
+                            int: false,
+                        }
+                    };
+                    self.set_acc_num(n);
+                    self.opt_goto(pc, pc + 1);
+                    true
+                }
+                _ => false,
+            },
+            Insn::Ldar(r) => {
+                if !self.plan().unboxed(r) {
+                    return false;
+                }
+                let n = self.reg_num(r, pc);
+                self.set_acc_num(n);
+                self.opt_goto(pc, pc + 1);
+                true
+            }
+            Insn::Star(r) => {
+                if !self.plan().unboxed(r) {
+                    // A boxed register gets an unboxed accumulator's value
+                    // directly (the accumulator stays unboxed).
+                    let a = self.reg_addr(r);
+                    match self.o().acc {
+                        Acc::I32 | Acc::F64 => {
+                            let n = self.acc_num(pc);
+                            let f = self.num_f64(n);
+                            self.store_number(a, f);
+                        }
+                        Acc::Bool => {
+                            let v = self.b.use_var(self.o().acc_b);
+                            self.store_bool(a, v, false);
+                        }
+                        Acc::Mem => return false,
+                    }
+                    self.opt_goto(pc, pc + 1);
+                    return true;
+                }
+                let n = self.acc_num(pc);
+                let v = self.num_rep(n, r);
+                let var = self.o().vars[r as usize].expect("unboxed register");
+                self.b.def_var(var, v);
+                self.opt_goto(pc, pc + 1);
+                true
+            }
+            Insn::Mov { src, dst } => {
+                if !self.plan().unboxed(dst) {
+                    if self.plan().unboxed(src) {
+                        // Box into the destination's slot.
+                        let n = self.reg_num(src, pc);
+                        let f = self.num_f64(n);
+                        let a = self.reg_addr(dst);
+                        self.store_number(a, f);
+                        self.opt_goto(pc, pc + 1);
+                        return true;
+                    }
+                    return false;
+                }
+                let n = self.reg_num(src, pc);
+                let v = self.num_rep(n, dst);
+                let var = self.o().vars[dst as usize].expect("unboxed register");
+                self.b.def_var(var, v);
+                self.opt_goto(pc, pc + 1);
+                true
+            }
+            Insn::Binary { op, lhs } => self.opt_binary(pc, op, lhs, Rhs::Acc),
+            Insn::BinaryReg { op, lhs, rhs } => self.opt_binary(pc, op, lhs, Rhs::Reg(rhs)),
+            Insn::BinaryInt { op, lhs, imm } => self.opt_binary(pc, op, lhs, Rhs::Imm(imm)),
+            Insn::Unary(op) => self.opt_unary(pc, op),
+            Insn::Jump(t) => {
+                self.opt_goto(pc, t as usize);
+                true
+            }
+            Insn::JumpIfTrue(t) | Insn::JumpIfFalse(t) => {
+                let Some(c) = self.acc_truth(pc) else {
+                    return false;
+                };
+                let (yes, no) = if matches!(insn, Insn::JumpIfTrue(_)) {
+                    (t as usize, pc + 1)
+                } else {
+                    (pc + 1, t as usize)
+                };
+                self.opt_branch(pc, c, yes, no);
+                true
+            }
+            Insn::JumpIfIntEq { reg, value, target } => {
+                if !self.plan().unboxed(reg) {
+                    return false;
+                }
+                let n = self.reg_num(reg, pc);
+                let c = if n.int {
+                    self.b.ins().icmp_imm_s(IntCC::Equal, n.v, i64::from(value))
+                } else {
+                    let k = self.b.ins().f64const(f64::from(value));
+                    self.b.ins().fcmp(FloatCC::Equal, n.v, k)
+                };
+                self.opt_branch(pc, c, target as usize, pc + 1);
+                true
+            }
+            Insn::Return => {
+                self.materialize_acc();
+                self.exit_return(pc);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn opt_binary(&mut self, pc: usize, op: BinOp, lhs: u32, rhs: Rhs) -> bool {
+        let plan = self.plan();
+        let tl = plan.reg_ty(lhs);
+        let tr = match rhs {
+            Rhs::Acc => plan.acc_in[pc],
+            Rhs::Reg(r) => plan.reg_ty(r),
+            Rhs::Imm(_) => Ty::I32,
+        };
+        let OpKind::Native(res) = binary_kind(op, tl, tr, plan.spec[pc], plan.failed[pc]) else {
+            return false;
+        };
+        // Operands first (their guards deoptimize with the state before
+        // the instruction).
+        let x = self.reg_num(lhs, pc);
+        let y = match rhs {
+            Rhs::Acc => self.acc_num(pc),
+            Rhs::Reg(r) => self.reg_num(r, pc),
+            Rhs::Imm(i) => Num {
+                v: self.iconst32(i64::from(i)),
+                int: true,
+            },
+        };
+        if super::is_comparison(op)
+            || matches!(op, BinOp::Lt | BinOp::Gt | BinOp::LtEq | BinOp::GtEq)
+        {
+            let c = if x.int && y.int {
+                let cc = match op {
+                    BinOp::Lt => IntCC::SignedLessThan,
+                    BinOp::Gt => IntCC::SignedGreaterThan,
+                    BinOp::LtEq => IntCC::SignedLessThanOrEqual,
+                    BinOp::GtEq => IntCC::SignedGreaterThanOrEqual,
+                    BinOp::Eq | BinOp::StrictEq => IntCC::Equal,
+                    _ => IntCC::NotEqual,
+                };
+                self.b.ins().icmp(cc, x.v, y.v)
+            } else {
+                let cc = match op {
+                    BinOp::Lt => FloatCC::LessThan,
+                    BinOp::Gt => FloatCC::GreaterThan,
+                    BinOp::LtEq => FloatCC::LessThanOrEqual,
+                    BinOp::GtEq => FloatCC::GreaterThanOrEqual,
+                    BinOp::Eq | BinOp::StrictEq => FloatCC::Equal,
+                    _ => FloatCC::NotEqual,
+                };
+                let xf = self.num_f64(x);
+                let yf = self.num_f64(y);
+                self.b.ins().fcmp(cc, xf, yf)
+            };
+            self.set_acc_bool(c);
+            // Fuse the conditional jump that usually follows.
+            let next_leader = self.runs.get(pc + 1).is_some_and(|&r| r > 0);
+            match self.code.insns.get(pc + 1) {
+                Some(&Insn::JumpIfFalse(t)) if !next_leader => {
+                    self.o_mut().pc = pc + 1;
+                    self.opt_branch(pc + 1, c, pc + 2, t as usize);
+                    self.o_mut().pc = pc;
+                }
+                Some(&Insn::JumpIfTrue(t)) if !next_leader => {
+                    self.o_mut().pc = pc + 1;
+                    self.opt_branch(pc + 1, c, t as usize, pc + 2);
+                    self.o_mut().pc = pc;
+                }
+                _ => self.opt_goto(pc, pc + 1),
+            }
+            return true;
+        }
+        let r = match (op, res) {
+            (BinOp::Add | BinOp::Sub | BinOp::Mul, Ty::I32) => {
+                let a = self.b.ins().sextend(types::I64, x.v);
+                let b = self.b.ins().sextend(types::I64, y.v);
+                let w = match op {
+                    BinOp::Add => self.b.ins().iadd(a, b),
+                    BinOp::Sub => self.b.ins().isub(a, b),
+                    _ => self.b.ins().imul(a, b),
+                };
+                let n = self.b.ins().ireduce(types::I32, w);
+                let back = self.b.ins().sextend(types::I64, n);
+                let mut ok = self.b.ins().icmp(IntCC::Equal, back, w);
+                if op == BinOp::Mul {
+                    // 0 with a negative operand is -0.
+                    let zero = self.b.ins().icmp_imm_s(IntCC::Equal, n, 0);
+                    let or = self.b.ins().bor(x.v, y.v);
+                    let neg = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, or, 0);
+                    let bad = self.b.ins().band(zero, neg);
+                    let good = self.b.ins().bxor_imm_s(bad, 1);
+                    ok = self.b.ins().band(ok, good);
+                }
+                self.guard_deopt(ok, pc);
+                Num { v: n, int: true }
+            }
+            (BinOp::Rem, Ty::I32) => {
+                let pos = self.b.ins().icmp_imm_s(IntCC::SignedGreaterThan, y.v, 0);
+                self.guard_deopt(pos, pc);
+                let n = self.b.ins().srem(x.v, y.v);
+                // A negative dividend with a zero result gives -0.
+                let zero = self.b.ins().icmp_imm_s(IntCC::Equal, n, 0);
+                let neg = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, x.v, 0);
+                let bad = self.b.ins().band(zero, neg);
+                let good = self.b.ins().bxor_imm_s(bad, 1);
+                self.guard_deopt(good, pc);
+                Num { v: n, int: true }
+            }
+            (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem, _) => {
+                let a = self.num_f64(x);
+                let b = self.num_f64(y);
+                let v = match op {
+                    BinOp::Add => self.b.ins().fadd(a, b),
+                    BinOp::Sub => self.b.ins().fsub(a, b),
+                    BinOp::Mul => self.b.ins().fmul(a, b),
+                    BinOp::Div => self.b.ins().fdiv(a, b),
+                    _ => self
+                        .call(self.sig_fmod, self.helpers.fmod, &[a, b])
+                        .expect("fmod returns a value"),
+                };
+                Num { v, int: false }
+            }
+            _ => {
+                let a = self.num_int32(x);
+                let b = self.num_int32(y);
+                let v = match op {
+                    BinOp::BitAnd => self.b.ins().band(a, b),
+                    BinOp::BitOr => self.b.ins().bor(a, b),
+                    BinOp::BitXor => self.b.ins().bxor(a, b),
+                    BinOp::Shl => self.b.ins().ishl(a, b),
+                    BinOp::Shr => self.b.ins().sshr(a, b),
+                    BinOp::UShr => {
+                        let u = self.b.ins().ushr(a, b);
+                        let f = self.b.ins().fcvt_from_uint(types::F64, u);
+                        self.set_acc_num(Num { v: f, int: false });
+                        self.opt_goto(pc, pc + 1);
+                        return true;
+                    }
+                    _ => unreachable!("not a native operator: {op:?}"),
+                };
+                Num { v, int: true }
+            }
+        };
+        debug_assert_eq!(r.int, res == Ty::I32, "{op:?} -> {res:?}");
+        self.set_acc_num(r);
+        self.opt_goto(pc, pc + 1);
+        true
+    }
+
+    fn opt_unary(&mut self, pc: usize, op: UnOp) -> bool {
+        let plan = self.plan();
+        let a = plan.acc_in[pc];
+        if op == UnOp::Not {
+            let acc = self.o().acc;
+            if acc != Acc::Mem || a == Ty::Bool || a.is_num() {
+                let Some(c) = self.acc_truth(pc) else {
+                    return false;
+                };
+                let r = self.b.ins().bxor_imm_s(c, 1);
+                self.set_acc_bool(r);
+                self.opt_goto(pc, pc + 1);
+                return true;
+            }
+            return false;
+        }
+        let OpKind::Native(res) = unary_kind(op, a, plan.spec[pc], plan.failed[pc]) else {
+            return false;
+        };
+        let x = self.acc_num(pc);
+        let r = match op {
+            UnOp::Inc | UnOp::Dec if res == Ty::I32 => {
+                let lim = if op == UnOp::Inc { i32::MAX } else { i32::MIN };
+                let ok = self
+                    .b
+                    .ins()
+                    .icmp_imm_s(IntCC::NotEqual, x.v, i64::from(lim));
+                self.guard_deopt(ok, pc);
+                let d = if op == UnOp::Inc { 1 } else { -1 };
+                Num {
+                    v: self.b.ins().iadd_imm_s(x.v, d),
+                    int: true,
+                }
+            }
+            UnOp::Inc | UnOp::Dec => {
+                let f = self.num_f64(x);
+                let one = self
+                    .b
+                    .ins()
+                    .f64const(if op == UnOp::Inc { 1.0 } else { -1.0 });
+                Num {
+                    v: self.b.ins().fadd(f, one),
+                    int: false,
+                }
+            }
+            UnOp::Neg if res == Ty::I32 => {
+                // -0 and -MIN are not int32s.
+                let nz = self.b.ins().icmp_imm_s(IntCC::NotEqual, x.v, 0);
+                let nm = self
+                    .b
+                    .ins()
+                    .icmp_imm_s(IntCC::NotEqual, x.v, i64::from(i32::MIN));
+                let ok = self.b.ins().band(nz, nm);
+                self.guard_deopt(ok, pc);
+                Num {
+                    v: self.b.ins().ineg(x.v),
+                    int: true,
+                }
+            }
+            UnOp::Neg => {
+                let f = self.num_f64(x);
+                Num {
+                    v: self.b.ins().fneg(f),
+                    int: false,
+                }
+            }
+            UnOp::Plus | UnOp::ToNumeric => {
+                if res == Ty::I32 {
+                    x
+                } else {
+                    Num {
+                        v: self.num_f64(x),
+                        int: false,
+                    }
+                }
+            }
+            UnOp::BitNot => {
+                let i = self.num_int32(x);
+                Num {
+                    v: self.b.ins().bnot(i),
+                    int: true,
+                }
+            }
+            _ => return false,
+        };
+        self.set_acc_num(r);
+        self.opt_goto(pc, pc + 1);
+        true
+    }
+}

@@ -719,6 +719,10 @@ impl JitInfo {
     pub const SEEN_TYPED_ARRAY: u8 = 2;
     /// Feedback bit: the instruction ran (the other bits are meaningful).
     pub const SEEN: u8 = 4;
+    /// Feedback bit: this arithmetic, bitwise or relational instruction
+    /// saw an operand that is not a Number (the optimizing tier does not
+    /// speculate on its operands).
+    pub const SEEN_NON_NUMBER: u8 = 8;
 
     /// Starts recording feedback for a code block of `len` instructions
     /// (the VM does this once the code is warm): from then on, an

@@ -42,6 +42,7 @@ mod calls;
 mod elements;
 mod globals;
 mod objects;
+mod opt;
 
 const PTR: Type = types::I64;
 
@@ -91,7 +92,7 @@ pub(crate) struct Source {
     /// The interpreter's feedback per instruction (`JitInfo` bits) when
     /// the code was submitted, if it recorded any: paths an instruction
     /// never took are left out (they go through the VM).
-    feedback: Option<Vec<u8>>,
+    pub(crate) feedback: Option<Vec<u8>>,
 }
 
 /// The kind of a constant, for `LdaConst`.
@@ -217,6 +218,17 @@ struct Tx<'a, 'b> {
     /// instruction, which cannot be forwarded across the run leaders.
     acc_ptr: V,
     vm_ptr: V,
+    /// The function's optimizing-tier slot (0: none, see [`Data::slot`]).
+    slot: i64,
+    sig_tier: SigRef,
+    sig_deopt: SigRef,
+    sig_f2i: SigRef,
+    sig_fmod: SigRef,
+    sig_frame_regs: SigRef,
+    sig_depth: SigRef,
+    /// Optimizing mode: the analysis and the lowering state (see the `opt`
+    /// module); `None` for the baseline translation.
+    opt: Option<opt::OptTx<'a>>,
 }
 
 fn mem() -> MemFlagsData {
@@ -255,7 +267,7 @@ const TYPEOF_NAMES: [&str; 7] = [
 ];
 
 /// The jump target of an instruction, if it has one.
-fn target(insn: &Insn) -> Option<u32> {
+pub(crate) fn target(insn: &Insn) -> Option<u32> {
     match *insn {
         Insn::Jump(t)
         | Insn::JumpIfTrue(t)
@@ -423,6 +435,10 @@ pub(crate) struct Data {
     pub(crate) obj: Option<(ObjLayout, usize)>,
     /// Address of the code block's call sites (see [`call_sites`]).
     pub(crate) calls: usize,
+    /// Address of the function's [`rt::OptSlot`] (0: no optimizing tier):
+    /// baseline code counts its hotness there and enters the optimized
+    /// code it holds (see `docs/design-optjit.md`).
+    pub(crate) slot: usize,
 }
 
 /// The call sites of a compiled code block, one per `Call` instruction in
@@ -451,6 +467,7 @@ pub(crate) fn call_sites(code: &CodeBlock) -> Box<[rt::CallSite]> {
 
 /// Translates `code` into `func` (whose signature is already set), with
 /// run-time data `data`. Returns `None` if the code cannot be compiled.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn translate(
     func: &mut Function,
     fctx: &mut FunctionBuilderContext,
@@ -459,6 +476,7 @@ pub(crate) fn translate(
     helpers: &Helpers,
     cc: CallConv,
     config: TargetFrontendConfig,
+    plan: Option<&crate::opt::Plan>,
 ) -> Option<()> {
     let n = code.insns.len();
     if !code.compilable() {
@@ -484,6 +502,12 @@ pub(crate) fn translate(
         &[PTR, PTR, types::I64, types::I64],
         Some(types::I64),
     ));
+    let sig_tier = b.import_signature(sig(cc, &[PTR, PTR, types::I32], Some(types::I64)));
+    let sig_deopt = b.import_signature(sig(cc, &[PTR, PTR, types::I32], None));
+    let sig_f2i = b.import_signature(sig(cc, &[types::F64], Some(types::I32)));
+    let sig_fmod = b.import_signature(sig(cc, &[types::F64, types::F64], Some(types::F64)));
+    let sig_frame_regs = b.import_signature(sig(cc, &[PTR, types::I64], Some(PTR)));
+    let sig_depth = b.import_signature(sig(cc, &[PTR], Some(types::I64)));
     let mut ncalls = 0u32;
     let call_index = code
         .insns
@@ -515,8 +539,7 @@ pub(crate) fn translate(
     let pc = b.block_params(entry)[1];
     let acc_ptr = b.ins().load(PTR, ctx_mem, ctx, rt::OFF_ACC);
     let vm_ptr = b.ins().load(PTR, ctx_mem, ctx, rt::OFF_VM);
-
-    b.ins().jump(dispatch, &[BlockArg::Value(pc)]);
+    let entry_pc = pc;
 
     let mut tx = Tx {
         b,
@@ -547,8 +570,24 @@ pub(crate) fn translate(
         ctx_mem,
         acc_ptr,
         vm_ptr,
+        slot: data.slot as i64,
+        sig_tier,
+        sig_deopt,
+        sig_f2i,
+        sig_fmod,
+        sig_frame_regs,
+        sig_depth,
+        opt: None,
     };
-    tx.emit_dispatch(n);
+    if let Some(plan) = plan {
+        tx.opt = Some(opt::OptTx::new(&mut tx.b, plan));
+        tx.opt_prologue();
+        tx.b.ins().jump(dispatch, &[BlockArg::Value(entry_pc)]);
+        tx.emit_opt_dispatch(n);
+    } else {
+        tx.emit_tier_up_entry(entry_pc);
+        tx.emit_dispatch(n);
+    }
     tx.b.switch_to_block(exit);
     let r = tx.b.block_params(exit)[0];
     tx.b.ins().return_(&[r]);
@@ -560,7 +599,11 @@ pub(crate) fn translate(
         if tx.runs[pc] > 0 {
             tx.charge(tx.runs[pc]);
         }
-        tx.emit(pc);
+        if tx.opt.is_some() {
+            tx.opt_emit(pc);
+        } else {
+            tx.emit(pc);
+        }
         while let Some((blk, from, target)) = tx.pending_edges.pop() {
             tx.b.switch_to_block(blk);
             tx.backedge(from, target);
@@ -766,7 +809,14 @@ impl Tx<'_, '_> {
 
     fn exit_at(&mut self, pc: usize) {
         let v = self.b.ins().iconst(types::I64, pc as i64);
-        self.b.ins().return_(&[v]);
+        self.ret(v);
+    }
+
+    /// Returns exit code `r` from compiled code (in optimizing mode after
+    /// writing the unboxed registers back to the frame).
+    fn ret(&mut self, r: V) {
+        self.opt_flush_exit();
+        self.b.ins().return_(&[r]);
     }
 
     /// Returns from the frame (the result is in the accumulator): the
@@ -803,6 +853,7 @@ impl Tx<'_, '_> {
     /// step budget is exhausted.
     fn backedge(&mut self, from: usize, target: usize) {
         debug_assert!(target <= from);
+        self.tier_up_backedge(target);
         let left = self.ctx_load(types::I64, rt::OFF_BUDGET);
         let out = self
             .b
@@ -822,7 +873,7 @@ impl Tx<'_, '_> {
         let out = self.cold_block();
         self.b.ins().brif(failed, out, &[], dest, &[]);
         self.b.switch_to_block(out);
-        self.b.ins().return_(&[r]);
+        self.ret(r);
     }
 
     /// Executes instruction `pc` in the VM and continues where it says.
@@ -884,10 +935,10 @@ impl Tx<'_, '_> {
                 let out = self.cold_block();
                 self.b.ins().brif(is_target, dest, &[], out, &[]);
                 self.b.switch_to_block(out);
-                self.b.ins().return_(&[r]);
+                self.ret(r);
             }
             _ => {
-                self.b.ins().return_(&[r]);
+                self.ret(r);
             }
         }
     }

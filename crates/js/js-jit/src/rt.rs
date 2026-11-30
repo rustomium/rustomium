@@ -133,6 +133,18 @@ pub(crate) struct Helpers {
     pub(crate) set_keyed: i64,
     pub(crate) lda_env: i64,
     pub(crate) sta_env: i64,
+    /// [`h_tier_up`]: `(ctx, slot, pc) -> 0 / 1`.
+    pub(crate) tier_up: i64,
+    /// [`h_deopt`]: `(ctx, slot, reason)`.
+    pub(crate) deopt: i64,
+    /// [`h_to_int32`]: `(f64) -> i32`.
+    pub(crate) to_int32: i64,
+    /// [`h_fmod`]: `(f64, f64) -> f64`.
+    pub(crate) fmod: i64,
+    /// [`h_frame_regs`]: `(ctx, depth) -> register 0`.
+    pub(crate) frame_regs: i64,
+    /// [`h_depth`]: `(ctx) -> frames`.
+    pub(crate) depth: i64,
 }
 
 impl Helpers {
@@ -162,6 +174,12 @@ impl Helpers {
             set_keyed: h_set_keyed as *const () as i64,
             lda_env: h_lda_env as *const () as i64,
             sta_env: h_sta_env as *const () as i64,
+            tier_up: h_tier_up as *const () as i64,
+            deopt: h_deopt as *const () as i64,
+            to_int32: h_to_int32 as *const () as i64,
+            fmod: h_fmod as *const () as i64,
+            frame_regs: h_frame_regs as *const () as i64,
+            depth: h_depth as *const () as i64,
         }
     }
 }
@@ -689,6 +707,139 @@ extern "C" fn h_assign(dst: *mut Value, src: *const Value) {
         let v = (*src).clone();
         *dst = v;
     }
+}
+
+/// The optimizing tier's state of one baseline function (see
+/// `docs/design-optjit.md`). The JIT keeps it boxed (at a fixed address,
+/// embedded in the function's baseline code and its optimized code) as long
+/// as the code; only the thread running the code uses it.
+#[derive(Debug)]
+#[repr(C)]
+pub(crate) struct OptSlot {
+    /// The optimized code's entry (null: none installed).
+    pub(crate) entry: std::cell::Cell<*const u8>,
+    /// Baseline calls plus back-edges until the next tier-up attempt.
+    pub(crate) counter: std::cell::Cell<i64>,
+    /// The baseline function index.
+    pub(crate) func: u32,
+    /// [`OPT_IDLE`], [`OPT_INSTALLED`] or [`OPT_DISABLED`].
+    pub(crate) state: std::cell::Cell<u8>,
+    /// How often the optimized code was invalidated.
+    pub(crate) invalidations: std::cell::Cell<u32>,
+    /// The counter after an invalidation.
+    pub(crate) retry: i64,
+    /// Deopt reasons recorded so far (see `opt::REASON_ENTRY`).
+    pub(crate) failed: std::cell::RefCell<Vec<u32>>,
+    /// The optimized code's entry points by pc.
+    pub(crate) entries: std::cell::RefCell<Vec<bool>>,
+}
+
+pub(crate) const OPT_IDLE: u8 = 0;
+pub(crate) const OPT_INSTALLED: u8 = 1;
+pub(crate) const OPT_DISABLED: u8 = 2;
+
+/// Field offsets of [`OptSlot`] for the code generator.
+pub(crate) const SLOT_OPT_ENTRY: i32 = offset_of!(OptSlot, entry) as i32;
+pub(crate) const SLOT_COUNTER: i32 = offset_of!(OptSlot, counter) as i32;
+
+impl OptSlot {
+    pub(crate) fn new(func: u32, threshold: u32) -> OptSlot {
+        OptSlot {
+            entry: std::cell::Cell::new(std::ptr::null()),
+            counter: std::cell::Cell::new(i64::from(threshold)),
+            func,
+            state: std::cell::Cell::new(OPT_IDLE),
+            invalidations: std::cell::Cell::new(0),
+            retry: i64::from(threshold).max(1) * 2,
+            failed: std::cell::RefCell::new(Vec::new()),
+            entries: std::cell::RefCell::new(Vec::new()),
+        }
+    }
+
+    /// The optimized entry, if one is installed with an entry point at
+    /// `pc`.
+    pub(crate) fn entry_at(&self, pc: u32) -> Option<*const u8> {
+        let e = self.entry.get();
+        (!e.is_null() && self.entries.borrow().get(pc as usize).copied() == Some(true)).then_some(e)
+    }
+}
+
+/// The baseline code of `slot`'s function ran out of its tier-up counter at
+/// `pc` (0: function entry, else a loop header): compiles the optimized
+/// code if there is none yet. Returns 1 if the baseline should continue in
+/// the optimized code at `pc`, else 0.
+extern "C" fn h_tier_up(ctx: *mut Ctx, slot: *const OptSlot, pc: u32) -> i64 {
+    // SAFETY: only called by baseline code, with its context block and its
+    // function's slot (owned by the backend, alive as long as the code).
+    // The VM is only read (the top frame's code block), and no reference to
+    // it is live while a helper runs.
+    unsafe {
+        let slot = &*slot;
+        let jit = &*(*ctx).jit;
+        let vm = &*(*ctx).vm;
+        match catch_unwind(AssertUnwindSafe(|| jit.tier_up(slot, vm, pc))) {
+            Ok(go) => i64::from(go),
+            Err(p) => {
+                slot.state.set(OPT_DISABLED);
+                slot.counter.set(i64::MAX / 2);
+                (*ctx).panic = Some(p);
+                0
+            }
+        }
+    }
+}
+
+/// A guard of optimized code failed (`reason`: see `opt::REASON_ENTRY`):
+/// records it and invalidates the optimized code (it is recompiled later
+/// with less speculation, or never after `opt::MAX_RECOMPILES`). The
+/// compiled code then returns the pc to the interpreter.
+extern "C" fn h_deopt(_ctx: *mut Ctx, slot: *const OptSlot, reason: u32) {
+    // SAFETY: only called by optimized code with its function's slot.
+    let slot = unsafe { &*slot };
+    crate::OPT_DEOPTS.with(|c| c.set(c.get() + 1));
+    if let Ok(mut f) = slot.failed.try_borrow_mut()
+        && !f.contains(&reason)
+    {
+        f.push(reason);
+    }
+    if !slot.entry.get().is_null() {
+        slot.entry.set(std::ptr::null());
+        let n = slot.invalidations.get() + 1;
+        slot.invalidations.set(n);
+        if n >= crate::opt::MAX_RECOMPILES {
+            slot.state.set(OPT_DISABLED);
+            slot.counter.set(i64::MAX / 2);
+        } else {
+            slot.state.set(OPT_IDLE);
+            slot.counter.set(slot.retry);
+        }
+    }
+}
+
+/// Register 0 of the frame `depth` frames deep (optimized code writing its
+/// frame back at an exit, when a helper may have pushed frames above it).
+extern "C" fn h_frame_regs(ctx: *mut Ctx, depth: u64) -> *mut Value {
+    // SAFETY: only called by compiled code with its context block; no
+    // other reference to the VM is live while a helper runs.
+    let vm = unsafe { &mut *(*ctx).vm };
+    vm.jit_regs_of((depth as usize).saturating_sub(1))
+}
+
+/// The number of frames (optimized code records its frame's depth).
+extern "C" fn h_depth(ctx: *mut Ctx) -> u64 {
+    // SAFETY: as for `h_frame_regs`; the VM is only read.
+    let vm = unsafe { &*(*ctx).vm };
+    vm.jit_depth() as u64
+}
+
+/// ToInt32 of a double (the cases optimized code does not convert inline).
+extern "C" fn h_to_int32(x: f64) -> i32 {
+    oxide_js_vm::conv::f64_to_int32(x)
+}
+
+/// `x % y` on doubles (JavaScript's `%` is C's `fmod`).
+extern "C" fn h_fmod(x: f64, y: f64) -> f64 {
+    x % y
 }
 
 /// Checks the [`Value`] layout the code generator assumes (it is fixed by

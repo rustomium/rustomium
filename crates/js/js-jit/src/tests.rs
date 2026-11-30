@@ -74,7 +74,46 @@ fn check(src: &str) -> (String, JitStats) {
             stats = jit.stats();
         }
     }
+    // The optimizing tier, forced (every function on its first baseline
+    // entry) and after a few iterations.
+    for (threshold, opt) in [(0, 0), (3, 2), (1, 20)] {
+        let (got, _) = eval_opt(src, threshold, opt);
+        assert_eq!(
+            got, expected,
+            "threshold {threshold}, optimizing threshold {opt}, script:\n{src}"
+        );
+    }
     (expected, stats)
+}
+
+/// A VM with the JIT and its optimizing tier.
+fn opt_vm(threshold: u32, opt: u32) -> (Vm, Rc<Jit>) {
+    let mut vm = new_vm();
+    let jit = Rc::new(Jit::new().expect("JIT supported on this host"));
+    assert!(jit.enable_inline_objects(&vm));
+    jit.set_opt(Some(opt));
+    vm.set_jit(Some(jit.clone() as Rc<dyn JitBackend>), threshold);
+    (vm, jit)
+}
+
+/// Runs `src` with the optimizing tier; returns the result and the
+/// (optimized compilations, deopts) of the run.
+fn eval_opt(src: &str, threshold: u32, opt: u32) -> (String, (usize, u64)) {
+    let (mut vm, jit) = opt_vm(threshold, opt);
+    let before = jit.opt_stats().1;
+    let got = eval(&mut vm, src);
+    let (c, d) = jit.opt_stats();
+    (got, (c, d - before))
+}
+
+/// `check`, and the optimizing tier compiled something (forced); returns
+/// the result and the (compilations, deopts) of the forced run.
+fn check_opt(src: &str) -> (String, (usize, u64)) {
+    let (r, _) = check(src);
+    let (got, st) = eval_opt(src, 0, 0);
+    assert_eq!(got, r);
+    assert!(st.0 > 0, "nothing was optimized:\n{src}");
+    (r, st)
 }
 
 fn check_compiled(src: &str) -> String {
@@ -1184,5 +1223,84 @@ fn call_and_apply_push_frames_directly() {
     assert_eq!(
         r,
         "string u202uNaN0u212objectNaN0object223numberNaN3object112object152objectobject19,true,true"
+    );
+}
+
+// ------------------------------------------------- optimizing tier
+
+#[test]
+fn opt_int32_overflow_deopts() {
+    let (r, st) = check_opt(
+        "function f(n) { var x = 2147483600; for (var i = 0; i < n; i++) x = x + 1; return x; } \
+         function g(n) { var x = 1; for (var i = 0; i < n; i++) x = x * 3; return x; } \
+         function h(a) { var x = 0; for (var i = 0; i < 3; i++) x = a * i; return x; } \
+         function m() { var x = -2147483648; return -x; } \
+         [f(10), f(100), g(5), g(40), h(-1), Object.is(h(-0), -0), m(), -2147483647 - 1].join()",
+    );
+    assert_eq!(
+        r,
+        "string 2147483610,2147483700,243,12157665459056929000,-2,true,2147483648,-2147483648"
+    );
+    assert!(st.1 > 0, "no deopt: {st:?}");
+}
+
+#[test]
+fn opt_type_change_mid_loop() {
+    let (r, st) = check_opt(
+        "function sum(a) { var s = 0; for (var i = 0; i < a.length; i++) s = s * 1 + a[i]; return s; } \
+         var a = [1, 2, 3, 4, 5, 6, 7, 8]; var r1 = sum(a); a[5] = 'x'; var r2 = sum(a); \
+         a[5] = 2.5; var r3 = sum(a); var b = [1, 2]; b[1] = undefined; \
+         [r1, r2, r3, sum(b)].join()",
+    );
+    assert_eq!(r, "string 36,NaN,32.5,NaN");
+    assert!(st.1 > 0, "no deopt: {st:?}");
+}
+
+#[test]
+fn opt_osr_in_a_long_loop() {
+    // One call: the loop runs in the baseline, then in optimized code.
+    let (r, _) = check_opt(
+        "function k(n) { var s = 0, t = 1.5; for (var i = 0; i < n; i++) { s = (s + i * 7) % 1000003; t = t * 1.0000001; } return s + ':' + t.toFixed(3); } \
+         k(20000)",
+    );
+    assert_eq!(r, "string 925803:1.503");
+    let (got, st) = eval_opt(
+        "function k(n) { var s = 0; for (var i = 0; i < n; i++) s = (s + i) | 0; return s; } k(5000)",
+        3,
+        50,
+    );
+    assert_eq!(got, "12497500");
+    assert!(st.0 > 0, "no OSR: {st:?}");
+}
+
+#[test]
+fn opt_exceptions_and_handlers() {
+    check_opt(
+        "function f(n) { var s = 0; for (var i = 0; i < n; i++) { try { if (i % 7 == 3) throw i; s += i; } catch (e) { s -= e * 2; } finally { s += 1; } } return s; } \
+         function g(o, n) { var s = 0; for (var i = 0; i < n; i++) { try { s += o.v.w; } catch (e) { s += 100; } } return s; } \
+         function h(n) { var s = 0; for (var i = 0; i < n; i++) s += i; null.x; return s; } \
+         var e; try { h(5); } catch (x) { e = x instanceof TypeError; } \
+         [f(50), g({v: {w: 2}}, 10), g({}, 3), e].join()",
+    );
+}
+
+#[test]
+fn opt_values_survive_calls_and_deep_recursion() {
+    check_opt(
+        "function id(x) { return x; } \
+         function f(n) { var a = 1, b = 2.5, c = 7; for (var i = 0; i < n; i++) { a = a + id(i); b = b * 1.5 - id(1); c = c ^ i; } return [a, b, c].join(); } \
+         function down(n) { var k = n * 2; return n == 0 ? 0 : 1 + down(n - 1) + (k - n * 2); } \
+         [f(30), down(3000)].join('|')",
+    );
+}
+
+#[test]
+fn opt_numeric_semantics() {
+    check_opt(
+        "function f(x, y) { return [x + y, x - y, x * y, x / y, x % y, x & y, x | y, x ^ y, x << y, x >> y, x >>> y, \
+            x < y, x <= y, x > y, x >= y, x == y, x != y, x === y, -x, ~x, +x].map(v => Object.is(v, -0) ? '-0' : String(v)).join(' '); } \
+         function loop(vals) { var out = []; for (var i = 0; i < vals.length; i++) for (var j = 0; j < vals.length; j++) out.push(f(vals[i], vals[j])); return out.join(';'); } \
+         var vals = [0, -0, 1, -1, 3, -7, 2.5, 2147483647, -2147483648, 4294967295, 1e20, NaN, Infinity, -Infinity, 31, 32, 33]; \
+         loop(vals).length",
     );
 }

@@ -56,6 +56,7 @@ impl Job {
             &self.helpers,
             self.call_conv,
             self.config,
+            None,
         )?;
         Some(func)
     }

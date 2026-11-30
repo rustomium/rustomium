@@ -1,0 +1,843 @@
+//! The optimizing tier's analysis of a code block (see
+//! `docs/design-optjit.md`): which registers hold Numbers unboxed, the type
+//! of the accumulator at each instruction, entry points, must-defined and
+//! live registers. The lowering (`codegen::opt`) follows its decisions; both
+//! use the same transfer functions ([`binary_kind`], [`unary_kind`]) so
+//! they agree on every instruction.
+
+use oxide_js_bytecode::code::{BinOp, Constant, Handler, Insn, JitInfo, UnOp};
+
+use crate::codegen::{ConstKind, Source};
+
+/// Largest code block (in instructions) the optimizing tier compiles.
+pub(crate) const OPT_MAX_INSNS: usize = 4000;
+/// Largest register count the optimizing tier compiles.
+pub(crate) const OPT_MAX_REGS: u32 = 2048;
+/// Invalidations after which a function stays in the baseline tier.
+pub(crate) const MAX_RECOMPILES: u32 = 8;
+
+/// Abstract type of a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ty {
+    /// No value reaches here (yet).
+    Bot,
+    /// A Number that is an int32 (not -0).
+    I32,
+    /// A Number.
+    F64,
+    /// A Boolean.
+    Bool,
+    /// Definitely not a Number.
+    NonNum,
+    /// Anything.
+    Any,
+}
+
+impl Ty {
+    pub(crate) fn join(self, o: Ty) -> Ty {
+        match (self, o) {
+            (Ty::Bot, x) | (x, Ty::Bot) => x,
+            (a, b) if a == b => a,
+            (Ty::I32 | Ty::F64, Ty::I32 | Ty::F64) => Ty::F64,
+            _ => Ty::Any,
+        }
+    }
+
+    pub(crate) fn is_num(self) -> bool {
+        matches!(self, Ty::I32 | Ty::F64)
+    }
+}
+
+/// How the optimized code computes a binary operator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OpKind {
+    /// On unboxed numbers (operands of type `Any` are guarded), with this
+    /// result type (`I32` results have overflow / -0 guards).
+    Native(Ty),
+    /// Through the baseline's generic code, with this result type.
+    Generic(Ty),
+}
+
+impl OpKind {
+    pub(crate) fn ty(self) -> Ty {
+        match self {
+            OpKind::Native(t) | OpKind::Generic(t) => t,
+        }
+    }
+}
+
+fn relational(op: BinOp) -> bool {
+    matches!(
+        op,
+        BinOp::Lt
+            | BinOp::Gt
+            | BinOp::LtEq
+            | BinOp::GtEq
+            | BinOp::Eq
+            | BinOp::NotEq
+            | BinOp::StrictEq
+            | BinOp::StrictNotEq
+    )
+}
+
+/// The binary operator `op` on operands of types `l` and `r`; `spec`:
+/// operands of type `Any` may be speculated to be Numbers; `failed`: a
+/// guard of this instruction failed before (no int32 results).
+pub(crate) fn binary_kind(op: BinOp, l: Ty, r: Ty, spec: bool, failed: bool) -> OpKind {
+    let ok = |t: Ty| t.is_num() || (spec && t == Ty::Any);
+    let both_i32 = l == Ty::I32 && r == Ty::I32 && !failed;
+    let generic = match op {
+        BinOp::InstanceOf | BinOp::In => return OpKind::Generic(Ty::Bool),
+        BinOp::Exp => {
+            return OpKind::Generic(if l.is_num() && r.is_num() {
+                Ty::F64
+            } else {
+                Ty::Any
+            });
+        }
+        _ if relational(op) => Ty::Bool,
+        _ => Ty::Any,
+    };
+    if l == Ty::Bot || r == Ty::Bot {
+        return OpKind::Generic(Ty::Bot);
+    }
+    if !(ok(l) && ok(r)) {
+        return OpKind::Generic(generic);
+    }
+    OpKind::Native(match op {
+        _ if relational(op) => Ty::Bool,
+        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Rem => {
+            if both_i32 {
+                Ty::I32
+            } else {
+                Ty::F64
+            }
+        }
+        BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => Ty::I32,
+        _ => Ty::F64,
+    })
+}
+
+/// The unary operator `op` on an operand of type `a` (see [`binary_kind`]).
+pub(crate) fn unary_kind(op: UnOp, a: Ty, spec: bool, failed: bool) -> OpKind {
+    let ok = a.is_num() || (spec && a == Ty::Any);
+    if a == Ty::Bot {
+        return OpKind::Generic(Ty::Bot);
+    }
+    match op {
+        UnOp::Inc | UnOp::Dec | UnOp::Neg if ok => OpKind::Native(if a == Ty::I32 && !failed {
+            Ty::I32
+        } else {
+            Ty::F64
+        }),
+        UnOp::Plus | UnOp::ToNumeric if ok => {
+            OpKind::Native(if a == Ty::I32 { Ty::I32 } else { Ty::F64 })
+        }
+        UnOp::BitNot if ok => OpKind::Native(Ty::I32),
+        UnOp::Plus => OpKind::Generic(Ty::F64),
+        UnOp::Not => OpKind::Generic(Ty::Bool),
+        UnOp::TypeOf | UnOp::ToString => OpKind::Generic(Ty::NonNum),
+        _ => OpKind::Generic(Ty::Any),
+    }
+}
+
+/// The type of number constant `n`.
+pub(crate) fn number_ty(n: f64) -> Ty {
+    if n.fract() == 0.0
+        && (-2_147_483_648.0..=2_147_483_647.0).contains(&n)
+        && !(n == 0.0 && n.is_sign_negative())
+    {
+        Ty::I32
+    } else {
+        Ty::F64
+    }
+}
+
+/// Registers an instruction reads.
+pub(crate) fn reads(insn: &Insn, out: &mut Vec<u32>) {
+    out.clear();
+    let range = |out: &mut Vec<u32>, a: u32, n: u32| out.extend((0..n).map(|i| a.wrapping_add(i)));
+    match *insn {
+        Insn::Ldar(r)
+        | Insn::ArrayPush(r)
+        | Insn::ArrayHole(r)
+        | Insn::ArraySpread(r)
+        | Insn::SetFunctionName { key: r, .. }
+        | Insn::DefineNamed { obj: r, .. }
+        | Insn::SetProtoLiteral { obj: r }
+        | Insn::GetNamed { obj: r, .. }
+        | Insn::GetKeyed { obj: r }
+        | Insn::SetNamed { obj: r, .. }
+        | Insn::DeleteKeyed { obj: r }
+        | Insn::GetMethod { obj: r, .. }
+        | Insn::GetPrivate { obj: r }
+        | Insn::PrivateIn { name: r }
+        | Insn::SetClassFields { class: r }
+        | Insn::InitFields { func: r }
+        | Insn::RunStaticInit { class: r }
+        | Insn::GetSuperConstructor { func: r }
+        | Insn::Binary { lhs: r, .. }
+        | Insn::BinaryInt { lhs: r, .. }
+        | Insn::JumpIfIntEq { reg: r, .. }
+        | Insn::ForInNext { iter: r, .. }
+        | Insn::LdaNameRef { base: r, .. }
+        | Insn::StaNameRef { base: r, .. }
+        | Insn::DynamicImport { options: r } => out.push(r),
+        Insn::Mov { src, .. } => out.push(src),
+        Insn::DefineOwn { obj, key }
+        | Insn::DefineMethod { obj, key, .. }
+        | Insn::SetKeyed { obj, key }
+        | Insn::DefineField { obj, key } => out.extend([obj, key]),
+        Insn::SetPrivate { obj, name } => out.extend([obj, name]),
+        Insn::GetSuper { home_fn, this } => out.extend([home_fn, this]),
+        Insn::SetSuper { home_fn, this, key } => out.extend([home_fn, this, key]),
+        Insn::CopyDataProperties {
+            target,
+            excluded,
+            count,
+        } => {
+            out.push(target);
+            range(out, excluded, count);
+        }
+        Insn::CreateClass { heritage, name, .. } => out.extend([heritage, name]),
+        Insn::DefinePrivateMethod { class, name, .. } => out.extend([class, name]),
+        Insn::Call {
+            callee,
+            this,
+            args,
+            argc,
+        }
+        | Insn::CallEval {
+            callee,
+            this,
+            args,
+            argc,
+            ..
+        } => {
+            out.extend([callee, this]);
+            range(out, args, argc);
+        }
+        Insn::CallSpread { callee, this, args } => out.extend([callee, this, args]),
+        Insn::New { callee, args, argc } => {
+            out.push(callee);
+            range(out, args, argc);
+        }
+        Insn::NewSpread { callee, args } => out.extend([callee, args]),
+        Insn::SuperCall {
+            ctor,
+            new_target,
+            args,
+            argc,
+        } => {
+            out.extend([ctor, new_target]);
+            range(out, args, argc);
+        }
+        Insn::SuperCallSpread {
+            ctor,
+            new_target,
+            args,
+        } => out.extend([ctor, new_target, args]),
+        Insn::SuperCallForward { ctor, new_target } => out.extend([ctor, new_target]),
+        Insn::BinaryReg { lhs, rhs, .. } => out.extend([lhs, rhs]),
+        Insn::IterStep { iter, .. }
+        | Insn::IterNext { iter }
+        | Insn::IterClose { iter }
+        | Insn::IterCloseQuiet { iter } => out.extend([iter, iter.wrapping_add(1)]),
+        _ => {}
+    }
+}
+
+/// Registers an instruction writes (besides the accumulator).
+pub(crate) fn writes(insn: &Insn, out: &mut Vec<u32>) {
+    out.clear();
+    match *insn {
+        Insn::Star(r) => out.push(r),
+        Insn::Mov { dst, .. } => out.push(dst),
+        Insn::LdaNameThis { this, .. } => out.push(this),
+        Insn::ResolveName { dst, .. } => out.push(dst),
+        Insn::CreateClass { proto_dst, .. } => out.push(proto_dst),
+        Insn::GetIterator { dst, .. } => out.extend([dst, dst.wrapping_add(1)]),
+        _ => {}
+    }
+}
+
+/// Whether control falls through to the next instruction.
+fn falls_through(insn: &Insn) -> bool {
+    !matches!(
+        insn,
+        Insn::Jump(_) | Insn::Return | Insn::Throw | Insn::ThrowError { .. }
+    )
+}
+
+/// A set of registers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Regs(Vec<u64>);
+
+impl Regs {
+    fn empty(n: usize) -> Regs {
+        Regs(vec![0; n.div_ceil(64)])
+    }
+    fn full(n: usize) -> Regs {
+        Regs(vec![u64::MAX; n.div_ceil(64)])
+    }
+    pub(crate) fn has(&self, r: u32) -> bool {
+        self.0
+            .get(r as usize / 64)
+            .is_some_and(|w| w & (1 << (r % 64)) != 0)
+    }
+    fn set(&mut self, r: u32) {
+        if let Some(w) = self.0.get_mut(r as usize / 64) {
+            *w |= 1 << (r % 64);
+        }
+    }
+    fn clear(&mut self, r: u32) {
+        if let Some(w) = self.0.get_mut(r as usize / 64) {
+            *w &= !(1 << (r % 64));
+        }
+    }
+    fn and(&mut self, o: &Regs) -> bool {
+        let mut ch = false;
+        for (a, b) in self.0.iter_mut().zip(&o.0) {
+            let n = *a & b;
+            ch |= n != *a;
+            *a = n;
+        }
+        ch
+    }
+    fn or(&mut self, o: &Regs) -> bool {
+        let mut ch = false;
+        for (a, b) in self.0.iter_mut().zip(&o.0) {
+            let n = *a | b;
+            ch |= n != *a;
+            *a = n;
+        }
+        ch
+    }
+}
+
+/// How the optimized code represents a register.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Rep {
+    /// In the VM's register file (a `Value`).
+    Boxed,
+    /// An unboxed `i32`.
+    I32,
+    /// An unboxed `f64`.
+    F64,
+}
+
+/// A deopt reason recorded by `rt::h_deopt`: a guard of the instruction at
+/// the pc, or the entry check of a register at an entry point.
+pub(crate) const REASON_ENTRY: u32 = 1 << 24;
+
+/// What the optimizing tier knows about a code block.
+#[derive(Debug)]
+pub(crate) struct Plan {
+    /// Representation of each register.
+    pub(crate) rep: Vec<Rep>,
+    /// Type of each register (its values wherever it is defined).
+    pub(crate) ty: Vec<Ty>,
+    /// Type of the accumulator before each instruction.
+    pub(crate) acc_in: Vec<Ty>,
+    /// Whether operands of type `Any` may be speculated at each pc.
+    pub(crate) spec: Vec<bool>,
+    /// Pcs whose guards failed before.
+    pub(crate) failed: Vec<bool>,
+    /// Entry points (pc 0, loop headers, handler targets).
+    pub(crate) entry: Vec<bool>,
+    /// Unboxed registers to load at each entry point.
+    pub(crate) entry_loads: Vec<Vec<u32>>,
+    /// Must-defined registers before each instruction.
+    pub(crate) mustdef: Vec<Regs>,
+    /// Unboxed registers read by each instruction (to flush before a
+    /// generic instruction).
+    pub(crate) reads: Vec<Vec<u32>>,
+    /// Whether the accumulator may be read before it is overwritten, from
+    /// each pc on.
+    pub(crate) acc_live: Vec<bool>,
+    /// Whether an exception handler of the code covers each pc (a throw
+    /// there may continue this frame in the VM before compiled code sees
+    /// the exit, so generic instructions write back every unboxed register).
+    pub(crate) covered: Vec<bool>,
+}
+
+/// Whether `insn` overwrites the accumulator without reading it (`Some(true)`),
+/// leaves it alone without reading it (`Some(false)`), or may read it (`None`).
+fn acc_effect(insn: &Insn) -> Option<bool> {
+    match insn {
+        Insn::LdaUndefined
+        | Insn::LdaNull
+        | Insn::LdaTrue
+        | Insn::LdaFalse
+        | Insn::LdaHole
+        | Insn::LdaInt(_)
+        | Insn::LdaConst(_)
+        | Insn::Ldar(_)
+        | Insn::LdaThisArg
+        | Insn::LdaArg(_)
+        | Insn::LdaEnv { .. }
+        | Insn::LdaGlobal { .. }
+        | Insn::CreateClosure(_)
+        | Insn::CreateObject
+        | Insn::CreateArray
+        | Insn::GetNamed { .. }
+        | Insn::BinaryReg { .. }
+        | Insn::BinaryInt { .. }
+        | Insn::Call { .. }
+        | Insn::New { .. } => Some(true),
+        Insn::Mov { .. } | Insn::Jump(_) | Insn::Nop | Insn::JumpIfIntEq { .. } => Some(false),
+        _ => None,
+    }
+}
+
+impl Plan {
+    pub(crate) fn unboxed(&self, r: u32) -> bool {
+        self.rep.get(r as usize).is_some_and(|&x| x != Rep::Boxed)
+    }
+
+    /// The type a read of register `r` yields.
+    pub(crate) fn reg_ty(&self, r: u32) -> Ty {
+        self.ty.get(r as usize).copied().unwrap_or(Ty::Any)
+    }
+
+    /// Unboxed registers to flush at an exit from instruction `pc`.
+    pub(crate) fn exit_regs(&self, pc: usize) -> Vec<u32> {
+        let Some(m) = self.mustdef.get(pc) else {
+            return Vec::new();
+        };
+        (0..self.rep.len() as u32)
+            .filter(|&r| self.unboxed(r) && m.has(r))
+            .collect()
+    }
+
+    /// A readable dump (`OXJS_OPT_DUMP`).
+    pub(crate) fn dump(&self, code: &Source) -> String {
+        use std::fmt::Write;
+        let mut s = String::new();
+        let regs: Vec<String> = self
+            .rep
+            .iter()
+            .enumerate()
+            .map(|(r, rep)| format!("r{r}:{rep:?}/{:?}", self.ty[r]))
+            .collect();
+        let _ = writeln!(s, "registers: {}", regs.join(" "));
+        for (pc, insn) in code.insns.iter().enumerate() {
+            let md: Vec<String> = (0..self.rep.len() as u32)
+                .filter(|&r| self.unboxed(r) && self.mustdef[pc].has(r))
+                .map(|r| format!("r{r}"))
+                .collect();
+            let _ = writeln!(
+                s,
+                "{pc:5} {:<40} acc {:?}{}{}{} def [{}]{}",
+                format!("{insn:?}"),
+                self.acc_in[pc],
+                if self.acc_live[pc] { " live" } else { "" },
+                if self.entry[pc] { " ENTRY" } else { "" },
+                if self.spec[pc] { "" } else { " nospec" },
+                md.join(" "),
+                if self.entry_loads[pc].is_empty() {
+                    String::new()
+                } else {
+                    format!(" loads {:?}", self.entry_loads[pc])
+                }
+            );
+        }
+        s
+    }
+
+    /// Whether the plan unboxes anything (otherwise the optimized code
+    /// would be the baseline's).
+    pub(crate) fn useful(&self) -> bool {
+        self.rep.iter().any(|&r| r != Rep::Boxed)
+    }
+}
+
+/// Analyses `code`; `failed`: deopt reasons recorded so far.
+pub(crate) fn analyze(code: &Source, failed: &[u32]) -> Option<Plan> {
+    let n = code.insns.len();
+    let nr = code.num_regs as usize;
+    if n == 0 || n > OPT_MAX_INSNS || code.num_regs > OPT_MAX_REGS {
+        return None;
+    }
+    let insns = &code.insns;
+    let mut failed_pc = vec![false; n];
+    let mut force_boxed = vec![false; nr];
+    for &f in failed {
+        if f & REASON_ENTRY != 0 {
+            if let Some(b) = force_boxed.get_mut((f & 0xff_ffff) as usize) {
+                *b = true;
+            }
+        } else if let Some(b) = failed_pc.get_mut(f as usize) {
+            *b = true;
+        }
+    }
+
+    // ---------------------------------------------------- CFG, entries
+    let mut succ: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut entry = vec![false; n];
+    entry[0] = true;
+    let covering = |pc: usize| -> Vec<&Handler> {
+        code.handlers
+            .iter()
+            .filter(|h| (h.start as usize..h.end as usize).contains(&pc))
+            .collect()
+    };
+    for (pc, insn) in insns.iter().enumerate() {
+        if falls_through(insn) && pc + 1 < n {
+            succ[pc].push(pc + 1);
+        }
+        if let Some(t) = crate::codegen::target(insn) {
+            let t = t as usize;
+            if t < n {
+                succ[pc].push(t);
+                if t <= pc {
+                    entry[t] = true;
+                }
+            }
+        }
+    }
+    let mut handler_succ: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for h in &code.handlers {
+        if (h.target as usize) < n {
+            entry[h.target as usize] = true;
+        }
+    }
+    for (pc, hs) in handler_succ.iter_mut().enumerate() {
+        // Only the innermost handler catches; outer ones are reached from
+        // the inner handler's code (which is covered by them).
+        if let Some(h) = covering(pc).first()
+            && (h.target as usize) < n
+        {
+            hs.push(h.target as usize);
+        }
+    }
+
+    // ------------------------------------------------- must-defined
+    let mut rd = Vec::new();
+    let mut wr = Vec::new();
+    let mut mustdef: Vec<Regs> = (0..n).map(|_| Regs::full(nr)).collect();
+    mustdef[0] = Regs::empty(nr);
+    let mut work: Vec<usize> = (0..n).collect();
+    let mut queued = vec![true; n];
+    while let Some(pc) = work.pop() {
+        queued[pc] = false;
+        writes(&insns[pc], &mut wr);
+        let mut out = mustdef[pc].clone();
+        for &w in &wr {
+            out.set(w);
+        }
+        for &s in succ[pc].iter() {
+            if mustdef[s].and(&out) && !queued[s] {
+                queued[s] = true;
+                work.push(s);
+            }
+        }
+        // A throw happens before the instruction's writes.
+        let before = mustdef[pc].clone();
+        for &s in handler_succ[pc].iter() {
+            if mustdef[s].and(&before) && !queued[s] {
+                queued[s] = true;
+                work.push(s);
+            }
+        }
+    }
+    // Handler targets and pc 0 are reached from outside too: the entry at
+    // pc 0 has nothing defined; a handler target what its range defines.
+    for (pc, insn) in insns.iter().enumerate() {
+        reads(insn, &mut rd);
+        for &r in &rd {
+            if (r as usize) < nr && !mustdef[pc].has(r) {
+                force_boxed[r as usize] = true;
+            }
+        }
+    }
+
+    // ------------------------------------------------ evidence, uses
+    let mut evidence = vec![false; nr];
+    let mut native_use = vec![false; nr];
+    for (pc, insn) in insns.iter().enumerate() {
+        match *insn {
+            Insn::Binary { op, lhs } | Insn::BinaryInt { op, lhs, .. } => {
+                native_use[lhs as usize] = true;
+                if op != BinOp::Add && !matches!(op, BinOp::InstanceOf | BinOp::In) {
+                    evidence[lhs as usize] = true;
+                }
+            }
+            Insn::BinaryReg { op, lhs, rhs } => {
+                native_use[lhs as usize] = true;
+                native_use[rhs as usize] = true;
+                if op != BinOp::Add && !matches!(op, BinOp::InstanceOf | BinOp::In) {
+                    evidence[lhs as usize] = true;
+                    evidence[rhs as usize] = true;
+                }
+            }
+            Insn::JumpIfIntEq { reg, .. } => {
+                native_use[reg as usize] = true;
+                evidence[reg as usize] = true;
+            }
+            Insn::Ldar(r) => native_use[r as usize] = true,
+            Insn::Mov { src, .. } => native_use[src as usize] = true,
+            Insn::SetKeyed { key, .. } => native_use[key as usize] = true,
+            Insn::Star(r) if pc > 0 => {
+                let numeric = match insns[pc - 1] {
+                    Insn::LdaInt(_) => true,
+                    Insn::LdaConst(c) => {
+                        matches!(code.consts.get(c as usize), Some(ConstKind::Number(_)))
+                    }
+                    Insn::Binary { op, .. }
+                    | Insn::BinaryReg { op, .. }
+                    | Insn::BinaryInt { op, .. } => {
+                        !matches!(op, BinOp::Add | BinOp::Exp | BinOp::InstanceOf | BinOp::In)
+                            && !relational(op)
+                    }
+                    Insn::Unary(UnOp::Inc | UnOp::Dec | UnOp::Neg | UnOp::BitNot) => true,
+                    _ => false,
+                };
+                evidence[r as usize] |= numeric;
+            }
+            _ => {}
+        }
+    }
+    let candidate: Vec<bool> = (0..nr)
+        .map(|r| evidence[r] && native_use[r] && !force_boxed[r])
+        .collect();
+
+    // ------------------------------------------- feedback, speculation
+    let feedback = code.feedback.as_deref();
+    let spec: Vec<bool> = (0..n)
+        .map(|pc| {
+            !failed_pc[pc]
+                && feedback
+                    .and_then(|f| f.get(pc))
+                    .is_none_or(|&b| b & JitInfo::SEEN_NON_NUMBER == 0)
+        })
+        .collect();
+
+    // ------------------------------------------------ type inference
+    let mut ty = vec![Ty::Bot; nr];
+    for (r, t) in ty.iter_mut().enumerate() {
+        if force_boxed[r] {
+            *t = Ty::Any;
+        }
+    }
+    let mut acc_in = vec![Ty::Bot; n];
+    let mut rounds = 0;
+    loop {
+        rounds += 1;
+        let mut new_ty = ty.clone();
+        // Accumulator: forward to a fixpoint for the current register types.
+        acc_in.iter_mut().for_each(|t| *t = Ty::Bot);
+        for (pc, e) in entry.iter().enumerate() {
+            if *e {
+                acc_in[pc] = Ty::Any;
+            }
+        }
+        let mut work: Vec<usize> = (0..n).rev().collect();
+        let mut queued = vec![true; n];
+        while let Some(pc) = work.pop() {
+            queued[pc] = false;
+            let a = acc_in[pc];
+            let out = acc_out(code, &ty, pc, a, &spec, &failed_pc);
+            for &s in &succ[pc] {
+                let j = acc_in[s].join(out);
+                if j != acc_in[s] {
+                    acc_in[s] = j;
+                    if !queued[s] {
+                        queued[s] = true;
+                        work.push(s);
+                    }
+                }
+            }
+            for &s in &handler_succ[pc] {
+                if acc_in[s] != Ty::Any {
+                    acc_in[s] = Ty::Any;
+                    if !queued[s] {
+                        queued[s] = true;
+                        work.push(s);
+                    }
+                }
+            }
+        }
+        // Register definitions.
+        for (pc, insn) in insns.iter().enumerate() {
+            match *insn {
+                Insn::Star(r) => {
+                    let mut t = acc_in[pc];
+                    if t == Ty::Any && candidate[r as usize] && !failed_pc[pc] {
+                        t = Ty::F64;
+                    }
+                    new_ty[r as usize] = new_ty[r as usize].join(t);
+                }
+                Insn::Mov { src, dst } => {
+                    let mut t = ty[src as usize];
+                    if t == Ty::Any && candidate[dst as usize] && !failed_pc[pc] {
+                        t = Ty::F64;
+                    }
+                    new_ty[dst as usize] = new_ty[dst as usize].join(t);
+                }
+                _ => {
+                    writes(insn, &mut wr);
+                    for &w in &wr {
+                        if let Some(t) = new_ty.get_mut(w as usize) {
+                            *t = Ty::Any;
+                        }
+                    }
+                }
+            }
+        }
+        if new_ty == ty || rounds > 50 {
+            ty = new_ty;
+            break;
+        }
+        ty = new_ty;
+    }
+    // Registers never defined in the code hold their initial `undefined`.
+    for t in ty.iter_mut() {
+        if *t == Ty::Bot {
+            *t = Ty::Any;
+        }
+    }
+    let rep: Vec<Rep> = (0..nr)
+        .map(|r| match ty[r] {
+            Ty::I32 if candidate[r] => Rep::I32,
+            Ty::F64 if candidate[r] => Rep::F64,
+            _ => Rep::Boxed,
+        })
+        .collect();
+    if rounds > 50 {
+        return None;
+    }
+
+    // ------------------------------------------------------- liveness
+    let unboxed = |r: u32| rep.get(r as usize).is_some_and(|&x| x != Rep::Boxed);
+    let mut live: Vec<Regs> = (0..n).map(|_| Regs::empty(nr)).collect();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for pc in (0..n).rev() {
+            let mut out = Regs::empty(nr);
+            for &s in succ[pc].iter().chain(handler_succ[pc].iter()) {
+                out.or(&live[s]);
+            }
+            writes(&insns[pc], &mut wr);
+            for &w in &wr {
+                out.clear(w);
+            }
+            reads(&insns[pc], &mut rd);
+            for &r in &rd {
+                out.set(r);
+            }
+            if live[pc] != out {
+                live[pc] = out;
+                changed = true;
+            }
+        }
+    }
+    let entry_loads = (0..n)
+        .map(|pc| {
+            if entry[pc] && pc != 0 {
+                (0..nr as u32)
+                    .filter(|&r| unboxed(r) && live[pc].has(r) && mustdef[pc].has(r))
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        })
+        .collect();
+    let reads_unboxed = insns
+        .iter()
+        .map(|i| {
+            reads(i, &mut rd);
+            let mut v: Vec<u32> = rd.iter().copied().filter(|&r| unboxed(r)).collect();
+            v.sort_unstable();
+            v.dedup();
+            v
+        })
+        .collect();
+    // Accumulator liveness (handlers overwrite it with the exception).
+    let mut acc_live = vec![false; n];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for pc in (0..n).rev() {
+            let out = succ[pc].iter().any(|&s| acc_live[s]);
+            let l = match acc_effect(&insns[pc]) {
+                Some(true) => false,
+                Some(false) => out,
+                None => true,
+            };
+            if l != acc_live[pc] {
+                acc_live[pc] = l;
+                changed = true;
+            }
+        }
+    }
+    Some(Plan {
+        rep,
+        ty,
+        acc_in,
+        spec,
+        failed: failed_pc,
+        entry,
+        entry_loads,
+        mustdef,
+        reads: reads_unboxed,
+        acc_live,
+        covered: (0..n).map(|pc| !handler_succ[pc].is_empty()).collect(),
+    })
+}
+
+/// The accumulator's type after instruction `pc` (given `a` before it).
+fn acc_out(code: &Source, ty: &[Ty], pc: usize, a: Ty, spec: &[bool], failed: &[bool]) -> Ty {
+    let reg = |r: u32| ty.get(r as usize).copied().unwrap_or(Ty::Any);
+    match code.insns[pc] {
+        Insn::LdaUndefined | Insn::LdaNull | Insn::LdaHole => Ty::NonNum,
+        Insn::LdaTrue | Insn::LdaFalse => Ty::Bool,
+        Insn::LdaInt(_) => Ty::I32,
+        Insn::LdaConst(c) => match code.consts.get(c as usize) {
+            Some(ConstKind::Number(x)) => number_ty(*x),
+            Some(ConstKind::String) => Ty::NonNum,
+            _ => Ty::Any,
+        },
+        Insn::Ldar(r) => reg(r),
+        Insn::Star(_)
+        | Insn::Mov { .. }
+        | Insn::Jump(_)
+        | Insn::JumpIfTrue(_)
+        | Insn::JumpIfFalse(_)
+        | Insn::JumpIfIntEq { .. }
+        | Insn::JumpIfNullish(_)
+        | Insn::JumpIfNotNullish(_)
+        | Insn::JumpIfUndefined(_)
+        | Insn::JumpIfNotUndefined(_)
+        | Insn::JumpIfObject(_)
+        | Insn::JumpIfNotHole(_)
+        | Insn::Nop
+        | Insn::SetNamed { .. }
+        | Insn::SetKeyed { .. }
+        | Insn::StaGlobal { .. }
+        | Insn::StaEnv { .. } => a,
+        Insn::Binary { op, lhs } => binary_kind(op, reg(lhs), a, spec[pc], failed[pc]).ty(),
+        Insn::BinaryReg { op, lhs, rhs } => {
+            binary_kind(op, reg(lhs), reg(rhs), spec[pc], failed[pc]).ty()
+        }
+        Insn::BinaryInt { op, lhs, .. } => {
+            binary_kind(op, reg(lhs), Ty::I32, spec[pc], failed[pc]).ty()
+        }
+        Insn::Unary(op) => unary_kind(op, a, spec[pc], failed[pc]).ty(),
+        Insn::CreateObject | Insn::CreateArray | Insn::CreateClosure(_) => Ty::NonNum,
+        _ => Ty::Any,
+    }
+}
+
+/// Whether the optimizing tier compiles `code` at all.
+pub(crate) fn eligible(code: &oxide_js_bytecode::code::CodeBlock) -> bool {
+    !code.is_generator
+        && !code.is_async
+        && code.insns.len() <= OPT_MAX_INSNS
+        && code.num_regs <= OPT_MAX_REGS
+        && !code
+            .consts
+            .iter()
+            .any(|c| matches!(c, Constant::EvalInfo(_)))
+}

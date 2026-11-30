@@ -30,13 +30,13 @@ fn off(x: usize) -> i32 {
 }
 
 /// Typed array element bytes may be unaligned in principle.
-fn raw() -> MemFlagsData {
+pub(super) fn raw() -> MemFlagsData {
     MemFlagsData::new().with_notrap()
 }
 
 /// The element kinds compiled inline, by `TypedKind` discriminant: the
 /// element type and whether it is signed (`None`: not inline).
-const KINDS: [Option<(Type, bool)>; 10] = [
+pub(super) const KINDS: [Option<(Type, bool)>; 10] = [
     Some((types::I8, true)),
     Some((types::I8, false)),
     Some((types::I8, false)),
@@ -48,7 +48,7 @@ const KINDS: [Option<(Type, bool)>; 10] = [
     Some((types::F32, true)),
     Some((types::F64, true)),
 ];
-const UINT8_CLAMPED: usize = 2;
+pub(super) const UINT8_CLAMPED: usize = 2;
 
 impl Tx<'_, '_> {
     /// The array index held by the Number at `a` (an `i64`), or a jump to
@@ -251,7 +251,7 @@ impl Tx<'_, '_> {
     }
 
     /// Jumps to `blocks[tk]` (`tk`: an `i32` element kind), or to `miss`.
-    fn kind_switch(&mut self, tk: V, blocks: &[Block], miss: Block) {
+    pub(super) fn kind_switch(&mut self, tk: V, blocks: &[Block], miss: Block) {
         let default = self.b.func.dfg.block_call(miss, &[]);
         let table: Vec<_> = blocks
             .iter()
@@ -265,7 +265,7 @@ impl Tx<'_, '_> {
 
     /// The address of dense element `i` (present) of object `ob`, or a
     /// jump to `miss`.
-    fn dense_element(&mut self, o: &ObjLayout, ob: V, i: V, miss: Block) -> V {
+    pub(super) fn dense_element(&mut self, o: &ObjLayout, ob: V, i: V, miss: Block) -> V {
         let e = self.b.ins().iadd_imm_s(ob, o.l.elements as i64);
         let t = self.b.ins().uload8(types::I32, mem(), e, 0);
         let is_dense = self
@@ -293,7 +293,14 @@ impl Tx<'_, '_> {
     /// the address of element `i`, or a jump to `miss` (length-tracking
     /// view, detached buffer, view out of its buffer's bounds, index out of
     /// bounds). The element size is taken from the kind.
-    fn typed_element(&mut self, o: &ObjLayout, icl: &IcLayout, ob: V, i: V, miss: Block) -> (V, V) {
+    pub(super) fn typed_element(
+        &mut self,
+        o: &ObjLayout,
+        icl: &IcLayout,
+        ob: V,
+        i: V,
+        miss: Block,
+    ) -> (V, V) {
         let il = &icl.l;
         let tp = self
             .b

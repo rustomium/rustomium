@@ -51,6 +51,18 @@ impl Vm {
         }
     }
 
+    /// Operator feedback for the instruction frame `fi` is executing (its
+    /// pc is already past it), see [`super::note_non_number`].
+    fn note_operands(&self, fi: usize, l: &Value, r: &Value) {
+        let f = &self.frames[fi];
+        super::note_non_number(&f.code, f.pc.wrapping_sub(1), l, r);
+    }
+
+    /// The code block of the top frame (for a JIT tiering it up).
+    pub fn jit_top_code(&self) -> Option<std::rc::Rc<oxide_js_bytecode::code::CodeBlock>> {
+        self.frames.last().map(|f| f.code.clone())
+    }
+
     fn jit_exec_insn(&mut self, fi: usize, rb: usize, insn: Insn) -> JsResult<Flow> {
         match insn {
             Insn::LdaUndefined => self.acc = Value::Undefined,
@@ -127,19 +139,23 @@ impl Vm {
             Insn::Binary { op, lhs } => {
                 let l = self.stack[rb + lhs as usize].clone();
                 let r = self.acc.clone();
+                self.note_operands(fi, &l, &r);
                 self.acc = self.jit_binary(op, &l, &r)?;
             }
             Insn::BinaryReg { op, lhs, rhs } => {
                 let l = self.stack[rb + lhs as usize].clone();
                 let r = self.stack[rb + rhs as usize].clone();
+                self.note_operands(fi, &l, &r);
                 self.acc = self.jit_binary(op, &l, &r)?;
             }
             Insn::BinaryInt { op, lhs, imm } => {
                 let l = self.stack[rb + lhs as usize].clone();
+                self.note_operands(fi, &l, &Value::Number(0.0));
                 self.acc = self.jit_binary(op, &l, &Value::Number(f64::from(imm)))?;
             }
             Insn::Unary(op) => {
                 let v = self.acc.clone();
+                self.note_operands(fi, &v, &Value::Number(0.0));
                 let r = self.unary_op(op, &v)?;
                 self.acc = r;
             }
@@ -544,6 +560,7 @@ impl Vm {
             ),
             _ => return false,
         };
+        super::note_non_number(&f.code, pc as usize, l, r);
         let complex = |v: &Value| matches!(v, Value::Object(_) | Value::Symbol(_) | Value::Empty);
         if complex(l) || complex(r) || matches!(op, BinOp::In | BinOp::InstanceOf) {
             return false;

@@ -69,6 +69,7 @@
 #![deny(unsafe_code)]
 
 mod codegen;
+mod opt;
 mod rt;
 #[cfg(feature = "wasm")]
 pub mod wasm;
@@ -140,6 +141,19 @@ struct Inner {
     /// Per-function statistics, kept with `OXJS_JIT_STATS=1` (printed to
     /// stderr when the JIT is dropped).
     stats: Option<Vec<FuncStats>>,
+    /// The optimizing tier's state per function (see `rt::OptSlot`);
+    /// compiled code embeds their addresses.
+    #[allow(clippy::vec_box)] // stable addresses: compiled code embeds them
+    slots: Vec<Box<rt::OptSlot>>,
+    /// The optimizing tier's tier-up threshold (`None`: tier off).
+    opt_threshold: Option<u32>,
+    /// Optimized compilations so far.
+    opt_compiles: usize,
+}
+
+thread_local! {
+    /// Deoptimizations on this thread (statistics).
+    pub(crate) static OPT_DEOPTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// What `OXJS_JIT_STATS=1` records about one compiled function.
@@ -160,6 +174,39 @@ fn dump_requested(name: &str) -> bool {
         .as_deref()
         .is_some_and(|n| n == name)
 }
+
+/// `OXJS_OPT_DUMP=<name>`: dump the optimizing tier's plan, IR and machine
+/// code of functions with this name.
+fn opt_dump_requested(name: &str) -> bool {
+    static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| std::env::var("OXJS_OPT_DUMP").ok())
+        .as_deref()
+        .is_some_and(|n| n == name)
+}
+
+/// The optimizing tier's threshold from the environment: `OXJS_OPT=0`
+/// turns it off, `OXJS_OPT_THRESHOLD=<n>` sets it (default
+/// [`DEFAULT_OPT_THRESHOLD`]).
+pub fn opt_threshold_from_env() -> Option<u32> {
+    let off = std::env::var("OXJS_OPT").is_ok_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "off" | "false" | "no"
+        )
+    });
+    if off {
+        return None;
+    }
+    Some(
+        std::env::var("OXJS_OPT_THRESHOLD")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(DEFAULT_OPT_THRESHOLD),
+    )
+}
+
+/// Baseline calls plus loop iterations before a function is optimized.
+pub const DEFAULT_OPT_THRESHOLD: u32 = 1000;
 
 fn stats_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -300,6 +347,9 @@ impl Jit {
                 layout: None,
                 insns: 0,
                 stats: stats_enabled().then(Vec::new),
+                slots: Vec::new(),
+                opt_threshold: None,
+                opt_compiles: 0,
             })),
         })
     }
@@ -329,6 +379,63 @@ impl Jit {
         if let Some(i) = self.inner.borrow_mut().as_mut() {
             i.background = on;
         }
+    }
+
+    /// Turns the optimizing tier on (`Some(threshold)`: baseline calls plus
+    /// loop iterations before a function is optimized; 0: on its first
+    /// baseline entry) or off. Applies to functions compiled from now on.
+    pub fn set_opt(&self, threshold: Option<u32>) {
+        if let Some(i) = self.inner.borrow_mut().as_mut() {
+            i.opt_threshold = threshold;
+        }
+    }
+
+    /// Optimized compilations and deoptimizations (on this thread) so far.
+    pub fn opt_stats(&self) -> (usize, u64) {
+        let c = self.inner.borrow().as_ref().map_or(0, |i| i.opt_compiles);
+        (c, OPT_DEOPTS.with(std::cell::Cell::get))
+    }
+
+    /// See `rt::h_tier_up`: whether the baseline code of `slot`'s function
+    /// (the top frame's) continues in optimized code at `pc`.
+    fn tier_up(&self, slot: &rt::OptSlot, vm: &Vm, pc: u32) -> bool {
+        match slot.state.get() {
+            rt::OPT_INSTALLED => {
+                let go = slot.entry_at(pc).is_some();
+                slot.counter.set(if go { 1 } else { i64::MAX / 2 });
+                return go;
+            }
+            rt::OPT_DISABLED => {
+                slot.counter.set(i64::MAX / 2);
+                return false;
+            }
+            _ => {}
+        }
+        let ok = vm.jit_top_code().is_some_and(|code| {
+            let mut inner = self.inner.borrow_mut();
+            inner
+                .as_mut()
+                .and_then(|i| i.compile_opt(slot, &code))
+                .is_some()
+        });
+        if !ok {
+            slot.state.set(rt::OPT_DISABLED);
+            slot.counter.set(i64::MAX / 2);
+            return false;
+        }
+        slot.state.set(rt::OPT_INSTALLED);
+        let go = slot.entry_at(pc).is_some();
+        slot.counter.set(if go { 1 } else { i64::MAX / 2 });
+        go
+    }
+
+    /// The optimized entry of function `func` at `pc`, if it has one.
+    fn opt_entry(&self, func: u32, pc: u32) -> Option<*const u8> {
+        self.inner
+            .borrow()
+            .as_ref()
+            .and_then(|i| i.slots.get(func as usize))
+            .and_then(|s| s.entry_at(pc))
     }
 
     /// The entry point of compiled function `func`.
@@ -391,6 +498,18 @@ impl Inner {
         let config = m.module.target_config();
         let pool = codegen::pool(code);
         let calls = codegen::call_sites(code);
+        let index = u32::try_from(self.funcs.len()).ok()?;
+        // Every function index has a slot (the optimizing tier's state).
+        while self.slots.len() <= index as usize {
+            let i = self.slots.len() as u32;
+            let t = self.opt_threshold.unwrap_or(0);
+            self.slots.push(Box::new(rt::OptSlot::new(i, t)));
+        }
+        let slot = &self.slots[index as usize];
+        let opt = self.opt_threshold.is_some() && opt::eligible(code);
+        if !opt {
+            slot.state.set(rt::OPT_DISABLED);
+        }
         let data = codegen::Data {
             pool: pool.as_ptr() as usize,
             calls: calls.as_ptr() as usize,
@@ -398,8 +517,12 @@ impl Inner {
                 .layout
                 .as_deref()
                 .map(|o| (*o, std::ptr::from_ref(o) as usize)),
+            slot: if opt {
+                std::ptr::from_ref::<rt::OptSlot>(slot) as usize
+            } else {
+                0
+            },
         };
-        let index = u32::try_from(self.funcs.len()).ok()?;
         if let Some(st) = &mut self.stats {
             st.push(FuncStats {
                 name: code.name.to_rust_string(),
@@ -488,6 +611,90 @@ impl Inner {
         Some(index)
     }
 
+    /// Compiles the optimized code of `slot`'s function from `code` (its
+    /// code block) and installs it in the slot.
+    fn compile_opt(&mut self, slot: &rt::OptSlot, code: &CodeBlock) -> Option<()> {
+        let i = slot.func as usize;
+        if !opt::eligible(code) || self.funcs.get(i).is_none_or(|p| p.is_null()) {
+            return None;
+        }
+        let src = codegen::Source::new(code);
+        let failed = slot.failed.borrow().clone();
+        let plan = opt::analyze(&src, &failed)?;
+        if !plan.useful() {
+            return None;
+        }
+        let name = code.name.to_rust_string();
+        let dump = opt_dump_requested(&name);
+        if dump {
+            eprintln!(
+                "; oxide-js-opt: {name} (plan, deopts {failed:?})\n{}",
+                plan.dump(&src)
+            );
+        }
+        let start = std::time::Instant::now();
+        let m = self.module()?;
+        let call_conv = m.call_conv;
+        let sig = codegen::entry_signature(call_conv);
+        let id = m.module.declare_anonymous_function(&sig).ok()?;
+        let config = m.module.target_config();
+        let data = codegen::Data {
+            pool: self.pools[i].as_ptr() as usize,
+            calls: self.calls[i].as_ptr() as usize,
+            obj: self
+                .layout
+                .as_deref()
+                .map(|o| (*o, std::ptr::from_ref(o) as usize)),
+            slot: std::ptr::from_ref(slot) as usize,
+        };
+        let mut func = cranelift_codegen::ir::Function::with_name_signature(
+            cranelift_codegen::ir::UserFuncName::default(),
+            sig,
+        );
+        codegen::translate(
+            &mut func,
+            &mut self.fctx,
+            &src,
+            data,
+            &self.helpers,
+            call_conv,
+            config,
+            Some(&plan),
+        )?;
+        self.ctx.func = func;
+        if dump {
+            eprintln!("; oxide-js-opt: {name} (CLIF)\n{}", self.ctx.func.display());
+            self.ctx.set_disasm(true);
+        }
+        let Some(Ok(m)) = self.module.as_mut() else {
+            return None;
+        };
+        let ok = m.module.define_function(id, &mut self.ctx).is_ok();
+        if dump {
+            if let Some(v) = self.ctx.compiled_code().and_then(|c| c.vcode.as_ref()) {
+                eprintln!("; oxide-js-opt: {name} (machine code)\n{v}");
+            }
+            self.ctx.set_disasm(false);
+        }
+        m.module.clear_context(&mut self.ctx);
+        if !ok {
+            return None;
+        }
+        m.module.finalize_definitions().ok()?;
+        let entry = m.module.get_finalized_function(id);
+        slot.entries.replace(plan.entry.clone());
+        slot.entry.set(entry);
+        self.opt_compiles += 1;
+        if stats_enabled() {
+            eprintln!(
+                "oxjs-jit-stats: optimized {name} ({} insns, {:.2} ms, deopts {failed:?})",
+                code.insns.len(),
+                start.elapsed().as_secs_f64() * 1e3
+            );
+        }
+        Some(())
+    }
+
     /// Installs the background compilations that finished.
     fn poll(&mut self) {
         let Some(Ok(m)) = self.module.as_mut() else {
@@ -558,7 +765,7 @@ impl JitBackend for Jit {
     fn enter(&self, vm: &mut Vm, func: u32, pc: u32) -> i64 {
         // Copy the entry point out: compiled code may re-enter the VM, which
         // may compile (borrowing `inner` mutably) or enter again.
-        match self.entry(func) {
+        match self.opt_entry(func, pc).or_else(|| self.entry(func)) {
             Some(code) => rt::run(self, code, vm, pc),
             None => i64::from(pc),
         }
@@ -638,6 +845,7 @@ pub fn install(vm: &mut Vm, threshold: u32) -> bool {
                 jit.enable_inline_objects(vm);
             }
             jit.set_background(threshold > 0 && std::env::var_os("OXJS_JIT_SYNC").is_none());
+            jit.set_opt(opt_threshold_from_env());
             vm.set_jit(Some(Rc::new(jit)), threshold);
             true
         }
