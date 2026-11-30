@@ -40,7 +40,7 @@ impl Rng {
 }
 
 const CLASSES: &[&str] = &["a", "b", "c", "d", "e"];
-const TAGS: &[&str] = &["div", "span", "p", "section"];
+const TAGS: &[&str] = &["div", "span", "p", "section", "li"];
 
 fn compound(r: &mut Rng, depth: u32) -> String {
     let mut s = String::new();

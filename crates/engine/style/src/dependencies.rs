@@ -611,32 +611,52 @@ impl Dependencies {
     /// signature: elements whose state is not in attributes when state
     /// pseudo-classes are used, and elements whose attributes reach their
     /// descendants through presentational hints (`<table cellpadding>`).
-    pub(crate) fn reaches_descendants_anyway(&self, e: &ElementData) -> bool {
-        if e.namespace != Some(Namespace::Html) {
-            return true;
-        }
-        let name = &*e.local_name;
-        if matches!(
-            name,
-            "table"
-                | "thead"
-                | "tbody"
-                | "tfoot"
-                | "tr"
-                | "colgroup"
-                | "col"
-                | "ol"
-                | "ul"
-                | "menu"
-                | "dir"
-                | "li"
-                | "frameset"
-                | "select"
-                | "slot"
-        ) {
-            return true;
+    ///
+    /// `old` are the element's tokens before the change: for elements
+    /// whose attributes only reach their descendants through hints (tables
+    /// and lists, SVG presentation attributes), only a change of those
+    /// attributes counts (see [`hint_attributes`]; a class change of an
+    /// `<li>` does not restyle its subtree whole and its later siblings).
+    pub(crate) fn reaches_descendants_anyway(&self, e: &ElementData, old: &[(u64, u64)]) -> bool {
+        match hint_attributes(e) {
+            Hints::Always => return true,
+            Hints::Attributes => {
+                if crate::invalidation::hints_changed(old, e) {
+                    return true;
+                }
+            }
+            Hints::None => {}
         }
         self.state_anywhere && stateful(e)
+    }
+}
+
+/// How the attributes of an element may reach its descendants other than
+/// by inherited values (see [`Dependencies::reaches_descendants_anyway`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Hints {
+    /// They do not.
+    None,
+    /// Through hints of attributes other than `class`, `id`, `style`,
+    /// `data-*` and `aria-*` (recorded in tokens, see
+    /// [`crate::invalidation::hints_token`]).
+    Attributes,
+    /// Whatever changed (slots, `<select>`, framesets, SVG `<use>` and
+    /// MathML).
+    Always,
+}
+
+/// See [`Hints`].
+pub(crate) fn hint_attributes(e: &ElementData) -> Hints {
+    match &e.namespace {
+        Some(Namespace::Html) => match &*e.local_name {
+            "table" | "thead" | "tbody" | "tfoot" | "tr" | "colgroup" | "col" | "ol" | "ul"
+            | "menu" | "dir" | "li" => Hints::Attributes,
+            "frameset" | "select" | "slot" => Hints::Always,
+            _ => Hints::None,
+        },
+        Some(Namespace::Svg) if &*e.local_name != "use" => Hints::Attributes,
+        _ => Hints::Always,
     }
 }
 

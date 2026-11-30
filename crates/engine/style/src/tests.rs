@@ -3373,6 +3373,42 @@ fn class_changes_restyle_what_invalidation_sets_reach() {
 }
 
 #[test]
+fn class_changes_of_list_items_and_svg_use_invalidation_sets() {
+    // TodoMVC: `li.completed label` with a sibling combinator elsewhere in
+    // the sheet. Completing an item restyled its subtree and every later
+    // item whole (list items and SVG elements were assumed to reach their
+    // descendants through presentational hints whatever changed).
+    let css = ".completed label { color: gray } .a + .b { color: red } .on { fill: red }";
+    let mut html = format!("<style>{css}</style><ul id=list>");
+    for i in 0..100 {
+        html.push_str(&format!(
+            "<li id=i{i}><div><input><label>{i}</label></div></li>"
+        ));
+    }
+    html.push_str("</ul><svg id=s>");
+    for i in 0..100 {
+        html.push_str(&format!("<g id=g{i}><rect/><circle/></g>"));
+    }
+    html.push_str("</svg>");
+    let styled = styled_by_incremental(&html, |dom, d| {
+        let li = by_id(dom, d, "i10");
+        dom.set_attribute(li, "class", "completed");
+    });
+    assert!(styled <= 4, "{styled} elements restyled");
+    let styled = styled_by_incremental(&html, |dom, d| {
+        let g = by_id(dom, d, "g10");
+        dom.set_attribute(g, "class", "on");
+    });
+    assert!(styled <= 3, "{styled} elements restyled");
+    // A hint attribute still restyles the list item's subtree.
+    let styled = styled_by_incremental(&html, |dom, d| {
+        let li = by_id(dom, d, "i10");
+        dom.set_attribute(li, "type", "square");
+    });
+    assert!(styled >= 4, "{styled} elements restyled");
+}
+
+#[test]
 fn has_changes_restyle_what_invalidation_sets_reach() {
     // `main:has(.full) .ad`: inserting a `.full` restyles `main` and the
     // `.ad` elements (with their children), not every element in `main`.

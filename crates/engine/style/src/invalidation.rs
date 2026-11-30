@@ -1085,6 +1085,9 @@ impl InvalidationMap {
                 _ => {}
             }
         }
+        if crate::dependencies::hint_attributes(e) == crate::dependencies::Hints::Attributes {
+            out.push((key(b'$', "hints"), hints_token(e)));
+        }
         if out.is_empty() {
             return Box::default();
         }
@@ -1204,6 +1207,32 @@ pub(crate) fn attr_changed(old: &[(u64, u64)], e: &ElementData, name: &str) -> b
     let before = old.iter().find(|t| t.0 == k).map(|t| t.1);
     let now = e.attribute_ns(None, name).map(|v| token(b'$', name, v));
     before != now
+}
+
+/// The attributes of `e` that may reach its descendants through hints
+/// (all but `class`, `id`, `style`, `data-*` and `aria-*`), as one token.
+pub(crate) fn hints_token(e: &ElementData) -> u64 {
+    let mut h = FxHasher::default();
+    b'$'.hash(&mut h);
+    for a in &e.attributes {
+        let n = &*a.local_name;
+        if a.namespace.is_none()
+            && (matches!(n, "class" | "id" | "style")
+                || n.starts_with("data-")
+                || n.starts_with("aria-"))
+        {
+            continue;
+        }
+        (n, &*a.value).hash(&mut h);
+    }
+    h.finish()
+}
+
+/// Whether the hint attributes of `e` (see [`hints_token`]) differ from
+/// what tokens `old` recorded.
+pub(crate) fn hints_changed(old: &[(u64, u64)], e: &ElementData) -> bool {
+    let k = key(b'$', "hints");
+    old.iter().find(|t| t.0 == k).map(|t| t.1) != Some(hints_token(e))
 }
 
 /// The feature key of a class (`kind` `.`), ID (`#`), attribute name

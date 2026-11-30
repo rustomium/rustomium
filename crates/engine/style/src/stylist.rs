@@ -2642,23 +2642,14 @@ impl Stylist {
         let Some(logged) = dom.changes_since(since) else {
             return fallback("the change log does not reach back");
         };
-        let with_extra: Vec<(u64, DomChange)>;
-        let changes = if extra.is_empty() {
-            logged
-        } else {
+        // `extra` (elements whose animations started, stopped or animate
+        // layout) are restyled alone below: what an element's animations
+        // change are its own values (its descendants follow where those
+        // change), not what selectors match.
+        let changes = logged;
+        if !extra.is_empty() {
             invalidation.arg("extra", extra.len());
-            with_extra = logged
-                .iter()
-                .copied()
-                .chain(
-                    extra
-                        .iter()
-                        .filter(|&&n| dom.contains(n))
-                        .map(|&n| (dom.version(), DomChange::Data(n))),
-                )
-                .collect();
-            &with_extra
-        };
+        }
         invalidation.arg("dom_changes", changes.len());
         if changes.len() > MAX_INCREMENTAL_CHANGES {
             return fallback("too many changes or not a document");
@@ -2765,8 +2756,8 @@ impl Stylist {
             let (Some(e), Some(old)) = (dom.element(n), previous.tokens_of(n)) else {
                 return None;
             };
-            if deps.reaches_descendants_anyway(e)
-                || old_deps.is_some_and(|d| d.reaches_descendants_anyway(e))
+            if deps.reaches_descendants_anyway(e, old)
+                || old_deps.is_some_and(|d| d.reaches_descendants_anyway(e, old))
             {
                 return None;
             }
@@ -3349,6 +3340,12 @@ impl Stylist {
                 }
             }
         }
+        soft.extend(
+            extra
+                .iter()
+                .copied()
+                .filter(|&n| in_document(n) && dom.element(n).is_some()),
+        );
         if tracing {
             sources.push((roots.len(), None, "dir"));
         }

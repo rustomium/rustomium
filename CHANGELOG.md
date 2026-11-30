@@ -18,6 +18,16 @@ libraries have their own changelogs and versions.
   `animationstart`/`end`/…) are dispatched only when a listener or event
   handler can receive them; a transitioned list no longer runs one page
   task per element.
+- Restyles after class changes of list items and SVG elements, and after
+  animations start or stop, are proportional to what changed: those elements
+  were assumed to reach their descendants through presentational hints
+  whatever changed, so a class change restyled the element's subtree and
+  every later sibling whole (completing 100 TodoMVC items restyled about 5000
+  subtrees), and elements whose animations started were restyled as if
+  their attributes had changed. Now only a change of the attributes that
+  give hints (not `class`, `id`, `style`, `data-*`, `aria-*`) does, and
+  animated elements are restyled alone. Adding 100 items on Speedometer's
+  TodoMVC-React-Complex-DOM restyles 1590 elements instead of 7136.
 
 ### Fixed
 
