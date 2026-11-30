@@ -11,12 +11,6 @@ use crate::codegen::{ConstKind, Source};
 
 /// Largest code block (in instructions) the optimizing tier compiles.
 pub(crate) const OPT_MAX_INSNS: usize = 500;
-/// After this many invalidations a function would be recompiled without
-/// speculating on values of unknown type (only proven types and the
-/// interpreter's typed-array / inline-cache feedback). Off: hot numeric
-/// kernels that deoptimized twice lost all their gains (their arguments
-/// are of unknown type).
-pub(crate) const CONSERVATIVE_AFTER: u32 = u32::MAX;
 /// Largest register count the optimizing tier compiles.
 pub(crate) const OPT_MAX_REGS: u32 = 2048;
 /// Invalidations after which a function stays in the baseline tier.

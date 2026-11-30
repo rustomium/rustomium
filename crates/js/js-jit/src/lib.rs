@@ -657,7 +657,10 @@ impl Inner {
                     .map(|(f, off)| (pc, (op, f, off)))
             })
             .collect();
-        let conservative = slot.invalidations.get() >= opt::CONSERVATIVE_AFTER;
+        // Recompiling without any speculation on unknown types was tried
+        // and lost the numeric kernels' gains; deopts turn off their kind
+        // of speculation instead (see `opt::analyze`).
+        let conservative = false;
         let plan = opt::analyze(&src, &failed, inline, &math, conservative)?;
         // Forced (threshold 0, for conformance runs): everything that
         // unboxes anything, profitable or not.
