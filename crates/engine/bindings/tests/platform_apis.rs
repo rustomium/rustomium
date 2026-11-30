@@ -174,7 +174,112 @@ fn subtle_operations() {
             "error SyntaxError",
             "hkdf 3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865",
             "unwrap true",
+            "error InvalidAccessError",
+        ]
+    );
+}
+
+#[test]
+fn asymmetric_operations() {
+    let out = run(
+        "https://example.test/",
+        &format!(
+            "{HEX}
+            (async () => {{
+              const s = crypto.subtle;
+              const ec = await s.generateKey({{ name: 'ECDSA', namedCurve: 'P-384' }}, false, ['sign', 'verify']);
+              log('ecdsa', ec.privateKey.type, ec.privateKey.extractable, ec.privateKey.usages.join(','),
+                  ec.publicKey.type, ec.publicKey.extractable, ec.publicKey.usages.join(','), ec.publicKey.algorithm.namedCurve);
+              const sig = await s.sign({{ name: 'ECDSA', hash: 'SHA-256' }}, ec.privateKey, enc('m'));
+              log('sig', sig.byteLength, await s.verify({{ name: 'ECDSA', hash: 'SHA-256' }}, ec.publicKey, sig, enc('m')),
+                  await s.verify({{ name: 'ECDSA', hash: 'SHA-256' }}, ec.publicKey, sig, enc('n')));
+              await s.sign({{ name: 'ECDSA', hash: 'SHA-256' }}, ec.publicKey, enc('m')).catch(err);
+              await s.exportKey('pkcs8', ec.privateKey).catch(err);
+              const jwk = await s.exportKey('jwk', ec.publicKey);
+              log('jwk', jwk.kty, jwk.crv, jwk.x.length, jwk.y.length, 'd' in jwk, jwk.ext, jwk.key_ops.join(','));
+              const raw = await s.exportKey('raw', ec.publicKey);
+              log('raw', raw.byteLength, new Uint8Array(raw)[0]);
+              await s.importKey('raw', raw, {{ name: 'ECDSA', namedCurve: 'P-256' }}, true, ['verify']).catch(err);
+              await s.importKey('raw', raw, {{ name: 'ECDSA', namedCurve: 'P-384' }}, true, ['sign']).catch(err);
+              await s.generateKey({{ name: 'ECDSA', namedCurve: 'P-512' }}, true, ['sign']).catch(err);
+
+              const rsa = await s.generateKey({{ name: 'RSA-OAEP', modulusLength: 1024, publicExponent: new Uint8Array([1, 0, 1]),
+                hash: 'SHA-256' }}, true, ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey']);
+              const a = rsa.publicKey.algorithm;
+              log('rsa', a.name, a.modulusLength, Array.from(a.publicExponent).join('.'), a.hash.name,
+                  rsa.publicKey.usages.join(','), rsa.privateKey.usages.join(','));
+              const aes = await s.generateKey({{ name: 'AES-GCM', length: 128 }}, true, ['encrypt']);
+              const wrapped = await s.wrapKey('raw', aes, rsa.publicKey, {{ name: 'RSA-OAEP', label: enc('l') }});
+              const back = await s.unwrapKey('raw', wrapped, rsa.privateKey, {{ name: 'RSA-OAEP', label: enc('l') }}, 'AES-GCM', true, ['encrypt']);
+              log('wrap', wrapped.byteLength, hex(await s.exportKey('raw', back)) === hex(await s.exportKey('raw', aes)));
+              await s.decrypt({{ name: 'RSA-OAEP' }}, rsa.privateKey, wrapped).catch(err);
+              const pkcs8 = await s.exportKey('pkcs8', rsa.privateKey);
+              const pss = await s.importKey('pkcs8', pkcs8, {{ name: 'RSA-PSS', hash: 'SHA-1' }}, false, ['sign']);
+              const pjwk = await s.exportKey('jwk', rsa.privateKey);
+              log('rsa jwk', pjwk.kty, pjwk.alg, ['n', 'e', 'd', 'p', 'q', 'dp', 'dq', 'qi'].every((k) => typeof pjwk[k] === 'string'));
+              const pub = await s.importKey('jwk', {{ kty: 'RSA', n: pjwk.n, e: pjwk.e }}, {{ name: 'RSA-PSS', hash: 'SHA-1' }}, true, ['verify']);
+              const psig = await s.sign({{ name: 'RSA-PSS', saltLength: 20 }}, pss, enc('x'));
+              log('pss', psig.byteLength, await s.verify({{ name: 'RSA-PSS', saltLength: 20 }}, pub, psig, enc('x')),
+                  await s.verify({{ name: 'RSA-PSS', saltLength: 0 }}, pub, psig, enc('x')));
+              await s.importKey('jwk', {{ kty: 'RSA', n: pjwk.n, e: pjwk.e }}, {{ name: 'RSA-PSS', hash: 'SHA-1' }}, true, ['sign']).catch(err);
+              await s.importKey('jwk', pjwk, {{ name: 'RSA-OAEP', hash: 'SHA-1' }}, true, ['decrypt']).catch(err);
+
+              const alice = await s.generateKey({{ name: 'ECDH', namedCurve: 'P-256' }}, true, ['deriveKey', 'deriveBits']);
+              const bob = await s.generateKey({{ name: 'ECDH', namedCurve: 'P-256' }}, true, ['deriveBits']);
+              const ab = await s.deriveBits({{ name: 'ECDH', public: bob.publicKey }}, alice.privateKey, null);
+              const ba = await s.deriveBits({{ name: 'ECDH', public: alice.publicKey }}, bob.privateKey, 256);
+              log('ecdh', ab.byteLength, hex(ab) === hex(ba));
+              const dk = await s.deriveKey({{ name: 'ECDH', public: bob.publicKey }}, alice.privateKey, {{ name: 'AES-CBC', length: 128 }}, true, ['encrypt']);
+              log('derived', dk.algorithm.name, hex(await s.exportKey('raw', dk)) === hex(ab).slice(0, 32));
+              const b12 = await s.deriveBits({{ name: 'ECDH', public: bob.publicKey }}, alice.privateKey, 12);
+              log('bits', b12.byteLength, new Uint8Array(b12)[1] & 15);
+              await s.deriveBits({{ name: 'ECDH', public: bob.publicKey }}, alice.privateKey, 264).catch(err);
+              await s.deriveBits({{ name: 'ECDH', public: bob.privateKey }}, alice.privateKey, 8).catch(err);
+              await s.deriveBits({{ name: 'ECDH', public: ec.publicKey }}, alice.privateKey, 8).catch(err);
+
+              const ed = await s.importKey('jwk', {{ kty: 'OKP', crv: 'Ed25519',
+                d: 'nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A', x: '11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo' }},
+                'Ed25519', true, ['sign']);
+              log('ed25519', hex(await s.sign('Ed25519', ed, new Uint8Array(0))).slice(0, 16), (await s.exportKey('jwk', ed)).alg);
+              const xa = await s.generateKey('X25519', false, ['deriveBits']);
+              const xb = await s.generateKey('X25519', false, ['deriveBits']);
+              const x1 = await s.deriveBits({{ name: 'X25519', public: xb.publicKey }}, xa.privateKey);
+              const x2 = await s.deriveBits({{ name: 'X25519', public: xa.publicKey }}, xb.privateKey);
+              log('x25519', x1.byteLength, hex(x1) === hex(x2));
+              const zero = await s.importKey('raw', new Uint8Array(32), 'X25519', false, []);
+              await s.deriveBits({{ name: 'X25519', public: zero }}, xa.privateKey).catch(err);
+            }})().catch((e) => log('FAILED', e && e.name, e && e.message));
+            "
+        ),
+    );
+    assert_eq!(
+        out,
+        [
+            "ecdsa private false sign public true verify P-384",
+            "sig 96 true false",
+            "error InvalidAccessError",
+            "error InvalidAccessError",
+            "jwk EC P-384 64 64 false true verify",
+            "raw 97 4",
+            "error DataError",
+            "error SyntaxError",
             "error NotSupportedError",
+            "rsa RSA-OAEP 1024 1.0.1 SHA-256 encrypt,wrapKey decrypt,unwrapKey",
+            "wrap 128 true",
+            "error OperationError",
+            "rsa jwk RSA RSA-OAEP-256 true",
+            "pss 128 true false",
+            "error SyntaxError",
+            "error DataError",
+            "ecdh 32 true",
+            "derived AES-CBC true",
+            "bits 2 0",
+            "error OperationError",
+            "error InvalidAccessError",
+            "error InvalidAccessError",
+            "ed25519 e5564300c360ac72 Ed25519",
+            "x25519 32 true",
+            "error OperationError",
         ]
     );
 }

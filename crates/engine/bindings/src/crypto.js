@@ -1,7 +1,8 @@
 // Web Crypto (see crypto.rs): `crypto`, `Crypto`, `SubtleCrypto` and
 // `CryptoKey`. Byte-level operations are native (`N`); this file does the
-// WebIDL conversions, algorithm normalization, key formats (raw, jwk) and
-// usage checks, and returns promises. `SubtleCrypto`, `CryptoKey` and
+// WebIDL conversions, algorithm normalization, the JWK format and usage
+// checks, and returns promises. Asymmetric keys are stored as PKCS #8
+// (private) or SPKI (public) DER, which the natives decode and validate. `SubtleCrypto`, `CryptoKey` and
 // `crypto.subtle` are removed again by the embedder in insecure contexts.
 (function (N) {
   'use strict';
@@ -164,6 +165,9 @@
   const USAGES = ['encrypt', 'decrypt', 'sign', 'verify', 'deriveKey', 'deriveBits', 'wrapKey', 'unwrapKey',
     'encapsulateKey', 'encapsulateBits', 'decapsulateKey', 'decapsulateBits'];
 
+  // The internal slots: `algorithm` is a plain record (`hash` a name,
+  // `publicExponent` an ArrayBuffer); `data` the key bytes (raw secret,
+  // PKCS #8 private key or SPKI public key).
   class CryptoKey {
     constructor(token, type, extractable, algorithm, usages, data) {
       if (token !== TOKEN) illegal();
@@ -176,6 +180,7 @@
       if (!s.alg) {
         const a = Object.assign({}, s.algorithm);
         if (a.hash) a.hash = { name: a.hash };
+        if (a.publicExponent) a.publicExponent = new Uint8Array(a.publicExponent.slice(0));
         s.alg = a;
       }
       return s.alg;
@@ -202,25 +207,40 @@
 
   const HASHES = ['SHA-1', 'SHA-256', 'SHA-384', 'SHA-512'];
   const AES = ['AES-GCM', 'AES-CBC', 'AES-CTR'];
+  const RSA = ['RSASSA-PKCS1-v1_5', 'RSA-PSS', 'RSA-OAEP'];
+  const ASYM = RSA.concat(['ECDSA', 'ECDH', 'Ed25519', 'X25519']);
+  const SIGNERS = ['RSASSA-PKCS1-v1_5', 'RSA-PSS', 'ECDSA', 'Ed25519'];
+  const CURVES = ['P-256', 'P-384', 'P-521'];
   const OPS = {
     digest: HASHES,
-    importKey: ['HMAC', 'PBKDF2', 'HKDF', 'AES-KW'].concat(AES),
-    generateKey: ['HMAC', 'AES-KW'].concat(AES),
+    importKey: ['HMAC', 'PBKDF2', 'HKDF', 'AES-KW'].concat(AES, ASYM),
+    generateKey: ['HMAC', 'AES-KW'].concat(AES, ASYM),
     wrapKey: ['AES-KW'],
     unwrapKey: ['AES-KW'],
-    sign: ['HMAC'],
-    verify: ['HMAC'],
-    encrypt: AES,
-    decrypt: AES,
-    deriveBits: ['PBKDF2', 'HKDF'],
-    getKeyLength: ['HMAC', 'AES-KW'].concat(AES),
+    sign: ['HMAC'].concat(SIGNERS),
+    verify: ['HMAC'].concat(SIGNERS),
+    encrypt: AES.concat(['RSA-OAEP']),
+    decrypt: AES.concat(['RSA-OAEP']),
+    deriveBits: ['PBKDF2', 'HKDF', 'ECDH', 'X25519'],
+    getKeyLength: ['HMAC', 'AES-KW', 'PBKDF2', 'HKDF'].concat(AES),
   };
-  // Every algorithm name Web Crypto defines (others are a TypeError-free
-  // NotSupportedError too, but this keeps messages useful).
+  const ALL = HASHES.concat(['HMAC', 'PBKDF2', 'HKDF', 'AES-KW'], AES, ASYM);
+  // The registered spelling of an algorithm name (matched case-insensitively).
   const canonical = (name) => {
     const upper = String(name).toUpperCase();
-    const all = HASHES.concat(['HMAC', 'PBKDF2', 'HKDF', 'AES-KW'], AES);
-    return all.find((n) => n === upper);
+    return ALL.find((n) => n.toUpperCase() === upper);
+  };
+  // The native key family of an asymmetric algorithm.
+  const family = (name) => (RSA.includes(name) ? 'RSA' : name);
+  // [private usages, public usages] of the asymmetric algorithms.
+  const KEY_USAGES = {
+    'RSASSA-PKCS1-v1_5': [['sign'], ['verify']],
+    'RSA-PSS': [['sign'], ['verify']],
+    ECDSA: [['sign'], ['verify']],
+    Ed25519: [['sign'], ['verify']],
+    'RSA-OAEP': [['decrypt', 'unwrapKey'], ['encrypt', 'wrapKey']],
+    ECDH: [['deriveKey', 'deriveBits'], []],
+    X25519: [['deriveKey', 'deriveBits'], []],
   };
 
   const dict = (alg) => {
@@ -249,6 +269,26 @@
       throw new TypeError("The algorithm's '" + name + "' member is out of range");
     }
     return n;
+  };
+  const stringMember = (o, name) => {
+    const v = o[name];
+    if (v === undefined) throw new TypeError("The algorithm's '" + name + "' member is required");
+    return String(v);
+  };
+  // `BigInteger` (a Uint8Array), copied.
+  const bigIntegerMember = (o, name) => {
+    const v = o[name];
+    if (v === undefined) throw new TypeError("The algorithm's '" + name + "' member is required");
+    if (!ArrayBuffer.isView(v) || taTag.call(v) !== 'Uint8Array') {
+      throw new TypeError("The algorithm's '" + name + "' member must be a Uint8Array");
+    }
+    return bytes(v);
+  };
+  const keyMember = (o, name) => {
+    const v = o[name];
+    if (v === undefined) throw new TypeError("The algorithm's '" + name + "' member is required");
+    keySlot(v, "The algorithm's '" + name + "' member");
+    return v;
   };
 
   // https://w3c.github.io/webcrypto/#algorithm-normalization-normalize-an-algorithm
@@ -280,8 +320,8 @@
           out.length = intMember(d, 'length', true, 0xffff);
         } else if (op === 'encrypt' || op === 'decrypt') {
           if (name === 'AES-GCM') {
-            out.iv = bufferMember(d, 'iv', true);
             out.additionalData = bufferMember(d, 'additionalData', false);
+            out.iv = bufferMember(d, 'iv', true);
             const t = intMember(d, 'tagLength', false, 255);
             out.tagLength = t === undefined ? 128 : t;
           } else if (name === 'AES-CBC') {
@@ -294,17 +334,46 @@
         break;
       case 'PBKDF2':
         if (op === 'deriveBits') {
-          out.salt = bufferMember(d, 'salt', true);
-          out.iterations = intMember(d, 'iterations', true, 0xffffffff);
           out.hash = hash();
+          out.iterations = intMember(d, 'iterations', true, 0xffffffff);
+          out.salt = bufferMember(d, 'salt', true);
         }
         break;
       case 'HKDF':
         if (op === 'deriveBits') {
           out.hash = hash();
-          out.salt = bufferMember(d, 'salt', true);
           out.info = bufferMember(d, 'info', true);
+          out.salt = bufferMember(d, 'salt', true);
         }
+        break;
+      case 'RSASSA-PKCS1-v1_5':
+      case 'RSA-PSS':
+      case 'RSA-OAEP':
+        if (op === 'generateKey') {
+          // RsaKeyGenParams members first, then RsaHashedKeyGenParams'.
+          out.modulusLength = intMember(d, 'modulusLength', true, 0xffffffff);
+          out.publicExponent = bigIntegerMember(d, 'publicExponent');
+          out.hash = hash();
+        } else if (op === 'importKey') {
+          out.hash = hash();
+        } else if (name === 'RSA-PSS' && (op === 'sign' || op === 'verify')) {
+          out.saltLength = intMember(d, 'saltLength', true, 0xffffffff);
+        } else if (name === 'RSA-OAEP' && (op === 'encrypt' || op === 'decrypt')) {
+          out.label = bufferMember(d, 'label', false);
+        }
+        break;
+      case 'ECDSA':
+      case 'ECDH':
+        if (op === 'generateKey' || op === 'importKey') {
+          out.namedCurve = stringMember(d, 'namedCurve');
+        } else if (name === 'ECDSA' && (op === 'sign' || op === 'verify')) {
+          out.hash = hash();
+        } else if (name === 'ECDH' && op === 'deriveBits') {
+          out.public = keyMember(d, 'public');
+        }
+        break;
+      case 'X25519':
+        if (op === 'deriveBits') out.public = keyMember(d, 'public');
         break;
       default:
         break;
@@ -315,11 +384,18 @@
   const blockBits = (hash) => (hash === 'SHA-384' || hash === 'SHA-512' ? 1024 : 512);
   const hashJwk = { 'SHA-1': 'HS1', 'SHA-256': 'HS256', 'SHA-384': 'HS384', 'SHA-512': 'HS512' };
   const aesJwk = (name, bits) => 'A' + bits + { 'AES-GCM': 'GCM', 'AES-CBC': 'CBC', 'AES-CTR': 'CTR', 'AES-KW': 'KW' }[name];
+  const rsaJwk = (name, hash) => {
+    const bits = hash.slice(4);
+    if (name === 'RSA-OAEP') return hash === 'SHA-1' ? 'RSA-OAEP' : 'RSA-OAEP-' + bits;
+    return (name === 'RSA-PSS' ? 'PS' : 'RS') + bits;
+  };
+  const EC_JWK_ALG = { ES256: 'P-256', ES384: 'P-384', ES512: 'P-521' };
 
   function allowedUsages(name) {
     if (name === 'HMAC') return ['sign', 'verify'];
     if (name === 'PBKDF2' || name === 'HKDF') return ['deriveKey', 'deriveBits'];
     if (name === 'AES-KW') return ['wrapKey', 'unwrapKey'];
+    if (KEY_USAGES[name]) return KEY_USAGES[name][0].concat(KEY_USAGES[name][1]);
     return ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey'];
   }
 
@@ -339,6 +415,12 @@
     }
     return USAGES.filter((u) => list.includes(u));
   }
+
+  const onlyUsages = (usages, allowed, what) => {
+    for (const u of usages) {
+      if (!allowed.includes(u)) throw fail('SyntaxError', "Cannot create " + what + " with the '" + u + "' usage");
+    }
+  };
 
   const newKey = (extractable, algorithm, usages, data) =>
     new CryptoKey(TOKEN, 'secret', !!extractable, algorithm, usages, data);
@@ -370,11 +452,25 @@
     }
   }
 
+  // The JWK checks shared by every key type: `use`, `key_ops`, `ext`.
+  function checkJwkCommon(jwk, extractable, usages, use) {
+    if (usages.length && jwk.use !== undefined && jwk.use !== use) {
+      throw fail('DataError', "The JWK 'use' member does not allow these usages");
+    }
+    if (jwk.key_ops !== undefined) {
+      const ops = Array.from(jwk.key_ops, String);
+      if (new Set(ops).size !== ops.length) throw fail('DataError', "The JWK 'key_ops' member has duplicates");
+      if (usages.some((u) => !ops.includes(u))) throw fail('DataError', "The JWK 'key_ops' member does not allow these usages");
+    }
+    if (jwk.ext === false && extractable) throw fail('DataError', 'The JWK is not extractable');
+  }
+
   function importJwk(alg, jwk, extractable, usages) {
     if (jwk === null || typeof jwk !== 'object') throw new TypeError('The key data must be a JsonWebKey');
     if (alg.name === 'PBKDF2' || alg.name === 'HKDF') {
       throw fail('NotSupportedError', alg.name + ' keys can only be imported in the raw format');
     }
+    if (KEY_USAGES[alg.name]) return importAsym('jwk', alg, jwk, extractable, usages);
     if (jwk.kty !== 'oct') throw fail('DataError', "The JWK 'kty' member must be 'oct'");
     if (jwk.k === undefined) throw fail('DataError', "The JWK 'k' member is missing");
     const data = fromB64url(jwk.k);
@@ -389,28 +485,115 @@
         throw fail('DataError', "The JWK 'alg' member does not match the algorithm");
       }
     }
-    if (usages.length && jwk.use !== undefined && jwk.use !== (alg.name === 'HMAC' ? 'sig' : 'enc')) {
-      throw fail('DataError', "The JWK 'use' member does not allow these usages");
-    }
-    if (jwk.key_ops !== undefined) {
-      const ops = Array.from(jwk.key_ops, String);
-      if (new Set(ops).size !== ops.length) throw fail('DataError', "The JWK 'key_ops' member has duplicates");
-      if (usages.some((u) => !ops.includes(u))) throw fail('DataError', "The JWK 'key_ops' member does not allow these usages");
-    }
-    if (jwk.ext === false && extractable) throw fail('DataError', 'The JWK is not extractable');
+    checkJwkCommon(jwk, extractable, usages, alg.name === 'HMAC' ? 'sig' : 'enc');
     return importRaw(alg, data, extractable, usages);
+  }
+
+  // The JWK members of each key family, in the order the natives use.
+  const JWK_MEMBERS = {
+    RSA: ['n', 'e', 'd', 'p', 'q', 'dp', 'dq', 'qi'],
+    EC: ['x', 'y', 'd'],
+    OKP: ['x', 'd'],
+  };
+  const ktyOf = (name) => (RSA.includes(name) ? 'RSA' : name === 'ECDSA' || name === 'ECDH' ? 'EC' : 'OKP');
+
+  // The public algorithm record of an asymmetric key.
+  function asymAlgorithm(alg, type, der) {
+    if (RSA.includes(alg.name)) {
+      const [bits, e] = check(N.rsaInfo(type, der));
+      return { name: alg.name, modulusLength: bits, publicExponent: e, hash: alg.hash };
+    }
+    if (alg.namedCurve !== undefined) return { name: alg.name, namedCurve: alg.namedCurve };
+    return { name: alg.name };
+  }
+
+  // importKey for RSA, EC and OKP keys.
+  function importAsym(format, alg, keyData, extractable, usages) {
+    const [privateUsages, publicUsages] = KEY_USAGES[alg.name];
+    const kty = ktyOf(alg.name);
+    if (kty === 'EC' && !CURVES.includes(alg.namedCurve)) {
+      throw fail('NotSupportedError', "The named curve '" + alg.namedCurve + "' is not supported");
+    }
+    let r;
+    if (format === 'jwk') {
+      const isPrivate = keyData.d !== undefined;
+      onlyUsages(usages, isPrivate ? privateUsages : publicUsages, isPrivate ? 'a private key' : 'a public key');
+      if (keyData.kty !== kty) throw fail('DataError', "The JWK 'kty' member must be '" + kty + "'");
+      if (kty === 'EC' && keyData.crv !== alg.namedCurve) throw fail('DataError', "The JWK 'crv' member does not match the named curve");
+      if (kty === 'OKP' && keyData.crv !== alg.name) throw fail('DataError', "The JWK 'crv' member must be '" + alg.name + "'");
+      const use = alg.name === 'RSA-OAEP' || alg.name === 'ECDH' || alg.name === 'X25519' ? 'enc' : 'sig';
+      checkJwkCommon(keyData, extractable, usages, use);
+      if (keyData.alg !== undefined) {
+        const a = String(keyData.alg);
+        if (kty === 'RSA' && a !== rsaJwk(alg.name, alg.hash)) {
+          throw fail('DataError', "The JWK 'alg' member does not match the algorithm");
+        }
+        if (alg.name === 'ECDSA' && EC_JWK_ALG[a] !== undefined && EC_JWK_ALG[a] !== alg.namedCurve) {
+          throw fail('DataError', "The JWK 'alg' member does not match the named curve");
+        }
+        if (alg.name === 'Ed25519' && a !== 'Ed25519' && a !== 'EdDSA') {
+          throw fail('DataError', "The JWK 'alg' member must be 'Ed25519' or 'EdDSA'");
+        }
+      }
+      if (kty === 'RSA' && keyData.oth !== undefined) {
+        throw fail('NotSupportedError', 'Multi-prime RSA keys are not supported');
+      }
+      const parts = JWK_MEMBERS[kty].map((m) => (keyData[m] === undefined ? undefined : fromB64url(keyData[m])));
+      r = N.asymImport(family(alg.name), alg.namedCurve, 'jwk', parts);
+    } else {
+      const data = bytes(keyData, 'The key data');
+      if (format === 'pkcs8') {
+        onlyUsages(usages, privateUsages, 'a private key');
+      } else if (format === 'spki' || kty !== 'RSA') {
+        onlyUsages(usages, publicUsages, 'a public key');
+      } else {
+        throw fail('NotSupportedError', "The 'raw' format is not supported for " + alg.name + ' keys');
+      }
+      r = N.asymImport(family(alg.name), alg.namedCurve, format, data);
+    }
+    const [type, der] = check(r);
+    if (type === 'private' && !usages.length) throw fail('SyntaxError', 'The key usages must not be empty');
+    return new CryptoKey(TOKEN, type, !!extractable, asymAlgorithm(alg, type, der), usages, der);
   }
 
   function importKey(format, keyData, algorithm, extractable, keyUsages) {
     format = String(format);
+    if (!['raw', 'jwk', 'spki', 'pkcs8'].includes(format)) throw new TypeError("'" + format + "' is not a valid KeyFormat");
     const alg = normalize(algorithm, 'importKey');
     const usages = usageList(keyUsages, alg.name);
-    if (format === 'raw') return importRaw(alg, bytes(keyData, 'The key data'), extractable, usages);
     if (format === 'jwk') return importJwk(alg, keyData, extractable, usages);
+    if (KEY_USAGES[alg.name]) return importAsym(format, alg, keyData, extractable, usages);
+    if (format === 'raw') return importRaw(alg, bytes(keyData, 'The key data'), extractable, usages);
+    throw fail('NotSupportedError', "The '" + format + "' format is not supported for " + alg.name + ' keys');
+  }
+
+  function exportAsym(format, s) {
+    const name = s.algorithm.name;
+    const kty = ktyOf(name);
+    const fam = family(name);
     if (format === 'spki' || format === 'pkcs8') {
-      throw fail('NotSupportedError', "The '" + format + "' format is not supported for " + alg.name + ' keys');
+      if (s.type !== (format === 'spki' ? 'public' : 'private')) {
+        throw fail('InvalidAccessError', "Only " + (format === 'spki' ? 'public' : 'private') + " keys can be exported as " + format);
+      }
+      return s.data.slice(0);
     }
-    throw new TypeError("'" + format + "' is not a valid KeyFormat");
+    if (format === 'raw') {
+      if (kty === 'RSA') throw fail('NotSupportedError', "The 'raw' format is not supported for " + name + ' keys');
+      if (s.type !== 'public') throw fail('InvalidAccessError', "Only public keys can be exported as raw");
+      return check(N.asymExport(fam, s.algorithm.namedCurve, s.type, s.data, 'raw'));
+    }
+    const parts = check(N.asymExport(fam, s.algorithm.namedCurve, s.type, s.data, 'jwk'));
+    const jwk = { kty };
+    if (kty === 'EC') jwk.crv = s.algorithm.namedCurve;
+    if (kty === 'OKP') jwk.crv = name;
+    JWK_MEMBERS[kty].forEach((m, i) => {
+      if (i < parts.length) jwk[m] = b64url(parts[i]);
+    });
+    if (kty === 'RSA') jwk.alg = rsaJwk(name, s.algorithm.hash);
+    if (name === 'Ed25519') jwk.alg = 'Ed25519';
+    jwk.key_ops = s.usages.slice();
+    jwk.ext = s.extractable;
+    return jwk;
   }
 
   function exportKey(format, key) {
@@ -420,6 +603,7 @@
     const name = s.algorithm.name;
     if (name === 'PBKDF2' || name === 'HKDF') throw fail('NotSupportedError', name + ' keys cannot be exported');
     if (!s.extractable) throw fail('InvalidAccessError', 'The key is not extractable');
+    if (KEY_USAGES[name]) return exportAsym(format, s);
     if (format === 'raw') return s.data.slice(0);
     if (format === 'jwk') {
       const jwk = { kty: 'oct', k: b64url(s.data) };
@@ -431,9 +615,39 @@
     throw fail('NotSupportedError', "The '" + format + "' format is not supported for " + name + ' keys');
   }
 
+  function generateAsym(alg, extractable, usages) {
+    const [privateAllowed, publicAllowed] = KEY_USAGES[alg.name];
+    const fam = family(alg.name);
+    let bits = 0;
+    let exponent;
+    if (fam === 'RSA') {
+      bits = alg.modulusLength;
+      exponent = alg.publicExponent;
+      const e = Array.from(u8(exponent)).reduce((a, b) => a * 256 + b, 0);
+      if (bits < 1024 || bits > 8192 || bits % 8 !== 0) {
+        throw fail('OperationError', 'The RSA modulus length must be a multiple of 8 from 1024 to 8192 bits');
+      }
+      if (e !== 3 && e !== 65537) throw fail('OperationError', 'The RSA public exponent must be 3 or 65537');
+    } else if (alg.namedCurve !== undefined && !CURVES.includes(alg.namedCurve)) {
+      throw fail('NotSupportedError', "The named curve '" + alg.namedCurve + "' is not supported");
+    }
+    const privateUsages = usages.filter((u) => privateAllowed.includes(u));
+    const publicUsages = usages.filter((u) => publicAllowed.includes(u));
+    if (!privateUsages.length) throw fail('SyntaxError', 'The private key usages must not be empty');
+    const [privateDer, publicDer] = check(N.asymGenerate(fam, alg.namedCurve, bits, exponent));
+    const algorithm = fam === 'RSA'
+      ? { name: alg.name, modulusLength: bits, publicExponent: exponent, hash: alg.hash }
+      : asymAlgorithm(alg, 'public', publicDer);
+    return {
+      publicKey: new CryptoKey(TOKEN, 'public', true, algorithm, publicUsages, publicDer),
+      privateKey: new CryptoKey(TOKEN, 'private', !!extractable, algorithm, privateUsages, privateDer),
+    };
+  }
+
   function generateKey(algorithm, extractable, keyUsages) {
     const alg = normalize(algorithm, 'generateKey');
     const usages = usageList(keyUsages, alg.name);
+    if (KEY_USAGES[alg.name]) return generateAsym(alg, extractable, usages);
     let bits;
     if (alg.name === 'HMAC') {
       bits = alg.length === undefined ? blockBits(alg.hash) : alg.length;
@@ -457,7 +671,15 @@
     return s;
   }
 
+  const needType = (s, type) => {
+    if (s.type !== type) throw fail('InvalidAccessError', 'The operation needs a ' + type + ' key');
+  };
+
   function cipher(encrypt, alg, s, data) {
+    if (alg.name === 'RSA-OAEP') {
+      needType(s, encrypt ? 'public' : 'private');
+      return check(N.rsaOaep(encrypt, s.algorithm.hash, s.data, data, alg.label));
+    }
     if (alg.name === 'AES-KW') return check(N.aes('AES-KW', encrypt, s.data, undefined, data, undefined, 0));
     if (alg.name === 'AES-GCM') {
       if (![32, 64, 96, 104, 112, 120, 128].includes(alg.tagLength)) throw fail('OperationError', 'Invalid AES-GCM tag length');
@@ -472,7 +694,45 @@
     return check(N.aes('AES-CTR', encrypt, s.data, alg.counter, data, undefined, alg.length));
   }
 
+  // The hash and RSA-PSS salt length of a signature operation.
+  const sigParams = (alg, s) => [
+    RSA.includes(alg.name) ? s.algorithm.hash : alg.hash,
+    alg.name === 'RSA-PSS' ? alg.saltLength : -1,
+  ];
+
+  function sign(alg, s, data) {
+    if (alg.name === 'HMAC') return check(N.hmac(s.algorithm.hash, s.data, data));
+    needType(s, 'private');
+    const [hash, salt] = sigParams(alg, s);
+    return check(N.asymSign(family(alg.name), s.algorithm.namedCurve, hash, salt, s.data, data));
+  }
+
+  function verify(alg, s, sig, data) {
+    if (alg.name === 'HMAC') return N.hmacVerify(s.algorithm.hash, s.data, data, sig);
+    needType(s, 'public');
+    const [hash, salt] = sigParams(alg, s);
+    const r = N.asymVerify(family(alg.name), s.algorithm.namedCurve, hash, salt, s.data, sig, data);
+    return typeof r === 'boolean' ? r : check(r);
+  }
+
   function deriveBits(alg, s, length) {
+    if (alg.name === 'ECDH' || alg.name === 'X25519') {
+      needType(s, 'private');
+      const p = keySlot(alg.public);
+      if (p.type !== 'public') throw fail('InvalidAccessError', "The 'public' member must be a public key");
+      if (p.algorithm.name !== s.algorithm.name) {
+        throw fail('InvalidAccessError', "The 'public' key is not an " + s.algorithm.name + ' key');
+      }
+      if (p.algorithm.namedCurve !== s.algorithm.namedCurve) {
+        throw fail('InvalidAccessError', "The 'public' key is on a different curve");
+      }
+      const secret = check(N.asymDerive(alg.name, s.algorithm.namedCurve, s.data, p.data));
+      if (length === null) return secret;
+      if (length > secret.byteLength * 8) throw fail('OperationError', 'The length is too large');
+      const out = new Uint8Array(secret.slice(0, Math.ceil(length / 8)));
+      if (length % 8) out[out.length - 1] &= 0xff << (8 - (length % 8));
+      return out.buffer;
+    }
     if (length === null || length === undefined) {
       throw fail('OperationError', 'The length must be given');
     }
@@ -486,12 +746,14 @@
     return check(N.hkdf(alg.hash, s.data, alg.salt, alg.info, length));
   }
 
+  // https://w3c.github.io/webcrypto/#dfn-get-key-length (null for KDFs)
   function keyLength(alg) {
     if (alg.name === 'HMAC') {
       if (alg.length === undefined) return blockBits(alg.hash);
       if (alg.length === 0) throw new TypeError('The HMAC key length must not be 0');
       return alg.length;
     }
+    if (alg.name === 'HKDF' || alg.name === 'PBKDF2') return null;
     if (alg.length !== 128 && alg.length !== 192 && alg.length !== 256) {
       throw fail('OperationError', 'AES keys are 128, 192 or 256 bits');
     }
@@ -548,8 +810,7 @@
         args(a, 3, 'sign');
         const alg = normalize(algorithm, 'sign');
         const d = bytes(data);
-        const s = useKey(key, alg, 'sign');
-        return check(N.hmac(s.algorithm.hash, s.data, d));
+        return sign(alg, useKey(key, alg, 'sign'), d);
       });
     }
     verify(algorithm, key, signature, data) {
@@ -559,8 +820,7 @@
         const alg = normalize(algorithm, 'verify');
         const sig = bytes(signature);
         const d = bytes(data);
-        const s = useKey(key, alg, 'verify');
-        return N.hmacVerify(s.algorithm.hash, s.data, d, sig);
+        return verify(alg, useKey(key, alg, 'verify'), sig, d);
       });
     }
     encrypt(algorithm, key, data) {

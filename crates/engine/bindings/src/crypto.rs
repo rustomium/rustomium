@@ -8,7 +8,9 @@
 //! used by rustls: SHA, HMAC, PBKDF2, HKDF and the OS CSPRNG) and the
 //! RustCrypto `aes` block cipher, on which the CBC, CTR and GCM modes are
 //! built here (`ring`'s AES-GCM lacks 192-bit keys, other IV lengths and
-//! short tags, which Web Crypto requires); GHASH is branch-free.
+//! short tags, which Web Crypto requires); GHASH is branch-free. The
+//! asymmetric algorithms are in [`asym`] (RustCrypto `rsa`, `p256`/`p384`/
+//! `p521`, `ed25519-dalek`, `x25519-dalek`).
 //!
 //! Supported (W3C Web Cryptography API):
 //!
@@ -17,7 +19,13 @@
 //! | SHA-1, SHA-256, SHA-384, SHA-512 | `digest` |
 //! | HMAC | `sign`, `verify`, `generateKey`, `importKey`/`exportKey` (raw, jwk) |
 //! | AES-GCM, AES-CBC, AES-CTR (128/192/256-bit keys) | `encrypt`, `decrypt`, `wrapKey`, `unwrapKey`, keys (raw, jwk) |
+//! | AES-KW | `wrapKey`, `unwrapKey`, keys (raw, jwk) |
 //! | PBKDF2, HKDF | `deriveBits`, `deriveKey`, `importKey` (raw) |
+//! | RSASSA-PKCS1-v1_5, RSA-PSS | `sign`, `verify`, `generateKey`, keys (spki, pkcs8, jwk) |
+//! | RSA-OAEP | `encrypt`, `decrypt`, `wrapKey`, `unwrapKey`, `generateKey`, keys (spki, pkcs8, jwk) |
+//! | ECDSA (P-256, P-384, P-521) | `sign`, `verify`, `generateKey`, keys (raw, spki, pkcs8, jwk) |
+//! | ECDH (P-256, P-384, P-521), X25519 | `deriveBits`, `deriveKey`, `generateKey`, keys (raw, spki, pkcs8, jwk) |
+//! | Ed25519 | `sign`, `verify`, `generateKey`, keys (raw, spki, pkcs8, jwk) |
 //!
 //! `crypto.getRandomValues` and `crypto.randomUUID` are available in every
 //! context; `crypto.subtle` (and `CryptoKey`) only in secure contexts
@@ -29,6 +37,8 @@ use aes::cipher::{Array, BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
 use oxide_js::vm::object::{ArrayBufferData, ObjectKind};
 use oxide_js::vm::{CallCtx, JsResult, PropertyKey, Value, Vm};
 use ring::rand::SecureRandom;
+
+pub mod asym;
 
 /// The script-facing implementation, in JavaScript.
 pub const CRYPTO_PRELUDE: &str = include_str!("crypto.js");
@@ -115,6 +125,8 @@ pub enum CryptoError {
     Operation(&'static str),
     /// `NotSupportedError`.
     NotSupported(&'static str),
+    /// `DataError` (malformed or inconsistent key data).
+    Data(&'static str),
 }
 
 impl CryptoError {
@@ -122,6 +134,7 @@ impl CryptoError {
         match self {
             CryptoError::Operation(m) => format!("OperationError:{m}"),
             CryptoError::NotSupported(m) => format!("NotSupportedError:{m}"),
+            CryptoError::Data(m) => format!("DataError:{m}"),
         }
     }
 }
@@ -642,6 +655,209 @@ fn n_hkdf(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(result(vm, r))
 }
 
+// ------------------------------------------------------------ asymmetric natives
+
+/// The key family named by the script side: `RSA`, `ECDSA`, `ECDH` (with a
+/// curve), `Ed25519` or `X25519`.
+fn family(vm: &mut Vm, name: &Value, curve: &Value) -> JsResult<CResult<asym::Family>> {
+    let name = string(vm, name)?;
+    Ok(match name.as_str() {
+        "RSA" => Ok(asym::Family::Rsa),
+        "ECDSA" | "ECDH" => {
+            let curve = string(vm, curve)?;
+            asym::Curve::from_name(&curve)
+                .map(|c| asym::Family::Ec(c, name == "ECDH"))
+                .ok_or(CryptoError::NotSupported("unsupported named curve"))
+        }
+        "Ed25519" => Ok(asym::Family::Ed25519),
+        "X25519" => Ok(asym::Family::X25519),
+        _ => Err(CryptoError::NotSupported("unsupported algorithm")),
+    })
+}
+
+fn key_type(vm: &mut Vm, v: &Value) -> JsResult<asym::KeyType> {
+    Ok(if string(vm, v)? == "private" {
+        asym::KeyType::Private
+    } else {
+        asym::KeyType::Public
+    })
+}
+
+fn array(vm: &mut Vm, items: Vec<Value>) -> Value {
+    Value::Object(vm.new_array(items))
+}
+
+fn type_name(t: asym::KeyType) -> Value {
+    Value::str(match t {
+        asym::KeyType::Public => "public",
+        asym::KeyType::Private => "private",
+    })
+}
+
+fn error(e: &CryptoError) -> Value {
+    Value::str(&e.message())
+}
+
+/// `N.asymGenerate(family, curve, modulusLength, publicExponent)` →
+/// `[pkcs8, spki]`.
+fn n_asym_generate(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let fam = family(vm, &c.arg(0), &c.arg(1))?;
+    let bits = uint(vm, &c.arg(2))?;
+    let exponent = bytes(vm, &c.arg(3));
+    Ok(match fam.and_then(|f| asym::generate(f, bits, &exponent)) {
+        Ok((private, public)) => {
+            let a = array_buffer(vm, private);
+            let b = array_buffer(vm, public);
+            array(vm, vec![a, b])
+        }
+        Err(e) => error(&e),
+    })
+}
+
+/// `N.asymImport(family, curve, format, data)` → `[type, der]`; for the
+/// `jwk` format `data` is an array of the decoded members (or undefined).
+fn n_asym_import(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let fam = family(vm, &c.arg(0), &c.arg(1))?;
+    let format = string(vm, &c.arg(2))?;
+    let data = c.arg(3);
+    let r = if format == "jwk" {
+        let mut parts = Vec::new();
+        if let Value::Object(o) = data {
+            let recv = Value::Object(o);
+            for i in 0..8u32 {
+                let v = vm.get(o, &PropertyKey::from(i), &recv)?;
+                parts.push(match v {
+                    Value::Object(_) => Some(bytes(vm, &v)),
+                    _ => None,
+                });
+            }
+        }
+        fam.and_then(|f| asym::import_jwk(f, &parts))
+    } else {
+        let format = match format.as_str() {
+            "raw" => asym::Format::Raw,
+            "spki" => asym::Format::Spki,
+            _ => asym::Format::Pkcs8,
+        };
+        let data = bytes(vm, &data);
+        fam.and_then(|f| asym::import(f, format, &data))
+    };
+    Ok(match r {
+        Ok((t, der)) => {
+            let der = array_buffer(vm, der);
+            array(vm, vec![type_name(t), der])
+        }
+        Err(e) => error(&e),
+    })
+}
+
+/// `N.asymExport(family, curve, type, der, format)`: the `raw` bytes, or
+/// for `jwk` an array of the members.
+fn n_asym_export(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let fam = family(vm, &c.arg(0), &c.arg(1))?;
+    let ty = key_type(vm, &c.arg(2))?;
+    let der = bytes(vm, &c.arg(3));
+    let format = string(vm, &c.arg(4))?;
+    if format == "jwk" {
+        return Ok(match fam.and_then(|f| asym::export_jwk(f, ty, &der)) {
+            Ok(parts) => {
+                let items = parts.into_iter().map(|p| array_buffer(vm, p)).collect();
+                array(vm, items)
+            }
+            Err(e) => error(&e),
+        });
+    }
+    let r = fam.and_then(|f| asym::export_raw(f, &der));
+    Ok(result(vm, r))
+}
+
+/// `N.asymPublic(family, curve, pkcs8)` → the SPKI of the public half.
+fn n_asym_public(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let fam = family(vm, &c.arg(0), &c.arg(1))?;
+    let der = bytes(vm, &c.arg(2));
+    let r = fam.and_then(|f| asym::public_of(f, &der));
+    Ok(result(vm, r))
+}
+
+/// `N.rsaInfo(type, der)` → `[modulusLength, publicExponent]`.
+fn n_rsa_info(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let ty = key_type(vm, &c.arg(0))?;
+    let der = bytes(vm, &c.arg(1));
+    Ok(match asym::rsa_info(ty, &der) {
+        Ok((bits, e)) => {
+            let e = array_buffer(vm, e);
+            array(vm, vec![Value::Number(f64::from(bits)), e])
+        }
+        Err(e) => error(&e),
+    })
+}
+
+/// The hash and RSA padding arguments of sign/verify: `saltLength` is
+/// negative for RSASSA-PKCS1-v1_5.
+fn sig_params(
+    vm: &mut Vm,
+    hash: &Value,
+    salt: &Value,
+) -> JsResult<(Option<Hash>, asym::RsaPadding)> {
+    let hash = hash_arg(vm, hash)?;
+    let salt = vm.to_number(salt)?;
+    let padding = if salt >= 0.0 {
+        asym::RsaPadding::Pss(salt.min(f64::from(u32::MAX)) as usize)
+    } else {
+        asym::RsaPadding::Pkcs1
+    };
+    Ok((hash, padding))
+}
+
+/// `N.asymSign(family, curve, hash, saltLength, pkcs8, data)`.
+fn n_asym_sign(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let fam = family(vm, &c.arg(0), &c.arg(1))?;
+    let (hash, padding) = sig_params(vm, &c.arg(2), &c.arg(3))?;
+    let der = bytes(vm, &c.arg(4));
+    let data = bytes(vm, &c.arg(5));
+    let r = fam.and_then(|f| asym::sign(f, hash.unwrap_or(Hash::Sha256), padding, &der, &data));
+    Ok(result(vm, r))
+}
+
+/// `N.asymVerify(family, curve, hash, saltLength, spki, signature, data)`
+/// → boolean.
+fn n_asym_verify(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let fam = family(vm, &c.arg(0), &c.arg(1))?;
+    let (hash, padding) = sig_params(vm, &c.arg(2), &c.arg(3))?;
+    let der = bytes(vm, &c.arg(4));
+    let sig = bytes(vm, &c.arg(5));
+    let data = bytes(vm, &c.arg(6));
+    let hash = hash.unwrap_or(Hash::Sha256);
+    let r = fam.and_then(|f| asym::verify(f, hash, padding, &der, &sig, &data));
+    Ok(match r {
+        Ok(b) => Value::Bool(b),
+        Err(e) => error(&e),
+    })
+}
+
+/// `N.rsaOaep(encrypt, hash, der, data, label)`.
+fn n_rsa_oaep(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let encrypt = c.arg(0).to_boolean();
+    let hash = hash_arg(vm, &c.arg(1))?;
+    let der = bytes(vm, &c.arg(2));
+    let data = bytes(vm, &c.arg(3));
+    let label = bytes(vm, &c.arg(4));
+    let r = match hash {
+        Some(h) => asym::rsa_oaep(encrypt, h, &der, &data, &label),
+        None => Err(UNSUPPORTED_HASH),
+    };
+    Ok(result(vm, r))
+}
+
+/// `N.asymDerive(family, curve, pkcs8, spki)` → the shared secret.
+fn n_asym_derive(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let fam = family(vm, &c.arg(0), &c.arg(1))?;
+    let private = bytes(vm, &c.arg(2));
+    let public = bytes(vm, &c.arg(3));
+    let r = fam.and_then(|f| asym::derive(f, &private, &public));
+    Ok(result(vm, r))
+}
+
 /// Whether a document at `url` is a secure context on its own
 /// (<https://w3c.github.io/webappsec-secure-contexts/#is-origin-trustworthy>):
 /// `Some(true)` for `https:`, `wss:`, `file:` and loopback hosts,
@@ -748,6 +964,15 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("aes", 7, n_aes),
     ("pbkdf2", 5, n_pbkdf2),
     ("hkdf", 5, n_hkdf),
+    ("asymGenerate", 4, n_asym_generate),
+    ("asymImport", 4, n_asym_import),
+    ("asymExport", 5, n_asym_export),
+    ("asymPublic", 3, n_asym_public),
+    ("rsaInfo", 2, n_rsa_info),
+    ("asymSign", 6, n_asym_sign),
+    ("asymVerify", 7, n_asym_verify),
+    ("rsaOaep", 5, n_rsa_oaep),
+    ("asymDerive", 4, n_asym_derive),
 ];
 
 /// Runs [`CRYPTO_PRELUDE`] in the current realm.
