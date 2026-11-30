@@ -1393,7 +1393,7 @@ impl Gen {
         xs[(self.next() % xs.len() as u64) as usize]
     }
     fn expr(&mut self, depth: u32) -> String {
-        if depth == 0 || self.next() % 3 == 0 {
+        if depth == 0 || self.next().is_multiple_of(3) {
             return match self.next() % 6 {
                 0 => self
                     .pick(&[
@@ -1435,15 +1435,15 @@ impl Gen {
             let v = self.pick(&["a", "b", "c", "s"]);
             let e = self.expr(3);
             body.push_str(&format!("{v} = {e}; "));
-            if self.next() % 3 == 0 {
+            if self.next().is_multiple_of(3) {
                 let e2 = self.expr(2);
                 body.push_str(&format!("arr[i & 7] = {e2}; "));
             }
-            if self.next() % 4 == 0 {
+            if self.next().is_multiple_of(4) {
                 let e2 = self.expr(2);
                 body.push_str(&format!("ta[(i + 1) & 7] = {e2}; "));
             }
-            if self.next() % 5 == 0 {
+            if self.next().is_multiple_of(5) {
                 let e2 = self.expr(1);
                 body.push_str(&format!("if ({e2} > 3) {{ s = s + 1; }} "));
             }
