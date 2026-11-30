@@ -85,6 +85,8 @@ pub(crate) struct Source {
     pub(crate) handlers: Vec<Handler>,
     pub(crate) num_regs: u32,
     pub(crate) consts: Vec<ConstKind>,
+    /// Short string constants (property names), for the optimizing tier.
+    pub(crate) strs: Vec<Option<String>>,
     ics: usize,
     /// Each inline-cache site's head word (see `oxide_js_vm::ic`) when the
     /// code was submitted for compilation.
@@ -119,6 +121,14 @@ impl Source {
                     _ => ConstKind::Other,
                 })
                 .collect(),
+            strs: code
+                .consts
+                .iter()
+                .map(|c| match c {
+                    Constant::String(s) if s.len() <= 24 => Some(s.to_rust_string()),
+                    _ => None,
+                })
+                .collect(),
             ics: code.ics.as_ptr() as usize,
             ic_heads: code.ics.iter().map(|s| s.0[0].get()).collect(),
             feedback: if std::env::var_os("OXJS_JIT_NO_FEEDBACK").is_some() {
@@ -141,7 +151,7 @@ impl Source {
     }
 
     /// The kind of site `i`'s head when the code was submitted.
-    fn ic_kind(&self, i: u32) -> u8 {
+    pub(crate) fn ic_kind(&self, i: u32) -> u8 {
         oxide_js_vm::ic::head_kind(self.ic_head(i))
     }
 
@@ -226,6 +236,7 @@ struct Tx<'a, 'b> {
     sig_fmod: SigRef,
     sig_frame_regs: SigRef,
     sig_depth: SigRef,
+    sig_math: SigRef,
     /// Optimizing mode: the analysis and the lowering state (see the `opt`
     /// module); `None` for the baseline translation.
     opt: Option<opt::OptTx<'a>>,
@@ -508,6 +519,11 @@ pub(crate) fn translate(
     let sig_fmod = b.import_signature(sig(cc, &[types::F64, types::F64], Some(types::F64)));
     let sig_frame_regs = b.import_signature(sig(cc, &[PTR, types::I64], Some(PTR)));
     let sig_depth = b.import_signature(sig(cc, &[PTR], Some(types::I64)));
+    let sig_math = b.import_signature(sig(
+        cc,
+        &[types::I32, types::F64, types::F64],
+        Some(types::F64),
+    ));
     let mut ncalls = 0u32;
     let call_index = code
         .insns
@@ -577,6 +593,7 @@ pub(crate) fn translate(
         sig_fmod,
         sig_frame_regs,
         sig_depth,
+        sig_math,
         opt: None,
     };
     if let Some(plan) = plan {

@@ -607,6 +607,31 @@ impl Vm {
         }
     }
 
+    /// The native function behind the current realm's `<object>.<name>`
+    /// built-in (`object` a global, e.g. `Math`), as an address, and the
+    /// offset of a native function's behaviour within its
+    /// [`NativeData`](crate::object::NativeData): compiled code guards a
+    /// callee by it to run the built-in inline. Reads own data properties
+    /// only (no getters run).
+    pub fn jit_builtin(&self, object: &str, name: &str) -> Option<(usize, usize)> {
+        use crate::object::{NativeData, ObjectKind};
+        let realm = self.realms.get(self.realm as usize)?;
+        let get = |o: crate::value::ObjRef, k: &str| {
+            self.ordinary_get_own(o, &crate::value::PropertyKey::from(k))?
+                .value
+        };
+        let Value::Object(holder) = get(realm.global, object)? else {
+            return None;
+        };
+        let Value::Object(f) = get(holder, name)? else {
+            return None;
+        };
+        match &self.obj(f).kind {
+            ObjectKind::Native(n) => Some((n.f as usize, std::mem::offset_of!(NativeData, f))),
+            _ => None,
+        }
+    }
+
     /// Register 0 of frame `index` (counted from the bottom of the frame
     /// stack), for compiled code writing a frame back after a helper pushed
     /// frames above it; valid like [`Vm::jit_frame`]'s pointers.

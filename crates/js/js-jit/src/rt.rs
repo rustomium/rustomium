@@ -145,6 +145,8 @@ pub(crate) struct Helpers {
     pub(crate) frame_regs: i64,
     /// [`h_depth`]: `(ctx) -> frames`.
     pub(crate) depth: i64,
+    /// [`h_math`]: `(op, x, y) -> f64`.
+    pub(crate) math: i64,
 }
 
 impl Helpers {
@@ -180,6 +182,7 @@ impl Helpers {
             fmod: h_fmod as *const () as i64,
             frame_regs: h_frame_regs as *const () as i64,
             depth: h_depth as *const () as i64,
+            math: h_math as *const () as i64,
         }
     }
 }
@@ -830,6 +833,12 @@ extern "C" fn h_depth(ctx: *mut Ctx) -> u64 {
     // SAFETY: as for `h_frame_regs`; the VM is only read.
     let vm = unsafe { &*(*ctx).vm };
     vm.jit_depth() as u64
+}
+
+/// A `Math` function optimized code calls (`op`: see `opt::MathOp`),
+/// computed exactly like the built-in.
+extern "C" fn h_math(op: u32, x: f64, y: f64) -> f64 {
+    crate::opt::MathOp::from_u32(op).map_or(f64::NAN, |m| m.eval(x, y))
 }
 
 /// ToInt32 of a double (the cases optimized code does not convert inline).

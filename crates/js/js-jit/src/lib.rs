@@ -415,7 +415,7 @@ impl Jit {
             let mut inner = self.inner.borrow_mut();
             inner
                 .as_mut()
-                .and_then(|i| i.compile_opt(slot, &code))
+                .and_then(|i| i.compile_opt(slot, &code, vm))
                 .is_some()
         });
         if !ok {
@@ -613,7 +613,7 @@ impl Inner {
 
     /// Compiles the optimized code of `slot`'s function from `code` (its
     /// code block) and installs it in the slot.
-    fn compile_opt(&mut self, slot: &rt::OptSlot, code: &CodeBlock) -> Option<()> {
+    fn compile_opt(&mut self, slot: &rt::OptSlot, code: &CodeBlock, vm: &Vm) -> Option<()> {
         let i = slot.func as usize;
         if !opt::eligible(code) || self.funcs.get(i).is_none_or(|p| p.is_null()) {
             return None;
@@ -621,7 +621,14 @@ impl Inner {
         let src = codegen::Source::new(code);
         let failed = slot.failed.borrow().clone();
         let inline = self.layout.as_deref().is_some_and(|o| o.ic.is_some());
-        let plan = opt::analyze(&src, &failed, inline)?;
+        let math: Vec<(usize, opt::MathCall)> = opt::math_candidates(&src)
+            .into_iter()
+            .filter_map(|(pc, op)| {
+                vm.jit_builtin("Math", op.name())
+                    .map(|(f, off)| (pc, (op, f, off)))
+            })
+            .collect();
+        let plan = opt::analyze(&src, &failed, inline, &math)?;
         if !plan.useful() {
             return None;
         }

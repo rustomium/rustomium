@@ -26,7 +26,7 @@ use oxide_js_vm::value::layout as L;
 
 use super::elements::{KINDS, UINT8_CLAMPED, raw};
 use super::{ConstKind, PTR, Rhs, Tx, mem};
-use crate::opt::{OpKind, Plan, REASON_ENTRY, Rep, Ty, binary_kind, number_ty, unary_kind};
+use crate::opt::{MathOp, OpKind, Plan, REASON_ENTRY, Rep, Ty, binary_kind, number_ty, unary_kind};
 use crate::rt;
 use oxide_js_vm::object::kind_tags;
 
@@ -741,6 +741,12 @@ impl<'a> Tx<'a, '_> {
                 true
             }
             Insn::GetKeyed { obj } => self.opt_get_keyed(pc, obj),
+            Insn::Call {
+                callee, args, argc, ..
+            } if self.plan().math[pc].is_some() => self.opt_math(pc, callee, args, argc),
+            Insn::GetNamed { obj, .. } if self.plan().array_length[pc] => {
+                self.opt_array_length(pc, obj)
+            }
             Insn::SetKeyed { obj, key } => self.opt_set_keyed(pc, obj, key),
             Insn::Return => {
                 self.materialize_acc();
@@ -749,6 +755,92 @@ impl<'a> Tx<'a, '_> {
             }
             _ => false,
         }
+    }
+
+    /// A `Math` call run inline: the callee must be the built-in's native
+    /// function (else deopt at `pc`), the arguments numbers.
+    fn opt_math(&mut self, pc: usize, callee: u32, args: u32, argc: u32) -> bool {
+        let (Some(o), Some((op, f, off))) = (self.obj, self.plan().math[pc]) else {
+            return false;
+        };
+        let plan = self.plan();
+        let ok_arg =
+            |r: u32| plan.reg_ty(r).is_num() || (plan.spec[pc] && plan.reg_ty(r) == Ty::Any);
+        if plan.unboxed(callee) || !(args..args + argc).all(ok_arg) {
+            return false;
+        }
+        let d = self.deopt_block(pc);
+        let ca = self.reg_addr(callee);
+        let ob = self.value_object(&o, ca, d, None);
+        let k = self.b.ins().uload8(types::I32, mem(), ob, o.l.kind as i32);
+        let native = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, k, i64::from(kind_tags::NATIVE));
+        self.guard(native, d);
+        let nd = self
+            .b
+            .ins()
+            .load(PTR, mem(), ob, (o.l.kind + o.f.kind_box) as i32);
+        let fp = self.b.ins().load(PTR, mem(), nd, off as i32);
+        let same = self.b.ins().icmp_imm_s(IntCC::Equal, fp, f as i64);
+        self.guard(same, d);
+        let x = self.reg_num(args, pc);
+        let x = self.num_f64(x);
+        let y = if argc > 1 {
+            let y = self.reg_num(args + 1, pc);
+            self.num_f64(y)
+        } else {
+            x
+        };
+        let r = match op {
+            MathOp::Sqrt => self.b.ins().sqrt(x),
+            MathOp::Abs => self.b.ins().fabs(x),
+            MathOp::Floor => self.b.ins().floor(x),
+            MathOp::Ceil => self.b.ins().ceil(x),
+            MathOp::Trunc => self.b.ins().trunc(x),
+            MathOp::Min => self.b.ins().fmin(x, y),
+            MathOp::Max => self.b.ins().fmax(x, y),
+            _ => {
+                let opc = self.iconst32(op as i64);
+                self.call(self.sig_math, self.helpers.math, &[opc, x, y])
+                    .expect("math returns a value")
+            }
+        };
+        self.set_acc_num(Num { v: r, int: false });
+        self.opt_goto(pc, pc + 1);
+        true
+    }
+
+    /// `length` of an Array (as an int32), or a deopt at `pc`.
+    fn opt_array_length(&mut self, pc: usize, obj: u32) -> bool {
+        let Some(o) = self.obj else {
+            return false;
+        };
+        if self.plan().unboxed(obj) {
+            return false;
+        }
+        let d = self.deopt_block(pc);
+        let ra = self.reg_addr(obj);
+        let ob = self.value_object(&o, ra, d, None);
+        let k = self.b.ins().uload8(types::I32, mem(), ob, o.l.kind as i32);
+        let arr = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, k, i64::from(kind_tags::ARRAY));
+        self.guard(arr, d);
+        let len = self
+            .b
+            .ins()
+            .load(types::I32, mem(), ob, (o.l.kind + o.l.array_length) as i32);
+        let small = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, len, 0);
+        self.guard(small, d);
+        self.set_acc_num(Num { v: len, int: true });
+        self.opt_goto(pc, pc + 1);
+        true
     }
 
     /// The array index number `n` (an `i64`), or a deopt at `pc`.

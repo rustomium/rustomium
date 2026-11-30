@@ -1336,3 +1336,26 @@ fn opt_typed_arrays() {
          f64[3] = NaN; k(i32, f64, 64); out.push(i32[3]); out.join()",
     );
 }
+
+#[test]
+fn opt_math_builtins_inline_and_redefinition() {
+    let (_, st) = check_opt(
+        "function f(n) { var s = 0; for (var i = 0; i < n; i++) { var x = i * 0.37 - 3; \
+            s += Math.sqrt(i) + Math.abs(x) + Math.floor(x) + Math.ceil(x) + Math.trunc(x) + Math.min(x, 1) + Math.max(x, -0) \
+               + Math.sin(x) + Math.cos(x) + Math.tan(x) + Math.exp(x / 10) + Math.log(i + 1) + Math.atan(x) + Math.atan2(x, 2); } return s; } \
+         var a = f(50); var b = [Object.is(Math.max(-0, 0), 0), Object.is(Math.min(0, -0), -0), Math.max(NaN, 1), Math.sqrt(-1)]; \
+         var old = Math.sqrt; Math.sqrt = function (v) { return 1000; }; var c = f(50); Math.sqrt = old; \
+         var o = { sqrt: function (v) { return -v; } }; function g(n) { var s = 0; for (var i = 0; i < n; i++) s += o.sqrt(i); return s; } \
+         [a, b.join(), c, g(10), f(50)].join('|')",
+    );
+    assert!(st.1 > 0, "redefinition did not deopt: {st:?}");
+}
+
+#[test]
+fn opt_array_length_loops() {
+    check_opt(
+        "function s(a) { var t = 0; for (var i = 0; i < a.length; i++) t += a[i]; return t; } \
+         var a = [1, 2, 3]; var r = [s(a)]; a.push(4.5); r.push(s(a)); r.push(s('xyz')); r.push(s({length: 2, 0: 1, 1: 2})); \
+         var big = []; big.length = 3; r.push(s(big)); r.join()",
+    );
+}

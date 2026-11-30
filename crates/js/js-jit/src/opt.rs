@@ -326,6 +326,162 @@ pub(crate) enum Rep {
     F64,
 }
 
+/// `Math` functions the optimizing tier runs inline (guarded by the
+/// callee's native function).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MathOp {
+    Sqrt,
+    Abs,
+    Floor,
+    Ceil,
+    Trunc,
+    Min,
+    Max,
+    Sin,
+    Cos,
+    Tan,
+    Exp,
+    Log,
+    Atan,
+    Atan2,
+}
+
+impl MathOp {
+    const ALL: [MathOp; 14] = [
+        MathOp::Sqrt,
+        MathOp::Abs,
+        MathOp::Floor,
+        MathOp::Ceil,
+        MathOp::Trunc,
+        MathOp::Min,
+        MathOp::Max,
+        MathOp::Sin,
+        MathOp::Cos,
+        MathOp::Tan,
+        MathOp::Exp,
+        MathOp::Log,
+        MathOp::Atan,
+        MathOp::Atan2,
+    ];
+
+    pub(crate) fn from_u32(i: u32) -> Option<MathOp> {
+        MathOp::ALL.get(i as usize).copied()
+    }
+
+    /// The `Math` method name.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            MathOp::Sqrt => "sqrt",
+            MathOp::Abs => "abs",
+            MathOp::Floor => "floor",
+            MathOp::Ceil => "ceil",
+            MathOp::Trunc => "trunc",
+            MathOp::Min => "min",
+            MathOp::Max => "max",
+            MathOp::Sin => "sin",
+            MathOp::Cos => "cos",
+            MathOp::Tan => "tan",
+            MathOp::Exp => "exp",
+            MathOp::Log => "log",
+            MathOp::Atan => "atan",
+            MathOp::Atan2 => "atan2",
+        }
+    }
+
+    fn by_name(n: &str) -> Option<MathOp> {
+        MathOp::ALL.iter().copied().find(|m| m.name() == n)
+    }
+
+    /// Arguments.
+    pub(crate) fn arity(self) -> u32 {
+        match self {
+            MathOp::Min | MathOp::Max | MathOp::Atan2 => 2,
+            _ => 1,
+        }
+    }
+
+    /// The built-in's result (`oxide_js_builtins::math`).
+    pub(crate) fn eval(self, x: f64, y: f64) -> f64 {
+        match self {
+            MathOp::Sqrt => x.sqrt(),
+            MathOp::Abs => x.abs(),
+            MathOp::Floor => x.floor(),
+            MathOp::Ceil => x.ceil(),
+            MathOp::Trunc => x.trunc(),
+            MathOp::Min | MathOp::Max => f64::NAN,
+            MathOp::Sin => {
+                if x == 0.0 {
+                    x
+                } else {
+                    x.sin()
+                }
+            }
+            MathOp::Cos => x.cos(),
+            MathOp::Tan => {
+                if x == 0.0 {
+                    x
+                } else {
+                    x.tan()
+                }
+            }
+            MathOp::Exp => x.exp(),
+            MathOp::Log => x.ln(),
+            MathOp::Atan => {
+                if x == 0.0 {
+                    x
+                } else {
+                    x.atan()
+                }
+            }
+            MathOp::Atan2 => x.atan2(y),
+        }
+    }
+}
+
+/// A `Math` call the optimizing tier inlines: the function, the address of
+/// the built-in's native behaviour and its offset in the native data.
+pub(crate) type MathCall = (MathOp, usize, usize);
+
+/// `Call`s whose callee comes from a `GetNamed` of a `Math` method name
+/// with the method's arity (`(pc, op)`); the caller resolves the built-in.
+pub(crate) fn math_candidates(code: &Source) -> Vec<(usize, MathOp)> {
+    let insns = &code.insns;
+    let mut out = Vec::new();
+    for (pc, insn) in insns.iter().enumerate() {
+        let Insn::Call { callee, argc, .. } = *insn else {
+            continue;
+        };
+        // The callee's definition: `GetNamed; Star callee` earlier in the
+        // same straight-line code.
+        let mut q = pc;
+        let mut found = None;
+        while q > 1 {
+            q -= 1;
+            if crate::codegen::target(&insns[q]).is_some() || !falls_through(&insns[q]) {
+                break;
+            }
+            if let Insn::Star(r) = insns[q]
+                && r == callee
+            {
+                if let Insn::GetNamed { name, .. } = insns[q - 1] {
+                    found = code
+                        .strs
+                        .get(name as usize)
+                        .and_then(|s| s.as_deref())
+                        .and_then(MathOp::by_name);
+                }
+                break;
+            }
+        }
+        if let Some(op) = found
+            && op.arity() == argc
+        {
+            out.push((pc, op));
+        }
+    }
+    out
+}
+
 /// A deopt reason recorded by `rt::h_deopt`: a guard of the instruction at
 /// the pc, or the entry check of a register at an entry point.
 pub(crate) const REASON_ENTRY: u32 = 1 << 24;
@@ -361,6 +517,10 @@ pub(crate) struct Plan {
     pub(crate) covered: Vec<bool>,
     /// Element accesses compiled for typed arrays (others: dense elements).
     pub(crate) typed: Vec<bool>,
+    /// `GetNamed` of an Array's `length` (an unboxed int32).
+    pub(crate) array_length: Vec<bool>,
+    /// `Math` calls run inline.
+    pub(crate) math: Vec<Option<MathCall>>,
 }
 
 /// Whether `insn` overwrites the accumulator without reading it (`Some(true)`),
@@ -455,7 +615,12 @@ impl Plan {
 }
 
 /// Analyses `code`; `failed`: deopt reasons recorded so far.
-pub(crate) fn analyze(code: &Source, failed: &[u32], inline: bool) -> Option<Plan> {
+pub(crate) fn analyze(
+    code: &Source,
+    failed: &[u32],
+    inline: bool,
+    math_calls: &[(usize, MathCall)],
+) -> Option<Plan> {
     let n = code.insns.len();
     let nr = code.num_regs as usize;
     if n == 0 || n > OPT_MAX_INSNS || code.num_regs > OPT_MAX_REGS {
@@ -600,6 +765,20 @@ pub(crate) fn analyze(code: &Source, failed: &[u32], inline: bool) -> Option<Pla
             _ => {}
         }
     }
+    let mut math: Vec<Option<MathCall>> = vec![None; n];
+    for &(pc, m) in math_calls {
+        if pc < n && !failed_pc[pc] && inline {
+            math[pc] = Some(m);
+            if let Insn::Call { args, argc, .. } = insns[pc] {
+                for a in args..args + argc {
+                    if let Some(e) = evidence.get_mut(a as usize) {
+                        *e = true;
+                        native_use[a as usize] = true;
+                    }
+                }
+            }
+        }
+    }
     let candidate: Vec<bool> = (0..nr)
         .map(|r| evidence[r] && native_use[r] && !force_boxed[r])
         .collect();
@@ -627,6 +806,18 @@ pub(crate) fn analyze(code: &Source, failed: &[u32], inline: bool) -> Option<Pla
         })
         .collect();
 
+    // `length` loads whose site saw Arrays.
+    let array_length: Vec<bool> = insns
+        .iter()
+        .enumerate()
+        .map(|(pc, insn)| match *insn {
+            Insn::GetNamed { ic, .. } => {
+                inline && !failed_pc[pc] && code.ic_kind(ic) == oxide_js_vm::ic::kind::ARRAY_LENGTH
+            }
+            _ => false,
+        })
+        .collect();
+
     // ------------------------------------------------ type inference
     let mut ty = vec![Ty::Bot; nr];
     for (r, t) in ty.iter_mut().enumerate() {
@@ -651,7 +842,17 @@ pub(crate) fn analyze(code: &Source, failed: &[u32], inline: bool) -> Option<Pla
         while let Some(pc) = work.pop() {
             queued[pc] = false;
             let a = acc_in[pc];
-            let out = acc_out(code, &ty, pc, a, &spec, &failed_pc, &typed);
+            let out = acc_out(
+                code,
+                &ty,
+                pc,
+                a,
+                &spec,
+                &failed_pc,
+                &typed,
+                &array_length,
+                &math,
+            );
             for &s in &succ[pc] {
                 let j = acc_in[s].join(out);
                 if j != acc_in[s] {
@@ -799,10 +1000,13 @@ pub(crate) fn analyze(code: &Source, failed: &[u32], inline: bool) -> Option<Pla
         acc_live,
         covered: (0..n).map(|pc| !handler_succ[pc].is_empty()).collect(),
         typed,
+        array_length,
+        math,
     })
 }
 
 /// The accumulator's type after instruction `pc` (given `a` before it).
+#[allow(clippy::too_many_arguments)]
 fn acc_out(
     code: &Source,
     ty: &[Ty],
@@ -811,6 +1015,8 @@ fn acc_out(
     spec: &[bool],
     failed: &[bool],
     typed: &[bool],
+    array_length: &[bool],
+    math: &[Option<MathCall>],
 ) -> Ty {
     let reg = |r: u32| ty.get(r as usize).copied().unwrap_or(Ty::Any);
     match code.insns[pc] {
@@ -851,6 +1057,14 @@ fn acc_out(
         Insn::CreateObject | Insn::CreateArray | Insn::CreateClosure(_) => Ty::NonNum,
         // Typed array elements are Numbers (BigInt arrays are not inline).
         Insn::GetKeyed { .. } if typed[pc] && a.is_num() => Ty::F64,
+        Insn::GetNamed { .. } if array_length[pc] => Ty::I32,
+        Insn::Call { args, argc, .. }
+            if math[pc].is_some()
+                && (args..args + argc)
+                    .all(|a| reg(a).is_num() || (spec[pc] && reg(a) == Ty::Any)) =>
+        {
+            Ty::F64
+        }
         _ => Ty::Any,
     }
 }
