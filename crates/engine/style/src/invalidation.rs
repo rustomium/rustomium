@@ -873,7 +873,7 @@ impl InvalidationMap {
                 self.attr_selector(a);
                 self.feature(b'@', &a.lower_name, rel, subject);
             }
-            Component::AnyLink => {
+            Component::AnyLink | Component::Link | Component::Visited => {
                 self.value_attr("href");
                 self.feature(b'@', "href", rel, subject);
             }
@@ -1267,7 +1267,9 @@ pub(crate) fn read_features(components: &[Component], keys: &mut Vec<u64>) -> bo
             Component::Id(s) => keys.push(key(b'#', s)),
             Component::Class(s) => keys.push(key(b'.', s)),
             Component::Attribute(a) => keys.push(key(b'@', &a.lower_name)),
-            Component::AnyLink => keys.push(key(b'@', "href")),
+            Component::AnyLink | Component::Link | Component::Visited => {
+                keys.push(key(b'@', "href"));
+            }
             // (The ID's token is keyed by its value: any ID change.)
             Component::Target => state = true,
             Component::Lang(_) => {
@@ -1354,9 +1356,14 @@ impl InvalidationMap {
                     out.push((b'@', a.lower_name.clone()));
                 }
                 Component::Empty => out.push((b':', "empty".into())),
-                Component::AnyLink | Component::Target | Component::Lang(_) | Component::Dir(_) => {
+                Component::AnyLink
+                | Component::Link
+                | Component::Visited
+                | Component::Target
+                | Component::Lang(_)
+                | Component::Dir(_) => {
                     let names: &[&str] = match c {
-                        Component::AnyLink => &["href"],
+                        Component::AnyLink | Component::Link | Component::Visited => &["href"],
                         Component::Target => &["id", "name"],
                         Component::Lang(_) => &["lang", "xml:lang"],
                         _ => &["dir"],

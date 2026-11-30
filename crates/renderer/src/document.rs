@@ -917,6 +917,13 @@ impl Document {
         result: Option<rustomium_script::FrameDocument>,
     ) {
         self.frame_fetches.remove(&id);
+        // The frame navigated: links to its URL are now `:visited`.
+        if let Some(doc) = &result {
+            let mut engine = self.engine.borrow_mut();
+            if engine.visited_links.insert(doc.url.clone()) {
+                engine.invalidate_style();
+            }
+        }
         crate::stats::script(|| self.with_page(|p| p.frame_complete(id, result)));
         self.after_script();
         self.dirty = true;

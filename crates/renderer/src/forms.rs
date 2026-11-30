@@ -149,11 +149,27 @@ pub(crate) struct FormElementState<'a> {
     pub(crate) base: &'a ElementState,
     pub(crate) dom: &'a Dom,
     pub(crate) ui: &'a UiState,
+    /// The visited links (see `Engine::visited_links`).
+    pub(crate) visited: &'a std::collections::HashSet<String>,
 }
 
 impl ElementStateProvider for FormElementState<'_> {
     fn hovered(&self) -> Option<NodeId> {
         self.base.hovered()
+    }
+    fn visited(&self, el: NodeId) -> bool {
+        let d = self.dom;
+        if self.visited.is_empty() || !d.contains(el) {
+            return false;
+        }
+        let Some(href) = d.get_attribute(el, "href") else {
+            return false;
+        };
+        let doc = d.node_document(el);
+        d.document_data(doc)
+            .and_then(|data| data.url.as_deref())
+            .and_then(|base| rustomium_url::Url::parse(base).ok()?.join(href.trim()).ok())
+            .is_some_and(|u| self.visited.contains(&u.href()))
     }
     fn active(&self) -> Option<NodeId> {
         self.base.active()

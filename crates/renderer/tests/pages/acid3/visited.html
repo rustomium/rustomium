@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<style>a:link { color: rgb(255, 0, 0); } a:visited { color: rgb(0, 0, 255); }</style>
+<a id=a href="object-doc.html?visited">a</a> <a id=b href="object-doc.html?other">b</a>
+<iframe id=f></iframe>
+<script>
+  // A link to a URL this page's frame navigated to is :visited (Acid3
+  // test 48's link must turn white).
+  var cs = function (id) { return getComputedStyle(document.getElementById(id)).color; };
+  var before = cs('a');
+  var f = document.getElementById('f');
+  f.onload = function () {
+    setTimeout(function () { document.title = [before, cs('a'), cs('b')].join(' '); }, 0);
+  };
+  f.src = 'object-doc.html?visited';
+</script>

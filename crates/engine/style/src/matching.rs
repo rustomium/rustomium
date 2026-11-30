@@ -71,6 +71,11 @@ pub trait ElementStateProvider: std::fmt::Debug {
     fn placeholder_shown(&self, _element: NodeId) -> Option<bool> {
         None
     }
+    /// Whether the link `element` is visited (`:visited`; `:link` matches
+    /// the other links).
+    fn visited(&self, _element: NodeId) -> bool {
+        false
+    }
 }
 
 /// The constraint-validation state of an element for `:valid` / `:invalid`.
@@ -513,10 +518,15 @@ impl<'a> MatchingContext<'a> {
                 let info = self.nth_info(el);
                 info.type_index == 1 && info.type_last_index == 1
             }
-            Component::AnyLink => {
+            Component::AnyLink | Component::Link | Component::Visited => {
                 is_html(e)
                     && matches!(&*e.local_name, "a" | "area")
                     && e.attribute_ns(None, "href").is_some()
+                    && match c {
+                        Component::Link => !self.state.visited(el),
+                        Component::Visited => self.state.visited(el),
+                        _ => true,
+                    }
             }
             Component::Hover => self
                 .state

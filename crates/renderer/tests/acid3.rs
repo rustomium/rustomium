@@ -165,3 +165,13 @@ fn img_rendered_size() {
 fn css_rules_are_live() {
     assert_eq!(title("css-rules-live"), "1 2 true b 1 b");
 }
+
+/// Acid3 test 48: `:visited` matches links to URLs this page's frames
+/// navigated to; `:link` the others.
+#[test]
+fn visited_links_of_the_page() {
+    assert_eq!(
+        title_after("visited", Duration::from_secs(2)),
+        "rgb(255, 0, 0) rgb(0, 0, 255) rgb(255, 0, 0)"
+    );
+}

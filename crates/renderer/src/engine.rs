@@ -143,6 +143,11 @@ pub(crate) struct Engine {
     pub(crate) wanted_css_images: Vec<Arc<str>>,
     /// `:hover` / `:active` state (see [`crate::element_state`]).
     pub(crate) element_state: ElementState,
+    /// The URLs this page's frames navigated to: the links `:visited`
+    /// matches. Only this page's own navigations count (visited links are
+    /// partitioned by page, as in Chrome), so styles reveal nothing about
+    /// the browsing history.
+    pub(crate) visited_links: std::collections::HashSet<String>,
     /// Form interaction state (see [`crate::forms`]).
     pub(crate) forms: crate::forms::UiState,
     pub(crate) fonts: Rc<RefCell<FontContext>>,
@@ -310,6 +315,7 @@ impl Engine {
             css_images: HashMap::new(),
             wanted_css_images: Vec::new(),
             element_state: ElementState::default(),
+            visited_links: std::collections::HashSet::new(),
             forms: crate::forms::UiState::default(),
             fonts,
             viewport,
@@ -475,6 +481,7 @@ impl Engine {
                         base: &self.element_state,
                         dom,
                         ui: &self.forms,
+                        visited: &self.visited_links,
                     },
                     timeline: Some(&self.timeline),
                     container_sizes: Some(&self.container_sizes),
@@ -522,6 +529,7 @@ impl Engine {
                     base: &self.element_state,
                     dom,
                     ui: &self.forms,
+                    visited: &self.visited_links,
                 },
                 timeline: Some(&self.timeline),
                 container_sizes: Some(&self.container_sizes),
@@ -545,6 +553,7 @@ impl Engine {
                     base: &self.element_state,
                     dom,
                     ui: &self.forms,
+                    visited: &self.visited_links,
                 },
                 timeline: Some(&self.timeline),
                 container_sizes: Some(&self.container_sizes),
@@ -591,6 +600,7 @@ impl Engine {
                         base: &self.element_state,
                         dom,
                         ui: &self.forms,
+                        visited: &self.visited_links,
                     },
                     timeline: Some(&timeline),
                     container_sizes: Some(&self.container_sizes),
@@ -624,6 +634,7 @@ impl Engine {
                     base: &self.element_state,
                     dom,
                     ui: &self.forms,
+                    visited: &self.visited_links,
                 },
                 timeline: Some(&timeline),
                 container_sizes: Some(&self.container_sizes),

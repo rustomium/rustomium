@@ -196,8 +196,13 @@ pub enum Component {
     OnlyChild,
     /// `:only-of-type`
     OnlyOfType,
-    /// `:link`, `:any-link` (all links are unvisited)
+    /// `:any-link`
     AnyLink,
+    /// `:link` (an unvisited link)
+    Link,
+    /// `:visited` (see
+    /// [`ElementStateProvider::visited`](crate::matching::ElementStateProvider::visited))
+    Visited,
     /// `:hover`
     Hover,
     /// `:active`
@@ -1009,9 +1014,10 @@ impl Parser<'_> {
                     "first-of-type" => nth(NthKind::OfType, 0, 1),
                     "last-of-type" => nth(NthKind::LastOfType, 0, 1),
                     "only-of-type" => Component::OnlyOfType,
-                    "link" | "any-link" | "-webkit-any-link" => Component::AnyLink,
-                    "visited"
-                    | "local-link"
+                    "any-link" | "-webkit-any-link" => Component::AnyLink,
+                    "link" => Component::Link,
+                    "visited" => Component::Visited,
+                    "local-link"
                     | "target-within"
                     | "autofill"
                     | "-webkit-autofill"
