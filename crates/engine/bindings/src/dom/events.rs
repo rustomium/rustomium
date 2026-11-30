@@ -1427,6 +1427,77 @@ impl CustomEventMethods for Imp {
     }
 }
 
+// ------------------------------------------------------------ UI Events
+
+/// Sets the `UIEvent` fields of `initUIEvent()` / `initMouseEvent()`.
+fn init_ui(vm: &mut Vm, this: ObjRef, view: Option<ObjRef>, detail: i32) {
+    set_field(vm, this, "view", view.map_or(Value::Null, Value::Object));
+    set_field(vm, this, "detail", Value::Number(f64::from(detail)));
+}
+
+impl crate::generated::UIEventMethods for Imp {
+    fn init_ui_event(
+        vm: &mut Vm,
+        this: ObjRef,
+        type_arg: String,
+        bubbles_arg: bool,
+        cancelable_arg: bool,
+        view_arg: Option<ObjRef>,
+        detail_arg: i32,
+    ) -> JsResult<()> {
+        if is_dispatching(vm, this) {
+            return Ok(());
+        }
+        init_event(vm, this, type_arg, bubbles_arg, cancelable_arg);
+        init_ui(vm, this, view_arg, detail_arg);
+        Ok(())
+    }
+}
+
+impl crate::generated::MouseEventMethods for Imp {
+    fn init_mouse_event(
+        vm: &mut Vm,
+        this: ObjRef,
+        type_arg: String,
+        bubbles_arg: bool,
+        cancelable_arg: bool,
+        view_arg: Option<ObjRef>,
+        detail_arg: i32,
+        screen_x_arg: i32,
+        screen_y_arg: i32,
+        client_x_arg: i32,
+        client_y_arg: i32,
+        ctrl_key_arg: bool,
+        alt_key_arg: bool,
+        shift_key_arg: bool,
+        meta_key_arg: bool,
+        button_arg: i16,
+        related_target_arg: Option<ObjRef>,
+    ) -> JsResult<()> {
+        if is_dispatching(vm, this) {
+            return Ok(());
+        }
+        init_event(vm, this, type_arg, bubbles_arg, cancelable_arg);
+        init_ui(vm, this, view_arg, detail_arg);
+        let n = |v: i32| Value::Number(f64::from(v));
+        set_field(vm, this, "screenX", n(screen_x_arg));
+        set_field(vm, this, "screenY", n(screen_y_arg));
+        set_field(vm, this, "clientX", n(client_x_arg));
+        set_field(vm, this, "clientY", n(client_y_arg));
+        set_field(vm, this, "ctrlKey", Value::Bool(ctrl_key_arg));
+        set_field(vm, this, "altKey", Value::Bool(alt_key_arg));
+        set_field(vm, this, "shiftKey", Value::Bool(shift_key_arg));
+        set_field(vm, this, "metaKey", Value::Bool(meta_key_arg));
+        set_field(vm, this, "button", n(i32::from(button_arg)));
+        let related = related_target_arg.map_or(Value::Null, Value::Object);
+        set_field(vm, this, "relatedTarget", related.clone());
+        if let Some(d) = event_data_mut(vm, this) {
+            d.set_related_target(related);
+        }
+        Ok(())
+    }
+}
+
 // ------------------------------------------------------------ AbortSignal
 
 fn signal_aborted(vm: &Vm, s: ObjRef) -> bool {
