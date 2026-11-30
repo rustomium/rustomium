@@ -45,7 +45,7 @@ Counts are lines of the crates' `src/` directories, and `unsafe` blocks, functio
 |---|---|---|
 | **P0** Foundations | Workspace, CI on Windows/Linux/macOS, license policy, conformance runners, fuzzing, IPC layer | ✅ Done |
 | **P1** "Hello, Web" | Fetch over HTTPS, parse, style, lay out, paint and scroll real pages in a window | ✅ Done |
-| **P2** Interactive engine | Page JavaScript and DOM bindings, events, forms, flexbox/grid/tables, Custom Elements, Shadow DOM, editing, Web Crypto, CORS, iframes, web fonts, SVG | 🔄 Mostly done (left: SVG filters, `textPath` and `foreignObject`, asymmetric Web Crypto keys, rich-text editing commands, `document.domain`) |
+| **P2** Interactive engine | Page JavaScript and DOM bindings, events, forms, flexbox/grid/tables, Custom Elements, Shadow DOM, editing, Web Crypto, CORS, iframes, web fonts, SVG | 🔄 Mostly done (left: asymmetric Web Crypto keys, rich-text editing commands, `document.domain`) |
 | **P3** Daily-driver alpha | Multi-process with OS sandbox, storage APIs, workers, history/bookmarks/downloads | 🔄 Mostly done (left: Acid3 100/100, a separate GPU process, Windows win32k lockdown, hardened macOS and Linux sandboxes) |
 | **P4** Beta | Out-of-process iframes, service workers, media, DevTools, JIT, accessibility, installers | 🔄 Largely done (left: an optimizing JIT tier, a PDF viewer, profile management, signed installers and more package formats) |
 | **P5** 1.0 | WebAssembly, WebGPU, sync, auto-update | 🔄 Started (WebAssembly: MVP, common post-MVP features and SIMD) |
@@ -110,7 +110,7 @@ Each suite runs from a local server, in Chrome (headless, new profile) and in ru
 
 - **JavaScript speed**: see Performance. Very script-heavy pages are slow: after 5 s the browser shows a "page is slow" notice, and scripts are stopped after 30 s (15 s in headless mode; `--script-timeout` changes it). A renderer that stops answering for 5 s for any other reason gets a "page is not responding" notice; the browser window itself never waits for a renderer.
 - **Some sites still break**, mostly sites that check the browser before showing their content (bot checks) and sites using CSS or APIs that are not implemented yet.
-- **Rendering**: no SVG filters (`filter: url()`), `textPath` or `foreignObject`; CSS anchor positioning, shapes, motion paths, view transitions, scroll-driven animations, `animation-composition` and style container queries are missing. Canvas 2D is drawn on the CPU.
+- **Rendering**: no `backdrop-filter` or `mix-blend-mode`, and `filter` on inline boxes (spans) is ignored; CSS anchor positioning, shapes, motion paths, view transitions, scroll-driven animations, `animation-composition` and style container queries are missing. Canvas 2D and filters (CSS and SVG) are drawn on the CPU.
 - **Media**: H.264, HEVC and AAC use the operating system's decoders (Media Foundation on Windows, the system's FFmpeg libraries on Linux) and are reported as unsupported without them. Web Audio has no `AudioWorklet`; WebRTC has no echo cancellation of its own.
 - **WebAssembly**: no threads or shared memories, exception handling, tail calls, typed function references or GC types, 64-bit memories or relaxed SIMD.
 - **Permissions**: notifications, camera and microphone can be allowed; geolocation and the other permissions are denied.

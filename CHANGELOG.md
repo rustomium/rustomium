@@ -7,6 +7,18 @@ libraries have their own changelogs and versions.
 
 ### Added
 
+- SVG filters: the `filter` property with `<filter>` elements (filter
+  region and primitive subregions, `filterUnits`/`primitiveUnits`,
+  `in`/`in2`/`result`, `SourceGraphic`/`SourceAlpha`, linearRGB and sRGB
+  working spaces) and all filter primitives, from `feGaussianBlur` and
+  `feDropShadow` to `feTurbulence`, `feDisplacementMap` and the lighting
+  filters; the CSS filter functions (`blur()`, `drop-shadow()`,
+  `grayscale()`, …) and `url()` references to SVG filters also apply to
+  HTML elements, and `filter` animates. Filters are drawn on the CPU and
+  cost nothing to pages without them. SVG `textPath`, `textLength` /
+  `lengthAdjust` and `foreignObject` (HTML content inside SVG), with their
+  DOM interfaces. WPT `css/filter-effects` reftests pass 234 of 374 (was
+  164).
 - Asymmetric Web Crypto: RSASSA-PKCS1-v1_5, RSA-PSS and RSA-OAEP, ECDSA and
   ECDH on P-256, P-384 and P-521, Ed25519 and X25519 in `crypto.subtle`
   (key generation, raw/SPKI/PKCS #8/JWK import and export, signatures,
