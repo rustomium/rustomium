@@ -8,7 +8,8 @@ use std::time::Duration;
 use rustomium_ipc::{ThreadLauncher, Transport};
 use rustomium_net::{NetClient, NetConfig};
 use rustomium_renderer::{
-    NavigationId, RendererHandle, RendererOptions, Viewport, load_blocking, spawn_renderer,
+    FromRenderer, NavigationId, RendererHandle, RendererOptions, Viewport, load_blocking,
+    spawn_renderer,
 };
 
 const VIEWPORT: Viewport = Viewport {
@@ -47,6 +48,11 @@ fn renderer() -> RendererHandle {
 
 /// Loads `tests/pages/acid3/<name>.html` and returns its title.
 fn title(name: &str) -> String {
+    title_after(name, Duration::ZERO)
+}
+
+/// [`title`], also following title changes for `wait` after the load.
+fn title_after(name: &str, wait: Duration) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/pages/acid3")
         .join(format!("{name}.html"));
@@ -59,8 +65,17 @@ fn title(name: &str) -> String {
         Duration::from_secs(60),
     );
     assert!(out.complete, "{name} did not finish loading");
+    let mut title = out.title;
+    let deadline = std::time::Instant::now() + wait;
+    while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+        match r.recv_timeout(left) {
+            Ok(Some(FromRenderer::Title(t))) => title = t,
+            Ok(Some(_)) => {}
+            _ => break,
+        }
+    }
     let _ = r.shutdown();
-    out.title
+    title
 }
 
 /// Acid3 test 0: `getComputedStyle().whiteSpace` (and `:last-child` after
@@ -109,5 +124,21 @@ fn computed_style_inside_display_none() {
     assert_eq!(
         title("hidden-computed-style"),
         "1/absolute 1/absolute rgb(0, 128, 0) 1/absolute 7"
+    );
+}
+
+/// Acid3 tests 70 and 80: frames served with an XML MIME type are parsed as
+/// XML, and a well-formedness or decoding error stops their scripts.
+#[test]
+fn xml_frames_by_content_type() {
+    assert_eq!(title_after("xml-frames", Duration::from_secs(2)), "xml-ran");
+}
+
+/// Acid3's `empty.css` (served as `text/html`) must not apply.
+#[test]
+fn stylesheets_need_text_css() {
+    assert_eq!(
+        title("stylesheet-type"),
+        "rgb(0, 0, 0) rgb(0, 128, 0) error"
     );
 }

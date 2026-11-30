@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<script>
+  // Frames served with an XML MIME type are XML documents: a
+  // well-formedness error (also bytes that are not UTF-8) stops parsing, so
+  // the scripts after it never run.
+  var got = [];
+  addEventListener('message', function (e) {
+    got.push(e.data);
+    document.title = got.sort().join(' ');
+  });
+</script>
+<iframe src="data:text/xml,<html xmlns='http://www.w3.org/1999/xhtml'><body><script>parent.postMessage('xml-ran', '*')</script></body></html>"></iframe>
+<iframe src="data:text/xml,<html xmlns='http://www.w3.org/1999/xhtml'><body><p><strong/>x</strong></p><script>parent.postMessage('broken-ran', '*')</script></body></html>"></iframe>
+<iframe src="data:text/xml;charset=utf-8,<html xmlns='http://www.w3.org/1999/xhtml'><body>%FF<script>parent.postMessage('bad-utf8-ran', '*')</script></body></html>"></iframe>
+<iframe src="data:text/xml,<html xmlns='http://www.w3.org/1999/xhtml%23'><body><script>parent.postMessage('wrong-namespace-ran', '*')</script></body></html>"></iframe>

@@ -373,6 +373,48 @@ impl StreamDecoder {
 ///
 /// `charset` is the `Content-Type` charset; `environment` the encoding of
 /// the referring document.
+/// Decodes an XML document (XML 1.0 section 4.3.3 and appendix F): the
+/// encoding of the byte order mark, else the `charset` parameter, else the
+/// XML declaration's, else UTF-8. In UTF-8 a byte sequence that cannot be
+/// decoded is a fatal error: what precedes it is returned with the error.
+pub fn decode_xml(bytes: &[u8], charset: Option<&str>) -> (String, Option<String>) {
+    let declared = || {
+        // `<?xml version="1.0" encoding="..."?>` (ASCII-compatible).
+        let head = &bytes[..bytes.len().min(1024)];
+        let head = String::from_utf8_lossy(head);
+        let decl = head.strip_prefix("<?xml")?;
+        let decl = &decl[..decl.find("?>")?];
+        let at = decl.find("encoding")?;
+        let rest = decl[at + "encoding".len()..]
+            .trim_start()
+            .strip_prefix('=')?;
+        let rest = rest.trim_start();
+        let quote = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+        let value = &rest[1..];
+        let label = &value[..value.find(quote)?];
+        Encoding::for_label(label.as_bytes())
+    };
+    let encoding = bom(bytes)
+        .or_else(|| charset.and_then(|c| Encoding::for_label(c.as_bytes())))
+        .or_else(declared)
+        .unwrap_or(encoding_rs::UTF_8);
+    if encoding == encoding_rs::UTF_8 {
+        let body = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+        return match std::str::from_utf8(body) {
+            Ok(s) => (s.to_owned(), None),
+            Err(e) => {
+                let valid = e.valid_up_to();
+                (
+                    String::from_utf8_lossy(&body[..valid]).into_owned(),
+                    Some(format!("invalid UTF-8 at byte {valid}")),
+                )
+            }
+        };
+    }
+    let (text, _, _) = encoding.decode(bytes);
+    (text.into_owned(), None)
+}
+
 pub fn decode_stylesheet(
     bytes: &[u8],
     charset: Option<&str>,

@@ -81,6 +81,32 @@ pub use rustomium_bindings::{
 use rustomium_dom::{Dom, NodeId};
 
 pub use loader::FetchId;
+
+/// A frame document delivered with [`Page::frame_complete`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FrameDocument {
+    /// The final URL (after redirects, which decides its origin).
+    pub url: String,
+    /// The decoded markup.
+    pub source: String,
+    /// The MIME type essence of the response: an XML MIME type makes it an
+    /// XML document; `None` decides by the URL's extension.
+    pub content_type: Option<String>,
+    /// An XML document's bytes could not be decoded: `source` holds what
+    /// precedes the error, which is a fatal (well-formedness) error.
+    pub decode_error: Option<String>,
+}
+
+impl FrameDocument {
+    /// A document whose type is decided by its URL's extension.
+    pub fn new(url: impl Into<String>, source: impl Into<String>) -> FrameDocument {
+        FrameDocument {
+            url: url.into(),
+            source: source.into(),
+            ..FrameDocument::default()
+        }
+    }
+}
 /// A counter of the syntax trees built for lazily compiled functions on
 /// this thread (see [`Page::trim_memory`]): unchanged since a trim that
 /// kept no tree means none is held.
@@ -818,10 +844,9 @@ impl Page {
         self.guard(|vm, s| loader::fetch_complete(vm, s, id, body));
     }
 
-    /// Delivers a frame document requested with [`Host::fetch_frame`]:
-    /// its final URL (after redirects, which decides its origin) and
-    /// markup, or `None` if it failed.
-    pub fn frame_complete(&mut self, id: FetchId, result: Option<(String, String)>) {
+    /// Delivers a frame document requested with [`Host::fetch_frame`]
+    /// (see [`FrameDocument`]), or `None` if it failed.
+    pub fn frame_complete(&mut self, id: FetchId, result: Option<FrameDocument>) {
         self.guard(|vm, s| loader::frame_complete(vm, s, id, result));
     }
 

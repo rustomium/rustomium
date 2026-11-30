@@ -238,9 +238,22 @@ fn diff_box(a: &RgbaImage, b: &RgbaImage) -> (u64, Option<(u32, u32, u32, u32)>)
     (n, bbox)
 }
 
-/// `--probe <url|file> <js>`: loads a page (a file path is read and loaded
-/// as markup), lets it settle, prints the value of `js` and the console.
-fn probe(target: &str, js: &str) -> ExitCode {
+/// `--probe <url|file|/path> <js> [wait-ms]`: loads a page (a file path is
+/// read and loaded as markup, a `/path` comes from the Acid3 server), lets
+/// it settle (300 ms, or `wait-ms`), prints the value of `js` and the
+/// console.
+fn probe(target: &str, js: &str, wait: Duration) -> ExitCode {
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("xtask lives in the workspace")
+        .to_path_buf();
+    let server = match Server::start(workspace.join("tests").join("acid3")) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("xtask acid3: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     let mut view = match WebView::new(WebViewOptions {
         size: VIEWPORT,
         forward_console: true,
@@ -252,8 +265,10 @@ fn probe(target: &str, js: &str) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let base = format!("http://127.0.0.1:{}", server.port);
     let loaded = match std::fs::read_to_string(target) {
-        Ok(html) => view.load_html(&html, Some("http://127.0.0.1/probe.html")),
+        Ok(html) => view.load_html(&html, Some(&format!("{base}/probe.html"))),
+        Err(_) if target.starts_with('/') => view.load_url(&format!("{base}{target}")),
         Err(_) => view.load_url(target),
     };
     if let Err(e) = loaded {
@@ -262,7 +277,7 @@ fn probe(target: &str, js: &str) -> ExitCode {
     }
     let _ = view.wait_until_loaded(Duration::from_secs(20));
     let mut console = Vec::new();
-    pump_for(&mut view, Duration::from_millis(300), &mut console);
+    pump_for(&mut view, wait, &mut console);
     match view.evaluate_js_blocking(js, Duration::from_secs(20)) {
         Ok(v) => println!("{v}"),
         Err(e) => println!("error: {e}"),
@@ -347,10 +362,11 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             "--chrome" => chrome = true,
             "--probe" => {
                 let (Some(url), Some(js)) = (it.next(), it.next()) else {
-                    eprintln!("usage: xtask acid3 --probe <url|file> <js>");
+                    eprintln!("usage: xtask acid3 --probe <url|file|/path> <js> [wait-ms]");
                     return ExitCode::FAILURE;
                 };
-                return probe(url, js);
+                let wait = it.next().and_then(|v| v.parse().ok()).unwrap_or(300);
+                return probe(url, js, Duration::from_millis(wait));
             }
             "--keep-open" => {
                 keep_open =

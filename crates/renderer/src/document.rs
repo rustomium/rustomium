@@ -911,7 +911,11 @@ impl Document {
     }
 
     /// A frame document arrived (see `Loader::fetch_frame`).
-    pub(crate) fn frame_loaded(&mut self, id: FetchId, result: Option<(String, String)>) {
+    pub(crate) fn frame_loaded(
+        &mut self,
+        id: FetchId,
+        result: Option<rustomium_script::FrameDocument>,
+    ) {
         self.frame_fetches.remove(&id);
         crate::stats::script(|| self.with_page(|p| p.frame_complete(id, result)));
         self.after_script();
@@ -1826,6 +1830,7 @@ impl Document {
             return Vec::new();
         }
         self.blocking.remove(&key);
+        let payload = self.check_stylesheet_type(key, payload);
         let mut requests = Vec::new();
         // The `<link>` a stylesheet (or one of its imports) belongs to:
         // `load` or `error` fires at it once the whole tree is done.
@@ -1855,7 +1860,7 @@ impl Document {
             return requests;
         }
         match payload {
-            Payload::Stylesheet { text, url } => {
+            Payload::Stylesheet { text, url, .. } => {
                 let Some(Resource::Sheet(entry)) = self.resources.get(&key) else {
                     return requests;
                 };
@@ -1989,6 +1994,38 @@ impl Document {
         self.with_page(|p| p.invalidate_layout());
         self.update_load_delay();
         requests
+    }
+
+    /// A stylesheet served with another type than `text/css` is an error,
+    /// except for a same-origin sheet of a quirks-mode document (HTML,
+    /// "the link element": process the linked resource).
+    fn check_stylesheet_type(&mut self, key: u64, payload: Payload) -> Payload {
+        let Payload::Stylesheet {
+            content_type: Some(ct),
+            url,
+            ..
+        } = &payload
+        else {
+            return payload;
+        };
+        if ct == "text/css" {
+            return payload;
+        }
+        let Some(Resource::Sheet(entry)) = self.resources.get(&key) else {
+            return payload;
+        };
+        let doc = entry.doc;
+        let same_origin = Url::parse(url).is_ok_and(|u| u.origin() == self.url.origin());
+        let quirks = self.with_page(|p| {
+            p.with_dom(|dom, _| {
+                dom.contains(doc) && dom.document_mode(doc) == rustomium_dom::DocumentMode::Quirks
+            })
+        });
+        if quirks == Some(true) && same_origin {
+            payload
+        } else {
+            Payload::Failed(format!("not a stylesheet ({ct})"))
+        }
     }
 
     /// Fires `load` (or `error`, when the sheet itself failed) at the

@@ -433,13 +433,40 @@ pub fn parse_xml_document(
     input: &str,
     content_type: &str,
 ) -> (NodeId, Option<String>) {
+    parse_xml(dom, input, content_type, None)
+}
+
+/// [`parse_xml_document`] for input cut short by a fatal error found before
+/// parsing (bytes that cannot be decoded, XML 1.0 section 4.3.3): what
+/// precedes it is parsed, then `error` is reported like a well-formedness
+/// error.
+pub fn parse_xml_document_with_error(
+    dom: &mut Dom,
+    input: &str,
+    content_type: &str,
+    error: &str,
+) -> (NodeId, Option<String>) {
+    parse_xml(dom, input, content_type, Some(error))
+}
+
+fn parse_xml(
+    dom: &mut Dom,
+    input: &str,
+    content_type: &str,
+    error: Option<&str>,
+) -> (NodeId, Option<String>) {
     let doc = dom.create_document();
     if let Some(d) = dom.document_data_mut(doc) {
         d.xml = true;
         d.content_type = Some(content_type.into());
         d.xml_document_interface = true;
     }
-    match parse_into(dom, doc, input) {
+    let result = match (parse_into(dom, doc, input), error) {
+        (Err(e), _) => Err(e),
+        (Ok(()), Some(e)) => Err(e.to_owned()),
+        (Ok(()), None) => Ok(()),
+    };
+    match result {
         Ok(()) => (doc, None),
         Err(e) => {
             // Like Blink: keep what was parsed and add a parsererror

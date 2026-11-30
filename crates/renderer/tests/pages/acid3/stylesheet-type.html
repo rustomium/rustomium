@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<link rel=stylesheet href="data:text/html,p{color:rgb(255,0,0)}" onerror="this.title='error'">
+<link rel=stylesheet href="data:text/css,b{color:rgb(0,128,0)}">
+<p id=p>x</p><b id=b>y</b>
+<script>
+  // In a standards-mode document, a stylesheet not served as text/css is
+  // an error (Acid3's empty.css is text/html).
+  onload = function () {
+    document.title = [getComputedStyle(document.getElementById('p')).color,
+      getComputedStyle(document.getElementById('b')).color,
+      document.querySelector('link').title].join(' ');
+  };
+</script>

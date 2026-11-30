@@ -667,9 +667,10 @@ impl rustomium_bindings::ScriptHooks for PageHooks {
             // after inserting the frame see it (and its WindowProxy-less
             // Window keeps its identity); later navigations complete in a
             // later task.
-            FetchResponse::Ready(src) if initial => {
-                FrameLoad::Document(parse_frame_document(&s, &url, &src))
-            }
+            FetchResponse::Ready(src) if initial => FrameLoad::Document(parse_frame_document(
+                &s,
+                &crate::FrameDocument::new(url, src),
+            )),
             FetchResponse::Ready(src) => {
                 let mut st = s.state.borrow_mut();
                 st.frame_fetches.push((id, frame, url.clone()));
@@ -700,11 +701,20 @@ impl rustomium_bindings::ScriptHooks for PageHooks {
     }
 }
 
-/// Parses a frame's document (HTML, or XML by file extension).
-fn parse_frame_document(s: &Rc<Shared>, url: &str, source: &str) -> NodeId {
+/// Whether `essence` is an XML MIME type (HTML: "XML MIME type").
+fn is_xml_mime(essence: &str) -> bool {
+    matches!(essence, "text/xml" | "application/xml") || essence.ends_with("+xml")
+}
+
+/// Parses a frame's document: XML for an XML MIME type, HTML for another
+/// type; without one, XML or HTML by file extension.
+fn parse_frame_document(s: &Rc<Shared>, frame_doc: &crate::FrameDocument) -> NodeId {
     {
+        let (url, source) = (frame_doc.url.as_str(), frame_doc.source.as_str());
         let path = url.split(['?', '#']).next().unwrap_or(url);
-        let ct = if path.ends_with(".xml") {
+        let ct = if let Some(ct) = frame_doc.content_type.as_deref() {
+            is_xml_mime(ct).then_some(ct)
+        } else if path.ends_with(".xml") {
             Some("application/xml")
         } else if path.ends_with(".xhtml") || path.ends_with(".xht") {
             Some("application/xhtml+xml")
@@ -715,7 +725,10 @@ fn parse_frame_document(s: &Rc<Shared>, url: &str, source: &str) -> NodeId {
         };
         let mut dom = s.env.dom.borrow_mut();
         let doc = match ct {
-            Some(ct) => rustomium_dom::parse_xml_document(&mut dom, source, ct).0,
+            Some(ct) => match &frame_doc.decode_error {
+                Some(e) => rustomium_dom::parse_xml_document_with_error(&mut dom, source, ct, e).0,
+                None => rustomium_dom::parse_xml_document(&mut dom, source, ct).0,
+            },
             None => rustomium_dom::parse_document(
                 &mut dom,
                 source,
@@ -1623,7 +1636,7 @@ pub(crate) fn frame_complete(
     vm: &mut Vm,
     s: &Rc<Shared>,
     id: FetchId,
-    result: Option<(String, String)>,
+    result: Option<crate::FrameDocument>,
 ) -> JsResult<()> {
     let frame = {
         let mut st = s.state.borrow_mut();
@@ -1634,9 +1647,9 @@ pub(crate) fn frame_complete(
         return Ok(());
     };
     match result {
-        Some((url, src)) => {
-            let doc = parse_frame_document(s, &url, &src);
-            rustomium_bindings::frames::navigate_frame(vm, frame, doc, &url);
+        Some(frame_doc) => {
+            let doc = parse_frame_document(s, &frame_doc);
+            rustomium_bindings::frames::navigate_frame(vm, frame, doc, &frame_doc.url);
         }
         None => s.state.borrow_mut().tasks.push_back(Task::FrameLoad(frame)),
     }
@@ -1658,7 +1671,7 @@ pub(crate) fn fetch_complete(
     if let Some((_, frame, url)) = frame {
         match body {
             Some(src) => {
-                let doc = parse_frame_document(s, &url, &src);
+                let doc = parse_frame_document(s, &crate::FrameDocument::new(url.clone(), src));
                 rustomium_bindings::frames::navigate_frame(vm, frame, doc, &url);
             }
             None => s.state.borrow_mut().tasks.push_back(Task::FrameLoad(frame)),
@@ -1787,7 +1800,9 @@ pub(crate) fn run_one_task(vm: &mut Vm, s: &Rc<Shared>) -> JsResult<bool> {
                 rustomium_bindings::view::deliver_net_response(vm, id, result)?;
             }
             Task::FrameDocLoad(frame, doc, _) => frame_document_load(vm, s, frame, doc)?,
-            Task::FrameCommit(id, url, src) => frame_complete(vm, s, id, Some((url, src)))?,
+            Task::FrameCommit(id, url, src) => {
+                frame_complete(vm, s, id, Some(crate::FrameDocument::new(url, src)))?;
+            }
             Task::Load => {
                 s.state.borrow_mut().ready_state = "complete";
                 fire_document_event(vm, s, "readystatechange", false)?;

@@ -58,4 +58,4 @@ pub use shadow::{
     CustomElementInfo, CustomElementState, FlatChildren, ShadowRootData, ShadowRootMode,
     SlotAssignmentMode, is_valid_custom_element_name,
 };
-pub use xml::{PARSER_ERROR_NAMESPACE, parse_xml_document};
+pub use xml::{PARSER_ERROR_NAMESPACE, parse_xml_document, parse_xml_document_with_error};

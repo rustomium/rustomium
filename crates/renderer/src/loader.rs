@@ -53,6 +53,8 @@ pub(crate) enum Payload {
     Stylesheet {
         text: String,
         url: String,
+        /// The MIME type essence of the response, if it had one.
+        content_type: Option<String>,
     },
     /// A decoded image, with the natural aspect ratio of an SVG image that
     /// has no natural size, and whether it is CORS-same-origin (not an
@@ -97,8 +99,8 @@ pub(crate) enum Event {
     Frame {
         generation: u64,
         id: rustomium_script::FetchId,
-        /// The final URL (after redirects) and the decoded markup.
-        result: Option<(String, String)>,
+        /// The decoded document.
+        result: Option<rustomium_script::FrameDocument>,
     },
     /// A `fetch()` / XHR response.
     Net {
@@ -385,12 +387,25 @@ impl Loader {
                 let charset = mime
                     .as_ref()
                     .and_then(|m| m.parameter("charset").map(str::to_owned));
-                let sniffed = encoding::sniff_html(
-                    &response.body[..response.body.len().min(encoding::PRESCAN_BYTES)],
-                    charset.as_deref(),
-                );
-                let (text, _, _) = sniffed.encoding.decode(&response.body);
-                Some((response.url, text.into_owned()))
+                let xml = essence == "text/xml"
+                    || essence == "application/xml"
+                    || essence.ends_with("+xml");
+                let (source, decode_error) = if xml {
+                    encoding::decode_xml(&response.body, charset.as_deref())
+                } else {
+                    let sniffed = encoding::sniff_html(
+                        &response.body[..response.body.len().min(encoding::PRESCAN_BYTES)],
+                        charset.as_deref(),
+                    );
+                    let (text, _, _) = sniffed.encoding.decode(&response.body);
+                    (text.into_owned(), None)
+                };
+                Some(rustomium_script::FrameDocument {
+                    url: response.url,
+                    source,
+                    content_type: (!essence.is_empty()).then_some(essence),
+                    decode_error,
+                })
             };
             let result = tokio::select! {
                 r = work => r,
@@ -506,8 +521,10 @@ impl Loader {
                 }
                 match kind {
                     ResourceKind::Stylesheet(environment) => {
-                        let charset = response
-                            .mime_type()
+                        let mime = response.mime_type();
+                        let content_type = mime.as_ref().map(|m| m.essence());
+                        let charset = mime
+                            .as_ref()
                             .and_then(|m| m.parameter("charset").map(str::to_owned));
                         let text = encoding::decode_stylesheet(
                             &response.body,
@@ -517,6 +534,7 @@ impl Loader {
                         Payload::Stylesheet {
                             text,
                             url: response.url,
+                            content_type,
                         }
                     }
                     ResourceKind::Font => {
