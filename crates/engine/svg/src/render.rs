@@ -119,6 +119,7 @@ fn is_graphic(name: &str) -> bool {
             | "polygon"
             | "text"
             | "image"
+            | "foreignObject"
     )
 }
 
@@ -468,6 +469,7 @@ impl<'a> Renderer<'a> {
                 "use" => r.use_element(node, e, &style, st),
                 "text" => crate::text::render_text(r, node, &style, st, fold_opacity),
                 "image" => crate::image::render_image(r, e, &style, st),
+                "foreignObject" => r.foreign_object(node, &style, st),
                 _ => r.shape(node, e, &style, st, fold_opacity),
             },
         );
@@ -638,6 +640,54 @@ impl<'a> Renderer<'a> {
     }
 
     // ------------------------------------------------------------ svg / use
+
+    /// The viewport of a `<foreignObject>` in its user space.
+    pub(crate) fn foreign_rect(&self, style: &Style, st: &State) -> Option<Rect> {
+        let x = st.x(style.svg.x);
+        let y = st.y(style.svg.y);
+        let w = size_or(style.cv.width, st.vw, 0.0);
+        let h = size_or(style.cv.height, st.vh, 0.0);
+        (w > 0.0 && h > 0.0).then(|| Rect::new(x, y, x + w, y + h))
+    }
+
+    /// A `<foreignObject>`: its HTML content, laid out by the embedder in
+    /// its viewport, clipped to it unless `overflow` is visible.
+    fn foreign_object(&mut self, node: NodeId, style: &Style, st: &State) {
+        let Some(r) = self.foreign_rect(style, st) else {
+            return;
+        };
+        if self.collect_boxes {
+            self.boxes
+                .push((st.hit.unwrap_or(node), path::map_rect(st.ctm, r)));
+            return;
+        }
+        // `visibility` is inherited by the HTML content, which may show
+        // itself again.
+        let Some(content) = self
+            .opts
+            .foreign
+            .and_then(|f| f.paint(node, r.width(), r.height()))
+        else {
+            return;
+        };
+        let clip =
+            style.cv.overflow_x != Overflow::Visible || style.cv.overflow_y != Overflow::Visible;
+        if clip {
+            self.list.push_clip(Shape::Rect(r));
+        }
+        self.list.push_transform(Affine::translate(r.x0, r.y0));
+        if st.lum {
+            // Mask content: colours become luminance.
+            let converted = self.convert_list(&content);
+            self.list.push_list(Arc::new(converted));
+        } else {
+            self.list.push_list(content);
+        }
+        self.list.pop();
+        if clip {
+            self.list.pop();
+        }
+    }
 
     fn nested_svg(&mut self, node: NodeId, e: &ElementData, style: &Style, st: &State) {
         let s = &style.svg;
@@ -1694,6 +1744,7 @@ impl<'a> Renderer<'a> {
                 .and_then(|(g, _)| path::bbox(&g)),
             "text" => crate::text::text_bbox(self, node, style, st),
             "image" => crate::image::image_rect(self, e, style, st),
+            "foreignObject" => self.foreign_rect(style, st),
             "g" | "a" | "switch" | "svg" | "symbol" | "clipPath" | "mask" | "marker" => {
                 let mut out = None;
                 for c in dom.children(node) {

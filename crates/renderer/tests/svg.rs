@@ -178,3 +178,53 @@ fn filters_on_html_and_svg() {
     assert!(inked, "textPath not drawn");
     let _ = r.shutdown();
 }
+
+/// HTML content of `<foreignObject>`: laid out in its viewport, moved by
+/// the SVG transforms and clipped to the viewport.
+#[test]
+fn foreign_object_content() {
+    let r = renderer();
+    let url = file_url(&pages().join("foreign-object.html"));
+    let vp = Viewport {
+        width: 200.0,
+        height: 100.0,
+        scale: 1.0,
+        dark: false,
+    };
+    let out = load(&r, &url, vp);
+    let img = raster(&out, vp);
+    let near = |p: [u8; 4], e: [u8; 4]| p.iter().zip(e).all(|(a, b)| a.abs_diff(b) <= 2);
+    // The div at (30, 20) in the page, clipped to 40 x 30.
+    assert!(
+        near(img.pixel(31, 21), [0, 128, 0, 255]),
+        "{:?}",
+        img.pixel(31, 21)
+    );
+    assert!(
+        near(img.pixel(68, 48), [0, 128, 0, 255]),
+        "{:?}",
+        img.pixel(68, 48)
+    );
+    assert!(
+        near(img.pixel(72, 25), [255, 255, 255, 255]),
+        "{:?}",
+        img.pixel(72, 25)
+    );
+    assert!(
+        near(img.pixel(35, 52), [255, 255, 255, 255]),
+        "{:?}",
+        img.pixel(35, 52)
+    );
+    // Block layout inside the second one; hidden content stays hidden.
+    assert!(
+        near(img.pixel(110, 10), [0, 0, 255, 255]),
+        "{:?}",
+        img.pixel(110, 10)
+    );
+    assert!(
+        near(img.pixel(110, 30), [255, 255, 255, 255]),
+        "{:?}",
+        img.pixel(110, 30)
+    );
+    let _ = r.shutdown();
+}

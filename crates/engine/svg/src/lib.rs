@@ -31,9 +31,13 @@
 //! `fill-rule` / `clip-rule`, strokes (width, caps, joins, miter limit, dashes
 //! with offset, `vector-effect: non-scaling-stroke`) and `paint-order`.
 //!
-//! Not supported: filters (`<filter>` content renders unfiltered), focal
-//! points of radial gradients (`fx`/`fy`), text strokes, `textPath`, `textLength`, `foreignObject`,
-//! animation.
+//! Also: filters (the `filter` property with all filter primitives and
+//! the CSS filter functions, see `filter`), `textPath`, `textLength` and
+//! `foreignObject` (HTML content laid out by the embedder through
+//! [`ForeignObjects`]).
+//!
+//! Not supported: focal points of radial gradients (`fx`/`fy`), text
+//! strokes, animation.
 //!
 //! Robustness: hostile documents cannot make rendering unbounded: every
 //! rendered element (including `<use>` instances) costs from a budget of
@@ -67,6 +71,14 @@ pub const MAX_ELEMENTS: usize = 100_000;
 /// pattern references.
 pub const MAX_USE_DEPTH: usize = 24;
 
+/// Lays out and paints the HTML content of `<foreignObject>` elements.
+pub trait ForeignObjects {
+    /// The painting of the children of the `<foreignObject>` `node` laid
+    /// out in a `width` × `height` box with its origin at (0, 0), if
+    /// available.
+    fn paint(&self, node: NodeId, width: f32, height: f32) -> Option<std::sync::Arc<DisplayList>>;
+}
+
 /// Supplies raster images for `<image>` elements.
 pub trait ImageLoader {
     /// The decoded image for an `href` as written (a `data:` URL, or a URL
@@ -81,6 +93,8 @@ pub struct RenderOptions<'a> {
     pub fonts: Option<&'a RefCell<FontContext>>,
     /// Images for `<image>`.
     pub images: Option<&'a dyn ImageLoader>,
+    /// HTML content of `<foreignObject>` (not drawn without).
+    pub foreign: Option<&'a dyn ForeignObjects>,
     /// The document URL: `url(doc#id)` references to it are followed like
     /// `url(#id)` (other documents are not loaded).
     pub document_url: Option<&'a str>,
@@ -94,6 +108,7 @@ impl std::fmt::Debug for RenderOptions<'_> {
         f.debug_struct("RenderOptions")
             .field("fonts", &self.fonts.is_some())
             .field("images", &self.images.is_some())
+            .field("foreign", &self.foreign.is_some())
             .field("document_url", &self.document_url)
             .field("raster_scale", &self.raster_scale)
             .finish()

@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>foreignObject</title>
+<style>body { margin: 0; background: white; }</style>
+<svg width="200" height="100" style="display: block">
+  <g transform="translate(20 10)">
+    <foreignObject x="10" y="10" width="40" height="30">
+      <div style="width: 100px; height: 100px; background: rgb(0, 128, 0)"></div>
+    </foreignObject>
+  </g>
+  <foreignObject x="100" y="0" width="80" height="80" style="overflow: visible">
+    <p style="margin: 0; width: 20px; height: 20px; background: blue"></p>
+    <p style="margin: 0; width: 20px; height: 20px; background: red; visibility: hidden"></p>
+  </foreignObject>
+</svg>

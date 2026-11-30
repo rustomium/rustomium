@@ -1561,6 +1561,7 @@ impl ImageProvider for Images<'_> {
         let options = rustomium_svg::RenderOptions {
             fonts: Some(self.fonts),
             images: Some(self.loader),
+            foreign: Some(self),
             document_url: None,
             raster_scale: 1.0,
         };
@@ -1595,6 +1596,7 @@ impl ImageProvider for Images<'_> {
         let options = rustomium_svg::RenderOptions {
             fonts: Some(self.fonts),
             images: Some(self.loader),
+            foreign: Some(self),
             document_url: None,
             raster_scale: 1.0,
         };
@@ -1620,6 +1622,42 @@ impl ImageProvider for Images<'_> {
             return None;
         }
         svg.rasterize(pw, ph, 1.0, &options).map(Image::from_rgba)
+    }
+}
+
+impl rustomium_layout::IntrinsicSizes for Images<'_> {
+    fn intrinsic_size(&self, node: NodeId) -> Option<Size> {
+        self.images.get(&node).map(|(_, s)| *s)
+    }
+}
+
+impl rustomium_svg::ForeignObjects for Images<'_> {
+    fn paint(
+        &self,
+        node: NodeId,
+        width: f32,
+        height: f32,
+    ) -> Option<Arc<rustomium_gfx::DisplayList>> {
+        let tree = {
+            let mut fonts = self.fonts.try_borrow_mut().ok()?;
+            rustomium_layout::layout_with_options(
+                self.dom,
+                node,
+                self.styles,
+                &mut fonts,
+                rustomium_layout::LayoutOptions {
+                    viewport: Size::new(width, height),
+                    intrinsic_sizes: Some(self),
+                },
+            )
+        };
+        Some(Arc::new(rustomium_paint::paint_with_options(
+            &tree,
+            PaintOptions {
+                images: Some(self),
+                widgets: None,
+            },
+        )))
     }
 }
 

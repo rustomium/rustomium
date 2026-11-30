@@ -210,6 +210,58 @@ fn hash(s: &str) -> u64 {
     h.finish()
 }
 
+/// Deepest nesting of `<foreignObject>` content (inline SVG in HTML in
+/// SVG …).
+const MAX_FOREIGN_DEPTH: u32 = 4;
+
+/// Natural sizes of the replaced elements inside `<foreignObject>`: from
+/// the images the paint provider holds.
+struct ForeignSizes<'a>(&'a dyn ImageProvider);
+
+impl rustomium_layout::IntrinsicSizes for ForeignSizes<'_> {
+    fn intrinsic_size(&self, node: NodeId) -> Option<rustomium_layout::Size> {
+        let i = self.0.image(node)?;
+        Some(rustomium_layout::Size::new(
+            i.width() as f32,
+            i.height() as f32,
+        ))
+    }
+}
+
+impl rustomium_svg::ForeignObjects for Provider<'_> {
+    fn paint(&self, node: NodeId, width: f32, height: f32) -> Option<Arc<DisplayList>> {
+        let styles = self.styles?;
+        let depth = self.foreign_depth.get();
+        if depth >= MAX_FOREIGN_DEPTH {
+            return None;
+        }
+        let sizes = ForeignSizes(self.base);
+        let tree = {
+            let mut fonts = self.fonts.try_borrow_mut().ok()?;
+            rustomium_layout::layout_with_options(
+                self.dom,
+                node,
+                styles,
+                &mut fonts,
+                rustomium_layout::LayoutOptions {
+                    viewport: rustomium_layout::Size::new(width, height),
+                    intrinsic_sizes: Some(&sizes),
+                },
+            )
+        };
+        self.foreign_depth.set(depth + 1);
+        let list = rustomium_paint::paint_with_options(
+            &tree,
+            rustomium_paint::PaintOptions {
+                images: Some(self),
+                widgets: None,
+            },
+        );
+        self.foreign_depth.set(depth);
+        Some(Arc::new(list))
+    }
+}
+
 /// Most filtered HTML elements whose result is kept (repaints of an
 /// unchanged element reuse it).
 const MAX_FILTER_CACHE: usize = 16;
@@ -310,6 +362,8 @@ pub(crate) struct Provider<'a> {
     /// Device pixels per CSS px.
     pub(crate) scale: f32,
     ids: OnceCell<IdMap>,
+    /// Nesting of `<foreignObject>` content being laid out.
+    foreign_depth: std::cell::Cell<u32>,
 }
 
 impl<'a> Provider<'a> {
@@ -331,6 +385,7 @@ impl<'a> Provider<'a> {
             css_images,
             scale,
             ids: OnceCell::new(),
+            foreign_depth: std::cell::Cell::new(0),
         }
     }
 
@@ -366,6 +421,7 @@ impl ImageProvider for Provider<'_> {
             let options = RenderOptions {
                 fonts: Some(&**self.fonts),
                 images: Some(&loader),
+                foreign: Some(self),
                 document_url: None,
                 raster_scale: self.scale,
             };
@@ -379,6 +435,7 @@ impl ImageProvider for Provider<'_> {
         let options = RenderOptions {
             fonts: Some(&**self.fonts),
             images: Some(&loader),
+            foreign: None,
             document_url: None,
             raster_scale: self.scale,
         };
@@ -421,6 +478,7 @@ impl ImageProvider for Provider<'_> {
         let options = RenderOptions {
             fonts: Some(&**self.fonts),
             images: Some(&loader),
+            foreign: Some(self),
             document_url: None,
             raster_scale: self.scale,
         };
