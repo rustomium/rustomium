@@ -109,6 +109,12 @@
   sel.addRange(r);
   document.execCommand('foreColor', false, '#c62828');
   refresh();
-  document.getElementById('tip').showPopover();
+  if (location.hash === '#keys') {
+    // Keyboard check: the caret at the end of the last list item.
+    const li = ed.querySelector('ul > li:last-child');
+    sel.collapse(li.lastChild, li.lastChild.length);
+  } else {
+    document.getElementById('tip').showPopover();
+  }
   log('popover open=' + document.getElementById('tip').matches(':popover-open'));
 </script>
