@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<style>
+  p:last-child { white-space: pre-wrap; white-space: x-bogus; }
+  #pre { white-space: pre; } #nowrap { white-space: nowrap; } #line { white-space: pre-line; }
+</style>
+<div><p id=a>a</p><p id=b>b</p></div>
+<span id=pre></span><span id=nowrap></span><span id=line></span>
+<script>
+  var b = document.getElementById('b');
+  b.parentNode.removeChild(b);
+  var ws = function (id) { return getComputedStyle(document.getElementById(id), '').whiteSpace; };
+  document.title = [ws('a'), ws('pre'), ws('nowrap'), ws('line'),
+    getComputedStyle(document.body).whiteSpace].join(' ');
+</script>

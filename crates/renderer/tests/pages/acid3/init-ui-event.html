@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<p id=p>x</p>
+<script>
+  var out = [];
+  var p = document.getElementById('p');
+  p.addEventListener('test', function (e) { out.push(e.type + ':' + e.detail + ':' + (e.view === window)); }, false);
+  var e = document.createEvent('UIEvents');
+  e.initUIEvent('test', true, false, window, 6);
+  p.firstChild.dispatchEvent(e);
+  var m = document.createEvent('MouseEvents');
+  m.initMouseEvent('test', true, true, null, 2, 1, 2, 3, 4, false, true, false, false, 1, p);
+  p.dispatchEvent(m);
+  out.push(m.clientX + ',' + m.clientY + ',' + m.altKey + ',' + m.button + ',' + (m.relatedTarget === p));
+  document.title = out.join(' ');
+</script>

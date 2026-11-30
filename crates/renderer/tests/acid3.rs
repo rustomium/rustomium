@@ -1,0 +1,113 @@
+//! Regression tests for the engine fixes made for Acid3 (`cargo xtask
+//! acid3`): each page under `tests/pages/acid3/` reduces one Acid3 subtest
+//! and reports its results through `document.title`.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rustomium_ipc::{ThreadLauncher, Transport};
+use rustomium_net::{NetClient, NetConfig};
+use rustomium_renderer::{
+    NavigationId, RendererHandle, RendererOptions, Viewport, load_blocking, spawn_renderer,
+};
+
+const VIEWPORT: Viewport = Viewport {
+    width: 800.0,
+    height: 600.0,
+    scale: 1.0,
+    dark: false,
+};
+
+fn file_url(path: &Path) -> String {
+    let s = path.to_string_lossy().replace('\\', "/");
+    if s.starts_with('/') {
+        format!("file://{s}")
+    } else {
+        format!("file:///{s}")
+    }
+}
+
+fn renderer() -> RendererHandle {
+    let net = NetClient::launch_in_process(NetConfig::default()).expect("net");
+    let launcher = ThreadLauncher {
+        transport: Transport::InProcessSerialized,
+    };
+    spawn_renderer(
+        &launcher,
+        net,
+        RendererOptions {
+            system_fonts: false,
+            javascript: true,
+            logging: false,
+        },
+        None,
+    )
+    .expect("renderer")
+}
+
+/// Loads `tests/pages/acid3/<name>.html` and returns its title.
+fn title(name: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/pages/acid3")
+        .join(format!("{name}.html"));
+    let r = renderer();
+    let out = load_blocking(
+        &r,
+        NavigationId(1),
+        &file_url(&path),
+        VIEWPORT,
+        Duration::from_secs(60),
+    );
+    assert!(out.complete, "{name} did not finish loading");
+    let _ = r.shutdown();
+    out.title
+}
+
+/// Acid3 test 0: `getComputedStyle().whiteSpace` (and `:last-child` after
+/// a removal).
+#[test]
+fn computed_white_space() {
+    assert_eq!(title("white-space"), "pre-wrap pre nowrap pre-line normal");
+}
+
+/// Acid3 test 1: tree walkers and node iterators over another frame's
+/// nodes.
+#[test]
+fn traversal_of_another_frames_nodes() {
+    assert_eq!(title("traversal-frames"), "walker current iterator");
+}
+
+/// Acid3 test 2: node iterators follow removals, also of the node being
+/// filtered.
+#[test]
+fn node_iterator_follows_removals() {
+    assert_eq!(
+        title("node-iterator-removal"),
+        "root t1 t2 t3 t4 t3 t2 t1 root:false | root t1 t2 t3 t4 t4 t3 t2 t1"
+    );
+}
+
+/// Acid3 tests 4 and 53: `form.elements[i]` (the indexed getter inherited
+/// from `HTMLCollection`).
+#[test]
+fn form_elements_indexed() {
+    assert_eq!(title("form-elements"), "2 h x undefined 0,1 x h");
+}
+
+/// Acid3 test 30: `initUIEvent()` and `initMouseEvent()`.
+#[test]
+fn init_ui_and_mouse_events() {
+    assert_eq!(
+        title("init-ui-event"),
+        "test:6:true test:2:false 3,4,true,1,true"
+    );
+}
+
+/// Acid3 test 41: computed styles of elements inside `display: none`.
+#[test]
+fn computed_style_inside_display_none() {
+    assert_eq!(
+        title("hidden-computed-style"),
+        "1/absolute 1/absolute rgb(0, 128, 0) 1/absolute 7"
+    );
+}

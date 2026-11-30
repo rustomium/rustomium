@@ -1,0 +1,7 @@
+<!DOCTYPE html>
+<form name=form><input type=HIDDEN id=h><input name=n id=x></form>
+<script>
+  var e = document.forms.form.elements;
+  document.title = [e.length, e[0] && e[0].id, e[1] && e[1].id, String(e[2]),
+    Object.keys(e).join(','), e.n.id, e.namedItem('h').id].join(' ');
+</script>

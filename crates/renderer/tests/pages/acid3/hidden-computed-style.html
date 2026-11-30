@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html><head><title>x</title>
+<style>* { z-index: 0; position: absolute; } :not(:root) { z-index: 1; } #p { color: rgb(0, 128, 0); }</style>
+</head><body><div style="display: none"><section><p id=p>x</p></section></div>
+<script>
+  // Elements inside display: none subtrees still have computed styles.
+  var cs = function (e) { var s = getComputedStyle(e, ''); return s.zIndex + '/' + s.position; };
+  var p = document.getElementById('p');
+  var out = [cs(document.querySelector('title')), cs(p), getComputedStyle(p).color, cs(document.body)];
+  p.style.zIndex = '7';
+  out.push(getComputedStyle(p).zIndex);
+  document.title = out.join(' ');
+</script>

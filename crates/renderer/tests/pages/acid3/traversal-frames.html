@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<iframe id=f></iframe>
+<script>
+  // Nodes of another frame's document are nodes (cross-realm).
+  var doc = document.getElementById('f').contentDocument;
+  var out = [];
+  try {
+    var w = document.createTreeWalker(doc.documentElement, 0xFFFFFFFF, null);
+    out.push(w.root === doc.documentElement ? 'walker' : 'bad walker');
+    w.currentNode = doc.body;
+    out.push(w.currentNode === doc.body ? 'current' : 'bad current');
+    var i = document.createNodeIterator(doc.documentElement, 0xFFFFFFFF, null);
+    out.push(i.nextNode() === doc.documentElement ? 'iterator' : 'bad iterator');
+  } catch (e) {
+    out.push(String(e));
+  }
+  document.title = out.join(' ');
+</script>

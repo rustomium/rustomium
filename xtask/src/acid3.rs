@@ -238,14 +238,120 @@ fn diff_box(a: &RgbaImage, b: &RgbaImage) -> (u64, Option<(u32, u32, u32, u32)>)
     (n, bbox)
 }
 
+/// `--probe <url|file> <js>`: loads a page (a file path is read and loaded
+/// as markup), lets it settle, prints the value of `js` and the console.
+fn probe(target: &str, js: &str) -> ExitCode {
+    let mut view = match WebView::new(WebViewOptions {
+        size: VIEWPORT,
+        forward_console: true,
+        ..WebViewOptions::default()
+    }) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("xtask acid3: cannot start the engine: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let loaded = match std::fs::read_to_string(target) {
+        Ok(html) => view.load_html(&html, Some("http://127.0.0.1/probe.html")),
+        Err(_) => view.load_url(target),
+    };
+    if let Err(e) = loaded {
+        eprintln!("xtask acid3: cannot load {target}: {e}");
+        return ExitCode::FAILURE;
+    }
+    let _ = view.wait_until_loaded(Duration::from_secs(20));
+    let mut console = Vec::new();
+    pump_for(&mut view, Duration::from_millis(300), &mut console);
+    match view.evaluate_js_blocking(js, Duration::from_secs(20)) {
+        Ok(v) => println!("{v}"),
+        Err(e) => println!("error: {e}"),
+    }
+    drain(&mut view, &mut console);
+    for m in console {
+        println!("console: {m}");
+    }
+    let _ = view.render_to_pixels().save_png("target/acid3/probe.png");
+    ExitCode::SUCCESS
+}
+
+/// `--chrome`: the same test in headless Chrome (for comparison): score,
+/// log and `target/acid3/chrome.png`.
+fn run_chrome(base: &str, out_dir: &Path, timeout: Duration) -> ExitCode {
+    use crate::bench::chrome;
+    let result = (|| -> Result<(), String> {
+        let info = chrome::find(None)?;
+        let profile = out_dir.join("chrome-profile");
+        let _ = std::fs::remove_dir_all(&profile);
+        let (w, h) = (VIEWPORT.0 as u32, VIEWPORT.1 as u32);
+        let mut browser = chrome::Browser::launch(
+            &info,
+            &chrome::Launch {
+                headless: true,
+                profile,
+                url: None,
+                width: w,
+                height: h,
+            },
+        )?;
+        let session = browser.attach_first_page()?;
+        browser.prepare(&session, w, h)?;
+        browser.navigate(&session, base, timeout)?;
+        let start = Instant::now();
+        let mut last = Value::Null;
+        while start.elapsed() < timeout {
+            if let Ok(Value::String(s)) = browser.eval(&session, PROGRESS_JS, timeout) {
+                last = serde_json::from_str(&s).unwrap_or(Value::Null);
+                if last["log"]
+                    .as_str()
+                    .is_some_and(|l| l.contains("Total elapsed"))
+                {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        let shot = browser.screenshot(&session)?;
+        let path = out_dir.join("chrome.png");
+        let _ = shot.save_png(&path);
+        println!(
+            "{} {}: Acid3 {}/{}",
+            info.name, info.version, last["score"], last["total"]
+        );
+        for line in last["log"].as_str().unwrap_or_default().lines() {
+            println!("  {line}");
+        }
+        println!("screenshot: {}", path.display());
+        browser.close();
+        Ok(())
+    })();
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("xtask acid3: chrome: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let mut live = false;
+    let mut chrome = false;
     let mut keep_open = Duration::from_millis(500);
     let mut timeout = Duration::from_secs(60);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--live" => live = true,
+            "--chrome" => chrome = true,
+            "--probe" => {
+                let (Some(url), Some(js)) = (it.next(), it.next()) else {
+                    eprintln!("usage: xtask acid3 --probe <url|file> <js>");
+                    return ExitCode::FAILURE;
+                };
+                return probe(url, js);
+            }
             "--keep-open" => {
                 keep_open =
                     Duration::from_millis(it.next().and_then(|v| v.parse().ok()).unwrap_or(500));
@@ -280,6 +386,9 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     } else {
         format!("http://127.0.0.1:{}/", server.port)
     };
+    if chrome {
+        return run_chrome(&base, &out_dir, timeout);
+    }
     let mut view = match WebView::new(WebViewOptions {
         size: VIEWPORT,
         forward_console: true,

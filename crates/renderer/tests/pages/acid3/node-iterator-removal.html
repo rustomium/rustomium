@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<body><div id=root><b id=t1></b><b id=t2></b><b id=t3></b><b id=t4></b></div>
+<script>
+  // Filters that remove the node they are given (Acid3 test 2): the node
+  // being filtered follows the removal like the reference node does.
+  var $ = function (id) { return document.getElementById(id); };
+  var root = $('root'), t1 = $('t1'), t2 = $('t2'), t3 = $('t3'), t4 = $('t4');
+  var seen = [];
+  var filters = [
+    function () { return 1; }, function () { return 1; }, function () { return 1; },
+    function () { root.removeChild(t4); return 1; },
+    function () { return 1; },
+    function () { root.removeChild(t4); return 2; },
+    function () { return 1; },
+    function () { root.removeChild(t2); return 1; },
+    function () { return 1; },
+  ];
+  var i = document.createNodeIterator(root, 0xFFFFFFFF, function (n) {
+    seen.push(n.id);
+    return filters[seen.length - 1]();
+  });
+  var got = [];
+  var id = function (n) { return n ? n.id : 'null'; };
+  got.push(id(i.nextNode()), id(i.nextNode()), id(i.nextNode()), id(i.nextNode()));
+  root.appendChild(t4);
+  got.push(id(i.nextNode()));
+  got.push(id(i.previousNode()));
+  got.push(id(i.previousNode()));
+  got.push(id(i.previousNode()));
+  // Removing the reference outside a traversal moves it too.
+  var j = document.createNodeIterator(root, 0xFFFFFFFF, null);
+  j.nextNode(); j.nextNode();
+  root.removeChild(t1);
+  got.push(id(j.referenceNode) + ':' + j.pointerBeforeReferenceNode);
+  document.title = got.join(' ') + ' | ' + seen.join(' ');
+</script>
