@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+mod acid3;
 mod bench;
 mod browse;
 mod css;
@@ -56,6 +57,8 @@ commands:
                              rewritten to no-ops; skipped tests count as unimplemented)
   reftest [filter] [opts]    run WPT css/ and svg/ reftests through layout and paint (800x600, Ahem);
                              with -v, failing test/ref/diff PNGs go to target/reftest-failures/
+  acid3 [--live]             run Acid3 from tests/acid3/ on a loopback server: score, failing
+                             subtests, screenshot vs reference rendering in target/acid3/
   bench <cmd> [opts]         compare rustOmium with Chrome (startup, pageload, js, memory,
                              render, jsspeed, all); release build; results in target/bench/
   browse [opts]              real-window smoke test on live sites: tab switches must repaint,
@@ -98,6 +101,7 @@ fn main() -> ExitCode {
         Some("wasm-spec") => wasm_spec::run(rest),
         Some("mjsunit") => mjsunit::run(rest),
         Some("reftest") => reftest::run(rest),
+        Some("acid3") => acid3::run(rest),
         Some("bench") => bench::run(rest),
         Some("browse") => browse::run(rest),
         Some("testbench") => testbench::run(rest),

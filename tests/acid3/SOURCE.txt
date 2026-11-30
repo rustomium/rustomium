@@ -1,0 +1,26 @@
+Acid3 test (The Web Standards Project; test by Ian Hickson), fetched from
+http://acid3.acidtests.org/ on 2026-11-30 (the 2011 revision of the test).
+The page carries no licence header; it is published for browser testing and
+is redistributed unmodified in browser test suites (e.g. WebKit's
+LayoutTests/http/tests/misc/acid3.html). It is kept here byte for byte, for
+testing only, so `cargo xtask acid3` runs offline and reproducibly.
+
+Files and the headers the live host sends (reproduced by xtask/src/acid3.rs):
+  index.html       200 text/html; charset=utf-8   (the test, served at /)
+  reference.html   200 text/html; charset=utf-8
+  reference.png    200 image/png
+  empty.css        200 text/html; charset=utf-8   (wrong type on purpose)
+  empty.html       200 text/html; charset=utf-8
+  empty.png        200 image/png
+  empty.txt        200 text/plain; charset=utf-8
+  empty.xml        200 application/xml;charset=utf-8 (invalid UTF-8 on purpose)
+  support-b.png    200 text/html; charset=utf-8   (wrong type on purpose)
+  support-c.png    200 image/png
+  svg.xml          200 image/svg+xml
+  font.svg         200 image/svg+xml
+  font.ttf         200 application/x-truetype-font
+  xhtml.1/2/3      200 text/xml
+  favicon.ico      200 (empty)
+  anything else    404 image/png with 404.png as the body (support-a.png
+                   is such a 404 on the live host)
+All responses also carry Content-Language: en-GB-x-Hixie.
