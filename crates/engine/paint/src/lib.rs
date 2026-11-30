@@ -110,6 +110,23 @@ pub trait ImageProvider {
     fn video(&self, _node: NodeId) -> Option<VideoPaint> {
         None
     }
+
+    /// `content` (document coordinates, the painting of `node` and its
+    /// descendants) run through `node`'s `filter` property; `border_box`
+    /// is `node`'s border box. `transform` maps these coordinates to the
+    /// document's (the transforms of ancestor stacking contexts), and
+    /// `viewport` is the visible part of the document (for limiting huge
+    /// filter regions). `None` draws `content` unfiltered.
+    fn filter(
+        &self,
+        _node: NodeId,
+        _content: &DisplayList,
+        _border_box: GRect,
+        _transform: Affine,
+        _viewport: GRect,
+    ) -> Option<DisplayList> {
+        None
+    }
 }
 
 /// How a `<video>` paints (see [`ImageProvider::video`]): its poster frame
@@ -212,6 +229,7 @@ pub fn paint_into(tree: &FragmentTree, options: PaintOptions<'_>, list: &mut Dis
         legend_gaps: &tree.legend_gaps,
         inline_shadows: background::InlineFragments::new(tree),
         stash: std::collections::HashMap::new(),
+        ctm: Affine::IDENTITY,
     };
     let size = tree.document_size;
     let canvas = Rect::new(
@@ -226,7 +244,7 @@ pub fn paint_into(tree: &FragmentTree, options: PaintOptions<'_>, list: &mut Dis
     }
     let bg = p.bg();
     background::paint_canvas(p.list, tree, canvas, &bg);
-    p.stacking_context(&tree.root, Point::ZERO, None, 0);
+    p.stacking_context(&tree.root, Point::ZERO, Clip::default(), 0);
 }
 
 /// Maximum fragment nesting painted (layout already bounds box depth).
@@ -365,6 +383,7 @@ fn creates_stacking_context(b: &BoxFragment) -> bool {
     b.kind != BoxFragmentKind::Inline
         && (b.style.opacity < 1.0
             || b.transform.is_some()
+            || b.style.svg.filter.is_some()
             || background::has_mask(&b.style)
             || matches!(b.style.position, Position::Fixed | Position::Sticky)
             || ((b.style.position != Position::Static || b.is_flex_or_grid_item())
@@ -386,13 +405,38 @@ enum Entry<'a> {
     Slot(SlotKey),
 }
 
+/// Clips from ancestors between a stacking context root and a box: the
+/// intersection of their rectangles, and their rounded shapes (overflow
+/// clips of boxes with `border-radius`).
+#[derive(Clone, Default)]
+struct Clip {
+    rect: Option<Rect>,
+    rounded: Option<std::rc::Rc<Vec<Shape>>>,
+}
+
+impl Clip {
+    /// Pushes the clips; returns how many were pushed.
+    fn push(&self, list: &mut DisplayList) -> usize {
+        let mut n = 0;
+        if let Some(c) = self.rect {
+            list.push_clip(Shape::Rect(grect(c)));
+            n += 1;
+        }
+        for s in self.rounded.iter().flat_map(|r| r.iter()) {
+            list.push_clip(s.clone());
+            n += 1;
+        }
+        n
+    }
+}
+
 /// A box painted later at stacking-context level.
 struct Layer<'a> {
     frag: &'a BoxFragment,
     /// Absolute origin of the fragment's parent.
     origin: Point,
     /// Clip from ancestors between the stacking context root and the box.
-    clip: Option<Rect>,
+    clip: Clip,
     z: i32,
     real: bool,
 }
@@ -415,6 +459,9 @@ struct Painter<'l, 'o> {
     /// Layers of absolutely positioned boxes painted at a slot that was
     /// not reached yet (it is in a stacking context painted later).
     stash: std::collections::HashMap<SlotKey, Vec<Entry<'o>>>,
+    /// The transforms of the stacking contexts being painted, composed
+    /// (for filters, which rasterize at the resulting scale).
+    ctm: Affine,
 }
 
 /// Resolved corner radii of a box (CSS Backgrounds 3 §5.5, horizontal radii).
@@ -488,13 +535,7 @@ impl<'o> Painter<'_, 'o> {
 
     /// Paints a stacking context rooted at `sc` (whose parent's absolute
     /// origin is `origin`).
-    fn stacking_context(
-        &mut self,
-        sc: &'o BoxFragment,
-        origin: Point,
-        clip: Option<Rect>,
-        depth: usize,
-    ) {
+    fn stacking_context(&mut self, sc: &'o BoxFragment, origin: Point, clip: Clip, depth: usize) {
         if depth > MAX_PAINT_DEPTH {
             return;
         }
@@ -507,20 +548,19 @@ impl<'o> Painter<'_, 'o> {
                 .push_fixed(Vec2::new(self.viewport.x, self.viewport.y));
             pushes += 1;
         }
-        if let Some(c) = clip {
-            self.list.push_clip(Shape::Rect(grect(c)));
-            pushes += 1;
-        }
+        pushes += clip.push(self.list);
         if let Some(c) = sticky_constraint(sc, abs, self.viewport) {
             self.list.push_sticky(c);
             pushes += 1;
         }
         // CSS Transforms 1 §6: the box and its descendants paint in the
         // transformed coordinate space.
+        let saved_ctm = self.ctm;
         if sc.kind != BoxFragmentKind::Viewport
             && let Some(t) = box_transform(sc, abs)
         {
             self.list.push_transform(t);
+            self.ctm = self.ctm * t;
             pushes += 1;
         }
         if let Some(c) = css_clip(sc, abs) {
@@ -543,12 +583,19 @@ impl<'o> Painter<'_, 'o> {
             background::begin_mask(self.list, sc, abs);
             pushes += 1;
         }
+        // Filter Effects 1 §4: the filter applies to the stacking context's
+        // painting, before clipping, masking and opacity.
+        let filtered = match (sc.kind, sc.style.svg.filter.is_some(), sc.node) {
+            (BoxFragmentKind::Viewport, ..) | (_, false, _) | (_, _, None) => None,
+            (_, true, Some(node)) => self.options.images.map(|p| (p, node)),
+        };
+        let saved = filtered.map(|_| std::mem::take(&mut *self.list));
         if sc.kind != BoxFragmentKind::Viewport {
             self.box_decorations(sc, abs);
         }
         let mut entries = Vec::new();
         let own_clip = sc.clips_overflow();
-        self.collect(sc, origin, None, &mut entries, depth);
+        self.collect(sc, origin, Clip::default(), &mut entries, depth);
         let mut layers = Vec::new();
         self.fill_slots(entries, &mut layers, depth);
         if own_clip {
@@ -571,6 +618,16 @@ impl<'o> Painter<'_, 'o> {
         if own_clip {
             self.list.pop();
         }
+        if let (Some((provider, node)), Some(saved)) = (filtered, saved) {
+            let mut content = std::mem::replace(&mut *self.list, saved);
+            while content.depth() > 0 {
+                content.pop();
+            }
+            match provider.filter(node, &content, grect(abs), self.ctm, grect(self.viewport)) {
+                Some(out) => self.list.push_list(std::sync::Arc::new(out)),
+                None => self.list.push_list(std::sync::Arc::new(content)),
+            }
+        }
         if masked {
             let bg = self.bg();
             background::end_mask(self.list, sc, abs, &bg);
@@ -578,17 +635,16 @@ impl<'o> Painter<'_, 'o> {
         for _ in 0..pushes {
             self.list.pop();
         }
+        self.ctm = saved_ctm;
     }
 
     fn layer(&mut self, l: &Layer<'o>, depth: usize) {
         if l.real {
-            self.stacking_context(l.frag, l.origin, l.clip, depth + 1);
+            self.stacking_context(l.frag, l.origin, l.clip.clone(), depth + 1);
             return;
         }
         let abs = l.frag.rect.translate(l.origin.x, l.origin.y);
-        if let Some(c) = l.clip {
-            self.list.push_clip(Shape::Rect(grect(c)));
-        }
+        let clips = l.clip.push(self.list);
         let own = css_clip(l.frag, abs);
         if let Some(c) = own {
             self.list.push_clip(Shape::Rect(c));
@@ -597,7 +653,7 @@ impl<'o> Painter<'_, 'o> {
         if own.is_some() {
             self.list.pop();
         }
-        if l.clip.is_some() {
+        for _ in 0..clips {
             self.list.pop();
         }
     }
@@ -607,7 +663,7 @@ impl<'o> Painter<'_, 'o> {
         &mut self,
         f: &'o BoxFragment,
         origin: Point,
-        clip: Option<Rect>,
+        clip: Clip,
         out: &mut Vec<Entry<'o>>,
         depth: usize,
     ) {
@@ -624,7 +680,7 @@ impl<'o> Painter<'_, 'o> {
         children: &'o [Fragment],
         slots: &[rustomium_layout::AbsposSlot],
         origin: Point,
-        clip: Option<Rect>,
+        clip: Clip,
         out: &mut Vec<Entry<'o>>,
         depth: usize,
     ) {
@@ -646,15 +702,22 @@ impl<'o> Painter<'_, 'o> {
                     {
                         // Painted at its slot (stashed until it is reached).
                         let mut own = Vec::new();
-                        self.collect_box(b, origin, clip, &mut own, depth);
+                        self.collect_box(b, origin, clip.clone(), &mut own, depth);
                         self.stash.insert((node, b.pseudo), own);
                         continue;
                     }
-                    self.collect_box(b, origin, clip, out, depth);
+                    self.collect_box(b, origin, clip.clone(), out, depth);
                 }
                 Fragment::Line(l) => {
                     let abs = l.rect.translate(origin.x, origin.y);
-                    self.collect_children(&l.children, &[], abs.origin(), clip, out, depth + 1);
+                    self.collect_children(
+                        &l.children,
+                        &[],
+                        abs.origin(),
+                        clip.clone(),
+                        out,
+                        depth + 1,
+                    );
                 }
                 Fragment::Text(_) => {}
             }
@@ -666,7 +729,7 @@ impl<'o> Painter<'_, 'o> {
         &mut self,
         b: &'o BoxFragment,
         origin: Point,
-        clip: Option<Rect>,
+        clip: Clip,
         out: &mut Vec<Entry<'o>>,
         depth: usize,
     ) {
@@ -676,7 +739,7 @@ impl<'o> Painter<'_, 'o> {
             out.push(Entry::Layer(Layer {
                 frag: b,
                 origin,
-                clip: None,
+                clip: Clip::default(),
                 z: i,
                 real: true,
             }));
@@ -696,7 +759,7 @@ impl<'o> Painter<'_, 'o> {
             out.push(Entry::Layer(Layer {
                 frag: b,
                 origin,
-                clip,
+                clip: clip.clone(),
                 z: 0,
                 real: false,
             }));
@@ -704,7 +767,16 @@ impl<'o> Painter<'_, 'o> {
         let abs = b.rect.translate(origin.x, origin.y);
         let child_clip = if b.clips_overflow() {
             let pr = snap(abs).deflate(b.border);
-            Some(clip.map_or(pr, |c| c.intersect(&pr)))
+            let mut c = Clip {
+                rect: Some(clip.rect.map_or(pr, |c| c.intersect(&pr))),
+                rounded: clip.rounded,
+            };
+            if let shape @ Shape::RoundedRect(..) = Self::clip_shape(b, abs) {
+                let mut v = c.rounded.as_deref().cloned().unwrap_or_default();
+                v.push(shape);
+                c.rounded = Some(std::rc::Rc::new(v));
+            }
+            c
         } else {
             clip
         };

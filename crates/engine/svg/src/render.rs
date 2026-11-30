@@ -177,6 +177,9 @@ pub(crate) struct Renderer<'a> {
     pub(crate) lum_dark: bool,
     pub(crate) collect_boxes: bool,
     pub(crate) boxes: Vec<(NodeId, Rect)>,
+    /// The visible part of the root space: limits filter regions too
+    /// large to rasterize.
+    pub(crate) filter_limit: Option<Rect>,
 }
 
 impl<'a> Renderer<'a> {
@@ -197,6 +200,7 @@ impl<'a> Renderer<'a> {
             lum_dark: false,
             collect_boxes: false,
             boxes: Vec::new(),
+            filter_limit: None,
         }
     }
 

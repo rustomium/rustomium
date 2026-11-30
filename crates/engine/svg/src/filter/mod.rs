@@ -60,11 +60,12 @@ impl Grid {
         if !s.0.iter().all(|v| v.is_finite()) || (a * d - b * c).abs() < 1e-12 {
             return None;
         }
-        let mut p = round_out(path::map_rect(s, region));
-        let (pw, ph) = (p.width(), p.height());
-        if !(pw >= 1.0 && ph >= 1.0) {
+        let q = path::map_rect(s, region);
+        let (pw, ph) = (q.width().ceil() + 1.0, q.height().ceil() + 1.0);
+        if !(pw.is_finite() && ph.is_finite() && pw >= 2.0 && ph >= 2.0) {
             return None;
         }
+        let mut p = round_out(q);
         let longest = pw.max(ph);
         let mut k = 1.0f32;
         if pw * ph > MAX_FILTER_PIXELS {
@@ -77,6 +78,13 @@ impl Grid {
             s = Affine::scale(k) * s;
             p = round_out(path::map_rect(s, region));
         }
+        if !(p.width() >= 1.0
+            && p.height() >= 1.0
+            && p.width() <= MAX_FILTER_SIDE + 2.0
+            && p.height() <= MAX_FILTER_SIDE + 2.0)
+        {
+            return None;
+        }
         let m = Affine::translate(-p.x0, -p.y0) * s;
         let inv = path::invert(m)?;
         let pixel_to_user_s = path::invert(s)?;
@@ -88,6 +96,13 @@ impl Grid {
             pixel_to_user_s,
             p,
         })
+    }
+
+    /// Whether `region` exceeds the raster limits at full resolution.
+    fn too_large(region: Rect, ctm: Affine, raster_scale: f32) -> bool {
+        let k = path::scale_factor(ctm) * raster_scale;
+        let (w, h) = (region.width() * k, region.height() * k);
+        !(w * h <= MAX_FILTER_PIXELS && w.max(h) <= MAX_FILTER_SIDE)
     }
 
     /// A user space rectangle in raster pixels (edges rounded).
@@ -182,8 +197,14 @@ impl Renderer<'_> {
         content: DisplayList,
         bbox: Option<Rect>,
     ) {
+        // A chain of functions without effect (`blur(0)`, often used to
+        // force compositing layers) draws the content as it is.
+        if filters.iter().all(is_identity) {
+            self.list.push_list(std::sync::Arc::new(content));
+            return;
+        }
         let plan = self.plan(style, st, filters, &content, bbox);
-        let (steps, region) = match plan {
+        let (steps, mut region) = match plan {
             Plan::Ignore => {
                 self.list.push_list(std::sync::Arc::new(content));
                 return;
@@ -196,6 +217,18 @@ impl Renderer<'_> {
         } else {
             2.0
         };
+        if let Some(limit) = self.filter_limit
+            && Grid::too_large(region, st.ctm, scale)
+            && let Some(inv) = path::invert(st.ctm)
+        {
+            // Only the visible part (with a margin for blurs and offsets).
+            let margin = limit.width().max(limit.height()) * 0.5;
+            let limit = path::map_rect(inv, limit.inflate(margin, margin));
+            region = region.intersect(&limit);
+            if !(region.width() > 0.0 && region.height() > 0.0) {
+                return;
+            }
+        }
         let Some(grid) = Grid::new(region, st.ctm, scale) else {
             return;
         };
@@ -203,9 +236,7 @@ impl Renderer<'_> {
         let mut tainted = false;
         for step in &steps {
             let out = match step {
-                Step::Element(def) => {
-                    self.run_filter(def, style, st, &grid, source, tainted, bbox)
-                }
+                Step::Element(def) => self.run_filter(def, style, st, &grid, source, tainted, bbox),
                 Step::Function(f) => {
                     if let FilterFunction::DropShadow {
                         color: SvgColor::CurrentColor,
@@ -236,6 +267,38 @@ impl Renderer<'_> {
         self.list.push_transform(grid.pixel_to_user_s);
         self.list.image(image, grid.p);
         self.list.pop();
+    }
+
+    /// See [`crate::filter_html`].
+    pub(crate) fn filter_html(
+        &mut self,
+        node: NodeId,
+        content: &DisplayList,
+        border_box: Rect,
+        transform: Affine,
+    ) -> Option<DisplayList> {
+        let style = self.style_for(node, None, false);
+        let filters = style.svg.filter.clone()?;
+        let (w, h) = (border_box.width(), border_box.height());
+        let st = State {
+            vw: w,
+            vh: h,
+            ctm: transform * Affine::translate(border_box.x0, border_box.y0),
+            instance: false,
+            lum: false,
+            context: None,
+            hit: None,
+        };
+        let mut local = DisplayList::new();
+        local.push_transform(Affine::translate(-border_box.x0, -border_box.y0));
+        local.append(content);
+        local.pop();
+        let bbox = (w > 0.0 && h > 0.0).then(|| Rect::new(0.0, 0.0, w, h));
+        self.list
+            .push_transform(Affine::translate(border_box.x0, border_box.y0));
+        self.apply_filter(&style, &st, &filters, local, bbox);
+        self.list.pop();
+        Some(std::mem::take(&mut self.list))
     }
 
     /// Resolves the steps of a `filter` list and the region they cover.
@@ -336,7 +399,8 @@ impl Renderer<'_> {
         let obb_units = attr("filterUnits") != Some("userSpaceOnUse");
         let obb = attr("primitiveUnits") == Some("objectBoundingBox");
         let fs = style.font_size();
-        let len = |name: &str, default: Length| attr(name).and_then(parse::length).unwrap_or(default);
+        let len =
+            |name: &str, default: Length| attr(name).and_then(parse::length).unwrap_or(default);
         let x = len("x", Length::percent(-10.0));
         let y = len("y", Length::percent(-10.0));
         let w = len("width", Length::percent(120.0));
@@ -437,11 +501,8 @@ impl Renderer<'_> {
         let grid = cx.grid;
         // Inputs.
         let in1 = cx.input(e.attribute_ns(None, "in"));
-        let in2 = matches!(
-            name,
-            "feBlend" | "feComposite" | "feDisplacementMap"
-        )
-        .then(|| cx.input(e.attribute_ns(None, "in2")));
+        let in2 = matches!(name, "feBlend" | "feComposite" | "feDisplacementMap")
+            .then(|| cx.input(e.attribute_ns(None, "in2")));
         let merge_inputs: Vec<Input> = if name == "feMerge" {
             self.dom
                 .children(node)
@@ -471,9 +532,8 @@ impl Renderer<'_> {
             }
         };
         let sub = cx.subregion(e, ps, default_sub);
-        let current = |c: SvgColor, bit: u8| {
-            c == SvgColor::CurrentColor || ps.svg.tainted_colors & bit != 0
-        };
+        let current =
+            |c: SvgColor, bit: u8| c == SvgColor::CurrentColor || ps.svg.tainted_colors & bit != 0;
         let mut tainted = match name {
             "feFlood" => current(ps.svg.flood_color, rustomium_style::svg::TAINT_FLOOD),
             "feImage" => false,
@@ -594,7 +654,11 @@ impl Renderer<'_> {
             "feColorMatrix" => {
                 let src = buf_in(cx, &in1);
                 let values = e.attribute_ns(None, "values");
-                match e.attribute_ns(None, "type").map(str::trim).unwrap_or("matrix") {
+                match e
+                    .attribute_ns(None, "type")
+                    .map(str::trim)
+                    .unwrap_or("matrix")
+                {
                     "saturate" => {
                         let s = values.and_then(parse::number).unwrap_or(1.0).max(0.0);
                         ops::color_matrix(&src, &saturate_matrix(s), sub)
@@ -616,7 +680,9 @@ impl Renderer<'_> {
             "feComponentTransfer" => {
                 let mut f: [ops::Transfer; 4] = std::array::from_fn(|_| ops::Transfer::Identity);
                 for c in self.dom.children(node) {
-                    let Some(ce) = self.dom.element(c) else { continue };
+                    let Some(ce) = self.dom.element(c) else {
+                        continue;
+                    };
                     if ce.namespace != Some(Namespace::Svg) {
                         continue;
                     }
@@ -726,7 +792,11 @@ impl Renderer<'_> {
             if le.namespace != Some(Namespace::Svg) {
                 return None;
             }
-            let ln = |n: &str, d: f32| le.attribute_ns(None, n).and_then(parse::number).unwrap_or(d);
+            let ln = |n: &str, d: f32| {
+                le.attribute_ns(None, n)
+                    .and_then(parse::number)
+                    .unwrap_or(d)
+            };
             match &*le.local_name {
                 "feDistantLight" => Some(ops::Light::Distant {
                     azimuth: ln("azimuth", 0.0),
@@ -894,7 +964,10 @@ impl Ctx<'_> {
                 .results
                 .get(n)
                 .map_or(self.source_tainted, |r| r.tainted),
-            Input::Previous => self.last.as_ref().map_or(self.source_tainted, |r| r.tainted),
+            Input::Previous => self
+                .last
+                .as_ref()
+                .map_or(self.source_tainted, |r| r.tainted),
             Input::Source | Input::SourceAlpha => self.source_tainted,
             Input::Transparent => false,
         }
@@ -974,8 +1047,16 @@ impl Ctx<'_> {
         let x1 = w.map_or(default.x1, |l| x0 + resolve(l, 0.0, bw, self.st.vw, false));
         let y1 = h.map_or(default.y1, |l| y0 + resolve(l, 0.0, bh, self.st.vh, false));
         // A given position keeps the default size.
-        let x1 = if w.is_none() && x.is_some() { x0 + default.width() } else { x1 };
-        let y1 = if h.is_none() && y.is_some() { y0 + default.height() } else { y1 };
+        let x1 = if w.is_none() && x.is_some() {
+            x0 + default.width()
+        } else {
+            x1
+        };
+        let y1 = if h.is_none() && y.is_some() {
+            y0 + default.height()
+        } else {
+            y1
+        };
         Rect::new(x0, y0, x1, y1)
     }
 
@@ -1190,6 +1271,25 @@ fn fe_convolve(e: &ElementData, src: &Buffer, edges: IRect, sub: IRect) -> Buffe
     )
 }
 
+/// Whether a filter function leaves its input unchanged.
+fn is_identity(f: &FilterFunction) -> bool {
+    match *f {
+        FilterFunction::Url(_) => false,
+        FilterFunction::Blur(s) => s <= 0.0,
+        FilterFunction::Brightness(a)
+        | FilterFunction::Contrast(a)
+        | FilterFunction::Opacity(a)
+        | FilterFunction::Saturate(a) => a == 1.0,
+        FilterFunction::Grayscale(a) | FilterFunction::Invert(a) | FilterFunction::Sepia(a) => {
+            a == 0.0
+        }
+        FilterFunction::HueRotate(d) => d.rem_euclid(360.0) == 0.0,
+        FilterFunction::DropShadow { color, .. } => {
+            matches!(color, SvgColor::Color(c) if c.a <= 0.0)
+        }
+    }
+}
+
 /// How far a filter function reaches beyond its input: a margin and an
 /// offset.
 fn function_extent(f: &FilterFunction) -> (f32, (f32, f32)) {
@@ -1328,8 +1428,9 @@ pub(crate) fn list_bounds(list: &DisplayList) -> Option<Rect> {
             let cur = *stack.last().unwrap_or(&t);
             let r = match item {
                 DisplayItem::Fill { shape, .. } => path::bbox(&shape.to_path()),
-                DisplayItem::Stroke { shape, style, .. } => path::bbox(&shape.to_path())
-                    .map(|b| b.inflate(style.width, style.width)),
+                DisplayItem::Stroke { shape, style, .. } => {
+                    path::bbox(&shape.to_path()).map(|b| b.inflate(style.width, style.width))
+                }
                 DisplayItem::Glyphs(run) => {
                     let mut b: Option<Rect> = None;
                     for g in &run.glyphs {
@@ -1337,7 +1438,12 @@ pub(crate) fn list_bounds(list: &DisplayList) -> Option<Rect> {
                         let y = run.origin.y + g.y;
                         b = path::union(
                             b,
-                            Some(Rect::new(x - run.size, y - run.size * 1.2, x + run.size * 1.5, y + run.size * 0.5)),
+                            Some(Rect::new(
+                                x - run.size,
+                                y - run.size * 1.2,
+                                x + run.size * 1.5,
+                                y + run.size * 0.5,
+                            )),
                         );
                     }
                     b

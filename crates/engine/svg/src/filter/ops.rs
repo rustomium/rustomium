@@ -125,7 +125,11 @@ impl Buffer {
     /// This buffer in the given colour space.
     pub(crate) fn into_space(mut self, linear: bool) -> Buffer {
         if self.linear != linear {
-            let lut = if linear { to_linear_lut() } else { to_srgb_lut() };
+            let lut = if linear {
+                to_linear_lut()
+            } else {
+                to_srgb_lut()
+            };
             for p in &mut self.px {
                 let a = p[3];
                 if a <= 0.0 {
@@ -162,7 +166,9 @@ impl Buffer {
 const LUT_SIZE: usize = 4096;
 
 fn build_lut(f: impl Fn(f32) -> f32) -> Vec<f32> {
-    (0..=LUT_SIZE).map(|i| f(i as f32 / LUT_SIZE as f32)).collect()
+    (0..=LUT_SIZE)
+        .map(|i| f(i as f32 / LUT_SIZE as f32))
+        .collect()
 }
 
 pub(crate) fn srgb_to_linear(c: f32) -> f32 {
@@ -263,7 +269,10 @@ pub(crate) fn color_matrix(src: &Buffer, m: &[f32; 20], r: IRect) -> Buffer {
     out.fill_with(r, |x, y| {
         let c = unpremultiply(src.get(x, y));
         let row = |k: usize| {
-            m[k * 5] * c[0] + m[k * 5 + 1] * c[1] + m[k * 5 + 2] * c[2] + m[k * 5 + 3] * c[3]
+            m[k * 5] * c[0]
+                + m[k * 5 + 1] * c[1]
+                + m[k * 5 + 2] * c[2]
+                + m[k * 5 + 3] * c[3]
                 + m[k * 5 + 4]
         };
         premultiply([row(0), row(1), row(2), row(3)])
@@ -505,7 +514,13 @@ fn clip_color(c: [f32; 3]) -> [f32; 3] {
     }
     if x > 1.0 {
         let d = x - l;
-        c = c.map(|v| if d > 0.0 { l + (v - l) * (1.0 - l) / d } else { l });
+        c = c.map(|v| {
+            if d > 0.0 {
+                l + (v - l) * (1.0 - l) / d
+            } else {
+                l
+            }
+        });
     }
     c
 }
@@ -761,7 +776,10 @@ pub(crate) fn convolve(src: &Buffer, p: &Convolve<'_>, edges: IRect, r: IRect) -
     }
     let sample = |x: i32, y: i32| -> Px {
         let (x, y) = match p.edge {
-            EdgeMode::Duplicate => (x.clamp(edges.x0, edges.x1 - 1), y.clamp(edges.y0, edges.y1 - 1)),
+            EdgeMode::Duplicate => (
+                x.clamp(edges.x0, edges.x1 - 1),
+                y.clamp(edges.y0, edges.y1 - 1),
+            ),
             EdgeMode::Wrap => (
                 edges.x0 + (x - edges.x0).rem_euclid(edges.width()),
                 edges.y0 + (y - edges.y0).rem_euclid(edges.height()),
@@ -943,9 +961,7 @@ pub(crate) fn lighting(src: &Buffer, p: &Lighting, e: IRect, r: IRect) -> Buffer
     let mut out = src.blank();
     let e = e.intersect(&src.bounds());
     let spot_dir = match p.light {
-        Light::Spot { pos, at, .. } => {
-            normalize([at[0] - pos[0], at[1] - pos[1], at[2] - pos[2]])
-        }
+        Light::Spot { pos, at, .. } => normalize([at[0] - pos[0], at[1] - pos[1], at[2] - pos[2]]),
         _ => [0.0; 3],
     };
     out.fill_with(r, |x, y| {
@@ -1147,12 +1163,20 @@ impl Turbulence {
             if fx != 0.0 {
                 let lo = (tw * fx).floor() / tw;
                 let hi = (tw * fx).ceil() / tw;
-                fx = if lo > 0.0 && fx / lo < hi / fx { lo } else { hi };
+                fx = if lo > 0.0 && fx / lo < hi / fx {
+                    lo
+                } else {
+                    hi
+                };
             }
             if fy != 0.0 {
                 let lo = (th * fy).floor() / th;
                 let hi = (th * fy).ceil() / th;
-                fy = if lo > 0.0 && fy / lo < hi / fy { lo } else { hi };
+                fy = if lo > 0.0 && fy / lo < hi / fy {
+                    lo
+                } else {
+                    hi
+                };
             }
             let width = (tw * fx + 0.5) as i64;
             let height = (th * fy + 0.5) as i64;

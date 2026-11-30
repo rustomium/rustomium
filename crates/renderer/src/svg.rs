@@ -210,6 +210,28 @@ fn hash(s: &str) -> u64 {
     h.finish()
 }
 
+/// Most filtered HTML elements whose result is kept (repaints of an
+/// unchanged element reuse it).
+const MAX_FILTER_CACHE: usize = 16;
+
+/// A filtered HTML element's result and what it was made from.
+struct FilterEntry {
+    node: NodeId,
+    version: u64,
+    scale: f32,
+    border_box: rustomium_gfx::Rect,
+    transform: rustomium_gfx::Affine,
+    viewport: rustomium_gfx::Rect,
+    filters: Arc<[rustomium_style::svg::FilterFunction]>,
+    content: DisplayList,
+    output: DisplayList,
+}
+
+fn filter_cache() -> std::sync::MutexGuard<'static, VecDeque<FilterEntry>> {
+    static CACHE: Mutex<VecDeque<FilterEntry>> = Mutex::new(VecDeque::new());
+    CACHE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Loads `data:` URL images for `<image>` elements.
 struct DataUrls;
 
@@ -361,6 +383,74 @@ impl ImageProvider for Provider<'_> {
             raster_scale: self.scale,
         };
         Some(Arc::new(svg.render(width, height, &options)))
+    }
+
+    fn filter(
+        &self,
+        node: NodeId,
+        content: &DisplayList,
+        border_box: rustomium_gfx::Rect,
+        transform: rustomium_gfx::Affine,
+        viewport: rustomium_gfx::Rect,
+    ) -> Option<DisplayList> {
+        let styles = self.styles?;
+        let filters = rustomium_style::computed::StyleLookup::element_styles(styles, node)?
+            .primary
+            .svg
+            .filter
+            .clone()?;
+        let version = self.dom.version();
+        if let Some(hit) = filter_cache().iter().find(|e| {
+            e.node == node
+                && e.version == version
+                && e.scale == self.scale
+                && e.border_box == border_box
+                && e.transform == transform
+                && e.viewport == viewport
+                && *e.filters == *filters
+                && e.content.same_as(content)
+        }) {
+            return Some(hit.output.clone());
+        }
+        let ids = self
+            .ids
+            .get_or_init(|| IdMap::build(self.dom, self.document));
+        let loader = InlineImages {
+            css_images: self.css_images,
+        };
+        let options = RenderOptions {
+            fonts: Some(&**self.fonts),
+            images: Some(&loader),
+            document_url: None,
+            raster_scale: self.scale,
+        };
+        let out = rustomium_svg::filter_html(
+            self.dom,
+            node,
+            styles,
+            ids,
+            content,
+            border_box,
+            transform,
+            Some(viewport),
+            &options,
+        )?;
+        let mut cache = filter_cache();
+        if cache.len() >= MAX_FILTER_CACHE {
+            cache.pop_front();
+        }
+        cache.push_back(FilterEntry {
+            node,
+            version,
+            scale: self.scale,
+            border_box,
+            transform,
+            viewport,
+            filters,
+            content: content.clone(),
+            output: out.clone(),
+        });
+        Some(out)
     }
 
     fn css_image_sized(&self, url: &str, width: f32, height: f32) -> Option<Image> {

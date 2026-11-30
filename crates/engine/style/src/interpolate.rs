@@ -15,12 +15,109 @@ use crate::computed::{
     Shadow, Size, TransformFunction, Visibility,
 };
 use crate::properties::LonghandId;
-use crate::svg::{SvgColor, SvgPaint};
+use crate::svg::{FilterFunction, SvgColor, SvgPaint};
 
 type L = LonghandId;
 
 fn lerp(a: f32, b: f32, p: f64) -> f32 {
     (a as f64 + (b as f64 - a as f64) * p) as f32
+}
+
+/// The initial value of a filter function for interpolation (Filter
+/// Effects 1 §8): its "no effect" value.
+fn filter_initial(f: &FilterFunction) -> Option<FilterFunction> {
+    Some(match f {
+        FilterFunction::Url(_) => return None,
+        FilterFunction::Blur(_) => FilterFunction::Blur(0.0),
+        FilterFunction::Brightness(_) => FilterFunction::Brightness(1.0),
+        FilterFunction::Contrast(_) => FilterFunction::Contrast(1.0),
+        FilterFunction::Grayscale(_) => FilterFunction::Grayscale(0.0),
+        FilterFunction::HueRotate(_) => FilterFunction::HueRotate(0.0),
+        FilterFunction::Invert(_) => FilterFunction::Invert(0.0),
+        FilterFunction::Opacity(_) => FilterFunction::Opacity(1.0),
+        FilterFunction::Saturate(_) => FilterFunction::Saturate(1.0),
+        FilterFunction::Sepia(_) => FilterFunction::Sepia(0.0),
+        FilterFunction::DropShadow { .. } => FilterFunction::DropShadow {
+            color: SvgColor::Color(Rgba::TRANSPARENT),
+            dx: 0.0,
+            dy: 0.0,
+            blur: 0.0,
+        },
+    })
+}
+
+fn lerp_filter(
+    a: &FilterFunction,
+    b: &FilterFunction,
+    colors: (Rgba, Rgba),
+    p: f64,
+) -> Option<FilterFunction> {
+    use FilterFunction as F;
+    Some(match (a, b) {
+        (F::Blur(x), F::Blur(y)) => F::Blur(lerp(*x, *y, p).max(0.0)),
+        (F::Brightness(x), F::Brightness(y)) => F::Brightness(lerp(*x, *y, p).max(0.0)),
+        (F::Contrast(x), F::Contrast(y)) => F::Contrast(lerp(*x, *y, p).max(0.0)),
+        (F::Grayscale(x), F::Grayscale(y)) => F::Grayscale(lerp(*x, *y, p).clamp(0.0, 1.0)),
+        (F::HueRotate(x), F::HueRotate(y)) => F::HueRotate(lerp(*x, *y, p)),
+        (F::Invert(x), F::Invert(y)) => F::Invert(lerp(*x, *y, p).clamp(0.0, 1.0)),
+        (F::Opacity(x), F::Opacity(y)) => F::Opacity(lerp(*x, *y, p).clamp(0.0, 1.0)),
+        (F::Saturate(x), F::Saturate(y)) => F::Saturate(lerp(*x, *y, p).max(0.0)),
+        (F::Sepia(x), F::Sepia(y)) => F::Sepia(lerp(*x, *y, p).clamp(0.0, 1.0)),
+        (
+            F::DropShadow {
+                color: c1,
+                dx: x1,
+                dy: y1,
+                blur: b1,
+            },
+            F::DropShadow {
+                color: c2,
+                dx: x2,
+                dy: y2,
+                blur: b2,
+            },
+        ) => F::DropShadow {
+            color: SvgColor::Color(lerp_color(
+                svg_color(c1, colors.0),
+                svg_color(c2, colors.1),
+                p,
+            )),
+            dx: lerp(*x1, *x2, p),
+            dy: lerp(*y1, *y2, p),
+            blur: lerp(*b1, *b2, p).max(0.0),
+        },
+        _ => return None,
+    })
+}
+
+/// Interpolates `filter` lists: function by function when one list is
+/// a prefix of the other in kinds (the missing ones from their initial
+/// values), `none` as the initial values of the other list. `None`:
+/// discrete.
+#[allow(clippy::type_complexity)]
+fn lerp_filters(
+    a: Option<&[FilterFunction]>,
+    b: Option<&[FilterFunction]>,
+    colors: (Rgba, Rgba),
+    p: f64,
+) -> Option<Option<Arc<[FilterFunction]>>> {
+    let a = a.unwrap_or(&[]);
+    let b = b.unwrap_or(&[]);
+    if a.is_empty() && b.is_empty() {
+        return Some(None);
+    }
+    let n = a.len().max(b.len());
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let (x, y) = match (a.get(i), b.get(i)) {
+            (Some(x), Some(y)) => (x.clone(), y.clone()),
+            (Some(x), None) => (x.clone(), filter_initial(x)?),
+            (None, Some(y)) => (filter_initial(y)?, y.clone()),
+            (None, None) => return None,
+        };
+        out.push(lerp_filter(&x, &y, colors, p)?);
+    }
+    Some(Some(out.into()))
 }
 
 fn lerp_lp(a: LengthPercentage, b: LengthPercentage, p: f64) -> LengthPercentage {
@@ -534,6 +631,10 @@ pub fn is_interpolable(id: LonghandId) -> bool {
             | L::StopOpacity
             | L::AccentColor
             | L::CaretColor
+            | L::Filter
+            | L::FloodColor
+            | L::FloodOpacity
+            | L::LightingColor
     )
 }
 
@@ -1103,6 +1204,39 @@ fn interpolate_smooth(
                 lerp(a.svg.stop_opacity, b.svg.stop_opacity, p).clamp(0.0, 1.0);
             true
         }
+        L::FloodOpacity => {
+            Arc::make_mut(&mut out.svg).flood_opacity =
+                lerp(a.svg.flood_opacity, b.svg.flood_opacity, p).clamp(0.0, 1.0);
+            true
+        }
+        L::FloodColor => {
+            Arc::make_mut(&mut out.svg).flood_color = SvgColor::Color(lerp_color(
+                svg_color(&a.svg.flood_color, a.color),
+                svg_color(&b.svg.flood_color, b.color),
+                p,
+            ));
+            true
+        }
+        L::LightingColor => {
+            Arc::make_mut(&mut out.svg).lighting_color = SvgColor::Color(lerp_color(
+                svg_color(&a.svg.lighting_color, a.color),
+                svg_color(&b.svg.lighting_color, b.color),
+                p,
+            ));
+            true
+        }
+        L::Filter => match lerp_filters(
+            a.svg.filter.as_deref(),
+            b.svg.filter.as_deref(),
+            (a.color, b.color),
+            p,
+        ) {
+            Some(v) => {
+                Arc::make_mut(&mut out.svg).filter = v;
+                true
+            }
+            None => false,
+        },
         _ => false,
     }
 }

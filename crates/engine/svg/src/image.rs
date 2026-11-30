@@ -110,8 +110,26 @@ impl SvgImage {
     /// Renders the image into a `width` × `height` box (the concrete
     /// object size) with its origin at (0, 0).
     pub fn render(&self, width: f32, height: f32, options: &RenderOptions<'_>) -> DisplayList {
-        Renderer::new(&self.dom, &self.styles, &self.ids, options)
-            .render_root(self.root, width, height)
+        let mut r = Renderer::new(&self.dom, &self.styles, &self.ids, options);
+        let list = r.render_root(self.root, width, height);
+        // The root's `filter` (no CSS box draws it here).
+        let filtered = !list.is_empty()
+            && self
+                .styles
+                .element_styles(self.root)
+                .is_some_and(|s| s.primary.svg.filter.is_some());
+        if filtered {
+            let mut r = Renderer::new(&self.dom, &self.styles, &self.ids, options);
+            if let Some(out) = r.filter_html(
+                self.root,
+                &list,
+                rustomium_gfx::Rect::new(0.0, 0.0, width, height),
+                rustomium_gfx::Affine::IDENTITY,
+            ) {
+                return out;
+            }
+        }
+        list
     }
 
     /// Rasterizes the image rendered at `width` × `height` CSS px, with

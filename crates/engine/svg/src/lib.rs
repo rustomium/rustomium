@@ -192,6 +192,34 @@ pub fn render_inline(
     render::Renderer::new(dom, styles, ids, options).render_root(root, width, height)
 }
 
+/// Runs `content` (the painting of the HTML element `node` and its
+/// descendants, in document coordinates) through `node`'s `filter`
+/// property: CSS filter functions and `url()` references to SVG
+/// `<filter>` elements of the document (Filter Effects 1). The user space
+/// has its origin at the top left of `border_box` (the element's border
+/// box, also its object bounding box). `transform` maps document
+/// coordinates to the device-independent output space (ancestor
+/// transforms; the raster resolution follows it) and `visible` is the part
+/// of that space shown, which limits filter regions too large to
+/// rasterize. `raster_scale` is the device scale. Returns `None` when the
+/// element has no filter.
+#[allow(clippy::too_many_arguments)]
+pub fn filter_html(
+    dom: &Dom,
+    node: NodeId,
+    styles: &dyn StyleLookup,
+    ids: &IdMap,
+    content: &DisplayList,
+    border_box: rustomium_gfx::Rect,
+    transform: rustomium_gfx::Affine,
+    visible: Option<rustomium_gfx::Rect>,
+    options: &RenderOptions<'_>,
+) -> Option<DisplayList> {
+    let mut r = render::Renderer::new(dom, styles, ids, options);
+    r.filter_limit = visible;
+    r.filter_html(node, content, border_box, transform)
+}
+
 /// The bounding boxes (in the root's coordinate space, i.e. relative to the
 /// box the root is rendered into) of the rendered shape elements of an
 /// inline `<svg>`, topmost last; for hit testing individual shapes.

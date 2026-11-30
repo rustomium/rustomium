@@ -251,9 +251,10 @@ pub(crate) fn box_matrix(
 }
 
 /// Whether a box establishes a containing block for absolutely positioned
-/// and fixed descendants because of a transform (CSS Transforms 1 §2).
+/// and fixed descendants because of a transform (CSS Transforms 1 §2) or
+/// a filter (Filter Effects 1 §5).
 pub(crate) fn is_transformed(style: &ComputedValues) -> bool {
-    style.transforms.is_transformed()
+    style.transforms.is_transformed() || style.svg.filter.is_some()
 }
 
 /// Sets [`BoxFragment::transform`] on every transformable box of the tree
