@@ -391,7 +391,7 @@ impl SvgValues {
             paint_order: PaintOrder::NORMAL,
             text_anchor: TextAnchor::Start,
             dominant_baseline: DominantBaseline::Auto,
-            color_interpolation_filters: ColorInterpolation::Auto,
+            color_interpolation_filters: ColorInterpolation::LinearRgb,
             color_interpolation: ColorInterpolation::SRgb,
             vector_effect: VectorEffect::None,
             stop_color: SvgColor::Color(Rgba::BLACK),

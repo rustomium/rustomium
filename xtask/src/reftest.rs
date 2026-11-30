@@ -1582,6 +1582,15 @@ impl ImageProvider for Images<'_> {
         }
         let image = self.image(node)?;
         let svg = rustomium_renderer::svg::vector_source(&image)?;
+        // `<foreignObject>` of an SVG image: its own document.
+        let foreign = rustomium_renderer::svg::ImageForeign {
+            svg: &svg,
+            fonts: self.fonts,
+        };
+        let options = rustomium_svg::RenderOptions {
+            foreign: Some(&foreign),
+            ..options
+        };
         Some(Arc::new(svg.render(width, height, &options)))
     }
 

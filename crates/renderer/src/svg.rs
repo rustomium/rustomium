@@ -228,6 +228,51 @@ impl rustomium_layout::IntrinsicSizes for ForeignSizes<'_> {
     }
 }
 
+/// `<foreignObject>` content of an SVG image: laid out with the image's
+/// own document and styles. Images inside are not loaded (SVG images load
+/// no resources): they draw nothing, not a placeholder.
+pub struct ImageForeign<'a> {
+    /// The image.
+    pub svg: &'a SvgImage,
+    /// Fonts for the content.
+    pub fonts: &'a RefCell<FontContext>,
+}
+
+impl rustomium_svg::ForeignObjects for ImageForeign<'_> {
+    fn paint(&self, node: NodeId, width: f32, height: f32) -> Option<Arc<DisplayList>> {
+        let tree = {
+            let mut fonts = self.fonts.try_borrow_mut().ok()?;
+            rustomium_layout::layout_with_options(
+                self.svg.dom(),
+                node,
+                self.svg.styles(),
+                &mut fonts,
+                rustomium_layout::LayoutOptions {
+                    viewport: rustomium_layout::Size::new(width, height),
+                    intrinsic_sizes: None,
+                },
+            )
+        };
+        Some(Arc::new(rustomium_paint::paint_with_options(
+            &tree,
+            rustomium_paint::PaintOptions {
+                images: Some(&NoImages),
+                widgets: None,
+            },
+        )))
+    }
+}
+
+/// Replaced elements of SVG image content: transparent.
+struct NoImages;
+
+impl ImageProvider for NoImages {
+    fn image(&self, _node: NodeId) -> Option<Image> {
+        static CLEAR: LazyLock<Image> = LazyLock::new(|| Image::from_rgba(RgbaImage::new(1, 1)));
+        Some(CLEAR.clone())
+    }
+}
+
 impl rustomium_svg::ForeignObjects for Provider<'_> {
     fn paint(&self, node: NodeId, width: f32, height: f32) -> Option<Arc<DisplayList>> {
         let styles = self.styles?;
@@ -432,10 +477,14 @@ impl ImageProvider for Provider<'_> {
         let image = self.base.image(node)?;
         let svg = vector_source(&image)?;
         let loader = DataUrls;
+        let foreign = ImageForeign {
+            svg: &svg,
+            fonts: self.fonts,
+        };
         let options = RenderOptions {
             fonts: Some(&**self.fonts),
             images: Some(&loader),
-            foreign: None,
+            foreign: Some(&foreign),
             document_url: None,
             raster_scale: self.scale,
         };

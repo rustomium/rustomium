@@ -168,6 +168,12 @@ impl SvgImage {
     pub fn styles(&self) -> &dyn StyleLookup {
         &self.styles
     }
+
+    /// The document (for laying out `<foreignObject>` content, see
+    /// [`crate::ForeignObjects`]).
+    pub fn dom(&self) -> &Dom {
+        &self.dom
+    }
 }
 
 fn default_size(n: NaturalSize) -> (f32, f32) {
