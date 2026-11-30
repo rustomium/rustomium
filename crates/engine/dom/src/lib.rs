@@ -50,8 +50,8 @@ pub use node::{
     Reflector,
 };
 pub use range::{
-    BoundaryPoint, LiveRange, RangeBounds, SelectionData, SelectionDirection, byte_to_utf16,
-    utf16_len, utf16_to_byte,
+    BoundaryPoint, IteratorPointer, LiveIterator, LiveRange, RangeBounds, SelectionData,
+    SelectionDirection, byte_to_utf16, utf16_len, utf16_to_byte,
 };
 pub use serialize::{serialize_children, serialize_children_with_shadow_roots, serialize_node};
 pub use shadow::{

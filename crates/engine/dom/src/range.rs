@@ -151,6 +151,70 @@ impl SelectionData {
 pub(crate) struct RangeRegistry {
     live: Vec<Weak<Mutex<RangeBounds>>>,
     selections: HashMap<NodeId, SelectionData>,
+    iterators: Vec<Weak<Mutex<IteratorState>>>,
+}
+
+/// A `NodeIterator`'s position: its reference node and whether the
+/// pointer is before it.
+///
+/// <https://dom.spec.whatwg.org/#nodeiterator-reference>
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IteratorPointer {
+    /// The reference node.
+    pub reference: NodeId,
+    /// The pointer-before-reference flag.
+    pub before: bool,
+}
+
+#[derive(Debug)]
+struct IteratorState {
+    root: NodeId,
+    pointer: IteratorPointer,
+    /// The node being filtered while `nextNode()` / `previousNode()` runs.
+    /// It follows removals like the reference does, so a filter that
+    /// removes the node it is given does not strand the traversal outside
+    /// the tree (as in Blink and WebKit; Acid3 test 2).
+    candidate: Option<IteratorPointer>,
+}
+
+/// The state of a `NodeIterator`, which the arena updates when nodes are
+/// removed (the "NodeIterator pre-removing steps").
+///
+/// <https://dom.spec.whatwg.org/#nodeiterator-pre-removing-steps>
+#[derive(Debug, Clone)]
+pub struct LiveIterator(Arc<Mutex<IteratorState>>);
+
+impl LiveIterator {
+    fn state(&self) -> std::sync::MutexGuard<'_, IteratorState> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The iterator's root.
+    pub fn root(&self) -> NodeId {
+        self.state().root
+    }
+
+    /// The reference node and pointer-before-reference flag.
+    pub fn pointer(&self) -> IteratorPointer {
+        self.state().pointer
+    }
+
+    /// Sets the reference node and pointer-before-reference flag.
+    pub fn set_pointer(&self, pointer: IteratorPointer) {
+        self.state().pointer = pointer;
+    }
+
+    /// The node under traversal, if a traversal is running.
+    pub fn candidate(&self) -> Option<IteratorPointer> {
+        self.state().candidate
+    }
+
+    /// Sets (or clears) the node under traversal.
+    pub fn set_candidate(&self, candidate: Option<IteratorPointer>) {
+        self.state().candidate = candidate;
+    }
 }
 
 impl RangeRegistry {
@@ -174,6 +238,89 @@ impl Dom {
         let r = LiveRange::new(bounds);
         self.register_live_range(&r);
         r
+    }
+
+    /// Creates a `NodeIterator` state rooted at `root` (reference `root`,
+    /// pointer before it) that node removals update.
+    pub fn create_live_iterator(&mut self, root: NodeId) -> LiveIterator {
+        let it = LiveIterator(Arc::new(Mutex::new(IteratorState {
+            root,
+            pointer: IteratorPointer {
+                reference: root,
+                before: true,
+            },
+            candidate: None,
+        })));
+        let reg = &mut self.ranges.iterators;
+        if reg.len() >= 32 && reg.len().is_power_of_two() {
+            reg.retain(|w| w.strong_count() > 0);
+        }
+        reg.push(Arc::downgrade(&it.0));
+        it
+    }
+
+    /// The NodeIterator pre-removing steps for `removed` applied to one
+    /// pointer of an iterator rooted at `root`.
+    fn adjust_iterator_pointer(&self, root: NodeId, removed: NodeId, p: &mut IteratorPointer) {
+        // Only removals inside the root (not of it) move the pointer.
+        if !self.contains(p.reference)
+            || removed == root
+            || !self.is_inclusive_ancestor(removed, p.reference)
+            || !self.ancestors(removed).any(|a| a == root)
+        {
+            return;
+        }
+        if p.before {
+            // The first node following `removed` (not inside it) in root.
+            let mut x = removed;
+            while x != root {
+                if let Some(next) = self.next_sibling(x) {
+                    p.reference = next;
+                    return;
+                }
+                match self.parent(x) {
+                    Some(parent) => x = parent,
+                    None => break,
+                }
+            }
+            p.before = false;
+        }
+        p.reference = match self.previous_sibling(removed) {
+            None => match self.parent(removed) {
+                Some(parent) => parent,
+                None => return,
+            },
+            Some(mut last) => {
+                while let Some(child) = self.last_child(last) {
+                    last = child;
+                }
+                last
+            }
+        };
+    }
+
+    /// NodeIterator update for removing `node` (called before unlinking).
+    fn iterators_before_remove(&mut self, node: NodeId) {
+        if self.ranges.iterators.iter().all(|w| w.strong_count() == 0) {
+            return;
+        }
+        let live: Vec<LiveIterator> = self
+            .ranges
+            .iterators
+            .iter()
+            .filter_map(|w| w.upgrade().map(LiveIterator))
+            .collect();
+        for it in live {
+            let mut st = it.state();
+            let root = st.root;
+            let mut pointer = st.pointer;
+            self.adjust_iterator_pointer(root, node, &mut pointer);
+            st.pointer = pointer;
+            if let Some(mut c) = st.candidate {
+                self.adjust_iterator_pointer(root, node, &mut c);
+                st.candidate = Some(c);
+            }
+        }
     }
 
     /// Every live range (for GC tracing).
@@ -429,6 +576,7 @@ impl Dom {
     ///
     /// <https://dom.spec.whatwg.org/#concept-node-remove> (steps 4-7)
     pub(crate) fn ranges_before_remove(&mut self, node: NodeId, parent: NodeId) {
+        self.iterators_before_remove(node);
         if !self.has_live_ranges() {
             return;
         }

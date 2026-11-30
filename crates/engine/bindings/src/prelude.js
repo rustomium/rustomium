@@ -2334,12 +2334,14 @@
       }
     };
     const make = (C, root, whatToShow, filter) => {
-      if (!(root instanceof Node)) throw new TypeError("parameter 1 is not of type 'Node'.");
+      if (!N.isNode(root)) throw new TypeError("parameter 1 is not of type 'Node'.");
       const o = Object.create(C.prototype);
       travState.set(o, {
         root, whatToShow: whatToShow === undefined ? 0xFFFFFFFF : whatToShow >>> 0,
         filter: filter === undefined ? null : filter, active: false, current: root,
-        reference: root, before: true,
+        // NodeIterator: the reference and pointer flag live in the DOM,
+        // which moves them when nodes are removed.
+        live: C === NodeIterator ? N.iterNew(root) : null,
       });
       return o;
     };
@@ -2350,7 +2352,7 @@
       get filter() { return travState.get(this).filter; }
       get currentNode() { return travState.get(this).current; }
       set currentNode(n) {
-        if (!(n instanceof Node)) throw new TypeError("The provided value is not of type 'Node'.");
+        if (!N.isNode(n)) throw new TypeError("The provided value is not of type 'Node'.");
         travState.get(this).current = n;
       }
       parentNode() {
@@ -2456,8 +2458,8 @@
     class NodeIterator {
       constructor() { illegal(); }
       get root() { return travState.get(this).root; }
-      get referenceNode() { return travState.get(this).reference; }
-      get pointerBeforeReferenceNode() { return travState.get(this).before; }
+      get referenceNode() { return N.iterGet(travState.get(this).live, false)[0]; }
+      get pointerBeforeReferenceNode() { return N.iterGet(travState.get(this).live, false)[1]; }
       get whatToShow() { return travState.get(this).whatToShow; }
       get filter() { return travState.get(this).filter; }
       nextNode() { return iterate(this, true); }
@@ -2466,8 +2468,7 @@
     }
     const iterate = (t, next) => {
       const st = travState.get(t);
-      let node = st.reference;
-      let before = st.before;
+      let [node, before] = N.iterGet(st.live, false);
       const following = (n) => {
         if (n.firstChild) return n.firstChild;
         for (let x = n; x && x !== st.root; x = x.parentNode) {
@@ -2482,21 +2483,31 @@
         while (p.lastChild) p = p.lastChild;
         return p;
       };
-      for (;;) {
-        if (next) {
-          if (!before) {
-            node = following(node);
+      // The node being filtered is tracked by the DOM too: a filter that
+      // removes it moves it like the reference (as Blink and WebKit do).
+      let result;
+      try {
+        for (;;) {
+          if (next) {
+            if (!before) {
+              node = following(node);
+              if (!node) return null;
+            } else before = false;
+          } else if (before) {
+            node = preceding(node);
             if (!node) return null;
-          } else before = false;
-        } else if (before) {
-          node = preceding(node);
-          if (!node) return null;
-        } else before = true;
-        if (filterNode(t, node) === 1) break;
+          } else before = true;
+          N.iterSet(st.live, true, node, before);
+          const provisional = node;
+          const r = filterNode(t, node);
+          [node, before] = N.iterGet(st.live, true);
+          if (r === 1) { result = provisional; break; }
+        }
+      } finally {
+        N.iterSet(st.live, true, null, false);
       }
-      st.reference = node;
-      st.before = before;
-      return node;
+      N.iterSet(st.live, false, node, before);
+      return result;
     };
     global('TreeWalker', TreeWalker);
     global('NodeIterator', NodeIterator);

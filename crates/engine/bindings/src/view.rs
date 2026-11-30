@@ -646,6 +646,94 @@ pub(crate) fn node_arg(vm: &Vm, v: &Value) -> Option<NodeId> {
     crate::rt::wrap::node_of_value(vm, v)
 }
 
+/// `N.isNode(v)`: whether `v` is a node wrapper, of this realm or of
+/// another frame's (`instanceof Node` only sees this realm's).
+fn n_is_node(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    Ok(Value::Bool(node_arg(vm, &c.arg(0)).is_some()))
+}
+
+static ITERATOR_CLASS: oxide_js::vm::object::HostClass = oxide_js::vm::object::HostClass {
+    name: "NodeIteratorState",
+    parent: None,
+    exotic: None,
+};
+
+#[derive(Debug)]
+struct IteratorPayload(rustomium_dom::LiveIterator);
+
+impl oxide_js::vm::object::HostPayload for IteratorPayload {
+    fn externals(&self, report: &mut dyn FnMut(u64)) {
+        let it = &self.0;
+        report(it.root().to_bits());
+        report(it.pointer().reference.to_bits());
+        if let Some(c) = it.candidate() {
+            report(c.reference.to_bits());
+        }
+    }
+}
+
+fn live_iterator(vm: &Vm, v: &Value) -> Option<rustomium_dom::LiveIterator> {
+    let Value::Object(o) = v else { return None };
+    vm.host_data(*o)?
+        .payload::<IteratorPayload>()
+        .map(|p| p.0.clone())
+}
+
+/// `N.iterNew(root)`: the state of a new `NodeIterator`, which the DOM
+/// updates when nodes are removed.
+fn n_iter_new(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(root) = node_arg(vm, &c.arg(0)) else {
+        return Err(vm.type_error("parameter 1 is not of type 'Node'."));
+    };
+    let it = crate::dom::node::with_dom_mut(vm, |d| d.create_live_iterator(root));
+    let mut hd = oxide_js::vm::object::HostData::new(&ITERATOR_CLASS);
+    hd.payload = Some(Box::new(IteratorPayload(it)));
+    let proto = vm.current_realm().intrinsics.object_prototype;
+    Ok(Value::Object(vm.new_object_with(
+        Some(proto),
+        ObjectKind::Host(Box::new(hd)),
+    )))
+}
+
+/// `N.iterGet(state, candidate)`: `[reference, before]` (with `candidate`
+/// true, the node under traversal, or null when none).
+fn n_iter_get(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(it) = live_iterator(vm, &c.arg(0)) else {
+        return Err(vm.type_error("Illegal invocation"));
+    };
+    let p = if matches!(c.arg(1), Value::Bool(true)) {
+        match it.candidate() {
+            Some(p) => p,
+            None => return Ok(Value::Null),
+        }
+    } else {
+        it.pointer()
+    };
+    let node = crate::wrap(vm, p.reference);
+    Ok(Value::Object(
+        vm.new_array(vec![node, Value::Bool(p.before)]),
+    ))
+}
+
+/// `N.iterSet(state, candidate, node, before)`: sets the reference (or,
+/// with `candidate` true, the node under traversal; a null node clears it).
+fn n_iter_set(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(it) = live_iterator(vm, &c.arg(0)) else {
+        return Err(vm.type_error("Illegal invocation"));
+    };
+    let candidate = matches!(c.arg(1), Value::Bool(true));
+    let pointer = node_arg(vm, &c.arg(2)).map(|reference| rustomium_dom::IteratorPointer {
+        reference,
+        before: matches!(c.arg(3), Value::Bool(true)),
+    });
+    match (candidate, pointer) {
+        (true, p) => it.set_candidate(p),
+        (false, Some(p)) => it.set_pointer(p),
+        (false, None) => return Err(vm.type_error("not a node")),
+    }
+    Ok(Value::Undefined)
+}
+
 pub(crate) fn numbers(vm: &mut Vm, values: &[f64]) -> Value {
     Value::Object(vm.new_array(values.iter().map(|&n| Value::Number(n)).collect()))
 }
@@ -1693,6 +1781,10 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("go", 1, n_go),
     ("setUrl", 2, n_set_url),
     ("trusted", 1, n_trusted),
+    ("isNode", 1, n_is_node),
+    ("iterNew", 1, n_iter_new),
+    ("iterGet", 2, n_iter_get),
+    ("iterSet", 4, n_iter_set),
     ("dispatch", 2, n_dispatch),
     ("field", 2, n_field),
     ("focused", 0, n_focused),
