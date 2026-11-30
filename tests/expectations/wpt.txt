@@ -152000,27 +152000,7 @@ html/dom/usvstring-reflection.https.html#window.open : unpaired surrogate codepo
 html/infrastructure/safe-passing-of-structured-data/cross-origin-transfer-resizable-arraybuffer.html#postMessaging resizable ArrayBuffer to OOPIF
 html/infrastructure/safe-passing-of-structured-data/messagechannel.any.html
 html/infrastructure/safe-passing-of-structured-data/structured-cloning-error-extra.html#Throwing name getter fails serialization
-html/infrastructure/safe-passing-of-structured-data/structured-cloning-error-stack-optional.sub.window.html#JS-engine-created TypeError (cross-site iframe)
-html/infrastructure/safe-passing-of-structured-data/structured-cloning-error-stack-optional.sub.window.html#JS-engine-created TypeError (same-origin iframe)
-html/infrastructure/safe-passing-of-structured-data/structured-cloning-error-stack-optional.sub.window.html#JS-engine-created TypeError (structuredClone())
-html/infrastructure/safe-passing-of-structured-data/structured-cloning-error-stack-optional.sub.window.html#JS-engine-created TypeError (worker)
-html/infrastructure/safe-passing-of-structured-data/structured-cloning-error-stack-optional.sub.window.html#page-created Error (cross-site iframe)
-html/infrastructure/safe-passing-of-structured-data/structured-cloning-error-stack-optional.sub.window.html#page-created Error (same-origin iframe)
-html/infrastructure/safe-passing-of-structured-data/structured-cloning-error-stack-optional.sub.window.html#page-created Error (structuredClone())
-html/infrastructure/safe-passing-of-structured-data/structured-cloning-error-stack-optional.sub.window.html#page-created Error (worker)
-html/infrastructure/safe-passing-of-structured-data/structured-cloning-error-stack-optional.sub.window.html#web API-created TypeError (cross-site iframe)
-html/infrastructure/safe-passing-of-structured-data/structured-cloning-error-stack-optional.sub.window.html#web API-created TypeError (same-origin iframe)
-html/infrastructure/safe-passing-of-structured-data/structured-cloning-error-stack-optional.sub.window.html#web API-created TypeError (structuredClone())
-html/infrastructure/safe-passing-of-structured-data/structured-cloning-error-stack-optional.sub.window.html#web API-created TypeError (worker)
 html/infrastructure/safe-passing-of-structured-data/structured-cloning-error-stack.window.html#structuredClone() preserves .stack on DOMException
-html/infrastructure/safe-passing-of-structured-data/structured-cloning-error-stack.window.html#structuredClone() preserves .stack on Error
-html/infrastructure/safe-passing-of-structured-data/structured-cloning-error-stack.window.html#structuredClone() preserves .stack on EvalError
-html/infrastructure/safe-passing-of-structured-data/structured-cloning-error-stack.window.html#structuredClone() preserves .stack on RangeError
-html/infrastructure/safe-passing-of-structured-data/structured-cloning-error-stack.window.html#structuredClone() preserves .stack on ReferenceError
-html/infrastructure/safe-passing-of-structured-data/structured-cloning-error-stack.window.html#structuredClone() preserves .stack on SyntaxError
-html/infrastructure/safe-passing-of-structured-data/structured-cloning-error-stack.window.html#structuredClone() preserves .stack on TypeError
-html/infrastructure/safe-passing-of-structured-data/structured-cloning-error-stack.window.html#structuredClone() preserves .stack on URIError
-html/infrastructure/safe-passing-of-structured-data/structured-cloning-error-stack.window.html#structuredClone() preserves .stack on a thrown DOMException
 html/infrastructure/safe-passing-of-structured-data/structured-cloning-error-stack.window.html#structuredClone() preserves .stack via [[Stack]] internal slot, not as own property
 html/infrastructure/safe-passing-of-structured-data/structuredclone_0.html#QuotaExceededError objects can be cloned
 html/infrastructure/safe-passing-of-structured-data/structuredclone_0.html#QuotaExceededError objects with empty quota/requested can be cloned
@@ -157764,6 +157744,7 @@ service-workers/service-worker/extendable-event-async-waituntil.https.html#Test 
 service-workers/service-worker/extendable-event-async-waituntil.https.html#Test calling waitUntil in a microtask at the end of the event handler without an existing extension suceeds
 service-workers/service-worker/extendable-event-async-waituntil.https.html#Test calling waitUntil synchronously inside microtask of respondWith promise (event is being dispatched).
 service-workers/service-worker/extendable-event-async-waituntil.https.html#Test calling waitUntil synchronously inside microtask of respondWith promise (event is not being dispatched).
+service-workers/service-worker/fetch-audio-tainting.https.html
 service-workers/service-worker/fetch-audio-tainting.https.html#Verify CORS XHR of fetch() in a Service Worker
 service-workers/service-worker/fetch-canvas-tainting-double-write.https.html
 service-workers/service-worker/fetch-canvas-tainting-double-write.https.html#canvas is tainted after writing both a non-opaque image and an opaque image from the same URL
@@ -159529,22 +159510,15 @@ svg/animations/syncbase-offset-overflow.html#Adding two finite times beyond the 
 svg/animations/syncbase-offset-overflow.html#Multiplying a finite duration by a repeat count beyond the largest finite time yields a resolved end
 svg/animations/syncbase-remove-add-while-running.html#Remove/Add syncbase while animation is running
 svg/coordinate-systems/SVGTransformList.consolidate-01.html#SVGTransformList.prototype.consolidate, consolidates
-svg/coordinate-systems/SVGTransformList.consolidate-01.html#SVGTransformList.prototype.consolidate, returns null for empty transform list
 svg/coordinate-systems/SVGTransformList.consolidate-01.html#SVGTransformList.prototype.consolidate, throws if read-only
 svg/coordinate-systems/SVGTransformList.list-01.html#SVGTransformList interface, animVal distinct from baseVal
 svg/coordinate-systems/SVGTransformList.list-01.html#SVGTransformList interface, animVal is read-only
 svg/coordinate-systems/SVGTransformList.list-01.html#SVGTransformList interface, appendItem()
-svg/coordinate-systems/SVGTransformList.list-01.html#SVGTransformList interface, appendItem() invalid arguments
-svg/coordinate-systems/SVGTransformList.list-01.html#SVGTransformList interface, clear()
-svg/coordinate-systems/SVGTransformList.list-01.html#SVGTransformList interface, getItem() arguments
 svg/coordinate-systems/SVGTransformList.list-01.html#SVGTransformList interface, indexed setter
-svg/coordinate-systems/SVGTransformList.list-01.html#SVGTransformList interface, initialize() invalid arguments
 svg/coordinate-systems/SVGTransformList.list-01.html#SVGTransformList interface, insertItemBefore()
-svg/coordinate-systems/SVGTransformList.list-01.html#SVGTransformList interface, insertItemBefore() invalid arguments
 svg/coordinate-systems/SVGTransformList.list-01.html#SVGTransformList interface, legacy getters / list length
 svg/coordinate-systems/SVGTransformList.list-01.html#SVGTransformList interface, removeItem()
 svg/coordinate-systems/SVGTransformList.list-01.html#SVGTransformList interface, replaceItem()
-svg/coordinate-systems/SVGTransformList.list-01.html#SVGTransformList interface, replaceItem() invalid arguments
 svg/coordinate-systems/SVGTransformList.list-02.html#SVGTransformList interface, appendItem() with SVGTransform that already exist in a list
 svg/coordinate-systems/SVGTransformList.list-02.html#SVGTransformList interface, initialize() with SVGTransform that already exist in a list
 svg/coordinate-systems/SVGTransformList.list-02.html#SVGTransformList interface, insertItemBefore() with SVGTransform that already exist in a list
@@ -159555,8 +159529,6 @@ svg/coordinate-systems/outer-svg-resize-001o.html
 svg/coordinate-systems/outer-svg-transform-attribute-computed-style.html#transform="skewX(30)" on an outermost svg element computes to skewX(30deg)
 svg/coordinate-systems/outer-svg-transform-attribute-computed-style.html#transform="skewY(30)" on an outermost svg element computes to skewY(30deg)
 svg/coordinate-systems/outer-svg-transform-attribute-scrollable-overflow.html#The transform attribute of an outermost svg element contributes to scrollable overflow
-svg/coordinate-systems/svgtransformlist-replaceitem.html#Dynamic update of transform; replaceItem()
-svg/coordinate-systems/transform-translate-single-parameter.html#Dynamic update of transform; setAttribute()
 svg/coordinate-systems/viewBox-invalid-attribute-baseval.tentative.html#invalid (negative-width) viewBox attribute exposes baseVal {0, 0, 0, 0}
 svg/embedded/attr-image-fetchpriority.optional.html#default fetchpriority attribute on <image> elements should be 'auto'
 svg/embedded/attr-image-fetchpriority.optional.html#fetchpriority attribute on <image> elements should reflect valid IDL values
@@ -165610,7 +165582,6 @@ svg/struct/scripted/element-switch.html#SVGTests mixin properties
 svg/struct/scripted/element-symbol.html#Detached
 svg/struct/scripted/element-symbol.html#Inheritance chain
 svg/struct/scripted/element-symbol.html#SVGElement inherited properties
-svg/struct/scripted/element-symbol.html#SVGFitToViewBox mixin properties
 svg/struct/scripted/element-symbol.html#SVGTests mixin properties
 svg/struct/scripted/element.html
 svg/struct/scripted/element.html#blur()/focus()/tabIndex operations/attribute
@@ -165951,26 +165922,16 @@ svg/text/scripted/getcharnumatposition.html#vertical-rl
 svg/text/scripted/getextentofchar-zoomed.html#CSS Zoomed text
 svg/text/scripted/getextentofchar.html#Multiple chunks in a tspan
 svg/text/scripted/getextentofchar.html#With dominant-baseline
-svg/text/scripted/getnumberofchars.html#latin text
-svg/text/scripted/getnumberofchars.html#latin text and tspan
-svg/text/scripted/getnumberofchars.html#mixed-rtl text and tested tspan
-svg/text/scripted/getnumberofchars.html#mixed-rtl text and tspan
-svg/text/scripted/getnumberofchars.html#textPath with characters after the end of the path
-svg/text/scripted/getrotationofchar.html#'text-orientation: mixed' - horizontal-tb
 svg/text/scripted/getrotationofchar.html#'text-orientation: mixed' - sideways-lr
 svg/text/scripted/getrotationofchar.html#'text-orientation: mixed' - sideways-rl
 svg/text/scripted/getrotationofchar.html#'text-orientation: mixed' - vertical-lr
 svg/text/scripted/getrotationofchar.html#'text-orientation: mixed' - vertical-rl
-svg/text/scripted/getrotationofchar.html#'text-orientation: sideways' - horizontal-tb
 svg/text/scripted/getrotationofchar.html#'text-orientation: sideways' - sideways-lr
 svg/text/scripted/getrotationofchar.html#'text-orientation: sideways' - sideways-rl
 svg/text/scripted/getrotationofchar.html#'text-orientation: sideways' - vertical-lr
 svg/text/scripted/getrotationofchar.html#'text-orientation: sideways' - vertical-rl
-svg/text/scripted/getrotationofchar.html#'text-orientation: upright' - horizontal-tb
 svg/text/scripted/getrotationofchar.html#'text-orientation: upright' - sideways-lr
 svg/text/scripted/getrotationofchar.html#'text-orientation: upright' - sideways-rl
-svg/text/scripted/getrotationofchar.html#'text-orientation: upright' - vertical-lr
-svg/text/scripted/getrotationofchar.html#'text-orientation: upright' - vertical-rl
 svg/text/scripted/getrotationofchar.html#<textPath> - horizontal-tb
 svg/text/scripted/getrotationofchar.html#<textPath> - sideways-lr
 svg/text/scripted/getrotationofchar.html#<textPath> - sideways-rl
@@ -165981,18 +165942,11 @@ svg/text/scripted/getrotationofchar.html#Rotation attribute - sideways-lr
 svg/text/scripted/getrotationofchar.html#Rotation attribute - sideways-rl
 svg/text/scripted/getrotationofchar.html#Rotation attribute - vertical-lr
 svg/text/scripted/getrotationofchar.html#Rotation attribute - vertical-rl
-svg/text/scripted/getstartpositionofchar-dominant-baseline-shift.html#Horizontal: getStartPositionOfChar/getEndPositionOfChar not affected by explicit dominant-baseline on tspan
-svg/text/scripted/getstartpositionofchar-dominant-baseline-shift.html#Horizontal: getStartPositionOfChar/getEndPositionOfChar not affected by inherited dominant-baseline
-svg/text/scripted/getstartpositionofchar-dominant-baseline-shift.html#Horizontal: x position unaffected by dominant-baseline
-svg/text/scripted/getstartpositionofchar-dominant-baseline-shift.html#Vertical: getStartPositionOfChar/getEndPositionOfChar not affected by dominant-baseline
-svg/text/scripted/getstartpositionofchar-dominant-baseline.html#textPath: get*PositionOfChar().y should not depend on dominant-baseline
-svg/text/scripted/getstartpositionofchar-dominant-baseline.html#tspan: get*PositionOfChar().y should not depend on dominant-baseline
 svg/text/scripted/getstartpositionofchar.html#sideways-lr
 svg/text/scripted/getstartpositionofchar.html#sideways-rl
 svg/text/scripted/getstartpositionofchar.html#tspan
 svg/text/scripted/getstartpositionofchar.html#vertical-lr
 svg/text/scripted/getstartpositionofchar.html#vertical-rl
-svg/text/scripted/getsubstringlength-emoji-ligatures.html#SVGTextContentElement.getSubStringLength on Emoji with ligatures
 svg/text/scripted/lengthadjust-char-positions.html#control: without textLength the advances are one em each
 svg/text/scripted/lengthadjust-char-positions.html#getCharNumAtPosition finds the characters where lengthAdjust="spacing" put them
 svg/text/scripted/lengthadjust-char-positions.html#getCharNumAtPosition finds the stretched characters under lengthAdjust="spacingAndGlyphs"
@@ -166049,32 +166003,19 @@ svg/text/scripted/textpath-path-attr-dynamic.html#removing path returns to href
 svg/text/scripted/textpath-path-attr-dynamic.html#setting path moves the text off the href geometry
 svg/text/scripted/textpath-path-attr-dynamic.html#with no path attribute the geometry comes from href
 svg/text/scripted/textpath-path-attr-idl.html#control: the three declared members are on the prototype
-svg/text/scripted/textpath-path-attr-moveto-only.html#a lone moveto does not fall back to href
 svg/text/scripted/textpath-path-attr-moveto-only.html#control: an empty path value does fall back, so the fallback works here
 svg/text/scripted/textpath-path-attr-moveto-only.html#control: with no path attribute the text is on the href geometry
 svg/text/scripted/textpath-path-attr-positions.html#control: different inline path data gives different positions
 svg/text/scripted/textpath-path-attr-positions.html#control: the href reference is really laid out on the curve
-svg/text/scripted/textpath-path-attr-positions.html#getComputedTextLength
-svg/text/scripted/textpath-path-attr-positions.html#getEndPositionOfChar
-svg/text/scripted/textpath-path-attr-positions.html#getNumberOfChars
-svg/text/scripted/textpath-path-attr-positions.html#getRotationOfChar
-svg/text/scripted/textpath-path-attr-positions.html#getStartPositionOfChar
 svg/text/scripted/textpath-path-attr-smil.tentative.html#SMIL reaches the path attribute
 svg/text/scripted/textpath-path-attr-smil.tentative.html#control: an unanimated inline path does not move with the clock
 svg/text/scripted/textpath-path-attr-smil.tentative.html#control: the SMIL clock samples under setCurrentTime
 svg/text/scripted/textpath-path-attr-smil.tentative.html#the path attribute interpolates rather than switching
-svg/text/scripted/textpath-path-attr-startoffset.html#25% of the inline path equals the 90 user units it measures
-svg/text/scripted/textpath-path-attr-startoffset.html#a percentage startOffset resolves the same way on inline path data as on href
 svg/text/scripted/textpath-path-attr-startoffset.html#control: startOffset moves the text along the inline path
 svg/text/scripted/textpath-pathlength-zero-startoffset.html#a percentage startOffset is unaffected by pathLength="0"
 svg/text/scripted/textpath-pathlength-zero-startoffset.html#a startOffset of 0 is unaffected by pathLength="0"
 svg/text/scripted/textpath-pathlength-zero-startoffset.html#control: startOffset and pathLength scaling both work on this path
-svg/text/scripted/textpath-pathlength-zero-startoffset.html#pathLength="0" places a percentage startOffset where no pathLength would
 svg/text/scripted/textpath-textlength-text-anchor-001.tentative.svg#'textLength' on <textPath> with 'text-anchor' adjustments
-svg/text/scripted/tspan-xml-space-preserve-position.html#First tspan starts at its specified x/y
-svg/text/scripted/tspan-xml-space-preserve-position.html#Second character of multi-char tspan follows naturally without position shift
-svg/text/scripted/tspan-xml-space-preserve-position.html#Second tspan starts at its specified x/y, not offset by inter-tspan whitespace
-svg/text/scripted/tspan-xml-space-preserve-position.html#Third tspan starts at its specified x/y
 svg/types/SameObject-identity.html
 svg/types/SameObject-identity.html#SVGAnimatedAngle.baseVal: mk.orientAngle.baseVal
 svg/types/SameObject-identity.html#SVGAnimatedLength.animVal: rect.x.animVal
@@ -166083,7 +166024,6 @@ svg/types/SameObject-identity.html#SVGAnimatedLength.baseVal: rect.x.baseVal
 svg/types/SameObject-identity.html#SVGAnimatedLengthList.animVal: text.x.animVal
 svg/types/SameObject-identity.html#SVGAnimatedLengthList.baseVal: text.x.baseVal
 svg/types/SameObject-identity.html#SVGAnimatedNumberList.baseVal: text.rotate.baseVal
-svg/types/SameObject-identity.html#SVGAnimatedTransformList.baseVal: rect.transform.baseVal
 svg/types/elements/SVGGeometryElement-rect.svg#getPointAtLength() returns instance of SVGPoint
 svg/types/elements/SVGGeometryElement-rect.svg#getTotalLength and getPointAtLength are not affected by zoom
 svg/types/elements/SVGGeometryElement-rect.svg#getTotalLength and getPointAtLength do not take pathLength into account
@@ -166549,12 +166489,6 @@ svg/types/scripted/SVGAnimatedNumber-invalid-values.html#SVGAnimatedNumber, inva
 svg/types/scripted/SVGAnimatedNumber-invalid-values.html#SVGAnimatedNumber, invalid values, SVGGeometryElement.prototype.pathLength (unit suffix)
 svg/types/scripted/SVGAnimatedNumber.html#SVGAnimatedNumber interface - utilizing the surfaceScale property of SVGFESpecularLightingElement
 svg/types/scripted/SVGAnimatedNumberList.html#SVGAnimatedNumberList interface - utilizing the rotate property of SVGTextElement
-svg/types/scripted/SVGAnimatedPreserveAspectRatio.html#SVGAnimatedPreserveAspectRatio interface - utilizing the preserveAspectRatio property of SVGSVGElement
-svg/types/scripted/SVGAnimatedRect.html#SVGAnimatedRect interface - utilizing the viewBox property of SVGSVGElement
-svg/types/scripted/SVGAnimatedRect.html#baseVal/animVal are zero rects when the viewBox attribute is unset
-svg/types/scripted/SVGAnimatedRect.html#baseVal/animVal return the same SVGRect across reads
-svg/types/scripted/SVGAnimatedRect.html#removeAttribute('viewBox') resets baseVal/animVal to a zero rect
-svg/types/scripted/SVGAnimatedRect.html#setAttribute('viewBox', ...) is reflected in baseVal/animVal
 svg/types/scripted/SVGAnimatedString.html#Basic properties
 svg/types/scripted/SVGAnimatedString.html#Setting baseStr
 svg/types/scripted/SVGAnimatedString.html#Setting baseStr of an element declared via HTML
@@ -166640,6 +166574,9 @@ svg/types/scripted/SVGGraphicsElement.getBBox-05.html#path with fill and clippin
 svg/types/scripted/SVGGraphicsElement.getBBox-05.html#path with fill, stroke, markers and clipping
 svg/types/scripted/SVGGraphicsElement.getBBox-05.html#path with markers
 svg/types/scripted/SVGGraphicsElement.getBBox-05.html#path with stroke
+svg/types/scripted/SVGGraphicsElement.getBBox-05.html#text with clipping
+svg/types/scripted/SVGGraphicsElement.getBBox-05.html#text with fill
+svg/types/scripted/SVGGraphicsElement.getBBox-05.html#text with fill, stroke, markers and clipping
 svg/types/scripted/SVGGraphicsElement.getBBox-05.html#use with fill
 svg/types/scripted/SVGGraphicsElement.getBBox-05.html#use with fill, stroke, markers and clipping
 svg/types/scripted/SVGGraphicsElement.getBBox-06.html#display:none <g>: the rect child reports the geometry it would have if rendered
@@ -166673,6 +166610,8 @@ svg/types/scripted/SVGGraphicsElement.getBBox-07.html#vertical line (zero width)
 svg/types/scripted/SVGGraphicsElement.getBBox-07.html#visibility:hidden rect has normal bbox
 svg/types/scripted/SVGGraphicsElement.getBBox-08.html#anchor element with zero-dim and normal child: zero-dim child does not affect bbox
 svg/types/scripted/SVGGraphicsElement.getBBox-08.html#group with translate transform — bbox in group's local coords
+svg/types/scripted/SVGGraphicsElement.getBBox-09.html#empty text element has zero-area bbox
+svg/types/scripted/SVGGraphicsElement.getBBox-09.html#positioned empty text element has zero-area bbox
 svg/types/scripted/SVGGraphicsElement.getBBox-09.html#stroked horizontal line: fill bbox has zero height
 svg/types/scripted/SVGGraphicsElement.getBBox-09.html#stroked horizontal line: stroke-width wide
 svg/types/scripted/SVGGraphicsElement.getBBox-09.html#stroked horizontal path with butt linecap: stroke-width wide
@@ -166894,10 +166833,6 @@ svg/types/scripted/SVGList-animVal-reflects-base-value.html#SVGPointList (points
 svg/types/scripted/SVGList-animVal-reflects-base-value.html#SVGPointList (points on polyline, animatedPoints): animVal read before an attribute change reports the new value
 svg/types/scripted/SVGList-animVal-reflects-base-value.html#SVGPointList (points on polyline, animatedPoints): animVal reports the new item count after a baseVal DOM change
 svg/types/scripted/SVGList-animVal-reflects-base-value.html#SVGTransformList (gradientTransform on linearGradient): animVal items are read only
-svg/types/scripted/SVGList-animVal-reflects-base-value.html#SVGTransformList (gradientTransform on linearGradient): animVal read before an attribute change reports the new item count
-svg/types/scripted/SVGList-animVal-reflects-base-value.html#SVGTransformList (gradientTransform on linearGradient): animVal read before an attribute change reports the new value
-svg/types/scripted/SVGList-animVal-reflects-base-value.html#SVGTransformList (gradientTransform on linearGradient): animVal reports the new item count after a baseVal DOM change
-svg/types/scripted/SVGList-animVal-reflects-base-value.html#SVGTransformList (gradientTransform on linearGradient): the animVal list object survives an attribute change
 svg/types/scripted/SVGList-getItem-identity.html#SVGLengthList (text x): different indices return different objects
 svg/types/scripted/SVGList-getItem-identity.html#SVGLengthList (text x): getItem returns the same object for the same index
 svg/types/scripted/SVGList-getItem-identity.html#SVGLengthList (text x): the indexed getter returns the same object as getItem
@@ -166912,10 +166847,7 @@ svg/types/scripted/SVGList-getItem-identity.html#SVGPointList (polyline points):
 svg/types/scripted/SVGList-getItem-identity.html#SVGPointList (polyline points): the indexed getter returns the same object as getItem
 svg/types/scripted/SVGList-getItem-identity.html#SVGPointList (polyline points): two getItem calls for one index report the same value
 svg/types/scripted/SVGList-getItem-identity.html#SVGStringList: getItem returns a string, so identity is not a meaningful question
-svg/types/scripted/SVGList-getItem-identity.html#SVGTransformList (rect transform): different indices return different objects
-svg/types/scripted/SVGList-getItem-identity.html#SVGTransformList (rect transform): getItem returns the same object for the same index
 svg/types/scripted/SVGList-getItem-identity.html#SVGTransformList (rect transform): the indexed getter returns the same object as getItem
-svg/types/scripted/SVGList-getItem-identity.html#SVGTransformList (rect transform): two getItem calls for one index report the same value
 svg/types/scripted/SVGList-identity-across-attribute-change.html#SVGLengthList (text x): a freshly read item reports the new value after the attribute changes
 svg/types/scripted/SVGList-identity-across-attribute-change.html#SVGLengthList (text x): a held item is still the element at its index when the count is unchanged
 svg/types/scripted/SVGList-identity-across-attribute-change.html#SVGLengthList (text x): a held item reports the new value when the count is unchanged
@@ -166929,11 +166861,9 @@ svg/types/scripted/SVGList-identity-across-attribute-change.html#SVGPointList (p
 svg/types/scripted/SVGList-identity-across-attribute-change.html#SVGPointList (polyline points): a held item reports the new value when the count is unchanged
 svg/types/scripted/SVGList-identity-across-attribute-change.html#SVGPointList (polyline points): a shrink detaches only the items at or above the new length
 svg/types/scripted/SVGList-identity-across-attribute-change.html#SVGStringList: the list is replaced on an attribute change, per step 5
-svg/types/scripted/SVGList-identity-across-attribute-change.html#SVGTransformList (rect transform): a freshly read item reports the new value after the attribute changes
 svg/types/scripted/SVGList-identity-across-attribute-change.html#SVGTransformList (rect transform): a held item is still the element at its index when the count is unchanged
 svg/types/scripted/SVGList-identity-across-attribute-change.html#SVGTransformList (rect transform): a held item reports the new value when the count is unchanged
 svg/types/scripted/SVGList-identity-across-attribute-change.html#SVGTransformList (rect transform): a shrink detaches only the items at or above the new length
-svg/types/scripted/SVGList-mutator-return-identity.html#An item that is already in a list is copied on insertion, not moved
 svg/types/scripted/SVGList-mutator-return-identity.html#SVGLengthList (text dx): appendItem returns the element it appended
 svg/types/scripted/SVGList-mutator-return-identity.html#SVGLengthList (text dx): initialize returns the element it placed
 svg/types/scripted/SVGList-mutator-return-identity.html#SVGLengthList (text dx): insertItemBefore returns the element it inserted
@@ -166947,10 +166877,6 @@ svg/types/scripted/SVGList-mutator-return-identity.html#SVGPointList (polyline p
 svg/types/scripted/SVGList-mutator-return-identity.html#SVGPointList (polyline points): insertItemBefore returns the element it inserted
 svg/types/scripted/SVGList-mutator-return-identity.html#SVGPointList (polyline points): replaceItem returns the element it placed
 svg/types/scripted/SVGList-mutator-return-identity.html#SVGStringList: appendItem returns the string it appended
-svg/types/scripted/SVGList-mutator-return-identity.html#SVGTransformList (rect transform): appendItem returns the element it appended
-svg/types/scripted/SVGList-mutator-return-identity.html#SVGTransformList (rect transform): initialize returns the element it placed
-svg/types/scripted/SVGList-mutator-return-identity.html#SVGTransformList (rect transform): insertItemBefore returns the element it inserted
-svg/types/scripted/SVGList-mutator-return-identity.html#SVGTransformList (rect transform): replaceItem returns the element it placed
 svg/types/scripted/SVGList-parse-invalid-clears-items.html#SVGLengthList clears items when attribute value is invalid
 svg/types/scripted/SVGList-parse-invalid-clears-items.html#SVGNumberList clears items when attribute value is invalid
 svg/types/scripted/SVGList-parse-invalid-clears-items.html#SVGPointList clears items when attribute value is invalid
@@ -166989,30 +166915,18 @@ svg/types/scripted/SVGList-reflected-attribute-synchronize.html#SVGStringList: a
 svg/types/scripted/SVGList-reflected-attribute-synchronize.html#SVGTransformList (gradientTransform on linearGradient): a grow updates the held item and appends new ones
 svg/types/scripted/SVGList-reflected-attribute-synchronize.html#SVGTransformList (gradientTransform on linearGradient): a same-count change keeps the held item in the list
 svg/types/scripted/SVGList-reflected-attribute-synchronize.html#SVGTransformList (gradientTransform on linearGradient): a same-count change updates the values of the held items
-svg/types/scripted/SVGList-reflected-attribute-synchronize.html#SVGTransformList (gradientTransform on linearGradient): a shrink detaches the truncated item, which keeps its value
 svg/types/scripted/SVGList-reflected-attribute-synchronize.html#SVGTransformList (gradientTransform on linearGradient): a shrink updates the held items that are still in range
-svg/types/scripted/SVGList-reflected-attribute-synchronize.html#SVGTransformList (gradientTransform on linearGradient): an empty string empties the list and detaches every item
-svg/types/scripted/SVGList-reflected-attribute-synchronize.html#SVGTransformList (gradientTransform on linearGradient): getItem returns the same object for one index, with no attribute change
-svg/types/scripted/SVGList-reflected-attribute-synchronize.html#SVGTransformList (gradientTransform on linearGradient): the held item is still attached after a same-count change
-svg/types/scripted/SVGList-reflected-attribute-synchronize.html#SVGTransformList (gradientTransform on linearGradient): the list interface object survives the change
 svg/types/scripted/SVGList-reflected-attribute-synchronize.html#SVGTransformList (gradientTransform on linearGradient): the truncated item stops reaching the element and stops being read only
 svg/types/scripted/SVGList-reflected-attribute-synchronize.html#SVGTransformList (gradientTransform): a changed transform function keeps the held item in the list
 svg/types/scripted/SVGList-reflected-attribute-synchronize.html#SVGTransformList (gradientTransform): a changed transform function updates the held item's type and matrix
-svg/types/scripted/SVGList-reflected-attribute-synchronize.html#SVGTransformList (gradientTransform): an empty list detaches every item
 svg/types/scripted/SVGList-reflected-attribute-synchronize.html#SVGTransformList (gradientTransform): swapping two transform functions keeps both held items
 svg/types/scripted/SVGList-reflected-attribute-synchronize.html#SVGTransformList (transform on g): a grow updates the held item and appends new ones
 svg/types/scripted/SVGList-reflected-attribute-synchronize.html#SVGTransformList (transform on g): a same-count change keeps the held item in the list
 svg/types/scripted/SVGList-reflected-attribute-synchronize.html#SVGTransformList (transform on g): a same-count change updates the values of the held items
-svg/types/scripted/SVGList-reflected-attribute-synchronize.html#SVGTransformList (transform on g): a shrink detaches the truncated item, which keeps its value
 svg/types/scripted/SVGList-reflected-attribute-synchronize.html#SVGTransformList (transform on g): a shrink updates the held items that are still in range
-svg/types/scripted/SVGList-reflected-attribute-synchronize.html#SVGTransformList (transform on g): an empty string empties the list and detaches every item
-svg/types/scripted/SVGList-reflected-attribute-synchronize.html#SVGTransformList (transform on g): getItem returns the same object for one index, with no attribute change
-svg/types/scripted/SVGList-reflected-attribute-synchronize.html#SVGTransformList (transform on g): the held item is still attached after a same-count change
-svg/types/scripted/SVGList-reflected-attribute-synchronize.html#SVGTransformList (transform on g): the list interface object survives the change
 svg/types/scripted/SVGList-reflected-attribute-synchronize.html#SVGTransformList (transform on g): the truncated item stops reaching the element and stops being read only
 svg/types/scripted/SVGList-reflected-attribute-synchronize.html#SVGTransformList (transform): a changed transform function keeps the held item in the list
 svg/types/scripted/SVGList-reflected-attribute-synchronize.html#SVGTransformList (transform): a changed transform function updates the held item's type and matrix
-svg/types/scripted/SVGList-reflected-attribute-synchronize.html#SVGTransformList (transform): an empty list detaches every item
 svg/types/scripted/SVGList-reflected-attribute-synchronize.html#SVGTransformList (transform): swapping two transform functions keeps both held items
 svg/types/scripted/SVGMatrix.html#multiply throws TypeError when an alias and its element disagree
 svg/types/scripted/SVGNumber.html#Basic properties
@@ -167035,13 +166949,6 @@ svg/types/scripted/SVGPointList-error-handling.html#polyline with a whitespace-o
 svg/types/scripted/SVGPointList-error-handling.html#polyline with an empty points value renders nothing
 svg/types/scripted/SVGPointList-error-handling.html#polyline with an odd number of coordinates drops the last one and keeps the rest
 svg/types/scripted/SVGPointList-error-handling.html#polyline with no points attribute renders nothing
-svg/types/scripted/SVGRect-negative-dimensions.html#A rectangle's height accepts negatives and rejects non-finite numbers
-svg/types/scripted/SVGRect-negative-dimensions.html#A rectangle's width accepts negatives and rejects non-finite numbers
-svg/types/scripted/SVGRect-negative-dimensions.html#A rectangle's x accepts negatives and rejects non-finite numbers
-svg/types/scripted/SVGRect-negative-dimensions.html#A rectangle's y accepts negatives and rejects non-finite numbers
-svg/types/scripted/SVGRect.html#SVGRect interface, assignment, invalid values
-svg/types/scripted/SVGRect.html#SVGRect interface, assignment, numeric values
-svg/types/scripted/SVGRect.html#SVGRect interface, initial values
 svg/types/scripted/event-handler-all-document-element-events.svg#oncontextmenu: property must be on SVGElement not Element
 svg/types/scripted/event-handler-all-document-element-events.svg#oncontextmenu: the content attribute must be compiled into a function as the corresponding property
 svg/types/scripted/event-handler-all-document-element-events.svg#oncontextmenu: the default value must be null
