@@ -69,6 +69,7 @@ mod element_state;
 pub mod encoding;
 mod engine;
 mod favicon;
+pub mod fonts;
 mod forms;
 mod frames;
 mod headless;
@@ -293,6 +294,9 @@ pub(crate) struct Resources {
     pub(crate) frames: FrameSink,
     pub(crate) waker: Option<Waker>,
     pub(crate) storage: Option<rustomium_storage::StorageClient>,
+    /// The browser's font service (renderer processes; in-process
+    /// renderers use this process's [`rustomium_text::LocalSystemFonts`]).
+    pub(crate) fonts: Option<Arc<dyn rustomium_text::SystemFontProvider>>,
 }
 
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
@@ -580,6 +584,7 @@ pub fn spawn_renderer(
         frames: FrameSink::Slot(frames.clone()),
         waker,
         storage: None,
+        fonts: None,
     });
     if child
         .endpoint
@@ -704,11 +709,19 @@ pub fn spawn_frame_renderer(
             }
             None => None,
         };
+        // Installed fonts come from the browser's font service (the
+        // sandbox keeps the renderer out of the font directories).
+        let fonts = if options.system_fonts {
+            Some(fonts::start_service(&transferer).map_err(err)?)
+        } else {
+            None
+        };
         let remote = remote::RemoteResources {
             net: transferer.link(link).map_err(err)?,
             frames: transferer.shared_memory(&shm).map_err(err)?,
             storage,
             lock: lock.clone(),
+            fonts,
         };
         let (tx, rx) = mpsc::channel();
         let (_, dummy) = rustomium_ipc::channel(rustomium_ipc::Transport::InProcess);
@@ -764,6 +777,7 @@ pub fn spawn_frame_renderer(
             frames: FrameSink::Slot(frames.clone()),
             waker,
             storage,
+            fonts: None,
         });
         if child
             .endpoint

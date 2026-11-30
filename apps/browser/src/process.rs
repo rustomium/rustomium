@@ -125,6 +125,11 @@ pub(crate) fn init(
             }
         }
     };
+    if matches!(model, Model::MultiProcess(_)) {
+        // Renderer processes ask the browser's font service; have its
+        // first answers ready.
+        rustomium_renderer::fonts::warm_up();
+    }
     let _ = MODEL.set(model);
     // The OS media decoders: the answer kept from an earlier run, or a
     // probe in the background now; the first child launch picks the answer

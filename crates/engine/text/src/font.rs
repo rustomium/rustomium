@@ -182,8 +182,9 @@ pub(crate) struct FontInner {
     pub(crate) skew: Option<f32>,
     /// A web font's `unicode-range` (`None`: all code points).
     pub(crate) unicode_range: Option<Arc<[(u32, u32)]>>,
-    /// The installed font file the data was mapped from (system fonts).
-    pub(crate) system_path: Option<Arc<std::path::Path>>,
+    /// The content key of the installed font file the data was mapped
+    /// from (system fonts, see [`crate::system`]).
+    pub(crate) system_file: Option<u64>,
 }
 
 /// A loaded font face at one location in its design space.
@@ -248,7 +249,7 @@ impl Font {
             embolden,
             skew,
             unicode_range: None,
-            system_path: None,
+            system_file: None,
         })))
     }
 
@@ -282,18 +283,19 @@ impl Font {
     }
 
     /// Records the installed font file a freshly loaded face comes from.
-    pub(crate) fn with_system_path(mut self, path: Option<Arc<std::path::Path>>) -> Self {
+    pub(crate) fn with_system_file(mut self, file: Option<u64>) -> Self {
         if let Some(inner) = Arc::get_mut(&mut self.0) {
-            inner.system_path = path;
+            inner.system_file = file;
         }
         self
     }
 
-    /// The installed font file this face's data is mapped from, for system
-    /// fonts (another process can map the same file instead of receiving
-    /// the data, see [`crate::open_system_font`]).
-    pub fn system_path(&self) -> Option<&std::path::Path> {
-        self.0.system_path.as_deref()
+    /// The content key of the installed font file this face's data comes
+    /// from, for system fonts: the browser holds the same file (see
+    /// [`crate::shared_system_font`]), so a display list can name it
+    /// instead of carrying its data.
+    pub fn system_file(&self) -> Option<u64> {
+        self.0.system_file
     }
 
     /// Unique identifier of this face instance within the process.

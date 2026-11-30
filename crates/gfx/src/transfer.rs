@@ -181,14 +181,15 @@ impl fmt::Debug for WireBlob {
     }
 }
 
-/// An installed font file the decoder maps itself instead of receiving
-/// its data (see [`rustomium_text::shareable_system_font`]).
+/// An installed font file the decoder already holds instead of receiving
+/// its data: the browser's font service handed it to the renderer (see
+/// [`rustomium_text::shared_system_font`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WireSystemFile {
-    /// Key (hash of the path).
+    /// Key within this connection.
     pub key: ResourceKey,
-    /// The file's path.
-    pub path: String,
+    /// The file's content key ([`rustomium_text::content_key`]).
+    pub file: u64,
 }
 
 /// An encoded display list plus the resources it introduces.
@@ -483,24 +484,21 @@ impl ListEncoder {
                 return key;
             }
         }
-        // Installed fonts are named (the decoder maps the same file);
-        // other font data (web fonts) is sent.
-        let system = font
-            .system_path()
-            .filter(|p| rustomium_text::shareable_system_font(p))
-            .and_then(|p| p.to_str());
+        // Installed fonts are named (the browser's font service holds the
+        // same file); other font data (web fonts) is sent.
+        let system = font.system_file();
         let blob_key = *self
             .blob_keys
             .entry(blob.id())
             .or_insert_with(|| match system {
-                Some(path) => hash_bytes(b's', path.as_bytes()),
+                Some(file) => hash_bytes(b's', &file.to_le_bytes()),
                 None => hash_bytes(b'f', blob.as_ref()),
             });
         if !self.touch(blob_key) {
             match system {
-                Some(path) => out.system_files.push(WireSystemFile {
+                Some(file) => out.system_files.push(WireSystemFile {
                     key: blob_key,
-                    path: path.to_owned(),
+                    file,
                 }),
                 None => out.blobs.push(WireBlob {
                     key: blob_key,
@@ -748,12 +746,10 @@ impl ListDecoder {
             self.received(blob.key, old.is_some(), len);
         }
         for file in wire.system_files {
-            if file.path.len() > 4096 {
-                return Err(TransferError::new("bad font file name"));
-            }
-            let blob = rustomium_text::open_system_font(std::path::Path::new(&file.path))
-                .ok_or_else(|| TransferError::new("not an installed font file"))?;
-            // Mapped from the file (shared with the page cache): not counted.
+            let blob = rustomium_text::shared_system_font(file.file)
+                .ok_or_else(|| TransferError::new("not an installed font file"))?
+                .blob;
+            // The font service's mapping of the file: not counted.
             let old = self.blobs.insert(file.key, blob);
             self.received(file.key, old.is_some(), 0);
         }
@@ -1261,11 +1257,8 @@ mod tests {
     fn installed_fonts_are_named_not_sent() {
         let mut ctx = rustomium_text::FontContext::with_system_fonts();
         let fonts = ctx.resolve(&rustomium_text::TextStyle::default());
-        let Some(font) = fonts.into_iter().find(|f| {
-            f.system_path()
-                .is_some_and(rustomium_text::shareable_system_font)
-        }) else {
-            eprintln!("no installed font in the system font directories: skipped");
+        let Some(font) = fonts.into_iter().find(|f| f.system_file().is_some()) else {
+            eprintln!("no installed font: skipped");
             return;
         };
         let list = sample(&font, &image());
@@ -1282,11 +1275,11 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        // A renderer cannot name other files.
+        // A renderer cannot name files the font service did not hand out.
         let bad = WireList {
             system_files: vec![WireSystemFile {
                 key: ResourceKey(9),
-                path: std::env::current_exe().unwrap().display().to_string(),
+                file: font.system_file().unwrap() ^ 1,
             }],
             ..WireList::default()
         };

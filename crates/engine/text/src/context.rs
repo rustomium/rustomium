@@ -3,13 +3,18 @@
 use std::collections::HashMap;
 use std::fmt;
 
+use std::sync::Arc;
+
 use fontique::{
-    Attributes, Blob, Collection, CollectionOptions, FallbackKey, FamilyId, FontInfoOverride,
-    FontStyle, FontWeight, FontWidth, GenericFamily, QueryFamily, QueryFont, QueryStatus, Script,
-    SourceCache,
+    Attributes, Blob, Collection, CollectionOptions, FamilyId, FontInfoOverride, FontStyle,
+    FontWeight, FontWidth, GenericFamily, QueryFamily, QueryFont, QueryStatus, SourceCache,
 };
 
 use crate::font::{Font, FontFamily, TextStyle};
+use crate::system::{
+    FaceAttributes, FontAnswer, FontRequest, GenericSystemFamily, LocalSystemFonts, SystemFaceRef,
+    SystemFamily, SystemFontProvider,
+};
 use crate::webfont::{WebFontError, WebFontFace};
 
 /// Family name of the bundled fallback font.
@@ -137,13 +142,71 @@ fn cjk_families(lang: &str) -> &'static [&'static str] {
     }
 }
 
+/// Scripts whose fallback faces [`common_font_requests`] includes (the
+/// most used writing systems, emoji and symbols).
+const COMMON_FALLBACK_SCRIPTS: &[&[u8; 4]] = &[
+    b"Latn", b"Grek", b"Cyrl", b"Arab", b"Hebr", b"Hani", b"Hira", b"Kana", b"Hang", b"Deva",
+    b"Beng", b"Thai", b"Zsye", b"Zsym",
+];
+
+/// What a [`FontContext`] over a [`SystemFontProvider`] in another process
+/// is likely to ask first, at normal weight and style: the generic families
+/// (also bold and italic), the fallbacks of common scripts and of each CJK
+/// language, and the named families the per-character fallback search
+/// tries (CJK and last-resort families). A renderer asks these in one
+/// batch while it loads its first document, and the browser's font service
+/// computes them ahead of the first renderer, instead of one round trip
+/// per new script or stack during layout.
+pub fn common_font_requests() -> Vec<FontRequest> {
+    let normal = FaceAttributes::default();
+    let mut out: Vec<FontRequest> = Vec::new();
+    for g in [
+        GenericSystemFamily::SansSerif,
+        GenericSystemFamily::Serif,
+        GenericSystemFamily::Monospace,
+        GenericSystemFamily::SystemUi,
+    ] {
+        out.extend(sibling_requests(&FontRequest::Family {
+            family: SystemFamily::Generic(g),
+            attributes: normal,
+        }));
+    }
+    let fallback = |script: [u8; 4], language: Option<&str>| FontRequest::Fallback {
+        script,
+        language: language.map(str::to_owned),
+        attributes: normal,
+    };
+    out.extend(COMMON_FALLBACK_SCRIPTS.iter().map(|s| fallback(**s, None)));
+    for lang in ["zh-Hans", "zh-Hant", "zh-HK", "ja", "ko"] {
+        out.push(fallback(*b"Hani", Some(lang)));
+    }
+    out.push(fallback(*b"Hira", Some("ja")));
+    out.push(fallback(*b"Hang", Some("ko")));
+    let mut names: Vec<&str> = Vec::new();
+    for l in ["zh-hans", "zh-hant", "zh-hk", "ja", "ko"] {
+        names.extend(cjk_families(l));
+    }
+    names.extend(LAST_RESORT_FAMILIES);
+    for name in names {
+        let r = FontRequest::Family {
+            family: SystemFamily::Named(name.to_owned()),
+            attributes: normal,
+        };
+        if !out.contains(&r) {
+            out.push(r);
+        }
+    }
+    out
+}
+
 /// Where fonts come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FontSource {
     /// Only the bundled font. Rendering is identical on every OS (used for
     /// headless screenshots and golden tests).
     BundledOnly,
-    /// System fonts plus the bundled font as the last fallback.
+    /// System fonts (from a [`SystemFontProvider`]) plus the bundled font
+    /// as the last fallback.
     System,
 }
 
@@ -193,6 +256,68 @@ impl AttrKey {
             FontWeight::new(f32::from_bits(self.weight_bits)),
         )
     }
+
+    fn face_attributes(self) -> FaceAttributes {
+        FaceAttributes {
+            weight: f32::from_bits(self.weight_bits),
+            italic: self.italic,
+            stretch: 100.0,
+        }
+    }
+
+    fn family_request(self, family: SystemFamily) -> FontRequest {
+        FontRequest::Family {
+            family,
+            attributes: self.face_attributes(),
+        }
+    }
+}
+
+/// A family of the context's own collection (registered, web and bundled
+/// fonts; the generics only map to the bundled font).
+enum LocalFamily {
+    Named(String),
+    Generic(GenericFamily),
+    Id(FamilyId),
+}
+
+/// One entry of a resolved font stack.
+enum Pick {
+    Local(LocalFamily),
+    System(FontRequest),
+}
+
+/// The requests for `request`'s family at weights 400 and 700, upright
+/// and italic.
+fn sibling_requests(request: &FontRequest) -> Vec<FontRequest> {
+    let FontRequest::Family { family, attributes } = request else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for weight in [400.0, 700.0] {
+        for italic in [false, true] {
+            let attributes = FaceAttributes {
+                weight,
+                italic,
+                stretch: attributes.stretch,
+            };
+            out.push(FontRequest::Family {
+                family: family.clone(),
+                attributes,
+            });
+        }
+    }
+    out
+}
+
+fn generic_of(family: &FontFamily) -> Option<GenericSystemFamily> {
+    match family {
+        FontFamily::Named(_) => None,
+        FontFamily::SansSerif => Some(GenericSystemFamily::SansSerif),
+        FontFamily::Serif => Some(GenericSystemFamily::Serif),
+        FontFamily::Monospace => Some(GenericSystemFamily::Monospace),
+        FontFamily::SystemUi => Some(GenericSystemFamily::SystemUi),
+    }
 }
 
 /// Cache key of [`FontContext::fallback_for_char`]: character, resolved
@@ -207,6 +332,10 @@ type FaceKey = (u64, u32, Vec<(u32, u32)>, bool, Option<i8>);
 /// One per thread that shapes text (it is not `Sync`).
 pub struct FontContext {
     source: FontSource,
+    /// Installed fonts (`None`: [`FontSource::BundledOnly`]).
+    provider: Option<Arc<dyn SystemFontProvider>>,
+    /// The provider's answers.
+    system_answers: HashMap<FontRequest, Vec<SystemFaceRef>>,
     collection: Collection,
     source_cache: SourceCache,
     bundled: FamilyId,
@@ -250,12 +379,29 @@ impl fmt::Debug for FontContext {
 }
 
 impl FontContext {
-    /// Creates a context. With [`FontSource::System`] system fonts are
-    /// enumerated lazily by the platform backend.
+    /// Creates a context. With [`FontSource::System`] installed fonts come
+    /// from this process's [`LocalSystemFonts`] (the platform's fonts,
+    /// enumerated on first use); a renderer process uses
+    /// [`FontContext::with_provider`] instead.
     pub fn new(source: FontSource) -> Self {
+        let provider: Option<Arc<dyn SystemFontProvider>> = match source {
+            FontSource::System => Some(LocalSystemFonts::get()),
+            FontSource::BundledOnly => None,
+        };
+        Self::build(source, provider)
+    }
+
+    /// A context whose installed fonts come from `provider` (a renderer
+    /// process: the browser's font service), with the bundled font as the
+    /// last fallback.
+    pub fn with_provider(provider: Arc<dyn SystemFontProvider>) -> Self {
+        Self::build(FontSource::System, Some(provider))
+    }
+
+    fn build(source: FontSource, provider: Option<Arc<dyn SystemFontProvider>>) -> Self {
         let mut collection = Collection::new(CollectionOptions {
             shared: false,
-            system_fonts: source == FontSource::System,
+            system_fonts: false,
         });
         let registered =
             collection.register_fonts(Blob::new(std::sync::Arc::new(BUNDLED_FONT)), None);
@@ -270,6 +416,8 @@ impl FontContext {
         }
         Self {
             source,
+            provider,
+            system_answers: HashMap::new(),
             collection,
             source_cache: SourceCache::default(),
             bundled,
@@ -412,32 +560,29 @@ impl FontContext {
     /// Registers the installed font named `local_name` (a `local()` source)
     /// as a web font face. Returns `false` if no such font is installed.
     pub fn register_local_font(&mut self, local_name: &str, face: &WebFontFace) -> bool {
-        if self.source != FontSource::System {
+        if self.provider.is_none() {
             return false;
         }
-        let mut found = None;
-        {
-            let mut query = self.collection.query(&mut self.source_cache);
-            query.set_families([QueryFamily::Named(local_name.trim())]);
-            query.set_attributes(Attributes::default());
-            query.matches_with(|font| {
-                found = Some(font.clone());
-                QueryStatus::Stop
-            });
-        }
-        let Some(font) = found else { return false };
+        let name = local_name.trim();
+        let request = AttrKey::new(&TextStyle::default())
+            .family_request(SystemFamily::Named(name.to_owned()));
+        self.fetch_system(std::slice::from_ref(&request));
+        let Some(found) = self
+            .system_answers
+            .get(&request)
+            .and_then(|faces| faces.first())
+            .cloned()
+        else {
+            return false;
+        };
         // Collections: only the first face can be re-registered.
-        if font.index != 0 {
+        if found.index != 0 || !found.family.eq_ignore_ascii_case(name) {
             return false;
         }
-        let matches = self
-            .collection
-            .family_name(font.family.0)
-            .is_some_and(|n| n.eq_ignore_ascii_case(local_name.trim()));
-        if !matches {
+        let Some(blob) = self.provider.as_ref().and_then(|p| p.file(found.file)) else {
             return false;
-        }
-        let data = font.blob.as_ref().to_vec();
+        };
+        let data = blob.as_ref().to_vec();
         self.register_web_sfnt(data, face).is_ok()
     }
 
@@ -540,9 +685,78 @@ impl FontContext {
             .contains_key(&family.trim().to_lowercase())
     }
 
-    /// Names of all known font families (enumerates system fonts if enabled).
+    /// Names of all known font families (registered and installed ones).
     pub fn family_names(&mut self) -> Vec<String> {
-        self.collection.family_names().map(str::to_owned).collect()
+        let mut names: Vec<String> = self.collection.family_names().map(str::to_owned).collect();
+        if let Some(provider) = &self.provider {
+            for answer in provider.answer(&[FontRequest::FamilyNames]) {
+                if let FontAnswer::FamilyNames(list) = answer {
+                    for n in list {
+                        if !names.iter().any(|m| m.eq_ignore_ascii_case(&n)) {
+                            names.push(n);
+                        }
+                    }
+                }
+            }
+        }
+        names
+    }
+
+    /// Asks the provider the `requests` it has not answered yet, in one
+    /// batch.
+    fn fetch_system(&mut self, requests: &[FontRequest]) {
+        let Some(provider) = &self.provider else {
+            return;
+        };
+        let mut missing: Vec<FontRequest> = Vec::new();
+        for r in requests {
+            if !self.system_answers.contains_key(r) && !missing.contains(r) {
+                missing.push(r.clone());
+            }
+        }
+        if missing.is_empty() {
+            return;
+        }
+        let mut answers = provider.answer(&missing).into_iter();
+        for r in missing {
+            // A provider that failed (browser gone) answers nothing: no fonts.
+            let faces = answers
+                .next()
+                .map(FontAnswer::into_faces)
+                .unwrap_or_default();
+            self.system_answers.insert(r, faces);
+        }
+    }
+
+    /// Fetches the answers for the installed families `names` (those not
+    /// registered in this context) in one batch.
+    fn prefetch_families(&mut self, names: &[&str], attrs: AttrKey) {
+        if self.provider.is_none() {
+            return;
+        }
+        let requests: Vec<FontRequest> = names
+            .iter()
+            .filter(|n| self.collection.family_id(n).is_none())
+            .map(|n| attrs.family_request(SystemFamily::Named((*n).to_owned())))
+            .collect();
+        self.fetch_system(&requests);
+    }
+
+    /// The faces of a family of this context's own collection.
+    fn local_faces(&mut self, family: &LocalFamily, attrs: AttrKey) -> Vec<QueryFont> {
+        let mut found: Vec<QueryFont> = Vec::new();
+        let mut query = self.collection.query(&mut self.source_cache);
+        match family {
+            LocalFamily::Named(n) => query.set_families([QueryFamily::Named(n.as_str())]),
+            LocalFamily::Generic(g) => query.set_families([QueryFamily::Generic(*g)]),
+            LocalFamily::Id(id) => query.set_families([QueryFamily::Id(*id)]),
+        }
+        query.set_attributes(attrs.attributes());
+        query.matches_with(|font| {
+            found.push(font.clone());
+            QueryStatus::Continue
+        });
+        found
     }
 
     /// Resolves the font stack of `style` to loaded faces, in priority order.
@@ -554,48 +768,71 @@ impl FontContext {
         if let Some(fonts) = self.stacks.get(&key) {
             return fonts.clone();
         }
-        let mut candidates: Vec<QueryFont> = Vec::new();
-        {
-            // `@font-face` families shadow installed fonts of the same name.
-            let web = &self.web.families;
-            let mut query = self.collection.query(&mut self.source_cache);
-            let families: Vec<QueryFamily<'_>> = style
-                .families
-                .iter()
-                .flat_map(|f| -> Vec<QueryFamily<'_>> {
-                    match f {
-                        FontFamily::Named(name) => match web.get(&name.to_lowercase()) {
-                            Some(internal) => internal
+        let system = self.provider.is_some();
+        let mut picks: Vec<Pick> = Vec::new();
+        for f in &style.families {
+            match (f, generic_of(f)) {
+                (FontFamily::Named(name), _) => {
+                    // `@font-face` families shadow installed fonts of the
+                    // same name, and so do fonts registered in this context.
+                    if let Some(internal) = self.web.families.get(&name.to_lowercase()) {
+                        picks.extend(
+                            internal
                                 .iter()
-                                .map(|n| QueryFamily::Named(n.as_str()))
-                                .collect(),
-                            None => vec![QueryFamily::Named(name)],
-                        },
-                        FontFamily::SansSerif => {
-                            vec![QueryFamily::Generic(GenericFamily::SansSerif)]
-                        }
-                        FontFamily::Serif => vec![QueryFamily::Generic(GenericFamily::Serif)],
-                        FontFamily::Monospace => {
-                            vec![QueryFamily::Generic(GenericFamily::Monospace)]
-                        }
-                        FontFamily::SystemUi => vec![QueryFamily::Generic(GenericFamily::SystemUi)],
+                                .map(|n| Pick::Local(LocalFamily::Named(n.clone()))),
+                        );
+                    } else if !system || self.collection.family_id(name).is_some() {
+                        picks.push(Pick::Local(LocalFamily::Named(name.to_string())));
+                    } else {
+                        picks.push(Pick::System(
+                            attrs.family_request(SystemFamily::Named(name.trim().to_owned())),
+                        ));
                     }
-                })
-                .chain(std::iter::once(QueryFamily::Id(self.bundled)))
-                .collect();
-            query.set_families(families);
-            query.set_attributes(attrs.attributes());
-            query.matches_with(|font| {
-                candidates.push(font.clone());
-                QueryStatus::Continue
-            });
+                }
+                (_, Some(g)) if system => {
+                    picks.push(Pick::System(attrs.family_request(SystemFamily::Generic(g))));
+                }
+                (_, Some(g)) => picks.push(Pick::Local(LocalFamily::Generic(g.fontique()))),
+                (_, None) => {}
+            }
         }
+        picks.push(Pick::Local(LocalFamily::Id(self.bundled)));
+        let mut requests: Vec<FontRequest> = picks
+            .iter()
+            .filter_map(|p| match p {
+                Pick::System(r) => Some(r.clone()),
+                Pick::Local(_) => None,
+            })
+            .collect();
+        // A page that uses a family usually uses it bold and italic too:
+        // ask for those faces in the same round trip.
+        let siblings: Vec<FontRequest> = requests
+            .iter()
+            .filter(|r| !self.system_answers.contains_key(r))
+            .flat_map(sibling_requests)
+            .collect();
+        requests.extend(siblings);
+        self.fetch_system(&requests);
         let mut fonts = Vec::new();
-        for candidate in candidates {
-            if let Some(font) = self.load(&candidate, attrs)
-                && !fonts.contains(&font)
-            {
-                fonts.push(font);
+        for pick in &picks {
+            let loaded: Vec<Font> = match pick {
+                Pick::Local(family) => {
+                    let candidates = self.local_faces(family, attrs);
+                    candidates.iter().filter_map(|c| self.load(c)).collect()
+                }
+                Pick::System(request) => {
+                    let faces = self
+                        .system_answers
+                        .get(request)
+                        .cloned()
+                        .unwrap_or_default();
+                    faces.iter().filter_map(|f| self.load_system(f)).collect()
+                }
+            };
+            for font in loaded {
+                if !fonts.contains(&font) {
+                    fonts.push(font);
+                }
             }
         }
         if fonts.is_empty() {
@@ -603,6 +840,14 @@ impl FontContext {
         }
         self.stacks.insert(key, fonts.clone());
         fonts
+    }
+
+    fn fallback_request(script: [u8; 4], language: Option<&str>, attrs: AttrKey) -> FontRequest {
+        FontRequest::Fallback {
+            script,
+            language: language.map(str::to_owned),
+            attributes: attrs.face_attributes(),
+        }
     }
 
     /// Fallback faces for `script` (ISO 15924 tag such as `*b"Arab"`) and an optional language.
@@ -617,24 +862,21 @@ impl FontContext {
         if let Some(fonts) = self.fallbacks.get(&key) {
             return fonts.clone();
         }
-        let mut candidates: Vec<QueryFont> = Vec::new();
-        if self.source == FontSource::System {
-            let lang = language.and_then(|l| fontique::Language::parse(l).ok());
-            let mut query = self.collection.query(&mut self.source_cache);
-            query.set_families(std::iter::empty::<QueryFamily<'_>>());
-            query.set_fallbacks(FallbackKey::new(Script::from_bytes(script), lang.as_ref()));
-            query.set_attributes(attrs.attributes());
-            query.matches_with(|font| {
-                candidates.push(font.clone());
-                QueryStatus::Continue
-            });
-        }
         let mut fonts = Vec::new();
-        for candidate in candidates {
-            if let Some(font) = self.load(&candidate, attrs)
-                && !fonts.contains(&font)
-            {
-                fonts.push(font);
+        if self.provider.is_some() {
+            let request = Self::fallback_request(script, language, attrs);
+            self.fetch_system(std::slice::from_ref(&request));
+            let faces = self
+                .system_answers
+                .get(&request)
+                .cloned()
+                .unwrap_or_default();
+            for face in &faces {
+                if let Some(font) = self.load_system(face)
+                    && !fonts.contains(&font)
+                {
+                    fonts.push(font);
+                }
             }
         }
         self.fallbacks.insert(key, fonts.clone());
@@ -656,9 +898,7 @@ impl FontContext {
         language: Option<&str>,
         style: &TextStyle,
     ) -> Option<Font> {
-        if self.source != FontSource::System {
-            return None;
-        }
+        self.provider.as_ref()?;
         let attrs = AttrKey::new(style);
         let key = (c, script, language.map(str::to_owned), attrs);
         if let Some(f) = self.char_fallbacks.get(&key) {
@@ -677,15 +917,32 @@ impl FontContext {
         style: &TextStyle,
     ) -> Option<Font> {
         let own = harfrust::unicode::script(c as u32).tag().to_be_bytes();
+        let attrs = AttrKey::new(style);
         let cjk = matches!(&own, b"Hani" | b"Bopo" | b"Hira" | b"Kana" | b"Hang")
             || matches!(&script, b"Hani" | b"Hira" | b"Kana" | b"Hang" | b"Bopo");
+        let mut keys: Vec<([u8; 4], Option<&str>)> = vec![(script, language)];
+        if own != script && !matches!(&own, b"Zyyy" | b"Zinh" | b"Zzzz") {
+            keys.push((own, language));
+        }
+        let han = matches!(&own, b"Hani" | b"Bopo")
+            || matches!(&script, b"Hani" | b"Hira" | b"Kana" | b"Hang" | b"Bopo");
+        if han || matches!(&own, b"Hira" | b"Kana" | b"Hang") {
+            for lang in ["zh-Hans", "zh-Hant", "zh-HK", "ja", "ko"] {
+                keys.push((*b"Hani", Some(lang)));
+            }
+            keys.push((*b"Hira", Some("ja")));
+            keys.push((*b"Hang", Some("ko")));
+        }
+        keys.push((*b"Zsye", None));
+        keys.push((*b"Zsym", None));
+        // Everything this search may ask the provider, in one round trip.
+        let mut batch: Vec<FontRequest> = keys
+            .iter()
+            .map(|(s, l)| Self::fallback_request(*s, *l, attrs))
+            .collect();
+        let lang = language.map(str::to_ascii_lowercase).unwrap_or_default();
+        let mut order: Vec<&[&str]> = Vec::new();
         if cjk {
-            // The platform fallbacks do not always know the language (on
-            // Windows the Han fallback is a Japanese font even for `zh`,
-            // without Simplified Chinese forms): prefer the families made
-            // for it, Simplified Chinese first when it is unknown.
-            let lang = language.map(str::to_ascii_lowercase).unwrap_or_default();
-            let mut order: Vec<&[&str]> = Vec::new();
             match cjk_language(&lang) {
                 Some(l) => order.push(cjk_families(l)),
                 None if matches!(&own, b"Hira" | b"Kana") => order.push(cjk_families("ja")),
@@ -695,6 +952,18 @@ impl FontContext {
             for l in ["zh-hans", "zh-hant", "zh-hk", "ja", "ko"] {
                 order.push(cjk_families(l));
             }
+            for name in order.iter().flat_map(|f| f.iter()) {
+                if self.collection.family_id(name).is_none() {
+                    batch.push(attrs.family_request(SystemFamily::Named((*name).to_owned())));
+                }
+            }
+        }
+        self.fetch_system(&batch);
+        if cjk {
+            // The platform fallbacks do not always know the language (on
+            // Windows the Han fallback is a Japanese font even for `zh`,
+            // without Simplified Chinese forms): prefer the families made
+            // for it, Simplified Chinese first when it is unknown.
             // Keep the platform's choice first when it covers `c` and the
             // language is unknown (it follows the user's locale).
             if cjk_language(&lang).is_none()
@@ -714,27 +983,13 @@ impl FontContext {
                 }
             }
         }
-        let mut keys: Vec<([u8; 4], Option<&str>)> = vec![(script, language)];
-        if own != script && !matches!(&own, b"Zyyy" | b"Zinh" | b"Zzzz") {
-            keys.push((own, language));
-        }
-        let han = matches!(&own, b"Hani" | b"Bopo")
-            || matches!(&script, b"Hani" | b"Hira" | b"Kana" | b"Hang" | b"Bopo");
-        if han || matches!(&own, b"Hira" | b"Kana" | b"Hang") {
-            for lang in ["zh-Hans", "zh-Hant", "zh-HK", "ja", "ko"] {
-                keys.push((*b"Hani", Some(lang)));
-            }
-            keys.push((*b"Hira", Some("ja")));
-            keys.push((*b"Hang", Some("ko")));
-        }
-        keys.push((*b"Zsye", None));
-        keys.push((*b"Zsym", None));
         for (script, lang) in keys {
             let fonts = self.fallback_fonts(script, lang, style);
             if let Some(f) = fonts.into_iter().find(|f| f.covers(c)) {
                 return Some(f);
             }
         }
+        self.prefetch_families(LAST_RESORT_FAMILIES, attrs);
         LAST_RESORT_FAMILIES
             .iter()
             .find_map(|name| self.named_face_covering(name, c, style))
@@ -771,63 +1026,79 @@ impl FontContext {
             });
         }
         found
-            .and_then(|f| self.load(&f, attrs))
+            .and_then(|f| self.load(&f))
             .expect("the bundled font always loads")
     }
 
-    /// The installed file `candidate` was mapped from (system fonts only).
-    fn system_path(&mut self, candidate: &QueryFont) -> Option<std::sync::Arc<std::path::Path>> {
-        if self.source != FontSource::System {
-            return None;
-        }
-        let family = self.collection.family(candidate.family.0)?;
-        let font = family.fonts().get(candidate.family.1)?;
-        match font.source().kind() {
-            fontique::SourceKind::Path(path) => Some(path.clone()),
-            fontique::SourceKind::Memory(_) => None,
-        }
-    }
-
-    fn load(&mut self, candidate: &QueryFont, _attrs: AttrKey) -> Option<Font> {
+    fn load(&mut self, candidate: &QueryFont) -> Option<Font> {
         let synthesis = candidate.synthesis;
-        let vars: Vec<(harfrust::Tag, f32)> = synthesis
+        let vars: Vec<([u8; 4], f32)> = synthesis
             .variation_settings()
             .iter()
-            .map(|(tag, value)| (harfrust::Tag::from_be_bytes(tag.to_be_bytes()), *value))
+            .map(|(tag, value)| (tag.to_be_bytes(), *value))
             .collect();
-        let var_key: Vec<(u32, u32)> = vars
-            .iter()
-            .map(|(t, v)| (u32::from_be_bytes(t.to_be_bytes()), v.to_bits()))
-            .collect();
-        let skew = synthesis.skew();
-        let key = (
-            candidate.blob.id(),
-            candidate.index,
-            var_key,
-            synthesis.embolden(),
-            skew.map(|s| s as i8),
-        );
-        if let Some(font) = self.faces.get(&key) {
-            return Some(font.clone());
-        }
         let family_name = self
             .collection
             .family_name(candidate.family.0)
             .unwrap_or_default()
             .to_owned();
-        let id = self.next_id;
-        self.next_id += 1;
-        let font = Font::load(
-            id,
+        let ranges = self.web.ranges.get(&candidate.blob.id()).cloned();
+        self.load_face(
             candidate.blob.clone(),
             candidate.index,
             family_name,
             &vars,
             synthesis.embolden(),
-            skew,
-        )?
-        .with_unicode_range(self.web.ranges.get(&candidate.blob.id()).cloned())
-        .with_system_path(self.system_path(candidate));
+            synthesis.skew(),
+            None,
+            ranges,
+        )
+    }
+
+    /// Loads an installed face named by the provider.
+    fn load_system(&mut self, face: &SystemFaceRef) -> Option<Font> {
+        let blob = self.provider.as_ref()?.file(face.file)?;
+        self.load_face(
+            blob,
+            face.index,
+            face.family.clone(),
+            &face.variations,
+            face.embolden,
+            face.skew,
+            Some(face.file),
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn load_face(
+        &mut self,
+        blob: Blob<u8>,
+        index: u32,
+        family_name: String,
+        variations: &[([u8; 4], f32)],
+        embolden: bool,
+        skew: Option<f32>,
+        system_file: Option<u64>,
+        unicode_range: Option<Arc<[(u32, u32)]>>,
+    ) -> Option<Font> {
+        let var_key: Vec<(u32, u32)> = variations
+            .iter()
+            .map(|(t, v)| (u32::from_be_bytes(*t), v.to_bits()))
+            .collect();
+        let key = (blob.id(), index, var_key, embolden, skew.map(|s| s as i8));
+        if let Some(font) = self.faces.get(&key) {
+            return Some(font.clone());
+        }
+        let vars: Vec<(harfrust::Tag, f32)> = variations
+            .iter()
+            .map(|(t, v)| (harfrust::Tag::from_be_bytes(*t), *v))
+            .collect();
+        let id = self.next_id;
+        self.next_id += 1;
+        let font = Font::load(id, blob, index, family_name, &vars, embolden, skew)?
+            .with_system_file(system_file)
+            .with_unicode_range(unicode_range);
         self.faces.insert(key, font.clone());
         Some(font)
     }

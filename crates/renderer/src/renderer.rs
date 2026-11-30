@@ -461,10 +461,13 @@ impl Renderer {
         loader: Loader,
         options: RendererOptions,
     ) -> Renderer {
-        let fonts = if options.system_fonts {
-            FontContext::with_system_fonts()
-        } else {
-            FontContext::bundled_only()
+        let fonts = match (&resources.fonts, &resources.frames) {
+            _ if !options.system_fonts => FontContext::bundled_only(),
+            // A renderer process asks the browser's font service.
+            (Some(service), _) => FontContext::with_provider(service.clone()),
+            // In process: the platform's fonts directly.
+            (None, crate::FrameSink::Slot(_)) => FontContext::with_system_fonts(),
+            (None, crate::FrameSink::Remote(_)) => FontContext::bundled_only(),
         };
         let task_results = loader.task_results();
         Renderer {

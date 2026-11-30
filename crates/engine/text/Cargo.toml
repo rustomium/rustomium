@@ -17,5 +17,6 @@ fontique.workspace = true
 harfrust.workspace = true
 icu_segmenter.workspace = true
 skrifa.workspace = true
+serde.workspace = true
 unicode-bidi.workspace = true
 wuff.workspace = true

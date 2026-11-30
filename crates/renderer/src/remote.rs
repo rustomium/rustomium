@@ -6,7 +6,8 @@
 //! - its own **site-locked network connection** (an OS link the browser
 //!   opened with [`NetClient::connect_link`] and moved into the network
 //!   service and into the renderer), and
-//! - a **shared memory frame buffer** created by the browser.
+//! - a **shared memory frame buffer** created by the browser, and
+//! - a link to the browser's **font service** ([`crate::fonts`]).
 //!
 //! Frames are encoded with [`ListEncoder`] (fonts and images by content
 //! hash, each crossing once per renderer) into a [`FramePacket`], written
@@ -48,6 +49,9 @@ pub struct RemoteResources {
     /// The site lock of the network connection (see
     /// [`NetClient::set_site_lock`]).
     pub lock: rustomium_net::SiteLock,
+    /// The link to the browser's font service (`None`: the renderer uses
+    /// the bundled font only), see [`crate::fonts`].
+    pub fonts: Option<TransferToken>,
 }
 
 /// How a frame's bytes travel.
@@ -269,6 +273,10 @@ pub(crate) fn claim(r: RemoteResources, out: Sender<FromRenderer>) -> std::io::R
         })),
         waker: None,
         storage,
+        fonts: match r.fonts {
+            Some(token) => Some(crate::fonts::FontServiceClient::connect(token)?),
+            None => None,
+        },
     })
 }
 

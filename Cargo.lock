@@ -5054,6 +5054,7 @@ dependencies = [
  "harfrust",
  "icu_segmenter",
  "rustomium-base",
+ "serde",
  "skrifa",
  "unicode-bidi",
  "wuff",
