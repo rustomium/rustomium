@@ -11,10 +11,12 @@ use crate::codegen::{ConstKind, Source};
 
 /// Largest code block (in instructions) the optimizing tier compiles.
 pub(crate) const OPT_MAX_INSNS: usize = 500;
-/// After this many invalidations a function is recompiled without
+/// After this many invalidations a function would be recompiled without
 /// speculating on values of unknown type (only proven types and the
-/// interpreter's typed-array / inline-cache feedback are used).
-pub(crate) const CONSERVATIVE_AFTER: u32 = 2;
+/// interpreter's typed-array / inline-cache feedback). Off: hot numeric
+/// kernels that deoptimized twice lost all their gains (their arguments
+/// are of unknown type).
+pub(crate) const CONSERVATIVE_AFTER: u32 = u32::MAX;
 /// Largest register count the optimizing tier compiles.
 pub(crate) const OPT_MAX_REGS: u32 = 2048;
 /// Invalidations after which a function stays in the baseline tier.
@@ -636,7 +638,7 @@ impl Plan {
             .iter()
             .enumerate()
             .any(|(pc, i)| crate::codegen::target(i).is_some_and(|t| (t as usize) <= pc));
-        (has_loop && native >= 4 && native >= generic) || native >= 2 * generic.max(4)
+        (has_loop && native >= 4) || native >= 2 * generic.max(4)
     }
 
     /// Instructions lowered on unboxed values and generic ones (calls

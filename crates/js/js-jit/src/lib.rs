@@ -532,10 +532,7 @@ impl Inner {
         if opt {
             // Larger functions need more heat (compile time grows faster
             // than linearly with the size), like the baseline's tier-up.
-            let t = oxide_js_vm::jit::tier_up_threshold(
-                self.opt_threshold.unwrap_or(0),
-                code.insns.len(),
-            );
+            let t = self.opt_threshold.unwrap_or(0);
             **slot = rt::OptSlot::new(index, t);
         } else {
             slot.state.set(rt::OPT_DISABLED);
