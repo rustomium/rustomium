@@ -46,7 +46,7 @@ Counts are lines of the crates' `src/` directories, and `unsafe` blocks, functio
 | **P0** Foundations | Workspace, CI on Windows/Linux/macOS, license policy, conformance runners, fuzzing, IPC layer | ✅ Done |
 | **P1** "Hello, Web" | Fetch over HTTPS, parse, style, lay out, paint and scroll real pages in a window | ✅ Done |
 | **P2** Interactive engine | Page JavaScript and DOM bindings, events, forms, flexbox/grid/tables, Custom Elements, Shadow DOM, editing, Web Crypto, CORS, iframes, web fonts, SVG | 🔄 Mostly done (left: asymmetric Web Crypto keys, rich-text editing commands, `document.domain`) |
-| **P3** Daily-driver alpha | Multi-process with OS sandbox, storage APIs, workers, history/bookmarks/downloads | 🔄 Mostly done (left: Acid3 100/100, a separate GPU process, Windows win32k lockdown, hardened macOS and Linux sandboxes) |
+| **P3** Daily-driver alpha | Multi-process with OS sandbox, storage APIs, workers, history/bookmarks/downloads | 🔄 Mostly done (Acid3 96/100 like Chrome: the other 4 tests contradict today's specs; left: a separate GPU process, Windows win32k lockdown, hardened macOS and Linux sandboxes) |
 | **P4** Beta | Out-of-process iframes, service workers, media, DevTools, JIT, accessibility, installers | 🔄 Largely done (left: an optimizing JIT tier, a PDF viewer, profile management, signed installers and more package formats) |
 | **P5** 1.0 | WebAssembly, WebGPU, sync, auto-update | 🔄 Started (WebAssembly: MVP, common post-MVP features and SIMD) |
 | **H1** Hardened privacy mode | Fingerprinting resistance, tracker blocking, DNS-over-HTTPS, WebRTC IP-leak protection, strict third-party isolation | ⏳ Planned |
