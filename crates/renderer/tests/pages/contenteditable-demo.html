@@ -3,15 +3,47 @@
 <title>contentEditable demo</title>
 <style>
   body { font: 16px sans-serif; margin: 16px; }
-  #editor { border: 1px solid #888; padding: 8px; min-height: 80px; width: 420px; }
+  #toolbar { display: flex; flex-wrap: wrap; gap: 4px; width: 560px; margin-bottom: 6px; }
+  #toolbar button { font: 13px sans-serif; padding: 2px 6px; }
+  #toolbar button.on { background: #cfe3ff; }
+  #editor { border: 1px solid #888; padding: 8px; min-height: 120px; width: 540px; }
   #editor:focus { outline: 2px solid #4285f4; }
+  #editor blockquote { border-left: 3px solid #bbb; margin: 4px 0 4px 8px; padding-left: 8px; color: #444; }
+  #editor pre { background: #f3f3f3; padding: 4px; }
   ::selection { background: #ffd54f; }
-  #log { font: 12px monospace; white-space: pre; color: #333; }
+  #log { font: 12px monospace; white-space: pre-wrap; color: #333; width: 560px; }
   [popover] { border: 1px solid #333; padding: 8px; }
   dialog::backdrop { background: rgba(0, 0, 80, 0.2); }
 </style>
 <h1>contentEditable demo</h1>
-<div id="editor" contenteditable>Hello <b>rustOmium</b> editing.</div>
+<div id="toolbar">
+  <button data-cmd="bold"><b>B</b></button>
+  <button data-cmd="italic"><i>I</i></button>
+  <button data-cmd="underline"><u>U</u></button>
+  <button data-cmd="strikeThrough"><s>S</s></button>
+  <button data-cmd="subscript">x<sub>2</sub></button>
+  <button data-cmd="superscript">x<sup>2</sup></button>
+  <button data-cmd="insertUnorderedList">• List</button>
+  <button data-cmd="insertOrderedList">1. List</button>
+  <button data-cmd="indent">Indent</button>
+  <button data-cmd="outdent">Outdent</button>
+  <button data-cmd="justifyLeft">Left</button>
+  <button data-cmd="justifyCenter">Center</button>
+  <button data-cmd="justifyRight">Right</button>
+  <button data-cmd="formatBlock" data-value="h2">H2</button>
+  <button data-cmd="formatBlock" data-value="blockquote">Quote</button>
+  <button data-cmd="formatBlock" data-value="pre">Code</button>
+  <button data-cmd="formatBlock" data-value="p">P</button>
+  <button data-cmd="foreColor" data-value="#c62828">Red</button>
+  <button data-cmd="hiliteColor" data-value="#fff59d">Mark</button>
+  <button data-cmd="createLink" data-value="https://example.com/">Link</button>
+  <button data-cmd="unlink">Unlink</button>
+  <button data-cmd="insertHorizontalRule">HR</button>
+  <button data-cmd="removeFormat">Clear</button>
+  <button data-cmd="undo">Undo</button>
+  <button data-cmd="redo">Redo</button>
+</div>
+<div id="editor" contenteditable><p>Hello <b>rustOmium</b> editing.</p></div>
 <p>
   <button popovertarget="tip">Toggle tip</button>
   <button id="open">Open dialog</button>
@@ -21,18 +53,53 @@
 <div id="log"></div>
 <script>
   const ed = document.getElementById('editor');
-  const log = (s) => { document.getElementById('log').textContent += s + '\n'; console.log(s); };
+  const logEl = document.getElementById('log');
+  const log = (s) => { logEl.textContent = (s + '\n' + logEl.textContent).slice(0, 1200); console.log(s); };
   ed.addEventListener('beforeinput', (e) => log('beforeinput ' + e.inputType));
   ed.addEventListener('input', (e) => log('input ' + e.inputType + ' -> ' + ed.innerHTML));
   document.getElementById('open').onclick = () => document.getElementById('dlg').showModal();
+  // Toolbar: buttons keep the editor's selection (mousedown is canceled)
+  // and show the command state.
+  const buttons = [...document.querySelectorAll('#toolbar button')];
+  for (const b of buttons) {
+    b.addEventListener('mousedown', (e) => e.preventDefault());
+    b.addEventListener('click', () => {
+      document.execCommand(b.dataset.cmd, false, b.dataset.value);
+      refresh();
+    });
+  }
+  function refresh() {
+    for (const b of buttons) {
+      let on = false;
+      try { on = document.queryCommandState(b.dataset.cmd); } catch (e) { /* none */ }
+      b.classList.toggle('on', on === true);
+    }
+  }
+  document.addEventListener('selectionchange', refresh);
   // Exercise the editing commands the way an editor toolbar would.
   ed.focus();
   const sel = getSelection();
-  sel.collapse(ed.lastChild, ed.lastChild.length);
+  const p = ed.firstChild;
+  sel.collapse(p.lastChild, p.lastChild.length);
   document.execCommand('insertText', false, ' Typed text');
   document.execCommand('insertParagraph');
-  document.execCommand('insertText', false, 'Second paragraph');
-  sel.setBaseAndExtent(ed.firstChild, 0, ed.firstChild, 5);
+  document.execCommand('insertText', false, 'First item');
+  document.execCommand('insertUnorderedList');
+  document.execCommand('insertParagraph');
+  document.execCommand('insertText', false, 'Second item');
+  document.execCommand('insertParagraph');
+  document.execCommand('insertText', false, 'Nested item');
+  document.execCommand('indent');
+  document.execCommand('insertParagraph');
+  document.execCommand('outdent');
+  document.execCommand('insertText', false, 'Third item');
+  document.execCommand('insertParagraph');
+  // Enter in an empty list item leaves the list.
+  document.execCommand('insertParagraph');
+  document.execCommand('insertText', false, 'Centered heading');
+  document.execCommand('formatBlock', false, 'h2');
+  document.execCommand('justifyCenter');
+  sel.setBaseAndExtent(p.firstChild, 0, p.firstChild, 5);
   document.execCommand('italic');
   log('isContentEditable=' + ed.isContentEditable + ' state(italic)=' + document.queryCommandState('italic'));
   const r = document.createRange();
@@ -40,6 +107,8 @@
   log('range text=' + r.toString() + ' rects=' + r.getClientRects().length);
   sel.removeAllRanges();
   sel.addRange(r);
+  document.execCommand('foreColor', false, '#c62828');
+  refresh();
   document.getElementById('tip').showPopover();
   log('popover open=' + document.getElementById('tip').matches(':popover-open'));
 </script>

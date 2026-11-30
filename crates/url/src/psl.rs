@@ -344,7 +344,6 @@ mod tests {
 
 #[cfg(test)]
 mod domain_suffix_tests {
-    use super::*;
     use crate::Url;
 
     #[test]

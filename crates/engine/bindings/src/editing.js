@@ -131,7 +131,8 @@
     if (!cmd) return true;
     let done;
     if (inputType === 'insertFromPaste' && html && !plain) done = N.exec('insertHTML', html);
-    else done = N.exec(cmd, data || '');
+    else if (inputType === 'insertFromPaste' || (plain && !PLAIN_SPEC.test(cmd))) done = N.exec(cmd, data || '');
+    else done = runCommand(cmd, data || '');
     if (done && host.isConnected) fireInput(host, 'input', inputType, textual ? data : null, dt, false);
     return true;
   }
@@ -139,68 +140,178 @@
 
   // ------------------------------------------------------------ execCommand
 
-  let execDepth = 0;
+  // The rich-text commands run on the Editing APIs draft's reference
+  // implementation (editing_spec.js), evaluated in this realm on first use
+  // (it is large, and most pages never edit). The rest (undo / redo,
+  // clipboard, word deletion, plain-text-only hosts, pasted markup) stays
+  // native (editing.rs).
+  const indirectEval = G.eval;
+  let engine = null;
+  let engineDocument = null;
+  // One engine per document (its state, such as styleWithCSS, is the
+  // document's; a window keeps its realm when its initial about:blank
+  // document is replaced).
+  function spec() {
+    if (!engine || engineDocument !== G.document) {
+      engineDocument = G.document;
+      engine = indirectEval(N.editingSpec())(G, N);
+    }
+    return engine;
+  }
+  const SPEC_COMMANDS = new Set(['backcolor', 'bold', 'createlink', 'fontname', 'fontsize', 'forecolor',
+    'hilitecolor', 'italic', 'removeformat', 'strikethrough', 'subscript', 'superscript', 'underline',
+    'unlink', 'delete', 'formatblock', 'forwarddelete', 'indent', 'inserthorizontalrule', 'inserthtml',
+    'insertimage', 'insertlinebreak', 'insertorderedlist', 'insertparagraph', 'inserttext',
+    'insertunorderedlist', 'justifycenter', 'justifyfull', 'justifyleft', 'justifyright', 'outdent',
+    'defaultparagraphseparator', 'stylewithcss', 'usecss']);
+  // Commands that change no content (no undo step, no input event).
+  const SETTINGS = new Set(['defaultparagraphseparator', 'stylewithcss', 'usecss']);
+  // execCommand's `input` events (Input Events inputType; none if absent).
   const EXEC_INPUT = {
-    insertText: 'insertText', delete: 'deleteContentBackward', forwardDelete: 'deleteContentForward',
-    insertParagraph: 'insertParagraph', insertLineBreak: 'insertLineBreak', insertHTML: 'insertText',
-    bold: 'formatBold', italic: 'formatItalic', underline: 'formatUnderline', strikeThrough: 'formatStrikeThrough',
-    subscript: 'formatSubscript', superscript: 'formatSuperscript', createLink: 'insertLink',
-    unlink: '', removeFormat: 'formatRemove', undo: 'historyUndo', redo: 'historyRedo',
+    inserttext: 'insertText', delete: 'deleteContentBackward', forwarddelete: 'deleteContentForward',
+    insertparagraph: 'insertParagraph', insertlinebreak: 'insertLineBreak', inserthtml: 'insertText',
+    insertimage: 'insertText', insertorderedlist: 'insertOrderedList',
+    insertunorderedlist: 'insertUnorderedList', inserthorizontalrule: 'insertHorizontalRule',
+    bold: 'formatBold', italic: 'formatItalic', underline: 'formatUnderline', strikethrough: 'formatStrikeThrough',
+    subscript: 'formatSubscript', superscript: 'formatSuperscript', createlink: 'insertLink',
+    unlink: '', removeformat: 'formatRemove', indent: 'formatIndent', outdent: 'formatOutdent',
+    justifycenter: 'formatJustifyCenter', justifyfull: 'formatJustifyFull', justifyleft: 'formatJustifyLeft',
+    justifyright: 'formatJustifyRight', formatblock: '', fontname: 'formatFontName', fontsize: '',
+    forecolor: 'formatFontColor', backcolor: 'formatBackColor', hilitecolor: 'formatBackColor',
+    undo: 'historyUndo', redo: 'historyRedo',
   };
-  const canonical = (c) => {
-    const l = String(c).toLowerCase();
-    for (const k of Object.keys(EXEC_INPUT)) if (k.toLowerCase() === l) return k;
-    if (l === 'selectall') return 'selectAll';
-    if (l === 'copy' || l === 'cut' || l === 'paste') return l;
-    return null;
-  };
+  // The `data` of those events: the command's value.
+  const VALUE_DATA = new Set(['inserttext', 'fontname', 'forecolor', 'backcolor', 'hilitecolor']);
+  // Commands the engine runs in plain-text-only hosts too.
+  const PLAIN_SPEC = /^(delete|forwarddelete)$/i;
+  // Commands enabled in plain-text-only hosts.
+  const PLAIN_ENABLED = /^(delete|forwarddelete|inserttext|insertlinebreak|insertparagraph|inserthtml|defaultparagraphseparator|stylewithcss|usecss)$/;
+  const NATIVE_COMMANDS = new Set(['undo', 'redo', 'selectall', 'copy', 'cut', 'paste']);
+
+  // Runs a command (user editing or execCommand) with an undo step;
+  // returns whether it did something.
+  function runCommand(cmd, value, d) {
+    const l = String(cmd).toLowerCase();
+    if (!SPEC_COMMANDS.has(l)) return N.exec(cmd, value, d);
+    let e;
+    try {
+      e = spec();
+    } catch (err) {
+      return N.exec(cmd, value, d);
+    }
+    if (!e.enabled(l)) return false;
+    const mark = !SETTINGS.has(l) && N.undoMark(d);
+    let done = false;
+    try {
+      done = e.exec(l, false, value) === true;
+    } catch (err) {
+      // Like execCommand, the engine never throws to the page.
+      done = false;
+    }
+    if (mark) N.undoEnd(done);
+    return done;
+  }
+
+  // A document of another window (`frame.contentDocument.execCommand()`
+  // can reach this realm's methods): its own window's methods run the
+  // command, with that window's engine and selection.
+  function foreign(d, name, self) {
+    if (!d || d === G.document) return null;
+    let w = null;
+    try {
+      w = d.defaultView;
+    } catch (e) {
+      return null;
+    }
+    if (!w || w === G) return null;
+    let f = null;
+    try {
+      f = w.Document.prototype[name];
+    } catch (e) {
+      return null;
+    }
+    return typeof f === 'function' && f !== self ? f : null;
+  }
+
+  let execDepth = 0;
   method(DP, 'execCommand', function execCommand(commandId, showUI, value) {
-    if (this.contentType !== undefined && !/html/.test(this.contentType) && this.contentType !== 'application/xml') {
-      // Non-HTML documents: still allowed (XML), as browsers do.
-    }
-    const cmd = canonical(commandId);
-    if (!cmd || execDepth > 4) return false;
+    const other = foreign(this, 'execCommand', execCommand);
+    if (other) return other.apply(this, arguments);
+    const l = String(commandId).toLowerCase();
+    if (execDepth > 4) return false;
     const v = value === undefined ? '' : String(value);
-    if (cmd === 'copy' || cmd === 'cut') {
+    if (l === 'copy' || l === 'cut') {
       if (!N.userActivation()) return false;
-      return clipboardAction(cmd) !== null;
+      return clipboardAction(l) !== null;
     }
-    if (cmd === 'paste') return false;
-    if (cmd === 'selectAll') return N.exec('selectAll', '');
-    const host = N.selectionHost();
+    if (l === 'paste') return false;
+    if (l === 'selectall') return N.exec('selectAll', '', this);
+    if (!SPEC_COMMANDS.has(l) && !NATIVE_COMMANDS.has(l)) return false;
+    // Like Chrome, every command (styleWithCSS and defaultParagraphSeparator
+    // too) needs a selection in editable content.
+    const host = N.selectionHost(this);
     if (!host) return false;
+    const plain = N.selectionEditable(this) === 2;
     execDepth++;
     try {
-      const done = N.exec(cmd, v);
-      if (done && host.isConnected && EXEC_INPUT[cmd]) {
-        fireInput(host, 'input', EXEC_INPUT[cmd], cmd === 'insertText' ? v : null, null, false);
+      let done;
+      if (NATIVE_COMMANDS.has(l)) done = N.exec(l, v, this);
+      else if (plain && !SETTINGS.has(l)) {
+        // Plain-text-only hosts take text, line breaks and deletions only.
+        // Deletions join blocks as in rich text (the engine); the rest is
+        // plain text (native).
+        if (PLAIN_SPEC.test(l)) done = runCommand(l, v, this);
+        else done = /^(inserttext|insertlinebreak|insertparagraph|inserthtml)$/.test(l) && N.exec(l, v, this);
+      } else done = runCommand(l, v, this);
+      const inputType = EXEC_INPUT[l];
+      if (done && host && host.isConnected && inputType !== undefined) {
+        fireInput(host, 'input', inputType, VALUE_DATA.has(l) ? v : null, null, false);
       }
       return done;
     } finally {
       execDepth--;
     }
   });
+  function engineQuery(name, l, fallback) {
+    if (!SPEC_COMMANDS.has(l)) return fallback;
+    try {
+      return spec()[name](l);
+    } catch (err) {
+      return fallback;
+    }
+  }
   method(DP, 'queryCommandSupported', function queryCommandSupported(commandId) {
-    return N.supported(String(commandId));
+    const other = foreign(this, 'queryCommandSupported', queryCommandSupported);
+    if (other) return other.call(this, commandId);
+    const l = String(commandId).toLowerCase();
+    return SPEC_COMMANDS.has(l) || NATIVE_COMMANDS.has(l);
   });
   method(DP, 'queryCommandEnabled', function queryCommandEnabled(commandId) {
-    const cmd = canonical(commandId);
-    if (!cmd) return false;
-    if (cmd === 'selectAll') return true;
-    if (cmd === 'copy' || cmd === 'cut') return true;
-    if (cmd === 'paste') return false;
-    return N.selectionEditable() !== 0;
+    const other = foreign(this, 'queryCommandEnabled', queryCommandEnabled);
+    if (other) return other.call(this, commandId);
+    const l = String(commandId).toLowerCase();
+    if (l === 'selectall' || l === 'copy' || l === 'cut') return true;
+    if (l === 'paste') return false;
+    if (l === 'undo' || l === 'redo') return N.selectionEditable(this) !== 0 && N.undoState()[l === 'undo' ? 0 : 1];
+    if (SETTINGS.has(l) && !N.selectionHost(this)) return false;
+    if (N.selectionEditable(this) === 2 && !PLAIN_ENABLED.test(l)) return false;
+    return engineQuery('enabled', l, false);
   });
   method(DP, 'queryCommandState', function queryCommandState(commandId) {
-    return N.state(String(commandId));
+    const other = foreign(this, 'queryCommandState', queryCommandState);
+    if (other) return other.call(this, commandId);
+    return engineQuery('state', String(commandId).toLowerCase(), false);
   });
-  method(DP, 'queryCommandIndeterm', function queryCommandIndeterm() { return false; });
+  method(DP, 'queryCommandIndeterm', function queryCommandIndeterm(commandId) {
+    const other = foreign(this, 'queryCommandIndeterm', queryCommandIndeterm);
+    if (other) return other.call(this, commandId);
+    return engineQuery('indeterm', String(commandId).toLowerCase(), false);
+  });
   method(DP, 'queryCommandValue', function queryCommandValue(commandId) {
-    const cmd = canonical(commandId);
-    if (cmd && /^(bold|italic|underline|strikeThrough|subscript|superscript)$/.test(cmd)) {
-      return N.state(String(commandId)) ? 'true' : 'false';
-    }
-    return '';
+    const other = foreign(this, 'queryCommandValue', queryCommandValue);
+    if (other) return other.call(this, commandId);
+    const v = engineQuery('value', String(commandId).toLowerCase(), '');
+    return v === undefined || v === null ? '' : String(v);
   });
 
   // ------------------------------------------------------------ clipboard

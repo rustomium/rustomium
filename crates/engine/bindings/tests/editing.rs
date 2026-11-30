@@ -153,12 +153,14 @@ fn content_editable_and_exec_command() {
          document.execCommand('delete');
          log(e.innerHTML);
          document.execCommand('insertLineBreak');
-         log(e.innerHTML);
-         s.selectAllChildren(e);
-         document.execCommand('bold');
-         log(e.innerHTML, document.queryCommandState('bold'));
+         log(e.innerHTML, document.queryCommandEnabled('undo'), document.queryCommandEnabled('redo'));
          document.execCommand('undo');
+         log(e.innerHTML, document.queryCommandEnabled('redo'));
+         document.execCommand('redo');
          log(e.innerHTML);
+         log(document.execCommand('defaultParagraphSeparator', false, 'p'),
+             document.queryCommandValue('defaultParagraphSeparator'),
+             document.execCommand('nope'), document.queryCommandEnabled('bold'));
          log(inputs.join(','));
          log(document.queryCommandSupported('bold'), document.queryCommandSupported('nope'));
          e.contentEditable = 'false';
@@ -172,13 +174,16 @@ fn content_editable_and_exec_command() {
         [
             "true true false",
             "true abcd",
-            "abcd<div>ef</div>",
-            "abcd<div><br></div>",
-            "abcd",
-            "abcd<br><br>",
-            "<b>abcd<br><br></b> true",
-            "abcd<br><br>",
-            "insertText,insertParagraph,insertText,deleteContentBackward,deleteContentBackward,deleteContentBackward,insertLineBreak,formatBold,historyUndo",
+            // The Editing APIs draft wraps both halves of a split line of
+            // the editing host (Chrome leaves the first one unwrapped).
+            "<div>abcd</div><div>ef</div>",
+            "<div>abcd</div><div><br></div>",
+            "<div>abcd</div>",
+            "<div>abcd<br><br></div> true false",
+            "<div>abcd</div> true",
+            "<div>abcd<br><br></div>",
+            "true p false true",
+            "insertText,insertParagraph,insertText,deleteContentBackward,deleteContentBackward,deleteContentBackward,insertLineBreak,historyUndo,historyRedo",
             "true false",
             "false false",
             "SyntaxError",

@@ -241,14 +241,14 @@ fn content_editable_typing() {
     key(&r, "Enter", None);
     key(&r, "d", Some("d"));
     assert_eq!(
-        wait_title(&r, "v:insertText:abc<div>d</div>"),
-        "v:insertText:abc<div>d</div>"
+        wait_title(&r, "v:insertText:<div>abc</div><div>d</div>"),
+        "v:insertText:<div>abc</div><div>d</div>"
     );
     key(&r, "Backspace", None);
     key(&r, "Backspace", None);
     assert_eq!(
-        wait_title(&r, "v:deleteContentBackward:abc"),
-        "v:deleteContentBackward:abc"
+        wait_title(&r, "v:deleteContentBackward:<div>abc</div>"),
+        "v:deleteContentBackward:<div>abc</div>"
     );
     key_with(
         &r,
@@ -260,27 +260,126 @@ fn content_editable_typing() {
         },
     );
     assert_eq!(
-        wait_title(&r, "v:insertLineBreak:abc<br><br>"),
-        "v:insertLineBreak:abc<br><br>"
+        wait_title(&r, "v:insertLineBreak:<div>abc<br><br></div>"),
+        "v:insertLineBreak:<div>abc<br><br></div>"
     );
     key_with(&r, "z", None, ctrl());
-    assert_eq!(wait_title(&r, "v:historyUndo:abc"), "v:historyUndo:abc");
+    assert_eq!(
+        wait_title(&r, "v:historyUndo:<div>abc</div>"),
+        "v:historyUndo:<div>abc</div>"
+    );
     // Paste from the browser (system clipboard contents).
     r.send(ToRenderer::Edit(EditCommand::Paste {
         text: "XY".into(),
         html: None,
     }));
     assert_eq!(
-        wait_title(&r, "v:insertFromPaste:abcXY"),
-        "v:insertFromPaste:abcXY"
+        wait_title(&r, "v:insertFromPaste:<div>abcXY</div>"),
+        "v:insertFromPaste:<div>abcXY</div>"
     );
     // Arrow keys move the caret.
     key(&r, "ArrowLeft", None);
     key(&r, "ArrowLeft", None);
     key(&r, "-", Some("-"));
-    assert_eq!(wait_title(&r, "v:insertText:abc-XY"), "v:insertText:abc-XY");
+    assert_eq!(
+        wait_title(&r, "v:insertText:<div>abc-XY</div>"),
+        "v:insertText:<div>abc-XY</div>"
+    );
     r.shutdown();
 }
+
+/// Enter in a list item adds an item, Enter in an empty item leaves the
+/// list, Backspace at the start of a block joins it with the previous one,
+/// and execCommand list / block commands from the keyboard shortcuts' path.
+#[test]
+fn content_editable_lists_and_blocks() {
+    let r = renderer();
+    load(&r, "editable-list.html");
+    // Click right of "one": caret at the end of the item.
+    click(&r, 250.0, 12.0);
+    key(&r, "Enter", None);
+    key(&r, "t", Some("t"));
+    assert_eq!(
+        wait_title(&r, "v:insertText:<ul><li>one</li><li>t</li></ul>"),
+        "v:insertText:<ul><li>one</li><li>t</li></ul>"
+    );
+    key(&r, "Enter", None);
+    // Enter in the empty item: the list ends, a paragraph follows.
+    key(&r, "Enter", None);
+    key(&r, "x", Some("x"));
+    assert_eq!(
+        wait_title(
+            &r,
+            "v:insertText:<ul><li>one</li><li>t</li></ul><div>x</div>"
+        ),
+        "v:insertText:<ul><li>one</li><li>t</li></ul><div>x</div>"
+    );
+    // Backspace at the start of the paragraph joins it with the last item.
+    key(&r, "ArrowLeft", None);
+    key(&r, "Backspace", None);
+    assert_eq!(
+        wait_title(
+            &r,
+            "v:deleteContentBackward:<ul><li>one</li><li>tx</li></ul>"
+        ),
+        "v:deleteContentBackward:<ul><li>one</li><li>tx</li></ul>"
+    );
+    key_with(&r, "z", None, ctrl());
+    assert_eq!(
+        wait_title(
+            &r,
+            "v:historyUndo:<ul><li>one</li><li>t</li></ul><div>x</div>"
+        ),
+        "v:historyUndo:<ul><li>one</li><li>t</li></ul><div>x</div>"
+    );
+    r.shutdown();
+}
+
+/// execCommand list, indent, block, alignment and inline style commands
+/// (the Editing APIs engine) with their states, values and input types,
+/// on a page with real style (computed `display`, `font-weight`, ...).
+#[test]
+fn rich_text_exec_commands() {
+    let r = renderer();
+    load(&r, "editing-commands.html");
+    key(&r, "F2", None);
+    let (msgs, _) = wait_for(
+        &r,
+        Duration::from_secs(10),
+        |m| matches!(m, FromRenderer::Title(t) if t.starts_with("r:")),
+    );
+    let title = msgs
+        .iter()
+        .find_map(|m| match m {
+            FromRenderer::Title(t) if t.starts_with("r:") => Some(t.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no result in {msgs:?}"));
+    let parts: Vec<&str> = title["r:".len()..].split('|').collect();
+    assert_eq!(parts, EXPECTED_COMMANDS);
+    r.shutdown();
+}
+
+const EXPECTED_COMMANDS: &[&str] = &[
+    "<ol><li>one</li><li>two</li></ol>",
+    "true",
+    // indent nests the item in a sublist; outdent twice leaves the list.
+    "<ol><li>one</li><ol><li>two</li></ol></ol>",
+    "<ol><li>one</li></ol><div>two</div>",
+    "<ol><li>one</li></ol><h2>two</h2>",
+    "h2",
+    "<div style=\"text-align: center\"><h2>two</h2></div>",
+    "true",
+    // The heading is already bold: bold turns it off.
+    "<h2><font color=\"#ff0000\"><span style=\"font-weight: normal;\">two</span></font></h2>",
+    "false",
+    "rgb(255, 0, 0)",
+    "<h2><s>two</s></h2>",
+    "true",
+    "<h2><a href=\"https://example.com/\"><s>two</s></a></h2>",
+    "<h2><s>two</s></h2>",
+    "insertOrderedList,formatIndent,formatOutdent,formatOutdent,,formatJustifyCenter,formatBold,formatFontColor,formatRemove,formatStrikeThrough,insertLink,",
+];
 
 #[test]
 fn popover_light_dismiss() {

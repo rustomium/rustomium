@@ -2608,6 +2608,30 @@ fn serialize_computed(cv: &ComputedValues, used: Option<(f32, f32)>) -> Vec<(Str
             },
         );
     }
+    {
+        let l = &cv.text_decoration_line;
+        let line = [
+            (l.underline, "underline"),
+            (l.overline, "overline"),
+            (l.line_through, "line-through"),
+        ]
+        .iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, n)| *n)
+        .collect::<Vec<_>>()
+        .join(" ");
+        let line = if line.is_empty() {
+            "none".to_owned()
+        } else {
+            line
+        };
+        let style = keyword(&cv.text_decoration_style);
+        let col = color(cv.text_decoration_color);
+        p("text-decoration", format!("{line} {style} {col}"));
+        p("text-decoration-line", line);
+        p("text-decoration-style", style);
+        p("text-decoration-color", col);
+    }
     p("direction", keyword(&cv.direction));
     p(
         "letter-spacing",

@@ -1360,6 +1360,15 @@ fn document(vm: &mut Vm) -> Option<NodeId> {
     crate::frames::current_window(vm).and_then(|w| w.document.get())
 }
 
+/// The document passed as argument `i` (scripts may call another realm's
+/// `execCommand`, which runs with the caller's realm current), else the
+/// current window's.
+fn doc_arg(vm: &mut Vm, c: &CallCtx<'_>, i: usize) -> Option<NodeId> {
+    node_arg(vm, &c.arg(i))
+        .filter(|&n| with_dom(vm, |d| d.node_type(n) == rustomium_dom::NodeType::Document))
+        .or_else(|| document(vm))
+}
+
 /// `N.editable(node)`: 0 not editable, 1 editable, 2 plain-text only.
 fn n_editable(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let n = node_arg(vm, &c.arg(0));
@@ -1419,7 +1428,7 @@ fn n_design_mode(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 fn n_exec(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let cmd = string(vm, &c.arg(0))?;
     let value = string(vm, &c.arg(1))?;
-    let Some(doc) = document(vm) else {
+    let Some(doc) = doc_arg(vm, c, 2) else {
         return Ok(Value::Bool(false));
     };
     // Guard against re-entrant execCommand from mutation listeners.
@@ -1442,6 +1451,78 @@ fn n_state(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(Value::Bool(query_state(vm, doc, &cmd)))
 }
 
+/// `N.normalizeColor(text)`: a CSS colour as `getComputedStyle()`
+/// serializes it (`rgb(r, g, b)`, or `rgba(r, g, b, a)` when not opaque),
+/// or null if `text` is not a colour.
+fn n_normalize_color(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let text = string(vm, &c.arg(0))?;
+    Ok(
+        match rustomium_canvas::color::parse_color(text.trim(), [0, 0, 0, 255]) {
+            Some([r, g, b, 255]) => js_str(&format!("rgb({r}, {g}, {b})")),
+            Some(col) => {
+                // `rgba(r, g, b, a)` with the shortest alpha that round-trips.
+                js_str(&rustomium_canvas::color::serialize_color(col))
+            }
+            None => Value::Null,
+        },
+    )
+}
+
+/// `N.editingSpec()`: the source of the execCommand engine
+/// (`editing_spec.js`, a factory evaluated on first use).
+fn n_editing_spec(_vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+    Ok(js_str(EDITING_SPEC))
+}
+
+/// `N.undoMark()`: records an undo step (the selection's editing host
+/// before an edit); returns whether there is a host.
+fn n_undo_mark(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(doc) = doc_arg(vm, c, 0) else {
+        return Ok(Value::Bool(false));
+    };
+    let host = current(vm, doc).and_then(|b| with_dom(vm, |d| editing_host(d, b.start.node)));
+    let Some(host) = host else {
+        return Ok(Value::Bool(false));
+    };
+    record_undo(vm, doc, host);
+    Ok(Value::Bool(true))
+}
+
+/// `N.undoEnd(done)`: drops the step recorded by `N.undoMark()` if the
+/// edit did nothing (`done` false, or the host's markup is unchanged).
+fn n_undo_end(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let done = c.arg(0).to_boolean();
+    let env = env(vm);
+    let top = env
+        .undo
+        .borrow()
+        .undo
+        .last()
+        .map(|s| (s.host, s.html.clone()));
+    if let Some((host, html)) = top {
+        let unchanged = !done
+            || with_dom(vm, |d| {
+                !d.contains(host) || rustomium_dom::serialize_children(d, host) == html
+            });
+        if unchanged {
+            env.undo.borrow_mut().undo.pop();
+        }
+    }
+    Ok(Value::Undefined)
+}
+
+/// `N.undoState()`: `[can undo, can redo]`.
+fn n_undo_state(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
+    let env = env(vm);
+    let (u, r) = {
+        let st = env.undo.borrow();
+        (!st.undo.is_empty(), !st.redo.is_empty())
+    };
+    Ok(Value::Object(
+        vm.new_array(vec![Value::Bool(u), Value::Bool(r)]),
+    ))
+}
+
 /// `N.supported(command)`.
 fn n_supported(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let cmd = string(vm, &c.arg(0))?;
@@ -1450,8 +1531,8 @@ fn n_supported(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 
 /// `N.selectionEditable()`: whether the document's selection is in
 /// editable content (0/1/2 as `N.editable`).
-fn n_selection_editable(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
-    let Some(doc) = document(vm) else {
+fn n_selection_editable(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(doc) = doc_arg(vm, c, 0) else {
         return Ok(Value::Number(0.0));
     };
     let n = current(vm, doc).map(|b| b.start.node);
@@ -1465,8 +1546,8 @@ fn n_selection_editable(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
 }
 
 /// `N.selectionHost()`: the editing host of the selection, or null.
-fn n_selection_host(vm: &mut Vm, _c: &CallCtx<'_>) -> JsResult<Value> {
-    let Some(doc) = document(vm) else {
+fn n_selection_host(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(doc) = doc_arg(vm, c, 0) else {
         return Ok(Value::Null);
     };
     let h = current(vm, doc).and_then(|b| with_dom(vm, |d| editing_host(d, b.start.node)));
@@ -1691,11 +1772,16 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("editable", 1, n_editable),
     ("host", 1, n_host),
     ("designMode", 2, n_design_mode),
-    ("exec", 2, n_exec),
+    ("exec", 3, n_exec),
     ("state", 1, n_state),
     ("supported", 1, n_supported),
-    ("selectionEditable", 0, n_selection_editable),
-    ("selectionHost", 0, n_selection_host),
+    ("normalizeColor", 1, n_normalize_color),
+    ("editingSpec", 0, n_editing_spec),
+    ("undoMark", 1, n_undo_mark),
+    ("undoEnd", 1, n_undo_end),
+    ("undoState", 0, n_undo_state),
+    ("selectionEditable", 1, n_selection_editable),
+    ("selectionHost", 1, n_selection_host),
     ("selectionData", 0, n_selection_data),
     ("targetRanges", 0, n_target_ranges),
     ("topLayer", 2, n_top_layer),
@@ -1715,6 +1801,11 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
 
 /// The editing prelude (`editing.js`).
 const EDITING_PRELUDE: &str = include_str!("editing.js");
+
+/// The execCommand engine (`editing_spec.js`): the Editing APIs draft's
+/// reference implementation, adapted. `editing.js` evaluates it in a
+/// window realm the first time a command runs there.
+const EDITING_SPEC: &str = include_str!("editing_spec.js");
 
 /// Runs the editing prelude in the current realm.
 pub(crate) fn install_editing_prelude(vm: &mut Vm) {
