@@ -41,6 +41,9 @@ pub(crate) struct Job {
     pub(crate) index: u32,
     /// Where the result goes.
     pub(crate) reply: Sender<Done>,
+    /// The optimizing tier's plan (an optimized compilation of baseline
+    /// function `index`), or `None` for a baseline compilation.
+    pub(crate) plan: Option<Box<crate::opt::Plan>>,
 }
 
 impl Job {
@@ -56,7 +59,7 @@ impl Job {
             &self.helpers,
             self.call_conv,
             self.config,
-            None,
+            self.plan.as_deref(),
         )?;
         Some(func)
     }
@@ -66,6 +69,8 @@ impl Job {
 /// machine code and its alignment.
 pub(crate) struct Done {
     pub(crate) index: u32,
+    /// An optimized compilation (see [`Job::plan`]).
+    pub(crate) opt: bool,
     pub(crate) code: Option<(Vec<u8>, u64)>,
     /// Time spent translating and compiling it.
     pub(crate) time: std::time::Duration,
@@ -146,6 +151,7 @@ fn work(isa: &OwnedTargetIsa, fast: &OwnedTargetIsa, rx: &Mutex<Receiver<Box<Job
         // The JIT may be gone (its VM dropped): the result is then unused.
         let _ = job.reply.send(Done {
             index: job.index,
+            opt: job.plan.is_some(),
             code,
             time: start.elapsed(),
         });

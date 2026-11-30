@@ -740,6 +740,8 @@ pub(crate) struct OptSlot {
 pub(crate) const OPT_IDLE: u8 = 0;
 pub(crate) const OPT_INSTALLED: u8 = 1;
 pub(crate) const OPT_DISABLED: u8 = 2;
+/// Compiling in the background.
+pub(crate) const OPT_COMPILING: u8 = 3;
 
 /// Field offsets of [`OptSlot`] for the code generator.
 pub(crate) const SLOT_OPT_ENTRY: i32 = offset_of!(OptSlot, entry) as i32;

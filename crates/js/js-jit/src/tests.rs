@@ -76,7 +76,7 @@ fn check(src: &str) -> (String, JitStats) {
     }
     // The optimizing tier, forced (every function on its first baseline
     // entry) and after a few iterations.
-    for (threshold, opt) in [(0, 0), (3, 2), (8, 20)] {
+    for (threshold, opt) in [(0, 0), (3, 2), (8, 20), (8, 21)] {
         let (got, _) = eval_opt(src, threshold, opt);
         assert_eq!(
             got, expected,
@@ -92,6 +92,8 @@ fn opt_vm(threshold: u32, opt: u32) -> (Vm, Rc<Jit>) {
     let jit = Rc::new(Jit::new().expect("JIT supported on this host"));
     assert!(jit.enable_inline_objects(&vm));
     jit.set_opt(Some(opt));
+    // An odd optimizing threshold also compiles in the background.
+    jit.set_background(opt % 2 == 1 && threshold > 0);
     vm.set_jit(Some(jit.clone() as Rc<dyn JitBackend>), threshold);
     (vm, jit)
 }

@@ -843,15 +843,15 @@ impl<'a> Tx<'a, '_> {
         true
     }
 
-    /// The array index number `n` (an `i64`), or a deopt at `pc`.
-    fn index_i64(&mut self, n: Num, pc: usize) -> V {
+    /// The array index number `n` (an `i64`), or a jump to `miss`.
+    fn index_i64(&mut self, n: Num, miss: Block) -> V {
         if n.int {
             let i = self.b.ins().sextend(types::I64, n.v);
             let ok = self
                 .b
                 .ins()
                 .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, i, 0);
-            self.guard_deopt(ok, pc);
+            self.guard(ok, miss);
             return i;
         }
         let i = self.b.ins().fcvt_to_sint_sat(types::I64, n.v);
@@ -862,8 +862,20 @@ impl<'a> Tx<'a, '_> {
             .ins()
             .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, i, 0);
         let ok = self.b.ins().band(exact, nonneg);
-        self.guard_deopt(ok, pc);
+        self.guard(ok, miss);
         i
+    }
+
+    /// The baseline's code for instruction `pc` as the slow path of an
+    /// inline fast path (in the current block): the accumulator keeps its
+    /// representation (`keep`: it is also boxed for the baseline, which
+    /// leaves it in place) or ends up in memory.
+    fn slow_generic(&mut self, pc: usize, keep: bool) {
+        let acc = self.o().acc;
+        self.generic(pc);
+        if keep {
+            self.o_mut().acc = acc;
+        }
     }
 
     /// `GetKeyed` with a numeric key: a present dense element of an Array
@@ -883,10 +895,14 @@ impl<'a> Tx<'a, '_> {
             return false;
         }
         let key = self.acc_num(pc);
-        let i = self.index_i64(key, pc);
         let d = self.deopt_block(pc);
+        // Typed arrays produce an unboxed number (a miss deoptimizes);
+        // dense elements a value in memory, like the baseline's path that
+        // handles their misses.
+        let miss = if typed { d } else { self.cold_block() };
+        let i = self.index_i64(key, miss);
         let ra = self.reg_addr(obj);
-        let ob = self.value_object(&o, ra, d, None);
+        let ob = self.value_object(&o, ra, miss, None);
         let k = self.b.ins().uload8(types::I32, mem(), ob, o.l.kind as i32);
         if let (true, Some(icl)) = (typed, o.ic) {
             let ta = self
@@ -938,11 +954,17 @@ impl<'a> Tx<'a, '_> {
                 .ins()
                 .icmp_imm_s(IntCC::Equal, k, i64::from(kind_tags::ARRAY));
             let plain = self.b.ins().bor(ord, arr);
-            self.guard(plain, d);
-            let e = self.dense_element(&o, ob, i, d);
+            self.guard(plain, miss);
+            let e = self.dense_element(&o, ob, i, miss);
             let acc = self.acc_addr();
             self.copy(acc, e);
+            let rep = self.o().acc;
             self.o_mut().acc = Acc::Mem;
+            self.opt_goto(pc, pc + 1);
+            self.b.switch_to_block(miss);
+            self.o_mut().acc = rep;
+            self.slow_generic(pc, false);
+            return true;
         }
         self.opt_goto(pc, pc + 1);
         true
@@ -968,8 +990,9 @@ impl<'a> Tx<'a, '_> {
             _ => None,
         };
         let kn = self.reg_num(key, pc);
-        let i = self.index_i64(kn, pc);
         let d = self.deopt_block(pc);
+        let miss = if icl.is_some() { d } else { self.cold_block() };
+        let i = self.index_i64(kn, miss);
         let unboxed_acc = matches!(self.o().acc, Acc::I32 | Acc::F64);
         let ra = self.reg_addr(obj);
         if let Some(icl) = icl {
@@ -1031,13 +1054,13 @@ impl<'a> Tx<'a, '_> {
             } else {
                 Some(self.acc_addr())
             };
-            let ob = self.value_object(&o, ra, d, stored);
+            let ob = self.value_object(&o, ra, miss, stored);
             let k = self.b.ins().uload8(types::I32, mem(), ob, o.l.kind as i32);
             let arr = self
                 .b
                 .ins()
                 .icmp_imm_s(IntCC::Equal, k, i64::from(kind_tags::ARRAY));
-            self.guard(arr, d);
+            self.guard(arr, miss);
             let ext = self
                 .b
                 .ins()
@@ -1050,8 +1073,8 @@ impl<'a> Tx<'a, '_> {
             let len = self.b.ins().uextend(types::I64, len);
             let below = self.b.ins().icmp(IntCC::UnsignedLessThan, i, len);
             let ok = self.b.ins().band(ext, below);
-            self.guard(ok, d);
-            let e = self.dense_element(&o, ob, i, d);
+            self.guard(ok, miss);
+            let e = self.dense_element(&o, ob, i, miss);
             if unboxed_acc {
                 let x = self.acc_num(pc);
                 let f = self.num_f64(x);
@@ -1060,6 +1083,10 @@ impl<'a> Tx<'a, '_> {
                 let acc = self.acc_addr();
                 self.copy(e, acc);
             }
+            self.opt_goto(pc, pc + 1);
+            self.b.switch_to_block(miss);
+            self.slow_generic(pc, true);
+            return true;
         }
         self.opt_goto(pc, pc + 1);
         true

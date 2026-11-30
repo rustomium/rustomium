@@ -149,6 +149,9 @@ struct Inner {
     opt_threshold: Option<u32>,
     /// Optimized compilations so far.
     opt_compiles: usize,
+    /// Optimized compilations in the background: baseline function index
+    /// -> module id and entry points.
+    opt_pending: std::collections::HashMap<u32, (FuncId, Vec<bool>)>,
 }
 
 thread_local! {
@@ -204,6 +207,10 @@ pub fn opt_threshold_from_env() -> Option<u32> {
             .unwrap_or(DEFAULT_OPT_THRESHOLD),
     )
 }
+
+/// Tier-up counter while an optimized compilation runs in the
+/// background (how often the baseline asks whether it finished).
+const OPT_POLL: i64 = 200;
 
 /// Baseline calls plus loop iterations before a function is optimized.
 pub const DEFAULT_OPT_THRESHOLD: u32 = 1000;
@@ -350,6 +357,7 @@ impl Jit {
                 slots: Vec::new(),
                 opt_threshold: None,
                 opt_compiles: 0,
+                opt_pending: std::collections::HashMap::new(),
             })),
         })
     }
@@ -409,6 +417,16 @@ impl Jit {
                 slot.counter.set(i64::MAX / 2);
                 return false;
             }
+            rt::OPT_COMPILING => {
+                if let Some(i) = self.inner.borrow_mut().as_mut() {
+                    i.poll();
+                }
+                if slot.state.get() == rt::OPT_COMPILING {
+                    slot.counter.set(OPT_POLL);
+                    return false;
+                }
+                return self.tier_up(slot, vm, pc);
+            }
             _ => {}
         }
         let ok = vm.jit_top_code().is_some_and(|code| {
@@ -421,6 +439,10 @@ impl Jit {
         if !ok {
             slot.state.set(rt::OPT_DISABLED);
             slot.counter.set(i64::MAX / 2);
+            return false;
+        }
+        if slot.state.get() == rt::OPT_COMPILING {
+            slot.counter.set(OPT_POLL);
             return false;
         }
         slot.state.set(rt::OPT_INSTALLED);
@@ -541,6 +563,7 @@ impl Inner {
             config,
             index,
             reply: self.done_tx.clone(),
+            plan: None,
         });
         if self.background {
             // Translation and Cranelift's compilation run on a worker
@@ -655,6 +678,28 @@ impl Inner {
                 .map(|o| (*o, std::ptr::from_ref(o) as usize)),
             slot: std::ptr::from_ref(slot) as usize,
         };
+        if self.background && !dump {
+            let entries = plan.entry.clone();
+            let job = Box::new(worker::Job {
+                src,
+                sig,
+                data,
+                helpers: self.helpers,
+                fast: false,
+                call_conv,
+                config,
+                index: slot.func,
+                reply: self.done_tx.clone(),
+                plan: Some(Box::new(plan)),
+            });
+            if worker::submit(job).is_ok() {
+                self.opt_pending.insert(slot.func, (id, entries));
+                self.pending += 1;
+                slot.state.set(rt::OPT_COMPILING);
+                return Some(());
+            }
+            return None;
+        }
         let mut func = cranelift_codegen::ir::Function::with_name_signature(
             cranelift_codegen::ir::UserFuncName::default(),
             sig,
@@ -709,9 +754,26 @@ impl Inner {
             return;
         };
         let mut defined = Vec::new();
+        let mut optimized = Vec::new();
         while let Ok(done) = self.done_rx.try_recv() {
             self.pending = self.pending.saturating_sub(1);
             let i = done.index as usize;
+            if done.opt {
+                let Some((id, entries)) = self.opt_pending.remove(&done.index) else {
+                    continue;
+                };
+                let ok = done.code.is_some_and(|(bytes, align)| {
+                    m.module
+                        .define_function_bytes(id, align, &bytes, &[])
+                        .is_ok()
+                });
+                match self.slots.get(i) {
+                    Some(_) if ok => optimized.push((i, id, entries)),
+                    Some(s) => s.state.set(rt::OPT_DISABLED),
+                    None => {}
+                }
+                continue;
+            }
             if let Some(f) = self.stats.as_mut().and_then(|s| s.get_mut(i)) {
                 f.time = done.time;
                 f.bytes = done.code.as_ref().map_or(0, |(b, _)| b.len());
@@ -727,17 +789,33 @@ impl Inner {
                 self.failed[i] = true;
             }
         }
-        if defined.is_empty() {
+        if defined.is_empty() && optimized.is_empty() {
             return;
         }
         if m.module.finalize_definitions().is_err() {
             for i in defined {
                 self.failed[i] = true;
             }
+            for (i, _, _) in optimized {
+                self.slots[i].state.set(rt::OPT_DISABLED);
+            }
             return;
         }
         for i in defined {
             self.funcs[i] = m.module.get_finalized_function(self.ids[i]);
+        }
+        for (i, id, entries) in optimized {
+            let s = &self.slots[i];
+            // Invalidated meanwhile (a deopt of older code) or disabled:
+            // the new code still has the speculation; drop it.
+            if s.state.get() != rt::OPT_COMPILING {
+                continue;
+            }
+            s.entries.replace(entries);
+            s.entry.set(m.module.get_finalized_function(id));
+            s.state.set(rt::OPT_INSTALLED);
+            s.counter.set(1);
+            self.opt_compiles += 1;
         }
     }
 
