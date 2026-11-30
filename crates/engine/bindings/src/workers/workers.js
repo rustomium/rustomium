@@ -109,6 +109,14 @@
     throw fail('Blob object could not be cloned.', 'DataCloneError');
   };
 
+  // CryptoKey (crypto.js's clone hook): its slots sealed in an opaque
+  // object, and the key rebuilt from them.
+  const cryptoSeal = (v) => (G.__rustomiumCryptoClone ? G.__rustomiumCryptoClone.serialize(v) : undefined);
+  const cryptoUnseal = (sealed) => {
+    if (!G.__rustomiumCryptoClone) throw fail('CryptoKey could not be cloned.', 'DataCloneError');
+    return G.__rustomiumCryptoClone.deserialize(sealed);
+  };
+
   // The canvas prelude's clone hook (canvas.js), once it is loaded (no
   // canvas objects exist before).
   const canvasHook = () => (loadedGlobal('ImageData') ? G.__rustomiumCanvasClone : undefined);
@@ -234,6 +242,8 @@
       if (N.isDOMException(v)) {
         return ['x', id, String(v.message), String(v.name), stackOf(v)];
       }
+      const sealed = cryptoSeal(v);
+      if (sealed) return ['cryptokey', id, sealed];
       const canvas = canvasHook();
       if (canvas) {
         const f = canvas.serialize(v, others.includes(v));
@@ -306,6 +316,7 @@
           if (typeof G.WebAssembly !== 'object') throw fail('WebAssembly.Module could not be cloned.', 'DataCloneError');
           out = new G.WebAssembly.Module(rec[2]);
           break;
+        case 'cryptokey': out = cryptoUnseal(rec[2]); break;
         case 'imgdata': case 'imgbmp': case 'offscreen':
           out = canvasLoad().deserialize(kind, rec.slice(2));
           break;

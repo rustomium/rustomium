@@ -870,6 +870,8 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("queueTask", 1, n_queue_task),
     ("microtasks", 0, n_microtasks),
     ("registerHook", 1, n_register_hook),
+    ("sealedBytes", 1, crate::crypto::n_sealed_bytes),
+    ("sealedFromBytes", 1, crate::crypto::n_sealed_from_bytes),
 ];
 
 /// Runs [`STORAGE_PRELUDE`] in the current realm.

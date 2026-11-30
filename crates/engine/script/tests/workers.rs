@@ -724,3 +724,42 @@ fn canvas_objects_cross_threads_and_offscreen_presents_in_the_page() {
     assert_eq!((image.width(), image.height()), (8, 4));
     assert!(rustomium_bindings::canvas::canvas_nodes(page.env()).contains(&node));
 }
+
+#[test]
+fn crypto_keys_cross_to_workers() {
+    // The worker signs with a non-extractable key it received and sends
+    // the signature and its own key pair back.
+    let (mut page, _env) = page_with(&[(
+        "k.js",
+        "onmessage = async (e) => {
+           const sig = await crypto.subtle.sign('Ed25519', e.data.privateKey, new Uint8Array([1]));
+           const mine = await crypto.subtle.generateKey('Ed25519', false, ['sign', 'verify']);
+           const sig2 = await crypto.subtle.sign('Ed25519', mine.privateKey, new Uint8Array([2]));
+           postMessage({ sig, extractable: e.data.privateKey.extractable, mine: mine.publicKey, sig2 });
+         };",
+    )]);
+    let out = run(
+        &mut page,
+        "<script>
+         (async () => {
+           const s = crypto.subtle;
+           const pair = await s.generateKey('Ed25519', false, ['sign', 'verify']);
+           const w = new Worker('k.js');
+           w.onmessage = async (e) => {
+             const d = e.data;
+             console.log('worker', d.extractable,
+               await s.verify('Ed25519', pair.publicKey, d.sig, new Uint8Array([1])),
+               d.mine instanceof CryptoKey, d.mine.type,
+               await s.verify('Ed25519', d.mine, d.sig2, new Uint8Array([2])));
+             console.log('DONE');
+           };
+           w.postMessage(pair);
+         })().catch((e) => { console.log('FAILED ' + e.name + ' ' + e.message); console.log('DONE'); });
+         </script>",
+    );
+    assert!(
+        out.contains(&"worker false true true public true".to_owned()),
+        "{}",
+        lines(&out)
+    );
+}

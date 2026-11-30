@@ -851,6 +851,144 @@ fn n_asym_derive(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     Ok(result(vm, r))
 }
 
+// ------------------------------------------------------------ structured clone
+
+/// The internal slots of a `CryptoKey` (`CryptoKey` is serializable). The
+/// structured clone of a key carries them in a host object without
+/// properties ([`seal`]), so a non-extractable key travels to another realm,
+/// thread or IndexedDB without its bytes ever being visible to script.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SealedKey {
+    /// `[[type]]`: `secret`, `private` or `public`.
+    pub key_type: String,
+    /// `[[extractable]]`.
+    pub extractable: bool,
+    /// `[[algorithm]]`, as the JSON the script side writes.
+    pub algorithm: String,
+    /// `[[usages]]`, comma-separated.
+    pub usages: String,
+    /// The key bytes (raw secret, PKCS #8 or SPKI).
+    pub data: Vec<u8>,
+}
+
+impl oxide_js::vm::object::HostPayload for SealedKey {}
+
+static SEALED_KEY_CLASS: oxide_js::vm::object::HostClass = oxide_js::vm::object::HostClass {
+    name: "SealedCryptoKey",
+    parent: None,
+    exotic: None,
+};
+
+/// Wraps `key` in an opaque host object (no prototype, no properties).
+pub fn seal(vm: &mut Vm, key: SealedKey) -> Value {
+    let mut hd = oxide_js::vm::object::HostData::new(&SEALED_KEY_CLASS);
+    hd.payload = Some(Box::new(key));
+    Value::Object(vm.new_object_with(None, ObjectKind::Host(Box::new(hd))))
+}
+
+/// The key sealed in `v` by [`seal`], if it is one.
+pub fn unseal(vm: &Vm, v: &Value) -> Option<SealedKey> {
+    let Value::Object(o) = v else { return None };
+    match &vm.obj(*o).kind {
+        ObjectKind::Host(hd) if std::ptr::eq(hd.class, &SEALED_KEY_CLASS) => {
+            hd.payload::<SealedKey>().cloned()
+        }
+        _ => None,
+    }
+}
+
+impl SealedKey {
+    /// A byte encoding (length-prefixed fields), for storage.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(32 + self.algorithm.len() + self.data.len());
+        for field in [
+            self.key_type.as_bytes(),
+            self.algorithm.as_bytes(),
+            self.usages.as_bytes(),
+            &self.data,
+        ] {
+            out.extend_from_slice(&(field.len() as u32).to_le_bytes());
+            out.extend_from_slice(field);
+        }
+        out.push(u8::from(self.extractable));
+        out
+    }
+
+    /// The inverse of [`SealedKey::encode`] (`None` if malformed).
+    pub fn decode(mut b: &[u8]) -> Option<SealedKey> {
+        let mut field = || -> Option<Vec<u8>> {
+            let n = u32::from_le_bytes(b.get(..4)?.try_into().ok()?) as usize;
+            let v = b.get(4..4 + n)?.to_vec();
+            b = &b[4 + n..];
+            Some(v)
+        };
+        let key_type = String::from_utf8(field()?).ok()?;
+        let algorithm = String::from_utf8(field()?).ok()?;
+        let usages = String::from_utf8(field()?).ok()?;
+        let data = field()?;
+        let extractable = match b {
+            [0] => false,
+            [1] => true,
+            _ => return None,
+        };
+        Some(SealedKey {
+            key_type,
+            extractable,
+            algorithm,
+            usages,
+            data,
+        })
+    }
+}
+
+/// `N.seal(type, extractable, algorithmJson, usages, data)` → a sealed key.
+fn n_seal(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let key = SealedKey {
+        key_type: string(vm, &c.arg(0))?,
+        extractable: c.arg(1).to_boolean(),
+        algorithm: string(vm, &c.arg(2))?,
+        usages: string(vm, &c.arg(3))?,
+        data: bytes(vm, &c.arg(4)),
+    };
+    Ok(seal(vm, key))
+}
+
+/// `N.unseal(sealed)` → `[type, extractable, algorithmJson, usages, data]`
+/// or undefined.
+fn n_unseal(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let Some(k) = unseal(vm, &c.arg(0)) else {
+        return Ok(Value::Undefined);
+    };
+    let data = array_buffer(vm, k.data);
+    let items = vec![
+        Value::str(&k.key_type),
+        Value::Bool(k.extractable),
+        Value::str(&k.algorithm),
+        Value::str(&k.usages),
+        data,
+    ];
+    Ok(array(vm, items))
+}
+
+/// `sealedBytes(sealed)` (a storage native): [`SealedKey::encode`] of a
+/// sealed key, as an ArrayBuffer (undefined if `sealed` is not one).
+pub(crate) fn n_sealed_bytes(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    Ok(match unseal(vm, &c.arg(0)) {
+        Some(k) => array_buffer(vm, k.encode()),
+        None => Value::Undefined,
+    })
+}
+
+/// `sealedFromBytes(buffer)` (a storage native): the inverse of
+/// [`n_sealed_bytes`] (undefined if malformed).
+pub(crate) fn n_sealed_from_bytes(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
+    let b = bytes(vm, &c.arg(0));
+    Ok(match SealedKey::decode(&b) {
+        Some(k) => seal(vm, k),
+        None => Value::Undefined,
+    })
+}
+
 /// Whether a document at `url` is a secure context on its own
 /// (<https://w3c.github.io/webappsec-secure-contexts/#is-origin-trustworthy>):
 /// `Some(true)` for `https:`, `wss:`, `file:` and loopback hosts,
@@ -966,6 +1104,8 @@ const NATIVES: &[(&str, u32, oxide_js::vm::NativeFn)] = &[
     ("asymVerify", 7, n_asym_verify),
     ("rsaOaep", 5, n_rsa_oaep),
     ("asymDerive", 4, n_asym_derive),
+    ("seal", 5, n_seal),
+    ("unseal", 1, n_unseal),
 ];
 
 /// Runs [`CRYPTO_PRELUDE`] in the current realm.

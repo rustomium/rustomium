@@ -393,6 +393,13 @@
       w.u8(0x22); w.u32(cf[1]); w.u32(cf[2]);
       return w.bytes(new Uint8Array(cf[3]));
     }
+    // CryptoKey: its sealed slots (crypto.js), as opaque bytes.
+    const sealed = G.__rustomiumCryptoClone && G.__rustomiumCryptoClone.serialize(v);
+    if (sealed) {
+      remember();
+      w.u8(0x24);
+      return w.bytes(new Uint8Array(N.sealedBytes(sealed)));
+    }
     const fileList = G.__rustomiumFileList;
     if (fileList && fileList.is(v)) {
       remember();
@@ -602,6 +609,12 @@
         for (let i = 0; i < n; i++) items.push(readValue(r, depth + 1));
         const fileList = G.__rustomiumFileList;
         out = fileList ? fileList.make(items) : items;
+        break;
+      }
+      case 0x24: {
+        const sealed = N.sealedFromBytes(r.bytes().buffer);
+        if (!sealed || !G.__rustomiumCryptoClone) throw fail('DataCloneError', 'Invalid serialized data.');
+        out = G.__rustomiumCryptoClone.deserialize(sealed);
         break;
       }
       default: throw fail('DataCloneError', 'Invalid serialized data.');

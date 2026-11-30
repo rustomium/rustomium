@@ -167,6 +167,8 @@ pub enum SerializedValue {
         /// The pixels.
         data: Arc<[u8]>,
     },
+    /// A `CryptoKey`: its internal slots.
+    CryptoKey(crate::crypto::SealedKey),
     /// A transferred `OffscreenCanvas`: its size and the placeholder
     /// `<canvas>` it presents to (`link`, see
     /// [`crate::canvas::placeholder_slot`]; 0 for none).
@@ -249,6 +251,7 @@ impl SerializedValue {
                 32 + bytes.len()
             }
             S::ImageData { data, .. } | S::ImageBitmap { data, .. } => 48 + data.len(),
+            S::CryptoKey(k) => 48 + k.algorithm.len() + k.data.len(),
             _ => 16,
         }
     }
@@ -551,6 +554,13 @@ impl Reader {
                     }
                 }
             }
+            "cryptokey" => {
+                let sealed = a(vm, 2)?;
+                match crate::crypto::unseal(vm, &sealed) {
+                    Some(k) => S::CryptoKey(k),
+                    None => return Err(clone_error(vm, "Invalid serialized data.")),
+                }
+            }
             "file" => {
                 let name = a(vm, 2)?;
                 let mime = a(vm, 3)?;
@@ -805,6 +815,10 @@ impl Writer {
                     Value::Number(f64::from(*height)),
                     ab,
                 ]
+            }
+            S::CryptoKey(k) => {
+                let sealed = crate::crypto::seal(vm, k.clone());
+                vec![tag("cryptokey"), id, sealed]
             }
             S::OffscreenCanvas {
                 width,
@@ -1087,6 +1101,10 @@ fn put_value(out: &mut Vec<u8>, v: &SerializedValue, depth: usize) {
             put_u64(out, u64::from(*height));
             put_u64(out, *link);
         }
+        S::CryptoKey(k) => {
+            out.push(31);
+            put_bytes(out, &k.encode());
+        }
     }
 }
 
@@ -1312,6 +1330,7 @@ impl WireReader<'_> {
                     link: self.u64()?,
                 }
             }
+            31 => S::CryptoKey(crate::crypto::SealedKey::decode(self.bytes()?)?),
             _ => return None,
         })
     }
@@ -1408,6 +1427,16 @@ mod tests {
                     S::StringObject(w("x")),
                     S::BigIntObject("7".into()),
                 ]),
+            ),
+            (
+                w("key"),
+                S::CryptoKey(crate::crypto::SealedKey {
+                    key_type: "secret".into(),
+                    extractable: false,
+                    algorithm: r#"{"name":"AES-GCM","length":128}"#.into(),
+                    usages: "encrypt,decrypt".into(),
+                    data: vec![7; 16],
+                }),
             ),
             (w("self"), S::Ref(0)),
             (w("port"), S::Port(0)),

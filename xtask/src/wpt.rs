@@ -79,6 +79,7 @@ const DIRS: &[&str] = &[
     "WebCryptoAPI/encrypt_decrypt",
     "WebCryptoAPI/generateKey",
     "WebCryptoAPI/import_export",
+    "WebCryptoAPI/serialization",
     "WebCryptoAPI/sign_verify",
     "WebCryptoAPI/wrapKey_unwrapKey",
     // Frames, postMessage and structured clone.

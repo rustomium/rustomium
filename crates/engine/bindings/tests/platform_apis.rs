@@ -321,3 +321,40 @@ fn font_loading_api() {
         ]
     );
 }
+
+#[test]
+fn crypto_keys_are_serializable() {
+    let out = run(
+        "https://example.test/",
+        &format!(
+            "{HEX}
+            (async () => {{
+              const s = crypto.subtle;
+              const rsa = await s.generateKey({{ name: 'RSASSA-PKCS1-v1_5', modulusLength: 1024,
+                publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-384' }}, false, ['sign', 'verify']);
+              const {{ privateKey, publicKey }} = structuredClone(rsa);
+              const a = privateKey.algorithm;
+              log('clone', privateKey instanceof CryptoKey, privateKey !== rsa.privateKey, privateKey.type,
+                  privateKey.extractable, a.name, a.modulusLength, Array.from(a.publicExponent).join('.'), a.hash.name,
+                  privateKey.usages.join(','));
+              const sig = await s.sign('RSASSA-PKCS1-v1_5', privateKey, enc('m'));
+              log('verify', await s.verify('RSASSA-PKCS1-v1_5', rsa.publicKey, sig, enc('m')), publicKey.extractable);
+              await s.exportKey('pkcs8', privateKey).catch(err);
+              // The clone hook hands out an opaque object, never the key bytes.
+              const sealed = __rustomiumCryptoClone.serialize(rsa.privateKey);
+              log('sealed', typeof sealed, Object.getPrototypeOf(sealed) === null, Reflect.ownKeys(sealed).length,
+                  __rustomiumCryptoClone.serialize({{}}));
+            }})().catch((e) => log('FAILED', e && e.name, e && e.message));
+            "
+        ),
+    );
+    assert_eq!(
+        out,
+        [
+            "clone true true private false RSASSA-PKCS1-v1_5 1024 1.0.1 SHA-384 sign",
+            "verify true true",
+            "error InvalidAccessError",
+            "sealed object true 0 ",
+        ]
+    );
+}

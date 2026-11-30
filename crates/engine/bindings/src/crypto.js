@@ -922,6 +922,30 @@
       Object.defineProperty(C.prototype, name, d);
     }
   }
+  // Structured clone (CryptoKey is [Serializable]): workers.js, frames.js
+  // and storage.js call this hook. A key's slots travel sealed in an opaque
+  // native object, so script never sees a non-extractable key's bytes.
+  const algorithmJson = (a) => JSON.stringify(a.publicExponent
+    ? Object.assign({}, a, { publicExponent: Array.from(u8(a.publicExponent)) }) : a);
+  Object.defineProperty(G, '__rustomiumCryptoClone', {
+    value: Object.freeze({
+      serialize(v) {
+        const s = v !== null && typeof v === 'object' ? keys.get(v) : undefined;
+        if (!s) return undefined;
+        return N.seal(s.type, s.extractable, algorithmJson(s.algorithm), s.usages.join(','), s.data);
+      },
+      deserialize(sealed) {
+        const r = N.unseal(sealed);
+        if (!r) throw fail('DataCloneError', 'Invalid serialized CryptoKey.');
+        const a = JSON.parse(r[2]);
+        if (a.publicExponent) a.publicExponent = new Uint8Array(a.publicExponent).buffer;
+        return new CryptoKey(TOKEN, r[0], r[1], a, r[3] ? r[3].split(',') : [], r[4]);
+      },
+    }),
+    configurable: true,
+    enumerable: false,
+    writable: false,
+  });
   global('Crypto', Crypto);
   global('SubtleCrypto', SubtleCrypto);
   global('CryptoKey', CryptoKey);

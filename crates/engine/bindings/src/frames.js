@@ -90,6 +90,8 @@
       }
       default: {
         if (N.isDOMException(value)) return ['x', id, value.message, value.name, stackOf(value)];
+        const sealed = G.__rustomiumCryptoClone && G.__rustomiumCryptoClone.serialize(value);
+        if (sealed) return ['cryptokey', id, sealed];
         // ImageData / ImageBitmap (the canvas.js clone hook, once loaded).
         const d = Object.getOwnPropertyDescriptor(G, 'ImageData');
         const canvas = d && !d.get ? G.__rustomiumCanvasClone : undefined;
@@ -144,6 +146,9 @@
       case 'x':
         out = new DOMException(rec[2], rec[3]);
         N.setErrorStack(out, rec[4]);
+        break;
+      case 'cryptokey':
+        out = G.__rustomiumCryptoClone.deserialize(rec[2]);
         break;
       case 'imgdata':
       case 'imgbmp':

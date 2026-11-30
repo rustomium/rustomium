@@ -150,3 +150,52 @@ fn detect_incognito_identifies_chrome() {
     assert_eq!(run(b, DETECT_INCOGNITO), ["log: private false 0"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn indexeddb_stores_crypto_keys() {
+    // Non-extractable keys survive storage (the usual way pages keep them).
+    let out = run(
+        memory(),
+        r#"
+        (async () => {
+          const s = crypto.subtle;
+          const pair = await s.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+          const aes = await s.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+          const db = await new Promise((resolve, reject) => {
+            const req = indexedDB.open('keys', 1);
+            req.onupgradeneeded = () => req.result.createObjectStore('k');
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error);
+          });
+          await new Promise((resolve) => {
+            const t = db.transaction('k', 'readwrite');
+            t.objectStore('k').put({ pair, aes }, 1);
+            t.oncomplete = resolve;
+          });
+          const got = await new Promise((resolve) => {
+            db.transaction('k').objectStore('k').get(1).onsuccess = (e) => resolve(e.target.result);
+          });
+          const k = got.pair.privateKey;
+          console.log(k instanceof CryptoKey, k.type, k.extractable, k.algorithm.namedCurve, k.usages.join(','));
+          const data = new Uint8Array([1, 2, 3]);
+          const sig = await s.sign({ name: 'ECDSA', hash: 'SHA-256' }, k, data);
+          console.log(await s.verify({ name: 'ECDSA', hash: 'SHA-256' }, pair.publicKey, sig, data));
+          const iv = new Uint8Array(12);
+          const ct = await s.encrypt({ name: 'AES-GCM', iv }, aes, data);
+          const pt = await s.decrypt({ name: 'AES-GCM', iv }, got.aes, ct);
+          console.log(got.aes.algorithm.length, Array.from(new Uint8Array(pt)).join());
+          await s.exportKey('raw', got.aes).catch((e) => console.log(e.name));
+        })().catch((e) => console.log('FAILED', e.name, e.message));
+        "#,
+    );
+    assert_eq!(
+        out,
+        [
+            "log: true private false P-256 sign",
+            "log: true",
+            "log: 256 1,2,3",
+            "log: InvalidAccessError",
+        ],
+        "{out:?}"
+    );
+}
