@@ -530,3 +530,41 @@ fn structured_clone_keeps_error_stacks() {
         ]
     );
 }
+
+/// `viewBox` and `preserveAspectRatio` are [SameObject] animated values
+/// that reflect their attribute both ways.
+#[test]
+fn svg_view_box_and_preserve_aspect_ratio_reflect() {
+    let out = run(&format!(
+        "{LOG}
+        const s = document.getElementById('s');
+        const vb = s.viewBox;
+        log(vb === s.viewBox, vb.baseVal === vb.baseVal, vb.baseVal instanceof SVGRect, vb.baseVal.width);
+        s.setAttribute('viewBox', '1 2 3 4');
+        log(vb.baseVal.x, vb.baseVal.y, vb.animVal.width, vb.animVal.height);
+        vb.baseVal.width = 30;
+        log(s.getAttribute('viewBox'), vb.animVal.width);
+        try {{ vb.animVal.x = 5; }} catch (e) {{ log(e.name); }}
+        const par = s.preserveAspectRatio;
+        log(par === s.preserveAspectRatio, par.baseVal.align === SVGPreserveAspectRatio.SVG_PRESERVEASPECTRATIO_XMIDYMID, par.baseVal.meetOrSlice);
+        par.baseVal.align = SVGPreserveAspectRatio.SVG_PRESERVEASPECTRATIO_XMAXYMIN;
+        par.baseVal.meetOrSlice = SVGPreserveAspectRatio.SVG_MEETORSLICE_SLICE;
+        log(s.getAttribute('preserveAspectRatio'), par.animVal.align);
+        const r = s.createSVGRect();
+        r.x = -1;
+        log(r.x, r.width);
+        "
+    ));
+    assert_eq!(
+        out,
+        [
+            "true true true 0",
+            "1 2 3 4",
+            "1 2 30 4 30",
+            "NoModificationAllowedError",
+            "true true 1",
+            "xMaxYMin slice 4",
+            "-1 0",
+        ]
+    );
+}

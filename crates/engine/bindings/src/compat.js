@@ -543,6 +543,133 @@
         });
       }
     }
+
+    // SVGAnimatedRect (`viewBox`) and SVGAnimatedPreserveAspectRatio
+    // (`preserveAspectRatio`): [SameObject] views of their attribute;
+    // baseVal changes write it back, animVal (no SMIL) reads the same.
+    // https://svgwg.org/svg2-draft/coords.html#InterfaceSVGAnimatedRect
+    if (missing('SVGAnimatedRect') && G.DOMRect) {
+      const TR = {};
+      const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+      const views = new WeakMap();
+      // One object per (element, attribute), made on first read.
+      const per = (el, key, make) => {
+        let m = views.get(el);
+        if (!m) { m = {}; views.set(el, m); }
+        return m[key] || (m[key] = make());
+      };
+      const parseBox = (t) => {
+        const a = String(t == null ? '' : t).trim().split(/[\s,]+/).map(Number);
+        return a.length === 4 && a.every(Number.isFinite) ? a : [0, 0, 0, 0];
+      };
+      class SVGRect extends G.DOMRect {
+        constructor(token, el, readonly) {
+          if (token !== TR) throw new TypeError('Illegal constructor');
+          super();
+          this._el = el; this._ro = readonly; this._seen = undefined;
+        }
+        _sync() {
+          if (!this._el) return;
+          const t = this._el.getAttribute('viewBox');
+          if (t !== this._seen) {
+            const [x, y, w, h] = parseBox(t);
+            super.x = x; super.y = y; super.width = w; super.height = h;
+            this._seen = t;
+          }
+        }
+        _set(i, v) {
+          if (this._ro) throw new DOMException('The object is read-only.', 'NoModificationAllowedError');
+          this._sync();
+          const a = [super.x, super.y, super.width, super.height];
+          a[i] = +v;
+          if (!Number.isFinite(a[i])) throw new TypeError('The provided double value is non-finite.');
+          if (this._el) {
+            this._seen = a.join(' ');
+            this._el.setAttribute('viewBox', this._seen);
+          }
+          super.x = a[0]; super.y = a[1]; super.width = a[2]; super.height = a[3];
+        }
+        get x() { this._sync(); return super.x; }
+        set x(v) { this._set(0, v); }
+        get y() { this._sync(); return super.y; }
+        set y(v) { this._set(1, v); }
+        get width() { this._sync(); return super.width; }
+        set width(v) { this._set(2, v); }
+        get height() { this._sync(); return super.height; }
+        set height(v) { this._set(3, v); }
+        get top() { this._sync(); return super.top; }
+        get right() { this._sync(); return super.right; }
+        get bottom() { this._sync(); return super.bottom; }
+        get left() { this._sync(); return super.left; }
+      }
+      class SVGAnimatedRect {
+        constructor(token, el) {
+          if (token !== TR) throw new TypeError('Illegal constructor');
+          this._el = el;
+        }
+        get baseVal() { return per(this._el, 'vb', () => new SVGRect(TR, this._el, false)); }
+        get animVal() { return per(this._el, 'vba', () => new SVGRect(TR, this._el, true)); }
+      }
+      const ALIGN = ['none', 'xMinYMin', 'xMidYMin', 'xMaxYMin', 'xMinYMid', 'xMidYMid', 'xMaxYMid', 'xMinYMax', 'xMidYMax', 'xMaxYMax'];
+      class SVGPreserveAspectRatio {
+        constructor(token, el, readonly) {
+          if (token !== TR) throw new TypeError('Illegal constructor');
+          this._el = el; this._ro = readonly;
+        }
+        // [align (1-based, as the constants), meetOrSlice]; xMidYMid meet
+        // for a missing or invalid attribute.
+        _get() {
+          const m = /^\s*(\w+)(?:\s+(meet|slice))?\s*$/.exec(this._el.getAttribute('preserveAspectRatio') || '');
+          const i = m ? ALIGN.indexOf(m[1]) : -1;
+          return i < 0 ? [6, 1] : [i + 1, m[2] === 'slice' ? 2 : 1];
+        }
+        _set(align, mos) {
+          if (this._ro) throw new DOMException('The object is read-only.', 'NoModificationAllowedError');
+          if (!(align >= 1 && align <= 10 && mos >= 1 && mos <= 2)) {
+            throw new TypeError('The enumeration value provided is out of range.');
+          }
+          this._el.setAttribute('preserveAspectRatio', ALIGN[align - 1] + (mos === 2 ? ' slice' : ''));
+        }
+        get align() { return this._get()[0]; }
+        set align(v) { this._set(v & 0xffff, this._get()[1]); }
+        get meetOrSlice() { return this._get()[1]; }
+        set meetOrSlice(v) { this._set(this._get()[0], v & 0xffff); }
+      }
+      const PAR = ['UNKNOWN', 'NONE', 'XMINYMIN', 'XMIDYMIN', 'XMAXYMIN', 'XMINYMID', 'XMIDYMID', 'XMAXYMID', 'XMINYMAX', 'XMIDYMAX', 'XMAXYMAX'];
+      const MOS = ['UNKNOWN', 'MEET', 'SLICE'];
+      for (const [list, prefix] of [[PAR, 'SVG_PRESERVEASPECTRATIO_'], [MOS, 'SVG_MEETORSLICE_']]) {
+        list.forEach((k, v) => {
+          for (const o of [SVGPreserveAspectRatio, SVGPreserveAspectRatio.prototype]) {
+            Object.defineProperty(o, prefix + k, { value: v, enumerable: true });
+          }
+        });
+      }
+      class SVGAnimatedPreserveAspectRatio {
+        constructor(token, el) {
+          if (token !== TR) throw new TypeError('Illegal constructor');
+          this._el = el;
+        }
+        get baseVal() { return per(this._el, 'par', () => new SVGPreserveAspectRatio(TR, this._el, false)); }
+        get animVal() { return per(this._el, 'para', () => new SVGPreserveAspectRatio(TR, this._el, true)); }
+      }
+      const classes = { SVGRect, SVGAnimatedRect, SVGPreserveAspectRatio, SVGAnimatedPreserveAspectRatio };
+      for (const [name, value] of Object.entries(classes)) {
+        if (missing(name)) Object.defineProperty(G, name, { value, writable: true, configurable: true, enumerable: false });
+      }
+      const reflect = (iface, name, key, C) => {
+        const proto = G[iface] && G[iface].prototype;
+        if (!proto || hasOwn(proto, name)) return;
+        getter(proto, name, function () { return per(this, key, () => new C(TR, this)); });
+      };
+      // A rect of no element (`createSVGRect()`).
+      if (G.SVGSVGElement) method(SVGSVGElement.prototype, 'createSVGRect', function createSVGRect() { return new SVGRect(TR, null, false); });
+      for (const iface of ['SVGSVGElement', 'SVGSymbolElement', 'SVGMarkerElement', 'SVGPatternElement', 'SVGViewElement']) {
+        reflect(iface, 'viewBox', 'vbx', SVGAnimatedRect);
+      }
+      for (const iface of ['SVGSVGElement', 'SVGSymbolElement', 'SVGMarkerElement', 'SVGPatternElement', 'SVGViewElement', 'SVGImageElement', 'SVGFEImageElement']) {
+        reflect(iface, 'preserveAspectRatio', 'parx', SVGAnimatedPreserveAspectRatio);
+      }
+    }
   }
 
   // ------------------------------------------------------------ DOMMatrix, DOMPoint
