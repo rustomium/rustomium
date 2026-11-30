@@ -449,6 +449,36 @@ fn group_bounds(
 
 /// `view`: the device area that can still show (the target, narrowed by
 /// the clips open around `list`).
+/// The indices of the `PushClip` and `PushOpacity` items whose group
+/// directly contains a `PushMask`: they isolate what the mask applies to,
+/// so they need a layer even when they clip or fade nothing.
+fn clips_hosting_masks(items: &[DisplayItem]) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut stack: Vec<(usize, bool)> = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        match item {
+            DisplayItem::PushMask(_) => {
+                if let Some(&(host, true)) = stack.last() {
+                    out.push(host);
+                }
+                stack.push((i, false));
+            }
+            DisplayItem::PushClip(_) | DisplayItem::PushOpacity(_) => stack.push((i, true)),
+            DisplayItem::PushTransform(_)
+            | DisplayItem::PushScrollOffset(_)
+            | DisplayItem::PushSticky(_)
+            | DisplayItem::PushFixed(_) => stack.push((i, false)),
+            DisplayItem::Pop => {
+                stack.pop();
+            }
+            _ => {}
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 fn encode_list(
     list: &DisplayList,
     root: kurbo::Affine,
@@ -464,6 +494,8 @@ fn encode_list(
     // up to its `Pop` (counts the group's open pushes).
     let mut skip_depth = 0usize;
     let items = list.items();
+    // Clips isolating a mask (computed when first needed).
+    let mut mask_hosts: Option<Vec<usize>> = None;
     for (index, item) in items.iter().enumerate() {
         if skip_depth > 0 {
             match item {
@@ -504,7 +536,15 @@ fn encode_list(
                 None => {
                     skip_depth = 1;
                 }
-                Some(_) if *opacity >= 1.0 => stack.push(Frame::Plain(view)),
+                Some(_)
+                    if *opacity >= 1.0
+                        && mask_hosts
+                            .get_or_insert_with(|| clips_hosting_masks(items))
+                            .binary_search(&index)
+                            .is_err() =>
+                {
+                    stack.push(Frame::Plain(view));
+                }
                 Some(b) => {
                     backend.push_layer(
                         &b.to_path(0.1),
@@ -519,6 +559,10 @@ fn encode_list(
         }
         if let DisplayItem::PushClip(Shape::Rect(r)) = item
             && covers(kr(*r), transform, view)
+            && mask_hosts
+                .get_or_insert_with(|| clips_hosting_masks(items))
+                .binary_search(&index)
+                .is_err()
         {
             stack.push(Frame::Plain(view));
             continue;
