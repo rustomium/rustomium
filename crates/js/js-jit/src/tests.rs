@@ -76,7 +76,7 @@ fn check(src: &str) -> (String, JitStats) {
     }
     // The optimizing tier, forced (every function on its first baseline
     // entry) and after a few iterations.
-    for (threshold, opt) in [(0, 0), (3, 2), (1, 20)] {
+    for (threshold, opt) in [(0, 0), (3, 2), (8, 20)] {
         let (got, _) = eval_opt(src, threshold, opt);
         assert_eq!(
             got, expected,
@@ -1302,5 +1302,37 @@ fn opt_numeric_semantics() {
          function loop(vals) { var out = []; for (var i = 0; i < vals.length; i++) for (var j = 0; j < vals.length; j++) out.push(f(vals[i], vals[j])); return out.join(';'); } \
          var vals = [0, -0, 1, -1, 3, -7, 2.5, 2147483647, -2147483648, 4294967295, 1e20, NaN, Infinity, -Infinity, 31, 32, 33]; \
          loop(vals).length",
+    );
+}
+
+#[test]
+fn opt_array_elements_and_deopts() {
+    check_opt(
+        "function sum(a, n) { var s = 0; for (var i = 0; i < n; i++) s += a[i]; return s; } \
+         function fill(a, n, v) { for (var i = 0; i < n; i++) a[i] = v + i; return a; } \
+         var a = [1, 2, 3, 4, 5, 6, 7, 8]; var r = [sum(a, 8)]; \
+         r.push(sum(a, 10)); var h = [1, , 3]; r.push(sum(h, 3)); \
+         Object.prototype[1] = 40; r.push(sum(h, 3)); delete Object.prototype[1]; \
+         fill(a, 8, 0.5); r.push(sum(a, 8)); fill(a, 8, 'x'); r.push(sum(a, 3)); \
+         var objs = [{}, {}, {}]; fill(objs, 3, 1); var o2 = [0, 0, 0]; \
+         for (var k = 0; k < 3; k++) { var t = [0, 0]; for (var j = 0; j < 2; j++) t[j] = {v: j}; o2[k] = t; } \
+         r.push(o2[2][1].v); var big = fill(new Array(5), 5, 1); r.push(big.join('')); \
+         var fr = Object.freeze([1, 2, 3]); try { (function () { 'use strict'; fill(fr, 3, 9); })(); } catch (e) { r.push(e instanceof TypeError); } \
+         r.push(fr.join()); r.join()",
+    );
+}
+
+#[test]
+fn opt_typed_arrays() {
+    // Enough iterations for interpreter feedback (typed array accesses).
+    check_opt(
+        "function k(dst, src, n) { for (var i = 0; i < n; i++) dst[i] = src[i] * 2 + 0.5; return dst; } \
+         function s(a, n) { var t = 0; for (var i = 0; i < n; i++) t += a[i]; return t; } \
+         var f64 = new Float64Array(64), i32 = new Int32Array(64), u8 = new Uint8ClampedArray(64), u16 = new Uint16Array(64); \
+         for (var i = 0; i < 64; i++) f64[i] = i * 1.25 - 20; \
+         var out = []; for (var rep = 0; rep < 30; rep++) { k(i32, f64, 64); k(u8, f64, 64); k(u16, f64, 64); k(f64, f64, 64); } \
+         out.push(s(i32, 64), s(u8, 64), s(u16, 64), s(f64, 64), s(f64, 70)); \
+         var plain = [1, 2, 3]; out.push(s(plain, 3)); k(plain, f64, 3); out.push(plain.join()); \
+         f64[3] = NaN; k(i32, f64, 64); out.push(i32[3]); out.join()",
     );
 }

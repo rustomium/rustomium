@@ -24,9 +24,11 @@ use cranelift_frontend::{FunctionBuilder, Variable};
 use oxide_js_bytecode::code::{BinOp, Insn, UnOp};
 use oxide_js_vm::value::layout as L;
 
+use super::elements::{KINDS, UINT8_CLAMPED, raw};
 use super::{ConstKind, PTR, Rhs, Tx, mem};
 use crate::opt::{OpKind, Plan, REASON_ENTRY, Rep, Ty, binary_kind, number_ty, unary_kind};
 use crate::rt;
+use oxide_js_vm::object::kind_tags;
 
 /// Where the accumulator is during the lowering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -738,6 +740,8 @@ impl<'a> Tx<'a, '_> {
                 self.opt_branch(pc, c, target as usize, pc + 1);
                 true
             }
+            Insn::GetKeyed { obj } => self.opt_get_keyed(pc, obj),
+            Insn::SetKeyed { obj, key } => self.opt_set_keyed(pc, obj, key),
             Insn::Return => {
                 self.materialize_acc();
                 self.exit_return(pc);
@@ -745,6 +749,228 @@ impl<'a> Tx<'a, '_> {
             }
             _ => false,
         }
+    }
+
+    /// The array index number `n` (an `i64`), or a deopt at `pc`.
+    fn index_i64(&mut self, n: Num, pc: usize) -> V {
+        if n.int {
+            let i = self.b.ins().sextend(types::I64, n.v);
+            let ok = self
+                .b
+                .ins()
+                .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, i, 0);
+            self.guard_deopt(ok, pc);
+            return i;
+        }
+        let i = self.b.ins().fcvt_to_sint_sat(types::I64, n.v);
+        let back = self.b.ins().fcvt_from_sint(types::F64, i);
+        let exact = self.b.ins().fcmp(FloatCC::Equal, back, n.v);
+        let nonneg = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, i, 0);
+        let ok = self.b.ins().band(exact, nonneg);
+        self.guard_deopt(ok, pc);
+        i
+    }
+
+    /// `GetKeyed` with a numeric key: a present dense element of an Array
+    /// or ordinary object, or (where the interpreter saw typed arrays) an
+    /// element of a typed array as an unboxed number; anything else
+    /// deoptimizes.
+    fn opt_get_keyed(&mut self, pc: usize, obj: u32) -> bool {
+        let Some(o) = self.obj else {
+            return false;
+        };
+        let plan = self.plan();
+        if plan.failed[pc] || !plan.acc_in[pc].is_num() || plan.unboxed(obj) {
+            return false;
+        }
+        let typed = plan.typed[pc];
+        if typed && o.ic.is_none() {
+            return false;
+        }
+        let key = self.acc_num(pc);
+        let i = self.index_i64(key, pc);
+        let d = self.deopt_block(pc);
+        let ra = self.reg_addr(obj);
+        let ob = self.value_object(&o, ra, d, None);
+        let k = self.b.ins().uload8(types::I32, mem(), ob, o.l.kind as i32);
+        if let (true, Some(icl)) = (typed, o.ic) {
+            let ta = self
+                .b
+                .ins()
+                .icmp_imm_s(IntCC::Equal, k, i64::from(kind_tags::TYPED_ARRAY));
+            self.guard(ta, d);
+            let (tk, addr) = self.typed_element(&o, &icl, ob, i, d);
+            let done = self.b.create_block();
+            let r = self.b.append_block_param(done, types::F64);
+            let blocks: Vec<Block> = KINDS.iter().map(|_| self.b.create_block()).collect();
+            self.kind_switch(tk, &blocks, d);
+            for (n, kind) in KINDS.iter().enumerate() {
+                self.b.switch_to_block(blocks[n]);
+                let Some((ty, signed)) = *kind else {
+                    self.b.ins().jump(d, &[]);
+                    continue;
+                };
+                let f = if ty == types::F64 {
+                    self.b.ins().load(types::F64, raw(), addr, 0)
+                } else if ty == types::F32 {
+                    let x = self.b.ins().load(types::F32, raw(), addr, 0);
+                    self.b.ins().fpromote(types::F64, x)
+                } else {
+                    let x = match (ty.bits(), signed) {
+                        (8, true) => self.b.ins().sload8(types::I32, raw(), addr, 0),
+                        (8, false) => self.b.ins().uload8(types::I32, raw(), addr, 0),
+                        (16, true) => self.b.ins().sload16(types::I32, raw(), addr, 0),
+                        (16, false) => self.b.ins().uload16(types::I32, raw(), addr, 0),
+                        _ => self.b.ins().load(types::I32, raw(), addr, 0),
+                    };
+                    if signed {
+                        self.b.ins().fcvt_from_sint(types::F64, x)
+                    } else {
+                        self.b.ins().fcvt_from_uint(types::F64, x)
+                    }
+                };
+                self.b.ins().jump(done, &[BlockArg::Value(f)]);
+            }
+            self.b.switch_to_block(done);
+            self.set_acc_num(Num { v: r, int: false });
+        } else {
+            let ord = self
+                .b
+                .ins()
+                .icmp_imm_s(IntCC::Equal, k, i64::from(kind_tags::ORDINARY));
+            let arr = self
+                .b
+                .ins()
+                .icmp_imm_s(IntCC::Equal, k, i64::from(kind_tags::ARRAY));
+            let plain = self.b.ins().bor(ord, arr);
+            self.guard(plain, d);
+            let e = self.dense_element(&o, ob, i, d);
+            let acc = self.acc_addr();
+            self.copy(acc, e);
+            self.o_mut().acc = Acc::Mem;
+        }
+        self.opt_goto(pc, pc + 1);
+        true
+    }
+
+    /// `SetKeyed` with a numeric key register: an existing element below an
+    /// extensible Array's length, or (where the interpreter saw typed
+    /// arrays) a Number stored into a typed array; anything else
+    /// deoptimizes.
+    fn opt_set_keyed(&mut self, pc: usize, obj: u32, key: u32) -> bool {
+        let Some(o) = self.obj else {
+            return false;
+        };
+        let plan = self.plan();
+        if plan.failed[pc] || !plan.reg_ty(key).is_num() || plan.unboxed(obj) {
+            return false;
+        }
+        let acc_ty = plan.acc_in[pc];
+        let typed = plan.typed[pc] && acc_ty.is_num();
+        let icl = match (typed, o.ic) {
+            (true, Some(icl)) => Some(icl),
+            (true, None) => return false,
+            _ => None,
+        };
+        let kn = self.reg_num(key, pc);
+        let i = self.index_i64(kn, pc);
+        let d = self.deopt_block(pc);
+        let unboxed_acc = matches!(self.o().acc, Acc::I32 | Acc::F64);
+        let ra = self.reg_addr(obj);
+        if let Some(icl) = icl {
+            let ob = self.value_object(&o, ra, d, None);
+            let k = self.b.ins().uload8(types::I32, mem(), ob, o.l.kind as i32);
+            let ta = self
+                .b
+                .ins()
+                .icmp_imm_s(IntCC::Equal, k, i64::from(kind_tags::TYPED_ARRAY));
+            self.guard(ta, d);
+            let x = self.acc_num(pc);
+            let f = self.num_f64(x);
+            let (tk, addr) = self.typed_element(&o, &icl, ob, i, d);
+            let blocks: Vec<Block> = KINDS.iter().map(|_| self.b.create_block()).collect();
+            self.kind_switch(tk, &blocks, d);
+            let cont = self.b.create_block();
+            for (n, kind) in KINDS.iter().enumerate() {
+                self.b.switch_to_block(blocks[n]);
+                let Some((ty, _)) = *kind else {
+                    self.b.ins().jump(d, &[]);
+                    continue;
+                };
+                if ty == types::F64 {
+                    self.b.ins().store(raw(), f, addr, 0);
+                } else if ty == types::F32 {
+                    let y = self.b.ins().fdemote(types::F32, f);
+                    self.b.ins().store(raw(), y, addr, 0);
+                } else if n == UINT8_CLAMPED {
+                    let zero = self.b.ins().f64const(0.0);
+                    let pos = self.b.ins().fcmp(FloatCC::GreaterThan, f, zero);
+                    let max = self.b.ins().f64const(255.0);
+                    let c = self.b.ins().fmin(f, max);
+                    let c = self.b.ins().nearest(c);
+                    let c = self.b.ins().select(pos, c, zero);
+                    let y = self.b.ins().fcvt_to_uint_sat(types::I32, c);
+                    let y = self.b.ins().ireduce(types::I8, y);
+                    self.b.ins().store(raw(), y, addr, 0);
+                } else {
+                    // ToInt32 modulo 2^n.
+                    let y = self.num_int32(x);
+                    let y = if ty == types::I32 {
+                        y
+                    } else {
+                        self.b.ins().ireduce(ty, y)
+                    };
+                    self.b.ins().store(raw(), y, addr, 0);
+                }
+                self.b.ins().jump(cont, &[]);
+            }
+            self.b.switch_to_block(cont);
+        } else {
+            // The stored value: unboxed (a Number, no write barrier) or
+            // the accumulator in memory (the barrier check deoptimizes).
+            if !unboxed_acc {
+                self.materialize_acc();
+            }
+            let stored = if unboxed_acc {
+                None
+            } else {
+                Some(self.acc_addr())
+            };
+            let ob = self.value_object(&o, ra, d, stored);
+            let k = self.b.ins().uload8(types::I32, mem(), ob, o.l.kind as i32);
+            let arr = self
+                .b
+                .ins()
+                .icmp_imm_s(IntCC::Equal, k, i64::from(kind_tags::ARRAY));
+            self.guard(arr, d);
+            let ext = self
+                .b
+                .ins()
+                .uload8(types::I32, mem(), ob, o.l.extensible as i32);
+            let ext = self.b.ins().icmp_imm_s(IntCC::NotEqual, ext, 0);
+            let len =
+                self.b
+                    .ins()
+                    .load(types::I32, mem(), ob, (o.l.kind + o.l.array_length) as i32);
+            let len = self.b.ins().uextend(types::I64, len);
+            let below = self.b.ins().icmp(IntCC::UnsignedLessThan, i, len);
+            let ok = self.b.ins().band(ext, below);
+            self.guard(ok, d);
+            let e = self.dense_element(&o, ob, i, d);
+            if unboxed_acc {
+                let x = self.acc_num(pc);
+                let f = self.num_f64(x);
+                self.store_number(e, f);
+            } else {
+                let acc = self.acc_addr();
+                self.copy(e, acc);
+            }
+        }
+        self.opt_goto(pc, pc + 1);
+        true
     }
 
     fn opt_binary(&mut self, pc: usize, op: BinOp, lhs: u32, rhs: Rhs) -> bool {

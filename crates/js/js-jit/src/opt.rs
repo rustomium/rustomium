@@ -359,6 +359,8 @@ pub(crate) struct Plan {
     /// there may continue this frame in the VM before compiled code sees
     /// the exit, so generic instructions write back every unboxed register).
     pub(crate) covered: Vec<bool>,
+    /// Element accesses compiled for typed arrays (others: dense elements).
+    pub(crate) typed: Vec<bool>,
 }
 
 /// Whether `insn` overwrites the accumulator without reading it (`Some(true)`),
@@ -453,7 +455,7 @@ impl Plan {
 }
 
 /// Analyses `code`; `failed`: deopt reasons recorded so far.
-pub(crate) fn analyze(code: &Source, failed: &[u32]) -> Option<Plan> {
+pub(crate) fn analyze(code: &Source, failed: &[u32], inline: bool) -> Option<Plan> {
     let n = code.insns.len();
     let nr = code.num_regs as usize;
     if n == 0 || n > OPT_MAX_INSNS || code.num_regs > OPT_MAX_REGS {
@@ -613,6 +615,18 @@ pub(crate) fn analyze(code: &Source, failed: &[u32]) -> Option<Plan> {
         })
         .collect();
 
+    // Element accesses the interpreter saw on typed arrays (and only
+    // where compiled code reads objects in place).
+    let typed: Vec<bool> = (0..n)
+        .map(|pc| {
+            inline
+                && !failed_pc[pc]
+                && feedback
+                    .and_then(|f| f.get(pc))
+                    .is_some_and(|&b| b & JitInfo::SEEN_TYPED_ARRAY != 0)
+        })
+        .collect();
+
     // ------------------------------------------------ type inference
     let mut ty = vec![Ty::Bot; nr];
     for (r, t) in ty.iter_mut().enumerate() {
@@ -637,7 +651,7 @@ pub(crate) fn analyze(code: &Source, failed: &[u32]) -> Option<Plan> {
         while let Some(pc) = work.pop() {
             queued[pc] = false;
             let a = acc_in[pc];
-            let out = acc_out(code, &ty, pc, a, &spec, &failed_pc);
+            let out = acc_out(code, &ty, pc, a, &spec, &failed_pc, &typed);
             for &s in &succ[pc] {
                 let j = acc_in[s].join(out);
                 if j != acc_in[s] {
@@ -784,11 +798,20 @@ pub(crate) fn analyze(code: &Source, failed: &[u32]) -> Option<Plan> {
         reads: reads_unboxed,
         acc_live,
         covered: (0..n).map(|pc| !handler_succ[pc].is_empty()).collect(),
+        typed,
     })
 }
 
 /// The accumulator's type after instruction `pc` (given `a` before it).
-fn acc_out(code: &Source, ty: &[Ty], pc: usize, a: Ty, spec: &[bool], failed: &[bool]) -> Ty {
+fn acc_out(
+    code: &Source,
+    ty: &[Ty],
+    pc: usize,
+    a: Ty,
+    spec: &[bool],
+    failed: &[bool],
+    typed: &[bool],
+) -> Ty {
     let reg = |r: u32| ty.get(r as usize).copied().unwrap_or(Ty::Any);
     match code.insns[pc] {
         Insn::LdaUndefined | Insn::LdaNull | Insn::LdaHole => Ty::NonNum,
@@ -826,6 +849,8 @@ fn acc_out(code: &Source, ty: &[Ty], pc: usize, a: Ty, spec: &[bool], failed: &[
         }
         Insn::Unary(op) => unary_kind(op, a, spec[pc], failed[pc]).ty(),
         Insn::CreateObject | Insn::CreateArray | Insn::CreateClosure(_) => Ty::NonNum,
+        // Typed array elements are Numbers (BigInt arrays are not inline).
+        Insn::GetKeyed { .. } if typed[pc] && a.is_num() => Ty::F64,
         _ => Ty::Any,
     }
 }

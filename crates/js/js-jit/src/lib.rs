@@ -620,7 +620,8 @@ impl Inner {
         }
         let src = codegen::Source::new(code);
         let failed = slot.failed.borrow().clone();
-        let plan = opt::analyze(&src, &failed)?;
+        let inline = self.layout.as_deref().is_some_and(|o| o.ic.is_some());
+        let plan = opt::analyze(&src, &failed, inline)?;
         if !plan.useful() {
             return None;
         }
