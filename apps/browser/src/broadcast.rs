@@ -98,6 +98,19 @@ fn site_of(origin: &str) -> Option<String> {
     o.site().map(|s| s.to_string())
 }
 
+/// Whether a renderer may ask for a shared worker at `url` on behalf of
+/// `origin` (already checked against its site lock): the script must be of
+/// that origin, or a `data:` URL (HTML "SharedWorker(scriptURL)" allows
+/// those: the worker gets an opaque origin of its own and is matched by its
+/// constructor's origin, which is part of the broker's key; object URLs are
+/// data: URLs in this engine too). Such a worker can reach nothing of
+/// another site, so it is no reason to terminate the renderer.
+fn shared_worker_url_allowed(url: &str, origin: &str) -> bool {
+    rustomium_url::Url::parse(url).is_ok_and(|u| {
+        u.scheme().eq_ignore_ascii_case("data") || u.origin().ascii_serialization() == origin
+    })
+}
+
 impl Broker {
     fn send(&self, to: u64, event: BrokerEvent) {
         if let Some(p) = self.peers.get(&to) {
@@ -204,9 +217,7 @@ impl Broker {
                 link,
             } => {
                 Self::check_origin(&real, &origin)?;
-                let same_origin = rustomium_url::Url::parse(&url)
-                    .is_ok_and(|u| u.origin().ascii_serialization() == origin);
-                if !same_origin {
+                if !shared_worker_url_allowed(&url, &origin) {
                     return Err(format!("shared worker script {url} is not of {origin}"));
                 }
                 if !matches!(credentials.as_str(), "omit" | "same-origin" | "include") {
@@ -782,6 +793,62 @@ mod tests {
         assert_eq!(take(&c), vec![BrokerEvent::SharedHost { link: 7 }]);
     }
 
+    /// `new SharedWorker('data:...')` is allowed (www.amd.com runs one):
+    /// asking the broker for it must not terminate the renderer, and it is
+    /// shared by clients of the same constructor origin only.
+    #[test]
+    fn data_url_shared_workers_are_allowed() {
+        let mut b = Broker::default();
+        let (h, c, o) = (Inbox::default(), Inbox::default(), Inbox::default());
+        let lock = site("https://a.test");
+        let data = "data:application/javascript;base64,b25jb25uZWN0PWU9Pnt9";
+        let connect = |origin: &str, url: &str, link| BrokerRequest::SharedConnect {
+            origin: origin.into(),
+            url: url.into(),
+            name: "".into(),
+            module: false,
+            credentials: "same-origin".into(),
+            link,
+        };
+        b.handle(
+            1,
+            Some(&lock),
+            sink(&h),
+            connect("https://www.a.test", data, 1),
+        )
+        .unwrap();
+        assert_eq!(take(&h), vec![BrokerEvent::SharedHost { link: 1 }]);
+        b.handle(
+            2,
+            Some(&lock),
+            sink(&c),
+            connect("https://www.a.test", data, 1),
+        )
+        .unwrap();
+        assert_eq!(take(&c), vec![BrokerEvent::SharedConnected { link: 1 }]);
+        assert!(matches!(
+            take(&h).as_slice(),
+            [BrokerEvent::SharedConnect { url, .. }] if url == data
+        ));
+        // Another origin of the site gets a worker of its own.
+        b.handle(3, Some(&lock), sink(&o), connect("https://a.test", data, 1))
+            .unwrap();
+        assert_eq!(take(&o), vec![BrokerEvent::SharedHost { link: 1 }]);
+        // Other schemes are still refused.
+        for url in [
+            "about:blank",
+            "https://b.test/w.js",
+            "javascript:1",
+            "not a url",
+        ] {
+            assert!(
+                b.handle(3, Some(&lock), sink(&o), connect("https://a.test", url, 2))
+                    .is_err(),
+                "{url}"
+            );
+        }
+    }
+
     #[test]
     fn closing_a_link_reaches_the_other_end() {
         let mut b = Broker::default();
@@ -935,6 +1002,51 @@ onconnect = (e) => {
         assert!(ta.contains("A got ping"), "tab a: {ta}");
         assert!(ta.contains("n=1"), "tab a: {ta}");
         assert!(done_title(&tb), "tab b: {tb}");
+    }
+
+    /// A page that connects to a data: shared worker (as www.amd.com does)
+    /// and shows what it answers in its title.
+    const PAGE_DATA: &str = "<!doctype html><title>d</title><script>
+const keep = setInterval(() => {}, 20);
+const src = 'let n = 0; onconnect = (e) => { n++; e.ports[0].postMessage(\"n=\" + n + \" \" + self.origin); };';
+const w = new SharedWorker('data:text/javascript,' + encodeURIComponent(src));
+w.port.onmessage = (e) => { document.title = String(e.data); };
+</script>";
+
+    /// Two tabs of one site connect to the same data: shared worker: the
+    /// broker lets them (it used to terminate the renderer, an "Aw, snap!"
+    /// on www.amd.com), the second tab reaches the worker hosted by the
+    /// first, and the worker runs with an opaque origin.
+    #[test]
+    fn data_url_shared_worker_across_renderers() {
+        use crate::tab::{NavAction, Tab};
+        use rustomium_renderer::{RendererOptions, Viewport};
+        let origin = serve(vec![("/d.html", "text/html", PAGE_DATA)]);
+        let net = rustomium_net::NetClient::launch_in_process(rustomium_net::NetConfig::default())
+            .unwrap();
+        let options = RendererOptions {
+            system_fonts: false,
+            ..RendererOptions::default()
+        };
+        let mut a = Tab::new(9011, net.clone(), None, options, Viewport::default());
+        let mut b = Tab::new(9012, net, None, options, Viewport::default());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        a.navigate(&format!("{origin}/d.html"), NavAction::Push, 0.0);
+        while !a.title.starts_with("n=") && std::time::Instant::now() < deadline {
+            a.poll();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        b.navigate(&format!("{origin}/d.html"), NavAction::Push, 0.0);
+        while !b.title.starts_with("n=") && std::time::Instant::now() < deadline {
+            a.poll();
+            b.poll();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let (ta, tb) = (a.title.clone(), b.title.clone());
+        a.close();
+        b.close();
+        assert_eq!(ta, "n=1 null");
+        assert_eq!(tb, "n=2 null");
     }
 
     fn done_title(t: &str) -> bool {
