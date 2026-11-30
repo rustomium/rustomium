@@ -5,6 +5,16 @@ libraries have their own changelogs and versions.
 
 ## [Unreleased]
 
+### Added
+
+- Asymmetric Web Crypto: RSASSA-PKCS1-v1_5, RSA-PSS and RSA-OAEP, ECDSA and
+  ECDH on P-256, P-384 and P-521, Ed25519 and X25519 in `crypto.subtle`
+  (key generation, raw/SPKI/PKCS #8/JWK import and export, signatures,
+  encryption, key wrapping and key agreement), on pure-Rust RustCrypto and
+  dalek crates. `CryptoKey`s can be structured-cloned: posted to frames and
+  workers and stored in IndexedDB, non-extractable ones included. WPT
+  WebCryptoAPI passes 26177 of 26179 subtests (was 16179 of 25862).
+
 ### Changed
 
 - Faster restyles: the style sharing cache and the interned match lists
