@@ -136,6 +136,7 @@ time = { version = "0.3.55", default-features = false, features = ["std"] }
 # Web platform APIs (bindings, text): Web Crypto reuses ring (already used by rustls) plus
 # RustCrypto `aes` for AES-CBC/CTR/GCM/KW; WOFF/WOFF2 web fonts are decoded with `wuff` (MIT, no unsafe).
 aes = "0.9.4"
+ghash = { version = "0.6.0", default-features = false }
 ring = { version = "0.17.14", default-features = false, features = ["alloc"] }
 # Asymmetric Web Crypto (RSA, ECDSA/ECDH, Ed25519/X25519): pure-Rust RustCrypto and dalek crates
 # (most already in the tree through dimpl). `ring` lacks RSA key generation and OAEP, P-521,

@@ -33,6 +33,7 @@ rustomium-webrtc.workspace = true
 # global of window and worker realms).
 oxide-js = { workspace = true, features = ["wasm"] }
 aes.workspace = true
+ghash.workspace = true
 # CompressionStream / DecompressionStream (pure-Rust backend).
 flate2.workspace = true
 ring.workspace = true

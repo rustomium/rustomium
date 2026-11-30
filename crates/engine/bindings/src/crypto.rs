@@ -6,9 +6,12 @@
 //! ([`CRYPTO_PRELUDE`]); it calls the byte-level operations here through a
 //! small object of native functions. Primitives come from `ring` (already
 //! used by rustls: SHA, HMAC, PBKDF2, HKDF and the OS CSPRNG) and the
-//! RustCrypto `aes` block cipher, on which the CBC, CTR and GCM modes are
-//! built here (`ring`'s AES-GCM lacks 192-bit keys, other IV lengths and
-//! short tags, which Web Crypto requires); GHASH is branch-free. The
+//! RustCrypto `aes` block cipher, on which the CBC, CTR, GCM and KW modes
+//! are built here: `ring`'s and RustCrypto's AES-GCM lack 192-bit keys
+//! (ring), IVs of any length and 32/64-bit tags, and no vetted CTR mode
+//! wraps a counter of any bit length, all of which Web Crypto requires.
+//! GHASH is the RustCrypto `ghash` crate (constant time, carry-less
+//! multiplication instructions when available). The
 //! asymmetric algorithms are in [`asym`] (RustCrypto `rsa`, `p256`/`p384`/
 //! `p521`, `ed25519-dalek`, `x25519-dalek`).
 //!
@@ -230,6 +233,11 @@ impl Aes {
     }
 }
 
+/// `1` if `a < b`, else `0`, without branches.
+fn ct_lt(a: u8, b: u8) -> u8 {
+    (u16::from(a).wrapping_sub(u16::from(b)) >> 15) as u8
+}
+
 fn iv16(iv: &[u8]) -> CResult<[u8; 16]> {
     iv.try_into()
         .map_err(|_| CryptoError::Operation("the IV (counter) must be 16 bytes"))
@@ -271,17 +279,19 @@ pub fn aes_cbc(encrypt: bool, key: &[u8], iv: &[u8], data: &[u8]) -> CResult<Vec
             out.extend_from_slice(&block);
             prev = saved;
         }
-        let pad = usize::from(*out.last().unwrap_or(&0));
-        if pad == 0
-            || pad > 16
-            || pad > out.len()
-            || !out[out.len() - pad..]
-                .iter()
-                .all(|&b| usize::from(b) == pad)
-        {
+        // PKCS #7 padding, checked in constant time (the bytes examined
+        // and the work done do not depend on the padding value).
+        let n = out.len();
+        let pad = out[n - 1];
+        let mut bad = ct_lt(pad, 1) | ct_lt(16, pad);
+        for i in 0..16u8 {
+            let in_pad = 0u8.wrapping_sub(ct_lt(i, pad));
+            bad |= (out[n - 1 - usize::from(i)] ^ pad) & in_pad;
+        }
+        if bad != 0 {
             return Err(CryptoError::Operation("bad padding"));
         }
-        out.truncate(out.len() - pad);
+        out.truncate(n - usize::from(pad));
         Ok(out)
     }
 }
@@ -315,33 +325,17 @@ pub fn aes_ctr(key: &[u8], counter: &[u8], length: u32, data: &[u8]) -> CResult<
     Ok(out)
 }
 
-/// Multiplication in GF(2^128) with the GCM bit order (NIST SP 800-38D
-/// §6.3), branch-free in the operands.
-fn gf_mul(x: u128, y: u128) -> u128 {
-    const R: u128 = 0xe1 << 120;
-    let mut z = 0u128;
-    let mut v = y;
-    for i in 0..128 {
-        let bit = (x >> (127 - i)) & 1;
-        z ^= v & 0u128.wrapping_sub(bit);
-        let lsb = v & 1;
-        v = (v >> 1) ^ (R & 0u128.wrapping_sub(lsb));
-    }
-    z
-}
-
-/// GHASH over `aad` and `ct` (each zero-padded) and their bit lengths.
-fn ghash(h: u128, aad: &[u8], ct: &[u8]) -> u128 {
-    let mut y = 0u128;
-    for data in [aad, ct] {
-        for chunk in data.chunks(16) {
-            let mut b = [0u8; 16];
-            b[..chunk.len()].copy_from_slice(chunk);
-            y = gf_mul(y ^ u128::from_be_bytes(b), h);
-        }
-    }
+/// GHASH (NIST SP 800-38D §6.4) over `aad` and `ct`, each zero-padded to
+/// whole blocks, and their bit lengths.
+fn ghash(h: &[u8; 16], aad: &[u8], ct: &[u8]) -> u128 {
+    use ghash::universal_hash::UniversalHash;
+    let mut g = ghash::GHash::new(&ghash::Key::from(*h));
+    g.update_padded(aad);
+    g.update_padded(ct);
     let lens = ((aad.len() as u128 * 8) << 64) | (ct.len() as u128 * 8);
-    gf_mul(y ^ lens, h)
+    g.update(&[ghash::Block::from(lens.to_be_bytes())]);
+    let tag: [u8; 16] = g.finalize().into();
+    u128::from_be_bytes(tag)
 }
 
 /// AES-GCM (NIST SP 800-38D) for every key size, IV length and tag length
@@ -362,16 +356,15 @@ pub fn aes_gcm(
         return Err(CryptoError::Operation("the AES-GCM IV must not be empty"));
     }
     let cipher = Aes::new(key)?;
-    let mut hb = [0u8; 16];
-    cipher.encrypt(&mut hb);
-    let h = u128::from_be_bytes(hb);
+    let mut h = [0u8; 16];
+    cipher.encrypt(&mut h);
     let j0 = if iv.len() == 12 {
         let mut b = [0u8; 16];
         b[..12].copy_from_slice(iv);
         b[15] = 1;
         u128::from_be_bytes(b)
     } else {
-        ghash(h, &[], iv)
+        ghash(&h, &[], iv)
     };
     let ctr = |input: &[u8]| -> Vec<u8> {
         let mut out = Vec::with_capacity(input.len());
@@ -387,7 +380,7 @@ pub fn aes_gcm(
     let tag = |ct: &[u8]| -> [u8; 16] {
         let mut ek = j0.to_be_bytes();
         cipher.encrypt(&mut ek);
-        (u128::from_be_bytes(ek) ^ ghash(h, aad, ct)).to_be_bytes()
+        (u128::from_be_bytes(ek) ^ ghash(&h, aad, ct)).to_be_bytes()
     };
     if encrypt {
         let mut out = ctr(data);
@@ -1138,6 +1131,89 @@ mod tests {
         );
         assert!(aes_gcm(true, &key, &[], &pt, &aad, 128).is_err());
         assert!(aes_gcm(false, &key, &iv, &[1, 2], &aad, 128).is_err());
+    }
+
+    #[test]
+    fn aes_cbc_rejects_bad_padding() {
+        let key = [7u8; 16];
+        let iv = [9u8; 16];
+        // Encrypts one raw block (no padding added) so the decrypted last
+        // block is `last`.
+        let raw = |last: [u8; 16]| {
+            let mut b = last;
+            for (x, v) in b.iter_mut().zip(iv) {
+                *x ^= v;
+            }
+            Aes::new(&key).expect("key").encrypt(&mut b);
+            b
+        };
+        let ok = |last: [u8; 16]| aes_cbc(false, &key, &iv, &raw(last));
+        assert_eq!(ok([16; 16]), Ok(Vec::new()));
+        let mut one = [0u8; 16];
+        one[15] = 1;
+        assert_eq!(ok(one).map(|v| v.len()), Ok(15));
+        let mut three = [5u8; 16];
+        three[13..].copy_from_slice(&[3, 3, 3]);
+        assert_eq!(ok(three).map(|v| v.len()), Ok(13));
+        for bad in [[0u8; 16], [17u8; 16]] {
+            assert_eq!(ok(bad), Err(CryptoError::Operation("bad padding")));
+        }
+        let mut uneven = [3u8; 16];
+        uneven[14] = 2;
+        assert_eq!(ok(uneven), Err(CryptoError::Operation("bad padding")));
+        let mut sixteen = [16u8; 16];
+        sixteen[0] = 15;
+        assert_eq!(ok(sixteen), Err(CryptoError::Operation("bad padding")));
+        assert!(aes_cbc(false, &key, &iv, &[]).is_err());
+    }
+
+    #[test]
+    fn aes_ctr_wraps_only_the_counter_bits() {
+        let key = hex("2b7e151628aed2a6abf7158809cf4f3c");
+        let ctr = hex("000102030405060708090a0b0c0d0eff");
+        let mut wrapped = ctr.clone();
+        wrapped[15] = 0;
+        let block = |c: &[u8]| aes_ctr(&key, c, 128, &[0; 16]).expect("ctr");
+        let mut expected = block(&ctr);
+        expected.extend(block(&wrapped));
+        // An 8-bit counter: 0xff + 1 wraps to 0x00 without carrying.
+        assert_eq!(aes_ctr(&key, &ctr, 8, &[0; 32]), Ok(expected));
+        // A 128-bit counter carries into the next byte.
+        let mut carried = ctr.clone();
+        carried[15] = 0;
+        carried[14] = 0x0f;
+        assert_eq!(
+            aes_ctr(&key, &ctr, 128, &[0; 32]).expect("ctr")[16..],
+            block(&carried)[..]
+        );
+        // 2^8 blocks fit an 8-bit counter, one more does not.
+        assert!(aes_ctr(&key, &ctr, 8, &[0; 256 * 16]).is_ok());
+        assert!(aes_ctr(&key, &ctr, 8, &[0; 256 * 16 + 1]).is_err());
+        assert!(aes_ctr(&key, &ctr, 129, &[0; 16]).is_err());
+        assert!(aes_ctr(&key, &ctr[..15], 64, &[0; 16]).is_err());
+    }
+
+    #[test]
+    fn aes_gcm_matches_gcm_spec_zero_vectors() {
+        // McGrew & Viega test cases 1 and 2 (all-zero key and IV).
+        let key = [0u8; 16];
+        let iv = [0u8; 12];
+        assert_eq!(
+            aes_gcm(true, &key, &iv, &[], &[], 128),
+            Ok(hex("58e2fccefa7e3061367f1d57a4e7455a"))
+        );
+        assert_eq!(
+            aes_gcm(true, &key, &iv, &[0; 16], &[], 128),
+            Ok(hex(
+                "0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf"
+            ))
+        );
+        // A 32-bit tag is the first four bytes of the full one.
+        assert_eq!(
+            aes_gcm(true, &key, &iv, &[0; 16], &[], 32),
+            Ok(hex("0388dace60b6a392f328c2b971b2fe78ab6e47d4"))
+        );
+        assert!(aes_gcm(true, &key, &iv, &[], &[], 48).is_err());
     }
 
     #[test]

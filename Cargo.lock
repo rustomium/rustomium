@@ -4729,6 +4729,7 @@ dependencies = [
  "ed25519-dalek",
  "flate2",
  "getrandom 0.4.3",
+ "ghash",
  "oxide-js",
  "p256",
  "p384",
