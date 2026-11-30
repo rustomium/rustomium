@@ -151,12 +151,11 @@ impl Tx<'_, '_> {
         let b2 = self.b.ins().band(c3, c4);
         let c = self.b.ins().band(a, b2);
         self.guard(c, slow);
-        // `this`: never reference-counted; objects as passed; `undefined`
-        // and `null` as passed (strict) or as the global `this` (sloppy).
+        // `this`: any value as passed (strict; raw values copy bitwise);
+        // objects as passed and `undefined` / `null` as the global `this`
+        // (sloppy).
         let ta = self.reg_addr(this);
         let t = self.tag(ta);
-        let rc = self.is_rc(t);
-        let not_rc = self.b.ins().icmp_imm_s(IntCC::Equal, rc, 0);
         let mode = self.load64(site, rt::SITE_THIS_MODE as usize);
         let strict = self.b.ins().icmp_imm_s(IntCC::NotEqual, mode, 0);
         let is_obj = self
@@ -169,7 +168,6 @@ impl Tx<'_, '_> {
                 .icmp_imm_s(IntCC::UnsignedLessThanOrEqual, t, i64::from(L::TAG_NULL));
         let sloppy_ok = self.b.ins().bor(is_obj, nullish);
         let ok = self.b.ins().bor(strict, sloppy_ok);
-        let ok = self.b.ins().band(ok, not_rc);
         self.guard(ok, slow);
         let not_strict = self.b.ins().icmp_imm_s(IntCC::Equal, mode, 0);
         let use_global = self.b.ins().band(not_strict, nullish);
@@ -251,7 +249,7 @@ impl Tx<'_, '_> {
                 .b
                 .ins()
                 .iadd_imm_s(args_at, i64::from(i) * L::SIZE as i64);
-            self.copy_raw(dst, src);
+            self.copy(dst, src);
         }
         let regs_at = self
             .b
@@ -327,29 +325,13 @@ impl Tx<'_, '_> {
             .ins()
             .icmp_imm_s(IntCC::UnsignedGreaterThan, count, 1);
         self.guard(c, finish);
+        // The callee's arguments and registers are raw values: popping
+        // them is setting the stack's length.
         let base = self.load64(top, f.frame_base);
         let sptr = self
             .b
             .ins()
             .load(PTR, mem(), vm, (sv + o.vec_ptr as usize) as i32);
-        let slen2 = self.load64(vm, sv + o.vec_len as usize);
-        let bb = self.b.ins().imul_imm_s(base, L::SIZE as i64);
-        let from = self.b.ins().iadd(sptr, bb);
-        let eb = self.b.ins().imul_imm_s(slen2, L::SIZE as i64);
-        let end = self.b.ins().iadd(sptr, eb);
-        let head = self.b.create_block();
-        let p = self.b.append_block_param(head, PTR);
-        let body = self.b.create_block();
-        let dropped = self.b.create_block();
-        self.b.ins().jump(head, &[BlockArg::Value(from)]);
-        self.b.switch_to_block(head);
-        let more = self.b.ins().icmp(IntCC::UnsignedLessThan, p, end);
-        self.b.ins().brif(more, body, &[], dropped, &[]);
-        self.b.switch_to_block(body);
-        self.release(p);
-        let p2 = self.b.ins().iadd_imm_s(p, L::SIZE as i64);
-        self.b.ins().jump(head, &[BlockArg::Value(p2)]);
-        self.b.switch_to_block(dropped);
         self.b
             .ins()
             .store(mem(), base, vm, (sv + o.vec_len as usize) as i32);
@@ -385,27 +367,5 @@ impl Tx<'_, '_> {
             .call(self.sig_finish, addr, &[ctx, site, depth, r])
             .expect("finish returns a value");
         self.resume(pc, r2);
-    }
-
-    /// `ptr::write(dst, (*src).clone())` for `dst` in the value stack's
-    /// spare capacity.
-    fn copy_raw(&mut self, dst: V, src: V) {
-        let t = self.tag(src);
-        let rc = self.is_rc(t);
-        let slow = self.cold_block();
-        let fast = self.b.create_block();
-        let cont = self.b.create_block();
-        self.b.ins().brif(rc, slow, &[], fast, &[]);
-        self.b.switch_to_block(fast);
-        let w0 = self.b.ins().load(types::I64, mem(), src, 0);
-        let w1 = self.b.ins().load(types::I64, mem(), src, 8);
-        self.b.ins().store(mem(), w0, dst, 0);
-        self.b.ins().store(mem(), w1, dst, 8);
-        self.b.ins().jump(cont, &[]);
-        self.b.switch_to_block(slow);
-        let (sig, addr) = (self.sig_assign, self.helpers.clone_raw);
-        self.call(sig, addr, &[dst, src]);
-        self.b.ins().jump(cont, &[]);
-        self.b.switch_to_block(cont);
     }
 }

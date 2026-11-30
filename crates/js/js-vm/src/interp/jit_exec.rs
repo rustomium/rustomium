@@ -5,7 +5,7 @@
 //! semantics (and the same inline-cache fast paths) as the interpreter
 //! loop.
 
-use oxide_js_bytecode::code::{BinOp, InlineCache, Insn};
+use oxide_js_bytecode::code::{BinOp, InlineCache, Insn, JitInfo};
 
 use super::{Flow, Outcome, number_binary};
 use crate::ic;
@@ -13,7 +13,7 @@ use oxide_js_bytecode::code::CodeKind;
 
 use crate::jit::{ENTER_BASE, EXIT_FRAMES, EXIT_THROW, JitCallOp, RETURN_BIT};
 use crate::object::ObjectKind;
-use crate::value::Value;
+use crate::value::{RawValue, Value};
 use crate::vm::{JsResult, Vm};
 
 /// Native stack (bytes above the VM's base) that direct calls between
@@ -65,48 +65,48 @@ impl Vm {
 
     fn jit_exec_insn(&mut self, fi: usize, rb: usize, insn: Insn) -> JsResult<Flow> {
         match insn {
-            Insn::LdaUndefined => self.acc = Value::Undefined,
-            Insn::LdaNull => self.acc = Value::Null,
-            Insn::LdaTrue => self.acc = Value::Bool(true),
-            Insn::LdaFalse => self.acc = Value::Bool(false),
-            Insn::LdaHole => self.acc = Value::Empty,
-            Insn::LdaInt(i) => self.acc = Value::Number(f64::from(i)),
+            Insn::LdaUndefined => self.acc = RawValue::Undefined,
+            Insn::LdaNull => self.acc = RawValue::Null,
+            Insn::LdaTrue => self.acc = RawValue::Bool(true),
+            Insn::LdaFalse => self.acc = RawValue::Bool(false),
+            Insn::LdaHole => self.acc = RawValue::Empty,
+            Insn::LdaInt(i) => self.acc = RawValue::Number(f64::from(i)),
             Insn::LdaConst(i) => {
                 let v = self.load_const(fi, i);
-                self.acc = v;
+                self.set_acc(&v);
             }
-            Insn::Ldar(r) => self.acc = self.stack[rb + r as usize].clone(),
-            Insn::Star(r) => self.stack[rb + r as usize] = self.acc.clone(),
+            Insn::Ldar(r) => self.acc = self.stack[rb + r as usize],
+            Insn::Star(r) => self.stack[rb + r as usize] = self.acc,
             Insn::Mov { src, dst } => {
-                let v = self.stack[rb + src as usize].clone();
+                let v = self.stack[rb + src as usize];
                 self.stack[rb + dst as usize] = v;
             }
             Insn::LdaArg(i) => {
                 let f = &self.frames[fi];
                 self.acc = if i < f.argc {
-                    self.stack[f.base + i as usize].clone()
+                    self.stack[f.base + i as usize]
                 } else {
-                    Value::Undefined
+                    RawValue::Undefined
                 };
             }
-            Insn::LdaThisArg => self.acc = self.frames[fi].this.clone(),
+            Insn::LdaThisArg => self.acc = self.frames[fi].this,
             Insn::LdaEnv { depth, slot } => {
                 let e = self.env_at(fi, depth);
-                self.acc = self.env_slot_get(e, slot);
+                self.set_acc(&self.env_slot_get(e, slot));
             }
             Insn::StaEnv { depth, slot } => {
                 let e = self.env_at(fi, depth);
-                let v = self.acc.clone();
+                let v = self.acc_val();
                 self.env_slot_set(e, slot, v);
             }
             Insn::Jump(t) => self.frames[fi].pc = t as usize,
             Insn::JumpIfTrue(t) => {
-                if self.truthy(&self.acc) {
+                if self.truthy_raw(&self.acc) {
                     self.frames[fi].pc = t as usize;
                 }
             }
             Insn::JumpIfFalse(t) => {
-                if !self.truthy(&self.acc) {
+                if !self.truthy_raw(&self.acc) {
                     self.frames[fi].pc = t as usize;
                 }
             }
@@ -131,33 +131,36 @@ impl Vm {
                 }
             }
             Insn::JumpIfIntEq { reg, value, target } => {
-                if matches!(self.stack[rb + reg as usize], Value::Number(n) if n == f64::from(value))
+                if matches!(self.stack[rb + reg as usize], RawValue::Number(n) if n == f64::from(value))
                 {
                     self.frames[fi].pc = target as usize;
                 }
             }
             Insn::Binary { op, lhs } => {
-                let l = self.stack[rb + lhs as usize].clone();
-                let r = self.acc.clone();
+                let l = self.prims.val(&self.stack[rb + lhs as usize]);
+                let r = self.acc_val();
                 self.note_operands(fi, &l, &r);
-                self.acc = self.jit_binary(op, &l, &r)?;
+                let v = self.jit_binary(op, &l, &r)?;
+                self.set_acc(&v);
             }
             Insn::BinaryReg { op, lhs, rhs } => {
-                let l = self.stack[rb + lhs as usize].clone();
-                let r = self.stack[rb + rhs as usize].clone();
+                let l = self.prims.val(&self.stack[rb + lhs as usize]);
+                let r = self.prims.val(&self.stack[rb + rhs as usize]);
                 self.note_operands(fi, &l, &r);
-                self.acc = self.jit_binary(op, &l, &r)?;
+                let v = self.jit_binary(op, &l, &r)?;
+                self.set_acc(&v);
             }
             Insn::BinaryInt { op, lhs, imm } => {
-                let l = self.stack[rb + lhs as usize].clone();
+                let l = self.prims.val(&self.stack[rb + lhs as usize]);
                 self.note_operands(fi, &l, &Value::Number(0.0));
-                self.acc = self.jit_binary(op, &l, &Value::Number(f64::from(imm)))?;
+                let v = self.jit_binary(op, &l, &Value::Number(f64::from(imm)))?;
+                self.set_acc(&v);
             }
             Insn::Unary(op) => {
-                let v = self.acc.clone();
+                let v = self.acc_val();
                 self.note_operands(fi, &v, &Value::Number(0.0));
                 let r = self.unary_op(op, &v)?;
-                self.acc = r;
+                self.set_acc(&r);
             }
             Insn::GetNamed { obj, name, ic } => {
                 let code = self.frames[fi].code.clone();
@@ -178,12 +181,12 @@ impl Vm {
             // Object literals (no detour through `step`).
             Insn::CreateObject => {
                 let o = self.new_object();
-                self.acc = Value::Object(o);
+                self.acc = RawValue::Object(o);
             }
             Insn::DefineNamed { obj, ic, .. } => {
-                if let Value::Object(o) = self.stack[rb + obj as usize] {
+                if let RawValue::Object(o) = self.stack[rb + obj as usize] {
                     let code = self.frames[fi].code.clone();
-                    let v = self.acc.clone();
+                    let v = self.acc_val();
                     if self.ic_define(&code.ics[ic as usize], o, &v) {
                         return Ok(Flow::Next);
                     }
@@ -262,7 +265,7 @@ impl Vm {
     /// primitive `this`, the frame or native stack limits.
     #[inline]
     fn jit_push_compiled(&mut self, rb: usize, op: &JitCallOp) -> Option<i64> {
-        let Value::Object(o) = self.stack[rb + op.callee as usize] else {
+        let RawValue::Object(o) = self.stack[rb + op.callee as usize] else {
             return None;
         };
         let ObjectKind::Function(fd) = &self.obj(o).kind else {
@@ -290,10 +293,10 @@ impl Vm {
         }
         // OrdinaryCallBindThis without conversions.
         let this = match &self.stack[rb + op.this as usize] {
-            t if code.kind == CodeKind::Arrow || code.strict => t.clone(),
-            Value::Object(t) => Value::Object(*t),
-            Value::Undefined | Value::Null => {
-                Value::Object(self.realms[fd.realm as usize].global_this)
+            t if code.kind == CodeKind::Arrow || code.strict => *t,
+            RawValue::Object(t) => RawValue::Object(*t),
+            RawValue::Undefined | RawValue::Null => {
+                RawValue::Object(self.realms[fd.realm as usize].global_this)
             }
             _ => return None,
         };
@@ -311,7 +314,13 @@ impl Vm {
     /// Pushes the frame of a call of bytecode function `o` (the value of
     /// `op.callee`) with the bound `this`, as a call does.
     #[inline]
-    fn jit_push_frame(&mut self, rb: usize, op: &JitCallOp, o: crate::value::ObjRef, this: Value) {
+    fn jit_push_frame(
+        &mut self,
+        rb: usize,
+        op: &JitCallOp,
+        o: crate::value::ObjRef,
+        this: RawValue,
+    ) {
         let ObjectKind::Function(fd) = &self.obj(o).kind else {
             return;
         };
@@ -324,7 +333,7 @@ impl Vm {
         self.stack.reserve(argc + num_regs);
         self.stack.extend_from_within(start..start + argc);
         let regs = base + argc;
-        self.stack.resize(regs + num_regs, Value::Undefined);
+        self.stack.resize(regs + num_regs, RawValue::Undefined);
         self.realm = realm;
         self.frames.push(super::ActiveFrame {
             code,
@@ -335,7 +344,7 @@ impl Vm {
             env,
             env_depth: 0,
             this,
-            new_target: Value::Undefined,
+            new_target: RawValue::Undefined,
             func: Some(o),
             realm,
             construct: false,
@@ -405,8 +414,7 @@ impl Vm {
     pub fn jit_push_inlined(&mut self, op: &JitCallOp, aliases: &[u32]) -> i64 {
         let fi = self.frames.len() - 1;
         let rb = self.frames[fi].regs;
-        let callee = self.stack[rb + op.callee as usize].clone();
-        let Value::Object(o) = callee else {
+        let RawValue::Object(o) = self.stack[rb + op.callee as usize] else {
             let e = self.type_error("internal error: inlined callee is not a function");
             return self.jit_throw(e);
         };
@@ -415,24 +423,24 @@ impl Vm {
             return self.jit_throw(e);
         };
         let this = match &self.stack[rb + op.this as usize] {
-            t if fd.code.kind == CodeKind::Arrow || fd.code.strict => t.clone(),
-            Value::Object(t) => Value::Object(*t),
-            Value::Undefined | Value::Null => {
-                Value::Object(self.realms[fd.realm as usize].global_this)
+            t if fd.code.kind == CodeKind::Arrow || fd.code.strict => *t,
+            RawValue::Object(t) => RawValue::Object(*t),
+            RawValue::Undefined | RawValue::Null => {
+                RawValue::Object(self.realms[fd.realm as usize].global_this)
             }
-            t => t.clone(),
+            t => *t,
         };
         self.frames[fi].pc = op.pc as usize + 1;
         self.jit_push_frame(rb, op, o, this);
         let top = &self.frames[self.frames.len() - 1];
         let (regs, base, argc) = (top.regs, top.base, top.argc);
-        let this = top.this.clone();
+        let this = top.this;
         for p in aliases.as_chunks::<2>().0 {
             let v = match p[1] {
-                0 => this.clone(),
-                1 => Value::Object(o),
-                i if i - 2 < argc => self.stack[base + (i - 2) as usize].clone(),
-                _ => Value::Undefined,
+                0 => this,
+                1 => RawValue::Object(o),
+                i if i - 2 < argc => self.stack[base + (i - 2) as usize],
+                _ => RawValue::Undefined,
             };
             self.stack[regs + p[0] as usize] = v;
         }
@@ -443,16 +451,16 @@ impl Vm {
     /// code with [`RETURN_BIT`]): pops the callee's frame (the top one) and
     /// leaves the result in the accumulator.
     pub fn jit_pop_return(&mut self) {
-        let v = std::mem::take(&mut self.acc);
+        let v = self.acc_val();
         let Some(f) = self.frames.pop() else {
             return;
         };
         self.stack.truncate(f.base);
-        self.acc = if f.construct && !v.is_object() {
-            f.this
+        if f.construct && !v.is_object() {
+            self.acc = f.this;
         } else {
-            v
-        };
+            self.set_acc(&v);
+        }
         if let Some(caller) = self.frames.last() {
             self.realm = caller.realm;
         }
@@ -535,7 +543,7 @@ impl Vm {
         let next = caller.pc as i64;
         match r {
             Ok(Outcome::Return(v)) => {
-                self.acc = v;
+                self.set_acc(&v);
                 next
             }
             Ok(_) => {
@@ -665,15 +673,24 @@ impl Vm {
             ),
             _ => return false,
         };
-        super::note_non_number(&f.code, pc as usize, l, r);
-        let complex = |v: &Value| matches!(v, Value::Object(_) | Value::Symbol(_) | Value::Empty);
+        if !matches!(l, RawValue::Number(_)) || !matches!(r, RawValue::Number(_)) {
+            f.code
+                .jit
+                .note(pc as usize, JitInfo::SEEN | JitInfo::SEEN_NON_NUMBER);
+        }
+        let complex = |v: &RawValue| {
+            matches!(
+                v,
+                RawValue::Object(_) | RawValue::Symbol(_) | RawValue::Empty
+            )
+        };
         if complex(l) || complex(r) || matches!(op, BinOp::In | BinOp::InstanceOf) {
             return false;
         }
-        let (l, r) = (l.clone(), r.clone());
+        let (l, r) = (self.prims.val(l), self.prims.val(r));
         match self.binary_op(op, &l, &r) {
             Ok(v) => {
-                self.acc = v;
+                self.set_acc(&v);
                 true
             }
             Err(_) => false,
@@ -686,7 +703,7 @@ impl Vm {
     pub fn jit_prim_hit(&mut self, site: &InlineCache, recv: &Value) -> bool {
         match self.ic_prim_load(site, recv) {
             Some(v) => {
-                self.acc = v;
+                self.set_acc(&v);
                 true
             }
             None => false,
@@ -701,7 +718,7 @@ impl Vm {
         };
         match self.ic_global_load(site, f.realm) {
             Some(v) => {
-                self.acc = v;
+                self.set_acc(&v);
                 true
             }
             None => false,
@@ -715,7 +732,7 @@ impl Vm {
             return false;
         };
         let realm = f.realm;
-        let v = self.acc.clone();
+        let v = self.acc_val();
         self.ic_global_store(site, realm, &v)
     }
 
@@ -723,19 +740,21 @@ impl Vm {
     pub fn jit_lda_env(&mut self, depth: u32, slot: u32) {
         let fi = self.frames.len() - 1;
         let e = self.env_at(fi, depth);
-        self.acc = self.env_slot_get(e, slot);
+        self.set_acc(&self.env_slot_get(e, slot));
     }
 
     /// `StaEnv { depth, slot }` of the top frame (cannot throw).
     pub fn jit_sta_env(&mut self, depth: u32, slot: u32) {
         let fi = self.frames.len() - 1;
         let e = self.env_at(fi, depth);
-        let v = self.acc.clone();
+        let v = self.acc_val();
         self.env_slot_set(e, slot, v);
     }
 
     fn jit_get_keyed_in(&mut self, rb: usize, obj: u32) -> JsResult<Flow> {
-        if let (Value::Object(o), Value::Number(n)) = (&self.stack[rb + obj as usize], &self.acc) {
+        if let (RawValue::Object(o), RawValue::Number(n)) =
+            (&self.stack[rb + obj as usize], &self.acc)
+        {
             let i = *n as usize;
             if i as f64 == *n {
                 let ob = self.obj(*o);
@@ -744,24 +763,24 @@ impl Vm {
                         && let Some(v) = d.get(i)
                         && !matches!(v, Value::Empty)
                     {
-                        self.acc = v.clone();
+                        self.set_acc(&v.clone());
                         return Ok(Flow::Next);
                     }
                 } else if let Some(v) = self.typed_get_fast(ob, i) {
-                    self.acc = v;
+                    self.set_acc(&v);
                     return Ok(Flow::Next);
                 }
             }
         }
-        let o = self.stack[rb + obj as usize].clone();
-        let k = self.acc.clone();
+        let o = self.prims.val(&self.stack[rb + obj as usize]);
+        let k = self.acc_val();
         let v = self.get_keyed(&o, &k)?;
-        self.acc = v;
+        self.set_acc(&v);
         Ok(Flow::Next)
     }
 
     fn jit_set_keyed_in(&mut self, fi: usize, rb: usize, obj: u32, key: u32) -> JsResult<Flow> {
-        if let (Value::Object(o), Value::Number(n)) = (
+        if let (RawValue::Object(o), RawValue::Number(n)) = (
             &self.stack[rb + obj as usize],
             &self.stack[rb + key as usize],
         ) {
@@ -769,12 +788,12 @@ impl Vm {
             let n = *n;
             let i = n as usize;
             if i as f64 == n {
-                if let Value::Number(x) = self.acc
+                if let RawValue::Number(x) = self.acc
                     && self.typed_set_fast(o, i, x)
                 {
                     return Ok(Flow::Next);
                 }
-                let v = self.acc.clone();
+                let v = self.acc_val();
                 let ob = self.obj_mut(o);
                 if let ObjectKind::Array { length, .. } = ob.kind
                     && i < length as usize
@@ -788,9 +807,9 @@ impl Vm {
                 }
             }
         }
-        let o = self.stack[rb + obj as usize].clone();
-        let k = self.stack[rb + key as usize].clone();
-        let v = self.acc.clone();
+        let o = self.prims.val(&self.stack[rb + obj as usize]);
+        let k = self.prims.val(&self.stack[rb + key as usize]);
+        let v = self.acc_val();
         let strict = self.frames[fi].code.strict;
         self.set_keyed(&o, &k, v, strict)?;
         Ok(Flow::Next)
@@ -804,7 +823,7 @@ impl Vm {
         name: u32,
         site: &InlineCache,
     ) -> JsResult<Flow> {
-        if let Value::Object(o) = &self.stack[rb + obj as usize] {
+        if let RawValue::Object(o) = &self.stack[rb + obj as usize] {
             let h = site.0[0].get();
             let ob = self.obj(*o);
             if ob.props.shape() == Some(ic::head_shape(h))
@@ -812,7 +831,7 @@ impl Vm {
                 && ic::receiver_ok(h, ob)
                 && let Some(v) = ob.props.slot_value(ic::head_slot(h))
             {
-                self.acc = v.clone();
+                self.set_acc(&v.clone());
                 return Ok(Flow::Next);
             }
         }
@@ -830,7 +849,7 @@ impl Vm {
         name: u32,
         site: &InlineCache,
     ) -> JsResult<Flow> {
-        if let Value::Object(o) = &self.stack[rb + obj as usize] {
+        if let RawValue::Object(o) = &self.stack[rb + obj as usize] {
             let o = *o;
             let h = site.0[0].get();
             let ob = self.obj(o);
@@ -838,7 +857,7 @@ impl Vm {
                 && ic::head_kind(h) == ic::kind::OWN_DATA
                 && ic::receiver_ok(h, ob)
             {
-                let v = self.acc.clone();
+                let v = self.acc_val();
                 if self.obj_mut(o).props.set_slot_value(ic::head_slot(h), v) {
                     return Ok(Flow::Next);
                 }
@@ -851,19 +870,19 @@ impl Vm {
     fn jit_lda_global_in(&mut self, fi: usize, name: u32, site: &InlineCache) -> JsResult<Flow> {
         let realm = self.frames[fi].realm;
         if let Some(v) = self.ic_global_load(site, realm) {
-            self.acc = v;
+            self.set_acc(&v);
             return Ok(Flow::Next);
         }
         let n = self.const_str(fi, name);
         let v = self.global_get(fi, &n, false)?;
-        self.acc = v;
+        self.set_acc(&v);
         self.ic_fill_global(site, realm, &n, false);
         Ok(Flow::Next)
     }
 
     fn jit_sta_global_in(&mut self, fi: usize, name: u32, site: &InlineCache) -> JsResult<Flow> {
         let realm = self.frames[fi].realm;
-        let v = self.acc.clone();
+        let v = self.acc_val();
         if self.ic_global_store(site, realm, &v) {
             return Ok(Flow::Next);
         }
@@ -878,7 +897,7 @@ impl Vm {
         if let (Value::Number(x), Value::Number(y)) = (l, r)
             && let Some(v) = number_binary(op, *x, *y)
         {
-            return Ok(v);
+            return Ok(self.prims.val(&v));
         }
         self.binary_op(op, l, r)
     }

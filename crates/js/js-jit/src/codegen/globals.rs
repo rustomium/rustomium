@@ -70,9 +70,9 @@ impl Tx<'_, '_> {
         let va = self.global_slot(&o, &icl, site, k, store, miss);
         let acc = self.acc_addr();
         if store {
-            self.copy(va, acc);
+            self.copy_out(va, acc);
         } else {
-            self.copy(acc, va);
+            self.copy_in(acc, va);
         }
         self.next(pc);
         self.b.switch_to_block(miss);
@@ -264,9 +264,9 @@ impl Tx<'_, '_> {
             .iadd_imm_s(sptr, i64::from(slot) * L::SIZE as i64);
         let acc = self.acc_addr();
         if store {
-            self.copy(va, acc);
+            self.copy_out(va, acc);
         } else {
-            self.copy(acc, va);
+            self.copy_in(acc, va);
         }
         self.next(pc);
         self.b.switch_to_block(miss);

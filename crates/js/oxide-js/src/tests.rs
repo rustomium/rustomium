@@ -139,6 +139,32 @@ fn gc_stress() {
     assert_eq!(rt.take_printed(), ["50 x49 1 1"]);
 }
 
+/// Strings, symbols and BigInts in registers, arguments, `this` and
+/// suspended frames while collections run at every safepoint: the VM's
+/// raw storage refers to them through its primitive table, which every
+/// collection sweeps (see `docs/design-optjit.md` §16).
+#[test]
+fn gc_stress_primitives_in_frames() {
+    let mut rt = Runtime::new();
+    rt.set_gc_stress(true);
+    rt.eval_script(
+        "function cat(a, b) { var s = a + b; var t = s; return t; }
+         var parts = [];
+         for (var i = 0; i < 40; i++) { var x = cat('a' + i, 'b'); parts.push(x.length + x); }
+         function* g(p) { var s = p + '!'; yield s; yield s + s; }
+         var it = g('q'); var y1 = it.next().value; var y2 = it.next().value;
+         var sym = Symbol('s'), big = 2n ** 70n;
+         function id(v) { for (var j = 0; j < 3; j++) {} return v; }
+         var same = id(sym) === sym && id(big) === big && id(big) + 1n === big + 1n;
+         String.prototype.me = function () { 'use strict'; for (var j = 0; j < 3; j++) {} return this; };
+         var me = 'abc'.me();
+         print(parts[39], y1, y2, same, me, typeof me);",
+        "t.js",
+    )
+    .unwrap();
+    assert_eq!(rt.take_printed(), ["4a39b q! q!q! true abc string"]);
+}
+
 #[test]
 fn gc_stress_promises() {
     let mut rt = Runtime::new();

@@ -51,7 +51,15 @@ const MAX_LEAF_LEN: usize = 256;
 pub const MAX_SLICE_RETAIN: usize = 4;
 
 /// `Inner::len` of a lazy string whose text was not produced yet.
-const LAZY_LEN: usize = usize::MAX;
+const LAZY_LEN: u32 = u32::MAX;
+
+/// A length as stored in a string header (strings are far shorter than
+/// 4G code units: the VM's limit is 2^30).
+#[inline]
+fn len32(n: usize) -> u32 {
+    assert!(n < LAZY_LEN as usize, "string too long");
+    n as u32
+}
 
 /// The producer of a lazy string's text (see [`JsStr::lazy`]).
 pub trait LazyText {
@@ -81,7 +89,9 @@ enum Data {
 
 struct Inner {
     /// Code units; `LAZY_LEN` for a lazy string not produced yet.
-    len: Cell<usize>,
+    len: Cell<u32>,
+    /// See [`JsStr::gc_index`].
+    gc: Cell<u32>,
     data: Data,
 }
 
@@ -146,7 +156,8 @@ impl JsStr {
             let mut a = [0u16; INLINE_LEN];
             a[..units.len()].copy_from_slice(units);
             return JsStr(Rc::new(Inner {
-                len: Cell::new(units.len()),
+                len: Cell::new(len32(units.len())),
+                gc: Cell::new(0),
                 data: Data::Inline(a),
             }));
         }
@@ -161,7 +172,8 @@ impl JsStr {
         let flat = OnceCell::new();
         let _ = flat.set(units);
         JsStr(Rc::new(Inner {
-            len: Cell::new(len),
+            len: Cell::new(len32(len)),
+            gc: Cell::new(0),
             data: Data::Heap {
                 flat,
                 rope: RefCell::new(None),
@@ -193,6 +205,7 @@ impl JsStr {
     pub fn lazy(thunk: Box<dyn LazyText>) -> JsStr {
         JsStr(Rc::new(Inner {
             len: Cell::new(LAZY_LEN),
+            gc: Cell::new(0),
             data: Data::Lazy {
                 flat: OnceCell::new(),
                 thunk: RefCell::new(Some(thunk)),
@@ -254,12 +267,14 @@ impl JsStr {
     #[inline]
     pub fn units(&self) -> &[u16] {
         match &self.0.data {
-            Data::Inline(a) => &a[..self.0.len.get()],
+            Data::Inline(a) => &a[..self.0.len.get() as usize],
             Data::Heap { flat, .. } => match flat.get() {
                 Some(u) => u,
                 None => self.flatten(),
             },
-            Data::Slice { parent, start } => &parent.units()[*start..*start + self.0.len.get()],
+            Data::Slice { parent, start } => {
+                &parent.units()[*start..*start + self.0.len.get() as usize]
+            }
             Data::Lazy { flat, .. } => match flat.get() {
                 Some(u) => u,
                 None => self.produce_lazy(),
@@ -271,7 +286,7 @@ impl JsStr {
     #[inline]
     fn flat_units(&self) -> Option<&[u16]> {
         match &self.0.data {
-            Data::Inline(a) => Some(&a[..self.0.len.get()]),
+            Data::Inline(a) => Some(&a[..self.0.len.get() as usize]),
             Data::Heap { flat, .. } => flat.get().map(|u| &u[..]),
             Data::Slice { .. } | Data::Lazy { .. } => Some(self.units()),
         }
@@ -286,7 +301,7 @@ impl JsStr {
         let t = thunk.borrow_mut().take();
         if let Some(t) = t {
             let units = t.produce();
-            self.0.len.set(units.len());
+            self.0.len.set(len32(units.len()));
             let _ = flat.set(units.into_boxed_slice());
         }
         flat.get().map_or(&[], |u| u)
@@ -298,7 +313,7 @@ impl JsStr {
         let Data::Heap { flat, rope } = &self.0.data else {
             return &[];
         };
-        let mut out = Vec::with_capacity(self.0.len.get());
+        let mut out = Vec::with_capacity(self.0.len.get() as usize);
         let mut stack = vec![self.clone()];
         while let Some(s) = stack.pop() {
             if let Some(u) = s.flat_units() {
@@ -323,7 +338,7 @@ impl JsStr {
     pub fn len(&self) -> usize {
         let n = self.0.len.get();
         if n != LAZY_LEN {
-            n
+            n as usize
         } else {
             self.produce_lazy().len()
         }
@@ -384,7 +399,8 @@ impl JsStr {
 
     fn rope(len: usize, a: JsStr, b: JsStr) -> JsStr {
         JsStr(Rc::new(Inner {
-            len: Cell::new(len),
+            len: Cell::new(len32(len)),
+            gc: Cell::new(0),
             data: Data::Heap {
                 flat: OnceCell::new(),
                 rope: RefCell::new(Some((a, b))),
@@ -404,6 +420,21 @@ impl JsStr {
     #[inline]
     pub fn addr(&self) -> usize {
         Rc::as_ptr(&self.0) as usize
+    }
+
+    /// The index cell of the string's header: a VM's primitive table
+    /// keeps the string's slot there (plus one; 0: none) so that entering
+    /// the same string again finds it. A VM checks that the slot holds this
+    /// very string before trusting it (several VMs may share a string).
+    #[inline]
+    pub fn gc_index(&self) -> u32 {
+        self.0.gc.get()
+    }
+
+    /// Sets [`JsStr::gc_index`].
+    #[inline]
+    pub fn set_gc_index(&self, i: u32) {
+        self.0.gc.set(i);
     }
 
     /// Whether both handles share the same buffer.
@@ -465,7 +496,8 @@ impl JsStr {
                 // Flatten a rope parent once; the slice reads its buffer.
                 root.units();
                 return JsStr(Rc::new(Inner {
-                    len: Cell::new(n),
+                    len: Cell::new(len32(n)),
+                    gc: Cell::new(0),
                     data: Data::Slice {
                         parent: root.clone(),
                         start: base + start,

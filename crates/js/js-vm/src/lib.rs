@@ -38,6 +38,7 @@ pub mod memreport;
 pub mod module;
 pub mod object;
 mod pool;
+mod prims;
 pub mod promise;
 pub mod props;
 pub mod proxy;
@@ -53,7 +54,7 @@ pub use object::{
     CallCtx, HostClass, HostData, HostExotic, HostPayload, JsObject, NativeFn, ObjectKind, RealmId,
 };
 pub use props::PropertyDescriptor;
-pub use value::{JsStr, ObjRef, PropertyKey, Symbol, Value};
+pub use value::{JsStr, ObjRef, PropertyKey, RawValue, Symbol, Value};
 pub use vm::{ErrorType, GcHooks, GcMarker, Halt, JsResult, Throw, Vm};
 
 /// Maximum string length in code units.

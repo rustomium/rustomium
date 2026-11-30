@@ -95,7 +95,7 @@ impl Tx<'_, '_> {
         self.b.switch_to_block(dense);
         let e = self.dense_element(&o, ob, i, miss);
         let acc = self.acc_addr();
-        self.copy(acc, e);
+        self.copy_in(acc, e);
         self.next(pc);
         self.b.switch_to_block(other);
         // Typed arrays inline only where the interpreter saw one.
@@ -187,7 +187,7 @@ impl Tx<'_, '_> {
         self.guard(ok, miss);
         let e = self.dense_element(&o, ob, i, miss);
         let acc = self.acc_addr();
-        self.copy(e, acc);
+        self.copy_out(e, acc);
         self.next(pc);
         self.b.switch_to_block(other);
         // Typed arrays inline only where the interpreter saw one.

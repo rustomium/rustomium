@@ -86,11 +86,16 @@ impl Tx<'_, '_> {
         let floor = self.ctx_load(PTR, rt::OFF_STACK_FLOOR);
         let room = self.b.ins().icmp(IntCC::UnsignedGreaterThan, sp, floor);
         let vm = self.vm_addr();
-        let flen = self
+        let flen = self.b.ins().load(
+            types::I64,
+            mem(),
+            vm,
+            (f.frames + o.vec_len as usize) as i32,
+        );
+        let maxf = self
             .b
             .ins()
-            .load(types::I64, mem(), vm, (f.frames + o.vec_len as usize) as i32);
-        let maxf = self.b.ins().load(types::I64, mem(), vm, f.max_frames as i32);
+            .load(types::I64, mem(), vm, f.max_frames as i32);
         let frames = self.b.ins().icmp(IntCC::UnsignedLessThan, flen, maxf);
         let a = self.b.ins().band(same, same_realm);
         let b2 = self.b.ins().band(room, frames);
@@ -155,7 +160,11 @@ impl Tx<'_, '_> {
             let nal = self.iconst32(i64::from(c.aliases.1));
             let os = self.b.ins().iconst(PTR, self.slot);
             let depth = self
-                .call(self.sig_inline_bail, self.helpers.inline_bail, &[ctx, s, al, nal, os])
+                .call(
+                    self.sig_inline_bail,
+                    self.helpers.inline_bail,
+                    &[ctx, s, al, nal, os],
+                )
                 .expect("inline_bail returns a value");
             let failed = self.b.ins().icmp_imm_s(IntCC::SignedLessThan, depth, 0);
             let out = self.cold_block();
@@ -274,10 +283,10 @@ impl Tx<'_, '_> {
         let c = self.b.ins().fcmp(FloatCC::OrderedNotEqual, x, z);
         self.b.ins().jump(done, &[BlockArg::Value(c)]);
         self.b.switch_to_block(not_num);
-        let nullish = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::UnsignedLessThanOrEqual, t, i64::from(L::TAG_NULL));
+        let nullish =
+            self.b
+                .ins()
+                .icmp_imm_s(IntCC::UnsignedLessThanOrEqual, t, i64::from(L::TAG_NULL));
         let f0 = self.b.ins().iconst(types::I8, 0);
         self.b
             .ins()
@@ -344,7 +353,7 @@ impl Tx<'_, '_> {
                         .ins()
                         .iconst(PTR, st.c.pool + i64::from(k) * L::SIZE as i64);
                     let acc = self.acc_addr();
-                    self.copy(acc, src);
+                    self.copy_in(acc, src);
                     self.b.ins().jump(next, &[]);
                 }
             },
@@ -382,11 +391,9 @@ impl Tx<'_, '_> {
                         Insn::Mov { src, .. } => self.inl_reg(st, src),
                         _ => self.acc_addr(),
                     };
-                    let t = self.tag(src);
-                    let rc = self.is_rc(t);
-                    let plain = self.b.ins().icmp_imm_s(IntCC::Equal, rc, 0);
-                    let bail = self.inl_bail(st, p);
-                    self.guard(plain, bail);
+                    // Raw values own nothing: strings, symbols and BigInts
+                    // copy like the rest (the inlined body reaches no
+                    // safepoint, so their table entries stay alive).
                     let dst = self.inl_reg(st, r);
                     let w0 = self.b.ins().load(types::I64, mem(), src, 0);
                     let w1 = self.b.ins().load(types::I64, mem(), src, 8);
@@ -412,7 +419,7 @@ impl Tx<'_, '_> {
                     self.own_data_slot(o, ra, site, bail, None)
                 };
                 let acc = self.acc_addr();
-                self.copy(acc, va);
+                self.copy_in(acc, va);
                 self.b.ins().jump(next, &[]);
             }
             Insn::SetNamed { obj, ic, .. } => {
@@ -425,7 +432,7 @@ impl Tx<'_, '_> {
                 let site = self.b.ins().iconst(PTR, site);
                 let acc = self.acc_addr();
                 let va = self.own_data_slot(o, ra, site, bail, Some(acc));
-                self.copy(va, acc);
+                self.copy_out(va, acc);
                 self.b.ins().jump(next, &[]);
             }
             Insn::LdaGlobal { ic, .. } => {
@@ -438,7 +445,7 @@ impl Tx<'_, '_> {
                 let site = self.b.ins().iconst(PTR, site);
                 let va = self.global_slot(o, &icl, site, k, false, bail);
                 let acc = self.acc_addr();
-                self.copy(acc, va);
+                self.copy_in(acc, va);
                 self.b.ins().jump(next, &[]);
             }
             Insn::Binary { op, lhs } => {

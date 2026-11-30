@@ -7,12 +7,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub use oxide_js_gc::{CollectionKind, HeapStats};
 use oxide_js_gc::{Handle, Heap, PersistentRoots, RootStack, Tracer};
 
-use crate::heap::{Cell, DeclEnv, Env, EnvKind, trace_active_frame, trace_value};
+use crate::heap::{Cell, DeclEnv, Env, EnvKind, trace_active_frame, trace_raw, trace_value};
 use crate::interp::ActiveFrame;
 use crate::object::{CallCtx, JsObject, NativeData, NativeFn, ObjectKind, Reaction, RealmId};
 use crate::realm::{Intrinsics, Realm, WellKnownSymbols};
 use crate::shape::{ShapeId, Shapes, Slot, attrs};
-use crate::value::{EnvRef, JsStr, ObjRef, PropertyKey, Symbol, Value};
+use crate::value::{EnvRef, JsStr, ObjRef, PropertyKey, RawValue, Symbol, Value};
 
 /// Why execution was stopped without a catchable exception.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,9 +215,11 @@ pub struct Vm {
     pub realm: RealmId,
     pub(crate) frames: Vec<ActiveFrame>,
     /// Arguments and registers of the active frames (see `interp`).
-    pub(crate) stack: Vec<Value>,
+    pub(crate) stack: Vec<RawValue>,
     /// The accumulator of the executing frame.
-    pub(crate) acc: Value,
+    pub(crate) acc: RawValue,
+    /// The strings, symbols and BigInts raw values refer to.
+    pub(crate) prims: crate::prims::Prims,
     /// Reusable argument vectors for native calls.
     pub(crate) arg_pool: Vec<Vec<Value>>,
     pub(crate) roots: RootStack<Value>,
@@ -389,7 +391,8 @@ impl Vm {
             realm: 0,
             frames: Vec::new(),
             stack: Vec::new(),
-            acc: Value::Undefined,
+            acc: RawValue::Undefined,
+            prims: Default::default(),
             arg_pool: Vec::new(),
             roots: RootStack::default(),
             persistent: PersistentRoots::default(),
@@ -494,6 +497,7 @@ impl Vm {
     /// Enables GC stress mode (collect at every safepoint).
     pub fn set_gc_stress(&mut self, on: bool) {
         self.heap.set_stress(on);
+        self.prims.set_stress(on);
     }
 
     /// Sets a maximum number of live heap cells (checked at safepoints).
@@ -833,6 +837,7 @@ impl Vm {
             frames,
             stack,
             acc,
+            prims,
             roots,
             persistent,
             jobs,
@@ -861,9 +866,9 @@ impl Vm {
                 trace_active_frame(f, t);
             }
             for v in stack.iter() {
-                trace_value(v, t);
+                trace_raw(v, t);
             }
-            trace_value(acc, t);
+            trace_raw(acc, t);
             for v in roots.iter() {
                 trace_value(v, t);
             }
@@ -911,6 +916,21 @@ impl Vm {
             }
         };
         let verify = kind.is_none();
+        if !verify {
+            // The primitive table: raw values live only in roots (the value
+            // stack, the accumulator, the frames), so every collection,
+            // minor ones included, knows all references to its entries.
+            prims.begin_mark();
+            for v in stack.iter() {
+                prims.mark(v);
+            }
+            prims.mark(acc);
+            for f in frames.iter() {
+                prims.mark(&f.this);
+                prims.mark(&f.new_target);
+            }
+            prims.sweep();
+        }
         let trace = gc_trace();
         let t0 = std::time::Instant::now();
         let stats0 = heap.stats();
@@ -1093,8 +1113,83 @@ impl Vm {
         }
     }
 
+    /// The raw form of `v`, for the VM's raw storage (strings, symbols and
+    /// BigInts are entered in the primitive table; see [`RawValue`]).
+    #[inline]
+    pub fn raw(&mut self, v: &Value) -> RawValue {
+        self.prims.raw(v)
+    }
+
+    /// The value raw value `r` stands for.
+    #[inline]
+    pub fn val(&self, r: &RawValue) -> Value {
+        self.prims.val(r)
+    }
+
+    /// The string raw value `r` refers to, if it is one.
+    #[inline]
+    pub fn raw_str(&self, r: &RawValue) -> Option<&JsStr> {
+        match r {
+            RawValue::String(p) => Some(self.prims.str(*p)),
+            _ => None,
+        }
+    }
+
+    /// ToBoolean of a raw value (see [`Vm::truthy`]).
+    #[inline]
+    pub(crate) fn truthy_raw(&self, r: &RawValue) -> bool {
+        match r {
+            RawValue::Bool(b) => *b,
+            RawValue::Number(n) => !(*n == 0.0 || n.is_nan()),
+            RawValue::Undefined | RawValue::Null | RawValue::Empty => false,
+            RawValue::String(p) => !self.prims.str(*p).is_empty(),
+            _ => self.truthy(&self.prims.val(r)),
+        }
+    }
+
+    /// The accumulator.
+    #[inline]
+    pub(crate) fn acc_val(&self) -> Value {
+        self.prims.val(&self.acc)
+    }
+
+    /// Sets the accumulator.
+    #[inline]
+    pub(crate) fn set_acc(&mut self, v: &Value) {
+        self.acc = self.prims.raw(v);
+    }
+
+    /// Frees the primitive table entries no raw value refers to. Raw values
+    /// live only in roots (the value stack, the accumulator, the frames),
+    /// so this needs no tracing of the heap (`docs/design-optjit.md` §16).
+    fn sweep_prims(&mut self) {
+        let Vm {
+            stack,
+            acc,
+            frames,
+            prims,
+            ..
+        } = self;
+        prims.begin_mark();
+        for v in stack.iter() {
+            prims.mark(v);
+        }
+        prims.mark(acc);
+        for f in frames.iter() {
+            prims.mark(&f.this);
+            prims.mark(&f.new_target);
+        }
+        prims.sweep();
+    }
+
     /// Safepoint: collects if the heap asks for it.
     pub(crate) fn maybe_gc(&mut self) {
+        if self.prims.due(self.stack.len() + 2 * self.frames.len())
+            && self.heap.collection_due().is_none()
+        {
+            self.sweep_prims();
+            return;
+        }
         if let Some(kind) = self.heap.collection_due() {
             if self.profiler.is_some() {
                 let t = std::time::Instant::now();

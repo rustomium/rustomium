@@ -964,7 +964,7 @@ impl Vm {
     /// Creates an arguments object for frame `fi`.
     pub(crate) fn create_arguments_object(&mut self, fi: usize, map: Option<Rc<[u32]>>) -> ObjRef {
         let mut args = self.shapes.bufs.values.take(self.frame_args(fi).len());
-        args.extend_from_slice(self.frame_args(fi));
+        self.frame_args_into(fi, 0, &mut args);
         let proto = self.intrinsics().object_prototype;
         // After the first one, build arguments objects directly in their
         // shape: `length`, `@@iterator`, `callee` (see below).

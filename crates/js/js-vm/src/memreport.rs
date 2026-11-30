@@ -326,6 +326,7 @@ impl Vm {
         for (_, code) in self.code_cache.entries() {
             w.code(code);
         }
+        self.prims.for_each_string(|s| w.string(s));
         r.strings = w.string_bytes;
         r.code = w.code_bytes;
         r.syntax_trees = w.unit_bytes;
@@ -334,7 +335,8 @@ impl Vm {
             count: self.shapes.len(),
             bytes: self.shapes.heap_bytes(),
         };
-        r.stacks = self.stack.capacity() * size_of::<Value>()
+        r.stacks = self.stack.capacity() * size_of::<crate::value::RawValue>()
+            + self.prims.table_bytes()
             + self.frames.capacity() * size_of::<crate::interp::ActiveFrame>()
             + self.roots.len() * size_of::<Value>();
         r

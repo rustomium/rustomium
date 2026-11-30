@@ -67,6 +67,7 @@ pub(crate) fn init(vm: &mut Vm) {
             id: Symbol::new(None).0.id,
             private: false,
             registered: true,
+            gc: Default::default(),
         }));
         vm.symbol_registry.insert(k, s.clone());
         Ok(Value::Symbol(s))

@@ -254,7 +254,14 @@ impl Tx<'_, '_> {
     /// an ordinary object or a function with the site's shape, and each
     /// prototype level the site's object with the site's shape (see
     /// `oxide_js_vm::ic`).
-    pub(super) fn proto_data_slot(&mut self, o: &ObjLayout, ra: V, site: V, depth: usize, slow: Block) -> V {
+    pub(super) fn proto_data_slot(
+        &mut self,
+        o: &ObjLayout,
+        ra: V,
+        site: V,
+        depth: usize,
+        slow: Block,
+    ) -> V {
         let l = &o.l;
         let ob = self.value_object(o, ra, slow, None);
         let head = self.b.ins().load(types::I64, mem(), site, 0);
@@ -376,7 +383,7 @@ impl Tx<'_, '_> {
             let ra = self.reg_addr(obj);
             let va = self.proto_data_slot(&o, ra, site, depth, fast);
             let acc = self.acc_addr();
-            self.copy(acc, va);
+            self.copy_in(acc, va);
             self.next(pc);
             self.b.switch_to_block(fast);
         } else if matches!(k, kind::OWN_DATA | kind::EMPTY) {
@@ -387,9 +394,9 @@ impl Tx<'_, '_> {
             let va = self.own_data_slot(&o, ra, site, fast, stored);
             let acc = self.acc_addr();
             if store {
-                self.copy(va, acc);
+                self.copy_out(va, acc);
             } else {
-                self.copy(acc, va);
+                self.copy_in(acc, va);
             }
             self.next(pc);
             self.b.switch_to_block(fast);

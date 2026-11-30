@@ -7,7 +7,7 @@ use oxide_js_gc::{Trace, Tracer};
 
 use crate::interp::{ActiveFrame, Frame};
 use crate::object::{JsObject, ObjectKind, PrivateElement};
-use crate::value::{EnvRef, JsStr, ObjRef, Value};
+use crate::value::{EnvRef, JsStr, ObjRef, RawValue, Value};
 
 /// A binding added at runtime by sloppy direct eval.
 #[derive(Debug, Clone)]
@@ -74,6 +74,12 @@ pub(crate) fn trace_value(v: &Value, t: &mut Tracer) {
     }
 }
 
+pub(crate) fn trace_raw(v: &RawValue, t: &mut Tracer) {
+    if let RawValue::Object(o) = v {
+        t.mark(o.0);
+    }
+}
+
 fn trace_obj(o: &Option<ObjRef>, t: &mut Tracer) {
     if let Some(o) = o {
         t.mark(o.0);
@@ -82,8 +88,8 @@ fn trace_obj(o: &Option<ObjRef>, t: &mut Tracer) {
 
 pub(crate) fn trace_active_frame(f: &ActiveFrame, t: &mut Tracer) {
     t.refer(REFER_REALM, f.realm);
-    trace_value(&f.this, t);
-    trace_value(&f.new_target, t);
+    trace_raw(&f.this, t);
+    trace_raw(&f.new_target, t);
     trace_obj(&f.func, t);
     t.mark(f.env.0);
 }

@@ -61,6 +61,49 @@ pub struct SymbolData {
     pub private: bool,
     /// Registered with `Symbol.for`.
     pub registered: bool,
+    /// The symbol's slot in a VM's primitive table (see [`GcIndex`]).
+    pub gc: GcIndex,
+}
+
+/// The index cell of a symbol or BigInt: a VM's primitive table keeps the
+/// value's slot there (plus one; 0: none) so that entering the same value
+/// again finds it (see [`crate::prims`]). It is not part of the value:
+/// clones start without one and comparisons ignore it.
+#[derive(Default)]
+pub struct GcIndex(std::cell::Cell<u32>);
+
+impl GcIndex {
+    /// The slot plus one (0: none).
+    #[inline]
+    pub fn get(&self) -> u32 {
+        self.0.get()
+    }
+
+    /// Sets the slot plus one.
+    #[inline]
+    pub fn set(&self, i: u32) {
+        self.0.set(i);
+    }
+}
+
+impl Clone for GcIndex {
+    fn clone(&self) -> GcIndex {
+        GcIndex::default()
+    }
+}
+
+impl PartialEq for GcIndex {
+    fn eq(&self, _: &GcIndex) -> bool {
+        true
+    }
+}
+
+impl Eq for GcIndex {}
+
+impl fmt::Debug for GcIndex {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("GcIndex")
+    }
 }
 
 /// A Symbol value (or Private Name).
@@ -93,6 +136,7 @@ impl Symbol {
             id,
             private,
             registered,
+            gc: GcIndex::default(),
         }))
     }
 
@@ -160,6 +204,133 @@ pub enum Value {
     Empty = layout::TAG_EMPTY,
 }
 
+/// A reference to an entry of the VM's primitive table (a string, symbol
+/// or BigInt that VM storage refers to; see [`crate::prims`]).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct PrimRef(pub(crate) u32);
+
+impl PrimRef {
+    /// The entry's index.
+    pub fn index(self) -> u32 {
+        self.0
+    }
+
+    /// A reference to entry `i` (for layout checks; it refers to nothing
+    /// in particular).
+    #[doc(hidden)]
+    pub fn from_index(i: u32) -> PrimRef {
+        PrimRef(i)
+    }
+}
+
+/// A value as the VM stores it in its registers, accumulator and frames
+/// (see `docs/design-optjit.md` §16): plain data without drop glue, laid
+/// out like [`Value`] (same tags; the same payloads for undefined, null,
+/// booleans, numbers, objects and the empty marker), with strings,
+/// symbols and BigInts referring to an entry of the VM's primitive table
+/// ([`PrimRef`], a `u32` at byte 4) instead of owning a reference count.
+/// Copying one copies bits; overwriting one releases nothing.
+///
+/// [`Vm::raw`](crate::Vm::raw) makes one from a `Value`,
+/// [`Vm::val`](crate::Vm::val) turns one back into a `Value`. A raw value
+/// stays valid in the VM's raw storage (which the GC traces) or, in a Rust
+/// local, until the next safepoint: code that keeps a value across
+/// anything that may run JavaScript or collect garbage decodes it first.
+/// It is `Copy` (a derived `Clone` of this enum matches on the variant
+/// instead of copying two words).
+#[derive(Clone, Copy, Default)]
+#[repr(u8)]
+pub enum RawValue {
+    /// `undefined`.
+    #[default]
+    Undefined = layout::TAG_UNDEFINED,
+    /// `null`.
+    Null = layout::TAG_NULL,
+    /// A Boolean.
+    Bool(bool) = layout::TAG_BOOL,
+    /// A Number.
+    Number(f64) = layout::TAG_NUMBER,
+    /// A String.
+    String(PrimRef) = layout::TAG_STRING,
+    /// A Symbol.
+    Symbol(PrimRef) = layout::TAG_SYMBOL,
+    /// A BigInt.
+    BigInt(PrimRef) = layout::TAG_BIGINT,
+    /// An Object.
+    Object(ObjRef) = layout::TAG_OBJECT,
+    /// The internal empty marker.
+    Empty = layout::TAG_EMPTY,
+}
+
+impl RawValue {
+    /// Whether this is `undefined`.
+    #[inline]
+    pub fn is_undefined(&self) -> bool {
+        matches!(self, RawValue::Undefined)
+    }
+
+    /// Whether this is `null` or `undefined`.
+    #[inline]
+    pub fn is_nullish(&self) -> bool {
+        matches!(self, RawValue::Undefined | RawValue::Null)
+    }
+
+    /// Whether this is an object.
+    #[inline]
+    pub fn is_object(&self) -> bool {
+        matches!(self, RawValue::Object(_))
+    }
+
+    /// The object handle, if this is an object.
+    #[inline]
+    pub fn as_object(&self) -> Option<ObjRef> {
+        match self {
+            RawValue::Object(o) => Some(*o),
+            _ => None,
+        }
+    }
+
+    /// The value of a kind that needs no primitive table entry (anything
+    /// but strings, symbols and BigInts).
+    #[inline]
+    pub fn plain(v: &Value) -> Option<RawValue> {
+        Some(match v {
+            Value::Undefined => RawValue::Undefined,
+            Value::Null => RawValue::Null,
+            Value::Bool(b) => RawValue::Bool(*b),
+            Value::Number(n) => RawValue::Number(*n),
+            Value::Object(o) => RawValue::Object(*o),
+            Value::Empty => RawValue::Empty,
+            Value::String(_) | Value::Symbol(_) | Value::BigInt(_) => return None,
+        })
+    }
+
+    /// The primitive table entry this value refers to, if any.
+    #[inline]
+    pub fn prim(&self) -> Option<PrimRef> {
+        match self {
+            RawValue::String(p) | RawValue::Symbol(p) | RawValue::BigInt(p) => Some(*p),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Debug for RawValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RawValue::Undefined => f.write_str("undefined"),
+            RawValue::Null => f.write_str("null"),
+            RawValue::Bool(b) => write!(f, "{b}"),
+            RawValue::Number(n) => write!(f, "{n}"),
+            RawValue::String(p) => write!(f, "string#{}", p.0),
+            RawValue::Symbol(p) => write!(f, "symbol#{}", p.0),
+            RawValue::BigInt(p) => write!(f, "bigint#{}", p.0),
+            RawValue::Object(o) => write!(f, "{o:?}"),
+            RawValue::Empty => f.write_str("<empty>"),
+        }
+    }
+}
+
 /// The memory layout of [`Value`], shared with the baseline JIT.
 ///
 /// `Value` is `#[repr(u8)]`, so (by the primitive-representation rules for
@@ -207,6 +378,10 @@ pub mod layout {
     const _: () = assert!(std::mem::size_of::<super::Value>() == SIZE);
     const _: () = assert!(std::mem::align_of::<super::Value>() == 8);
     const _: () = assert!(std::mem::size_of::<Option<super::Value>>() == SIZE);
+    const _: () = assert!(std::mem::size_of::<super::RawValue>() == SIZE);
+    const _: () = assert!(std::mem::align_of::<super::RawValue>() == 8);
+    /// Offset of a [`super::RawValue`]'s primitive table index (`u32`).
+    pub const PRIM_OFFSET: i32 = 4;
 }
 
 impl fmt::Debug for Value {

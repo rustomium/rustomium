@@ -31,6 +31,11 @@ options:
   --opt                 compare the baseline JIT (OXJS_OPT=0, the \"interpreter\"
                         column) with the optimizing tier (OXJS_OPT=1, the \"jit\"
                         column), both with the JIT's iteration counts
+  --against <exe>       compare another oxjs binary (the \"interpreter\" column,
+                        e.g. a copy of main's) with target/release/oxjs (the
+                        \"jit\" column), both in the configuration --config
+  --config <c>          with --against: interp (OXJS_JIT=0), baseline
+                        (OXJS_OPT=0) or opt (the default: both tiers)
 ";
 
 struct Opts {
@@ -40,6 +45,8 @@ struct Opts {
     quick: bool,
     no_build: bool,
     opt: bool,
+    against: Option<std::path::PathBuf>,
+    config: String,
 }
 
 fn parse(args: &[String]) -> Result<Opts, String> {
@@ -50,6 +57,8 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         quick: false,
         no_build: false,
         opt: false,
+        against: None,
+        config: "opt".to_owned(),
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -70,6 +79,13 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--quick" => o.quick = true,
             "--no-build" => o.no_build = true,
             "--opt" => o.opt = true,
+            "--against" => o.against = Some(value()?.into()),
+            "--config" => {
+                o.config = value()?;
+                if !["interp", "baseline", "opt"].contains(&o.config.as_str()) {
+                    return Err(format!("unknown configuration {}", o.config));
+                }
+            }
             other => return Err(format!("unknown option {other}")),
         }
     }
@@ -83,9 +99,16 @@ fn run_once(
     jit: bool,
     threshold: Option<u32>,
     timeout: Duration,
-    opt: bool,
+    opts: &Opts,
 ) -> Result<f64, String> {
-    let mut env = if opt {
+    let opt = opts.opt;
+    let mut env = if opts.against.is_some() {
+        match opts.config.as_str() {
+            "interp" => vec![("OXJS_JIT", "0".to_owned())],
+            "baseline" => vec![("OXJS_JIT", "1".to_owned()), ("OXJS_OPT", "0".to_owned())],
+            _ => vec![("OXJS_JIT", "1".to_owned()), ("OXJS_OPT", "1".to_owned())],
+        }
+    } else if opt {
         vec![
             ("OXJS_JIT", "1".to_owned()),
             ("OXJS_OPT", if jit { "1" } else { "0" }.to_owned()),
@@ -146,7 +169,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     if !opts.filter.is_empty() {
         tests.retain(|t| opts.filter.iter().any(|f| t.id().contains(f.as_str())));
     }
-    let iters = if opts.opt {
+    let iters = if opts.opt || (opts.against.is_some() && opts.config != "interp") {
         Iters::jit(opts.quick)
     } else {
         Iters::interpreter(opts.quick)
@@ -174,7 +197,11 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                 [true, false]
             };
             for on in order {
-                match run_once(&oxjs, &script, on, opts.threshold, timeout, opts.opt) {
+                let exe = match (&opts.against, on) {
+                    (Some(a), false) => a.as_path(),
+                    _ => oxjs.as_path(),
+                };
+                match run_once(exe, &script, on, opts.threshold, timeout, &opts) {
                     Ok(ms) if on => jit.push(ms),
                     Ok(ms) => interp.push(ms),
                     Err(e) => {
@@ -246,9 +273,17 @@ fn summarize(rows: &[Value]) -> Value {
 fn markdown(rows: &[Value], summary: &Value, opts: &Opts) -> String {
     let f = |v: &Value| v.as_f64().map_or("—".to_owned(), |x| format!("{x:.2}"));
     let mut md = String::new();
+    let title = match &opts.against {
+        Some(a) => format!(
+            "{} (the interpreter column) vs target/release/oxjs (the jit column), configuration {}",
+            a.display(),
+            opts.config
+        ),
+        None => "interpreter vs baseline JIT".to_owned(),
+    };
     let _ = writeln!(
         md,
-        "## oxjs: interpreter vs baseline JIT\n\nMedian of {} interleaved runs per test (each run: median ms per iteration). JIT threshold: {}.\n",
+        "## oxjs: {title}\n\nMedian of {} interleaved runs per test (each run: median ms per iteration). JIT threshold: {}.\n",
         opts.runs,
         opts.threshold
             .map_or_else(|| "engine default".to_owned(), |t| t.to_string())

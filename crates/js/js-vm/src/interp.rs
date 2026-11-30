@@ -37,9 +37,10 @@ use oxide_js_bytecode::code::{
 
 use crate::bigint::BigInt;
 use crate::conv::Numeric;
+use crate::heap::Cell;
 use crate::ic::{self, LoadHit};
 use crate::object::{ObjectKind, RealmId};
-use crate::value::{EnvRef, JsStr, ObjRef, PropertyKey, Value};
+use crate::value::{EnvRef, JsStr, ObjRef, PropertyKey, RawValue, Value};
 use crate::vm::{ErrorType, Halt, JsResult, Throw, Vm};
 
 /// A detached activation record: a frame that is not on the frame stack
@@ -98,9 +99,9 @@ pub(crate) struct ActiveFrame {
     /// Environments pushed by this frame.
     pub env_depth: u32,
     /// `this` argument (coerced).
-    pub this: Value,
+    pub this: RawValue,
     /// `new.target`.
-    pub new_target: Value,
+    pub new_target: RawValue,
     /// Active function.
     pub func: Option<ObjRef>,
     /// Realm.
@@ -164,18 +165,24 @@ impl Vm {
 
     #[inline]
     fn reg(&self, rb: usize, r: u32) -> Value {
-        self.stack[rb + r as usize].clone()
+        self.prims.val(&self.stack[rb + r as usize])
     }
 
     #[inline]
-    fn set_reg(&mut self, rb: usize, r: u32, v: Value) {
-        self.stack[rb + r as usize] = v;
+    fn set_reg(&mut self, rb: usize, r: u32, v: &Value) {
+        self.stack[rb + r as usize] = self.prims.raw(v);
     }
 
-    /// The arguments of frame `fi`.
-    pub(crate) fn frame_args(&self, fi: usize) -> &[Value] {
+    /// The arguments of frame `fi` (raw).
+    pub(crate) fn frame_args(&self, fi: usize) -> &[RawValue] {
         let f = &self.frames[fi];
         &self.stack[f.base..f.base + f.argc as usize]
+    }
+
+    /// The arguments of frame `fi` from the `from`th on, appended to `out`.
+    pub(crate) fn frame_args_into(&self, fi: usize, from: usize, out: &mut Vec<Value>) {
+        let args = self.frame_args(fi);
+        out.extend(args.iter().skip(from).map(|r| self.prims.val(r)));
     }
 
     /// A vector for temporary argument lists (reused to avoid allocating
@@ -194,7 +201,11 @@ impl Vm {
     /// Copies `count` registers starting at `start` into a pooled vector.
     fn regs_to_vec(&mut self, start: usize, count: usize) -> Vec<Value> {
         let mut v = self.take_arg_vec();
-        v.extend_from_slice(&self.stack[start..start + count]);
+        v.extend(
+            self.stack[start..start + count]
+                .iter()
+                .map(|r| self.prims.val(r)),
+        );
         v
     }
 
@@ -221,14 +232,22 @@ impl Vm {
         } = frame;
         let base = self.stack.len();
         let argc = args.len();
-        self.stack.extend(args);
+        for v in &args {
+            let r = self.prims.raw(v);
+            self.stack.push(r);
+        }
         let rb = self.stack.len();
-        self.stack.extend(regs);
+        for v in &regs {
+            let r = self.prims.raw(v);
+            self.stack.push(r);
+        }
         let n = rb + code.num_regs as usize;
         if self.stack.len() < n {
-            self.stack.resize(n, Value::Undefined);
+            self.stack.resize(n, RawValue::Undefined);
         }
-        self.acc = acc;
+        self.set_acc(&acc);
+        let this = self.prims.raw(&this);
+        let new_target = self.prims.raw(&new_target);
         self.realm = realm;
         self.frames.push(ActiveFrame {
             code,
@@ -252,18 +271,25 @@ impl Vm {
     /// Pops the top frame into its detached form (for a suspension).
     fn detach_top(&mut self) -> Frame {
         let f = self.frames.pop().expect("a frame to detach");
-        let regs = self.stack.split_off(f.regs);
-        let args = self.stack.split_off(f.base);
+        let regs = self.stack[f.regs..]
+            .iter()
+            .map(|r| self.prims.val(r))
+            .collect();
+        let args = self.stack[f.base..f.regs]
+            .iter()
+            .map(|r| self.prims.val(r))
+            .collect();
+        self.stack.truncate(f.base);
         Frame {
             code: f.code,
             pc: f.pc,
-            acc: std::mem::take(&mut self.acc),
+            acc: self.acc_val(),
             regs,
             env: f.env,
             env_depth: f.env_depth,
             args,
-            this: f.this,
-            new_target: f.new_target,
+            this: self.prims.val(&f.this),
+            new_target: self.prims.val(&f.new_target),
             func: f.func,
             realm: f.realm,
             construct: f.construct,
@@ -324,12 +350,19 @@ impl Vm {
         let this = self.bind_this(&code, realm, this, construct)?;
         let base = self.stack.len();
         match args {
-            ArgSrc::Slice(s) => self.stack.extend_from_slice(s),
+            ArgSrc::Slice(s) => {
+                for v in s {
+                    let r = self.prims.raw(v);
+                    self.stack.push(r);
+                }
+            }
             ArgSrc::Stack(start, count) => self.stack.extend_from_within(start..start + count),
         }
         let rb = self.stack.len();
         self.stack
-            .resize_with(rb + code.num_regs as usize, || Value::Undefined);
+            .resize_with(rb + code.num_regs as usize, || RawValue::Undefined);
+        let this = self.prims.raw(&this);
+        let new_target = self.prims.raw(&new_target);
         self.realm = realm;
         self.frames.push(ActiveFrame {
             code,
@@ -384,7 +417,7 @@ impl Vm {
         let stack_mark = self.stack.len();
         let saved_realm = self.realm;
         // The caller's accumulator stays rooted while this activation runs.
-        let saved_acc = std::mem::take(&mut self.acc);
+        let saved_acc = self.acc_val();
         self.root(&saved_acc);
         let roots_mark = self.roots_mark();
         let result = match push(self) {
@@ -393,7 +426,7 @@ impl Vm {
         };
         self.frames.truncate(entry);
         self.stack.truncate(stack_mark);
-        self.acc = saved_acc;
+        self.set_acc(&saved_acc);
         self.realm = saved_realm;
         self.roots_truncate(roots_mark);
         if let Ok(Outcome::Return(v) | Outcome::Yield(v, _, _) | Outcome::Await(v, _)) = &result {
@@ -459,7 +492,7 @@ impl Vm {
                     self.frames[fi].env_depth -= 1;
                 }
                 self.frames[fi].pc = h.target as usize;
-                self.acc = exc;
+                self.set_acc(&exc);
                 self.realm = self.frames[fi].realm;
                 return Ok(());
             }
@@ -476,7 +509,7 @@ impl Vm {
         let f = self.frames.pop().expect("frame");
         self.stack.truncate(f.base);
         let v = if f.construct && !v.is_object() {
-            f.this
+            self.prims.val(&f.this)
         } else {
             v
         };
@@ -484,7 +517,7 @@ impl Vm {
             return Some(Outcome::Return(v));
         }
         self.realm = self.frames[self.frames.len() - 1].realm;
-        self.acc = v;
+        self.set_acc(&v);
         None
     }
 
@@ -544,42 +577,42 @@ impl Vm {
                 };
                 pc += 1;
                 match insn {
-                    Insn::LdaUndefined => self.acc = Value::Undefined,
-                    Insn::LdaNull => self.acc = Value::Null,
-                    Insn::LdaTrue => self.acc = Value::Bool(true),
-                    Insn::LdaFalse => self.acc = Value::Bool(false),
-                    Insn::LdaHole => self.acc = Value::Empty,
-                    Insn::LdaInt(i) => self.acc = Value::Number(f64::from(i)),
+                    Insn::LdaUndefined => self.acc = RawValue::Undefined,
+                    Insn::LdaNull => self.acc = RawValue::Null,
+                    Insn::LdaTrue => self.acc = RawValue::Bool(true),
+                    Insn::LdaFalse => self.acc = RawValue::Bool(false),
+                    Insn::LdaHole => self.acc = RawValue::Empty,
+                    Insn::LdaInt(i) => self.acc = RawValue::Number(f64::from(i)),
                     Insn::LdaConst(i) => match &code.consts[i as usize] {
-                        Constant::Number(n) => self.acc = Value::Number(*n),
-                        Constant::String(s) => self.acc = Value::String(s.clone()),
+                        Constant::Number(n) => self.acc = RawValue::Number(*n),
+                        Constant::String(s) => self.acc = RawValue::String(self.prims.string(s)),
                         _ => {
                             let v = self.load_const(fi, i);
-                            self.acc = v;
+                            self.set_acc(&v);
                         }
                     },
-                    Insn::Ldar(r) => self.acc = self.stack[rb + r as usize].clone(),
-                    Insn::Star(r) => self.stack[rb + r as usize] = self.acc.clone(),
+                    Insn::Ldar(r) => self.acc = self.stack[rb + r as usize],
+                    Insn::Star(r) => self.stack[rb + r as usize] = self.acc,
                     Insn::Mov { src, dst } => {
-                        let v = self.stack[rb + src as usize].clone();
+                        let v = self.stack[rb + src as usize];
                         self.stack[rb + dst as usize] = v;
                     }
                     Insn::LdaArg(i) => {
                         let f = &self.frames[fi];
                         self.acc = if i < f.argc {
-                            self.stack[f.base + i as usize].clone()
+                            self.stack[f.base + i as usize]
                         } else {
-                            Value::Undefined
+                            RawValue::Undefined
                         };
                     }
-                    Insn::LdaThisArg => self.acc = self.frames[fi].this.clone(),
+                    Insn::LdaThisArg => self.acc = self.frames[fi].this,
                     Insn::LdaEnv { depth, slot } => {
                         let e = self.env_at(fi, depth);
-                        self.acc = self.env_slot_get(e, slot);
+                        self.set_acc(&self.env_slot_get(e, slot));
                     }
                     Insn::StaEnv { depth, slot } => {
                         let e = self.env_at(fi, depth);
-                        let v = self.acc.clone();
+                        let v = self.acc_val();
                         self.env_slot_set(e, slot, v);
                     }
                     Insn::Jump(t) => {
@@ -593,8 +626,8 @@ impl Vm {
                     }
                     Insn::JumpIfTrue(t) => {
                         let b = match &self.acc {
-                            Value::Bool(b) => *b,
-                            v => self.truthy(v),
+                            RawValue::Bool(b) => *b,
+                            v => self.truthy_raw(v),
                         };
                         if b {
                             let t = t as usize;
@@ -606,8 +639,8 @@ impl Vm {
                     }
                     Insn::JumpIfFalse(t) => {
                         let b = match &self.acc {
-                            Value::Bool(b) => *b,
-                            v => self.truthy(v),
+                            RawValue::Bool(b) => *b,
+                            v => self.truthy_raw(v),
                         };
                         if !b {
                             pc = t as usize;
@@ -634,19 +667,19 @@ impl Vm {
                         }
                     }
                     Insn::JumpIfIntEq { reg, value, target } => {
-                        if matches!(self.stack[rb + reg as usize], Value::Number(n) if n == f64::from(value))
+                        if matches!(self.stack[rb + reg as usize], RawValue::Number(n) if n == f64::from(value))
                         {
                             pc = target as usize;
                         }
                     }
                     Insn::Binary { op, lhs } => {
-                        if let (Value::Number(x), Value::Number(y)) =
+                        if let (RawValue::Number(x), RawValue::Number(y)) =
                             (&self.stack[rb + lhs as usize], &self.acc)
                             && let Some(v) = number_binary(op, *x, *y)
                         {
                             // Fuse a comparison with the conditional jump
                             // that usually follows it.
-                            if let Value::Bool(b) = v {
+                            if let RawValue::Bool(b) = v {
                                 match insns.get(pc) {
                                     Some(Insn::JumpIfFalse(t)) => {
                                         pc = if b { pc + 1 } else { *t as usize };
@@ -661,24 +694,24 @@ impl Vm {
                             continue;
                         }
                         self.frames[fi].pc = pc;
-                        let l = self.stack[rb + lhs as usize].clone();
-                        let r = std::mem::take(&mut self.acc);
+                        let l = self.prims.val(&self.stack[rb + lhs as usize]);
+                        let r = self.acc_val();
                         note_non_number(&code, pc - 1, &l, &r);
                         match self.binary_op(op, &l, &r) {
-                            Ok(v) => self.acc = v,
+                            Ok(v) => self.set_acc(&v),
                             Err(e) => {
-                                self.acc = r;
+                                self.set_acc(&r);
                                 break e;
                             }
                         }
                     }
                     Insn::BinaryReg { op, lhs, rhs } => {
-                        if let (Value::Number(x), Value::Number(y)) = (
+                        if let (RawValue::Number(x), RawValue::Number(y)) = (
                             &self.stack[rb + lhs as usize],
                             &self.stack[rb + rhs as usize],
                         ) && let Some(v) = number_binary(op, *x, *y)
                         {
-                            if let Value::Bool(b) = v {
+                            if let RawValue::Bool(b) = v {
                                 match insns.get(pc) {
                                     Some(Insn::JumpIfFalse(t)) => {
                                         pc = if b { pc + 1 } else { *t as usize };
@@ -693,20 +726,20 @@ impl Vm {
                             continue;
                         }
                         self.frames[fi].pc = pc;
-                        let l = self.stack[rb + lhs as usize].clone();
-                        let r = self.stack[rb + rhs as usize].clone();
+                        let l = self.prims.val(&self.stack[rb + lhs as usize]);
+                        let r = self.prims.val(&self.stack[rb + rhs as usize]);
                         note_non_number(&code, pc - 1, &l, &r);
                         match self.binary_op(op, &l, &r) {
-                            Ok(v) => self.acc = v,
+                            Ok(v) => self.set_acc(&v),
                             Err(e) => break e,
                         }
                     }
                     Insn::BinaryInt { op, lhs, imm } => {
                         let y = f64::from(imm);
-                        if let Value::Number(x) = &self.stack[rb + lhs as usize]
+                        if let RawValue::Number(x) = &self.stack[rb + lhs as usize]
                             && let Some(v) = number_binary(op, *x, y)
                         {
-                            if let Value::Bool(b) = v {
+                            if let RawValue::Bool(b) = v {
                                 match insns.get(pc) {
                                     Some(Insn::JumpIfFalse(t)) => {
                                         pc = if b { pc + 1 } else { *t as usize };
@@ -721,15 +754,15 @@ impl Vm {
                             continue;
                         }
                         self.frames[fi].pc = pc;
-                        let l = self.stack[rb + lhs as usize].clone();
+                        let l = self.prims.val(&self.stack[rb + lhs as usize]);
                         note_non_number(&code, pc - 1, &l, &Value::Number(y));
                         match self.binary_op(op, &l, &Value::Number(y)) {
-                            Ok(v) => self.acc = v,
+                            Ok(v) => self.set_acc(&v),
                             Err(e) => break e,
                         }
                     }
                     Insn::Unary(op) => {
-                        if let Value::Number(n) = self.acc {
+                        if let RawValue::Number(n) = self.acc {
                             let r = match op {
                                 UnOp::Inc => Some(n + 1.0),
                                 UnOp::Dec => Some(n - 1.0),
@@ -739,41 +772,46 @@ impl Vm {
                                 _ => None,
                             };
                             if let Some(r) = r {
-                                self.acc = Value::Number(r);
+                                self.acc = RawValue::Number(r);
                                 continue;
                             }
                         }
                         if op == UnOp::Not
-                            && let Value::Bool(b) = self.acc
+                            && let RawValue::Bool(b) = self.acc
                         {
-                            self.acc = Value::Bool(!b);
+                            self.acc = RawValue::Bool(!b);
                             continue;
                         }
                         self.frames[fi].pc = pc;
-                        let v = std::mem::take(&mut self.acc);
+                        let v = self.acc_val();
                         note_non_number(&code, pc - 1, &v, &Value::Number(0.0));
                         match self.unary_op(op, &v) {
-                            Ok(r) => self.acc = r,
+                            Ok(r) => self.set_acc(&r),
                             Err(e) => {
-                                self.acc = v;
+                                self.set_acc(&v);
                                 break e;
                             }
                         }
                     }
                     Insn::GetNamed { obj, name, ic } => {
                         let site = &code.ics[ic as usize];
-                        if let Value::Object(o) = &self.stack[rb + obj as usize] {
+                        if let RawValue::Object(o) = self.stack[rb + obj as usize] {
                             let h = site.0[0].get();
-                            let ob = self.obj(*o);
+                            // The heap and the primitive table are borrowed
+                            // apart: the slot value is entered without a
+                            // clone.
+                            let Cell::Object(ob) = self.heap.get(o.0) else {
+                                unreachable!("object handle refers to an environment")
+                            };
                             if ob.props.shape() == Some(ic::head_shape(h))
                                 && ic::head_kind(h) == ic::kind::OWN_DATA
                                 && ic::receiver_ok(h, ob)
                                 && let Some(v) = ob.props.slot_value(ic::head_slot(h))
                             {
-                                let v = v.clone();
+                                let v = self.prims.raw(v);
                                 // Fuse the `Star` that usually follows.
                                 if let Some(Insn::Star(r)) = insns.get(pc) {
-                                    self.stack[rb + *r as usize] = v.clone();
+                                    self.stack[rb + *r as usize] = v;
                                     pc += 1;
                                 }
                                 self.acc = v;
@@ -789,7 +827,7 @@ impl Vm {
                     }
                     Insn::SetNamed { obj, name, ic } => {
                         let site = &code.ics[ic as usize];
-                        if let Value::Object(o) = &self.stack[rb + obj as usize] {
+                        if let RawValue::Object(o) = &self.stack[rb + obj as usize] {
                             let o = *o;
                             let h = site.0[0].get();
                             let ob = self.obj(o);
@@ -797,7 +835,7 @@ impl Vm {
                                 && ic::head_kind(h) == ic::kind::OWN_DATA
                                 && ic::receiver_ok(h, ob)
                             {
-                                let v = self.acc.clone();
+                                let v = self.acc_val();
                                 if self
                                     .obj_mut_storing(o, &v)
                                     .props
@@ -816,14 +854,14 @@ impl Vm {
                         let site = &code.ics[ic as usize];
                         let realm = self.frames[fi].realm;
                         if let Some(v) = self.ic_global_load(site, realm) {
-                            self.acc = v;
+                            self.set_acc(&v);
                             continue;
                         }
                         self.frames[fi].pc = pc;
                         let n = self.const_str(fi, name);
                         match self.global_get(fi, &n, false) {
                             Ok(v) => {
-                                self.acc = v;
+                                self.set_acc(&v);
                                 self.ic_fill_global(site, realm, &n, false);
                             }
                             Err(e) => break e,
@@ -832,7 +870,7 @@ impl Vm {
                     Insn::StaGlobal { name, ic } => {
                         let site = &code.ics[ic as usize];
                         let realm = self.frames[fi].realm;
-                        let v = self.acc.clone();
+                        let v = self.acc_val();
                         if self.ic_global_store(site, realm, &v) {
                             continue;
                         }
@@ -846,12 +884,14 @@ impl Vm {
                     }
                     Insn::GetKeyed { obj } => {
                         code.jit.note(pc - 1, JitInfo::SEEN);
-                        if let (Value::Object(o), Value::Number(n)) =
-                            (&self.stack[rb + obj as usize], &self.acc)
+                        if let (RawValue::Object(o), RawValue::Number(n)) =
+                            (self.stack[rb + obj as usize], self.acc)
                         {
-                            let i = *n as usize;
-                            if i as f64 == *n {
-                                let ob = self.obj(*o);
+                            let i = n as usize;
+                            if i as f64 == n {
+                                let Cell::Object(ob) = self.heap.get(o.0) else {
+                                    unreachable!("object handle refers to an environment")
+                                };
                                 if matches!(
                                     ob.kind,
                                     ObjectKind::Array { .. } | ObjectKind::Ordinary
@@ -860,7 +900,7 @@ impl Vm {
                                         && let Some(v) = d.get(i)
                                         && !matches!(v, Value::Empty)
                                     {
-                                        self.acc = v.clone();
+                                        self.acc = self.prims.raw(v);
                                         continue;
                                     }
                                 } else if let Some(v) = self.typed_get_fast(ob, i) {
@@ -877,7 +917,7 @@ impl Vm {
                                                 | crate::object::TypedKind::Int32
                                         )
                                     );
-                                    self.acc = v;
+                                    self.set_acc(&v);
                                     let bits = if wide {
                                         JitInfo::SEEN_TYPED_ARRAY | JitInfo::SEEN_WIDE_ELEMENT
                                     } else {
@@ -889,16 +929,16 @@ impl Vm {
                             }
                         }
                         self.frames[fi].pc = pc;
-                        let o = self.stack[rb + obj as usize].clone();
-                        let k = self.acc.clone();
+                        let o = self.prims.val(&self.stack[rb + obj as usize]);
+                        let k = self.acc_val();
                         match self.get_keyed(&o, &k) {
-                            Ok(v) => self.acc = v,
+                            Ok(v) => self.set_acc(&v),
                             Err(e) => break e,
                         }
                     }
                     Insn::SetKeyed { obj, key } => {
                         code.jit.note(pc - 1, JitInfo::SEEN);
-                        if let (Value::Object(o), Value::Number(n)) = (
+                        if let (RawValue::Object(o), RawValue::Number(n)) = (
                             &self.stack[rb + obj as usize],
                             &self.stack[rb + key as usize],
                         ) {
@@ -906,13 +946,13 @@ impl Vm {
                             let n = *n;
                             let i = n as usize;
                             if i as f64 == n {
-                                if let Value::Number(x) = self.acc
+                                if let RawValue::Number(x) = self.acc
                                     && self.typed_set_fast(o, i, x)
                                 {
                                     code.jit.note(pc - 1, JitInfo::SEEN_TYPED_ARRAY);
                                     continue;
                                 }
-                                let v = self.acc.clone();
+                                let v = self.acc_val();
                                 let ob = self.obj_mut_storing(o, &v);
                                 if let ObjectKind::Array { length, .. } = ob.kind
                                     && i < length as usize
@@ -927,9 +967,9 @@ impl Vm {
                             }
                         }
                         self.frames[fi].pc = pc;
-                        let o = self.stack[rb + obj as usize].clone();
-                        let k = self.stack[rb + key as usize].clone();
-                        let v = self.acc.clone();
+                        let o = self.prims.val(&self.stack[rb + obj as usize]);
+                        let k = self.prims.val(&self.stack[rb + key as usize]);
+                        let v = self.acc_val();
                         let strict = code.strict;
                         if let Err(e) = self.set_keyed(&o, &k, v, strict) {
                             break e;
@@ -954,7 +994,7 @@ impl Vm {
                     }
                     Insn::Return => {
                         self.frames[fi].pc = pc;
-                        let v = std::mem::take(&mut self.acc);
+                        let v = self.acc_val();
                         if let Some(o) = self.pop_return(entry, v) {
                             return Ok(o);
                         }
@@ -1014,20 +1054,19 @@ impl Vm {
     fn step(&mut self, fi: usize, rb: usize, insn: Insn) -> JsResult<Flow> {
         match insn {
             Insn::LdaNewTarget => {
-                let v = self.frames[fi].new_target.clone();
-                self.acc = v;
+                self.acc = self.frames[fi].new_target;
             }
             Insn::LdaFunc => {
                 let v = self.frames[fi].func.map_or(Value::Undefined, Value::Object);
-                self.acc = v;
+                self.set_acc(&v);
             }
             Insn::LdaGlobalThis => {
                 let r = self.frames[fi].realm;
-                self.acc = Value::Object(self.realms[r as usize].global_this);
+                self.acc = RawValue::Object(self.realms[r as usize].global_this);
             }
             Insn::CreateUnmappedArguments => {
                 let o = self.create_arguments_object(fi, None);
-                self.acc = Value::Object(o);
+                self.acc = RawValue::Object(o);
             }
             Insn::CreateMappedArguments(c) => {
                 let map = match &self.frames[fi].code.consts[c as usize] {
@@ -1035,14 +1074,14 @@ impl Vm {
                     _ => Rc::from(Vec::new()),
                 };
                 let o = self.create_arguments_object(fi, Some(map));
-                self.acc = Value::Object(o);
+                self.acc = RawValue::Object(o);
             }
             Insn::CreateRest(i) => {
                 let n = self.frame_args(fi).len().saturating_sub(i as usize);
                 let mut rest = self.shapes.bufs.values.take(n);
-                rest.extend_from_slice(self.frame_args(fi).get(i as usize..).unwrap_or_default());
+                self.frame_args_into(fi, i as usize, &mut rest);
                 let a = self.new_array(rest);
-                self.acc = Value::Object(a);
+                self.acc = RawValue::Object(a);
             }
             Insn::PushEnv(c) => {
                 let Constant::Scope(info) = &self.frames[fi].code.consts[c as usize] else {
@@ -1066,7 +1105,7 @@ impl Vm {
                 self.frames[fi].env = n;
             }
             Insn::PushWith => {
-                let v = self.acc.clone();
+                let v = self.acc_val();
                 let o = self.to_object(&v)?;
                 let parent = self.frames[fi].env;
                 let e = self.alloc_env(crate::heap::Env {
@@ -1079,11 +1118,11 @@ impl Vm {
             Insn::LdaGlobalOrUndef { name } => {
                 let n = self.const_str(fi, name);
                 let v = self.global_get(fi, &n, true)?;
-                self.acc = v;
+                self.set_acc(&v);
             }
             Insn::InitGlobalLex { name } => {
                 let n = self.const_str(fi, name);
-                let v = self.acc.clone();
+                let v = self.acc_val();
                 let r = self.frames[fi].realm as usize;
                 if let Some(b) = self.realms[r].lex_mut(&n) {
                     b.value = v;
@@ -1098,7 +1137,7 @@ impl Vm {
             }
             Insn::DeclareGlobalFunc { name } => {
                 let n = self.const_str(fi, name);
-                let v = self.acc.clone();
+                let v = self.acc_val();
                 self.create_global_function_binding(fi, n, v, false)?;
             }
             Insn::DeclareEvalVars(c) => {
@@ -1110,64 +1149,64 @@ impl Vm {
             }
             Insn::StaEvalVar { name } => {
                 let n = self.const_str(fi, name);
-                let v = self.acc.clone();
+                let v = self.acc_val();
                 self.eval_annex_b_set(fi, n, v)?;
             }
             Insn::DeclareEvalFunc { name } => {
                 let n = self.const_str(fi, name);
-                let v = self.acc.clone();
+                let v = self.acc_val();
                 self.eval_declare_function(fi, n, v)?;
             }
             Insn::LdaName { name } => {
                 let n = self.const_str(fi, name);
                 let v = self.dyn_get(fi, &n, false)?.0;
-                self.acc = v;
+                self.set_acc(&v);
             }
             Insn::LdaNameOrUndef { name } => {
                 let n = self.const_str(fi, name);
                 let v = self.dyn_get(fi, &n, true)?.0;
-                self.acc = v;
+                self.set_acc(&v);
             }
             Insn::LdaNameThis { name, this } => {
                 let n = self.const_str(fi, name);
                 let (v, t) = self.dyn_get(fi, &n, false)?;
-                self.acc = v;
-                self.set_reg(rb, this, t);
+                self.set_acc(&v);
+                self.set_reg(rb, this, &t);
             }
             Insn::StaName { name } => {
                 let n = self.const_str(fi, name);
-                let v = self.acc.clone();
+                let v = self.acc_val();
                 self.dyn_set(fi, &n, v)?;
             }
             Insn::ResolveName { name, dst } => {
                 let n = self.const_str(fi, name);
                 let b = self.dyn_resolve_base(fi, &n)?;
-                self.set_reg(rb, dst, b);
+                self.set_reg(rb, dst, &b);
             }
             Insn::LdaNameRef { name, base } => {
                 let n = self.const_str(fi, name);
                 let b = self.reg(rb, base);
                 let v = self.dyn_get_ref(fi, &n, &b)?;
-                self.acc = v;
+                self.set_acc(&v);
             }
             Insn::StaNameRef { name, base } => {
                 let n = self.const_str(fi, name);
                 let b = self.reg(rb, base);
-                let v = self.acc.clone();
+                let v = self.acc_val();
                 self.dyn_set_ref(fi, &n, &b, v)?;
             }
             Insn::DeleteName { name } => {
                 let n = self.const_str(fi, name);
                 let r = self.dyn_delete(fi, &n)?;
-                self.acc = Value::Bool(r);
+                self.acc = RawValue::Bool(r);
             }
             Insn::LdaDynSpecial { name } => {
                 let n = self.const_str(fi, name);
                 let v = self.dyn_special(fi, &n);
-                self.acc = v;
+                self.set_acc(&v);
             }
             Insn::ThrowIfHole(name) => {
-                if matches!(self.acc, Value::Empty) {
+                if matches!(self.acc, RawValue::Empty) {
                     let n = self.const_str(fi, name);
                     let msg = if n.eq_str("this") {
                         "Must call super constructor in derived class before accessing 'this' or returning from derived constructor".to_owned()
@@ -1178,7 +1217,7 @@ impl Vm {
                 }
             }
             Insn::ThrowIfNotHole => {
-                if !matches!(self.acc, Value::Empty) {
+                if !matches!(self.acc, RawValue::Empty) {
                     return Err(self.throw_error(
                         ErrorType::Reference,
                         "Super constructor may only be called once",
@@ -1197,11 +1236,11 @@ impl Vm {
                 let env = self.frames[fi].env;
                 let sm = self.frames[fi].script_or_module;
                 let f = self.create_closure(code, env, sm);
-                self.acc = Value::Object(f);
+                self.acc = RawValue::Object(f);
             }
             Insn::SetFunctionName { key, prefix } => {
                 let k = self.reg(rb, key);
-                if let Value::Object(f) = self.acc.clone() {
+                if let RawValue::Object(f) = self.acc {
                     let pk = self.to_property_key(&k)?;
                     let p = match prefix {
                         1 => Some("get"),
@@ -1213,15 +1252,15 @@ impl Vm {
             }
             Insn::CreateObject => {
                 let o = self.new_object();
-                self.acc = Value::Object(o);
+                self.acc = RawValue::Object(o);
             }
             Insn::CreateArray => {
                 let o = self.new_array(Vec::new());
-                self.acc = Value::Object(o);
+                self.acc = RawValue::Object(o);
             }
             Insn::ArrayPush(r) => {
                 let a = self.reg(rb, r);
-                let v = self.acc.clone();
+                let v = self.acc_val();
                 if let Value::Object(a) = a {
                     self.array_push_raw(a, v);
                 }
@@ -1235,7 +1274,7 @@ impl Vm {
             }
             Insn::ArraySpread(r) => {
                 let a = self.reg(rb, r);
-                let src = self.acc.clone();
+                let src = self.acc_val();
                 if let Value::Object(a) = a {
                     self.array_spread(a, &src)?;
                 }
@@ -1243,7 +1282,7 @@ impl Vm {
             Insn::DefineOwn { obj, key } => {
                 let o = self.reg(rb, obj);
                 let k = self.reg(rb, key);
-                let v = self.acc.clone();
+                let v = self.acc_val();
                 if let Value::Object(o) = o {
                     let k = self.to_property_key(&k)?;
                     self.create_data_property_or_throw(o, k, v)?;
@@ -1251,7 +1290,7 @@ impl Vm {
             }
             Insn::DefineNamed { obj, name, ic } => {
                 let o = self.reg(rb, obj);
-                let v = self.acc.clone();
+                let v = self.acc_val();
                 if let Value::Object(o) = o {
                     let code = self.frames[fi].code.clone();
                     let site = &code.ics[ic as usize];
@@ -1274,7 +1313,7 @@ impl Vm {
             } => {
                 let o = self.reg(rb, obj);
                 let k = self.reg(rb, key);
-                let f = self.acc.clone();
+                let f = self.acc_val();
                 if let (Value::Object(o), Value::Object(f)) = (o, f) {
                     let k = self.to_property_key(&k)?;
                     self.define_method_property(o, k, f, kind, enumerable)?;
@@ -1282,7 +1321,7 @@ impl Vm {
             }
             Insn::SetProtoLiteral { obj } => {
                 let o = self.reg(rb, obj);
-                let p = self.acc.clone();
+                let p = self.acc_val();
                 if let Value::Object(o) = o {
                     match p {
                         Value::Object(p) => {
@@ -1301,7 +1340,7 @@ impl Vm {
                 count,
             } => {
                 let t = self.reg(rb, target);
-                let src = self.acc.clone();
+                let src = self.acc_val();
                 let mut ex = Vec::new();
                 for i in 0..count {
                     let k = self.reg(rb, excluded + i);
@@ -1313,7 +1352,7 @@ impl Vm {
             }
             Insn::GetTemplateObject(c) => {
                 let o = self.get_template_object(fi, c);
-                self.acc = Value::Object(o);
+                self.acc = RawValue::Object(o);
             }
             Insn::CreateRegExp(c) => {
                 let (p, fl) = match &self.frames[fi].code.consts[c as usize] {
@@ -1322,11 +1361,11 @@ impl Vm {
                 };
                 let ctor = Value::Object(self.intrinsics().regexp);
                 let r = self.construct(&ctor, &[Value::String(p), Value::String(fl)], None)?;
-                self.acc = r;
+                self.set_acc(&r);
             }
             Insn::DeleteKeyed { obj } => {
                 let o = self.reg(rb, obj);
-                let k = self.acc.clone();
+                let k = self.acc_val();
                 let o = self.to_object(&o)?;
                 let k = self.to_property_key(&k)?;
                 let r = self.delete(o, &k)?;
@@ -1335,31 +1374,31 @@ impl Vm {
                         self.type_error(&format!("Cannot delete property '{}'", k.to_js_string()))
                     );
                 }
-                self.acc = Value::Bool(r);
+                self.acc = RawValue::Bool(r);
             }
             Insn::GetMethod { obj, name } => {
                 let o = self.reg(rb, obj);
                 let k = self.key_const(fi, name);
                 let m = self.get_method(&o, &k)?;
-                self.acc = m;
+                self.set_acc(&m);
             }
             Insn::GetSuper { home_fn, this } => {
                 let h = self.reg(rb, home_fn);
                 let t = self.reg(rb, this);
-                let k = self.acc.clone();
+                let k = self.acc_val();
                 let base = self.super_base(&h)?;
                 let k = self.to_property_key(&k)?;
                 let Some(base) = base else {
                     return Err(self.type_error("Cannot read properties of null (super)"));
                 };
                 let v = self.get(base, &k, &t)?;
-                self.acc = v;
+                self.set_acc(&v);
             }
             Insn::SetSuper { home_fn, this, key } => {
                 let h = self.reg(rb, home_fn);
                 let t = self.reg(rb, this);
                 let k = self.reg(rb, key);
-                let v = self.acc.clone();
+                let v = self.acc_val();
                 let base = self.super_base(&h)?;
                 let k = self.to_property_key(&k)?;
                 let Some(base) = base else {
@@ -1376,23 +1415,23 @@ impl Vm {
             Insn::CreatePrivateName(c) => {
                 let d = self.const_str(fi, c);
                 let s = crate::value::Symbol::new_private(d);
-                self.acc = Value::Symbol(s);
+                self.set_acc(&(Value::Symbol(s)));
             }
             Insn::GetPrivate { obj } => {
                 let o = self.reg(rb, obj);
-                let n = self.acc.clone();
+                let n = self.acc_val();
                 let v = self.private_get(&o, &n)?;
-                self.acc = v;
+                self.set_acc(&v);
             }
             Insn::SetPrivate { obj, name } => {
                 let o = self.reg(rb, obj);
                 let n = self.reg(rb, name);
-                let v = self.acc.clone();
+                let v = self.acc_val();
                 self.private_set(&o, &n, v)?;
             }
             Insn::PrivateIn { name } => {
                 let n = self.reg(rb, name);
-                let o = self.acc.clone();
+                let o = self.acc_val();
                 let Value::Object(o) = o else {
                     return Err(self.type_error(
                         "Cannot use 'in' operator to search for a private field in a non-object",
@@ -1402,7 +1441,7 @@ impl Vm {
                     return Err(self.type_error("bad private name"));
                 };
                 let has = self.obj(o).privates.iter().any(|(k, _)| *k == s);
-                self.acc = Value::Bool(has);
+                self.acc = RawValue::Bool(has);
             }
             Insn::CreateClass {
                 ctor,
@@ -1421,8 +1460,8 @@ impl Vm {
                 };
                 let n = self.reg(rb, name);
                 let (f, proto) = self.create_class(fi, code, h, n)?;
-                self.set_reg(rb, proto_dst, Value::Object(proto));
-                self.acc = Value::Object(f);
+                self.stack[rb + proto_dst as usize] = RawValue::Object(proto);
+                self.acc = RawValue::Object(f);
             }
             Insn::DefinePrivateMethod {
                 class,
@@ -1432,18 +1471,18 @@ impl Vm {
             } => {
                 let c = self.reg(rb, class);
                 let n = self.reg(rb, name);
-                let m = self.acc.clone();
+                let m = self.acc_val();
                 self.define_private_method(&c, &n, &m, kind, is_static)?;
             }
             Insn::DefineField { obj, key } => {
                 let o = self.reg(rb, obj);
                 let k = self.reg(rb, key);
-                let v = self.acc.clone();
+                let v = self.acc_val();
                 self.define_field(&o, &k, v)?;
             }
             Insn::SetClassFields { class } => {
                 let c = self.reg(rb, class);
-                let init = self.acc.clone();
+                let init = self.acc_val();
                 if let (Value::Object(c), Value::Object(init)) = (c, init) {
                     let proto = self
                         .obj(c)
@@ -1459,7 +1498,7 @@ impl Vm {
             }
             Insn::RunStaticInit { class } => {
                 let c = self.reg(rb, class);
-                let init = self.acc.clone();
+                let init = self.acc_val();
                 if let (Value::Object(co), Value::Object(io)) = (&c, &init) {
                     if let ObjectKind::Function(fd) = &mut self.obj_mut(*io).kind {
                         fd.home = Some(*co);
@@ -1469,7 +1508,7 @@ impl Vm {
             }
             Insn::InitFields { func } => {
                 let f = self.reg(rb, func);
-                let this = self.acc.clone();
+                let this = self.acc_val();
                 if let (Value::Object(f), Value::Object(t)) = (f, this) {
                     self.initialize_instance_elements(t, f)?;
                 }
@@ -1482,7 +1521,7 @@ impl Vm {
                     }
                     _ => Value::Null,
                 };
-                self.acc = v;
+                self.set_acc(&v);
             }
             Insn::CallSpread { callee, this, args } => {
                 let c = self.reg(rb, callee);
@@ -1502,7 +1541,10 @@ impl Vm {
                 let a: Vec<Value> = if argc == u32::MAX {
                     self.array_values(&self.reg(rb, args))
                 } else {
-                    self.stack[rb + args as usize..rb + (args + argc) as usize].to_vec()
+                    self.stack[rb + args as usize..rb + (args + argc) as usize]
+                        .iter()
+                        .map(|r| self.prims.val(r))
+                        .collect()
                 };
                 let realm = self.frames[fi].realm;
                 if let Value::Object(o) = c
@@ -1515,7 +1557,7 @@ impl Vm {
                     let info = info.clone();
                     let src = a.first().cloned().unwrap_or_default();
                     let v = self.direct_eval(fi, src, &info)?;
-                    self.acc = v;
+                    self.set_acc(&v);
                     return Ok(Flow::Next);
                 }
                 return self.call_value(c, t, &a);
@@ -1540,7 +1582,7 @@ impl Vm {
                 let a = self.regs_to_vec(rb + args as usize, argc as usize);
                 let v = self.super_call(c, nt, &a);
                 self.give_arg_vec(a);
-                self.acc = v?;
+                self.set_acc(&(v?));
             }
             Insn::SuperCallSpread {
                 ctor,
@@ -1551,14 +1593,15 @@ impl Vm {
                 let nt = self.reg(rb, new_target);
                 let a = self.array_values(&self.reg(rb, args));
                 let v = self.super_call(c, nt, &a)?;
-                self.acc = v;
+                self.set_acc(&v);
             }
             Insn::SuperCallForward { ctor, new_target } => {
                 let c = self.reg(rb, ctor);
                 let nt = self.reg(rb, new_target);
-                let a = self.frame_args(fi).to_vec();
+                let mut a = Vec::new();
+                self.frame_args_into(fi, 0, &mut a);
                 let v = self.super_call(c, nt, &a)?;
-                self.acc = v;
+                self.set_acc(&v);
             }
             Insn::JumpIfObject(t) => {
                 if self.acc.is_object() {
@@ -1566,12 +1609,12 @@ impl Vm {
                 }
             }
             Insn::JumpIfNotHole(t) => {
-                if !matches!(self.acc, Value::Empty) {
+                if !matches!(self.acc, RawValue::Empty) {
                     self.frames[fi].pc = t as usize;
                 }
             }
             Insn::Throw => {
-                let v = self.acc.clone();
+                let v = self.acc_val();
                 if self.profiler.is_some() {
                     self.profile_throw(&v);
                 }
@@ -1604,14 +1647,14 @@ impl Vm {
             }
             Insn::Debugger | Insn::Nop => {}
             Insn::GetIterator { dst, is_async } => {
-                let v = self.acc.clone();
+                let v = self.acc_val();
                 let (it, next) = if is_async {
                     self.get_async_iterator(&v)?
                 } else {
                     self.get_iterator(&v)?
                 };
-                self.set_reg(rb, dst, it);
-                self.set_reg(rb, dst + 1, next);
+                self.set_reg(rb, dst, &it);
+                self.set_reg(rb, dst + 1, &next);
             }
             Insn::IterStep { iter, done } => {
                 let it = self.reg(rb, iter);
@@ -1621,22 +1664,22 @@ impl Vm {
                     && let Some(step) = self.array_iter_step(*ito)
                 {
                     match step {
-                        Some(v) => self.acc = v,
+                        Some(v) => self.set_acc(&v),
                         None => self.frames[fi].pc = done as usize,
                     }
                     return Ok(Flow::Next);
                 }
                 match self.iterator_step_value(&it, &next)? {
-                    Some(v) => self.acc = v,
+                    Some(v) => self.set_acc(&v),
                     None => self.frames[fi].pc = done as usize,
                 }
             }
             Insn::IterNext { iter } => {
                 let it = self.reg(rb, iter);
                 let next = self.reg(rb, iter + 1);
-                let arg = self.acc.clone();
+                let arg = self.acc_val();
                 let r = self.call(&next, it, &[arg])?;
-                self.acc = r;
+                self.set_acc(&r);
             }
             Insn::IterClose { iter } => {
                 let it = self.reg(rb, iter);
@@ -1644,44 +1687,44 @@ impl Vm {
             }
             Insn::IterCloseQuiet { iter } => {
                 let it = self.reg(rb, iter);
-                let acc = self.acc.clone();
+                let acc = self.acc_val();
                 self.root(&acc);
                 let _ = self.iterator_close_quiet(&it);
-                self.acc = acc;
+                self.set_acc(&acc);
             }
             Insn::ForInPrepare => {
-                let v = self.acc.clone();
+                let v = self.acc_val();
                 let it = self.for_in_iterator(&v)?;
-                self.acc = it;
+                self.set_acc(&it);
             }
             Insn::ForInNext { iter, done } => {
                 let it = self.reg(rb, iter);
                 match self.for_in_next(&it)? {
-                    Some(k) => self.acc = k,
+                    Some(k) => self.set_acc(&k),
                     None => self.frames[fi].pc = done as usize,
                 }
             }
             Insn::GeneratorStart => return Ok(Flow::GeneratorStart),
-            Insn::Yield => return Ok(Flow::Yield(self.acc.clone(), false)),
-            Insn::YieldRaw => return Ok(Flow::Yield(self.acc.clone(), true)),
+            Insn::Yield => return Ok(Flow::Yield(self.acc_val(), false)),
+            Insn::YieldRaw => return Ok(Flow::Yield(self.acc_val(), true)),
             Insn::ResumeIsReturn(t) => {
                 if self.frames[fi].resume_return {
                     self.frames[fi].resume_return = false;
                     self.frames[fi].pc = t as usize;
                 }
             }
-            Insn::Await => return Ok(Flow::Await(self.acc.clone())),
+            Insn::Await => return Ok(Flow::Await(self.acc_val())),
             Insn::DynamicImport { options } => {
-                let spec = self.acc.clone();
+                let spec = self.acc_val();
                 let opts = self.reg(rb, options);
                 let sm = self.frames[fi].script_or_module;
                 let p = self.dynamic_import(sm, spec, opts)?;
-                self.acc = p;
+                self.set_acc(&p);
             }
             Insn::ImportMeta => {
                 let sm = self.frames[fi].script_or_module;
                 let v = self.import_meta(sm);
-                self.acc = v;
+                self.set_acc(&v);
             }
             // Handled by the main loop.
             Insn::LdaUndefined
@@ -1808,7 +1851,7 @@ impl Vm {
         args: u32,
         argc: u32,
     ) -> JsResult<bool> {
-        if let Value::Object(o) = &self.stack[rb + callee as usize]
+        if let RawValue::Object(o) = &self.stack[rb + callee as usize]
             && let ObjectKind::Function(fd) = &self.obj(*o).kind
             && runs_inline(&fd.code)
         {
@@ -1819,7 +1862,7 @@ impl Vm {
                 return Err(self.type_error("Class constructor cannot be invoked without 'new'"));
             }
             let o = *o;
-            let t = self.stack[rb + this as usize].clone();
+            let t = self.prims.val(&self.stack[rb + this as usize]);
             self.push_function_frame(
                 o,
                 t,
@@ -1829,7 +1872,7 @@ impl Vm {
             )?;
             return Ok(true);
         }
-        if let Value::Object(o) = self.stack[rb + callee as usize]
+        if let RawValue::Object(o) = self.stack[rb + callee as usize]
             && let ObjectKind::Native(n) = &self.obj(o).kind
         {
             let (f, realm, special) = (n.f, n.realm, n.special);
@@ -1840,22 +1883,22 @@ impl Vm {
             }
             // The callee, `this` and the arguments stay in this frame's
             // registers (rooted) while the built-in runs.
-            let t = self.stack[rb + this as usize].clone();
+            let t = self.prims.val(&self.stack[rb + this as usize]);
             let a = self.regs_to_vec(rb + args as usize, argc as usize);
             let r = self.call_native_rooted(o, f, realm, t, &a);
             self.give_arg_vec(a);
-            self.acc = r?;
+            self.set_acc(&(r?));
             return Ok(false);
         }
-        let c = self.stack[rb + callee as usize].clone();
+        let c = self.prims.val(&self.stack[rb + callee as usize]);
         if !self.is_callable(&c) {
             return Err(self.not_callable_error(false));
         }
-        let t = self.stack[rb + this as usize].clone();
+        let t = self.prims.val(&self.stack[rb + this as usize]);
         let a = self.regs_to_vec(rb + args as usize, argc as usize);
         let r = self.call(&c, t, &a);
         self.give_arg_vec(a);
-        self.acc = r?;
+        self.set_acc(&(r?));
         Ok(false)
     }
 
@@ -1875,7 +1918,7 @@ impl Vm {
         argc: u32,
     ) -> JsResult<bool> {
         use crate::object::NativeSpecial;
-        let Value::Object(target) = self.stack[rb + this as usize] else {
+        let RawValue::Object(target) = self.stack[rb + this as usize] else {
             return Ok(false);
         };
         let ObjectKind::Function(fd) = &self.obj(target).kind else {
@@ -1892,7 +1935,7 @@ impl Vm {
         let start = rb + args as usize;
         let argc = argc as usize;
         let new_this = if argc > 0 {
-            self.stack[start].clone()
+            self.prims.val(&self.stack[start])
         } else {
             Value::Undefined
         };
@@ -1914,7 +1957,7 @@ impl Vm {
             }
             NativeSpecial::FunctionApply => {
                 let list = if argc > 1 {
-                    self.stack[start + 1].clone()
+                    self.prims.val(&self.stack[start + 1])
                 } else {
                     Value::Undefined
                 };
@@ -2008,7 +2051,7 @@ impl Vm {
             return Ok(Flow::Call);
         }
         let v = self.call(&callee, this, args)?;
-        self.acc = v;
+        self.set_acc(&v);
         Ok(Flow::Next)
     }
 
@@ -2035,7 +2078,7 @@ impl Vm {
                 v
             }
         }?;
-        self.acc = v;
+        self.set_acc(&v);
         Ok(Flow::Next)
     }
 
@@ -2073,7 +2116,7 @@ impl Vm {
     /// in acc.
     fn call_getter(&mut self, g: Option<ObjRef>, recv: Value) -> JsResult<bool> {
         let Some(g) = g else {
-            self.acc = Value::Undefined;
+            self.acc = RawValue::Undefined;
             return Ok(false);
         };
         if let ObjectKind::Function(fd) = &self.obj(g).kind
@@ -2087,7 +2130,7 @@ impl Vm {
             return Ok(true);
         }
         let v = self.call(&Value::Object(g), recv, &[])?;
-        self.acc = v;
+        self.set_acc(&v);
         Ok(false)
     }
 
@@ -2103,7 +2146,7 @@ impl Vm {
         site: &InlineCache,
     ) -> JsResult<bool> {
         let recv = &self.stack[at];
-        let hit = if let Value::Object(o) = recv {
+        let hit = if let RawValue::Object(o) = recv {
             let h = site.0[0].get();
             let ob = self.obj(*o);
             let mut hit = None;
@@ -2131,21 +2174,22 @@ impl Vm {
             }
             hit
         } else {
-            self.ic_prim_load(site, recv).map(LoadHit::Value)
+            let recv = self.prims.val(recv);
+            self.ic_prim_load(site, &recv).map(LoadHit::Value)
         };
         match hit {
             Some(LoadHit::Value(v)) => {
-                self.acc = v;
+                self.set_acc(&v);
                 Ok(false)
             }
             Some(LoadHit::Getter(g)) => {
-                let recv = self.stack[at].clone();
+                let recv = self.prims.val(&self.stack[at]);
                 self.call_getter(g, recv)
             }
             None => {
-                let o = self.stack[at].clone();
+                let o = self.prims.val(&self.stack[at]);
                 let v = self.get_named_slow(fi, &o, name, site)?;
-                self.acc = v;
+                self.set_acc(&v);
                 Ok(false)
             }
         }
@@ -2160,8 +2204,8 @@ impl Vm {
         name: u32,
         site: &InlineCache,
     ) -> JsResult<()> {
-        let v = self.acc.clone();
-        if let Value::Object(o) = &self.stack[at] {
+        let v = self.acc_val();
+        if let RawValue::Object(o) = &self.stack[at] {
             let o = *o;
             let h = site.0[0].get();
             let ob = self.obj(o);
@@ -2189,7 +2233,7 @@ impl Vm {
                 }
             }
         }
-        let o = self.stack[at].clone();
+        let o = self.prims.val(&self.stack[at]);
         self.set_named_slow(fi, &o, name, site, v)
     }
 
@@ -2386,28 +2430,28 @@ pub(crate) fn note_non_number(code: &CodeBlock, pc: usize, l: &Value, r: &Value)
 /// Number ⊕ Number for the operators that need no conversion beyond the
 /// numeric values (`None` for the others).
 #[inline(always)]
-fn number_binary(op: BinOp, x: f64, y: f64) -> Option<Value> {
+fn number_binary(op: BinOp, x: f64, y: f64) -> Option<RawValue> {
     use crate::conv::{f64_to_int32, f64_to_uint32};
     Some(match op {
-        BinOp::Add => Value::Number(x + y),
-        BinOp::Sub => Value::Number(x - y),
-        BinOp::Mul => Value::Number(x * y),
-        BinOp::Div => Value::Number(x / y),
-        BinOp::Rem => Value::Number(crate::conv::js_rem(x, y)),
-        BinOp::Lt => Value::Bool(x < y),
-        BinOp::Gt => Value::Bool(x > y),
-        BinOp::LtEq => Value::Bool(x <= y),
-        BinOp::GtEq => Value::Bool(x >= y),
-        BinOp::StrictEq | BinOp::Eq => Value::Bool(x == y),
-        BinOp::StrictNotEq | BinOp::NotEq => Value::Bool(x != y),
-        BinOp::BitAnd => Value::Number(f64::from(f64_to_int32(x) & f64_to_int32(y))),
-        BinOp::BitOr => Value::Number(f64::from(f64_to_int32(x) | f64_to_int32(y))),
-        BinOp::BitXor => Value::Number(f64::from(f64_to_int32(x) ^ f64_to_int32(y))),
-        BinOp::Shl => Value::Number(f64::from(
+        BinOp::Add => RawValue::Number(x + y),
+        BinOp::Sub => RawValue::Number(x - y),
+        BinOp::Mul => RawValue::Number(x * y),
+        BinOp::Div => RawValue::Number(x / y),
+        BinOp::Rem => RawValue::Number(crate::conv::js_rem(x, y)),
+        BinOp::Lt => RawValue::Bool(x < y),
+        BinOp::Gt => RawValue::Bool(x > y),
+        BinOp::LtEq => RawValue::Bool(x <= y),
+        BinOp::GtEq => RawValue::Bool(x >= y),
+        BinOp::StrictEq | BinOp::Eq => RawValue::Bool(x == y),
+        BinOp::StrictNotEq | BinOp::NotEq => RawValue::Bool(x != y),
+        BinOp::BitAnd => RawValue::Number(f64::from(f64_to_int32(x) & f64_to_int32(y))),
+        BinOp::BitOr => RawValue::Number(f64::from(f64_to_int32(x) | f64_to_int32(y))),
+        BinOp::BitXor => RawValue::Number(f64::from(f64_to_int32(x) ^ f64_to_int32(y))),
+        BinOp::Shl => RawValue::Number(f64::from(
             f64_to_int32(x).wrapping_shl(f64_to_uint32(y) & 31),
         )),
-        BinOp::Shr => Value::Number(f64::from(f64_to_int32(x) >> (f64_to_uint32(y) & 31))),
-        BinOp::UShr => Value::Number(f64::from(f64_to_uint32(x) >> (f64_to_uint32(y) & 31))),
+        BinOp::Shr => RawValue::Number(f64::from(f64_to_int32(x) >> (f64_to_uint32(y) & 31))),
+        BinOp::UShr => RawValue::Number(f64::from(f64_to_uint32(x) >> (f64_to_uint32(y) & 31))),
         BinOp::Exp | BinOp::InstanceOf | BinOp::In => return None,
     })
 }

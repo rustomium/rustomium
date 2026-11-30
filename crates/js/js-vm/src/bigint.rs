@@ -10,6 +10,8 @@ use std::cmp::Ordering;
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct BigInt {
     neg: bool,
+    /// The value's slot in a VM's primitive table.
+    pub(crate) gc: crate::value::GcIndex,
     mag: Vec<u32>,
 }
 
@@ -186,7 +188,11 @@ impl BigInt {
     fn from_parts(neg: bool, mut mag: Vec<u32>) -> BigInt {
         trim(&mut mag);
         let neg = neg && !mag.is_empty();
-        BigInt { neg, mag }
+        BigInt {
+            neg,
+            gc: crate::value::GcIndex::default(),
+            mag,
+        }
     }
 
     /// From a signed 64-bit integer.

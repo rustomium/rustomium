@@ -11,8 +11,9 @@
 //! values (`this`, the function, an argument: a register written once, in
 //! the prologue, from `LdaThisArg` / `LdaFunc` / `LdaArg`) read straight
 //! from the caller's registers, or *raw* registers in a stack slot of the
-//! caller's machine frame (never reference-counted values: a store of one
-//! bails out). The accumulator is the VM's.
+//! caller's machine frame (raw values: they own nothing, and the inlined
+//! body reaches no safepoint, so primitive table entries they refer to
+//! stay alive). The accumulator is the VM's.
 //!
 //! Every check of the inlined body that fails *bails out*: the callee's
 //! frame is pushed as the call would have pushed it, the registers are
@@ -66,7 +67,12 @@ pub(crate) struct InlineCall {
 
 impl std::fmt::Debug for InlineCall {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "inline({} insns, regs {:?})", self.src.insns.len(), self.regs)
+        write!(
+            f,
+            "inline({} insns, regs {:?})",
+            self.src.insns.len(),
+            self.regs
+        )
     }
 }
 
@@ -123,8 +129,7 @@ pub(crate) fn classify(code: &CodeBlock, argc: u32) -> Option<(Vec<InlReg>, bool
             ),
             Insn::GetNamed { ic, .. } => match src.ic_kind(ic) {
                 kind::OWN_DATA => true,
-                kind::PROTO_DATA => (1..=4)
-                    .contains(&oxide_js_vm::ic::head_depth(src.ic_head(ic))),
+                kind::PROTO_DATA => (1..=4).contains(&oxide_js_vm::ic::head_depth(src.ic_head(ic))),
                 _ => false,
             },
             Insn::SetNamed { ic, .. } => src.ic_kind(ic) == kind::OWN_DATA,

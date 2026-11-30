@@ -504,13 +504,13 @@ pub(crate) fn translate(
     let sig_safepoint = b.import_signature(sig(cc, &[PTR, types::I32], Some(types::I64)));
     let sig_truthy = b.import_signature(sig(cc, &[PTR], Some(types::I32)));
     let sig_drop = b.import_signature(sig(cc, &[PTR], None));
-    let sig_assign = b.import_signature(sig(cc, &[PTR, PTR], None));
+    let sig_assign = b.import_signature(sig(cc, &[PTR, PTR, PTR], None));
     let sig_prop = b.import_signature(sig(
         cc,
         &[PTR, types::I32, types::I32, PTR, types::I32],
         Some(types::I64),
     ));
-    let sig_strict_eq = b.import_signature(sig(cc, &[PTR, PTR], Some(types::I32)));
+    let sig_strict_eq = b.import_signature(sig(cc, &[PTR, PTR, PTR], Some(types::I32)));
     let sig_fast = b.import_signature(sig(cc, &[PTR, PTR, PTR, PTR], Some(types::I32)));
     let sig_call = b.import_signature(sig(cc, &[PTR, PTR], Some(types::I64)));
     let sig_entry = b.import_signature(entry_signature(cc));
@@ -530,15 +530,12 @@ pub(crate) fn translate(
         &[types::I32, types::F64, types::F64],
         Some(types::F64),
     ));
-    let sig_str_unit = b.import_signature(sig(cc, &[PTR, types::F64], Some(types::I32)));
-    let sig_str_store = b.import_signature(sig(cc, &[PTR, types::F64], None));
-    let sig_str_len = b.import_signature(sig(cc, &[PTR], Some(types::I32)));
+    let sig_str_unit = b.import_signature(sig(cc, &[PTR, PTR, types::F64], Some(types::I32)));
+    let sig_str_store = b.import_signature(sig(cc, &[PTR, PTR, types::F64], None));
+    let sig_str_len = b.import_signature(sig(cc, &[PTR, PTR], Some(types::I32)));
     let sig_push = b.import_signature(sig(cc, &[PTR, PTR, PTR], Some(types::I32)));
-    let sig_inline_bail = b.import_signature(sig(
-        cc,
-        &[PTR, PTR, PTR, types::I32, PTR],
-        Some(types::I64),
-    ));
+    let sig_inline_bail =
+        b.import_signature(sig(cc, &[PTR, PTR, PTR, types::I32, PTR], Some(types::I64)));
     let mut ncalls = 0u32;
     let call_index = code
         .insns
@@ -763,8 +760,11 @@ impl Tx<'_, '_> {
         blk
     }
 
-    /// Makes the value at `a` safe to overwrite bytewise.
-    fn release(&mut self, a: V) {
+    /// Makes the owned value at `a` (an object slot, element or
+    /// environment slot: a `Value`) safe to overwrite bytewise. Raw storage
+    /// (registers, arguments, the accumulator, `this`: `RawValue`s) owns
+    /// nothing and needs no release.
+    fn release_owned(&mut self, a: V) {
         let t = self.tag(a);
         let rc = self.is_rc(t);
         let slow = self.cold_block();
@@ -785,38 +785,72 @@ impl Tx<'_, '_> {
         self.b.ins().store(mem(), word, a, L::TAG_OFFSET);
     }
 
+    /// Stores a tag-only value into raw storage.
     fn store_tag(&mut self, a: V, tag: u8) {
-        self.release(a);
         let t = self.b.ins().iconst(types::I64, i64::from(tag));
         self.store_word0(a, t);
     }
 
+    /// Stores a Number into raw storage.
     fn store_number(&mut self, a: V, f: V) {
-        self.release(a);
         self.store_number_raw(a, f);
     }
 
-    /// Stores a Number over a value that is known not to be
-    /// reference-counted.
+    /// Stores a Number into owned storage (see [`Tx::release_owned`]).
+    fn store_number_owned(&mut self, a: V, f: V) {
+        self.release_owned(a);
+        self.store_number_raw(a, f);
+    }
+
+    /// Stores a Number over a value that owns nothing.
     fn store_number_raw(&mut self, a: V, f: V) {
         let t = self.b.ins().iconst(types::I64, i64::from(L::TAG_NUMBER));
         self.store_word0(a, t);
         self.b.ins().store(mem(), f, a, L::NUMBER_OFFSET);
     }
 
-    /// Stores a Boolean (`b`: an `i8` 0 / 1).
-    fn store_bool(&mut self, a: V, b: V, known_plain: bool) {
-        if !known_plain {
-            self.release(a);
-        }
+    /// Stores a Boolean (`b`: an `i8` 0 / 1) into raw storage.
+    fn store_bool(&mut self, a: V, b: V, _known_plain: bool) {
         let w = self.b.ins().uextend(types::I64, b);
         let w = self.b.ins().ishl_imm_s(w, 8 * i64::from(L::BOOL_OFFSET));
         let w = self.b.ins().bor_imm_s(w, i64::from(L::TAG_BOOL));
         self.store_word0(a, w);
     }
 
-    /// `*dst = (*src).clone()`.
+    /// Copies the raw value at `src` to the raw storage at `dst` (two
+    /// words: raw values own nothing).
     fn copy(&mut self, dst: V, src: V) {
+        let w0 = self.b.ins().load(types::I64, mem(), src, 0);
+        let w1 = self.b.ins().load(types::I64, mem(), src, 8);
+        self.b.ins().store(mem(), w0, dst, 0);
+        self.b.ins().store(mem(), w1, dst, 8);
+    }
+
+    /// Copies the owned value at `src` (an object slot, element,
+    /// environment slot or constant) to the raw storage at `dst`: strings,
+    /// symbols and BigInts are entered in the VM's primitive table by a
+    /// helper, the other kinds have the same bits in both forms.
+    fn copy_in(&mut self, dst: V, src: V) {
+        let t = self.tag(src);
+        let rc = self.is_rc(t);
+        let slow = self.cold_block();
+        let fast = self.b.create_block();
+        let cont = self.b.create_block();
+        self.b.ins().brif(rc, slow, &[], fast, &[]);
+        self.b.switch_to_block(fast);
+        self.copy(dst, src);
+        self.b.ins().jump(cont, &[]);
+        self.b.switch_to_block(slow);
+        let (sig, addr) = (self.sig_assign, self.helpers.enter);
+        let ctx = self.ctx();
+        self.call(sig, addr, &[ctx, dst, src]);
+        self.b.ins().jump(cont, &[]);
+        self.b.switch_to_block(cont);
+    }
+
+    /// Copies the raw value at `src` into the owned storage at `dst`
+    /// (releasing what it held).
+    fn copy_out(&mut self, dst: V, src: V) {
         let ts = self.tag(src);
         let td = self.tag(dst);
         let a = self.is_rc(ts);
@@ -827,14 +861,12 @@ impl Tx<'_, '_> {
         let cont = self.b.create_block();
         self.b.ins().brif(slow_needed, slow, &[], fast, &[]);
         self.b.switch_to_block(fast);
-        let w0 = self.b.ins().load(types::I64, mem(), src, 0);
-        let w1 = self.b.ins().load(types::I64, mem(), src, 8);
-        self.b.ins().store(mem(), w0, dst, 0);
-        self.b.ins().store(mem(), w1, dst, 8);
+        self.copy(dst, src);
         self.b.ins().jump(cont, &[]);
         self.b.switch_to_block(slow);
         let (sig, addr) = (self.sig_assign, self.helpers.assign);
-        self.call(sig, addr, &[dst, src]);
+        let ctx = self.ctx();
+        self.call(sig, addr, &[ctx, dst, src]);
         self.b.ins().jump(cont, &[]);
         self.b.switch_to_block(cont);
     }
@@ -1130,9 +1162,21 @@ impl Tx<'_, '_> {
         let rc = self.is_rc(tl);
         self.b.ins().brif(rc, rc_b, &[], slow, &[]);
         self.b.switch_to_block(rc_b);
+        // The same primitive table entry: the same value (different
+        // entries may still hold equal strings or BigInts).
+        let xp = self.b.ins().load(types::I32, mem(), la, L::PRIM_OFFSET);
+        let yp = self.b.ins().load(types::I32, mem(), ra, L::PRIM_OFFSET);
+        let same_p = self.b.ins().icmp(IntCC::Equal, xp, yp);
+        let cmp_b = self.b.create_block();
+        let yes_now = self.b.ins().iconst(types::I8, i64::from(!neg));
+        self.b
+            .ins()
+            .brif(same_p, done, &[BlockArg::Value(yes_now)], cmp_b, &[]);
+        self.b.switch_to_block(cmp_b);
         let (sig, addr) = (self.sig_strict_eq, self.helpers.strict_eq);
+        let ctx = self.ctx();
         let r = self
-            .call(sig, addr, &[la, ra])
+            .call(sig, addr, &[ctx, la, ra])
             .expect("strict_eq returns a value");
         let c = self.b.ins().icmp_imm_s(IntCC::NotEqual, r, 0);
         self.eq_result(c, neg, done);
@@ -1232,7 +1276,7 @@ impl Tx<'_, '_> {
                 Some(ConstKind::String) => {
                     let src = self.pool_addr(c as usize);
                     let dst = self.acc_addr();
-                    self.copy(dst, src);
+                    self.copy_in(dst, src);
                     self.next(pc);
                 }
                 _ => self.exec(pc),
@@ -1653,7 +1697,7 @@ impl Tx<'_, '_> {
                 let off = self.b.ins().imul_imm_s(t64, L::SIZE as i64);
                 let base = self.pool_addr(self.code.consts.len());
                 let src = self.b.ins().iadd(base, off);
-                self.copy(a, src);
+                self.copy_in(a, src);
                 self.next(pc);
                 self.b.switch_to_block(slow);
                 self.exec(pc);

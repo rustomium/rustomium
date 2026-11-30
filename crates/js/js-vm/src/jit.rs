@@ -51,7 +51,7 @@ use std::rc::Rc;
 
 use oxide_js_bytecode::code::{CodeBlock, JitInfo};
 
-use crate::value::Value;
+use crate::value::{RawValue, Value};
 use crate::vm::{JsResult, Throw, Vm};
 
 /// Exit code: the frame stack changed; continue with the top frame.
@@ -109,11 +109,11 @@ pub trait JitBackend {
 #[derive(Debug, Clone, Copy)]
 pub struct JitFrame {
     /// Register 0.
-    pub regs: *mut Value,
+    pub regs: *mut RawValue,
     /// Argument 0.
-    pub args: *mut Value,
+    pub args: *mut RawValue,
     /// The frame's `this` value.
-    pub this: *mut Value,
+    pub this: *mut RawValue,
     /// Number of arguments passed.
     pub argc: u32,
 }
@@ -641,7 +641,7 @@ impl Vm {
     /// Register 0 of frame `index` (counted from the bottom of the frame
     /// stack), for compiled code writing a frame back after a helper pushed
     /// frames above it; valid like [`Vm::jit_frame`]'s pointers.
-    pub fn jit_regs_of(&mut self, index: usize) -> *mut Value {
+    pub fn jit_regs_of(&mut self, index: usize) -> *mut RawValue {
         let p = self.stack.as_mut_ptr();
         match self.frames.get(index) {
             Some(f) => p.wrapping_add(f.regs),
@@ -672,7 +672,7 @@ impl Vm {
 
     /// ToBoolean of the accumulator.
     pub fn jit_truthy_acc(&self) -> bool {
-        self.truthy(&self.acc)
+        self.truthy_raw(&self.acc)
     }
 
     /// A safepoint reached by compiled code at instruction `pc` of the top

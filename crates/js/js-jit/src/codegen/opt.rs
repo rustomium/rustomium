@@ -925,8 +925,9 @@ impl<'a> Tx<'a, '_> {
         match op {
             StrOp::CharCodeAt => {
                 let sa = self.reg_addr(this);
+                let ctx = self.ctx();
                 let u = self
-                    .call(self.sig_str_unit, self.helpers.char_code_at, &[sa, x])
+                    .call(self.sig_str_unit, self.helpers.char_code_at, &[ctx, sa, x])
                     .expect("char_code_at returns a value");
                 let ok = self
                     .b
@@ -937,11 +938,15 @@ impl<'a> Tx<'a, '_> {
             }
             StrOp::ArrayPush => unreachable!("handled above"),
             StrOp::FromCharCode => {
-                // The accumulator is overwritten: its old (boxed) value is
-                // dropped by the helper's assignment.
+                // The accumulator is overwritten.
                 self.o_mut().acc = Acc::Mem;
                 let a = self.acc_addr();
-                self.call(self.sig_str_store, self.helpers.from_char_code, &[a, x]);
+                let ctx = self.ctx();
+                self.call(
+                    self.sig_str_store,
+                    self.helpers.from_char_code,
+                    &[ctx, a, x],
+                );
             }
         }
         self.opt_goto(pc, pc + 1);
@@ -955,8 +960,9 @@ impl<'a> Tx<'a, '_> {
         }
         let d = self.deopt_block(pc);
         let ra = self.reg_addr(obj);
+        let ctx = self.ctx();
         let n = self
-            .call(self.sig_str_len, self.helpers.str_length, &[ra])
+            .call(self.sig_str_len, self.helpers.str_length, &[ctx, ra])
             .expect("str_length returns a value");
         let ok = self
             .b
@@ -1015,14 +1021,14 @@ impl<'a> Tx<'a, '_> {
                 let want = self.iconst32(i64::from(shape as i32));
                 let same = self.has_shape(o, ob, want);
                 let ktag = self.b.ins().uload8(types::I32, mem(), ob, l.kind as i32);
-                let ord = self
-                    .b
-                    .ins()
-                    .icmp_imm_s(IntCC::Equal, ktag, i64::from(kind_tags::ORDINARY));
-                let func = self
-                    .b
-                    .ins()
-                    .icmp_imm_s(IntCC::Equal, ktag, i64::from(kind_tags::FUNCTION));
+                let ord =
+                    self.b
+                        .ins()
+                        .icmp_imm_s(IntCC::Equal, ktag, i64::from(kind_tags::ORDINARY));
+                let func =
+                    self.b
+                        .ins()
+                        .icmp_imm_s(IntCC::Equal, ktag, i64::from(kind_tags::FUNCTION));
                 let plain = self.b.ins().bor(ord, func);
                 let ok = self.b.ins().band(same, plain);
                 self.guard(ok, d);
@@ -1047,10 +1053,10 @@ impl<'a> Tx<'a, '_> {
         let Some(va) = self.named_slot(&o, pc, obj, ic, site_addr, d) else {
             return false;
         };
-        // The accumulator is overwritten (its old value released).
+        // The accumulator is overwritten.
         self.o_mut().acc = Acc::Mem;
         let acc = self.acc_addr();
-        self.copy(acc, va);
+        self.copy_in(acc, va);
         self.opt_goto(pc, pc + 1);
         true
     }
@@ -1073,7 +1079,7 @@ impl<'a> Tx<'a, '_> {
         let va = self.own_data_slot(&o, ra, site, miss, None);
         let x = self.acc_num(pc);
         let f = self.num_f64(x);
-        self.store_number(va, f);
+        self.store_number_owned(va, f);
         self.opt_goto(pc, pc + 1);
         self.b.switch_to_block(miss);
         self.slow_generic(pc, true);
@@ -1244,7 +1250,7 @@ impl<'a> Tx<'a, '_> {
             self.guard(plain, miss);
             let e = self.dense_element(&o, ob, i, miss);
             let acc = self.acc_addr();
-            self.copy(acc, e);
+            self.copy_in(acc, e);
             let rep = self.o().acc;
             self.o_mut().acc = Acc::Mem;
             self.opt_goto(pc, pc + 1);
@@ -1365,10 +1371,10 @@ impl<'a> Tx<'a, '_> {
             if unboxed_acc {
                 let x = self.acc_num(pc);
                 let f = self.num_f64(x);
-                self.store_number(e, f);
+                self.store_number_owned(e, f);
             } else {
                 let acc = self.acc_addr();
-                self.copy(e, acc);
+                self.copy_out(e, acc);
             }
             self.opt_goto(pc, pc + 1);
             self.b.switch_to_block(miss);
