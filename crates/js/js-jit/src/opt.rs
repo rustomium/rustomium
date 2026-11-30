@@ -521,6 +521,9 @@ pub(crate) struct Plan {
     pub(crate) array_length: Vec<bool>,
     /// `Math` calls run inline.
     pub(crate) math: Vec<Option<MathCall>>,
+    /// `GetNamed` (own data property) whose value is speculated to be a
+    /// Number: it goes straight into the following `Star`'s register.
+    pub(crate) named_num: Vec<bool>,
 }
 
 /// Whether `insn` overwrites the accumulator without reading it (`Some(true)`),
@@ -818,6 +821,25 @@ pub(crate) fn analyze(
         })
         .collect();
 
+    // Own data property loads stored into an unboxed candidate register
+    // right away: loaded as a Number (guarded) from the property's slot.
+    let named_num: Vec<bool> = (0..n)
+        .map(|pc| match (insns[pc], insns.get(pc + 1)) {
+            (Insn::GetNamed { ic, .. }, Some(&Insn::Star(r))) => {
+                inline
+                    && !failed_pc[pc]
+                    && code.ic_kind(ic) == oxide_js_vm::ic::kind::OWN_DATA
+                    && candidate[r as usize]
+                    && !entry[pc + 1]
+                    && !code.handlers.iter().any(|h| h.target as usize == pc + 1)
+                    && !insns
+                        .iter()
+                        .any(|i| crate::codegen::target(i) == Some(pc as u32 + 1))
+            }
+            _ => false,
+        })
+        .collect();
+
     // ------------------------------------------------ type inference
     let mut ty = vec![Ty::Bot; nr];
     for (r, t) in ty.iter_mut().enumerate() {
@@ -842,17 +864,21 @@ pub(crate) fn analyze(
         while let Some(pc) = work.pop() {
             queued[pc] = false;
             let a = acc_in[pc];
-            let out = acc_out(
-                code,
-                &ty,
-                pc,
-                a,
-                &spec,
-                &failed_pc,
-                &typed,
-                &array_length,
-                &math,
-            );
+            let out = if named_num[pc] {
+                Ty::F64
+            } else {
+                acc_out(
+                    code,
+                    &ty,
+                    pc,
+                    a,
+                    &spec,
+                    &failed_pc,
+                    &typed,
+                    &array_length,
+                    &math,
+                )
+            };
             for &s in &succ[pc] {
                 let j = acc_in[s].join(out);
                 if j != acc_in[s] {
@@ -1002,6 +1028,7 @@ pub(crate) fn analyze(
         typed,
         array_length,
         math,
+        named_num,
     })
 }
 

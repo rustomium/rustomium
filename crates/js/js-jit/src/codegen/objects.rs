@@ -141,7 +141,7 @@ impl Tx<'_, '_> {
     /// Inline monomorphic own-data-property access through the site at
     /// `site`: the address of the property's value in the receiver (the
     /// value at register address `ra`), or a jump to `slow`.
-    fn own_data_slot(
+    pub(super) fn own_data_slot(
         &mut self,
         o: &ObjLayout,
         ra: V,

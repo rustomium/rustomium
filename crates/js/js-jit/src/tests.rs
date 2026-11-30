@@ -1361,3 +1361,115 @@ fn opt_array_length_loops() {
          var big = []; big.length = 3; r.push(s(big)); r.join()",
     );
 }
+
+#[test]
+fn opt_shapes_getters_and_callees_change() {
+    check_opt(
+        "function P(x, y) { this.x = x; this.y = y; } P.prototype.k = 2; \
+         function f(ps) { var s = 0; for (var i = 0; i < ps.length; i++) { var p = ps[i]; s += p.x * p.k + p.y; } return s; } \
+         var ps = []; for (var i = 0; i < 20; i++) ps.push(new P(i, i / 2)); var r = [f(ps)]; \
+         ps[3] = {x: 1, y: 2, k: 3, extra: 0}; r.push(f(ps)); \
+         Object.defineProperty(P.prototype, 'k', { get: function () { return this.x > 5 ? 10 : 1; }, configurable: true }); r.push(f(ps)); \
+         ps[5].y = 'str'; r.push(f(ps)); \
+         function add(a, b) { return a + b; } function g(n) { var s = 0; for (var i = 0; i < n; i++) s = add(s, i); return s; } \
+         r.push(g(30)); add = function (a, b) { return a - b; }; r.push(g(30)); \
+         add = function (a, b) { if (b == 7) throw new Error('seven'); return a + b; }; \
+         try { g(30); } catch (e) { r.push(e.message); } r.join('|')",
+    );
+}
+
+/// A small deterministic generator of random numeric programs.
+struct Gen(u64);
+
+impl Gen {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        self.0 >> 33
+    }
+    fn pick<'a>(&mut self, xs: &[&'a str]) -> &'a str {
+        xs[(self.next() % xs.len() as u64) as usize]
+    }
+    fn expr(&mut self, depth: u32) -> String {
+        if depth == 0 || self.next() % 3 == 0 {
+            return match self.next() % 6 {
+                0 => self
+                    .pick(&[
+                        "0",
+                        "1",
+                        "-1",
+                        "2",
+                        "7",
+                        "0.5",
+                        "-0",
+                        "2147483647",
+                        "-2147483648",
+                        "1e10",
+                        "NaN",
+                    ])
+                    .to_owned(),
+                1 => format!("arr[{} & 7]", self.pick(&["i", "a", "b|0"])),
+                2 => format!("ta[{} & 7]", self.pick(&["i", "c", "a|0"])),
+                _ => self.pick(&["a", "b", "c", "i", "s"]).to_owned(),
+            };
+        }
+        let l = self.expr(depth - 1);
+        let r = self.expr(depth - 1);
+        match self.next() % 5 {
+            0 => format!("({l} < {r} ? {l} : {r})"),
+            1 => format!("(-{l})"),
+            2 => format!("Math.{}({l})", self.pick(&["floor", "abs", "sqrt"])),
+            _ => {
+                let op = self.pick(&[
+                    "+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>", "+", "*",
+                ]);
+                format!("({l} {op} {r})")
+            }
+        }
+    }
+    fn program(&mut self) -> String {
+        let mut body = String::new();
+        for _ in 0..(2 + self.next() % 4) {
+            let v = self.pick(&["a", "b", "c", "s"]);
+            let e = self.expr(3);
+            body.push_str(&format!("{v} = {e}; "));
+            if self.next() % 3 == 0 {
+                let e2 = self.expr(2);
+                body.push_str(&format!("arr[i & 7] = {e2}; "));
+            }
+            if self.next() % 4 == 0 {
+                let e2 = self.expr(2);
+                body.push_str(&format!("ta[(i + 1) & 7] = {e2}; "));
+            }
+            if self.next() % 5 == 0 {
+                let e2 = self.expr(1);
+                body.push_str(&format!("if ({e2} > 3) {{ s = s + 1; }} "));
+            }
+        }
+        format!(
+            "function f(n, a, b) {{ var c = 3, s = 0; var arr = [1, 2.5, -3, 4, 5, 6, 7, 8]; var ta = new Float64Array(8); \
+             for (var i = 0; i < n; i++) {{ {body} if (!(s === s)) s = 0; if (!(a === a)) a = 1; if (!(b === b)) b = 2; if (!(c === c)) c = 3; }} \
+             return [a, b, c, s, arr.join(), ta.join()].map(v => Object.is(v, -0) ? '-0' : String(v)).join(' '); }} \
+             var out = []; for (var k = 0; k < 6; k++) out.push(f(k * 7, k, 2.5 - k)); out.join(';')"
+        )
+    }
+}
+
+#[test]
+fn opt_differential_fuzz() {
+    let seed = std::env::var("OPT_FUZZ_SEED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0x5eed_1234);
+    let count = std::env::var("OPT_FUZZ_COUNT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(40);
+    let mut g = Gen(seed);
+    for _ in 0..count {
+        let p = g.program();
+        check(&p);
+    }
+}

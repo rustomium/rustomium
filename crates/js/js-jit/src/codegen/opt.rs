@@ -747,6 +747,10 @@ impl<'a> Tx<'a, '_> {
             Insn::GetNamed { obj, .. } if self.plan().array_length[pc] => {
                 self.opt_array_length(pc, obj)
             }
+            Insn::GetNamed { obj, ic, .. } if self.plan().named_num[pc] => {
+                self.opt_get_named_num(pc, obj, ic)
+            }
+            Insn::SetNamed { obj, ic, .. } => self.opt_set_named(pc, obj, ic),
             Insn::SetKeyed { obj, key } => self.opt_set_keyed(pc, obj, key),
             Insn::Return => {
                 self.materialize_acc();
@@ -809,6 +813,52 @@ impl<'a> Tx<'a, '_> {
         };
         self.set_acc_num(Num { v: r, int: false });
         self.opt_goto(pc, pc + 1);
+        true
+    }
+
+    /// `GetNamed` of an own data property holding a Number (through the
+    /// site's shape), or a deopt at `pc`.
+    fn opt_get_named_num(&mut self, pc: usize, obj: u32, ic: u32) -> bool {
+        let (Some(o), Some(site_addr)) = (self.obj, self.code.ic_addr(ic)) else {
+            return false;
+        };
+        if self.plan().unboxed(obj) {
+            return false;
+        }
+        let d = self.deopt_block(pc);
+        let site = self.b.ins().iconst(PTR, site_addr);
+        let ra = self.reg_addr(obj);
+        let va = self.own_data_slot(&o, ra, site, d, None);
+        let is_num = self.tag_is(va, L::TAG_NUMBER);
+        self.guard(is_num, d);
+        let f = self.number(va);
+        self.set_acc_num(Num { v: f, int: false });
+        self.opt_goto(pc, pc + 1);
+        true
+    }
+
+    /// `SetNamed` of an unboxed Number into an own data property (through
+    /// the site's shape); other cases and misses take the baseline path.
+    fn opt_set_named(&mut self, pc: usize, obj: u32, ic: u32) -> bool {
+        let (Some(o), Some(site_addr)) = (self.obj, self.code.ic_addr(ic)) else {
+            return false;
+        };
+        if self.plan().unboxed(obj)
+            || !matches!(self.o().acc, Acc::I32 | Acc::F64)
+            || self.code.ic_kind(ic) != oxide_js_vm::ic::kind::OWN_DATA
+        {
+            return false;
+        }
+        let miss = self.cold_block();
+        let site = self.b.ins().iconst(PTR, site_addr);
+        let ra = self.reg_addr(obj);
+        let va = self.own_data_slot(&o, ra, site, miss, None);
+        let x = self.acc_num(pc);
+        let f = self.num_f64(x);
+        self.store_number(va, f);
+        self.opt_goto(pc, pc + 1);
+        self.b.switch_to_block(miss);
+        self.slow_generic(pc, true);
         true
     }
 
