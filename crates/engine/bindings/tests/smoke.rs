@@ -57,3 +57,41 @@ fn basics() {
         ]
     );
 }
+
+#[test]
+fn html_element_autocorrect_spellcheck_draggable_translate() {
+    // HTML §6.8.7 autocorrect, §6.8.6 spellcheck, §6.11.7 draggable,
+    // §3.2.6.8 translate (ti.com sets `autocorrect` on its search box).
+    let out = run(
+        "<!doctype html><div id=d><input id=t><input id=p type=password></div>\
+         <form id=f autocorrect=off><textarea id=ta></textarea></form>\
+         <p translate=no spellcheck=false><span id=s></span></p><img id=i><a id=a href=x></a>",
+        r#"
+        const $ = (id) => document.getElementById(id);
+        const d = $('d');
+        console.log(d.autocorrect, $('t').autocorrect, $('p').autocorrect, $('ta').autocorrect);
+        d.autocorrect = false;
+        console.log(d.getAttribute('autocorrect'), d.autocorrect);
+        $('p').autocorrect = true;
+        console.log($('p').getAttribute('autocorrect'), $('p').autocorrect);
+        console.log(d.spellcheck, $('s').spellcheck, d.translate, $('s').translate);
+        $('s').translate = true; $('s').spellcheck = true;
+        console.log($('s').getAttribute('translate'), $('s').translate, $('s').getAttribute('spellcheck'), $('s').spellcheck);
+        console.log(d.draggable, $('i').draggable, $('a').draggable);
+        d.draggable = true; $('i').draggable = false;
+        console.log(d.getAttribute('draggable'), d.draggable, $('i').draggable);
+        "#,
+    );
+    assert_eq!(
+        out,
+        [
+            "true true false false",
+            "off false",
+            "on false",
+            "true false true false",
+            "yes true true true",
+            "false true true",
+            "true true false",
+        ]
+    );
+}

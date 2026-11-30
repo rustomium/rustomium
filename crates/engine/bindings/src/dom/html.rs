@@ -211,6 +211,112 @@ impl HTMLElementMethods for Imp {
     fn blur(_vm: &mut Vm, _this: NodeId) -> JsResult<()> {
         Ok(())
     }
+    // https://html.spec.whatwg.org/multipage/interaction.html#dom-autocorrect
+    fn autocorrect(vm: &mut Vm, this: NodeId) -> JsResult<bool> {
+        Ok(with_dom(vm, |d| used_autocorrection(d, this)))
+    }
+    fn set_autocorrect(vm: &mut Vm, this: NodeId, value: bool) -> JsResult<()> {
+        rt::reflect::set_string(vm, this, "autocorrect", if value { "on" } else { "off" })
+    }
+    // https://html.spec.whatwg.org/multipage/interaction.html#dom-spellcheck
+    // (the default is the user agent's: inherited, else true, as in Chrome).
+    fn spellcheck(vm: &mut Vm, this: NodeId) -> JsResult<bool> {
+        Ok(with_dom(vm, |d| {
+            inherited_keyword(
+                d,
+                this,
+                "spellcheck",
+                &[("true", true), ("", true), ("false", false)],
+            )
+            .unwrap_or(true)
+        }))
+    }
+    fn set_spellcheck(vm: &mut Vm, this: NodeId, value: bool) -> JsResult<()> {
+        rt::reflect::set_string(vm, this, "spellcheck", if value { "true" } else { "false" })
+    }
+    // https://html.spec.whatwg.org/multipage/dnd.html#dom-draggable
+    fn draggable(vm: &mut Vm, this: NodeId) -> JsResult<bool> {
+        Ok(with_dom(vm, |d| {
+            match d
+                .get_attribute(this, "draggable")
+                .map(str::to_ascii_lowercase)
+                .as_deref()
+            {
+                Some("true") => true,
+                Some("false") => false,
+                _ => {
+                    d.is_html_element(this, "img")
+                        || (d.is_html_element(this, "a") && d.get_attribute(this, "href").is_some())
+                }
+            }
+        }))
+    }
+    fn set_draggable(vm: &mut Vm, this: NodeId, value: bool) -> JsResult<()> {
+        rt::reflect::set_string(vm, this, "draggable", if value { "true" } else { "false" })
+    }
+    // https://html.spec.whatwg.org/multipage/dom.html#dom-translate
+    fn translate(vm: &mut Vm, this: NodeId) -> JsResult<bool> {
+        Ok(with_dom(vm, |d| {
+            inherited_keyword(
+                d,
+                this,
+                "translate",
+                &[("yes", true), ("", true), ("no", false)],
+            )
+            .unwrap_or(true)
+        }))
+    }
+    fn set_translate(vm: &mut Vm, this: NodeId, value: bool) -> JsResult<()> {
+        rt::reflect::set_string(vm, this, "translate", if value { "yes" } else { "no" })
+    }
+}
+
+/// The state of enumerated attribute `name` (ASCII case-insensitive
+/// `keywords`) on `el` or, when missing or invalid there, its nearest
+/// ancestor element with a valid one (the inherit state).
+fn inherited_keyword(dom: &Dom, el: NodeId, name: &str, keywords: &[(&str, bool)]) -> Option<bool> {
+    let mut n = Some(el);
+    while let Some(e) = n {
+        if let Some(v) = dom.get_attribute(e, name)
+            && let Some(&(_, state)) = keywords.iter().find(|(k, _)| v.eq_ignore_ascii_case(k))
+        {
+            return Some(state);
+        }
+        n = dom.parent_element(e);
+    }
+    None
+}
+
+/// The used autocorrection state of `el` (HTML §6.8.7): off for URL,
+/// e-mail and password inputs; else the `autocorrect` attribute's state
+/// (`off`, or on for any other value); else that of the form owner of an
+/// autocapitalize-and-autocorrect inheriting element; else on.
+fn used_autocorrection(dom: &Dom, el: NodeId) -> bool {
+    use rustomium_forms::types::{InputType, input_type};
+    if dom.is_html_element(el, "input")
+        && matches!(
+            input_type(dom, el),
+            InputType::Url | InputType::Email | InputType::Password
+        )
+    {
+        return false;
+    }
+    let state = |e: NodeId| {
+        dom.get_attribute(e, "autocorrect")
+            .map(|v| !v.eq_ignore_ascii_case("off"))
+    };
+    if let Some(s) = state(el) {
+        return s;
+    }
+    let inheriting = [
+        "button", "fieldset", "input", "output", "select", "textarea",
+    ]
+    .iter()
+    .any(|n| dom.is_html_element(el, n));
+    if inheriting && let Some(form) = rustomium_forms::owner::form_owner(dom, el) {
+        return state(form).unwrap_or(true);
+    }
+    true
 }
 
 impl g::HTMLIFrameElementMethods for Imp {
