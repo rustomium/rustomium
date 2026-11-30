@@ -34,7 +34,8 @@ use crate::computed::{ColorScheme, ComputedValues, LengthPercentage, Rgba};
 use crate::input::Input;
 use crate::properties::{LonghandId, SpecifiedValue};
 use crate::values::{
-    Context, SpecifiedLP, parse_length_percentage, parse_number, parse_percentage,
+    Context, SpecifiedLP, parse_angle, parse_length, parse_length_percentage, parse_number,
+    parse_percentage,
 };
 
 use LonghandId as L;
@@ -165,6 +166,54 @@ pub enum VectorEffect {
     NonScalingStroke,
 }
 
+/// `color-interpolation-filters`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ColorInterpolation {
+    /// `auto` (linearRGB for filters).
+    #[default]
+    Auto,
+    /// `sRGB`.
+    SRgb,
+    /// `linearRGB`.
+    LinearRgb,
+}
+
+/// One entry of a computed `filter` list (Filter Effects 1 §5).
+#[derive(Debug, Clone, PartialEq)]
+pub enum FilterFunction {
+    /// `url(…)`: an SVG `<filter>` element.
+    Url(Arc<str>),
+    /// `blur()`: standard deviation in px.
+    Blur(f32),
+    /// `brightness()` amount.
+    Brightness(f32),
+    /// `contrast()` amount.
+    Contrast(f32),
+    /// `grayscale()` amount (≤ 1).
+    Grayscale(f32),
+    /// `hue-rotate()` in degrees.
+    HueRotate(f32),
+    /// `invert()` amount (≤ 1).
+    Invert(f32),
+    /// `opacity()` amount (≤ 1).
+    Opacity(f32),
+    /// `saturate()` amount.
+    Saturate(f32),
+    /// `sepia()` amount (≤ 1).
+    Sepia(f32),
+    /// `drop-shadow()`.
+    DropShadow {
+        /// Shadow colour.
+        color: SvgColor,
+        /// Horizontal offset in px.
+        dx: f32,
+        /// Vertical offset in px.
+        dy: f32,
+        /// Blur standard deviation in px.
+        blur: f32,
+    },
+}
+
 /// One layer of `paint-order`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaintLayer {
@@ -229,6 +278,10 @@ pub mod bits {
     pub const COLOR: u32 = 1 << 18;
     /// `visibility`.
     pub const VISIBILITY: u32 = 1 << 19;
+    /// `color-interpolation-filters`.
+    pub const COLOR_INTERPOLATION_FILTERS: u32 = 1 << 20;
+    /// `color-interpolation`.
+    pub const COLOR_INTERPOLATION: u32 = 1 << 21;
 }
 
 /// Computed SVG properties of an element.
@@ -270,6 +323,10 @@ pub struct SvgValues {
     pub text_anchor: TextAnchor,
     /// `dominant-baseline` *(inherited)*.
     pub dominant_baseline: DominantBaseline,
+    /// `color-interpolation-filters` *(inherited)*.
+    pub color_interpolation_filters: ColorInterpolation,
+    /// `color-interpolation` *(inherited; parsed, not used for rendering)*.
+    pub color_interpolation: ColorInterpolation,
     /// `vector-effect`.
     pub vector_effect: VectorEffect,
     /// `stop-color`.
@@ -295,6 +352,18 @@ pub struct SvgValues {
     pub y: LengthPercentage,
     /// `d`: path data (`None` = `none`).
     pub d: Option<Arc<str>>,
+    /// `filter` (`None` = `none`).
+    pub filter: Option<Arc<[FilterFunction]>>,
+    /// `flood-color`.
+    pub flood_color: SvgColor,
+    /// `flood-opacity`, clamped to 0–1.
+    pub flood_opacity: f32,
+    /// `lighting-color`.
+    pub lighting_color: SvgColor,
+    /// Colours computed from `currentcolor` inside a colour function
+    /// (`color-mix(currentcolor …)`): [`TAINT_FLOOD`], [`TAINT_LIGHTING`].
+    /// They taint filter primitives like plain `currentcolor`.
+    pub tainted_colors: u8,
     /// Inherited properties (and `color`, `visibility`) set on the element
     /// itself, as [`bits`].
     pub specified: u32,
@@ -322,6 +391,8 @@ impl SvgValues {
             paint_order: PaintOrder::NORMAL,
             text_anchor: TextAnchor::Start,
             dominant_baseline: DominantBaseline::Auto,
+            color_interpolation_filters: ColorInterpolation::Auto,
+            color_interpolation: ColorInterpolation::SRgb,
             vector_effect: VectorEffect::None,
             stop_color: SvgColor::Color(Rgba::BLACK),
             stop_opacity: 1.0,
@@ -334,6 +405,11 @@ impl SvgValues {
             x: LengthPercentage::ZERO,
             y: LengthPercentage::ZERO,
             d: None,
+            filter: None,
+            flood_color: SvgColor::Color(Rgba::BLACK),
+            flood_opacity: 1.0,
+            lighting_color: SvgColor::Color(Rgba::WHITE),
+            tainted_colors: 0,
             specified: 0,
         }
     }
@@ -352,6 +428,11 @@ impl SvgValues {
             && self.x == LengthPercentage::ZERO
             && self.y == LengthPercentage::ZERO
             && self.d.is_none()
+            && self.filter.is_none()
+            && self.flood_color == SvgColor::Color(Rgba::BLACK)
+            && self.flood_opacity == 1.0
+            && self.lighting_color == SvgColor::Color(Rgba::WHITE)
+            && self.tainted_colors == 0
             && self.specified == 0
     }
 
@@ -381,6 +462,8 @@ impl SvgValues {
             paint_order: parent.paint_order,
             text_anchor: parent.text_anchor,
             dominant_baseline: parent.dominant_baseline,
+            color_interpolation_filters: parent.color_interpolation_filters,
+            color_interpolation: parent.color_interpolation,
             ..init
         })
     }
@@ -407,6 +490,10 @@ impl SvgValues {
             bits::PAINT_ORDER => self.paint_order = src.paint_order,
             bits::TEXT_ANCHOR => self.text_anchor = src.text_anchor,
             bits::DOMINANT_BASELINE => self.dominant_baseline = src.dominant_baseline,
+            bits::COLOR_INTERPOLATION_FILTERS => {
+                self.color_interpolation_filters = src.color_interpolation_filters;
+            }
+            bits::COLOR_INTERPOLATION => self.color_interpolation = src.color_interpolation,
             _ => {}
         }
     }
@@ -440,6 +527,8 @@ pub(crate) fn specified_bit(id: LonghandId) -> u32 {
         L::PaintOrder => bits::PAINT_ORDER,
         L::TextAnchor => bits::TEXT_ANCHOR,
         L::DominantBaseline => bits::DOMINANT_BASELINE,
+        L::ColorInterpolationFilters => bits::COLOR_INTERPOLATION_FILTERS,
+        L::ColorInterpolation => bits::COLOR_INTERPOLATION,
         L::Color => bits::COLOR,
         L::Visibility => bits::VISIBILITY,
         _ => 0,
@@ -496,8 +585,36 @@ pub enum SvgValue {
     Color(SpecifiedColor),
     /// `d` (`None` = `none`).
     Path(Option<Arc<str>>),
+    /// `color-interpolation-filters`.
+    ColorInterpolation(ColorInterpolation),
+    /// `filter` (`None` = `none`).
+    Filter(Option<Vec<SpecifiedFilter>>),
     /// `shape-rendering` (parsed, ignored).
     Ignored,
+}
+
+/// A specified entry of a `filter` list.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SpecifiedFilter {
+    /// `url(…)`.
+    Url(Arc<str>),
+    /// `blur()`.
+    Blur(SpecifiedLP),
+    /// A function taking an amount: its name and the amount.
+    Amount(&'static str, f32),
+    /// `hue-rotate()` in degrees.
+    HueRotate(f32),
+    /// `drop-shadow()`.
+    DropShadow {
+        /// Colour (`None`: `currentcolor`).
+        color: Option<SpecifiedColor>,
+        /// Horizontal offset.
+        dx: SpecifiedLP,
+        /// Vertical offset.
+        dy: SpecifiedLP,
+        /// Blur.
+        blur: Option<SpecifiedLP>,
+    },
 }
 
 /// Longhands parsed by this module.
@@ -527,6 +644,12 @@ pub(crate) fn is_svg_longhand(id: LonghandId) -> bool {
             | L::StopColor
             | L::StopOpacity
             | L::ClipPath
+            | L::Filter
+            | L::FloodColor
+            | L::FloodOpacity
+            | L::LightingColor
+            | L::ColorInterpolationFilters
+            | L::ColorInterpolation
             | L::Cx
             | L::Cy
             | L::R
@@ -671,13 +794,108 @@ fn parse_d(input: &mut Input<'_>) -> Option<Option<Arc<str>>> {
     })
 }
 
+/// `none | [ <url> | <filter-function> ]+` (Filter Effects 1 §5).
+fn parse_filter_list(input: &mut Input<'_>) -> Option<Option<Vec<SpecifiedFilter>>> {
+    if input.expect_ident("none") {
+        return Some(None);
+    }
+    let mut out = Vec::new();
+    while !input.is_exhausted() {
+        if let Some(u) = parse_url(input) {
+            out.push(SpecifiedFilter::Url(u));
+            continue;
+        }
+        let f = input.function()?;
+        let name = f.name.to_ascii_lowercase();
+        let mut a = Input::new(&f.arguments);
+        let v = match name.as_str() {
+            "blur" => {
+                if a.is_exhausted() {
+                    SpecifiedFilter::Blur(SpecifiedLP::ZERO)
+                } else {
+                    let l = parse_length(&mut a)?;
+                    if l.is_negative() {
+                        return None;
+                    }
+                    SpecifiedFilter::Blur(l)
+                }
+            }
+            "hue-rotate" => {
+                if a.is_exhausted() {
+                    SpecifiedFilter::HueRotate(0.0)
+                } else {
+                    SpecifiedFilter::HueRotate(parse_angle(&mut a, true)?)
+                }
+            }
+            "brightness" | "contrast" | "grayscale" | "invert" | "opacity" | "saturate"
+            | "sepia" => {
+                let n: &'static str = match name.as_str() {
+                    "brightness" => "brightness",
+                    "contrast" => "contrast",
+                    "grayscale" => "grayscale",
+                    "invert" => "invert",
+                    "opacity" => "opacity",
+                    "saturate" => "saturate",
+                    _ => "sepia",
+                };
+                let amount = if a.is_exhausted() {
+                    1.0
+                } else {
+                    let v = parse_alpha(&mut a)?;
+                    if v < 0.0 {
+                        return None;
+                    }
+                    v
+                };
+                SpecifiedFilter::Amount(n, amount)
+            }
+            "drop-shadow" => {
+                let mut color = a.try_parse(parse_color);
+                let dx = parse_length(&mut a)?;
+                let dy = parse_length(&mut a)?;
+                let blur = a.try_parse(parse_length);
+                if blur.as_ref().is_some_and(SpecifiedLP::is_negative) {
+                    return None;
+                }
+                if color.is_none() {
+                    color = a.try_parse(parse_color);
+                }
+                SpecifiedFilter::DropShadow {
+                    color,
+                    dx,
+                    dy,
+                    blur,
+                }
+            }
+            _ => return None,
+        };
+        if !a.is_exhausted() {
+            return None;
+        }
+        out.push(v);
+    }
+    (!out.is_empty()).then_some(Some(out))
+}
+
 /// Parses a longhand of this module (the whole input must be consumed by
 /// the caller's check).
 pub(crate) fn parse_longhand(id: LonghandId, input: &mut Input<'_>) -> Option<SvgValue> {
     use SvgValue as V;
     Some(match id {
         L::Fill | L::Stroke => V::Paint(parse_paint(input)?),
-        L::FillOpacity | L::StrokeOpacity | L::StopOpacity => V::Number(parse_alpha(input)?),
+        L::FillOpacity | L::StrokeOpacity | L::StopOpacity | L::FloodOpacity => {
+            V::Number(parse_alpha(input)?)
+        }
+        L::FloodColor | L::LightingColor => V::Color(parse_color(input)?),
+        L::ColorInterpolationFilters | L::ColorInterpolation => V::ColorInterpolation(keyword(
+            input,
+            &[
+                ("auto", ColorInterpolation::Auto),
+                ("srgb", ColorInterpolation::SRgb),
+                ("linearrgb", ColorInterpolation::LinearRgb),
+            ],
+        )?),
+        L::Filter => V::Filter(parse_filter_list(input)?),
         L::StrokeMiterlimit => {
             let n = parse_number(input)?;
             if n < 1.0 {
@@ -826,6 +1044,60 @@ fn paint_value(p: &SpecifiedPaint, current: Rgba, scheme: ColorScheme) -> SvgPai
     }
 }
 
+fn filter_value(
+    f: &SpecifiedFilter,
+    ctx: &Context,
+    current: Rgba,
+    scheme: ColorScheme,
+) -> FilterFunction {
+    let len = |l: &SpecifiedLP| finite(l.compute(ctx).px, 0.0);
+    match f {
+        SpecifiedFilter::Url(u) => FilterFunction::Url(u.clone()),
+        SpecifiedFilter::Blur(l) => FilterFunction::Blur(len(l).max(0.0)),
+        SpecifiedFilter::HueRotate(d) => FilterFunction::HueRotate(finite(*d, 0.0)),
+        SpecifiedFilter::Amount(name, v) => {
+            let v = finite(*v, 1.0).max(0.0);
+            match *name {
+                "brightness" => FilterFunction::Brightness(v),
+                "contrast" => FilterFunction::Contrast(v),
+                "grayscale" => FilterFunction::Grayscale(v.min(1.0)),
+                "invert" => FilterFunction::Invert(v.min(1.0)),
+                "opacity" => FilterFunction::Opacity(v.min(1.0)),
+                "saturate" => FilterFunction::Saturate(v),
+                _ => FilterFunction::Sepia(v.min(1.0)),
+            }
+        }
+        SpecifiedFilter::DropShadow {
+            color,
+            dx,
+            dy,
+            blur,
+        } => FilterFunction::DropShadow {
+            color: color
+                .as_ref()
+                .map_or(SvgColor::CurrentColor, |c| color_value(c, current, scheme)),
+            dx: len(dx),
+            dy: len(dy),
+            blur: blur.as_ref().map_or(0.0, |b| len(b).max(0.0)),
+        },
+    }
+}
+
+/// [`SvgValues::tainted_colors`]: `flood-color`.
+pub const TAINT_FLOOD: u8 = 1;
+/// [`SvgValues::tainted_colors`]: `lighting-color`.
+pub const TAINT_LIGHTING: u8 = 2;
+
+/// `bits` with `bit` set when `c` is computed from `currentcolor` inside a
+/// colour function.
+fn taint(bits: u8, bit: u8, c: &SpecifiedColor) -> u8 {
+    if !matches!(c, SpecifiedColor::CurrentColor) && c.uses_current_color() {
+        bits | bit
+    } else {
+        bits & !bit
+    }
+}
+
 fn finite(v: f32, default: f32) -> f32 {
     if v.is_finite() { v } else { default }
 }
@@ -847,6 +1119,26 @@ pub(crate) fn apply(
         (L::FillOpacity, V::Number(n)) => s.fill_opacity = finite(*n, 1.0).clamp(0.0, 1.0),
         (L::StrokeOpacity, V::Number(n)) => s.stroke_opacity = finite(*n, 1.0).clamp(0.0, 1.0),
         (L::StopOpacity, V::Number(n)) => s.stop_opacity = finite(*n, 1.0).clamp(0.0, 1.0),
+        (L::FloodOpacity, V::Number(n)) => s.flood_opacity = finite(*n, 1.0).clamp(0.0, 1.0),
+        (L::FloodColor, V::Color(c)) => {
+            s.flood_color = color_value(c, current, scheme);
+            s.tainted_colors = taint(s.tainted_colors, TAINT_FLOOD, c);
+        }
+        (L::LightingColor, V::Color(c)) => {
+            s.lighting_color = color_value(c, current, scheme);
+            s.tainted_colors = taint(s.tainted_colors, TAINT_LIGHTING, c);
+        }
+        (L::ColorInterpolationFilters, V::ColorInterpolation(c)) => {
+            s.color_interpolation_filters = *c;
+        }
+        (L::ColorInterpolation, V::ColorInterpolation(c)) => s.color_interpolation = *c,
+        (L::Filter, V::Filter(f)) => {
+            s.filter = f.as_ref().map(|list| {
+                list.iter()
+                    .map(|f| filter_value(f, ctx, current, scheme))
+                    .collect()
+            });
+        }
         (L::StrokeMiterlimit, V::Number(n)) => s.stroke_miterlimit = finite(*n, 4.0).max(1.0),
         (L::FillRule, V::FillRule(r)) => s.fill_rule = *r,
         (L::ClipRule, V::FillRule(r)) => s.clip_rule = *r,
@@ -903,6 +1195,17 @@ pub(crate) fn copy_field(id: LonghandId, src: &ComputedValues, dst: &mut Compute
         L::StopColor => d.stop_color = s.stop_color,
         L::StopOpacity => d.stop_opacity = s.stop_opacity,
         L::ClipPath => d.clip_path = s.clip_path.clone(),
+        L::Filter => d.filter = s.filter.clone(),
+        L::FloodColor => {
+            d.flood_color = s.flood_color;
+            d.tainted_colors = (d.tainted_colors & !TAINT_FLOOD) | (s.tainted_colors & TAINT_FLOOD);
+        }
+        L::FloodOpacity => d.flood_opacity = s.flood_opacity,
+        L::LightingColor => {
+            d.lighting_color = s.lighting_color;
+            d.tainted_colors =
+                (d.tainted_colors & !TAINT_LIGHTING) | (s.tainted_colors & TAINT_LIGHTING);
+        }
         L::Cx => d.cx = s.cx,
         L::Cy => d.cy = s.cy,
         L::R => d.r = s.r,
@@ -937,6 +1240,8 @@ const PRESENTATION_ATTRIBUTES: &[&str] = &[
     "clip-path",
     "clip-rule",
     "color",
+    "color-interpolation",
+    "color-interpolation-filters",
     "cursor",
     "direction",
     "display",
@@ -944,6 +1249,9 @@ const PRESENTATION_ATTRIBUTES: &[&str] = &[
     "fill",
     "fill-opacity",
     "fill-rule",
+    "filter",
+    "flood-color",
+    "flood-opacity",
     "font-family",
     "font-size",
     "font-stretch",
@@ -951,6 +1259,7 @@ const PRESENTATION_ATTRIBUTES: &[&str] = &[
     "font-weight",
     "image-rendering",
     "letter-spacing",
+    "lighting-color",
     "marker-end",
     "marker-mid",
     "marker-start",

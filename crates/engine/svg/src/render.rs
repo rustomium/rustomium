@@ -174,7 +174,7 @@ pub(crate) struct Renderer<'a> {
     /// References being expanded (cycle detection).
     pub(crate) refs: Vec<NodeId>,
     /// A luminance conversion met a colour that is not white.
-    lum_dark: bool,
+    pub(crate) lum_dark: bool,
     pub(crate) collect_boxes: bool,
     pub(crate) boxes: Vec<(NodeId, Rect)>,
 }
@@ -245,9 +245,14 @@ impl<'a> Renderer<'a> {
                 svg.x = own.x;
                 svg.y = own.y;
                 svg.d = own.d.clone();
+                svg.filter = own.filter.clone();
+                svg.flood_color = own.flood_color;
+                svg.flood_opacity = own.flood_opacity;
+                svg.lighting_color = own.lighting_color;
+                svg.tainted_colors = own.tainted_colors;
                 let mut bit = 1u32;
-                while bit <= bits::DOMINANT_BASELINE {
-                    if spec & bit != 0 {
+                while bit <= bits::COLOR_INTERPOLATION {
+                    if spec & bit != 0 && bit & (bits::COLOR | bits::VISIBILITY) == 0 {
                         svg.copy_inherited(bit, own);
                     }
                     bit <<= 1;
@@ -413,6 +418,21 @@ impl<'a> Renderer<'a> {
             return;
         }
         let name: &str = &e.local_name;
+        // Empty shapes and images are not rendered, so their filters are
+        // not either.
+        if style.svg.filter.is_some() {
+            let empty = if is_shape(name) {
+                self.geometry(e, &style, st)
+                    .is_none_or(|(g, _)| path::bbox(&g).is_none())
+            } else if name == "image" {
+                crate::image::image_rect(self, e, &style, st).is_none()
+            } else {
+                false
+            };
+            if empty {
+                return;
+            }
+        }
         // Group opacity folds into the paint of a shape that paints only
         // one of fill and stroke (no overlap, so the result is identical).
         let fold = is_shape(name) && self.single_paint(name, &style);
@@ -540,7 +560,14 @@ impl<'a> Renderer<'a> {
             .as_deref()
             .and_then(|u| self.lookup(u, &["clipPath"]));
         let mask = mask_reference(&style.cv).and_then(|u| self.lookup(&u, &["mask"]));
-        let needs_bbox = clip.is_some() || mask.is_some();
+        // Hit testing ignores filters (they do not change the shapes).
+        let filter = if self.collect_boxes {
+            None
+        } else {
+            style.svg.filter.clone()
+        };
+        let fold = fold && filter.is_none();
+        let needs_bbox = clip.is_some() || mask.is_some() || filter.is_some();
         let bbox = if needs_bbox {
             self.bbox(node, style, &inner)
         } else {
@@ -577,7 +604,21 @@ impl<'a> Renderer<'a> {
         if group {
             self.list.push_opacity(opacity);
         }
-        content(self, &inner, if fold { opacity } else { 1.0 });
+        match &filter {
+            Some(f) => {
+                // Filter, then clip, mask and opacity (Filter Effects 1 §4).
+                let saved = std::mem::take(&mut self.list);
+                let mut plain = inner.clone();
+                plain.lum = false;
+                content(self, &plain, 1.0);
+                let mut drawn = std::mem::replace(&mut self.list, saved);
+                while drawn.depth() > 0 {
+                    drawn.pop();
+                }
+                self.apply_filter(style, &inner, f, drawn, bbox);
+            }
+            None => content(self, &inner, if fold { opacity } else { 1.0 }),
+        }
         if group {
             self.list.pop();
         }

@@ -247,6 +247,12 @@ longhands! {
     StopColor = "stop-color", inherited: false;
     StopOpacity = "stop-opacity", inherited: false;
     ClipPath = "clip-path", inherited: false;
+    Filter = "filter", inherited: false;
+    FloodColor = "flood-color", inherited: false;
+    FloodOpacity = "flood-opacity", inherited: false;
+    LightingColor = "lighting-color", inherited: false;
+    ColorInterpolationFilters = "color-interpolation-filters", inherited: true;
+    ColorInterpolation = "color-interpolation", inherited: true;
     Cx = "cx", inherited: false;
     Cy = "cy", inherited: false;
     R = "r", inherited: false;
@@ -2061,6 +2067,12 @@ fn parse_longhand(id: LonghandId, input: &mut Input<'_>) -> Option<SpecifiedValu
         | L::StopColor
         | L::StopOpacity
         | L::ClipPath
+        | L::Filter
+        | L::FloodColor
+        | L::FloodOpacity
+        | L::LightingColor
+        | L::ColorInterpolationFilters
+        | L::ColorInterpolation
         | L::Cx
         | L::Cy
         | L::R

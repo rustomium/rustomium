@@ -537,6 +537,8 @@ pub enum SpecifiedColor {
     LightDark(Box<SpecifiedColor>, Box<SpecifiedColor>),
     /// `color-mix()` whose operands need computed-time resolution.
     Mix(Box<ColorMix>),
+    /// `contrast-color(color)`: white or black, whichever contrasts more.
+    Contrast(Box<SpecifiedColor>),
     /// `device-cmyk()` or `color(--custom …)`: kept for serialization,
     /// converted naively (custom spaces render as black).
     Other {
@@ -561,6 +563,19 @@ pub struct ColorMix {
 }
 
 impl SpecifiedColor {
+    /// Whether the colour depends on `currentcolor`.
+    pub fn uses_current_color(&self) -> bool {
+        match self {
+            SpecifiedColor::CurrentColor => true,
+            SpecifiedColor::LightDark(a, b) => a.uses_current_color() || b.uses_current_color(),
+            SpecifiedColor::Mix(m) => {
+                m.first.0.uses_current_color() || m.second.0.uses_current_color()
+            }
+            SpecifiedColor::Contrast(c) => c.uses_current_color(),
+            SpecifiedColor::Absolute(_) | SpecifiedColor::Other { .. } => false,
+        }
+    }
+
     /// Opaque black.
     pub const BLACK: SpecifiedColor = SpecifiedColor::Absolute(AbsoluteColor {
         space: ColorSpace::LegacySrgb,
@@ -595,6 +610,23 @@ impl SpecifiedColor {
                     (resolve(&m.second.0), m.second.1),
                 )
                 .map_or(Rgba::TRANSPARENT, |c| c.to_rgba())
+            }
+            SpecifiedColor::Contrast(c) => {
+                // WCAG 2.1 contrast against white and black.
+                let c = c.to_rgba(current, scheme);
+                let lin = |v: f32| {
+                    if v <= 0.04045 {
+                        v / 12.92
+                    } else {
+                        ((v + 0.055) / 1.055).powf(2.4)
+                    }
+                };
+                let l = 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
+                if 1.05 / (l + 0.05) >= (l + 0.05) / 0.05 {
+                    Rgba::WHITE
+                } else {
+                    Rgba::BLACK
+                }
             }
             SpecifiedColor::Other {
                 space,
@@ -655,6 +687,7 @@ impl SpecifiedColor {
                     pct(m.second.1)
                 )
             }
+            SpecifiedColor::Contrast(c) => format!("contrast-color({})", c.serialize(modern)),
             SpecifiedColor::Other {
                 space,
                 components,
@@ -1102,6 +1135,12 @@ fn parse_color_function(f: &Function, depth: u32) -> Option<SpecifiedColor> {
                 .then(|| SpecifiedColor::LightDark(Box::new(light), Box::new(dark)))
         }
         "color-mix" => parse_color_mix(args, depth),
+        "contrast-color" => {
+            let mut a = Input::new(args);
+            let c = parse_color_inner(&mut a, depth + 1)?;
+            a.is_exhausted()
+                .then(|| SpecifiedColor::Contrast(Box::new(c)))
+        }
         _ => None,
     }
 }

@@ -42,6 +42,7 @@
 
 #![forbid(unsafe_code)]
 
+mod filter;
 mod image;
 mod paint;
 mod parse;

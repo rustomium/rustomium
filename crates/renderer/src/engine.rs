@@ -2307,6 +2307,48 @@ fn max_size(s: MaxSize) -> String {
     }
 }
 
+/// A computed `filter` list.
+fn filter_list(list: Option<&[rustomium_style::svg::FilterFunction]>, current: Rgba) -> String {
+    use rustomium_style::svg::{FilterFunction as F, SvgColor};
+    let Some(list) = list else {
+        return "none".into();
+    };
+    let parts: Vec<String> = list
+        .iter()
+        .map(|f| match f {
+            F::Url(u) => format!("url(\"{u}\")"),
+            F::Blur(v) => format!("blur({})", px(*v)),
+            F::Brightness(v) => format!("brightness({})", num(*v)),
+            F::Contrast(v) => format!("contrast({})", num(*v)),
+            F::Grayscale(v) => format!("grayscale({})", num(*v)),
+            F::HueRotate(v) => format!("hue-rotate({}deg)", num(*v)),
+            F::Invert(v) => format!("invert({})", num(*v)),
+            F::Opacity(v) => format!("opacity({})", num(*v)),
+            F::Saturate(v) => format!("saturate({})", num(*v)),
+            F::Sepia(v) => format!("sepia({})", num(*v)),
+            F::DropShadow {
+                color: c,
+                dx,
+                dy,
+                blur,
+            } => {
+                let c = match c {
+                    SvgColor::Color(c) => *c,
+                    SvgColor::CurrentColor => current,
+                };
+                format!(
+                    "drop-shadow({} {} {} {})",
+                    color(c),
+                    px(*dx),
+                    px(*dy),
+                    px(*blur)
+                )
+            }
+        })
+        .collect();
+    parts.join(" ")
+}
+
 fn color(c: Rgba) -> String {
     let ch = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     if c.a >= 1.0 {
@@ -2439,6 +2481,30 @@ fn serialize_computed(cv: &ComputedValues, used: Option<(f32, f32)>) -> Vec<(Str
     p("background-color", color(cv.background_color));
     p("opacity", num(cv.opacity));
     p("color", color(cv.color));
+    {
+        use rustomium_style::svg::{ColorInterpolation, SvgColor};
+        let svg_color = |c: SvgColor| match c {
+            SvgColor::Color(c) => color(c),
+            SvgColor::CurrentColor => color(cv.color),
+        };
+        p("filter", filter_list(cv.svg.filter.as_deref(), cv.color));
+        p("flood-color", svg_color(cv.svg.flood_color));
+        p("flood-opacity", num(cv.svg.flood_opacity));
+        p("lighting-color", svg_color(cv.svg.lighting_color));
+        let ci = |c: ColorInterpolation| -> String {
+            match c {
+                ColorInterpolation::Auto => "auto",
+                ColorInterpolation::SRgb => "srgb",
+                ColorInterpolation::LinearRgb => "linearrgb",
+            }
+            .into()
+        };
+        p(
+            "color-interpolation-filters",
+            ci(cv.svg.color_interpolation_filters),
+        );
+        p("color-interpolation", ci(cv.svg.color_interpolation));
+    }
     p("font-family", font_family(&cv.font.family));
     p("font-size", px(cv.font.size));
     p("font-weight", num(cv.font.weight));
