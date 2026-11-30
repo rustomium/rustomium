@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<style>img { height: 10px; } .pad { padding: 3px; width: 20px; }</style>
+<img id=a src="data:image/gif;base64,R0lGODlhAQABAID/AMDAwAAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==">
+<img id=b class=pad src="data:image/gif;base64,R0lGODlhAQABAID/AMDAwAAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==">
+<div style="display: none"><img id=c width=7 src="data:image/gif;base64,R0lGODlhAQABAID/AMDAwAAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw=="></div>
+<script>
+  // img.width / img.height are the rendered (content box) size when the
+  // image is rendered (Acid3 test 72), else the attribute or natural size.
+  onload = function () {
+    var $ = function (id) { return document.getElementById(id); };
+    document.title = [$('a').width, $('a').height, $('b').width, $('b').height,
+      $('c').width, $('c').height].join(' ');
+  };
+</script>

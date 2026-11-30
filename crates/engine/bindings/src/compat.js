@@ -178,10 +178,15 @@
     getter(IP, 'naturalWidth', function () { const s = status(this); return s && s[0] ? Math.round(s[1]) : 0; });
     getter(IP, 'naturalHeight', function () { const s = status(this); return s && s[0] ? Math.round(s[2]) : 0; });
     // https://html.spec.whatwg.org/multipage/embedded-content.html#dom-img-width
-    // (the attribute value, else the natural size; the rendered size is
-    // not exposed here).
+    // (the rendered size when the image is being rendered; else the
+    // attribute value, else the natural size).
     for (const [dim, idx] of [['width', 1], ['height', 2]]) {
       getter(IP, dim, function () {
+        const view = this.isConnected && this.ownerDocument && this.ownerDocument.defaultView;
+        if (view && this.getClientRects().length) {
+          const used = parseFloat(view.getComputedStyle(this)[dim]);
+          if (used >= 0) return Math.round(used);
+        }
         const v = parseInt(this.getAttribute(dim), 10);
         if (v >= 0) return v;
         const s = status(this);
@@ -1938,7 +1943,8 @@
         if (text !== s.base) {
           s.base = text;
           s.rules = splitRules(s.base);
-          s.list = null;
+          // (The CSSRuleList object stays the same: it is live.)
+          if (s.list) s.list.splice(0, s.list.length, ...s.rules.map(makeRule));
         }
       }
       return s;
@@ -1973,7 +1979,7 @@
         const parts = splitRules(String(rule));
         if (parts.length !== 1) throw new DOMException(`Failed to parse the rule '${rule}'.`, 'SyntaxError');
         s.rules.splice(index, 0, parts[0]);
-        s.list = null;
+        if (s.list) s.list.splice(index, 0, makeRule(parts[0]));
         if (!isLink(s)) commit(s);
         return index;
       }
@@ -1982,7 +1988,7 @@
         index = index >>> 0;
         if (index >= s.rules.length) throw new DOMException('The index is out of range.', 'IndexSizeError');
         s.rules.splice(index, 1);
-        s.list = null;
+        if (s.list) s.list.splice(index, 1);
         if (!isLink(s)) commit(s);
       }
       replaceSync() { throw new DOMException("Can't call replaceSync on non-constructed CSSStyleSheets.", 'NotAllowedError'); }

@@ -142,3 +142,26 @@ fn stylesheets_need_text_css() {
         "rgb(0, 0, 0) rgb(0, 128, 0) error"
     );
 }
+
+/// Acid3 tests 69, 74 and 79: `<object>` with a document is a nested
+/// browsing context (`load`, `contentDocument`, `getSVGDocument()`); a
+/// failed one fires `error` and shows its fallback content.
+#[test]
+fn object_documents() {
+    assert_eq!(
+        title_after("object", Duration::from_secs(3)),
+        "html:load:html:false:true missing:error:null:null svg:load:svg:true:true"
+    );
+}
+
+/// Acid3 test 72: `img.height` is the rendered height.
+#[test]
+fn img_rendered_size() {
+    assert_eq!(title("img-size"), "10 10 20 10 7 1");
+}
+
+/// Acid3 test 72: `cssRules` is live.
+#[test]
+fn css_rules_are_live() {
+    assert_eq!(title("css-rules-live"), "1 2 true b 1 b");
+}

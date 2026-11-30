@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<style>p { color: red; }</style>
+<script>
+  // CSSStyleSheet.cssRules is a live list (Acid3 test 72).
+  var sheet = document.styleSheets[0];
+  var rules = sheet.cssRules;
+  var out = [rules.length];
+  sheet.insertRule('b { color: blue; }', 1);
+  out.push(rules.length, sheet.cssRules === rules, rules[1].selectorText);
+  sheet.deleteRule(0);
+  out.push(rules.length, rules[0].selectorText);
+  document.title = out.join(' ');
+</script>
