@@ -28,6 +28,9 @@ options:
   --jit-threshold <n>   JIT tier-up threshold (default: the engine's)
   --quick               fewer iterations per run, no heavy JetStream tests
   --no-build            use the existing target/release/oxjs
+  --opt                 compare the baseline JIT (OXJS_OPT=0, the \"interpreter\"
+                        column) with the optimizing tier (OXJS_OPT=1, the \"jit\"
+                        column), both with the JIT's iteration counts
 ";
 
 struct Opts {
@@ -36,6 +39,7 @@ struct Opts {
     threshold: Option<u32>,
     quick: bool,
     no_build: bool,
+    opt: bool,
 }
 
 fn parse(args: &[String]) -> Result<Opts, String> {
@@ -45,6 +49,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         threshold: None,
         quick: false,
         no_build: false,
+        opt: false,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -64,6 +69,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--jit-threshold" => o.threshold = Some(value()?.parse().map_err(|_| "bad threshold")?),
             "--quick" => o.quick = true,
             "--no-build" => o.no_build = true,
+            "--opt" => o.opt = true,
             other => return Err(format!("unknown option {other}")),
         }
     }
@@ -77,8 +83,16 @@ fn run_once(
     jit: bool,
     threshold: Option<u32>,
     timeout: Duration,
+    opt: bool,
 ) -> Result<f64, String> {
-    let mut env = vec![("OXJS_JIT", if jit { "1" } else { "0" }.to_owned())];
+    let mut env = if opt {
+        vec![
+            ("OXJS_JIT", "1".to_owned()),
+            ("OXJS_OPT", if jit { "1" } else { "0" }.to_owned()),
+        ]
+    } else {
+        vec![("OXJS_JIT", if jit { "1" } else { "0" }.to_owned())]
+    };
     if let Some(t) = threshold {
         env.push(("OXJS_JIT_THRESHOLD", t.to_string()));
     }
@@ -132,7 +146,11 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     if !opts.filter.is_empty() {
         tests.retain(|t| opts.filter.iter().any(|f| t.id().contains(f.as_str())));
     }
-    let iters = Iters::interpreter(opts.quick);
+    let iters = if opts.opt {
+        Iters::jit(opts.quick)
+    } else {
+        Iters::interpreter(opts.quick)
+    };
     let timeout = Duration::from_secs(if opts.quick { 60 } else { 150 });
     let scripts = dir.join("jsbench").join("jitspeed");
     let _ = std::fs::create_dir_all(&scripts);
@@ -156,7 +174,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                 [true, false]
             };
             for on in order {
-                match run_once(&oxjs, &script, on, opts.threshold, timeout) {
+                match run_once(&oxjs, &script, on, opts.threshold, timeout, opts.opt) {
                     Ok(ms) if on => jit.push(ms),
                     Ok(ms) => interp.push(ms),
                     Err(e) => {
