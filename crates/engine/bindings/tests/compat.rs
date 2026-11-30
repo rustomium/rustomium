@@ -429,3 +429,69 @@ fn permission_status_has_no_own_properties() {
     ));
     assert_eq!(out, ["0 notifications denied"]);
 }
+
+/// A view host that grants camera and microphone (like the WPT host).
+#[derive(Debug)]
+struct CaptureGrantedHost;
+
+impl rustomium_bindings::ViewHost for CaptureGrantedHost {
+    fn permission_state(
+        &self,
+        _origin: &str,
+        name: &str,
+    ) -> rustomium_bindings::browser::PermissionState {
+        if name == "camera" || name == "microphone" {
+            rustomium_bindings::browser::PermissionState::Granted
+        } else {
+            rustomium_bindings::browser::PermissionState::Denied
+        }
+    }
+}
+
+/// `permissions.query()` reports "denied" for a feature the document's
+/// permissions policy disables, whatever the permission store says.
+#[test]
+fn permission_query_follows_the_permissions_policy() {
+    let mut rt = Runtime::new_bare();
+    let mut dom = Dom::new();
+    let doc = parse_document(&mut dom, "<!doctype html><body>", ParseOptions::default());
+    let env = rustomium_bindings::install(rt.vm_mut(), dom, "https://example.test/");
+    rustomium_bindings::set_document(rt.vm_mut(), &env, doc);
+    rustomium_bindings::view::set_view_host(&env, Some(std::rc::Rc::new(CaptureGrantedHost)));
+    let js = r#"
+        const frame = (allow) => {
+          const f = document.createElement('iframe');
+          if (allow !== undefined) f.allow = allow;
+          f.srcdoc = 'x';
+          document.body.appendChild(f);
+          const p = f.contentWindow.navigator.permissions;
+          Promise.all([p.query({ name: 'camera' }), p.query({ name: 'microphone' })])
+            .then(([c, m]) => console.log(String(allow), c.state, m.state));
+        };
+        navigator.permissions.query({ name: 'camera' }).then((c) => console.log('top', c.state));
+        frame(undefined);
+        frame("camera 'none'");
+        frame("camera 'none'; microphone 'none'");
+    "#;
+    if let Err(e) = rt.eval_script(js, "test.js") {
+        panic!("{e}");
+    }
+    let _ = rt.run_jobs();
+    let mut out: Vec<String> = env
+        .state
+        .borrow()
+        .console
+        .iter()
+        .map(|m| m.text.clone())
+        .collect();
+    out.sort();
+    assert_eq!(
+        out,
+        [
+            "camera 'none' denied granted",
+            "camera 'none'; microphone 'none' denied denied",
+            "top granted",
+            "undefined granted granted",
+        ]
+    );
+}

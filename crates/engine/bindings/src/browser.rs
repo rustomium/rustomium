@@ -523,6 +523,12 @@ fn n_set_files(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
 fn n_permission(vm: &mut Vm, c: &CallCtx<'_>) -> JsResult<Value> {
     let name = vm.to_string(&c.arg(0))?.to_rust_string();
     let (origin, top) = origins(vm);
+    // A feature the document's permissions policy disables is "denied"
+    // whatever the store says (e.g. `<iframe allow="camera 'none'">`).
+    // <https://w3c.github.io/permissions/#dfn-permission-state>
+    if matches!(name.as_str(), "camera" | "microphone") && !current_policy_allows(vm, &name) {
+        return Ok(Value::str(PermissionState::Denied.as_str()));
+    }
     let state = match crate::view::host_of(vm) {
         Some(h) if origin == top => h.permission_state(&origin, &name),
         _ => PermissionState::Denied,
