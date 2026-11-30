@@ -2040,7 +2040,10 @@ pub(crate) fn layout_grid(
     let n_rows = rows.len();
     let n_cols = cols.len();
     let padding_box = frag.padding_rect();
-    for a in std::mem::take(&mut g.abspos) {
+    let abspos = std::mem::take(&mut g.abspos);
+    let item_ids: Vec<BoxId> = g.items.iter().map(|it| it.id).collect();
+    let slots = block::container_abspos_slots(ctx, id, &item_ids, &abspos);
+    for (a, slot) in abspos.into_iter().zip(slots) {
         let fixed = ctx.tree.get(a).style.position == Position::Fixed;
         if positioned_container && !fixed {
             let ast = ctx.tree.get(a).style.clone();
@@ -2142,12 +2145,13 @@ pub(crate) fn layout_grid(
                 static_pos: Point::new(content_x, content_y),
                 fixed,
                 static_align: Some(static_align(&style, &ast, content_w, content_h)),
-                slot: None,
+                slot,
                 in_slot: false,
                 crossed_clip: false,
             });
         }
     }
+    block::claim_abspos_slots(ctx, &mut frag, id, &mut pending);
     let pending = positioned::resolve_pending(ctx, &mut frag, pending);
     (frag, pending)
 }

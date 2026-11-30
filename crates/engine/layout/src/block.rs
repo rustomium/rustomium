@@ -521,10 +521,48 @@ fn place_rendered_legend(
     }
 }
 
+/// The slots of the absolutely positioned children `abspos` of flex or grid
+/// container `id` among its item fragments (`items`, the items' boxes in
+/// fragment order): each sits before the first item fragment that follows
+/// it in tree order, or last. Set as [`PendingAbs::slot`] so that
+/// [`claim_abspos_slots`] records them and the boxes are painted and hit in
+/// the container's stacking context (in tree order), as children of a
+/// block container are.
+pub(crate) fn container_abspos_slots(
+    ctx: &LayoutContext<'_>,
+    id: BoxId,
+    items: &[BoxId],
+    abspos: &[BoxId],
+) -> Vec<Option<(BoxId, u32)>> {
+    if abspos.is_empty() {
+        return Vec::new();
+    }
+    let tree_index: std::collections::HashMap<BoxId, usize> = ctx
+        .tree
+        .get(id)
+        .children
+        .iter()
+        .enumerate()
+        .map(|(i, &c)| (c, i))
+        .collect();
+    let item_pos: Vec<usize> = items
+        .iter()
+        .map(|c| tree_index.get(c).copied().unwrap_or(usize::MAX))
+        .collect();
+    abspos
+        .iter()
+        .map(|a| {
+            let at = tree_index.get(a).copied()?;
+            let index = item_pos.iter().position(|&p| p > at).unwrap_or(items.len());
+            Some((id, u32::try_from(index).unwrap_or(u32::MAX)))
+        })
+        .collect()
+}
+
 /// Records in `frag` (the fragment of block container `id`) where its
 /// absolutely positioned children in `pending` sit among its child
 /// fragments (see [`BoxFragment::abspos_slots`]).
-fn claim_abspos_slots(
+pub(crate) fn claim_abspos_slots(
     ctx: &LayoutContext<'_>,
     frag: &mut BoxFragment,
     id: BoxId,

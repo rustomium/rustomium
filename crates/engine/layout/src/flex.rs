@@ -522,6 +522,7 @@ pub(crate) fn layout_flex(
 
     // ----- fragments -----
     let mut frag_children = Vec::with_capacity(items.len() + abspos.len());
+    let mut child_ids = Vec::with_capacity(items.len());
     let mut pending = Vec::new();
     let mut baseline = None;
     let first_line_baseline_item = lines.first().and_then(|l| {
@@ -550,15 +551,17 @@ pub(crate) fn layout_flex(
         offset_pending(&mut pend, frag.rect.x, frag.rect.y);
         pending.append(&mut pend);
         frag_children.push(Fragment::Box(frag));
+        child_ids.push(it.id);
     }
-    for a in abspos {
+    let slots = block::container_abspos_slots(ctx, id, &child_ids, &abspos);
+    for (a, slot) in abspos.into_iter().zip(slots) {
         let fixed = ctx.tree.get(a).style.position == Position::Fixed;
         pending.push(PendingAbs {
             box_id: a,
             static_pos: Point::new(content_x, content_y),
             fixed,
             static_align: None,
-            slot: None,
+            slot,
             in_slot: false,
             crossed_clip: false,
         });
@@ -584,6 +587,7 @@ pub(crate) fn layout_flex(
     );
     frag.children = frag_children.into();
     frag.baseline = baseline;
+    block::claim_abspos_slots(ctx, &mut frag, id, &mut pending);
     let pending = positioned::resolve_pending(ctx, &mut frag, pending);
     (frag, pending)
 }

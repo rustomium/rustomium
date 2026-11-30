@@ -656,6 +656,47 @@ fn hit_testing_keeps_fixed_boxes_in_their_stacking_context() {
 }
 
 #[test]
+fn hit_testing_finds_fixed_boxes_inside_a_fixed_stacking_context() {
+    // The shape of Tealium's consent prompt (ti.com): a full-viewport
+    // `position: fixed; z-index` modal whose backdrop and centred prompt are
+    // `position: fixed` children with their own `z-index`. The prompt's
+    // button is hit, not the (empty) modal box under it: absolutely
+    // positioned children of flex and grid containers belong to the
+    // container's stacking context like those of block containers.
+    for display in ["flex", "grid", "block"] {
+        let d = run(
+            &format!(
+                r#"<div id=modal style="position: fixed; z-index: 20100; top: 0; width: 100%; height: 100%; display: {display}">
+                     <div id=item style="height: 10px"></div>
+                     <div id=backdrop style="position: fixed; z-index: 20095; left: 0; right: 0; top: 0; bottom: 0; display: flex"></div>
+                     <div id=middle style="position: fixed; z-index: 20099; left: 0; right: 0; top: 0; bottom: 0; display: flex; align-items: center">
+                       <div id=prompt style="position: relative; z-index: 20100; margin: auto; width: 400px; padding: 20px">
+                         <div id=button style="height: 40px"></div>
+                       </div>
+                     </div>
+                   </div>"#
+            ),
+            RESET,
+        );
+        let at = |x: f32, y: f32| d.tree.hit_test(Point::new(x, y)).map(|h| h.node);
+        let b = d.rect("button");
+        assert_eq!(
+            at(b.x + 10.0, b.y + 10.0),
+            Some(d.node("button")),
+            "display: {display}\n{}",
+            d.tree.dump(&d.dom)
+        );
+        assert_eq!(
+            at(10.0, 100.0),
+            Some(d.node("middle")),
+            "display: {display}"
+        );
+        // The in-flow item is below the positioned children.
+        assert_eq!(at(10.0, 5.0), Some(d.node("middle")), "display: {display}");
+    }
+}
+
+#[test]
 fn hit_testing_orders_absolute_boxes_by_tree_position() {
     // `#a`'s fragment is a child of its containing block (after `#b`'s),
     // but `#b` comes later in tree order and is painted above it.
