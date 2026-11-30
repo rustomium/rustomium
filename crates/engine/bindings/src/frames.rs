@@ -306,6 +306,7 @@ pub fn connect_frame(vm: &mut Vm, frame: NodeId) {
         provisional: std::cell::Cell::new(false),
         id: std::cell::Cell::new(0),
         remote: std::cell::Cell::new(0),
+        fallback: std::cell::Cell::new(false),
     });
     define_frame_index(vm, parent.global, index);
     frames_changed(vm);
@@ -322,8 +323,9 @@ fn frames_changed(vm: &Vm) {
         .windows
         .borrow()
         .iter()
-        // Out-of-process frames render elsewhere.
-        .filter(|w| w.remote.get() == 0)
+        // Out-of-process frames render elsewhere; objects showing their
+        // fallback content render no document.
+        .filter(|w| w.remote.get() == 0 && !w.fallback.get())
         .filter_map(|w| Some((w.frame?, w.document.get()?)))
         .collect();
     host.frames_changed(frames);
@@ -346,8 +348,13 @@ pub fn process_frame_attributes(vm: &mut Vm, frame: NodeId, initial: bool) {
             .document_data(parent_doc)
             .and_then(|d| d.url.as_deref().map(str::to_owned))
             .unwrap_or_else(|| env.url.borrow().clone());
+        let src_attr = if dom.is_html_element(frame, "object") {
+            "data"
+        } else {
+            "src"
+        };
         (
-            dom.get_attribute(frame, "src").map(str::to_owned),
+            dom.get_attribute(frame, src_attr).map(str::to_owned),
             dom.is_html_element(frame, "iframe")
                 .then(|| dom.get_attribute(frame, "srcdoc").map(str::to_owned))
                 .flatten(),
@@ -386,6 +393,11 @@ pub fn process_frame_attributes(vm: &mut Vm, frame: NodeId, initial: bool) {
         .filter(|s| !s.is_empty())
         .and_then(|s| rustomium_url::Url::parse(&base).ok()?.join(s).ok())
         .map(|u| u.href());
+    // An `<object>` without data shows its fallback content.
+    if url.is_none() && is_object(vm, frame) {
+        object_load_failed(vm, frame);
+        return;
+    }
     match url {
         Some(u) if u != "about:blank" => {
             // A cross-site document loads in its own process.
@@ -412,8 +424,11 @@ pub fn process_frame_attributes(vm: &mut Vm, frame: NodeId, initial: bool) {
                 crate::state::FrameLoad::Pending => {}
                 crate::state::FrameLoad::Failed => {
                     // A failed load still fires `load` (with an error page in
-                    // browsers; `about:blank` here).
-                    if let Some(h) = env.hooks() {
+                    // browsers; `about:blank` here); an `<object>` shows its
+                    // fallback content.
+                    if !object_load_failed(vm, frame)
+                        && let Some(h) = env.hooks()
+                    {
                         h.frame_loaded(vm, frame);
                     }
                 }
@@ -498,6 +513,7 @@ pub fn navigate_frame(vm: &mut Vm, frame: NodeId, doc: NodeId, url: &str) {
             data.scripting_enabled = sandbox.allows_scripts();
         }
     });
+    update_window(&env, w.global, |w| w.fallback.set(false));
     set_frame_document(vm, frame, doc, &origin, sandbox);
     update_window(&env, w.global, |w| w.provisional.set(initial));
     if initial {
@@ -641,8 +657,75 @@ fn discard_window(vm: &mut Vm, w: &WindowInfo) {
     vm.detach_realm(realm);
 }
 
-/// The `src` / `srcdoc` attribute of a connected frame changed.
+/// Whether `el` is an `<object>` element.
+fn is_object(vm: &Vm, el: NodeId) -> bool {
+    crate::dom::node::with_dom(vm, |d| d.contains(el) && d.is_html_element(el, "object"))
+}
+
+/// An `<object>`'s data could not be shown as a document (it failed to
+/// load, was not a document type, or there is none): the element shows its
+/// fallback content and gets an `error` event. Returns false for other
+/// elements.
+pub fn object_load_failed(vm: &mut Vm, el: NodeId) -> bool {
+    if !is_object(vm, el) {
+        return false;
+    }
+    let env = env(vm);
+    if let Some(w) = window_for_frame(&env, el) {
+        update_window(&env, w.global, |w| w.fallback.set(true));
+        frames_changed(vm);
+    }
+    let has_data = crate::dom::node::with_dom(vm, |d| {
+        d.get_attribute(el, "data")
+            .is_some_and(|v| !v.trim().is_empty())
+    });
+    if has_data {
+        let w = crate::rt::wrap_node(vm, el);
+        let _ = crate::dom::events::fire_event(vm, w, "error", false, false);
+    }
+    true
+}
+
+/// The document a frame element (`iframe`, or `object` showing a document)
+/// exposes to scripts: `None` for cross-origin documents and objects that
+/// show their fallback content.
+pub fn frame_content_document(vm: &Vm, el: NodeId) -> Option<NodeId> {
+    let env = env(vm);
+    window_for_frame(&env, el)
+        .filter(|w| !w.fallback.get() && can_access(vm, w.global))
+        .and_then(|w| w.document.get())
+}
+
+/// The `WindowProxy` of a frame element (see [`frame_content_document`]).
+pub fn frame_content_window(vm: &mut Vm, el: NodeId) -> Option<ObjRef> {
+    let env = env(vm);
+    window_for_frame(&env, el)
+        .filter(|w| !w.fallback.get())
+        .map(|w| window_value(vm, w.global))
+}
+
+/// `getSVGDocument()`: the content document if it is an SVG document
+/// (loaded as `image/svg+xml`).
+pub fn frame_svg_document(vm: &Vm, el: NodeId) -> Option<NodeId> {
+    let doc = frame_content_document(vm, el)?;
+    crate::dom::node::with_dom(vm, |d| {
+        d.document_data(doc)
+            .is_some_and(|data| data.content_type.as_deref() == Some("image/svg+xml"))
+    })
+    .then_some(doc)
+}
+
+/// The `src` / `srcdoc` attribute of a connected frame (or the `data`
+/// attribute of an `<object>`) changed.
 pub fn frame_attribute_changed(vm: &mut Vm, el: NodeId, local: &str) {
+    if local == "data" && is_object(vm, el) {
+        if window_for_frame(&env(vm), el).is_some() {
+            process_frame_attributes(vm, el, false);
+        } else {
+            connect_frame(vm, el);
+        }
+        return;
+    }
     if !matches!(local, "src" | "srcdoc") {
         return;
     }
@@ -934,14 +1017,21 @@ pub fn show_error_document(vm: &mut Vm, frame: NodeId, url: &str) {
     navigate_frame(vm, frame, doc, url);
 }
 
-/// Connects every `iframe` in `root`'s subtree.
+/// Connects every `iframe` in `root`'s subtree, and every `<object>` with
+/// data (its document is a nested browsing context, as in browsers; an
+/// object whose data is not a document shows its fallback content).
 pub fn connect_frames_in(vm: &mut Vm, root: NodeId) {
     let frames: Vec<NodeId> = crate::dom::node::with_dom(vm, |d| {
         if !d.contains(root) {
             return Vec::new();
         }
         d.descendants(root)
-            .filter(|&n| d.is_html_element(n, "iframe"))
+            .filter(|&n| {
+                d.is_html_element(n, "iframe")
+                    || (d.is_html_element(n, "object")
+                        && d.get_attribute(n, "data")
+                            .is_some_and(|v| !v.trim().is_empty()))
+            })
             .collect()
     });
     for f in frames {

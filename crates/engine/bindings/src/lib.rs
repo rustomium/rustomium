@@ -152,6 +152,7 @@ fn install_with(
         provisional: std::cell::Cell::new(false),
         id: std::cell::Cell::new(0),
         remote: std::cell::Cell::new(0),
+        fallback: std::cell::Cell::new(false),
     });
     crypto::apply_secure_context(vm, realm);
     env

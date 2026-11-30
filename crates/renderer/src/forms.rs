@@ -258,6 +258,8 @@ pub(crate) struct LayoutHooks<'a> {
     pub(crate) base: &'a dyn IntrinsicSizes,
     pub(crate) widgets: &'a HashMap<NodeId, WidgetSize>,
     pub(crate) dom: &'a Dom,
+    /// The frame elements showing a document (frame, document).
+    pub(crate) frames: &'a [(NodeId, NodeId)],
 }
 
 impl IntrinsicSizes for LayoutHooks<'_> {
@@ -286,6 +288,9 @@ impl IntrinsicSizes for LayoutHooks<'_> {
     }
     fn widget(&self, node: NodeId) -> Option<WidgetSize> {
         self.widgets.get(&node).copied()
+    }
+    fn embeds_document(&self, node: NodeId) -> bool {
+        self.frames.iter().any(|&(f, _)| f == node)
     }
 }
 

@@ -1651,7 +1651,11 @@ pub(crate) fn frame_complete(
             let doc = parse_frame_document(s, &frame_doc);
             rustomium_bindings::frames::navigate_frame(vm, frame, doc, &frame_doc.url);
         }
-        None => s.state.borrow_mut().tasks.push_back(Task::FrameLoad(frame)),
+        None => {
+            if !rustomium_bindings::frames::object_load_failed(vm, frame) {
+                s.state.borrow_mut().tasks.push_back(Task::FrameLoad(frame));
+            }
+        }
     }
     Ok(())
 }
@@ -1674,7 +1678,11 @@ pub(crate) fn fetch_complete(
                 let doc = parse_frame_document(s, &crate::FrameDocument::new(url.clone(), src));
                 rustomium_bindings::frames::navigate_frame(vm, frame, doc, &url);
             }
-            None => s.state.borrow_mut().tasks.push_back(Task::FrameLoad(frame)),
+            None => {
+                if !rustomium_bindings::frames::object_load_failed(vm, frame) {
+                    s.state.borrow_mut().tasks.push_back(Task::FrameLoad(frame));
+                }
+            }
         }
         return Ok(());
     }

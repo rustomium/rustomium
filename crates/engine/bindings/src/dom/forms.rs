@@ -1641,6 +1641,15 @@ impl g::HTMLObjectElementMethods for Imp {
     fn validation_message(_vm: &mut Vm, _this: NodeId) -> JsResult<String> {
         Ok(String::new())
     }
+    fn content_document(vm: &mut Vm, this: NodeId) -> JsResult<Option<NodeId>> {
+        Ok(crate::frames::frame_content_document(vm, this))
+    }
+    fn content_window(vm: &mut Vm, this: NodeId) -> JsResult<Option<ObjRef>> {
+        Ok(crate::frames::frame_content_window(vm, this))
+    }
+    fn get_svg_document(vm: &mut Vm, this: NodeId) -> JsResult<Option<NodeId>> {
+        Ok(crate::frames::frame_svg_document(vm, this))
+    }
 }
 
 // ------------------------------------------------------------ activation

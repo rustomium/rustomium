@@ -1088,6 +1088,7 @@ impl Engine {
             base: &sizes,
             widgets: &widgets,
             dom,
+            frames: &self.frame_docs,
         };
         let options = LayoutOptions {
             viewport: Size::new(self.viewport.width, self.viewport.height),

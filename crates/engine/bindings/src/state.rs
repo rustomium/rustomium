@@ -136,6 +136,10 @@ pub struct WindowInfo {
     /// The window id of an out-of-process frame (0: the frame's document
     /// is in this renderer): its document runs in another process.
     pub remote: Cell<u64>,
+    /// An `<object>` whose data could not be shown as a document: it shows
+    /// its fallback content, and its document is neither exposed nor
+    /// rendered.
+    pub fallback: Cell<bool>,
 }
 
 /// A console message.

@@ -321,16 +321,14 @@ fn used_autocorrection(dom: &Dom, el: NodeId) -> bool {
 
 impl g::HTMLIFrameElementMethods for Imp {
     fn content_document(vm: &mut Vm, this: NodeId) -> JsResult<Option<NodeId>> {
-        let env = crate::state::env(vm);
         // Cross-origin documents are not exposed.
-        Ok(crate::frames::window_for_frame(&env, this)
-            .filter(|w| crate::frames::can_access(vm, w.global))
-            .and_then(|w| w.document.get()))
+        Ok(crate::frames::frame_content_document(vm, this))
     }
     fn content_window(vm: &mut Vm, this: NodeId) -> JsResult<Option<ObjRef>> {
-        let env = crate::state::env(vm);
-        Ok(crate::frames::window_for_frame(&env, this)
-            .map(|w| crate::frames::window_value(vm, w.global)))
+        Ok(crate::frames::frame_content_window(vm, this))
+    }
+    fn get_svg_document(vm: &mut Vm, this: NodeId) -> JsResult<Option<NodeId>> {
+        Ok(crate::frames::frame_svg_document(vm, this))
     }
     fn srcdoc(vm: &mut Vm, this: NodeId) -> JsResult<String> {
         Ok(rt::reflect::get_string(vm, this, "srcdoc"))

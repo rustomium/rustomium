@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<body>
+<script>
+  // <object> elements whose data is a document are nested browsing
+  // contexts (Acid3 tests 69, 74, 79); others show their fallback content.
+  var out = [];
+  var pending = 3;
+  var done = function () {
+    if (--pending) return;
+    out.sort();
+    document.title = out.join(' ');
+  };
+  var make = function (name, data) {
+    var o = document.createElement('object');
+    o.appendChild(document.createTextNode('fallback'));
+    o.onload = function () {
+      var d = o.contentDocument;
+      out.push(name + ':load:' + (d && d.documentElement.localName) + ':' +
+        (o.getSVGDocument() === d) + ':' + (o.contentWindow !== null));
+      done();
+    };
+    o.onerror = function () {
+      out.push(name + ':error:' + o.contentDocument + ':' + o.contentWindow);
+      done();
+    };
+    o.data = data;
+    document.body.appendChild(o);
+    return o;
+  };
+  make('html', 'object-doc.html');
+  make('svg', 'object-image.svg');
+  make('missing', 'no-such-file.html');
+</script>

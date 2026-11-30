@@ -161,6 +161,13 @@ pub trait IntrinsicSizes {
     fn widget(&self, _node: NodeId) -> Option<WidgetSize> {
         None
     }
+
+    /// Whether the `<object>` element `node` shows a nested document: it is
+    /// then an embedded box like an `<iframe>` (its children, the fallback
+    /// content, are not rendered).
+    fn embeds_document(&self, _node: NodeId) -> bool {
+        false
+    }
 }
 
 /// A text decoration that applies to text in a box (propagated from the
@@ -1062,6 +1069,9 @@ impl Builder<'_> {
                 "canvas" => Some(ReplacedKind::Canvas),
                 "video" => Some(ReplacedKind::Video),
                 "iframe" | "embed" => Some(ReplacedKind::Embedded),
+                "object" if self.intrinsic.is_some_and(|p| p.embeds_document(node)) => {
+                    Some(ReplacedKind::Embedded)
+                }
                 _ => None,
             }
         } else if el.namespace == Some(Namespace::Svg) && &*local == "svg" {
