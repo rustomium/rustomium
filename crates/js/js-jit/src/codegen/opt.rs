@@ -1604,6 +1604,7 @@ impl<'a> Tx<'a, '_> {
                     }
                 }
             }
+            UnOp::ToPropertyKey => x,
             UnOp::BitNot => {
                 let i = self.num_int32(x);
                 Num {

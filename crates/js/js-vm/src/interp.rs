@@ -693,6 +693,14 @@ impl Vm {
                             self.acc = v;
                             continue;
                         }
+                        if let Some(v) =
+                            self.string_binary(op, self.stack[rb + lhs as usize], self.acc)
+                        {
+                            code.jit
+                                .note(pc - 1, JitInfo::SEEN | JitInfo::SEEN_NON_NUMBER);
+                            self.acc = v;
+                            continue;
+                        }
                         self.frames[fi].pc = pc;
                         let l = self.prims.val(&self.stack[rb + lhs as usize]);
                         let r = self.acc_val();
@@ -722,6 +730,16 @@ impl Vm {
                                     _ => {}
                                 }
                             }
+                            self.acc = v;
+                            continue;
+                        }
+                        if let Some(v) = self.string_binary(
+                            op,
+                            self.stack[rb + lhs as usize],
+                            self.stack[rb + rhs as usize],
+                        ) {
+                            code.jit
+                                .note(pc - 1, JitInfo::SEEN | JitInfo::SEEN_NON_NUMBER);
                             self.acc = v;
                             continue;
                         }
@@ -769,6 +787,8 @@ impl Vm {
                                 UnOp::Neg => Some(-n),
                                 UnOp::Plus | UnOp::ToNumeric => Some(n),
                                 UnOp::BitNot => Some(f64::from(!crate::conv::f64_to_int32(n))),
+                                // See `unary_op`.
+                                UnOp::ToPropertyKey => Some(n),
                                 _ => None,
                             };
                             if let Some(r) = r {
@@ -1817,7 +1837,15 @@ impl Vm {
             UnOp::Not => Value::Bool(!self.truthy(v)),
             UnOp::TypeOf => Value::str(self.type_of(v)),
             UnOp::ToString => Value::String(self.to_string(v)?),
-            UnOp::ToPropertyKey => self.to_property_key(v)?.to_value(),
+            // Numbers, strings and symbols stay as they are: every consumer
+            // of a computed key (keyed access, definitions, function names,
+            // rest exclusions) converts it again, and ToPropertyKey of a
+            // primitive has no side effects. Numbers then need no string
+            // (`a[i] += x`).
+            UnOp::ToPropertyKey => match v {
+                Value::Number(_) | Value::String(_) | Value::Symbol(_) => v.clone(),
+                _ => self.to_property_key(v)?.to_value(),
+            },
             UnOp::ToObject => Value::Object(self.to_object(v)?),
             UnOp::Plus => Value::Number(self.to_number(v)?),
             UnOp::Neg | UnOp::BitNot | UnOp::ToNumeric | UnOp::Inc | UnOp::Dec => {
@@ -2424,6 +2452,75 @@ impl Vm {
 pub(crate) fn note_non_number(code: &CodeBlock, pc: usize, l: &Value, r: &Value) {
     if !matches!(l, Value::Number(_)) || !matches!(r, Value::Number(_)) {
         code.jit.note(pc, JitInfo::SEEN | JitInfo::SEEN_NON_NUMBER);
+    }
+}
+
+impl Vm {
+    /// String ⊕ String / Number for the operators that need no conversion
+    /// that could run JavaScript or throw: `+` (concatenation), the
+    /// equality operators and relational comparisons of two strings.
+    /// `None` for anything else (the generic path decodes the operands).
+    /// Reads the operands in the primitive table without cloning them.
+    #[inline]
+    pub(crate) fn string_binary(
+        &mut self,
+        op: BinOp,
+        l: RawValue,
+        r: RawValue,
+    ) -> Option<RawValue> {
+        if !matches!(l, RawValue::String(_)) && !matches!(r, RawValue::String(_)) {
+            return None;
+        }
+        match op {
+            BinOp::Add => {
+                let (ln, rn);
+                let a = match l {
+                    RawValue::String(p) => self.prims.str(p),
+                    RawValue::Number(n) => {
+                        ln = crate::conv::number_to_jsstr(n);
+                        &ln
+                    }
+                    _ => return None,
+                };
+                let b = match r {
+                    RawValue::String(p) => self.prims.str(p),
+                    RawValue::Number(n) => {
+                        rn = crate::conv::number_to_jsstr(n);
+                        &rn
+                    }
+                    _ => return None,
+                };
+                if a.len() + b.len() > crate::MAX_STRING_LEN {
+                    return None;
+                }
+                let s = a.concat(b);
+                Some(RawValue::String(self.prims.string_owned(s)))
+            }
+            BinOp::StrictEq | BinOp::StrictNotEq | BinOp::Eq | BinOp::NotEq => {
+                let (RawValue::String(x), RawValue::String(y)) = (l, r) else {
+                    // Strict equality of a string and anything else.
+                    return matches!(op, BinOp::StrictEq | BinOp::StrictNotEq)
+                        .then_some(RawValue::Bool(op == BinOp::StrictNotEq));
+                };
+                let eq = x == y || self.prims.str(x) == self.prims.str(y);
+                Some(RawValue::Bool(
+                    eq == matches!(op, BinOp::StrictEq | BinOp::Eq),
+                ))
+            }
+            BinOp::Lt | BinOp::Gt | BinOp::LtEq | BinOp::GtEq => {
+                let (RawValue::String(x), RawValue::String(y)) = (l, r) else {
+                    return None;
+                };
+                let o = self.prims.str(x).units().cmp(self.prims.str(y).units());
+                Some(RawValue::Bool(match op {
+                    BinOp::Lt => o.is_lt(),
+                    BinOp::Gt => o.is_gt(),
+                    BinOp::LtEq => o.is_le(),
+                    _ => o.is_ge(),
+                }))
+            }
+            _ => None,
+        }
     }
 }
 

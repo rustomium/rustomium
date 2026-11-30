@@ -86,8 +86,10 @@ pub trait JitBackend {
     fn id(&self) -> u32;
 
     /// Compiles `code`, returning the backend's function index, or `None`
-    /// if the code cannot be compiled (it then stays interpreted).
-    fn compile(&self, code: &CodeBlock) -> Option<u32>;
+    /// if the code cannot be compiled (it then stays interpreted). `vm` is
+    /// the VM the backend is installed in (constants are pinned in its
+    /// primitive table, [`Vm::jit_pin`]); a backend serves one VM.
+    fn compile(&self, vm: &mut Vm, code: &CodeBlock) -> Option<u32>;
 
     /// Runs compiled function `func` for the VM's top frame (whose code is
     /// the block `func` was compiled from) from instruction `pc`. Returns
@@ -716,7 +718,7 @@ impl Vm {
         // function never runs its frame directly (`jit_push_compiled`).
         let ok = code.insns.len() <= MAX_INSNS;
         let traced = crate::trace::active().map(|h| (h, std::time::Instant::now()));
-        let compiled = ok.then(|| backend.compile(code)).flatten();
+        let compiled = ok.then(|| backend.compile(self, code)).flatten();
         if let Some((h, start)) = traced {
             (h.record)(
                 crate::trace::EngineWork::JitCompile,

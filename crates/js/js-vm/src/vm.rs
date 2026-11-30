@@ -1120,6 +1120,13 @@ impl Vm {
         self.prims.raw(v)
     }
 
+    /// The raw form of `v` for a constant of compiled code: a string,
+    /// symbol or BigInt stays in the primitive table as long as the VM
+    /// (compiled code copies the raw value without entering it).
+    pub fn jit_pin(&mut self, v: &Value) -> RawValue {
+        self.prims.pin(v)
+    }
+
     /// The value raw value `r` stands for.
     #[inline]
     pub fn val(&self, r: &RawValue) -> Value {

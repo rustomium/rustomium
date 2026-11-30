@@ -166,6 +166,31 @@ fn gc_stress_primitives_in_frames() {
 }
 
 #[test]
+fn computed_number_keys_and_string_operators() {
+    // Computed keys stay Numbers (`a[i] += x` converts once per access,
+    // objects once per evaluation); string `+`, comparisons and integer
+    // ToString take the raw fast paths.
+    let mut rt = Runtime::new();
+    rt.set_gc_stress(true);
+    rt.eval_script(
+        "var a = [1, 2, 3]; for (var i = 0; i < 3; i++) a[i] += i;
+         a[1.5] = 'x'; a[1.5] += 'y'; a[-0] += 10;
+         var n = 0, o = {}, k = { toString() { n++; return 'p'; } };
+         o[k] = 1; o[k] += 1;
+         var s = ''; for (var i = -3; i < 3; i++) s += i + ',';
+         var c = ['ab' < 'b', 'b' >= 'b', 'x' == 'x', '1' === 1, 'a' + 1e21, 1.5 + 'z',
+                  -0 + 's', 'q' + 123456789012345, 2 ** 53 + ''];
+         print(a.join(), a[1.5], n, o.p, s, c.join());",
+        "t.js",
+    )
+    .unwrap();
+    assert_eq!(
+        rt.take_printed(),
+        ["11,3,5 xy 2 2 -3,-2,-1,0,1,2, true,true,true,false,a1e+21,1.5z,0s,q123456789012345,9007199254740992"]
+    );
+}
+
+#[test]
 fn gc_stress_promises() {
     let mut rt = Runtime::new();
     rt.set_gc_stress(true);

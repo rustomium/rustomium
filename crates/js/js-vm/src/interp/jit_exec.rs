@@ -687,7 +687,12 @@ impl Vm {
         if complex(l) || complex(r) || matches!(op, BinOp::In | BinOp::InstanceOf) {
             return false;
         }
-        let (l, r) = (self.prims.val(l), self.prims.val(r));
+        let (l, r) = (*l, *r);
+        if let Some(v) = self.string_binary(op, l, r) {
+            self.acc = v;
+            return true;
+        }
+        let (l, r) = (self.prims.val(&l), self.prims.val(&r));
         match self.binary_op(op, &l, &r) {
             Ok(v) => {
                 self.set_acc(&v);
@@ -700,8 +705,8 @@ impl Vm {
     /// `GetNamed` on a primitive receiver through a hit of its site only
     /// (a string's `length`, a method of a primitive's prototype): returns
     /// whether the value is now in the accumulator.
-    pub fn jit_prim_hit(&mut self, site: &InlineCache, recv: &Value) -> bool {
-        match self.ic_prim_load(site, recv) {
+    pub fn jit_prim_hit(&mut self, site: &InlineCache, recv: RawValue) -> bool {
+        match self.ic_prim_load_raw(site, recv) {
             Some(v) => {
                 self.set_acc(&v);
                 true

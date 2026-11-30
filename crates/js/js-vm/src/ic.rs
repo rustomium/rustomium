@@ -72,7 +72,7 @@ use oxide_js_bytecode::code::InlineCache;
 
 use crate::object::{JsObject, ObjectKind};
 use crate::shape::{Slot, attrs};
-use crate::value::{ObjRef, PropertyKey, Value};
+use crate::value::{ObjRef, PropertyKey, RawValue, Value};
 use crate::vm::Vm;
 
 /// Site kinds (`w0` bits 32..40).
@@ -338,34 +338,59 @@ impl Vm {
                 Value::String(s) => Some(Value::Number(s.len() as f64)),
                 _ => None,
             },
+            kind::PRIM_DATA => self.ic_prim_walk(ic, h, self.prim_proto(recv)?),
+            _ => None,
+        }
+    }
+
+    /// [`Vm::ic_prim_load`] for a raw receiver (no decoding).
+    #[inline]
+    pub(crate) fn ic_prim_load_raw(&self, ic: &InlineCache, recv: RawValue) -> Option<Value> {
+        let h = ic.0[0].get();
+        match head_kind(h) {
+            kind::PRIM_LENGTH => match recv {
+                RawValue::String(p) => Some(Value::Number(self.prims.str(p).len() as f64)),
+                _ => None,
+            },
             kind::PRIM_DATA => {
-                let start = self.prim_proto(recv)?;
-                let w = &ic.0;
-                let mut cur = start;
-                let depth = head_depth(h);
-                for i in 0..depth {
-                    if cur.to_bits() != w[1 + i].get() {
-                        return None;
-                    }
-                    let po = self.try_obj(cur)?;
-                    let shapes = w[5 + i / 2].get();
-                    let want = if i % 2 == 0 {
-                        shapes as u32
-                    } else {
-                        (shapes >> 32) as u32
-                    };
-                    if po.props.shape() != Some(want) {
-                        return None;
-                    }
-                    if i + 1 == depth {
-                        return po.props.slot_value(head_slot(h)).cloned();
-                    }
-                    cur = po.proto?;
-                }
-                None
+                let i = self.intrinsics();
+                let start = match recv {
+                    RawValue::String(_) => i.string_prototype,
+                    RawValue::Number(_) => i.number_prototype,
+                    RawValue::Bool(_) => i.boolean_prototype,
+                    _ => return None,
+                };
+                self.ic_prim_walk(ic, h, start)
             }
             _ => None,
         }
+    }
+
+    /// The prototype-chain part of a `PRIM_DATA` hit from `start`.
+    fn ic_prim_walk(&self, ic: &InlineCache, h: u64, start: ObjRef) -> Option<Value> {
+        let w = &ic.0;
+        let mut cur = start;
+        let depth = head_depth(h);
+        for i in 0..depth {
+            if cur.to_bits() != w[1 + i].get() {
+                return None;
+            }
+            let po = self.try_obj(cur)?;
+            let shapes = w[5 + i / 2].get();
+            let want = if i % 2 == 0 {
+                shapes as u32
+            } else {
+                (shapes >> 32) as u32
+            };
+            if po.props.shape() != Some(want) {
+                return None;
+            }
+            if i + 1 == depth {
+                return po.props.slot_value(head_slot(h)).cloned();
+            }
+            cur = po.proto?;
+        }
+        None
     }
 
     /// Records how a load of `key` on primitive `recv` resolves.

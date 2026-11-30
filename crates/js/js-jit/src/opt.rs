@@ -140,6 +140,8 @@ pub(crate) fn unary_kind(op: UnOp, a: Ty, spec: bool, failed: bool) -> OpKind {
             OpKind::Native(if a == Ty::I32 { Ty::I32 } else { Ty::F64 })
         }
         UnOp::BitNot if ok => OpKind::Native(Ty::I32),
+        // A Number key stays a Number (the VM's `unary_op`).
+        UnOp::ToPropertyKey if a.is_num() => OpKind::Native(a),
         UnOp::Plus => OpKind::Generic(Ty::F64),
         UnOp::Not => OpKind::Generic(Ty::Bool),
         UnOp::TypeOf | UnOp::ToString => OpKind::Generic(Ty::NonNum),

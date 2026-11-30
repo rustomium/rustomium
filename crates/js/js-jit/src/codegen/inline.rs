@@ -353,7 +353,7 @@ impl Tx<'_, '_> {
                         .ins()
                         .iconst(PTR, st.c.pool + i64::from(k) * L::SIZE as i64);
                     let acc = self.acc_addr();
-                    self.copy_in(acc, src);
+                    self.copy(acc, src);
                     self.b.ins().jump(next, &[]);
                 }
             },
@@ -387,18 +387,20 @@ impl Tx<'_, '_> {
             }
             Insn::Star(r) | Insn::Mov { dst: r, .. } => {
                 if let InlReg::Raw(_) = st.c.regs[r as usize] {
-                    let src = match insn {
-                        Insn::Mov { src, .. } => self.inl_reg(st, src),
-                        _ => self.acc_addr(),
-                    };
                     // Raw values own nothing: strings, symbols and BigInts
                     // copy like the rest (the inlined body reaches no
                     // safepoint, so their table entries stay alive).
                     let dst = self.inl_reg(st, r);
-                    let w0 = self.b.ins().load(types::I64, mem(), src, 0);
-                    let w1 = self.b.ins().load(types::I64, mem(), src, 8);
-                    self.b.ins().store(mem(), w0, dst, 0);
-                    self.b.ins().store(mem(), w1, dst, 8);
+                    match insn {
+                        Insn::Mov { src, .. } => {
+                            let src = self.inl_reg(st, src);
+                            let w0 = self.b.ins().load(types::I64, mem(), src, 0);
+                            let w1 = self.b.ins().load(types::I64, mem(), src, 8);
+                            self.b.ins().store(mem(), w0, dst, 0);
+                            self.b.ins().store(mem(), w1, dst, 8);
+                        }
+                        _ => self.star(dst),
+                    }
                 }
                 // An alias register's only write: reads see the alias.
                 self.b.ins().jump(next, &[]);

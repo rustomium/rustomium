@@ -1730,9 +1730,9 @@ extern "C" fn h_get_named_fast(
         let Some(ob) = raw.value_object(obj) else {
             // A primitive receiver: the VM's site check, without a lookup
             // and without a JavaScript call.
-            let recv = raw_val(ctx, obj);
+            let recv = *obj;
             let site = self::site(site);
-            let hit = with_vm_light(ctx, |vm| i64::from(vm.jit_prim_hit(site, &recv)));
+            let hit = with_vm_light(ctx, |vm| i64::from(vm.jit_prim_hit(site, recv)));
             return u32::from(hit == 1);
         };
         let w = &(*site).0;

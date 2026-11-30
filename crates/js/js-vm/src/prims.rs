@@ -41,6 +41,9 @@ pub(crate) struct Prims {
     entries: Vec<Entry>,
     free: Vec<u32>,
     marks: Vec<u64>,
+    /// Pinned entries (a bit per entry): never freed (the JIT's constant
+    /// pools refer to them from compiled code).
+    pins: Vec<u64>,
     live: usize,
     /// Entries added since the last sweep.
     added: usize,
@@ -89,6 +92,30 @@ impl Prims {
         let i = self.insert(Entry::Str(s.clone()));
         s.set_gc_index(i + 1);
         PrimRef(i)
+    }
+
+    /// The entry of string `s`, taking its count (for new strings).
+    #[inline]
+    pub(crate) fn string_owned(&mut self, s: JsStr) -> PrimRef {
+        let i = s.gc_index();
+        if i != 0
+            && let Some(Entry::Str(t)) = self.entries.get((i - 1) as usize)
+            && t.ptr_eq(&s)
+        {
+            return PrimRef(i - 1);
+        }
+        self.added_bytes += s.heap_bytes();
+        let i = self.insert_str(s);
+        PrimRef(i)
+    }
+
+    #[cold]
+    fn insert_str(&mut self, s: JsStr) -> u32 {
+        let i = self.insert(Entry::Str(s));
+        if let Entry::Str(s) = &self.entries[i as usize] {
+            s.set_gc_index(i + 1);
+        }
+        i
     }
 
     /// The entry of symbol `s`.
@@ -182,6 +209,19 @@ impl Prims {
         }
     }
 
+    /// The raw form of `v`, pinned: its entry (if any) is never freed.
+    pub(crate) fn pin(&mut self, v: &Value) -> RawValue {
+        let r = self.raw(v);
+        if let Some(p) = r.prim() {
+            let i = p.0 as usize;
+            if self.pins.len() <= i / 64 {
+                self.pins.resize(i / 64 + 1, 0);
+            }
+            self.pins[i / 64] |= 1 << (i % 64);
+        }
+        r
+    }
+
     /// Whether enough was entered since the last collection to make one
     /// due.
     /// `roots` is the number of raw values a sweep marks (the value stack
@@ -194,6 +234,7 @@ impl Prims {
     /// Starts marking (a collection).
     pub(crate) fn begin_mark(&mut self) {
         self.marks.clear();
+        self.marks.extend_from_slice(&self.pins);
         self.marks.resize(self.entries.len().div_ceil(64), 0);
     }
 
@@ -258,5 +299,6 @@ impl Prims {
         self.entries.capacity() * std::mem::size_of::<Entry>()
             + self.free.capacity() * 4
             + self.marks.capacity() * 8
+            + self.pins.capacity() * 8
     }
 }

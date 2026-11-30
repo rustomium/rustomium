@@ -117,6 +117,25 @@ fn parse_numeric_literal(text: &str) -> Option<f64> {
 
 /// Number::toString as a JS string.
 pub fn number_to_jsstr(n: f64) -> JsStr {
+    // Integers (array indices, counters: `"k" + i`) without formatting.
+    if n.fract() == 0.0 && n.abs() < 1e15 && !(n == 0.0 && n.is_sign_negative()) {
+        let mut x = n.abs() as u64;
+        let mut buf = [0u16; 17];
+        let mut i = buf.len();
+        loop {
+            i -= 1;
+            buf[i] = u16::from(b'0') + (x % 10) as u16;
+            x /= 10;
+            if x == 0 {
+                break;
+            }
+        }
+        if n < 0.0 {
+            i -= 1;
+            buf[i] = u16::from(b'-');
+        }
+        return JsStr::from_units(&buf[i..]);
+    }
     JsStr::from(oxide_js_bytecode::number_to_string(n))
 }
 

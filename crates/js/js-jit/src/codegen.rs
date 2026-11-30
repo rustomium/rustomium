@@ -1,4 +1,4 @@
-//! Bytecode → Cranelift IR, one block per instruction.
+//! Bytecode â†’ Cranelift IR, one block per instruction.
 //!
 //! The generated function has the signature `(ctx, pc) -> exit code` (see
 //! [`crate::rt`]). It starts with a dispatch on `pc` (a jump table over all
@@ -34,7 +34,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use oxide_js_bytecode::code::{
     BinOp, CodeBlock, Constant, Handler, InlineCache, Insn, JitInfo, UnOp,
 };
-use oxide_js_vm::value::{Value, layout as L};
+use oxide_js_vm::value::{RawValue, Value, layout as L};
 
 use crate::rt::{self, Helpers, ObjLayout};
 
@@ -252,22 +252,29 @@ fn mem() -> MemFlagsData {
     MemFlagsData::trusted()
 }
 
-/// The constant pool of a compiled code block: one value per constant
-/// (strings as values, other constants `undefined`), then the `typeof`
-/// result for each primitive value tag. Compiled code copies values out of
-/// it; the JIT keeps it alive (at a fixed address) as long as the code.
-pub(crate) fn pool(code: &CodeBlock) -> Box<[Value]> {
-    let mut v: Vec<Value> = code
+/// The constant pool of a compiled code block: one raw value per constant
+/// (strings pinned in `vm`'s primitive table, other constants
+/// `undefined`), then the `typeof` result for each primitive value tag.
+/// Compiled code copies values out of it bitwise; the JIT keeps it alive
+/// (at a fixed address) as long as the code.
+pub(crate) fn pool(vm: &mut oxide_js_vm::Vm, code: &CodeBlock) -> Box<[RawValue]> {
+    let mut v: Vec<RawValue> = code
         .consts
         .iter()
         .map(|c| match c {
-            Constant::String(s) => Value::String(s.clone()),
-            _ => Value::Undefined,
+            Constant::String(s) => vm.jit_pin(&Value::String(s.clone())),
+            _ => RawValue::Undefined,
         })
         .collect();
-    for name in TYPEOF_NAMES {
-        v.push(Value::str(name));
+    thread_local! {
+        // One string per name: every pool shares its (pinned) entry.
+        static NAMES: Vec<Value> = TYPEOF_NAMES.iter().map(|n| Value::str(n)).collect();
     }
+    NAMES.with(|names| {
+        for n in names {
+            v.push(vm.jit_pin(n));
+        }
+    });
     v.into_boxed_slice()
 }
 
@@ -826,6 +833,12 @@ impl Tx<'_, '_> {
         self.b.ins().store(mem(), w1, dst, 8);
     }
 
+    /// Copies the accumulator to the raw storage at `dst`.
+    pub(crate) fn star(&mut self, dst: V) {
+        let src = self.acc_addr();
+        self.copy(dst, src);
+    }
+
     /// Copies the owned value at `src` (an object slot, element,
     /// environment slot or constant) to the raw storage at `dst`: strings,
     /// symbols and BigInts are entered in the VM's primitive table by a
@@ -1276,7 +1289,7 @@ impl Tx<'_, '_> {
                 Some(ConstKind::String) => {
                     let src = self.pool_addr(c as usize);
                     let dst = self.acc_addr();
-                    self.copy_in(dst, src);
+                    self.copy(dst, src);
                     self.next(pc);
                 }
                 _ => self.exec(pc),
@@ -1303,9 +1316,8 @@ impl Tx<'_, '_> {
                 self.next(pc);
             }
             Insn::Star(r) => {
-                let src = self.acc_addr();
                 let dst = self.reg_addr(r);
-                self.copy(dst, src);
+                self.star(dst);
                 self.next(pc);
             }
             Insn::Mov { src, dst } => {
@@ -1697,7 +1709,34 @@ impl Tx<'_, '_> {
                 let off = self.b.ins().imul_imm_s(t64, L::SIZE as i64);
                 let base = self.pool_addr(self.code.consts.len());
                 let src = self.b.ins().iadd(base, off);
-                self.copy_in(a, src);
+                self.copy(a, src);
+                self.next(pc);
+                self.b.switch_to_block(slow);
+                self.exec(pc);
+            }
+            UnOp::ToPropertyKey => {
+                // Numbers, strings and symbols stay as they are (see the
+                // VM's `unary_op`).
+                let a = self.acc_addr();
+                let t = self.tag(a);
+                let n = self
+                    .b
+                    .ins()
+                    .icmp_imm_s(IntCC::Equal, t, i64::from(L::TAG_NUMBER));
+                let s = self
+                    .b
+                    .ins()
+                    .icmp_imm_s(IntCC::Equal, t, i64::from(L::TAG_STRING));
+                let y = self
+                    .b
+                    .ins()
+                    .icmp_imm_s(IntCC::Equal, t, i64::from(L::TAG_SYMBOL));
+                let ns = self.b.ins().bor(n, s);
+                let keep = self.b.ins().bor(ns, y);
+                let fast = self.b.create_block();
+                let slow = self.cold_block();
+                self.b.ins().brif(keep, fast, &[], slow, &[]);
+                self.b.switch_to_block(fast);
                 self.next(pc);
                 self.b.switch_to_block(slow);
                 self.exec(pc);

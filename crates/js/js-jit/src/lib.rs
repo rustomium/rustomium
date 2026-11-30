@@ -134,7 +134,7 @@ struct Inner {
     layout: Option<Box<rt::ObjLayout>>,
     /// Constant pools of the compiled functions (compiled code embeds
     /// their addresses).
-    pools: Vec<Box<[oxide_js_vm::value::Value]>>,
+    pools: Vec<Box<[oxide_js_vm::value::RawValue]>>,
     /// Call sites of the compiled functions (likewise).
     calls: Vec<Box<[rt::CallSite]>>,
     /// Instructions compiled so far (statistics).
@@ -542,7 +542,7 @@ impl Inner {
         m.as_mut().ok()
     }
 
-    fn compile(&mut self, code: &CodeBlock) -> Option<u32> {
+    fn compile(&mut self, vm: &mut Vm, code: &CodeBlock) -> Option<u32> {
         let src = codegen::Source::new(code);
         if !src.compilable() {
             return None;
@@ -552,7 +552,7 @@ impl Inner {
         let sig = codegen::entry_signature(call_conv);
         let id = m.module.declare_anonymous_function(&sig).ok()?;
         let config = m.module.target_config();
-        let pool = codegen::pool(code);
+        let pool = codegen::pool(vm, code);
         let calls = codegen::call_sites(code);
         let index = u32::try_from(self.funcs.len()).ok()?;
         // Every function index has a slot (the optimizing tier's state).
@@ -997,8 +997,8 @@ impl JitBackend for Jit {
         self.id
     }
 
-    fn compile(&self, code: &CodeBlock) -> Option<u32> {
-        self.inner.borrow_mut().as_mut()?.compile(code)
+    fn compile(&self, vm: &mut Vm, code: &CodeBlock) -> Option<u32> {
+        self.inner.borrow_mut().as_mut()?.compile(vm, code)
     }
 
     fn ready(&self, func: u32) -> Option<bool> {
