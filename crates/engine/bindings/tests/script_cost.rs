@@ -48,8 +48,10 @@ fn canvas_get_context_fails_softly_for_unsupported_contexts() {
     );
 }
 
+/// The list is built once and then kept up to date (it is live, as in
+/// CSSOM and browsers): the same object after `insertRule`.
 #[test]
-fn css_rule_lists_are_stable_until_the_sheet_changes() {
+fn css_rule_lists_are_stable_and_live() {
     let out = run(&format!(
         "{LOG}
         const s = document.getElementById('st').sheet;
@@ -65,7 +67,7 @@ fn css_rule_lists_are_stable_until_the_sheet_changes() {
         log(s.cssRules.length, s.cssRules[0].selectorText);
         "
     ));
-    assert_eq!(out, ["true 2 p", "true 2", "false 3 i", "2 p", "1 q",]);
+    assert_eq!(out, ["true 2 p", "true 2", "true 3 i", "2 p", "1 q",]);
 }
 
 #[test]
