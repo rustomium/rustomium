@@ -120,3 +120,61 @@ fn inline_svg_and_svg_images() {
     check("svg-2x", &raster(&out, vp2));
     let _ = r.shutdown();
 }
+
+/// CSS filter functions and SVG `<filter>` references on HTML elements,
+/// and filters in inline SVG.
+#[test]
+fn filters_on_html_and_svg() {
+    let r = renderer();
+    let url = file_url(&pages().join("filters.html"));
+    let vp = Viewport {
+        width: 240.0,
+        height: 160.0,
+        scale: 1.0,
+        dark: false,
+    };
+    let out = load(&r, &url, vp);
+    let img = raster(&out, vp);
+    let near = |p: [u8; 4], e: [u8; 4]| p.iter().zip(e).all(|(a, b)| a.abs_diff(b) <= 2);
+    // grayscale(1) of red.
+    let g = img.pixel(20, 20);
+    assert!(
+        g[0] == g[1] && g[1] == g[2] && g[0] > 40 && g[0] < 80,
+        "{g:?}"
+    );
+    // An SVG filter replaces the box with a flood.
+    assert!(
+        near(img.pixel(70, 20), [0, 128, 0, 255]),
+        "{:?}",
+        img.pixel(70, 20)
+    );
+    // feOffset moves the box (and the filter region clips the rest).
+    assert!(
+        near(img.pixel(105, 5), [255, 255, 255, 255]),
+        "{:?}",
+        img.pixel(105, 5)
+    );
+    assert!(
+        near(img.pixel(135, 35), [0, 0, 255, 255]),
+        "{:?}",
+        img.pixel(135, 35)
+    );
+    // blur(0) changes nothing.
+    assert!(
+        near(img.pixel(155, 5), [0, 0, 255, 255]),
+        "{:?}",
+        img.pixel(155, 5)
+    );
+    // A blurred SVG rect: soft edges, solid middle.
+    let edge = img.pixel(10, 110);
+    assert!(edge[2] > edge[0] && edge[0] > 80, "{edge:?}");
+    assert!(
+        near(img.pixel(30, 110), [0, 0, 255, 255]),
+        "{:?}",
+        img.pixel(30, 110)
+    );
+    // Text on the path is drawn near it.
+    let inked = (60..200).any(|x| (95..112).any(|y| img.pixel(x, y)[0] < 128));
+    assert!(inked, "textPath not drawn");
+    let _ = r.shutdown();
+}
