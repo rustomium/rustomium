@@ -620,9 +620,15 @@ impl Vm {
             self.ordinary_get_own(o, &crate::value::PropertyKey::from(k))?
                 .value
         };
-        let Value::Object(holder) = get(realm.global, object)? else {
-            return None;
-        };
+        // `object` is a dotted path from the global object
+        // (`String.prototype`).
+        let mut holder = realm.global;
+        for part in object.split('.') {
+            let Value::Object(o) = get(holder, part)? else {
+                return None;
+            };
+            holder = o;
+        }
         let Value::Object(f) = get(holder, name)? else {
             return None;
         };

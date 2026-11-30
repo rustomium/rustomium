@@ -442,42 +442,89 @@ impl MathOp {
 /// the built-in's native behaviour and its offset in the native data.
 pub(crate) type MathCall = (MathOp, usize, usize);
 
+/// The property name a `Call`'s callee was loaded with: `GetNamed name;
+/// Star callee` earlier in the same straight-line code.
+fn callee_name(code: &Source, pc: usize, callee: u32) -> Option<&str> {
+    let insns = &code.insns;
+    let mut q = pc;
+    while q > 1 {
+        q -= 1;
+        if crate::codegen::target(&insns[q]).is_some() || !falls_through(&insns[q]) {
+            return None;
+        }
+        if let Insn::Star(r) = insns[q]
+            && r == callee
+        {
+            let Insn::GetNamed { name, .. } = insns[q - 1] else {
+                return None;
+            };
+            return code.strs.get(name as usize).and_then(|s| s.as_deref());
+        }
+    }
+    None
+}
+
 /// `Call`s whose callee comes from a `GetNamed` of a `Math` method name
 /// with the method's arity (`(pc, op)`); the caller resolves the built-in.
 pub(crate) fn math_candidates(code: &Source) -> Vec<(usize, MathOp)> {
-    let insns = &code.insns;
     let mut out = Vec::new();
-    for (pc, insn) in insns.iter().enumerate() {
+    for (pc, insn) in code.insns.iter().enumerate() {
         let Insn::Call { callee, argc, .. } = *insn else {
             continue;
         };
-        // The callee's definition: `GetNamed; Star callee` earlier in the
-        // same straight-line code.
-        let mut q = pc;
-        let mut found = None;
-        while q > 1 {
-            q -= 1;
-            if crate::codegen::target(&insns[q]).is_some() || !falls_through(&insns[q]) {
-                break;
-            }
-            if let Insn::Star(r) = insns[q]
-                && r == callee
-            {
-                if let Insn::GetNamed { name, .. } = insns[q - 1] {
-                    found = code
-                        .strs
-                        .get(name as usize)
-                        .and_then(|s| s.as_deref())
-                        .and_then(MathOp::by_name);
-                }
-                break;
-            }
-        }
-        if let Some(op) = found
+        if let Some(op) = callee_name(code, pc, callee).and_then(MathOp::by_name)
             && op.arity() == argc
         {
             out.push((pc, op));
         }
+    }
+    out
+}
+
+/// String built-ins the optimizing tier runs through a direct helper
+/// (guarded by the callee's native function).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StrOp {
+    /// `s.charCodeAt(i)`: an int32 (deopt when `s` is not a string or `i`
+    /// not an index of it).
+    CharCodeAt,
+    /// `String.fromCharCode(c)`: a one-unit string.
+    FromCharCode,
+}
+
+impl StrOp {
+    /// The holder of the built-in (a path from the global object) and its
+    /// name.
+    pub(crate) fn builtin(self) -> (&'static str, &'static str) {
+        match self {
+            StrOp::CharCodeAt => ("String.prototype", "charCodeAt"),
+            StrOp::FromCharCode => ("String", "fromCharCode"),
+        }
+    }
+}
+
+/// A string built-in call the optimizing tier runs directly: the
+/// function, the address of the built-in's native behaviour and its
+/// offset in the native data.
+pub(crate) type StrCall = (StrOp, usize, usize);
+
+/// One-argument `Call`s of `charCodeAt` / `fromCharCode` (`(pc, op)`); the
+/// caller resolves the built-ins.
+pub(crate) fn str_candidates(code: &Source) -> Vec<(usize, StrOp)> {
+    let mut out = Vec::new();
+    for (pc, insn) in code.insns.iter().enumerate() {
+        let Insn::Call {
+            callee, argc: 1, ..
+        } = *insn
+        else {
+            continue;
+        };
+        let op = match callee_name(code, pc, callee) {
+            Some("charCodeAt") => StrOp::CharCodeAt,
+            Some("fromCharCode") => StrOp::FromCharCode,
+            _ => continue,
+        };
+        out.push((pc, op));
     }
     out
 }
@@ -523,6 +570,10 @@ pub(crate) struct Plan {
     pub(crate) array_length: Vec<bool>,
     /// `Math` calls run inline.
     pub(crate) math: Vec<Option<MathCall>>,
+    /// String built-in calls run through a direct helper.
+    pub(crate) strcall: Vec<Option<StrCall>>,
+    /// `GetNamed` of a primitive string's `length` (an unboxed int32).
+    pub(crate) str_length: Vec<bool>,
     /// `GetNamed` (own data property) whose value is speculated to be a
     /// Number: it goes straight into the following `Star`'s register.
     pub(crate) named_num: Vec<bool>,
@@ -680,8 +731,10 @@ impl Plan {
                 Insn::Mov { src, dst } => self.unboxed(src) || self.unboxed(dst),
                 Insn::GetKeyed { .. } => self.acc_in[pc].is_num(),
                 Insn::SetKeyed { key, .. } => self.reg_ty(key).is_num(),
-                Insn::GetNamed { .. } => self.array_length[pc] || self.named_num[pc],
-                Insn::Call { .. } => self.math[pc].is_some(),
+                Insn::GetNamed { .. } => {
+                    self.array_length[pc] || self.named_num[pc] || self.str_length[pc]
+                }
+                Insn::Call { .. } => self.math[pc].is_some() || self.strcall[pc].is_some(),
                 _ => false,
             };
             if is_native {
@@ -730,6 +783,7 @@ pub(crate) fn analyze(
     failed: &[u32],
     inline: bool,
     math_calls: &[(usize, MathCall)],
+    str_calls: &[(usize, StrCall)],
     conservative: bool,
 ) -> Option<Plan> {
     let n = code.insns.len();
@@ -890,6 +944,18 @@ pub(crate) fn analyze(
             }
         }
     }
+    let mut strcall: Vec<Option<StrCall>> = vec![None; n];
+    for &(pc, s) in str_calls {
+        if pc < n && !failed_pc[pc] && inline {
+            strcall[pc] = Some(s);
+            if let Insn::Call { args, .. } = insns[pc]
+                && let Some(e) = evidence.get_mut(args as usize)
+            {
+                *e = true;
+                native_use[args as usize] = true;
+            }
+        }
+    }
     // Registers some instruction uses as an object (a property access's
     // base, a callee): bytecode temporaries are reused, and a temporary
     // that holds an object in one expression and a Number in another would
@@ -990,6 +1056,18 @@ pub(crate) fn analyze(
         })
         .collect();
 
+    // `length` loads whose site saw primitive strings.
+    let str_length: Vec<bool> = insns
+        .iter()
+        .enumerate()
+        .map(|(pc, insn)| match *insn {
+            Insn::GetNamed { ic, .. } => {
+                inline && !failed_pc[pc] && code.ic_kind(ic) == oxide_js_vm::ic::kind::PRIM_LENGTH
+            }
+            _ => false,
+        })
+        .collect();
+
     // Own data property loads stored into an unboxed candidate register
     // right away: loaded as a Number (guarded) from the property's slot.
     let named_num: Vec<bool> = (0..n)
@@ -1037,6 +1115,15 @@ pub(crate) fn analyze(
             let a = acc_in[pc];
             let out = if named_num[pc] {
                 Ty::F64
+            } else if str_length[pc] {
+                Ty::I32
+            } else if let (Some((op, ..)), Insn::Call { args, .. }) = (strcall[pc], insns[pc]) {
+                let t = ty.get(args as usize).copied().unwrap_or(Ty::Any);
+                match op {
+                    _ if !(t.is_num() || (spec[pc] && t == Ty::Any)) => Ty::Any,
+                    StrOp::CharCodeAt => Ty::I32,
+                    StrOp::FromCharCode => Ty::NonNum,
+                }
             } else {
                 acc_out(
                     code,
@@ -1211,6 +1298,8 @@ pub(crate) fn analyze(
         typed_int,
         array_length,
         math,
+        strcall,
+        str_length,
         named_num,
     })
 }

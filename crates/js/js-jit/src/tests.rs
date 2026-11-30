@@ -1261,6 +1261,20 @@ fn opt_temporaries_holding_objects_do_not_deopt() {
 }
 
 #[test]
+fn opt_string_builtins() {
+    // `charCodeAt`, `String.fromCharCode` and string `length` run through
+    // direct helpers in optimized code; misses (not a string, an index out
+    // of range or NaN, a redefined built-in) deoptimize.
+    let (r, _) = check_opt(
+        "function h(s) { var x = 0; for (var i = 0; i < s.length; i++) x = (x * 31 + s.charCodeAt(i)) | 0; return x; }          function g(n) { var t = ''; for (var i = 0; i < n; i++) t += String.fromCharCode(65 + i % 26, 0) .charAt(0) + String.fromCharCode(0x10041 + i); return t; }          function k(s, i) { var c = s.charCodeAt(i); return c + 1; }          var a = [h('hello world'), h(''), h('\\u00e9\\u4e2d\\ud83d\\ude00'), g(5), k('abc', 1), k('abc', 7), k('abc', NaN), k('abc', -0), k('abc', 1.5)];          var old = String.prototype.charCodeAt; String.prototype.charCodeAt = function (i) { return 1000 + i; };          a.push(h('xy')); String.prototype.charCodeAt = old; a.push(h('xy'));          a.push(k(new String('q'), 0));          var of = String.fromCharCode; String.fromCharCode = function () { return '!'; }; a.push(g(2)); String.fromCharCode = of;          var len = 0; for (var j = 0; j < 30; j++) { var s = j % 3 ? 'abcd' : 'xy'; len += s.length; } a.push(len);          a.join()",
+    );
+    assert_eq!(
+        r,
+        "string 1794106052,0,27946695,AABBCCDDEE,99,NaN,98,98,99,32001,3841,114,!!!!,100"
+    );
+}
+
+#[test]
 fn opt_type_change_mid_loop() {
     let (r, st) = check_opt(
         "function sum(a) { var s = 0; for (var i = 0; i < a.length; i++) s = s * 1 + a[i]; return s; } \

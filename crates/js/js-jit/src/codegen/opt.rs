@@ -26,8 +26,11 @@ use oxide_js_vm::value::layout as L;
 
 use super::elements::{KINDS, UINT8_CLAMPED, raw};
 use super::{ConstKind, PTR, Rhs, Tx, mem};
-use crate::opt::{MathOp, OpKind, Plan, REASON_ENTRY, Rep, Ty, binary_kind, number_ty, unary_kind};
+use crate::opt::{
+    MathOp, OpKind, Plan, REASON_ENTRY, Rep, StrOp, Ty, binary_kind, number_ty, unary_kind,
+};
 use crate::rt;
+use crate::rt::ObjLayout;
 use oxide_js_vm::object::kind_tags;
 
 /// Where the accumulator is during the lowering.
@@ -744,6 +747,12 @@ impl<'a> Tx<'a, '_> {
             Insn::Call {
                 callee, args, argc, ..
             } if self.plan().math[pc].is_some() => self.opt_math(pc, callee, args, argc),
+            Insn::Call {
+                callee, this, args, ..
+            } if self.plan().strcall[pc].is_some() => self.opt_str_call(pc, callee, this, args),
+            Insn::GetNamed { obj, .. } if self.plan().str_length[pc] => {
+                self.opt_str_length(pc, obj)
+            }
             Insn::GetNamed { obj, .. } if self.plan().array_length[pc] => {
                 self.opt_array_length(pc, obj)
             }
@@ -774,21 +783,7 @@ impl<'a> Tx<'a, '_> {
             return false;
         }
         let d = self.deopt_block(pc);
-        let ca = self.reg_addr(callee);
-        let ob = self.value_object(&o, ca, d, None);
-        let k = self.b.ins().uload8(types::I32, mem(), ob, o.l.kind as i32);
-        let native = self
-            .b
-            .ins()
-            .icmp_imm_s(IntCC::Equal, k, i64::from(kind_tags::NATIVE));
-        self.guard(native, d);
-        let nd = self
-            .b
-            .ins()
-            .load(PTR, mem(), ob, (o.l.kind + o.f.kind_box) as i32);
-        let fp = self.b.ins().load(PTR, mem(), nd, off as i32);
-        let same = self.b.ins().icmp_imm_s(IntCC::Equal, fp, f as i64);
-        self.guard(same, d);
+        self.guard_builtin(&o, callee, f, off, d);
         let x = self.reg_num(args, pc);
         let x = self.num_f64(x);
         let y = if argc > 1 {
@@ -812,6 +807,92 @@ impl<'a> Tx<'a, '_> {
             }
         };
         self.set_acc_num(Num { v: r, int: false });
+        self.opt_goto(pc, pc + 1);
+        true
+    }
+
+    /// Continues if register `callee` holds the native function whose
+    /// behaviour is `f` (at offset `off` of its native data), else jumps to
+    /// `d`.
+    fn guard_builtin(&mut self, o: &ObjLayout, callee: u32, f: usize, off: usize, d: Block) {
+        let ca = self.reg_addr(callee);
+        let ob = self.value_object(o, ca, d, None);
+        let k = self.b.ins().uload8(types::I32, mem(), ob, o.l.kind as i32);
+        let native = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::Equal, k, i64::from(kind_tags::NATIVE));
+        self.guard(native, d);
+        let nd = self
+            .b
+            .ins()
+            .load(PTR, mem(), ob, (o.l.kind + o.f.kind_box) as i32);
+        let fp = self.b.ins().load(PTR, mem(), nd, off as i32);
+        let same = self.b.ins().icmp_imm_s(IntCC::Equal, fp, f as i64);
+        self.guard(same, d);
+    }
+
+    /// A `charCodeAt` / `fromCharCode` call through a direct helper: the
+    /// callee must be the built-in (else deopt at `pc`), the argument a
+    /// number; `charCodeAt` deopts unless `this` is a string and the
+    /// argument an index of it.
+    fn opt_str_call(&mut self, pc: usize, callee: u32, this: u32, arg: u32) -> bool {
+        let (Some(o), Some((op, f, off))) = (self.obj, self.plan().strcall[pc]) else {
+            return false;
+        };
+        let plan = self.plan();
+        let t = plan.reg_ty(arg);
+        if plan.unboxed(callee)
+            || plan.unboxed(this)
+            || !(t.is_num() || (plan.spec[pc] && t == Ty::Any))
+        {
+            return false;
+        }
+        let d = self.deopt_block(pc);
+        self.guard_builtin(&o, callee, f, off, d);
+        let x = self.reg_num(arg, pc);
+        let x = self.num_f64(x);
+        match op {
+            StrOp::CharCodeAt => {
+                let sa = self.reg_addr(this);
+                let u = self
+                    .call(self.sig_str_unit, self.helpers.char_code_at, &[sa, x])
+                    .expect("char_code_at returns a value");
+                let ok = self
+                    .b
+                    .ins()
+                    .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, u, 0);
+                self.guard(ok, d);
+                self.set_acc_num(Num { v: u, int: true });
+            }
+            StrOp::FromCharCode => {
+                // The accumulator is overwritten: its old (boxed) value is
+                // dropped by the helper's assignment.
+                self.o_mut().acc = Acc::Mem;
+                let a = self.acc_addr();
+                self.call(self.sig_str_store, self.helpers.from_char_code, &[a, x]);
+            }
+        }
+        self.opt_goto(pc, pc + 1);
+        true
+    }
+
+    /// `length` of a primitive string (as an int32), or a deopt at `pc`.
+    fn opt_str_length(&mut self, pc: usize, obj: u32) -> bool {
+        if self.plan().unboxed(obj) {
+            return false;
+        }
+        let d = self.deopt_block(pc);
+        let ra = self.reg_addr(obj);
+        let n = self
+            .call(self.sig_str_len, self.helpers.str_length, &[ra])
+            .expect("str_length returns a value");
+        let ok = self
+            .b
+            .ins()
+            .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, n, 0);
+        self.guard(ok, d);
+        self.set_acc_num(Num { v: n, int: true });
         self.opt_goto(pc, pc + 1);
         true
     }

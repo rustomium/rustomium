@@ -147,6 +147,12 @@ pub(crate) struct Helpers {
     pub(crate) depth: i64,
     /// [`h_math`]: `(op, x, y) -> f64`.
     pub(crate) math: i64,
+    /// [`h_char_code_at`]: `(string, f64) -> i32`.
+    pub(crate) char_code_at: i64,
+    /// [`h_from_char_code`]: `(dst, f64)`.
+    pub(crate) from_char_code: i64,
+    /// [`h_str_length`]: `(string) -> i32`.
+    pub(crate) str_length: i64,
 }
 
 impl Helpers {
@@ -183,6 +189,9 @@ impl Helpers {
             frame_regs: h_frame_regs as *const () as i64,
             depth: h_depth as *const () as i64,
             math: h_math as *const () as i64,
+            char_code_at: h_char_code_at as *const () as i64,
+            from_char_code: h_from_char_code as *const () as i64,
+            str_length: h_str_length as *const () as i64,
         }
     }
 }
@@ -847,6 +856,42 @@ extern "C" fn h_depth(ctx: *mut Ctx) -> u64 {
 /// computed exactly like the built-in.
 extern "C" fn h_math(op: u32, x: f64, y: f64) -> f64 {
     crate::opt::MathOp::from_u32(op).map_or(f64::NAN, |m| m.eval(x, y))
+}
+
+/// `s.charCodeAt(i)` for optimized code: the code unit, or -1 when `*s`
+/// is not a string or `i` not an index of it (the caller deoptimizes).
+extern "C" fn h_char_code_at(s: *const Value, i: f64) -> i32 {
+    // SAFETY: compiled code passes a pointer to a valid value in the value
+    // stack (the call's `this` register); it is only read.
+    let s = unsafe { &*s };
+    let Value::String(s) = s else {
+        return -1;
+    };
+    // `i` is an integer in range (no -0 subtlety: -0 is index 0, as in
+    // ToIntegerOrInfinity).
+    if !(i >= 0.0 && i.fract() == 0.0) {
+        return -1;
+    }
+    s.units().get(i as usize).map_or(-1, |&u| i32::from(u))
+}
+
+/// `String.fromCharCode(x)` for optimized code: stores the one-unit
+/// string into `*dst` (the accumulator).
+extern "C" fn h_from_char_code(dst: *mut Value, x: f64) {
+    let u = oxide_js_vm::conv::f64_to_int32(x) as u16;
+    // SAFETY: compiled code passes the accumulator's address; nothing else
+    // references it during the call. The old value is dropped.
+    unsafe { *dst = Value::String(oxide_js_vm::value::JsStr::from_unit(u)) };
+}
+
+/// A primitive string's `length` for optimized code, or -1 when `*s` is
+/// not a string (or too long for an int32).
+extern "C" fn h_str_length(s: *const Value) -> i32 {
+    // SAFETY: as for `h_char_code_at`.
+    match unsafe { &*s } {
+        Value::String(s) => i32::try_from(s.len()).unwrap_or(-1),
+        _ => -1,
+    }
 }
 
 /// ToInt32 of a double (the cases optimized code does not convert inline).

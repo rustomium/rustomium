@@ -662,7 +662,15 @@ impl Inner {
         // and lost the numeric kernels' gains; deopts turn off their kind
         // of speculation instead (see `opt::analyze`).
         let conservative = false;
-        let plan = opt::analyze(&src, &failed, inline, &math, conservative)?;
+        let strs: Vec<(usize, opt::StrCall)> = opt::str_candidates(&src)
+            .into_iter()
+            .filter_map(|(pc, op)| {
+                let (holder, name) = op.builtin();
+                vm.jit_builtin(holder, name)
+                    .map(|(f, off)| (pc, (op, f, off)))
+            })
+            .collect();
+        let plan = opt::analyze(&src, &failed, inline, &math, &strs, conservative)?;
         // Forced (threshold 0, for conformance runs): everything that
         // unboxes anything, profitable or not.
         let forced = self.opt_threshold == Some(0);
