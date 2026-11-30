@@ -92760,8 +92760,6 @@ css/cssom/CSSStyleSheet.html#addRule with #foo selectors
 css/cssom/CSSStyleSheet.html#addRule with @media rule
 css/cssom/CSSStyleSheet.html#addRule with no argument adds "undefined" selector
 css/cssom/CSSStyleSheet.html#deleteRule with no argument throws
-css/cssom/CSSStyleSheet.html#deleteRule(1)
-css/cssom/CSSStyleSheet.html#insertRule with #bar selector
 css/cssom/CSSStyleSheet.html#insertRule with no argument throws
 css/cssom/CSSStyleSheet.html#removeRule with no argument removes first rule
 css/cssom/CSSStyleSheet.html#removeRule(1)
@@ -92955,14 +92953,8 @@ css/cssom/functional-values-comma.html#min(): multiple spaces should be collapse
 css/cssom/functional-values-comma.html#rgb(): commas should be followed by a single space
 css/cssom/functional-values-comma.html#rgba(): commas should be followed by a single space
 css/cssom/getComputedStyle-calc.html#getComputedStyle() returns computed value for calc(100% - 40px)
-css/cssom/getComputedStyle-detached-subtree.html#getComputedStyle returns no style for element in non-rendered iframe (display: none)
-css/cssom/getComputedStyle-display-none-001.html#getComputedStyle gets invalidated in display: none subtrees due to inherited changes to an ancestor
 css/cssom/getComputedStyle-display-none-001.html#getComputedStyle gets invalidated in display: none subtrees due to inherited changes to an ancestor shadow host
-css/cssom/getComputedStyle-display-none-002.html#getComputedStyle gets invalidated in display: none subtrees due to rule matching changes
-css/cssom/getComputedStyle-display-none-003.html#getComputedStyle gets invalidated in display: none subtrees due to attribute mutations
-css/cssom/getComputedStyle-display-none-shadow-invalidation.html#getComputedStyle gets invalidated for slotted content of a display: none shadow host
 css/cssom/getComputedStyle-display-none-shadow-invalidation.html#getComputedStyle gets invalidated in nested shadow trees of a display: none shadow host
-css/cssom/getComputedStyle-dynamic-subdoc.html#getComputedStyle cross-doc properly reflects media query changes
 css/cssom/getComputedStyle-inset-inline-containing-block-vertical.html#Resolved bottom measures the inline containing block's physical height
 css/cssom/getComputedStyle-inset-inline-containing-block-vertical.html#Resolved right measures the inline containing block's physical width
 css/cssom/getComputedStyle-insets-absolute.html#horizontal-tb ltr inside horizontal-tb ltr - If end side is 'auto' and start side is not, 'auto' resolves to used value
@@ -93739,9 +93731,6 @@ css/cssom/getComputedStyle-insets-sticky.html#vertical-rl rtl inside vertical-rl
 css/cssom/getComputedStyle-insets-sticky.html#vertical-rl rtl inside vertical-rl rtl - Percentages are absolutized into pixels
 css/cssom/getComputedStyle-insets-sticky.html#vertical-rl rtl inside vertical-rl rtl - calc() is absolutized into pixels
 css/cssom/getComputedStyle-logical-enumeration.html#Logical properties in enumeration of computed style
-css/cssom/getComputedStyle-math-function-percentage.html#getComputedStyle() returns computed value for font-size: calc(100% + 20px)
-css/cssom/getComputedStyle-math-function-percentage.html#getComputedStyle() returns computed value for font-size: calc(50% + 1rem)
-css/cssom/getComputedStyle-math-function-percentage.html#getComputedStyle() returns computed value for font-size: max(1rem, 150%)
 css/cssom/getComputedStyle-math-function-percentage.html#getComputedStyle() returns computed value for margin-left: calc(50% - 0.5rem)
 css/cssom/getComputedStyle-math-function-percentage.html#getComputedStyle() returns computed value for width: calc(100% - 1em)
 css/cssom/getComputedStyle-math-function-percentage.html#getComputedStyle() returns computed value for width: calc(100% - 1rem)
@@ -94091,7 +94080,6 @@ css/cssom/style-attr-stray-braces.tentative.html#style attribute: {}color: red
 css/cssom/style-attr-stray-braces.tentative.html#style attribute: {}color: red; z-index: 1
 css/cssom/style-attr-stray-braces.tentative.html#style attribute: } color: red; z-index: 1
 css/cssom/style-attr-stray-braces.tentative.html#style attribute: }color: red
-css/cssom/style-attr-update-across-documents.html#Changing the style of a node that switched documents works
 css/cssom/style-background-position-longhands.html#background sets background-position-x and background-position-y
 css/cssom/style-background-position-longhands.html#background-position sets background-position-x and background-position-y
 css/cssom/style-background-position-longhands.html#background-position-x and background-position-y set background-position
@@ -102462,7 +102450,6 @@ css/selectors/focus-visible-015.html
 css/selectors/focus-visible-015.html#:focus-visible does not match after script focus move
 css/selectors/focus-visible-016.html
 css/selectors/focus-visible-016.html#:focus-visible always match on text inputs
-css/selectors/focus-visible-017-2.html#":focus-visible" should be a valid selector
 css/selectors/focus-visible-017-2.html#By default initial programatic focus matches ':focus-visible', so the element ABBR shows a focus ring with 'outline-style: auto'
 css/selectors/focus-visible-017-2.html#By default initial programatic focus matches ':focus-visible', so the element ADDRESS shows a focus ring with 'outline-style: auto'
 css/selectors/focus-visible-017-2.html#By default initial programatic focus matches ':focus-visible', so the element BDI shows a focus ring with 'outline-style: auto'
@@ -102500,10 +102487,8 @@ css/selectors/focus-visible-017-2.html#By default initial programatic focus matc
 css/selectors/focus-visible-017-2.html#By default initial programatic focus matches ':focus-visible', so the element TIME shows a focus ring with 'outline-style: auto'
 css/selectors/focus-visible-017-2.html#By default initial programatic focus matches ':focus-visible', so the element U shows a focus ring with 'outline-style: auto'
 css/selectors/focus-visible-017-2.html#By default initial programatic focus matches ':focus-visible', so the element UL shows a focus ring with 'outline-style: auto'
-css/selectors/focus-visible-017.html#":focus-visible" should be a valid selector
 css/selectors/focus-visible-017.html#By default initial programatic focus matches ':focus-visible', so the element shows a focus ring with 'outline-style: auto'
 css/selectors/focus-visible-018-2.html
-css/selectors/focus-visible-018-2.html#":focus-visible" should be a valid selector
 css/selectors/focus-visible-018-2.html#Mouse focus does not show a focus ring by default in element ABBR
 css/selectors/focus-visible-018-2.html#Mouse focus does not show a focus ring by default in element ADDRESS
 css/selectors/focus-visible-018-2.html#Mouse focus does not show a focus ring by default in element BDI
@@ -102542,89 +102527,60 @@ css/selectors/focus-visible-018-2.html#Mouse focus does not show a focus ring by
 css/selectors/focus-visible-018-2.html#Mouse focus does not show a focus ring by default in element U
 css/selectors/focus-visible-018-2.html#Mouse focus does not show a focus ring by default in element UL
 css/selectors/focus-visible-018.html
-css/selectors/focus-visible-018.html#":focus-visible" should be a valid selector
 css/selectors/focus-visible-018.html#Mouse focus does not show a focus ring by default
 css/selectors/focus-visible-019.html
-css/selectors/focus-visible-019.html#":focus-visible" should be a valid selector
 css/selectors/focus-visible-019.html#Focus via script on keyboard event handler matches ':focus-visible'
-css/selectors/focus-visible-020.html#":focus-visible" should be a valid selector
 css/selectors/focus-visible-020.html#:focus-visible doesn't match on ShadowRoot
-css/selectors/focus-visible-021.html#":focus-visible" should be a valid selector
 css/selectors/focus-visible-021.html#Ctrl key doesn't make an element to stop matching :focus-visible
 css/selectors/focus-visible-022.tentative.html#focus-visible-022
-css/selectors/focus-visible-023.html#":focus-visible" should be a valid selector
 css/selectors/focus-visible-023.html#:focus-visible stop matching after blur
-css/selectors/focus-visible-024.html#":focus-visible" should be a valid selector
 css/selectors/focus-visible-024.html#:focus-visible matches after accesskey on BUTTON
 css/selectors/focus-visible-024.html#:focus-visible matches after accesskey on DIV
-css/selectors/focus-visible-025.html#":focus-visible" should be a valid selector
 css/selectors/focus-visible-025.html#:focus-visible matches after accesskey on BUTTON after previous mouse focus
 css/selectors/focus-visible-025.html#:focus-visible matches after accesskey on DIV after previous mouse focus
-css/selectors/focus-visible-026.html#":focus-visible" should be a valid selector
 css/selectors/focus-visible-026.html#:focus-visible does NOT match when a checkbox is focused via click on the associated label
 css/selectors/focus-visible-027.html#CSS Test (Selectors): :focus-visible after click and input type change
 css/selectors/focus-visible-028.html#Programmatic focus after click and keyboard interaction should match :focus-visible
-css/selectors/focus-visible-script-focus-001.html#":focus-visible" should be a valid selector
 css/selectors/focus-visible-script-focus-001.html#Script focus without any previous user interaction matches :focus-visible
 css/selectors/focus-visible-script-focus-002.tentative.html
-css/selectors/focus-visible-script-focus-002.tentative.html#":focus-visible" should be a valid selector
 css/selectors/focus-visible-script-focus-002.tentative.html#Script focus after mouse click does match :focus-visible
 css/selectors/focus-visible-script-focus-003.tentative.html
-css/selectors/focus-visible-script-focus-003.tentative.html#":focus-visible" should be a valid selector
 css/selectors/focus-visible-script-focus-003.tentative.html#Script focus after blur after mouse click does match :focus-visible
 css/selectors/focus-visible-script-focus-004.html
-css/selectors/focus-visible-script-focus-004.html#":focus-visible" should be a valid selector
 css/selectors/focus-visible-script-focus-004.html#Script focus after keyboard event does match :focus-visible
 css/selectors/focus-visible-script-focus-005.html
-css/selectors/focus-visible-script-focus-005.html#":focus-visible" should be a valid selector
 css/selectors/focus-visible-script-focus-005.html#Script focus after blur after keyboard event does match :focus-visible
 css/selectors/focus-visible-script-focus-006.tentative.html
-css/selectors/focus-visible-script-focus-006.tentative.html#":focus-visible" should be a valid selector
 css/selectors/focus-visible-script-focus-006.tentative.html#Script focus after mouse click on a NOT focusable element does match :focus-visible
 css/selectors/focus-visible-script-focus-007.tentative.html
-css/selectors/focus-visible-script-focus-007.tentative.html#":focus-visible" should be a valid selector
 css/selectors/focus-visible-script-focus-007.tentative.html#Script focus after blur after mouse click on a NOT focusable element does match :focus-visible
 css/selectors/focus-visible-script-focus-008-b.html
-css/selectors/focus-visible-script-focus-008-b.html#":focus-visible" should be a valid selector
 css/selectors/focus-visible-script-focus-008-b.html#Script focus after mouse click on a button that does not match :focus-visible, does NOT match :focus-visible
 css/selectors/focus-visible-script-focus-008.html
-css/selectors/focus-visible-script-focus-008.html#":focus-visible" should be a valid selector
 css/selectors/focus-visible-script-focus-008.html#Script focus after mouse click on a focusable element that does not match :focus-visible, does NOT match :focus-visible
 css/selectors/focus-visible-script-focus-009.html
-css/selectors/focus-visible-script-focus-009.html#":focus-visible" should be a valid selector
 css/selectors/focus-visible-script-focus-009.html#Script focus after blur after mouse click on a focusable element that does not match :focus-visible, does NOT match :focus-visible
 css/selectors/focus-visible-script-focus-010.html
-css/selectors/focus-visible-script-focus-010.html#":focus-visible" should be a valid selector
 css/selectors/focus-visible-script-focus-010.html#Script focus after mouse click on a focusable element that matches :focus-visible, does NOT match :focus-visible
 css/selectors/focus-visible-script-focus-011.html
-css/selectors/focus-visible-script-focus-011.html#":focus-visible" should be a valid selector
 css/selectors/focus-visible-script-focus-011.html#Script focus after blur after mouse click on a focusable element that matches :focus-visible, does NOT match :focus-visible
 css/selectors/focus-visible-script-focus-012.html
-css/selectors/focus-visible-script-focus-012.html#":focus-visible" should be a valid selector
 css/selectors/focus-visible-script-focus-012.html#Script focus after keyboard focus does match :focus-visible
 css/selectors/focus-visible-script-focus-013.html
-css/selectors/focus-visible-script-focus-013.html#":focus-visible" should be a valid selector
 css/selectors/focus-visible-script-focus-013.html#Script focus after blur after keyboard focus does match :focus-visible
 css/selectors/focus-visible-script-focus-014.html
-css/selectors/focus-visible-script-focus-014.html#":focus-visible" should be a valid selector
 css/selectors/focus-visible-script-focus-014.html#Script focus after keyboard input does match :focus-visible
 css/selectors/focus-visible-script-focus-015.html
-css/selectors/focus-visible-script-focus-015.html#":focus-visible" should be a valid selector
 css/selectors/focus-visible-script-focus-015.html#Script focus after blur after keyboard input does match :focus-visible
 css/selectors/focus-visible-script-focus-016.tentative.html
-css/selectors/focus-visible-script-focus-016.tentative.html#":focus-visible" should be a valid selector
 css/selectors/focus-visible-script-focus-016.tentative.html#Script focus after mouse click on a NOT focusable element after editing an input does match :focus-visible
 css/selectors/focus-visible-script-focus-017.tentative.html
-css/selectors/focus-visible-script-focus-017.tentative.html#":focus-visible" should be a valid selector
 css/selectors/focus-visible-script-focus-017.tentative.html#Script focus after blur after mouse click on a NOT focusable element after editing an input does match :focus-visible
 css/selectors/focus-visible-script-focus-018.html
-css/selectors/focus-visible-script-focus-018.html#":focus-visible" should be a valid selector
 css/selectors/focus-visible-script-focus-018.html#Script focus after mouse click on a focusable element after editing an input does NOT match :focus-visible
 css/selectors/focus-visible-script-focus-019.html
-css/selectors/focus-visible-script-focus-019.html#":focus-visible" should be a valid selector
 css/selectors/focus-visible-script-focus-019.html#Script focus after blur after mouse click on a focusable element after editing an input does NOT match :focus-visible
 css/selectors/focus-visible-script-focus-020.html
-css/selectors/focus-visible-script-focus-020.html#":focus-visible" should be a valid selector
 css/selectors/focus-visible-script-focus-020.html#Double script focus after mouse click on a focusable element that does not match :focus-visible, does NOT match :focus-visible
 css/selectors/focus-within-009.html#Attach 'container1' in 'container2'
 css/selectors/focus-within-009.html#Focus 'target1'
@@ -102963,29 +102919,21 @@ css/selectors/parsing/parse-anplusb.html#:nth-of-type(n- 10) should be parsed an
 css/selectors/parsing/parse-anplusb.html#:nth-of-type(n-+1) should not parse
 css/selectors/parsing/parse-anplusb.html#:nth-of-type(n-1n) should not parse
 css/selectors/parsing/parse-anplusb.html#:nth-of-type(n-b1) should not parse
-css/selectors/parsing/parse-attribute.html#"[*|att]" should be a valid selector
 css/selectors/parsing/parse-attribute.html#"[att$=val]" should be a valid selector
 css/selectors/parsing/parse-attribute.html#"[att*=val]" should be a valid selector
 css/selectors/parsing/parse-attribute.html#"[att=val]" should be a valid selector
-css/selectors/parsing/parse-attribute.html#"[att]" should be a valid selector
 css/selectors/parsing/parse-attribute.html#"[att^=val]" should be a valid selector
 css/selectors/parsing/parse-attribute.html#"[att|=val]" should be a valid selector
 css/selectors/parsing/parse-attribute.html#"[att~=val]" should be a valid selector
 css/selectors/parsing/parse-attribute.html#"[|att]" should be a valid selector
-css/selectors/parsing/parse-attribute.html#"a[href$=\".html\"]" should be a valid selector
 css/selectors/parsing/parse-attribute.html#"a[hreflang=fr]" should be a valid selector
 css/selectors/parsing/parse-attribute.html#"a[hreflang|='en']" should be a valid selector
-css/selectors/parsing/parse-attribute.html#"h1[title]" should be a valid selector
-css/selectors/parsing/parse-attribute.html#"object[type^=\"image/\"]" should be a valid selector
-css/selectors/parsing/parse-attribute.html#"p[title*=\"hello\"]" should be a valid selector
 css/selectors/parsing/parse-attribute.html#"span[class='example']" should be a valid selector
-css/selectors/parsing/parse-child.html#"body > p" should be a valid selector
 css/selectors/parsing/parse-child.html#"div ol>li p" should be a valid selector
 css/selectors/parsing/parse-class-prefix.tentative.html#"*.foo-*" should be a valid selector
 css/selectors/parsing/parse-class-prefix.tentative.html#".*" should be an invalid selector
 css/selectors/parsing/parse-class-prefix.tentative.html#".-*" should be an invalid selector
 css/selectors/parsing/parse-class-prefix.tentative.html#".foo*" should be an invalid selector
-css/selectors/parsing/parse-class-prefix.tentative.html#".foo- *" should be a valid selector
 css/selectors/parsing/parse-class-prefix.tentative.html#".foo-* .bar" should be a valid selector
 css/selectors/parsing/parse-class-prefix.tentative.html#".foo-*" should be a valid selector
 css/selectors/parsing/parse-class-prefix.tentative.html#".foo-**" should be an invalid selector
@@ -102993,20 +102941,9 @@ css/selectors/parsing/parse-class-prefix.tentative.html#".foo-*:hover" should be
 css/selectors/parsing/parse-class-prefix.tentative.html#".foo--*" should be a valid selector
 css/selectors/parsing/parse-class-prefix.tentative.html#".foo---*" should be a valid selector
 css/selectors/parsing/parse-class-prefix.tentative.html#".foo-bar-*" should be a valid selector
-css/selectors/parsing/parse-class-prefix.tentative.html#":is(.foo-*)" should be a valid selector
 css/selectors/parsing/parse-class-prefix.tentative.html#":not(.foo-*)" should be a valid selector
 css/selectors/parsing/parse-class-prefix.tentative.html#"h1.foo-*" should be a valid selector
 css/selectors/parsing/parse-class-prefix.tentative.html#"p.foo-*.bar-*" should be a valid selector
-css/selectors/parsing/parse-class.html#"*.pastoral" should be a valid selector
-css/selectors/parsing/parse-class.html#".pastoral" should be a valid selector
-css/selectors/parsing/parse-class.html#"h1.pastoral" should be a valid selector
-css/selectors/parsing/parse-class.html#"p.pastoral.marine" should be a valid selector
-css/selectors/parsing/parse-descendant.html#"div * p" should be a valid selector
-css/selectors/parsing/parse-descendant.html#"div p *[href]" should be a valid selector
-css/selectors/parsing/parse-descendant.html#"h1 em" should be a valid selector
-css/selectors/parsing/parse-focus-visible.html#":focus-visible" should be a valid selector
-css/selectors/parsing/parse-focus-visible.html#":focus:not(:focus-visible)" should be a valid selector
-css/selectors/parsing/parse-focus-visible.html#"a:focus-visible" should be a valid selector
 css/selectors/parsing/parse-has-class-prefix.tentative.html#".a:has(.foo-*)" should be a valid selector
 css/selectors/parsing/parse-has-class-prefix.tentative.html#".foo-*:has(.a)" should be a valid selector
 css/selectors/parsing/parse-has-class-prefix.tentative.html#":has(+ .foo-*)" should be a valid selector
@@ -103028,7 +102965,6 @@ css/selectors/parsing/parse-has-forgiving-selector.html#":has(:is(.a, 123))" sho
 css/selectors/parsing/parse-has-forgiving-selector.html#":has(:is(:has(*)))" should be a valid selector
 css/selectors/parsing/parse-has-forgiving-selector.html#":has(:where(:has(*)))" should be a valid selector
 css/selectors/parsing/parse-has-slotted.tentative.html#"::has-slotted(foo)" should be an invalid selector
-css/selectors/parsing/parse-has-slotted.tentative.html#":has-slotted" should be a valid selector
 css/selectors/parsing/parse-has-slotted.tentative.html#":has-slotted(#id)" should be a valid selector
 css/selectors/parsing/parse-has-slotted.tentative.html#":has-slotted()" should be an invalid selector
 css/selectors/parsing/parse-has-slotted.tentative.html#":has-slotted(*)" should be a valid selector
@@ -103050,53 +102986,25 @@ css/selectors/parsing/parse-has-slotted.tentative.html#":has-slotted(foo):focus"
 css/selectors/parsing/parse-has-slotted.tentative.html#":has-slotted(foo):hover" should be a valid selector
 css/selectors/parsing/parse-has-slotted.tentative.html#":has-slotted(foo):lang(en)" should be a valid selector
 css/selectors/parsing/parse-has-slotted.tentative.html#":not(:has-slotted(foo))" should be a valid selector
-css/selectors/parsing/parse-has.html#"*:has(.a)" should be a valid selector
 css/selectors/parsing/parse-has.html#"*|*:has(*)" should be a valid selector
-css/selectors/parsing/parse-has.html#".a .b:has(.c .d) .e" should be a valid selector
-css/selectors/parsing/parse-has.html#".a .b:has(.c .d)" should be a valid selector
-css/selectors/parsing/parse-has.html#".a .b:has(.c)" should be a valid selector
 css/selectors/parsing/parse-has.html#".a:has b" should be an invalid selector
 css/selectors/parsing/parse-has.html#".a:has" should be an invalid selector
-css/selectors/parsing/parse-has.html#".a:has(+ .b)" should be a valid selector
-css/selectors/parsing/parse-has.html#".a:has(.b) .c" should be a valid selector
-css/selectors/parsing/parse-has.html#".a:has(.b)" should be a valid selector
-css/selectors/parsing/parse-has.html#".a:has(.b):has(.c)" should be a valid selector
-css/selectors/parsing/parse-has.html#".a:has(.b:is(.c .d))" should be a valid selector
-css/selectors/parsing/parse-has.html#".a:has(:not(.b))" should be a valid selector
-css/selectors/parsing/parse-has.html#".a:has(> .b)" should be a valid selector
-css/selectors/parsing/parse-has.html#".a:has(~ .b)" should be a valid selector
-css/selectors/parsing/parse-has.html#".a:is(.b:has(.c) .d)" should be a valid selector
-css/selectors/parsing/parse-has.html#".a:not(:has(.b))" should be a valid selector
 css/selectors/parsing/parse-has.html#":has" should be an invalid selector
-css/selectors/parsing/parse-has.html#":has(#a)" should be a valid selector
 css/selectors/parsing/parse-has.html#":has()" should be an invalid selector
 css/selectors/parsing/parse-has.html#":has(*|*)" should be a valid selector
-css/selectors/parsing/parse-has.html#":has(.a)" should be a valid selector
 css/selectors/parsing/parse-has.html#":has(.a, 123)" should be an invalid selector
 css/selectors/parsing/parse-has.html#":has(123)" should be an invalid selector
-css/selectors/parsing/parse-has.html#":has(:hover)" should be a valid selector
-css/selectors/parsing/parse-has.html#":has([a=\"b\"])" should be a valid selector
-css/selectors/parsing/parse-has.html#":has([a])" should be a valid selector
-css/selectors/parsing/parse-has.html#":has([a|=\"b\"])" should be a valid selector
-css/selectors/parsing/parse-has.html#":has(a)" should be a valid selector
-css/selectors/parsing/parse-heading.html#":heading" should be a valid selector
 css/selectors/parsing/parse-heading.html#":heading()" should be an invalid selector
-css/selectors/parsing/parse-heading.html#":heading(-1)" should be a valid selector
 css/selectors/parsing/parse-heading.html#":heading(-n+3)" should be an invalid selector
-css/selectors/parsing/parse-heading.html#":heading(0)" should be a valid selector
-css/selectors/parsing/parse-heading.html#":heading(0, 1, 2)" should be a valid selector
-css/selectors/parsing/parse-heading.html#":heading(0, 1, 2, 3, 4, 5, 6, 7, 8, 9)" should be a valid selector
 css/selectors/parsing/parse-heading.html#":heading(1.0)" should be an invalid selector
 css/selectors/parsing/parse-heading.html#":heading(1.4)" should be an invalid selector
 css/selectors/parsing/parse-heading.html#":heading(2 of .foo)" should be an invalid selector
-css/selectors/parsing/parse-heading.html#":heading(2)" should be a valid selector
 css/selectors/parsing/parse-heading.html#":heading(2, 3n)" should be an invalid selector
 css/selectors/parsing/parse-heading.html#":heading(2n of .foo)" should be an invalid selector
 css/selectors/parsing/parse-heading.html#":heading(2n)" should be an invalid selector
 css/selectors/parsing/parse-heading.html#":heading(2n+1)" should be an invalid selector
 css/selectors/parsing/parse-heading.html#":heading(2n+2)" should be an invalid selector
 css/selectors/parsing/parse-heading.html#":heading(2n, 3n)" should be an invalid selector
-css/selectors/parsing/parse-heading.html#":heading(99999)" should be a valid selector
 css/selectors/parsing/parse-heading.html#":heading(calc(1))" should be an invalid selector
 css/selectors/parsing/parse-heading.html#":heading(even)" should be an invalid selector
 css/selectors/parsing/parse-heading.html#":heading(max(1, 2))" should be an invalid selector
@@ -103104,15 +103012,7 @@ css/selectors/parsing/parse-heading.html#":heading(min(1, 2)" should be an inval
 css/selectors/parsing/parse-heading.html#":heading(n)" should be an invalid selector
 css/selectors/parsing/parse-heading.html#":heading(odd)" should be an invalid selector
 css/selectors/parsing/parse-heading.html#":heading(var(--level))" should be an invalid selector
-css/selectors/parsing/parse-heading.html#"h1:heading" should be a valid selector
-css/selectors/parsing/parse-heading.html#"h1:heading(1)" should be a valid selector
-css/selectors/parsing/parse-heading.html#"h1:heading(2)" should be a valid selector
-css/selectors/parsing/parse-id.html#"#chapter1" should be a valid selector
-css/selectors/parsing/parse-id.html#"*#z98y" should be a valid selector
-css/selectors/parsing/parse-id.html#"h1#chapter1" should be a valid selector
-css/selectors/parsing/parse-is-where.html#"::part(foo):is(:hover)" should be a valid selector
 css/selectors/parsing/parse-is-where.html#"::part(foo):is([attr='value'])" should be a valid selector
-css/selectors/parsing/parse-is-where.html#"::part(foo):where(:hover)" should be a valid selector
 css/selectors/parsing/parse-is-where.html#"::part(foo):where([attr='value'])" should be a valid selector
 css/selectors/parsing/parse-is-where.html#":has(:is(:has(.a+.b)))" should be a valid selector
 css/selectors/parsing/parse-is-where.html#":has(:where(:has(.a+.b)))" should be a valid selector
@@ -103120,79 +103020,33 @@ css/selectors/parsing/parse-is-where.html#":host(:is(,,,))" should be a valid se
 css/selectors/parsing/parse-is-where.html#":host(:is(.a, .b+.c, .d))" should be a valid selector
 css/selectors/parsing/parse-is-where.html#":host(:is(div ))" should be a valid selector
 css/selectors/parsing/parse-is-where.html#":host(:is(div .foo))" should be a valid selector
-css/selectors/parsing/parse-is-where.html#":host(:is(div))" should be a valid selector
 css/selectors/parsing/parse-is-where.html#":host(:where(,,,))" should be a valid selector
 css/selectors/parsing/parse-is-where.html#":host(:where(.a, .b+.c, .d))" should be a valid selector
 css/selectors/parsing/parse-is-where.html#":host(:where(div ))" should be a valid selector
 css/selectors/parsing/parse-is-where.html#":host(:where(div .foo))" should be a valid selector
-css/selectors/parsing/parse-is-where.html#":host(:where(div))" should be a valid selector
 css/selectors/parsing/parse-is-where.html#":is(# C4єанйтж╕/┘ГЁжЮХєа▓┐ЁЭБМєаСеЁЭЖА%=[ямм0)" should be an invalid selector
 css/selectors/parsing/parse-is-where.html#":is(,,,)" should be a valid selector
 css/selectors/parsing/parse-is-where.html#":is(::before)" should be a valid selector
 css/selectors/parsing/parse-is-where.html#":is(::before:HOVER  )" should be a valid selector
 css/selectors/parsing/parse-is-where.html#":is(::before:HOVER, .a)" should be a valid selector
-css/selectors/parsing/parse-is-where.html#":is(:hover, :active)" should be a valid selector
-css/selectors/parsing/parse-is-where.html#":is(:is(div))" should be a valid selector
-css/selectors/parsing/parse-is-where.html#":is(:where(div))" should be a valid selector
 css/selectors/parsing/parse-is-where.html#":is(div )" should be a valid selector
-css/selectors/parsing/parse-is-where.html#":is(div + bar, div ~ .baz)" should be a valid selector
-css/selectors/parsing/parse-is-where.html#":is(div) + bar" should be a valid selector
-css/selectors/parsing/parse-is-where.html#":is(div)::before" should be a valid selector
-css/selectors/parsing/parse-is-where.html#":is(div):hover" should be a valid selector
-css/selectors/parsing/parse-is-where.html#":not(:is(div .foo))" should be a valid selector
-css/selectors/parsing/parse-is-where.html#":not(:is(div))" should be a valid selector
-css/selectors/parsing/parse-is-where.html#":not(:where(div .foo))" should be a valid selector
-css/selectors/parsing/parse-is-where.html#":not(:where(div))" should be a valid selector
 css/selectors/parsing/parse-is-where.html#":where(,,,)" should be a valid selector
 css/selectors/parsing/parse-is-where.html#":where(::before)" should be a valid selector
 css/selectors/parsing/parse-is-where.html#":where(::before:HOVER  )" should be a valid selector
 css/selectors/parsing/parse-is-where.html#":where(::before:HOVER, .a)" should be a valid selector
-css/selectors/parsing/parse-is-where.html#":where(:hover, :active)" should be a valid selector
-css/selectors/parsing/parse-is-where.html#":where(:is(div))" should be a valid selector
-css/selectors/parsing/parse-is-where.html#":where(:where(div))" should be a valid selector
 css/selectors/parsing/parse-is-where.html#":where(div )" should be a valid selector
-css/selectors/parsing/parse-is-where.html#":where(div + bar, div ~ .baz)" should be a valid selector
-css/selectors/parsing/parse-is-where.html#":where(div) + bar" should be a valid selector
-css/selectors/parsing/parse-is-where.html#":where(div)::before" should be a valid selector
-css/selectors/parsing/parse-is-where.html#":where(div):hover" should be a valid selector
-css/selectors/parsing/parse-is.html#".a.b ~ .c.d:is(span.e + .f, .g.h > .i.j .k)" should be a valid selector
-css/selectors/parsing/parse-is.html#".a.b ~ :is(.c.d ~ .e.f)" should be a valid selector
-css/selectors/parsing/parse-is.html#":is(#a)" should be a valid selector
 css/selectors/parsing/parse-is.html#":is(:hover,:focus)" should be a valid selector
 css/selectors/parsing/parse-is.html#":is(ul,ol,.list) > [hidden]" should be a valid selector
-css/selectors/parsing/parse-is.html#"a:is(:not(:hover))" should be a valid selector
-css/selectors/parsing/parse-not.html#"*:not(foo)" should be a valid selector
 css/selectors/parsing/parse-not.html#"*|*:not(*)" should be a valid selector
 css/selectors/parsing/parse-not.html#":host(:not(.a .b))" should be an invalid selector
-css/selectors/parsing/parse-not.html#":host(:not(.a))" should be a valid selector
 css/selectors/parsing/parse-not.html#":not()" should be an invalid selector
 css/selectors/parsing/parse-not.html#":not(*|*)" should be a valid selector
-css/selectors/parsing/parse-not.html#":not(.a + .b)" should be a valid selector
-css/selectors/parsing/parse-not.html#":not(.a .b ~ c)" should be a valid selector
-css/selectors/parsing/parse-not.html#":not(.a .b ~ c, .d .e)" should be a valid selector
-css/selectors/parsing/parse-not.html#":not(.a .b)" should be a valid selector
 css/selectors/parsing/parse-not.html#":not(.a, :unknownpseudo)" should be an invalid selector
 css/selectors/parsing/parse-not.html#":not(::before)" should be an invalid selector
-css/selectors/parsing/parse-not.html#":not(:host(.a))" should be a valid selector
-css/selectors/parsing/parse-not.html#":not(:host(:not(.a)))" should be a valid selector
-css/selectors/parsing/parse-not.html#":not(:host)" should be a valid selector
-css/selectors/parsing/parse-not.html#":not(:hover)" should be a valid selector
-css/selectors/parsing/parse-not.html#":not(:link):not(:visited)" should be a valid selector
 css/selectors/parsing/parse-not.html#":not(:not())" should be an invalid selector
-css/selectors/parsing/parse-not.html#":not(:not(foo))" should be a valid selector
 css/selectors/parsing/parse-not.html#":not(:unknownpseudo)" should be an invalid selector
 css/selectors/parsing/parse-not.html#":not(:unknownpseudo, .a)" should be an invalid selector
 css/selectors/parsing/parse-not.html#":not([disabled],[selected])" should be a valid selector
-css/selectors/parsing/parse-not.html#":not([disabled][selected])" should be a valid selector
-css/selectors/parsing/parse-not.html#":not(span.a, div.b)" should be a valid selector
-css/selectors/parsing/parse-not.html#"button:not([disabled])" should be a valid selector
-css/selectors/parsing/parse-not.html#"foo:not(bar)" should be a valid selector
-css/selectors/parsing/parse-part.html#"::part(--)" should be a valid selector
-css/selectors/parsing/parse-part.html#"::part(--0)" should be a valid selector
-css/selectors/parsing/parse-part.html#"::part(--foo)" should be a valid selector
-css/selectors/parsing/parse-part.html#"::part(-foo bar)" should be a valid selector
-css/selectors/parsing/parse-part.html#"::part(bar)" should be a valid selector
-css/selectors/parsing/parse-part.html#"::part(foo bar)" should be a valid selector
 css/selectors/parsing/parse-part.html#"::part(foo) + ::part(bar)" should be an invalid selector
 css/selectors/parsing/parse-part.html#"::part(foo)::after" should be a valid selector
 css/selectors/parsing/parse-part.html#"::part(foo)::before" should be a valid selector
@@ -103203,37 +103057,19 @@ css/selectors/parsing/parse-part.html#"::part(foo)::placeholder" should be a val
 css/selectors/parsing/parse-part.html#"::part(foo):checked" should be a valid selector
 css/selectors/parsing/parse-part.html#"::part(foo):dir(ltr)" should be a valid selector
 css/selectors/parsing/parse-part.html#"::part(foo):disabled" should be a valid selector
-css/selectors/parsing/parse-part.html#"::part(foo):focus" should be a valid selector
-css/selectors/parsing/parse-part.html#"::part(foo):focus-within" should be a valid selector
 css/selectors/parsing/parse-part.html#"::part(foo):has(li)" should be an invalid selector
-css/selectors/parsing/parse-part.html#"::part(foo):hover" should be a valid selector
-css/selectors/parsing/parse-part.html#"::part(foo):is(:focus)" should be a valid selector
 css/selectors/parsing/parse-part.html#"::part(foo):is(nav ul)" should be a valid selector
 css/selectors/parsing/parse-part.html#"::part(foo):is(ul)" should be a valid selector
 css/selectors/parsing/parse-part.html#"::part(foo):lang(en)" should be a valid selector
 css/selectors/parsing/parse-part.html#"::part(foo):where(nav ul)" should be a valid selector
 css/selectors/parsing/parse-part.html#"::part(foo):where(ul)" should be a valid selector
-css/selectors/parsing/parse-part.html#":dir(ltr)::part(foo)" should be a valid selector
-css/selectors/parsing/parse-part.html#":lang(en)::part(foo)" should be a valid selector
 css/selectors/parsing/parse-part.html#":part('foo')" should be an invalid selector
 css/selectors/parsing/parse-part.html#":part()" should be an invalid selector
 css/selectors/parsing/parse-part.html#":part(0)" should be an invalid selector
 css/selectors/parsing/parse-part.html#":part([foo])" should be an invalid selector
-css/selectors/parsing/parse-sibling.html#"h1 ~ pre" should be a valid selector
-css/selectors/parsing/parse-sibling.html#"h1.opener + h2" should be a valid selector
-css/selectors/parsing/parse-sibling.html#"math + p" should be a valid selector
 css/selectors/parsing/parse-slotted.html#"::slotted" should be an invalid selector
 css/selectors/parsing/parse-slotted.html#"::slotted()" should be an invalid selector
-css/selectors/parsing/parse-slotted.html#"::slotted(*)" should be a valid selector
-css/selectors/parsing/parse-slotted.html#"::slotted(.class)" should be a valid selector
 css/selectors/parsing/parse-slotted.html#"::slotted(0)" should be an invalid selector
-css/selectors/parsing/parse-slotted.html#"::slotted(:first-child)" should be a valid selector
-css/selectors/parsing/parse-slotted.html#"::slotted(:has(:first-child:last-child))" should be a valid selector
-css/selectors/parsing/parse-slotted.html#"::slotted(:hover)" should be a valid selector
-css/selectors/parsing/parse-slotted.html#"::slotted(:not(:nth-last-of-type(2)):not([slot=\"foo\"]))" should be a valid selector
-css/selectors/parsing/parse-slotted.html#"::slotted(:not(foo))" should be a valid selector
-css/selectors/parsing/parse-slotted.html#"::slotted([attr=\"foo\"])" should be a valid selector
-css/selectors/parsing/parse-slotted.html#"::slotted(bar)" should be a valid selector
 css/selectors/parsing/parse-slotted.html#"::slotted(foo) + ::slotted(bar)" should be an invalid selector
 css/selectors/parsing/parse-slotted.html#"::slotted(foo):dir(ltr)" should be an invalid selector
 css/selectors/parsing/parse-slotted.html#"::slotted(foo):first-child" should be an invalid selector
@@ -103246,34 +103082,18 @@ css/selectors/parsing/parse-state.html#"::part(inner):state(bar)::after:state(fo
 css/selectors/parsing/parse-state.html#"::part(inner):state(bar)::before" should be a valid selector
 css/selectors/parsing/parse-state.html#"::part(inner):state(bar)::before:state(foo)" should be an invalid selector
 css/selectors/parsing/parse-state.html#"::slotted(foo):state(foo)" should be an invalid selector
-css/selectors/parsing/parse-state.html#":host(:state(--foo))" should be a valid selector
 css/selectors/parsing/parse-state.html#":state" should be an invalid selector
 css/selectors/parsing/parse-state.html#":state(" should be an invalid selector
 css/selectors/parsing/parse-state.html#":state()" should be an invalid selector
-css/selectors/parsing/parse-state.html#":state(--)" should be a valid selector
-css/selectors/parsing/parse-state.html#":state(--0)" should be a valid selector
-css/selectors/parsing/parse-state.html#":state(--foo)" should be a valid selector
 css/selectors/parsing/parse-state.html#":state(0)" should be an invalid selector
 css/selectors/parsing/parse-state.html#":state(0rem)" should be an invalid selector
 css/selectors/parsing/parse-state.html#":state(:host)" should be an invalid selector
-css/selectors/parsing/parse-state.html#":state(bar)" should be a valid selector
 css/selectors/parsing/parse-state.html#":state(foo(1))" should be an invalid selector
 css/selectors/parsing/parse-state.html#":state(url())" should be an invalid selector
 css/selectors/parsing/parse-state.html#"my-input::after:state(foo)" should be an invalid selector
 css/selectors/parsing/parse-state.html#"my-input::first-letter:state(foo)" should be an invalid selector
-css/selectors/parsing/parse-state.html#"my-input[type=\"foo\"]:state(--0)::before" should be a valid selector
-css/selectors/parsing/parse-state.html#"my-input[type=\"foo\"]:state(--0)::part(inner)" should be a valid selector
-css/selectors/parsing/parse-state.html#"my-input[type=\"foo\"]:state(--0)::part(inner):state(bar)" should be a valid selector
-css/selectors/parsing/parse-state.html#"my-input[type=\"foo\"]:state(checked)" should be a valid selector
-css/selectors/parsing/parse-universal.html#"*" should be a valid selector
-css/selectors/parsing/parse-universal.html#"div *:first-child" should be a valid selector
-css/selectors/parsing/parse-universal.html#"div :first-child" should be a valid selector
-css/selectors/parsing/parse-where.html#".a.b ~ .c.d:where(span.e + .f, .g.h > .i.j .k)" should be a valid selector
-css/selectors/parsing/parse-where.html#".a.b ~ :where(.c.d ~ .e.f)" should be a valid selector
-css/selectors/parsing/parse-where.html#":where(#a)" should be a valid selector
 css/selectors/parsing/parse-where.html#":where(:hover,:focus)" should be a valid selector
 css/selectors/parsing/parse-where.html#":where(ul,ol,.list) > [hidden]" should be a valid selector
-css/selectors/parsing/parse-where.html#"a:where(:not(:hover))" should be a valid selector
 css/selectors/selectors-4/lang-singleton-subtag-matching.html#:lang(fr) does not match lang="fr-ninechars" (subtag exceeds 8-char limit)
 css/selectors/toplayer-transition-001.html#:focus-within should be adjusted on ancestors when popover enters/exits top layer.
 css/selectors/toplayer-transition-001.html#:hover should be adjusted on ancestors when popover enters/exits top layer.
@@ -103763,8 +103583,6 @@ dom/events/Event-dispatch-single-activation-behavior.html#When clicking child <F
 dom/events/Event-dispatch-throwing-multiple-globals.html#exception thrown in event listener function should result in error event on listener's global
 dom/events/Event-dispatch-throwing-multiple-globals.html#exception thrown in event listener interface object should result in error event on listener's global
 dom/events/Event-init-while-dispatching.html#Calling initKeyboardEvent while dispatching.
-dom/events/Event-init-while-dispatching.html#Calling initMouseEvent while dispatching.
-dom/events/Event-init-while-dispatching.html#Calling initUIEvent while dispatching.
 dom/events/Event-isTrusted.any.html#Event-isTrusted
 dom/events/Event-timestamp-high-resolution.https.html#Constructed GamepadEvent timestamp should be high resolution and have the same time origin as performance.now()
 dom/events/EventListener-handleEvent-cross-realm.html#EventListener is cross-realm callable revoked Proxy
@@ -104753,10 +104571,6 @@ dom/nodes/ParentNode-replaceChildren.html#Document.replaceChildren() with a doct
 dom/nodes/ParentNode-replaceChildren.html#Document.replaceChildren() with an element, replacing an existing doctype and element.
 dom/nodes/ProcessingInstruction-escapes-1.xhtml#ProcessingInstruction numeric escapes
 dom/nodes/adoption.window.html#adoptNode() and DocumentFragment with host
-dom/nodes/getElementById-namespaced-id.html#append a namespaced ID preserves ID lookup and form association
-dom/nodes/getElementById-namespaced-id.html#change a namespaced ID preserves ID lookup and form association
-dom/nodes/getElementById-namespaced-id.html#remove a namespaced ID preserves ID lookup and form association
-dom/nodes/getElementById-namespaced-id.html#replace a namespaced ID preserves ID lookup and form association
 dom/nodes/insertion-removing-steps/Node-append-meta-referrer-and-script-from-fragment.html#<meta name=referrer> gets processed and applied in the post-insertion steps
 dom/nodes/insertion-removing-steps/Node-appendChild-script-and-default-style-meta-from-fragment.html#Inserting <meta> that uses alternate stylesheets, applies the style during DOM post-insertion steps
 dom/nodes/insertion-removing-steps/Node-appendChild-script-and-iframe.html#A script inserted atomically before an iframe (using a DocumentFragment) does not observe the iframe's contentWindow, since the 'script running' and 'iframe setup' both happen in order, after DOM insertion completes
@@ -105477,33 +105291,6 @@ dom/ranges/tentative/OpaqueRange-update-event-order.html#Event order: OpaqueRang
 dom/ranges/tentative/OpaqueRange-update-event-order.html#Event order: OpaqueRange updates between beforeinput and input (textarea).
 dom/ranges/tentative/OpaqueRange-validation.html#createValueRange handles all range types correctly: forward, backwards, and out-of-bounds.
 dom/ranges/tentative/OpaqueRange-validation.html#createValueRange throws IndexSizeError for out-of-bounds offsets.
-dom/traversal/NodeIterator-removal-during-filtering.html#Removing an ancestor of the in-flight position during filtering, pointer before it, with no following node within root
-dom/traversal/NodeIterator-removal-during-filtering.html#Removing the accepted node during its own filtering retargets the reference and returns the filtered node
-dom/traversal/NodeIterator-removal.html#Removing an inclusive ancestor of reference, pointer before reference is true, with a following node within root
-dom/traversal/NodeIterator-removal.html#Removing an inclusive ancestor of reference, pointer before reference is true, with no following node within root
-dom/traversal/NodeIterator-removal.html#Test removing node comment
-dom/traversal/NodeIterator-removal.html#Test removing node detachedPara1
-dom/traversal/NodeIterator-removal.html#Test removing node detachedPara1.firstChild
-dom/traversal/NodeIterator-removal.html#Test removing node detachedPara2
-dom/traversal/NodeIterator-removal.html#Test removing node detachedPara2.firstChild
-dom/traversal/NodeIterator-removal.html#Test removing node doctype
-dom/traversal/NodeIterator-removal.html#Test removing node foreignComment
-dom/traversal/NodeIterator-removal.html#Test removing node foreignDoctype
-dom/traversal/NodeIterator-removal.html#Test removing node foreignPara1
-dom/traversal/NodeIterator-removal.html#Test removing node foreignPara1.firstChild
-dom/traversal/NodeIterator-removal.html#Test removing node foreignPara2
-dom/traversal/NodeIterator-removal.html#Test removing node foreignTextNode
-dom/traversal/NodeIterator-removal.html#Test removing node paras[0]
-dom/traversal/NodeIterator-removal.html#Test removing node paras[0].firstChild
-dom/traversal/NodeIterator-removal.html#Test removing node paras[1]
-dom/traversal/NodeIterator-removal.html#Test removing node paras[1].firstChild
-dom/traversal/NodeIterator-removal.html#Test removing node paras[5].firstChild
-dom/traversal/NodeIterator-removal.html#Test removing node processingInstruction
-dom/traversal/NodeIterator-removal.html#Test removing node testDiv
-dom/traversal/NodeIterator-removal.html#Test removing node xmlComment
-dom/traversal/NodeIterator-removal.html#Test removing node xmlDoctype
-dom/traversal/NodeIterator-removal.html#Test removing node xmlElement
-dom/traversal/NodeIterator-removal.html#Test removing node xmlTextNode
 dom/traversal/NodeIterator.html#createNodeIterator() parameter defaults
 dom/traversal/NodeIterator.html#createNodeIterator() with null as arguments
 dom/traversal/NodeIterator.html#createNodeIterator() with undefined as arguments
@@ -105516,8 +105303,6 @@ dom/traversal/TreeWalker-acceptNode-filter-cross-realm.html#NodeFilter is cross-
 dom/traversal/TreeWalker-basic.html#Construct a TreeWalker by document.createTreeWalker(root).
 dom/traversal/TreeWalker-basic.html#Construct a TreeWalker by document.createTreeWalker(root, null, null).
 dom/traversal/TreeWalker-basic.html#Construct a TreeWalker by document.createTreeWalker(root, undefined, undefined).
-dom/traversal/TreeWalker-realm.html#Node returned by TreeWalker from different realm
-dom/traversal/TreeWalker-realm.html#Node returned by TreeWalker from different realm with acceptNode
 dom/xpath-evaluation-detached-nodes.html#ANY_UNORDERED_NODE_TYPE with union of connected element and detached attribute
 dom/xpath-evaluation-detached-nodes.html#Axis traversal on detached attribute does not crash and returns empty node-set
 dom/xpath-evaluation-detached-nodes.html#Equality comparison of node-sets containing detached attribute
@@ -139329,18 +139114,6 @@ html/dom/elements/global-attributes/the-lang-attribute-003.html#The browser will
 html/dom/elements/global-attributes/the-lang-attribute-004.html#The browser will recognize a language declared in a meta element in the head using http-equiv='Content-Language' content='..' (with a single language tag value), when there is no other language declaration inside the document.
 html/dom/elements/global-attributes/the-lang-attribute-006.html#If there is a conflict between the language declarations in the HTTP header and the Content-Language meta element, the UA will recognize the language declared in the meta element.
 html/dom/elements/global-attributes/the-lang-attribute-011.html#If there are multiple Content-Language HTTP headers, the UA will recognize the language declared in the first header.
-html/dom/elements/global-attributes/the-translate-attribute-007.html#In the default case, ie. with no translate attribute in the page, javascript will detect the translation mode of text as translate-enabled.
-html/dom/elements/global-attributes/the-translate-attribute-008.html#If the translate attribute is set to yes, javascript will detect the translation mode of text as translate-enabled.
-html/dom/elements/global-attributes/the-translate-attribute-011.html#If the translate attribute is set to yes on an element inside an element with the translate attribute set to no, javascript will detect the translation mode of text in the inner element as translate-enabled.
-html/dom/elements/global-attributes/the-translate-attribute-012.html#If the translate attribute is set to a null string, javascript will detect the translation mode of text as translate-enabled.
-html/dom/elements/global-attributes/translate-enumerated-ascii-case-insensitive.html#keyword yes
-html/dom/elements/global-attributes/translate-inherit-no-parent-element.html#Document parent node
-html/dom/elements/global-attributes/translate-inherit-no-parent-element.html#DocumentFragment parent node
-html/dom/elements/global-attributes/translate-inherit-no-parent-element.html#No parent node
-html/dom/elements/global-attributes/translate-inherit-no-parent-element.html#ShadowRoot parent node whose shadow host has translate=no
-html/dom/elements/global-attributes/translate-inherit-no-parent-element.html#ShadowRoot parent node whose shadow host has translate=yes
-html/dom/elements/global-attributes/translate-non-html-translation-mode.html#Non-HTML elements default to translate-enabled
-html/dom/elements/global-attributes/translate-non-html-translation-mode.html#Non-HTML elements inherit their parent's translation-enabled state
 html/dom/elements/images/bypass-cache-revalidation.html
 html/dom/elements/images/bypass-cache-revalidation.html#Images can bypass no-cache
 html/dom/elements/the-innertext-and-outertext-properties/dynamic-getter.html#change text in reflow root on last line of multi-line inline ("<span id='target'>abc<br>def<br><span id='child' style='display: inline-block; contain: size layout; width: 50px; height: 20px'>ghi</span></span>")
@@ -141212,7 +140985,6 @@ html/dom/self-origin.sub.html#about:blank subframe origins
 html/dom/self-origin.sub.html#srcdoc subframe origins
 html/dom/usvstring-reflection.https.html#Document URLs: unpaired surrogate codepoint should be replaced with U+FFFD
 html/dom/usvstring-reflection.https.html#EventSource : unpaired surrogate codepoint should be replaced with U+FFFD
-html/dom/usvstring-reflection.https.html#RTCDataChannel.send: unpaired surrogate codepoint should be replaced with U+FFFD.
 html/dom/usvstring-reflection.https.html#RegisterProtocolHandler URL: unpaired surrogate codepoint should not make any exceptions.
 html/dom/usvstring-reflection.https.html#UnregisterProtocolHandler URL: unpaired surrogate codepoint should not make any exceptions.
 html/dom/usvstring-reflection.https.html#base : unpaired surrogate codepoint should be replaced with U+FFFD
@@ -148300,8 +148072,6 @@ shadow-dom/declarative/declarative-shadow-dom-slot-assignment.html#shadowrootslo
 shadow-dom/declarative/declarative-shadow-dom-slot-assignment.html#shadowrootslotassignment reflection, setter
 shadow-dom/declarative/declarative-shadow-dom-write-to-iframe.html#`document.write` on inner iframe handles declarative shadow DOM
 shadow-dom/declarative/declarative-with-disabled-shadow.html
-shadow-dom/declarative/gethtml-ordering.html#both template and attribute position
-shadow-dom/declarative/gethtml-ordering.html#template position
 shadow-dom/declarative/innerhtml-before-closing-tag.html#Declarative Shadow DOM: innerHTML should work while parsing streaming declarative shadow root <template>
 shadow-dom/declarative/innerhtml-on-ordinary-template.html
 shadow-dom/declarative/move-template-before-closing-tag.html#Moving the template node from invalid parent to valid parent should still not attach
@@ -148350,7 +148120,6 @@ shadow-dom/slotchange.html#slotchange event: Add a fallback content to nested sl
 shadow-dom/slotchange.html#slotchange event: Remove a fallback content from nested slots - assignedNodes still empty.
 shadow-dom/touch-event-retargeting-leak.html#TouchEvent retargeting does not leak closed shadow-dom nodes to host during bubbling
 shadow-dom/touch-event-retargeting-leak.html#TouchEvent retargeting does not leak closed shadow-dom nodes to host during capturing
-shadow-dom/untriaged/events/event-dispatch/test-002.html#A_05_05_02_T01
 shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/dom-tree-accessors-001.html#Elements in a shadow tree should not be accessible from owner document's "all" attribute.
 shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/window-named-properties-001.html#An iframe element in a shadow tree should not be accessible from window's named properties with its "name" attribute value.
 shadow-dom/wheel-event-related-target.html#wheel relatedTarget should be retargeted to shadow host when entering shadow DOM
