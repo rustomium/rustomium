@@ -64,7 +64,8 @@ pub(crate) fn with_cors(
 const MAX_STYLESHEETS: usize = 64;
 /// Deepest `@import` chain followed.
 const MAX_IMPORT_DEPTH: u32 = 4;
-/// Most images loaded per document.
+/// Most images loaded per document (the page's and each frame
+/// document's count separately; CSS images count apart).
 const MAX_IMAGES: usize = 512;
 /// Largest non-HTML text body shown.
 const MAX_TEXT_BODY: usize = 8 * 1024 * 1024;
@@ -235,6 +236,8 @@ pub(crate) struct Document {
     css: crate::css_images::CssImageLoader,
     /// Stylesheets requested per document (see [`MAX_STYLESHEETS`]).
     sheet_counts: HashMap<NodeId, usize>,
+    /// Images requested per document (see [`MAX_IMAGES`]).
+    image_counts: HashMap<NodeId, usize>,
     /// The documents whose subresources were discovered last time (the
     /// page's and its frames'), to forget those of discarded frame
     /// documents.
@@ -434,6 +437,7 @@ impl Document {
             ratio_only: HashMap::new(),
             css: crate::css_images::CssImageLoader::default(),
             sheet_counts: HashMap::new(),
+            image_counts: HashMap::new(),
             discovered_docs: Vec::new(),
             pending: HashSet::new(),
             blocking: HashSet::new(),
@@ -1119,13 +1123,21 @@ impl Document {
         if p.has_tasks() {
             return Some(Instant::now());
         }
-        let due = p.next_timer_due()?;
-        let ms = if due.is_finite() {
-            due.clamp(0.0, 1.0e12)
-        } else {
-            0.0
-        };
-        Some(self.committed_at + Duration::from_secs_f64(ms / 1000.0))
+        // A frame document's `load` that stops waiting for its
+        // subresources.
+        let frame_load = p.frame_load_deadline();
+        let timer = p.next_timer_due().map(|due| {
+            let ms = if due.is_finite() {
+                due.clamp(0.0, 1.0e12)
+            } else {
+                0.0
+            };
+            self.committed_at + Duration::from_secs_f64(ms / 1000.0)
+        });
+        match (timer, frame_load) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     /// Lazy-loaded images (`<img loading=lazy>`) come within this distance
@@ -1275,7 +1287,30 @@ impl Document {
     /// Keeps the window `load` event waiting while subresources load.
     pub(crate) fn update_load_delay(&mut self) {
         let delayed = !self.pending.is_empty();
-        self.with_page(|p| p.set_load_delayed(delayed));
+        // The documents with subresources still loading (frame documents'
+        // `load` waits for theirs).
+        let mut pending_docs: Vec<NodeId> = Vec::new();
+        if let Some((dom, _)) = self.dom() {
+            for key in &self.pending {
+                match self.resources.get(key) {
+                    Some(Resource::Sheet(e)) => pending_docs.push(e.doc),
+                    Some(Resource::Image { targets }) => pending_docs.extend(
+                        targets
+                            .iter()
+                            .filter(|(n, _)| dom.contains(*n))
+                            .map(|(n, _)| dom.node_document(*n)),
+                    ),
+                    None => {}
+                }
+            }
+        }
+        pending_docs.sort_unstable_by_key(|d| d.to_bits());
+        pending_docs.dedup();
+        let discovered = self.discovered_docs.clone();
+        self.with_page(|p| {
+            p.set_load_delayed(delayed);
+            p.set_frame_load_gate(discovered, pending_docs);
+        });
     }
 
     /// Whether loading is complete: parsed, subresources loaded, `load`
@@ -1325,6 +1360,7 @@ impl Document {
             },
             Image {
                 node: NodeId,
+                doc: NodeId,
                 url: String,
                 density: f32,
                 cors: rustomium_script::CorsSetting,
@@ -1470,6 +1506,7 @@ impl Document {
                             seen_now.push((n, sel.url.clone()));
                             found.push(Found::Image {
                                 node: n,
+                                doc: dom.node_document(n),
                                 url: sel.url,
                                 density: sel.density,
                                 cors: rustomium_script::CorsSetting::from_attribute(
@@ -1497,6 +1534,7 @@ impl Document {
                                 seen_now.push((n, url.clone()));
                                 found.push(Found::Image {
                                     node: n,
+                                    doc: dom.node_document(n),
                                     url,
                                     density: 1.0,
                                     cors: rustomium_script::CorsSetting::NoCors,
@@ -1541,6 +1579,7 @@ impl Document {
                     seen_now.push((n, sel.url.clone()));
                     found.push(Found::Image {
                         node: n,
+                        doc: dom.node_document(n),
                         url: sel.url,
                         density: sel.density,
                         cors: rustomium_script::CorsSetting::from_attribute(
@@ -1550,6 +1589,7 @@ impl Document {
                 }
             }
         }
+        let discovered_changed = live_docs.is_some();
         if let Some(live) = live_docs {
             self.discovered_docs = live;
         }
@@ -1621,6 +1661,7 @@ impl Document {
                 }
                 Found::Image {
                     node,
+                    doc,
                     url,
                     density,
                     cors,
@@ -1657,7 +1698,7 @@ impl Document {
                         }
                         continue;
                     }
-                    if self.image_keys.len() >= MAX_IMAGES {
+                    if self.image_counts.get(&doc).copied().unwrap_or(0) >= MAX_IMAGES {
                         continue;
                     }
                     let Some(request) = self.request_for(&url, Destination::Image) else {
@@ -1665,6 +1706,7 @@ impl Document {
                     };
                     let request = with_cors(request, cors);
                     let key = self.key();
+                    *self.image_counts.entry(doc).or_default() += 1;
                     self.image_keys.insert(href, key);
                     self.resources.insert(
                         key,
@@ -1681,7 +1723,7 @@ impl Document {
                 }
             }
         }
-        if !requests.is_empty() {
+        if !requests.is_empty() || discovered_changed {
             self.update_load_delay();
         }
         self.fire_image_events(image_events);
@@ -1713,7 +1755,7 @@ impl Document {
         }
         let base = self.base.clone();
         let mut css = std::mem::take(&mut self.css);
-        let mut count = css.len() + self.image_keys.len();
+        let mut count = css.len();
         let mut requests = Vec::new();
         let found = css.wanted(&wanted, &base, |url| {
             if count >= MAX_IMAGES {
@@ -1993,7 +2035,9 @@ impl Document {
     /// and the elements of theirs it handled (`nodes`). Sheets still
     /// loading are dropped when they finish.
     fn forget_documents(&mut self, docs: &[NodeId], nodes: &[NodeId]) {
+        let gone: HashSet<NodeId> = nodes.iter().copied().collect();
         let mut owners = Vec::new();
+        let mut images_gone = Vec::new();
         self.resources.retain(|key, r| match r {
             Resource::Sheet(e) if docs.contains(&e.doc) && !self.pending.contains(key) => {
                 if e.root == *key {
@@ -2002,10 +2046,32 @@ impl Document {
                 self.failed_sheets.remove(key);
                 false
             }
+            // Images: kept while an element of a remaining document shows
+            // the same URL.
+            Resource::Image { targets } => {
+                targets.retain(|(n, _)| !gone.contains(n));
+                if targets.is_empty() && !self.pending.contains(key) {
+                    images_gone.push(*key);
+                    false
+                } else {
+                    true
+                }
+            }
             _ => true,
         });
+        for key in &images_gone {
+            self.decoded.remove(key);
+            self.failed_images.remove(key);
+            self.unclean.remove(key);
+            self.ratio_only.remove(key);
+        }
+        if !images_gone.is_empty() {
+            let gone_keys: HashSet<u64> = images_gone.into_iter().collect();
+            self.image_keys.retain(|_, k| !gone_keys.contains(k));
+        }
         for d in docs {
             self.sheet_counts.remove(d);
+            self.image_counts.remove(d);
         }
         for n in nodes {
             self.seen.remove(n);
@@ -2013,6 +2079,12 @@ impl Document {
         let mut engine = self.engine.borrow_mut();
         for owner in owners {
             engine.stylist.remove_external_stylesheet(owner);
+        }
+        for n in nodes {
+            engine.images.remove(n);
+            engine.ratio_only.remove(n);
+            engine.broken_images.remove(n);
+            engine.unclean_images.remove(n);
         }
     }
 

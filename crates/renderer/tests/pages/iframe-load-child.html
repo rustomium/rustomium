@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="iframe-sheets.css">
+</head>
+<body>
+<div id="b">box</div>
+<img src="logo.png">
+<script>
+  addEventListener('load', () => {
+    window.windowLoad = getComputedStyle(document.getElementById('b')).width;
+  });
+</script>
+</body>
+</html>

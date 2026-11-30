@@ -31,6 +31,14 @@ libraries have their own changelogs and versions.
 
 ### Fixed
 
+- A frame's `load` events (its window's, then the frame element's) wait for
+  the frame document's stylesheets and images, as in browsers; they fired
+  right after its `DOMContentLoaded`, before any of them was requested.
+- The limit of 512 images per document counts each frame document
+  separately, and the images of discarded frame documents are released
+  (decoded images stayed in memory for the page's life); CSS images count
+  apart.
+
 - **Frames stopped loading stylesheets after 64.** The limit of 64
   stylesheets per document counted the `<link>` sheets of every document a
   frame had shown, so once 64 had loaded, every later frame document

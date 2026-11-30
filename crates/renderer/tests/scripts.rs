@@ -776,3 +776,29 @@ fn frame_documents_load_their_own_stylesheets() {
     );
     let _ = r.shutdown();
 }
+
+/// A frame's `load` events (its window's, then the frame element's) wait
+/// for the frame document's stylesheets and images, as in browsers: they
+/// used to fire right after its `DOMContentLoaded`, before any of them
+/// was even requested.
+#[test]
+fn frame_load_waits_for_its_subresources() {
+    let r = renderer(true);
+    let url = page_url("iframe-load-waits.html");
+    r.send(ToRenderer::Resize(VIEWPORT));
+    r.send(ToRenderer::Navigate {
+        id: NavigationId(1),
+        url,
+    });
+    let (msgs, _) = wait_for(
+        &r,
+        Duration::from_secs(60),
+        |m| matches!(m, FromRenderer::Title(t) if t.starts_with("frame load:")),
+    );
+    assert_eq!(
+        title_of(&msgs).as_deref(),
+        Some("frame load: 5/5"),
+        "{msgs:?}"
+    );
+    let _ = r.shutdown();
+}

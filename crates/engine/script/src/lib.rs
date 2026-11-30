@@ -1097,6 +1097,21 @@ impl Page {
         self.shared.set_load_delayed(delayed);
     }
 
+    /// Makes frame documents' `load` events wait for their subresources:
+    /// `discovered` are the documents the embedder looked for
+    /// subresources in, `pending` those with subresources still loading.
+    /// Until the first call, a frame document's `load` fires right after
+    /// its `DOMContentLoaded`.
+    pub fn set_frame_load_gate(&mut self, discovered: Vec<NodeId>, pending: Vec<NodeId>) {
+        self.shared.set_frame_load_gate(discovered, pending);
+    }
+
+    /// When a frame document's `load` waiting for its subresources fires
+    /// anyway, if one waits.
+    pub fn frame_load_deadline(&self) -> Option<std::time::Instant> {
+        self.shared.frame_load_deadline()
+    }
+
     /// Whether the window `load` event has fired.
     pub fn load_fired(&self) -> bool {
         self.shared.load_fired()
