@@ -863,7 +863,10 @@ impl Inner {
                 break;
             };
             k += 1;
-            if failed.contains(&(opt::REASON_INLINE | pc as u32))
+            // After a bail-out, nothing is inlined: neighbouring calls
+            // usually see the same receivers (one recompilation per call
+            // otherwise).
+            if failed.iter().any(|f| f & opt::REASON_INLINE != 0)
                 || !site.is_ready()
                 || site.captures.get() != 1
             {

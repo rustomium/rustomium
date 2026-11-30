@@ -56,6 +56,14 @@ pub(crate) struct OptTx<'a> {
     acc_b: Variable,
     /// The instruction being lowered.
     pc: usize,
+    /// An object register whose own data property was read in the current
+    /// run with its cell's payload address and shape: nothing since could
+    /// move the cell or change the shape (no helper that allocates or runs
+    /// JavaScript, no write to the register), so later reads of the same
+    /// object skip the handle and shape checks. `known_in`: as it was
+    /// before the instruction being lowered.
+    known: Option<(u32, V, u32)>,
+    known_in: Option<(u32, V, u32)>,
     /// Deopt blocks to fill once the instruction is complete:
     /// `(block, pc, accumulator)`; and those made so far by key.
     pending: Vec<(Block, usize, Acc)>,
@@ -84,6 +92,8 @@ impl<'a> OptTx<'a> {
             acc_f64: b.declare_var(types::F64),
             acc_b: b.declare_var(types::I8),
             pc: 0,
+            known: None,
+            known_in: None,
             pending: Vec::new(),
             made: std::collections::HashMap::new(),
             depth: None,
@@ -607,9 +617,43 @@ impl<'a> Tx<'a, '_> {
         self.o_mut().pc = pc;
         if self.runs[pc] > 0 {
             self.o_mut().acc = Acc::Mem;
+            self.o_mut().known = None;
         }
-        if !self.opt_inline_call(pc) && !self.opt_native(pc) {
+        let k = self.o_mut().known.take();
+        self.o_mut().known_in = k;
+        let native = if self.opt_inline_call(pc) {
+            false
+        } else if self.opt_native(pc) {
+            true
+        } else {
             self.generic(pc);
+            false
+        };
+        // What keeps the object known: instructions that never run a
+        // helper that allocates or runs JavaScript.
+        let insn = self.code.insns[pc];
+        let keeps = match insn {
+            Insn::Star(r) | Insn::Mov { dst: r, .. } => k.is_some_and(|(o, ..)| o != r),
+            Insn::Ldar(_)
+            | Insn::LdaInt(_)
+            | Insn::LdaConst(_)
+            | Insn::LdaUndefined
+            | Insn::LdaNull
+            | Insn::LdaTrue
+            | Insn::LdaFalse
+            | Insn::LdaThisArg
+            | Insn::LdaArg(_) => true,
+            Insn::Binary { .. }
+            | Insn::BinaryReg { .. }
+            | Insn::BinaryInt { .. }
+            | Insn::Unary(_)
+            | Insn::GetNamed { .. } => native,
+            _ => false,
+        };
+        if !keeps {
+            self.o_mut().known = None;
+        } else if self.o().known.is_none() {
+            self.o_mut().known = k;
         }
         self.fill_deopts();
     }
@@ -763,6 +807,9 @@ impl<'a> Tx<'a, '_> {
             }
             Insn::GetNamed { obj, ic, .. } if self.plan().named_num[pc] => {
                 self.opt_get_named_num(pc, obj, ic)
+            }
+            Insn::GetNamed { obj, ic, .. } if self.plan().named_obj[pc] => {
+                self.opt_get_named_obj(pc, obj, ic)
             }
             Insn::SetNamed { obj, ic, .. } => self.opt_set_named(pc, obj, ic),
             Insn::SetKeyed { obj, key } => self.opt_set_keyed(pc, obj, key),
@@ -931,13 +978,79 @@ impl<'a> Tx<'a, '_> {
             return false;
         }
         let d = self.deopt_block(pc);
-        let site = self.b.ins().iconst(PTR, site_addr);
-        let ra = self.reg_addr(obj);
-        let va = self.own_data_slot(&o, ra, site, d, None);
+        let Some(va) = self.named_slot(&o, pc, obj, ic, site_addr, d) else {
+            return false;
+        };
         let is_num = self.tag_is(va, L::TAG_NUMBER);
         self.guard(is_num, d);
         let f = self.number(va);
         self.set_acc_num(Num { v: f, int: false });
+        self.opt_goto(pc, pc + 1);
+        true
+    }
+
+    /// The address of the value of the own data property site `ic`
+    /// (monomorphic when compiled) caches in the object in register `obj`,
+    /// or a jump to `d`: the site's shape and slot are immediates, and the
+    /// object's handle and shape are checked only once per run.
+    fn named_slot(
+        &mut self,
+        o: &ObjLayout,
+        pc: usize,
+        obj: u32,
+        ic: u32,
+        site_addr: i64,
+        d: Block,
+    ) -> Option<V> {
+        let _ = (pc, site_addr);
+        let head = self.code.ic_head(ic);
+        let shape = head as u32;
+        let slot = head >> 48;
+        let l = &o.l;
+        let ob = match self.o().known_in {
+            Some((r, ob, s)) if r == obj && s == shape => ob,
+            _ => {
+                let ra = self.reg_addr(obj);
+                let ob = self.value_object(o, ra, d, None);
+                let want = self.iconst32(i64::from(shape as i32));
+                let same = self.has_shape(o, ob, want);
+                let ktag = self.b.ins().uload8(types::I32, mem(), ob, l.kind as i32);
+                let ord = self
+                    .b
+                    .ins()
+                    .icmp_imm_s(IntCC::Equal, ktag, i64::from(kind_tags::ORDINARY));
+                let func = self
+                    .b
+                    .ins()
+                    .icmp_imm_s(IntCC::Equal, ktag, i64::from(kind_tags::FUNCTION));
+                let plain = self.b.ins().bor(ord, func);
+                let ok = self.b.ins().band(same, plain);
+                self.guard(ok, d);
+                ob
+            }
+        };
+        self.o_mut().known = Some((obj, ob, shape));
+        let slot = self.b.ins().iconst(types::I64, slot as i64);
+        Some(self.data_slot_addr(o, ob, slot, d))
+    }
+
+    /// `GetNamed` of an own data property into the accumulator (see
+    /// [`Tx::named_slot`]); a miss deopts.
+    fn opt_get_named_obj(&mut self, pc: usize, obj: u32, ic: u32) -> bool {
+        let (Some(o), Some(site_addr)) = (self.obj, self.code.ic_addr(ic)) else {
+            return false;
+        };
+        if self.plan().unboxed(obj) {
+            return false;
+        }
+        let d = self.deopt_block(pc);
+        let Some(va) = self.named_slot(&o, pc, obj, ic, site_addr, d) else {
+            return false;
+        };
+        // The accumulator is overwritten (its old value released).
+        self.o_mut().acc = Acc::Mem;
+        let acc = self.acc_addr();
+        self.copy(acc, va);
         self.opt_goto(pc, pc + 1);
         true
     }

@@ -1621,3 +1621,21 @@ fn opt_array_push() {
     );
     assert!(st.0 > 0, "nothing optimized: {r}");
 }
+
+#[test]
+fn opt_shape_checks_reused_and_invalidated() {
+    // Reads of the same object in one run share its handle and shape
+    // checks; a getter, a valueOf, a call or a store in between (which may
+    // change the shape or move the object) makes the next read check again.
+    let (r, _) = check_opt(
+        "function P(a, b, c) { this.a = a; this.b = b; this.c = c; } \
+         var q = { get g() { if (this.victim) { delete this.victim.b; this.victim.z = 1; } return 1; }, victim: null }; \
+         var v = { valueOf: function () { if (q.victim) q.victim.c = 'changed'; return 2; } }; \
+         function f(o, n) { var s = 0; for (var i = 0; i < n; i++) { var x = o.a + o.b * 2 + o.c; var y = q.g; var z = o.b; var w = o.a * v; s += x + y + (z === undefined ? 100 : z) + w + o.c; } return s; } \
+         var ps = []; for (var i = 0; i < 10; i++) ps.push(new P(i, i + 1, i + 2)); \
+         var r = []; for (var k = 0; k < 40; k++) r.push(f(ps[k % 10], 5)); \
+         q.victim = ps[3]; r.push(f(ps[3], 2)); q.victim = null; \
+         r.push(f({ c: 1, b: 2, a: 3 }, 2)); r.push(f(ps[4], 3)); r.join()",
+    );
+    assert!(!r.is_empty());
+}

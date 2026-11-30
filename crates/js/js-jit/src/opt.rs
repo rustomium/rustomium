@@ -18,6 +18,9 @@ pub(crate) const MAX_RECOMPILES: u32 = 8;
 /// The weight of an inlined call in [`Plan::useful`] (a generic call
 /// weighs 3).
 const INLINE_WEIGHT: usize = 6;
+/// Functions larger than this are not optimized for their inlined calls
+/// alone (see [`Plan::useful`]).
+const INLINE_CALLER_MAX_INSNS: usize = 120;
 
 /// Abstract type of a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -588,6 +591,9 @@ pub(crate) struct Plan {
     /// `GetNamed` (own data property) whose value is speculated to be a
     /// Number: it goes straight into the following `Star`'s register.
     pub(crate) named_num: Vec<bool>,
+    /// `GetNamed` of a monomorphic own data property (the site's shape as
+    /// an immediate, deopt on a miss) into the accumulator.
+    pub(crate) named_obj: Vec<bool>,
     /// Calls run inline (see `crate::inline`).
     pub(crate) inline: Vec<Option<std::sync::Arc<crate::inline::InlineCall>>>,
 }
@@ -703,8 +709,12 @@ impl Plan {
         let l = in_loop(code);
         let (loop_native, loop_generic) = self.weights(code, Some(&l));
         // Inlined calls pay on their own (the code around them is the
-        // baseline's): one in a loop, or enough of them in straight-line
-        // code.
+        // baseline's) when one runs in a loop. Straight-line code with
+        // inlined calls was measured too (a plan with at least one
+        // inlined call per 36 generic weight): box2d lost 10% to the
+        // compilations of its many straight-line methods. Large functions
+        // need the numeric rules (box2d's 400-instruction functions with
+        // one inlined call in a loop cost more to compile than they gain).
         let inlined = |only: Option<&[bool]>| {
             self.inline
                 .iter()
@@ -716,8 +726,7 @@ impl Plan {
             && 2 * loop_native >= loop_generic
             && 4 * (loop_native + loop_generic) >= native + generic)
             || 2 * native >= 3 * generic.max(4)
-            || inlined(Some(&l)) > 0
-            || 4 * INLINE_WEIGHT * inlined(None) >= generic
+            || (inlined(Some(&l)) > 0 && code.insns.len() <= INLINE_CALLER_MAX_INSNS)
     }
 
     /// The weights of the whole code and of its loop bodies (`OXJS_JIT_STATS`).
@@ -1122,6 +1131,20 @@ pub(crate) fn analyze(
         })
         .collect();
 
+    let named_obj: Vec<bool> = (0..n)
+        .map(|pc| match insns[pc] {
+            Insn::GetNamed { ic, .. } => {
+                !conservative
+                    && !no_named
+                    && inline
+                    && !failed_pc[pc]
+                    && !named_num[pc]
+                    && code.ic_kind(ic) == oxide_js_vm::ic::kind::OWN_DATA
+            }
+            _ => false,
+        })
+        .collect();
+
     // ------------------------------------------------ type inference
     let mut ty = vec![Ty::Bot; nr];
     for (r, t) in ty.iter_mut().enumerate() {
@@ -1335,6 +1358,7 @@ pub(crate) fn analyze(
         strcall,
         str_length,
         named_num,
+        named_obj,
         inline: {
             let mut v = vec![None; n];
             for (pc, c) in inlines {
