@@ -747,16 +747,24 @@ pub(crate) fn layout_atomic(
 
 /// Applies clearance (CSS 2 §9.5.2): moves the flow below relevant floats.
 /// Returns whether clearance was introduced.
-fn apply_clearance(style: &ComputedValues, bfc: &Bfc, flow: &mut Flow) -> bool {
+///
+/// `before` is the flow as it was before the box's top margin was pushed.
+/// When the container's top is still unresolved (its top margin collapses
+/// with its first children's), it is resolved there: margins of a box with
+/// clearance do not collapse with its parent's (CSS 2 §8.3.1), so the
+/// clearance moves the box inside its container, not the container (a
+/// clearfix after floats makes the container contain them).
+fn apply_clearance(style: &ComputedValues, bfc: &Bfc, flow: &mut Flow, before: &Flow) -> bool {
     bfc.floats.note_query(flow.hypothetical_y());
     if let Some(clear_y) = bfc.floats.clearance_y(style.clear)
         && flow.hypothetical_y() < clear_y
     {
+        if flow.resolved_at.is_none() {
+            flow.resolved_at = Some(before.hypothetical_y());
+            flow.leading = before.leading;
+        }
         flow.cursor_y = clear_y;
         flow.strut = Strut::default();
-        if flow.resolved_at.is_none() {
-            flow.resolved_at = Some(clear_y);
-        }
         return true;
     }
     false
@@ -795,9 +803,10 @@ pub(crate) fn layout_in_flow_block(
     let bp_h = border.horizontal() + padding.horizontal();
     let definite = sizing::definite_height_or_ratio(&style, cb.height, bp_v, h.content_width, bp_h);
 
+    let before = *flow;
     flow.push_margin(mt);
-    let cleared =
-        style.clear != rustomium_style::computed::Clear::None && apply_clearance(&style, bfc, flow);
+    let cleared = style.clear != rustomium_style::computed::Clear::None
+        && apply_clearance(&style, bfc, flow, &before);
     let top_separated = border.top + padding.top > 0.0 || cleared;
     // Float queries of the contents (relative to the border box below).
     let outer_queries = bfc.floats.take_queries();
@@ -1047,9 +1056,10 @@ fn layout_in_flow_bfc_root(
     };
     let mt = sizing::lpa(style.margin.top, cb.width).unwrap_or(0.0);
     let mb = sizing::lpa(style.margin.bottom, cb.width).unwrap_or(0.0);
+    let before = *flow;
     flow.push_margin(mt);
     if style.clear != rustomium_style::computed::Clear::None {
-        apply_clearance(&style, bfc, flow);
+        apply_clearance(&style, bfc, flow, &before);
     }
     let mut y = flow.resolve();
     // (Placed beside floats; see `incremental` for why queries are noted.)
