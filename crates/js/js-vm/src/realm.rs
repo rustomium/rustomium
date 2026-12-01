@@ -151,8 +151,9 @@ intrinsics! {
 /// A global lexical binding (`let`/`const`/`class` at script top level).
 #[derive(Debug, Clone)]
 pub struct LexBinding {
-    /// Value (`Value::Empty` while in the TDZ).
-    pub value: Value,
+    /// Value (raw: strings, symbols and BigInts are primitive table entries,
+    /// marked escaped when stored; `RawValue::Empty` while in the TDZ).
+    pub value: crate::value::RawValue,
     /// Immutable (`const`).
     pub is_const: bool,
 }
@@ -251,7 +252,7 @@ impl Realm {
         t.mark(self.global_this.0);
         t.mark(self.global_env.0);
         for b in &self.global_lex_values {
-            trace_value(&b.value, t);
+            crate::heap::trace_raw_cell(&b.value, t);
         }
         for o in self.templates.values() {
             t.mark(o.0);

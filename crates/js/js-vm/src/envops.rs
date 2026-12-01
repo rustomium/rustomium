@@ -94,13 +94,13 @@ impl Vm {
     ) -> JsResult<Value> {
         let realm = self.frames[fi].realm;
         if let Some(b) = self.realms[realm as usize].lex(name) {
-            if matches!(b.value, Value::Empty) {
+            if matches!(b.value, RawValue::Empty) {
                 return Err(self.throw_error(
                     ErrorType::Reference,
                     &format!("Cannot access '{name}' before initialization"),
                 ));
             }
-            return Ok(b.value.clone());
+            return Ok(self.shapes.prims.val(&b.value));
         }
         let g = self.global_obj(realm);
         let key = PropertyKey::from_str_value(name.clone());
@@ -130,8 +130,8 @@ impl Vm {
         strict: bool,
     ) -> JsResult<()> {
         let realm = self.frames[fi].realm;
-        if let Some(b) = self.realms[realm as usize].lex_mut(name) {
-            if matches!(b.value, Value::Empty) {
+        if let Some(b) = self.realms[realm as usize].lex(name) {
+            if matches!(b.value, RawValue::Empty) {
                 return Err(self.throw_error(
                     ErrorType::Reference,
                     &format!("Cannot access '{name}' before initialization"),
@@ -140,7 +140,10 @@ impl Vm {
             if b.is_const {
                 return Err(self.type_error(&format!("Assignment to constant variable '{name}'")));
             }
-            b.value = v;
+            let r = self.shapes.prims.raw_heap(&v);
+            if let Some(b) = self.realms[realm as usize].lex_mut(name) {
+                b.value = r;
+            }
             return Ok(());
         }
         let g = self.global_obj(realm);
@@ -285,7 +288,7 @@ impl Vm {
             self.realms[realm as usize].lex_insert(
                 name.clone(),
                 LexBinding {
-                    value: Value::Empty,
+                    value: RawValue::Empty,
                     is_const: *is_const,
                 },
             );
@@ -601,9 +604,11 @@ impl Vm {
                 Ok((v, Value::Object(o)))
             }
             DynRef::GlobalLex(r) => {
-                let b = self.realms[r as usize].lex(name).cloned();
+                let b = self.realms[r as usize].lex(name).map(|b| b.value);
                 match b {
-                    Some(b) if !matches!(b.value, Value::Empty) => Ok((b.value, Value::Undefined)),
+                    Some(v) if !matches!(v, RawValue::Empty) => {
+                        Ok((self.shapes.prims.val(&v), Value::Undefined))
+                    }
                     _ => Err(self.throw_error(
                         ErrorType::Reference,
                         &format!("Cannot access '{name}' before initialization"),

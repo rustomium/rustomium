@@ -69,13 +69,13 @@ impl Tx<'_, '_> {
         let site = self.b.ins().iconst(PTR, site_addr);
         let va = self.global_slot(&o, &icl, site, k, store, miss);
         let acc = self.acc_addr();
-        // Lexical bindings are owned storage (`Value`s), properties of the
-        // global object raw storage.
-        match (store, k == kind::GLOBAL_LEX) {
-            (true, true) => self.copy_out(va, acc),
-            (false, true) => self.copy_in(acc, va),
-            (true, false) => self.copy_raw_out(va, acc),
-            (false, false) => self.copy(acc, va),
+        // Lexical bindings and properties of the global object are raw
+        // storage (lexical bindings live in the realm, which every
+        // collection traces: no write barrier).
+        if store {
+            self.copy_raw_out(va, acc);
+        } else {
+            self.copy(acc, va);
         }
         self.next(pc);
         self.b.switch_to_block(miss);

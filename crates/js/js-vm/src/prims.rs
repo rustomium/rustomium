@@ -297,6 +297,11 @@ impl Prims {
             || self.added_bytes > DUE_BYTES
     }
 
+    /// Offset of the escaped bitset (for the JIT layout).
+    pub(crate) fn escaped_offset() -> usize {
+        std::mem::offset_of!(Prims, escaped)
+    }
+
     /// Records that the value of entry `p` was stored into heap storage
     /// (it is no longer referenced only from frames). The cell must have
     /// gone through the write barrier for a prim store: old cells are
@@ -312,6 +317,14 @@ impl Prims {
             if let Some(Entry::Str(s)) = self.entries.get(p.0 as usize) {
                 self.escaped_bytes += s.heap_bytes();
             }
+        }
+    }
+
+    /// [`Prims::escape`] for the entry `r` refers to, if any.
+    #[inline]
+    pub(crate) fn escape_raw(&mut self, r: &RawValue) {
+        if let Some(p) = r.prim() {
+            self.escape(p);
         }
     }
 

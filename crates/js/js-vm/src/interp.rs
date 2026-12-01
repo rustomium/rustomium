@@ -1141,7 +1141,8 @@ impl Vm {
             }
             Insn::InitGlobalLex { name } => {
                 let n = self.const_str(fi, name);
-                let v = self.acc_val();
+                let v = self.acc;
+                self.shapes.prims.escape_raw(&v);
                 let r = self.frames[fi].realm as usize;
                 if let Some(b) = self.realms[r].lex_mut(&n) {
                     b.value = v;

@@ -54,6 +54,11 @@ pub enum RawSlot {
 }
 
 impl Shapes {
+    /// Offset of the primitive table (for the JIT layout).
+    pub(crate) fn prims_offset() -> usize {
+        std::mem::offset_of!(Shapes, prims)
+    }
+
     /// The storage form of `s` (a string, symbol or BigInt is entered in
     /// the primitive table and marked escaped: the caller stores it into a
     /// cell that passed the write barrier for it).

@@ -447,11 +447,7 @@ impl Tx<'_, '_> {
                 let site = self.b.ins().iconst(PTR, site);
                 let va = self.global_slot(o, &icl, site, k, false, bail);
                 let acc = self.acc_addr();
-                if k == kind::GLOBAL_LEX {
-                    self.copy_in(acc, va);
-                } else {
-                    self.copy(acc, va);
-                }
+                self.copy(acc, va);
                 self.b.ins().jump(next, &[]);
             }
             Insn::Binary { op, lhs } => {

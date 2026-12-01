@@ -179,6 +179,10 @@ pub struct JitLayout {
     pub slot_value: usize,
     pub elements: usize,
     pub dense: usize,
+    /// The primitive table's escaped bitset (`Vec<u64>`, a bit per entry)
+    /// within the VM: compiled code skips the escape helper for entries
+    /// whose bit is set.
+    pub escaped: usize,
 }
 
 /// Where compiled code finds the frame stack, for calls between compiled
@@ -405,6 +409,9 @@ impl Vm {
             slot_value,
             elements: props + elements,
             dense,
+            escaped: std::mem::offset_of!(Vm, shapes)
+                + crate::shape::Shapes::prims_offset()
+                + crate::prims::Prims::escaped_offset(),
         })
     }
 

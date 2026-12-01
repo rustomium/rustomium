@@ -825,8 +825,8 @@ impl Vm {
         let i = ic.0[2].get() as usize;
         match k {
             kind::GLOBAL_LEX => match &r.global_lex_values.get(i)?.value {
-                Value::Empty => None,
-                v => Some(v.clone()),
+                crate::value::RawValue::Empty => None,
+                v => Some(self.shapes.prims.val(v)),
             },
             kind::GLOBAL_DICT => {
                 if ic.0[4].get() != r.global_lex_values.len() as u64 {
@@ -869,13 +869,14 @@ impl Vm {
         let lex_len = self.realms[realm as usize].global_lex_values.len() as u64;
         match k {
             kind::GLOBAL_LEX => {
-                let Some(b) = self.realms[realm as usize].global_lex_values.get_mut(i) else {
+                let Some(b) = self.realms[realm as usize].global_lex_values.get(i) else {
                     return false;
                 };
-                if b.is_const || matches!(b.value, Value::Empty) {
+                if b.is_const || matches!(b.value, crate::value::RawValue::Empty) {
                     return false;
                 }
-                b.value = v.clone();
+                let r = self.shapes.prims.raw_heap(v);
+                self.realms[realm as usize].global_lex_values[i].value = r;
                 true
             }
             kind::GLOBAL_DICT => {

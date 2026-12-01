@@ -813,51 +813,6 @@ impl Tx<'_, '_> {
         self.copy(dst, src);
     }
 
-    /// Copies the owned value at `src` (an object slot, element,
-    /// environment slot or constant) to the raw storage at `dst`: strings,
-    /// symbols and BigInts are entered in the VM's primitive table by a
-    /// helper, the other kinds have the same bits in both forms.
-    fn copy_in(&mut self, dst: V, src: V) {
-        let t = self.tag(src);
-        let rc = self.is_rc(t);
-        let slow = self.cold_block();
-        let fast = self.b.create_block();
-        let cont = self.b.create_block();
-        self.b.ins().brif(rc, slow, &[], fast, &[]);
-        self.b.switch_to_block(fast);
-        self.copy(dst, src);
-        self.b.ins().jump(cont, &[]);
-        self.b.switch_to_block(slow);
-        let (sig, addr) = (self.sig_assign, self.helpers.enter);
-        let ctx = self.ctx();
-        self.call(sig, addr, &[ctx, dst, src]);
-        self.b.ins().jump(cont, &[]);
-        self.b.switch_to_block(cont);
-    }
-
-    /// Copies the raw value at `src` into the owned storage at `dst`
-    /// (releasing what it held).
-    fn copy_out(&mut self, dst: V, src: V) {
-        let ts = self.tag(src);
-        let td = self.tag(dst);
-        let a = self.is_rc(ts);
-        let c = self.is_rc(td);
-        let slow_needed = self.b.ins().bor(a, c);
-        let slow = self.cold_block();
-        let fast = self.b.create_block();
-        let cont = self.b.create_block();
-        self.b.ins().brif(slow_needed, slow, &[], fast, &[]);
-        self.b.switch_to_block(fast);
-        self.copy(dst, src);
-        self.b.ins().jump(cont, &[]);
-        self.b.switch_to_block(slow);
-        let (sig, addr) = (self.sig_assign, self.helpers.assign);
-        let ctx = self.ctx();
-        self.call(sig, addr, &[ctx, dst, src]);
-        self.b.ins().jump(cont, &[]);
-        self.b.switch_to_block(cont);
-    }
-
     /// Copies the raw value at `src` into raw heap storage at `dst` (an
     /// environment slot) whose cell passed the write barrier for it (see
     /// [`Tx::prim_barrier`]): strings, symbols and BigInts are marked
@@ -868,7 +823,31 @@ impl Tx<'_, '_> {
         let slow = self.cold_block();
         let fast = self.b.create_block();
         let cont = self.b.create_block();
-        self.b.ins().brif(rc, slow, &[], fast, &[]);
+        if let Some(o) = self.obj {
+            // An entry already marked escaped needs no helper.
+            let check = self.b.create_block();
+            self.b.ins().brif(rc, check, &[], fast, &[]);
+            self.b.switch_to_block(check);
+            let idx = self.b.ins().uload32(mem(), src, L::PRIM_OFFSET);
+            let w = self.b.ins().ushr_imm_s(idx, 6);
+            let vm = self.vm_addr();
+            let off = i32::try_from(o.l.escaped).expect("small offset");
+            let len = self.b.ins().load(types::I64, mem(), vm, off + o.vec_len);
+            let inb = self.b.ins().icmp(IntCC::UnsignedLessThan, w, len);
+            let word_blk = self.b.create_block();
+            self.b.ins().brif(inb, word_blk, &[], slow, &[]);
+            self.b.switch_to_block(word_blk);
+            let ptr = self.b.ins().load(PTR, mem(), vm, off + o.vec_ptr);
+            let wo = self.b.ins().ishl_imm_s(w, 3);
+            let wa = self.b.ins().iadd(ptr, wo);
+            let word = self.b.ins().load(types::I64, mem(), wa, 0);
+            let bit = self.b.ins().band_imm_s(idx, 63);
+            let sh = self.b.ins().ushr(word, bit);
+            let set = self.b.ins().band_imm_s(sh, 1);
+            self.b.ins().brif(set, fast, &[], slow, &[]);
+        } else {
+            self.b.ins().brif(rc, slow, &[], fast, &[]);
+        }
         self.b.switch_to_block(fast);
         self.copy(dst, src);
         self.b.ins().jump(cont, &[]);

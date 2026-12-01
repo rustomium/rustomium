@@ -17,14 +17,11 @@
 //!   may resize the stack) refreshes them before returning, and compiled
 //!   code reloads them from the context after every helper call.
 //! * Compiled code only stores valid [`RawValue`] bit patterns into the
-//!   VM's raw storage (registers, arguments, the accumulator, `this`,
-//!   environment slots, property slots and elements; see
-//!   [`oxide_js_vm::value::layout`]), which owns nothing, and valid
-//!   [`Value`] bit patterns into owned storage (global lexical bindings),
-//!   where it never overwrites a reference-counted value
-//!   bytewise: it calls [`h_assign`] for those. Strings,
-//!   symbols and BigInts move between the two through [`h_enter`] /
-//!   [`h_assign`] (the VM's primitive table). A string, symbol or BigInt
+//!   VM's storage, all of which is raw (registers, arguments, the
+//!   accumulator, `this`, environment slots, property slots, elements and
+//!   global lexical bindings; see [`oxide_js_vm::value::layout`]) and owns
+//!   nothing: strings, symbols and BigInts are entries of the VM's
+//!   primitive table, which compiled code copies bitwise. A string, symbol or BigInt
 //!   stored into raw heap storage is marked escaped ([`h_escape`],
 //!   `write_barrier`) after the cell passed the write barrier for it (old
 //!   cells are remembered).
@@ -106,13 +103,9 @@ pub(crate) struct Helpers {
     pub(crate) safepoint: i64,
     /// [`h_truthy`]: `(ctx) -> 0 / 1`.
     pub(crate) truthy: i64,
-    /// [`h_enter`]: `(ctx, raw dst ptr, owned src ptr)`.
-    pub(crate) enter: i64,
     /// [`h_finish`]: `(ctx, call site, depth, exit code) -> next pc or
     /// exit code`.
     pub(crate) finish: i64,
-    /// [`h_assign`]: `(ctx, owned dst ptr, raw src ptr)`.
-    pub(crate) assign: i64,
     /// [`h_escape`]: `(ctx, raw heap dst ptr, raw src ptr)`.
     pub(crate) escape: i64,
     /// [`h_strict_eq`]: `(ctx, ptr, ptr) -> 0 / 1`.
@@ -177,9 +170,7 @@ impl Helpers {
             call: h_call as *const () as i64,
             safepoint: h_safepoint as *const () as i64,
             truthy: h_truthy as *const () as i64,
-            enter: h_enter as *const () as i64,
             finish: h_finish as *const () as i64,
-            assign: h_assign as *const () as i64,
             escape: h_escape as *const () as i64,
             strict_eq: h_strict_eq as *const () as i64,
             get_named_fast: h_get_named_fast as *const () as i64,
@@ -631,18 +622,6 @@ unsafe fn set_raw(ctx: *mut Ctx, p: *mut RawValue, v: &Value) {
     }
 }
 
-/// `*dst = raw(*src)`: copies an owned value (object slot, element,
-/// constant) into raw storage, entering a string, symbol or BigInt in the
-/// VM's primitive table.
-extern "C" fn h_enter(ctx: *mut Ctx, dst: *mut RawValue, src: *const Value) {
-    // SAFETY: compiled code passes its context block, a raw storage
-    // location and a valid owned value (alive during the call).
-    unsafe {
-        let v = (*src).clone();
-        set_raw(ctx, dst, &v);
-    }
-}
-
 /// Executes instruction `pc` in the VM ([`Vm::jit_exec`]).
 extern "C" fn h_exec(ctx: *mut Ctx, pc: u32) -> i64 {
     // SAFETY: only called by compiled code, with its context block.
@@ -812,18 +791,6 @@ extern "C" fn h_strict_eq(ctx: *mut Ctx, a: *const RawValue, b: *const RawValue)
     // raw values in the value stack or the accumulator; they are only read.
     let (a, b) = unsafe { (raw_val(ctx, a), raw_val(ctx, b)) };
     u32::from(oxide_js_vm::conv::strict_equals(&a, &b))
-}
-
-/// `*dst = val(*src)`: copies a raw value into owned storage (an object
-/// slot, element or environment slot), dropping what it held.
-extern "C" fn h_assign(ctx: *mut Ctx, dst: *mut Value, src: *const RawValue) {
-    // SAFETY: compiled code passes its context block, a valid owned value
-    // at `dst` (nothing else references it during the call) and a valid
-    // raw value at `src`.
-    unsafe {
-        let v = raw_val(ctx, src);
-        *dst = v;
-    }
 }
 
 /// `*dst = *src` for a string, symbol or BigInt stored into raw heap
