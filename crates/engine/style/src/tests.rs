@@ -3580,3 +3580,64 @@ fn blockification_through_display_contents_follows_the_parent() {
         dom.set_attribute(f, "class", "");
     });
 }
+
+#[test]
+fn differing_values_agree_with_values_equal() {
+    use crate::interpolate::{differing_values, is_animatable, values_equal};
+    use crate::properties::LonghandId;
+    // Styles that differ in a few, in many and in no properties, in
+    // fields of the shared groups (backgrounds, SVG, grid, transforms),
+    // in fonts and in values that depend on `currentColor`.
+    let html = "<style>
+        #a { color: red; width: 10px; margin: 1px 2px; background: url(a.png) no-repeat 1px 2px / 3px; }
+        #b { color: red; width: 10px; margin: 1px 2px; background: url(a.png) no-repeat 1px 2px / 3px; }
+        #c { color: blue; width: 12px; margin: 1px 2px 3px; opacity: .5; transform: rotate(3deg); }
+        #d { font: italic bold 20px/2 serif; letter-spacing: 2px; outline: 2px solid; fill: red; stroke-width: 3px;
+             grid-template-columns: 1fr 2fr; box-shadow: 1px 1px red; border-radius: 3px; z-index: 4; }
+        #e { background: linear-gradient(red, blue); mask-image: url(m.png); filter: blur(2px); translate: 3px;
+             scale: 2; rotate: 10deg; transform-origin: left top; outline-color: green; visibility: hidden; }
+        #f { direction: rtl; margin-inline-start: 7px; padding-block: 3px; border: 2px dashed green; top: 4px;
+             position: relative; text-shadow: 1px 1px blue; flex-grow: 2; order: 3; gap: 4px; }
+    </style><div id=a></div><div id=b></div><div id=c></div><div id=d></div><div id=e></div><div id=f></div>";
+    let (dom, d) = doc(html);
+    let styles = Stylist::new().resolve(&dom, d, &DEVICE);
+    let values: Vec<Arc<ComputedValues>> = ["a", "b", "c", "d", "e", "f"]
+        .iter()
+        .map(|id| {
+            styles
+                .element_styles(by_id(&dom, d, id))
+                .expect("styled")
+                .primary
+                .clone()
+        })
+        .collect();
+    let all: Vec<LonghandId> = LonghandId::ALL
+        .iter()
+        .copied()
+        .filter(|l| !l.is_logical() && is_animatable(*l))
+        .collect();
+    assert!(all.len() > 100);
+    let few = [LonghandId::Width, LonghandId::Color, LonghandId::Opacity];
+    let mut differences = 0;
+    for a in &values {
+        for b in &values {
+            for ids in [&all[..], &few[..], &all[..1], &[][..]] {
+                let expected: Vec<LonghandId> = ids
+                    .iter()
+                    .copied()
+                    .filter(|&id| !values_equal(id, a, b))
+                    .collect();
+                let mut got = differing_values(ids, a, b);
+                // (Any order: callers ask whether a property is in it.)
+                got.sort();
+                let mut expected_sorted = expected.clone();
+                expected_sorted.sort();
+                assert_eq!(got, expected_sorted);
+                differences += expected.len();
+            }
+        }
+    }
+    assert!(differences > 100, "the styles differ: {differences}");
+    // Equal styles in different allocations: nothing differs.
+    assert!(differing_values(&all, &values[0], &values[1]).is_empty());
+}

@@ -807,6 +807,20 @@ impl Timeline {
                 }
                 v
             };
+            // The candidates that may start a transition, with whether
+            // their value changed (asked together: see
+            // `interpolate::differing_values`).
+            let startable: Vec<LonghandId> = candidates
+                .iter()
+                .copied()
+                .filter(|&prop| {
+                    !entry.transitions.iter().any(|t| t.prop == prop)
+                        && anims
+                            .transition_for(prop)
+                            .is_some_and(|(duration, delay, ..)| duration + delay > 0.0)
+                })
+                .collect();
+            let changed = interpolate::differing_values(&startable, &prev, base);
             for prop in candidates {
                 let running = entry.transitions.iter().position(|t| t.prop == prop);
                 let params = anims.transition_for(prop);
@@ -880,7 +894,7 @@ impl Timeline {
                 let Some((duration, delay, easing, discrete)) = params else {
                     continue;
                 };
-                if duration + delay <= 0.0 || interpolate::values_equal(prop, &prev, base) {
+                if duration + delay <= 0.0 || !changed.contains(&prop) {
                     continue;
                 }
                 if !discrete && !interpolate::interpolates_smoothly(prop, &prev, base) {

@@ -724,6 +724,89 @@ pub fn values_equal(id: LonghandId, a: &ComputedValues, b: &ComputedValues) -> b
     }
 }
 
+/// The properties of `ids` whose computed value differs between `a` and
+/// `b`: those [`values_equal`] answers `false` for, without a copy and a
+/// comparison of the whole style per property. An element with
+/// `transition: all` asks about every animatable property each time its
+/// style changes, and most often a few differ: the properties are tested
+/// together (copied from `b` onto one copy of `a`), and a group that
+/// differs is halved until single properties are left.
+pub fn differing_values(
+    ids: &[LonghandId],
+    a: &ComputedValues,
+    b: &ComputedValues,
+) -> Vec<LonghandId> {
+    let mut out = Vec::new();
+    let groups_shared = Arc::ptr_eq(&a.backgrounds, &b.backgrounds)
+        && Arc::ptr_eq(&a.svg, &b.svg)
+        && Arc::ptr_eq(&a.grid, &b.grid)
+        && Arc::ptr_eq(&a.transforms, &b.transforms);
+    let mut generic: Vec<LonghandId> = Vec::with_capacity(ids.len());
+    for &id in ids {
+        let physical_id = physical(id, a);
+        if physical_id != id || compared_directly(physical_id) {
+            if !values_equal(id, a, b) {
+                out.push(id);
+            }
+        } else if !(groups_shared && is_grouped(id)) {
+            generic.push(id);
+        }
+    }
+    if !generic.is_empty() {
+        let mut probe = a.clone();
+        differing_generic(&generic, a, b, &mut probe, &mut out);
+    }
+    out
+}
+
+/// The properties [`values_equal`] compares field by field.
+fn compared_directly(id: LonghandId) -> bool {
+    matches!(
+        id,
+        L::FontSize
+            | L::FontWeight
+            | L::FontStretch
+            | L::FontStyle
+            | L::FontFamily
+            | L::Transform
+            | L::Translate
+            | L::Rotate
+            | L::Scale
+            | L::TransformOrigin
+            | L::BoxShadow
+            | L::OutlineColor
+    )
+}
+
+/// Pushes the properties of `ids` (physical, compared by copying) that
+/// differ between `a` and `b`. `probe` equals `a` on entry and on return.
+fn differing_generic(
+    ids: &[LonghandId],
+    a: &ComputedValues,
+    b: &ComputedValues,
+    probe: &mut ComputedValues,
+    out: &mut Vec<LonghandId>,
+) {
+    for &id in ids {
+        copy_value(id, b, probe);
+    }
+    // Equal with all of them copied: each one alone leaves `a` equal too.
+    if *probe == *a {
+        return;
+    }
+    *probe = a.clone();
+    match ids {
+        [] => {}
+        // (Exactly the test of `values_equal`.)
+        [id] => out.push(*id),
+        _ => {
+            let (left, right) = ids.split_at(ids.len() / 2);
+            differing_generic(left, a, b, probe, out);
+            differing_generic(right, a, b, probe, out);
+        }
+    }
+}
+
 /// Whether the property lives in one of the shared groups.
 fn is_grouped(id: LonghandId) -> bool {
     matches!(
