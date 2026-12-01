@@ -13,7 +13,10 @@
 //! out of the pause times.
 //!
 //! The report is one line of JSON ([`Vm::gc_counters_json`]), printed as
-//! `oxjs-gc-counters {json}` when the VM is dropped.
+//! `oxjs-gc-counters {json}` when the VM is dropped. A VM that is never
+//! dropped (the agents of a browser whose process exits) writes it after
+//! every `OXJS_GC_STATS_EVERY`-th collection instead: each line holds
+//! everything so far, so the last line of a VM (`vm`, `pid`) counts.
 //!
 //! Limits: survival is only counted on a generational heap (every cell is
 //! decided exactly once at its first collection there); a cell's kind is
@@ -515,11 +518,22 @@ pub(crate) struct GcCounters {
     pub(crate) next_trigger: Trigger,
     /// Time the running collection spent in [`GcCounters::decide`].
     pub(crate) census_ns: u64,
+    /// Which of the process's VMs with counters this is (for reports).
+    id: u32,
+    /// Collections between reports (`OXJS_GC_STATS_EVERY`; 0: only when
+    /// the VM is dropped).
+    pub(crate) every: usize,
 }
 
 impl GcCounters {
     pub(crate) fn boxed() -> Box<GcCounters> {
+        static NEXT_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
         Box::new(GcCounters {
+            id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            every: std::env::var("OXJS_GC_STATS_EVERY")
+                .ok()
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(0),
             cells: Vec::new(),
             site_index: HashMap::new(),
             acc: Acc {
@@ -693,7 +707,9 @@ impl GcCounters {
         let mut out = String::with_capacity(8192);
         let _ = write!(
             out,
-            "{{\"cell_bytes\":{},\"generational\":{},\"live_cells\":{},\"table_slots\":{}",
+            "{{\"vm\":{},\"pid\":{},\"cell_bytes\":{},\"generational\":{},\"live_cells\":{},\"table_slots\":{}",
+            self.id,
+            std::process::id(),
             heap.raw_layout().map_or(0, |l| l.stride),
             heap.generational(),
             stats.live,

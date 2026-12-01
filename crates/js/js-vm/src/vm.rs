@@ -934,6 +934,13 @@ impl Vm {
         }
         self.gc_hooks = hooks;
         self.gc_count += 1;
+        if let Some(c) = &self.gc_counters
+            && c.every != 0
+            && self.gc_count.is_multiple_of(c.every)
+            && let Some(json) = self.gc_counters_json()
+        {
+            gc_stats_emit(&format!("oxjs-gc-counters {json}"));
+        }
     }
 
     /// Marks from every root and sweeps (`kind`), or with `None` runs a
@@ -1961,9 +1968,10 @@ impl PauseStats {
 /// dropped, as one line `oxjs-gc-stats {json}`. `OXJS_GC_STATS=2` also
 /// switches the allocation and collection counters on
 /// ([`Vm::set_gc_counters`]) and prints them as a second line,
-/// `oxjs-gc-counters {json}`. With `OXJS_GC_STATS_FILE=<path>` both lines
-/// are appended to that file instead (for processes whose stderr is not
-/// at hand).
+/// `oxjs-gc-counters {json}`; with `OXJS_GC_STATS_EVERY=<n>` that line is
+/// also written after every `n`-th collection (for VMs that are never
+/// dropped). With `OXJS_GC_STATS_FILE=<path>` the lines are appended to
+/// that file instead (for processes whose stderr is not at hand).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GcPauseStats {
     /// Minor (young-generation) collections.

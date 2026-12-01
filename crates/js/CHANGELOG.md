@@ -31,7 +31,8 @@ First public pre-release.
   live in a compact layout, array lengths, environment sizes, what triggered each collection with
   its pause, and the traffic of the primitive table and of the buffer pools. Printed as one line
   `oxjs-gc-counters {json}` when the VM is dropped (`OXJS_GC_STATS_FILE=<path>` appends the lines
-  to a file instead). Off, a VM pays one test per allocated cell; `OXJS_GC_STATS=1` prints the
+  to a file instead; `OXJS_GC_STATS_EVERY=<n>` also writes the line after every `n`-th collection,
+  for the agents of a browser, which are not dropped when the process exits). Off, a VM pays one test per allocated cell; `OXJS_GC_STATS=1` prints the
   pause times as before.
 
 ### Web compatibility
