@@ -95,3 +95,152 @@ fn html_element_autocorrect_spellcheck_draggable_translate() {
         ]
     );
 }
+
+#[test]
+fn numeric_reflection_limits() {
+    // HTML §2.6.1: unsigned long limited to only positive numbers with
+    // fallback (textarea rows/cols, which www.amd.com's chat box sets),
+    // long limited to only non-negative numbers (maxLength), clamped
+    // ranges (colSpan/rowSpan) and doubles limited to only positive
+    // numbers (progress max).
+    let out = run(
+        "<!doctype html><textarea id=t></textarea><input id=i>\
+         <table><tr><td id=c></td></tr></table><progress id=p></progress>",
+        r#"
+        const $ = (id) => document.getElementById(id);
+        const t = $('t');
+        console.log(t.rows, t.cols);
+        t.rows = 5; t.cols = 40;
+        console.log(t.getAttribute('rows'), t.getAttribute('cols'), t.rows, t.cols);
+        t.rows = 0; t.cols = 4294967295;
+        console.log(t.getAttribute('rows'), t.getAttribute('cols'));
+        t.setAttribute('rows', '0'); t.setAttribute('cols', '-3');
+        console.log(t.rows, t.cols);
+        t.setAttribute('rows', ' 7px');
+        console.log(t.rows);
+        const i = $('i');
+        console.log(i.maxLength, t.minLength);
+        try { i.maxLength = -1; } catch (e) { console.log(e.name); }
+        i.maxLength = 5; t.minLength = 2;
+        console.log(i.getAttribute('maxlength'), t.getAttribute('minlength'));
+        const c = $('c');
+        console.log(c.colSpan, c.rowSpan);
+        c.setAttribute('colspan', '0'); c.setAttribute('rowspan', '70000');
+        console.log(c.colSpan, c.rowSpan);
+        c.setAttribute('colspan', '2000'); c.setAttribute('rowspan', '0');
+        console.log(c.colSpan, c.rowSpan);
+        const p = $('p');
+        p.max = -1; p.max = 0;
+        console.log(p.max, p.hasAttribute('max'));
+        p.max = 2.5; console.log(p.max, p.getAttribute('max'));
+        "#,
+    );
+    assert_eq!(
+        out,
+        [
+            "2 20",
+            "5 40 5 40",
+            "2 20",
+            "2 20",
+            "7",
+            "-1 -1",
+            "IndexSizeError",
+            "5 2",
+            "1 1",
+            "1 65534",
+            "1000 0",
+            "1 false",
+            "2.5 2.5",
+        ]
+    );
+}
+
+#[test]
+fn enumerated_reflection_limited_to_known_values() {
+    // `loading` (img, iframe; www.amd.com sets it on its iframes),
+    // `decoding`, `fetchPriority`, `referrerPolicy`, `scope`,
+    // `shadowRootSlotAssignment`, `colorSpace`, and the other attributes
+    // that used to answer with a default value and a warning.
+    let out = run(
+        "<!doctype html><img id=img><iframe id=f></iframe><a id=a href=x>link <b>text</b></a>\
+         <table><tr><th id=th></th></tr></table><template id=tp></template><input id=in>\
+         <marquee id=m></marquee><base id=base href='HTTP://h.test/p/../q'>\
+         <datalist id=dl><option>1</option><div><option>2</option></div></datalist>\
+         <map id=map><area><p><area></p></map>\
+         <form id=form><fieldset><legend id=lg></legend></fieldset></form><legend id=lg2></legend>",
+        r#"
+        const $ = (id) => document.getElementById(id);
+        const img = $('img'), f = $('f');
+        console.log(img.loading, f.loading, img.decoding, img.fetchPriority, JSON.stringify(img.referrerPolicy));
+        img.loading = 'LAZY'; f.loading = 'lazy';
+        console.log(img.getAttribute('loading'), img.loading, f.loading);
+        img.loading = 'bogus'; img.decoding = 'ASYNC'; img.fetchPriority = 'High';
+        console.log(img.loading, img.decoding, img.fetchPriority);
+        f.referrerPolicy = 'No-Referrer'; $('a').referrerPolicy = 'nope';
+        console.log(f.referrerPolicy, f.getAttribute('referrerpolicy'), JSON.stringify($('a').referrerPolicy));
+        const th = $('th');
+        console.log(JSON.stringify(th.scope)); th.scope = 'ROW'; console.log(th.scope);
+        console.log($('tp').shadowRootSlotAssignment, $('in').colorSpace);
+        $('in').colorSpace = 'Display-P3'; console.log($('in').colorSpace);
+        const m = $('m');
+        console.log(m.loop); m.loop = 0; console.log(m.hasAttribute('loop')); m.loop = 3; console.log(m.loop);
+        console.log($('a').text); $('a').text = 'plain'; console.log($('a').innerHTML);
+        console.log($('base').href);
+        const dl = $('dl');
+        console.log(dl.options.length, dl.options === dl.options, $('map').areas.length);
+        console.log($('lg').form === $('form'), $('lg2').form);
+        "#,
+    );
+    assert_eq!(
+        out,
+        [
+            "eager eager auto auto \"\"",
+            "LAZY lazy lazy",
+            "eager async high",
+            "no-referrer No-Referrer \"\"",
+            "\"\"",
+            "row",
+            "named limited-srgb",
+            "display-p3",
+            "-1",
+            "false",
+            "3",
+            "link text",
+            "plain",
+            "http://h.test/q",
+            "2 true 2",
+            "true null",
+        ]
+    );
+}
+
+#[test]
+fn autocomplete_exposes_valid_autofill_values() {
+    let out = run(
+        "<!doctype html><input id=a><input id=b autocomplete=ON><input id=c autocomplete=' Shipping  Email '>\
+         <select id=d autocomplete=bogus></select><textarea id=e autocomplete='section-x billing work tel webauthn'></textarea>\
+         <form id=f></form>",
+        r#"
+        const $ = (id) => document.getElementById(id);
+        console.log(JSON.stringify(['a', 'b', 'c', 'd', 'e'].map((id) => $(id).autocomplete)));
+        $('a').autocomplete = 'username';
+        console.log($('a').getAttribute('autocomplete'), $('a').autocomplete);
+        $('f').autocomplete = 'off';
+        console.log($('f').getAttribute('autocomplete'), $('f').autocomplete);
+        $('f').setAttribute('autocapitalize', 'off'); $('f').append($('a'));
+        console.log(JSON.stringify([$('a').autocapitalize, $('b').autocapitalize, $('f').autocapitalize]));
+        document.body.setAttribute('writingsuggestions', 'false');
+        console.log($('b').writingSuggestions, document.documentElement.writingSuggestions);
+        "#,
+    );
+    assert_eq!(
+        out,
+        [
+            r#"["","on","shipping email","","section-x billing work tel webauthn"]"#,
+            "username username",
+            "off off",
+            r#"["none","","none"]"#,
+            "false true",
+        ]
+    );
+}

@@ -269,6 +269,57 @@ impl HTMLElementMethods for Imp {
     fn set_translate(vm: &mut Vm, this: NodeId, value: bool) -> JsResult<()> {
         rt::reflect::set_string(vm, this, "translate", if value { "yes" } else { "no" })
     }
+    // https://html.spec.whatwg.org/multipage/interaction.html#dom-autocapitalize
+    fn autocapitalize(vm: &mut Vm, this: NodeId) -> JsResult<String> {
+        Ok(with_dom(vm, |d| autocapitalization_hint(d, this)).to_owned())
+    }
+    // https://html.spec.whatwg.org/multipage/interaction.html#dom-writingsuggestions
+    fn writing_suggestions(vm: &mut Vm, this: NodeId) -> JsResult<String> {
+        let on = with_dom(vm, |d| {
+            inherited_keyword(
+                d,
+                this,
+                "writingsuggestions",
+                &[("true", true), ("", true), ("false", false)],
+            )
+            .unwrap_or(true)
+        });
+        Ok(if on { "true" } else { "false" }.to_owned())
+    }
+    fn set_writing_suggestions(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
+        rt::reflect::set_string(vm, this, "writingsuggestions", &value)
+    }
+}
+
+/// The own autocapitalization hint of `el` as the `autocapitalize` IDL
+/// attribute exposes it ("" for the default state): the `autocapitalize`
+/// attribute's state, else that of the form owner of an
+/// autocapitalize-and-autocorrect inheriting element.
+fn autocapitalization_hint(dom: &Dom, el: NodeId) -> &'static str {
+    let state = |e: NodeId| match dom
+        .get_attribute(e, "autocapitalize")
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("off" | "none") => "none",
+        Some("on" | "sentences") => "sentences",
+        Some("words") => "words",
+        Some("characters") => "characters",
+        _ => "",
+    };
+    let own = state(el);
+    if !own.is_empty() {
+        return own;
+    }
+    let inheriting = [
+        "button", "fieldset", "input", "output", "select", "textarea",
+    ]
+    .iter()
+    .any(|n| dom.is_html_element(el, n));
+    if !inheriting {
+        return "";
+    }
+    rustomium_forms::owner::form_owner(dom, el).map_or("", state)
 }
 
 /// The state of enumerated attribute `name` (ASCII case-insensitive
@@ -336,6 +387,194 @@ impl g::HTMLIFrameElementMethods for Imp {
     fn set_srcdoc(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
         rt::reflect::set_string(vm, this, "srcdoc", &value)
     }
+    fn referrer_policy(vm: &mut Vm, this: NodeId) -> JsResult<String> {
+        Ok(rt::reflect::get_referrer_policy(vm, this))
+    }
+    fn set_referrer_policy(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
+        rt::reflect::set_string(vm, this, "referrerpolicy", &value)
+    }
+    fn loading(vm: &mut Vm, this: NodeId) -> JsResult<String> {
+        Ok(rt::reflect::get_loading(vm, this))
+    }
+    fn set_loading(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
+        rt::reflect::set_string(vm, this, "loading", &value)
+    }
+}
+
+// The enumerated attributes of `img`, `a`, `area`, `link` and `script`
+// (reflected limited to only known values; `src`, `crossOrigin` and the
+// image state are elsewhere).
+
+impl g::HTMLImageElementMethods for Imp {
+    fn referrer_policy(vm: &mut Vm, this: NodeId) -> JsResult<String> {
+        Ok(rt::reflect::get_referrer_policy(vm, this))
+    }
+    fn set_referrer_policy(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
+        rt::reflect::set_string(vm, this, "referrerpolicy", &value)
+    }
+    fn decoding(vm: &mut Vm, this: NodeId) -> JsResult<String> {
+        Ok(rt::reflect::get_enumerated(
+            vm,
+            this,
+            "decoding",
+            &["sync", "async", "auto"],
+            "auto",
+            "auto",
+        ))
+    }
+    fn set_decoding(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
+        rt::reflect::set_string(vm, this, "decoding", &value)
+    }
+    fn loading(vm: &mut Vm, this: NodeId) -> JsResult<String> {
+        Ok(rt::reflect::get_loading(vm, this))
+    }
+    fn set_loading(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
+        rt::reflect::set_string(vm, this, "loading", &value)
+    }
+    fn fetch_priority(vm: &mut Vm, this: NodeId) -> JsResult<String> {
+        Ok(rt::reflect::get_fetch_priority(vm, this))
+    }
+    fn set_fetch_priority(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
+        rt::reflect::set_string(vm, this, "fetchpriority", &value)
+    }
+}
+
+impl g::HTMLAnchorElementMethods for Imp {
+    // https://html.spec.whatwg.org/multipage/text-level-semantics.html#dom-a-text
+    fn text(vm: &mut Vm, this: NodeId) -> JsResult<String> {
+        Ok(with_dom(vm, |d| d.text_content(this).unwrap_or_default()))
+    }
+    fn set_text(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
+        crate::dom::node::string_replace_all(vm, this, &value);
+        Ok(())
+    }
+    fn referrer_policy(vm: &mut Vm, this: NodeId) -> JsResult<String> {
+        Ok(rt::reflect::get_referrer_policy(vm, this))
+    }
+    fn set_referrer_policy(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
+        rt::reflect::set_string(vm, this, "referrerpolicy", &value)
+    }
+}
+
+impl g::HTMLAreaElementMethods for Imp {
+    fn referrer_policy(vm: &mut Vm, this: NodeId) -> JsResult<String> {
+        Ok(rt::reflect::get_referrer_policy(vm, this))
+    }
+    fn set_referrer_policy(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
+        rt::reflect::set_string(vm, this, "referrerpolicy", &value)
+    }
+}
+
+impl g::HTMLLinkElementMethods for Imp {
+    fn referrer_policy(vm: &mut Vm, this: NodeId) -> JsResult<String> {
+        Ok(rt::reflect::get_referrer_policy(vm, this))
+    }
+    fn set_referrer_policy(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
+        rt::reflect::set_string(vm, this, "referrerpolicy", &value)
+    }
+    fn fetch_priority(vm: &mut Vm, this: NodeId) -> JsResult<String> {
+        Ok(rt::reflect::get_fetch_priority(vm, this))
+    }
+    fn set_fetch_priority(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
+        rt::reflect::set_string(vm, this, "fetchpriority", &value)
+    }
+}
+
+impl g::HTMLMediaElementMethods for Imp {
+    fn loading(vm: &mut Vm, this: NodeId) -> JsResult<String> {
+        Ok(rt::reflect::get_loading(vm, this))
+    }
+    fn set_loading(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
+        rt::reflect::set_string(vm, this, "loading", &value)
+    }
+}
+
+impl g::HTMLBaseElementMethods for Imp {
+    // https://html.spec.whatwg.org/multipage/semantics.html#dom-base-href:
+    // the attribute parsed against the document's fallback base URL (not
+    // against the `<base>` elements themselves).
+    fn href(vm: &mut Vm, this: NodeId) -> JsResult<String> {
+        let url = rt::reflect::get_attr(vm, this, "href").unwrap_or_default();
+        let doc = with_dom(vm, |d| d.node_document(this));
+        let base = crate::dom::document::document_base_url(vm, doc);
+        Ok(
+            match rustomium_url::Url::parse(&base).and_then(|b| b.join(url.trim())) {
+                Ok(u) => u.href(),
+                Err(_) => url,
+            },
+        )
+    }
+    fn set_href(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
+        rt::reflect::set_string(vm, this, "href", &value)
+    }
+}
+
+impl g::HTMLTableCellElementMethods for Imp {
+    fn scope(vm: &mut Vm, this: NodeId) -> JsResult<String> {
+        Ok(rt::reflect::get_enumerated(
+            vm,
+            this,
+            "scope",
+            &["row", "col", "rowgroup", "colgroup"],
+            "",
+            "",
+        ))
+    }
+    fn set_scope(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
+        rt::reflect::set_string(vm, this, "scope", &value)
+    }
+}
+
+/// The marquee loop count: the `loop` attribute when it is a valid integer
+/// greater than zero, else -1.
+///
+/// <https://html.spec.whatwg.org/multipage/obsolete.html#marquee-loop-count>
+fn marquee_loop_count(vm: &mut Vm, el: NodeId) -> i32 {
+    match rt::reflect::get_attr(vm, el, "loop").and_then(|v| rt::reflect::parse_integer(&v)) {
+        Some(n) if n > 0 && n <= i64::from(i32::MAX) => n as i32,
+        _ => -1,
+    }
+}
+
+impl g::HTMLMarqueeElementMethods for Imp {
+    fn loop_(vm: &mut Vm, this: NodeId) -> JsResult<i32> {
+        Ok(marquee_loop_count(vm, this))
+    }
+    fn set_loop(vm: &mut Vm, this: NodeId, value: i32) -> JsResult<()> {
+        if value != marquee_loop_count(vm, this) && (value > 0 || value == -1) {
+            rt::reflect::set_long(vm, this, "loop", value)?;
+        }
+        Ok(())
+    }
+}
+
+/// A `[SameObject]` collection of the HTML descendants of `el` with the
+/// given local names, cached on `el` under `key`.
+fn descendants_collection(
+    vm: &mut Vm,
+    el: NodeId,
+    key: &str,
+    names: &'static [&'static str],
+) -> JsResult<ObjRef> {
+    let v = rt::wrap::cached(vm, el, key, |vm| {
+        Ok(rt::Value::Object(crate::dom::collections::collection(
+            vm,
+            crate::dom::collections::CollectionKind::Html(el, names, None),
+        )))
+    })?;
+    rt::conv::object(vm, &v)
+}
+
+impl g::HTMLDataListElementMethods for Imp {
+    fn options(vm: &mut Vm, this: NodeId) -> JsResult<ObjRef> {
+        descendants_collection(vm, this, "__options", &["option"])
+    }
+}
+
+impl g::HTMLMapElementMethods for Imp {
+    fn areas(vm: &mut Vm, this: NodeId) -> JsResult<ObjRef> {
+        descendants_collection(vm, this, "__areas", &["area"])
+    }
 }
 
 impl HTMLTemplateElementMethods for Imp {
@@ -352,6 +591,19 @@ impl HTMLTemplateElementMethods for Imp {
     }
     fn set_shadow_root_mode(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
         rt::reflect::set_string(vm, this, "shadowrootmode", &value)
+    }
+    fn shadow_root_slot_assignment(vm: &mut Vm, this: NodeId) -> JsResult<String> {
+        Ok(rt::reflect::get_enumerated(
+            vm,
+            this,
+            "shadowrootslotassignment",
+            &["named", "manual"],
+            "named",
+            "named",
+        ))
+    }
+    fn set_shadow_root_slot_assignment(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
+        rt::reflect::set_string(vm, this, "shadowrootslotassignment", &value)
     }
     fn content(vm: &mut Vm, this: NodeId) -> JsResult<NodeId> {
         let c = with_dom(vm, |d| d.template_contents(this));
@@ -396,6 +648,18 @@ impl HTMLScriptElementMethods for Imp {
     fn set_text(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
         crate::dom::node::string_replace_all(vm, this, &value);
         Ok(())
+    }
+    fn referrer_policy(vm: &mut Vm, this: NodeId) -> JsResult<String> {
+        Ok(rt::reflect::get_referrer_policy(vm, this))
+    }
+    fn set_referrer_policy(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
+        rt::reflect::set_string(vm, this, "referrerpolicy", &value)
+    }
+    fn fetch_priority(vm: &mut Vm, this: NodeId) -> JsResult<String> {
+        Ok(rt::reflect::get_fetch_priority(vm, this))
+    }
+    fn set_fetch_priority(vm: &mut Vm, this: NodeId, value: String) -> JsResult<()> {
+        rt::reflect::set_string(vm, this, "fetchpriority", &value)
     }
     // https://html.spec.whatwg.org/multipage/scripting.html#dom-script-supports
     fn supports(_vm: &mut Vm, type_: String) -> JsResult<bool> {

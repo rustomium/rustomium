@@ -972,9 +972,16 @@ impl<'m> Gen<'m> {
                     this_param.clone()
                 };
                 // Getter default.
-                let reflect_attr = ["Reflect", "ReflectURL", "ReflectSetter"]
-                    .iter()
-                    .find_map(|n| a.ext_attrs.get_attr(n));
+                let reflect_attr = [
+                    "Reflect",
+                    "ReflectURL",
+                    "ReflectSetter",
+                    "ReflectNonNegative",
+                    "ReflectPositive",
+                    "ReflectPositiveWithFallback",
+                ]
+                .iter()
+                .find_map(|n| a.ext_attrs.get_attr(n));
                 let reflect = reflect_attr.map(|r| match &r.value {
                     ExtAttrValue::Ident(s) | ExtAttrValue::String(s) => s.clone(),
                     _ => a.name.to_ascii_lowercase(),
@@ -1647,17 +1654,15 @@ pub static {up}_SPEC: {rt}::InterfaceSpec = {rt}::InterfaceSpec {{
         &self,
         ty: &Type,
         content: &str,
-        _ext: &[ExtAttr],
+        ext: &[ExtAttr],
     ) -> (Option<String>, Option<String>) {
         let t = self.norm(ty);
         let rt = &self.cfg.rt;
         let c = rust_str(content);
-        let default = _ext
-            .get_attr("ReflectDefault")
-            .and_then(|d| match &d.value {
-                ExtAttrValue::Literal(l) | ExtAttrValue::Ident(l) => Some(l.clone()),
-                _ => None,
-            });
+        let default = ext.get_attr("ReflectDefault").and_then(|d| match &d.value {
+            ExtAttrValue::Literal(l) | ExtAttrValue::Ident(l) => Some(l.clone()),
+            _ => None,
+        });
         let num = |d: &str| default.clone().unwrap_or_else(|| d.to_owned());
         match (&t.kind, t.nullable) {
             (TypeKind::DomString | TypeKind::UsvString, false) => (
@@ -1676,6 +1681,16 @@ pub static {up}_SPEC: {rt}::InterfaceSpec = {rt}::InterfaceSpec {{
                 Some(format!("Ok({rt}::reflect::get_bool(vm, this, {c}))")),
                 Some(format!("{rt}::reflect::set_bool(vm, this, {c}, value)")),
             ),
+            // Limited to only non-negative numbers (`maxLength`).
+            (TypeKind::Integer(IntKind::Long), false) if ext.has("ReflectNonNegative") => (
+                Some(format!(
+                    "Ok({rt}::reflect::get_long_non_negative(vm, this, {c}, {}))",
+                    num("-1")
+                )),
+                Some(format!(
+                    "{rt}::reflect::set_long_non_negative(vm, this, {c}, value)"
+                )),
+            ),
             (TypeKind::Integer(IntKind::Long), false) => (
                 Some(format!(
                     "Ok({rt}::reflect::get_long(vm, this, {c}, {}))",
@@ -1683,13 +1698,45 @@ pub static {up}_SPEC: {rt}::InterfaceSpec = {rt}::InterfaceSpec {{
                 )),
                 Some(format!("{rt}::reflect::set_long(vm, this, {c}, value)")),
             ),
-            (TypeKind::Integer(IntKind::UnsignedLong), false) => (
+            // Optionally limited to only positive numbers (with fallback)
+            // or clamped to a range (`[ReflectRange=(min, max)]`).
+            (TypeKind::Integer(IntKind::UnsignedLong), false) => {
+                let positive = ext.has("ReflectPositive");
+                let minimum = if positive || ext.has("ReflectPositiveWithFallback") {
+                    "1"
+                } else {
+                    "0"
+                };
+                let range = ext.get_attr("ReflectRange").and_then(|r| match &r.value {
+                    ExtAttrValue::IdentList(l) if l.len() == 2 => {
+                        Some((l[0].clone(), l[1].clone()))
+                    }
+                    _ => None,
+                });
+                let (min, max, clamped) = match &range {
+                    Some((lo, hi)) => (lo.as_str(), hi.as_str(), true),
+                    None => (minimum, "u32::MAX", false),
+                };
+                let default = default
+                    .as_ref()
+                    .map_or_else(|| "None".to_owned(), |d| format!("Some({d})"));
+                (
+                    Some(format!(
+                        "Ok({rt}::reflect::get_unsigned_long_limited(vm, this, {c}, {min}, {max}, {default}, {clamped}))"
+                    )),
+                    Some(format!(
+                        "{rt}::reflect::set_unsigned_long_limited(vm, this, {c}, value, {minimum}, {default}, {positive})"
+                    )),
+                )
+            }
+            // Limited to only positive numbers (`HTMLProgressElement.max`).
+            (TypeKind::Float { .. }, false) if ext.has("ReflectPositive") => (
                 Some(format!(
-                    "Ok({rt}::reflect::get_unsigned_long(vm, this, {c}, {}))",
-                    num("0")
+                    "Ok({rt}::reflect::get_double_positive(vm, this, {c}, {} as f64))",
+                    num("0.0")
                 )),
                 Some(format!(
-                    "{rt}::reflect::set_unsigned_long(vm, this, {c}, value)"
+                    "{rt}::reflect::set_double_positive(vm, this, {c}, value)"
                 )),
             ),
             (TypeKind::Float { .. }, false) => (

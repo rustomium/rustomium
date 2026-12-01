@@ -120,6 +120,130 @@ fn enumerated(v: Option<String>, allowed: &[&str], default: &str) -> String {
     }
 }
 
+/// Autofill field names (HTML §4.10.18.7.1), without and with a contact
+/// part (`home`, `work`, `mobile`, `fax`, `pager`).
+const AUTOFILL_FIELDS: &[&str] = &[
+    "name",
+    "honorific-prefix",
+    "given-name",
+    "additional-name",
+    "family-name",
+    "honorific-suffix",
+    "nickname",
+    "username",
+    "new-password",
+    "current-password",
+    "one-time-code",
+    "organization-title",
+    "organization",
+    "street-address",
+    "address-line1",
+    "address-line2",
+    "address-line3",
+    "address-level4",
+    "address-level3",
+    "address-level2",
+    "address-level1",
+    "country",
+    "country-name",
+    "postal-code",
+    "cc-name",
+    "cc-given-name",
+    "cc-additional-name",
+    "cc-family-name",
+    "cc-number",
+    "cc-exp",
+    "cc-exp-month",
+    "cc-exp-year",
+    "cc-csc",
+    "cc-type",
+    "transaction-currency",
+    "transaction-amount",
+    "language",
+    "bday",
+    "bday-day",
+    "bday-month",
+    "bday-year",
+    "sex",
+    "url",
+    "photo",
+];
+const AUTOFILL_CONTACT_FIELDS: &[&str] = &[
+    "tel",
+    "tel-country-code",
+    "tel-national",
+    "tel-area-code",
+    "tel-local",
+    "tel-local-prefix",
+    "tel-local-suffix",
+    "tel-extension",
+    "email",
+    "impp",
+];
+
+/// The IDL-exposed autofill value of an `input`, `select` or `textarea`
+/// (`autocomplete` getter): the normalized tokens of a valid `autocomplete`
+/// attribute, else "".
+///
+/// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#autofill-processing-model>
+fn autofill_idl_value(v: Option<String>) -> String {
+    let Some(v) = v else {
+        return String::new();
+    };
+    let mut tokens: Vec<String> = v
+        .split_ascii_whitespace()
+        .map(str::to_ascii_lowercase)
+        .collect();
+    if tokens.is_empty() || tokens.len() > 6 {
+        return String::new();
+    }
+    if tokens.len() == 1 && (tokens[0] == "on" || tokens[0] == "off") {
+        return tokens.remove(0);
+    }
+    let mut rest = tokens.as_slice();
+    let mut webauthn = false;
+    if rest.last().is_some_and(|t| t == "webauthn") {
+        webauthn = true;
+        rest = &rest[..rest.len() - 1];
+    }
+    let Some((field, mut rest)) = rest.split_last() else {
+        return String::new();
+    };
+    let contact_field = AUTOFILL_CONTACT_FIELDS.contains(&field.as_str());
+    if !contact_field && !AUTOFILL_FIELDS.contains(&field.as_str()) {
+        return String::new();
+    }
+    let mut out = Vec::new();
+    if contact_field
+        && let Some((c, r)) = rest.split_last()
+        && ["home", "work", "mobile", "fax", "pager"].contains(&c.as_str())
+    {
+        out.push(c.clone());
+        rest = r;
+    }
+    if let Some((m, r)) = rest.split_last()
+        && (m == "shipping" || m == "billing")
+    {
+        out.push(m.clone());
+        rest = r;
+    }
+    if let Some((sec, r)) = rest.split_last()
+        && sec.starts_with("section-")
+    {
+        out.push(sec.clone());
+        rest = r;
+    }
+    if !rest.is_empty() {
+        return String::new();
+    }
+    out.reverse();
+    out.push(field.clone());
+    if webauthn {
+        out.push("webauthn".into());
+    }
+    out.join(" ")
+}
+
 // ------------------------------------------------------------ selection APIs
 
 fn selection_applies(vm: &Vm, el: NodeId) -> bool {
@@ -486,25 +610,27 @@ fn step(vm: &mut Vm, el: NodeId, n: f64) -> JsResult<()> {
     Ok(())
 }
 
-fn length_attr(vm: &mut Vm, el: NodeId, name: &str) -> i32 {
-    match rt::reflect::get_attr(vm, el, name).and_then(|v| rt::reflect::parse_integer(&v)) {
-        Some(n) if n >= 0 && n <= i64::from(i32::MAX) => n as i32,
-        _ => -1,
-    }
-}
-
-fn set_length_attr(vm: &mut Vm, el: NodeId, name: &str, v: i32) -> JsResult<()> {
-    if v < 0 {
-        return Err(rt::dom_exception(
-            vm,
-            "IndexSizeError",
-            "the value must not be negative",
-        ));
-    }
-    rt::reflect::set_long(vm, el, name, v)
-}
-
 impl g::HTMLInputElementMethods for Imp {
+    fn autocomplete(vm: &mut Vm, this: NodeId) -> JsResult<String> {
+        Ok(autofill_idl_value(rt::reflect::get_attr(
+            vm,
+            this,
+            "autocomplete",
+        )))
+    }
+    fn color_space(vm: &mut Vm, this: NodeId) -> JsResult<String> {
+        Ok(rt::reflect::get_enumerated(
+            vm,
+            this,
+            "colorspace",
+            &["limited-srgb", "display-p3"],
+            "limited-srgb",
+            "limited-srgb",
+        ))
+    }
+    fn set_color_space(vm: &mut Vm, this: NodeId, v: String) -> JsResult<()> {
+        rt::reflect::set_string(vm, this, "colorspace", &v)
+    }
     fn type_(vm: &mut Vm, this: NodeId) -> JsResult<String> {
         Ok(input_type(vm, this).as_str().to_owned())
     }
@@ -578,18 +704,6 @@ impl g::HTMLInputElementMethods for Imp {
     }
     fn set_form_method(vm: &mut Vm, this: NodeId, v: String) -> JsResult<()> {
         rt::reflect::set_string(vm, this, "formmethod", &v)
-    }
-    fn max_length(vm: &mut Vm, this: NodeId) -> JsResult<i32> {
-        Ok(length_attr(vm, this, "maxlength"))
-    }
-    fn set_max_length(vm: &mut Vm, this: NodeId, v: i32) -> JsResult<()> {
-        set_length_attr(vm, this, "maxlength", v)
-    }
-    fn min_length(vm: &mut Vm, this: NodeId) -> JsResult<i32> {
-        Ok(length_attr(vm, this, "minlength"))
-    }
-    fn set_min_length(vm: &mut Vm, this: NodeId, v: i32) -> JsResult<()> {
-        set_length_attr(vm, this, "minlength", v)
     }
     fn size(vm: &mut Vm, this: NodeId) -> JsResult<u32> {
         let v = rt::reflect::get_unsigned_long(vm, this, "size", 20);
@@ -722,6 +836,13 @@ impl g::HTMLInputElementMethods for Imp {
 // ------------------------------------------------------------ textarea
 
 impl g::HTMLTextAreaElementMethods for Imp {
+    fn autocomplete(vm: &mut Vm, this: NodeId) -> JsResult<String> {
+        Ok(autofill_idl_value(rt::reflect::get_attr(
+            vm,
+            this,
+            "autocomplete",
+        )))
+    }
     fn type_(_vm: &mut Vm, _this: NodeId) -> JsResult<String> {
         Ok("textarea".into())
     }
@@ -743,26 +864,6 @@ impl g::HTMLTextAreaElementMethods for Imp {
     }
     fn form(vm: &mut Vm, this: NodeId) -> JsResult<Option<NodeId>> {
         Ok(form_of(vm, this))
-    }
-    fn cols(vm: &mut Vm, this: NodeId) -> JsResult<u32> {
-        let v = rt::reflect::get_unsigned_long(vm, this, "cols", 20);
-        Ok(if v == 0 { 20 } else { v })
-    }
-    fn rows(vm: &mut Vm, this: NodeId) -> JsResult<u32> {
-        let v = rt::reflect::get_unsigned_long(vm, this, "rows", 2);
-        Ok(if v == 0 { 2 } else { v })
-    }
-    fn max_length(vm: &mut Vm, this: NodeId) -> JsResult<i32> {
-        Ok(length_attr(vm, this, "maxlength"))
-    }
-    fn set_max_length(vm: &mut Vm, this: NodeId, v: i32) -> JsResult<()> {
-        set_length_attr(vm, this, "maxlength", v)
-    }
-    fn min_length(vm: &mut Vm, this: NodeId) -> JsResult<i32> {
-        Ok(length_attr(vm, this, "minlength"))
-    }
-    fn set_min_length(vm: &mut Vm, this: NodeId, v: i32) -> JsResult<()> {
-        set_length_attr(vm, this, "minlength", v)
     }
     fn will_validate(vm: &mut Vm, this: NodeId) -> JsResult<bool> {
         Ok(will_validate(vm, this))
@@ -1023,6 +1124,13 @@ fn set_options_length(vm: &mut Vm, select: NodeId, len: u32) -> JsResult<()> {
 }
 
 impl g::HTMLSelectElementMethods for Imp {
+    fn autocomplete(vm: &mut Vm, this: NodeId) -> JsResult<String> {
+        Ok(autofill_idl_value(rt::reflect::get_attr(
+            vm,
+            this,
+            "autocomplete",
+        )))
+    }
     fn type_(vm: &mut Vm, this: NodeId) -> JsResult<String> {
         Ok(if dom_r(vm, |d| value::is_multiple(d, this)) {
             "select-multiple"
@@ -1285,6 +1393,9 @@ impl g::HTMLFormElementMethods for Imp {
             "on",
         ))
     }
+    fn set_autocomplete(vm: &mut Vm, this: NodeId, v: String) -> JsResult<()> {
+        rt::reflect::set_string(vm, this, "autocomplete", &v)
+    }
     fn length(vm: &mut Vm, this: NodeId) -> JsResult<u32> {
         Ok(dom_r(vm, |d| owner::form_elements(d, this).len()) as u32)
     }
@@ -1457,6 +1568,16 @@ impl g::HTMLLabelElementMethods for Imp {
         Ok(dom_r(vm, |d| {
             owner::labeled_control(d, this).and_then(|c| owner::form_owner(d, c))
         }))
+    }
+}
+
+impl g::HTMLLegendElementMethods for Imp {
+    // https://html.spec.whatwg.org/multipage/form-elements.html#dom-legend-form
+    fn form(vm: &mut Vm, this: NodeId) -> JsResult<Option<NodeId>> {
+        let parent = dom_r(vm, |d| {
+            d.parent(this).filter(|&p| d.is_html_element(p, "fieldset"))
+        });
+        Ok(parent.and_then(|p| form_of(vm, p)))
     }
 }
 
